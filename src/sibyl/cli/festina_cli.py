@@ -591,10 +591,12 @@ def allocate(
     )
     allocator = ConvictionAllocator(config)
     # Correlation-aware sizing: fetch a shrunk Σ only when λ>0 (no cost/network when
-    # off), and ONLY over the names the allocator will actually weight (≤ max_positions).
-    # Σ over the full candidate universe is both wasteful and — at hundreds of names —
-    # rate-limit-prone. Any data/fetch failure → None → correlation-blind sizing.
-    covariance = _maybe_build_covariance(covariance_lambda, allocator.candidate_tickers(scores))
+    # off), and ONLY over the names the allocator will actually weight (the held set,
+    # ≤ max_positions when a cardinality cap is set). Σ over the full candidate universe
+    # is both wasteful and — at hundreds of names — rate-limit-prone. Any data/fetch
+    # failure → None → correlation-blind sizing.
+    cov_tickers = allocator.candidate_tickers(scores) if covariance_lambda > 0 else []
+    covariance = _maybe_build_covariance(covariance_lambda, cov_tickers)
     result = allocator.allocate(scores, sector_map=_SECTOR_MAP, covariance=covariance)
 
     console.print(
@@ -1011,9 +1013,10 @@ async def _execute_async(
         covariance_penalty_lambda=covariance_lambda,
     )
     allocator = ConvictionAllocator(config)
-    # Build Σ only over the names the allocator will actually weight (≤ max_positions),
-    # not the full universe — the wᵀΣw penalty only acts on held names, and a per-name
-    # price fetch over hundreds of tickers rate-limits. Fail-safe → correlation-blind.
+    # Build Σ only over the names the allocator will actually weight (the held set,
+    # ≤ max_positions when capped), not the full universe — the wᵀΣw penalty only acts
+    # on held names, and a per-name price fetch over hundreds of tickers rate-limits.
+    # Fail-safe → correlation-blind.
     covariance = (
         await _build_cov_async(allocator.candidate_tickers(scores))
         if covariance_lambda > 0
