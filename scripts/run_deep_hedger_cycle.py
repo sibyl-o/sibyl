@@ -42,6 +42,11 @@ import numpy as np
 # Same dir → importable when run as ``python scripts/run_deep_hedger_cycle.py``.
 import train_deep_hedger as tdh  # noqa: E402
 
+from sibyl.trading.hedging.eval_report import (  # noqa: E402
+    atomic_write_json,
+    safe_improvement_pct,
+    validate_eval_report,
+)
 from sibyl.trading.hedging.hedger_gate import evaluate_hedger_deploy_gate  # noqa: E402
 from sibyl.trading.hedging.heston_calibrator import calibrate_heston_seed  # noqa: E402
 from sibyl.trading.hedging.policy_inference import (  # noqa: E402
@@ -128,7 +133,10 @@ def _evaluate_staged_policy(
         "max_lots": max_lots,
         "nn_cvar_95": nn_cvar,
         "analytical_cvar_95": bs_cvar,
-        "improvement_pct": (100.0 * (bs_cvar - nn_cvar) / abs(bs_cvar) if bs_cvar != 0 else 0.0),
+        # None when degenerate (non-finite, or analytical CVaR<=0 from an empty
+        # chain / zero-vol paths) → the gate holds on it. Note bs_cvar!=0 would NOT
+        # catch NaN (NaN!=0 is True), so the inline ratio could emit NaN.
+        "improvement_pct": safe_improvement_pct(nn_cvar, bs_cvar),
         "nn_mean_pnl": float(np.mean(nn_pnl)),
         "analytical_mean_pnl": float(np.mean(bs_pnl)),
     }
@@ -179,7 +187,15 @@ def run_cycle(args: argparse.Namespace) -> dict[str, Any]:
         window_size=args.window_size,
         seed=args.seed,
     )
-    (staging_dir / "eval.json").write_text(json.dumps(eval_report, indent=2))
+    # Validate before trusting the report; a broken trainer run must force a gate
+    # hold, not write a plausible-looking file. Atomic write so a crash mid-write
+    # can't leave a truncated eval.json the gate later reads.
+    ok, err = validate_eval_report(eval_report)
+    if not ok:
+        logger.error("eval report invalid (%s) — forcing gate hold", err)
+        eval_report["improvement_pct"] = None  # gate holds on a non-finite/None improvement
+        eval_report["error"] = err
+    atomic_write_json(staging_dir / "eval.json", eval_report)
 
     decision = evaluate_hedger_deploy_gate(eval_report=eval_report)
     promote = promote_if_gated(underlying, models_root=models_root, decision=decision)

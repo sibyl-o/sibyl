@@ -7,7 +7,11 @@ import json
 import numpy as np
 import pytest
 
-from sibyl.trading.hedging.policy_inference import load_normalizer, load_policy
+from sibyl.trading.hedging.policy_inference import (
+    load_normalizer,
+    load_policy,
+    validate_normalizer_dim,
+)
 
 # A 2 → 3 → 1 net: ReLU hidden, tanh terminal (the HedgePolicy convention).
 _NET = {
@@ -85,6 +89,23 @@ def test_dim_chain_mismatch_rejected(tmp_path) -> None:
     path.write_text(json.dumps(bad))
     with pytest.raises(ValueError):
         load_policy(path)
+
+
+def test_validate_normalizer_dim_matches(tmp_path) -> None:
+    policy = load_policy(_write_net(tmp_path))  # input_dim == 2
+    norm_path = tmp_path / "norm.json"
+    norm_path.write_text(json.dumps({"means": [1.0, 2.0], "stds": [2.0, 1.0]}))
+    # 2 features vs input_dim 2 → no raise.
+    validate_normalizer_dim(load_normalizer(norm_path), policy)
+
+
+def test_validate_normalizer_dim_mismatch_raises(tmp_path) -> None:
+    policy = load_policy(_write_net(tmp_path))  # input_dim == 2
+    norm_path = tmp_path / "norm.json"
+    norm_path.write_text(json.dumps({"means": [1.0, 2.0, 3.0], "stds": [2.0, 1.0, 1.0]}))
+    # 3 features vs input_dim 2 → mismatch caught at load, not as a broadcast error.
+    with pytest.raises(ValueError, match="input_dim"):
+        validate_normalizer_dim(load_normalizer(norm_path), policy)
 
 
 def test_normalizer_zscore(tmp_path) -> None:

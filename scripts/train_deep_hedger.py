@@ -68,6 +68,12 @@ from typing import Any, Iterable
 
 import numpy as np
 
+from sibyl.trading.hedging.eval_report import (
+    atomic_write_json,
+    safe_improvement_pct,
+    validate_eval_report,
+)
+
 logger = logging.getLogger(__name__)
 
 # ── Binary format constants ──────────────────────────────────────────────
@@ -507,14 +513,20 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         "max_lots": max_lots,
         "nn_cvar_95": nn_cvar,
         "analytical_cvar_95": bs_cvar,
-        "improvement_pct": (
-            100.0 * (bs_cvar - nn_cvar) / abs(bs_cvar) if bs_cvar != 0 else 0.0
-        ),
+        # None when degenerate (non-finite / analytical CVaR<=0) → gate holds. Shares
+        # the producer integrity helpers with run_deep_hedger_cycle.py so this
+        # operator-invokable path writes the same fail-closed, validated artifact.
+        "improvement_pct": safe_improvement_pct(nn_cvar, bs_cvar),
         "nn_mean_pnl": float(np.mean(nn_pnl)),
         "analytical_mean_pnl": float(np.mean(bs_pnl)),
     }
+    ok, err = validate_eval_report(report)
+    if not ok:
+        logger.error("eval report invalid (%s) — forcing gate hold", err)
+        report["improvement_pct"] = None
+        report["error"] = err
     eval_path = weights_path.parent / "eval.json"
-    eval_path.write_text(json.dumps(report, indent=2))
+    atomic_write_json(eval_path, report)
     print(json.dumps(report, indent=2))
     return 0
 

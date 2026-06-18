@@ -148,9 +148,24 @@ def load_normalizer(path: str | Path) -> Normalizer:
     return Normalizer(means=means, stds=stds)
 
 
+def validate_normalizer_dim(normalizer: Normalizer, policy: HedgePolicyNet) -> None:
+    """Raise ``ValueError`` if the normalizer's feature count != ``policy.input_dim``.
+
+    A normalizer trained on a different feature set / window than the policy would
+    otherwise surface late as a cryptic NumPy broadcast error mid-forward (Python),
+    or — on the OCaml ``Deep_hedger`` path — silently misalign normalization and
+    feed the net garbage. Validated at load so callers can fail closed to the
+    analytical baseline rather than hedge on misnormalized features.
+    """
+    n = int(normalizer.means.shape[0]) if normalizer.means.ndim == 1 else -1
+    if n != policy.input_dim:
+        raise ValueError(f"normalizer feature count {n} != policy input_dim {policy.input_dim}")
+
+
 __all__ = [
     "HedgePolicyNet",
     "Normalizer",
     "load_normalizer",
     "load_policy",
+    "validate_normalizer_dim",
 ]

@@ -45,6 +45,7 @@ from sibyl.learning.adr005_gate import (
     count_dl_experts,
     evaluate_adr005_preconditions,
 )
+from sibyl.trading.hedging.eval_report import is_finite_number as _is_finite_number
 
 logger = logging.getLogger(__name__)
 
@@ -149,9 +150,9 @@ def evaluate_hedger_deploy_gate(
         }
     )
     if (
-        not isinstance(improvement, (int, float))
-        or not isinstance(nn_cvar, (int, float))
-        or not isinstance(analytical_cvar, (int, float))
+        not _is_finite_number(improvement)
+        or not _is_finite_number(nn_cvar)
+        or not _is_finite_number(analytical_cvar)
         or improvement < min_cvar_improvement_pct
         or nn_cvar > analytical_cvar
     ):
