@@ -35,7 +35,6 @@ from __future__ import annotations
 import importlib
 import json
 import logging
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -48,18 +47,6 @@ if TYPE_CHECKING:
     import numpy as np
 
 logger = logging.getLogger(__name__)
-
-
-def _rolling_recal_enabled() -> bool:
-    """Whether the rolling recalibrator should change the EMITTED prob.
-
-    Default OFF (shadow): the rolling-adjusted prob is still recorded in metadata
-    for forward validation, but the emitted prob stays the static-calibrated one,
-    so the ledger keeps recording the static prob (no refit feedback loop). An
-    operator flips this only after the shadow lift is validated (and after adding
-    the pre-rolling-prob ledger field for loop-safe live refit).
-    """
-    return os.getenv("SIBYL_CRYPTO_ROLLING_RECAL", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 @dataclass(frozen=True)
@@ -322,6 +309,16 @@ class SingleExpertPredictor:
             logger.warning("failed to load %s (%s); skipping rolling recalibration.", path, exc)
             return None
 
+    @property
+    def rolling_tracker(self) -> BayesianCalibrationTracker | None:
+        """The loaded per-model rolling recalibrator (sidecar), or ``None``.
+
+        Applied at the cohort RECORDING boundary (CohortShadowRunner._apply_rolling)
+        to the recorded probability — NOT inside predict() — because the live cohort
+        records event-ladder band probabilities, not raw predict() output.
+        """
+        return self._rolling_tracker
+
     # ── inference ────────────────────────────────────────────────────
 
     def predict(self, feature_sequence: np.ndarray) -> SingleExpertPrediction:
@@ -369,22 +366,15 @@ class SingleExpertPredictor:
             "raw_probability": raw_prob,
             "calibrated": self._calibrator is not None,
         }
-        emitted = prob
-        # Rolling recalibration layer (diagnosed live base-rate drift). When a
-        # sidecar is loaded we ALWAYS record the rolling-adjusted prob in metadata
-        # so a forward shadow can measure the lift on live outcomes; we only EMIT
-        # it when the flag is on. adjusted_prob returns prob unchanged for a sparse
-        # bucket, so this is a no-op until enough recent settlements accumulate.
-        if self._rolling_tracker is not None:
-            rolling = max(0.0, min(1.0, float(self._rolling_tracker.adjusted_prob(prob))))
-            metadata["rolling_adjusted_prob"] = rolling
-            applied = _rolling_recal_enabled()
-            metadata["rolling_recal_applied"] = applied
-            if applied:
-                metadata["calibrated_prob"] = prob  # pre-rolling, for loop-safe future refit
-                emitted = rolling
+        # NOTE: rolling recalibration is applied at the COHORT RECORDING BOUNDARY
+        # (CohortShadowRunner._apply_rolling), NOT here. The live crypto cohort
+        # records event-ladder BAND probabilities via record_known_prediction —
+        # predict() is used only for P(S>boundary), so a rolling layer here would be
+        # inert for real brackets (and would recalibrate the wrong quantity). The
+        # predictor still loads its sidecar (self._rolling_tracker, exposed via the
+        # rolling_tracker property) for the recording layer to apply.
         return SingleExpertPrediction(
-            probability=emitted,
+            probability=prob,
             model_id=self.model_id,
             architecture=self.architecture,
             lookback=self.lookback,
