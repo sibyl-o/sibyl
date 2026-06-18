@@ -156,6 +156,16 @@ models/crypto_*_v17/
 # the guard. (git keeps any already-tracked copy regardless of this rule.)
 models/nhl_v1/feature_schema.json
 models/nhl_v1/psi_reference.npz
+# Research-flywheel experimental challengers (ADR-005): hypothesis-ticket models
+# (`hyp-{ticket_id}-{slug}`, scripts/hypothesis_to_tournament.py) and formula
+# challengers (`formula-{name}`). Trained on the prod box, tournament-scored,
+# never config-pinned to a live trader — same regenerable runtime class as the
+# timestamped/cohort dirs above. The high-volume flywheel output
+# (crypto_<ts>/equities_v9_<ts>/crypto_*_v17) is already ignored; these are the
+# two remaining generators. A promoted challenger gets a versioned dir, so these
+# prefixes stay ignore-only.
+models/hyp-*/
+models/formula-*/
 
 # Large binary files
 *.pdf
