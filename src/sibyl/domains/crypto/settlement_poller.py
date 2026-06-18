@@ -198,7 +198,7 @@ class CryptoSettlementPoller:
         outcome_correct = (side in ("yes", "side.yes") and outcome_yes) or (
             side in ("no", "side.no") and not outcome_yes
         )
-        return {
+        row = {
             "decided_at": decision.get("timestamp"),
             "settled_at": settled_at.isoformat(),
             "contract_id": contract_id,
@@ -215,6 +215,15 @@ class CryptoSettlementPoller:
             "realized_pnl_cents": 0,  # shadow cohort holds no position
             "from_cache": from_cache,
         }
+        # Carry the rolling-recal shadow + loop-safety fields through to the outcome row
+        # (this is the LIVE crypto outcome writer — ValidatorOutcomeRecorder is NOT used
+        # here, see module docstring). Without this, validator_outcomes for the crypto
+        # v17 cohort — the ONLY cohort that emits these — would lack rolling_adjusted_prob
+        # (forward shadow unmeasurable) and calibrated_prob (loop-safe refit a no-op).
+        for key in ("calibrated_prob", "rolling_adjusted_prob", "rolling_recal_applied"):
+            if key in signal:
+                row[key] = signal[key]
+        return row
 
     # ── main poll ────────────────────────────────────────────────────
 

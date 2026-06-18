@@ -146,6 +146,26 @@ class TestRecordDecision:
         row = json.loads(ledger.read_text().strip())
         assert "calibrated_prob" not in row["signal"]
 
+    def test_snapshot_captures_rolling_recal_fields(self, tmp_path: Path):
+        # Forward-shadow: the predictor records the rolling-adjusted prob + whether it
+        # was applied; the snapshot must persist both so a forward shadow comparison
+        # (rolling vs static vs outcome) is measurable from the ledger.
+        ledger = tmp_path / "decisions.jsonl"
+        sig = _signal()
+        sig.metadata["rolling_adjusted_prob"] = 0.18
+        sig.metadata["rolling_recal_applied"] = False
+        record_decision(sig, _result(), decisions_path=ledger)
+        row = json.loads(ledger.read_text().strip())["signal"]
+        assert row["rolling_adjusted_prob"] == 0.18
+        assert row["rolling_recal_applied"] is False
+
+    def test_snapshot_omits_rolling_fields_when_absent(self, tmp_path: Path):
+        ledger = tmp_path / "decisions.jsonl"
+        record_decision(_signal(), _result(), decisions_path=ledger)
+        row = json.loads(ledger.read_text().strip())["signal"]
+        assert "rolling_adjusted_prob" not in row
+        assert "rolling_recal_applied" not in row
+
 
 class TestValidatorOutcomeRecorder:
     def test_emits_outcome_on_settlement_match(self, tmp_path: Path):
@@ -186,6 +206,36 @@ class TestValidatorOutcomeRecorder:
         rows = load_outcomes(outcomes)
         assert len(rows) == 1
         assert rows[0]["model_id"] == "crypto_kan_v17"
+
+    def test_outcome_row_carries_rolling_recal_fields(self, tmp_path: Path):
+        # Persistence-gap fix: the rolling shadow value + loop-safety pre-rolling prob
+        # must reach validator_outcomes (flattened), or forward shadow validation and
+        # loop-safe refit can't read them (the outcome ledger is what they consume).
+        decisions = tmp_path / "decisions.jsonl"
+        outcomes = tmp_path / "outcomes.jsonl"
+        sig = _signal()
+        sig.metadata["model_id"] = "crypto_kan_v17"
+        sig.metadata["rolling_adjusted_prob"] = 0.18
+        sig.metadata["rolling_recal_applied"] = True
+        sig.metadata["calibrated_prob"] = 0.46
+        record_decision(sig, _result(), decisions_path=decisions)
+        recorder = ValidatorOutcomeRecorder(decisions_path=decisions, outcomes_path=outcomes)
+        recorder.on_settlement(_settlement())
+        row = load_outcomes(outcomes)[0]
+        assert row["rolling_adjusted_prob"] == 0.18
+        assert row["rolling_recal_applied"] is True
+        assert row["calibrated_prob"] == 0.46
+
+    def test_outcome_row_omits_rolling_fields_for_non_cohort(self, tmp_path: Path):
+        decisions = tmp_path / "decisions.jsonl"
+        outcomes = tmp_path / "outcomes.jsonl"
+        record_decision(_signal(), _result(), decisions_path=decisions)
+        recorder = ValidatorOutcomeRecorder(decisions_path=decisions, outcomes_path=outcomes)
+        recorder.on_settlement(_settlement())
+        row = load_outcomes(outcomes)[0]
+        assert "rolling_adjusted_prob" not in row
+        assert "rolling_recal_applied" not in row
+        assert "calibrated_prob" not in row
 
     def test_outcome_row_model_id_none_for_legacy(self, tmp_path: Path):
         decisions = tmp_path / "decisions.jsonl"

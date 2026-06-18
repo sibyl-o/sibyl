@@ -54,6 +54,46 @@ def _decision(cid: str, model_id: str, prob: float, *, ts="2026-05-29T16:00:00+0
     }
 
 
+def test_build_row_carries_rolling_recal_fields():
+    # The LIVE crypto outcome writer must propagate the rolling-recal shadow value +
+    # loop-safety pre-rolling prob, or forward shadow validation + loop-safe refit
+    # (which read validator_outcomes) can't see them. crypto v17 is the only emitter.
+    decision = {
+        "timestamp": "2026-06-18T00:00:00+00:00",
+        "decision": "approve",
+        "confidence": 0.5,
+        "suggested_quantity": 0,
+        "signal": {
+            "model_id": "crypto_kan_v17",
+            "model_prob": 0.5,
+            "side": "yes",
+            "quantity": 0,
+            "calibrated_prob": 0.46,
+            "rolling_adjusted_prob": 0.18,
+            "rolling_recal_applied": True,
+        },
+    }
+    row = CryptoSettlementPoller._build_row(
+        decision, SETTLED_BTC, "crypto_kan_v17", "no", datetime(2026, 6, 18, tzinfo=UTC)
+    )
+    assert row["calibrated_prob"] == 0.46
+    assert row["rolling_adjusted_prob"] == 0.18
+    assert row["rolling_recal_applied"] is True
+
+
+def test_build_row_omits_rolling_fields_when_absent():
+    row = CryptoSettlementPoller._build_row(
+        _decision(SETTLED_BTC, "crypto_kan_v17", 0.5),
+        SETTLED_BTC,
+        "crypto_kan_v17",
+        "yes",
+        datetime(2026, 6, 18, tzinfo=UTC),
+    )
+    assert "rolling_adjusted_prob" not in row
+    assert "rolling_recal_applied" not in row
+    assert "calibrated_prob" not in row
+
+
 def _paths(tmp_path: Path):
     return (
         tmp_path / "decisions.jsonl",
