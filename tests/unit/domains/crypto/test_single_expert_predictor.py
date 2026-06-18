@@ -353,7 +353,12 @@ def _write_rolling_sidecar(model_dir, *, pred_prob=0.72, n=200, pos_rate=0.2):
     return t
 
 
-class TestRollingRecal:
+class TestRollingTracker:
+    """The predictor LOADS its rolling sidecar (exposed via `rolling_tracker`), but
+    does NOT apply it in predict() — recalibration happens at the cohort recording
+    boundary (CohortShadowRunner._apply_rolling), where the live event-ladder band
+    prob is produced. See test_cohort_shadow for the application behavior."""
+
     def _setup(self, tmp_path, monkeypatch, *, prob=0.72):
         md = _make_model_dir(
             models_root=tmp_path, model_id="crypto_tft_v17", architecture="tft", lookback=10
@@ -361,41 +366,25 @@ class TestRollingRecal:
         _stub_loader_for("tft", _FakeModel(lookback=10, prob=prob), monkeypatch)
         return md
 
-    def test_shadow_by_default_records_but_does_not_emit(self, tmp_path, monkeypatch):
+    def test_rolling_tracker_exposed_when_sidecar_present(self, tmp_path, monkeypatch):
         md = self._setup(tmp_path, monkeypatch)
-        tracker = _write_rolling_sidecar(md, pred_prob=0.72)
-        monkeypatch.delenv("SIBYL_CRYPTO_ROLLING_RECAL", raising=False)
+        _write_rolling_sidecar(md, pred_prob=0.72)
         pred = SingleExpertPredictor(model_id="crypto_tft_v17", models_root=tmp_path)
-        r = pred.predict(np.zeros((10, 3), dtype=np.float32))
-        # Emitted prob is UNCHANGED (static); the shadow value is recorded only.
-        assert r.probability == pytest.approx(0.72)
-        assert r.metadata["rolling_recal_applied"] is False
-        assert r.metadata["rolling_adjusted_prob"] == pytest.approx(tracker.adjusted_prob(0.72))
-        assert r.metadata["rolling_adjusted_prob"] < 0.4  # pulled toward the 0.2 empirical rate
+        assert pred.rolling_tracker is not None
 
-    def test_applied_when_flag_set(self, tmp_path, monkeypatch):
-        md = self._setup(tmp_path, monkeypatch)
-        tracker = _write_rolling_sidecar(md, pred_prob=0.72)
-        monkeypatch.setenv("SIBYL_CRYPTO_ROLLING_RECAL", "1")
-        pred = SingleExpertPredictor(model_id="crypto_tft_v17", models_root=tmp_path)
-        r = pred.predict(np.zeros((10, 3), dtype=np.float32))
-        assert r.probability == pytest.approx(tracker.adjusted_prob(0.72))
-        assert r.metadata["rolling_recal_applied"] is True
-        assert r.metadata["calibrated_prob"] == pytest.approx(0.72)  # pre-rolling recorded
-
-    def test_no_sidecar_is_noop(self, tmp_path, monkeypatch):
+    def test_rolling_tracker_none_without_sidecar(self, tmp_path, monkeypatch):
         self._setup(tmp_path, monkeypatch)
-        monkeypatch.setenv("SIBYL_CRYPTO_ROLLING_RECAL", "1")  # on, but no sidecar → still no-op
         pred = SingleExpertPredictor(model_id="crypto_tft_v17", models_root=tmp_path)
-        r = pred.predict(np.zeros((10, 3), dtype=np.float32))
-        assert r.probability == pytest.approx(0.72)
-        assert "rolling_adjusted_prob" not in r.metadata
+        assert pred.rolling_tracker is None
 
-    def test_corrupt_sidecar_failsoft(self, tmp_path, monkeypatch):
+    def test_predict_does_not_apply_recal(self, tmp_path, monkeypatch):
+        # Even with a sidecar AND the flag on, predict() must NOT recalibrate or
+        # emit rolling fields — application moved to the recording boundary.
         md = self._setup(tmp_path, monkeypatch)
-        (md / ROLLING_SIDECAR).write_text("{ not valid json")
+        _write_rolling_sidecar(md, pred_prob=0.72)
         monkeypatch.setenv("SIBYL_CRYPTO_ROLLING_RECAL", "1")
         pred = SingleExpertPredictor(model_id="crypto_tft_v17", models_root=tmp_path)
-        r = pred.predict(np.zeros((10, 3), dtype=np.float32))  # must not raise
-        assert r.probability == pytest.approx(0.72)
+        r = pred.predict(np.zeros((10, 3), dtype=np.float32))
+        assert r.probability == pytest.approx(0.72)  # static, unchanged
         assert "rolling_adjusted_prob" not in r.metadata
+        assert "rolling_recal_applied" not in r.metadata

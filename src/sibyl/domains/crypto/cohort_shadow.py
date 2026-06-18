@@ -29,6 +29,7 @@ from being its own review.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,6 +46,17 @@ if TYPE_CHECKING:
     )
 
 logger = logging.getLogger(__name__)
+
+
+def _rolling_recal_enabled() -> bool:
+    """Whether the rolling recalibrator should change the EMITTED probability.
+
+    Default OFF (shadow): the rolling-adjusted band prob is still recorded in the
+    decision metadata for forward validation, but the emitted prob stays the
+    static band prob, so the ledger keeps the static value (no refit feedback
+    loop). An operator flips this only after a forward shadow lift is validated.
+    """
+    return os.getenv("SIBYL_CRYPTO_ROLLING_RECAL", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 # Sentinel decision the cohort shadow writes into the ledger. Cohort
@@ -261,6 +273,14 @@ class CohortShadowRunner:
                     )
                     continue
 
+                # NOTE: no rolling recalibration here. record_contract is the
+                # synthetic / per-contract fallback (no live Kalshi brackets); its
+                # synthetic contracts never settle, so they never feed
+                # build_rolling_calibrator. The calibrator is trained ENTIRELY on the
+                # event-ladder BAND probs recorded by record_known_prediction —
+                # applying it to predict()'s raw P(YES) here would be a wrong-
+                # distribution recalibration. Recal lives only at the band-prob
+                # recording boundary (record_known_prediction).
                 signal = self._build_synthetic_signal(
                     contract_id=contract_id,
                     base=base_signal,
@@ -321,8 +341,11 @@ class CohortShadowRunner:
             meta["cohort_version"] = cohort_version
         if extra_metadata:
             meta.update(extra_metadata)
+        # Rolling recalibration of the recorded BAND probability (the live path).
+        emitted, rolling_meta = self._apply_rolling(predictor, float(probability))
+        meta.update(rolling_meta)
         prediction = SingleExpertPrediction(
-            probability=float(probability),
+            probability=emitted,
             model_id=model_id,
             architecture=predictor.architecture,
             lookback=predictor.lookback,
@@ -344,12 +367,47 @@ class CohortShadowRunner:
         return CohortRecordResult(
             model_id=model_id,
             architecture=predictor.architecture,
-            probability=float(probability),
+            probability=emitted,
             recorded=ok,
             reason="" if ok else "ledger_write_failed",
         )
 
     # ── internals ────────────────────────────────────────────────────
+
+    def _apply_rolling(
+        self, predictor: SingleExpertPredictor, prob: float
+    ) -> tuple[float, dict[str, Any]]:
+        """Apply the per-model rolling recalibrator to a RECORDED BAND probability.
+
+        Called only from ``record_known_prediction`` (the live event-ladder path):
+        the recalibrator (``build_rolling_calibrator``) is trained on the band probs
+        this path records and settles, so it recalibrates exactly the quantity that
+        is scored. NOT applied on the synthetic ``record_contract`` path, whose raw
+        P(YES) is a different distribution the calibrator never saw. Returns
+        ``(emitted_prob, metadata_fields)``:
+
+        - no sidecar tracker → ``(prob, {})`` (no-op).
+        - shadow (flag off) → emit ``prob`` unchanged; record ``rolling_adjusted_prob``
+          (what would be emitted) + ``rolling_recal_applied=False`` so a forward
+          shadow can measure the lift from the ledger without changing behavior.
+        - applied (flag on) → emit the recalibrated prob; also record
+          ``calibrated_prob`` (the pre-rolling prob) so the refit buckets on the
+          static value and never recalibrates-the-recalibrated (loop-safe).
+
+        ``adjusted_prob`` returns its input for a sparse bucket, so this is a no-op
+        until enough recent settlements accumulate (fail-closed).
+        """
+        tracker = getattr(predictor, "rolling_tracker", None)
+        if tracker is None:
+            return prob, {}
+        rolling = max(0.0, min(1.0, float(tracker.adjusted_prob(prob))))
+        meta: dict[str, Any] = {"rolling_adjusted_prob": rolling}
+        if _rolling_recal_enabled():
+            meta["rolling_recal_applied"] = True
+            meta["calibrated_prob"] = float(prob)  # pre-rolling → loop-safe refit
+            return rolling, meta
+        meta["rolling_recal_applied"] = False
+        return prob, meta
 
     def _build_synthetic_signal(
         self,

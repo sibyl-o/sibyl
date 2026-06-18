@@ -27,19 +27,34 @@ from sibyl.domains.crypto.cohort_shadow import (
     CohortShadowRunner,
 )
 from sibyl.domains.crypto.single_expert_predictor import SingleExpertPrediction
+from sibyl.learning.calibration import BayesianCalibrationTracker
 from sibyl.markets.base import Side
 
 
-def _fake_predictor(*, model_id: str, architecture: str, probability: float):
+def _tracker_pulling_down(band: float = 0.6, n: int = 200, pos_rate: float = 0.2):
+    """A recalibrator whose bucket for ``band`` has empirical rate ``pos_rate`` —
+    so adjusted_prob(band) is pulled well below band (a visible, non-sparse shift)."""
+    return BayesianCalibrationTracker.from_observations(
+        [band] * n, [1] * int(n * pos_rate) + [0] * (n - int(n * pos_rate))
+    )
+
+
+_BASE_SIG = {"side": Side.YES, "price_cents": 47, "edge_cents": 3}
+
+
+def _fake_predictor(*, model_id: str, architecture: str, probability: float, rolling_tracker=None):
     """Build a mock SingleExpertPredictor that returns a fixed probability.
 
     Returns the prediction with metadata already stamped — same shape
-    the real wrapper produces.
+    the real wrapper produces. ``rolling_tracker`` defaults to None (no recal);
+    pass a real ``BayesianCalibrationTracker`` to exercise the recording-boundary
+    recalibration.
     """
     pred = MagicMock()
     pred.model_id = model_id
     pred.architecture = architecture
     pred.lookback = 30
+    pred.rolling_tracker = rolling_tracker  # None → _apply_rolling is a no-op
     pred.predict = MagicMock(
         return_value=SingleExpertPrediction(
             probability=probability,
@@ -321,3 +336,92 @@ class TestResultOrdering:
             base_signal={"side": Side.YES, "price_cents": 47, "edge_cents": 3},
         )
         assert all(isinstance(r, CohortRecordResult) for r in results)
+
+
+class TestRollingRecalAtRecordingBoundary:
+    """Recalibration is applied at the RECORDING boundary — including the LIVE
+    event-ladder path (record_known_prediction). This is the regression guard
+    against the 'rolling recal inert on the live path' bug: the field MUST appear
+    on record_known_prediction output, not just predict()."""
+
+    def _runner(self, decisions, *, tracker=None):
+        preds = [
+            _fake_predictor(
+                model_id="crypto_tft_v17",
+                architecture="tft",
+                probability=0.6,
+                rolling_tracker=tracker,
+            )
+        ]
+        return CohortShadowRunner(predictors=preds, decisions_path=decisions)
+
+    def test_known_prediction_shadow_records_but_does_not_emit(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("SIBYL_CRYPTO_ROLLING_RECAL", raising=False)
+        decisions = tmp_path / "validator_decisions.jsonl"
+        tr = _tracker_pulling_down(0.6)
+        runner = self._runner(decisions, tracker=tr)
+        runner.record_known_prediction(
+            contract_id="KXBTC-260215-B95000",
+            model_id="crypto_tft_v17",
+            probability=0.6,
+            base_signal=_BASE_SIG,
+        )
+        sig = _read_jsonl(decisions)[0]["signal"]
+        # Shadow: emitted band prob UNCHANGED; rolling value recorded for forward shadow.
+        assert sig["model_prob"] == pytest.approx(0.6)
+        assert sig["rolling_recal_applied"] is False
+        assert sig["rolling_adjusted_prob"] == pytest.approx(tr.adjusted_prob(0.6))
+        assert sig["rolling_adjusted_prob"] < 0.4  # pulled toward the 0.2 empirical rate
+
+    def test_known_prediction_applied_emits_recal(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("SIBYL_CRYPTO_ROLLING_RECAL", "1")
+        decisions = tmp_path / "validator_decisions.jsonl"
+        tr = _tracker_pulling_down(0.6)
+        runner = self._runner(decisions, tracker=tr)
+        runner.record_known_prediction(
+            contract_id="KXBTC-260215-B95000",
+            model_id="crypto_tft_v17",
+            probability=0.6,
+            base_signal=_BASE_SIG,
+        )
+        sig = _read_jsonl(decisions)[0]["signal"]
+        assert sig["model_prob"] == pytest.approx(tr.adjusted_prob(0.6))  # emitted = recal
+        assert sig["rolling_recal_applied"] is True
+        assert sig["calibrated_prob"] == pytest.approx(0.6)  # pre-rolling → loop-safe
+
+    def test_known_prediction_no_tracker_is_noop(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("SIBYL_CRYPTO_ROLLING_RECAL", "1")  # on, but no tracker → no-op
+        decisions = tmp_path / "validator_decisions.jsonl"
+        runner = self._runner(decisions, tracker=None)
+        runner.record_known_prediction(
+            contract_id="KXBTC-260215-B95000",
+            model_id="crypto_tft_v17",
+            probability=0.6,
+            base_signal=_BASE_SIG,
+        )
+        sig = _read_jsonl(decisions)[0]["signal"]
+        assert sig["model_prob"] == pytest.approx(0.6)
+        assert "rolling_adjusted_prob" not in sig
+
+    def test_record_contract_does_not_recal(self, tmp_path, monkeypatch):
+        # The synthetic per-contract path records raw P(YES), a different
+        # distribution than the band probs the calibrator is trained on — so it must
+        # NOT recalibrate, even with a tracker present and the flag ON.
+        monkeypatch.setenv("SIBYL_CRYPTO_ROLLING_RECAL", "1")
+        decisions = tmp_path / "validator_decisions.jsonl"
+        tr = _tracker_pulling_down(0.6)
+        preds = [
+            _fake_predictor(
+                model_id="crypto_tft_v17", architecture="tft", probability=0.6, rolling_tracker=tr
+            )
+        ]
+        runner = CohortShadowRunner(predictors=preds, decisions_path=decisions)
+        runner.record_contract(
+            contract_id="KXBTC-260215-T95000",
+            sequences={"crypto_tft_v17": np.zeros((30, 3), dtype=np.float32)},
+            base_signal=_BASE_SIG,
+        )
+        sig = _read_jsonl(decisions)[0]["signal"]
+        assert sig["model_prob"] == pytest.approx(0.6)  # raw P(YES), un-recalibrated
+        assert "rolling_adjusted_prob" not in sig
+        assert "rolling_recal_applied" not in sig
