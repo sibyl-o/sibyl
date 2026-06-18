@@ -35,6 +35,31 @@ class BayesianCalibrationTracker:
         }
         self.n_updates: int = 0
 
+    @classmethod
+    def from_observations(
+        cls,
+        probs: list[float],
+        labels: list[int],
+        **kwargs: float | int,
+    ) -> BayesianCalibrationTracker:
+        """Build a fresh tracker from ``(prob, label)`` pairs.
+
+        The windowed-rebuild primitive for rolling recalibration: rather than
+        accumulating forever (which would average stale regimes in), callers
+        rebuild a fresh tracker from a recent window each refit, so it tracks
+        base-rate drift. ``label`` is 1 (positive/YES) or 0. Raises ``ValueError``
+        on length mismatch.
+        """
+        tracker = cls(**kwargs)  # type: ignore[arg-type]
+        for p, y in zip(probs, labels, strict=True):
+            b = tracker._bucket_for(p)
+            if y:
+                tracker.buckets[b]["alpha"] += 1
+            else:
+                tracker.buckets[b]["beta"] += 1
+            tracker.n_updates += 1
+        return tracker
+
     # -- SettlementSubscriber protocol ------------------------------------
 
     def on_settlement(self, event: SettlementEvent) -> None:
