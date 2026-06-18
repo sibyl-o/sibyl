@@ -103,7 +103,7 @@ ops = [
     "prometheus-api-client>=0.7.2",
 ]
 serving = ["grpcio>=1.81.0", "grpcio-tools>=1.81.0", "protobuf>=4.25"]
-rag = ["faiss-cpu>=1.14.2", "sentence-transformers>=5.5.1"]
+rag = ["faiss-cpu>=1.14.3", "sentence-transformers>=5.5.1"]
 # Sentry error reporting + light tracing. Imported lazily and fail-soft in
 # sibyl.observability, so this extra is optional everywhere; enabled at runtime
 # only when SENTRY_DSN is set. The [fastapi] marker pulls the dashboard integration.
