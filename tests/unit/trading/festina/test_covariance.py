@@ -69,7 +69,10 @@ def test_ragged_series_returns_none():
 def test_nonpositive_close_returns_none():
     bad = _closes_from_returns([0.01] * 100)
     bad[10] = 0.0  # a zero close → fail-safe
-    assert returns_to_covariance({"AAA": bad, "BBB": _closes_from_returns([0.01] * 100)}, min_obs=10) is None
+    assert (
+        returns_to_covariance({"AAA": bad, "BBB": _closes_from_returns([0.01] * 100)}, min_obs=10)
+        is None
+    )
 
 
 # ── build_covariance (async, mocked fetch) ───────────────────────────
@@ -109,6 +112,26 @@ async def test_build_happy_path_covers_all_tickers():
 
 
 @pytest.mark.asyncio
+async def test_build_aligns_across_date_and_datetime_types():
+    # The real fetcher returns a `date` column of datetime objects; a different
+    # source could return plain `date`. _as_date normalization must let them
+    # intersect (calendar day), not silently disable the penalty.
+    from datetime import datetime
+
+    days_dt = [datetime(2026, 1, 1, 4, 0) + timedelta(days=i) for i in range(80)]
+    days_d = [date(2026, 1, 1) + timedelta(days=i) for i in range(80)]
+    closes = _closes_from_returns([0.01] * 79)
+    a = pd.DataFrame({"date": days_dt, "close": closes})  # datetime keys
+    b = pd.DataFrame({"date": days_d, "close": closes})  # date keys
+    cov = await build_covariance(
+        ["AAA", "BBB"], fetcher=_FakeFetcher({"AAA": a, "BBB": b}), min_obs=10
+    )
+    assert cov is not None
+    assert set(cov) == {"AAA", "BBB"}
+    assert _is_psd_symmetric(cov)
+
+
+@pytest.mark.asyncio
 async def test_build_failsafe_when_a_ticker_has_no_data():
     panels = {"AAA": _panel(80, 0.01)}  # BBB absent → empty df
     cov = await build_covariance(["AAA", "BBB"], fetcher=_FakeFetcher(panels), min_obs=10)
@@ -131,5 +154,7 @@ async def test_build_failsafe_when_too_few_common_dates():
     b = pd.DataFrame(
         {"date": [date(2026, 6, 1) + timedelta(days=i) for i in range(80)], "close": [100.0] * 80}
     )
-    cov = await build_covariance(["AAA", "BBB"], fetcher=_FakeFetcher({"AAA": a, "BBB": b}), min_obs=10)
+    cov = await build_covariance(
+        ["AAA", "BBB"], fetcher=_FakeFetcher({"AAA": a, "BBB": b}), min_obs=10
+    )
     assert cov is None

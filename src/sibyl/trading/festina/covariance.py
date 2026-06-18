@@ -24,6 +24,18 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
+def _as_date(d: Any) -> Any:
+    """Normalize a bar timestamp to a calendar date for cross-ticker alignment.
+
+    ``fetch_daily`` returns a ``date`` column of ``datetime``/``pd.Timestamp``
+    objects (``pd.Timestamp`` subclasses ``datetime``). Coercing to ``.date()``
+    makes the common-date intersection robust to source type drift and collapses
+    any accidental intraday duplicates to one calendar day. Plain ``date`` objects
+    pass through unchanged.
+    """
+    return d.date() if isinstance(d, datetime) else d
+
+
 def returns_to_covariance(
     aligned_closes: Mapping[str, Sequence[float]], *, min_obs: int = 60
 ) -> dict[str, dict[str, float]] | None:
@@ -62,8 +74,7 @@ def returns_to_covariance(
         return None
 
     return {
-        ti: {tj: float(cov[i, j]) for j, tj in enumerate(tickers)}
-        for i, ti in enumerate(tickers)
+        ti: {tj: float(cov[i, j]) for j, tj in enumerate(tickers)} for i, ti in enumerate(tickers)
     }
 
 
@@ -98,7 +109,9 @@ async def build_covariance(
             if df is None or len(df) == 0 or "date" not in df or "close" not in df:
                 logger.info("covariance: no price data for %s — skipping the penalty", t)
                 return None
-            by_ticker[t] = {d: float(c) for d, c in zip(df["date"], df["close"], strict=True)}
+            by_ticker[t] = {
+                _as_date(d): float(c) for d, c in zip(df["date"], df["close"], strict=True)
+            }
     except Exception as exc:  # noqa: BLE001 — never break order planning on a Σ build
         logger.warning("covariance: build failed: %s", exc)
         return None

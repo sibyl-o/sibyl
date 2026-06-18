@@ -441,6 +441,11 @@ def backtest_composite(
 # `festina_shadow_equity` once that flow populates it.
 
 
+def _warn_cov_unavailable() -> None:
+    """Single source for the 'Σ requested but unavailable' notice (both commands)."""
+    console.print("[yellow]--covariance-lambda>0 but Σ unavailable — sizing correlation-blind[/]")
+
+
 async def _build_cov_async(tickers: list[str]) -> dict[str, dict[str, float]] | None:
     """Build a Ledoit-Wolf Σ for ``tickers`` from recent returns (fetcher managed here)."""
     from sibyl.domains.equities.data.price_fetcher import EquityPriceFetcher
@@ -464,9 +469,7 @@ def _maybe_build_covariance(
 
     cov = asyncio.run(_build_cov_async(tickers))
     if cov is None:
-        console.print(
-            "[yellow]--covariance-lambda>0 but Σ unavailable — sizing correlation-blind[/]"
-        )
+        _warn_cov_unavailable()
     return cov
 
 
@@ -504,6 +507,7 @@ def allocate(
     covariance_lambda: float = typer.Option(
         0.0,
         "--covariance-lambda",
+        min=0.0,
         help="λ≥0 on the wᵀΣw name-correlation penalty. 0 = off (default, "
         "correlation-blind). When >0, a Ledoit-Wolf Σ over the candidates' returns "
         "is fetched and applied; any fetch/data failure falls back to blind sizing.",
@@ -737,6 +741,7 @@ def execute(
     covariance_lambda: float = typer.Option(
         0.0,
         "--covariance-lambda",
+        min=0.0,
         help="λ≥0 on the wᵀΣw name-correlation penalty. 0 = off (default, "
         "correlation-blind). When >0, a Ledoit-Wolf Σ over the candidates' returns "
         "is fetched and applied; any fetch/data failure falls back to blind sizing. "
@@ -1000,9 +1005,7 @@ async def _execute_async(
 
     covariance = await _build_cov_async(list(scores)) if covariance_lambda > 0 else None
     if covariance_lambda > 0 and covariance is None:
-        console.print(
-            "[yellow]--covariance-lambda>0 but Σ unavailable — sizing correlation-blind[/]"
-        )
+        _warn_cov_unavailable()
 
     config = AllocatorConfig(
         max_position=max_position,
