@@ -72,7 +72,16 @@ def build_rolling_calibrator(
                     continue
                 if r.get("model_id") != model_id:
                     continue
-                p = r.get("signal_predicted_prob")
+                # Prefer the pre-rolling ``calibrated_prob`` (recorded by the
+                # predictor when the rolling layer is APPLIED) over the emitted
+                # ``signal_predicted_prob``. This makes the refit loop-safe BY
+                # CONSTRUCTION: it always buckets on the static-calibrated prob,
+                # so a promoted (flag-on) cohort can't recalibrate-the-recalibrated.
+                # Shadow rows have no ``calibrated_prob`` → fall back to the
+                # emitted prob (which is the static prob in shadow mode).
+                p = r.get("calibrated_prob")
+                if not isinstance(p, (int, float)) or isinstance(p, bool):
+                    p = r.get("signal_predicted_prob")
                 y = r.get("actual_outcome_yes")
                 if not isinstance(p, (int, float)) or isinstance(p, bool):
                     continue
@@ -89,7 +98,14 @@ def build_rolling_calibrator(
     stamped_ts = [t[2] for t in rows if t[2] is not None]
     if window_days is not None and stamped_ts:
         cutoff = max(stamped_ts) - timedelta(days=window_days)
+        n_unstamped = sum(1 for t in rows if t[2] is None)
         rows = [t for t in rows if t[2] is not None and t[2] >= cutoff]
+        if n_unstamped:
+            logger.debug(
+                "rolling calib: %s dropped %d un-timestamped rows during windowing",
+                model_id,
+                n_unstamped,
+            )
 
     if len(rows) < min_rows:
         logger.info(

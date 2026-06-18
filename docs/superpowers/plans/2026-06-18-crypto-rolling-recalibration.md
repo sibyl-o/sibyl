@@ -83,5 +83,8 @@ def from_observations(cls, probs, labels, **kwargs):
 ### Validation (operator, gmk — after merge)
 Run the refit script for the cohort; let shadow metadata accrue on a forward window; compare `rolling_adjusted_prob` vs static `signal_predicted_prob` on settled outcomes (Brier/ECE). Validate the lift (kan first — AUC 0.70). Only then consider flipping `SIBYL_CRYPTO_ROLLING_RECAL=1` **and** adding the pre-rolling-prob ledger field for loop-safe live refit.
 
+### Loop-safety (mechanical, added per review)
+The refit prefers a pre-rolling `calibrated_prob` over the emitted `signal_predicted_prob` when present, and the outcome ledger (`_signal_snapshot`) persists `calibrated_prob` whenever the rolling layer is applied. So the refit always buckets on the static-calibrated prob in BOTH shadow (no `calibrated_prob` → falls back to the emitted=static prob) and promoted (flag-on → `calibrated_prob` present) modes — the recalibrate-the-recalibrated feedback loop is closed by construction, not just by a docstring warning.
+
 ### Explicit non-goals (this PR)
-No timer/deploy unit; no live flag flip; no ledger schema change for promote-phase loop-safety (documented prerequisite); no change to the static `BetaCalibrator` or training. Decorrelation stays stopped (separate, correct).
+No timer/deploy unit; no live flag flip; no change to the static `BetaCalibrator` or training. Decorrelation stays stopped (separate, correct).
