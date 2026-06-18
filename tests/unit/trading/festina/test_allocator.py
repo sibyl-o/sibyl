@@ -364,3 +364,47 @@ class TestCovariancePenalty:
             AllocatorConfig(max_position=0.5, covariance_penalty_lambda=1.5)
         ).allocate(scores, covariance=indefinite)
         assert out.weights == blind.weights
+
+
+class TestCandidateTickers:
+    """`candidate_tickers` scopes an expensive Σ fetch to exactly the held set."""
+
+    def test_covers_every_allocated_name(self):
+        # candidate_tickers is the PRE-QP held set; the QP/rounding may zero some
+        # out (here CCC, when AAA+BBB at the 0.5 cap fill the gross budget), so the
+        # weighted names are a SUBSET. What matters: Σ built over candidate_tickers
+        # covers every weighted name, so _aligned_covariance is never incomplete.
+        scores = {t: _score(t, c) for t, c in [("AAA", 0.8), ("BBB", 0.6), ("CCC", 0.5)]}
+        alloc = ConvictionAllocator(AllocatorConfig(max_position=0.5, min_conviction=0.0))
+        result = alloc.allocate(scores)
+        cands = alloc.candidate_tickers(scores)
+        assert set(result.weights) <= set(cands)
+        assert set(cands) == {"AAA", "BBB", "CCC"}
+
+    def test_respects_min_conviction(self):
+        scores = {t: _score(t, c) for t, c in [("AAA", 0.8), ("BBB", 0.2), ("CCC", 0.45)]}
+        alloc = ConvictionAllocator(AllocatorConfig(max_position=0.5, min_conviction=0.4))
+        # BBB (0.2) is below threshold; AAA + CCC clear it.
+        assert alloc.candidate_tickers(scores) == ["AAA", "CCC"]
+
+    def test_respects_max_positions_top_k(self):
+        scores = {
+            t: _score(t, c) for t, c in [("AAA", 0.9), ("BBB", 0.7), ("CCC", 0.5), ("DDD", 0.3)]
+        }
+        alloc = ConvictionAllocator(
+            AllocatorConfig(max_position=0.5, max_positions=2, min_conviction=0.0)
+        )
+        # Only the top-2 by composite are held → only those need a Σ row.
+        assert alloc.candidate_tickers(scores) == ["AAA", "BBB"]
+
+    def test_drops_non_positive(self):
+        scores = {t: _score(t, c) for t, c in [("AAA", 0.8), ("BBB", 0.0), ("CCC", -0.3)]}
+        alloc = ConvictionAllocator(AllocatorConfig(max_position=0.5, min_conviction=0.0))
+        assert alloc.candidate_tickers(scores) == ["AAA"]
+
+    def test_empty_when_nothing_clears(self):
+        # The production failure mode: a weak week where every name is below the gate
+        # → no Σ fetch at all (build_covariance gets <2 names → None → blind).
+        scores = {t: _score(t, c) for t, c in [("AAA", 0.2), ("BBB", 0.15)]}
+        alloc = ConvictionAllocator(AllocatorConfig(max_position=0.5, min_conviction=0.3))
+        assert alloc.candidate_tickers(scores) == []

@@ -214,20 +214,7 @@ class ConvictionAllocator:
             turnover, and solver status.
         """
         sector_map = sector_map or {}
-        excluded = self._initial_exclusions(scores)
-        candidates = {t: s for t, s in scores.items() if t not in excluded}
-
-        if self.config.max_positions is not None and len(candidates) > self.config.max_positions:
-            sorted_candidates = sorted(
-                candidates.items(),
-                key=lambda kv: self._effective_composite(kv[1]),
-                reverse=True,
-            )
-            keep = dict(sorted_candidates[: self.config.max_positions])
-            for ticker in candidates:
-                if ticker not in keep:
-                    excluded[ticker] = "below_max_positions_cutoff"
-            candidates = keep
+        candidates, excluded = self._select_candidates(scores)
 
         if not candidates:
             return self._empty_result(excluded)
@@ -297,6 +284,45 @@ class ConvictionAllocator:
             objective_value=objective_value,
             solver_status=status,
         )
+
+    def _select_candidates(
+        self, scores: dict[str, ConvictionScore]
+    ) -> tuple[dict[str, ConvictionScore], dict[str, str]]:
+        """Apply the threshold + cardinality preprocessing (top-K by effective
+        composite, drop below ``min_conviction`` / non-positive).
+
+        Shared by :meth:`allocate` and :meth:`candidate_tickers` so both agree on
+        exactly which names enter the QP. Returns ``(kept_candidates, exclusions)``
+        where ``exclusions`` maps every dropped ticker to its reason.
+        """
+        excluded = self._initial_exclusions(scores)
+        candidates = {t: s for t, s in scores.items() if t not in excluded}
+
+        if self.config.max_positions is not None and len(candidates) > self.config.max_positions:
+            sorted_candidates = sorted(
+                candidates.items(),
+                key=lambda kv: self._effective_composite(kv[1]),
+                reverse=True,
+            )
+            keep = dict(sorted_candidates[: self.config.max_positions])
+            for ticker in candidates:
+                if ticker not in keep:
+                    excluded[ticker] = "below_max_positions_cutoff"
+            candidates = keep
+
+        return candidates, excluded
+
+    def candidate_tickers(self, scores: dict[str, ConvictionScore]) -> list[str]:
+        """The tickers this allocator will actually weight, sorted (post threshold +
+        cardinality filter).
+
+        Lets a caller scope an expensive per-name covariance fetch to exactly the
+        held set (≤ ``max_positions``) rather than the full candidate universe: the
+        ``λ·wᵀΣw`` penalty only ever acts on weighted names, so building Σ over the
+        universe is both wasteful and — at hundreds of names — rate-limit-prone.
+        Returns ``[]`` when nothing clears the conviction gate.
+        """
+        return sorted(self._select_candidates(scores)[0])
 
     def _effective_composite(self, score: ConvictionScore) -> float:
         """Conviction shrunk by prediction uncertainty.

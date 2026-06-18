@@ -578,10 +578,6 @@ def allocate(
             raw_magnitudes=payload.get("raw_magnitudes") or {},
         )
 
-    # Correlation-aware sizing: fetch a shrunk Σ only when λ>0 (no cost/network when
-    # off). Any data/fetch failure → None → the allocator sizes correlation-blind.
-    covariance = _maybe_build_covariance(covariance_lambda, list(scores))
-
     config = AllocatorConfig(
         max_position=max_position,
         max_positions=max_positions or None,
@@ -594,6 +590,11 @@ def allocate(
         ),
     )
     allocator = ConvictionAllocator(config)
+    # Correlation-aware sizing: fetch a shrunk Σ only when λ>0 (no cost/network when
+    # off), and ONLY over the names the allocator will actually weight (≤ max_positions).
+    # Σ over the full candidate universe is both wasteful and — at hundreds of names —
+    # rate-limit-prone. Any data/fetch failure → None → correlation-blind sizing.
+    covariance = _maybe_build_covariance(covariance_lambda, allocator.candidate_tickers(scores))
     result = allocator.allocate(scores, sector_map=_SECTOR_MAP, covariance=covariance)
 
     console.print(
@@ -1003,19 +1004,25 @@ async def _execute_async(
             raw_magnitudes=payload.get("raw_magnitudes") or {},
         )
 
-    covariance = await _build_cov_async(list(scores)) if covariance_lambda > 0 else None
-    if covariance_lambda > 0 and covariance is None:
-        _warn_cov_unavailable()
-
     config = AllocatorConfig(
         max_position=max_position,
         max_positions=max_positions or None,
         min_conviction=min_conviction,
         covariance_penalty_lambda=covariance_lambda,
     )
-    allocation = ConvictionAllocator(config).allocate(
-        scores, sector_map=_SECTOR_MAP, covariance=covariance
+    allocator = ConvictionAllocator(config)
+    # Build Σ only over the names the allocator will actually weight (≤ max_positions),
+    # not the full universe — the wᵀΣw penalty only acts on held names, and a per-name
+    # price fetch over hundreds of tickers rate-limits. Fail-safe → correlation-blind.
+    covariance = (
+        await _build_cov_async(allocator.candidate_tickers(scores))
+        if covariance_lambda > 0
+        else None
     )
+    if covariance_lambda > 0 and covariance is None:
+        _warn_cov_unavailable()
+
+    allocation = allocator.allocate(scores, sector_map=_SECTOR_MAP, covariance=covariance)
     if allocation.solver_status != "success":
         console.print(f"[red]Allocator failed:[/] {allocation.solver_status}")
         raise typer.Exit(code=1)
