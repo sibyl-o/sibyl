@@ -100,6 +100,12 @@ class AllocatorConfig:
             discourages over-concentrating in names that move together (the standard
             mean-variance shrinkage). Σ is symmetrized defensively and the term is
             convex (Σ PSD). Flip λ on only after shadow-portfolio validation.
+
+            Operator entry point: the `--covariance-lambda` flag on `sibyl festina
+            allocate` / `sibyl festina execute` sets this AND builds a Ledoit-Wolf Σ
+            from the candidates' recent returns (`festina/covariance.py`). Any data
+            gap falls back to correlation-blind sizing. Enable on the PAPER book
+            first, start small (≈0.1–1.0), tune up gradually.
     """
 
     max_position: float = 0.05
