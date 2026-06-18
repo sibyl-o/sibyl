@@ -197,6 +197,11 @@ class ConvictionAllocator:
             sector_map: Optional ticker → sector. Only consulted if
                 `config.sector_caps` is non-empty. Tickers missing from
                 the map go into the "_unmapped" sector.
+            covariance: Optional `{ticker: {ticker: cov}}` covariance mapping for
+                correlation-aware sizing. Used only when
+                `config.covariance_penalty_lambda > 0` AND every candidate ticker is
+                present with finite, PSD entries; otherwise ignored (fail-safe to the
+                correlation-blind allocation). See `covariance_penalty_lambda`.
 
         Returns:
             AllocationResult with weights, exclusions, sector exposures,
@@ -268,11 +273,14 @@ class ConvictionAllocator:
             sum(self._effective_composite(scores[t]) * w for t, w in weights.items())
             - self.config.turnover_penalty * turnover
         )
-        # Subtract the variance penalty actually optimized (from the solved w_opt,
-        # aligned to `tickers`) so the reported objective matches what _solve maximized.
+        # Subtract the variance penalty, computed from the REPORTED weights (aligned
+        # to `tickers`, post rounding-to-zero) so `objective_value == f(weights)` holds
+        # for any caller cross-checking it. The quadratic form sees only Σ's symmetric
+        # part, so using the raw (un-symmetrized) sigma here is exact.
         if sigma is not None:
+            w_masked = np.array([weights.get(t, 0.0) for t in tickers])
             objective_value -= float(
-                self.config.covariance_penalty_lambda * (w_opt @ sigma @ w_opt)
+                self.config.covariance_penalty_lambda * (w_masked @ sigma @ w_masked)
             )
 
         return AllocationResult(
@@ -328,9 +336,13 @@ def _aligned_covariance(
 ) -> np.ndarray | None:
     """Build the n×n covariance matrix aligned to ``tickers``, or ``None`` if incomplete.
 
-    Fail-safe: if any candidate ticker is missing as a row, or any ``(i, j)`` pair
-    entry is missing/non-numeric, returns ``None`` so the caller skips the variance
-    penalty entirely rather than optimizing against a partial (wrong) matrix.
+    Fail-safe: returns ``None`` (⇒ caller skips the variance penalty entirely, rather
+    than optimizing against a partial/degenerate matrix) when any candidate ticker is
+    missing as a row, any ``(i, j)`` pair entry is missing/non-numeric, any value is
+    non-finite, OR the (symmetrized) matrix is not positive semi-definite. The PSD
+    check matters: an indefinite Σ makes ``wᵀΣw`` non-convex, and SLSQP would return
+    ``success`` with a finite-but-WRONG (concentrated) allocation — so a degenerate
+    estimator degrades to today's behavior instead of silently mis-sizing.
     """
     n = len(tickers)
     sigma = np.empty((n, n), dtype=float)
@@ -343,6 +355,13 @@ def _aligned_covariance(
             if not isinstance(v, (int, float)) or isinstance(v, bool):
                 return None
             sigma[i, j] = float(v)
+    if not np.all(np.isfinite(sigma)):
+        return None
+    # PSD on the symmetric part (the only part the quadratic form sees). A valid
+    # covariance has min eigenvalue ≥ 0; allow a tiny negative for float noise.
+    sym = 0.5 * (sigma + sigma.T)
+    if float(np.linalg.eigvalsh(sym).min()) < -1e-8:
+        return None
     return sigma
 
 

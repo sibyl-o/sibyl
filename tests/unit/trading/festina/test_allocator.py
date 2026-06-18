@@ -335,3 +335,32 @@ class TestCovariancePenalty:
         assert all(w <= 0.4 + 1e-6 for w in result.weights.values())  # max_position
         assert sum(result.weights.values()) <= 1.0 + 1e-6  # gross
         assert result.solver_status == "success"
+
+    def test_objective_value_reflects_variance_penalty(self):
+        scores, sigma = self._three_names()
+        cfg = AllocatorConfig(max_position=0.5, covariance_penalty_lambda=1.5)
+        result = ConvictionAllocator(cfg).allocate(scores, covariance=sigma)
+        w = result.weights
+        # objective_value must equal composites·w − λ·wᵀΣw (turnover_penalty=0 here),
+        # computed from the REPORTED weights (not the pre-rounding solver vector).
+        var = sum(sigma[a][b] * w[a] * w[b] for a in w for b in w)
+        expected = sum(scores[t].composite * wt for t, wt in w.items()) - 1.5 * var
+        assert result.objective_value == pytest.approx(expected, abs=1e-6)
+
+    def test_non_psd_covariance_is_failsafe(self):
+        # Symmetric but INDEFINITE (off-diagonal 2.0 > variances 1.0 → negative
+        # eigenvalue) → non-convex penalty → must fall to no-penalty, not silently
+        # produce a finite-but-wrong "successful" allocation.
+        scores, _ = self._three_names()
+        indefinite = _cov(
+            {
+                "AAA": {"AAA": 1.0, "BBB": 2.0, "CCC": 0.0},
+                "BBB": {"AAA": 2.0, "BBB": 1.0, "CCC": 0.0},
+                "CCC": {"AAA": 0.0, "BBB": 0.0, "CCC": 1.0},
+            }
+        )
+        blind = ConvictionAllocator(AllocatorConfig(max_position=0.5)).allocate(scores)
+        out = ConvictionAllocator(
+            AllocatorConfig(max_position=0.5, covariance_penalty_lambda=1.5)
+        ).allocate(scores, covariance=indefinite)
+        assert out.weights == blind.weights
