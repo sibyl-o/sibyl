@@ -460,10 +460,15 @@ class EquityIndexBetaHedge(TradingStrategy):
             from sibyl.trading.hedging.policy_inference import (
                 load_normalizer,
                 load_policy,
+                validate_normalizer_dim,
             )
 
             self._policy = load_policy(path)
             self._normalizer = load_normalizer(norm_path)
+            # A normalizer/policy feature-count mismatch (different window/feature
+            # set) must fail closed to analytical, not normalize with the wrong
+            # stats — raises ValueError, caught below → analytical baseline.
+            validate_normalizer_dim(self._normalizer, self._policy)
             # Stash the raw weights blob for the OCaml kernel path (the nn_forward
             # "net" payload); load_policy validated it, so json.loads can't be the
             # first to fail here.
