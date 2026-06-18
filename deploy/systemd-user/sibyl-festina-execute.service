@@ -23,6 +23,13 @@ EnvironmentFile=/etc/sibyl/env
 Environment=FESTINA_CAPITAL=5000
 Environment=FESTINA_MAX_POSITION=0.10
 Environment=FESTINA_MAX_POSITIONS=10
+# Covariance-aware sizing (PR #991/#992). λ on the wᵀΣw name-correlation
+# penalty: 0 = correlation-blind (the dataclass default), >0 fetches a
+# Ledoit-Wolf Σ over the candidates' returns and tilts the book away from
+# names that co-move. 0.25 is a deliberately small first value (doc band
+# 0.1–1.0) for the PAPER soak; any fetch/data gap fails safe to blind
+# sizing. Tune up gradually while watching shadow-book turnover/concentration.
+Environment=FESTINA_COVARIANCE_LAMBDA=0.25
 WorkingDirectory=/home/sibyl/sibyl
 # Block until Postgres (sibyl-db-1 docker container) is accepting
 # connections. Reusable shim; safe to add to any service that fires
@@ -38,12 +45,16 @@ ExecStartPre=/home/sibyl/sibyl/scripts/wait_for_postgres.sh
 #                     The gate step is deliberately skipped for automation;
 #                     the risk gate (max-orders/drawdown/cash) is the
 #                     safety layer that would block a pathological plan.
+#  --covariance-lambda  correlation-aware sizing (see FESTINA_COVARIANCE_LAMBDA
+#                     above). Fail-safe: a covariance build failure degrades to
+#                     blind sizing, it never blocks the run.
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl festina execute \
     --paper \
     --additive \
     --capital ${FESTINA_CAPITAL} \
     --max-position ${FESTINA_MAX_POSITION} \
     --max-positions ${FESTINA_MAX_POSITIONS} \
+    --covariance-lambda ${FESTINA_COVARIANCE_LAMBDA} \
     --ledger /home/sibyl/sibyl/data/festina_order_ledger.jsonl
 
 TimeoutStartSec=600
