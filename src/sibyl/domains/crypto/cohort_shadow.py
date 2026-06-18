@@ -28,7 +28,6 @@ from being its own review.
 
 from __future__ import annotations
 
-import dataclasses
 import logging
 import os
 import threading
@@ -274,14 +273,14 @@ class CohortShadowRunner:
                     )
                     continue
 
-                # Rolling recalibration of the recorded probability (per-contract path).
-                emitted, rolling_meta = self._apply_rolling(predictor, prediction.probability)
-                if rolling_meta:
-                    prediction = dataclasses.replace(
-                        prediction,
-                        probability=emitted,
-                        metadata={**prediction.metadata, **rolling_meta},
-                    )
+                # NOTE: no rolling recalibration here. record_contract is the
+                # synthetic / per-contract fallback (no live Kalshi brackets); its
+                # synthetic contracts never settle, so they never feed
+                # build_rolling_calibrator. The calibrator is trained ENTIRELY on the
+                # event-ladder BAND probs recorded by record_known_prediction —
+                # applying it to predict()'s raw P(YES) here would be a wrong-
+                # distribution recalibration. Recal lives only at the band-prob
+                # recording boundary (record_known_prediction).
                 signal = self._build_synthetic_signal(
                     contract_id=contract_id,
                     base=base_signal,
@@ -378,12 +377,13 @@ class CohortShadowRunner:
     def _apply_rolling(
         self, predictor: SingleExpertPredictor, prob: float
     ) -> tuple[float, dict[str, Any]]:
-        """Apply the per-model rolling recalibrator to a RECORDED probability.
+        """Apply the per-model rolling recalibrator to a RECORDED BAND probability.
 
-        This is the correct boundary: the live cohort records event-ladder BAND
-        probabilities (and the per-contract path records predict()'s output), and
-        the recalibrator is built from those same recorded probs — so it
-        recalibrates the quantity that's actually scored. Returns
+        Called only from ``record_known_prediction`` (the live event-ladder path):
+        the recalibrator (``build_rolling_calibrator``) is trained on the band probs
+        this path records and settles, so it recalibrates exactly the quantity that
+        is scored. NOT applied on the synthetic ``record_contract`` path, whose raw
+        P(YES) is a different distribution the calibrator never saw. Returns
         ``(emitted_prob, metadata_fields)``:
 
         - no sidecar tracker → ``(prob, {})`` (no-op).

@@ -403,8 +403,11 @@ class TestRollingRecalAtRecordingBoundary:
         assert sig["model_prob"] == pytest.approx(0.6)
         assert "rolling_adjusted_prob" not in sig
 
-    def test_record_contract_shadow_records(self, tmp_path, monkeypatch):
-        monkeypatch.delenv("SIBYL_CRYPTO_ROLLING_RECAL", raising=False)
+    def test_record_contract_does_not_recal(self, tmp_path, monkeypatch):
+        # The synthetic per-contract path records raw P(YES), a different
+        # distribution than the band probs the calibrator is trained on — so it must
+        # NOT recalibrate, even with a tracker present and the flag ON.
+        monkeypatch.setenv("SIBYL_CRYPTO_ROLLING_RECAL", "1")
         decisions = tmp_path / "validator_decisions.jsonl"
         tr = _tracker_pulling_down(0.6)
         preds = [
@@ -419,6 +422,6 @@ class TestRollingRecalAtRecordingBoundary:
             base_signal=_BASE_SIG,
         )
         sig = _read_jsonl(decisions)[0]["signal"]
-        assert sig["model_prob"] == pytest.approx(0.6)  # shadow, unchanged
-        assert sig["rolling_recal_applied"] is False
-        assert sig["rolling_adjusted_prob"] == pytest.approx(tr.adjusted_prob(0.6))
+        assert sig["model_prob"] == pytest.approx(0.6)  # raw P(YES), un-recalibrated
+        assert "rolling_adjusted_prob" not in sig
+        assert "rolling_recal_applied" not in sig
