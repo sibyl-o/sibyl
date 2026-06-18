@@ -1,6 +1,32 @@
 # v17 Cohort Decorrelation — Experiment Plan
 
-> **Status:** SCOPED, not started. This unblocks the v1.3→v1.5 ladder: the ADR-005 §5 gate (made honest in v1.2) correctly HOLDS because the v17 crypto DL cohort is mean pairwise Spearman **0.987** — five architectures collapsed to one signal. The gate stays held until mean pairwise < 0.95. This plan decorrelates the cohort **without destroying each expert's skill**.
+> **Status: STOPPED at Phase 0 (2026-06-18).** The skill gate tripped the coin-flip fork — see "Phase 0 RESULT" below. The cohort has **no individual skill to decorrelate**, so the diversity levers (Phase 1) were **not built**. Plan retained as the record of why, and as the template if a *skillful* DL cohort ever exists.
+>
+> _Original intent:_ unblock the v1.3→v1.5 ladder — the ADR-005 §5 gate (made honest in v1.2) HOLDS because the v17 crypto DL cohort is mean pairwise Spearman **0.987**. The plan was to decorrelate the cohort without destroying each expert's skill.
+
+---
+
+## Phase 0 RESULT — 2026-06-18 (read-only gmk measurement) → **STOP**
+
+Measured each expert's individual skill over its full settled history in `data/validator_outcomes.jsonl` on gmk (`signal_predicted_prob` vs `actual_outcome_yes`):
+
+| expert | n | mean_p | std_p | base | Brier | **Brier-skill** | AUC |
+|---|---|---|---|---|---|---|---|
+| crypto_tft_v17 | 91178 | 0.427 | 0.156 | 0.311 | 0.2421 | **−0.130** | 0.499 |
+| crypto_mamba_v17 | 83806 | 0.071 | 0.174 | 0.320 | 0.2865 | **−0.316** | 0.621 |
+| crypto_itransformer_v17 | 83821 | 0.397 | 0.103 | 0.320 | 0.2253 | **−0.035** | 0.568 |
+| crypto_kan_v17 | 83806 | 0.503 | 0.123 | 0.320 | 0.2585 | **−0.188** | 0.460 |
+| crypto_wavenet_v17 | 83749 | 0.460 | 0.101 | 0.320 | 0.2419 | **−0.111** | 0.533 |
+
+mean pairwise Spearman = **0.9811** (reconfirms the ~0.987 §5 finding).
+
+**Verdict — coin-flip fork.** Brier-skill is **negative for all five** (worse than a constant base-rate predictor); AUC is ~0.5 (tft/kan at/below random). They're 0.98-correlated because they share a dominant common component with no usable edge — not because skillful experts agree. **Decorrelation is futile and would be polishing noise.** The §5 gate correctly holds, for a deeper reason than mere correlation: the cohort has no skill.
+
+Nuance: mamba (AUC 0.62) and itransformer (0.57) show *weak ranking* but are badly miscalibrated (mamba predicts mean 0.07 vs 0.32 base) — calibration alone would not lift them to positive skill, and 3 of 5 have no ranking at all.
+
+**Contrast worth chasing (separately):** the XGBoost crypto base (`crypto_v17`) is genuinely skillful (AUC 0.87, Brier 0.18). The DL cohort failing to ~0.5 on settled outcomes points upstream — the dead-feature dilution noted in CLAUDE.md (the v17 fix may not have fully taken on the sequence path), the sequence framing, or a degenerate deployment — **not** correlation. That is the real question for crypto DL, and it is a different effort than this plan.
+
+**Recommendation:** do NOT build Phase 1. The §5 gate holds correctly. v1.4 (DirichletStacker re-enable) is moot until a crypto DL cohort with *individual* skill exists. Next decision is the operator's: investigate the no-skill DL pipeline vs the skillful XGBoost base, or set crypto DL aside.
 
 **Goal:** Get the 5-member v17 crypto DL cohort (TFT/Mamba/iTransformer/KAN/WaveNet) from 0.987 → < 0.95 mean pairwise Spearman while each expert retains predictive skill (Brier-skill > baseline).
 
