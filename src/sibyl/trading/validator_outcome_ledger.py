@@ -137,6 +137,16 @@ def _signal_snapshot(signal: Signal) -> dict[str, Any]:
     pre_rolling = metadata.get("calibrated_prob")
     if isinstance(pre_rolling, (int, float)) and not isinstance(pre_rolling, bool):
         snapshot["calibrated_prob"] = float(pre_rolling)
+    # Rolling-recal shadow value (what the rolling layer WOULD emit) + whether it was
+    # applied. Persisting both makes a forward shadow comparison — rolling_adjusted_prob
+    # vs the emitted signal_predicted_prob vs the settled outcome — measurable from the
+    # ledger. Present only on crypto v17 cohort rows that carry a rolling sidecar.
+    rolling_adj = metadata.get("rolling_adjusted_prob")
+    if isinstance(rolling_adj, (int, float)) and not isinstance(rolling_adj, bool):
+        snapshot["rolling_adjusted_prob"] = float(rolling_adj)
+    applied = metadata.get("rolling_recal_applied")
+    if isinstance(applied, bool):
+        snapshot["rolling_recal_applied"] = applied
     return snapshot
 
 
@@ -217,7 +227,7 @@ class ValidatorOutcomeRecorder:
         outcome_correct = (side in ("yes", "side.yes") and event.outcome) or (
             side in ("no", "side.no") and not event.outcome
         )
-        return {
+        row = {
             "decided_at": decision.get("timestamp"),
             "settled_at": event.settled_at.isoformat()
             if hasattr(event.settled_at, "isoformat")
@@ -240,6 +250,15 @@ class ValidatorOutcomeRecorder:
             "realized_pnl_cents": int(event.realized_pnl_cents),
             "from_cache": decision.get("from_cache", False),
         }
+        # Carry the rolling-recal shadow + loop-safety fields through to the OUTCOME
+        # row (flattened) so validator_outcomes is self-sufficient for (a) forward
+        # shadow validation (rolling_adjusted_prob vs signal_predicted_prob vs outcome)
+        # and (b) loop-safe refit (build_rolling_calibrator prefers calibrated_prob).
+        # Present only on crypto cohort rows; copied verbatim from the decision snapshot.
+        for key in ("calibrated_prob", "rolling_adjusted_prob", "rolling_recal_applied"):
+            if key in signal:
+                row[key] = signal[key]
+        return row
 
 
 def load_outcomes(
