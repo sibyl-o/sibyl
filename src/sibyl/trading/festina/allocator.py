@@ -35,6 +35,7 @@ Design choices and tradeoffs:
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -91,6 +92,14 @@ class AllocatorConfig:
             freed budget is redistributed to more-certain names (a different name's
             weight can grow). It reallocates a fixed risk budget, it does not
             monotonically de-risk. Flip λ on only after walk-forward IC validation.
+        covariance_penalty_lambda: Coefficient λ ≥ 0 on the portfolio-variance
+            penalty `wᵀΣw` in the objective (correlation-aware sizing). Default 0.0
+            ships the feature DOUBLY DARK — the penalty is added only when λ>0 AND a
+            covariance matrix is supplied to `allocate(covariance=...)`; otherwise the
+            allocator is byte-identical to its correlation-blind form. When active it
+            discourages over-concentrating in names that move together (the standard
+            mean-variance shrinkage). Σ is symmetrized defensively and the term is
+            convex (Σ PSD). Flip λ on only after shadow-portfolio validation.
     """
 
     max_position: float = 0.05
@@ -101,6 +110,7 @@ class AllocatorConfig:
     turnover_penalty: float = 0.0
     prior_weights: dict[str, float] = field(default_factory=dict)
     uncertainty_penalty_lambda: float = 0.0
+    covariance_penalty_lambda: float = 0.0
 
     def __post_init__(self) -> None:
         if not 0 < self.max_position <= 1:
@@ -114,6 +124,10 @@ class AllocatorConfig:
         if self.uncertainty_penalty_lambda < 0:
             raise ValueError(
                 f"uncertainty_penalty_lambda must be >= 0, got {self.uncertainty_penalty_lambda}"
+            )
+        if self.covariance_penalty_lambda < 0:
+            raise ValueError(
+                f"covariance_penalty_lambda must be >= 0, got {self.covariance_penalty_lambda}"
             )
         for sector, cap in self.sector_caps.items():
             if not 0 < cap <= 1:
@@ -169,6 +183,7 @@ class ConvictionAllocator:
         scores: dict[str, ConvictionScore],
         *,
         sector_map: dict[str, str] | None = None,
+        covariance: Mapping[str, Mapping[str, float]] | None = None,
     ) -> AllocationResult:
         """Compute target weights from conviction scores.
 
@@ -182,6 +197,11 @@ class ConvictionAllocator:
             sector_map: Optional ticker → sector. Only consulted if
                 `config.sector_caps` is non-empty. Tickers missing from
                 the map go into the "_unmapped" sector.
+            covariance: Optional `{ticker: {ticker: cov}}` covariance mapping for
+                correlation-aware sizing. Used only when
+                `config.covariance_penalty_lambda > 0` AND every candidate ticker is
+                present with finite, PSD entries; otherwise ignored (fail-safe to the
+                correlation-blind allocation). See `covariance_penalty_lambda`.
 
         Returns:
             AllocationResult with weights, exclusions, sector exposures,
@@ -215,6 +235,19 @@ class ConvictionAllocator:
             dtype=float,
         )
 
+        # Correlation-aware sizing: build Σ aligned to the candidate order. Fail-safe —
+        # if λ=0, no covariance supplied, or Σ is incomplete for ANY candidate, pass
+        # None (no penalty) rather than a partial/wrong matrix.
+        sigma: np.ndarray | None = None
+        if self.config.covariance_penalty_lambda > 0 and covariance is not None:
+            sigma = _aligned_covariance(covariance, tickers)
+            if sigma is None:
+                logger.warning(
+                    "covariance_penalty_lambda>0 but covariance is incomplete for the "
+                    "candidate set (%d names) — sizing without the variance penalty.",
+                    len(tickers),
+                )
+
         w_opt, status = _solve(
             composites=composites,
             prior=prior,
@@ -223,6 +256,8 @@ class ConvictionAllocator:
             turnover_penalty=self.config.turnover_penalty,
             sector_caps=self.config.sector_caps,
             sector_for_index=[sector_map.get(t, "_unmapped") for t in tickers],
+            covariance=sigma,
+            covariance_penalty_lambda=self.config.covariance_penalty_lambda,
         )
 
         weights: dict[str, float] = {}
@@ -238,6 +273,15 @@ class ConvictionAllocator:
             sum(self._effective_composite(scores[t]) * w for t, w in weights.items())
             - self.config.turnover_penalty * turnover
         )
+        # Subtract the variance penalty, computed from the REPORTED weights (aligned
+        # to `tickers`, post rounding-to-zero) so `objective_value == f(weights)` holds
+        # for any caller cross-checking it. The quadratic form sees only Σ's symmetric
+        # part, so using the raw (un-symmetrized) sigma here is exact.
+        if sigma is not None:
+            w_masked = np.array([weights.get(t, 0.0) for t in tickers])
+            objective_value -= float(
+                self.config.covariance_penalty_lambda * (w_masked @ sigma @ w_masked)
+            )
 
         return AllocationResult(
             weights=weights,
@@ -287,6 +331,40 @@ class ConvictionAllocator:
         )
 
 
+def _aligned_covariance(
+    covariance: Mapping[str, Mapping[str, float]], tickers: list[str]
+) -> np.ndarray | None:
+    """Build the n×n covariance matrix aligned to ``tickers``, or ``None`` if incomplete.
+
+    Fail-safe: returns ``None`` (⇒ caller skips the variance penalty entirely, rather
+    than optimizing against a partial/degenerate matrix) when any candidate ticker is
+    missing as a row, any ``(i, j)`` pair entry is missing/non-numeric, any value is
+    non-finite, OR the (symmetrized) matrix is not positive semi-definite. The PSD
+    check matters: an indefinite Σ makes ``wᵀΣw`` non-convex, and SLSQP would return
+    ``success`` with a finite-but-WRONG (concentrated) allocation — so a degenerate
+    estimator degrades to today's behavior instead of silently mis-sizing.
+    """
+    n = len(tickers)
+    sigma = np.empty((n, n), dtype=float)
+    for i, ti in enumerate(tickers):
+        row = covariance.get(ti)
+        if row is None:
+            return None
+        for j, tj in enumerate(tickers):
+            v = row.get(tj)
+            if not isinstance(v, (int, float)) or isinstance(v, bool):
+                return None
+            sigma[i, j] = float(v)
+    if not np.all(np.isfinite(sigma)):
+        return None
+    # PSD on the symmetric part (the only part the quadratic form sees). A valid
+    # covariance has min eigenvalue ≥ 0; allow a tiny negative for float noise.
+    sym = 0.5 * (sigma + sigma.T)
+    if float(np.linalg.eigvalsh(sym).min()) < -1e-8:
+        return None
+    return sigma
+
+
 def _solve(
     *,
     composites: np.ndarray,
@@ -296,10 +374,12 @@ def _solve(
     turnover_penalty: float,
     sector_caps: dict[str, float],
     sector_for_index: list[str],
+    covariance: np.ndarray | None = None,
+    covariance_penalty_lambda: float = 0.0,
 ) -> tuple[np.ndarray, str]:
     """Solve the long-only allocator QP.
 
-    Maximize  composites · w  −  turnover_penalty · ||w − prior||₁
+    Maximize  composites · w  −  turnover_penalty · ||w − prior||₁  −  λ_cov · wᵀΣw
     subject to:
         sum(w) == gross_exposure
         0 ≤ w_i ≤ max_position
@@ -330,19 +410,35 @@ def _solve(
 
     eps = 1e-6  # smoothing for L1 turnover
 
+    # Correlation-aware variance penalty. Active only when both a covariance matrix
+    # is supplied AND λ>0 (doubly dark). Symmetrize defensively so a slightly
+    # asymmetric input can't make wᵀΣw mis-behave; a covariance matrix is PSD, so
+    # the term is convex and the problem stays a convex QP.
+    if covariance is not None and covariance_penalty_lambda > 0:
+        sigma: np.ndarray | None = 0.5 * (covariance + covariance.T)
+        cov_active = True
+    else:
+        sigma = None
+        cov_active = False
+
     def neg_objective(w: np.ndarray) -> float:
-        # Maximize composites · w − λ·‖w − prior‖₁  ↔  minimize the negation.
+        # Maximize composites·w − turnover·‖w−prior‖₁ − λ·wᵀΣw ↔ minimize the negation.
         score = float(composites @ w)
+        penalty = 0.0
         if turnover_penalty > 0:
-            l1_smooth = float(np.sum(np.sqrt((w - prior) ** 2 + eps**2)))
-            return -(score - turnover_penalty * l1_smooth)
-        return -score
+            penalty += turnover_penalty * float(np.sum(np.sqrt((w - prior) ** 2 + eps**2)))
+        if cov_active:
+            penalty += covariance_penalty_lambda * float(w @ sigma @ w)
+        return -(score - penalty)
 
     def neg_objective_grad(w: np.ndarray) -> np.ndarray:
         grad = -composites.copy()
         if turnover_penalty > 0:
             diff = w - prior
             grad += turnover_penalty * (diff / np.sqrt(diff**2 + eps**2))
+        if cov_active:
+            # d/dw (λ·wᵀΣw) = 2λ·Σw  (Σ symmetric).
+            grad += 2.0 * covariance_penalty_lambda * (sigma @ w)
         return grad
 
     # Inequality, not equality: when sector caps + max_position make

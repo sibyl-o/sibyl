@@ -252,3 +252,115 @@ class TestRoundedToZero:
         result = allocator.allocate(scores)
         # Anything in result.weights must be ≥ 1e-6 (the dropping threshold).
         assert all(w >= 1e-6 for w in result.weights.values())
+
+
+def _cov(matrix: dict[str, dict[str, float]]) -> dict[str, dict[str, float]]:
+    """Pass-through builder for a {ticker: {ticker: cov}} covariance mapping."""
+    return matrix
+
+
+class TestCovariancePenalty:
+    """λ·wᵀΣw correlation-aware sizing — ships dark, tilts away from correlated names."""
+
+    def _three_names(self):
+        # A,B equal high conviction + highly correlated; C lower conviction, uncorrelated.
+        scores = {
+            "AAA": _score("AAA", 1.0),
+            "BBB": _score("BBB", 1.0),
+            "CCC": _score("CCC", 0.6),
+        }
+        sigma = _cov(
+            {
+                "AAA": {"AAA": 1.0, "BBB": 0.9, "CCC": 0.0},
+                "BBB": {"AAA": 0.9, "BBB": 1.0, "CCC": 0.0},
+                "CCC": {"AAA": 0.0, "BBB": 0.0, "CCC": 1.0},
+            }
+        )
+        return scores, sigma
+
+    def test_lambda_zero_ignores_covariance(self):
+        # Dark: λ=0 → passing a covariance changes nothing.
+        scores, sigma = self._three_names()
+        base = ConvictionAllocator(AllocatorConfig(max_position=0.5)).allocate(scores)
+        withcov = ConvictionAllocator(AllocatorConfig(max_position=0.5)).allocate(
+            scores, covariance=sigma
+        )
+        assert withcov.weights == base.weights
+
+    def test_no_covariance_ignored_even_with_lambda(self):
+        # Dark: λ>0 but no Σ supplied → identical to the correlation-blind allocation.
+        scores, _ = self._three_names()
+        base = ConvictionAllocator(AllocatorConfig(max_position=0.5)).allocate(scores)
+        lam = ConvictionAllocator(
+            AllocatorConfig(max_position=0.5, covariance_penalty_lambda=1.5)
+        ).allocate(scores, covariance=None)
+        assert lam.weights == base.weights
+
+    def test_tilts_away_from_correlated_names(self):
+        scores, sigma = self._three_names()
+        blind = ConvictionAllocator(AllocatorConfig(max_position=0.5)).allocate(scores)
+        aware = ConvictionAllocator(
+            AllocatorConfig(max_position=0.5, covariance_penalty_lambda=1.5)
+        ).allocate(scores, covariance=sigma)
+        pair_blind = blind.weights.get("AAA", 0.0) + blind.weights.get("BBB", 0.0)
+        pair_aware = aware.weights.get("AAA", 0.0) + aware.weights.get("BBB", 0.0)
+        # The correlated pair's combined weight must DROP, diversifying into the
+        # uncorrelated name C, when the variance penalty is active.
+        assert pair_aware < pair_blind - 1e-3
+        assert aware.weights.get("CCC", 0.0) > blind.weights.get("CCC", 0.0) + 1e-3
+
+    def test_incomplete_covariance_is_failsafe(self):
+        # Σ missing a candidate (CCC) + λ>0 → no penalty (== blind), no raise.
+        scores, _ = self._three_names()
+        partial = _cov(
+            {
+                "AAA": {"AAA": 1.0, "BBB": 0.9},
+                "BBB": {"AAA": 0.9, "BBB": 1.0},
+            }
+        )
+        blind = ConvictionAllocator(AllocatorConfig(max_position=0.5)).allocate(scores)
+        failsafe = ConvictionAllocator(
+            AllocatorConfig(max_position=0.5, covariance_penalty_lambda=1.5)
+        ).allocate(scores, covariance=partial)
+        assert failsafe.weights == blind.weights
+
+    def test_negative_lambda_rejected(self):
+        with pytest.raises(ValueError, match="covariance_penalty_lambda"):
+            AllocatorConfig(covariance_penalty_lambda=-0.1)
+
+    def test_constraints_hold_with_covariance(self):
+        scores, sigma = self._three_names()
+        cfg = AllocatorConfig(max_position=0.4, gross_exposure=1.0, covariance_penalty_lambda=1.5)
+        result = ConvictionAllocator(cfg).allocate(scores, covariance=sigma)
+        assert all(w <= 0.4 + 1e-6 for w in result.weights.values())  # max_position
+        assert sum(result.weights.values()) <= 1.0 + 1e-6  # gross
+        assert result.solver_status == "success"
+
+    def test_objective_value_reflects_variance_penalty(self):
+        scores, sigma = self._three_names()
+        cfg = AllocatorConfig(max_position=0.5, covariance_penalty_lambda=1.5)
+        result = ConvictionAllocator(cfg).allocate(scores, covariance=sigma)
+        w = result.weights
+        # objective_value must equal composites·w − λ·wᵀΣw (turnover_penalty=0 here),
+        # computed from the REPORTED weights (not the pre-rounding solver vector).
+        var = sum(sigma[a][b] * w[a] * w[b] for a in w for b in w)
+        expected = sum(scores[t].composite * wt for t, wt in w.items()) - 1.5 * var
+        assert result.objective_value == pytest.approx(expected, abs=1e-6)
+
+    def test_non_psd_covariance_is_failsafe(self):
+        # Symmetric but INDEFINITE (off-diagonal 2.0 > variances 1.0 → negative
+        # eigenvalue) → non-convex penalty → must fall to no-penalty, not silently
+        # produce a finite-but-wrong "successful" allocation.
+        scores, _ = self._three_names()
+        indefinite = _cov(
+            {
+                "AAA": {"AAA": 1.0, "BBB": 2.0, "CCC": 0.0},
+                "BBB": {"AAA": 2.0, "BBB": 1.0, "CCC": 0.0},
+                "CCC": {"AAA": 0.0, "BBB": 0.0, "CCC": 1.0},
+            }
+        )
+        blind = ConvictionAllocator(AllocatorConfig(max_position=0.5)).allocate(scores)
+        out = ConvictionAllocator(
+            AllocatorConfig(max_position=0.5, covariance_penalty_lambda=1.5)
+        ).allocate(scores, covariance=indefinite)
+        assert out.weights == blind.weights
