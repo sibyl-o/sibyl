@@ -397,7 +397,7 @@ class CohortShadowRunner:
         ``adjusted_prob`` returns its input for a sparse bucket, so this is a no-op
         until enough recent settlements accumulate (fail-closed).
         """
-        tracker = predictor.rolling_tracker
+        tracker = getattr(predictor, "rolling_tracker", None)
         if tracker is None:
             return prob, {}
         rolling = max(0.0, min(1.0, float(tracker.adjusted_prob(prob))))
