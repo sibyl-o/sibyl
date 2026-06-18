@@ -91,7 +91,7 @@ ibkr = ["ib_async>=2.1.0"]
 # ~=0.1.10 allows 0.1.x patch updates (bugfix) but blocks 0.2.0 (pre-1.0
 # SDK, no semver contract — minor bumps can break our LiveTrader wiring).
 public = ["publicdotcom-py~=0.1.15"]
-db = ["alembic>=1.18.4", "mako>=1.3.12", "sqlalchemy>=2.0.50"]
+db = ["alembic>=1.18.4", "mako>=1.3.12", "sqlalchemy>=2.0.51"]
 ops = [
     # slack_bolt async + Socket Mode for the operator console (Phase C).
     # The bot opens an outbound WebSocket to Slack, no public URL needed.
