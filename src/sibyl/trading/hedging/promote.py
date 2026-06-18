@@ -46,11 +46,30 @@ class PromoteResult:
     detail: dict[str, Any]
 
 
-def _atomic_copy(src: Path, dst: Path) -> None:
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst.with_suffix(dst.suffix + ".tmp")
-    shutil.copyfile(src, tmp)
-    os.replace(tmp, dst)
+def _atomic_copy_pair(pairs: list[tuple[Path, Path]]) -> None:
+    """Copy several ``src → dst`` as a unit: stage every temp first (the step that
+    can fail on disk/IO), then ``os.replace`` them all.
+
+    Weights and normalizer are a matched pair — the OCaml ``Deep_hedger`` loads both,
+    so promoting one without the other leaves the live hedge path normalizing with
+    the wrong stats. Two sequential per-file atomic copies don't guarantee that: a
+    failure on the second leaves the first already swapped. Staging both temps before
+    any rename shrinks the inconsistency window to two adjacent ``os.replace`` calls
+    (rename-only, no IO) and rolls back cleanly if staging fails.
+    """
+    tmps: list[tuple[Path, Path]] = []
+    try:
+        for src, dst in pairs:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dst.with_suffix(dst.suffix + ".tmp")
+            shutil.copyfile(src, tmp)
+            tmps.append((tmp, dst))
+        for tmp, dst in tmps:
+            os.replace(tmp, dst)
+    except Exception:
+        for tmp, _ in tmps:
+            tmp.unlink(missing_ok=True)
+        raise
 
 
 def promote_if_gated(
@@ -109,8 +128,9 @@ def promote_if_gated(
             detail=dict(decision.detail),
         )
 
-    _atomic_copy(staged_weights, prod_weights)
-    _atomic_copy(staged_normalizer, root / _NORMALIZER)
+    _atomic_copy_pair(
+        [(staged_weights, prod_weights), (staged_normalizer, root / _NORMALIZER)]
+    )
     logger.info(
         "hedger promote: %s → %s (gate=%s)",
         underlying,
