@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -49,6 +50,14 @@ from sibyl.learning.adr005_gate import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_MIN_CVAR_IMPROVEMENT_PCT = 0.0  # NN must at least match analytical
+
+
+def _is_finite_number(x: object) -> bool:
+    """True only for a real, finite numeric value. ``bool`` is an int subclass so a
+    stray ``True`` would read as ``1.0`` — exclude it. NaN/Inf are floats that slip
+    a plain ``isinstance`` check yet make ``<``/``>`` comparisons silently False, so
+    a non-finite eval value must be treated as missing (gate holds, fail-closed)."""
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
 @dataclass(frozen=True)
@@ -149,9 +158,9 @@ def evaluate_hedger_deploy_gate(
         }
     )
     if (
-        not isinstance(improvement, (int, float))
-        or not isinstance(nn_cvar, (int, float))
-        or not isinstance(analytical_cvar, (int, float))
+        not _is_finite_number(improvement)
+        or not _is_finite_number(nn_cvar)
+        or not _is_finite_number(analytical_cvar)
         or improvement < min_cvar_improvement_pct
         or nn_cvar > analytical_cvar
     ):

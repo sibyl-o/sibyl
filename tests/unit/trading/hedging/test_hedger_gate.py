@@ -61,6 +61,45 @@ def test_holds_when_nn_loses_to_analytical() -> None:
     assert decision.reason == "below_eval_margin"
 
 
+def test_holds_on_nan_eval() -> None:
+    # A corrupted training run can emit NaN CVaR/improvement. NaN is a float, so it
+    # slips an isinstance check, and NaN<margin / NaN>NaN are both False — without an
+    # explicit finiteness guard the gate would fall through to a PASS. Must HOLD.
+    nan = float("nan")
+    decision = evaluate_hedger_deploy_gate(
+        eval_report={"nn_cvar_95": nan, "analytical_cvar_95": nan, "improvement_pct": nan},
+        dl_expert_count_fn=_experts(5),
+        settlement_stats_fn=_settlement(200, 5),
+        diversity_fn=_diverse,
+    )
+    assert decision.passed is False
+    assert decision.reason == "below_eval_margin"
+
+
+def test_holds_on_inf_improvement() -> None:
+    decision = evaluate_hedger_deploy_gate(
+        eval_report={"nn_cvar_95": 1.0, "analytical_cvar_95": 2.0, "improvement_pct": float("inf")},
+        dl_expert_count_fn=_experts(5),
+        settlement_stats_fn=_settlement(200, 5),
+        diversity_fn=_diverse,
+    )
+    assert decision.passed is False
+    assert decision.reason == "below_eval_margin"
+
+
+def test_holds_on_none_improvement() -> None:
+    # The cycle stamps improvement_pct=None when the eval is degenerate/invalid
+    # (Task 2). The gate must treat None as below-margin, not crash or pass.
+    decision = evaluate_hedger_deploy_gate(
+        eval_report={"nn_cvar_95": 1.0, "analytical_cvar_95": 2.0, "improvement_pct": None},
+        dl_expert_count_fn=_experts(5),
+        settlement_stats_fn=_settlement(200, 5),
+        diversity_fn=_diverse,
+    )
+    assert decision.passed is False
+    assert decision.reason == "below_eval_margin"
+
+
 def test_holds_with_no_eval() -> None:
     decision = evaluate_hedger_deploy_gate(
         eval_report=None,
