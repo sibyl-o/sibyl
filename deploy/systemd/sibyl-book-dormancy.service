@@ -1,0 +1,28 @@
+[Unit]
+Description=Sibyl paper-book dormancy alert (frozen equity = book placing no filling trades)
+After=network-online.target
+Wants=network-online.target
+# heartbeat_watcher only proves a paper trader's PROCESS is alive; a book that writes a
+# fresh pnl_history heartbeat every cycle while placing zero filling trades stays green
+# forever (the 2026-06-19 audit found futures/futures-commodity/weather/NHL/MLB frozen
+# at exact dollar amounts, invisible to every monitor). `monitor book-dormancy` reads
+# each data/paper_*_state.json pnl_history equity series and webhooks on books whose
+# equity is dead-flat over the window — the generalized form of the equities-only
+# festina dormancy alert. Fail-open: always exits 0.
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# --window-days 3: equity must show movement over the last 3 days. Add
+# --suppress nhl,nfl during a sport's off-season to mute known-idle books.
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl monitor book-dormancy --window-days 3
+TimeoutStartSec=300
+MemoryMax=1G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-book-dormancy
+
+[Install]
+WantedBy=default.target

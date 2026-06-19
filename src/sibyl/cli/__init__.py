@@ -1516,6 +1516,103 @@ def webhook_selftest(
         console.print(f"test ping sent (delivered={ok})")
 
 
+@monitor_app.command("book-dormancy")
+def book_dormancy(
+    window_days: float = typer.Option(
+        3.0, "--window-days", help="Window (days) over which equity must show movement."
+    ),
+    min_points: int = typer.Option(
+        10, "--min-points", help="Min equity samples in-window before judging a book frozen."
+    ),
+    suppress: str = typer.Option(
+        "",
+        "--suppress",
+        help="Comma-separated book-name substrings to skip (e.g. off-season 'nfl,nhl').",
+    ),
+    alert: bool = typer.Option(True, "--alert/--no-alert", help="Webhook on frozen books."),
+    data_dir: str | None = typer.Option(
+        None, "--data-dir", help="Override data dir (default: $SIBYL_DATA_DIR or ./data)."
+    ),
+) -> None:
+    """Flag paper books whose equity is dead-flat over the recent window.
+
+    heartbeat_watcher only proves a book's *process* is alive; a book that heartbeats
+    every cycle while placing zero filling trades stays green forever (the audit found
+    several frozen at exact dollar amounts). This reads each ``paper_*_state.json``
+    ``pnl_history`` equity series and alerts on books that haven't moved — the generalized
+    version of the equities-only festina dormancy alert. Fail-open: any error is printed
+    and the command still exits 0 so it can never wedge its timer.
+    """
+    import json
+    import os
+    from datetime import UTC, datetime
+    from pathlib import Path
+
+    from sibyl.monitoring.book_dormancy import (
+        BookHealth,
+        assess_book_health,
+        book_name_from_state_path,
+    )
+
+    try:
+        root = Path(data_dir) if data_dir else Path(os.environ.get("SIBYL_DATA_DIR", "") or "data")
+        suppressed = [s.strip() for s in suppress.split(",") if s.strip()]
+        now = datetime.now(UTC)
+        frozen: list[BookHealth] = []
+        checked = 0
+        for path in sorted(root.glob("paper_*_state.json")):
+            book = book_name_from_state_path(path.name)
+            if any(s in book for s in suppressed):
+                continue
+            try:
+                state = json.loads(path.read_text())
+            except Exception as exc:  # noqa: BLE001 — one bad file must not skip the rest
+                console.print(f"book-dormancy: skip {book} ({exc})", markup=False)
+                continue
+            checked += 1
+            health = assess_book_health(
+                book,
+                state.get("pnl_history", []),
+                now=now,
+                window_days=window_days,
+                min_points=min_points,
+            )
+            if health.frozen:
+                frozen.append(health)
+                console.print(f"{book}: {health.reason}", markup=False)
+        if not frozen:
+            console.print(f"book-dormancy: {checked} books checked, none frozen", markup=False)
+            return
+        if alert:
+            _post_book_dormancy_alert(frozen, window_days=window_days)
+    except Exception as exc:  # noqa: BLE001 — fail-open monitor; never wedge the timer
+        console.print(f"book-dormancy: skipped ({exc})", markup=False)
+
+
+def _post_book_dormancy_alert(frozen: list, *, window_days: float) -> None:
+    """Post the frozen-book summary to the webhook channel (best-effort, never raises)."""
+    try:
+        from sibyl.monitoring.webhooks import EVENT_SYSTEM, WebhookNotifier
+
+        lines = [f"{len(frozen)} paper book(s) FROZEN (no equity movement in {window_days:g}d):"]
+        lines += [
+            f"- {h.book}: {h.distinct_equity} distinct equity over {h.points_in_window} pts"
+            for h in frozen
+        ]
+        WebhookNotifier.from_env().notify_sync(
+            EVENT_SYSTEM,
+            "\n".join(lines),
+            details={
+                "n_frozen": len(frozen),
+                "books": [h.book for h in frozen],
+                "window_days": window_days,
+            },
+            severity="warning",
+        )
+    except Exception as exc:  # noqa: BLE001 — never let the alert path wedge the monitor
+        console.print(f"book-dormancy: webhook notify failed ({exc})", markup=False)
+
+
 # ---------------------------------------------------------------------------
 # Config sub-app
 # ---------------------------------------------------------------------------
