@@ -183,7 +183,9 @@ class AllocationResult:
         sector_exposures: sector → realized fraction. Includes
             "_unmapped" for tickers without a sector.
         turnover: ‖w_new − w_prev‖₁ — sum of absolute weight changes.
-        objective_value: Final score · w − turnover_penalty · turnover.
+        objective_value: The maximized objective at the reported weights —
+            (μ-shrunk) composite · w − turnover_penalty · turnover −
+            covariance_penalty_lambda · wᵀΣw. Matches what the solver optimized.
         solver_status: scipy SLSQP status string. "success" or a failure
             reason; callers that auto-execute should check this.
     """

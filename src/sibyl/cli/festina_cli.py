@@ -610,7 +610,8 @@ def allocate(
         min=0.0,
         max=1.0,
         help="k∈[0,1] shrinks conviction composites toward their mean before sizing. "
-        "0 = off (default). >0 sizes less aggressively on the ranking; 1 = flat.",
+        "0 = off (default); 1 = flat. Only takes effect alongside --covariance-lambda "
+        "or a turnover penalty (a pure-linear objective is unchanged for k<1).",
     ),
 ) -> None:
     """Optimize target weights from a Festina run's conviction scores.
@@ -856,7 +857,8 @@ def execute(
         min=0.0,
         max=1.0,
         help="k∈[0,1] shrinks conviction composites toward their mean before sizing. "
-        "0 = off (default). >0 sizes less aggressively on the ranking; 1 = flat.",
+        "0 = off (default); 1 = flat. Only takes effect alongside --covariance-lambda "
+        "or a turnover penalty (a pure-linear objective is unchanged for k<1).",
     ),
 ) -> None:
     """Execute orders for a Festina run.
