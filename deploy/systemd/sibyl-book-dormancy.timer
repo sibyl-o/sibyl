@@ -1,0 +1,12 @@
+[Unit]
+Description=Sibyl paper-book dormancy alert timer (daily 18:30 ET, after market close)
+
+[Timer]
+# Daily, after US market close — the paper books trade on intraday/daily cadence, so a
+# daily flat-equity check catches a freeze within a day rather than weeks.
+OnCalendar=*-*-* 18:30 America/Chicago
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
