@@ -1613,6 +1613,125 @@ def _post_book_dormancy_alert(frozen: list, *, window_days: float) -> None:
         console.print(f"book-dormancy: webhook notify failed ({exc})", markup=False)
 
 
+@monitor_app.command("dx-paper-health")
+def dx_paper_health(
+    checkpoint: str = typer.Option(
+        "data/dx_paper_alpaca_checkpoint.json", "--checkpoint", help="dx-paper checkpoint path."
+    ),
+    seen_path: str = typer.Option(
+        "data/dx_paper_health_seen.json", "--seen-path", help="Sidecar of last-seen counters."
+    ),
+    window: int = typer.Option(
+        2, "--window", help="Consecutive cycles-but-no-orders checks before alarming."
+    ),
+    max_age_min: float = typer.Option(
+        15.0, "--max-age-min", help="Checkpoint older than this ⇒ engine stuck/dead."
+    ),
+    alert: bool = typer.Option(True, "--alert/--no-alert", help="Webhook on degenerate output."),
+) -> None:
+    """Alarm when the OCaml dx-paper engine runs cycles but places no orders.
+
+    dx-paper writes a fresh heartbeat every cycle, so the 60s dashboard check sees it
+    as healthy even while it hedges nothing (the audit found it crash-looping on failed
+    Alpaca quotes). This reads the checkpoint's cycle_count vs total_orders: cycles
+    advancing while orders stay flat (for N consecutive checks), or a stale checkpoint,
+    is the degenerate signature. Fail-open: any error is printed and it exits 0.
+    """
+    import json
+    from datetime import UTC, datetime
+    from pathlib import Path
+
+    from sibyl.monitoring.dx_paper_health import assess_dx_paper, snapshot_from_checkpoint
+
+    try:
+        cp_path = Path(checkpoint)
+        if not cp_path.is_file():
+            console.print(
+                f"dx-paper-health: no checkpoint at {cp_path}; nothing to do", markup=False
+            )
+            return
+        age_min = (datetime.now(UTC).timestamp() - cp_path.stat().st_mtime) / 60.0
+        try:
+            cp = json.loads(cp_path.read_text())
+        except Exception as exc:  # noqa: BLE001
+            console.print(f"dx-paper-health: unreadable checkpoint ({exc}); skipping", markup=False)
+            return
+        snap = snapshot_from_checkpoint(cp)
+
+        sp = Path(seen_path)
+        prior_cycle: int | None = None
+        prior_orders: int | None = None
+        prior_idle = 0
+        if sp.is_file():
+            try:
+                d = json.loads(sp.read_text())
+                if d.get("cycle_count") is not None:
+                    prior_cycle = int(d["cycle_count"])
+                if d.get("total_orders") is not None:
+                    prior_orders = int(d["total_orders"])
+                prior_idle = int(d.get("consecutive_idle", 0))
+            except Exception:  # noqa: BLE001 — corrupt sidecar ⇒ treat as bootstrap
+                prior_cycle = prior_orders = None
+                prior_idle = 0
+
+        health = assess_dx_paper(
+            snap,
+            prior_cycle=prior_cycle,
+            prior_orders=prior_orders,
+            prior_idle=prior_idle,
+            window=window,
+        )
+        stale = age_min > max_age_min and not health.bootstrap
+        if stale:
+            console.print(
+                f"dx-paper-health: STALE checkpoint ({age_min:.0f}min old) — engine not cycling",
+                markup=False,
+            )
+        console.print(f"dx-paper-health: {health.reason}", markup=False)
+
+        # Advance the baseline (counters + idle streak) — always, so the streak persists.
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "cycle_count": snap.cycle_count,
+            "total_orders": snap.total_orders,
+            "consecutive_idle": health.consecutive_idle,
+            "updated_at": datetime.now(UTC).isoformat(),
+        }
+        tmp = sp.with_suffix(sp.suffix + ".tmp")
+        tmp.write_text(json.dumps(payload, indent=2))
+        tmp.replace(sp)
+
+        if (health.degenerate or stale) and alert:
+            _post_dx_paper_alert(health, snap, stale=stale, age_min=age_min)
+    except Exception as exc:  # noqa: BLE001 — fail-open monitor; never wedge the timer
+        console.print(f"dx-paper-health: skipped ({exc})", markup=False)
+
+
+def _post_dx_paper_alert(health, snap, *, stale: bool, age_min: float) -> None:
+    """Post the dx-paper degenerate-output alert (best-effort, never raises)."""
+    try:
+        from sibyl.monitoring.webhooks import EVENT_SYSTEM, WebhookNotifier
+
+        msg = (
+            f"dx-paper checkpoint STALE ({age_min:.0f}min old) — engine not cycling"
+            if stale
+            else f"dx-paper degenerate output: {health.reason}"
+        )
+        WebhookNotifier.from_env().notify_sync(
+            EVENT_SYSTEM,
+            msg,
+            details={
+                "cycle_count": snap.cycle_count,
+                "total_orders": snap.total_orders,
+                "consecutive_idle": health.consecutive_idle,
+                "stale": stale,
+            },
+            severity="warning",
+        )
+    except Exception as exc:  # noqa: BLE001 — never let the alert path wedge the monitor
+        console.print(f"dx-paper-health: webhook notify failed ({exc})", markup=False)
+
+
 # ---------------------------------------------------------------------------
 # Config sub-app
 # ---------------------------------------------------------------------------
