@@ -221,6 +221,17 @@ class PaperMarketClient(MarketClient):
         market = self._markets.get(contract_id)
         return bool(market and market.real_dollar)
 
+    def current_mark_cents(self, contract_id: str) -> int | None:
+        """Current simulated mid (mark-to-market price) for a registered contract.
+
+        None when the contract isn't registered. Lets the LiveTrader mark every open
+        position at the client's real price — including a futures front-month the
+        price feed registered but the static contract_ids never scanned, which would
+        otherwise be skipped by the mark-to-market step.
+        """
+        market = self._markets.get(contract_id)
+        return market.mid_price_cents if market else None
+
     def set_price(self, contract_id: str, mid_price_cents: int) -> list[Fill]:
         """Update the simulated mid price and check resting orders for fills.
 

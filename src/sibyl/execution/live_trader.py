@@ -1256,7 +1256,18 @@ class LiveTrader:
         # contract_id (structlog contextvar leak fix).
         structlog.contextvars.clear_contextvars()
 
-        # Mark-to-market: update unrealized P&L from collected prices
+        # Mark-to-market: update unrealized P&L from collected prices.
+        # Mark every OPEN position at the paper client's current price — not just the
+        # contracts scanned this cycle. A futures front-month registered by the price
+        # feed but absent from the static contract_ids (e.g. VXN26 when the config pins
+        # VXM26) is never scanned, so its mark would otherwise be missing and its
+        # unrealized silently dropped ("no price for VXN26, skipping").
+        if hasattr(self._client, "current_mark_cents"):
+            for cid in self._pnl_tracker.open_position_ids:
+                if cid not in self._market_prices:
+                    mark = self._client.current_mark_cents(cid)
+                    if mark is not None:
+                        self._market_prices[cid] = mark
         if self._market_prices:
             self._pnl_tracker.update_unrealized_from_market(self._market_prices)
             equity = self._pnl_tracker.total_equity_cents
