@@ -27,6 +27,7 @@ logs/
 mlruns/
 reports/audit/
 data/dashboard_pane_schemas.json
+data/audit_warn_seen.json
 data/dashboard-audit/
 data/dashboard-inspect/
 data/grafana-audit/

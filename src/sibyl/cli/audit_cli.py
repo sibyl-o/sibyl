@@ -104,6 +104,159 @@ def audit_pipeline(
         sys.exit(1)
 
 
+@audit_app.command("notify-warns")
+def notify_warns(
+    report: Path | None = typer.Option(
+        None,
+        "--report",
+        help="Audit JSON report to read (default: newest reports/audit/*.json). The "
+        "weekly routine passes $REPORT so this reads the exact run it just produced.",
+    ),
+    alert: bool = typer.Option(
+        True,
+        "--alert/--no-alert",
+        help="Post the new-WARN summary to the webhook channel. --no-alert = dry-run.",
+    ),
+    seen_path: Path | None = typer.Option(
+        None,
+        "--seen-path",
+        help="Sidecar of last-seen WARN signatures "
+        "(default: $SIBYL_AUDIT_WARN_SEEN or data/audit_warn_seen.json).",
+    ),
+    cap: int = typer.Option(10, "--cap", help="Max findings listed in the alert body."),
+) -> None:
+    """Alert on NEW pipeline-audit WARN findings (delta vs the last run).
+
+    The audit's WARN findings already land in the lessons store, but nothing pings the
+    operator — only ``block_deploy`` does. This posts the *new* WARNs (those absent from
+    the last run's baseline) to the Slack ops channel via the canonical
+    ``WebhookNotifier.from_env()`` path, then advances the baseline. Fail-open: any error
+    is printed and the command still exits 0 so it can never wedge the weekly routine.
+    """
+    from sibyl.auditing import warn_delta
+
+    try:
+        project_root = _project_root()
+        rep_path = report if report is not None else warn_delta.latest_report_path(project_root)
+        if rep_path is None:
+            console.print("audit notify-warns: no audit report found; nothing to do", markup=False)
+            return
+        rep = warn_delta.load_report(rep_path)
+        if rep is None:
+            console.print(
+                f"audit notify-warns: could not read report {rep_path}; skipping", markup=False
+            )
+            return
+
+        current = warn_delta.warn_signatures(rep)
+        sp = warn_delta.seen_path(project_root, seen_path)
+        prior = warn_delta.load_seen(sp)
+        bootstrap = prior is None
+        if bootstrap and sp.is_file():
+            # File present but unparseable — distinguish from a clean first run so a
+            # corrupted baseline that silently re-bootstraps leaves a greppable trace.
+            console.print(
+                f"audit notify-warns: baseline {sp} unreadable — re-bootstrapping (no alert)",
+                markup=False,
+            )
+        # On bootstrap there is no baseline to diff against, so nothing is "new".
+        new = set() if bootstrap else warn_delta.compute_new(current, prior or set())
+
+        if not alert:
+            # Dry-run: READ-ONLY. Report what would alert; never touch the baseline
+            # (a preview that suppresses real WARNs is not a dry-run).
+            console.print(
+                f"audit notify-warns: dry-run — would alert {len(new)} new WARN "
+                "(baseline untouched)",
+                markup=False,
+            )
+            if new:
+                console.print(warn_delta.format_warn_message(rep, new, cap=cap), markup=False)
+            return
+
+        if bootstrap:
+            warn_delta.save_seen(sp, current)
+            console.print(
+                f"audit notify-warns: bootstrap — baseline written with {len(current)} "
+                "WARN sig(s), no alert",
+                markup=False,
+            )
+            return
+
+        if not new:
+            # Advance the baseline (drops resolved WARNs); nothing to deliver.
+            warn_delta.save_seen(sp, current)
+            console.print(
+                f"audit notify-warns: 0 new WARN (current={len(current)}, "
+                f"prior={len(prior or set())})",
+                markup=False,
+            )
+            return
+
+        msg = warn_delta.format_warn_message(rep, new, cap=cap)
+        console.print(f"audit notify-warns: {len(new)} NEW WARN", markup=False)
+        console.print(msg, markup=False)
+        delivered = _post_warn_alert(
+            msg, new=new, current=current, report_path=rep_path, report=rep
+        )
+        if delivered:
+            warn_delta.save_seen(sp, current)  # confirmed delivered → mark seen
+        else:
+            # Delivery failed or no channel configured: RETAIN the undelivered new
+            # WARNs (advance only the standing/resolved set) so they re-alert next run
+            # rather than being silently marked seen and lost forever.
+            warn_delta.save_seen(sp, current - new)
+            console.print(
+                f"audit notify-warns: {len(new)} new WARN NOT delivered — retained for retry",
+                markup=False,
+            )
+    except Exception as exc:  # noqa: BLE001 — fail-open monitor; never wedge the routine
+        console.print(f"audit notify-warns: skipped ({exc})", markup=False)
+
+
+def _post_warn_alert(
+    msg: str, *, new: set[str], current: set[str], report_path: Path, report: dict
+) -> bool:
+    """Post the new-WARN summary to the webhook channel.
+
+    Returns True ONLY if the alert was actually delivered to a configured channel. A
+    dark no-op (no SLACK_WEBHOOK_URL/SIBYL_WEBHOOK_URLS) or a failed/raised POST returns
+    False, so the caller retains the undelivered WARNs for retry instead of marking
+    them seen — the whole point of this monitor is that WARNs don't vanish silently.
+    Never raises.
+    """
+    try:
+        from sibyl.monitoring.webhooks import EVENT_SYSTEM, WebhookNotifier
+
+        notifier = WebhookNotifier.from_env()
+        if not notifier.config.urls:
+            console.print(
+                "audit notify-warns: NO WEBHOOK CONFIGURED "
+                f"(set SLACK_WEBHOOK_URL or SIBYL_WEBHOOK_URLS) — {len(new)} new WARN "
+                "not delivered",
+                markup=False,
+            )
+            return False
+        # Sync CLI context → notify_sync runs the POST synchronously, so its bool
+        # reflects real delivery (True=delivered, False=all sends failed).
+        return bool(
+            notifier.notify_sync(
+                EVENT_SYSTEM,
+                msg,
+                details={
+                    "n_new": len(new),
+                    "n_warn_total": len(current),
+                    "report_path": str(report_path),
+                    "git_sha": report.get("git_sha", ""),
+                },
+                severity="warning",
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 — never let the alert path wedge the monitor
+        console.print(f"audit notify-warns: webhook notify failed ({exc})", markup=False)
+        return False
+
+
 def _render_table(runner: AuditRunner, json_path: Path, persistence_result) -> None:
     """Pretty-print the findings as a rich Table."""
     sev_color = {"block_deploy": "red", "warn": "yellow", "info": "dim"}

@@ -63,8 +63,16 @@ LESSON_DOMAIN="meta"
 LESSON_LINKS_JSON=$(jq -nc --arg report "$REPORT" '{report_path: $report}')
 emit_lesson_routine_outcome
 
-# Only spam Telegram on block_deploy. Warn-level findings show up in the
-# weekly Synthesis page + dashboard; no urgent ping needed.
+# Route NEW warn-level findings (those absent from the last run's baseline) to the
+# Slack ops channel via `sibyl audit notify-warns`. The full warn set still lands in
+# the lessons store + Synthesis page + dashboard; this adds a proactive ping for
+# regressions that previously went unnoticed until someone went looking. Fail-open
+# (`|| true`) — a channel hiccup must never fail the routine. --report pins it to the
+# exact run parsed above (no `ls -t` stale-report race).
+.venv/bin/sibyl audit notify-warns --report "$REPORT" 2>&1 | tee -a "$LOG" || true
+
+# Only HARD-gate (Telegram + exit 1) on block_deploy. Warn-level findings are delivered
+# by notify-warns above; they never block.
 if [ "$BLOCK_DEPLOY" -gt 0 ]; then
     BODY=".venv/bin/python -c \"
 import json
