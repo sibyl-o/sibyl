@@ -40,6 +40,9 @@ def test_dormant_fires_webhook():
         result = _invoke(["--window", "2", "--min-conviction", "0.3"])
     assert result.exit_code == 0
     assert "dormancy=DORMANT" in result.output
+    # The per-run detail must survive to the console (rich must NOT eat the
+    # "runs=[r85:…]" brackets as markup) — the journal line is the operator's signal.
+    assert "r85:" in result.output and "r84:" in result.output
     notifier.notify_sync.assert_called_once()
     assert notifier.notify_sync.call_args.args[0] == "festina_dormant"
 
