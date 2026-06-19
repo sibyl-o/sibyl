@@ -163,11 +163,18 @@ class ResearchQueue:
         kinds: Iterable[str] | None = None,
         *,
         worker_id: str | None = None,
+        payload_domain: str | None = None,
     ) -> Ticket | None:
         """Atomically claim the highest-priority queued ticket of given kinds.
 
         Uses ``FOR UPDATE SKIP LOCKED`` so concurrent workers never
         collide. Returns ``None`` if no queued tickets match.
+
+        ``payload_domain`` scopes the claim to tickets whose ``payload->>'domain'``
+        matches (legacy tickets with no ``domain`` field stay claimable by anyone).
+        Per-domain runners pass this so a runner never claims another domain's ticket
+        and burns a retry on it — the leak that dead-lettered equities TOURNAMENT_RUN
+        tickets at ``retry_count`` cap when 7 runners shared one unfiltered pool.
         """
         worker_id = worker_id or _default_worker_id()
         kind_filter = list(kinds) if kinds is not None else sorted(VALID_KINDS)
@@ -193,11 +200,15 @@ class ResearchQueue:
             cur.execute(
                 f"""
                 SELECT {_COLUMNS} FROM research_queue
-                WHERE status = 'queued' AND kind = ANY(%s)
+                WHERE status = 'queued' AND kind = ANY(%(kinds)s)
+                  AND (
+                    %(domain)s IS NULL
+                    OR COALESCE(payload->>'domain', '') IN ('', %(domain)s)
+                  )
                 ORDER BY priority DESC, created_at ASC
                 LIMIT 1 FOR UPDATE SKIP LOCKED
                 """,
-                (kind_filter,),
+                {"kinds": kind_filter, "domain": payload_domain},
             )
             row = cur.fetchone()
             if row is None:

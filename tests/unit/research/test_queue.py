@@ -216,6 +216,30 @@ class TestClaimNext:
         assert t is not None
         assert t.claimed_by  # populated with hostname:pid:user
 
+    def test_payload_domain_scopes_the_claim(self, fake_db) -> None:
+        """Per-domain runners only claim their own tickets (the wrong-domain leak fix)."""
+        mock_db, mock_cursor = fake_db
+        mock_cursor.fetchone.return_value = _ticket_row()
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            q = ResearchQueue()
+            q._last_reclaim_monotonic = time.monotonic()  # suppress opportunistic reclaim
+            q.claim_next(kinds=["TOURNAMENT_RUN"], payload_domain="equities")
+        sql, params = mock_cursor.execute.call_args_list[0][0]
+        assert "payload->>'domain'" in sql  # SELECT carries the domain predicate
+        assert params["domain"] == "equities"
+        assert params["kinds"] == ["TOURNAMENT_RUN"]
+
+    def test_no_payload_domain_passes_null_filter(self, fake_db) -> None:
+        """Omitting payload_domain → NULL → unfiltered (back-compat for non-domain runners)."""
+        mock_db, mock_cursor = fake_db
+        mock_cursor.fetchone.return_value = _ticket_row()
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            q = ResearchQueue()
+            q._last_reclaim_monotonic = time.monotonic()
+            q.claim_next(kinds=["AUDIT"])
+        _sql, params = mock_cursor.execute.call_args_list[0][0]
+        assert params["domain"] is None
+
 
 # ---------- complete / fail / cancel ---------------------------------
 
