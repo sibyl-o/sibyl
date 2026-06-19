@@ -1,0 +1,12 @@
+[Unit]
+Description=Sibyl dx-paper degenerate-output alert timer (hourly during market hours)
+
+[Timer]
+# Hourly — dx-paper cycles ~once/minute, so an hourly delta over the checkpoint
+# catches an engine that's stopped hedging within ~1-2 hours.
+OnCalendar=*-*-* *:07:00 America/Chicago
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target
