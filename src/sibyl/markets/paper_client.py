@@ -210,6 +210,17 @@ class PaperMarketClient(MarketClient):
             " real_dollar" if real_dollar else "",
         )
 
+    def is_real_dollar(self, contract_id: str) -> bool:
+        """True if ``contract_id`` is registered under the real-dollar price model.
+
+        Lets a price feed decide register-vs-update off the client's actual state
+        rather than an out-of-band cache — so a contract re-registered as binary
+        (e.g. a 50¢ refresh seed) is re-registered real_dollar instead of having its
+        real price silently clamped to 99¢ by ``set_price``.
+        """
+        market = self._markets.get(contract_id)
+        return bool(market and market.real_dollar)
+
     def set_price(self, contract_id: str, mid_price_cents: int) -> list[Fill]:
         """Update the simulated mid price and check resting orders for fills.
 
