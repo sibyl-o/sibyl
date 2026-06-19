@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Earnings calendar service — fetches upcoming earnings dates to IPC for OCaml.
 
-Queries Alpaca's corporate actions calendar for earnings announcements,
-writes to /tmp/sibyl-dx/earnings_calendar.json for the earnings_straddle
-strategy to time entries.
+Queries FMP's earnings calendar (the `stable` API; the legacy
+`/api/v3/earning_calendar` endpoint now returns 403) and writes
+/tmp/sibyl-dx/earnings_calendar.json. Consumed by the earnings-aware overlays
+(covered_call / csp event-risk gating, ADR-018 P1) and — only behind
+SIBYL_ADR002_OVERRIDE — the retired standalone earnings_straddle. Fail-closed:
+any fetch failure writes an empty calendar so every downstream strategy no-ops
+rather than trading on stale/absent earnings data.
 
 Usage:
     uv run python scripts/earnings_calendar_service.py --once
@@ -74,12 +78,23 @@ async def fetch_earnings(tickers: list[str]) -> list[dict[str, Any]]:
 
     async with httpx.AsyncClient(timeout=15.0) as client:
         try:
+            # FMP migrated the earnings calendar to the `stable` API; the old
+            # /api/v3/earning_calendar 403s on the current key/tier. `stable`
+            # returns a JSON array of {symbol, date, epsEstimated, ...} (no
+            # bmo/amc `time` field — default it below; the overlays key on the
+            # DATE, not the session).
             resp = await client.get(
-                "https://financialmodelingprep.com/api/v3/earning_calendar",
+                "https://financialmodelingprep.com/stable/earnings-calendar",
                 params={"from": today, "to": future, "apikey": api_key},
             )
             resp.raise_for_status()
             data = resp.json()
+
+            # Fail-closed on an error/empty/non-array body (FMP returns a dict
+            # like {"Error Message": ...} on auth/tier failure).
+            if not isinstance(data, list):
+                logger.warning("FMP earnings: unexpected body %s — empty calendar", type(data).__name__)
+                return []
 
             # Filter to our tickers
             ticker_set = set(t.upper() for t in tickers)
@@ -91,7 +106,7 @@ async def fetch_earnings(tickers: list[str]) -> list[dict[str, Any]]:
                         {
                             "ticker": symbol,
                             "date": entry.get("date", ""),
-                            "time": entry.get("time", "bmo"),  # bmo=pre-open, amc=post-close
+                            "time": entry.get("time", "bmo"),  # stable omits it → default pre-open
                             "eps_estimate": entry.get("epsEstimated"),
                             "revenue_estimate": entry.get("revenueEstimated"),
                         }

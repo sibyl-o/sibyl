@@ -94,9 +94,17 @@ let target_expiry_date ~dte_days =
   (Date.to_string d, d)
 
 (** Evaluate a candidate for covered call writing. *)
-let evaluate_candidate (config : config) (c : candidate) : Strategy_intf.signal option =
+let evaluate_candidate ?(earnings_within_tenor = false) (config : config) (c : candidate)
+    : Strategy_intf.signal option =
+  (* Gate (ADR-018 P1): never write a call across an earnings date inside the
+     option's tenor — assignment-into-a-gap risk. This is the documented
+     "Block: earnings within DTE window" (see the module header) that was never
+     actually implemented; it directly serves the covered_call
+     assignment_rate<25% soak gate. Fail-open at the caller: only a CONFIRMED
+     earnings date inside the tenor sets this true. *)
+  if earnings_within_tenor then None
   (* Gate: IV rank must be above minimum *)
-  if Float.(c.iv_rank < config.iv_rank_min) then None
+  else if Float.(c.iv_rank < config.iv_rank_min) then None
   (* Gate: only overlay on low conviction positions *)
   else if Float.(c.conviction > config.conviction_max) then None
   (* Gate: need at least 100 shares for 1 contract *)
@@ -174,6 +182,25 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
       tbl
     in
 
+    (* ADR-018 P1: earnings calendar for the across-earnings block. A name with
+       a confirmed earnings date inside the call's tenor is suppressed below.
+       Fail-open: a missing/empty calendar (Bridge returns None / no entry)
+       blocks nothing — only a CONFIRMED future date suppresses, so a dead feed
+       degrades to today's behavior rather than freezing the book. *)
+    let today = Date.today ~zone:Time_float.Zone.utc in
+    let earnings_days : (string, int) Hashtbl.t =
+      let tbl = Hashtbl.create (module String) ~size:32 in
+      (match Sibyl_ipc.Bridge.read_earnings_calendar bridge with
+       | Ok (Some cal) ->
+         List.iter cal.earnings ~f:(fun e ->
+           try
+             let days = Date.diff (Date.of_string e.date) today in
+             if days >= 0 then Hashtbl.set tbl ~key:e.ticker ~data:days
+           with _ -> ())
+       | _ -> ());
+      tbl
+    in
+
     (* Check position count *)
     let n_active = Hashtbl.length active_ccs in
     if n_active >= config.max_positions then []
@@ -207,7 +234,13 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
       let new_signals =
         List.filter_map candidates ~f:(fun c ->
           if Hashtbl.mem active_ccs c.ticker then None
-          else evaluate_candidate config c
+          else
+            let earnings_within_tenor =
+              match Hashtbl.find earnings_days c.ticker with
+              | Some d -> d <= config.target_dte_days
+              | None -> false
+            in
+            evaluate_candidate ~earnings_within_tenor config c
         )
       in
 

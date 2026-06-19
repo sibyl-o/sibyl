@@ -56,6 +56,35 @@ let test_longer_tau_higher_strike () =
   let s2 = Sibyl_trading.Covered_call.optimal_strike long in
   Alcotest.(check bool) "longer tau → higher strike" true Float.(s2 > s1)
 
+(* ── Earnings block (ADR-018 P1) ────────── *)
+
+(* A candidate that clears every existing gate (high IV rank, low conviction,
+   100 shares, valid spot/vol) so the only variable under test is the new
+   across-earnings suppression. *)
+let passing_candidate =
+  Sibyl_trading.Covered_call_strategy.
+    { ticker = "AAPL"
+    ; shares_held = 100
+    ; conviction = 0.20
+    ; iv_rank = 50.0
+    ; spot_price = 100.0
+    ; implied_vol = 0.30
+    }
+
+let test_earnings_block_suppresses () =
+  let cfg = Sibyl_trading.Covered_call_strategy.default_config in
+  (* No earnings in the tenor → the call is written. *)
+  let allowed =
+    Sibyl_trading.Covered_call_strategy.evaluate_candidate cfg passing_candidate
+  in
+  Alcotest.(check bool) "writes a call with no earnings in tenor" true (Option.is_some allowed);
+  (* Earnings inside the option's tenor → suppressed (assignment-gap risk). *)
+  let blocked =
+    Sibyl_trading.Covered_call_strategy.evaluate_candidate
+      ~earnings_within_tenor:true cfg passing_candidate
+  in
+  Alcotest.(check bool) "suppressed across an earnings date" true (Option.is_none blocked)
+
 (* ── Runner ─────────────────────────── *)
 
 let () =
@@ -71,5 +100,8 @@ let () =
       , [ Alcotest.test_case "positive" `Quick test_premium_positive
         ; Alcotest.test_case "breakeven" `Quick test_breakeven_below_spot
         ; Alcotest.test_case "max_profit" `Quick test_max_profit_positive
+        ] )
+    ; ( "earnings_gate"
+      , [ Alcotest.test_case "blocks_across_earnings" `Quick test_earnings_block_suppresses
         ] )
     ]
