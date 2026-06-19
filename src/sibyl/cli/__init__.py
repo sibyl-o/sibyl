@@ -1375,6 +1375,76 @@ def check(
     check_impl(config, dry_run)
 
 
+@monitor_app.command("var-backtest")
+def var_backtest(
+    returns_file: str | None = typer.Option(
+        None,
+        "--returns-file",
+        help="Daily return fractions, one per line (e.g. -0.012). The unambiguous "
+        "input; overrides --from-pnl-history.",
+    ),
+    from_pnl_history: bool = typer.Option(
+        False,
+        "--from-pnl-history",
+        help="Source daily returns from the recorded NAV curve (portfolio_nav_history), "
+        "resampled to the last NAV per calendar day.",
+    ),
+    confidence: float = typer.Option(0.95, "--confidence", min=0.5, max=0.999),
+    window: int = typer.Option(60, "--window", min=2, help="Trailing window per forecast."),
+    lookback_days: int = typer.Option(365, "--lookback-days", help="NAV span (days)."),
+    min_forecasts: int = typer.Option(30, "--min-forecasts", help="Floor → INSUFFICIENT_DATA."),
+) -> None:
+    """Backtest the risk ladder's VaR/CVaR forecasts vs realized returns.
+
+    Rolls a historical-simulation VaR/ES forecast (the production percentile method)
+    and scores it with Kupiec coverage + Christoffersen independence + an ES backtest.
+    Surfaces whether the tail-risk gate's predictions actually hold up.
+    """
+    from sibyl.risk.var_backtest import backtest_var
+
+    returns: list[float] = []
+    if returns_file:
+        from pathlib import Path
+
+        try:
+            returns = [float(tok) for tok in Path(returns_file).read_text().split() if tok.strip()]
+        except (OSError, ValueError) as exc:
+            console.print(f"[red]could not read returns from {returns_file}: {exc}[/]")
+            raise typer.Exit(code=2) from exc
+    elif from_pnl_history:
+        from sibyl.monitoring.risk_analytics import PortfolioRiskAnalyzer
+        from sibyl.positions import nav
+
+        snaps = nav.history(window_h=lookback_days * 24, limit=1_000_000)
+        by_day: dict[str, int] = {}
+        for s in snaps:  # oldest-first → last write per calendar day wins
+            ts = s.get("ts")
+            if ts:
+                by_day[ts[:10]] = int(s["nav_cents"])
+        equity: list[int | float] = [by_day[d] for d in sorted(by_day)]
+        returns = PortfolioRiskAnalyzer.equity_to_returns(equity)
+    else:
+        console.print("[red]provide --returns-file or --from-pnl-history[/]")
+        raise typer.Exit(code=2)
+
+    if len(returns) <= window:
+        console.print(
+            f"[yellow]only {len(returns)} daily returns (need > window={window}) — "
+            f"cannot backtest yet[/]"
+        )
+        raise typer.Exit(code=1)
+
+    rep = backtest_var(returns, confidence=confidence, window=window, min_forecasts=min_forecasts)
+    console.print(rep.summary_line())
+    color = {"OK": "green", "MISCALIBRATED": "red", "INSUFFICIENT_DATA": "yellow"}[rep.verdict]
+    console.print(
+        f"[{color}]{rep.verdict}[/] — {rep.n_breaches} breaches in {rep.n_obs} "
+        f"(expected {rep.expected_breaches:.1f}); Kupiec p={rep.kupiec_p:.3f}, "
+        f"independence p={rep.christoffersen_p:.3f}, ES ratio="
+        f"{'n/a' if rep.es_ratio is None else f'{rep.es_ratio:.2f}'}"
+    )
+
+
 @monitor_app.command()
 def status(
     config: str | None = typer.Option(None, help="Path to config file"),
