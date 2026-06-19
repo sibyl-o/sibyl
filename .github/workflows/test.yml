@@ -241,6 +241,14 @@ jobs:
 
       - name: Validate configs
         run: uv run sibyl config validate --strict
+      - name: uv.lock ↔ pyproject consistency
+        # A pyproject dep edit without `uv lock` leaves the lock stale. CI
+        # builds the venv with bare `uv sync` (re-resolves), so green tests
+        # mask the drift — and `deploy/post-receive` runs `uv sync --frozen`,
+        # silently keeping the OLD version. Fail the PR on any drift so the
+        # lock and manifest always land on main together. (dependabot uses the
+        # lock-aware `uv` ecosystem, so its own PRs stay green here.)
+        run: uv lock --check
       - name: Check deploy.conf ↔ pyproject prod extras
         run: bash scripts/check-deploy-extras.sh
       - name: pip-audit (known-CVE gate)
