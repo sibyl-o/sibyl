@@ -1476,6 +1476,46 @@ def history(
     history_impl(config, last)
 
 
+@monitor_app.command("webhook-selftest")
+def webhook_selftest(
+    send: bool = typer.Option(
+        False, "--send", help="Also POST a test INFO event to the resolved webhook(s)."
+    ),
+) -> None:
+    """Verify the from_env() webhook alert channel resolves to >=1 URL (else exit 1).
+
+    ``WebhookNotifier.from_env()`` silently returns success when it resolves to zero
+    URLs, so a misnamed/absent env var disables every monitor's alarm without a trace
+    (the 2026-06-19 SIBYL_WEBHOOK_URLS-vs-SLACK_WEBHOOK_URL split-brain that muted the
+    festina dormancy alert, the IBKR RED page, reconcile escalation, and sec-scout).
+    This makes a dead channel loud and exits non-zero so a deploy-verify or timer can
+    catch it.
+    """
+    from sibyl.monitoring.webhooks import EVENT_SYSTEM, WebhookNotifier
+
+    notifier = WebhookNotifier.from_env()
+    n_urls = len(notifier.config.urls)
+    if n_urls == 0:
+        console.print(
+            "[red]webhook-selftest: FAIL[/] — from_env() resolved ZERO webhook URLs; "
+            "every from_env() alert is silently no-op'ing. "
+            "Set SIBYL_WEBHOOK_URLS or SLACK_WEBHOOK_URL."
+        )
+        raise typer.Exit(code=1)
+    console.print(
+        f"[green]webhook-selftest: OK[/] — {n_urls} URL(s) resolved, "
+        f"enabled={notifier.config.enabled}"
+    )
+    if send:
+        ok = notifier.notify_sync(
+            EVENT_SYSTEM,
+            "Sibyl webhook self-test ping — alert channel is live.",
+            details={"source": "sibyl monitor webhook-selftest"},
+            severity="info",
+        )
+        console.print(f"test ping sent (delivered={ok})")
+
+
 # ---------------------------------------------------------------------------
 # Config sub-app
 # ---------------------------------------------------------------------------

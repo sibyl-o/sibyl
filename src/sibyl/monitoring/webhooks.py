@@ -298,12 +298,24 @@ class WebhookNotifier:
 
         Reads:
         - ``SIBYL_WEBHOOK_URLS``: comma-separated webhook URLs
+        - ``SLACK_WEBHOOK_URL``: single-URL fallback when the plural var is unset
         - ``SIBYL_WEBHOOK_ENABLED``: "0" or "false" to disable
         - ``SIBYL_WEBHOOK_TIMEOUT``: timeout in seconds (default 5)
         - ``SIBYL_WEBHOOK_LARGE_TRADE_CENTS``: threshold (default 500)
         """
         urls_raw = os.environ.get("SIBYL_WEBHOOK_URLS", "")
         urls = [u.strip() for u in urls_raw.split(",") if u.strip()]
+        # Fall back to the single-URL SLACK_WEBHOOK_URL when the plural list is unset.
+        # Several direct callers (recommendations.py, strategy_kill_switch.py,
+        # alpaca_fill_reconciler.py) already read SLACK_WEBHOOK_URL, so every from_env()
+        # caller (festina dormancy-alert, ibkr_connectivity RED, memory_pressure,
+        # positions_reconcile escalation, sec_scout, service_watchdog…) silently
+        # no-op'd on any host that set only SLACK_WEBHOOK_URL — a split-brain where
+        # some alerts paged and most did not. This closes it.
+        if not urls:
+            slack_url = os.environ.get("SLACK_WEBHOOK_URL", "").strip()
+            if slack_url:
+                urls = [slack_url]
 
         enabled_raw = os.environ.get("SIBYL_WEBHOOK_ENABLED", "1").lower()
         enabled = enabled_raw not in ("0", "false", "no", "off")
