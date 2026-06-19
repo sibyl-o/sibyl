@@ -514,7 +514,10 @@ def dormancy_check(
         console.print(f"[yellow]dormancy-check: skipped ({exc})[/]")
         return
 
-    console.print(verdict.summary_line())
+    # markup=False: the summary's "runs=[r87:…]" contains square brackets that rich
+    # would otherwise parse as style markup and silently strip (mangling the one line
+    # an operator reads from the journal to see why it did/didn't alarm).
+    console.print(verdict.summary_line(), markup=False)
     if not verdict.is_dormant:
         return
 
