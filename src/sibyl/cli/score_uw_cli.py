@@ -42,15 +42,25 @@ console = Console()
 
 # ── Primary-signal picks per source ─────────────────────────────────────────
 # Each returns a single scalar from the compute_signals() dict. Positive =
-# bullish, negative = bearish, zero = neutral. FileBackedSource min-max
+# bullish, negative = bearish, zero = neutral. FileBackedSource percentile-rank
 # normalizes across the universe afterward.
 
 
-def _insider_primary(signals: dict[str, float]) -> float:
-    """Net insider dollar flow = buy_value - sell_value."""
-    buy = signals.get("uw_insider_buy_value", 0.0) or 0.0
-    sell = signals.get("uw_insider_sell_value", 0.0) or 0.0
-    return float(buy) - float(sell)
+def _insider_flow_primary(signals: dict[str, float]) -> float:
+    """Net insider dollar flow from the per-ticker ticker-flow endpoint.
+
+    Sources the `UWInsiderTickerFlowFetcher` (GET /insider/{ticker}/ticker-flow),
+    which returns genuinely per-ticker buy/sell premium — unlike the legacy
+    /insider/transactions call, whose ticker filter the API ignores (it returns
+    one market-wide aggregate for every ticker, which collapsed this source to a
+    dead constant). `premium` is signed in the API (buys positive, sells
+    negative), so net flow = buy_total + sell_total. Positive = net buying.
+    """
+    buy = signals.get("uw_insiderflow_buy_premium_total", 0.0)
+    sell = signals.get("uw_insiderflow_sell_premium_total", 0.0)
+    buy = 0.0 if (buy is None or buy != buy) else float(buy)  # NaN → 0
+    sell = 0.0 if (sell is None or sell != sell) else float(sell)
+    return buy + sell
 
 
 def _dark_pool_primary(signals: dict[str, float]) -> float:
@@ -221,11 +231,13 @@ def _score_uw_impl(
             # widest callable shape that satisfies the call site below.
             compute_fn: Callable[..., dict[str, float]]
             if source == "insider":
-                from sibyl.domains.equities.data.uw_insider_fetcher import UWInsiderFetcher
+                from sibyl.domains.equities.data.uw_insider_ticker_flow_fetcher import (
+                    UWInsiderTickerFlowFetcher,
+                )
 
-                fetcher_cls: type = UWInsiderFetcher
-                compute_fn = UWInsiderFetcher.compute_signals
-                primary_fn = _insider_primary
+                fetcher_cls: type = UWInsiderTickerFlowFetcher
+                compute_fn = UWInsiderTickerFlowFetcher.compute_signals
+                primary_fn = _insider_flow_primary
             elif source == "dark_pool":
                 from sibyl.domains.equities.data.dark_pool_fetcher import DarkPoolFetcher
 

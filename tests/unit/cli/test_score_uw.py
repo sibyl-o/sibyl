@@ -16,7 +16,7 @@ from typer.testing import CliRunner
 from sibyl.cli import app as root_app
 from sibyl.cli.score_uw_cli import (
     _dark_pool_primary,
-    _insider_primary,
+    _insider_flow_primary,
     _options_flow_primary,
     _stub_scores,
 )
@@ -30,16 +30,39 @@ def _universe(tmp_path: Path, tickers: list[str]) -> Path:
 
 class TestPrimarySignalMath:
     def test_insider_net_flow(self):
-        assert _insider_primary({"uw_insider_buy_value": 1000, "uw_insider_sell_value": 300}) == 700
-        assert _insider_primary({"uw_insider_buy_value": 100, "uw_insider_sell_value": 500}) == -400
+        # ticker-flow premium is signed (buys +, sells -), so net = buy + sell.
+        assert (
+            _insider_flow_primary(
+                {
+                    "uw_insiderflow_buy_premium_total": 1000,
+                    "uw_insiderflow_sell_premium_total": -300,
+                }
+            )
+            == 700
+        )
+        assert (
+            _insider_flow_primary(
+                {
+                    "uw_insiderflow_buy_premium_total": 100,
+                    "uw_insiderflow_sell_premium_total": -500,
+                }
+            )
+            == -400
+        )
 
     def test_insider_missing_keys_zero(self):
-        assert _insider_primary({}) == 0.0
+        assert _insider_flow_primary({}) == 0.0
 
-    def test_insider_none_values_treated_as_zero(self):
-        # Real fetcher can return None for missing data.
+    def test_insider_nan_values_treated_as_zero(self):
+        # compute_signals can emit NaN totals when a side has no rows.
         assert (
-            _insider_primary({"uw_insider_buy_value": None, "uw_insider_sell_value": 300}) == -300
+            _insider_flow_primary(
+                {
+                    "uw_insiderflow_buy_premium_total": float("nan"),
+                    "uw_insiderflow_sell_premium_total": -300,
+                }
+            )
+            == -300
         )
 
     def test_dark_pool_centered_on_half(self):
@@ -181,22 +204,23 @@ class TestLiveMode:
         universe = _universe(tmp_path, ["AAPL", "MSFT"])
         out = tmp_path / "insider.json"
 
-        # Mock UWInsiderFetcher: fetch returns per-ticker transactions,
-        # compute_signals returns a dict — we patch both on the class.
+        # Mock UWInsiderTickerFlowFetcher: fetch returns per-ticker flow rows,
+        # compute_signals returns the ticker-flow signal dict. Sell premium is
+        # signed negative (API convention), so net = buy + sell.
         fake_fetcher = AsyncMock()
         fake_fetcher.fetch = AsyncMock(
             side_effect=lambda t: [{"ticker": t, "amount": 1_000_000 if t == "AAPL" else 500_000}]
         )
         fake_fetcher_cls = type(
-            "FakeInsiderFetcher",
+            "FakeInsiderFlowFetcher",
             (),
             {
                 "__init__": lambda self: None,
                 "fetch": fake_fetcher.fetch,
                 "compute_signals": staticmethod(
                     lambda data: {
-                        "uw_insider_buy_value": data[0]["amount"],
-                        "uw_insider_sell_value": 200_000,
+                        "uw_insiderflow_buy_premium_total": data[0]["amount"],
+                        "uw_insiderflow_sell_premium_total": -200_000,
                     }
                 ),
             },
@@ -204,7 +228,7 @@ class TestLiveMode:
 
         runner = CliRunner()
         with patch(
-            "sibyl.domains.equities.data.uw_insider_fetcher.UWInsiderFetcher",
+            "sibyl.domains.equities.data.uw_insider_ticker_flow_fetcher.UWInsiderTickerFlowFetcher",
             fake_fetcher_cls,
         ):
             result = runner.invoke(
@@ -238,22 +262,25 @@ class TestLiveMode:
         # bind `self` (we want a bare function lookup from the instance).
         fetch_mock = AsyncMock(side_effect=_fetch)
         fake_cls = type(
-            "FakeInsiderFetcher",
+            "FakeInsiderFlowFetcher",
             (),
             {
                 "__init__": lambda self: None,
                 "fetch": fetch_mock,
                 "compute_signals": staticmethod(
                     lambda d: {
-                        "uw_insider_buy_value": d[0]["amount"],
-                        "uw_insider_sell_value": 0,
+                        "uw_insiderflow_buy_premium_total": d[0]["amount"],
+                        "uw_insiderflow_sell_premium_total": 0,
                     }
                 ),
             },
         )
 
         runner = CliRunner()
-        with patch("sibyl.domains.equities.data.uw_insider_fetcher.UWInsiderFetcher", fake_cls):
+        with patch(
+            "sibyl.domains.equities.data.uw_insider_ticker_flow_fetcher.UWInsiderTickerFlowFetcher",
+            fake_cls,
+        ):
             result = runner.invoke(
                 root_app,
                 [
