@@ -255,11 +255,18 @@ def run(
         ticket = queue.claim_next(
             kinds=["TOURNAMENT_RUN"],
             worker_id=f"auto:tournament_round:{domain}",
+            # Scope the claim to this domain so a runner never claims another
+            # domain's ticket and burns a retry on it (the wrong_domain_runner
+            # leak that dead-lettered equities tickets at the retry cap). Legacy
+            # tickets without a domain stay claimable and fall through to the
+            # defensive branch below.
+            payload_domain=domain,
         )
         if ticket is None:
             break
-        # Defensive: a TOURNAMENT_RUN for another domain should be
-        # released so that domain's runner picks it up.
+        # Defensive: with payload_domain scoping this should be unreachable for
+        # domained tickets, but a legacy domainless ticket whose payload still
+        # names a foreign domain is released so that domain's runner picks it up.
         ticket_domain = str((ticket.payload or {}).get("domain") or "")
         if ticket_domain and ticket_domain != domain:
             try:
