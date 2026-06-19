@@ -5,8 +5,11 @@ from __future__ import annotations
 import math
 
 from sibyl.trading.festina.dormancy import (
+    RunCandidacy,
     assess_dormancy,
     candidates_clearing_gate,
+    execution_gap,
+    run_ids_with_orders,
 )
 
 
@@ -114,3 +117,38 @@ def test_summary_line_shape():
     line = assess_dormancy(runs, min_conviction=0.3, window=2).summary_line()
     assert line.startswith("dormancy=DORMANT window=2 min_conviction=0.3 runs=[")
     assert "r85:0cand" in line and "r84:0cand" in line
+
+
+# ── run_ids_with_orders + execution_gap ──────────────────────────────
+
+
+def test_run_ids_with_orders_parses_skips_malformed_and_minus1():
+    lines = [
+        '{"run_id": 86, "ticker": "AAPL", "side": "BUY"}',
+        '{"run_id": 86, "ticker": "MSFT"}',  # dup run_id, fine
+        '{"run_id": -1, "ticker": "X"}',  # manual cleanup → skipped
+        "not json",  # malformed → skipped
+        "",  # blank → skipped
+        '{"ticker": "no_run_id"}',  # missing run_id → skipped
+    ]
+    assert run_ids_with_orders(lines) == {86}
+
+
+def test_execution_gap_true_when_nonempty_target_no_orders():
+    runs = [RunCandidacy(86, 5, 0.4), RunCandidacy(85, 3, 0.35)]  # both non-empty
+    assert execution_gap(runs, placed_run_ids=set()) is True  # nothing placed
+
+
+def test_execution_gap_false_when_orders_placed():
+    runs = [RunCandidacy(86, 5, 0.4), RunCandidacy(85, 3, 0.35)]
+    assert execution_gap(runs, placed_run_ids={86}) is False  # 86 placed → no gap
+
+
+def test_execution_gap_false_when_all_targets_empty():
+    # Empty targets → that's gate-dormancy, not an execution gap (no target to place).
+    runs = [RunCandidacy(86, 0, 0.2), RunCandidacy(85, 0, 0.18)]
+    assert execution_gap(runs, placed_run_ids=set()) is False
+
+
+def test_execution_gap_false_on_empty_runs():
+    assert execution_gap([], placed_run_ids=set()) is False

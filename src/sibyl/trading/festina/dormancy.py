@@ -12,14 +12,14 @@ unchanged book also places 0 orders and is perfectly healthy. The structural
 dormancy signal is "the strategy wants to hold nothing" — i.e. nothing clears the
 gate — which is unambiguous and matches the bug we actually saw.
 
-Detection envelope (be honest about the gap): this watches the *conviction gate*,
-not literal order placement. It catches an empty TARGET book (a conviction /
-normalization / source regression — the 2026-06-09 incident). It does NOT catch a
-book emptied *downstream* of the gate — e.g. every gate-clearing name rounding to
-0 shares or below ``min_trade_dollars``. At the current config ($5k capital,
-0.15 max_position → ~$750/name » the $50 min-trade) that downstream path is
-effectively unreachable, but a future capital/price regime could surface it; a
-literal order-ledger check would be the follow-up to close that envelope.
+Detection envelope (two complementary checks): :func:`assess_dormancy` watches the
+*conviction gate* — an empty TARGET book (the 2026-06-09 normalization/source
+regression). :func:`execution_gap` covers the *downstream* case the gate can't see —
+a non-empty target that placed ZERO orders (every gate-clearing name rounding to 0
+shares or below ``min_trade_dollars``). The latter is ADVISORY: a non-empty target
+with no orders can't be distinguished from an ``--additive`` no-op (targets already
+fully held) from the ledger alone. Together: "wants to hold nothing" AND "wants to
+hold something but placed nothing".
 
 Pure + dependency-free so it's trivially testable; the CLI (`festina dormancy-check`)
 supplies the runs and fires the webhook.
@@ -123,4 +123,49 @@ def assess_dormancy(
     )
 
 
-__all__ = ["DormancyVerdict", "RunCandidacy", "assess_dormancy", "candidates_clearing_gate"]
+def run_ids_with_orders(ledger_lines: Sequence[str]) -> set[int]:
+    """Parse a festina order-ledger (JSONL) into the set of run_ids that placed orders.
+
+    Each line is one order record with a ``run_id``. Malformed lines and the synthetic
+    ``run_id == -1`` (manual pre-gate cleanup, not a festina run) are skipped.
+    """
+    import json
+
+    out: set[int] = set()
+    for line in ledger_lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rid = int(json.loads(line).get("run_id"))
+        except (ValueError, TypeError, json.JSONDecodeError):
+            continue
+        if rid >= 0:
+            out.add(rid)
+    return out
+
+
+def execution_gap(runs: Sequence[RunCandidacy], placed_run_ids: set[int]) -> bool:
+    """True if the examined runs placed ZERO orders despite ≥1 having a non-empty target.
+
+    This catches a book emptied *downstream* of the conviction gate — every name clears
+    the gate but they all round to zero shares or fall below ``min_trade_dollars`` — which
+    the gate-based :func:`assess_dormancy` cannot see. ADVISORY, not a hard verdict: a
+    non-empty target with no orders can also be an ``--additive`` no-op (the targets are
+    already fully held), which the ledger alone can't distinguish from a real failure.
+    """
+    if not runs:
+        return False
+    any_nonempty = any(r.n_candidates > 0 for r in runs)
+    none_placed = all(r.run_id not in placed_run_ids for r in runs)
+    return any_nonempty and none_placed
+
+
+__all__ = [
+    "DormancyVerdict",
+    "RunCandidacy",
+    "assess_dormancy",
+    "candidates_clearing_gate",
+    "execution_gap",
+    "run_ids_with_orders",
+]

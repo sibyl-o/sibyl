@@ -489,6 +489,12 @@ def dormancy_check(
     alert: bool = typer.Option(
         True, "--alert/--no-alert", help="Fire a webhook when dormant (off for dry inspection)."
     ),
+    order_ledger: str = typer.Option(
+        "data/festina_order_ledger.jsonl",
+        "--order-ledger",
+        help="Order-ledger JSONL — also flags a non-empty target that placed NO orders "
+        "(emptied downstream by rounding/min-trade). Advisory.",
+    ),
 ) -> None:
     """Detect a DORMANT Festina book — the silent '0 orders' failure class.
 
@@ -518,38 +524,65 @@ def dormancy_check(
     # would otherwise parse as style markup and silently strip (mangling the one line
     # an operator reads from the journal to see why it did/didn't alarm).
     console.print(verdict.summary_line(), markup=False)
-    if not verdict.is_dormant:
+
+    # Execution-gap check (advisory; complements the gate check): a NON-empty target
+    # that placed ZERO orders across the window — a book emptied DOWNSTREAM of the gate
+    # (share-rounding / min-trade) that assess_dormancy can't see. Mutually exclusive
+    # with target-dormancy (which has no target at all). Fail-soft on any ledger issue.
+    gap = False
+    try:
+        from pathlib import Path
+
+        from sibyl.trading.festina.dormancy import execution_gap, run_ids_with_orders
+
+        led = Path(order_ledger)
+        if led.exists():
+            gap = execution_gap(verdict.runs, run_ids_with_orders(led.read_text().splitlines()))
+    except Exception:  # noqa: BLE001 — advisory; never wedge the monitor
+        gap = False
+
+    if not verdict.is_dormant and not gap:
         return
 
-    # Newest-run age disambiguates "low-conviction dormancy" from "the run pipeline
-    # stopped emitting rows entirely" (a different failure that also looks empty).
-    age_note = ""
-    try:
-        run_ats: list[datetime] = []
-        for r in runs:
-            ra = r.get("run_at")
-            if isinstance(ra, datetime):
-                run_ats.append(ra)
-        if run_ats:
-            age_note = f" Newest run is {(end_dt - max(run_ats)).days}d old."
-    except Exception:  # noqa: BLE001 — cosmetic only; never block the alert
+    run_list = ", ".join(f"run {r.run_id}" for r in verdict.runs)
+    if verdict.is_dormant:
+        # Newest-run age disambiguates "low-conviction dormancy" from "the run pipeline
+        # stopped emitting rows entirely" (a different failure that also looks empty).
         age_note = ""
+        try:
+            run_ats: list[datetime] = []
+            for r in runs:
+                ra = r.get("run_at")
+                if isinstance(ra, datetime):
+                    run_ats.append(ra)
+            if run_ats:
+                age_note = f" Newest run is {(end_dt - max(run_ats)).days}d old."
+        except Exception:  # noqa: BLE001 — cosmetic only; never block the alert
+            age_note = ""
+        msg = (
+            f"Festina paper book is DORMANT — 0 names cleared the conviction gate "
+            f"(>= {min_conviction:g}) for the last {window} runs ({run_list}).{age_note} The "
+            f"executor is placing nothing. Check whether the composite/sources are healthy "
+            f"(a normalization/source regression) or the market is genuinely low-conviction."
+        )
+        event, color = "festina_dormant", "red"
+    else:
+        msg = (
+            f"Festina EXECUTION GAP — names cleared the conviction gate but the last "
+            f"{window} runs ({run_list}) placed ZERO orders. Likely a book emptied "
+            f"downstream of the gate (share-rounding / min_trade_dollars) — or, benignly, "
+            f"an --additive no-op with the targets already fully held. Verify the executor."
+        )
+        event, color = "festina_execution_gap", "yellow"
 
-    msg = (
-        f"Festina paper book is DORMANT — 0 names cleared the conviction gate "
-        f"(>= {min_conviction:g}) for the last {window} runs "
-        f"({', '.join(f'run {r.run_id}' for r in verdict.runs)}).{age_note} The executor "
-        f"is placing nothing. Check whether the composite/sources are healthy (a "
-        f"normalization/source regression) or the market is genuinely low-conviction."
-    )
-    console.print(f"[red]{msg}[/]")
+    console.print(f"[{color}]{msg}[/]")
     if not alert:
         return
     try:
         from sibyl.monitoring.webhooks import WebhookNotifier
 
         WebhookNotifier.from_env().notify_sync(
-            "festina_dormant",
+            event,
             msg,
             details={
                 "window": window,
