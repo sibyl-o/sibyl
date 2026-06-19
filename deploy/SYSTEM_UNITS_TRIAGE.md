@@ -359,6 +359,27 @@ hardened so a *transient* max-season-lookup `None` for a seasonal domain steps
 back one season instead of falling back to the empty calendar year (PR #934). NFL
 is covered: `nfl ∈ _COMPLETED_SEASON_QUERY` ⇒ `seasonal=True`.
 
+**A second, distinct exit-1 cause (OPS #1891 → PR #985, fixed 2026-06-18):** the
+3-way split carves the calibration holdout `X_val_cal` out of `X_val` *before* the
+CV-pruning block, so when `min_feature_importance` pruning actually drops features
+(2026-06-16: "CV pruning: 22/425 features survive") the model trains on the pruned
+columns but is asked to `predict_proba(X_val_cal)` on the full frame → XGBoost
+`feature_names mismatch` → **exit 1 at Step 5**. Fixed by reducing `X_val_cal` to
+`pruned_features` inside the `n_pruned > 0` block (`src/sibyl/domains/nfl/trainer.py`),
+mirroring NHL. It only fires when pruning removes ≥1 feature, so prior weeks and the
+noise-feature unit tests (prune intersection collapses to "keep all") never surfaced it.
+
+**OPS #1915 is the stuck-`failed` re-ticket of that 2026-06-16 run, not a new bug.**
+A `Type=oneshot` holds `failed` until its next run (Tue 04:00) or a `systemctl
+reset-failed`; its journal had aged out by the time the digest re-scanned, so the
+surviving `Result=exit-code` / `ExecMainStatus=1` looked like a fresh failure and —
+the prior ticket having closed — the digest fired #1915. The next scheduled run on
+PR-#985 code clears the state on its own (or `systemctl reset-failed
+sibyl-train.service` clears it now). The digest now appends this unit's recurrence
+context to its aged-out exit-code `cause_hint` (`_KNOWN_RECURRING_ONESHOTS` in
+`src/sibyl/research/service_failure_digest.py`, PR for OPS #1915) so the next
+re-ticket arrives pre-triaged instead of re-paying the whole investigation.
+
 So an OPS ticket for `sibyl-train.service` whose `cause_hint` is the bare
 "No journal lines captured — inspect `systemctl status` directly" **and** whose
 payload lacks the `result` / `exec_main_status` keys is a **stale pre-PR-#920

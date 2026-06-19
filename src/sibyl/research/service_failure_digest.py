@@ -139,6 +139,34 @@ _RESULT_HINTS: dict[str, str] = {
     ),
 }
 
+# Known chronically-re-ticketing oneshots, keyed by exact unit name. A
+# ``Type=oneshot`` holds ``failed`` until its next scheduled run (or a manual
+# ``systemctl reset-failed``), and its journal ages out within days — so a unit
+# whose known root cause was *just* code-fixed keeps self-ticketing in the gap
+# before the next run clears the stuck state, with an empty journal that makes
+# every re-ticket look like a fresh exit-code failure. The dedup spans open
+# tickets only, so once the prior ticket closes a new scan re-fires. Append the
+# unit's recurrence context to its aged-out exit-code hint so each re-ticket
+# arrives pre-triaged (stale-stuck-state vs genuinely-new) instead of re-paying
+# the whole investigation. ``sibyl-train.service`` (weekly NFL retrain) has done
+# this across OPS #1743 / #1762 / #1791 / #1891 / #1915 — every recurrence
+# ``Result=exit-code``, never a timeout. Keep the note to the failure classes
+# this unit actually hits (all exit-1) so it's only appended in that branch.
+_KNOWN_RECURRING_ONESHOTS: dict[str, str] = {
+    "sibyl-train.service": (
+        "NOTE: this is the weekly NFL retrain (Type=oneshot) — it holds `failed` "
+        "between Tuesday-04:00 runs, so a ticket days after the bad run is usually a "
+        "*stuck* state from an already-fixed cause, not a live failure. Recent exit-1 "
+        "root causes are all code-fixed: empty offseason validation split "
+        "(PR #806/#934) and the feature-prune `X_val_cal` mismatch (OPS #1891 / "
+        "PR #985). Before treating as new: confirm gmk is past those PRs and that the "
+        "next scheduled run cleared the state (or `systemctl reset-failed "
+        'sibyl-train.service`); see deploy/SYSTEM_UNITS_TRIAGE.md §"A failed static '
+        'oneshot IS a real failure". Only a failure dated *after* gmk pulled those '
+        "fixes is genuinely new."
+    ),
+}
+
 # Heuristic root-cause patterns. First match wins. Tuned for the
 # failure modes we've actually seen on this box; expand as needed.
 # Each entry: (regex over journal text, one-line hint).
@@ -529,10 +557,16 @@ def synthesize_cause_hint(
         rerun = f"re-run it to capture fresh logs (`sudo systemctl start {unit}`)"
         if result == "exit-code":
             status = f" (status {exec_status})" if exec_status and exec_status != "0" else ""
-            return (
+            base = (
                 f"Unit's ExecStart exited non-zero{status} but its journal has aged out, "
                 f"so the traceback is gone — {rerun}."
             )
+            # A chronically re-ticketing oneshot (holds ``failed`` between runs)
+            # gets its known-recurrence context appended so the ticket is
+            # pre-triaged instead of re-investigated each cycle. See
+            # ``_KNOWN_RECURRING_ONESHOTS``.
+            note = _KNOWN_RECURRING_ONESHOTS.get(unit)
+            return f"{base} {note}" if note else base
         diagnosis = _RESULT_HINTS.get(result)
         if diagnosis:
             return f"Unit failed — {diagnosis}; its journal has aged out, so {rerun}."

@@ -541,6 +541,55 @@ class TestSynthesizeCauseHint:
         assert "status 2" in hint
         assert "systemctl start sibyl-train.service" in hint
 
+    def test_failed_empty_journal_exit_code_known_unit_carries_recurrence_note(self) -> None:
+        # OPS_TICKET #1915: sibyl-train.service re-ticketed days after the
+        # 2026-06-16 run, whose root cause (the X_val_cal feature-prune mismatch,
+        # OPS #1891) was already fixed by PR #985. A Type=oneshot holds `failed`
+        # until its next run, so the digest re-fires on the stuck state with an
+        # aged-out journal that looks like a fresh exit-1. The hint for this
+        # known chronically-re-ticketing unit must carry its recurrence context
+        # so the ticket is pre-triaged (stale-stuck vs genuinely-new) instead of
+        # re-investigated from scratch each cycle.
+        props = {
+            "ActiveState": "failed",
+            "SubState": "failed",
+            "Type": "oneshot",
+            "UnitFileState": "static",
+            "LoadState": "loaded",
+            "Result": "exit-code",
+            "ExecMainStatus": "1",
+        }
+        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-train.service")
+        # Base exit-code hint is preserved...
+        assert "exited non-zero" in hint
+        assert "status 1" in hint
+        assert "systemctl start sibyl-train.service" in hint
+        # ...and the unit-specific recurrence note is appended.
+        assert "stuck" in hint.lower()
+        assert "OPS #1891" in hint
+        assert "PR #985" in hint
+        assert "reset-failed" in hint
+        assert "SYSTEM_UNITS_TRIAGE.md" in hint
+
+    def test_failed_empty_journal_exit_code_unknown_unit_has_no_recurrence_note(self) -> None:
+        # A unit not in _KNOWN_RECURRING_ONESHOTS keeps the plain exit-code hint
+        # — the note is opt-in per unit, so there's no regression to the generic
+        # path for the other ~hundreds of sibyl-*.service units.
+        props = {
+            "ActiveState": "failed",
+            "SubState": "failed",
+            "Type": "oneshot",
+            "UnitFileState": "static",
+            "LoadState": "loaded",
+            "Result": "exit-code",
+            "ExecMainStatus": "1",
+        }
+        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-other.service")
+        assert "exited non-zero" in hint
+        assert "status 1" in hint
+        assert "OPS #1891" not in hint
+        assert "reset-failed" not in hint
+
     def test_failed_empty_journal_signal_is_named(self) -> None:
         props = {
             "ActiveState": "failed",
