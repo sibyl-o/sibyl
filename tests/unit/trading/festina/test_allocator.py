@@ -408,3 +408,52 @@ class TestCandidateTickers:
         scores = {t: _score(t, c) for t, c in [("AAA", 0.2), ("BBB", 0.15)]}
         alloc = ConvictionAllocator(AllocatorConfig(max_position=0.5, min_conviction=0.3))
         assert alloc.candidate_tickers(scores) == []
+
+
+class TestMuShrinkage:
+    """μ-shrinkage flattens conviction toward the mean (dark at k=0)."""
+
+    def test_validation_rejects_out_of_range(self):
+        with pytest.raises(ValueError, match="mu_shrinkage"):
+            AllocatorConfig(mu_shrinkage=-0.1)
+        with pytest.raises(ValueError, match="mu_shrinkage"):
+            AllocatorConfig(mu_shrinkage=1.1)
+
+    def test_k_zero_is_inert(self):
+        # k=0 must be byte-identical to the no-shrinkage default.
+        scores = {t: _score(t, c) for t, c in [("AAA", 0.8), ("BBB", 0.5), ("CCC", 0.4)]}
+        base = ConvictionAllocator(AllocatorConfig(max_position=0.5, min_conviction=0.0))
+        shrunk0 = ConvictionAllocator(
+            AllocatorConfig(max_position=0.5, min_conviction=0.0, mu_shrinkage=0.0)
+        )
+        assert base.allocate(scores).weights == shrunk0.allocate(scores).weights
+
+    def test_k_one_flattens_signal_invariant_to_values(self):
+        # At k=1 every composite collapses to the common mean, so the allocation
+        # depends only on the candidate SET, not the composite VALUES. Same names with
+        # swapped values → identical weights (conviction fully flattened).
+        cfg = AllocatorConfig(max_position=0.5, min_conviction=0.0, mu_shrinkage=1.0)
+        a = {t: _score(t, c) for t, c in [("AAA", 0.9), ("BBB", 0.5), ("CCC", 0.4)]}
+        b = {t: _score(t, c) for t, c in [("AAA", 0.4), ("BBB", 0.5), ("CCC", 0.9)]}
+        wa = ConvictionAllocator(cfg).allocate(a).weights
+        wb = ConvictionAllocator(cfg).allocate(b).weights
+        assert wa == pytest.approx(wb)
+
+    def test_with_covariance_penalty_cuts_high_variance_top_name(self):
+        # The intended effect: AAA is BOTH highest-conviction and highest-variance.
+        # Without shrinkage, conviction keeps AAA at the cap. Shrinking conviction lets
+        # the covariance penalty cut the high-risk name (k0=1.000 → k0.8≈0.53 here).
+        scores = {t: _score(t, c) for t, c in [("AAA", 0.9), ("BBB", 0.6), ("CCC", 0.5)]}
+        cov = _cov(
+            {
+                "AAA": {"AAA": 9e-4, "BBB": 1e-4, "CCC": 1e-4},  # AAA = high variance
+                "BBB": {"AAA": 1e-4, "BBB": 4e-4, "CCC": 1e-4},
+                "CCC": {"AAA": 1e-4, "BBB": 1e-4, "CCC": 4e-4},
+            }
+        )
+        cfg = dict(max_position=1.0, min_conviction=0.0, covariance_penalty_lambda=100.0)
+        no_shrink = ConvictionAllocator(AllocatorConfig(**cfg)).allocate(scores, covariance=cov)
+        shrunk = ConvictionAllocator(AllocatorConfig(**cfg, mu_shrinkage=0.8)).allocate(
+            scores, covariance=cov
+        )
+        assert shrunk.weights["AAA"] < no_shrink.weights["AAA"] - 0.1  # clearly cut
