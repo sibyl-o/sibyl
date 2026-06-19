@@ -154,6 +154,52 @@ class TestImmediateFills:
         assert result.status == OrderStatus.OPEN
 
 
+class TestRealDollarMode:
+    """Futures price in real cents (322¢, 754950¢) — the 1-99¢ binary bounds must
+    lift for real_dollar contracts, while binary contracts stay unchanged."""
+
+    def test_binary_contract_still_caps_at_99(self, client):
+        # Regression guard: a binary contract still clamps to the 1-99¢ probability range.
+        client.set_price("KC-WIN", 150)
+        md = asyncio.run(client.get_market_data("KC-WIN"))
+        assert md.last_price_cents == 99
+
+    def test_real_dollar_price_survives_above_99(self, client):
+        client.register_contract(
+            "NGN26", mid_price_cents=322, real_dollar=True, half_spread_cents=0
+        )
+        md = asyncio.run(client.get_market_data("NGN26"))
+        assert md.last_price_cents == 322
+        assert md.yes_ask_cents == 322  # NOT capped at 99 (was the inverted-book bug)
+        assert md.yes_bid_cents == 322
+        client.set_price("NGN26", 350)  # an update also must not clamp to 99
+        assert asyncio.run(client.get_market_data("NGN26")).last_price_cents == 350
+
+    def test_real_dollar_sell_fills_at_real_mark(self, client):
+        # The exact frozen-book scenario: sell@321 on NG (settle 322¢) → fills at 322,
+        # instead of resting forever against a 99¢-capped book.
+        client.register_contract(
+            "NGN26", mid_price_cents=322, real_dollar=True, half_spread_cents=0
+        )
+        order = Order(
+            order_id="f1", contract_id="NGN26", side=Side.SELL, price_cents=321, quantity=2
+        )
+        result = asyncio.run(client.place_order(order))
+        assert result.status == OrderStatus.FILLED
+        assert result.avg_fill_price_cents == 322
+
+    def test_real_dollar_buy_fills_at_real_mark(self, client):
+        client.register_contract(
+            "ESM26", mid_price_cents=7549, real_dollar=True, half_spread_cents=0
+        )
+        order = Order(
+            order_id="f2", contract_id="ESM26", side=Side.BUY, price_cents=7550, quantity=1
+        )
+        result = asyncio.run(client.place_order(order))
+        assert result.status == OrderStatus.FILLED
+        assert result.avg_fill_price_cents == 7549
+
+
 # ---------------------------------------------------------------------------
 # Balance management
 # ---------------------------------------------------------------------------

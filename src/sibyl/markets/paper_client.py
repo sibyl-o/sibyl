@@ -66,6 +66,16 @@ class SimulatedMarket:
     half_spread_cents: int = 2  # Half the bid-ask spread
     volume: int = 0
     open_interest: int = 0
+    # Binary (Kalshi-style) contracts price in 1-99¢ = probability; real_dollar
+    # contracts (futures) price in real cents (NG ~322¢, ES ~754950¢), so the 99¢
+    # ceiling that floors/inverts a binary book must be lifted for them.
+    real_dollar: bool = False
+
+    @property
+    def _ceiling_cents(self) -> int:
+        # ~$100k/contract — generous headroom for index futures (ES ~$7.5k),
+        # while keeping a real ceiling so a runaway price can't overflow.
+        return 100_000_000 if self.real_dollar else 99
 
     @property
     def best_bid_cents(self) -> int:
@@ -73,21 +83,22 @@ class SimulatedMarket:
 
     @property
     def best_ask_cents(self) -> int:
-        return min(99, self.mid_price_cents + self.half_spread_cents)
+        return min(self._ceiling_cents, self.mid_price_cents + self.half_spread_cents)
 
     def to_orderbook(self) -> OrderBook:
         """Generate a synthetic order book snapshot."""
         # Create 5 levels of depth on each side
         bids = []
         asks = []
+        ceiling = self._ceiling_cents
         for i in range(5):
             bid_price = max(1, self.best_bid_cents - i)
-            ask_price = min(99, self.best_ask_cents + i)
+            ask_price = min(ceiling, self.best_ask_cents + i)
             # Deeper levels have more quantity (realistic shape)
             qty = 50 + i * 20
             if bid_price >= 1:
                 bids.append(OrderBookLevel(price_cents=bid_price, quantity=qty))
-            if ask_price <= 99:
+            if ask_price <= ceiling:
                 asks.append(OrderBookLevel(price_cents=ask_price, quantity=qty))
         return OrderBook(
             contract_id=self.contract_id,
@@ -161,15 +172,26 @@ class PaperMarketClient(MarketClient):
         contract_type: ContractType = ContractType.MONEYLINE,
         domain: str = "",
         event_id: str = "",
+        real_dollar: bool = False,
+        half_spread_cents: int | None = None,
     ) -> None:
         """Register a contract for paper trading.
 
         Must be called before placing orders on a contract.
+
+        ``real_dollar`` lifts the 1-99¢ binary-contract price bounds for
+        contracts that trade in real cents (futures). ``half_spread_cents``
+        overrides the client default (futures use a tight spread so an order at
+        the mark fills rather than resting forever against a 99¢-capped book).
         """
+        half_spread = (
+            half_spread_cents if half_spread_cents is not None else self._default_half_spread
+        )
         self._markets[contract_id] = SimulatedMarket(
             contract_id=contract_id,
             mid_price_cents=mid_price_cents,
-            half_spread_cents=self._default_half_spread,
+            half_spread_cents=half_spread,
+            real_dollar=real_dollar,
         )
         self._contracts[contract_id] = Contract(
             contract_id=contract_id,
@@ -181,10 +203,11 @@ class PaperMarketClient(MarketClient):
             is_active=True,
         )
         logger.info(
-            "Registered contract %s mid=%d¢ spread=%d¢",
+            "Registered contract %s mid=%d¢ spread=%d¢%s",
             contract_id,
             mid_price_cents,
-            self._default_half_spread * 2,
+            half_spread * 2,
+            " real_dollar" if real_dollar else "",
         )
 
     def set_price(self, contract_id: str, mid_price_cents: int) -> list[Fill]:
@@ -197,7 +220,9 @@ class PaperMarketClient(MarketClient):
 
         market = self._markets[contract_id]
         old_mid = market.mid_price_cents
-        market.mid_price_cents = max(1, min(99, mid_price_cents))
+        # Binary contracts clamp to 1-99¢ (probability); real_dollar (futures)
+        # clamp only to the much higher ceiling so a 322¢ NG price survives.
+        market.mid_price_cents = max(1, min(market._ceiling_cents, mid_price_cents))
 
         # Check resting orders for fills
         triggered_fills = []
