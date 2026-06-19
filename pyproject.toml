@@ -14,7 +14,7 @@ authors = [{ name = "dro" }]
 dependencies = [
     "httpx[http2]>=0.28.1",
     "websockets>=16.0",
-    "cryptography>=48.0.1",  # CVE-2026-39892 buffer-overflow fix landed 46.0.7
+    "cryptography>=49.0.0",  # CVE-2026-39892 buffer-overflow fix landed 46.0.7
     "typer>=0.26.7",
     "rich>=15.0.0",
     "tomli>=2.0; python_version < '3.11'",
@@ -40,7 +40,7 @@ dependencies = [
 [project.optional-dependencies]
 claude = ["anthropic>=0.109.1"]
 nfl = [
-    "xgboost>=3.2.0",
+    "xgboost>=3.3.0",
     "scikit-learn>=1.9.0",
     "psycopg2-binary>=2.9.12",
     "numpy>=2.4.6",
@@ -76,10 +76,10 @@ deep = [
 # deserialization → RCE on from_pretrained) plus CVE-2025-14926/14927.
 fomc-nlp = ["transformers>=5.11.0"]
 rl = [
-    "stable-baselines3>=2.8.0",
+    "stable-baselines3>=2.9.0",
     "gymnasium>=0.29.1",
 ]
-dashboard = ["fastapi>=0.136.3", "uvicorn[standard]>=0.49.0", "prometheus-client>=0.25.0"]
+dashboard = ["fastapi>=0.137.2", "uvicorn[standard]>=0.49.0", "prometheus-client>=0.25.0"]
 visual-audit = ["playwright>=1.60.0"]
 openclaw = [
     "mcp>=1.27.2",
@@ -90,8 +90,8 @@ openclaw = [
 ibkr = ["ib_async>=2.1.0"]
 # ~=0.1.10 allows 0.1.x patch updates (bugfix) but blocks 0.2.0 (pre-1.0
 # SDK, no semver contract — minor bumps can break our LiveTrader wiring).
-public = ["publicdotcom-py~=0.1.15"]
-db = ["alembic>=1.18.4", "mako>=1.3.12", "sqlalchemy>=2.0.50"]
+public = ["publicdotcom-py~=0.1.17"]
+db = ["alembic>=1.18.4", "mako>=1.3.12", "sqlalchemy>=2.0.51"]
 ops = [
     # slack_bolt async + Socket Mode for the operator console (Phase C).
     # The bot opens an outbound WebSocket to Slack, no public URL needed.
@@ -102,8 +102,8 @@ ops = [
     # PromQL whitelist + query plumbing for the Phase D NLQ agent.
     "prometheus-api-client>=0.7.2",
 ]
-serving = ["grpcio>=1.81.0", "grpcio-tools>=1.81.0", "protobuf>=4.25"]
-rag = ["faiss-cpu>=1.14.2", "sentence-transformers>=5.5.1"]
+serving = ["grpcio>=1.81.1", "grpcio-tools>=1.81.1", "protobuf>=4.25"]
+rag = ["faiss-cpu>=1.14.3", "sentence-transformers>=5.5.1"]
 # Sentry error reporting + light tracing. Imported lazily and fail-soft in
 # sibyl.observability, so this extra is optional everywhere; enabled at runtime
 # only when SENTRY_DSN is set. The [fastapi] marker pulls the dashboard integration.
@@ -146,7 +146,7 @@ dev = [
     # Integration tests (-m integration) bypass via the addopts split
     # already in place.
     "pytest-socket>=0.8.0",
-    "hypothesis>=6.155.2",
+    "hypothesis>=6.155.3",
     "ruff>=0.15.16",  # 2026-05-25: bumped to bust stale gmk-nucbox CI venv cache
     "mypy>=2.1.0",
     "sibyl[nfl]",
