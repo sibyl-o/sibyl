@@ -472,6 +472,95 @@ def _maybe_build_covariance(
     return cov
 
 
+@festina_app.command("dormancy-check")
+def dormancy_check(
+    window: int = typer.Option(
+        2, "--window", min=1, help="Alarm if this many consecutive recent runs are empty."
+    ),
+    min_conviction: float = typer.Option(
+        0.3,
+        "--min-conviction",
+        min=0.0,
+        help="Conviction gate — matches the executor default (AllocatorConfig.min_conviction).",
+    ),
+    lookback_days: int = typer.Option(
+        120, "--lookback-days", help="How far back to look for recent runs (weekly cadence)."
+    ),
+    alert: bool = typer.Option(
+        True, "--alert/--no-alert", help="Fire a webhook when dormant (off for dry inspection)."
+    ),
+) -> None:
+    """Detect a DORMANT Festina book — the silent '0 orders' failure class.
+
+    Dormant = zero names clear the conviction gate for `--window` consecutive runs,
+    so the executor places nothing. The execute service exits 0 either way, so this
+    is the only thing that surfaces a structurally-empty book (it hid the 2026-06-09
+    dormancy for 3 weeks). Prints a parseable summary and, when dormant, fires a
+    webhook. Always exits 0 (fail-open — a monitor must not wedge its own timer).
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from sibyl.trading.festina.dormancy import assess_dormancy
+    from sibyl.trading.festina.repo import FestinaRunRepository
+
+    end_dt = datetime.now(UTC)
+    start_dt = end_dt - timedelta(days=lookback_days)
+    # Fetch AND assess inside one fail-open guard: a monitor must never crash its own
+    # timer, and a malformed festina_runs payload must not escape as a non-zero exit.
+    try:
+        runs = FestinaRunRepository().iter_runs_in_window(start_dt, end_dt)
+        verdict = assess_dormancy(runs, min_conviction=min_conviction, window=window)
+    except Exception as exc:  # noqa: BLE001 — fail-open on any DB/parse hiccup
+        console.print(f"[yellow]dormancy-check: skipped ({exc})[/]")
+        return
+
+    console.print(verdict.summary_line())
+    if not verdict.is_dormant:
+        return
+
+    # Newest-run age disambiguates "low-conviction dormancy" from "the run pipeline
+    # stopped emitting rows entirely" (a different failure that also looks empty).
+    age_note = ""
+    try:
+        run_ats: list[datetime] = []
+        for r in runs:
+            ra = r.get("run_at")
+            if isinstance(ra, datetime):
+                run_ats.append(ra)
+        if run_ats:
+            age_note = f" Newest run is {(end_dt - max(run_ats)).days}d old."
+    except Exception:  # noqa: BLE001 — cosmetic only; never block the alert
+        age_note = ""
+
+    msg = (
+        f"Festina paper book is DORMANT — 0 names cleared the conviction gate "
+        f"(>= {min_conviction:g}) for the last {window} runs "
+        f"({', '.join(f'run {r.run_id}' for r in verdict.runs)}).{age_note} The executor "
+        f"is placing nothing. Check whether the composite/sources are healthy (a "
+        f"normalization/source regression) or the market is genuinely low-conviction."
+    )
+    console.print(f"[red]{msg}[/]")
+    if not alert:
+        return
+    try:
+        from sibyl.monitoring.webhooks import WebhookNotifier
+
+        WebhookNotifier.from_env().notify_sync(
+            "festina_dormant",
+            msg,
+            details={
+                "window": window,
+                "min_conviction": min_conviction,
+                "runs": [
+                    {"run_id": r.run_id, "n_candidates": r.n_candidates} for r in verdict.runs
+                ],
+            },
+            severity="warning",
+        )
+    except Exception as exc:  # noqa: BLE001 — never let the alert path wedge the monitor
+        console.print(f"[yellow]dormancy-check: webhook notify failed ({exc})[/]")
+
+
 @festina_app.command("allocate")
 def allocate(
     run_id: str = typer.Option(

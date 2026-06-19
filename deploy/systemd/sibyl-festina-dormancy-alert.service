@@ -1,0 +1,26 @@
+[Unit]
+Description=Sibyl Festina dormant-book alert (0 gate-clearing names for N consecutive runs)
+After=network-online.target postgresql.service
+Wants=network-online.target
+# Catches the silent "0 orders" failure class: sibyl-festina-execute exits 0
+# whether it places orders or not, so a structurally-empty book (nothing clears
+# the conviction gate) raises no alarm on its own — it hid the 2026-06-09 → 06-19
+# dormancy for 3 weeks. `festina dormancy-check` reads the last N festina_runs and
+# webhooks if every one admitted zero candidates. Fail-open: always exits 0.
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# --window 2: two consecutive empty weekly runs (a single low-conviction week is
+# not yet dormancy). --min-conviction matches the executor's AllocatorConfig default.
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl festina dormancy-check --window 2
+TimeoutStartSec=300
+MemoryMax=1G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-festina-dormancy-alert
+
+[Install]
+WantedBy=default.target
