@@ -61,12 +61,16 @@ def paper_state_residual_cents(state: dict) -> int | None:
         if not isinstance(fifo, list):
             # Schema without per-lot fills (e.g. Alpaca snapshot) — not checkable.
             return None
+        # A SHORT (SELL) credited cash on open, so its basis is NEGATIVE — mirror
+        # open_cost_basis_cents() or this disk-state check (sibyl paper reconcile)
+        # false-alarms 2×notional on every open futures short.
+        short = str(pos.get("side", "")).lower() == "sell"
         for lot in fifo:
             try:
                 price, qty = int(lot[0]), int(lot[1])
             except (TypeError, ValueError, IndexError):
                 return None
-            open_basis += price * qty
+            open_basis += -(price * qty) if short else price * qty
     return (cash + open_basis - realized) - initial
 
 
@@ -153,6 +157,21 @@ class PnLTracker:
     # Core API
     # ------------------------------------------------------------------
 
+    def _apply_open_cash(self, side: Side, price_cents: int, quantity: int) -> None:
+        """Cash effect of an OPENING fill.
+
+        A SELL opens a SHORT and RECEIVES the proceeds (cash +=); a BUY (long) or a
+        YES/NO (binary) open PAYS the premium (cash -=). Without the short crediting
+        cash, a short's cash + realized came out sign-flipped — a profitable futures
+        short booked as a loss (the TSMOM book shorts downtrends, so this was its
+        realized P&L inverted).
+        """
+        amount = price_cents * quantity
+        if side == Side.SELL:
+            self._cash_cents += amount
+        else:
+            self._cash_cents -= amount
+
     def record_fill(
         self,
         contract_id: str,
@@ -191,7 +210,7 @@ class PnLTracker:
 
         if pos is None or pos.quantity == 0:
             # New position — opening fill
-            self._cash_cents -= price_cents * quantity
+            self._apply_open_cash(side, price_cents, quantity)
             self._positions[contract_id] = _PositionState(
                 side=side,
                 quantity=quantity,
@@ -201,7 +220,7 @@ class PnLTracker:
 
         if pos.side == side:
             # Adding to existing position (same side)
-            self._cash_cents -= price_cents * quantity
+            self._apply_open_cash(side, price_cents, quantity)
             pos.quantity += quantity
             pos.fills_fifo.append((price_cents, quantity))
             return
@@ -230,9 +249,16 @@ class PnLTracker:
                 # held side is worth (100 - price_cents).
                 # E.g. held YES@20¢, buy NO@86¢ → YES now worth 14¢.
                 exit_price = 100 - price_cents
-            pnl = (exit_price - entry_price) * matched
+            if pos.side == Side.SELL:
+                # Closing a SHORT: profit = entry - exit (gain when buying back
+                # lower); you PAY to buy back, so cash decreases. Without this a
+                # profitable short's realized came out negative (sign-flipped).
+                pnl = (entry_price - exit_price) * matched
+                self._cash_cents -= exit_price * matched
+            else:
+                pnl = (exit_price - entry_price) * matched
+                self._cash_cents += exit_price * matched  # Proceeds from closing
             self._realized_pnl_cents += pnl
-            self._cash_cents += exit_price * matched  # Proceeds from closing
 
             self._trade_count += 1
             if pnl > 0:
@@ -265,7 +291,7 @@ class PnLTracker:
                     "timestamp": datetime.now(UTC).isoformat(),
                 }
             )
-            self._cash_cents -= price_cents * remaining
+            self._apply_open_cash(side, price_cents, remaining)
             pos.side = side
             pos.quantity = remaining
             pos.fills_fifo = deque([(price_cents, remaining)])
@@ -464,17 +490,20 @@ class PnLTracker:
     # ------------------------------------------------------------------
 
     def open_cost_basis_cents(self) -> int:
-        """Total entry cost of all open FIFO lots (Σ entry_price × qty).
+        """Net cash moved into open positions (Σ ± entry_price × qty).
 
-        For prediction-market sides (YES/NO) the entry price is the contract
-        price paid; for equity (BUY/SELL) it is the share price. Either way
-        this is the cash that left the book to open the positions still held.
+        For a long (BUY) or a prediction-market (YES/NO) lot this is the cash that
+        LEFT the book to open it (positive). A SHORT (SELL) lot instead CREDITED the
+        book with its proceeds on open, so its basis is NEGATIVE — that sign keeps the
+        ``cash + open_cost_basis - realized == initial`` identity exact while a short is
+        open (otherwise the residual is 2×notional and false-trips reconciliation).
         """
         total = 0
         for pos in self._positions.values():
             if pos.quantity <= 0:
                 continue
-            total += sum(price * qty for price, qty in pos.fills_fifo)
+            lot_cost = sum(price * qty for price, qty in pos.fills_fifo)
+            total += -lot_cost if pos.side == Side.SELL else lot_cost
         return total
 
     def check_accounting_consistency(self, *, tolerance_cents: int = 0) -> tuple[bool, int]:
@@ -578,6 +607,16 @@ class PnLTracker:
         """
         if position.quantity <= 0:
             return
+        if position.side == Side.SELL:
+            # A SHORT credits cash on open, so its open_cost_basis is NEGATIVE. Adopting
+            # one without the matching cash credit leaves the invariant off by -notional
+            # — and the _check_balance auto-fix assumes excess-cash (long) direction, so
+            # it would adjust the wrong way. Surface it instead of silently mis-fixing.
+            logger.warning(
+                "adopt_position: SHORT %s adopted without a cash credit — reconcile the "
+                "short proceeds separately; the accounting invariant will read -notional",
+                position.contract_id,
+            )
         self._positions[position.contract_id] = _PositionState(
             side=position.side,
             quantity=position.quantity,
