@@ -27,6 +27,7 @@ from sibyl.domains.equities.analysis_prompts import (
     PROMPT_VERSION,
     AnalysisPrompts,
 )
+from sibyl.llm.self_consistency import SelfConsistencyConfig, run_self_consistency
 from sibyl.llm_budget import LLMBudgetTracker, estimate_cost
 
 logger = logging.getLogger(__name__)
@@ -238,11 +239,14 @@ class ClaudeEquityAnalyst:
         config: ClaudeEquityAnalystConfig | None = None,
         budget: LLMBudgetTracker | None = None,
         prompts: AnalysisPrompts | None = None,
+        consistency: SelfConsistencyConfig | None = None,
     ) -> None:
         self._config = config or ClaudeEquityAnalystConfig()
         self._budget = budget
         # Injectable prompt bundle; defaults to the production module constants.
         self._prompts = prompts or DEFAULT_ANALYSIS_PROMPTS
+        # Advisory self-consistency guard — dark unless SIBYL_LLM_CONSISTENCY_K>1.
+        self._consistency = consistency or SelfConsistencyConfig.from_env()
 
         # Resolve API key from config or environment
         api_key = self._config.api_key or os.environ.get("ANTHROPIC_API_KEY", "")
@@ -439,7 +443,7 @@ class ClaudeEquityAnalyst:
 
         now = datetime.now(UTC).isoformat()
 
-        return EquityAnalysis(
+        result = EquityAnalysis(
             management_quality=_clamp01(data.get("management_quality", 0.5)),
             moat_durability=_clamp01(data.get("moat_durability", 0.5)),
             revenue_quality=_clamp01(data.get("revenue_quality", 0.5)),
@@ -465,14 +469,41 @@ class ClaudeEquityAnalyst:
             used_llm=True,
         )
 
-    def _call_claude(self, prompt: str) -> str:
-        """Send a prompt to Claude and return the raw text response."""
+        # Advisory self-consistency: re-score only the composite step (holding the
+        # filing/news analyses fixed) at elevated temperature and log how stable
+        # overall_conviction is. Never changes `result`; dark unless enabled.
+        if self._consistency.enabled:
+
+            def _resample(temperature: float) -> float | None:
+                raw = self._call_claude(composite_prompt, temperature=temperature)
+                try:
+                    sampled = json.loads(raw)
+                except json.JSONDecodeError:
+                    return None
+                return _clamp01(sampled.get("overall_conviction", 0.5))
+
+            run_self_consistency(
+                result.overall_conviction,
+                _resample,
+                config=self._consistency,
+                label=f"equities:{ticker}",
+                low_confidence_std=0.15,
+            )
+
+        return result
+
+    def _call_claude(self, prompt: str, *, temperature: float | None = None) -> str:
+        """Send a prompt to Claude and return the raw text response.
+
+        ``temperature`` overrides the configured temperature for a single call
+        (used by the self-consistency guard to re-sample at elevated temperature).
+        """
         assert self._client is not None
 
         response = self._client.messages.create(
             model=self._config.model,
             max_tokens=self._config.max_tokens,
-            temperature=self._config.temperature,
+            temperature=(temperature if temperature is not None else self._config.temperature),
             system=self._prompts.system,
             messages=[{"role": "user", "content": prompt}],
         )

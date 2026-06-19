@@ -22,6 +22,7 @@ import json
 import logging
 from dataclasses import dataclass
 
+from sibyl.llm.self_consistency import SelfConsistencyConfig, run_self_consistency
 from sibyl.llm_budget import LLMBudgetTracker, estimate_cost
 
 logger = logging.getLogger(__name__)
@@ -163,10 +164,13 @@ class FedStatementAnalyzer:
         config: FedAnalyzerConfig | None = None,
         budget: LLMBudgetTracker | None = None,
         prompts: FedPrompts | None = None,
+        consistency: SelfConsistencyConfig | None = None,
     ) -> None:
         self._config = config or FedAnalyzerConfig()
         self._budget = budget
         self._prompts = prompts or DEFAULT_FED_PROMPTS
+        # Advisory self-consistency guard — dark unless SIBYL_LLM_CONSISTENCY_K>1.
+        self._consistency = consistency or SelfConsistencyConfig.from_env()
         self._use_llm = self._config.enabled and _HAS_ANTHROPIC and bool(self._config.api_key)
         self._client = None
         if self._use_llm:
@@ -225,6 +229,19 @@ class FedStatementAnalyzer:
         else:
             result = self._analyze_keywords(text, previous_score)
 
+        # Advisory self-consistency: re-analyze at elevated temperature and log how
+        # stable hawkish_score is. Never changes `result`; dark unless enabled.
+        if self._consistency.enabled and result.used_llm and self._client is not None:
+            run_self_consistency(
+                result.hawkish_score,
+                lambda temperature: (
+                    self._analyze_llm(text, previous_score, temperature=temperature).hawkish_score
+                ),
+                config=self._consistency,
+                label="fed_statement",
+                low_confidence_std=0.2,
+            )
+
         self._cache[key] = result
         return result
 
@@ -239,8 +256,14 @@ class FedStatementAnalyzer:
         self,
         text: str,
         previous_score: float | None = None,
+        *,
+        temperature: float | None = None,
     ) -> FedStatementSignals:
-        """Structured analysis via Claude."""
+        """Structured analysis via Claude.
+
+        ``temperature`` overrides the configured temperature for a single call
+        (used by the self-consistency guard to re-sample at elevated temperature).
+        """
         # Truncate to ~3000 chars to stay within cost budget
         truncated = text[:3000]
         prev_block = ""
@@ -259,7 +282,7 @@ class FedStatementAnalyzer:
         response = self._client.messages.create(  # type: ignore[union-attr]
             model=self._config.model,
             max_tokens=self._config.max_tokens,
-            temperature=self._config.temperature,
+            temperature=(temperature if temperature is not None else self._config.temperature),
             messages=[{"role": "user", "content": prompt}],
         )
 
