@@ -109,6 +109,29 @@ class AllocatorConfig:
             (max_position × max_positions > gross_exposure) AND a λ large enough to
             overcome conviction differences — calibrated λ≈100 at max_position 0.15;
             λ≳500 starts overriding conviction. Enable on the PAPER book first.
+        mu_shrinkage: Coefficient k ∈ [0, 1] that pulls the (effective) conviction
+            composites toward their cross-sectional mean before the objective:
+            ``μ_shrunk = (1−k)·μ + k·mean(μ)``. k=0 (default) ships DARK — μ is
+            untouched, byte-identical. k=1 flattens conviction entirely (all names
+            equal → the book is then shaped only by the cap / gross / covariance /
+            sector constraints). A James-Stein-style global flatten: it sizes LESS
+            aggressively on the ranking, hedging a signal we don't fully trust (the
+            #16 audit found the 10-source blend statistically unvalidated over its
+            ~2-month history). Distinct from ``uncertainty_penalty_lambda``, which
+            shrinks each name PER-NAME by its own uncertainty; this shrinks ALL names
+            toward the common mean by one global factor.
+
+            IMPORTANT — it only bites alongside a non-linear term: with a purely
+            LINEAR objective + box constraints the solution is bang-bang (fill the
+            top-composite names to the cap), and shrinkage preserves the ordering for
+            k<1, so it leaves that corner solution unchanged. It reshapes the book only
+            when a quadratic penalty is active — ``covariance_penalty_lambda`` (prod
+            runs λ=100) or ``turnover_penalty`` — by scaling the conviction term DOWN
+            relative to the penalty, tilting toward diversification. So it complements
+            (does not replace) the covariance penalty: λ weights by correlation; k
+            flattens the signal itself (even among uncorrelated names). Operator knob:
+            ``--mu-shrinkage`` on `sibyl festina allocate` / `execute`. Enable on the
+            PAPER book first; start small (≈0.2–0.4) and watch concentration.
     """
 
     max_position: float = 0.05
@@ -120,6 +143,7 @@ class AllocatorConfig:
     prior_weights: dict[str, float] = field(default_factory=dict)
     uncertainty_penalty_lambda: float = 0.0
     covariance_penalty_lambda: float = 0.0
+    mu_shrinkage: float = 0.0
 
     def __post_init__(self) -> None:
         if not 0 < self.max_position <= 1:
@@ -138,6 +162,8 @@ class AllocatorConfig:
             raise ValueError(
                 f"covariance_penalty_lambda must be >= 0, got {self.covariance_penalty_lambda}"
             )
+        if not 0.0 <= self.mu_shrinkage <= 1.0:
+            raise ValueError(f"mu_shrinkage must be in [0, 1], got {self.mu_shrinkage}")
         for sector, cap in self.sector_caps.items():
             if not 0 < cap <= 1:
                 raise ValueError(f"sector_caps[{sector!r}] must be in (0, 1], got {cap}")
@@ -223,9 +249,17 @@ class ConvictionAllocator:
             return self._empty_result(excluded)
 
         tickers = sorted(candidates)
-        composites = np.array(
-            [self._effective_composite(candidates[t]) for t in tickers], dtype=float
-        )
+        # Effective composite per candidate (post per-name uncertainty shrink).
+        eff = {t: self._effective_composite(candidates[t]) for t in tickers}
+        # μ-shrinkage (dark at k=0): pull composites toward their cross-sectional mean
+        # so the book sizes less aggressively on a ranking we may not fully trust.
+        # Applied to the SAME `eff` used by the reported objective_value below, so
+        # `objective_value == f(weights)` still holds.
+        k = self.config.mu_shrinkage
+        if k > 0.0 and eff:
+            mu_bar = sum(eff.values()) / len(eff)
+            eff = {t: (1.0 - k) * v + k * mu_bar for t, v in eff.items()}
+        composites = np.array([eff[t] for t in tickers], dtype=float)
         prior = np.array(
             [self.config.prior_weights.get(t, 0.0) for t in tickers],
             dtype=float,
@@ -266,8 +300,9 @@ class ConvictionAllocator:
         sector_exposures = _sector_exposures(weights, sector_map)
         turnover = _turnover(weights, self.config.prior_weights)
         objective_value = float(
-            sum(self._effective_composite(scores[t]) * w for t, w in weights.items())
-            - self.config.turnover_penalty * turnover
+            # Use the shrunk `eff` (not a fresh _effective_composite) so the reported
+            # objective matches the one the solver optimized when mu_shrinkage > 0.
+            sum(eff[t] * w for t, w in weights.items()) - self.config.turnover_penalty * turnover
         )
         # Subtract the variance penalty, computed from the REPORTED weights (aligned
         # to `tickers`, post rounding-to-zero) so `objective_value == f(weights)` holds

@@ -604,6 +604,14 @@ def allocate(
         "returns (from the cached price store) is applied; any data gap falls back "
         "to blind sizing.",
     ),
+    mu_shrinkage: float = typer.Option(
+        0.0,
+        "--mu-shrinkage",
+        min=0.0,
+        max=1.0,
+        help="k∈[0,1] shrinks conviction composites toward their mean before sizing. "
+        "0 = off (default). >0 sizes less aggressively on the ranking; 1 = flat.",
+    ),
 ) -> None:
     """Optimize target weights from a Festina run's conviction scores.
 
@@ -677,6 +685,7 @@ def allocate(
         gross_exposure=gross_exposure,
         turnover_penalty=turnover_penalty,
         covariance_penalty_lambda=covariance_lambda,
+        mu_shrinkage=mu_shrinkage,
         sector_caps=(
             {sector: sector_cap for sector in set(_SECTOR_MAP.values())} if sector_cap > 0 else {}
         ),
@@ -841,6 +850,14 @@ def execute(
         "returns (from the cached price store) is applied; any data gap falls back "
         "to blind sizing. Enable on the PAPER book first and tune up gradually.",
     ),
+    mu_shrinkage: float = typer.Option(
+        0.0,
+        "--mu-shrinkage",
+        min=0.0,
+        max=1.0,
+        help="k∈[0,1] shrinks conviction composites toward their mean before sizing. "
+        "0 = off (default). >0 sizes less aggressively on the ranking; 1 = flat.",
+    ),
 ) -> None:
     """Execute orders for a Festina run.
 
@@ -916,6 +933,7 @@ def execute(
             skip_gate_reason=skip_gate_reason,
             closeout_outside=closeout_outside,
             covariance_lambda=covariance_lambda,
+            mu_shrinkage=mu_shrinkage,
         )
     )
 
@@ -1035,6 +1053,7 @@ async def _execute_async(
     skip_gate_reason: str = "",
     closeout_outside: bool = True,
     covariance_lambda: float = 0.0,
+    mu_shrinkage: float = 0.0,
 ) -> None:
     from datetime import UTC, datetime
 
@@ -1102,6 +1121,7 @@ async def _execute_async(
         max_positions=max_positions or None,
         min_conviction=min_conviction,
         covariance_penalty_lambda=covariance_lambda,
+        mu_shrinkage=mu_shrinkage,
     )
     allocator = ConvictionAllocator(config)
     # Build Σ from the cached price store, only over the names the allocator will
