@@ -1,0 +1,12 @@
+[Unit]
+Description=Sibyl Festina dormancy alert timer (Tue 18:00 ET, after the weekly run/execute)
+
+[Timer]
+# Tue 18:00 Central — well after the weekly composite run + execute (~09:45 CT)
+# and market close, so the latest festina_runs row is current when we check.
+OnCalendar=Tue 18:00 America/Chicago
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
