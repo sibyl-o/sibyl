@@ -80,3 +80,39 @@ def test_fail_open_on_repo_error():
         result = _invoke([])
     assert result.exit_code == 0  # monitor must not wedge its own timer
     assert "skipped" in result.output.lower()
+
+
+def test_execution_gap_fires_advisory(tmp_path):
+    # Latest runs have NON-empty targets (clear 0.3) but the ledger records no orders
+    # for them → execution gap (book emptied downstream / additive no-op).
+    runs = [_run(86, [0.45, 0.35]), _run(85, [0.4])]
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_text('{"run_id": 99, "ticker": "X"}\n')  # unrelated run → none placed for 85/86
+    notifier = MagicMock()
+    with (
+        _patch_repo(runs),
+        patch("sibyl.monitoring.webhooks.WebhookNotifier.from_env", return_value=notifier),
+    ):
+        result = _invoke(
+            ["--window", "2", "--min-conviction", "0.3", "--order-ledger", str(ledger)]
+        )
+    assert result.exit_code == 0
+    assert "dormancy=OK" in result.output  # target is NOT dormant (names cleared)
+    assert "EXECUTION GAP" in result.output
+    notifier.notify_sync.assert_called_once()
+    assert notifier.notify_sync.call_args.args[0] == "festina_execution_gap"
+
+
+def test_no_gap_when_orders_present(tmp_path):
+    runs = [_run(86, [0.45]), _run(85, [0.4])]
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_text('{"run_id": 86, "ticker": "X"}\n{"run_id": 85, "ticker": "Y"}\n')
+    notifier = MagicMock()
+    with (
+        _patch_repo(runs),
+        patch("sibyl.monitoring.webhooks.WebhookNotifier.from_env", return_value=notifier),
+    ):
+        result = _invoke(["--window", "2", "--order-ledger", str(ledger)])
+    assert result.exit_code == 0
+    assert "dormancy=OK" in result.output
+    notifier.notify_sync.assert_not_called()
