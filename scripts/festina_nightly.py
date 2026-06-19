@@ -42,6 +42,13 @@ from sibyl.log_config import configure_logging, log_timing
 
 logger = logging.getLogger(__name__)
 
+# Forward-return horizon for settling a Festina idea into an excess-return observation.
+# The lookback WINDOW must extend well beyond this: a run younger than the horizon has
+# no settled return yet and is skipped, so a window <= horizon yields ZERO observations
+# and the autofit silently stays pinned at the prior weights (the 90/90 starvation bug
+# that left source weights frozen for ~30 days). Keep window_days >> _HORIZON_DAYS.
+_HORIZON_DAYS = 90
+
 app = typer.Typer(help="Festina nightly analytics refresh", no_args_is_help=True)
 
 
@@ -114,13 +121,26 @@ def _build_refit_payload(
     for obs in iter_observations(
         runs,
         store,
-        horizon_days=90,
+        horizon_days=_HORIZON_DAYS,
         benchmark="SPY",
         mode="auto",
     ):
         tracker.add(obs)
 
     stats = tracker.stats()
+    if runs and not stats:
+        # Runs exist but none settled into an observation — the starvation signature.
+        # The autofit will return posterior==prior; make that visible instead of
+        # logging status=ok with empty source_stats nightly.
+        span_days = (window_end - window_start).days
+        logger.warning(
+            "festina autofit STARVED: %d runs in the %d-day window but 0 settled "
+            "observations (a run must be older than the %d-day horizon to settle) — "
+            "weights stay at the prior. Widen window_days beyond the horizon.",
+            len(runs),
+            span_days,
+            _HORIZON_DAYS,
+        )
     posterior = autofit_weights(stats, prior=dict(DEFAULT_WEIGHTS), min_periods=min_periods)
     prior_norm = _normalize(dict(DEFAULT_WEIGHTS))
 
@@ -256,8 +276,13 @@ def run(
         help="Autofit min_periods: sources with fewer periods keep more prior weight.",
     ),
     window_days: int = typer.Option(
-        90,
-        help="Lookback window (days) for settled Festina ideas.",
+        270,
+        help=(
+            "Lookback window (days) for settled Festina ideas. MUST exceed the "
+            f"{_HORIZON_DAYS}-day forward-return horizon — runs younger than the horizon "
+            "have no settled return yet, so a window <= horizon yields zero observations "
+            "and the autofit stays pinned to the prior weights."
+        ),
     ),
     output_dir: Path = typer.Option(
         None,
