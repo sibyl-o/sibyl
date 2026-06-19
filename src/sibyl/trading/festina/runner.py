@@ -27,6 +27,7 @@ from sibyl.trading.festina import (
     verdict_from_score,
 )
 from sibyl.trading.festina.sources import SignalSource
+from sibyl.trading.festina.sources._file_backed import DEFAULT_NORMALIZER_NAME
 
 logger = logging.getLogger(__name__)
 
@@ -172,6 +173,10 @@ def _hash_composite_config(composite: ConvictionComposite) -> str:
         "min_sources": composite.config.min_sources,
         "missing_source_policy": composite.config.missing_source_policy,
         "decay_halflife_days": composite.config.decay_halflife_days,
+        # The per-source normalizer is part of the signal blend — it reshapes
+        # every composite — so a change must bump the hash, else the composite-IC
+        # backtest splices two incomparable magnitude regimes under one history.
+        "normalizer": DEFAULT_NORMALIZER_NAME,
     }
     blob = json.dumps(payload, sort_keys=True).encode()
     return hashlib.sha256(blob).hexdigest()[:16]  # 64-bit prefix is plenty

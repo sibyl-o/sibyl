@@ -40,22 +40,29 @@ from sibyl.trading.festina import SignalValue
 
 logger = logging.getLogger(__name__)
 
+# Identifies the default cross-sectional normalizer in the composite config hash
+# (runner._hash_composite_config). The normalizer is part of the "signal blend":
+# changing it reshapes every composite, so runs before/after must hash distinctly
+# or the composite-IC backtest would splice two incomparable magnitude regimes
+# under one history. Bump this string if the default _normalize changes.
+DEFAULT_NORMALIZER_NAME = "percentile_rank"
+
 
 class FileBackedSource:
     """Base for SignalSource adapters that read pre-computed scores from disk.
 
-    Subclasses set the class attributes `name` and `halflife_days`. Override
-    `_normalize` if min-max-to-signed is not the right mapping for the
-    source's raw values (e.g. a count-based signal that's already in
-    [0, 1] and should be centered around its median rather than its range).
+    Subclasses set the class attributes `name` and `halflife_days`. The default
+    `_normalize` is cross-sectional **percentile-rank** to signed [-1, +1]
+    (outlier-immune, composition-robust). Override it only if the source's raw
+    values shouldn't be cross-sectionally ranked — e.g. an already-calibrated
+    probability whose absolute level, not its rank, is the signal; the
+    outlier-fragile `_min_max_to_signed` remains available for such cases.
 
-    Caveat on the default `_normalize`: cross-sectional min-max on the
-    previous run uses the previous artifact's own min/max, not the current
-    run's. A ticker's acceleration therefore conflates its intrinsic rank
-    change with universe-composition shifts between runs. For a slowly-
-    evolving universe (e.g. S&P 500 membership) the practical impact is
-    small, but override with a percentile-rank-based normalizer if you
-    need composition invariance.
+    Note on acceleration: `fetch` re-normalizes both the current and previous
+    artifacts each run, so a ticker's acceleration is a rank delta. Percentile-
+    rank makes this delta composition-robust (the exact property cross-sectional
+    rank was chosen for) — a universe-membership change shifts every percentile
+    slightly, but far less than min-max, which a single new extreme can swing.
     """
 
     # Enforced at class-creation time by __init_subclass__ below.
@@ -174,18 +181,72 @@ class FileBackedSource:
         return scores
 
     def _normalize(self, raw_scores: dict[str, float]) -> dict[str, float]:
-        """Default normalization: min-max across the artifact universe then
-        shift to signed [-1, +1]. Constant universe → all zeros.
+        """Default normalization: percentile-rank across the artifact universe,
+        shifted to signed [-1, +1]. Constant universe → all zeros.
 
-        Override for sources whose raw values don't benefit from cross-
-        sectional min-max (e.g. already-normalized probabilities, count-
-        based flows where 0 is a meaningful center).
+        Percentile-rank (not min-max) is the default because a single extreme
+        raw value collapses min-max toward the universe median — e.g. one
+        options-flow print ~900× the median crushed every other name to the
+        negative half, deflating the whole composite below the conviction gate
+        and silently emptying the Festina book (2026-06-09 dormancy). Rank is
+        outlier-immune (an extreme value is just "rank 1.0") and composition-
+        robust, the property the class docstring already prescribes.
+
+        Override for sources whose raw values shouldn't be cross-sectionally
+        ranked (e.g. an already-calibrated probability where the absolute level,
+        not the rank, carries the signal) — `_min_max_to_signed` remains
+        available for that.
         """
-        return _min_max_to_signed(raw_scores)
+        return _percentile_rank_to_signed(raw_scores)
+
+
+def _percentile_rank_to_signed(raw_scores: dict[str, float]) -> dict[str, float]:
+    """Percentile-rank normalize across the universe to signed [-1, +1].
+
+    Each ticker maps to ``2·p − 1`` where ``p`` is its average-rank percentile in
+    [0, 1] (min → −1, max → +1, median → 0). Tied raw values share their average
+    rank. A constant or single-element universe → all zeros (the median). Unlike
+    `_min_max_to_signed`, a lone outlier cannot dominate: it is simply the top
+    rank, and the rest of the universe still spreads uniformly across [−1, +1].
+    """
+    # Drop non-finite raw scores BEFORE ranking. A NaN sorts unpredictably (all
+    # NaN comparisons are False), which would corrupt every other ticker's rank
+    # in a key-order-dependent way. And unlike min-max — where a NaN propagates
+    # to a NaN magnitude that trips SignalValue's fail-loud finite guard — a
+    # silently-misranked finite value would slip past it. So a non-finite raw
+    # score yields NO reading for that ticker (treated as missing, absorbed by
+    # the composite's redistribution), with a logged warning for visibility.
+    finite = {t: v for t, v in raw_scores.items() if math.isfinite(v)}
+    dropped = len(raw_scores) - len(finite)
+    if dropped:
+        logger.warning("percentile-rank: dropped %d non-finite raw score(s)", dropped)
+    n = len(finite)
+    if n == 0:
+        return {}
+    if n == 1:
+        return dict.fromkeys(finite, 0.0)
+    ordered = sorted(finite.items(), key=lambda kv: kv[1])
+    denom = n - 1
+    ranks: dict[str, float] = {}
+    i = 0
+    while i < n:
+        j = i
+        while j + 1 < n and ordered[j + 1][1] == ordered[i][1]:
+            j += 1  # extend the tie group [i, j]
+        avg_pos = (i + j) / 2.0  # average rank shared by the tie group
+        signed = 2.0 * (avg_pos / denom) - 1.0
+        for k in range(i, j + 1):
+            ranks[ordered[k][0]] = signed
+        i = j + 1
+    return ranks
 
 
 def _min_max_to_signed(raw_scores: dict[str, float]) -> dict[str, float]:
-    """Min-max normalize across the universe to signed [-1, +1]."""
+    """Min-max normalize across the universe to signed [-1, +1].
+
+    Retained for sources that override `_normalize` to opt out of percentile-rank.
+    Outlier-fragile: a single extreme value collapses the rest toward the median.
+    """
     if not raw_scores:
         return {}
     values = list(raw_scores.values())
