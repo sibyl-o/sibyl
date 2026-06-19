@@ -152,6 +152,29 @@ class TestFromEnv:
             n = WebhookNotifier.from_env()
             assert len(n.config.urls) == 2
 
+    # SLACK_WEBHOOK_URL is scrubbed by the root conftest autouse fixture, so these
+    # re-set it via monkeypatch.setenv (the endorsed pattern that runs after the
+    # scrub and wins) rather than patch.dict.
+    def test_slack_webhook_url_fallback(self, monkeypatch):
+        # The gmk split-brain: only SLACK_WEBHOOK_URL is set (no SIBYL_WEBHOOK_URLS),
+        # so from_env() callers used to resolve to zero URLs and silently no-op.
+        monkeypatch.delenv("SIBYL_WEBHOOK_URLS", raising=False)
+        monkeypatch.setenv("SLACK_WEBHOOK_URL", "https://hooks.slack.com/services/T/B/x")
+        n = WebhookNotifier.from_env()
+        assert n.config.urls == ["https://hooks.slack.com/services/T/B/x"]
+
+    def test_sibyl_urls_take_precedence_over_slack_fallback(self, monkeypatch):
+        monkeypatch.setenv("SIBYL_WEBHOOK_URLS", "https://a.com")
+        monkeypatch.setenv("SLACK_WEBHOOK_URL", "https://hooks.slack.com/services/T/B/x")
+        n = WebhookNotifier.from_env()
+        assert n.config.urls == ["https://a.com"]
+
+    def test_blank_slack_webhook_url_is_ignored(self, monkeypatch):
+        monkeypatch.delenv("SIBYL_WEBHOOK_URLS", raising=False)
+        monkeypatch.setenv("SLACK_WEBHOOK_URL", "  ")
+        n = WebhookNotifier.from_env()
+        assert n.config.urls == []
+
     def test_disabled(self):
         with patch.dict(
             os.environ,
