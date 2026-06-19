@@ -99,6 +99,9 @@ pre-push: check
     ./scripts/mypy_changed.sh
     ./scripts/pytest_changed.sh
     # --- config + drift gates (test.yml lint + config-validate jobs) ---
+    # Lock consistency: a pyproject dep edit without `uv lock` leaves uv.lock
+    # stale; --frozen deploys then silently keep the old version. Fail loud.
+    uv lock --check
     uv run sibyl config validate --strict
     uv run python scripts/check_portal_api_drift.py --from-import sibyl.monitoring.ops_dashboard --strict-added
     uv run python scripts/check_observability_pairs.py

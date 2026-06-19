@@ -21,7 +21,14 @@ updates:
       github-actions:
         patterns:
           - "*"
-  - package-ecosystem: pip
+  # Use the `uv` ecosystem (not `pip`): `pip` is manifest-only and leaves
+  # uv.lock stale on every bump (it only edits pyproject.toml), which then
+  # ships a manifest/lock mismatch — and `deploy/post-receive` runs
+  # `uv sync --frozen`, so gmk silently keeps the OLD pinned version while
+  # the manifest claims the new floor (a false-signal no-op). `uv` updates
+  # pyproject.toml AND uv.lock together. See PR #1008 (the manual relock that
+  # this prevents the need for) and the config-validate `uv lock --check` gate.
+  - package-ecosystem: uv
     directory: /
     schedule:
       interval: weekly
