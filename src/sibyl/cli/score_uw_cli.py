@@ -36,6 +36,8 @@ import typer
 from rich.console import Console
 from rich.progress import Progress
 
+from sibyl.trading.festina.source_health import score_degeneracy
+
 logger = logging.getLogger(__name__)
 console = Console()
 
@@ -98,11 +100,27 @@ def _load_universe(universe_file: Path) -> list[str]:
 
 
 def _write_artifact(out_path: Path, source: str, scores: dict[str, float]) -> None:
+    # Content-degeneracy guard: a fresh artifact whose whole universe shares one value
+    # is the insider dead-constant (#998) — it passes every freshness check yet carries
+    # no signal. Surface it at write time (the guardians only check timestamps) and tag
+    # the artifact so a downstream content check can see it.
+    report = score_degeneracy(scores)
+    if report.degenerate:
+        logger.warning(
+            "festina source %s is DEGENERATE: %d tickers collapse to %d unique value(s) "
+            "— the dead-constant signature (cf. the insider regression); the composite "
+            "will treat it as a flat anchor",
+            source,
+            report.n,
+            report.n_unique,
+        )
     as_of = datetime.now(UTC)
     payload = {
         "as_of": as_of.isoformat(),
         "source": source,
         "scores": scores,
+        "n_unique": report.n_unique,
+        "degenerate": report.degenerate,
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(payload, indent=2))
