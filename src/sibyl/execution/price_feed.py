@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import logging
 import math
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -474,3 +475,159 @@ class KalshiPriceFeed:
                     logger.debug("Kalshi price fetch failed for %s", contract_id)
             # Kalshi rate limit: ~10 req/s
             await asyncio.sleep(0.12)
+
+
+def _futures_root(contract_id: str) -> str | None:
+    """Strip a futures contract's trailing month-code + 2-digit year.
+
+    ``NGN26`` → ``NG``, ``MESM26`` → ``MES``, ``6EU26`` → ``6E``. Returns None for
+    anything that doesn't end in ``<letter><2-digits>`` (e.g. a Kalshi id), so a
+    misrouted non-futures contract is skipped rather than mispriced.
+    """
+    if len(contract_id) >= 3 and contract_id[-3].isalpha() and contract_id[-2:].isdigit():
+        return contract_id[:-3]
+    return None
+
+
+class FuturesPriceFeed:
+    """Prices futures paper contracts from the continuous-settle parquet.
+
+    The futures TSMOM books trade real-dollar CME contracts (NG ~322¢, ES ~754950¢),
+    which the 50¢ binary default and the KalshiPriceFeed (Kalshi lists no futures)
+    cannot price — so the books froze: every order rested forever against a degenerate
+    50¢ book and nothing filled. Each cycle this feed, for every root present in the
+    active contracts, resolves the current front-month (the same FuturesContractRegistry
+    the TSMOM strategy uses) and registers-or-updates that contract in the paper client
+    as ``real_dollar`` at the latest ``adjusted_settle_cents`` from
+    ``data/futures/<ROOT>_continuous.parquet``.
+
+    Fixes both failure modes at once: the degenerate 50¢ price AND the stale static
+    config contract (the config pins ``VXM26`` but the strategy emits the rolled
+    front-month ``VXN26``), self-maintaining across monthly/quarterly rolls.
+    """
+
+    def __init__(
+        self,
+        paper_client: PaperMarketClient,
+        *,
+        registry: Any = None,
+        parquet_dir: str = "data/futures",
+        half_spread_cents: int = 0,
+        as_of: date | None = None,
+    ) -> None:
+        from sibyl.markets.futures_registry import FuturesContractRegistry
+
+        self._paper = paper_client
+        self._registry = registry or FuturesContractRegistry()
+        self._parquet_dir = Path(parquet_dir)
+        self._half_spread = half_spread_cents
+        self._as_of = as_of  # test override; None → today
+        self._registered: set[str] = set()
+        self._warned: set[str] = set()  # debounce: one WARNING per (kind, root)
+
+    def _warn_once(self, key: str, msg: str, *args: Any) -> None:
+        # A frozen futures book that emits nothing is the exact bug #26 retires, so a
+        # root that can't price must be observable — but only once per process, not
+        # every poll cycle.
+        if key not in self._warned:
+            self._warned.add(key)
+            logger.warning(msg, *args)
+
+    async def refresh_assets(self, assets: list[str] | None = None) -> None:
+        """No-op — futures prices come from the parquet, not an asset feed."""
+
+    async def update(self, contract_ids: list[str]) -> None:
+        """Register/update the front-month (and any held contract) at the real settle."""
+        settle: dict[str, int | None] = {}
+
+        def latest(root: str | None) -> int | None:
+            if not root:
+                return None
+            if root not in settle:
+                settle[root] = self._read_settle(root)
+            return settle[root]
+
+        roots = {r for cid in contract_ids if (r := _futures_root(cid))}
+        handled: set[str] = set()
+        # 1. The CURRENT front-month of each active root — this is what the strategy
+        #    actually trades, so registering it fixes the stale-config "not registered".
+        for root in sorted(roots):
+            cid = self._front_month_contract(root)
+            price = latest(root)
+            if cid is not None and price is not None:
+                self._apply(cid, price)
+                handled.add(cid)
+        # 2. Any other passed contract (e.g. an open position in a rolled-off month)
+        #    so its mark-to-market stays real.
+        for cid in contract_ids:
+            if cid in handled:
+                continue
+            price = latest(_futures_root(cid))
+            if price is not None:
+                self._apply(cid, price)
+
+    def _front_month_contract(self, root: str) -> str | None:
+        try:
+            inst = self._registry.front_month(root, as_of=self._today())
+            return f"{root}{inst.contract_month}"
+        except Exception:
+            # Unknown root (specs not synced) or no active contract — a fixable
+            # deploy-host misconfig that would otherwise re-freeze the book silently.
+            self._warn_once(
+                f"front:{root}",
+                "futures front-month resolution failed for %s — contract not "
+                "registered real_dollar; this root's paper book stays frozen",
+                root,
+            )
+            return None
+
+    def _today(self) -> date:
+        return self._as_of if self._as_of is not None else datetime.now(UTC).date()
+
+    def _read_settle(self, root: str) -> int | None:
+        path = self._parquet_dir / f"{root}_continuous.parquet"
+        if not path.is_file():
+            # cleanup_models has been known to wipe data/futures/*.parquet — surface
+            # the missing settle rather than letting the book re-freeze silently.
+            self._warn_once(
+                f"settle:{root}",
+                "futures settle parquet missing for %s (%s) — book stays at 50¢",
+                root,
+                path,
+            )
+            return None
+        try:
+            import pandas as pd
+
+            df = pd.read_parquet(path, columns=["adjusted_settle_cents"])
+            if df.empty:
+                self._warn_once(f"settle:{root}", "futures settle parquet empty for %s", root)
+                return None
+            val = int(df["adjusted_settle_cents"].iloc[-1])
+            if val <= 0:
+                self._warn_once(
+                    f"settle:{root}", "futures settle non-positive for %s: %d", root, val
+                )
+                return None
+            return val
+        except Exception:
+            self._warn_once(f"settle:{root}", "futures settle read failed for %s", root)
+            logger.warning("futures settle read failed for %s", root, exc_info=True)
+            return None
+
+    def _apply(self, contract_id: str, price_cents: int) -> None:
+        # Decide register-vs-update off the client's ACTUAL state, not an in-process
+        # set: if the contract is unregistered OR registered as binary (e.g. the 50¢
+        # LiveTrader refresh seed re-wrote our real_dollar market), (re)register it
+        # real_dollar so set_price can't silently clamp the real price to 99¢.
+        if self._paper.is_real_dollar(contract_id):
+            self._paper.set_price(contract_id, price_cents)
+        else:
+            self._paper.register_contract(
+                contract_id,
+                mid_price_cents=price_cents,
+                real_dollar=True,
+                half_spread_cents=self._half_spread,
+                domain="futures",
+            )
+            self._registered.add(contract_id)

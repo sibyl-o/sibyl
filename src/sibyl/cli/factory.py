@@ -2928,29 +2928,38 @@ def create_live_trader(
 
                 price_feed = PaperPriceFeed(client, crypto_price_service, registry)
 
-            # For non-crypto domains, create a KalshiPriceFeed with real market data
+            # Non-crypto domains need a real price source. Futures (real-dollar CME
+            # contracts) use the continuous-settle parquet via FuturesPriceFeed; the
+            # remaining Kalshi-listed domains use real Kalshi market data. Without this
+            # split, futures fell into the Kalshi branch — which lists no futures — and
+            # the books froze at the 50¢ default (the #26 root cause).
             non_crypto = [d for d in domain_names if d != "crypto"]
-            if non_crypto:
+            feeds: list[Any] = []
+            if "futures" in non_crypto:
+                from sibyl.execution.price_feed import FuturesPriceFeed
+
+                feeds.append(FuturesPriceFeed(client))
+            if [d for d in non_crypto if d != "futures"]:
                 try:
                     from sibyl.exchanges.kalshi.auth import KalshiAuth
                     from sibyl.exchanges.kalshi.client import KalshiClient
                     from sibyl.execution.price_feed import KalshiPriceFeed
 
                     kalshi_scan = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
-                    kalshi_feed = KalshiPriceFeed(client, kalshi_scan)
-                    if price_feed is None:
-                        price_feed = kalshi_feed
-                    else:
-                        # Combine crypto BS feed + Kalshi feed
-                        from sibyl.execution.price_feed import CompositePriceFeed
-
-                        price_feed = CompositePriceFeed(price_feed, kalshi_feed)
+                    feeds.append(KalshiPriceFeed(client, kalshi_scan))
                 except Exception:
                     logger.warning(
                         "Could not create Kalshi price feed — "
                         "non-crypto domains will use 50¢ prices",
                         exc_info=True,
                     )
+            for feed in feeds:
+                if price_feed is None:
+                    price_feed = feed
+                else:
+                    from sibyl.execution.price_feed import CompositePriceFeed
+
+                    price_feed = CompositePriceFeed(price_feed, feed)
 
     # Trader config from [trader] section
     tc = config.trader
