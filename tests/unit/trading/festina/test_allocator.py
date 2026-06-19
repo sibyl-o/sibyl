@@ -404,7 +404,7 @@ class TestCandidateTickers:
 
     def test_empty_when_nothing_clears(self):
         # The production failure mode: a weak week where every name is below the gate
-        # → no Σ fetch at all (build_covariance gets <2 names → None → blind).
+        # → no Σ build at all (build_covariance_from_store gets <2 names → None → blind).
         scores = {t: _score(t, c) for t, c in [("AAA", 0.2), ("BBB", 0.15)]}
         alloc = ConvictionAllocator(AllocatorConfig(max_position=0.5, min_conviction=0.3))
         assert alloc.candidate_tickers(scores) == []

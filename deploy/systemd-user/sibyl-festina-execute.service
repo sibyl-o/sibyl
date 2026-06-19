@@ -21,15 +21,19 @@ EnvironmentFile=/etc/sibyl/env
 # does NOT honour bash-style :- defaults, so they must be set here (and
 # can still be overridden by /etc/sibyl/env if the operator wants to).
 Environment=FESTINA_CAPITAL=5000
-Environment=FESTINA_MAX_POSITION=0.10
+# 0.15 (was 0.10): max_position × max_positions = 1.5 > 1.0 gross gives the QP
+# slack to size below the cap, which the covariance penalty needs to act on. At
+# 0.10 × 10 = 1.0 the book is forced equal-weight (single feasible point) and the
+# penalty is inert no matter how large λ is.
+Environment=FESTINA_MAX_POSITION=0.15
 Environment=FESTINA_MAX_POSITIONS=10
-# Covariance-aware sizing (PR #991/#992). λ on the wᵀΣw name-correlation
-# penalty: 0 = correlation-blind (the dataclass default), >0 fetches a
-# Ledoit-Wolf Σ over the candidates' returns and tilts the book away from
-# names that co-move. 0.25 is a deliberately small first value (doc band
-# 0.1–1.0) for the PAPER soak; any fetch/data gap fails safe to blind
-# sizing. Tune up gradually while watching shadow-book turnover/concentration.
-Environment=FESTINA_COVARIANCE_LAMBDA=0.25
+# Covariance-aware sizing (PR #991/#992, Σ from the cached price store #995). λ on
+# the wᵀΣw name-correlation penalty: 0 = correlation-blind (the dataclass default),
+# >0 builds a Ledoit-Wolf Σ over the held candidates' returns and tilts the book away
+# from names that co-move. λ=100 was calibrated on the live book (mp=0.15): it cuts the
+# correlated semis cluster and adds diversifiers while keeping the top-conviction names
+# at cap; λ≳500 starts overriding conviction. Any data gap fails safe to blind sizing.
+Environment=FESTINA_COVARIANCE_LAMBDA=100
 WorkingDirectory=/home/sibyl/sibyl
 # Block until Postgres (sibyl-db-1 docker container) is accepting
 # connections. Reusable shim; safe to add to any service that fires

@@ -103,9 +103,12 @@ class AllocatorConfig:
 
             Operator entry point: the `--covariance-lambda` flag on `sibyl festina
             allocate` / `sibyl festina execute` sets this AND builds a Ledoit-Wolf Σ
-            from the candidates' recent returns (`festina/covariance.py`). Any data
-            gap falls back to correlation-blind sizing. Enable on the PAPER book
-            first, start small (≈0.1–1.0), tune up gradually.
+            from the held candidates' cached daily returns (`festina/covariance.py`,
+            sourced from the local price store — no live fetch). Any data gap falls
+            back to correlation-blind sizing. The effect needs allocator slack
+            (max_position × max_positions > gross_exposure) AND a λ large enough to
+            overcome conviction differences — calibrated λ≈100 at max_position 0.15;
+            λ≳500 starts overriding conviction. Enable on the PAPER book first.
     """
 
     max_position: float = 0.05
@@ -316,7 +319,7 @@ class ConvictionAllocator:
         """The tickers this allocator will actually weight, sorted (post threshold +
         cardinality filter).
 
-        Lets a caller scope an expensive per-name covariance fetch to exactly the
+        Lets a caller scope an expensive per-name covariance read to exactly the
         held set (≤ ``max_positions``) rather than the full candidate universe: the
         ``λ·wᵀΣw`` penalty only ever acts on weighted names, so building Σ over the
         universe is both wasteful and — at hundreds of names — rate-limit-prone.

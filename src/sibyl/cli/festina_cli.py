@@ -446,28 +446,27 @@ def _warn_cov_unavailable() -> None:
     console.print("[yellow]--covariance-lambda>0 but Σ unavailable — sizing correlation-blind[/]")
 
 
-async def _build_cov_async(tickers: list[str]) -> dict[str, dict[str, float]] | None:
-    """Build a Ledoit-Wolf Σ for ``tickers`` from recent returns (fetcher managed here)."""
-    from sibyl.domains.equities.data.price_fetcher import EquityPriceFetcher
-    from sibyl.trading.festina.covariance import build_covariance
+def _build_cov_from_store(tickers: list[str]) -> dict[str, dict[str, float]] | None:
+    """Build a Ledoit-Wolf Σ for ``tickers`` from the CACHED price store.
 
-    fetcher = EquityPriceFetcher()
-    try:
-        return await build_covariance(tickers, fetcher=fetcher)
-    finally:
-        await fetcher.close()
+    Reads `EquityDataStore` parquet (no live API), so it never rate-limits the shared
+    brokerage account — the reason a per-name live fetch was abandoned (Alpaca 429 made
+    the penalty silently inert). Fail-safe ``None`` on any cache gap.
+    """
+    from sibyl.domains.equities.data.store import EquityDataStore
+    from sibyl.trading.festina.covariance import build_covariance_from_store
+
+    return build_covariance_from_store(tickers, store=EquityDataStore())
 
 
 def _maybe_build_covariance(
     covariance_lambda: float, tickers: list[str]
 ) -> dict[str, dict[str, float]] | None:
-    """Sync wrapper: build Σ only when λ>0; ``None`` (correlation-blind) when off or on
-    any failure — covariance is a sizing refinement, never a hard dependency."""
+    """Build Σ only when λ>0; ``None`` (correlation-blind) when off or on any failure —
+    covariance is a sizing refinement, never a hard dependency."""
     if covariance_lambda <= 0:
         return None
-    import asyncio
-
-    cov = asyncio.run(_build_cov_async(tickers))
+    cov = _build_cov_from_store(tickers)
     if cov is None:
         _warn_cov_unavailable()
     return cov
@@ -509,8 +508,9 @@ def allocate(
         "--covariance-lambda",
         min=0.0,
         help="λ≥0 on the wᵀΣw name-correlation penalty. 0 = off (default, "
-        "correlation-blind). When >0, a Ledoit-Wolf Σ over the candidates' returns "
-        "is fetched and applied; any fetch/data failure falls back to blind sizing.",
+        "correlation-blind). When >0, a Ledoit-Wolf Σ over the held candidates' "
+        "returns (from the cached price store) is applied; any data gap falls back "
+        "to blind sizing.",
     ),
 ) -> None:
     """Optimize target weights from a Festina run's conviction scores.
@@ -590,11 +590,10 @@ def allocate(
         ),
     )
     allocator = ConvictionAllocator(config)
-    # Correlation-aware sizing: fetch a shrunk Σ only when λ>0 (no cost/network when
-    # off), and ONLY over the names the allocator will actually weight (the held set,
-    # ≤ max_positions when a cardinality cap is set). Σ over the full candidate universe
-    # is both wasteful and — at hundreds of names — rate-limit-prone. Any data/fetch
-    # failure → None → correlation-blind sizing.
+    # Correlation-aware sizing: build a shrunk Σ (from the cached price store) only when
+    # λ>0, and ONLY over the names the allocator will actually weight (the held set,
+    # ≤ max_positions when a cardinality cap is set). Any data gap → None →
+    # correlation-blind sizing.
     cov_tickers = allocator.candidate_tickers(scores) if covariance_lambda > 0 else []
     covariance = _maybe_build_covariance(covariance_lambda, cov_tickers)
     result = allocator.allocate(scores, sector_map=_SECTOR_MAP, covariance=covariance)
@@ -746,9 +745,9 @@ def execute(
         "--covariance-lambda",
         min=0.0,
         help="λ≥0 on the wᵀΣw name-correlation penalty. 0 = off (default, "
-        "correlation-blind). When >0, a Ledoit-Wolf Σ over the candidates' returns "
-        "is fetched and applied; any fetch/data failure falls back to blind sizing. "
-        "Enable on the PAPER book first and tune up gradually.",
+        "correlation-blind). When >0, a Ledoit-Wolf Σ over the held candidates' "
+        "returns (from the cached price store) is applied; any data gap falls back "
+        "to blind sizing. Enable on the PAPER book first and tune up gradually.",
     ),
 ) -> None:
     """Execute orders for a Festina run.
@@ -1013,12 +1012,11 @@ async def _execute_async(
         covariance_penalty_lambda=covariance_lambda,
     )
     allocator = ConvictionAllocator(config)
-    # Build Σ only over the names the allocator will actually weight (the held set,
-    # ≤ max_positions when capped), not the full universe — the wᵀΣw penalty only acts
-    # on held names, and a per-name price fetch over hundreds of tickers rate-limits.
-    # Fail-safe → correlation-blind.
+    # Build Σ from the cached price store, only over the names the allocator will
+    # actually weight (the held set, ≤ max_positions when capped) — the wᵀΣw penalty
+    # only acts on held names. Fail-safe → correlation-blind.
     covariance = (
-        await _build_cov_async(allocator.candidate_tickers(scores))
+        _build_cov_from_store(allocator.candidate_tickers(scores))
         if covariance_lambda > 0
         else None
     )

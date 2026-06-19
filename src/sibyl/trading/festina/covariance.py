@@ -5,8 +5,15 @@ Supplies the optional ``covariance`` to ``ConvictionAllocator.allocate`` (the
 
 - :func:`returns_to_covariance` — PURE: date-aligned per-ticker closes →
   Ledoit-Wolf-shrunk Σ as a ``{ticker: {ticker: cov}}`` mapping.
-- :func:`build_covariance` — async I/O: fetch recent daily closes, align on the
-  common date set, call the pure core.
+- :func:`build_covariance_from_store` — reads recent daily closes from the cached
+  :class:`EquityDataStore` parquet (NOT a live API), aligns on the common date set,
+  calls the pure core.
+
+Σ is sourced from the local price cache **deliberately**: a live per-name fetch over
+the candidate set rate-limits the shared brokerage account (Alpaca 429), which would
+make the penalty silently inert. The cache is refreshed daily by the ingestion pipeline
+and holds years of history, so a ~180-day covariance lookback is always satisfiable
+offline — and Σ-building never touches the network on the order path.
 
 Both **fail-safe to ``None``** on any insufficiency/error, so a data gap degrades
 sizing to correlation-blind rather than raising or returning a partial matrix. The
@@ -27,7 +34,7 @@ logger = logging.getLogger(__name__)
 def _as_date(d: Any) -> Any:
     """Normalize a bar timestamp to a calendar date for cross-ticker alignment.
 
-    ``fetch_daily`` returns a ``date`` column of ``datetime``/``pd.Timestamp``
+    ``load_prices`` returns a ``date`` column of ``datetime``/``pd.Timestamp``
     objects (``pd.Timestamp`` subclasses ``datetime``). Coercing to ``.date()``
     makes the common-date intersection robust to source type drift and collapses
     any accidental intraday duplicates to one calendar day. Plain ``date`` objects
@@ -78,56 +85,65 @@ def returns_to_covariance(
     }
 
 
-async def build_covariance(
-    tickers: list[str],
-    *,
-    fetcher: Any,
-    lookback_days: int = 180,
-    min_obs: int = 60,
+def _closes_to_covariance(
+    by_ticker: Mapping[str, Mapping[Any, float]], *, min_obs: int
 ) -> dict[str, dict[str, float]] | None:
-    """Fetch recent daily closes for ``tickers`` and build a shrunk Σ, or ``None``.
+    """Intersect the common dates across all tickers, align, → Ledoit-Wolf Σ.
 
-    Fetches each ticker's daily bars via ``fetcher.fetch_daily(ticker, start, end)``,
-    aligns on the intersection of trading dates across ALL tickers, and delegates to
-    :func:`returns_to_covariance`. Fail-safe ``None`` (sizing stays correlation-blind)
-    if any ticker has no data, fewer than ``min_obs`` common dates exist, or any fetch
-    raises — a covariance failure must never break order planning.
+    The per-ticker maps are ``{date: close}``. Fail-safe ``None`` if fewer than 2
+    tickers or fewer than ``min_obs`` common trading dates.
     """
-    if len(tickers) < 2:
+    if len(by_ticker) < 2:
         return None
-    end = datetime.now(UTC).date()
-    start = end - timedelta(days=lookback_days)
-
-    by_ticker: dict[str, dict[Any, float]] = {}
-    try:
-        for t in tickers:
-            try:
-                df = await fetcher.fetch_daily(t, start, end)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("covariance: fetch_daily failed for %s: %s", t, exc)
-                return None
-            if df is None or len(df) == 0 or "date" not in df or "close" not in df:
-                logger.info("covariance: no price data for %s — skipping the penalty", t)
-                return None
-            by_ticker[t] = {
-                _as_date(d): float(c) for d, c in zip(df["date"], df["close"], strict=True)
-            }
-    except Exception as exc:  # noqa: BLE001 — never break order planning on a Σ build
-        logger.warning("covariance: build failed: %s", exc)
-        return None
-
     common = set.intersection(*(set(d) for d in by_ticker.values()))
     if len(common) < min_obs + 1:
         logger.info(
             "covariance: only %d common dates across %d names (< %d) — no penalty",
             len(common),
-            len(tickers),
+            len(by_ticker),
             min_obs + 1,
         )
         return None
     ordered = sorted(common)
-    aligned = {t: [by_ticker[t][d] for d in ordered] for t in tickers}
+    aligned = {t: [by_ticker[t][d] for d in ordered] for t in by_ticker}
     return returns_to_covariance(aligned, min_obs=min_obs)
 
 
-__all__ = ["build_covariance", "returns_to_covariance"]
+def build_covariance_from_store(
+    tickers: list[str],
+    *,
+    store: Any,
+    lookback_days: int = 180,
+    min_obs: int = 60,
+) -> dict[str, dict[str, float]] | None:
+    """Build a shrunk Σ for ``tickers`` from CACHED daily closes, or ``None``.
+
+    Reads each ticker's daily bars via ``store.load_prices(ticker, start=...)`` — the
+    local parquet cache, no live API, so it never rate-limits — aligns on the
+    intersection of trading dates across ALL tickers, and delegates to
+    :func:`returns_to_covariance`. Fail-safe ``None`` (sizing stays correlation-blind)
+    if a ticker is absent from the cache, fewer than ``min_obs`` common dates exist, or
+    any read raises — a Σ build must never break order planning.
+    """
+    if len(tickers) < 2:
+        return None
+    start = datetime.now(UTC) - timedelta(days=lookback_days)
+
+    by_ticker: dict[str, dict[Any, float]] = {}
+    try:
+        for t in tickers:
+            df = store.load_prices(t, start=start)
+            if df is None or len(df) == 0 or "date" not in df or "close" not in df:
+                logger.info("covariance: no cached prices for %s — skipping the penalty", t)
+                return None
+            by_ticker[t] = {
+                _as_date(d): float(c) for d, c in zip(df["date"], df["close"], strict=True)
+            }
+    except Exception as exc:  # noqa: BLE001 — never break order planning on a Σ build
+        logger.warning("covariance: store build failed: %s", exc)
+        return None
+
+    return _closes_to_covariance(by_ticker, min_obs=min_obs)
+
+
+__all__ = ["build_covariance_from_store", "returns_to_covariance"]
