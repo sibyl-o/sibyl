@@ -21,6 +21,39 @@ from typing import Any
 
 import pytest
 
+
+# ---------------------------------------------------------------------------
+# Route-walk helper (FastAPI >=0.137 wraps included routers in _IncludedRouter)
+# ---------------------------------------------------------------------------
+
+
+def _iter_api_routes(app):
+    """Return a dict of {path: endpoint} for all APIRoute entries in *app*.
+
+    FastAPI >=0.137 stopped flattening ``app.include_router(...)`` sub-routes
+    into ``app.routes``; instead it wraps them in an ``_IncludedRouter``
+    object that exposes the real routes under ``.original_router.routes``.
+    This helper recurses through both the old (``.routes``) and new
+    (``original_router``) structures so the tests work on all versions.
+    """
+    from fastapi.routing import APIRoute
+
+    found: dict[str, Any] = {}
+
+    def _rec(routes):
+        for r in routes:
+            if isinstance(r, APIRoute):
+                found[r.path] = r.endpoint
+            # FastAPI >=0.137: _IncludedRouter has .original_router
+            orig = getattr(r, "original_router", None)
+            if orig is not None and hasattr(orig, "routes"):
+                _rec(orig.routes)
+            elif hasattr(r, "routes") and not isinstance(r, APIRoute):
+                _rec(r.routes)
+
+    _rec(app.routes)
+    return found
+
 # ---------------------------------------------------------------------------
 # Shared fixtures
 # ---------------------------------------------------------------------------
@@ -73,42 +106,10 @@ class TestHandlerSyncness:
     ``async def`` re-introduction is caught immediately.
     """
 
-    def _get_route_endpoint(self, app, path: str):
-        """Locate a route endpoint by its path string."""
-        from starlette.routing import Route
-
-        for route in app.routes:
-            if isinstance(route, Route) and route.path == path:
-                return route.endpoint
-        # Also search FastAPI routers (APIRoute)
-        try:
-            from fastapi.routing import APIRoute
-        except ImportError:
-            return None
-        for route in app.routes:
-            if hasattr(route, "routes"):
-                for sub in route.routes:
-                    if isinstance(sub, APIRoute) and sub.path == path:
-                        return sub.endpoint
-        return None
-
     def test_nav_is_not_coroutine_function(self, client) -> None:
         """api_portal_portfolio_nav must be a sync def, not async def."""
-        app = client.app
-
-        # Walk all routes including sub-applications
-        from fastapi.routing import APIRoute
-
-        endpoints = {}
-        for route in app.routes:
-            if isinstance(route, APIRoute):
-                endpoints[route.path] = route.endpoint
-            elif hasattr(route, "routes"):
-                for sub in route.routes:
-                    if isinstance(sub, APIRoute):
-                        endpoints[sub.path] = sub.endpoint
-
-        nav_ep = endpoints.get("/api/portal/portfolio/nav")
+        eps = _iter_api_routes(client.app)
+        nav_ep = eps.get("/api/portal/portfolio/nav")
         assert nav_ep is not None, (
             "Could not find route /api/portal/portfolio/nav in app.routes; "
             "check the route is still registered."
@@ -121,20 +122,8 @@ class TestHandlerSyncness:
 
     def test_worklist_is_not_coroutine_function(self, client) -> None:
         """api_portal_worklist must be a sync def, not async def."""
-        app = client.app
-
-        from fastapi.routing import APIRoute
-
-        endpoints = {}
-        for route in app.routes:
-            if isinstance(route, APIRoute):
-                endpoints[route.path] = route.endpoint
-            elif hasattr(route, "routes"):
-                for sub in route.routes:
-                    if isinstance(sub, APIRoute):
-                        endpoints[sub.path] = sub.endpoint
-
-        worklist_ep = endpoints.get("/api/portal/worklist")
+        eps = _iter_api_routes(client.app)
+        worklist_ep = eps.get("/api/portal/worklist")
         assert worklist_ep is not None, "Could not find route /api/portal/worklist in app.routes."
         assert not inspect.iscoroutinefunction(worklist_ep), (
             f"api_portal_worklist is still async def — blocking queries on the event loop. "
@@ -143,20 +132,8 @@ class TestHandlerSyncness:
 
     def test_festina_details_remains_async(self, client) -> None:
         """api_portal_festina_details must remain async (it awaits a subprocess)."""
-        app = client.app
-
-        from fastapi.routing import APIRoute
-
-        endpoints = {}
-        for route in app.routes:
-            if isinstance(route, APIRoute):
-                endpoints[route.path] = route.endpoint
-            elif hasattr(route, "routes"):
-                for sub in route.routes:
-                    if isinstance(sub, APIRoute):
-                        endpoints[sub.path] = sub.endpoint
-
-        festina_ep = endpoints.get("/api/portal/festina/details")
+        eps = _iter_api_routes(client.app)
+        festina_ep = eps.get("/api/portal/festina/details")
         assert festina_ep is not None, (
             "Could not find route /api/portal/festina/details in app.routes."
         )
