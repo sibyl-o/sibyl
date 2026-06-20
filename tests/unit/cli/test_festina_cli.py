@@ -1558,3 +1558,120 @@ class TestTcaCommand:
         # Both reads fail-open → empty → friendly note, never a crash.
         assert result.exit_code == 0, result.output
         assert "No TCA data yet" in result.output
+
+
+class TestBacktestGammaCommand:
+    """Smoke tests for `sibyl festina backtest-gamma` — repo + store + fwd patched."""
+
+    @staticmethod
+    def _run(run_id: int, composites: dict[str, float]) -> dict:
+        return {
+            "run_id": run_id,
+            "run_at": datetime(2026, 1, 1, tzinfo=UTC),
+            "scores": {t: {"composite": c} for t, c in composites.items()},
+        }
+
+    def test_renders_table_and_verdict(self):
+        runs = [
+            self._run(1, {"AAA": 0.9, "BBB": 0.5, "CCC": 0.2, "DDD": 0.1}),
+            self._run(2, {"AAA": 0.8, "BBB": 0.6, "CCC": 0.3, "DDD": 0.15}),
+        ]
+        repo = MagicMock()
+        repo.iter_runs_in_window.return_value = runs
+
+        def fake_fwd(store, ticker, benchmark, observed_at, horizon_days, *, max_slippage_days=5):
+            # Monotone in composite → conviction-informative world.
+            comp = {"AAA": 0.9, "BBB": 0.5, "CCC": 0.2, "DDD": 0.1}
+            return comp.get(ticker, 0.5) * 0.1
+
+        runner = CliRunner()
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=repo),
+            patch("sibyl.domains.equities.data.store.EquityDataStore", return_value=MagicMock()),
+            patch(
+                "sibyl.backtesting.festina_gamma_backtest.excess_forward_return",
+                side_effect=fake_fwd,
+            ),
+        ):
+            result = runner.invoke(
+                festina_app, ["backtest-gamma", "--gammas", "0,100", "--days", "30"]
+            )
+
+        assert result.exit_code == 0, result.output
+        # Table title + the verdict line both rendered. (Assert on the table TITLE,
+        # not a column header — rich wraps narrow headers across lines in the
+        # captured 80-col output.)
+        assert "γ sweep" in result.output
+        assert "Verdict" in result.output
+
+    def test_flip_verdict_when_gamma_wins(self):
+        # Drive the FLIP branch by stubbing gamma_backtest to a positive-lift summary.
+        from sibyl.backtesting.festina_gamma_backtest import GammaBacktestSummary, GammaResult
+
+        repo = MagicMock()
+        repo.iter_runs_in_window.return_value = [self._run(1, {"AAA": 0.9, "BBB": 0.5})]
+        summary = GammaBacktestSummary(
+            results=[
+                GammaResult(0.0, 3, 0.02, 0.0, 0.0, 0.5, 2.0, None),
+                GammaResult(100.0, 3, 0.05, 0.03, 0.1, 0.3, 4.0, 0.66),
+            ],
+            gammas=[0.0, 100.0],
+        )
+        runner = CliRunner()
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=repo),
+            patch("sibyl.domains.equities.data.store.EquityDataStore", return_value=MagicMock()),
+            patch(
+                "sibyl.backtesting.festina_gamma_backtest.gamma_backtest",
+                return_value=summary,
+            ),
+        ):
+            result = runner.invoke(festina_app, ["backtest-gamma", "--gammas", "0,100"])
+        assert result.exit_code == 0, result.output
+        assert "FLIP candidate: γ=100" in result.output
+
+    def test_keep_zero_verdict_when_gamma_loses(self):
+        from sibyl.backtesting.festina_gamma_backtest import GammaBacktestSummary, GammaResult
+
+        repo = MagicMock()
+        repo.iter_runs_in_window.return_value = [self._run(1, {"AAA": 0.9, "BBB": 0.5})]
+        summary = GammaBacktestSummary(
+            results=[
+                GammaResult(0.0, 3, 0.05, 0.0, 0.0, 0.5, 2.0, None),
+                GammaResult(100.0, 3, 0.04, -0.01, 0.1, 0.3, 4.0, 0.33),
+            ],
+            gammas=[0.0, 100.0],
+        )
+        runner = CliRunner()
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=repo),
+            patch("sibyl.domains.equities.data.store.EquityDataStore", return_value=MagicMock()),
+            patch(
+                "sibyl.backtesting.festina_gamma_backtest.gamma_backtest",
+                return_value=summary,
+            ),
+        ):
+            result = runner.invoke(festina_app, ["backtest-gamma", "--gammas", "0,100"])
+        assert result.exit_code == 0, result.output
+        assert "keep γ=0" in result.output
+
+    def test_bad_gammas_token_exits_2(self):
+        repo = MagicMock()
+        repo.iter_runs_in_window.return_value = []
+        runner = CliRunner()
+        with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=repo):
+            result = runner.invoke(festina_app, ["backtest-gamma", "--gammas", "0,abc"])
+        assert result.exit_code == 2
+        assert "non-numeric" in result.output
+
+    def test_no_runs_friendly_note(self):
+        repo = MagicMock()
+        repo.iter_runs_in_window.return_value = []
+        runner = CliRunner()
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=repo),
+            patch("sibyl.domains.equities.data.store.EquityDataStore", return_value=MagicMock()),
+        ):
+            result = runner.invoke(festina_app, ["backtest-gamma"])
+        assert result.exit_code == 0, result.output
+        assert "No festina_runs rows in window" in result.output
