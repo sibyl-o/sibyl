@@ -15,6 +15,61 @@ suppressPackageStartupMessages({
   library(RPostgres)
 })
 
+# Pitcher whiff% + chase% (out-of-zone swing%) from Savant's custom leaderboard
+# CSV. We read the CSV endpoint directly (header-based) rather than via
+# baseballr::statcast_search, which is broken against the current Savant schema
+# ("Can't assign 92 names to a 119-column data.table") — and no
+# statcast_leaderboards leaderboard exposes whiff/chase. The values are percents
+# (e.g. 22.6), matching Savant's own reporting.
+fetch_pitcher_whiff_chase <- function(yr, min_pa = 100L) {
+  url <- sprintf(
+    paste0(
+      "https://baseballsavant.mlb.com/leaderboard/custom?year=%d&type=pitcher",
+      "&filter=&min=%d&selections=pa,whiff_percent,oz_swing_percent&csv=true"
+    ),
+    yr, min_pa
+  )
+  tryCatch(
+    {
+      tmp <- tempfile(fileext = ".csv")
+      download.file(url, tmp, method = "curl", extra = "-s -A \"Mozilla/5.0\"", quiet = TRUE)
+      df <- read.csv(tmp, check.names = FALSE)
+      data.frame(
+        player_id = as.integer(df$player_id),
+        whiff_pct = as.numeric(df$whiff_percent),
+        chase_pct = as.numeric(df$oz_swing_percent)
+      ) |> filter(!is.na(player_id))
+    },
+    error = function(e) {
+      cat(sprintf("  WARNING: pitcher whiff/chase fetch failed for %d: %s\n", yr, e$message))
+      data.frame(player_id = integer(0), whiff_pct = numeric(0), chase_pct = numeric(0))
+    }
+  )
+}
+
+# Sprint speed (ft/s) from the working leaderboard (player-level, runners).
+fetch_sprint_speed <- function(yr) {
+  raw <- tryCatch(
+    statcast_leaderboards(leaderboard = "sprint_speed", year = yr),
+    error = function(e) {
+      cat(sprintf("  WARNING: sprint_speed %d: %s\n", yr, e$message))
+      NULL
+    }
+  )
+  if (is.null(raw) || nrow(raw) == 0) {
+    return(data.frame(player_id = integer(0), sprint_speed = numeric(0)))
+  }
+  d <- as.data.frame(raw)
+  pid_col <- if ("player_id" %in% names(d)) "player_id" else names(d)[1]
+  if (!("sprint_speed" %in% names(d))) {
+    return(data.frame(player_id = integer(0), sprint_speed = numeric(0)))
+  }
+  data.frame(
+    player_id = as.integer(d[[pid_col]]),
+    sprint_speed = as.numeric(d$sprint_speed)
+  ) |> filter(!is.na(player_id))
+}
+
 # Load .env if DB_PASSWORD not already set
 local({
   for (d in c(".", "..", "../..", "../../..", "../../../..", "../../../../..")) {
@@ -142,14 +197,20 @@ for (yr in seasons) {
     )
   }
 
-  # Full outer join on player_id
-  statcast_df <- merge(ev_df, xs_df, by = "player_id", all = TRUE) |>
-    mutate(
-      season       = as.integer(yr),
-      sprint_speed = NA_real_,
-      whiff_pct    = NA_real_,
-      chase_pct    = NA_real_
-    ) |>
+  # Real metrics instead of hardcoded NA: sprint_speed (runners) + whiff/chase
+  # (pitchers, from Savant's custom leaderboard CSV).
+  sprint_df  <- fetch_sprint_speed(yr)
+  pitcher_df <- fetch_pitcher_whiff_chase(yr)
+
+  # Full outer join across all player-level metric sources on player_id. A player
+  # present in only some sources (a pitcher has whiff/chase but no exit velo) gets
+  # NA for the others — correct, and gracefully reduces to the old behaviour if a
+  # fetch fails.
+  statcast_df <- Reduce(
+    function(a, b) merge(a, b, by = "player_id", all = TRUE),
+    list(ev_df, xs_df, sprint_df, pitcher_df)
+  ) |>
+    mutate(season = as.integer(yr)) |>
     select(season, player_id, exit_velocity_avg, barrel_pct, hard_hit_pct,
            xba, xslg, xwoba, launch_angle_avg, sprint_speed, whiff_pct, chase_pct) |>
     as.data.frame()
