@@ -213,6 +213,9 @@
     const mount = document.getElementById("live-health-mount");
     const summary = document.getElementById("live-health-summary");
     if (!mount) return;
+    // Show loading shimmer on first call (mount has no children yet).
+    // Subsequent 30s refreshes overwrite in-place with real content.
+    if (!mount.firstChild) App.renderLoading(mount, "loading health…");
     try {
       const [haltsResp, unitsResp] = await Promise.all([
         App.fetchJSON("/api/portal/halts/active").catch(() => ({ halts: [] })),
@@ -234,8 +237,9 @@
         `${services.length} service · ${batch.length} batch`;
 
       if (incidents.length === 0 && services.length === 0 && batch.length === 0) {
-        mount.innerHTML = `<div class="muted" style="font-size:12px;padding:10px">
-          ✓ all clear — no active halts, no failed services, no batch errors.</div>`;
+        // Distinct "good empty" via App.renderEmpty (EMPTY-04):
+        // operator can tell "nothing to do" from "load failed".
+        App.renderEmpty(mount, "✓ all clear — no active halts, no failed services, no batch errors.");
         return;
       }
 
@@ -310,7 +314,7 @@
         });
       });
     } catch (err) {
-      mount.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
+      App.renderError(mount, String(err));
     }
   }
 
@@ -319,6 +323,7 @@
     const mount = document.getElementById("live-traders-mount");
     const summary = document.getElementById("live-traders-summary");
     if (!mount) return;
+    if (!mount.firstChild) App.renderLoading(mount, "loading traders…");
     try {
       const data = await App.fetchJSON("/api/trading");
       const rows = Array.isArray(data) ? data : (data.strategies || []);
@@ -356,7 +361,7 @@
           </div>`;
         }).join("");
     } catch (err) {
-      mount.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
+      App.renderError(mount, String(err));
     }
   }
 
@@ -428,7 +433,7 @@
         <div class="muted" style="font-size:10px;margin-top:6px">${App.escapeHtml(String(nOpts))} option · ${App.escapeHtml(String(nEq))} equity · ${App.escapeHtml(String(ageS))} ago</div>`;
       setBadge();
     } catch (err) {
-      mount.innerHTML = `<div class="page-error">greeks read failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+      App.renderError(mount, "greeks read failed: " + String(err.message || err));
       if (summary) summary.textContent = "—";
     }
   }
@@ -491,7 +496,7 @@
         }
       }
     } catch (err) {
-      mount.innerHTML = `<div class="page-error">dx-live read failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+      App.renderError(mount, "dx-live read failed: " + String(err.message || err));
       if (summary) summary.textContent = "—";
     }
   }
@@ -525,7 +530,7 @@
         summary.textContent = `${reqActive}/${required.length} required active · ${reqStale} stale`;
       }
     } catch (err) {
-      mount.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
+      App.renderError(mount, String(err));
     }
   }
 
@@ -547,7 +552,7 @@
         </div>`;
       }).join("");
     } catch (err) {
-      root.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
+      App.renderError(root, String(err));
     }
   }
 
@@ -577,7 +582,7 @@
           <span class="age">${ageLabel}</span></div>`;
       }).join("");
     } catch (err) {
-      root.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
+      App.renderError(root, String(err));
     }
   }
 
@@ -608,7 +613,7 @@
         ],
       });
     } catch (err) {
-      root.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
+      App.renderError(root, String(err));
     }
   }
 

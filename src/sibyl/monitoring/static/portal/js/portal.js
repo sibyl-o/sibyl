@@ -866,6 +866,80 @@
       el.classList.add("pulse-update");
       setTimeout(() => el.classList.remove("pulse-update"), 450);
     },
+
+    /* ─────── Empty / error / loading state helpers (EMPTY-04) ─────────
+     *
+     * Routes through the existing `empty_states.css` classes so all pages
+     * get a consistent, styled placeholder rather than a faint `class="muted"`
+     * string that the operator can't distinguish from a "no data" good state.
+     *
+     * All three helpers replace the children of `mountEl` so callers don't
+     * need to clear first.  Backend-derived strings are always set via
+     * `textContent` (never innerHTML) to prevent XSS — the dashboard runs
+     * under CSP `script-src 'self'` and we keep it clean.
+     *
+     * Usage:
+     *   App.renderLoading(el)                     → shimmer skeleton line
+     *   App.renderEmpty(el, "No data to show")    → empty-state icon + text
+     *   App.renderError(el, err.message)           → red error-state box
+     */
+
+    /* Render a loading skeleton into `mountEl`. `label` defaults to
+     * "loading…" and is displayed as a small muted caption above the
+     * shimmer bar.  The shimmer uses the `.skeleton` CSS keyframe already
+     * defined in `portal.css`. */
+    renderLoading(mountEl, label) {
+      if (!mountEl) return;
+      label = label || "loading…";
+      const wrap = document.createElement("div");
+      wrap.className = "empty-state";
+      const cap = document.createElement("span");
+      cap.className = "hint";
+      cap.textContent = String(label);   // textContent — no XSS risk even for labels
+      const bar = document.createElement("div");
+      bar.className = "skeleton";
+      bar.style.cssText = "width:80%;height:10px;border-radius:2px;margin-top:6px";
+      wrap.appendChild(cap);
+      wrap.appendChild(bar);
+      mountEl.replaceChildren(wrap);
+    },
+
+    /* Render a styled empty state into `mountEl`.
+     * `message` is the human-readable explanation (e.g. "No candidates
+     * this run" or "No active halts — all clear").  Not HTML-escaped by
+     * the caller; we set it via textContent. */
+    renderEmpty(mountEl, message) {
+      if (!mountEl) return;
+      const wrap = document.createElement("div");
+      wrap.className = "empty-state";
+      const icon = document.createElement("div");
+      icon.className = "icon";
+      icon.textContent = "○";  // neutral circle — not a warning symbol
+      const title = document.createElement("div");
+      title.className = "title";
+      title.textContent = String(message || "Nothing here");
+      wrap.appendChild(icon);
+      wrap.appendChild(title);
+      mountEl.replaceChildren(wrap);
+    },
+
+    /* Render a styled error state into `mountEl`.
+     * `message` may come from a backend `Error` object or an API error
+     * string — it is ALWAYS set via `textContent` to prevent XSS. */
+    renderError(mountEl, message) {
+      if (!mountEl) return;
+      const wrap = document.createElement("div");
+      wrap.className = "error-state";
+      const title = document.createElement("div");
+      title.className = "title";
+      title.textContent = "Load failed";
+      const detail = document.createElement("div");
+      detail.className = "detail";
+      detail.textContent = String(message || "unknown error");  // textContent — never innerHTML
+      wrap.appendChild(title);
+      wrap.appendChild(detail);
+      mountEl.replaceChildren(wrap);
+    },
   };
 
   document.addEventListener("DOMContentLoaded", () => App.init());
