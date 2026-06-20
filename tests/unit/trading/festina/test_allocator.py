@@ -457,3 +457,113 @@ class TestMuShrinkage:
             scores, covariance=cov
         )
         assert shrunk.weights["AAA"] < no_shrink.weights["AAA"] - 0.1  # clearly cut
+
+
+class TestProportionalSizing:
+    """γ·‖w−w_target‖² conviction-proportional anchor (dark at γ=0).
+
+    Breaks the equal-weight-at-cap bang-bang: a pure-linear objective pins every
+    held name to max_position, discarding the cross-sectional ranking; γ>0 anchors
+    toward a cap-clipped ∝composite target so weights become conviction-monotone.
+    """
+
+    def test_validation_rejects_negative_gamma(self):
+        with pytest.raises(ValueError, match="proportional_sizing_gamma"):
+            AllocatorConfig(proportional_sizing_gamma=-0.1)
+
+    def test_gamma_zero_is_inert(self):
+        # γ=0 must be byte-identical to the no-gamma default for dispersed composites.
+        scores = {t: _score(t, c) for t, c in [("AAA", 0.8), ("BBB", 0.5), ("CCC", 0.4)]}
+        base = ConvictionAllocator(AllocatorConfig(max_position=0.5, min_conviction=0.0))
+        gamma0 = ConvictionAllocator(
+            AllocatorConfig(max_position=0.5, min_conviction=0.0, proportional_sizing_gamma=0.0)
+        )
+        assert base.allocate(scores).weights == gamma0.allocate(scores).weights
+
+    def test_breaks_bang_bang(self):
+        # Five dispersed composites, cap=0.30, gross=1.0. The linear objective fills
+        # only the top-3 to the cap (3 × 0.30 = gross) and zeros EEE; the proportional
+        # anchor instead holds all five, conviction-monotone, with lower dispersion.
+        scores = {
+            t: _score(t, c)
+            for t, c in [("AAA", 0.9), ("BBB", 0.6), ("CCC", 0.45), ("DDD", 0.4), ("EEE", 0.35)]
+        }
+        zero = ConvictionAllocator(
+            AllocatorConfig(max_position=0.30, gross_exposure=1.0, min_conviction=0.0)
+        ).allocate(scores)
+        gamma = ConvictionAllocator(
+            AllocatorConfig(
+                max_position=0.30,
+                gross_exposure=1.0,
+                min_conviction=0.0,
+                proportional_sizing_gamma=50.0,
+            )
+        ).allocate(scores)
+        # γ=0 bang-bangs: top-3 at the cap, EEE rounded away (not held).
+        assert "EEE" not in zero.weights
+        # γ>0 holds ALL five names.
+        assert set(gamma.weights) == {"AAA", "BBB", "CCC", "DDD", "EEE"}
+        # Conviction-monotone.
+        w = gamma.weights
+        assert w["AAA"] > w["BBB"] > w["CCC"] > w["DDD"] > w["EEE"]
+        # Lower cross-sectional dispersion than the bang-bang solution.
+        import numpy as np
+
+        zero_vec = np.array([zero.weights.get(t, 0.0) for t in scores])
+        gamma_vec = np.array([gamma.weights.get(t, 0.0) for t in scores])
+        assert float(np.std(gamma_vec)) < float(np.std(zero_vec))
+
+    def test_proportional_target_monotone(self):
+        # Weights must be rank-consistent with the composites under the anchor.
+        scores = {
+            t: _score(t, c) for t, c in [("AAA", 0.9), ("BBB", 0.7), ("CCC", 0.5), ("DDD", 0.4)]
+        }
+        result = ConvictionAllocator(
+            AllocatorConfig(
+                max_position=0.40,
+                gross_exposure=1.0,
+                min_conviction=0.0,
+                proportional_sizing_gamma=50.0,
+            )
+        ).allocate(scores)
+        w = result.weights
+        assert w["AAA"] >= w["BBB"] >= w["CCC"] >= w["DDD"]
+
+    def test_constraints_hold_with_gamma(self):
+        scores = {t: _score(t, c) for t, c in [("AAA", 0.9), ("BBB", 0.6), ("CCC", 0.45)]}
+        result = ConvictionAllocator(
+            AllocatorConfig(
+                max_position=0.4,
+                gross_exposure=1.0,
+                min_conviction=0.0,
+                proportional_sizing_gamma=50.0,
+            )
+        ).allocate(scores)
+        assert all(w <= 0.4 + 1e-6 for w in result.weights.values())  # max_position
+        assert sum(result.weights.values()) <= 1.0 + 1e-6  # gross
+        assert result.solver_status == "success"
+
+    def test_objective_value_reflects_proportional_penalty(self):
+        scores = {t: _score(t, c) for t, c in [("AAA", 0.9), ("BBB", 0.6), ("CCC", 0.45)]}
+        from sibyl.trading.festina.allocator import _proportional_target
+
+        gamma = 50.0
+        cfg = AllocatorConfig(
+            max_position=0.4,
+            gross_exposure=1.0,
+            min_conviction=0.0,
+            proportional_sizing_gamma=gamma,
+        )
+        result = ConvictionAllocator(cfg).allocate(scores)
+        w = result.weights
+        # Rebuild the target exactly as allocate() does (sorted candidate order).
+        import numpy as np
+
+        tickers = sorted(w.keys() | {t for t in scores})
+        tickers = sorted(scores)  # all clear min_conviction=0.0
+        comps = np.array([scores[t].composite for t in tickers], dtype=float)
+        target = _proportional_target(comps, max_position=0.4, gross_exposure=1.0)
+        w_vec = np.array([w.get(t, 0.0) for t in tickers])
+        diff = w_vec - target
+        expected = sum(scores[t].composite * wt for t, wt in w.items()) - gamma * float(diff @ diff)
+        assert result.objective_value == pytest.approx(expected, abs=1e-6)
