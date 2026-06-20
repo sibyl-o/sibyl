@@ -257,6 +257,24 @@ class OrchestratorConfig:
     # config shape is stable across PRs.
     apply_book_bias: bool = True
 
+    # Lever 2: futures-sleeve efficacy gate. The futures book gets a book
+    # share (default 0.30) via allocate_book_split(), but its continuous-PnL
+    # FuturesTournament PSR scorer has never produced a number — routing real
+    # capital to an *unmeasured* sleeve dilutes v7's validated edge. When
+    # ``futures_efficacy_gate=True`` (default), allocate_book_split() clamps
+    # the futures share to ``futures_floor_share`` unless the sleeve's measured
+    # daily returns (``futures_returns_path``) clear a real PSR
+    # (``futures_min_returns`` observations, ``futures_min_psr`` threshold).
+    # The freed weight is redistributed to the OTHER books (equities absorbs
+    # it), so total invested capital is unchanged. Fail-CLOSED-to-floor: a
+    # missing/short returns file clamps to the floor — strictly more
+    # conservative than today's split. Never raises, never blocks equities.
+    futures_efficacy_gate: bool = True
+    futures_returns_path: str = "data/futures_returns.json"
+    futures_min_returns: int = 30
+    futures_min_psr: float = 0.5
+    futures_floor_share: float = 0.0
+
     # WS-FLY FLY-4: per-sleeve risk budgets for the N-book split. Empty =
     # exact pre-FLY-4 behavior (no floor/ceil clamp, no vol target surfaced).
     # Populate (see :func:`default_sleeve_configs`) to bring commodity/fx/
@@ -286,6 +304,12 @@ class AllocationResult:
     # sleeve's own strategy sizes within. Empty unless ``sleeve_configs`` is
     # set. Keyed by the same sleeve names as ``weights``.
     sleeve_vol_targets: dict[str, float] = field(default_factory=dict)
+    # Lever 2: futures-sleeve efficacy-gate reasoning trail. Populated by
+    # ``allocate_book_split()`` when ``futures_efficacy_gate=True`` and the
+    # book has a 'futures' sleeve. ``{"clamped": bool, "psr": float|None,
+    # "n_returns": int, "reason": str, ...}``. None means the gate did not
+    # run (disabled, no futures sleeve, or an unexpected error — fail-soft).
+    futures_efficacy_gate: dict | None = None
 
 
 class PortfolioOrchestrator:
@@ -514,6 +538,11 @@ class PortfolioOrchestrator:
         weights = self._book_default_weights_normalized()
         bias_result = self._apply_book_bias(weights) if self._config.apply_book_bias else None
 
+        # Lever 2: gate the futures sleeve on MEASURED efficacy. Mutates
+        # ``weights`` in place (clamps futures → floor, redistributes the freed
+        # weight to the other books) when the sleeve's PSR has not passed.
+        efficacy_gate = self._apply_futures_efficacy_gate(weights)
+
         total = self._config.total_bankroll_cents
         bankroll_cents = {d: int(total * w) for d, w in weights.items()}
 
@@ -543,6 +572,7 @@ class PortfolioOrchestrator:
             updated_at=datetime.now(UTC).isoformat(),
             book_bias_applied=bias_result,
             sleeve_vol_targets=sleeve_vol_targets,
+            futures_efficacy_gate=efficacy_gate,
         )
 
     def _apply_book_bias(self, weights: dict[str, float]) -> StressBiasResult | None:
@@ -600,6 +630,105 @@ class PortfolioOrchestrator:
         weights["equities"] = new_equity_w
         weights["futures"] = new_futures_w
         return bias_result
+
+    def _apply_futures_efficacy_gate(self, weights: dict[str, float]) -> dict | None:
+        """Clamp the futures sleeve to its floor until its PSR passes (Lever 2).
+
+        The futures book gets a share (default 0.30) the moment live routing
+        turns on, but its continuous-PnL PSR scorer has never produced a
+        number. Routing real capital to an *unmeasured* sleeve dilutes v7's
+        validated edge. This gate makes the futures share conditional on the
+        sleeve's MEASURED daily-return efficacy.
+
+        When the sleeve's PSR has NOT passed
+        (:func:`sibyl.trading.futures_efficacy.futures_psr_passes`), the
+        futures weight is clamped to ``futures_floor_share`` (0.0 by default)
+        and the freed weight is redistributed to the OTHER book domains
+        PROPORTIONALLY to their current weights — so the proven equities book
+        absorbs it and the weights still sum to ~1.0. Total invested capital is
+        unchanged; only the futures slice is gated.
+
+        Fail-direction asymmetry: this gate is fail-CLOSED-to-floor for the
+        futures CAP only. It NEVER raises and NEVER blocks the equities book —
+        an unexpected error degrades to "gate did not run" (returns ``None``,
+        leaving ``weights`` untouched), while the underlying ``psr_passes``
+        already fails closed (clamps to floor) on missing/short returns. The
+        floor (0.0) is strictly more conservative than today's split.
+
+        Mutates ``weights`` in place. Returns the reasoning dict (or ``None``
+        when the gate is disabled, there is no 'futures' sleeve, or an
+        unexpected error fires).
+        """
+        if not self._config.futures_efficacy_gate or "futures" not in weights:
+            return None
+
+        floor = self._config.futures_floor_share
+        try:
+            # Lazy import mirrors the bias path (avoids an import cycle:
+            # futures_efficacy imports PortfolioOrchestrator).
+            from sibyl.trading.futures_efficacy import futures_psr_passes
+
+            passes, psr, n = futures_psr_passes(
+                self._config.futures_returns_path,
+                min_returns=self._config.futures_min_returns,
+                min_psr=self._config.futures_min_psr,
+            )
+
+            if passes:
+                return {
+                    "clamped": False,
+                    "psr": psr,
+                    "n_returns": n,
+                    "reason": "psr_ok",
+                }
+
+            clamped = self._clamp_futures_to_floor(weights, floor)
+            return {
+                "clamped": clamped,
+                "psr": psr,
+                "n_returns": n,
+                "floor_share": floor,
+                "reason": "psr_below_floor" if psr is not None else "insufficient_returns",
+            }
+        except Exception:  # noqa: BLE001 — never raise, never block equities
+            # Fail-CLOSED: an error EVALUATING the gate must not silently keep
+            # funding the unproven sleeve at full share. Clamp to floor (the same
+            # safe, never-shrink-equities clamp) rather than leaving the legacy split.
+            logger.warning(
+                "futures efficacy gate errored; clamping futures to floor (fail-closed)",
+                exc_info=True,
+            )
+            clamped = self._clamp_futures_to_floor(weights, floor)
+            return {
+                "clamped": clamped,
+                "psr": None,
+                "n_returns": 0,
+                "floor_share": floor,
+                "reason": "gate_error",
+            }
+
+    def _clamp_futures_to_floor(self, weights: dict[str, float], floor: float) -> bool:
+        """Cap the futures sleeve at ``floor``, redistributing the freed weight to the
+        other books proportionally to their current weights. Returns True iff it clamped.
+
+        Only ever REDUCES futures — never raises it (so it can never shrink the proven
+        equities book). No-ops (returns False, weights untouched) when futures is already
+        at/below ``floor`` or there is nothing to redistribute to; in both no-op cases the
+        weights are left exactly as they were, so they still sum to whatever they did.
+        """
+        if "futures" not in weights:
+            return False
+        freed = weights["futures"] - floor
+        if freed <= 0:
+            return False  # futures already at/below floor — cap satisfied, never raise it
+        others = {d: w for d, w in weights.items() if d != "futures"}
+        other_sum = sum(others.values())
+        if not others or other_sum <= 0:
+            return False  # nothing to redistribute to — don't destroy the book sum
+        weights["futures"] = floor
+        for d in others:
+            weights[d] += freed * (others[d] / other_sum)
+        return True
 
     def _compute_book_bias(self, source: str, configured_base: float) -> StressBiasResult | None:
         """Dispatch to the configured bias source. Fail-soft on any error."""
@@ -748,6 +877,10 @@ class PortfolioOrchestrator:
             },
             "updated_at": result.updated_at,
             "book_bias_applied": bias_json,
+            # Lever 2: persist the futures efficacy-gate decision so the
+            # dashboard + operator can see WHY the futures share was clamped
+            # (or allowed). None when the gate did not run.
+            "futures_efficacy_gate": result.futures_efficacy_gate,
         }
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         Path(path).write_text(json.dumps(payload, indent=2))
