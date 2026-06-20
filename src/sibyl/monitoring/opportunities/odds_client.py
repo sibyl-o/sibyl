@@ -28,6 +28,8 @@ from typing import Any
 
 import httpx
 
+from .odds_budget import OddsBudget, odds_request_cost
+
 logger = logging.getLogger(__name__)
 
 ODDS_API_BASE = "https://api.the-odds-api.com/v4"
@@ -74,6 +76,17 @@ def american_to_prob(odds: int | float) -> float | None:
     if o < 0:
         return -o / (-o + 100.0)
     return None
+
+
+def _header_int(resp: httpx.Response, name: str) -> int | None:
+    """Parse an integer Odds API quota header (``x-requests-*``), or None."""
+    raw = resp.headers.get(name)
+    if raw is None:
+        return None
+    try:
+        return int(float(raw))
+    except (TypeError, ValueError):
+        return None
 
 
 def _devig(p_home_raw: float, p_away_raw: float) -> tuple[float, float]:
@@ -174,6 +187,7 @@ class OddsClient:
     bookmakers: tuple[str, ...] = DEFAULT_BOOKMAKERS
     base_url: str = ODDS_API_BASE
     timeout_s: float = TIMEOUT_S
+    budget: OddsBudget | None = None
 
     @classmethod
     def from_env(cls) -> OddsClient:
@@ -182,6 +196,12 @@ class OddsClient:
     @property
     def is_configured(self) -> bool:
         return bool(self.api_key)
+
+    def _ensure_budget(self) -> OddsBudget:
+        """Lazily create the shared monthly-budget pacer (one per client)."""
+        if self.budget is None:
+            self.budget = OddsBudget.from_env()
+        return self.budget
 
     async def fetch_h2h(
         self,
@@ -198,6 +218,12 @@ class OddsClient:
         """
         if not self.api_key:
             logger.info("ODDS_API_KEY not configured — odds skipped")
+            return []
+        budget = self._ensure_budget()
+        cost = odds_request_cost(regions, "h2h")
+        allowed, reason = budget.can_spend(cost)
+        if not allowed:
+            logger.info("Odds API budget gate — %s skipped: %s", sport.value, reason)
             return []
         owns_client = client is None
         if client is None:
@@ -218,6 +244,10 @@ class OddsClient:
                 r = await client.get(url, params=params)
                 r.raise_for_status()
             except httpx.HTTPStatusError as exc:
+                # 401 "out of usage credits" / 429 rate-limit → latch the budget
+                # so we stop hammering a dead quota for the rest of the month.
+                if exc.response.status_code in (401, 429):
+                    budget.mark_exhausted()
                 logger.warning(
                     "Odds API HTTP %s for %s: %s",
                     exc.response.status_code,
@@ -229,6 +259,11 @@ class OddsClient:
                 logger.warning("Odds API request failed for %s: %s", sport.value, exc)
                 return []
 
+            budget.record(
+                remaining=_header_int(r, "x-requests-remaining"),
+                used=_header_int(r, "x-requests-used"),
+                cost_spent=cost,
+            )
             data = r.json()
             if not isinstance(data, list):
                 logger.warning("Odds API returned non-list for %s", sport.value)

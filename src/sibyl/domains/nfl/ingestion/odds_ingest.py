@@ -20,9 +20,24 @@ from typing import Any
 
 import httpx
 
+from sibyl.monitoring.opportunities.odds_budget import OddsBudget, odds_request_cost
+
 logger = logging.getLogger(__name__)
 
 ODDS_API_BASE = "https://api.the-odds-api.com/v4"
+
+
+def _quota_header_int(resp: httpx.Response, name: str) -> int | None:
+    """Parse an integer Odds API quota header (``x-requests-*``), or None."""
+    raw = resp.headers.get(name)
+    if raw is None:
+        return None
+    try:
+        return int(float(raw))
+    except (TypeError, ValueError):
+        return None
+
+
 SPORT = "americanfootball_nfl"
 DEFAULT_BOOKMAKERS = ["draftkings", "fanduel", "betmgm", "caesars", "pinnacle"]
 DEFAULT_MARKETS = ["spreads", "totals", "h2h"]
@@ -96,10 +111,22 @@ class OddsConfig:
 class OddsIngester:
     """Fetch NFL odds from The Odds API and store in odds_history."""
 
-    def __init__(self, config: OddsConfig | None = None, db: Any = None) -> None:
+    def __init__(
+        self,
+        config: OddsConfig | None = None,
+        db: Any = None,
+        budget: OddsBudget | None = None,
+    ) -> None:
         self.config = config or OddsConfig.from_env()
         self.db = db
         self._client: httpx.AsyncClient | None = None
+        self._budget = budget
+
+    def _ensure_budget(self) -> OddsBudget:
+        """Lazily create the shared monthly-budget pacer (one per ingester)."""
+        if self._budget is None:
+            self._budget = OddsBudget.from_env()
+        return self._budget
 
     def _validate_api_key(self) -> None:
         """Raise ValueError if API key is not configured."""
@@ -168,6 +195,65 @@ class OddsIngester:
         except httpx.RequestError as exc:
             logger.warning("Request error fetching events: %s", exc)
             return []
+
+    async def fetch_bulk_odds(self) -> list[dict[str, Any]]:
+        """Fetch odds for ALL upcoming games in ONE request (featured-odds endpoint).
+
+        Returns a list of event dicts, each carrying both the event metadata
+        (id/home_team/away_team/commence_time) and nested ``bookmakers``/
+        ``markets``. Costs ``regions × markets`` credits TOTAL (3 for us ×
+        spreads,totals,h2h) — NOT per game — making it ~16× cheaper than the
+        per-event ``/events/{id}/odds`` loop this replaced.
+
+        Budget-gated: returns ``[]`` (and skips the call) when the shared
+        monthly pacer says we're out of pace/quota.
+        """
+        self._validate_api_key()
+        budget = self._ensure_budget()
+        cost = odds_request_cost("us", ",".join(self.config.markets))
+        allowed, reason = budget.can_spend(cost)
+        if not allowed:
+            logger.warning("Odds API budget gate — NFL odds ingest skipped: %s", reason)
+            return []
+
+        client = await self._get_client()
+        url = f"{self.config.base_url}/sports/{self.config.sport}/odds"
+        params: dict[str, str] = {
+            "apiKey": self.config.api_key,
+            "regions": "us",
+            "markets": ",".join(self.config.markets),
+            "bookmakers": ",".join(self.config.bookmakers),
+            "oddsFormat": "american",
+            "dateFormat": "iso",
+        }
+
+        try:
+            response = await client.get(url, params=params)
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (401, 429):
+                budget.mark_exhausted()
+            logger.warning(
+                "HTTP %d fetching bulk odds: %s",
+                exc.response.status_code,
+                exc.response.text[:200],
+            )
+            return []
+        except httpx.RequestError as exc:
+            logger.warning("Request error fetching bulk odds: %s", exc)
+            return []
+
+        budget.record(
+            remaining=_quota_header_int(response, "x-requests-remaining"),
+            used=_quota_header_int(response, "x-requests-used"),
+            cost_spent=cost,
+        )
+        data = response.json()
+        if not isinstance(data, list):
+            logger.warning("Bulk odds endpoint returned non-list")
+            return []
+        logger.info("Fetched bulk odds for %d events (cost %d credits)", len(data), cost)
+        return data
 
     async def fetch_odds(self, event_id: str) -> dict[str, Any]:
         """Fetch odds for a specific event.
@@ -339,22 +425,20 @@ class OddsIngester:
         self._validate_api_key()
         captured_at = datetime.now(UTC)
 
-        events = await self.fetch_events()
+        # One bulk call returns every upcoming game with nested odds (3 credits
+        # total) instead of fetch_events + a per-event loop (3 × N_games).
+        events = await self.fetch_bulk_odds()
         if not events:
             logger.info("No events found for season=%d week=%d", season, week)
             return 0
 
         total_rows = 0
-        for event in events:
-            event_id = event.get("id", "")
-            if not event_id:
+        for item in events:
+            if not item.get("id"):
                 continue
-
-            odds_data = await self.fetch_odds(event_id)
-            if not odds_data:
-                continue
-
-            rows = self._parse_odds_rows(event, odds_data, captured_at)
+            # Each bulk item carries both the event metadata and its bookmakers,
+            # so it serves as both the `event` and `odds_data` arguments.
+            rows = self._parse_odds_rows(item, item, captured_at)
             total_rows += len(rows)
 
             if self.db is not None and rows:
@@ -416,6 +500,16 @@ class OddsIngester:
             on error.
         """
         self._validate_api_key()
+        # Historical endpoints cost 10× the usual (regions × markets × 10), so a
+        # multi-season backfill can drain a whole free-tier month in a few calls.
+        budget = self._ensure_budget()
+        cost = 10 * odds_request_cost("us", ",".join(self.config.markets))
+        allowed, reason = budget.can_spend(cost)
+        if not allowed:
+            logger.warning(
+                "Odds API budget gate — historical odds for %s skipped: %s", date, reason
+            )
+            return []
         client = await self._get_client()
 
         url = f"{self.config.base_url}/historical/sports/{self.config.sport}/odds"
@@ -433,17 +527,17 @@ class OddsIngester:
             response = await client.get(url, params=params)
             response.raise_for_status()
 
+            budget.record(
+                remaining=_quota_header_int(response, "x-requests-remaining"),
+                used=_quota_header_int(response, "x-requests-used"),
+                cost_spent=cost,
+            )
             payload: dict[str, Any] = response.json()
-            remaining = response.headers.get("x-requests-remaining")
-            if remaining is not None:
-                logger.debug(
-                    "Historical API requests remaining: %s (used: %s)",
-                    remaining,
-                    response.headers.get("x-requests-used"),
-                )
             return list(payload.get("data", []))
 
         except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (401, 429):
+                budget.mark_exhausted()
             logger.warning(
                 "HTTP %d fetching historical odds for %s: %s",
                 exc.response.status_code,

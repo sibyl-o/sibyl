@@ -21,6 +21,7 @@ from sibyl.domains.nfl.ingestion.odds_ingest import (
 )
 from sibyl.domains.nfl.ingestion.qbr_ingest import QBRIngester
 from sibyl.domains.nfl.ingestion.scores_ingest import ScoresIngester
+from sibyl.monitoring.opportunities.odds_budget import OddsBudget
 
 # ============================================================================
 # Fixtures
@@ -394,18 +395,14 @@ class TestOddsIngester:
     async def test_ingest_returns_count(self):
         config = OddsConfig(api_key="test-key")
         mock_db = MagicMock()
-        ingester = OddsIngester(config=config, db=mock_db)
+        ingester = OddsIngester(config=config, db=mock_db, budget=OddsBudget(persist_path=None))
 
         mock_client = AsyncMock(spec=httpx.AsyncClient)
         mock_client.is_closed = False
 
-        # First call returns events, subsequent calls return odds
+        # ONE bulk call returns every game with nested odds (2 events here).
         mock_client.get = AsyncMock(
-            side_effect=[
-                _mock_response(SAMPLE_EVENTS_RESPONSE),
-                _mock_response(SAMPLE_ODDS_RESPONSE),
-                _mock_response(SAMPLE_ODDS_RESPONSE),
-            ]
+            return_value=_mock_response([SAMPLE_ODDS_RESPONSE, SAMPLE_ODDS_RESPONSE])
         )
         ingester._client = mock_client
 
@@ -413,11 +410,13 @@ class TestOddsIngester:
         # 2 events x 3 markets each = 6 rows
         assert count == 6
         assert mock_db.execute.called
+        # Bulk path = a single HTTP request, not events + per-event loop.
+        assert mock_client.get.await_count == 1
 
     @pytest.mark.asyncio
     async def test_ingest_no_events(self):
         config = OddsConfig(api_key="test-key")
-        ingester = OddsIngester(config=config)
+        ingester = OddsIngester(config=config, budget=OddsBudget(persist_path=None))
 
         mock_client = AsyncMock(spec=httpx.AsyncClient)
         mock_client.is_closed = False
@@ -431,21 +430,51 @@ class TestOddsIngester:
     async def test_ingest_no_db(self):
         """Ingest without a DB handle should still count rows."""
         config = OddsConfig(api_key="test-key")
-        ingester = OddsIngester(config=config, db=None)
+        ingester = OddsIngester(config=config, db=None, budget=OddsBudget(persist_path=None))
 
         mock_client = AsyncMock(spec=httpx.AsyncClient)
         mock_client.is_closed = False
         mock_client.get = AsyncMock(
-            side_effect=[
-                _mock_response(SAMPLE_EVENTS_RESPONSE),
-                _mock_response(SAMPLE_ODDS_RESPONSE),
-                _mock_response(SAMPLE_ODDS_RESPONSE),
-            ]
+            return_value=_mock_response([SAMPLE_ODDS_RESPONSE, SAMPLE_ODDS_RESPONSE])
         )
         ingester._client = mock_client
 
         count = await ingester.ingest(season=2026, week=1)
         assert count == 6
+
+    @pytest.mark.asyncio
+    async def test_fetch_bulk_odds_records_quota(self, tmp_path):
+        """Bulk fetch returns the event list and syncs the budget from headers."""
+        budget = OddsBudget(persist_path=tmp_path / "b.json")
+        ingester = OddsIngester(config=OddsConfig(api_key="test-key"), budget=budget)
+        mock_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_client.is_closed = False
+        mock_client.get = AsyncMock(
+            return_value=_mock_response(
+                [SAMPLE_ODDS_RESPONSE],
+                headers={"x-requests-remaining": "123", "x-requests-used": "377"},
+            )
+        )
+        ingester._client = mock_client
+
+        events = await ingester.fetch_bulk_odds()
+        assert len(events) == 1
+        assert budget.remaining() == 123
+
+    @pytest.mark.asyncio
+    async def test_bulk_odds_budget_gate_skips_call(self, tmp_path):
+        """An exhausted budget short-circuits before any HTTP request."""
+        budget = OddsBudget(persist_path=tmp_path / "b.json")
+        budget.mark_exhausted()
+        ingester = OddsIngester(config=OddsConfig(api_key="test-key"), budget=budget)
+        mock_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_client.is_closed = False
+        mock_client.get = AsyncMock()
+        ingester._client = mock_client
+
+        events = await ingester.fetch_bulk_odds()
+        assert events == []
+        mock_client.get.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_close_client(self):

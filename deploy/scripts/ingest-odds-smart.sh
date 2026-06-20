@@ -2,14 +2,26 @@
 # Smart odds ingestion wrapper — runs every 15 minutes via systemd timer.
 #
 # Game-day logic:
-#   In-season (Sep-Feb) + game day (Thu/Sun/Mon) → always run
+#   In-season (Sep-Feb) + game day (Thu/Sun/Mon) → run hourly
 #   In-season + non-game day → run at 2-hour boundaries only
 #   Off-season (Mar-Aug) → skip entirely
+#
+# Credit cost is additionally bounded by the Python budget pacer (OddsBudget):
+# even if this wrapper fires, the ingester skips the actual API call when the
+# monthly free-tier allowance (500) is paced out. This wrapper just avoids
+# spawning the process 96×/day for what the pacer would mostly reject anyway.
 #
 # Exits 0 on skip (systemd sees success).
 set -euo pipefail
 
-SIBYL_BIN="/opt/sibyl/current/.venv/bin/sibyl"
+# Prefer the gmk deploy path; fall back to alternate layouts / PATH. The old
+# hardcoded /opt/sibyl/current/... did not exist on gmk (silent exec failure).
+SIBYL_BIN="${SIBYL_BIN:-/home/sibyl/sibyl/.venv/bin/sibyl}"
+if [ ! -x "$SIBYL_BIN" ]; then
+    for _cand in /opt/sibyl/current/.venv/bin/sibyl "$(command -v sibyl 2>/dev/null || true)"; do
+        if [ -n "$_cand" ] && [ -x "$_cand" ]; then SIBYL_BIN="$_cand"; break; fi
+    done
+fi
 LOG_PREFIX="[odds-smart]"
 
 log() { echo "$LOG_PREFIX $(date '+%H:%M:%S') $*"; }
@@ -38,7 +50,13 @@ esac
 
 # --- Frequency gating ---
 if [ "$IS_GAME_DAY" = true ]; then
-    log "Game day (dow=$DOW) — running odds ingestion"
+    # Hourly on game day (was every 15m = up to 96 runs/day). The budget pacer
+    # bounds API spend regardless; this keeps process spawns ~24/day.
+    if [ "$MINUTE" -gt 14 ]; then
+        log "Game day (dow=$DOW), off-the-hour (minute=$MINUTE) — skipping"
+        exit 0
+    fi
+    log "Game day (dow=$DOW), hourly cycle — running odds ingestion"
 else
     # Non-game day: only run at even-hour boundaries (every 2 hours)
     if [ $((HOUR % 2)) -ne 0 ] || [ "$MINUTE" -gt 20 ]; then
