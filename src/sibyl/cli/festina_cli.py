@@ -659,6 +659,34 @@ def _maybe_build_covariance(
     return cov
 
 
+def _regime_gross_factor(data_dir: str = "data/equities/prices") -> float:
+    """Dark-by-default regime gross multiplier (``SIBYL_FESTINA_REGIME_SENSITIVITY``).
+
+    Returns 1.0 — no change, no computation — when the lever is off (the default).
+    When on, classifies the current market regime from the cached price panel and
+    scales the book's gross exposure down in the ``stress`` regime. Fail-safe to
+    1.0 on any error (gross-scaling is a refinement, never a hard dependency).
+
+    Backtest-validated (``scripts/backtest_regime_gross.py``: de-risking in stress
+    raised the proxy book's Sharpe and cut max drawdown), but it ships dark pending
+    a gmk Festina-book confirmation on realized run history.
+    """
+    from sibyl.trading.festina.regime_gross import (
+        compute_regime_probs,
+        market_return_panel_from_dir,
+        regime_gross_multiplier,
+        sensitivity_from_env,
+    )
+
+    sensitivity = sensitivity_from_env()
+    if sensitivity <= 0.0:
+        return 1.0
+    panel = market_return_panel_from_dir(data_dir)
+    if panel is None:
+        return 1.0
+    return regime_gross_multiplier(compute_regime_probs(panel), sensitivity=sensitivity)
+
+
 @festina_app.command("dormancy-check")
 def dormancy_check(
     window: int = typer.Option(
@@ -999,7 +1027,9 @@ def allocate(
         max_position=max_position,
         max_positions=max_positions or None,
         min_conviction=min_conviction,
-        gross_exposure=gross_exposure,
+        # Dark-by-default regime gross-scaling (×1.0 unless
+        # SIBYL_FESTINA_REGIME_SENSITIVITY>0): de-risk the book in a stress regime.
+        gross_exposure=gross_exposure * _regime_gross_factor(),
         turnover_penalty=turnover_penalty,
         covariance_penalty_lambda=covariance_lambda,
         mu_shrinkage=mu_shrinkage,
