@@ -1136,6 +1136,9 @@ def execute(
             "broker account with other strategies or for a first paper run."
         ),
     ),
+    turnover_penalty: float = typer.Option(
+        0.0, "--turnover-penalty", help="L1 penalty on rebalancing churn."
+    ),
     covariance_lambda: float = typer.Option(
         0.0,
         "--covariance-lambda",
@@ -1236,6 +1239,7 @@ def execute(
             skip_gate=skip_gate,
             skip_gate_reason=skip_gate_reason,
             closeout_outside=closeout_outside,
+            turnover_penalty=turnover_penalty,
             covariance_lambda=covariance_lambda,
             mu_shrinkage=mu_shrinkage,
             proportional_gamma=proportional_gamma,
@@ -1357,6 +1361,7 @@ async def _execute_async(
     skip_gate: bool = False,
     skip_gate_reason: str = "",
     closeout_outside: bool = True,
+    turnover_penalty: float = 0.0,
     covariance_lambda: float = 0.0,
     mu_shrinkage: float = 0.0,
     proportional_gamma: float = 0.0,
@@ -1426,6 +1431,7 @@ async def _execute_async(
         max_position=max_position,
         max_positions=max_positions or None,
         min_conviction=min_conviction,
+        turnover_penalty=turnover_penalty,
         covariance_penalty_lambda=covariance_lambda,
         mu_shrinkage=mu_shrinkage,
         proportional_sizing_gamma=proportional_gamma,

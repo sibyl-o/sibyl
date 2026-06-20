@@ -11,6 +11,7 @@ import json
 import math
 
 from sibyl.trading.futures_efficacy import (
+    append_daily_equity,
     futures_psr_passes,
     write_futures_returns,
 )
@@ -41,14 +42,18 @@ def _write_paper_futures_state(path, equities: list[int]) -> None:
 class TestWriteFuturesReturns:
     def test_write_returns_from_checkpoint(self, tmp_path) -> None:
         """A rising/falling pnl_history → futures_returns.json json array of
-        the right length whose pct-changes match the equity curve."""
+        the right length whose pct-changes match the equity curve (derived via
+        the durable ledger)."""
         ckpt = tmp_path / "paper_futures_state.json"
         out = tmp_path / "futures_returns.json"
+        ledger = tmp_path / "futures_daily_equity.jsonl"
         # Equity curve in cents: rises then dips → 4 pct-changes.
         equities = [1_000_000, 1_010_000, 1_020_100, 1_010_000, 1_030_000]
         _write_paper_futures_state(ckpt, equities)
 
-        n = write_futures_returns(checkpoint_path=str(ckpt), out_path=str(out))
+        n = write_futures_returns(
+            checkpoint_path=str(ckpt), out_path=str(out), ledger_path=str(ledger)
+        )
 
         assert n == len(equities) - 1
         written = json.loads(out.read_text())
@@ -65,18 +70,142 @@ class TestWriteFuturesReturns:
         n = write_futures_returns(
             checkpoint_path=str(tmp_path / "does_not_exist.json"),
             out_path=str(out),
+            ledger_path=str(tmp_path / "futures_daily_equity.jsonl"),
         )
         assert n == 0
         assert json.loads(out.read_text()) == []
 
     def test_single_point_history_writes_empty(self, tmp_path) -> None:
-        """<2 equity points → can't form a return → [] and 0."""
+        """<2 ledger points → can't form a return → [] and 0."""
         ckpt = tmp_path / "paper_futures_state.json"
         out = tmp_path / "futures_returns.json"
         _write_paper_futures_state(ckpt, [1_000_000])
-        n = write_futures_returns(checkpoint_path=str(ckpt), out_path=str(out))
+        n = write_futures_returns(
+            checkpoint_path=str(ckpt),
+            out_path=str(out),
+            ledger_path=str(tmp_path / "futures_daily_equity.jsonl"),
+        )
         assert n == 0
         assert json.loads(out.read_text()) == []
+
+    def test_returns_survive_a_book_reset(self, tmp_path) -> None:
+        """The point of the durable ledger: a checkpoint that wipes
+        pnl_history (book reset) must NOT wipe the returns soak. After a
+        3-day book → reset to a 1-day book, the returns file still reflects
+        the full 4-day ledger (3 pct-changes)."""
+        ckpt = tmp_path / "paper_futures_state.json"
+        out = tmp_path / "futures_returns.json"
+        ledger = tmp_path / "futures_daily_equity.jsonl"
+
+        # First book: 3 distinct calendar dates.
+        _write_paper_futures_state(ckpt, [1_000_000, 1_010_000, 1_020_000])
+        write_futures_returns(checkpoint_path=str(ckpt), out_path=str(out), ledger_path=str(ledger))
+
+        # Book reset: pnl_history now holds ONLY a single later date.
+        reset_history = [{"ts": "2026-01-04T00:00:00Z", "equity_cents": 1_030_000}]
+        ckpt.write_text(json.dumps({"pnl_history": reset_history}))
+        n = write_futures_returns(
+            checkpoint_path=str(ckpt), out_path=str(out), ledger_path=str(ledger)
+        )
+
+        # Ledger retained the original 3 dates + the new 1 = 4 → 3 returns.
+        assert n == 3
+        written = json.loads(out.read_text())
+        equities = [1_000_000, 1_010_000, 1_020_000, 1_030_000]
+        expected = [equities[i + 1] / equities[i] - 1.0 for i in range(len(equities) - 1)]
+        for got, exp in zip(written, expected, strict=True):
+            assert math.isclose(got, exp, rel_tol=1e-9, abs_tol=1e-12)
+
+    def test_zero_equity_day_skipped_no_crash(self, tmp_path) -> None:
+        """A zero/negative equity day is skipped in the return derivation
+        (no div-by-zero crash)."""
+        ckpt = tmp_path / "paper_futures_state.json"
+        out = tmp_path / "futures_returns.json"
+        ledger = tmp_path / "futures_daily_equity.jsonl"
+        # Day 2 equity is 0 → the (day2-day1)/day1 return is valid (0->... no:
+        # prev=1_000_000 ok), but the day3 return uses prev=0 → must skip.
+        _write_paper_futures_state(ckpt, [1_000_000, 0, 1_020_000])
+        n = write_futures_returns(
+            checkpoint_path=str(ckpt), out_path=str(out), ledger_path=str(ledger)
+        )
+        written = json.loads(out.read_text())
+        # day1->day2 return = -1.0 (prev=1_000_000 > 0); day2->day3 skipped
+        # (prev=0). So exactly one return, no crash.
+        assert n == 1
+        assert math.isclose(written[0], -1.0, rel_tol=1e-9, abs_tol=1e-12)
+
+
+class TestAppendDailyEquity:
+    def test_resamples_intraday_to_last_per_date(self, tmp_path) -> None:
+        """Multiple intraday entries per date → one ledger row per date with
+        the LAST equity_cents of that date."""
+        ckpt = tmp_path / "paper_futures_state.json"
+        ledger = tmp_path / "futures_daily_equity.jsonl"
+        history = [
+            {"ts": "2026-01-01T09:00:00Z", "equity_cents": 1_000_000},
+            {"ts": "2026-01-01T16:00:00Z", "equity_cents": 1_005_000},  # last of 1/1
+            {"ts": "2026-01-02T09:00:00Z", "equity_cents": 1_010_000},
+            {"ts": "2026-01-02T16:00:00Z", "equity_cents": 1_012_000},  # last of 1/2
+            {"ts": "2026-01-03T12:00:00Z", "equity_cents": 1_020_000},  # last of 1/3
+        ]
+        ckpt.write_text(json.dumps({"pnl_history": history}))
+
+        appended = append_daily_equity(checkpoint_path=str(ckpt), ledger_path=str(ledger))
+
+        assert appended == 3
+        rows = [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
+        assert rows == [
+            {"date": "2026-01-01", "equity_cents": 1_005_000},
+            {"date": "2026-01-02", "equity_cents": 1_012_000},
+            {"date": "2026-01-03", "equity_cents": 1_020_000},
+        ]
+
+    def test_dedup_same_checkpoint_appends_zero(self, tmp_path) -> None:
+        """Calling twice with the same checkpoint appends 0 new rows."""
+        ckpt = tmp_path / "paper_futures_state.json"
+        ledger = tmp_path / "futures_daily_equity.jsonl"
+        _write_paper_futures_state(ckpt, [1_000_000, 1_010_000, 1_020_000])
+
+        first = append_daily_equity(checkpoint_path=str(ckpt), ledger_path=str(ledger))
+        second = append_daily_equity(checkpoint_path=str(ckpt), ledger_path=str(ledger))
+
+        assert first == 3
+        assert second == 0
+        rows = [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
+        assert len(rows) == 3
+
+    def test_survives_reset_retains_old_dates(self, tmp_path) -> None:
+        """THE key property: a book reset wipes pnl_history but the ledger
+        retains the old 3 + adds the new 1 = 4 rows, sorted by date."""
+        ckpt = tmp_path / "paper_futures_state.json"
+        ledger = tmp_path / "futures_daily_equity.jsonl"
+        _write_paper_futures_state(ckpt, [1_000_000, 1_010_000, 1_020_000])
+        assert append_daily_equity(checkpoint_path=str(ckpt), ledger_path=str(ledger)) == 3
+
+        # Reset: only one new, later date survives in the book.
+        ckpt.write_text(
+            json.dumps({"pnl_history": [{"ts": "2026-01-04T00:00:00Z", "equity_cents": 1_030_000}]})
+        )
+        appended = append_daily_equity(checkpoint_path=str(ckpt), ledger_path=str(ledger))
+
+        assert appended == 1
+        rows = [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
+        assert [r["date"] for r in rows] == [
+            "2026-01-01",
+            "2026-01-02",
+            "2026-01-03",
+            "2026-01-04",
+        ]
+        assert rows[-1]["equity_cents"] == 1_030_000
+
+    def test_missing_checkpoint_returns_zero(self, tmp_path) -> None:
+        """Missing checkpoint → 0, never raises, no ledger written."""
+        ledger = tmp_path / "futures_daily_equity.jsonl"
+        n = append_daily_equity(
+            checkpoint_path=str(tmp_path / "nope.json"), ledger_path=str(ledger)
+        )
+        assert n == 0
+        assert not ledger.exists()
 
 
 class TestFuturesPsrPasses:
