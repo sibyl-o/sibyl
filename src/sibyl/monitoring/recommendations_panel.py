@@ -91,15 +91,21 @@ REASON_TO_ACTION: dict[str, str] = {
 }
 
 
-def _discounted_cents(market_cents: int | None, discount_pct: float) -> int | None:
-    """Limit price discounted by ``discount_pct`` percent, in cents.
+def _offset_limit_cents(market_cents: int | None, discount_pct: float, side: str) -> int | None:
+    """Direction-aware "favorable" limit, ``discount_pct`` percent off market, in cents.
 
-    ``round(market × (1 − pct/100))``. None in ⇒ None out (no mark to
-    discount). A 0% discount returns the market price unchanged.
+    The offset is favorable to the operator in BOTH directions:
+    - BUY  → ``market × (1 − pct/100)`` (buy *below* market — the dip-buy style).
+    - SELL → ``market × (1 + pct/100)`` (sell *above* market — never below; a flat
+      ``1 − pct`` discount would tell the operator to sell cheaper than the mark on
+      a TRIM/EXIT, surrendering proceeds).
+
+    None in ⇒ None out (no mark). A 0% offset returns the market price unchanged.
     """
     if market_cents is None:
         return None
-    return int(round(market_cents * (1.0 - discount_pct / 100.0)))
+    factor = (1.0 + discount_pct / 100.0) if side == "SELL" else (1.0 - discount_pct / 100.0)
+    return int(round(market_cents * factor))
 
 
 @dataclass
@@ -354,24 +360,38 @@ class WorklistReader:
         # 4. Prices for sizing: prefer ledger marks (no broker call). Fall back
         # to the score's last price when the ledger has no mark for the name.
         prices_cents: dict[str, int] = dict(marks_cents)
+        # price_source per ticker: "mark" = ~10-min ledger reconcile (fresh);
+        # "score_fallback" = the (possibly days-old) price from the run's score blob.
+        # Surfaced per row so the operator knows which limits are reference-stale.
+        price_sources: dict[str, str] = {t: "mark" for t in marks_cents}
         for ticker, blob in scores_blob.items():
             if ticker in prices_cents or not isinstance(blob, dict):
                 continue
             last = blob.get("last_price_cents") or blob.get("price_cents")
             if isinstance(last, (int, float)) and not isinstance(last, bool) and last > 0:
                 prices_cents[str(ticker)] = int(last)
+                price_sources[str(ticker)] = "score_fallback"
         prices_are_reference = bool(marks_cents)
 
         # 5. Order plan / diff (best-effort — sizing needs prices + weights).
         verdicts = {r["ticker"]: r["verdict"] for r in shadow_rows if r.get("verdict")}
+        scored_tickers = {r["ticker"] for r in shadow_rows}
+        # Restrict the planner's view of current holdings to names Festina SCORED
+        # this run. plan_orders' closeout universe is target ∪ current_positions, so
+        # passing the operator's FULL book would manufacture an EXIT for every
+        # un-scored holding (e.g. all ~26 of their non-Festina positions). Filtering
+        # here keeps closeout=True (so a scored EXIT/low-conviction held name still
+        # gets its SELL) while leaving un-scored holdings untouched — Festina has no
+        # opinion on names it didn't score. The display still shows the FULL holdings.
+        scored_positions = {t: q for t, q in current_shares.items() if t in scored_tickers}
         orders_by_ticker: dict[str, Any] = {}
-        if target_weights or current_shares:
+        if target_weights or scored_positions:
             try:
                 from sibyl.trading.festina.executor import plan_orders
 
                 plan = plan_orders(
                     target_weights=target_weights,
-                    current_positions=current_shares,
+                    current_positions=scored_positions,
                     prices_cents=prices_cents,
                     capital_dollars=float(capital_dollars),
                     verdicts=verdicts,
@@ -395,6 +415,7 @@ class WorklistReader:
             marks_cents=marks_cents,
             basis_cents=basis_cents,
             discount_pct=discount_pct,
+            price_sources=price_sources,
         )
 
         # 7. Header.
@@ -419,6 +440,7 @@ class WorklistReader:
         marks_cents: dict[str, int],
         basis_cents: dict[str, int],
         discount_pct: float,
+        price_sources: dict[str, str],
     ) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         for sr in sorted(shadow_rows, key=lambda r: r.get("composite", 0.0), reverse=True):
@@ -440,12 +462,16 @@ class WorklistReader:
                     "action": REASON_TO_ACTION.get(order.reason, order.reason),
                     "side": order.side,
                     "limit_market_cents": limit_market,
-                    "limit_discounted_cents": _discounted_cents(limit_market, discount_pct),
+                    # Direction-aware: BUY → below market, SELL → above market.
+                    "limit_offset_cents": _offset_limit_cents(
+                        limit_market, discount_pct, order.side
+                    ),
                     "shares": shares,
                     "notional_cents": int(order.notional_cents),
                     "target_weight": float(order.target_weight),
                     "current_shares": current_q,
                     "current_value_cents": current_value_cents,
+                    "price_source": price_sources.get(ticker, "none"),
                     "has_order": True,
                 }
             else:
@@ -457,12 +483,13 @@ class WorklistReader:
                     "action": "HOLD",
                     "side": None,
                     "limit_market_cents": None,
-                    "limit_discounted_cents": None,
+                    "limit_offset_cents": None,
                     "shares": None,
                     "notional_cents": None,
                     "target_weight": target_weights.get(ticker),
                     "current_shares": current_q,
                     "current_value_cents": current_value_cents,
+                    "price_source": price_sources.get(ticker),
                     "has_order": False,
                 }
             rows.append(row)

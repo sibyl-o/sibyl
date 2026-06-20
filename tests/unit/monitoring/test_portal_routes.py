@@ -2866,7 +2866,7 @@ class TestFestinaWorklist:
                 "action",
                 "side",
                 "limit_market_cents",
-                "limit_discounted_cents",
+                "limit_offset_cents",
                 "shares",
                 "notional_cents",
                 "target_weight",

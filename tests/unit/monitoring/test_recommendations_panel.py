@@ -173,10 +173,35 @@ def test_action_mapping_and_discount_math(monkeypatch, tmp_path: Path):
     assert row["action"] == "BUY"  # NEW_POSITION → BUY
     assert row["side"] == "BUY"
     assert row["limit_market_cents"] == 20000
-    # round(20000 × (1 − 5/100)) == 19000
-    assert row["limit_discounted_cents"] == 19000
+    # BUY offset is BELOW market: round(20000 × (1 − 5/100)) == 19000
+    assert row["limit_offset_cents"] == 19000
+    assert row["side"] == "BUY"
+    assert row["price_source"] == "score_fallback"  # no ledger mark; from the run
     assert row["shares"] is not None and row["shares"] > 0
     assert payload.header["n_actionable"] >= 1
+
+
+def test_sell_offset_is_above_market_not_below(monkeypatch, tmp_path: Path):
+    """The 'favorable' offset must flip direction for SELLs — an EXIT/TRIM should
+    suggest a limit ABOVE the mark (sell higher), never below it (the bug a flat
+    `market × (1 − pct)` would create: telling the operator to sell cheaper)."""
+    now = datetime(2026, 6, 20, 12, 0, tzinfo=UTC)
+    run_at = datetime(2026, 6, 17, 13, 0, tzinfo=UTC)
+    # Strongly bearish composite ⇒ EXIT verdict ⇒ a SELL of a held position.
+    scores = {"AAPL": _score_blob(-0.90)}
+    run_row = (7, run_at, scores)
+    shadow_rows = [("AAPL", "EXIT", -0.90, 0.0)]
+    pos = _FakePos("AAPL", local_qty=5, basis_cents=20000, mark_cents=20000, ts=now)
+    _patch_sources(monkeypatch, run_row=run_row, shadow_rows=shadow_rows, positions=[pos])
+
+    payload = WorklistReader(tmp_path, now=now).assemble(capital_dollars=10000.0, discount_pct=5.0)
+
+    row = next(r for r in payload.rows if r["ticker"] == "AAPL")
+    assert row["side"] == "SELL"
+    assert row["limit_market_cents"] == 20000
+    # SELL offset is ABOVE market: round(20000 × (1 + 5/100)) == 21000 — never 19000.
+    assert row["limit_offset_cents"] == 21000
+    assert row["price_source"] == "mark"  # held → priced off the ledger mark
 
 
 def test_increase_maps_to_add(monkeypatch, tmp_path: Path):

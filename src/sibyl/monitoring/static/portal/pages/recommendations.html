@@ -198,10 +198,14 @@
           render: r => r.side ? `<span class="badge">${App.escapeHtml(String(r.side))}</span>` : "—" },
         { key: "limit_market_cents", label: "Limit (mkt)", num: true,
           sortKey: r => r.limit_market_cents || 0,
-          render: r => fmtCentsPlain(r.limit_market_cents) },
-        { key: "limit_discounted_cents", label: "Limit (−x%)", num: true,
-          sortKey: r => r.limit_discounted_cents || 0,
-          render: r => fmtCentsPlain(r.limit_discounted_cents) },
+          // "≈" flags a stale score-fallback price (not a ~10-min reconcile mark).
+          render: r => (r.price_source === "score_fallback" && r.limit_market_cents != null
+            ? '<span title="reference price from the run, not a fresh mark">≈ </span>' : "")
+            + fmtCentsPlain(r.limit_market_cents) },
+        // Direction-aware "favorable" limit: BUY below market, SELL above market.
+        { key: "limit_offset_cents", label: "Limit (±x%)", num: true,
+          sortKey: r => r.limit_offset_cents || 0,
+          render: r => fmtCentsPlain(r.limit_offset_cents) },
         { key: "shares", label: "Shares", num: true,
           sortKey: r => r.shares || 0,
           render: r => r.shares == null ? "—" : Number(r.shares).toFixed(4) },
