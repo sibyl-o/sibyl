@@ -296,6 +296,29 @@ class FestinaShadowPnL:
             else:
                 hypothetical_pnl_cents = int(round(weight * excess * _NOTIONAL_PER_UNIT_CENTS))
 
+            # Net-of-cost haircut (Lever 1, piece b). The hypothetical
+            # cohorts are NOT 1:1 with broker fills (seeded from close
+            # prices at run time), so a *modeled* round-trip cost is the
+            # honest haircut. cost_model_for is a per-share cost; we size
+            # it as a FRACTION of the position notional (entry-relative
+            # bps) and apply it round-trip, scaled by |weight| so a
+            # TRIM/EXIT (smaller position) pays proportionally less.
+            net_pnl_cents: int | None
+            turnover_cost_cents: int | None
+            if hypothetical_pnl_cents is None or not entry_cents:
+                net_pnl_cents = None
+                turnover_cost_cents = None
+            else:
+                from sibyl.execution.strategy_cost_presets import cost_model_for
+
+                cm = cost_model_for("us_equity", price_cents=entry_cents)
+                # per_side_cost_cents is the one-way slippage+fee per share.
+                cost_fraction = cm.per_side_cost_cents(entry_cents) / entry_cents  # ≈ 1bp one-way
+                turnover_cost_cents = int(
+                    round(2 * cost_fraction * abs(weight) * _NOTIONAL_PER_UNIT_CENTS)
+                )
+                net_pnl_cents = hypothetical_pnl_cents - turnover_cost_cents
+
             # benchmark_return_pct is the SPY return component; cheap to
             # recompute if we have the SPY series, but the existing
             # helper only returns the difference. Store excess only; the
@@ -307,6 +330,8 @@ class FestinaShadowPnL:
                     None,  # benchmark_return_pct — populated by a separate task
                     excess if excess is None else float(excess) * 100.0,  # store percent
                     hypothetical_pnl_cents,
+                    net_pnl_cents,
+                    turnover_cost_cents,
                     run_id,
                     ticker,
                     cohort,
@@ -325,6 +350,8 @@ class FestinaShadowPnL:
                         benchmark_return_pct   = %s,
                         excess_return_pct      = %s,
                         hypothetical_pnl_cents = %s,
+                        net_pnl_cents          = %s,
+                        turnover_cost_cents    = %s,
                         matured                = TRUE,
                         updated_at             = now()
                     WHERE run_id       = %s

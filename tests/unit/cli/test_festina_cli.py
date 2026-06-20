@@ -1000,6 +1000,108 @@ class TestExecuteCommand:
         assert "skipped_idempotent: 1" in result.output
         assert "Placed: 1" in result.output
 
+    def test_execute_records_fill_costs(self, tmp_path):
+        """After a successful placement the execute loop queries get_fills,
+        records the realized decision→fill slippage via
+        FestinaFillCostRepository, and surfaces turnover in the summary
+        line. Mirrors the idempotent-replay harness."""
+        from unittest.mock import AsyncMock
+
+        from sibyl.markets.base import Fill, MarketData, OrderStatus, Side
+
+        ledger_path = tmp_path / "ledger.jsonl"
+
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = {
+            "run_id": 7,
+            "run_at": NOW,
+            "scores": self._scores_payload(AAPL=0.8),
+            "operator_override": {},
+        }
+
+        fake_client = MagicMock()
+        fake_client.get_positions = AsyncMock(return_value=[])
+        fake_client.get_batch_quotes = AsyncMock(
+            return_value={
+                "AAPL": MarketData(
+                    contract_id="AAPL",
+                    last_price_cents=20000,
+                    yes_bid_cents=19990,
+                    yes_ask_cents=20010,
+                    volume_24h=0,
+                    open_interest=0,
+                ),
+            }
+        )
+
+        async def _fake_place(order):
+            order.exchange_order_id = "NEW-456"
+            order.status = OrderStatus.PENDING
+            return order
+
+        fake_client.place_order = AsyncMock(side_effect=_fake_place)
+        # Decision price was 20000; the realized fill came in at 20050 →
+        # +50¢/share unfavorable slippage on a buy.
+        fake_client.get_fills = AsyncMock(
+            return_value=[
+                Fill(
+                    fill_id="F-1",
+                    order_id="NEW-456",
+                    contract_id="AAPL",
+                    side=Side.BUY,
+                    price_cents=20050,
+                    quantity=250,
+                )
+            ]
+        )
+        fake_client.get_balance_cents = AsyncMock(return_value=10_000_000_00)
+        fake_client.close = AsyncMock()
+
+        fake_cost_repo = MagicMock()
+        fake_cost_repo.record_fill_costs.return_value = 1
+
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch(
+                "sibyl.cli.festina_cli._make_broker_client",
+                return_value=(fake_client, "test-broker"),
+            ),
+            patch(
+                "sibyl.trading.festina.fill_costs.FestinaFillCostRepository",
+                return_value=fake_cost_repo,
+            ),
+        ):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "execute",
+                    "--paper",
+                    "--capital",
+                    "100000",
+                    "--max-position",
+                    "0.5",
+                    "--ledger",
+                    str(ledger_path),
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        assert "Placed: 1" in result.output
+        # Turnover appears in the summary line.
+        assert "turnover:" in result.output
+        # Fill-cost repo received the decision + realized fill prices.
+        fake_cost_repo.record_fill_costs.assert_called_once()
+        rows = fake_cost_repo.record_fill_costs.call_args.args[0]
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["ticker"] == "AAPL"
+        assert row["decision_price_cents"] == 20000
+        assert row["fill_price_cents"] == 20050
+        # Buy filling above decision → positive slippage.
+        assert row["slippage_cents"] == 50
+        assert row["order_id"] == "NEW-456"
+
     def test_live_mode_with_i_mean_it_aborts_on_n_prompt(self):
         # Even past the --i-mean-it gate, the y/N prompt is the second
         # confirmation. Reject it → exit 1 with "Aborted".
