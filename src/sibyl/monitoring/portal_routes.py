@@ -1096,6 +1096,104 @@ def _reset_risk_series_cache() -> None:
     _RISK_SERIES_CACHE.clear()
 
 
+# ---------------------------------------------------------------------------
+# Hot-endpoint TTL caches (perf Wave 1, 2026-06-20)
+#
+# /api/portal/portfolio/nav  — topbar polls every 5s with curve=false;
+#   Live page polls with window_h=168 + curve=true.  Both calls hit 3
+#   synchronous DB queries (read_paper_states, history, day_open_nav_cents).
+#   Broker balances / the position ledger only change every ~10 min, so a
+#   10s TTL captures the entire burst of tab-open polls from zero to warm.
+#   Key: (curve, window_h) so the two call patterns never collide.
+#
+# /api/portal/worklist — aggregates 5 surfaces per call (risk-state,
+#   recommendations, lessons, festina DB queries, research queue).  30s TTL.
+#
+# Festina-cohort maturity check — runs 2 DB queries that answer a question
+#   that changes at most quarterly.  Decoupled into its own ~1h cache so the
+#   worklist TTL can stay short without paying for the cohort query every 30s.
+#   The cohort item is still included in every worklist response.
+# ---------------------------------------------------------------------------
+
+# Key: (curve: bool, window_h: int)
+_NAV_CACHE: _TTLCache[tuple[bool, int], dict[str, Any]] = _TTLCache(ttl_seconds=10.0)
+
+# Singleton key — worklist has no query params.
+_WORKLIST_CACHE: _TTLCache[str, dict[str, Any]] = _TTLCache(ttl_seconds=30.0)
+
+# Singleton key — cohort maturity answer changes ~quarterly.
+_FESTINA_COHORT_CACHE: _TTLCache[str, dict[str, Any] | None] = _TTLCache(ttl_seconds=3600.0)
+
+
+def _reset_nav_cache() -> None:
+    """Test helper — drop the NAV cache."""
+    _NAV_CACHE.clear()
+
+
+def _reset_worklist_cache() -> None:
+    """Test helper — drop the worklist cache (and the cohort sub-cache)."""
+    _WORKLIST_CACHE.clear()
+    _FESTINA_COHORT_CACHE.clear()
+
+
+def _get_festina_cohort_item() -> dict[str, Any] | None:
+    """Return a worklist item dict if a Festina cohort has matured, else None.
+
+    Result is cached for ~1h because the underlying check (oldest festina_runs
+    row vs. last refit_at) changes at most quarterly — recomputing it on every
+    30s worklist poll wastes 2 DB round-trips 720× per hour.
+
+    Returns None if the cohort check passes or PG is unavailable.
+    """
+    _COHORT_KEY = "v1"
+    cached = _FESTINA_COHORT_CACHE.get(_COHORT_KEY)
+    if cached is not None:
+        # Sentinel: empty dict means "no item to surface".
+        return cached if cached else None
+
+    result: dict[str, Any] | None = None
+    try:
+        from datetime import UTC, datetime, timedelta
+
+        from sibyl.db import get_db
+
+        cutoff = datetime.now(UTC) - timedelta(days=90)
+        with get_db().get_connection() as c, c.cursor() as cur:
+            cur.execute(
+                "SELECT run_id, run_at FROM festina_runs "
+                "WHERE run_at <= %s ORDER BY run_at ASC LIMIT 1",
+                (cutoff,),
+            )
+            oldest = cur.fetchone()
+            if oldest:
+                cur.execute("SELECT max(refit_at) FROM festina_source_stats")
+                last_refit_row = cur.fetchone()
+                last_refit = last_refit_row[0] if last_refit_row else None
+                if last_refit is None or last_refit < oldest[1]:
+                    result = {
+                        "severity": "low",
+                        "kind": "cohort",
+                        "summary": (
+                            f"festina cohort matured (run #{oldest[0]} from "
+                            f"{oldest[1].date()}); backfill due"
+                        ),
+                        "action": "backfill",
+                        "link": "festina",
+                        "ts": oldest[1].isoformat(),
+                    }
+    except Exception as exc:  # noqa: BLE001
+        import logging as _logging
+
+        _logging.getLogger(__name__).warning("worklist: festina cohort read failed: %s", exc)
+        # Don't cache on error — try again next call so a transient PG
+        # hiccup doesn't suppress the cohort item for an hour.
+        return None
+
+    # Cache the result (empty dict = sentinel for "no item").
+    _FESTINA_COHORT_CACHE.set(_COHORT_KEY, result if result is not None else {})
+    return result
+
+
 def _downsample(points: list[dict[str, Any]], max_n: int) -> list[dict[str, Any]]:
     """Stride-sample to at most ``max_n`` points, keeping first + last.
 
@@ -3166,6 +3264,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         boundary (``day_pnl_source: "total"``), else the paper-only proxy
         (``"paper"``).
         """
+        _nav_key = (curve, window_h)
+        _cached_nav = _NAV_CACHE.get(_nav_key)
+        if _cached_nav is not None:
+            return _cached_nav
+
         from sibyl.positions import nav as navmod
 
         try:
@@ -3196,6 +3299,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     states, live_offset_cents=live_offset, window_h=window_h
                 )
                 out["curve_source"] = "reconstructed"
+
+        _NAV_CACHE.set(_nav_key, out)
         return out
 
     # -- Positions ledger (P1.7 — unified positions view) --------------------
@@ -6938,6 +7043,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         Sorted by severity (high → low) then recency. Frontend renders
         first 10 inline on Live page; rest collapse behind "show more".
         """
+        _cached_worklist = _WORKLIST_CACHE.get("v1")
+        if _cached_worklist is not None:
+            return _cached_worklist
+
         from datetime import UTC, datetime, timedelta
 
         items: list[dict[str, Any]] = []
@@ -7074,39 +7183,12 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         except Exception as exc:  # noqa: BLE001
             logger.warning("worklist: anomaly read failed: %s", exc)
 
-        # 4. Matured Festina cohorts (any festina_runs row >= 90d that
-        # isn't yet covered by festina_source_stats refit_at).
-        try:
-            from sibyl.db import get_db
-
-            cutoff = datetime.now(UTC) - timedelta(days=90)
-            with get_db().get_connection() as c, c.cursor() as cur:
-                cur.execute(
-                    "SELECT run_id, run_at FROM festina_runs "
-                    "WHERE run_at <= %s ORDER BY run_at ASC LIMIT 1",
-                    (cutoff,),
-                )
-                oldest = cur.fetchone()
-                if oldest:
-                    cur.execute("SELECT max(refit_at) FROM festina_source_stats")
-                    last_refit_row = cur.fetchone()
-                    last_refit = last_refit_row[0] if last_refit_row else None
-                    if last_refit is None or last_refit < oldest[1]:
-                        items.append(
-                            {
-                                "severity": "low",
-                                "kind": "cohort",
-                                "summary": (
-                                    f"festina cohort matured (run #{oldest[0]} from "
-                                    f"{oldest[1].date()}); backfill due"
-                                ),
-                                "action": "backfill",
-                                "link": "festina",
-                                "ts": oldest[1].isoformat(),
-                            }
-                        )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("worklist: festina cohort read failed: %s", exc)
+        # 4. Matured Festina cohorts — decoupled into a ~1h cache because the
+        # underlying DB check (oldest festina_runs vs. last refit_at) changes
+        # at most quarterly. The item is still included in every response.
+        _cohort_item = _get_festina_cohort_item()
+        if _cohort_item is not None:
+            items.append(_cohort_item)
 
         # 5. Failing services from research_queue OPS_TICKETs.
         # Audit 2026-05-04 atomic-trace BUG #1: previously read
@@ -7164,11 +7246,13 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             ),
         )
 
-        return {
+        payload = {
             "items": items,
             "n_items": len(items),
             "n_high": sum(1 for x in items if x.get("severity") == "high"),
         }
+        _WORKLIST_CACHE.set("v1", payload)
+        return payload
 
     # -- Memory-layer routes (lessons / playbooks / operator-model / trajectories) --
     # Extracted to portal_routes_memory.py to prove the sub-router-registration

@@ -114,3 +114,34 @@ def _reset_auth_key_table_between_tests():
         # extremely minimal monitoring tests; don't make teardown fail
         # the test.
         pass
+
+
+@pytest.fixture(autouse=True)
+def _reset_portal_hot_caches():
+    """Clear the hot-endpoint TTL caches (_NAV_CACHE, _WORKLIST_CACHE,
+    _FESTINA_COHORT_CACHE) before and after every monitoring test.
+
+    These are module-level process-global dicts.  Without this fixture a
+    cached response from one test bleeds into the next test that runs in
+    the same worker process, causing spurious passes or failures depending
+    on execution order (pytest-randomly makes this non-deterministic).
+
+    Run at both setup and teardown — before so a prior test's residue
+    doesn't affect this test, after so this test's residue doesn't affect
+    the next.
+    """
+    try:
+        from sibyl.monitoring import portal_routes as _pr
+
+        _pr._reset_nav_cache()
+        _pr._reset_worklist_cache()
+    except Exception:
+        pass
+    yield
+    try:
+        from sibyl.monitoring import portal_routes as _pr
+
+        _pr._reset_nav_cache()
+        _pr._reset_worklist_cache()
+    except Exception:
+        pass
