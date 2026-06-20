@@ -849,3 +849,24 @@ table.dense .truncate {
   outline-offset: 2px;
   transition: outline-color 1.8s ease-out;
 }
+
+/* A11Y-SKIPLINK-07: skip-to-content link — visually hidden until focused.
+ * Appears at the top-left on Tab, lets keyboard users bypass nav in one press. */
+.skip-link {
+  position: absolute;
+  top: -9999px;
+  left: -9999px;
+  z-index: 9999;
+  padding: 6px 12px;
+  background: var(--panel);
+  color: var(--blue);
+  border: 1px solid var(--blue);
+  border-radius: 2px;
+  font-size: 12px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.skip-link:focus {
+  top: 4px;
+  left: 4px;
+}

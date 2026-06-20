@@ -57,7 +57,12 @@
     const value = opts.value == null ? "—" : escapeText(opts.value);
     const delta = opts.delta == null ? "" : escapeText(opts.delta);
     const subtitle = escapeText(opts.subtitle);
+    // A11Y-STATTILE-04: stat-card roots get role="group" + aria-label so
+    // screen readers announce the tile as a named group (e.g. "NAV group").
+    // Additive only — no semantic regression.
     root.classList.add("widget", "stat-card");
+    root.setAttribute("role", "group");
+    if (opts.title) root.setAttribute("aria-label", String(opts.title));
     root.innerHTML = `
       <div class="widget-header"><span class="title">${title}</span></div>
       <div class="widget-body">

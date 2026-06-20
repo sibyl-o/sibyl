@@ -61,11 +61,28 @@
       // still works when `label` is undefined.
       th.textContent = col.label != null ? col.label : col.key;
       if (col.num) th.classList.add("num");
-      th.addEventListener("click", () => {
+      // A11Y-SORTTH-03: ALL columns in DenseTable are sortable (every th
+      // has a click listener added below).  Make them keyboard-reachable
+      // with tabindex=0 + role=columnheader so Tab stops on each header
+      // and Enter/Space fires the same sort as click.  aria-sort is kept
+      // in sync by renderRows() below.
+      th.setAttribute("role", "columnheader");
+      th.setAttribute("tabindex", "0");
+      th.setAttribute("aria-sort", "none");
+      // Shared sort action — used by both click and keydown handlers.
+      function doSort() {
         if (sortKey === col.key) sortDir = sortDir === 1 ? -1 : 1;
         else { sortKey = col.key; sortDir = 1; }
         page = 0;
         renderRows();
+      }
+      th.addEventListener("click", doSort);
+      // Enter or Space fires sort (WCAG 2.1 Success Criterion 2.1.1).
+      th.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          doSort();
+        }
       });
       headRow.appendChild(th);
     });
@@ -103,11 +120,15 @@
     }
 
     function renderRows() {
-      // Update sort indicators
+      // Update sort indicators + aria-sort (A11Y-SORTTH-03).
       headRow.querySelectorAll("th").forEach((th, i) => {
         th.classList.remove("sort-asc", "sort-desc");
         if (columns[i].key === sortKey) {
           th.classList.add(sortDir === 1 ? "sort-asc" : "sort-desc");
+          // aria-sort: "ascending" when sortDir=1, "descending" when sortDir=-1.
+          th.setAttribute("aria-sort", sortDir === 1 ? "ascending" : "descending");
+        } else {
+          th.setAttribute("aria-sort", "none");
         }
       });
       const rows = filtered();

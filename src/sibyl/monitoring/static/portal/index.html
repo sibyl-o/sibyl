@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=1280, initial-scale=1" />
+  <!-- A11Y-VIEWPORT-01: device-width so mobile browsers render at actual
+       viewport width; desktop density preserved above 768px via responsive.css. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Sibyl — Ops Portal</title>
   <!-- W3-T1 ORIGIN-05: component CSS loaded as parallel <link> tags instead
        of serial @import inside portal.css.  Browsers must parse portal.css
@@ -26,9 +28,18 @@
   <link rel="stylesheet" href="/static/css/components/cicd.css" />
   <link rel="stylesheet" href="/static/css/components/prs.css" />
   <link rel="stylesheet" href="/static/css/portal.css" />
+  <!-- A11Y-VIEWPORT-01 + A11Y-REDUCEDMOTION-06: responsive breakpoints + reduced-motion.
+       Must come AFTER portal.css so @media overrides win. Auto-fingerprinted by
+       _stamp_static_fingerprints (covers all *.css under PORTAL_DIR via rglob). -->
+  <link rel="stylesheet" href="/static/css/components/responsive.css" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%2314141a'/%3E%3Ctext x='8' y='12' text-anchor='middle' fill='%233b82f6' font-family='monospace' font-size='12' font-weight='bold'%3ES%3C/text%3E%3C/svg%3E" />
 </head>
 <body>
+  <!-- A11Y-SKIPLINK-07: visually-hidden skip link; becomes visible on focus
+       so keyboard users can jump past the topbar+sidebar nav.
+       Focus is moved to #page-root after each SPA route render (portal.js). -->
+  <a href="#page-root" class="skip-link">Skip to content</a>
+
   <div class="app-shell">
     <!-- ───────── TOP BAR ───────── -->
     <header class="topbar">
@@ -46,7 +57,12 @@
       <span class="spacer"></span>
       <!-- Workspace switcher (Launchpad-lite) -->
       <div class="workspace-dropdown" id="workspace-dropdown">
-        <button id="workspace-dropdown-trigger" title="Workspaces (Ctrl+1..9 to switch, Ctrl+Shift+S to save)">
+        <!-- A11Y-ICONBTN-02: aria-label + aria-haspopup; aria-expanded synced by workspaces.js. -->
+        <button id="workspace-dropdown-trigger"
+                title="Workspaces (Ctrl+1..9 to switch, Ctrl+Shift+S to save)"
+                aria-label="Workspaces menu"
+                aria-haspopup="menu"
+                aria-expanded="false">
           <span id="workspace-dropdown-label">Workspace</span>
         </button>
         <div id="workspace-dropdown-list" role="menu"></div>
@@ -59,7 +75,8 @@
         <span class="conn-dot" id="ci-dot"></span><span class="stat-label" id="ci-state">CI —</span>
       </a>
       <span class="clock" id="clock">—</span>
-      <button id="cmdk-trigger" title="Open command palette">⌘K</button>
+      <!-- A11Y-ICONBTN-02: aria-label so screen readers announce the action, not the glyph. -->
+      <button id="cmdk-trigger" title="Open command palette" aria-label="Open command palette (⌘K)">⌘K</button>
     </header>
 
     <!-- ───────── SIDEBAR ───────── -->
@@ -98,7 +115,9 @@
     </aside>
 
     <!-- ───────── MAIN ───────── -->
-    <main class="main" id="page-root">
+    <!-- A11Y-SKIPLINK-07: tabindex="-1" allows programmatic focus() from
+         the skip link and from portal.js after each SPA route render. -->
+    <main class="main" id="page-root" tabindex="-1">
       <div class="page-section">Loading…</div>
     </main>
   </div>
