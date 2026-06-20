@@ -23,6 +23,18 @@ def _orch(**kw) -> PortfolioOrchestrator:
     return PortfolioOrchestrator(OrchestratorConfig(**kw))
 
 
+@pytest.fixture(autouse=True)
+def _disable_futures_efficacy_gate(monkeypatch):
+    """These tests pin the sleeve split / floor-ceil waterfill math, which is
+    orthogonal to the (default-on) futures efficacy gate. Disable the gate so the
+    waterfill assertions aren't perturbed by the futures→floor clamp; the gate has
+    its own coverage in test_portfolio_orchestrator.py::TestFuturesEfficacyGate.
+    """
+    monkeypatch.setattr(
+        PortfolioOrchestrator, "_apply_futures_efficacy_gate", lambda self, weights: None
+    )
+
+
 class TestBackCompat:
     def test_empty_sleeve_configs_matches_default_two_book_split(self) -> None:
         # No sleeve_configs → the live equities/futures 0.70/0.30 path, untouched.
