@@ -2705,3 +2705,79 @@ class TestRiskSeriesEquitiesLedgers:
         strategies = {s["strategy"]: s for s in body["strategies"]}
         assert "equities_value_252d" in strategies
         assert strategies["equities_value_252d"]["equity_cents"] == 2_500_000
+
+
+class TestFestinaShadowPnlNetSeries:
+    """/api/portal/festina/shadow-pnl gross + net-of-cost series (Lever 1)."""
+
+    @staticmethod
+    def _fake_db(rows):
+        class _Cur:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return None
+
+            def execute(self, _sql, _params=None):
+                return None
+
+            def fetchall(self):
+                return rows
+
+        class _Conn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return None
+
+            def cursor(self):
+                return _Cur()
+
+        class _DB:
+            def get_connection(self):
+                return _Conn()
+
+        return _DB()
+
+    def test_net_series_and_back_compat_gross(self, client, monkeypatch):
+        d1 = datetime(2026, 6, 1, tzinfo=UTC).date()
+        d2 = datetime(2026, 6, 8, tzinfo=UTC).date()
+        # (run_id, ticker, entry_date, hypothetical_pnl_cents,
+        #  excess_return_pct, net_pnl_cents, turnover_cost_cents).
+        # Newest-first (endpoint reverses). Row d2 has a populated net;
+        # row d1 has NULL net (older cohort) → contributes gross only.
+        rows = [
+            (88, "MSFT", d2, 50_000, 2.0, 49_800, 200),
+            (87, "AAPL", d1, 30_000, 1.5, None, None),
+        ]
+        monkeypatch.setattr("sibyl.db.get_db", lambda: self._fake_db(rows))
+
+        body = client.get("/api/portal/festina/shadow-pnl?horizon=90").json()
+
+        # Gross series unchanged: both rows present, cumulative = 80_000.
+        assert len(body["series"]) == 2
+        assert body["cumulative_excess_cents"] == 80_000
+        assert body["profitable"] is True
+        # Net series: only the row with a non-NULL net.
+        assert len(body["net_series"]) == 1
+        net0 = body["net_series"][0]
+        assert net0["ticker"] == "MSFT"
+        assert net0["net_pnl_cents"] == 49_800
+        assert net0["turnover_cost_cents"] == 200
+        assert net0["cumulative_net_cents"] == 49_800
+        assert body["cumulative_net_cents"] == 49_800
+        # cost_drag = 200 / |50_000| * 100 = 0.4
+        assert body["cost_drag_pct"] == pytest.approx(0.4)
+
+    def test_fail_open_includes_net_fields(self, client, monkeypatch):
+        def _boom():
+            raise RuntimeError("relation does not exist")
+
+        monkeypatch.setattr("sibyl.db.get_db", _boom)
+        body = client.get("/api/portal/festina/shadow-pnl").json()
+        assert body["series"] == []
+        assert body["net_series"] == []
+        assert body["cumulative_net_cents"] == 0
+        assert body["cost_drag_pct"] == 0.0

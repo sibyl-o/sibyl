@@ -597,6 +597,94 @@ def dormancy_check(
         console.print(f"[yellow]dormancy-check: webhook notify failed ({exc})[/]")
 
 
+@festina_app.command("tca")
+def tca(
+    limit: int = typer.Option(
+        10, "--limit", min=1, help="How many recent runs to roll up in the fill-cost table."
+    ),
+) -> None:
+    """Net-of-cost TCA readout (Lever 1) — realized fill costs + gross→net attribution.
+
+    Prints two tables: (A) realized fill costs from ``festina_fill_costs`` (one
+    rollup row per recent run — turnover, modeled cost, realized slippage) and
+    (B) the gross→net shadow attribution from ``festina_shadow_pnl`` (how much
+    the modeled round-trip cost drags the hypothetical P&L). Money rendered in
+    dollars. Fully fail-open — both reads return benign empties on any error so
+    a missing/empty table just prints the friendly "no data yet" note rather
+    than crashing the readout.
+    """
+    from sibyl.trading.festina.fill_costs import FestinaFillCostRepository
+    from sibyl.trading.festina.shadow_pnl import net_summary
+
+    try:
+        fill_rows = FestinaFillCostRepository().recent_summary(limit=limit)
+    except Exception as exc:  # noqa: BLE001 — fail-open; never wedge the readout
+        console.print(f"[yellow]tca: fill-cost read skipped ({exc})[/]")
+        fill_rows = []
+
+    try:
+        net = net_summary()
+    except Exception as exc:  # noqa: BLE001 — fail-open; never wedge the readout
+        console.print(f"[yellow]tca: shadow-pnl read skipped ({exc})[/]")
+        net = {
+            "n_net": 0,
+            "gross_cents": 0,
+            "net_cents": 0,
+            "cost_cents": 0,
+            "cost_drag_pct": 0.0,
+        }
+
+    if not fill_rows and not net.get("n_net"):
+        console.print(
+            "[yellow]No TCA data yet — festina_fill_costs is first written by the next "
+            "`festina execute` run; shadow net fills in as cohorts mature.[/]"
+        )
+        return
+
+    # (A) Realized fill costs, one rollup row per recent run.
+    cost_table = Table(title="Realized fill costs (recent runs)")
+    cost_table.add_column("run_id", justify="right")
+    cost_table.add_column("placed_at")
+    cost_table.add_column("fills", justify="right")
+    cost_table.add_column("unfilled", justify="right")
+    cost_table.add_column("turnover $", justify="right")
+    cost_table.add_column("est cost $", justify="right")
+    cost_table.add_column("avg slippage ¢", justify="right")
+    for row in fill_rows:
+        placed = row.get("placed_at")
+        placed_str = (
+            placed.date().isoformat() if isinstance(placed, datetime) else str(placed or "—")
+        )
+        avg_slip = row.get("avg_slippage_cents")
+        avg_slip_str = "—" if avg_slip is None else f"{avg_slip:+.1f}"
+        cost_table.add_row(
+            str(row.get("run_id")),
+            placed_str,
+            str(row.get("n_fills", 0)),
+            str(row.get("n_unfilled", 0)),
+            f"{row.get('turnover_cents', 0) / 100:+,.2f}",
+            f"{row.get('total_est_cost_cents', 0) / 100:+,.2f}",
+            avg_slip_str,
+        )
+    console.print(cost_table)
+
+    # (B) Shadow gross→net attribution.
+    net_table = Table(title="Shadow attribution gross→net")
+    net_table.add_column("matured-net rows", justify="right")
+    net_table.add_column("gross $", justify="right")
+    net_table.add_column("− turnover cost $", justify="right")
+    net_table.add_column("= net $", justify="right")
+    net_table.add_column("cost drag %", justify="right")
+    net_table.add_row(
+        str(net.get("n_net", 0)),
+        f"{net.get('gross_cents', 0) / 100:+,.2f}",
+        f"{net.get('cost_cents', 0) / 100:+,.2f}",
+        f"{net.get('net_cents', 0) / 100:+,.2f}",
+        f"{net.get('cost_drag_pct', 0.0):.2f}",
+    )
+    console.print(net_table)
+
+
 @festina_app.command("allocate")
 def allocate(
     run_id: str = typer.Option(

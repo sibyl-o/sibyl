@@ -396,3 +396,66 @@ class FestinaShadowPnL:
         except Exception as exc:  # noqa: BLE001
             logger.debug("close_price_cents: parse failed for %s: %s", ticker, exc)
             return None
+
+
+def net_summary(db: SibylDatabase | None = None) -> dict[str, Any]:
+    """Gross→net attribution over matured ``festina_composite`` rows (Lever 1, b).
+
+    The net columns (``net_pnl_cents`` / ``turnover_cost_cents``) were added
+    in migration 038 and are populated only for rows matured *after* that
+    deploy — so the gross/net sums are taken over the subset where
+    ``net_pnl_cents IS NOT NULL`` (apples-to-apples; older rows have no net).
+
+    Returns a dict with:
+
+    - ``n_net``         — count of matured rows that carry a net P&L
+    - ``gross_cents``   — Σ hypothetical_pnl_cents over those rows
+    - ``net_cents``     — Σ net_pnl_cents
+    - ``cost_cents``    — Σ turnover_cost_cents (the modeled haircut)
+    - ``cost_drag_pct`` — cost_cents / |gross_cents| × 100 (0.0 if gross == 0)
+
+    Fail-open: returns a zeroed dict on any DB error — a read-only readout
+    must never crash its caller.
+    """
+    zero = {
+        "n_net": 0,
+        "gross_cents": 0,
+        "net_cents": 0,
+        "cost_cents": 0,
+        "cost_drag_pct": 0.0,
+    }
+    try:
+        if db is None:
+            db = get_db()
+        with db.get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT
+                        count(*) FILTER (WHERE net_pnl_cents IS NOT NULL) AS n_net,
+                        COALESCE(SUM(hypothetical_pnl_cents)
+                                 FILTER (WHERE net_pnl_cents IS NOT NULL), 0) AS gross_cents,
+                        COALESCE(SUM(net_pnl_cents), 0) AS net_cents,
+                        COALESCE(SUM(turnover_cost_cents), 0) AS cost_cents
+                    FROM festina_shadow_pnl
+                    WHERE matured = TRUE AND cohort = %s
+                    """,
+                    (COHORT_FESTINA,),
+                )
+                row = cur.fetchone()
+    except Exception as exc:  # noqa: BLE001 — fail-open read for the operator readout
+        logger.warning("net_summary read failed: %s", exc)
+        return zero
+
+    if not row:
+        return zero
+    gross_cents = int(row[1] or 0)
+    cost_cents = int(row[3] or 0)
+    cost_drag_pct = (cost_cents / abs(gross_cents) * 100.0) if gross_cents else 0.0
+    return {
+        "n_net": int(row[0] or 0),
+        "gross_cents": gross_cents,
+        "net_cents": int(row[2] or 0),
+        "cost_cents": cost_cents,
+        "cost_drag_pct": cost_drag_pct,
+    }

@@ -140,3 +140,77 @@ class FestinaFillCostRepository:
                 )
                 row = cur.fetchone()
         return int(row[0]) if row and row[0] is not None else 0
+
+    def recent_summary(self, limit: int = 10) -> list[dict]:
+        """Per-run TCA rollup over the most recent runs with fill-cost rows.
+
+        Returns one dict per run (newest first), each with:
+
+        - ``run_id``                  — festina_runs.run_id
+        - ``placed_at``               — earliest placement time for the run
+        - ``n_fills``                 — total rows recorded
+        - ``n_unfilled``              — rows whose async limit hadn't filled
+                                        (``fill_price_cents IS NULL``)
+        - ``turnover_cents``          — Σ quantity × COALESCE(fill, decision)
+                                        price (notional traded, in cents)
+        - ``total_est_cost_cents``    — Σ est_cost_cents (modeled cost)
+        - ``total_abs_slippage_cents``— Σ |slippage_cents| over filled rows
+        - ``avg_slippage_cents``      — AVG slippage_cents over filled rows,
+                                        or ``None`` when nothing has filled
+
+        Fail-open: returns ``[]`` on any DB/parse error — a read-only
+        operator readout must never crash the CLI.
+        """
+        try:
+            with self.db.get_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT
+                            run_id,
+                            MIN(placed_at)                          AS placed_at,
+                            COUNT(*)                                AS n_fills,
+                            COUNT(*) FILTER (
+                                WHERE fill_price_cents IS NULL
+                            )                                       AS n_unfilled,
+                            COALESCE(SUM(
+                                quantity * COALESCE(
+                                    fill_price_cents, decision_price_cents
+                                )
+                            ), 0)                                   AS turnover_cents,
+                            COALESCE(SUM(est_cost_cents), 0)        AS total_est_cost_cents,
+                            COALESCE(SUM(
+                                ABS(slippage_cents)
+                            ) FILTER (WHERE slippage_cents IS NOT NULL), 0)
+                                                                    AS total_abs_slippage_cents,
+                            AVG(slippage_cents) FILTER (
+                                WHERE slippage_cents IS NOT NULL
+                            )                                       AS avg_slippage_cents
+                        FROM festina_fill_costs
+                        GROUP BY run_id
+                        ORDER BY run_id DESC
+                        LIMIT %s
+                        """,
+                        (limit,),
+                    )
+                    rows = cur.fetchall()
+        except Exception as exc:  # noqa: BLE001 — fail-open read for the operator readout
+            logger.warning("recent_summary read failed: %s", exc)
+            return []
+
+        out: list[dict] = []
+        for r in rows or []:
+            avg_slip = r[7]
+            out.append(
+                {
+                    "run_id": int(r[0]),
+                    "placed_at": r[1],
+                    "n_fills": int(r[2]),
+                    "n_unfilled": int(r[3]),
+                    "turnover_cents": int(r[4]),
+                    "total_est_cost_cents": int(r[5]),
+                    "total_abs_slippage_cents": int(r[6]),
+                    "avg_slippage_cents": (float(avg_slip) if avg_slip is not None else None),
+                }
+            )
+        return out

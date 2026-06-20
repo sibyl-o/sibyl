@@ -20,6 +20,7 @@ from sibyl.trading.festina.shadow_pnl import (
     DEFAULT_HORIZONS,
     VERDICT_WEIGHTS,
     FestinaShadowPnL,
+    net_summary,
 )
 
 
@@ -313,3 +314,74 @@ class TestMature:
         pnl = update_rows[0][3]
         # Weight -0.25 × +10% × $10k = -$250 = -25000 cents
         assert pnl == pytest.approx(-25_000, rel=0.01)
+
+
+# ── net_summary (Lever 1, piece b — gross→net attribution) ───────────────
+
+
+class _FetchoneCursor(_FakeCursor):
+    """Adds fetchone() — net_summary reads a single aggregate row."""
+
+    def fetchone(self) -> tuple | None:
+        return self._next_rows[0] if self._next_rows else None
+
+
+class _ConnNetDB:
+    """SibylDatabase stub exposing get_connection() with a single cursor."""
+
+    def __init__(self) -> None:
+        self.cursor = _FetchoneCursor()
+
+    def get_connection(self):
+        cur = self.cursor
+
+        class _Conn:
+            def cursor(_self):
+                return cur
+
+        class _Ctx:
+            def __enter__(_self):
+                return _Conn()
+
+            def __exit__(_self, *_args):
+                return None
+
+        return _Ctx()
+
+
+class TestNetSummary:
+    def test_computes_gross_net_and_cost_drag(self):
+        db = _ConnNetDB()
+        # Aggregate row: (n_net, gross_cents, net_cents, cost_cents).
+        db.cursor.queue_rows([(3, 100_000, 99_700, 300)])
+        out = net_summary(db=db)
+        assert out["n_net"] == 3
+        assert out["gross_cents"] == 100_000
+        assert out["net_cents"] == 99_700
+        assert out["cost_cents"] == 300
+        assert out["cost_drag_pct"] == pytest.approx(0.3)
+        # Filters on the composite cohort + matured.
+        sql, params = db.cursor.executed[-1]
+        assert "matured = TRUE" in sql
+        assert params == (COHORT_FESTINA,)
+
+    def test_zero_gross_avoids_div_by_zero(self):
+        db = _ConnNetDB()
+        db.cursor.queue_rows([(0, 0, 0, 0)])
+        out = net_summary(db=db)
+        assert out["cost_drag_pct"] == 0.0
+        assert out["n_net"] == 0
+
+    def test_fail_open_on_db_error(self):
+        class _BoomDB:
+            def get_connection(self):
+                raise RuntimeError("relation does not exist")
+
+        out = net_summary(db=_BoomDB())
+        assert out == {
+            "n_net": 0,
+            "gross_cents": 0,
+            "net_cents": 0,
+            "cost_cents": 0,
+            "cost_drag_pct": 0.0,
+        }

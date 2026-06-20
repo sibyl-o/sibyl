@@ -211,3 +211,68 @@ class TestSumTurnover:
         db.cursor.queue_rows([(None,)])
         repo = FestinaFillCostRepository(db=db)
         assert repo.sum_turnover(run_id=7) == 0
+
+
+class TestRecentSummary:
+    def test_rolls_up_per_run(self):
+        from datetime import UTC, datetime
+
+        placed = datetime(2026, 6, 23, 14, 30, tzinfo=UTC)
+        db = _FakeDB()
+        # One GROUP BY result row per run: (run_id, placed_at, n_fills,
+        # n_unfilled, turnover_cents, total_est_cost_cents,
+        # total_abs_slippage_cents, avg_slippage_cents).
+        db.cursor.queue_rows(
+            [
+                (7, placed, 5, 1, 4_010_000, 800, 130, 32.5),
+                (6, placed, 3, 0, 2_000_000, 400, 60, -20.0),
+            ]
+        )
+        repo = FestinaFillCostRepository(db=db)
+        out = repo.recent_summary(limit=10)
+
+        assert len(out) == 2
+        sql, params = db.cursor.executed[-1]
+        assert "GROUP BY run_id" in sql
+        assert "ORDER BY run_id DESC" in sql
+        assert params == (10,)
+
+        first = out[0]
+        assert set(first) == {
+            "run_id",
+            "placed_at",
+            "n_fills",
+            "n_unfilled",
+            "turnover_cents",
+            "total_est_cost_cents",
+            "total_abs_slippage_cents",
+            "avg_slippage_cents",
+        }
+        assert first["run_id"] == 7
+        assert first["placed_at"] == placed
+        assert first["n_fills"] == 5
+        assert first["n_unfilled"] == 1
+        assert first["turnover_cents"] == 4_010_000
+        assert first["total_est_cost_cents"] == 800
+        assert first["total_abs_slippage_cents"] == 130
+        assert first["avg_slippage_cents"] == 32.5
+
+    def test_null_avg_slippage_maps_to_none(self):
+        """A run where nothing filled has NULL avg slippage."""
+        db = _FakeDB()
+        db.cursor.queue_rows([(9, None, 2, 2, 4_000_000, 400, 0, None)])
+        repo = FestinaFillCostRepository(db=db)
+        out = repo.recent_summary()
+        assert out[0]["avg_slippage_cents"] is None
+        assert out[0]["placed_at"] is None
+
+    def test_fail_open_on_db_error(self):
+        class _BoomCursor(_FakeCursor):
+            def execute(self, sql, params=None):  # noqa: ARG002
+                raise RuntimeError("relation does not exist")
+
+        db = _FakeDB()
+        db.cursor = _BoomCursor()
+        repo = FestinaFillCostRepository(db=db)
+        # Never raises — returns the benign empty rollup.
+        assert repo.recent_summary() == []
