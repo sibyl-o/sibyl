@@ -1474,3 +1474,87 @@ class TestBrokerSafetyGates:
         assert label == "public-live"
         # PublicClient was constructed (no AttributeError on auth field).
         assert client is not None
+
+
+class TestTcaCommand:
+    """The `festina tca` net-of-cost readout (Lever 1)."""
+
+    def test_renders_both_tables(self):
+        placed = datetime(2026, 6, 23, 14, 30, tzinfo=UTC)
+        fill_rows = [
+            {
+                "run_id": 87,
+                "placed_at": placed,
+                "n_fills": 5,
+                "n_unfilled": 1,
+                "turnover_cents": 4_010_000,
+                "total_est_cost_cents": 800,
+                "total_abs_slippage_cents": 130,
+                "avg_slippage_cents": 32.5,
+            }
+        ]
+        net = {
+            "n_net": 3,
+            "gross_cents": 100_000,
+            "net_cents": 99_700,
+            "cost_cents": 300,
+            "cost_drag_pct": 0.3,
+        }
+        runner = CliRunner()
+        with (
+            patch(
+                "sibyl.trading.festina.fill_costs.FestinaFillCostRepository.recent_summary",
+                return_value=fill_rows,
+            ),
+            patch("sibyl.trading.festina.shadow_pnl.net_summary", return_value=net),
+        ):
+            result = runner.invoke(festina_app, ["tca"])
+
+        assert result.exit_code == 0, result.output
+        out = result.output
+        # Table A — realized fill costs.
+        assert "Realized fill costs" in out
+        assert "87" in out  # run_id
+        assert "turnover" in out.lower()
+        # Table B — gross→net attribution.
+        assert "net" in out.lower()
+        assert "cost drag" in out.lower()
+
+    def test_empty_shows_friendly_note(self):
+        runner = CliRunner()
+        empty_net = {
+            "n_net": 0,
+            "gross_cents": 0,
+            "net_cents": 0,
+            "cost_cents": 0,
+            "cost_drag_pct": 0.0,
+        }
+        with (
+            patch(
+                "sibyl.trading.festina.fill_costs.FestinaFillCostRepository.recent_summary",
+                return_value=[],
+            ),
+            patch("sibyl.trading.festina.shadow_pnl.net_summary", return_value=empty_net),
+        ):
+            result = runner.invoke(festina_app, ["tca"])
+
+        assert result.exit_code == 0, result.output
+        assert "No TCA data yet" in result.output
+
+    def test_fail_open_when_reads_raise(self):
+        runner = CliRunner()
+        with (
+            patch(
+                "sibyl.trading.festina.fill_costs.FestinaFillCostRepository.recent_summary",
+                side_effect=RuntimeError("boom"),
+            ),
+            patch(
+                "sibyl.trading.festina.shadow_pnl.net_summary",
+                side_effect=RuntimeError("boom"),
+            ),
+        ):
+            result = runner.invoke(festina_app, ["tca"])
+
+        # Both reads fail-open → empty → friendly note, never a crash.
+        assert result.exit_code == 0, result.output
+        assert "No TCA data yet" in result.output

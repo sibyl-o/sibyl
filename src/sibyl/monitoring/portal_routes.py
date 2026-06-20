@@ -5936,7 +5936,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 cur.execute(
                     """
                     SELECT run_id, ticker, entry_date,
-                           hypothetical_pnl_cents, excess_return_pct
+                           hypothetical_pnl_cents, excess_return_pct,
+                           net_pnl_cents, turnover_cost_cents
                     FROM festina_shadow_pnl
                     WHERE horizon_days = %s
                       AND matured = TRUE
@@ -5954,7 +5955,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "horizon_days": horizon,
                 "benchmark": benchmark,
                 "series": [],
+                "net_series": [],
                 "cumulative_excess_cents": 0,
+                "cumulative_net_cents": 0,
+                "cost_drag_pct": 0.0,
                 "profitable": None,
                 "error": _safe_error(exc),
             }
@@ -5963,6 +5967,15 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         rows = list(reversed(rows))
         series = []
         running = 0
+        # Net-of-cost (Lever 1): a parallel cumulative over only the rows that
+        # carry a net P&L (net_pnl_cents IS NOT NULL — populated for cohorts
+        # matured after migration 038). Older rows have NULL net and so don't
+        # contribute to net_series, but they still contribute gross to `series`
+        # above (unchanged for back-compat).
+        net_series = []
+        running_net = 0
+        gross_for_net = 0
+        cost_for_net = 0
         for r in rows:
             pnl = int(r[3] or 0)
             running += pnl
@@ -5976,12 +5989,33 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     "excess_return_pct": (float(r[4]) if r[4] is not None else None),
                 }
             )
+            if r[5] is not None:
+                net_pnl = int(r[5])
+                running_net += net_pnl
+                gross_for_net += pnl
+                cost_for_net += int(r[6] or 0)
+                net_series.append(
+                    {
+                        "run_id": int(r[0]),
+                        "ticker": str(r[1]),
+                        "entry_date": (
+                            r[2].isoformat() if hasattr(r[2], "isoformat") else str(r[2])
+                        ),
+                        "net_pnl_cents": net_pnl,
+                        "turnover_cost_cents": int(r[6] or 0),
+                        "cumulative_net_cents": running_net,
+                    }
+                )
         cumulative = running
+        cost_drag_pct = (cost_for_net / abs(gross_for_net) * 100.0) if gross_for_net else 0.0
         return {
             "horizon_days": horizon,
             "benchmark": benchmark,
             "series": series,
+            "net_series": net_series,
             "cumulative_excess_cents": cumulative,
+            "cumulative_net_cents": running_net,
+            "cost_drag_pct": cost_drag_pct,
             "profitable": (cumulative > 0) if series else None,
             "n_rows": len(series),
         }
