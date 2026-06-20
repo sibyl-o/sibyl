@@ -990,6 +990,153 @@ def _reset_festina_weights_cache() -> None:
     _FESTINA_WEIGHTS_CACHE.clear()
 
 
+def _festina_details_pg_queries(latest_run_id: Any) -> dict[str, Any]:
+    """Synchronous helper — all PG reads for api_portal_festina_details.
+
+    Extracted so the caller can offload this block to a threadpool worker
+    via ``await asyncio.to_thread(_festina_details_pg_queries, run_id)``
+    without blocking the event loop.  Returns a partial result dict whose
+    keys are merged into the handler's ``result``; on failure returns an
+    empty dict (caller keeps existing defaults).
+    """
+    partial: dict[str, Any] = {}
+    try:
+        from sibyl.db import get_db
+
+        with get_db().get_connection() as conn, conn.cursor() as cur:
+            if latest_run_id is not None:
+                # Verdict distribution
+                cur.execute(
+                    "SELECT verdict, count(*) FROM festina_shadow_positions "
+                    "WHERE run_id = %s GROUP BY verdict",
+                    (latest_run_id,),
+                )
+                partial["verdict_distribution"] = {r[0]: r[1] for r in cur.fetchall()}
+                # Top 10 HOLDs by composite
+                cur.execute(
+                    "SELECT ticker, composite, acceleration FROM festina_shadow_positions "
+                    "WHERE run_id = %s AND verdict = 'HOLD' "
+                    "ORDER BY composite DESC LIMIT 10",
+                    (latest_run_id,),
+                )
+                partial["top_holds"] = [
+                    {"ticker": r[0], "composite": float(r[1]), "acceleration": float(r[2] or 0)}
+                    for r in cur.fetchall()
+                ]
+                # Top 10 EXITs (most negative composites)
+                cur.execute(
+                    "SELECT ticker, composite, acceleration FROM festina_shadow_positions "
+                    "WHERE run_id = %s AND verdict = 'EXIT' "
+                    "ORDER BY composite ASC LIMIT 10",
+                    (latest_run_id,),
+                )
+                partial["top_exits"] = [
+                    {"ticker": r[0], "composite": float(r[1]), "acceleration": float(r[2] or 0)}
+                    for r in cur.fetchall()
+                ]
+
+                # Top movers since last run — biggest composite deltas
+                # vs the previous run. Empty list when no prior run exists.
+                cur.execute(
+                    "SELECT run_id FROM festina_runs "
+                    "WHERE run_id < %s ORDER BY run_at DESC LIMIT 1",
+                    (latest_run_id,),
+                )
+                prev_row = cur.fetchone()
+                if prev_row:
+                    prev_run_id = prev_row[0]
+                    cur.execute(
+                        "SELECT l.ticker, l.composite, p.composite, "
+                        "       l.composite - p.composite AS delta, "
+                        "       l.verdict, p.verdict "
+                        "FROM festina_shadow_positions l "
+                        "JOIN festina_shadow_positions p ON l.ticker = p.ticker "
+                        "WHERE l.run_id = %s AND p.run_id = %s "
+                        "ORDER BY abs(l.composite - p.composite) DESC LIMIT 10",
+                        (latest_run_id, prev_run_id),
+                    )
+                    partial["top_movers"] = [
+                        {
+                            "ticker": r[0],
+                            "composite_now": float(r[1]),
+                            "composite_prev": float(r[2]),
+                            "delta": float(r[3]),
+                            "verdict_now": r[4],
+                            "verdict_prev": r[5],
+                            "verdict_changed": r[4] != r[5],
+                        }
+                        for r in cur.fetchall()
+                    ]
+                    partial["prev_run_id"] = prev_run_id
+                else:
+                    partial["top_movers"] = []
+                    partial["prev_run_id"] = None
+
+            # Source IC stats — most-recent row per source.
+            cur.execute(
+                "SELECT DISTINCT ON (source) "
+                "source, n_observations, n_periods, mean_ic, std_ic, ic_ir, refit_at "
+                "FROM festina_source_stats "
+                "ORDER BY source, refit_at DESC NULLS LAST"
+            )
+            partial["source_stats"] = [
+                {
+                    "source": r[0],
+                    "n_observations": r[1],
+                    "n_periods": r[2],
+                    "mean_ic": float(r[3]) if r[3] is not None else None,
+                    "std_ic": float(r[4]) if r[4] is not None else None,
+                    "ic_ir": float(r[5]) if r[5] is not None else None,
+                    "refit_at": r[6].isoformat() if r[6] else None,
+                }
+                for r in cur.fetchall()
+            ]
+
+            # Composite IC trend — last 8 runs.
+            cur.execute(
+                "SELECT run_id, run_at, rank_ic, hit_rate, n_tickers, mean_excess "
+                "FROM festina_composite_stats ORDER BY run_at DESC LIMIT 8"
+            )
+            partial["composite_trend"] = [
+                {
+                    "run_id": r[0],
+                    "run_at": r[1].isoformat() if r[1] else None,
+                    "rank_ic": float(r[2]) if r[2] is not None else None,
+                    "hit_rate": float(r[3]) if r[3] is not None else None,
+                    "n_tickers": r[4],
+                    "mean_excess": float(r[5]) if r[5] is not None else None,
+                }
+                for r in cur.fetchall()
+            ]
+
+            # Conviction distribution — all composites for the run,
+            # bucketed into 20 bins from -1.0 to +1.0.
+            if latest_run_id is not None:
+                cur.execute(
+                    "SELECT composite FROM festina_shadow_positions WHERE run_id = %s LIMIT 5000",
+                    (latest_run_id,),
+                )
+                composites = [float(r[0]) for r in cur.fetchall() if r[0] is not None]
+                _lo, _hi, _n_bins = -1.0, 1.0, 20
+                _step = (_hi - _lo) / _n_bins
+                _bins: dict[int, int] = {}
+                for _c in composites:
+                    _idx = int((_c - _lo) / _step)
+                    _idx = max(0, min(_n_bins - 1, _idx))
+                    _bins[_idx] = _bins.get(_idx, 0) + 1
+                partial["conviction_distribution"] = [
+                    {
+                        "lo": round(_lo + i * _step, 4),
+                        "hi": round(_lo + (i + 1) * _step, 4),
+                        "count": _bins.get(i, 0),
+                    }
+                    for i in range(_n_bins)
+                ]
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("festina-details: PG queries failed: %s", exc)
+    return partial
+
+
 # ---------------------------------------------------------------------------
 # CI/CD page data — feeds the operator-facing /cicd panel without depending
 # on Grafana being configured. Audit follow-up after Phase L.10 visual
@@ -3366,7 +3513,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     # -- Unified portfolio NAV (paper + live broker) -------------------------
 
     @router.get("/api/portal/portfolio/nav")
-    async def api_portal_portfolio_nav(
+    def api_portal_portfolio_nav(
         window_h: int = Query(default=168, ge=1, le=720),
         curve: bool = Query(default=True),
         _role: Role = require_role(Role.ANALYST),
@@ -6793,149 +6940,12 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
         latest_run_id = (result.get("latest") or {}).get("run_id")
 
-        # 2-5. Direct PG queries — all best-effort.
-        try:
-            from sibyl.db import get_db
-
-            with get_db().get_connection() as conn, conn.cursor() as cur:
-                if latest_run_id is not None:
-                    # Verdict distribution
-                    cur.execute(
-                        "SELECT verdict, count(*) FROM festina_shadow_positions "
-                        "WHERE run_id = %s GROUP BY verdict",
-                        (latest_run_id,),
-                    )
-                    result["verdict_distribution"] = {r[0]: r[1] for r in cur.fetchall()}
-                    # Top 10 HOLDs by composite
-                    cur.execute(
-                        "SELECT ticker, composite, acceleration FROM festina_shadow_positions "
-                        "WHERE run_id = %s AND verdict = 'HOLD' "
-                        "ORDER BY composite DESC LIMIT 10",
-                        (latest_run_id,),
-                    )
-                    result["top_holds"] = [
-                        {"ticker": r[0], "composite": float(r[1]), "acceleration": float(r[2] or 0)}
-                        for r in cur.fetchall()
-                    ]
-                    # Top 10 EXITs (most negative composites)
-                    cur.execute(
-                        "SELECT ticker, composite, acceleration FROM festina_shadow_positions "
-                        "WHERE run_id = %s AND verdict = 'EXIT' "
-                        "ORDER BY composite ASC LIMIT 10",
-                        (latest_run_id,),
-                    )
-                    result["top_exits"] = [
-                        {"ticker": r[0], "composite": float(r[1]), "acceleration": float(r[2] or 0)}
-                        for r in cur.fetchall()
-                    ]
-
-                    # Top movers since last run — biggest composite deltas
-                    # vs the previous run. Empty list when no prior run exists.
-                    # Sorted by absolute delta descending so the operator sees
-                    # both convictions strengthening AND weakening.
-                    cur.execute(
-                        "SELECT run_id FROM festina_runs "
-                        "WHERE run_id < %s ORDER BY run_at DESC LIMIT 1",
-                        (latest_run_id,),
-                    )
-                    prev_row = cur.fetchone()
-                    if prev_row:
-                        prev_run_id = prev_row[0]
-                        cur.execute(
-                            "SELECT l.ticker, l.composite, p.composite, "
-                            "       l.composite - p.composite AS delta, "
-                            "       l.verdict, p.verdict "
-                            "FROM festina_shadow_positions l "
-                            "JOIN festina_shadow_positions p ON l.ticker = p.ticker "
-                            "WHERE l.run_id = %s AND p.run_id = %s "
-                            "ORDER BY abs(l.composite - p.composite) DESC LIMIT 10",
-                            (latest_run_id, prev_run_id),
-                        )
-                        result["top_movers"] = [
-                            {
-                                "ticker": r[0],
-                                "composite_now": float(r[1]),
-                                "composite_prev": float(r[2]),
-                                "delta": float(r[3]),
-                                "verdict_now": r[4],
-                                "verdict_prev": r[5],
-                                "verdict_changed": r[4] != r[5],
-                            }
-                            for r in cur.fetchall()
-                        ]
-                        result["prev_run_id"] = prev_run_id
-                    else:
-                        result["top_movers"] = []
-                        result["prev_run_id"] = None
-
-                # Source IC stats — most-recent row per source. Bounded
-                # query: pre-fix it returned EVERY historical refit row,
-                # so over months the dashboard would pull thousands of
-                # rows on every page load.
-                cur.execute(
-                    "SELECT DISTINCT ON (source) "
-                    "source, n_observations, n_periods, mean_ic, std_ic, ic_ir, refit_at "
-                    "FROM festina_source_stats "
-                    "ORDER BY source, refit_at DESC NULLS LAST"
-                )
-                result["source_stats"] = [
-                    {
-                        "source": r[0],
-                        "n_observations": r[1],
-                        "n_periods": r[2],
-                        "mean_ic": float(r[3]) if r[3] is not None else None,
-                        "std_ic": float(r[4]) if r[4] is not None else None,
-                        "ic_ir": float(r[5]) if r[5] is not None else None,
-                        "refit_at": r[6].isoformat() if r[6] else None,
-                    }
-                    for r in cur.fetchall()
-                ]
-
-                # Composite IC trend — last 8 runs.
-                cur.execute(
-                    "SELECT run_id, run_at, rank_ic, hit_rate, n_tickers, mean_excess "
-                    "FROM festina_composite_stats ORDER BY run_at DESC LIMIT 8"
-                )
-                result["composite_trend"] = [
-                    {
-                        "run_id": r[0],
-                        "run_at": r[1].isoformat() if r[1] else None,
-                        "rank_ic": float(r[2]) if r[2] is not None else None,
-                        "hit_rate": float(r[3]) if r[3] is not None else None,
-                        "n_tickers": r[4],
-                        "mean_excess": float(r[5]) if r[5] is not None else None,
-                    }
-                    for r in cur.fetchall()
-                ]
-
-                # Conviction distribution — all composites for the run,
-                # bucketed into 20 bins from -1.0 to +1.0. Python-side
-                # bucketing avoids SQL dialect differences (width_bucket
-                # semantics vary between PG versions).
-                if latest_run_id is not None:
-                    cur.execute(
-                        "SELECT composite FROM festina_shadow_positions"
-                        " WHERE run_id = %s LIMIT 5000",
-                        (latest_run_id,),
-                    )
-                    composites = [float(r[0]) for r in cur.fetchall() if r[0] is not None]
-                    _lo, _hi, _n_bins = -1.0, 1.0, 20
-                    _step = (_hi - _lo) / _n_bins
-                    _bins: dict[int, int] = {}
-                    for _c in composites:
-                        _idx = int((_c - _lo) / _step)
-                        _idx = max(0, min(_n_bins - 1, _idx))
-                        _bins[_idx] = _bins.get(_idx, 0) + 1
-                    result["conviction_distribution"] = [
-                        {
-                            "lo": round(_lo + i * _step, 4),
-                            "hi": round(_lo + (i + 1) * _step, 4),
-                            "count": _bins.get(i, 0),
-                        }
-                        for i in range(_n_bins)
-                    ]
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("festina-details: PG queries failed: %s", exc)
+        # 2-5. Direct PG queries — offloaded to the threadpool so blocking
+        # psycopg2 I/O doesn't stall the event loop while the subprocess
+        # call below (step 6) is awaited.  Logic lives in the module-level
+        # ``_festina_details_pg_queries`` helper (sync, independently testable).
+        pg_partial = await asyncio.to_thread(_festina_details_pg_queries, latest_run_id)
+        result.update(pg_partial)
 
         # 6. Configured priors — invoke ``sibyl festina weights`` and
         # parse the table output. FestinaConfig is constructed via a
@@ -7204,7 +7214,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         }
 
     @router.get("/api/portal/worklist")
-    async def api_portal_worklist(
+    def api_portal_worklist(
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
         """Operator worklist — what should I do today.
