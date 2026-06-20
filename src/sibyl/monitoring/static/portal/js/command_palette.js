@@ -10,12 +10,17 @@
  *       GO <page>                  → navigate to page
  *       ASK <question>             → POST /api/llm/ask (results show inline)
  *
- * Entries are indexed once on portal load and refreshed every 60 s. The
- * palette overrides the legacy Cmd-K wiring in portal.js by re-binding the
- * trigger button + global Cmd/Ctrl+K listener at boot.
+ * Entries are indexed on first open() and refreshed on each subsequent open()
+ * that is more than REFRESH_TTL_MS (5 min) after the last refresh. No
+ * background polling — the palette is operator-triggered, so on-open freshness
+ * is sufficient and avoids ~5,760 req/day of closed-palette waste.
  *
- * Fuzzy matching uses Fuse.js (CDN); falls back to substring matching if
- * the CDN script is blocked/offline.
+ * Fuzzy matching uses Fuse.js, lazy-loaded on the first open() call.
+ * CSP note: fuse.min.js is served from the same origin (/static/…); a
+ * dynamically-injected <script src="…"> covered by CSP 'self' does NOT
+ * need a nonce (nonces are only required for inline scripts). The
+ * existing substring fallback in filter() keeps search fully usable
+ * from first keystroke while Fuse loads, and permanently if it fails.
  */
 (function () {
   "use strict";
@@ -28,6 +33,10 @@
 
   const PAGES = ["live", "strategies", "risk", "models", "markets",
                  "audit", "chatops", "architect", "settings"];
+
+  // On-open refresh: skip refetch if the index was built less than this many
+  // milliseconds ago. Balances freshness vs. request volume.
+  const REFRESH_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
   // Bloomberg-style verbs. Lower-case keys; values are handlers that take
   // (args:string, palette:Palette).
@@ -205,12 +214,16 @@
       this.entries = [];
       this.fuse = null;
       this.focusedIdx = 0;
-      this.refreshTimer = null;
+      // Timestamp (ms) of the most recent successful buildIndex() call.
+      // Used by open() to skip redundant fetches within REFRESH_TTL_MS.
+      this.lastRefreshTs = 0;
+      // Lazy-Fuse state: prevent concurrent/repeated injections.
+      this._fuseLoading = false;
+      this._fuseLoaded = false;
       this.injectDom();
       this.bindKeys();
-      this.refresh();
-      // Refresh index every 60 s in the background
-      this.refreshTimer = setInterval(() => this.refresh(), 60_000);
+      // No background setInterval — index is built on the first open() call
+      // so that closed-palette overhead is zero.
     }
 
     injectDom() {
@@ -298,6 +311,35 @@
       this.setStatus("");
       this.render();
       setTimeout(() => this.input.focus(), 10);
+
+      // Refresh the index on open if the cache is stale (or this is the very
+      // first open). Substring fallback keeps search usable while fetching.
+      const now = Date.now();
+      if (now - this.lastRefreshTs > REFRESH_TTL_MS) {
+        this.refresh();
+      }
+
+      // Lazy-load Fuse on first open. Same-origin src script is permitted by
+      // CSP 'self' without a nonce; nonces are only for inline scripts.
+      // The substring fallback in filter() handles search until onload fires,
+      // and permanently if Fuse fails to load.
+      if (!this._fuseLoading && !this._fuseLoaded) {
+        this._fuseLoading = true;
+        const script = document.createElement("script");
+        script.src = "/static/js/vendor/fuse.min.js";
+        script.onload = () => {
+          this._fuseLoaded = true;
+          this._fuseLoading = false;
+          this.rebuildFuse();
+          if (this.isOpen()) this.render();
+        };
+        script.onerror = () => {
+          this._fuseLoading = false;
+          // Keep substring fallback; log at debug level only.
+          console.debug("cmdk: fuse.min.js failed to load — using substring fallback");
+        };
+        document.head.appendChild(script);
+      }
     }
 
     close() {
@@ -325,6 +367,7 @@
     async refresh() {
       try {
         this.entries = await buildIndex();
+        this.lastRefreshTs = Date.now();
         this.rebuildFuse();
         if (this.isOpen()) this.render();
       } catch (err) {

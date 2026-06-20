@@ -82,7 +82,9 @@
   <!-- App scripts. Vendor lib bundled locally — CSP `script-src 'self'`
        blocks third-party CDNs. (Was https://cdn.jsdelivr.net/.../fuse.min.js;
        audit 2026-04-30 caught the resulting console error on every page.) -->
-  <script src="/static/js/vendor/fuse.min.js"></script>
+  <!-- fuse.min.js is now lazy-loaded by command_palette.js on the first ⌘K
+       open; it is not needed on first paint. CSP 'self' allows the
+       dynamically-injected <script src="/static/…"> without a nonce. -->
   <script src="/static/js/widgets/stat-card.js"></script>
   <script src="/static/js/widgets/table.js"></script>
   <script src="/static/js/widgets/embed.js"></script>
