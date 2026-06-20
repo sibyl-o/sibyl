@@ -1,0 +1,19 @@
+[Unit]
+Description=Sibyl beta-hedge snapshot writer — analytical MES hedge target for the live equity book (/portal/futures widget). Observability-only; never routes a trade.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/write_beta_hedge_snapshot.py --once
+TimeoutStartSec=300
+MemoryMax=1G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-beta-hedge-writer
+
+[Install]
+WantedBy=default.target

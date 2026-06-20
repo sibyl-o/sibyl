@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily timer for sibyl-beta-hedge-writer (02:15 UTC = 22:15 ET, after the SPY close lands and positions reconcile)
+
+[Timer]
+OnCalendar=*-*-* 02:15:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target
