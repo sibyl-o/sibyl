@@ -45,8 +45,54 @@
       gPrefix: false,       // g-prefix for jump shortcuts (vim-style)
     },
 
+    /* ─────── Appearance: font-scale + density ─────── */
+
+    /* TYPO-SCALE-02 + TYPO-DEADTOGGLE-03: apply persisted display prefs
+     * immediately (called from the <script> at bottom of index.html — before
+     * DOMContentLoaded — to avoid FOUC).  Also called by init() as a safety
+     * net when the boot snippet is absent.
+     *
+     * Tradeoff: we apply via JS rather than a nonce'd inline <head> script
+     * because _stamp_csp_nonce / _read_index_html in portal_routes.py rewrites
+     * HTML on every request and adding a second rewrite pass risks drift on
+     * hot-deploy.  The flash window is <1 frame (portal.js is render-blocking
+     * in practice because it's not deferred); operator-facing dashboard — the
+     * minor tradeoff is acceptable.
+     *
+     * Keys:
+     *   localStorage['sibyl-font-scale'] — float 1.0–1.15 (clipped)
+     *   localStorage['sibyl-density']    — 'comfortable' | 'compact'
+     */
+    applyAppearance() {
+      const root = document.documentElement;
+
+      // Font scale — clamp to [0.85, 1.15] to protect fixed-px row heights.
+      const rawScale = parseFloat(localStorage.getItem("sibyl-font-scale") || "1");
+      const scale = isNaN(rawScale) ? 1 : Math.max(0.85, Math.min(1.15, rawScale));
+      root.style.setProperty("--font-scale", String(scale));
+
+      // Density — comfortable (default) or compact.
+      const density = localStorage.getItem("sibyl-density") || "comfortable";
+      root.dataset.density = density === "compact" ? "compact" : "comfortable";
+    },
+
+    /* Persist + apply a font-scale value (1.0–1.15). */
+    setFontScale(scale) {
+      const clamped = Math.max(0.85, Math.min(1.15, parseFloat(scale) || 1));
+      localStorage.setItem("sibyl-font-scale", String(clamped));
+      document.documentElement.style.setProperty("--font-scale", String(clamped));
+    },
+
+    /* Persist + apply density ('comfortable' | 'compact'). */
+    setDensity(value) {
+      const v = value === "compact" ? "compact" : "comfortable";
+      localStorage.setItem("sibyl-density", v);
+      document.documentElement.dataset.density = v;
+    },
+
     /* ─────── Initialization ─────── */
     init() {
+      this.applyAppearance(); // safety net if boot snippet is absent
       this.initNav();
       this.initKeyboard();
       this.initCmdK();

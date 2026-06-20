@@ -22,13 +22,47 @@ table.dense td.amount,
   font-feature-settings: "tnum" 1, "calt" 0;
 }
 
-/* Tighten table padding when density mode is requested. */
-table.dense.tight thead th,
-table.dense.tight tbody td,
-table.tight thead th,
-table.tight tbody td {
-  padding: 2px 6px;
+/* TYPO-DEADTOGGLE-03 — density semantics inverted.
+ *
+ * Default is "comfortable" (slightly looser padding, line-height ~1.35).
+ * Opt into `[data-density=compact]` on <html> for the original Bloomberg density.
+ *
+ * History: .tight/.stat-strip.tight were authored but never applied (dead CSS);
+ * default tables already ran line-height:1, padding:3px 6px (max density).
+ * Inversion: comfortable default → compact opt-in, no sticky-header break
+ * (thead th + tbody td shrink together).
+ */
+
+/* Comfortable default — give dense tables a bit more breathing room. */
+table.dense thead th,
+table.tight thead th {
+  padding: 4px 8px;
+  line-height: 1.35;
 }
+table.dense tbody td,
+table.tight tbody td {
+  padding: 4px 8px;
+  line-height: 1.35;
+}
+
+/* Compact mode — opt-in via [data-density=compact] on <html>.
+ * Restores original Bloomberg-density padding (3px 6px, line-height 1). */
+[data-density=compact] table.dense thead th,
+[data-density=compact] table.dense.tight thead th,
+[data-density=compact] table.tight thead th {
+  padding: 2px 6px;
+  line-height: 1;
+}
+[data-density=compact] table.dense tbody td,
+[data-density=compact] table.dense.tight tbody td,
+[data-density=compact] table.tight tbody td {
+  padding: 2px 6px;
+  line-height: 1;
+}
+
+/* Compact stat strip */
+[data-density=compact] .stat-strip { gap: 4px; }
+[data-density=compact] .stat-strip .stat-card { padding: 3px 6px; }
 
 /* Sparkline alignment — inline with numeric cells. */
 .sparkline {
@@ -40,12 +74,14 @@ table.tight tbody td {
 .sparkline--wide  { width: 96px; }
 .sparkline--tall  { height: 24px; }
 
-/* Header weight hierarchy ───────────────────────────────────────── */
-.h-1 { font-size: 13px; font-weight: 600; letter-spacing: 0.02em; color: var(--text); }
-.h-2 { font-size: 12px; font-weight: 600; letter-spacing: 0.03em; color: var(--text); }
-.h-3 { font-size: 11px; font-weight: 400; letter-spacing: 0.04em; color: var(--text); opacity: 0.85; }
+/* Header weight hierarchy — TYPO-SCALE-02: use rem ladder so these scale
+ * when --font-scale moves. Pixel equivalents at 1.0: h-1=13px, h-2=12px,
+ * h-3/h-section=11px (--fs-sm ~11px). */
+.h-1 { font-size: 0.8125rem; font-weight: 600; letter-spacing: 0.02em; color: var(--text); }
+.h-2 { font-size: var(--fs-base); font-weight: 600; letter-spacing: 0.03em; color: var(--text); }
+.h-3 { font-size: var(--fs-sm); font-weight: 400; letter-spacing: 0.04em; color: var(--text); opacity: 0.85; }
 .h-section {
-  font-size: 11px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -78,6 +114,5 @@ table.dense.table--gridlines td:last-child {
   border-right: none;
 }
 
-/* Tight stat strip — for high-density top rows. */
-.stat-strip.tight { gap: 4px; }
-.stat-strip.tight .stat-card { padding: 3px 6px; }
+/* .stat-strip.tight was dead CSS (never applied). Replaced by [data-density=compact]
+ * above — see TYPO-DEADTOGGLE-03. */

@@ -54,6 +54,20 @@
   --pad-tight: 4px;
   --pad: 6px;
   --pad-loose: 10px;
+
+  /* TYPO-SCALE-02 — global font-scale knob (1.0 = default Bloomberg density).
+   * Cap at 1.15 — 18 fixed-px row heights + fixed grid tracks overflow above that.
+   * Set via localStorage['sibyl-font-scale'] → document.documentElement.style.
+   * The rem ladder below is relative to html {font-size}, so all migrated
+   * selectors scale together when the knob moves.
+   *   --fs-xs  ≈ 10px @ 1.0   (10.5 / 16 ≈ 0.65rem, rounded to 0.66rem)
+   *   --fs-sm  ≈ 11px @ 1.0   (11 / 16 ≈ 0.688rem)
+   *   --fs-base ≈ 12px @ 1.0  (12 / 16 = 0.75rem)
+   */
+  --font-scale: 1;
+  --fs-xs:   0.66rem;   /* ~10.5px @ 1.0 */
+  --fs-sm:   0.6875rem; /* ~11px   @ 1.0 */
+  --fs-base: 0.75rem;   /* ~12px   @ 1.0 */
 }
 
 * {
@@ -62,15 +76,24 @@
   padding: 0;
 }
 
+/* TYPO-SCALE-02: html sets the rem root so calc(16px * var(--font-scale))
+ * scales all rem-ladder tokens at once.  body inherits; don't set font-size
+ * on body (that would break `rem` references elsewhere).
+ * JS applies --font-scale via document.documentElement.style at boot. */
+html {
+  font-size: calc(16px * var(--font-scale));
+}
 html, body {
   height: 100%;
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-ui);
-  font-size: 12.5px;
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
   font-feature-settings: "tnum" 1, "calt" 0;
+}
+body {
+  font-size: 0.78125rem; /* 12.5px @ 1.0 — base UI size, scales with font-scale */
 }
 
 a {
@@ -146,7 +169,7 @@ code, pre {
   gap: 4px;
   align-items: baseline;
 }
-.topbar .stat-label { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; }
+.topbar .stat-label { color: var(--muted); font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.04em; } /* TYPO-SCALE-02 rem */
 .topbar .stat-value { font-family: var(--font-mono); font-weight: 600; }
 .topbar .topbar-link {
   color: inherit;
@@ -205,7 +228,7 @@ code, pre {
 .sidebar .nav-key {
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-xs); /* TYPO-SCALE-02 rem (~10.5px @ 1.0) */
 }
 
 .main {
@@ -316,7 +339,7 @@ table.dense thead th {
   color: var(--muted);
   font-weight: 600;
   text-transform: uppercase;
-  font-size: 10.5px;
+  font-size: var(--fs-xs); /* TYPO-SCALE-02 rem */
   letter-spacing: 0.04em;
   position: sticky;
   top: 0;
@@ -371,7 +394,7 @@ table.dense .truncate {
   font-family: var(--font-mono);
 }
 .stat-strip .stat-label {
-  font-size: 10px;
+  font-size: var(--fs-xs); /* TYPO-SCALE-02 rem */
   text-transform: uppercase;
   color: var(--muted);
 }
@@ -449,7 +472,7 @@ table.dense .truncate {
   font-size: 11px;
   border-radius: 2px;
 }
-.gate .gate-name { color: var(--muted); text-transform: uppercase; font-size: 10.5px; letter-spacing: 0.04em; }
+.gate .gate-name { color: var(--muted); text-transform: uppercase; font-size: var(--fs-xs); letter-spacing: 0.04em; } /* TYPO-SCALE-02 rem */
 .gate .gate-state {
   font-family: var(--font-mono);
   font-weight: 600;
