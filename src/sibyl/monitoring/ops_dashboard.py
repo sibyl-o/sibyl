@@ -2486,13 +2486,31 @@ def create_app(project_root: Path | None = None) -> Any:
             response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
             response.headers.setdefault("X-Content-Type-Options", "nosniff")
             response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-            # Cloudflare's edge will cache /static/* for a year by default
-            # if origin doesn't say otherwise — so portal JS/CSS deploys
-            # silently fail to propagate. Force revalidate on every fetch.
-            # Cost: edge revalidation per asset; benefit: fixes silent
-            # cache-staleness on every portal deploy.
+            # W3-T1 ORIGIN-02: content-fingerprinted cache strategy.
+            #
+            # DEPLOY-SAFETY GUARANTEE (why this doesn't break deploys):
+            # The shell (``/``) is NEVER cached — it always re-fetches from
+            # origin and re-renders with the current content-hash fingerprints.
+            # When a static file changes, its SHA-256 hash changes → the shell
+            # emits a NEW ``?v=<hash>`` URL → browsers and Cloudflare see a
+            # cache miss → fresh asset fetched.  The old immutable URL at the
+            # old ``?v=`` suffix is simply never requested again.  This is the
+            # standard fingerprint-bust pattern; it fully preserves the
+            # freshness guarantee of the original ``no-cache`` approach at
+            # zero per-asset round-trips for unchanged files.
+            #
+            # CLOUDFLARE NOTE: CF's default cache key includes the query string
+            # for static assets, so ``?v=<hash>`` is a valid edge cache buster.
             path = request.url.path
-            if path.startswith("/static/") or path == "/" or path.startswith("/pages/"):
+            if path.startswith("/static/"):
+                # Static assets are fingerprinted by _stamp_static_fingerprints()
+                # in _read_index_html().  The ?v= suffix is content-derived and
+                # stable, so the response at that URL is immutable for its
+                # lifetime.  Cache for one year at the edge and in browsers.
+                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            elif path == "/" or path.startswith("/pages/"):
+                # The shell and page fragments are the BUST POINTS — must
+                # always be fresh so the browser picks up new asset hashes.
                 response.headers["Cache-Control"] = "no-cache, must-revalidate"
             return response
 

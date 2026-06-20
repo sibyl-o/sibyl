@@ -4,6 +4,27 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=1280, initial-scale=1" />
   <title>Sibyl — Ops Portal</title>
+  <!-- W3-T1 ORIGIN-05: component CSS loaded as parallel <link> tags instead
+       of serial @import inside portal.css.  Browsers must parse portal.css
+       before discovering @import targets; explicit <link> tags let the
+       browser fetch all sheets in parallel over HTTP/2.  Cascade order is
+       preserved: component sheets appear before portal.css so portal.css
+       rules can override them, exactly as with @import at the top of the
+       file.  These URLs are fingerprinted by _stamp_static_fingerprints()
+       at serve-time and receive Cache-Control: immutable. -->
+  <link rel="stylesheet" href="/static/css/components/workspaces.css" />
+  <link rel="stylesheet" href="/static/css/components/popout.css" />
+  <link rel="stylesheet" href="/static/css/components/decay_flash.css" />
+  <link rel="stylesheet" href="/static/css/components/conditional_formatting.css" />
+  <link rel="stylesheet" href="/static/css/components/density.css" />
+  <link rel="stylesheet" href="/static/css/components/empty_states.css" />
+  <link rel="stylesheet" href="/static/css/components/latency_overlay.css" />
+  <link rel="stylesheet" href="/static/css/components/command_palette.css" />
+  <link rel="stylesheet" href="/static/css/components/recap_bar.css" />
+  <link rel="stylesheet" href="/static/css/components/hover_cards.css" />
+  <link rel="stylesheet" href="/static/css/components/audio_cues.css" />
+  <link rel="stylesheet" href="/static/css/components/cicd.css" />
+  <link rel="stylesheet" href="/static/css/components/prs.css" />
   <link rel="stylesheet" href="/static/css/portal.css" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%2314141a'/%3E%3Ctext x='8' y='12' text-anchor='middle' fill='%233b82f6' font-family='monospace' font-size='12' font-weight='bold'%3ES%3C/text%3E%3C/svg%3E" />
 </head>

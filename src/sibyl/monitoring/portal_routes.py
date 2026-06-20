@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import hashlib
 import json
 import logging
 import os
@@ -355,6 +356,81 @@ async def _backfill_since(websocket: Any, since_id: int) -> int:
 
 _INLINE_SCRIPT_OPEN_RE = re.compile(r"<script>")
 
+# W3-T1 ORIGIN-02: process-scoped fingerprint map {relative_url: ?v=<hash>}.
+# Built lazily on first shell render; reset only on process restart (which is
+# when code actually changes, so the fingerprints are always accurate).
+# Keys are bare paths like "/static/js/portal.js"; values are the full URL
+# with the version query param appended, e.g. "/static/js/portal.js?v=ab12cd34".
+_STATIC_FINGERPRINT_CACHE: dict[str, str] = {}
+
+
+def _compute_static_fingerprint(path: Path) -> str:
+    """Return the first 8 hex chars of the SHA-256 of the file's content.
+
+    The hash is content-derived, not time-derived, so it changes only when
+    the file actually changes — safe for ``Cache-Control: immutable`` headers.
+    """
+    try:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        return digest[:8]
+    except OSError:
+        return "00000000"
+
+
+def _build_fingerprint_map() -> dict[str, str]:
+    """Walk PORTAL_DIR and build a {url_path: fingerprinted_url} map.
+
+    Only fingerprints files referenced directly from index.html
+    (CSS and JS).  The URL scheme mirrors how StaticFiles mounts PORTAL_DIR
+    at ``/static``: PORTAL_DIR/js/portal.js → /static/js/portal.js.
+    """
+    fmap: dict[str, str] = {}
+    for suffix in ("*.css", "*.js"):
+        for fpath in PORTAL_DIR.rglob(suffix):
+            # Compute the URL path: PORTAL_DIR maps to /static
+            try:
+                rel = fpath.relative_to(PORTAL_DIR)
+            except ValueError:
+                continue
+            url = "/static/" + str(rel).replace("\\", "/")
+            fhash = _compute_static_fingerprint(fpath)
+            fmap[url] = f"{url}?v={fhash}"
+    return fmap
+
+
+# Regex that matches /static/... references in HTML attribute values
+# (href="..." or src="...").  Stops at the quote boundary.
+_STATIC_URL_RE = re.compile(r'(/static/[^\s"\'?#>]+)')
+
+
+def _stamp_static_fingerprints(body: str) -> str:
+    """Rewrite every /static/... URL in the shell HTML to carry a content version.
+
+    W3-T1 ORIGIN-02: fingerprinted URLs let /static/* assets be served with
+    ``Cache-Control: public, max-age=31536000, immutable``.  When a file
+    changes, its hash changes → new URL → cache miss → fresh fetch.  The shell
+    (``/``) is never cached, so it always renders with the current hashes; old
+    immutable URLs are simply never requested again.
+
+    The fingerprint map is process-scoped (built once, stable for a process
+    lifetime).  This is correct because the process restarts on every deploy.
+    """
+    global _STATIC_FINGERPRINT_CACHE  # noqa: PLW0603
+    if not _STATIC_FINGERPRINT_CACHE:
+        _STATIC_FINGERPRINT_CACHE = _build_fingerprint_map()
+
+    def _replace(m: re.Match[str]) -> str:
+        url = m.group(1)
+        return _STATIC_FINGERPRINT_CACHE.get(url, url)
+
+    return _STATIC_URL_RE.sub(_replace, body)
+
+
+def _reset_fingerprint_cache() -> None:
+    """Clear the process-scoped fingerprint map.  Used by tests only."""
+    global _STATIC_FINGERPRINT_CACHE  # noqa: PLW0603
+    _STATIC_FINGERPRINT_CACHE = {}
+
 
 def _stamp_csp_nonce(body: str) -> str:
     """Inject the per-process CSP nonce into every bare ``<script>`` tag.
@@ -418,15 +494,29 @@ def _read_index_html() -> str:
     """Read the shell HTML or fall back to a minimal scaffold.
 
     Used by ``GET /`` on the main app — we keep this reader colocated
-    with the page logic so layout + routing stay in lock-step. The CSP
-    nonce is stamped onto inline scripts (none today, but future-proof)
-    so the shell doesn't break the moment somebody adds an inline
-    <script>; external <script src=…> tags are unaffected.
+    with the page logic so layout + routing stay in lock-step.
+
+    Two rewrite passes are applied to the raw HTML (order matters):
+    1. ``_stamp_static_fingerprints`` — rewrites ``/static/...`` URLs to
+       carry a ``?v=<content-hash>`` version (W3-T1 ORIGIN-02).  Must run
+       before the CSP-nonce pass so the nonce regex never sees URL text.
+    2. ``_stamp_csp_nonce`` — adds a ``nonce`` attribute to bare
+       ``<script>`` tags so they execute under the shell's CSP policy.
+
+    The shell is served with ``Cache-Control: no-cache, must-revalidate``
+    (set by ``_SecurityHeadersMiddleware``) so it is always re-fetched.
+    This is the BUST POINT: whenever a static asset changes, the new hash
+    appears here and the browser sees a new URL → cache miss → fresh fetch.
+    The immutable cached assets at the old URLs are simply never requested.
     """
     path = PORTAL_DIR / "index.html"
     if path.is_file():
         try:
-            return _stamp_csp_nonce(path.read_text(encoding="utf-8"))
+            raw = path.read_text(encoding="utf-8")
+            # Pass 1: fingerprint /static/... URLs (content-hash ?v= suffix)
+            raw = _stamp_static_fingerprints(raw)
+            # Pass 2: inject CSP nonces into bare <script> tags
+            return _stamp_csp_nonce(raw)
         except OSError as exc:
             logger.warning("portal_routes: index read failed: %s", exc)
     # Minimal scaffold — still server-renderable in case static file is gone.
@@ -2798,7 +2888,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
     All FastAPI imports are local so this module imports cheaply for tests.
     """
-    from fastapi import APIRouter, Body, HTTPException, Query
+    from fastapi import APIRouter, Body, Header, HTTPException, Query
     from fastapi.responses import HTMLResponse
 
     from sibyl.monitoring.auth import Role, require_role
@@ -2817,17 +2907,45 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     @router.get("/pages/{name}", response_class=HTMLResponse)
     async def page_fragment(
         name: str,
+        if_none_match: str | None = Header(default=None, alias="if-none-match"),
         _role: Role = require_role(Role.ANALYST),
     ) -> Any:
         """Serve a single page fragment.
 
         The shell loads these as innerHTML when the operator clicks a
         nav item. They contain no <html>/<body>; just the page content.
+
+        W3-T1 CLIENT-04: emit an ETag so the browser can 304 on repeat
+        navigations within the same process.  The ETag is stable within a
+        process because:
+        - ``CSP_NONCE`` is a per-process constant (set once at startup).
+        - The fragment mtime reflects when the file was last modified on disk
+          (which only changes on deploy / manual edit, not at runtime).
+        Both conditions together mean the body is byte-stable until the
+        process restarts — so ``If-None-Match`` matching is correct and safe.
         """
+        from fastapi.responses import Response
+
+        from sibyl.monitoring.ops_dashboard import CSP_NONCE
+
         if name not in PAGES:
             raise HTTPException(status_code=404, detail=f"unknown page '{name}'")
+
+        # Compute ETag from the process-constant nonce + file mtime.
+        fname = PAGES[name]
+        fpath = PAGES_DIR / fname
+        try:
+            mtime = int(fpath.stat().st_mtime)
+        except OSError:
+            mtime = 0
+        etag = f'"{CSP_NONCE}-{mtime}"'
+
+        # Conditional GET: return 304 if the client already has this version.
+        if if_none_match and if_none_match == etag:
+            return Response(status_code=304, headers={"ETag": etag})
+
         body = _read_page_fragment(name)
-        return HTMLResponse(content=body)
+        return HTMLResponse(content=body, headers={"ETag": etag})
 
     # -- Audit trail tail ----------------------------------------------------
 
@@ -7935,6 +8053,7 @@ __all__ = [
     "read_audit_trail",
     "grafana_solo_url",
     "_read_index_html",
+    "_reset_fingerprint_cache",
     "_build_hover_card",
     "list_workspaces",
     "get_workspace",
