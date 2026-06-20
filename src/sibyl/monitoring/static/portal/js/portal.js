@@ -103,6 +103,9 @@
       setInterval(() => this.tickClock(), 1000);
       // Phase L.30: poll CI health every 30s; updates the header dot.
       this.startCiHealthPoll();
+      // NAV sparkline — 60s interval (separate from 5s scalar poll so we
+      // don't hammer the curve endpoint).
+      this.startNavSparkPoll();
       this.tickClock();
 
       // Visibility gate: when the tab returns to the foreground, immediately
@@ -114,6 +117,7 @@
         if (document.visibilityState === "visible") {
           this.refreshTopbar();
           this._refreshCiHealth();
+          this._refreshNavSpark();
         }
       });
 
@@ -123,6 +127,7 @@
       // reach this WS bus. The 5s poll is the authoritative source; this just
       // collapses the latency when a manual trip is visible via WS.
       this.on("kill_switch_change", () => { this.refreshTopbar(); });
+
 
       // Initial route from hash or default to live
       const initial = this.parseHash(location.hash);
@@ -550,6 +555,40 @@
       if (this._ciState.timer) return;  // idempotent
       this._refreshCiHealth();
       this._ciState.timer = setInterval(() => this._refreshCiHealth(), 30_000);
+    },
+
+    /* ─────── NAV sparkline (7-day curve in topbar) ─────── */
+    /* Separate 60s interval from the 5s scalar topbar poll so the full
+     * curve fetch (window_h=168 = 7 days of hourly nav_cents) doesn't
+     * hit the server 12× more than needed.  The scalar NAV number is
+     * already updated by refreshTopbar(); this only draws the sparkline. */
+    _navSparkTimer: null,
+
+    async _refreshNavSpark() {
+      if (document.visibilityState !== "visible") return;
+      const svgEl = document.getElementById("topbar-nav-spark");
+      if (!svgEl) return;
+      if (!window.SibylWidgets || !window.SibylWidgets.Spark) return;
+      try {
+        const data = await this.fetchJSON("/api/portal/portfolio/nav?curve=true&window_h=168");
+        const curve = (data && Array.isArray(data.curve)) ? data.curve : [];
+        if (curve.length >= 2) {
+          SibylWidgets.Spark.render(svgEl, {
+            data: curve.map(p => p.nav_cents),
+            color: "#4a9eff",
+            width: 70,
+            height: 18,
+          });
+        }
+      } catch (_) {
+        /* best-effort — topbar spark is decorative */
+      }
+    },
+
+    startNavSparkPoll() {
+      if (this._navSparkTimer) return;  // idempotent
+      this._refreshNavSpark();
+      this._navSparkTimer = setInterval(() => this._refreshNavSpark(), 60_000);
     },
 
     /* ─────── Event-bus ─────── */

@@ -70,6 +70,23 @@
   </div>
 </div>
 
+<!-- Row 2.5: Conviction distribution histogram — gate line + distribution shape.
+     Addresses the dormant-book incident class (2026-06-19): when composites
+     collapse below min_conviction the book silently empties. This chart makes
+     the gate geometry visible so the operator can see how many names clear the
+     threshold at a glance. -->
+<div class="grid cols-12">
+  <div class="span-12">
+    <div class="widget" data-widget-id="festina-conviction-dist">
+      <div class="widget-header">
+        <span class="title">Conviction distribution · gate line</span>
+        <span class="muted" id="festina-conviction-summary">min_conviction gate · addresses dormant-book incident class</span>
+      </div>
+      <div class="widget-body" id="festina-conviction-mount"></div>
+    </div>
+  </div>
+</div>
+
 <!-- Row 3: top HOLDs and top EXITs side-by-side — actionable lists -->
 <div class="grid cols-12">
   <div class="span-6">
@@ -185,6 +202,7 @@
     bootDxOutputs();
     bootVerdicts(data);
     bootTrend(data);
+    bootConvictionDist(data);
     bootHolds(data);
     bootExits(data);
     bootMovers(data);
@@ -516,7 +534,37 @@
       </div>`;
       return;
     }
-    W.DenseTable.render(root, {
+
+    // IC line chart with ADR-002 kill-trigger threshold at 0.08.
+    const chartDiv = document.createElement("div");
+    chartDiv.style.marginBottom = "8px";
+    root.replaceChildren(chartDiv);
+    const icPoints = trend
+      .map(p => [Date.parse(p.run_at), p.rank_ic != null ? p.rank_ic : NaN])
+      .filter(p => !isNaN(p[1]));
+    if (icPoints.length >= 2) {
+      W.LineChart.render(chartDiv, {
+        series: [{
+          points: icPoints,
+          color: "#4a9eff",
+          label: "Composite IC",
+        }],
+        threshold: {
+          value: 0.08,
+          color: "#cc3333",
+          label: "ADR-002 trigger 0.08",
+        },
+        height: 140,
+        formatY: v => v.toFixed(3),
+      });
+    } else {
+      chartDiv.innerHTML = `<div class="muted" style="font-size:11px;padding:6px">insufficient IC points for chart</div>`;
+    }
+
+    // Table below the chart — keep for exact value reference.
+    const tableDiv = document.createElement("div");
+    root.appendChild(tableDiv);
+    W.DenseTable.render(tableDiv, {
       rows: trend,
       pageSize: 8,
       columns: [
@@ -535,6 +583,66 @@
             : "—" },
       ],
     });
+  }
+
+  function bootConvictionDist(data) {
+    const mount = document.getElementById("festina-conviction-mount");
+    const summary = document.getElementById("festina-conviction-summary");
+    if (!mount) return;
+    const buckets = data.conviction_distribution || [];
+    const minConviction = data.min_conviction;
+    if (buckets.length === 0) {
+      mount.innerHTML = `<div class="muted" style="font-size:11px">no conviction data</div>`;
+      return;
+    }
+    const maxCount = Math.max(...buckets.map(b => b.count), 1);
+    const BAR_H = 60;
+    const barW = Math.floor(400 / buckets.length);
+    const svgH = BAR_H + 30;
+    const svgW = barW * buckets.length + 2;
+
+    // Gate marker x-position (pixels from left edge)
+    const rangeSpan = buckets[buckets.length - 1].hi - buckets[0].lo;
+    const gateX = (minConviction != null && rangeSpan > 0)
+      ? Math.round(((minConviction - buckets[0].lo) / rangeSpan) * svgW)
+      : null;
+
+    const bars = buckets.map((b, i) => {
+      const h = maxCount > 0 ? Math.round((b.count / maxCount) * BAR_H) : 0;
+      const x = i * barW + 1;
+      const y = BAR_H - h;
+      const isAboveGate = minConviction != null && b.lo >= minConviction;
+      const fill = isAboveGate ? "#3aa86b" : "#5b8bd6";
+      const title = `[${b.lo.toFixed(2)}, ${b.hi.toFixed(2)}): ${b.count}`;
+      return `<rect x="${x}" y="${y}" width="${barW - 1}" height="${h}" fill="${fill}" opacity="0.8"><title>${App.escapeHtml(title)}</title></rect>`;
+    }).join("");
+
+    const gateLine = gateX != null
+      ? `<line x1="${gateX}" y1="0" x2="${gateX}" y2="${BAR_H}" stroke="#fbbf24" stroke-width="2" stroke-dasharray="3,2"/>
+         <text x="${gateX + 2}" y="10" fill="#fbbf24" font-size="9">${minConviction.toFixed(2)}</text>`
+      : "";
+
+    const xLabels = `
+      <text x="1" y="${svgH - 4}" font-size="9" fill="#888">-1.0</text>
+      <text x="${Math.round(svgW / 2)}" y="${svgH - 4}" text-anchor="middle" font-size="9" fill="#888">0.0</text>
+      <text x="${svgW - 1}" y="${svgH - 4}" text-anchor="end" font-size="9" fill="#888">+1.0</text>`;
+
+    mount.innerHTML = `
+      <div style="padding:6px 8px">
+        <svg viewBox="0 0 ${svgW} ${svgH}" style="width:100%;max-width:600px;height:${svgH}px;display:block" preserveAspectRatio="none">
+          ${bars}${gateLine}${xLabels}
+        </svg>
+        <div style="font-size:10px;margin-top:4px">
+          <span style="color:#3aa86b">■</span> above gate
+          <span style="color:#5b8bd6;margin-left:8px">■</span> below gate
+          ${minConviction != null ? `<span style="color:#fbbf24;margin-left:8px">— min_conviction=${minConviction.toFixed(2)}</span>` : ""}
+        </div>
+      </div>`;
+    if (summary) {
+      const total = buckets.reduce((a, b) => a + b.count, 0);
+      const above = buckets.filter(b => minConviction != null && b.lo >= minConviction).reduce((a, b) => a + b.count, 0);
+      summary.textContent = `${total} names · ${above} above gate (${minConviction != null ? minConviction.toFixed(2) : "?"})`;
+    }
   }
 
   function bootHolds(data) {

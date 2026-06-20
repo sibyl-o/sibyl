@@ -6654,6 +6654,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             "configured_weights": [],
             "next_cadence_utc": None,
             "next_cadence_in_seconds": None,
+            "conviction_distribution": [],
+            "min_conviction": None,
         }
 
         # 1. Latest run + staleness — reuse the existing reader path.
@@ -6781,8 +6783,44 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     }
                     for r in cur.fetchall()
                 ]
+
+                # Conviction distribution — all composites for the run,
+                # bucketed into 20 bins from -1.0 to +1.0. Python-side
+                # bucketing avoids SQL dialect differences (width_bucket
+                # semantics vary between PG versions).
+                if latest_run_id is not None:
+                    cur.execute(
+                        "SELECT composite FROM festina_shadow_positions WHERE run_id = %s",
+                        (latest_run_id,),
+                    )
+                    composites = [float(r[0]) for r in cur.fetchall() if r[0] is not None]
+                    _lo, _hi, _n_bins = -1.0, 1.0, 20
+                    _step = (_hi - _lo) / _n_bins
+                    _bins: dict[int, int] = {}
+                    for _c in composites:
+                        _idx = int((_c - _lo) / _step)
+                        _idx = max(0, min(_n_bins - 1, _idx))
+                        _bins[_idx] = _bins.get(_idx, 0) + 1
+                    result["conviction_distribution"] = [
+                        {
+                            "lo": round(_lo + i * _step, 4),
+                            "hi": round(_lo + (i + 1) * _step, 4),
+                            "count": _bins.get(i, 0),
+                        }
+                        for i in range(_n_bins)
+                    ]
         except Exception as exc:  # noqa: BLE001
             logger.warning("festina-details: PG queries failed: %s", exc)
+
+        # min_conviction from AllocatorConfig documented default.
+        # AllocatorConfig is a frozen dataclass — read the default via a
+        # throwaway instance so we get the real default, not an unbound field.
+        try:
+            from sibyl.trading.festina.allocator import AllocatorConfig as _AllocCfg
+
+            result["min_conviction"] = _AllocCfg().min_conviction
+        except Exception:  # noqa: BLE001
+            result["min_conviction"] = 0.3  # documented default
 
         # 6. Configured priors — invoke ``sibyl festina weights`` and
         # parse the table output. FestinaConfig is constructed via a
