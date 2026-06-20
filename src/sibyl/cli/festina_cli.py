@@ -646,6 +646,14 @@ def allocate(
         "0 = off (default); 1 = flat. Only takes effect alongside --covariance-lambda "
         "or a turnover penalty (a pure-linear objective is unchanged for k<1).",
     ),
+    proportional_gamma: float = typer.Option(
+        0.0,
+        "--proportional-gamma",
+        min=0.0,
+        help="γ≥0 anchors weights toward a conviction-proportional target "
+        "(∝composite, cap-clipped), breaking the equal-weight-at-cap bang-bang. "
+        "0=off (default). Soak on the paper book first.",
+    ),
 ) -> None:
     """Optimize target weights from a Festina run's conviction scores.
 
@@ -720,6 +728,7 @@ def allocate(
         turnover_penalty=turnover_penalty,
         covariance_penalty_lambda=covariance_lambda,
         mu_shrinkage=mu_shrinkage,
+        proportional_sizing_gamma=proportional_gamma,
         sector_caps=(
             {sector: sector_cap for sector in set(_SECTOR_MAP.values())} if sector_cap > 0 else {}
         ),
@@ -893,6 +902,14 @@ def execute(
         "0 = off (default); 1 = flat. Only takes effect alongside --covariance-lambda "
         "or a turnover penalty (a pure-linear objective is unchanged for k<1).",
     ),
+    proportional_gamma: float = typer.Option(
+        0.0,
+        "--proportional-gamma",
+        min=0.0,
+        help="γ≥0 anchors weights toward a conviction-proportional target "
+        "(∝composite, cap-clipped), breaking the equal-weight-at-cap bang-bang. "
+        "0=off (default). Soak on the paper book first.",
+    ),
 ) -> None:
     """Execute orders for a Festina run.
 
@@ -969,6 +986,7 @@ def execute(
             closeout_outside=closeout_outside,
             covariance_lambda=covariance_lambda,
             mu_shrinkage=mu_shrinkage,
+            proportional_gamma=proportional_gamma,
         )
     )
 
@@ -1089,6 +1107,7 @@ async def _execute_async(
     closeout_outside: bool = True,
     covariance_lambda: float = 0.0,
     mu_shrinkage: float = 0.0,
+    proportional_gamma: float = 0.0,
 ) -> None:
     from datetime import UTC, datetime
 
@@ -1157,6 +1176,7 @@ async def _execute_async(
         min_conviction=min_conviction,
         covariance_penalty_lambda=covariance_lambda,
         mu_shrinkage=mu_shrinkage,
+        proportional_sizing_gamma=proportional_gamma,
     )
     allocator = ConvictionAllocator(config)
     # Build Σ from the cached price store, only over the names the allocator will

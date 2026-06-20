@@ -132,6 +132,26 @@ class AllocatorConfig:
             flattens the signal itself (even among uncorrelated names). Operator knob:
             ``--mu-shrinkage`` on `sibyl festina allocate` / `execute`. Enable on the
             PAPER book first; start small (≈0.2–0.4) and watch concentration.
+        proportional_sizing_gamma: Coefficient γ ≥ 0 on a convex quadratic anchor
+            ``γ·‖w − w_target‖²`` (subtracted from the objective) that pulls the book
+            toward a CONVICTION-PROPORTIONAL target ``w_target ∝ composite`` (normalized
+            to ``gross_exposure``, cap-clipped to ``max_position`` with the clipped-off
+            mass greedily redistributed to still-uncapped names). γ=0 (default) ships
+            the feature DARK — no anchor term is added and the allocation is
+            BYTE-IDENTICAL to today's. The motivation: with a purely LINEAR objective +
+            box constraints the solution is bang-bang — SLSQP pins every held name to
+            ``max_position`` and the lowest-ranked names get whatever budget is left,
+            so the realized weight std collapses to ~0 and v7's cross-sectional ranking
+            is DISCARDED at the sizing stage. γ>0 breaks that equal-weight-at-cap
+            corner: the identity-Hessian penalty is PSD, so the problem stays a convex
+            QP with a unique solution, and the anchor tilts more capital toward
+            higher-conviction names (conviction-monotone) while still respecting the
+            cap / gross / sector constraints. Distinct from ``covariance_penalty_lambda``
+            (which tilts by correlation) and ``mu_shrinkage`` (which flattens the signal):
+            this one SHAPES the book toward the ranking itself. Operator knob:
+            ``--proportional-gamma`` on `sibyl festina allocate` / `execute`. Per the
+            ADR-002/005 PROMOTE asymmetry this changes live position sizing, so SOAK it
+            on the PAPER book first before any production flip.
     """
 
     max_position: float = 0.05
@@ -144,6 +164,7 @@ class AllocatorConfig:
     uncertainty_penalty_lambda: float = 0.0
     covariance_penalty_lambda: float = 0.0
     mu_shrinkage: float = 0.0
+    proportional_sizing_gamma: float = 0.0
 
     def __post_init__(self) -> None:
         if not 0 < self.max_position <= 1:
@@ -164,6 +185,10 @@ class AllocatorConfig:
             )
         if not 0.0 <= self.mu_shrinkage <= 1.0:
             raise ValueError(f"mu_shrinkage must be in [0, 1], got {self.mu_shrinkage}")
+        if self.proportional_sizing_gamma < 0:
+            raise ValueError(
+                f"proportional_sizing_gamma must be >= 0, got {self.proportional_sizing_gamma}"
+            )
         for sector, cap in self.sector_caps.items():
             if not 0 < cap <= 1:
                 raise ValueError(f"sector_caps[{sector!r}] must be in (0, 1], got {cap}")
@@ -185,7 +210,9 @@ class AllocationResult:
         turnover: ‖w_new − w_prev‖₁ — sum of absolute weight changes.
         objective_value: The maximized objective at the reported weights —
             (μ-shrunk) composite · w − turnover_penalty · turnover −
-            covariance_penalty_lambda · wᵀΣw. Matches what the solver optimized.
+            covariance_penalty_lambda · wᵀΣw −
+            proportional_sizing_gamma · ‖w − w_target‖². Matches what the solver
+            optimized.
         solver_status: scipy SLSQP status string. "success" or a failure
             reason; callers that auto-execute should check this.
     """
@@ -267,6 +294,19 @@ class ConvictionAllocator:
             dtype=float,
         )
 
+        # Conviction-proportional anchor (dark at γ=0): build a cap-clipped target
+        # ∝ composite so the convex `γ·‖w − w_target‖²` penalty can break the
+        # equal-weight-at-cap bang-bang and tilt the book toward v7's ranking. Only
+        # built when γ>0 — at γ=0 nothing is passed and the allocation is unchanged.
+        prop_gamma = self.config.proportional_sizing_gamma
+        prop_target: np.ndarray | None = None
+        if prop_gamma > 0:
+            prop_target = _proportional_target(
+                composites,
+                max_position=self.config.max_position,
+                gross_exposure=self.config.gross_exposure,
+            )
+
         # Correlation-aware sizing: build Σ aligned to the candidate order. Fail-safe —
         # if λ=0, no covariance supplied, or Σ is incomplete for ANY candidate, pass
         # None (no penalty) rather than a partial/wrong matrix.
@@ -290,6 +330,8 @@ class ConvictionAllocator:
             sector_for_index=[sector_map.get(t, "_unmapped") for t in tickers],
             covariance=sigma,
             covariance_penalty_lambda=self.config.covariance_penalty_lambda,
+            proportional_target=prop_target,
+            proportional_gamma=prop_gamma if prop_target is not None else 0.0,
         )
 
         weights: dict[str, float] = {}
@@ -315,6 +357,13 @@ class ConvictionAllocator:
             objective_value -= float(
                 self.config.covariance_penalty_lambda * (w_masked @ sigma @ w_masked)
             )
+        # Subtract the conviction-proportional anchor from the REPORTED weights (aligned
+        # to `tickers`, post rounding-to-zero) and the SAME `prop_target` the solver saw,
+        # so `objective_value == f(weights)` still holds for any caller cross-checking it.
+        if prop_target is not None and prop_gamma > 0:
+            w_masked = np.array([weights.get(t, 0.0) for t in tickers])
+            diff = w_masked - prop_target
+            objective_value -= float(prop_gamma * (diff @ diff))
 
         return AllocationResult(
             weights=weights,
@@ -448,10 +497,13 @@ def _solve(
     sector_for_index: list[str],
     covariance: np.ndarray | None = None,
     covariance_penalty_lambda: float = 0.0,
+    proportional_target: np.ndarray | None = None,
+    proportional_gamma: float = 0.0,
 ) -> tuple[np.ndarray, str]:
     """Solve the long-only allocator QP.
 
     Maximize  composites · w  −  turnover_penalty · ||w − prior||₁  −  λ_cov · wᵀΣw
+              −  γ · ‖w − w_target‖²
     subject to:
         sum(w) == gross_exposure
         0 ≤ w_i ≤ max_position
@@ -461,6 +513,12 @@ def _solve(
     scales (≤ 100 vars) that SLSQP handles it via the smooth approximation
     `sqrt((w − prior)² + ε²)`. ε=1e-6 is small enough to not bias the
     solution and large enough to give SLSQP a usable gradient.
+
+    The `γ · ‖w − w_target‖²` term is the conviction-proportional anchor (active
+    only when `proportional_target is not None` AND `proportional_gamma > 0`). Its
+    Hessian is `2γ·I` (PSD), so the problem stays a convex QP. `w_target` is the
+    cap-clipped conviction-proportional vector built by the caller — see
+    `_proportional_target`.
     """
     from scipy.optimize import minimize
 
@@ -493,14 +551,23 @@ def _solve(
         sigma = None
         cov_active = False
 
+    # Conviction-proportional anchor. Active only when both a target is supplied AND
+    # γ>0 (dark at γ=0). The penalty is `γ·‖w − target‖²` — identity Hessian, PSD, so
+    # the problem stays a convex QP with a unique solution.
+    prop_active = proportional_target is not None and proportional_gamma > 0
+
     def neg_objective(w: np.ndarray) -> float:
-        # Maximize composites·w − turnover·‖w−prior‖₁ − λ·wᵀΣw ↔ minimize the negation.
+        # Maximize composites·w − turnover·‖w−prior‖₁ − λ·wᵀΣw − γ·‖w−target‖²
+        # ↔ minimize the negation.
         score = float(composites @ w)
         penalty = 0.0
         if turnover_penalty > 0:
             penalty += turnover_penalty * float(np.sum(np.sqrt((w - prior) ** 2 + eps**2)))
         if cov_active:
             penalty += covariance_penalty_lambda * float(w @ sigma @ w)
+        if prop_active:
+            d = w - proportional_target
+            penalty += proportional_gamma * float(d @ d)
         return -(score - penalty)
 
     def neg_objective_grad(w: np.ndarray) -> np.ndarray:
@@ -511,6 +578,9 @@ def _solve(
         if cov_active:
             # d/dw (λ·wᵀΣw) = 2λ·Σw  (Σ symmetric).
             grad += 2.0 * covariance_penalty_lambda * (sigma @ w)
+        if prop_active:
+            # d/dw (γ·‖w−target‖²) = 2γ·(w−target).
+            grad += 2.0 * proportional_gamma * (w - proportional_target)
         return grad
 
     # Inequality, not equality: when sector caps + max_position make
@@ -557,6 +627,57 @@ def _solve(
 
     status = "success" if result.success else result.message
     return w, status
+
+
+def _proportional_target(
+    composites: np.ndarray,
+    *,
+    max_position: float,
+    gross_exposure: float,
+) -> np.ndarray:
+    """Conviction-proportional target weights, cap-clipped to ``max_position``.
+
+    Builds ``t = gross_exposure · composites / sum(composites)`` — the weight vector
+    proportional to conviction that sums to ``gross_exposure`` — then CLIPS each name
+    to ``max_position`` and greedily redistributes the clipped-off mass to the names
+    still below their cap (same loop shape as :func:`_feasible_x0`). Clipping first
+    matters: a raw ∝composite target can exceed the cap for the top name and pull the
+    convex anchor OUTSIDE the feasible box, which would tilt the solution toward an
+    infeasible point. The returned vector is always inside ``[0, max_position]`` and
+    sums to ``min(gross_exposure, n · max_position)``.
+
+    All candidates entering here are positive (the exclusion gate dropped non-positive
+    scores), so ``sum(composites) > 0`` in practice; a non-positive sum (degenerate
+    edge) falls back to an equal-weight cap-clipped target rather than dividing by zero.
+    """
+    n = len(composites)
+    if n == 0:
+        return np.zeros(0, dtype=float)
+    total = float(composites.sum())
+    if total <= 0:
+        # Degenerate (shouldn't happen post-exclusion): fall back to equal weight.
+        raw = np.full(n, gross_exposure / n, dtype=float)
+    else:
+        raw = gross_exposure * np.asarray(composites, dtype=float) / total
+    # Clip to the per-name cap, then redistribute the clipped-off mass to names that
+    # still have headroom — proportional within the remaining names so the target stays
+    # conviction-tilted, bounded by the cap.
+    t: np.ndarray = np.minimum(raw, max_position)
+    for _ in range(n):  # at most n redistribution rounds
+        leftover = min(gross_exposure, n * max_position) - t.sum()
+        if leftover < 1e-12:
+            break
+        slack = max_position - t
+        slots = np.where(slack > 1e-12)[0]
+        if len(slots) == 0:
+            break
+        # Redistribute proportionally to the uncapped names' conviction so the leftover
+        # preserves the ranking; fall back to equal split if their composites sum to 0.
+        sub = composites[slots]
+        sub_total = float(sub.sum())
+        share = sub / sub_total if sub_total > 0 else np.full(len(slots), 1.0 / len(slots))
+        t[slots] = np.minimum(t[slots] + leftover * share, max_position)
+    return t
 
 
 def _feasible_x0(
