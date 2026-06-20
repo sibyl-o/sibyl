@@ -155,6 +155,49 @@ def test_rows_ranked_by_composite_desc(monkeypatch, tmp_path: Path):
     assert payload.errors == {}
 
 
+def test_store_close_fallback_makes_buy_new_actionable(monkeypatch, tmp_path: Path):
+    """A high-conviction BUY-new name (not held, no score-blob price) is sized off the
+    EquityDataStore last close. Without this fallback only already-HELD names would ever
+    be actionable — the gmk-verified gap (Festina scores carry no prices; marks cover
+    held names only)."""
+    now = datetime(2026, 6, 20, 12, 0, tzinfo=UTC)
+    run_at = datetime(2026, 6, 17, 13, 0, tzinfo=UTC)
+    scores = {"AAPL": _score_blob(0.90)}  # no last_price_cents in the blob
+    run_row = (7, run_at, scores)
+    shadow_rows = [("AAPL", "HOLD", 0.90, 0.0)]
+    _patch_sources(monkeypatch, run_row=run_row, shadow_rows=shadow_rows, positions=[])
+    # Not held → no mark; blob has no price → the store close is the only price.
+    monkeypatch.setattr(WorklistReader, "_store_close_cents", lambda self, tickers: {"AAPL": 20000})
+
+    payload = WorklistReader(tmp_path, now=now).assemble(capital_dollars=10000.0, discount_pct=2.0)
+
+    row = next(r for r in payload.rows if r["ticker"] == "AAPL")
+    assert row["has_order"] is True
+    assert row["action"] == "BUY" and row["side"] == "BUY"
+    assert row["limit_market_cents"] == 20000
+    assert row["price_source"] == "store_close"
+    assert row["shares"] is not None and row["shares"] > 0
+    assert payload.header["n_actionable"] >= 1
+
+
+def test_unpriceable_target_stays_ranked_without_order(monkeypatch, tmp_path: Path):
+    """If even the store has no close, a target name is still SHOWN (ranked) but
+    carries no order — never crashes, never a phantom order."""
+    now = datetime(2026, 6, 20, 12, 0, tzinfo=UTC)
+    run_at = datetime(2026, 6, 17, 13, 0, tzinfo=UTC)
+    scores = {"ZZZZ": _score_blob(0.90)}
+    run_row = (7, run_at, scores)
+    shadow_rows = [("ZZZZ", "HOLD", 0.90, 0.0)]
+    _patch_sources(monkeypatch, run_row=run_row, shadow_rows=shadow_rows, positions=[])
+    monkeypatch.setattr(WorklistReader, "_store_close_cents", lambda self, tickers: {})
+
+    payload = WorklistReader(tmp_path, now=now).assemble(capital_dollars=10000.0, discount_pct=2.0)
+
+    row = next(r for r in payload.rows if r["ticker"] == "ZZZZ")
+    assert row["has_order"] is False
+    assert row["limit_market_cents"] is None and row["shares"] is None
+
+
 def test_action_mapping_and_discount_math(monkeypatch, tmp_path: Path):
     now = datetime(2026, 6, 20, 12, 0, tzinfo=UTC)
     run_at = datetime(2026, 6, 17, 13, 0, tzinfo=UTC)
