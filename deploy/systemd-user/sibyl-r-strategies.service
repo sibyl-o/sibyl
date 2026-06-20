@@ -1,0 +1,29 @@
+[Unit]
+Description=Sibyl R-strategy suite — score r_strategies/*.R into the rstrat StrategyTournament
+After=network-online.target
+Wants=network-online.target
+# Runs each R-authored continuous-PnL strategy (cointegration / EVT / Kalman /
+# GARCH / reversal) through the harness, records its PSR as a tournament round
+# under the 'rstrat' domain, and recomputes the leaderboard — so the paper
+# flywheel tracks the R strategies over time and the autonomous promote-to-shadow
+# machinery considers the winners. Display / paper / research only.
+#
+# A strategy whose run fails (e.g. a missing R package on this host) is skipped
+# loudly, never recorded as a zero round. Specialist packages are provisioned by
+# scripts/install_r_worker_deps.sh.
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/run_r_strategies.py
+
+TimeoutStartSec=1800
+MemoryMax=2G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-r-strategies
+
+[Install]
+WantedBy=default.target

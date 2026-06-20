@@ -69,7 +69,11 @@ versions <- c(
   rugarch  = "1.5.5",
   gsl      = "2.1.9",
   copula   = "1.1.7",
-  urca     = "1.3.4"
+  urca     = "1.3.4",
+  # R-strategy-suite edges (r_strategies/): EVT, state-space, VECM/Granger.
+  extRemes = "2.2.1",
+  KFAS     = "1.6.0",
+  vars     = "1.6.1"
 )
 if (!requireNamespace("remotes", quietly = TRUE)) {
   cat("→ installing remotes (needed for pinned install_version) …\n")
