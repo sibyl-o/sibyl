@@ -425,7 +425,8 @@
       }
       const items = this.filter(q);
       if (!items.length && !parsedVerb) {
-        html += `<div class="cmdk-empty">No matches</div>`;
+        // NAV-07: verb hint so operators discover the Bloomberg-grammar shortcuts.
+        html += `<div class="cmdk-empty">No matches — try: <kbd>GO</kbd> &lt;page&gt;, <kbd>HALT</kbd>, <kbd>APPROVE</kbd>, <kbd>ASK</kbd></div>`;
       } else {
         html += items.map((e, i) => `
           <div class="cmdk-result sibyl-cmdk-row ${i === this.focusedIdx ? 'focused' : ''}"
@@ -484,6 +485,10 @@
       close: () => palette.close(),
       toggle: () => palette.toggle(),
       refresh: () => palette.refresh(),
+      // NAV-07: expose the VERBS key list so portal.js initShortcutsOverlay()
+      // can derive the palette-verbs section from the live keymap, not a
+      // hardcoded duplicate.  Upper-cased so the overlay renders them as verbs.
+      _verbs: Object.keys(VERBS).map(v => v.toUpperCase()),
     };
     window.SibylCmdK = palette;
   }

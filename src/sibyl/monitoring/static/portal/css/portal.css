@@ -212,6 +212,143 @@ code, pre {
   font-size: var(--fs-xs); /* TYPO-SCALE-02 rem (~10.5px @ 1.0) */
 }
 
+/* NAV-01: section group labels in the sidebar.
+ * Not .nav-link so the drift-check regex and the router ignore them.
+ * Matches the .nav-key aesthetic: small, muted, uppercase, letter-spaced. */
+.sidebar .nav-group-label {
+  padding: 10px var(--pad-loose) 3px;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-family: var(--font-ui);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  user-select: none;
+  pointer-events: none;
+  border-top: 1px solid var(--border);
+  margin-top: 2px;
+}
+/* First group label has no top border (sidebar already has a top edge). */
+.sidebar .nav-group-label:first-child {
+  border-top: none;
+  margin-top: 0;
+  padding-top: 6px;
+}
+
+/* NAV-07: keyboard shortcut overlay — styled like the command-palette modal. */
+.shortcuts-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.7);
+  z-index: 300;
+  align-items: center;
+  justify-content: center;
+}
+.shortcuts-backdrop.open {
+  display: flex;
+}
+.shortcuts-modal {
+  background: var(--panel-hi);
+  border: 1px solid var(--border-hi);
+  border-radius: 4px;
+  width: 560px;
+  max-width: 96vw;
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
+  overflow: hidden;
+}
+.shortcuts-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.shortcuts-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.shortcuts-close {
+  background: none;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 0 2px;
+  line-height: 1;
+}
+.shortcuts-close:hover { color: var(--text); }
+.shortcuts-body {
+  overflow-y: auto;
+  padding: 10px 14px 12px;
+  display: flex;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+.shortcuts-section {
+  flex: 1;
+  min-width: 200px;
+}
+.shortcuts-section-title {
+  font-size: var(--fs-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin-bottom: 6px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--border);
+}
+.shortcuts-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0;
+  font-size: var(--fs-xs);
+  color: var(--text);
+}
+.shortcuts-keys {
+  flex-shrink: 0;
+  min-width: 52px;
+  text-align: right;
+  font-family: var(--font-mono);
+}
+.shortcuts-keys kbd {
+  display: inline-block;
+  background: var(--panel);
+  border: 1px solid var(--border-hi);
+  border-radius: 3px;
+  padding: 1px 4px;
+  font-size: 10px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+}
+.shortcuts-desc {
+  color: var(--muted);
+  flex: 1;
+}
+.shortcuts-footer {
+  padding: 6px 14px;
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  text-align: center;
+}
+.shortcuts-footer kbd {
+  display: inline-block;
+  background: var(--panel);
+  border: 1px solid var(--border-hi);
+  border-radius: 3px;
+  padding: 1px 4px;
+  font-size: 10px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+}
+
 .main {
   grid-area: main;
   overflow: auto;

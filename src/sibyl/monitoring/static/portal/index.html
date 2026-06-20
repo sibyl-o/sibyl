@@ -65,23 +65,31 @@
     <!-- ───────── SIDEBAR ───────── -->
     <aside class="sidebar">
       <nav id="nav">
+        <!-- NAV-01: grouped sections (~4 labels) for scannability.
+             Group headers are plain divs — not .nav-link — so the
+             drift-check regex (class="nav-link") and the router (dataset.page)
+             are unaffected.  No nth-child selectors target the nav. -->
+        <div class="nav-group-label">DECIDE</div>
         <a class="nav-link" data-page="tomorrow" href="#tomorrow"><span>★ · Tomorrow</span><span class="nav-key">g o</span></a>
         <a class="nav-link" data-page="recommendations" href="#recommendations"><span>⊛ · Recommended Actions</span><span class="nav-key">g e</span></a>
+        <div class="nav-group-label">TRADE</div>
         <a class="nav-link" data-page="live" href="#live"><span>1 · Live</span><span class="nav-key">g l</span></a>
         <a class="nav-link" data-page="strategies" href="#strategies"><span>2 · Strategies</span><span class="nav-key">g s</span></a>
         <a class="nav-link" data-page="paper-trading" href="#paper-trading"><span>π · Paper</span><span class="nav-key">g b</span></a>
         <a class="nav-link" data-page="positions" href="#positions"><span>⊞ · Positions</span><span class="nav-key">g w</span></a>
+        <a class="nav-link" data-page="festina" href="#festina"><span>✦ · Festina</span><span class="nav-key">g f</span></a>
+        <a class="nav-link" data-page="futures" href="#futures"><span>8 · Futures</span><span class="nav-key">g u</span></a>
+        <div class="nav-group-label">MONITOR</div>
         <a class="nav-link" data-page="risk" href="#risk"><span>3 · Risk</span><span class="nav-key">g r</span></a>
         <a class="nav-link" data-page="models" href="#models"><span>4 · Models</span><span class="nav-key">g m</span></a>
         <a class="nav-link" data-page="markets" href="#markets"><span>5 · Markets</span><span class="nav-key">g k</span></a>
         <a class="nav-link" data-page="audit" href="#audit"><span>6 · Audit</span><span class="nav-key">g a</span></a>
-        <a class="nav-link" data-page="chatops" href="#chatops"><span>7 · ChatOps</span><span class="nav-key">g c</span></a>
-        <a class="nav-link" data-page="festina" href="#festina"><span>✦ · Festina</span><span class="nav-key">g f</span></a>
-        <a class="nav-link" data-page="futures" href="#futures"><span>8 · Futures</span><span class="nav-key">g u</span></a>
         <a class="nav-link" data-page="risk-lens" href="#risk-lens"><span>Λ · Risk Lens</span><span class="nav-key">g v</span></a>
-        <a class="nav-link" data-page="sports" href="#sports"><span>S · Sports</span><span class="nav-key">g t</span></a>
         <a class="nav-link" data-page="alpha-health" href="#alpha-health"><span>α · Alpha</span><span class="nav-key">g h</span></a>
         <a class="nav-link" data-page="paper-soak" href="#paper-soak"><span>§ · Soak</span><span class="nav-key">g p</span></a>
+        <a class="nav-link" data-page="sports" href="#sports"><span>S · Sports</span><span class="nav-key">g t</span></a>
+        <div class="nav-group-label">OPERATE</div>
+        <a class="nav-link" data-page="chatops" href="#chatops"><span>7 · ChatOps</span><span class="nav-key">g c</span></a>
         <a class="nav-link" data-page="architect" href="#architect"><span>9 · Synthesis</span><span class="nav-key">g x</span></a>
         <a class="nav-link" data-page="cicd" href="#cicd"><span>= · CI/CD</span><span class="nav-key">g d</span></a>
         <a class="nav-link" data-page="prs" href="#prs"><span>Ψ · PRs</span><span class="nav-key">g q</span></a>
@@ -103,8 +111,29 @@
     </div>
   </div>
 
-  <!-- Dev-mode banner — visible only when body.dev-mode is set (toggled by `?`). -->
+  <!-- Dev-mode banner — visible only when body.dev-mode is set (Ctrl+Shift+D).
+       NAV-07: dev-mode moved off `?` so `?` can open the shortcut overlay. -->
   <div class="dev-mode-banner">DEV MODE — latency badges visible</div>
+
+  <!-- NAV-07: keyboard shortcut overlay. Opened by `?`, closed by Esc or
+       clicking the backdrop. Content is generated at runtime from the LIVE
+       keymaps (PAGE_KEYS, G_PAGE_KEYS from portal.js; VERBS from
+       command_palette.js; workspace hotkeys listed statically) so it
+       can't drift from the actual bindings. -->
+  <div class="shortcuts-backdrop" id="shortcuts-overlay" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+    <div class="shortcuts-modal">
+      <div class="shortcuts-header">
+        <span class="shortcuts-title">Keyboard Shortcuts</span>
+        <button class="shortcuts-close" id="shortcuts-close" aria-label="Close shortcuts overlay">✕</button>
+      </div>
+      <div class="shortcuts-body" id="shortcuts-body">
+        <!-- Populated at runtime by portal.js initShortcutsOverlay() -->
+      </div>
+      <div class="shortcuts-footer">
+        <span><kbd>?</kbd> toggle · <kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
 
   <!-- App scripts. Vendor lib bundled locally — CSP `script-src 'self'`
        blocks third-party CDNs. (Was https://cdn.jsdelivr.net/.../fuse.min.js;

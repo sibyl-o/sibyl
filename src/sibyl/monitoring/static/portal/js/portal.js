@@ -107,6 +107,7 @@
       this.applyAppearance(); // apply persisted display prefs before rendering
       this.initNav();
       this.initKeyboard();
+      this.initShortcutsOverlay(); // NAV-07: wire the `?` shortcut overlay
       this.initCmdK();
       this.connectWs();
       // W3-T3: track the last worklist signature received from the server push
@@ -931,6 +932,127 @@
       document.body.classList.toggle("dev-mode");
     },
 
+    /* ─────── Keyboard shortcut overlay (NAV-07) ─────── */
+
+    /* Open/close the `?` shortcut overlay. Content is generated once from
+     * the live keymaps (PAGE_KEYS, G_PAGE_KEYS, and VERBS from
+     * command_palette.js) so it can never drift from the real bindings. */
+    toggleShortcutsOverlay() {
+      const el = document.getElementById("shortcuts-overlay");
+      if (!el) return;
+      const isOpen = el.classList.contains("open");
+      if (isOpen) {
+        el.classList.remove("open");
+      } else {
+        this._populateShortcutsOverlay();
+        el.classList.add("open");
+      }
+    },
+
+    /* Build overlay content from the LIVE keymaps at open time.
+     * Sections:
+     *   1. Number keys (PAGE_KEYS) — direct page jumps
+     *   2. g-chord keys (G_PAGE_KEYS) — vim-style page jumps
+     *   3. Command palette verbs (VERBS from SibylCmdK if available)
+     *   4. Workspace hotkeys (static — Ctrl+1-9, Ctrl+Shift+S)
+     *   5. Global utility keys (/, Ctrl+Shift+D, Cmd+K)
+     */
+    _populateShortcutsOverlay() {
+      const body = document.getElementById("shortcuts-body");
+      if (!body) return;
+
+      const esc = s => String(s).replace(/[&<>"']/g, c => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+
+      /* Build a section HTML block: title + rows [{keys, desc}]. */
+      const section = (title, rows) => {
+        const rowsHtml = rows.map(({ keys, desc }) =>
+          `<div class="shortcuts-row">` +
+          `<span class="shortcuts-keys">${keys.map(k => `<kbd>${esc(k)}</kbd>`).join(" ")}</span>` +
+          `<span class="shortcuts-desc">${esc(desc)}</span>` +
+          `</div>`
+        ).join("");
+        return `<div class="shortcuts-section">` +
+               `<div class="shortcuts-section-title">${esc(title)}</div>` +
+               rowsHtml +
+               `</div>`;
+      };
+
+      // Section 1: Number key page jumps (PAGE_KEYS — live binding).
+      const numRows = Object.entries(PAGE_KEYS).map(([key, page]) =>
+        ({ keys: [key], desc: page })
+      );
+
+      // Section 2: g-chord page jumps (G_PAGE_KEYS — live binding).
+      const gRows = Object.entries(G_PAGE_KEYS).map(([key, page]) =>
+        ({ keys: ["g", key === "," ? "," : key], desc: page })
+      );
+
+      // Section 3: Command-palette verbs.
+      // SibylCmdK is the Palette instance exported by command_palette.js.
+      // We reach VERBS via the palette's parsed-verb contract.  If not yet
+      // loaded, list the known static set so the overlay is always useful.
+      let verbRows;
+      try {
+        // command_palette.js exposes VERBS via App._cmdk._verbs (set below)
+        // or we fall back to the static known list.
+        const verbs = (App._cmdk && App._cmdk._verbs) || [
+          "LIVE", "STRATEGIES", "RISK", "MODELS", "MARKETS", "AUDIT",
+          "CHATOPS", "ARCHITECT", "SETTINGS", "GO", "HALT", "APPROVE", "ASK",
+        ];
+        verbRows = verbs.map(v => ({ keys: [v], desc: "palette verb" }));
+      } catch (_) {
+        verbRows = [{ keys: ["…"], desc: "open palette to see verbs" }];
+      }
+
+      // Section 4: Workspace hotkeys (static — wired in workspaces.js).
+      const wsRows = [
+        { keys: ["Ctrl+1–9"],  desc: "switch workspace by index" },
+        { keys: ["Ctrl+⇧+S"], desc: "save current workspace" },
+      ];
+
+      // Section 5: Global utility.
+      const utilRows = [
+        { keys: ["⌘K / Ctrl+K"], desc: "open command palette" },
+        { keys: ["?"],             desc: "this overlay" },
+        { keys: ["/"],             desc: "focus page search input" },
+        { keys: ["Ctrl+⇧+D"],    desc: "toggle dev-mode (latency badges)" },
+      ];
+
+      body.innerHTML =
+        section("Number keys → page", numRows) +
+        section("g + key → page", gRows) +
+        section("Palette verbs (⌘K)", verbRows) +
+        section("Workspaces", wsRows) +
+        section("Global", utilRows);
+    },
+
+    /* Wire the overlay's close button + backdrop-click. Called from init(). */
+    initShortcutsOverlay() {
+      const backdrop = document.getElementById("shortcuts-overlay");
+      if (!backdrop) return;
+      // Close on backdrop click.
+      backdrop.addEventListener("click", e => {
+        if (e.target === backdrop) {
+          backdrop.classList.remove("open");
+        }
+      });
+      // Close button.
+      const closeBtn = document.getElementById("shortcuts-close");
+      if (closeBtn) {
+        closeBtn.addEventListener("click", () => backdrop.classList.remove("open"));
+      }
+      // Escape closes the overlay (handled in initKeyboard via the global
+      // Escape listener in command_palette.js; also add here for defence-in-depth).
+      document.addEventListener("keydown", e => {
+        if (e.key === "Escape" && backdrop.classList.contains("open")) {
+          backdrop.classList.remove("open");
+          e.stopPropagation();
+        }
+      });
+    },
+
     tickClock() {
       const d = new Date();
       const hh = String(d.getHours()).padStart(2, "0");
@@ -1076,8 +1198,18 @@
           if (inp) { inp.focus(); e.preventDefault(); }
         }
 
-        // ? toggles dev-mode (latency badge overlay).
+        // NAV-07: ? opens the keyboard-shortcut overlay (universal convention).
+        // Dev-mode was moved off `?` to Ctrl+Shift+D (handled below).
         if (e.key === "?") {
+          App.toggleShortcutsOverlay();
+          e.preventDefault();
+        }
+      });
+
+      // NAV-07: Ctrl+Shift+D toggles dev-mode (latency badge overlay).
+      // Moved off `?` so `?` can open the shortcut overlay per universal convention.
+      document.addEventListener("keydown", e => {
+        if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "d") {
           App.toggleDevMode();
           e.preventDefault();
         }
