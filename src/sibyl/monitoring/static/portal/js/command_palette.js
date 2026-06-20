@@ -31,8 +31,12 @@
   }
   const App = window.SibylPortal;
 
-  const PAGES = ["live", "strategies", "risk", "models", "markets",
-                 "audit", "chatops", "architect", "settings"];
+  // NAV-04: derive from App.PAGES (which portal.js populates from the DOM's
+  // .nav-link[data-page] attrs — same source as the router).  This ensures all
+  // 21 pages are reachable via ⌘K and the GO verb, and stays in sync with
+  // index.html automatically.  Fall back to ["live"] only if portal.js hasn't
+  // run yet (shouldn't happen since portal.js is non-deferred and loads first).
+  const PAGES = (App.PAGES && App.PAGES.length) ? App.PAGES : ["live"];
 
   // On-open refresh: skip refetch if the index was built less than this many
   // milliseconds ago. Balances freshness vs. request volume.

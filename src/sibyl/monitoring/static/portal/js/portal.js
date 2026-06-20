@@ -23,14 +23,25 @@
     .map(a => a.dataset.page)
     .filter(Boolean);
   if (!PAGES.length) PAGES.push("live"); // catastrophic-DOM fallback only
+  // NAV-03: PAGE_KEYS numeric glyphs must match the displayed number in index.html sidebar.
+  // Festina dropped its numeric glyph (now uses ✦), so the number run is:
+  //   1·Live  2·Strategies  3·Risk  4·Models  5·Markets  6·Audit  7·ChatOps
+  //   8·Futures  9·Synthesis(architect)  =·CI/CD  0·Settings
+  // (Futures bumped to 8; architect/Synthesis to 9; cicd keeps its = symbol.)
   const PAGE_KEYS = { "1": "live", "2": "strategies", "3": "risk", "4": "models", "5": "markets",
-                       "6": "audit", "7": "chatops", "8": "architect", "9": "cicd", "0": "settings" };
+                       "6": "audit", "7": "chatops", "8": "futures", "9": "architect", "0": "settings" };
+  // NAV-02: g p t (paper-trading) and g r r (prs) were dead — no multi-key parser;
+  // trailing key dropped → silently mis-navigated.  Reassigned to free single-key chords:
+  //   g b → paper-trading   (b was unused)
+  //   g q → prs             (q was unused)
   const G_PAGE_KEYS = { "o": "tomorrow", "e": "recommendations", "l": "live", "s": "strategies",
                          "r": "risk", "m": "models",
                          "k": "markets", "a": "audit", "c": "chatops", "x": "architect",
                          "d": "cicd", "u": "futures", "v": "risk-lens", "w": "positions", ",": "settings",
                          // audit 2026-06-09: nav advertises these chords but they were never mapped
-                         "f": "festina", "t": "sports", "h": "alpha-health", "p": "paper-soak" };
+                         "f": "festina", "t": "sports", "h": "alpha-health", "p": "paper-soak",
+                         // NAV-02: paper-trading and prs reassigned to free single-key chords
+                         "b": "paper-trading", "q": "prs" };
 
   const App = window.SibylPortal = {
     state: {
@@ -255,6 +266,10 @@
       if (sub) this.scrollToSub(sub);
     },
     pages: {},
+    // NAV-04: expose the DOM-derived page list so command_palette.js can derive
+    // its index from the same single source of truth (index.html nav attrs).
+    // Assigned after buildIndex on boot — see initCmdK() call in init().
+    PAGES,
 
     /* Generic deep-link anchor: "ticket=1519" / legacy "ticket-1519" →
      * element id "ticket-1519". Page data loads async, so retry briefly;
