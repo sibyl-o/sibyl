@@ -77,6 +77,11 @@ PAGES_DIR = PORTAL_DIR / "pages"
 
 # Page name → fragment file. Keep this in lock-step with pages/.
 PAGES = {
+    # Recommended Actions — operator worklist (display-only). The equity
+    # trades Festina would take from the latest conviction run, ranked by
+    # conviction composite and diffed against live Public.com holdings into
+    # BUY/ADD/TRIM/EXIT limit-order intents. Sits right under ★ Tomorrow.
+    "recommendations": "recommendations.html",
     "live": "live.html",
     "strategies": "strategies.html",
     "risk": "risk.html",
@@ -5785,6 +5790,43 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
         reader = FuturesPanelReader(project_root)
         return reader.assemble().to_dict()
+
+    @router.get("/api/portal/festina/worklist")
+    async def api_portal_festina_worklist(
+        capital: float = Query(default=5000.0, gt=0),
+        discount_pct: float = Query(default=2.0, ge=0, le=50),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Recommended-Actions worklist — display-only equity order plan.
+
+        Shows the equity trades Festina would take from the latest
+        conviction run, ranked by conviction composite (DESC), diffed
+        against the operator's live Public.com holdings into BUY/ADD/
+        TRIM/EXIT intents with both a market and a discounted limit. The
+        operator places these in Public themselves — **no order is routed
+        from here**.
+
+        Each sub-read soft-fails into ``payload.errors[<section>]`` so a
+        missing run / unreachable ledger / allocator error degrades that
+        section to empty rather than 500-ing the page. The whole call is
+        also wrapped fail-open like ``api_portal_futures`` so an
+        unexpected error returns an empty payload, not a 500.
+
+        See ``monitoring/recommendations_panel.py`` for the assembly logic.
+        """
+        from sibyl.monitoring.recommendations_panel import WorklistReader
+
+        try:
+            reader = WorklistReader(project_root)
+            return reader.assemble(capital_dollars=capital, discount_pct=discount_pct).to_dict()
+        except Exception as exc:  # noqa: BLE001 — never 500 the dashboard
+            logger.warning("festina-worklist: assemble failed: %s", exc)
+            return {
+                "header": {},
+                "rows": [],
+                "errors": {"fatal": _safe_error(exc)},
+                "generated_at": "",
+            }
 
     @router.get("/api/portal/risk-lens")
     async def api_portal_risk_lens(

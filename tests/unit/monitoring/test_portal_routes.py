@@ -2781,3 +2781,118 @@ class TestFestinaShadowPnlNetSeries:
         assert body["net_series"] == []
         assert body["cumulative_net_cents"] == 0
         assert body["cost_drag_pct"] == 0.0
+
+
+class TestFestinaWorklist:
+    """/api/portal/festina/worklist — Recommended-Actions display-only payload."""
+
+    @staticmethod
+    def _scores_blob():
+        def _blob(composite, accel):
+            return {
+                "composite": composite,
+                "by_source": {},
+                "raw_magnitudes": {},
+                "acceleration": accel,
+                "missing_sources": [],
+                "n_sources": 5,
+                "timestamp": "2026-06-20T00:00:00+00:00",
+                "uncertainty": 0.0,
+            }
+
+        return {"MSFT": _blob(0.80, -0.2), "AAPL": _blob(0.40, 0.5)}
+
+    @classmethod
+    def _fake_db(cls):
+        run_at = datetime(2026, 6, 17, 13, 0, tzinfo=UTC)
+        run_row = (55, run_at, cls._scores_blob())
+        shadow_rows = [("AAPL", "HOLD", 0.40, 0.5), ("MSFT", "HOLD", 0.80, -0.2)]
+
+        class _Cur:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return None
+
+            def execute(self, sql, _params=None):
+                self._is_run = "FROM festina_runs" in sql
+
+            def fetchone(self):
+                return run_row
+
+            def fetchall(self):
+                return shadow_rows
+
+        class _Conn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return None
+
+            def cursor(self):
+                return _Cur()
+
+        class _DB:
+            def get_connection(self):
+                return _Conn()
+
+        return _DB()
+
+    def test_worklist_shape_and_ranking(self, client, monkeypatch):
+        from sibyl.monitoring import recommendations_panel as rp
+
+        rp._reset_worklist_cache()
+        monkeypatch.setattr("sibyl.db.get_db", lambda: self._fake_db())
+        # No live holdings — empty ledger snapshot.
+        monkeypatch.setattr(
+            "sibyl.positions.ledger.PositionsLedger",
+            lambda: type("_L", (), {"snapshot": lambda self, **_k: []})(),
+        )
+
+        body = client.get("/api/portal/festina/worklist?capital=8000&discount_pct=3").json()
+
+        assert "header" in body and "rows" in body and "errors" in body
+        assert body["header"]["run_id"] == 55
+        assert body["header"]["capital_dollars"] == 8000.0
+        assert body["header"]["discount_pct"] == 3.0
+        # Ranked by composite DESC.
+        assert [r["ticker"] for r in body["rows"]] == ["MSFT", "AAPL"]
+        assert body["header"]["n_scored"] == 2
+        # Every row carries the worklist contract keys.
+        for r in body["rows"]:
+            for key in (
+                "action",
+                "side",
+                "limit_market_cents",
+                "limit_offset_cents",
+                "shares",
+                "notional_cents",
+                "target_weight",
+                "current_shares",
+                "current_value_cents",
+                "has_order",
+            ):
+                assert key in r
+
+    def test_worklist_fail_soft_on_db_error(self, client, monkeypatch):
+        from sibyl.monitoring import recommendations_panel as rp
+
+        rp._reset_worklist_cache()
+
+        def _boom():
+            raise RuntimeError("relation festina_runs does not exist")
+
+        monkeypatch.setattr("sibyl.db.get_db", _boom)
+        monkeypatch.setattr(
+            "sibyl.positions.ledger.PositionsLedger",
+            lambda: type("_L", (), {"snapshot": lambda self, **_k: []})(),
+        )
+
+        body = client.get("/api/portal/festina/worklist").json()
+
+        # 200 (TestClient would raise on 500) + degraded payload.
+        assert body["rows"] == []
+        assert "run" in body["errors"]
+        assert body["header"]["stale"] is True
