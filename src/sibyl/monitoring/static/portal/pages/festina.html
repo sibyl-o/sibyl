@@ -592,9 +592,15 @@
     const buckets = data.conviction_distribution || [];
     const minConviction = data.min_conviction;
     if (buckets.length === 0) {
-      mount.innerHTML = `<div class="muted" style="font-size:11px">no conviction data</div>`;
+      while (mount.firstChild) mount.removeChild(mount.firstChild);
+      const msg = document.createElement("div");
+      msg.className = "muted";
+      msg.style.fontSize = "11px";
+      msg.textContent = "no conviction data";
+      mount.appendChild(msg);
       return;
     }
+    const NS = "http://www.w3.org/2000/svg";
     const maxCount = Math.max(...buckets.map(b => b.count), 1);
     const BAR_H = 60;
     const barW = Math.floor(400 / buckets.length);
@@ -607,41 +613,108 @@
       ? Math.round(((minConviction - buckets[0].lo) / rangeSpan) * svgW)
       : null;
 
-    const bars = buckets.map((b, i) => {
+    // Build SVG via DOM (CSP-safe, no innerHTML interpolation).
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "0 0 " + svgW + " " + svgH);
+    svg.setAttribute("style", "width:100%;max-width:600px;height:" + svgH + "px;display:block");
+    svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
+
+    // Bars
+    buckets.forEach((b, i) => {
       const h = maxCount > 0 ? Math.round((b.count / maxCount) * BAR_H) : 0;
       const x = i * barW + 1;
       const y = BAR_H - h;
       const isAboveGate = minConviction != null && b.lo >= minConviction;
       const fill = isAboveGate ? "#3aa86b" : "#5b8bd6";
-      const title = `[${b.lo.toFixed(2)}, ${b.hi.toFixed(2)}): ${b.count}`;
-      return `<rect x="${x}" y="${y}" width="${barW - 1}" height="${h}" fill="${fill}" opacity="0.8"><title>${App.escapeHtml(title)}</title></rect>`;
-    }).join("");
+      const rect = document.createElementNS(NS, "rect");
+      rect.setAttribute("x", x);
+      rect.setAttribute("y", y);
+      rect.setAttribute("width", barW - 1);
+      rect.setAttribute("height", h);
+      rect.setAttribute("fill", fill);
+      rect.setAttribute("opacity", "0.8");
+      const titleEl = document.createElementNS(NS, "title");
+      titleEl.textContent = "[" + b.lo.toFixed(2) + ", " + b.hi.toFixed(2) + "): " + b.count;
+      rect.appendChild(titleEl);
+      svg.appendChild(rect);
+    });
 
-    const gateLine = gateX != null
-      ? `<line x1="${gateX}" y1="0" x2="${gateX}" y2="${BAR_H}" stroke="#fbbf24" stroke-width="2" stroke-dasharray="3,2"/>
-         <text x="${gateX + 2}" y="10" fill="#fbbf24" font-size="9">${minConviction.toFixed(2)}</text>`
-      : "";
+    // Gate line + label
+    if (gateX != null) {
+      const line = document.createElementNS(NS, "line");
+      line.setAttribute("x1", gateX);
+      line.setAttribute("y1", 0);
+      line.setAttribute("x2", gateX);
+      line.setAttribute("y2", BAR_H);
+      line.setAttribute("stroke", "#fbbf24");
+      line.setAttribute("stroke-width", "2");
+      line.setAttribute("stroke-dasharray", "3,2");
+      svg.appendChild(line);
+      const gateLabel = document.createElementNS(NS, "text");
+      gateLabel.setAttribute("x", gateX + 2);
+      gateLabel.setAttribute("y", 10);
+      gateLabel.setAttribute("fill", "#fbbf24");
+      gateLabel.setAttribute("font-size", "9");
+      gateLabel.textContent = minConviction.toFixed(2);
+      svg.appendChild(gateLabel);
+    }
 
-    const xLabels = `
-      <text x="1" y="${svgH - 4}" font-size="9" fill="#888">-1.0</text>
-      <text x="${Math.round(svgW / 2)}" y="${svgH - 4}" text-anchor="middle" font-size="9" fill="#888">0.0</text>
-      <text x="${svgW - 1}" y="${svgH - 4}" text-anchor="end" font-size="9" fill="#888">+1.0</text>`;
+    // X-axis labels
+    const xLabelDefs = [
+      { x: 1, anchor: "start", text: "-1.0" },
+      { x: Math.round(svgW / 2), anchor: "middle", text: "0.0" },
+      { x: svgW - 1, anchor: "end", text: "+1.0" },
+    ];
+    xLabelDefs.forEach(def => {
+      const t = document.createElementNS(NS, "text");
+      t.setAttribute("x", def.x);
+      t.setAttribute("y", svgH - 4);
+      t.setAttribute("font-size", "9");
+      t.setAttribute("fill", "#888");
+      if (def.anchor !== "start") t.setAttribute("text-anchor", def.anchor);
+      t.textContent = def.text;
+      svg.appendChild(t);
+    });
 
-    mount.innerHTML = `
-      <div style="padding:6px 8px">
-        <svg viewBox="0 0 ${svgW} ${svgH}" style="width:100%;max-width:600px;height:${svgH}px;display:block" preserveAspectRatio="xMidYMid meet">
-          ${bars}${gateLine}${xLabels}
-        </svg>
-        <div style="font-size:10px;margin-top:4px">
-          <span style="color:#3aa86b">■</span> above gate
-          <span style="color:#5b8bd6;margin-left:8px">■</span> below gate
-          ${minConviction != null ? `<span style="color:#fbbf24;margin-left:8px">— min_conviction=${minConviction.toFixed(2)}</span>` : ""}
-        </div>
-      </div>`;
+    // Wrapper div + legend
+    const wrapper = document.createElement("div");
+    wrapper.style.cssText = "padding:6px 8px";
+    wrapper.appendChild(svg);
+
+    const legend = document.createElement("div");
+    legend.style.cssText = "font-size:10px;margin-top:4px";
+
+    const aboveSpan = document.createElement("span");
+    aboveSpan.style.color = "#3aa86b";
+    aboveSpan.textContent = "■";
+    legend.appendChild(aboveSpan);
+    legend.appendChild(document.createTextNode(" above gate"));
+
+    const belowSpan = document.createElement("span");
+    belowSpan.style.cssText = "color:#5b8bd6;margin-left:8px";
+    belowSpan.textContent = "■";
+    legend.appendChild(belowSpan);
+    legend.appendChild(document.createTextNode(" below gate"));
+
+    if (minConviction != null) {
+      const mcSpan = document.createElement("span");
+      mcSpan.style.cssText = "color:#fbbf24;margin-left:8px";
+      mcSpan.textContent = "— min_conviction=" + minConviction.toFixed(2);
+      legend.appendChild(mcSpan);
+    }
+    wrapper.appendChild(legend);
+
+    if (mount.replaceChildren) {
+      mount.replaceChildren(wrapper);
+    } else {
+      while (mount.firstChild) mount.removeChild(mount.firstChild);
+      mount.appendChild(wrapper);
+    }
+
     if (summary) {
       const total = buckets.reduce((a, b) => a + b.count, 0);
       const above = buckets.filter(b => minConviction != null && b.lo >= minConviction).reduce((a, b) => a + b.count, 0);
-      summary.textContent = `${total} names · ${above} above gate (${minConviction != null ? minConviction.toFixed(2) : "?"})`;
+      summary.textContent = total + " names · " + above + " above gate (" + (minConviction != null ? minConviction.toFixed(2) : "?") + ")";
     }
   }
 
