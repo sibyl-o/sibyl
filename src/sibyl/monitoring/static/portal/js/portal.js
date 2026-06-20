@@ -48,16 +48,17 @@
     /* ─────── Appearance: font-scale + density ─────── */
 
     /* TYPO-SCALE-02 + TYPO-DEADTOGGLE-03: apply persisted display prefs
-     * immediately (called from the <script> at bottom of index.html — before
-     * DOMContentLoaded — to avoid FOUC).  Also called by init() as a safety
-     * net when the boot snippet is absent.
+     * as early as possible.  Called first inside init(), which runs on
+     * DOMContentLoaded.  There is NO separate boot <script> in index.html —
+     * adding one would require a nonce'd rewrite pass in portal_routes.py
+     * (_stamp_csp_nonce / _read_index_html), which risks HTML drift on
+     * hot-deploy.
      *
-     * Tradeoff: we apply via JS rather than a nonce'd inline <head> script
-     * because _stamp_csp_nonce / _read_index_html in portal_routes.py rewrites
-     * HTML on every request and adding a second rewrite pass risks drift on
-     * hot-deploy.  The flash window is <1 frame (portal.js is render-blocking
-     * in practice because it's not deferred); operator-facing dashboard — the
-     * minor tradeoff is acceptable.
+     * Tradeoff: because application happens on DOMContentLoaded (not before
+     * first paint), a sub-frame flash is theoretically possible for non-default
+     * settings when the browser renders the unstyled HTML first.  In practice
+     * portal.js is not deferred, so it's render-blocking and the window is
+     * negligible; operator-facing dashboard — the tradeoff is acceptable.
      *
      * Keys:
      *   localStorage['sibyl-font-scale'] — float 1.0–1.15 (clipped)
@@ -92,7 +93,7 @@
 
     /* ─────── Initialization ─────── */
     init() {
-      this.applyAppearance(); // safety net if boot snippet is absent
+      this.applyAppearance(); // apply persisted display prefs before rendering
       this.initNav();
       this.initKeyboard();
       this.initCmdK();

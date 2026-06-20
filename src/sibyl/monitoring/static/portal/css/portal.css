@@ -334,7 +334,8 @@ table.dense {
 table.dense thead th {
   background: var(--panel-hi);
   text-align: left;
-  padding: 3px 6px;
+  padding: 4px 8px;       /* comfortable default — TYPO-DEADTOGGLE-03 */
+  line-height: 1.35;
   border-bottom: 1px solid var(--border);
   color: var(--muted);
   font-weight: 600;
@@ -350,7 +351,8 @@ table.dense thead th {
 table.dense thead th.sort-asc::after { content: ' ↑'; color: var(--blue); }
 table.dense thead th.sort-desc::after { content: ' ↓'; color: var(--blue); }
 table.dense tbody td {
-  padding: 3px 6px;
+  padding: 4px 8px;       /* comfortable default — TYPO-DEADTOGGLE-03 */
+  line-height: 1.35;
   border-bottom: 1px solid #1f1f28;
   white-space: nowrap;
   vertical-align: middle;

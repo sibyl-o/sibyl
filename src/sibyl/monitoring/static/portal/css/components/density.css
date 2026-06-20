@@ -33,19 +33,10 @@ table.dense td.amount,
  * (thead th + tbody td shrink together).
  */
 
-/* Comfortable default — give dense tables a bit more breathing room. */
-table.dense thead th,
-table.tight thead th {
-  padding: 4px 8px;
-  line-height: 1.35;
-}
-table.dense tbody td,
-table.tight tbody td {
-  padding: 4px 8px;
-  line-height: 1.35;
-}
-
-/* Compact mode — opt-in via [data-density=compact] on <html>.
+/* Comfortable default padding lives in portal.css table.dense rules (padding: 4px 8px,
+ * line-height: 1.35) — canonical source. Not duplicated here to avoid cascade drift.
+ *
+ * Compact mode — opt-in via [data-density=compact] on <html>.
  * Restores original Bloomberg-density padding (3px 6px, line-height 1). */
 [data-density=compact] table.dense thead th,
 [data-density=compact] table.dense.tight thead th,
