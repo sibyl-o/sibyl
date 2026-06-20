@@ -1,0 +1,13 @@
+[Unit]
+Description=Daily timer for sibyl-ocaml-returns-writer (02:30 UTC — after the OCaml paper books settle)
+
+[Timer]
+# One daily equity sample is enough to build the return series; 02:30 UTC
+# (~21:30/22:30 ET) runs after the day's OCaml paper cycles have settled.
+# systemd has no native tz; we accept the EDT/EST drift (matches the
+# sibyl-realized-tail-writer.timer convention).
+OnCalendar=*-*-* 02:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

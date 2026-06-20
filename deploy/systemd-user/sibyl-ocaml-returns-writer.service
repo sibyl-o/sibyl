@@ -1,0 +1,29 @@
+[Unit]
+Description=Sibyl OCaml paper-book returns tap — accumulates equity history → tournament returns
+After=network-online.target
+Wants=network-online.target
+# The OCaml paper book persists only a snapshot checkpoint (total_equity_cents +
+# one saved_at), not an equity curve, so its StrategyTournament PSR scorer had no
+# return series to score. This oneshot samples the checkpoint daily, folds it into
+# data/ocaml_paper_equity_history.json (reset-aware, deduped by date), and writes
+# the derived daily fractional returns to data/ocaml_paper_returns.json.
+#
+# Fail-soft: a missing/corrupt checkpoint writes [] and exits 0, so the downstream
+# PSR gate fails closed on the empty file. Safe to fire independently of the
+# OCaml paper daemons.
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/write_ocaml_paper_returns.py --once
+
+TimeoutStartSec=120
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-ocaml-returns-writer
+
+[Install]
+WantedBy=default.target
