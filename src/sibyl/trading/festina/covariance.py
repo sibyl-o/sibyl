@@ -85,13 +85,99 @@ def returns_to_covariance(
     }
 
 
+def _nearest_psd(matrix: Any) -> Any:
+    """Nearest positive-semidefinite matrix by eigenvalue clipping.
+
+    Symmetrize, clip negative eigenvalues to 0, reconstruct, re-symmetrize. The
+    allocator's QP needs a PSD Σ; tail-inflating off-diagonals can push a sample
+    matrix slightly indefinite, so we repair rather than let the allocator's guard
+    silently reject the matrix (which would make the inflation inert).
+    """
+    import numpy as np
+
+    sym = 0.5 * (matrix + matrix.T)
+    vals, vecs = np.linalg.eigh(sym)
+    vals = np.clip(vals, 0.0, None)
+    repaired = (vecs * vals) @ vecs.T
+    return 0.5 * (repaired + repaired.T)
+
+
+def tail_inflated_covariance(
+    aligned_closes: Mapping[str, Sequence[float]],
+    *,
+    kappa: float = 0.0,
+    min_obs: int = 60,
+    tail_config: Any = None,
+) -> dict[str, dict[str, float]] | None:
+    """Ledoit-Wolf Σ with off-diagonal correlations inflated toward co-movement
+    by each pair's empirical **lower-tail (co-crash) dependence** λ_L, or ``None``.
+
+    The Gaussian/linear Σ under-penalizes names that crash *together* without
+    being linearly correlated in calm periods. The Festina book is long-only, so
+    the risk to penalize is joint downside — the **lower** return tail, not the
+    upper (the monitor exposes both; we drive on ``lambda_lower``). For each pair
+    (i, j) we estimate λ_L via the (otherwise unused) :class:`TailDependenceMonitor`
+    and pull the correlation a ``κ·λ_L`` fraction toward +1::
+
+        r'_ij = r_ij + clip(κ·λ_L_ij, 0, 1) · (1 − r_ij)
+
+    Variances are unchanged; the result is repaired to the nearest PSD matrix.
+
+    ``κ = 0`` returns the base Ledoit-Wolf Σ **byte-identically** (the default,
+    so the production path is unaffected until the lever is deliberately turned
+    on after an offline FestinaIC backtest). Fail-safe ``None`` mirrors
+    :func:`returns_to_covariance`.
+    """
+    base = returns_to_covariance(aligned_closes, min_obs=min_obs)
+    if base is None or kappa <= 0.0:
+        return base
+
+    import numpy as np
+
+    from sibyl.monitoring.tail_dependence import TailDependenceConfig, TailDependenceMonitor
+
+    tickers = sorted(aligned_closes)
+    closes = np.array([list(aligned_closes[t]) for t in tickers], dtype=float)
+    rets = closes[:, 1:] / closes[:, :-1] - 1.0  # (N, T-1), mirrors returns_to_covariance
+
+    sigma = np.array([[base[ti][tj] for tj in tickers] for ti in tickers], dtype=float)
+    std = np.sqrt(np.clip(np.diag(sigma), 1e-18, None))
+    corr = sigma / np.outer(std, std)
+
+    # use_clayton=False: a pure empirical lower-tail estimate (no scipy Clayton
+    # fit per pair); the monitor still computes lambda_lower unconditionally.
+    cfg = tail_config or TailDependenceConfig(use_clayton=False)
+    n = len(tickers)
+    push = np.zeros((n, n))
+    for i in range(n):
+        for j in range(i + 1, n):
+            monitor = TailDependenceMonitor(cfg)
+            for a, b in zip(rets[i], rets[j], strict=True):
+                monitor.update(float(a), float(b))
+            lam_l = monitor.tail_dependence().lambda_lower
+            push[i, j] = push[j, i] = float(np.clip(kappa * lam_l, 0.0, 1.0))
+
+    corr_inf = corr + push * (1.0 - corr)
+    np.fill_diagonal(corr_inf, 1.0)
+    corr_inf = np.clip(corr_inf, -0.999, 0.999)
+    np.fill_diagonal(corr_inf, 1.0)
+
+    sigma_inf = _nearest_psd(corr_inf * np.outer(std, std))
+    return {
+        ti: {tj: float(sigma_inf[i, j]) for j, tj in enumerate(tickers)}
+        for i, ti in enumerate(tickers)
+    }
+
+
 def _closes_to_covariance(
-    by_ticker: Mapping[str, Mapping[Any, float]], *, min_obs: int
+    by_ticker: Mapping[str, Mapping[Any, float]], *, min_obs: int, tail_inflation_kappa: float = 0.0
 ) -> dict[str, dict[str, float]] | None:
     """Intersect the common dates across all tickers, align, → Ledoit-Wolf Σ.
 
     The per-ticker maps are ``{date: close}``. Fail-safe ``None`` if fewer than 2
-    tickers or fewer than ``min_obs`` common trading dates.
+    tickers or fewer than ``min_obs`` common trading dates. With
+    ``tail_inflation_kappa > 0`` the aligned closes are routed through
+    :func:`tail_inflated_covariance`; at ``0`` (default) the path is unchanged.
     """
     if len(by_ticker) < 2:
         return None
@@ -106,6 +192,8 @@ def _closes_to_covariance(
         return None
     ordered = sorted(common)
     aligned = {t: [by_ticker[t][d] for d in ordered] for t in by_ticker}
+    if tail_inflation_kappa > 0.0:
+        return tail_inflated_covariance(aligned, kappa=tail_inflation_kappa, min_obs=min_obs)
     return returns_to_covariance(aligned, min_obs=min_obs)
 
 
@@ -115,6 +203,7 @@ def build_covariance_from_store(
     store: Any,
     lookback_days: int = 180,
     min_obs: int = 60,
+    tail_inflation_kappa: float = 0.0,
 ) -> dict[str, dict[str, float]] | None:
     """Build a shrunk Σ for ``tickers`` from CACHED daily closes, or ``None``.
 
@@ -124,6 +213,10 @@ def build_covariance_from_store(
     :func:`returns_to_covariance`. Fail-safe ``None`` (sizing stays correlation-blind)
     if a ticker is absent from the cache, fewer than ``min_obs`` common dates exist, or
     any read raises — a Σ build must never break order planning.
+
+    ``tail_inflation_kappa > 0`` routes through :func:`tail_inflated_covariance`
+    (off-diagonals pulled toward co-movement by upper-tail dependence); ``0``
+    (default) keeps the plain Ledoit-Wolf Σ.
     """
     if len(tickers) < 2:
         return None
@@ -143,7 +236,13 @@ def build_covariance_from_store(
         logger.warning("covariance: store build failed: %s", exc)
         return None
 
-    return _closes_to_covariance(by_ticker, min_obs=min_obs)
+    return _closes_to_covariance(
+        by_ticker, min_obs=min_obs, tail_inflation_kappa=tail_inflation_kappa
+    )
 
 
-__all__ = ["build_covariance_from_store", "returns_to_covariance"]
+__all__ = [
+    "build_covariance_from_store",
+    "returns_to_covariance",
+    "tail_inflated_covariance",
+]
