@@ -270,3 +270,54 @@ class TestBatchPredict:
         artifact = json.loads(out.read_text())
         assert set(artifact["scores"]) == {"AAPL", "MSFT"}
         assert "NEW" not in artifact["scores"]
+
+    def test_uncertainty_map_emitted(self, tmp_path):
+        """The artifact carries a per-name `uncertainty` map (EWMA realized vol).
+
+        Wires the previously-dark Festina uncertainty column: the scorer now
+        emits a width for every scored name from the same PIT close panel. Keys
+        are a subset of `scores`, values are finite and non-negative, and a
+        genuinely volatile name gets a strictly-positive width.
+        """
+        from sibyl.cli.equities_cli import score_equities_v7_impl
+
+        tickers = ["AAPL", "MSFT"]
+        feature_names = ["pe"]
+        store, extractor, model = _make_store_and_model(tickers, feature_names)
+
+        rng = np.random.default_rng(11)
+        dates = pd.bdate_range("2023-01-02", periods=300)
+        close = 100.0 * np.cumprod(1 + rng.normal(0.0, 0.02, 300))
+        noisy_prices = pd.DataFrame({"date": dates, "close": close})
+        store.load_prices.side_effect = lambda ticker: noisy_prices
+        model.predict.return_value = np.array([0.6, -0.6])
+
+        out = tmp_path / "preds.json"
+        with (
+            patch("sibyl.domains.equities.data.store.EquityDataStore", return_value=store),
+            patch(
+                "sibyl.domains.equities.extractor.EquitiesFeatureExtractor",
+                return_value=extractor,
+            ),
+            patch(
+                "sibyl.domains.equities.model.EquitiesPredictionModel",
+                return_value=model,
+            ),
+        ):
+            score_equities_v7_impl(
+                universe_file=str(_universe_file(tmp_path, tickers)),
+                out=str(out),
+                model_dir="models/equities_v7",
+                data_dir=str(tmp_path),
+                min_price_history=30,
+            )
+
+        import json
+
+        artifact = json.loads(out.read_text())
+        unc = artifact["uncertainty"]
+        assert set(unc) <= set(artifact["scores"])
+        assert set(unc) == {"AAPL", "MSFT"}
+        assert all(isinstance(v, float) and v >= 0.0 for v in unc.values())
+        # ~32% annualized noise ⇒ a clearly positive width.
+        assert unc["AAPL"] > 0.0
