@@ -2145,6 +2145,7 @@ def create_app(project_root: Path | None = None) -> Any:
     module importable even without the dashboard extra installed.
     """
     from fastapi import FastAPI, Query
+    from fastapi.responses import ORJSONResponse
 
     from sibyl.monitoring.auth import Role, require_role
     from sibyl.monitoring.portal_routes import _safe_error
@@ -2342,6 +2343,7 @@ def create_app(project_root: Path | None = None) -> Any:
         description="Read-only view of Sibyl trading system state",
         version="0.3.0",
         lifespan=_lifespan,
+        default_response_class=ORJSONResponse,
     )
 
     # -- Bearer token auth middleware (fail-closed) --------------------------
@@ -2576,6 +2578,17 @@ def create_app(project_root: Path | None = None) -> Any:
             return response
 
     app.add_middleware(_CsrfMiddleware)
+
+    # -- GZip compression (outermost layer) ----------------------------------
+    # Registered last so it wraps all other middleware on the response path
+    # (Starlette processes add_middleware() in reverse order — the last
+    # registered is the first to execute on the way in, and the first to
+    # compress the response on the way out). Skips WebSocket scopes
+    # automatically, so /ws/live is unaffected. minimum_size=500 avoids
+    # compressing tiny responses where overhead exceeds the win.
+    from starlette.middleware.gzip import GZipMiddleware
+
+    app.add_middleware(GZipMiddleware, minimum_size=500)
 
     # -- Health endpoint (exempt from auth) ----------------------------------
 
