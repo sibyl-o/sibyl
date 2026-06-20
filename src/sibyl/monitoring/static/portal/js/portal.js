@@ -70,6 +70,13 @@
         }
       });
 
+      // GLANCE-01: kill_switch_change WS event as an invalidation hint for the
+      // HALT cell. This fires only for dashboard-initiated halts; engine auto-trips
+      // (VPIN/drawdown/reconciliation) arrive through other processes and never
+      // reach this WS bus. The 5s poll is the authoritative source; this just
+      // collapses the latency when a manual trip is visible via WS.
+      this.on("kill_switch_change", () => { this.refreshTopbar(); });
+
       // Initial route from hash or default to live
       const initial = this.parseHash(location.hash);
       this.navigate(PAGES.includes(initial.page) ? initial.page : "live",
@@ -541,9 +548,15 @@
         // live positions — from /api/portal/portfolio/nav (the ledger the topbar
         // used to ignore). Fall back to paper-only /api/trading if it's down so
         // the headline degrades rather than blanks.
-        const [navData, worklist] = await Promise.all([
+        // GLANCE-01: fold halts/active into the existing 5s topbar poll so the
+        // HALT cell is always driven by polling, not WS-only. Engine auto-trips
+        // (VPIN/drawdown/reconciliation) fire in other processes and never reach
+        // the dashboard's in-process WS bus. kill_switch_change WS event is wired
+        // only as an invalidation hint below (see dispatchEvent handling in init).
+        const [navData, worklist, haltsData] = await Promise.all([
           this.fetchJSON("/api/portal/portfolio/nav?curve=false").catch(() => null),
           this.fetchJSON("/api/portal/worklist").catch(() => ({ items: [] })),
+          this.fetchJSON("/api/portal/halts/active").catch(() => ({ halts: [] })),
         ]);
         let nav = 0;
         let dayPnl = 0;
@@ -587,6 +600,11 @@
           || items[1]
           || alertItem;
         this.renderTopbarItem("next", nextItem);
+
+        // HALT cell (GLANCE-01) — dedicated kill-switch status.
+        // Red+solid chip when any halt is active; muted+icon-only at 0.
+        // Poll is the authoritative driver; WS event is an invalidation hint only.
+        this.renderTopbarHalt((haltsData && haltsData.halts) || []);
       } catch (err) {
         // Fail soft — topbar shouldn't error-page the whole shell
         console.debug("topbar refresh failed:", err);
@@ -639,6 +657,34 @@
         link.removeAttribute("href");
       }
       cell.classList.add(`sev-${severity}`);
+    },
+
+    /* ─────── Topbar HALT cell renderer (GLANCE-01) ─────────────────────────
+     * Drives #topbar-halt-cell from the /api/portal/halts/active response.
+     * halts: array of halt objects (same shape as live.html bootSystemHealth).
+     *
+     * When count > 0: adds .halted class → solid red chip, shows "⏹ N".
+     * When 0: removes .halted → muted text "—".
+     *
+     * The cell always links to #risk (where halt details live). The link href
+     * is static in index.html so it works even before the first poll resolves.
+     */
+    renderTopbarHalt(halts) {
+      const cell = document.getElementById("topbar-halt-cell");
+      const link = document.getElementById("topbar-halt");
+      if (!cell || !link) return;
+      const count = Array.isArray(halts) ? halts.length : 0;
+      const halted = count > 0;
+      cell.classList.toggle("halted", halted);
+      if (halted) {
+        const label = `⏹ ${count}`;
+        if (this.flashIfChanged) this.flashIfChanged(link, label);
+        link.textContent = label;
+        cell.title = `${count} active halt${count === 1 ? "" : "s"} — click to review`;
+      } else {
+        link.textContent = "—";
+        cell.title = "No active halts";
+      }
     },
 
     /* ─────── Latency annotation badges (dev-mode `?`) ─────── */

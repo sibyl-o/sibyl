@@ -163,6 +163,18 @@ code, pre {
 .topbar .topbar-cell.sev-medium .stat-value { color: var(--amber, #f59e0b); }
 .topbar .topbar-cell.sev-low .stat-value { color: var(--muted); }
 .topbar .topbar-cell.sev-none .stat-value { color: var(--muted); opacity: 0.6; }
+/* GLANCE-01 — HALT cell: solid red pill when halts > 0, muted+icon-only at 0.
+   Uses sev-high color for the value; adds a filled chip background to distinguish
+   it from the Alert/Next cells which only tint text. */
+.topbar .topbar-halt-cell .stat-value { color: var(--muted); opacity: 0.5; }
+.topbar .topbar-halt-cell.halted .stat-value {
+  color: #fff;
+  opacity: 1;
+  background: var(--red, #ef4444);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-weight: 700;
+}
 .topbar .spacer { flex: 1; }
 .topbar .clock { color: var(--muted); font-family: var(--font-mono); }
 
