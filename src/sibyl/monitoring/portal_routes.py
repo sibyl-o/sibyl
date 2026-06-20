@@ -857,6 +857,7 @@ async def _read_festina_weights_cached(project_root: Path) -> dict[str, Any] | N
         "min_sources": None,
         "halflife_days": None,
         "missing_source_policy": None,
+        "min_conviction": None,
     }
     for line in out.splitlines():
         # Lines look like: │ accumulation │ 0.2000 │
@@ -884,6 +885,11 @@ async def _read_festina_weights_cached(project_root: Path) -> dict[str, Any] | N
                             pass
                     elif k == "policy":
                         parsed["missing_source_policy"] = v
+                    elif k == "min_conviction":
+                        try:
+                            parsed["min_conviction"] = float(v)
+                        except ValueError:
+                            pass
 
     _FESTINA_WEIGHTS_CACHE.set(cache_key, parsed)
     return parsed
@@ -6790,7 +6796,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 # semantics vary between PG versions).
                 if latest_run_id is not None:
                     cur.execute(
-                        "SELECT composite FROM festina_shadow_positions WHERE run_id = %s",
+                        "SELECT composite FROM festina_shadow_positions"
+                        " WHERE run_id = %s LIMIT 5000",
                         (latest_run_id,),
                     )
                     composites = [float(r[0]) for r in cur.fetchall() if r[0] is not None]
@@ -6811,16 +6818,6 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     ]
         except Exception as exc:  # noqa: BLE001
             logger.warning("festina-details: PG queries failed: %s", exc)
-
-        # min_conviction from AllocatorConfig documented default.
-        # AllocatorConfig is a frozen dataclass — read the default via a
-        # throwaway instance so we get the real default, not an unbound field.
-        try:
-            from sibyl.trading.festina.allocator import AllocatorConfig as _AllocCfg
-
-            result["min_conviction"] = _AllocCfg().min_conviction
-        except Exception:  # noqa: BLE001
-            result["min_conviction"] = 0.3  # documented default
 
         # 6. Configured priors — invoke ``sibyl festina weights`` and
         # parse the table output. FestinaConfig is constructed via a
@@ -6843,12 +6840,45 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         #   - call as ``sys.executable -m sibyl …`` so no path lookup is
         #     needed
         #   - cache parsed weights for 5 minutes via the shared TTLCache
+        #
+        # Moved BEFORE the conviction block so min_conviction can be sourced
+        # from the live config the executor uses (via the weights subprocess
+        # which now emits min_conviction= in its footer) rather than the bare
+        # AllocatorConfig dataclass default.
         weights_payload = await _read_festina_weights_cached(project_root)
         if weights_payload is not None:
             result["configured_weights"] = weights_payload.get("weights", [])
             for k in ("min_sources", "halflife_days", "missing_source_policy"):
                 if weights_payload.get(k) is not None:
                     result[k] = weights_payload[k]
+
+        # min_conviction gate for the conviction histogram — sourced from the
+        # live config in priority order:
+        #   (b) weights_payload["min_conviction"] — emitted by `sibyl festina
+        #       weights` footer (AllocatorConfig().min_conviction), which uses
+        #       the same constructor path the executor uses. Source tag:
+        #       "allocator_config_from_weights_cmd".
+        #   (c) AllocatorConfig() dataclass default as last resort. Source tag:
+        #       "allocator_default".
+        # Option (a) — a min_conviction recorded on the run row itself — is not
+        # yet stored in festina_runs; if it ever is, prefer it over (b).
+        _mc_from_weights = (
+            weights_payload.get("min_conviction") if weights_payload is not None else None
+        )
+        if _mc_from_weights is not None:
+            result["min_conviction"] = _mc_from_weights
+            result["min_conviction_source"] = "allocator_config_from_weights_cmd"
+        else:
+            # Fall back to the dataclass default — same value the executor uses
+            # when --min-conviction is not overridden on the CLI. Marked as
+            # approximate since we couldn't confirm via the subprocess.
+            try:
+                from sibyl.trading.festina.allocator import AllocatorConfig as _AllocCfg
+
+                result["min_conviction"] = _AllocCfg().min_conviction
+            except Exception:  # noqa: BLE001
+                result["min_conviction"] = 0.3  # documented default
+            result["min_conviction_source"] = "allocator_default"
 
         # 7. Time-to-next-cadence — Festina runs Tue 09:00 ET = 13:00 UTC.
         # When daylight savings shifts, the timer's OnCalendar still uses
