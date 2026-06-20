@@ -1,0 +1,305 @@
+<div class="page-title">
+  Recommended Actions
+  <span class="muted" style="font-size: 11px">
+    Festina conviction worklist · display-only · place limits in Public yourself
+  </span>
+</div>
+
+<!-- Display-only banner: this page never routes an order. -->
+<div class="widget" style="margin-bottom: 8px; border-left: 3px solid var(--accent, #d8a657)">
+  <div class="widget-body" style="font-size: 12px; line-height: 1.5">
+    <strong>Display-only.</strong> Review and place these as limit orders in
+    Public yourself — nothing here is routed or executed. Conviction is a
+    cross-sectional <strong>RANK</strong> (LightGBM LambdaRank), not a
+    probability or expected return; the only meaningful order is conviction
+    DESC, with acceleration as the secondary "is it strengthening?" axis.
+    Prices are <strong>reference marks</strong> (~10-min Public reconcile) —
+    confirm the live quote before placing.
+  </div>
+</div>
+
+<!-- Controls: capital + discount %. Re-fetch on change. -->
+<div class="widget" style="margin-bottom: 8px">
+  <div class="widget-body" style="display: flex; gap: 16px; align-items: flex-end; flex-wrap: wrap">
+    <label style="font-size: 11px">
+      <div class="muted">Capital ($)</div>
+      <input type="number" id="rec-capital" value="5000" min="1" step="500"
+             style="width: 120px; margin-top: 2px" />
+    </label>
+    <label style="font-size: 11px">
+      <div class="muted">Discount (%)</div>
+      <input type="number" id="rec-discount" value="2.0" min="0" max="50" step="0.5"
+             style="width: 90px; margin-top: 2px" />
+    </label>
+    <button id="rec-refresh" class="btn" style="margin-bottom: 1px">Recompute</button>
+    <span class="muted" id="rec-status" style="font-size: 11px"></span>
+  </div>
+</div>
+
+<!-- Stat strip -->
+<div class="grid cols-12" id="rec-strip" style="margin-bottom: 8px; gap: 8px">
+  <div class="span-3" data-stat="rec-run-age"></div>
+  <div class="span-3" data-stat="rec-actionable"></div>
+  <div class="span-3" data-stat="rec-scored"></div>
+  <div class="span-3" data-stat="rec-prices"></div>
+</div>
+
+<!-- Errors row (soft-failed sub-reads). -->
+<div id="rec-errors" style="margin-bottom: 8px"></div>
+
+<!-- Prominent ranked worklist. -->
+<div class="grid cols-12">
+  <div class="span-12">
+    <div class="widget" data-widget-id="rec-worklist">
+      <div class="widget-header">
+        <span class="title">Worklist · ranked by conviction</span>
+        <span class="muted" id="rec-worklist-summary">latest Festina run</span>
+      </div>
+      <div class="widget-body">
+        <div id="rec-worklist-mount"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const App = window.SibylPortal;
+  const W = window.SibylWidgets || {};
+  const state = { pollTimer: null };
+
+  function fmtCents(c) {
+    if (c == null) return "—";
+    return App.fmtUSD ? App.fmtUSD(c / 100) : `$${(c / 100).toFixed(2)}`;
+  }
+
+  function fmtCentsPlain(c) {
+    // Plain dollar price (limit column) — no k/M abbreviation so a $182.34
+    // limit renders exactly, not "$0.2k".
+    if (c == null) return "—";
+    return `$${(c / 100).toFixed(2)}`;
+  }
+
+  // Action badge classes: BUY/ADD green (additive), TRIM amber, EXIT red,
+  // HOLD/REBALANCE neutral. Returns a CSS class the dense table renders.
+  function actionClass(action) {
+    if (action === "BUY" || action === "ADD") return "pos";
+    if (action === "TRIM") return "warn";
+    if (action === "EXIT") return "neg";
+    return "muted";
+  }
+
+  function trendArrow(accel) {
+    if (accel == null) return "→";
+    if (accel > 1e-6) return "↑";
+    if (accel < -1e-6) return "↓";
+    return "→";
+  }
+
+  function trendClass(accel) {
+    if (accel == null) return "muted";
+    if (accel > 1e-6) return "pos";
+    if (accel < -1e-6) return "neg";
+    return "muted";
+  }
+
+  // ─────────── stat strip ───────────
+  function renderStrip(header) {
+    const strip = document.getElementById("rec-strip");
+    if (!strip) return;
+    const ageH = header.age_hours;
+    const ageText = ageH == null ? "—" : `${ageH.toFixed(1)}h ago`;
+    W.StatCard.render(strip.querySelector("[data-stat=rec-run-age]"), {
+      title: "LATEST RUN",
+      value: header.run_id == null ? "no run" : `#${header.run_id}`,
+      delta: ageText,
+      valueClass: header.stale ? "neg" : "",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=rec-actionable]"), {
+      title: "ACTIONABLE",
+      value: String(header.n_actionable ?? 0),
+      delta: "orders to place",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=rec-scored]"), {
+      title: "SCORED",
+      value: String(header.n_scored ?? 0),
+      delta: verdictSummary(header.verdict_counts || {}),
+    });
+    const ageS = header.positions_age_s;
+    W.StatCard.render(strip.querySelector("[data-stat=rec-prices]"), {
+      title: header.prices_are_reference ? "MARKS (REFERENCE)" : "PRICES",
+      value: ageS == null ? "—" : (App.fmtAge ? App.fmtAge(ageS) : `${Math.floor(ageS)}s`),
+      delta: "Public reconcile age",
+    });
+  }
+
+  function verdictSummary(counts) {
+    const parts = [];
+    for (const k of ["HOLD", "WATCH", "TRIM", "EXIT"]) {
+      if (counts[k]) parts.push(`${counts[k]} ${k}`);
+    }
+    return parts.join(" · ") || "—";
+  }
+
+  // ─────────── errors ───────────
+  // Built via DOM API (not innerHTML interpolation) so the soft-fail
+  // detail strings — which can echo arbitrary backend text — are inserted
+  // as textContent and can never become an HTML/XSS sink.
+  function renderErrors(errors) {
+    const root = document.getElementById("rec-errors");
+    if (!root) return;
+    root.innerHTML = "";
+    const keys = Object.keys(errors || {});
+    if (keys.length === 0) return;
+    const box = document.createElement("div");
+    box.className = "page-error";
+    box.style.fontSize = "11px";
+    const head = document.createElement("strong");
+    head.textContent = "partial data — ";
+    box.appendChild(head);
+    keys.forEach((k, i) => {
+      const line = document.createElement("span");
+      line.textContent = `${k}: ${errors[k]}`;
+      box.appendChild(line);
+      if (i < keys.length - 1) box.appendChild(document.createElement("br"));
+    });
+    root.appendChild(box);
+  }
+
+  // ─────────── worklist table ───────────
+  function renderWorklist(rows, header) {
+    const root = document.getElementById("rec-worklist-mount");
+    if (!root) return;
+    const sum = document.getElementById("rec-worklist-summary");
+    if (!rows || rows.length === 0) {
+      root.innerHTML = `<div class="muted" style="font-size:11px">
+        no scored names in the latest Festina run (or no run yet).</div>`;
+      if (sum) sum.textContent = "empty";
+      return;
+    }
+    if (sum) {
+      sum.textContent = `${rows.length} scored · ${header.n_actionable ?? 0} actionable`;
+    }
+    W.DenseTable.render(root, {
+      pageSize: 50,
+      search: true,
+      columns: [
+        { key: "action", label: "Action",
+          render: r => `<span class="badge ${actionClass(r.action)}">${App.escapeHtml(String(r.action || "HOLD"))}</span>` },
+        { key: "ticker", label: "Ticker",
+          render: r => `<strong>${App.escapeHtml(String(r.ticker))}</strong>` },
+        { key: "composite", label: "Conviction",
+          sortKey: r => r.composite || 0,
+          render: r => convictionBar(r.composite) },
+        { key: "acceleration", label: "Trend", num: true,
+          sortKey: r => r.acceleration || 0,
+          render: r => `<span class="${trendClass(r.acceleration)}">${trendArrow(r.acceleration)}</span>` },
+        { key: "side", label: "Side",
+          render: r => r.side ? `<span class="badge">${App.escapeHtml(String(r.side))}</span>` : "—" },
+        { key: "limit_market_cents", label: "Limit (mkt)", num: true,
+          sortKey: r => r.limit_market_cents || 0,
+          render: r => fmtCentsPlain(r.limit_market_cents) },
+        { key: "limit_discounted_cents", label: "Limit (−x%)", num: true,
+          sortKey: r => r.limit_discounted_cents || 0,
+          render: r => fmtCentsPlain(r.limit_discounted_cents) },
+        { key: "shares", label: "Shares", num: true,
+          sortKey: r => r.shares || 0,
+          render: r => r.shares == null ? "—" : Number(r.shares).toFixed(4) },
+        { key: "notional_cents", label: "Notional", num: true,
+          sortKey: r => Math.abs(r.notional_cents || 0),
+          render: r => r.notional_cents == null ? "—" : fmtCents(Math.abs(r.notional_cents)) },
+        { key: "target_weight", label: "Target %", num: true,
+          sortKey: r => r.target_weight || 0,
+          render: r => r.target_weight == null ? "—" : `${(r.target_weight * 100).toFixed(1)}%` },
+        { key: "current_shares", label: "You hold",
+          render: r => holdCell(r) },
+      ],
+      rows,
+    });
+  }
+
+  // Conviction rendered as a 0..1-clamped bar + the numeric value.
+  function convictionBar(c) {
+    const v = c == null ? 0 : c;
+    const pct = Math.max(0, Math.min(1, v)) * 100;
+    const label = App.escapeHtml(String(v.toFixed(3)));
+    const width = App.escapeHtml(String(pct.toFixed(1)));
+    return `<div style="display:flex;align-items:center;gap:6px">
+      <div style="flex:1;height:8px;background:var(--bg-2,#2a2a2a);border-radius:2px;overflow:hidden">
+        <div style="height:100%;width:${width}%;background:var(--accent,#7daea3)"></div>
+      </div>
+      <span style="font-variant-numeric:tabular-nums;min-width:42px">${label}</span>
+    </div>`;
+  }
+
+  function holdCell(r) {
+    const shares = r.current_shares == null ? 0 : r.current_shares;
+    if (!shares) return `<span class="muted">—</span>`;
+    const sharesText = App.escapeHtml(String(shares));
+    const valText = App.escapeHtml(String(fmtCents(r.current_value_cents)));
+    return `${sharesText} <span class="muted">(${valText})</span>`;
+  }
+
+  // ─────────── loader ───────────
+  function currentParams() {
+    const capEl = document.getElementById("rec-capital");
+    const discEl = document.getElementById("rec-discount");
+    let cap = parseFloat(capEl && capEl.value);
+    let disc = parseFloat(discEl && discEl.value);
+    if (!(cap > 0)) cap = 5000;
+    if (!(disc >= 0)) disc = 2.0;
+    if (disc > 50) disc = 50;
+    return { cap, disc };
+  }
+
+  async function loadWorklist() {
+    const status = document.getElementById("rec-status");
+    const { cap, disc } = currentParams();
+    if (status) status.textContent = "loading…";
+    try {
+      const url = `/api/portal/festina/worklist?capital=${encodeURIComponent(cap)}&discount_pct=${encodeURIComponent(disc)}`;
+      const data = await App.fetchJSON(url);
+      const header = data.header || {};
+      renderStrip(header);
+      renderErrors(data.errors || {});
+      renderWorklist(data.rows || [], header);
+      if (status) {
+        const gen = header.generated_at ? `updated ${header.generated_at}` : "";
+        status.textContent = gen;
+      }
+    } catch (err) {
+      const root = document.getElementById("rec-worklist-mount");
+      if (root) root.innerHTML = `<div class="page-error">/api/portal/festina/worklist load failed: ${App.escapeHtml(String(err && err.message || err))}</div>`;
+      if (status) status.textContent = "load failed";
+    }
+  }
+
+  function startPolling() {
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    state.pollTimer = setInterval(() => {
+      if (!document.getElementById("rec-worklist-mount")) {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
+        return;
+      }
+      loadWorklist();
+    }, 60000);
+  }
+
+  function wireControls() {
+    const refresh = document.getElementById("rec-refresh");
+    if (refresh) refresh.addEventListener("click", loadWorklist);
+    for (const id of ["rec-capital", "rec-discount"]) {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener("change", loadWorklist);
+    }
+  }
+
+  App.pages = App.pages || {};
+  App.pages.recommendations = function () {
+    wireControls();
+    loadWorklist();
+    startPolling();
+  };
+})();
+</script>

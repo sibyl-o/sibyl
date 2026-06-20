@@ -25,7 +25,8 @@
   if (!PAGES.length) PAGES.push("live"); // catastrophic-DOM fallback only
   const PAGE_KEYS = { "1": "live", "2": "strategies", "3": "risk", "4": "models", "5": "markets",
                        "6": "audit", "7": "chatops", "8": "architect", "9": "cicd", "0": "settings" };
-  const G_PAGE_KEYS = { "o": "tomorrow", "l": "live", "s": "strategies", "r": "risk", "m": "models",
+  const G_PAGE_KEYS = { "o": "tomorrow", "e": "recommendations", "l": "live", "s": "strategies",
+                         "r": "risk", "m": "models",
                          "k": "markets", "a": "audit", "c": "chatops", "x": "architect",
                          "d": "cicd", "u": "futures", "v": "risk-lens", "w": "positions", ",": "settings",
                          // audit 2026-06-09: nav advertises these chords but they were never mapped
