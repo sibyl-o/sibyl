@@ -61,14 +61,13 @@
       // still works when `label` is undefined.
       th.textContent = col.label != null ? col.label : col.key;
       if (col.num) th.classList.add("num");
-      // A11Y-SORTTH-03: ALL columns in DenseTable are sortable (every th
-      // has a click listener added below).  Make them keyboard-reachable
-      // with tabindex=0 + role=columnheader so Tab stops on each header
-      // and Enter/Space fires the same sort as click.  aria-sort is kept
-      // in sync by renderRows() below.
-      th.setAttribute("role", "columnheader");
-      th.setAttribute("tabindex", "0");
-      th.setAttribute("aria-sort", "none");
+      // A11Y-SORTTH-03 (revised): only columns with a non-empty label are
+      // meaningfully sortable and should be keyboard tab stops.  Cosmetic /
+      // action columns (label: "", e.g. _buttons, _actions, _glyph, _link,
+      // _ci_glyph, _draft) must NOT get tabindex/role/aria-sort — they
+      // would be dead tab stops with no affordance (WCAG 2.1.1 violation).
+      // Heuristic endorsed by reviewer: sortable iff label is non-empty.
+      const isSortable = (col.label || "").trim() !== "";
       // Shared sort action — used by both click and keydown handlers.
       function doSort() {
         if (sortKey === col.key) sortDir = sortDir === 1 ? -1 : 1;
@@ -77,13 +76,21 @@
         renderRows();
       }
       th.addEventListener("click", doSort);
-      // Enter or Space fires sort (WCAG 2.1 Success Criterion 2.1.1).
-      th.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          doSort();
-        }
-      });
+      if (isSortable) {
+        // Keyboard-reachable: tabindex=0 + role=columnheader so Tab stops
+        // on each header and Enter/Space fires the same sort as click.
+        // aria-sort is kept in sync by renderRows() below.
+        th.setAttribute("role", "columnheader");
+        th.setAttribute("tabindex", "0");
+        th.setAttribute("aria-sort", "none");
+        // Enter or Space fires sort (WCAG 2.1 Success Criterion 2.1.1).
+        th.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            doSort();
+          }
+        });
+      }
       headRow.appendChild(th);
     });
 
@@ -121,13 +128,19 @@
 
     function renderRows() {
       // Update sort indicators + aria-sort (A11Y-SORTTH-03).
+      // Only touch aria-sort on sortable (labeled) columns — cosmetic columns
+      // have no aria-sort attribute set and must not have one added here.
       headRow.querySelectorAll("th").forEach((th, i) => {
         th.classList.remove("sort-asc", "sort-desc");
-        if (columns[i].key === sortKey) {
+        const col = columns[i];
+        const colIsSortable = (col.label || "").trim() !== "";
+        if (col.key === sortKey) {
           th.classList.add(sortDir === 1 ? "sort-asc" : "sort-desc");
-          // aria-sort: "ascending" when sortDir=1, "descending" when sortDir=-1.
-          th.setAttribute("aria-sort", sortDir === 1 ? "ascending" : "descending");
-        } else {
+          if (colIsSortable) {
+            // aria-sort: "ascending" when sortDir=1, "descending" when sortDir=-1.
+            th.setAttribute("aria-sort", sortDir === 1 ? "ascending" : "descending");
+          }
+        } else if (colIsSortable) {
           th.setAttribute("aria-sort", "none");
         }
       });

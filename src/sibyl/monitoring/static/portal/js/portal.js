@@ -318,12 +318,15 @@
         // A11Y-SKIPLINK-07: move focus to #page-root after each SPA route
         // change so keyboard users aren't stranded at their last focus
         // position inside the old page.  focus() works because #page-root
-        // carries tabindex="-1" (set in index.html).  Skip if the current
-        // focus is on an interactive element inside page-root (user is
-        // already in the right place, e.g. from Cmd-K jump).
+        // carries tabindex="-1" (set in index.html).  Skip if:
+        //   (a) the current focus is already on an interactive element inside
+        //       page-root (user is in the right place, e.g. from Cmd-K jump), OR
+        //   (b) a sub-locator is present (deep link like "#audit?ticket=1519") —
+        //       scrollToSub() owns the scroll destination; focusing page-root
+        //       here would override the scrollIntoView() call in bootPage().
         const active = document.activeElement;
         const insidePage = root.contains(active) && active !== root;
-        if (!insidePage) {
+        if (!insidePage && !opts.sub) {
           root.focus({ preventScroll: true });
         }
       } catch (err) {
