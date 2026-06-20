@@ -91,6 +91,9 @@
   <!-- fuse.min.js is now lazy-loaded by command_palette.js on the first ⌘K
        open; it is not needed on first paint. CSP 'self' allows the
        dynamically-injected <script src="/static/…"> without a nonce. -->
+  <!-- line-chart.js must precede stat-card.js: stat-card delegates its
+       sparkline to SibylWidgets.Spark which is exported by line-chart.js. -->
+  <script src="/static/js/widgets/line-chart.js"></script>
   <script src="/static/js/widgets/stat-card.js"></script>
   <script src="/static/js/widgets/table.js"></script>
   <script src="/static/js/widgets/embed.js"></script>

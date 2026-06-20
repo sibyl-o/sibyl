@@ -37,24 +37,16 @@
     return String(s).replace(/[^A-Za-z0-9_\- ]/g, "");
   }
 
+  // renderSpark delegates to the shared SibylWidgets.Spark (line-chart.js).
+  // line-chart.js must be loaded before stat-card.js for this to resolve,
+  // but both are in the same <script> block in index.html so order is
+  // deterministic. Fallback: if Spark hasn't loaded yet, skip gracefully.
   function renderSpark(svgEl, data) {
-    if (!data || data.length < 2) return;
-    const w = 100, h = 24;
-    const min = Math.min.apply(null, data);
-    const max = Math.max.apply(null, data);
-    const range = (max - min) || 1;
-    const xs = data.map((_, i) => (i / (data.length - 1)) * w);
-    const ys = data.map(v => h - ((v - min) / range) * (h - 2) - 1);
-    const pts = xs.map((x, i) => `${x.toFixed(1)},${ys[i].toFixed(1)}`).join(" ");
-    const last = data[data.length - 1];
-    const first = data[0];
-    const stroke = last >= first ? "#00d68f" : "#ff3d71";
-    // `pts` and `stroke` are internally computed from the data array;
-    // neither is operator-controlled. Safe to interpolate without escape.
-    svgEl.setAttribute("viewBox", `0 0 ${w} ${h}`);
-    svgEl.innerHTML = `
-      <polyline fill="none" stroke="${stroke}" stroke-width="1.2" points="${pts}" />
-    `;
+    var Spark = window.SibylWidgets && window.SibylWidgets.Spark;
+    if (Spark) {
+      Spark.render(svgEl, { data: data });
+    }
+    // If Spark is unavailable (e.g. standalone stat-card test page), no-op.
   }
 
   function render(root, opts) {
