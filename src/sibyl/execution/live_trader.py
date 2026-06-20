@@ -360,6 +360,11 @@ class LiveTrader:
         # settlement; the pre-scan universe filter consults this set so a
         # settled market can never be re-signaled.
         self._settled_contract_ids: set[str] = set()
+        # futures contracts we've already warned about lacking a settle mark — keeps the
+        # "no mark, position left open" warning to once per contract instead of once per
+        # poll cycle (a stranded futures position is otherwise caught by the dormancy /
+        # reconciliation monitors). Cleared when the position finally closes.
+        self._futures_settle_unmarked: set[str] = set()
         # contract_id -> ISO event date parsed from the domain registry
         # (None = unparseable; kept fail-open). The date encoded in a ticker
         # never changes, so entries are cached for the process lifetime.
@@ -2931,10 +2936,49 @@ class LiveTrader:
             return
 
         for contract_id, favorable in settlements:
+            # Futures settle to a PRICE, not a binary 0/100¢ payout. record_settlement
+            # deliberately rejects BUY/SELL, so the binary settle path below would leave
+            # the tracker position open (drift at expiry) while the client drops it at a
+            # 0 payout — they desync. Close the futures position at its final settle mark
+            # (the price feed set it to the expiry settle) so realized P&L is
+            # (settle - entry)*qty long / (entry - settle)*qty short, on BOTH ledgers.
+            if (
+                hasattr(self._client, "is_real_dollar")
+                and hasattr(self._client, "current_mark_cents")
+                and self._client.is_real_dollar(contract_id)
+            ):
+                mark = self._client.current_mark_cents(contract_id)
+                if mark is None:
+                    # No settle mark yet — leave the position open and retry next cycle.
+                    # Do NOT mark it settled (that would suppress re-trading a still-open
+                    # position); just skip the binary settle path, which rejects it anyway.
+                    # Warn once per contract, not once per poll cycle.
+                    if contract_id not in self._futures_settle_unmarked:
+                        self._futures_settle_unmarked.add(contract_id)
+                        logger.warning(
+                            "futures settle: no mark for %s — position left open", contract_id
+                        )
+                    continue
+                self._futures_settle_unmarked.discard(contract_id)
+                self._pnl_tracker.close_position_at(contract_id, mark)
+                if hasattr(self._client, "close_position_at"):
+                    try:
+                        self._client.close_position_at(contract_id, mark)
+                    except Exception:
+                        logger.warning(
+                            "paper close_position_at failed for %s",
+                            contract_id,
+                            exc_info=True,
+                        )
+                self._settled_contract_ids.add(contract_id)
+                if contract_id in self._config.contract_ids:
+                    self._config.contract_ids.remove(contract_id)
+                continue
+
             pnl = self._pnl_tracker.settle_contract(contract_id, favorable)
             # AU-FOLLOWUP-4 (audit 2026-05-21): mirror the close on the
             # paper market client. Without this, PnLTracker drops the
-            # position from its dict but the paper client's
+            # position from its dict but the paper market client's
             # `self._positions` still carries quantity > 0, so the next
             # reconciliation flags it as a phantom on the broker side
             # (`local=none exchange='YES N'`). Real exchanges don't
