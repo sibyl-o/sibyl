@@ -60,3 +60,27 @@ rstrat_write_returns <- function(out_path, dates, returns) {
   }
   invisible(length(returns))
 }
+
+# Equal-weight daily market index across the universe: a data.frame(date, ret,
+# price) where price is the cumulative (1+ret) level (starts at 1). PIT — only
+# data on/before as_of. NULL if fewer than `min_names` names are available.
+# Shared by the single-series timing strategies (EVT / Kalman / GARCH).
+rstrat_market_index <- function(data_dir, as_of = NULL, min_names = 20) {
+  tickers <- rstrat_universe(data_dir)
+  rets <- list()
+  for (t in tickers) {
+    px <- rstrat_load_prices(data_dir, t, as_of)
+    if (is.null(px) || nrow(px) < 2) next
+    rets[[t]] <- data.frame(date = px$date[-1], ret = diff(px$close) / head(px$close, -1))
+  }
+  if (length(rets) < min_names) return(NULL)
+  all_dates <- sort(unique(do.call(c, lapply(rets, function(d) d$date))))
+  mat <- matrix(NA_real_, length(all_dates), length(rets),
+                dimnames = list(as.character(all_dates), names(rets)))
+  for (t in names(rets)) {
+    mat[match(as.character(rets[[t]]$date), rownames(mat)), t] <- rets[[t]]$ret
+  }
+  idx <- rowMeans(mat, na.rm = TRUE)
+  idx[!is.finite(idx)] <- 0
+  data.frame(date = all_dates, ret = idx, price = cumprod(1 + idx))
+}

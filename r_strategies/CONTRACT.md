@@ -49,14 +49,17 @@ result (the harness skips the round); it is **not** a failure.
 | Script | Edge | Specialist package | Status |
 |--------|------|--------------------|--------|
 | `reference_xsec_reversal.R` | short-horizon cross-sectional reversal | none (base R) | shipped |
-| `cointegration_basket.R` | Johansen cointegrating-basket mean-reversion | `urca` | follow-on PR |
-| `evt_tail_managed.R` | EVT (GPD/POT) tail-managed trend | `extRemes` | follow-on PR |
-| `kalman_trend.R` | state-space local-linear-trend following | `KFAS` | follow-on PR |
-| `garch_vol_target.R` | GARCH vol-targeted time-series momentum | `rugarch` | follow-on PR |
+| `cointegration_basket.R` | Johansen cointegrating-basket mean-reversion | `urca` | shipped |
+| `kalman_trend.R` | state-space local-linear-trend following | `KFAS` | shipped |
+| `evt_tail_managed.R` | EVT (GPD/POT) tail-managed trend | `extRemes` | shipped |
+| `garch_vol_target.R` | GARCH vol-targeted time-series momentum | `rugarch` | shipped |
+| `var_leadlag.R` | VAR cross-asset lead-lag forecast | `vars` | shipped |
 
-The reference strategy (base R only) ships with the harness so the contract is
-proven end-to-end without any specialist package; the package-backed strategies
-land in follow-on PRs as each is validated against the local price cache.
+All six are validated against the local price cache and scored into the `rstrat`
+`StrategyTournament` by `scripts/run_r_strategies.py` (weekly via
+`sibyl-r-strategies.timer`). In-sample harness-scored PSR at 2026-06-01:
+reversal 0.99, Kalman 0.92, cointegration 0.81, EVT 0.62, GARCH 0.35, VAR 0.39 —
+the flywheel ranks them; only sustained leaders become shadow-soak eligible.
 
 Specialist packages must be installed on the host (see
 `scripts/install_r_worker_deps.sh`). When one is missing the harness reports a
