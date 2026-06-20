@@ -21,7 +21,6 @@ from typing import Any
 
 import pytest
 
-
 # ---------------------------------------------------------------------------
 # Route-walk helper (FastAPI >=0.137 wraps included routers in _IncludedRouter)
 # ---------------------------------------------------------------------------
@@ -53,6 +52,7 @@ def _iter_api_routes(app):
 
     _rec(app.routes)
     return found
+
 
 # ---------------------------------------------------------------------------
 # Shared fixtures
