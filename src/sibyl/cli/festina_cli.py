@@ -19,10 +19,14 @@ import logging
 import os
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import typer
 from rich.console import Console
 from rich.table import Table
+
+if TYPE_CHECKING:
+    from sibyl.backtesting.festina_gamma_backtest import GammaBacktestSummary
 
 from sibyl.domains.equities.festina import (
     AccumulationSource,
@@ -439,6 +443,166 @@ def backtest_composite(
 # `sibyl festina mature` (sibyl-festina-mature.timer, daily) and
 # the `/api/portal/festina/shadow-pnl` endpoint already reads
 # `festina_shadow_equity` once that flow populates it.
+
+
+def _parse_gammas(raw: str) -> list[float]:
+    """Parse a comma-separated γ list to floats. Exits 2 on a bad token."""
+    out: list[float] = []
+    for tok in raw.split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        try:
+            g = float(tok)
+        except ValueError as exc:
+            console.print(f"[red]--gammas has a non-numeric token: {tok!r}[/]")
+            raise typer.Exit(code=2) from exc
+        if g < 0:
+            console.print(f"[red]--gammas must be >= 0, got {g}[/]")
+            raise typer.Exit(code=2)
+        out.append(g)
+    if not out:
+        console.print("[red]--gammas parsed to an empty list[/]")
+        raise typer.Exit(code=2)
+    return out
+
+
+@festina_app.command("backtest-gamma")
+def backtest_gamma(
+    days: int = typer.Option(180, "--days", help="Window: how far back to read festina_runs."),
+    gammas: str = typer.Option(
+        "0,10,50,100",
+        "--gammas",
+        help="Comma-separated proportional_sizing_gamma grid to sweep (must include 0).",
+    ),
+    horizon_days: int = typer.Option(90, "--horizon-days", help="Forward-return horizon in days."),
+    data_dir: str = typer.Option("data/equities", "--data", help="EquityDataStore base directory."),
+    benchmark: str = typer.Option("SPY", "--benchmark", help="Excess-return reference ticker."),
+    max_slippage_days: int = typer.Option(
+        5, "--max-slippage-days", help="Trading-day snap tolerance for forward-return lookup."
+    ),
+    max_position: float = typer.Option(
+        0.15, "--max-position", help="Per-name cap (production value)."
+    ),
+    max_positions: int = typer.Option(
+        10, "--max-positions", help="Cardinality cap (production value)."
+    ),
+    min_conviction: float = typer.Option(
+        0.3, "--min-conviction", help="Conviction gate (production value)."
+    ),
+    gross_exposure: float = typer.Option(
+        1.0, "--gross-exposure", help="Sum of target weights (production value)."
+    ),
+) -> None:
+    """γ-comparison backtest for the conviction allocator (Lever 3).
+
+    Replays historical festina_runs through ConvictionAllocator at γ=0
+    (today's equal-weight-at-cap) vs γ>0 (conviction-proportional sizing) and
+    compares the realized forward portfolio excess return. Produces the evidence
+    to decide a production γ flip without a calendar-time soak — the allocator
+    knobs default to PRODUCTION values so the comparison is realistic.
+    """
+    from datetime import timedelta
+
+    from sibyl.backtesting.festina_gamma_backtest import gamma_backtest
+    from sibyl.domains.equities.data.store import EquityDataStore
+    from sibyl.trading.festina.allocator import AllocatorConfig
+    from sibyl.trading.festina.repo import FestinaRunRepository
+
+    gamma_grid = _parse_gammas(gammas)
+    end_dt = datetime.now(UTC)
+    start_dt = end_dt - timedelta(days=days)
+
+    console.print(
+        f"[bold]Festina γ-comparison backtest[/] — {start_dt.date()} .. {end_dt.date()}  "
+        f"(horizon={horizon_days}d, benchmark={benchmark}, γ={gamma_grid})"
+    )
+
+    try:
+        runs = FestinaRunRepository().iter_runs_in_window(start_dt, end_dt)
+    except Exception as exc:  # noqa: BLE001 — CLI boundary
+        console.print(f"[red]festina_runs query failed:[/] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if not runs:
+        console.print("[yellow]No festina_runs rows in window — nothing to replay[/]")
+        return
+
+    base_config = AllocatorConfig(
+        max_position=max_position,
+        max_positions=max_positions if max_positions > 0 else None,
+        min_conviction=min_conviction,
+        gross_exposure=gross_exposure,
+    )
+    store = EquityDataStore(data_dir=data_dir)
+
+    summary = gamma_backtest(
+        runs,
+        store,
+        gammas=gamma_grid,
+        base_config=base_config,
+        benchmark=benchmark,
+        horizon_days=horizon_days,
+        max_slippage_days=max_slippage_days,
+    )
+
+    table = Table(title="γ sweep — realized forward portfolio excess return")
+    table.add_column("γ", justify="right")
+    table.add_column("runs", justify="right")
+    table.add_column("mean excess ret", justify="right")
+    table.add_column("lift vs γ0", justify="right")
+    table.add_column("weight-std", justify="right")
+    table.add_column("HHI", justify="right")
+    table.add_column("n_held", justify="right")
+    table.add_column("hit-rate", justify="right")
+    for r in summary.results:
+        mean = "—" if r.mean_excess_return is None else f"{r.mean_excess_return:+.4f}"
+        lift = "—" if r.lift_vs_zero is None else f"{r.lift_vs_zero:+.4f}"
+        wstd = "—" if r.mean_weight_std is None else f"{r.mean_weight_std:.4f}"
+        hhi = "—" if r.mean_hhi is None else f"{r.mean_hhi:.3f}"
+        nheld = "—" if r.mean_n_held is None else f"{r.mean_n_held:.1f}"
+        hit = "—" if r.hit_rate_vs_zero is None else f"{r.hit_rate_vs_zero:.2f}"
+        table.add_row(f"{r.gamma:g}", str(r.n_runs), mean, lift, wstd, hhi, nheld, hit)
+    console.print(table)
+
+    _print_gamma_verdict(summary)
+
+
+def _print_gamma_verdict(summary: GammaBacktestSummary) -> None:
+    """Print the FLIP/keep verdict for a γ sweep.
+
+    A γ is a FLIP candidate when it has the highest mean excess return AND beats
+    γ=0 on BOTH the realized mean (lift>0) and the paired per-run hit-rate (>0.5).
+    """
+    scored = [r for r in summary.results if r.mean_excess_return is not None]
+    if not scored:
+        console.print("[yellow]No γ produced a scored run — no verdict (insufficient data)[/]")
+        return
+    best = max(scored, key=lambda r: r.mean_excess_return)  # type: ignore[arg-type, return-value]
+    if best.gamma == 0.0:
+        console.print(
+            "[bold]Verdict[/] no γ beats equal-weight — keep γ=0 "
+            f"(best mean excess {best.mean_excess_return:+.4f} at γ=0)"
+        )
+        return
+    beats = (
+        best.lift_vs_zero is not None
+        and best.lift_vs_zero > 0
+        and best.hit_rate_vs_zero is not None
+        and best.hit_rate_vs_zero > 0.5
+    )
+    if beats:
+        console.print(
+            f"[bold green]Verdict[/] FLIP candidate: γ={best.gamma:g} "
+            f"(mean excess {best.mean_excess_return:+.4f}, "
+            f"lift {best.lift_vs_zero:+.4f}, hit-rate {best.hit_rate_vs_zero:.2f})"
+        )
+    else:
+        console.print(
+            f"[bold]Verdict[/] no γ beats equal-weight — keep γ=0 "
+            f"(best γ={best.gamma:g} mean excess {best.mean_excess_return:+.4f} "
+            "but lift≤0 or hit-rate≤0.5)"
+        )
 
 
 def _warn_cov_unavailable() -> None:
