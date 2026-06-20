@@ -169,6 +169,12 @@
     } catch (err) {
       console.warn("cicd payload:", err);
     }
+    // The fetch above is async; the operator may have navigated away while
+    // it was in flight. The per-tick `stillMounted` guard only checks BEFORE
+    // the await, so re-check the panel's primary mount here before any
+    // renderer touches a now-null element (was: `TypeError: Cannot set
+    // properties of null (setting 'innerHTML')` from bootStrip on nav-away).
+    if (!document.getElementById("cicd-strip")) return;
     bootStrip(payload);
     bootRunnerGrid(payload);
     bootSparklines(payload);
