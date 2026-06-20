@@ -31,7 +31,7 @@
   font-size: 9.5px;
   text-transform: uppercase;
   letter-spacing: 0.08em;
-  color: #555562;
+  color: #8b8b98; /* TYPO-INVISIBLE-04: was #555562 (2.5:1) → #8b8b98 (~5.5:1) */
 }
 
 .recap-bar .recap-verb {

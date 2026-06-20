@@ -40,7 +40,7 @@
   --border: #2a2a35;
   --border-hi: #3a3a48;
   --text: #d0d0d8;
-  --muted: #707080;
+  --muted: #9a9aa8;
   --green: #00d68f;
   --red: #ff3d71;
   --amber: #ffaa00;
@@ -254,6 +254,32 @@ code, pre {
 .info { color: var(--blue); }
 .muted { color: var(--muted); }
 
+/* Status badges — chip when combined with .badge; color-only when bare.
+ * Usage: <span class="badge bad">STALE</span>  → red chip
+ *        <span class="badge good">OK</span>     → green chip
+ *        <span class="badge warn">…</span>      → amber chip (via .warn color helper)
+ *        <span class="bad">12%</span>           → red text, no chip
+ *        <span class="good">+3</span>           → green text, no chip
+ */
+.badge {
+  display: inline-block;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  border-radius: 8px;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  background: rgba(112, 112, 128, 0.15);
+  color: var(--muted);
+}
+.badge.bad  { background: rgba(255, 61, 113, 0.15); color: var(--red); }
+.badge.good { background: rgba(0, 214, 143, 0.15); color: var(--green); }
+.badge.warn { background: rgba(255, 170, 0, 0.15); color: var(--amber); }
+.badge.pos  { background: rgba(0, 214, 143, 0.15); color: var(--green); }
+.badge.neg  { background: rgba(255, 61, 113, 0.15); color: var(--red); }
+/* Bare color-only helpers — no chip background */
+.bad  { color: var(--red); }
+.good { color: var(--green); }
+
 .pulse-update {
   animation: pulse-update 0.4s ease-out;
 }
@@ -325,6 +351,17 @@ table.dense .truncate {
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: var(--pad);
   margin-bottom: var(--pad);
+}
+/* HERO-02: entry-page hero numbers (raw .stat-value outside .topbar) */
+.stat-strip .stat-value {
+  font-size: 20px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+}
+.stat-strip .stat-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  color: var(--muted);
 }
 
 .grid {
