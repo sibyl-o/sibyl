@@ -7,7 +7,7 @@
 /* PnL tiers ─────────────────────────────────────────────────────── */
 .pnl-strong-positive { color: #00d68f; font-weight: 600; }
 .pnl-positive        { color: #2dd4a4; }
-.pnl-flat            { color: #707080; }
+.pnl-flat            { color: #9a9aa8; }
 .pnl-negative        { color: #ff8d75; }
 .pnl-strong-negative { color: #ff3d71; font-weight: 600; }
 
@@ -38,4 +38,4 @@
 /* Confidence tiers (e.g., model probability) ────────────────────── */
 .confidence--high    { color: #00d68f; font-weight: 600; }
 .confidence--medium  { color: #d0d0d8; }
-.confidence--low     { color: #707080; }
+.confidence--low     { color: #9a9aa8; }
