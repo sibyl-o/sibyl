@@ -2038,9 +2038,10 @@ async def _run_opportunities_refresh_loop(
 #   and therefore captures cross-process changes naturally, with a single
 #   fixed latency budget (≤7s vs ≤5s poll-per-tab today).
 #
-# Throughput: one compute cycle fanned to all connected tabs via
-# LiveEventBus.publish(), instead of N concurrent fetchJSON() calls from N
-# open tabs.  Idle (no state change) ⇒ no WebSocket traffic at all.
+# Throughput: one compute cycle (run in asyncio.to_thread so blocking file
+# I/O and DB queries don't stall the event loop) fanned to all connected
+# tabs via LiveEventBus.publish(), instead of N concurrent fetchJSON() calls
+# from N open tabs.  Idle (no state change) ⇒ no WebSocket traffic at all.
 #
 # PgEventBus bridges (chat_actions, dispatch_tasks, settlement) remain and
 # can be extended for sub-7s producers; topbar is intentionally not one
@@ -2049,12 +2050,15 @@ async def _run_opportunities_refresh_loop(
 
 
 def _compute_topbar_snapshot(reader: Any) -> dict[str, Any] | None:
-    """Compute a cheap topbar snapshot from cached/file state.
+    """Compute a topbar snapshot from cached/file state.
 
-    Reuses ``_NAV_CACHE`` (10s TTL) and the worklist risk-state path so
-    the timer doesn't add new DB round-trips beyond what existing polls
-    already pay. Returns ``None`` on total failure so the loop can skip
-    that iteration rather than publishing stale zeros.
+    Called via ``asyncio.to_thread()`` from ``_run_topbar_push_loop`` so
+    that its blocking I/O (file read for halt count; psycopg2 DB query on
+    NAV cache-miss) never stalls the event loop.  On a 7s push interval the
+    ``_NAV_CACHE`` (10s TTL) is cold for ~50s of every 60s, so the DB-query
+    cache-miss branch fires on the majority of iterations.  Running it in a
+    thread keeps ``/ws/live`` responsive.  Returns ``None`` on total failure
+    so the loop skips that iteration rather than publishing stale zeros.
 
     Fields:
       total_nav_cents  — integer, whole-book NAV in cents.
@@ -2157,7 +2161,15 @@ async def _run_topbar_push_loop(
     last_snap: dict[str, Any] | None = None
     while True:
         try:
-            snap = _compute_topbar_snapshot(reader)
+            # Offload to a thread: _compute_topbar_snapshot does blocking
+            # file I/O (risk-state) and, on NAV cache-miss (~50s of every
+            # 60s with a 7s interval / 10s TTL), a synchronous psycopg2
+            # query.  Running inline would stall /ws/live on every iteration
+            # — the same ENDPOINT-01 problem W3-T2 fixed on the HTTP path.
+            # One global compute fanned to all tabs is still far cheaper than
+            # the old N-tabs × 5s polls, but it IS a real ~7s blocking call
+            # that belongs off the event loop.
+            snap = await asyncio.to_thread(_compute_topbar_snapshot, reader)
             if snap is not None and snap != last_snap:
                 await get_bus_fn().publish({"event": "topbar", **snap})
                 last_snap = snap

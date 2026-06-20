@@ -4,13 +4,16 @@ Tests cover:
   - _compute_topbar_snapshot: returns the expected fields from mocked state.
   - Snapshot change-detection: publishes only when something changed.
   - _run_topbar_push_loop: starts/stops cleanly; survives iteration errors.
+  - Off-loop dispatch: _run_topbar_push_loop dispatches compute via
+    asyncio.to_thread (review finding W3-T3 fix), not inline on the event
+    loop, so blocking file I/O and psycopg2 queries don't stall /ws/live.
 """
 
 from __future__ import annotations
 
 import asyncio
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -379,3 +382,61 @@ class TestTopbarPushLoop:
             pr._WORKLIST_CACHE = orig_wl
 
         assert task.cancelled()
+
+
+# ---------------------------------------------------------------------------
+# Off-loop dispatch test (review finding W3-T3)
+# ---------------------------------------------------------------------------
+
+
+class TestTopbarPushOffLoop:
+    """Assert that _run_topbar_push_loop dispatches the blocking compute
+    through asyncio.to_thread, not inline on the event loop.
+
+    Strategy: patch asyncio.to_thread in the ops_dashboard module namespace
+    with an AsyncMock that returns a fixed snapshot dict.  Run one loop
+    iteration and assert to_thread was called with _compute_topbar_snapshot
+    as its first positional argument.  This is the most direct assertion of
+    the fix — it is NOT brittle on the snapshot value, only on the dispatch
+    path, which is the property we care about.
+    """
+
+    @pytest.mark.asyncio
+    async def test_compute_dispatched_via_to_thread(self) -> None:
+        """One loop iteration must dispatch compute through asyncio.to_thread."""
+        import sibyl.monitoring.ops_dashboard as dash
+
+        bus = _FakeBus()
+        reader = _FakeReader()
+
+        fixed_snap = {
+            "total_nav_cents": 12345,
+            "day_pnl_cents": 0,
+            "halt_count": 0,
+            "worklist_sig": "0:",
+        }
+
+        # Replace asyncio.to_thread in the ops_dashboard module so we can
+        # intercept the call without replacing the real asyncio.to_thread
+        # globally (which would break other concurrent asyncio usage).
+        mock_to_thread = AsyncMock(return_value=fixed_snap)
+        with patch.object(dash.asyncio, "to_thread", mock_to_thread):
+            task = asyncio.create_task(
+                _run_topbar_push_loop(lambda: bus, reader, interval_s=30.0, initial_delay_s=0.0)
+            )
+            # Wait until the bus receives the publish from our fixed snap
+            ok = await _wait_for(lambda: len(bus.published) >= 1, timeout=2.0)
+            await _cancel(task)
+
+        assert ok, "loop never published — to_thread mock may not have been called"
+        # Assert to_thread was called with _compute_topbar_snapshot as the func arg
+        assert mock_to_thread.called, "asyncio.to_thread was never awaited"
+        call_args = mock_to_thread.call_args
+        assert call_args is not None
+        func_arg = call_args.args[0] if call_args.args else call_args[0][0]
+        assert func_arg is dash._compute_topbar_snapshot, (
+            f"Expected to_thread(dash._compute_topbar_snapshot, ...) but got "
+            f"to_thread({func_arg!r}, ...)"
+        )
+        # Sanity: the published event contains the fixed snap fields
+        assert bus.published[0]["total_nav_cents"] == 12345
