@@ -556,7 +556,7 @@
         const [navData, worklist, haltsData] = await Promise.all([
           this.fetchJSON("/api/portal/portfolio/nav?curve=false").catch(() => null),
           this.fetchJSON("/api/portal/worklist").catch(() => ({ items: [] })),
-          this.fetchJSON("/api/portal/halts/active").catch(() => ({ halts: [] })),
+          this.fetchJSON("/api/portal/halts/active").catch(() => null),
         ]);
         let nav = 0;
         let dayPnl = 0;
@@ -603,10 +603,15 @@
 
         // HALT cell (GLANCE-01) — dedicated kill-switch status.
         // Red+solid chip when any halt is active; muted+icon-only at 0.
+        // null = fetch failed (unknown state); [] = confirmed empty; [..] = halted.
         // Poll is the authoritative driver; WS event is an invalidation hint only.
-        this.renderTopbarHalt((haltsData && haltsData.halts) || []);
+        const halts = (haltsData && Array.isArray(haltsData.halts)) ? haltsData.halts : null;
+        this.renderTopbarHalt(halts);
       } catch (err) {
-        // Fail soft — topbar shouldn't error-page the whole shell
+        // Fail soft — topbar shouldn't error-page the whole shell.
+        // Defensively mark the halt cell unknown so a sync throw before the
+        // halt render doesn't leave a misleading "no halts" state.
+        try { this.renderTopbarHalt(null); } catch (_) {}
         console.debug("topbar refresh failed:", err);
       } finally {
         try {
@@ -661,10 +666,12 @@
 
     /* ─────── Topbar HALT cell renderer (GLANCE-01) ─────────────────────────
      * Drives #topbar-halt-cell from the /api/portal/halts/active response.
-     * halts: array of halt objects (same shape as live.html bootSystemHealth).
+     * halts: array of halt objects | null (fetch failed / unknown state).
      *
-     * When count > 0: adds .halted class → solid red chip, shows "⏹ N".
-     * When 0: removes .halted → muted text "—".
+     * Three states:
+     *   null          → amber "⚠ ?" — halt status unavailable (NOT "no halts").
+     *   []  (length 0)→ muted "—"  — confirmed no active halts.
+     *   [..] (count>0)→ red ".halted" chip "⏹ N" — halts are active.
      *
      * The cell always links to #risk (where halt details live). The link href
      * is static in index.html so it works even before the first poll resolves.
@@ -673,17 +680,31 @@
       const cell = document.getElementById("topbar-halt-cell");
       const link = document.getElementById("topbar-halt");
       if (!cell || !link) return;
-      const count = Array.isArray(halts) ? halts.length : 0;
-      const halted = count > 0;
-      cell.classList.toggle("halted", halted);
-      if (halted) {
-        const label = `⏹ ${count}`;
+
+      if (halts === null) {
+        // Unknown: fetch failed — show amber warning, NOT the reassuring "—".
+        cell.classList.remove("halted");
+        cell.classList.add("warn");
+        const label = "⚠ ?";
         if (this.flashIfChanged) this.flashIfChanged(link, label);
         link.textContent = label;
-        cell.title = `${count} active halt${count === 1 ? "" : "s"} — click to review`;
+        cell.title = "Halt status unavailable — check connection";
       } else {
-        link.textContent = "—";
-        cell.title = "No active halts";
+        cell.classList.remove("warn");
+        const count = halts.length;
+        const halted = count > 0;
+        cell.classList.toggle("halted", halted);
+        if (halted) {
+          const label = `⏹ ${count}`;
+          if (this.flashIfChanged) this.flashIfChanged(link, label);
+          link.textContent = label;
+          cell.title = `${count} active halt${count === 1 ? "" : "s"} — click to review`;
+        } else {
+          const label = "—";
+          if (this.flashIfChanged) this.flashIfChanged(link, label);
+          link.textContent = label;
+          cell.title = "No active halts";
+        }
       }
     },
 
