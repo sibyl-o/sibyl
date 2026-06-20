@@ -449,12 +449,18 @@ def score_equities_v7_impl(
     data_dir: str,
     min_price_history: int,
 ) -> None:
-    """Score a universe with Equities v7, write {ticker: raw_score} JSON.
+    """Score a universe with Equities v7, write the predictions artifact JSON.
 
     This is the scoring job that produces the predictions artifact the
     Festina EquitiesV7Source adapter consumes (ADR-002 Milestone 2).
     Reads point-in-time data from parquet (EquityDataStore) so no live
     API keys are required at inference time.
+
+    The artifact also carries an optional per-name ``uncertainty`` map (EWMA
+    annualized realized vol, from the same PIT close panel) for the Festina
+    conviction-shrink lever. It is inert until the allocator's
+    ``uncertainty_penalty_lambda`` > 0 (default 0), so emitting it does not
+    change allocations or the composite-IC backtest.
     """
     import json
     from datetime import UTC, datetime
@@ -465,6 +471,7 @@ def score_equities_v7_impl(
 
     from sibyl.domains.equities.data.store import EquityDataStore
     from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
+    from sibyl.domains.equities.festina.uncertainty import ewma_annualized_vol
     from sibyl.domains.equities.model import EquitiesPredictionModel
 
     universe_path = Path(universe_file)
@@ -521,6 +528,11 @@ def score_equities_v7_impl(
     )
 
     scores: dict[str, float] = {}
+    # Per-name prediction-uncertainty widths (EWMA annualized realized vol) for
+    # the already-plumbed-but-never-fed Festina `uncertainty` column. Computed
+    # from the same PIT close panel loaded for features, so no extra I/O. Inert
+    # until the allocator's `uncertainty_penalty_lambda` > 0 (default 0).
+    uncertainty: dict[str, float] = {}
     thin_history: list[str] = []
     feature_errors: list[str] = []
     predict_errors: list[str] = []
@@ -542,6 +554,12 @@ def score_equities_v7_impl(
             if prices.empty or len(prices) < min_price_history:
                 thin_history.append(ticker)
                 continue
+
+            # Prediction-uncertainty width from the same PIT close panel. None
+            # (thin/degenerate history) ⇒ omit ⇒ reader defaults it to 0.0.
+            width = ewma_annualized_vol(prices, _score_as_of)
+            if width is not None:
+                uncertainty[ticker] = width
 
             fundamentals = store.load_fundamentals(ticker)
             fund_dict: dict[str, Any] | None = None
@@ -612,12 +630,18 @@ def score_equities_v7_impl(
         raise typer.Exit(code=1)
 
     as_of = _score_as_of
-    artifact = {
+    artifact: dict[str, Any] = {
         "as_of": as_of.isoformat(),
         "source": "equities_v7",
         "model_version": Path(model_dir).name,
         "scores": scores,
     }
+    # Emit uncertainty only for tickers that actually scored (a name can pass
+    # the thin-history gate yet fail feature extraction / predict). Absent the
+    # whole map, the reader's behaviour is byte-identical to a scores-only run.
+    scored_uncertainty = {t: w for t, w in uncertainty.items() if t in scores}
+    if scored_uncertainty:
+        artifact["uncertainty"] = scored_uncertainty
     out_path = Path(out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(artifact, indent=2))
