@@ -610,17 +610,40 @@ def _warn_cov_unavailable() -> None:
     console.print("[yellow]--covariance-lambda>0 but Σ unavailable — sizing correlation-blind[/]")
 
 
+def _tail_inflation_kappa() -> float:
+    """Tail-inflation κ from ``SIBYL_FESTINA_TAIL_KAPPA`` (default 0.0 = off).
+
+    Dark by default (the established Festina dark-lever pattern, cf.
+    ``SIBYL_FESTINA_ES_BATES_ENABLED``): with κ>0 the covariance off-diagonals
+    are pulled toward co-movement by each pair's upper-tail dependence, so the
+    operator can A/B it through the festina-backtest harness without a config or
+    CLI-signature change. A malformed/negative value fails safe to 0.0.
+    """
+    import os
+
+    try:
+        kappa = float(os.environ.get("SIBYL_FESTINA_TAIL_KAPPA", "0"))
+    except ValueError:
+        return 0.0
+    return kappa if kappa > 0.0 else 0.0
+
+
 def _build_cov_from_store(tickers: list[str]) -> dict[str, dict[str, float]] | None:
     """Build a Ledoit-Wolf Σ for ``tickers`` from the CACHED price store.
 
     Reads `EquityDataStore` parquet (no live API), so it never rate-limits the shared
     brokerage account — the reason a per-name live fetch was abandoned (Alpaca 429 made
     the penalty silently inert). Fail-safe ``None`` on any cache gap.
+
+    With ``SIBYL_FESTINA_TAIL_KAPPA``>0 the matrix is tail-inflated (dark by
+    default; the inflation itself stays PSD and the allocator re-validates).
     """
     from sibyl.domains.equities.data.store import EquityDataStore
     from sibyl.trading.festina.covariance import build_covariance_from_store
 
-    return build_covariance_from_store(tickers, store=EquityDataStore())
+    return build_covariance_from_store(
+        tickers, store=EquityDataStore(), tail_inflation_kappa=_tail_inflation_kappa()
+    )
 
 
 def _maybe_build_covariance(
