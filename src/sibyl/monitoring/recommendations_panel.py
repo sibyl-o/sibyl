@@ -239,6 +239,36 @@ class WorklistReader:
         )
         return dict(allocator.allocate(scores).weights)
 
+    def _store_close_cents(self, tickers: list[str]) -> dict[str, int]:
+        """Last cached close (in cents) per ticker from ``EquityDataStore``.
+
+        Reads the cached price parquet — NO broker call — so BUY-new recommendations
+        (names not yet held, which therefore have no ledger mark) can still be sized.
+        Fail-soft: a ticker with no parquet / no close is omitted (its order can't be
+        sized; it is still shown ranked by conviction). Never raises.
+        """
+        out: dict[str, int] = {}
+        try:
+            from sibyl.domains.equities.data.store import EquityDataStore
+
+            store = EquityDataStore()
+        except Exception:  # noqa: BLE001 — store unavailable ⇒ no fallback prices
+            return out
+        for ticker in tickers:
+            try:
+                df = store.load_prices(ticker)
+                if df is None or len(df) == 0 or "close" not in df:
+                    continue
+                close = df["close"].dropna()
+                if len(close) == 0:
+                    continue
+                cents = int(round(float(close.iloc[-1]) * 100))
+                if cents > 0:
+                    out[ticker] = cents
+            except Exception:  # noqa: BLE001 — skip a single unreadable ticker
+                continue
+        return out
+
     def read_live_holdings(
         self,
     ) -> tuple[dict[str, int], dict[str, int], dict[str, int], float | None]:
@@ -371,7 +401,19 @@ class WorklistReader:
             if isinstance(last, (int, float)) and not isinstance(last, bool) and last > 0:
                 prices_cents[str(ticker)] = int(last)
                 price_sources[str(ticker)] = "score_fallback"
-        prices_are_reference = bool(marks_cents)
+        # EquityDataStore last-close fallback for the TARGET names still unpriced.
+        # The Festina score blob carries NO prices (verified: 0/302 on gmk), and
+        # ledger marks only cover names already HELD — so without this, every
+        # BUY-new rec (the whole point of the panel) shows conviction but no
+        # suggested limit/size. plan_orders only sizes target ∪ held, so we only
+        # need the allocator's target names (~10): cheap cached-parquet reads,
+        # no broker call. Fail-soft per ticker (unpriceable → no order, still ranked).
+        unpriced_targets = [t for t in target_weights if t not in prices_cents]
+        if unpriced_targets:
+            for ticker, cents in self._store_close_cents(unpriced_targets).items():
+                prices_cents[ticker] = cents
+                price_sources[ticker] = "store_close"
+        prices_are_reference = bool(prices_cents)
 
         # 5. Order plan / diff (best-effort — sizing needs prices + weights).
         verdicts = {r["ticker"]: r["verdict"] for r in shadow_rows if r.get("verdict")}
