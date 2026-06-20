@@ -129,6 +129,9 @@
   }
 
   // ── LineChart ──────────────────────────────────────────────────────────────
+  // Module-level counter so each render() call gets a document-unique clipPath id.
+  var _clipSeq = 0;
+
   /**
    * LineChart.render(mountEl, opts)
    *
@@ -211,9 +214,12 @@
 
     // Background rect (transparent — portal bg is set by parent CSS).
     // Clipping region so series don't bleed into the axis gutters.
+    // Use a per-render unique id so multiple charts on the same page don't share
+    // a clipPath definition (SVG url() resolution is document-scoped).
+    var clipId = "lc-clip-" + (++_clipSeq);
     var defs = svgEl("defs");
     var clip = svgEl("clipPath");
-    clip.setAttribute("id", "lc-clip");
+    clip.setAttribute("id", clipId);
     var clipRect = svgEl("rect");
     attrs(clipRect, { x: padL, y: padT, width: W - padL - padR, height: H - padT - padB });
     clip.appendChild(clipRect);
@@ -275,7 +281,7 @@
     }
 
     // ── Series (area fills first, then lines, then labels) ──────────────────
-    var clipAttr = { "clip-path": "url(#lc-clip)" };
+    var clipRef = "url(#" + clipId + ")";
 
     // Area fills pass first (below the lines).
     series.forEach(function (s) {
@@ -291,7 +297,7 @@
       pathParts.push("L", xOf(pts[0].x).toFixed(1), baseline.toFixed(1));
       pathParts.push("Z");
       var area = svgEl("path");
-      attrs(area, Object.assign({ d: pathParts.join(" "), fill: s.color, "fill-opacity": "0.15", stroke: "none" }, clipAttr));
+      attrs(area, { d: pathParts.join(" "), fill: s.color, "fill-opacity": "0.15", stroke: "none", "clip-path": clipRef });
       svg.appendChild(area);
     });
 
@@ -302,7 +308,7 @@
         .map(function (p) { return xOf(p.x).toFixed(1) + "," + yOf(p.y).toFixed(1); })
         .join(" ");
       var poly = svgEl("polyline");
-      attrs(poly, Object.assign({ points: pointStr, fill: "none", stroke: s.color, "stroke-width": "1.4" }, clipAttr));
+      attrs(poly, { points: pointStr, fill: "none", stroke: s.color, "stroke-width": "1.4", "clip-path": clipRef });
       svg.appendChild(poly);
     });
 
