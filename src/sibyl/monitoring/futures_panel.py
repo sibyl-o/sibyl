@@ -249,11 +249,15 @@ class FuturesPanelReader:
             return {
                 "status": "writer_not_wired",
                 "detail": (
-                    f"{BETA_HEDGE_STATE_FILENAME} not found. "
-                    "EquityIndexBetaHedge computes dollar_beta_cents + "
-                    "target_hedge_quantity per cycle but does not persist them. "
-                    "Add a JSON writer in generate_hedge_signal to populate "
-                    "this widget."
+                    f"{BETA_HEDGE_STATE_FILENAME} not found. The JSON writer "
+                    "already exists (EquityIndexBetaHedge._write_state_snapshot, "
+                    "atomic). The widget is empty because the strategy has no "
+                    "production caller — nothing invokes generate_hedge_signal / "
+                    "hedge_signal_from_book on a cycle — and state_dir defaults to "
+                    "None (deliberate, post-#679: a 'data' default once shipped a "
+                    "fake +$500M dollar-beta to the live dashboard). Populates once "
+                    "a cycle reads the canonical book, runs the analytical hedger, "
+                    "and sets an explicit absolute state_dir."
                 ),
             }
         try:
