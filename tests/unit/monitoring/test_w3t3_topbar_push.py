@@ -19,7 +19,6 @@ from sibyl.monitoring.ops_dashboard import (
     _run_topbar_push_loop,
 )
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -249,9 +248,7 @@ class TestTopbarPushLoop:
         try:
             pr._NAV_CACHE, pr._WORKLIST_CACHE = _make_mocks(10000, 100)
             task = asyncio.create_task(
-                _run_topbar_push_loop(
-                    lambda: bus, reader, interval_s=0.001, initial_delay_s=0.0
-                )
+                _run_topbar_push_loop(lambda: bus, reader, interval_s=0.001, initial_delay_s=0.0)
             )
             ok = await _wait_for(lambda: len(bus.published) >= 1)
         finally:
@@ -277,9 +274,7 @@ class TestTopbarPushLoop:
         try:
             pr._NAV_CACHE, pr._WORKLIST_CACHE = _make_mocks(10000, 100)
             task = asyncio.create_task(
-                _run_topbar_push_loop(
-                    lambda: bus, reader, interval_s=0.002, initial_delay_s=0.0
-                )
+                _run_topbar_push_loop(lambda: bus, reader, interval_s=0.002, initial_delay_s=0.0)
             )
             await _wait_for(lambda: len(bus.published) >= 1)
             await asyncio.sleep(0.02)  # let the loop spin several more times
@@ -312,9 +307,7 @@ class TestTopbarPushLoop:
             pr._WORKLIST_CACHE = mock_wl
 
             task = asyncio.create_task(
-                _run_topbar_push_loop(
-                    lambda: bus, reader, interval_s=0.002, initial_delay_s=0.0
-                )
+                _run_topbar_push_loop(lambda: bus, reader, interval_s=0.002, initial_delay_s=0.0)
             )
             await _wait_for(lambda: len(bus.published) >= 1)
             nav_value[0] = 10001  # mutate NAV
@@ -377,9 +370,7 @@ class TestTopbarPushLoop:
         try:
             pr._NAV_CACHE, pr._WORKLIST_CACHE = _make_mocks(0, 0)
             task = asyncio.create_task(
-                _run_topbar_push_loop(
-                    lambda: bus, reader, interval_s=30.0, initial_delay_s=0.0
-                )
+                _run_topbar_push_loop(lambda: bus, reader, interval_s=30.0, initial_delay_s=0.0)
             )
             await _wait_for(lambda: len(bus.published) >= 1)
             await _cancel(task)
