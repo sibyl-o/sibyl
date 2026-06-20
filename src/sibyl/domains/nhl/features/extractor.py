@@ -24,6 +24,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+from datetime import date, datetime
 from typing import Any
 
 import pandas as pd
@@ -38,8 +39,26 @@ from sibyl.domains.nhl.features.momentum import MomentumFeatureExtractor
 from sibyl.domains.nhl.features.offense import OffenseFeatureExtractor
 from sibyl.domains.nhl.features.series_state import SeriesStateFeatureExtractor
 from sibyl.domains.nhl.features.situational import SituationalFeatureExtractor
+from sibyl.domains.nhl.features.xgoals import XGoalsCalculator
 
 logger = logging.getLogger(__name__)
+
+
+def _coerce_date(value: Any) -> date | None:
+    """Coerce a game-date value (date / datetime / Timestamp / ISO string) to a
+    ``date``, or ``None`` if absent or unparseable."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        ts = pd.to_datetime(value)
+    except (ValueError, TypeError):
+        return None
+    # Build a plain date explicitly so the return type is date, not pandas' Any.
+    return date(ts.year, ts.month, ts.day)
 
 
 class NHLFeatureExtractor:
@@ -67,6 +86,10 @@ class NHLFeatureExtractor:
         self._market = MarketFeatureExtractor()
         self._edge = EdgeFeatureExtractor()
         self._series_state = SeriesStateFeatureExtractor()
+        # Shot-quality / expected-goals proxy. Was implemented + tested but never
+        # wired into the orchestrator (orphaned); consumes the game-level games_df
+        # (home/away shots already present) per team, PIT-filtered to the game date.
+        self._xgoals = XGoalsCalculator()
 
     def extract(
         self,
@@ -184,8 +207,31 @@ class NHLFeatureExtractor:
                 games_df,
             )
         )
+        features.update(self._safe_merge("xgoals", self._xgoals_merge, game, games_df))
 
         return features
+
+    def _xgoals_merge(self, game: dict, games_df: pd.DataFrame | None) -> dict[str, float | None]:
+        """xG / shot-quality features for the home and away teams, prefixed.
+
+        XGoalsCalculator is per-team and PIT-filters on a strict
+        ``game_date < target_date``, so a missing/unparseable game date yields
+        NO xG features (rather than leaking the current game's result).
+        """
+        out: dict[str, float | None] = {}
+        if games_df is None or games_df.empty:
+            return out
+        target_date = _coerce_date(game.get("game_date"))
+        if target_date is None:
+            return out  # no PIT anchor → emit nothing rather than risk leakage
+        for side in ("home", "away"):
+            team = game.get(f"{side}_team")
+            if not team:
+                continue
+            feats = self._xgoals.extract_features(games_df, team, target_date=target_date)
+            for name, value in feats.items():
+                out[f"{side}_{name}"] = value
+        return out
 
     def feature_names(self) -> list[str]:
         """Return sorted canonical list of all feature names."""
@@ -229,6 +275,10 @@ class NHLFeatureExtractor:
                 "prior_game_margin_home",
             }
         )
+        # xG features depend on shot columns that may be absent for older games
+        # and are NaN until a model is retrained to include them — supplementary.
+        for side in ("home", "away"):
+            supplementary.update(f"{side}_{n}" for n in self._xgoals._feature_names())
         return [n for n in self.feature_names() if n not in supplementary]
 
     def _safe_merge(
@@ -262,4 +312,6 @@ class NHLFeatureExtractor:
         all_names.extend(self._market._feature_names())
         all_names.extend(self._edge.feature_names())
         all_names.extend(self._series_state._feature_names())
+        for side in ("home", "away"):
+            all_names.extend(f"{side}_{n}" for n in self._xgoals._feature_names())
         return {n: None for n in all_names}
