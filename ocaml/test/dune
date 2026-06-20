@@ -16,6 +16,7 @@
   test_exchange_intf
   test_deribit_parser
   test_portfolio
+  test_iron_condor
   test_checkpoint
   test_config
   test_delta_hedge
