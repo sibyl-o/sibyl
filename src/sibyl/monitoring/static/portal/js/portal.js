@@ -58,6 +58,18 @@
       this.startCiHealthPoll();
       this.tickClock();
 
+      // Visibility gate: when the tab returns to the foreground, immediately
+      // refresh the topbar and CI dot so the operator sees fresh data.
+      // The interval callbacks themselves also short-circuit when hidden
+      // (see refreshTopbar / _refreshCiHealth) — this catches the gap.
+      // Mirror pattern: latency_audit.js visibilitychange handler (~:152).
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") {
+          this.refreshTopbar();
+          this._refreshCiHealth();
+        }
+      });
+
       // Initial route from hash or default to live
       const initial = this.parseHash(location.hash);
       this.navigate(PAGES.includes(initial.page) ? initial.page : "live",
@@ -102,6 +114,14 @@
 
     async navigate(page, opts) {
       opts = opts || {};
+      // Capture the outgoing page BEFORE we overwrite state so teardown runs
+      // on the page we are leaving, not the one we are navigating to.
+      const prevPage = this.state.page;
+      // Teardown hook: clear per-page timers/listeners registered during init.
+      // Fully optional — pages without a teardown still navigate normally.
+      if (prevPage && prevPage !== page) {
+        try { if (App.pages[prevPage] && typeof App.pages[prevPage].teardown === "function") App.pages[prevPage].teardown(); } catch (e) { console.warn("teardown failed", prevPage, e); }
+      }
       this.state.page = page;
       this.state.sub = opts.sub || null;
       // Update active style
@@ -419,6 +439,8 @@
     _ciState: { last: null, timer: null },
 
     async _refreshCiHealth() {
+      // Skip interval firings when hidden; visibilitychange handler calls us on return.
+      if (document.visibilityState !== "visible") return;
       const dot = document.getElementById("ci-dot");
       const txt = document.getElementById("ci-state");
       if (!dot || !txt) return;
@@ -483,6 +505,16 @@
       this.state.eventListeners[eventType] = list;
     },
 
+    // Mirror of App.on — removes the exact handler reference from the list.
+    // No-op if the handler was never registered or already removed.
+    // Called by per-page teardown() to prevent listener accumulation across visits.
+    off(eventType, handler) {
+      const list = this.state.eventListeners[eventType];
+      if (!list) return;
+      const idx = list.indexOf(handler);
+      if (idx !== -1) list.splice(idx, 1);
+    },
+
     dispatchEvent(evt) {
       const handlers = this.state.eventListeners[evt.event] || [];
       handlers.forEach(h => { try { h(evt); } catch (e) { console.error("handler err:", e); } });
@@ -493,6 +525,10 @@
 
     /* ─────── Top-bar refresh ─────── */
     async refreshTopbar() {
+      // Skip interval firings when the tab is hidden; the visibilitychange
+      // listener in init() will call us immediately when the tab returns.
+      // The initial direct call (init() line above) always runs while visible.
+      if (document.visibilityState !== "visible") return;
       const t0 = (typeof performance !== "undefined" && performance.now)
         ? performance.now() : Date.now();
       try {
