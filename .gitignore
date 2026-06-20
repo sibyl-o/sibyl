@@ -72,6 +72,7 @@ data/deploy/
 data/equities_v8c/
 data/equities_value_*ledger*.json
 data/book_allocation.json
+data/futures_returns.json
 data/dx_paper_*checkpoint.json
 data/research/tournament_state.json
 data/research/tournament_leaderboard.json

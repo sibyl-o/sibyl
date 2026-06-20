@@ -454,9 +454,26 @@ class TestRegimeAdaptiveCovariance:
 # ---- Book-share split (PR-6a / FU2) ----
 
 
+def _disable_futures_efficacy_gate(monkeypatch) -> None:
+    """No-op the Lever 2 efficacy gate so the legacy book-split / bias tests
+    exercise the 70/30 split in isolation (the gate, default-on, would
+    otherwise clamp futures to its 0.0 floor since these tests ship no
+    measured futures returns file). The gate has dedicated coverage in
+    TestFuturesEfficacyGate."""
+    monkeypatch.setattr(
+        PortfolioOrchestrator,
+        "_apply_futures_efficacy_gate",
+        lambda self, weights: None,
+    )
+
+
 class TestBookSplit:
     """allocate_book_split() + save_book_split() — equities + futures
     bankroll split per ADR-003. Independent of the per-domain allocate()."""
+
+    @pytest.fixture(autouse=True)
+    def _no_efficacy_gate(self, monkeypatch):
+        _disable_futures_efficacy_gate(monkeypatch)
 
     def test_default_split_70_30(self) -> None:
         """Default ADR-003 split: equities 0.70 / futures 0.30."""
@@ -579,6 +596,119 @@ class TestBookSplit:
         assert loaded["futures"]["bankroll_cents"] == 300_000
 
 
+# ---- Futures-sleeve efficacy gate (Lever 2) ----
+
+
+class TestFuturesEfficacyGate:
+    """allocate_book_split() clamps the futures share to its floor (0.0)
+    until the sleeve's measured returns clear a real PSR. The freed weight is
+    absorbed by the proven equities book; total invested capital is unchanged.
+
+    The book-bias source defaults to 'vix' (a live FRED read), so these tests
+    pin SIBYL_FU2_BIAS_SOURCE=disabled via the autouse fixture to isolate the
+    efficacy gate from the bias path (deterministic).
+    """
+
+    @pytest.fixture(autouse=True)
+    def _disable_bias(self, monkeypatch):
+        monkeypatch.setenv("SIBYL_FU2_BIAS_SOURCE", "disabled")
+
+    def test_efficacy_gate_clamps_futures_when_no_returns(self, tmp_path) -> None:
+        """Gate on, returns file absent → futures clamps to floor (0.0),
+        equities absorbs the freed weight to ~1.0, gate reports clamped."""
+        config = OrchestratorConfig(
+            total_bankroll_cents=1_000_000,
+            futures_efficacy_gate=True,
+            futures_returns_path=str(tmp_path / "nonexistent_returns.json"),
+        )
+        orch = PortfolioOrchestrator(config)
+        result = orch.allocate_book_split()
+
+        assert result.weights["futures"] == pytest.approx(0.0)
+        assert result.weights["equities"] == pytest.approx(1.0)
+        assert result.bankroll_cents["futures"] == 0
+        assert result.bankroll_cents["equities"] == 1_000_000
+        assert result.futures_efficacy_gate is not None
+        assert result.futures_efficacy_gate["clamped"] is True
+        assert result.futures_efficacy_gate["reason"] == "insufficient_returns"
+
+    def test_efficacy_gate_allows_futures_when_psr_passes(self, tmp_path) -> None:
+        """A strong-edge returns file → futures stays ~0.30, gate not clamped."""
+        rets = tmp_path / "futures_returns.json"
+        # Strong positive edge over 60 returns → PSR > 0.9 (mirrors the
+        # strategy_tournament _edge_series fixture).
+        series = [0.004 + 0.004 * np.sin(i * 1.3) for i in range(60)]
+        rets.write_text(json.dumps(series))
+
+        config = OrchestratorConfig(
+            total_bankroll_cents=1_000_000,
+            futures_efficacy_gate=True,
+            futures_returns_path=str(rets),
+            futures_min_returns=30,
+            futures_min_psr=0.5,
+        )
+        orch = PortfolioOrchestrator(config)
+        result = orch.allocate_book_split()
+
+        assert result.weights["futures"] == pytest.approx(0.30)
+        assert result.weights["equities"] == pytest.approx(0.70)
+        assert result.futures_efficacy_gate is not None
+        assert result.futures_efficacy_gate["clamped"] is False
+        assert result.futures_efficacy_gate["reason"] == "psr_ok"
+
+    def test_gate_error_fails_closed_to_floor(self, monkeypatch, tmp_path) -> None:
+        """An ERROR evaluating the gate must NOT keep funding the unproven sleeve at
+        full share — it clamps to floor (fail-closed), not the legacy split."""
+
+        def _boom(*_a, **_k):
+            raise RuntimeError("psr backend exploded")
+
+        monkeypatch.setattr("sibyl.trading.futures_efficacy.futures_psr_passes", _boom)
+        config = OrchestratorConfig(
+            total_bankroll_cents=1_000_000,
+            futures_efficacy_gate=True,
+            futures_returns_path=str(tmp_path / "ignored.json"),
+        )
+        result = PortfolioOrchestrator(config).allocate_book_split()
+
+        assert result.weights["futures"] == pytest.approx(0.0)
+        assert result.weights["equities"] == pytest.approx(1.0)
+        assert result.futures_efficacy_gate is not None
+        assert result.futures_efficacy_gate["reason"] == "gate_error"
+        assert result.futures_efficacy_gate["clamped"] is True
+
+    def test_clamp_never_shrinks_equities_when_floor_above_weight(self) -> None:
+        """If the floor sits ABOVE the current futures weight (freed<0), the clamp is a
+        no-op — it never raises futures by taking from the proven equities book."""
+        orch = PortfolioOrchestrator(OrchestratorConfig(total_bankroll_cents=1_000_000))
+        weights = {"equities": 0.90, "futures": 0.05}
+        clamped = orch._clamp_futures_to_floor(weights, floor=0.10)
+        assert clamped is False
+        assert weights == {"equities": 0.90, "futures": 0.05}  # untouched, equities intact
+
+    def test_clamp_noop_when_no_other_books(self) -> None:
+        """Only-futures book → nothing to redistribute to → no-op (weights still sum to 1),
+        rather than zeroing the whole book."""
+        orch = PortfolioOrchestrator(OrchestratorConfig(total_bankroll_cents=1_000_000))
+        weights = {"futures": 1.0}
+        clamped = orch._clamp_futures_to_floor(weights, floor=0.0)
+        assert clamped is False
+        assert weights == {"futures": 1.0}
+
+    def test_efficacy_gate_off_preserves_legacy(self) -> None:
+        """gate=False → identical to the default 70/30 split (no gate dict)."""
+        config = OrchestratorConfig(
+            total_bankroll_cents=1_000_000,
+            futures_efficacy_gate=False,
+        )
+        orch = PortfolioOrchestrator(config)
+        result = orch.allocate_book_split()
+
+        assert result.weights["equities"] == pytest.approx(0.70)
+        assert result.weights["futures"] == pytest.approx(0.30)
+        assert result.futures_efficacy_gate is None
+
+
 # ---- Book-share bias wiring (PR-6b / FU2) ----
 
 
@@ -592,6 +722,7 @@ class TestBookBias:
     @pytest.fixture(autouse=True)
     def _force_es_bates(self, monkeypatch):
         monkeypatch.setenv("SIBYL_FU2_BIAS_SOURCE", "es_bates")
+        _disable_futures_efficacy_gate(monkeypatch)
 
     def _patch_comp(self, *, equity_scores: dict | None = None, es_scores: dict | None = None):
         """Patch read_stress_soak_comparison to return a synthetic comparison."""
@@ -727,6 +858,10 @@ class TestBookBias:
 
 class TestBookBiasVix:
     """allocate_book_split() under the default 'vix' bias source (FU2 PR-7)."""
+
+    @pytest.fixture(autouse=True)
+    def _no_efficacy_gate(self, monkeypatch):
+        _disable_futures_efficacy_gate(monkeypatch)
 
     def test_vix_is_default_source(self, monkeypatch) -> None:
         """No env var set → vix path runs (not es_bates)."""

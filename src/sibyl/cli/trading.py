@@ -1074,6 +1074,13 @@ def allocate_impl(
         max_weight=_alloc_toml.get("max_weight", 0.60),
         book_output_path=book_output,
         apply_book_bias=apply_book_bias,
+        # Lever 2: futures-sleeve efficacy gate (clamps the futures book share
+        # to its floor until the sleeve's measured returns clear a real PSR).
+        futures_efficacy_gate=_alloc_toml.get("futures_efficacy_gate", True),
+        futures_returns_path=_alloc_toml.get("futures_returns_path", "data/futures_returns.json"),
+        futures_min_returns=_alloc_toml.get("futures_min_returns", 30),
+        futures_min_psr=_alloc_toml.get("futures_min_psr", 0.5),
+        futures_floor_share=_alloc_toml.get("futures_floor_share", 0.0),
     )
     orch = PortfolioOrchestrator(config)
 
@@ -1131,6 +1138,19 @@ def allocate_impl(
     # Independent of the per-domain allocation above; bias kill-switches
     # make this safe regardless of ES soak state.
     if book_split:
+        # Lever 2: refresh the futures sleeve's measured daily-return series
+        # from its paper book BEFORE the efficacy gate reads it. Fail-soft —
+        # a missing checkpoint writes an empty series and the gate then fails
+        # closed to the futures floor.
+        if config.futures_efficacy_gate:
+            from sibyl.trading.futures_efficacy import write_futures_returns
+
+            n_rets = write_futures_returns(out_path=config.futures_returns_path)
+            console.print(
+                f"[cyan]Futures returns refreshed: {n_rets} daily returns "
+                f"→ {config.futures_returns_path}[/]"
+            )
+
         book_result = orch.allocate_book_split()
         orch.save_book_split(book_result)
         console.print(f"[cyan]Book split saved to {config.book_output_path}[/]")
@@ -1144,6 +1164,15 @@ def allocate_impl(
             console.print(
                 f"  bias {tag}: reason={bias.reason}"
                 + (f"  es_mean={bias.es_mean:+.4f}" if bias.es_mean is not None else "")
+            )
+        if book_result.futures_efficacy_gate is not None:
+            gate = book_result.futures_efficacy_gate
+            tag = "CLAMPED→floor" if gate["clamped"] else "passed"
+            psr = gate.get("psr")
+            psr_str = f"{psr:.3f}" if psr is not None else "n/a"
+            console.print(
+                f"  futures efficacy gate {tag}: reason={gate['reason']}  "
+                f"psr={psr_str}  n_returns={gate['n_returns']}"
             )
 
     console.print(f"\n[bold green]Allocation saved to {output}[/]\n")
