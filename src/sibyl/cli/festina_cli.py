@@ -1390,6 +1390,21 @@ async def _execute_async(
         skipped_idempotent = 0
         failed = 0
 
+        # Net-of-cost TCA + turnover instrumentation (Lever 1, piece a).
+        # One shortfall tracker across the whole placement loop records the
+        # realized decision→fill slippage; cost_model_for() supplies the
+        # modeled per-order est-cost. All best-effort: a fills-query or
+        # repo hiccup must NEVER block the execute loop (fail-open).
+        from sibyl.execution.strategy_cost_presets import cost_model_for
+        from sibyl.monitoring.implementation_shortfall import (
+            ImplementationShortfallTracker,
+        )
+
+        shortfall_tracker = ImplementationShortfallTracker()
+        fill_cost_rows: list[dict] = []
+        turnover_cents = 0
+        est_cost_total_cents = 0
+
         for intent in plan.orders:
             key = idempotency_key(actual_run_id, intent.ticker, intent.side, override_hash)
             if ledger.has_request(key):
@@ -1438,10 +1453,80 @@ async def _execute_async(
             )
             placed += 1
 
+            # Realized TCA (Lever 1, piece a). place_order is async: it
+            # returns a PENDING order with avg_fill_price_cents=0. The
+            # realized fill is only available via a separate get_fills()
+            # call AFTER placement and may be [] if the limit hasn't
+            # filled yet. Fail-open: a fills-query hiccup must not block
+            # the loop — we still record the row with a NULL fill.
+            fills: list = []
+            try:
+                fills = await client.get_fills(placed_order.exchange_order_id)
+            except Exception:  # noqa: BLE001 — fail-open; pending fill is fine
+                fills = []
+            fill = None
+            for f in fills:
+                if f.order_id == placed_order.exchange_order_id or f.contract_id == intent.ticker:
+                    fill = f
+                    break
+            fill_cents = fill.price_cents if fill else None
+            slippage_cents = (
+                int(
+                    shortfall_tracker.record_decision_fill_gap(
+                        intent.limit_price_cents,
+                        fill_cents,
+                        intent.side.lower(),
+                        qty_int,
+                    )
+                )
+                if fill_cents is not None
+                else None
+            )
+            # Modeled est-cost on the working price (realized fill if we
+            # have it, else the decision price). per_side_cost_cents is
+            # the one-way slippage+fee per share; scale by the share count.
+            working_cents = fill_cents if fill_cents is not None else intent.limit_price_cents
+            est_cost_cents = (
+                cost_model_for("us_equity", price_cents=working_cents).per_side_cost_cents(
+                    working_cents
+                )
+                * qty_int
+            )
+            est_cost_total_cents += est_cost_cents
+            # notional_cents is signed (+ buy / − sell); turnover is gross.
+            turnover_cents += abs(intent.notional_cents)
+            fill_cost_rows.append(
+                {
+                    "run_id": actual_run_id,
+                    "ticker": intent.ticker,
+                    "side": intent.side,
+                    "quantity": qty_int,
+                    "decision_price_cents": intent.limit_price_cents,
+                    "fill_price_cents": fill_cents,
+                    "slippage_cents": slippage_cents,
+                    "est_cost_cents": est_cost_cents,
+                    "paper": paper,
+                    "broker_label": broker_label,
+                    "order_id": placed_order.exchange_order_id,
+                }
+            )
+
+        # Persist realized fill-costs (best-effort — a repo hiccup must
+        # NOT fail the execute run; the orders are already placed).
+        if fill_cost_rows:
+            try:
+                from sibyl.trading.festina.fill_costs import FestinaFillCostRepository
+
+                FestinaFillCostRepository().record_fill_costs(fill_cost_rows)
+            except Exception as exc:  # noqa: BLE001 — TCA write is best-effort
+                console.print(f"[yellow]festina_fill_costs write failed (non-fatal): {exc}[/]")
+
         console.print(
             f"[green]Placed: {placed}  "
             f"skipped_idempotent: {skipped_idempotent}  "
-            f"failed: {failed}[/]"
+            f"failed: {failed}  "
+            f"turnover: ${turnover_cents / 100:,.0f}  "
+            f"est_cost: ${est_cost_total_cents / 100:,.2f}[/]"
         )
     finally:
         # Always close the SDK session — covers exceptions, KeyboardInterrupt,

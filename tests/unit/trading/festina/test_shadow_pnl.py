@@ -266,11 +266,34 @@ class TestMature:
         # Hypothetical PnL: weight × excess × notional = 1.0 × 0.10 × $10k = $1k = 100000 cents
         pnl = row[3]
         assert pnl == pytest.approx(100_000, rel=0.01)
-        # FK identifiers preserved.
-        assert row[4] == 99
-        assert row[5] == "AAPL"
-        assert row[6] == COHORT_FESTINA
-        assert row[7] == 30
+        # Row tuple shape (post-net-of-cost): (exit_cents, benchmark, excess%,
+        # gross_pnl, net_pnl, turnover_cost, run_id, ticker, cohort, horizon).
+        # FK identifiers preserved at the new tail offsets.
+        assert row[6] == 99
+        assert row[7] == "AAPL"
+        assert row[8] == COHORT_FESTINA
+        assert row[9] == 30
+
+    def test_mature_subtracts_turnover_cost(self, fake_store, entry_date):
+        """Net PnL = gross hypothetical − modeled round-trip turnover cost.
+
+        AAPL entry $150.00 (15000¢), HOLD (weight 1.0), +10% excess vs
+        flat SPY → gross 100_000¢. The us_equity cost preset is 1bp
+        one-way per share; sized as a fraction of the $10k position
+        notional and applied round-trip gives 133¢, so net = 99_867."""
+        db = _FakeDB()
+        shadow = FestinaShadowPnL(db=db, store=fake_store)
+        db.cursor.queue_rows([(99, "AAPL", COHORT_FESTINA, 30, entry_date, 15000, "HOLD")])
+
+        shadow.mature(as_of=entry_date + timedelta(days=40))
+        row = db.cursor.executed[-1][1][0]
+        # (exit_cents, benchmark, excess%, gross_pnl, net_pnl, turnover, ...)
+        gross = row[3]
+        net = row[4]
+        turnover = row[5]
+        assert gross == pytest.approx(100_000, rel=0.01)
+        assert turnover == 133
+        assert net == 100_000 - 133
 
     def test_mature_with_no_pending_rows_is_noop(self, fake_store, entry_date):
         db = _FakeDB()
