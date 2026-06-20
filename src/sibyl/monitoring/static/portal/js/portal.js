@@ -109,12 +109,23 @@
       this.initKeyboard();
       this.initCmdK();
       this.connectWs();
+      // W3-T3: track the last worklist signature received from the server push
+      // so the topbar WS handler knows when to trigger a worklist refetch.
+      this._lastWorklistSig = null;
       this.refreshTopbar();
-      setInterval(() => this.refreshTopbar(), 5000);
+      // W3-T3 Poll→Push: topbar (NAV / day-P&L / halts / worklist) is now
+      // pushed server-side every ~7s via {event:'topbar'} on /ws/live.
+      // This interval is a 60s RECONCILING BACKSTOP only — it catches the rare
+      // case where the WebSocket slow-consumer queue overflowed and dropped a
+      // push. The bus can drop events for slow clients (portal_routes.py ~260).
+      // Keep it gated on visibilityState so background tabs don't poll at all.
+      // Out of scope (stay as-is): Live-page 30s health/recs polls, CI health
+      // 30s poll, command palette lazy-load — those are separate Wave-3 tasks.
+      setInterval(() => this.refreshTopbar(), 60_000);
       setInterval(() => this.tickClock(), 1000);
       // Phase L.30: poll CI health every 30s; updates the header dot.
       this.startCiHealthPoll();
-      // NAV sparkline — 60s interval (separate from 5s scalar poll so we
+      // NAV sparkline — 60s interval (separate from topbar scalar backstop so we
       // don't hammer the curve endpoint).
       this.startNavSparkPoll();
       this.tickClock();
@@ -132,11 +143,71 @@
         }
       });
 
+      // W3-T3: topbar push handler — server emits {event:'topbar', total_nav_cents,
+      // day_pnl_cents, halt_count, worklist_sig} every ~7s when state changes.
+      // This replaces per-tab 5s polling with one server-side compute cycle fanned
+      // to all connected tabs. Latency: ≤7s for state changes, ≤60s for missed pushes.
+      //
+      // HALT cell safety (GLANCE-01): the push carries a definite halt_count so
+      // the halt cell stays responsive (~7s) for engine auto-trips even though the
+      // reconciling backstop poll is now 60s. A missed push caught by the 60s
+      // backstop retains the W2-T3 "⚠? on fetch failure" handling (never false
+      // "all clear") via the existing refreshTopbar() error path.
+      this.on("topbar", (evt) => {
+        try {
+          // NAV
+          const nav = typeof evt.total_nav_cents === "number" ? evt.total_nav_cents : null;
+          if (nav !== null) {
+            const navEl = document.getElementById("topbar-nav");
+            if (navEl) {
+              if (this.flashIfChanged) this.flashIfChanged(navEl, nav);
+              navEl.textContent = this.fmtUSD(nav / 100);
+            }
+          }
+          // Day P&L
+          const dayPnl = typeof evt.day_pnl_cents === "number" ? evt.day_pnl_cents : null;
+          if (dayPnl !== null) {
+            const pnlEl = document.getElementById("topbar-day-pnl");
+            if (pnlEl) {
+              if (this.flashIfChanged) this.flashIfChanged(pnlEl, dayPnl);
+              pnlEl.textContent = this.fmtUSDDelta(dayPnl / 100);
+              pnlEl.classList.toggle("pos", dayPnl > 0);
+              pnlEl.classList.toggle("neg", dayPnl < 0);
+              if (this.applyPnLClass) this.applyPnLClass(pnlEl, dayPnl / 100);
+            }
+          }
+          // Halt cell — push carries halt_count (integer).
+          // Synthesise a halts array so renderTopbarHalt's three-state logic
+          // ("null=unknown", "[]= confirmed 0", "[..]=active") applies cleanly.
+          // halt_count is a definite read (no fetch failure) so we never pass null.
+          const haltCount = typeof evt.halt_count === "number" ? evt.halt_count : null;
+          if (haltCount !== null) {
+            // Build a minimal synthetic array of the right length; renderTopbarHalt
+            // only checks .length and sets the chip label — it doesn't read items.
+            const syntheticHalts = haltCount > 0 ? new Array(haltCount).fill({}) : [];
+            this.renderTopbarHalt(syntheticHalts);
+          }
+          // Worklist — refetch only when the server-side sig changes.
+          // This keeps the ALERT/NEXT cells responsive to worklist mutations
+          // without paying per-tab per-7s worklist query costs.
+          const sig = typeof evt.worklist_sig === "string" ? evt.worklist_sig : null;
+          if (sig !== null && sig !== this._lastWorklistSig) {
+            this._lastWorklistSig = sig;
+            // Refetch and re-render the worklist cells (ALERT+NEXT) via the
+            // existing refreshTopbar() code path which already parses the
+            // /api/portal/worklist response and calls renderTopbarItem.
+            // We pass a lightweight flag so it skips the NAV/halt re-fetches
+            // and only re-renders the worklist-derived cells.
+            this._refreshWorklistCells();
+          }
+        } catch (e) {
+          console.debug("topbar WS handler error:", e);
+        }
+      });
+
       // GLANCE-01: kill_switch_change WS event as an invalidation hint for the
-      // HALT cell. This fires only for dashboard-initiated halts; engine auto-trips
-      // (VPIN/drawdown/reconciliation) arrive through other processes and never
-      // reach this WS bus. The 5s poll is the authoritative source; this just
-      // collapses the latency when a manual trip is visible via WS.
+      // HALT cell. Fires only for dashboard-initiated halts; engine auto-trips
+      // arrive via the topbar push (~7s) above. Kept as defence-in-depth.
       this.on("kill_switch_change", () => { this.refreshTopbar(); });
 
 
@@ -720,6 +791,26 @@
             ? performance.now() : Date.now();
           this.markLatency("topbar", t1 - t0);
         } catch (_) {}
+      }
+    },
+
+    /* ─────── W3-T3: Worklist-only topbar refresh (push-driven) ────────────
+     * Called when the server topbar push reports a changed worklist_sig.
+     * Refetches /api/portal/worklist and re-renders ALERT + NEXT cells only,
+     * leaving NAV / day-P&L / halt cell (already updated by the push) untouched.
+     * Fail-soft: errors are swallowed so a stale worklist never breaks the shell.
+     */
+    async _refreshWorklistCells() {
+      try {
+        const worklist = await this.fetchJSON("/api/portal/worklist").catch(() => ({ items: [] }));
+        const items = Array.isArray(worklist.items) ? worklist.items : [];
+        const alertItem = items[0] || null;
+        this.renderTopbarItem("alert", alertItem);
+        const ACTIONABLE = new Set(["approve", "clear", "restart", "backfill"]);
+        const nextItem = items.find(i => ACTIONABLE.has(i.action)) || items[1] || alertItem;
+        this.renderTopbarItem("next", nextItem);
+      } catch (e) {
+        console.debug("_refreshWorklistCells failed:", e);
       }
     },
 

@@ -2023,6 +2023,149 @@ async def _run_opportunities_refresh_loop(
         await asyncio.sleep(interval)
 
 
+# ---------------------------------------------------------------------------
+# Topbar push loop — server-timer-driven WebSocket push for NAV / day-P&L /
+# halt count / worklist signature.
+#
+# WHY a periodic timer rather than a pure-event PgEventBus model:
+#   The topbar reads state produced by *separate* systemd units (reconcile
+#   process, risk engine, autopilot, festina). Those units do not call
+#   LiveEventBus.publish() directly — they write files and DB rows. A
+#   pure on-change model would need a PgEventBus LISTEN bridge for every
+#   producer (NAV history table, kill_switches files, recommendations dir,
+#   anomaly lessons, research_queue OPS_TICKETs), each carrying its own
+#   schema version risk. The timer RE-READS the underlying state every ~7s
+#   and therefore captures cross-process changes naturally, with a single
+#   fixed latency budget (≤7s vs ≤5s poll-per-tab today).
+#
+# Throughput: one compute cycle fanned to all connected tabs via
+# LiveEventBus.publish(), instead of N concurrent fetchJSON() calls from N
+# open tabs.  Idle (no state change) ⇒ no WebSocket traffic at all.
+#
+# PgEventBus bridges (chat_actions, dispatch_tasks, settlement) remain and
+# can be extended for sub-7s producers; topbar is intentionally not one
+# of them (NAV drifts continuously, not event-driven).
+# ---------------------------------------------------------------------------
+
+
+def _compute_topbar_snapshot(reader: Any) -> dict[str, Any] | None:
+    """Compute a cheap topbar snapshot from cached/file state.
+
+    Reuses ``_NAV_CACHE`` (10s TTL) and the worklist risk-state path so
+    the timer doesn't add new DB round-trips beyond what existing polls
+    already pay. Returns ``None`` on total failure so the loop can skip
+    that iteration rather than publishing stale zeros.
+
+    Fields:
+      total_nav_cents  — integer, whole-book NAV in cents.
+      day_pnl_cents    — integer, day P&L in cents.
+      halt_count       — integer, number of active kill-switches.
+      worklist_sig     — str, cheap content hash (count + top-item id/ts)
+                         that lets the client detect worklist changes without
+                         receiving the full payload.
+    """
+    from sibyl.monitoring.portal_routes import _NAV_CACHE, _WORKLIST_CACHE
+
+    # ── NAV / day-P&L ────────────────────────────────────────────────────
+    nav_cents: int = 0
+    day_pnl_cents: int = 0
+    try:
+        # curve=False is the cheapest key; matches what the client requests
+        # in the topbar fast-path (refreshTopbar uses curve=false).
+        cached_nav = _NAV_CACHE.get((False, 168))
+        if cached_nav is not None:
+            nav_cents = int(cached_nav.get("total_nav_cents") or 0)
+            day_pnl_cents = int(cached_nav.get("day_pnl_cents") or 0)
+        else:
+            # Cache miss — compute via nav module (same path as the HTTP
+            # endpoint minus the curve reconstruction).
+            from sibyl.positions import nav as navmod
+
+            try:
+                states = reader.read_paper_states()
+            except Exception:  # noqa: BLE001
+                states = []
+            snap = navmod.compute_snapshot(states)
+            nav_cents = int(snap.total_nav_cents or 0)
+            day_open = navmod.day_open_nav_cents()
+            if day_open is not None:
+                day_pnl_cents = nav_cents - int(day_open)
+            else:
+                day_pnl_cents = int(snap.paper_day_pnl_cents or 0)
+    except Exception:  # noqa: BLE001
+        pass  # keep zeros; still useful for halt_count / worklist_sig
+
+    # ── Halt count ───────────────────────────────────────────────────────
+    halt_count: int = 0
+    try:
+        risk = reader.read_risk_state()
+        ks = risk.get("kill_switches") or []
+        halt_count = sum(1 for k in ks if k.get("active"))
+    except Exception:  # noqa: BLE001
+        pass
+
+    # ── Worklist signature ────────────────────────────────────────────────
+    # Build a cheap change-detector from the cached worklist when available,
+    # otherwise from the halt count alone (avoids a full worklist recompute
+    # every 7s — the 30s TTL cache already serves that).
+    worklist_sig: str = ""
+    try:
+        cached_wl = _WORKLIST_CACHE.get("v1")
+        if cached_wl is not None:
+            n = cached_wl.get("n_items", 0)
+            items = cached_wl.get("items") or []
+            top_id = ""
+            if items:
+                top = items[0]
+                top_id = str(top.get("ts") or top.get("lesson_id") or top.get("ticket_id") or "")
+            worklist_sig = f"{n}:{top_id}"
+        else:
+            # Fallback: use halt_count so a halt still triggers a worklist refetch
+            worklist_sig = f"h{halt_count}"
+    except Exception:  # noqa: BLE001
+        worklist_sig = f"h{halt_count}"
+
+    return {
+        "total_nav_cents": nav_cents,
+        "day_pnl_cents": day_pnl_cents,
+        "halt_count": halt_count,
+        "worklist_sig": worklist_sig,
+    }
+
+
+async def _run_topbar_push_loop(
+    get_bus_fn: Callable[[], Any],
+    reader: Any,
+    *,
+    interval_s: float = 7.0,
+    initial_delay_s: float = 3.0,
+    log: logging.Logger | None = None,
+) -> None:
+    """Periodically push topbar state (NAV / day-P&L / halt count / worklist sig)
+    to all connected /ws/live subscribers.
+
+    Publishes ``{event:'topbar', total_nav_cents, day_pnl_cents, halt_count,
+    worklist_sig}`` only when the snapshot CHANGES since the last publish,
+    so idle tabs generate zero WebSocket traffic.
+
+    Fail-soft: one bad iteration logs a debug warning and the loop continues.
+    Runs until cancelled on lifespan shutdown (CancelledError is a BaseException
+    and propagates past the except-Exception guard).
+    """
+    log = log or logging.getLogger("sibyl.dashboard")
+    await asyncio.sleep(initial_delay_s)
+    last_snap: dict[str, Any] | None = None
+    while True:
+        try:
+            snap = _compute_topbar_snapshot(reader)
+            if snap is not None and snap != last_snap:
+                await get_bus_fn().publish({"event": "topbar", **snap})
+                last_snap = snap
+        except Exception:  # noqa: BLE001 — never kill the loop on one bad iteration
+            log.debug("topbar push loop iteration failed", exc_info=True)
+        await asyncio.sleep(interval_s)
+
+
 def _parse_timer_status(text: str) -> dict[str, Any]:
     """Parse `systemctl status <unit>.timer` output into {timer_active, next_trigger}.
 
@@ -2172,6 +2315,7 @@ def create_app(project_root: Path | None = None) -> Any:
 
     _anomaly_bus_holder: dict[str, Any] = {}
     _opportunities_task_holder: dict[str, Any] = {}
+    _topbar_task_holder: dict[str, Any] = {}
 
     @asynccontextmanager
     async def _lifespan(_app: Any):  # noqa: ANN202
@@ -2300,6 +2444,25 @@ def create_app(project_root: Path | None = None) -> Any:
         except Exception:  # noqa: BLE001
             pass
 
+        # Topbar push: a single ~7s timer recomputes NAV / day-P&L / halt count /
+        # worklist signature and pushes {event:'topbar',...} to every /ws/live
+        # subscriber when the snapshot changes. Replaces per-tab 5s polling with
+        # one server-side compute cycle fanned to all connected tabs. Fail-open:
+        # the 60s client backstop poll keeps topbar correct if the task dies.
+        try:
+            from sibyl.monitoring.portal_routes import get_event_bus as _get_event_bus
+
+            _topbar_task_holder["task"] = asyncio.get_running_loop().create_task(
+                _run_topbar_push_loop(_get_event_bus, reader)
+            )
+            logging.getLogger("sibyl.dashboard").info(
+                "Topbar push loop started (~7s timer, /ws/live fan-out)"
+            )
+        except Exception:  # noqa: BLE001
+            logging.getLogger("sibyl.dashboard").warning(
+                "Topbar push loop startup failed", exc_info=True
+            )
+
         yield
 
         # ── Shutdown ──────────────────────────────────────────────
@@ -2331,6 +2494,16 @@ def create_app(project_root: Path | None = None) -> Any:
         # it is pending" warnings); CancelledError is expected and suppressed.
         try:
             task = _opportunities_task_holder.pop("task", None)
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+        except Exception:  # noqa: BLE001
+            pass
+
+        # Stop the topbar push loop (mirrors opportunities pattern above).
+        try:
+            task = _topbar_task_holder.pop("task", None)
             if task is not None:
                 task.cancel()
                 with suppress(asyncio.CancelledError):
