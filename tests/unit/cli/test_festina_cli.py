@@ -1344,6 +1344,86 @@ class TestExecuteCommand:
         # should have surfaced the "DIFFERENT override hash" warning.
         assert "DIFFERENT override hash" in result2.output
 
+    def test_execute_threads_turnover_penalty_into_allocator_config(self, tmp_path):
+        """`execute --turnover-penalty 0.5` must reach the AllocatorConfig.
+
+        Regression guard for the review-flagged gap where the option was
+        accepted but silently dropped (only the `allocate` command threaded
+        it). Patch ConvictionAllocator to capture the config it is built
+        with; a dry run avoids any broker I/O."""
+        from unittest.mock import AsyncMock
+
+        from sibyl.markets.base import MarketData
+        from sibyl.trading.festina.allocator import ConvictionAllocator
+
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = {
+            "run_id": 7,
+            "run_at": NOW,
+            "scores": self._scores_payload(AAPL=0.8, MSFT=0.5),
+            "operator_override": {},
+        }
+
+        fake_client = MagicMock()
+        fake_client.get_positions = AsyncMock(return_value=[])
+        fake_client.get_batch_quotes = AsyncMock(
+            return_value={
+                "AAPL": MarketData(
+                    contract_id="AAPL",
+                    last_price_cents=20000,
+                    yes_bid_cents=19990,
+                    yes_ask_cents=20010,
+                    volume_24h=0,
+                    open_interest=0,
+                ),
+                "MSFT": MarketData(
+                    contract_id="MSFT",
+                    last_price_cents=30000,
+                    yes_bid_cents=29990,
+                    yes_ask_cents=30010,
+                    volume_24h=0,
+                    open_interest=0,
+                ),
+            }
+        )
+        fake_client.place_order = AsyncMock()
+        fake_client.get_balance_cents = AsyncMock(return_value=10_000_000_00)
+        fake_client.close = AsyncMock()
+
+        captured_configs = []
+
+        def _capturing_allocator(config):
+            captured_configs.append(config)
+            return ConvictionAllocator(config)
+
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch(
+                "sibyl.cli.festina_cli._make_broker_client",
+                return_value=(fake_client, "test-broker"),
+            ),
+            patch(
+                "sibyl.trading.festina.allocator.ConvictionAllocator",
+                side_effect=_capturing_allocator,
+            ),
+        ):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "execute",
+                    "--dry-run",
+                    "--turnover-penalty",
+                    "0.5",
+                    "--ledger",
+                    str(tmp_path / "ledger.jsonl"),
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        assert captured_configs, "ConvictionAllocator was never constructed"
+        assert captured_configs[0].turnover_penalty == 0.5
+
 
 class TestBrokerSafetyGates:
     """P6: --paper must truly route to a paper broker, --live must require
