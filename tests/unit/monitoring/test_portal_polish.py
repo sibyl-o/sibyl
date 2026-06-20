@@ -56,9 +56,11 @@ class TestCSSComponentFiles:
 
 class TestCSSImports:
     def test_portal_css_imports_components(self, portal_root: Path) -> None:
-        portal_css = (portal_root / "css" / "portal.css").read_text()
-        # All five components must be @import'd from the top of portal.css
-        # so they ride along with every page load without index.html edits.
+        # W3-T1 ORIGIN-05: @import statements were moved from portal.css to
+        # explicit <link> tags in index.html so browsers can fetch all component
+        # sheets in parallel over HTTP/2 (parse-then-discover waterfall removed).
+        # This test now checks index.html instead of portal.css.
+        index_html = (portal_root / "index.html").read_text()
         expected = [
             "components/decay_flash.css",
             "components/conditional_formatting.css",
@@ -67,7 +69,10 @@ class TestCSSImports:
             "components/latency_overlay.css",
         ]
         for path in expected:
-            assert path in portal_css, f"portal.css missing @import for {path}"
+            assert path in index_html, (
+                f"index.html missing <link> for {path} "
+                "(W3-T1 ORIGIN-05: component CSS loaded as parallel <link> tags)"
+            )
 
 
 # ─────────────────────────────────────────────────────────────────────
