@@ -126,6 +126,17 @@ _FRED_SERIES = [
 # `write_last_check_sidecar` directly from `sibyl.monitoring.freshness_sidecar`.
 _write_last_check_sidecar = write_last_check_sidecar
 
+# Per-lane cache TTLs (seconds) for the generic UW per-ticker lanes. Slow-moving
+# data needn't be refetched on every daily run — 13F institutional ownership
+# updates quarterly, seasonality is a static monthly pattern. Daily options
+# lanes (net_premium, max_pain, oi_change, options_volume, gamma_walls) are
+# deliberately absent → always refetched. A 7-day TTL means each slow lane hits
+# UW ~once/week/ticker instead of daily (≈ −85% of those lanes' call volume).
+_UW_LANE_TTL_S: dict[str, float] = {
+    "uw_inst_ownership": 7 * 86_400.0,  # 13F — quarterly
+    "uw_seasonality": 7 * 86_400.0,  # monthly seasonal pattern
+}
+
 
 class EquityIngestion:
     """Orchestrate equities data ingestion from multiple APIs to parquet.
@@ -321,6 +332,21 @@ class EquityIngestion:
 
         age = time.time() - path.stat().st_mtime
         return bool(age < self._cache_max_age)
+
+    def _lane_parquet_fresh(self, name: str, ticker: str, ttl_s: float) -> bool:
+        """True when ``{name}/{ticker}.parquet`` exists and is younger than ttl_s.
+
+        Freshness check for the generic UW lanes, which write straight to
+        ``_store._dir/<lane>/<TICKER>.parquet`` (outside the store path helpers
+        that :meth:`_is_fresh` resolves). Lets slow-moving lanes skip the API
+        call when recent data is already on disk.
+        """
+        import time
+
+        path = self._store._dir / name / f"{ticker.upper()}.parquet"
+        if not path.exists():
+            return False
+        return bool((time.time() - path.stat().st_mtime) < ttl_s)
 
     # ── Public API ────────────────────────────────────────────
 
@@ -1849,13 +1875,24 @@ class EquityIngestion:
         sem = asyncio.Semaphore(8)
         total = 0
         completed = 0
+        skipped = 0
+        # Slow-moving lanes (13F, seasonality) skip tickers whose parquet is
+        # still within the per-lane TTL instead of refetching every daily run.
+        ttl_s = _UW_LANE_TTL_S.get(name)
         # Lock both `total` and `completed` mutations + the periodic log so
         # the progress counter is consistent under concurrent updates.
         progress_lock = asyncio.Lock()
 
         async def _fetch_one(idx: int, ticker: str) -> None:
-            nonlocal total, completed
+            nonlocal total, completed, skipped
             async with sem:
+                if ttl_s is not None and self._lane_parquet_fresh(name, ticker, ttl_s):
+                    # Fresh on disk — count as covered, don't spend an API call.
+                    async with progress_lock:
+                        total += 1
+                        skipped += 1
+                        completed += 1
+                    return
                 try:
                     raw = await fetcher.fetch(ticker)
                     if raw:
@@ -1876,6 +1913,15 @@ class EquityIngestion:
                         logger.info("%s [%d/%d]", name, completed, len(tickers))
 
         await asyncio.gather(*[_fetch_one(i, t) for i, t in enumerate(tickers)])
+        if skipped:
+            logger.info(
+                "%s: %d/%d tickers served from fresh cache (TTL %.0fh) — %d UW calls saved",
+                name,
+                skipped,
+                len(tickers),
+                (ttl_s or 0) / 3600.0,
+                skipped,
+            )
         # Sidecar — see uw_analysts comment + _write_last_check_sidecar docstring.
         # All UW lanes that flow through this helper get sidecar freshness for
         # free; sparse coverage is the norm not the exception (insider txns,
