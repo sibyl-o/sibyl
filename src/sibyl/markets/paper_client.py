@@ -232,6 +232,19 @@ class PaperMarketClient(MarketClient):
         market = self._markets.get(contract_id)
         return market.mid_price_cents if market else None
 
+    def close_position_at(self, contract_id: str, price_cents: int) -> None:
+        """Drop a settled real-dollar (futures) position to keep the client's positions
+        in sync with the tracker at expiry.
+
+        Futures settle to a PRICE, not a binary 0/100¢ payout, so they don't go through
+        ``settle_contract``; ``PnLTracker.close_position_at`` realizes the price-based
+        P&L (the cash source of truth). This is position-sync only — without it the
+        client's ``self._positions`` would keep quantity>0 and the next reconciliation
+        would flag a phantom (the AU-FOLLOWUP-4 mirror, for the futures close path).
+        """
+        self._positions.pop(contract_id, None)
+        self._markets.pop(contract_id, None)
+
     def set_price(self, contract_id: str, mid_price_cents: int) -> list[Fill]:
         """Update the simulated mid price and check resting orders for fills.
 
@@ -288,7 +301,14 @@ class PaperMarketClient(MarketClient):
         if contract_id not in self._markets:
             raise ContractNotFoundError(f"Contract {contract_id} not registered")
 
-        # Check balance
+        # Check balance. Reservation is full notional (price × qty) for every contract,
+        # including real_dollar futures — i.e. futures are CASH-accounted, not margin-
+        # accounted. This is conservative (over-reserves vs. true initial margin) but
+        # internally consistent: the PnLTracker's open_cost_basis and this balance both
+        # move by notional, so reconciliation agrees (gmk futures books reconcile at
+        # residual 0). A margin model would have to change BOTH ledgers in lockstep or it
+        # introduces tracker/client divergence for no P&L-correctness gain — deliberately
+        # left as-is (#30). P&L itself is correct via the cents-aware tracker regardless.
         required_cents = order.price_cents * order.quantity
         if required_cents > self._balance_cents:
             order.status = OrderStatus.REJECTED
@@ -629,20 +649,32 @@ class PaperMarketClient(MarketClient):
     def total_pnl_cents(self) -> int:
         """Total realized + unrealized P&L in cents.
 
-        Equity = cash_balance + sum(position_market_value)
-        PNL = equity - initial_balance
+        Equity = cash_balance + sum(position_market_value); PnL = equity - initial.
 
-        Position market value = mid_price × quantity (for YES)
-        or (100 - mid_price) × quantity (for NO).
+        Binary (1-99¢) contracts: a YES is worth its mid, a NO is worth ``100 - mid``.
+        Real-dollar (futures/equity) contracts settle to a PRICE, not a 0/100 payout, so
+        the ``100 - mid`` NO formula would be nonsense for a futures BUY (e.g. NG at 322¢
+        → ``100-322``). They're valued directionally instead. Because a fill debits cost
+        for BOTH sides here (the binary-era cash model — see ``_apply_fill``), the equity
+        identity needs ``mid×qty`` for a long and ``(2·entry − mid)×qty`` for a short to
+        recover the correct (entry−mid)×qty short P&L. (The live futures P&L source of
+        truth is the cents-aware PnLTracker, not this diagnostic property.)
         """
         position_value = 0
         for cid, pos in self._positions.items():
-            if pos.quantity > 0 and cid in self._markets:
-                market = self._markets[cid]
-                if pos.side == Side.YES:
-                    position_value += market.mid_price_cents * pos.quantity
+            if pos.quantity <= 0 or cid not in self._markets:
+                continue
+            market = self._markets[cid]
+            mid = market.mid_price_cents
+            if market.real_dollar:
+                if pos.side == Side.SELL:
+                    position_value += (2 * pos.avg_entry_cents - mid) * pos.quantity
                 else:
-                    position_value += (100 - market.mid_price_cents) * pos.quantity
+                    position_value += mid * pos.quantity
+            elif pos.side == Side.YES:
+                position_value += mid * pos.quantity
+            else:
+                position_value += (100 - mid) * pos.quantity
         return (self._balance_cents + position_value) - self._initial_balance_cents
 
     @property

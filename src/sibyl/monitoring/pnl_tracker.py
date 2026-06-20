@@ -438,6 +438,24 @@ class PnLTracker:
         if contract_id in self._positions:
             del self._positions[contract_id]
 
+    def close_position_at(self, contract_id: str, price_cents: int) -> int | None:
+        """Close an open equity/futures position at ``price_cents`` via the FIFO close.
+
+        Futures settle to a PRICE, not a binary 0/100¢ payout — this is how an expired
+        futures position resolves. ``record_settlement`` deliberately rejects BUY/SELL,
+        so the binary settle path would leave a futures position open (drift at expiry).
+        Realizes (settle - entry)*qty for a long / (entry - settle)*qty for a short (the
+        short side corrected in #1017). Returns the realized P&L booked, or None if there
+        is no open BUY/SELL position.
+        """
+        pos = self._positions.get(contract_id)
+        if pos is None or pos.quantity <= 0 or pos.side not in (Side.BUY, Side.SELL):
+            return None
+        before = self._realized_pnl_cents
+        close_side = Side.SELL if pos.side == Side.BUY else Side.BUY
+        self.record_fill(contract_id, close_side, price_cents, pos.quantity)
+        return self._realized_pnl_cents - before
+
     def new_trading_day(self) -> None:
         """Reset daily tracking. Call at start of each trading session."""
         self._day_start_equity_cents = self.total_equity_cents

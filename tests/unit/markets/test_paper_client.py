@@ -548,6 +548,43 @@ class TestDiagnostics:
         # Cash: 99380, Position value: 50*10=500, PNL: (99380+500)-100000 = -120
         assert client.total_pnl_cents == -120
 
+    def test_real_dollar_long_pnl_is_directional_not_binary(self, client):
+        """A futures BUY must be valued at mid×qty, not the binary (100-mid)×qty (#30).
+
+        Buy 10 NGN26 @322¢ (fills at mark=322). Entered at the mark → 0 P&L; the price
+        then moves and P&L tracks (mid-entry)×qty, not a 0/100 payout.
+        """
+        client.register_contract(
+            "NGN26", mid_price_cents=322, real_dollar=True, half_spread_cents=0
+        )
+        order = Order(
+            order_id="d1", contract_id="NGN26", side=Side.BUY, price_cents=322, quantity=10
+        )
+        asyncio.run(client.place_order(order))
+
+        assert client.total_pnl_cents == 0  # entered at the mark
+        client.set_price("NGN26", 340)
+        assert client.total_pnl_cents == (340 - 322) * 10  # long profits when price rises
+        client.set_price("NGN26", 300)
+        assert client.total_pnl_cents == (300 - 322) * 10  # long loses when price falls
+
+    def test_real_dollar_short_pnl_has_correct_sign(self, client):
+        """A futures SELL profits when price FALLS — the binary (100-mid) formula would
+        get the sign wrong (#30). Sell 10 NGN26 @322¢ (fills at mark=322)."""
+        client.register_contract(
+            "NGN26", mid_price_cents=322, real_dollar=True, half_spread_cents=0
+        )
+        order = Order(
+            order_id="d2", contract_id="NGN26", side=Side.SELL, price_cents=321, quantity=10
+        )
+        asyncio.run(client.place_order(order))
+
+        assert client.total_pnl_cents == 0  # entered at the mark
+        client.set_price("NGN26", 300)
+        assert client.total_pnl_cents == (322 - 300) * 10  # short profits when price falls
+        client.set_price("NGN26", 340)
+        assert client.total_pnl_cents == (322 - 340) * 10  # short loses when price rises
+
 
 # ---------------------------------------------------------------------------
 # Zero-spread NO-side fills (paper trading bug fix)

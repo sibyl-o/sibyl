@@ -1401,6 +1401,87 @@ class TestAutoSettlement:
         mocks["executor"].submit_signal.assert_not_called()
         await trader.stop()
 
+    # ----- Futures settle to a PRICE, not a binary 0/100¢ payout (#30) -----
+
+    def _futures_trader(self, cid: str, entry_cents: int, side: Side, qty: int):
+        """LiveTrader wired with a REAL PaperMarketClient + PnLTracker holding one
+        open real-dollar (futures) position, so the real-dollar settle path runs."""
+        from sibyl.markets.base import Position
+        from sibyl.markets.paper_client import PaperMarketClient
+
+        trader, _ = _make_trader(contract_ids=[cid])
+        client = PaperMarketClient(initial_balance_cents=100_000_000)
+        client.register_contract(
+            cid, mid_price_cents=entry_cents, real_dollar=True, half_spread_cents=0
+        )
+        client._positions[cid] = Position(
+            contract_id=cid, side=side, quantity=qty, avg_entry_cents=entry_cents
+        )
+        tracker = PnLTracker(initial_equity_cents=100_000_000)
+        tracker.record_fill(cid, side, entry_cents, qty)
+        trader._client = client
+        trader._pnl_tracker = tracker
+        return trader, client, tracker
+
+    async def test_futures_short_settles_at_price_on_both_ledgers(self):
+        cid = "VXN26"
+        trader, client, tracker = self._futures_trader(cid, 1640, Side.SELL, 11)
+        client.set_price(cid, 1600)  # final settle below entry → profitable short
+        trader._contract_settler = lambda ids: [(cid, True)]
+
+        trader._settle_expired()
+
+        # Closed on BOTH ledgers; realized P&L is price-based, not 0/100; invariant holds.
+        assert tracker.open_position_ids == set()
+        assert cid not in client._positions
+        assert tracker.realized_pnl_cents == (1640 - 1600) * 11
+        assert tracker.check_accounting_consistency() == (True, 0)
+        assert cid in trader._settled_contract_ids
+        assert cid not in trader._config.contract_ids
+
+    async def test_futures_long_settles_at_price(self):
+        cid = "NGN26"
+        trader, client, tracker = self._futures_trader(cid, 322, Side.BUY, 10)
+        client.set_price(cid, 340)  # settle above entry → profitable long
+        trader._contract_settler = lambda ids: [(cid, True)]
+
+        trader._settle_expired()
+
+        assert tracker.open_position_ids == set()
+        assert tracker.realized_pnl_cents == (340 - 322) * 10
+        assert tracker.check_accounting_consistency() == (True, 0)
+
+    async def test_futures_no_mark_leaves_open_and_warns_once(self, caplog):
+        """Defensive branch: if a client ever reports real_dollar but no mark, the
+        position is LEFT OPEN (never silently marked settled) and warned once, not
+        once per poll cycle. (Unreachable with PaperMarketClient — is_real_dollar and
+        current_mark_cents are coupled — so a stub decouples them on purpose.)"""
+
+        class _NoMarkClient:
+            def is_real_dollar(self, cid: str) -> bool:
+                return True
+
+            def current_mark_cents(self, cid: str) -> int | None:
+                return None
+
+        cid = "NGN26"
+        trader, _ = _make_trader(contract_ids=[cid])
+        tracker = PnLTracker(initial_equity_cents=100_000_000)
+        tracker.record_fill(cid, Side.SELL, 322, 10)
+        trader._client = _NoMarkClient()
+        trader._pnl_tracker = tracker
+        trader._contract_settler = lambda ids: [(cid, True)]
+
+        with caplog.at_level("WARNING"):
+            trader._settle_expired()
+            trader._settle_expired()  # second cycle must NOT re-warn
+
+        assert tracker.open_position_ids == {cid}  # still open
+        assert cid not in trader._settled_contract_ids  # NOT marked settled
+        assert cid in trader._config.contract_ids
+        warns = [r for r in caplog.records if "no mark for" in r.getMessage()]
+        assert len(warns) == 1
+
 
 # ============================================================
 # Pre-scan universe filter (audit 2026-06-09 F#18)
