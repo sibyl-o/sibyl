@@ -6,7 +6,11 @@
 # line) using a POINT-IN-TIME backtest (no data after --as-of). Contract details:
 # r_strategies/CONTRACT.md.
 
-suppressMessages(library(arrow))
+# nanoparquet (pure C, zero system deps) rather than arrow: arrow's libarrow
+# C++ source build is a 20-30 min, fragile provision on a fresh host (the gmk
+# R-package tax), whereas nanoparquet installs in seconds and reads these
+# pandas/pyarrow-written files fine.
+suppressMessages(library(nanoparquet))
 suppressMessages(library(jsonlite))
 
 # Parse the standard --as-of / --data-dir / --out flags from the command line.

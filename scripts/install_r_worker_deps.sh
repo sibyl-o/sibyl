@@ -73,7 +73,10 @@ versions <- c(
   # R-strategy-suite edges (r_strategies/): EVT, state-space, VECM/Granger.
   extRemes = "2.2.1",
   KFAS     = "1.6.0",
-  vars     = "1.6.1"
+  vars     = "1.6.1",
+  # Parquet reader for the R strategies' _common.R (pure C — avoids arrow's
+  # multi-minute libarrow source build on a fresh host).
+  nanoparquet = "0.5.1"
 )
 if (!requireNamespace("remotes", quietly = TRUE)) {
   cat("→ installing remotes (needed for pinned install_version) …\n")
