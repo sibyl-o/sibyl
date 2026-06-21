@@ -1,0 +1,19 @@
+[Unit]
+Description=Sibyl data-quality scan — NaN/anomaly/row-count on production input parquet (the non-redundant complement to sibyl-data-freshness-alert, which only checks staleness)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/data_quality_check.py --once
+TimeoutStartSec=600
+MemoryMax=1G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-data-quality
+
+[Install]
+WantedBy=default.target
