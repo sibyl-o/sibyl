@@ -2,13 +2,30 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+import datetime as _dt
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
 
 from sibyl.domains.base import ContractMetadata
-from sibyl.domains.nhl.plugin import NHLDomainPlugin
+from sibyl.domains.nhl.plugin import NHLDomainPlugin, _current_nhl_season
+
+
+@pytest.mark.parametrize(
+    ("month", "expected_offset"),
+    [(6, 0), (8, 0), (9, 1), (10, 1), (12, 1), (1, 0), (4, 0)],
+)
+def test_current_nhl_season_end_year_boundary(month: int, expected_offset: int) -> None:
+    """NHL seasons key by END year: Sept–Dec belong to next year's season."""
+
+    class _FixedDateTime(_dt.datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[override]
+            return cls(2026, month, 15, tzinfo=tz)
+
+    with patch("sibyl.domains.nhl.plugin.datetime", _FixedDateTime):
+        assert _current_nhl_season() == 2026 + expected_offset
 
 
 def _has_psycopg2() -> bool:
@@ -67,21 +84,27 @@ class TestPluginBasics:
 
 
 class TestPredictionContext:
-    def test_context_empty_without_config(self, plugin: NHLDomainPlugin) -> None:
-        meta = _make_meta()
-        ctx = plugin.get_prediction_context(meta)
-        assert ctx == {}
+    def test_context_defaults_to_current_season_without_config(
+        self, plugin: NHLDomainPlugin
+    ) -> None:
+        """No config season → defaults to the current NHL season (end-year).
+
+        Regression guard: previously an absent season left ctx empty, so zero
+        feature DataFrames flowed and the model silently scored every contract
+        at the neutral 0.5/0.0/6.0 stub. (DB query path isolated by _db=None.)
+        """
+        from sibyl.domains.nhl.plugin import _current_nhl_season
+
+        plugin._db = None  # isolate the season default from the DB-query path
+        ctx = plugin.get_prediction_context(_make_meta())
+        assert ctx == {"season": _current_nhl_season()}
 
     def test_context_season_from_config(self) -> None:
         plugin = NHLDomainPlugin(config={"season": 2026})
+        plugin._db = None
         meta = _make_meta()
         ctx = plugin.get_prediction_context(meta)
-        assert ctx["season"] == 2026
-
-    def test_context_no_season_key_when_not_configured(self, plugin: NHLDomainPlugin) -> None:
-        meta = _make_meta()
-        ctx = plugin.get_prediction_context(meta)
-        assert "season" not in ctx
+        assert ctx["season"] == 2026  # explicit config season still wins
 
     def test_context_with_futures_contract(self) -> None:
         plugin = NHLDomainPlugin(config={"season": 2026})

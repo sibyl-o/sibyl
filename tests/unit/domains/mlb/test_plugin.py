@@ -69,21 +69,27 @@ class TestPluginBasics:
 
 
 class TestPredictionContext:
-    def test_context_empty_without_config(self, plugin: MLBDomainPlugin) -> None:
-        meta = _make_meta()
-        ctx = plugin.get_prediction_context(meta)
-        assert ctx == {}
+    def test_context_defaults_to_current_season_without_config(
+        self, plugin: MLBDomainPlugin
+    ) -> None:
+        """No config season → defaults to the current MLB season.
+
+        Regression guard: previously an absent season left ctx empty, so zero
+        feature DataFrames flowed and the model silently scored every contract
+        at 0.5/confidence-0. (DB query path isolated by forcing _db=None.)
+        """
+        from sibyl.domains.mlb.plugin import _current_mlb_season
+
+        plugin._db = None  # isolate the season default from the DB-query path
+        ctx = plugin.get_prediction_context(_make_meta())
+        assert ctx == {"season": _current_mlb_season()}
 
     def test_context_season_from_config(self) -> None:
         plugin = MLBDomainPlugin(config={"season": 2026})
+        plugin._db = None
         meta = _make_meta()
         ctx = plugin.get_prediction_context(meta)
-        assert ctx["season"] == 2026
-
-    def test_context_no_season_key_when_not_configured(self, plugin: MLBDomainPlugin) -> None:
-        meta = _make_meta()
-        ctx = plugin.get_prediction_context(meta)
-        assert "season" not in ctx
+        assert ctx["season"] == 2026  # explicit config season still wins
 
     def test_context_with_futures_contract(self) -> None:
         plugin = MLBDomainPlugin(config={"season": 2026})

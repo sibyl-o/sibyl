@@ -50,6 +50,17 @@ class TestConstruction:
         assert db._host == "localhost"
         assert not hasattr(db, "unknown_key")
 
+    @pytest.mark.serial
+    def test_reads_env_at_call_time(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A no-arg NHLDatabase() reads DB_* from env at construction, not at
+        module import — so env set after import is honored (consistency with
+        NFLDatabaseConfig.from_env(); fixes the import-time env-freeze)."""
+        monkeypatch.setenv("DB_HOST", "set-after-import.example")
+        monkeypatch.setenv("DB_PORT", "6543")
+        db = NHLDatabase()
+        assert db._host == "set-after-import.example"
+        assert db._port == 6543
+
     def test_pool_starts_none(self) -> None:
         db = NHLDatabase()
         assert db._pool is None

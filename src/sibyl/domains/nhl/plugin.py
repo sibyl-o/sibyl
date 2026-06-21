@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -25,6 +27,18 @@ from sibyl.domains.nhl.parser import NHLContractParser
 logger = logging.getLogger(__name__)
 
 _CONTEXT_TTL = 300  # 5-minute cache for supporting DataFrames
+_ET = ZoneInfo("America/New_York")
+
+
+def _current_nhl_season() -> int:
+    """Current NHL season label = the END year of the Oct–Apr season (NHL data
+    keys seasons by end year, e.g. the 2025-26 season is 2026). Months Sept–Dec
+    belong to next year's season; Jan–Aug to the current year's. Used to default
+    the prediction-context season when the config doesn't pin one — without it
+    get_prediction_context returns no DataFrames and the model silently scores
+    every contract at the neutral 0.5/0.0/6.0 stub."""
+    now = datetime.now(_ET)
+    return now.year + 1 if now.month >= 9 else now.year
 
 
 class NHLDomainPlugin(DomainPlugin):
@@ -78,11 +92,18 @@ class NHLDomainPlugin(DomainPlugin):
         Results are cached with a 5-minute TTL.
         """
         ctx: dict[str, Any] = {}
-        if "season" in self._config:
-            ctx["season"] = self._config["season"]
+        # Default to the current NHL season when the config doesn't pin one
+        # (paper configs never do). Previously an absent season left ctx empty
+        # → zero feature DataFrames → the model scored every contract at the
+        # neutral 0.5/0.0/6.0 stub silently. An explicit config season still
+        # wins. Off-season the query returns empty frames → no-edge stub, no
+        # garbage trade.
+        season = self._config.get("season")
+        if season is None:
+            season = _current_nhl_season()
+        ctx["season"] = season
 
-        season = ctx.get("season")
-        if season is not None and self._db is not None:
+        if self._db is not None:
             ctx.update(self._get_cached_context(season))
 
         return ctx
