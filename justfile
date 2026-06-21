@@ -110,6 +110,7 @@ pre-push: check
     uv run python scripts/check_panes_against_routes.py
     uv run python scripts/check_portal_pages_drift.py
     uv run python scripts/check_migration_safety.py --no-heads
+    uv run python scripts/audit_wiring.py --check
     uv run bandit -c pyproject.toml -r src/sibyl -ll -ii -q
     # --- workflow + deploy gates (ci.yml workflow-lint job) ---
     bash scripts/check-cache-keys.sh .github/workflows
@@ -123,6 +124,14 @@ pre-push: check
     else \
         echo "── ocaml: dune not installed, skipping (CI test.yml still gates it) ──"; \
     fi
+
+# Report tested-but-unwired modules — the "built it, forgot to wire it" backlog.
+# `--check` (the CI ratchet: fail on NEW unacknowledged dark modules) runs in `just pre-push`.
+#   just audit-wiring                 # full categorized report
+#   just audit-wiring --check         # gate
+#   just audit-wiring --update-baseline
+audit-wiring *ARGS:
+    uv run python scripts/audit_wiring.py {{ARGS}}
 
 # Sweep ~/.claude/plans/active-sessions.json of dead worktree entries. Dry-run
 # by default — append --apply to mutate, --prune-stale-branches to also drop
