@@ -2311,6 +2311,30 @@ def model_promote(
     model_promote_impl(model_id, to_status)
 
 
+@model_app.command("auto-promote")
+def model_auto_promote(
+    domain: str = typer.Argument(help="Sports domain to gate, e.g. mlb / nhl / nfl"),
+    candidate: str = typer.Option(
+        None,
+        "--candidate",
+        help="Candidate model id to gate (default: newest non-prod model for the domain)",
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Evaluate and print the decision without flipping the registry"
+    ),
+) -> None:
+    """Gate a fresh sports candidate vs production and auto-promote if it wins.
+
+    Implements the Phase-2 gate documented in scripts/retrain_sports_weekly.sh:
+    promotes to production only on a finite, out-of-sample win (Δacc ≥ +0.01,
+    ΔAUC ≥ +0.015, Brier not worse). Fail-closed. Sports are paper-only, so this
+    is the ADR-005 paper-autonomous step — no live capital is touched.
+    """
+    from sibyl.cli.models_cli import model_auto_promote_impl
+
+    model_auto_promote_impl(domain, candidate, dry_run)
+
+
 @model_app.command("promote-from-shadow")
 def model_promote_from_shadow(
     domain: str = typer.Argument(help="Domain to sign off for live routing, e.g. crypto"),

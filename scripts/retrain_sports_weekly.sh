@@ -1,42 +1,41 @@
 #!/usr/bin/env bash
-# Weekly auto-retrain for sports domains (mlb / nhl).
+# Weekly auto-retrain + autonomous promotion gate for sports domains (mlb / nhl).
 #
-# Phase 1 of the autonomous learning loop for sports models (ADR-005
-# extended to non-equities). Replaces the manual `sibyl train <domain>`
-# cadence that fell 15 days behind on 2026-05-25 and contributed to
-# the mlb drawdown trip (mlb_v1 acc=0.5309, basically random).
+# Autonomous learning loop for sports models (ADR-005 extended to non-equities).
+# Replaces the manual `sibyl train <domain>` cadence that fell 15 days behind on
+# 2026-05-25 and contributed to the mlb drawdown trip (acc=0.5309, ~random).
 #
 # What this does:
 #   1. Computes seasons window: trailing 4 + current year. The current
 #      year MUST be in --seasons or the trainer aborts with
 #      "Validation set is empty" (caught 2026-05-25 in NHL retry).
-#   2. Runs `sibyl train <domain>` which writes a new model directory
-#      and registers it as `status=experimental` with full validation
-#      metrics in `models/registry.json`.
-#   3. Logs result for journalctl + structured webhook (when configured).
-#
-# What this DOES NOT do (Phase 2+):
-#   - No gate against current production. Operator reviews metrics via
-#     `sibyl model list` or the /portal/models page and manually flips
-#     status='production' after a few weekly cycles look good.
-#   - No auto-promotion. Promotion is operator-gated via chat_actions
-#     PROMOTE kind (existing substrate, see actions.py).
+#   2. Runs `sibyl train <domain> --output models/<domain>_<UTC-date>` — a
+#      *versioned* candidate dir (NOT the fixed models/<domain>_v1). This is
+#      load-bearing: it stops a retrain from blind-overwriting a production
+#      artifact pinned to the same name (the nhl_v1 case), and each retrain
+#      mints a fresh model_id registered `status=experimental` (dodging the
+#      _auto_register_model stale-status-preservation trap that buried better
+#      mlb retrains as `deprecated`).
+#   3. Phase 2 — runs `sibyl model auto-promote <domain> --candidate <id>`:
+#      gates the fresh candidate against the current production model and flips
+#      it to production iff it clears the documented thresholds (Δacc ≥ +0.01,
+#      ΔAUC ≥ +0.015, Brier not worse) on a trustworthy out-of-sample holdout.
+#      Fail-closed. Sports are paper-only, so this is the ADR-005
+#      paper-autonomous step — no live capital is touched.
+#   4. Logs result for journalctl + structured webhook (when configured).
 #
 # Schedule: Sunday early morning (mlb 02:00 UTC, nhl 02:30 UTC) — after
 # Saturday games settle, before Monday paper traders fire.
 #
-# Promotion playbook (operator):
-#   ssh gmk
-#   uv run sibyl model list | grep "$DOMAIN"_v
-#   # if newest experimental beats prod by ≥ +0.015 AUC, +0.01 acc:
-#   uv run sibyl model promote "$DOMAIN_v<N>" --to production
+# Manual gate (operator, any domain — same gate the script runs):
+#   uv run sibyl model auto-promote <domain> --dry-run   # see the decision
+#   uv run sibyl model auto-promote <domain>              # apply it
 #
 # Failure semantics:
-#   - Trainer errors → unit exits non-zero → systemd marks failed → next
-#     scheduled fire retries. Current production stays in place.
-#   - Trainer succeeds but metrics regressed → new model registered as
-#     experimental (operator sees it, doesn't promote). Production
-#     unchanged.
+#   - Trainer errors → set -e exits non-zero → systemd marks failed → next
+#     scheduled fire retries. Production stays in place (the gate never ran).
+#   - Trainer succeeds but metrics regressed → candidate registered
+#     experimental, the gate HOLDS it (logs why), production unchanged.
 
 set -euo pipefail
 
@@ -71,10 +70,23 @@ for offset in 3 2 1 0; do
 done
 
 cd "$REPO"
-echo "[$TS] retrain-sports: domain=$DOMAIN seasons=$SEASONS val=$CURRENT_YEAR"
 
-# Exec the trainer. Output streams to journal. The trainer registers
-# the result in models/registry.json on success.
-exec "$UV_BIN" run sibyl train "$DOMAIN" \
+# Versioned candidate dir (UTC date) — never the fixed models/<domain>_v1.
+MODEL_ID="${DOMAIN}_$(date -u +%Y%m%d)"
+OUTPUT_DIR="models/${MODEL_ID}"
+echo "[$TS] retrain-sports: domain=$DOMAIN seasons=$SEASONS val=$CURRENT_YEAR out=$OUTPUT_DIR"
+
+# 1) Train into the versioned dir. Output streams to journal. The trainer
+#    registers the result as status=experimental in models/registry.json.
+#    Not `exec` — we run the Phase-2 gate after it. set -e aborts (production
+#    untouched) if training fails.
+"$UV_BIN" run sibyl train "$DOMAIN" \
     --seasons "$SEASONS" \
-    --val-season "$CURRENT_YEAR"
+    --val-season "$CURRENT_YEAR" \
+    --output "$OUTPUT_DIR"
+
+# 2) Phase-2 gate: compare the fresh candidate vs current production and
+#    auto-promote iff it clears the thresholds. Fail-closed inside the gate;
+#    a non-promoting decision is a normal (exit 0) outcome — production stays.
+echo "[$TS] retrain-sports: gating candidate $MODEL_ID against production"
+"$UV_BIN" run sibyl model auto-promote "$DOMAIN" --candidate "$MODEL_ID"
