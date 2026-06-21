@@ -13,9 +13,23 @@ being stale or wrong.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 from .base import OpportunityStatus, SeasonStatus
+
+_ET = ZoneInfo("America/New_York")
+
+
+def _et_today() -> date:
+    """Return today's date in US/Eastern time.
+
+    Scanners use this for season/calendar logic so that a 8pm ET scan
+    (= next UTC day after 8pm ET → midnight UTC) doesn't trigger an
+    off-by-one at month or day-of-month boundaries (e.g. April 14 ET
+    is still regular season; April 15 ET flips to playoffs).
+    """
+    return datetime.now(_ET).date()
 
 
 @dataclass(frozen=True)

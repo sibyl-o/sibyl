@@ -14,7 +14,7 @@ loop, same parser-driven dispatch, same scoring path.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, date, datetime
+from datetime import date
 from typing import Any
 
 import httpx
@@ -28,6 +28,7 @@ from .base import (
     compute_edges,
 )
 from .calendar import (
+    _et_today,
     detect_season_status,
     next_milestone,
     season_label,
@@ -106,7 +107,7 @@ class NFLOpportunityScanner:
         self._parser = NFLContractParser()
 
     async def status(self, today: date | None = None) -> DomainStatus:
-        today = today or datetime.now(UTC).date()
+        today = today or _et_today()
         last, nxt = await self._db_game_window()
         season = detect_season_status(
             "nfl",

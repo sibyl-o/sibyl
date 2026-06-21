@@ -44,6 +44,7 @@ from .base import (
     compute_edges,
 )
 from .calendar import (
+    _et_today,
     detect_season_status,
     next_milestone,
     season_label,
@@ -127,7 +128,7 @@ class NHLOpportunityScanner:
     # PUBLIC API
     # ────────────────────────────────────────────────────────────────
     async def status(self, today: date | None = None) -> DomainStatus:
-        today = today or datetime.now(UTC).date()
+        today = today or _et_today()
         last, nxt = await self._db_game_window()
         season = detect_season_status(
             "nhl",
@@ -490,7 +491,7 @@ class NHLOpportunityScanner:
     # ────────────────────────────────────────────────────────────────
     @staticmethod
     def _current_seasons() -> list[int]:
-        today = datetime.now(UTC).date()
+        today = _et_today()
         # NHL season: October–April. October-December → season-end-year = year+1.
         if today.month >= 7:
             end_year = today.year + 1
@@ -500,7 +501,7 @@ class NHLOpportunityScanner:
 
     @staticmethod
     def _is_playoff_window() -> bool:
-        today = datetime.now(UTC).date()
+        today = _et_today()
         if today.month in (5, 6):
             return True
         if today.month == 4 and today.day >= 15:

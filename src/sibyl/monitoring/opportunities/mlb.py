@@ -33,6 +33,7 @@ from .base import (
     compute_edges,
 )
 from .calendar import (
+    _et_today,
     detect_season_status,
     next_milestone,
     season_label,
@@ -110,7 +111,7 @@ class MLBOpportunityScanner:
     # PUBLIC API
     # ────────────────────────────────────────────────────────────────
     async def status(self, today: date | None = None) -> DomainStatus:
-        today = today or datetime.now(UTC).date()
+        today = today or _et_today()
         last, nxt = await self._db_game_window()
         season = detect_season_status(
             "mlb",
@@ -453,7 +454,7 @@ class MLBOpportunityScanner:
     def _current_seasons() -> list[int]:
         # MLB regular season: late-March through early-October. Calendar
         # year is the season year (unlike NHL which spans two years).
-        today = datetime.now(UTC).date()
+        today = _et_today()
         # Use current-year + previous-year so April-October data is fresh,
         # offseason periods still pull last full season.
         return [today.year, today.year - 1]
