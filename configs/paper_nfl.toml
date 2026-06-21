@@ -27,7 +27,7 @@ log_dir = ""
 
 [domains.nfl]
 enabled = true
-model_dir = "models/nfl_v4"
+model_dir = "@production"    # follow registry production NFL model (sports_promotion gate; nfl_v4 promoted 2026-06-21, was pinned models/nfl_v4)
 
 [trader]
 mode = "paper"
