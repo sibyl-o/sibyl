@@ -3455,6 +3455,27 @@ def _wire_economics_macro(
             "Loaded macro data for economics: %s",
             {k: len(v) for k, v in macro.items()},
         )
+    else:
+        # Loud, actionable warning instead of a silent no-op. With no macro the
+        # economics model scores EVERY macro contract on all-NaN features → the
+        # neutral 0.5/confidence-0 no-edge stub (no garbage trades, but a fully
+        # dark book). Previously this branch logged nothing, so a missing
+        # FRED_API_KEY / empty parquet was invisible.
+        import os
+
+        reason = (
+            "FRED_API_KEY unset and no local macro parquet"
+            if not os.environ.get("FRED_API_KEY")
+            else "FRED fetch returned no series and no local macro parquet"
+        )
+        logger.warning(
+            "economics macro is EMPTY (%s) under data_dir=%s — the economics "
+            "model will score every macro contract at the neutral "
+            "0.5/confidence-0 no-edge stub. Set FRED_API_KEY or run "
+            "`sibyl fetch-data` to populate the macro parquet.",
+            reason,
+            data_dir,
+        )
 
 
 def _kalshi_results_sync(contract_ids: list[str]) -> dict[str, str | None]:
