@@ -225,37 +225,25 @@ def next_milestone(domain: str, today: date) -> str | None:
     operator a feel for how long until things matter again", not exact
     dates.
     """
-    win = _WINDOWS.get(domain)
-    if win is None:
+    # Always point at the next regular-season start with year-rollover.
+    # This helper is invoked ONLY for OFFSEASON domains (see the NHL/MLB/NFL
+    # scanners' status(): next_milestone(...) if status == OFFSEASON else None),
+    # so we don't gate on specific months — that previously left a gap in the
+    # playoff-TAIL months the end-of-season terminal guard now detects (NHL
+    # June, MLB Oct/Nov) where the badge showed "Offseason" with no countdown.
+    # Approximate dates (schedules vary year-to-year), matching the intent of
+    # "how long until things matter again".
+    targets = {
+        "nhl": (10, 1, "~Oct 1"),
+        "mlb": (3, 27, "~Mar 27"),
+        "nfl": (9, 4, "~Sept 4"),
+    }
+    spec = targets.get(domain)
+    if spec is None:
         return None
-
-    if domain == "nhl":
-        # Offseason July-Aug; preseason Sept; regular starts early Oct.
-        if today.month in (7, 8):
-            target = date(today.year, 10, 1)
-            days = (target - today).days
-            return f"Regular season · ~Oct 1 ({days}d)"
-        if today.month == 9:
-            target = date(today.year, 10, 1)
-            days = (target - today).days
-            return f"Regular season · ~Oct 1 ({days}d)"
-    elif domain == "mlb":
-        if today.month in (11, 12, 1):
-            yr = today.year if today.month == 1 else today.year + 1
-            target = date(yr, 3, 27)
-            days = (target - today).days
-            return f"Regular season · ~Mar 27 ({days}d)"
-        if today.month == 2:
-            target = date(today.year, 3, 27)
-            days = (target - today).days
-            return f"Regular season · ~Mar 27 ({days}d)"
-    elif domain == "nfl":
-        if today.month in range(2, 9):
-            # NFL preseason mid-Aug, regular starts ~Sept 4-7.
-            target_year = today.year
-            target = date(target_year, 9, 4)
-            if target < today:
-                target = date(target_year + 1, 9, 4)
-            days = (target - today).days
-            return f"Regular season · ~Sept 4 ({days}d)"
-    return None
+    month, day, label = spec
+    target = date(today.year, month, day)
+    if target <= today:
+        target = date(today.year + 1, month, day)
+    days = (target - today).days
+    return f"Regular season · {label} ({days}d)"
