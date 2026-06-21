@@ -288,10 +288,50 @@
       summary.textContent = "";
       return;
     }
+
+    // UNDERWATER CHART — aggregate equity by timestamp across all strategies,
+    // compute running peak, render area chart of (equity − peak) / peak.
+    const tsMap = {};
+    for (const st of s.strategies) {
+      for (const p of (st.points || [])) {
+        const t = new Date(p.ts).getTime();
+        tsMap[t] = (tsMap[t] || 0) + (p.equity_cents || 0);
+      }
+    }
+    const tsSorted = Object.keys(tsMap).map(Number).sort((a, b) => a - b);
+    if (tsSorted.length >= 2) {
+      let peak = tsMap[tsSorted[0]];
+      const ddPoints = tsSorted.map(t => {
+        const eq = tsMap[t];
+        if (eq > peak) peak = eq;
+        const dd = peak > 0 ? (eq - peak) / peak : 0;
+        return [t, dd];
+      });
+      const chartDiv = document.createElement("div");
+      chartDiv.id = "risk-dd-chart-mount";
+      chartDiv.style.marginBottom = "8px";
+      mount.replaceChildren(chartDiv);
+      W.LineChart.render(chartDiv, {
+        series: [{
+          points: ddPoints,
+          color: "#ff3d71",
+          label: "Aggregate drawdown",
+          area: true,
+        }],
+        threshold: { value: 0, color: "#555", label: "0%" },
+        yMax: 0,
+        height: 120,
+        formatY: v => (v * 100).toFixed(1) + "%",
+      });
+    } else {
+      mount.replaceChildren();
+    }
+
     const sorted = s.strategies.slice().sort((a, b) => (b.dd_pct || 0) - (a.dd_pct || 0));
     summary.textContent = `worst ${(s.summary.worst_dd_pct || 0).toFixed(2)}%`;
     const maxDd = sorted[0].dd_pct || 1;
-    mount.innerHTML = sorted.map(st => {
+    const barTable = document.createElement("div");
+    barTable.innerHTML = sorted.map(st => {
       const dd = st.dd_pct || 0;
       const barW = Math.min(100, (dd / maxDd) * 100);
       const ddClass = dd > 10 ? "neg" : dd > 5 ? "warn" : "muted";
@@ -304,6 +344,7 @@
           <div class="${ddClass}" style="text-align:right">${dd.toFixed(2)}%</div>
         </div>`;
     }).join("");
+    mount.appendChild(barTable);
   }
 
   function bootStrategyTable(s) {

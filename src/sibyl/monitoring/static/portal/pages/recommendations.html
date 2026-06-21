@@ -172,8 +172,7 @@
     if (!root) return;
     const sum = document.getElementById("rec-worklist-summary");
     if (!rows || rows.length === 0) {
-      root.innerHTML = `<div class="muted" style="font-size:11px">
-        no scored names in the latest Festina run (or no run yet).</div>`;
+      App.renderEmpty(root, "No scored names in the latest Festina run (or no run yet).");
       if (sum) sum.textContent = "empty";
       return;
     }
@@ -260,6 +259,10 @@
     const status = document.getElementById("rec-status");
     const { cap, disc } = currentParams();
     if (status) status.textContent = "loading…";
+    // Show loading shimmer on first call so the operator sees "fetching",
+    // not a frozen blank (EMPTY-04).
+    const wMount = document.getElementById("rec-worklist-mount");
+    if (wMount && !wMount.firstChild) App.renderLoading(wMount, "loading worklist…");
     try {
       const url = `/api/portal/festina/worklist?capital=${encodeURIComponent(cap)}&discount_pct=${encodeURIComponent(disc)}`;
       const data = await App.fetchJSON(url);
@@ -273,7 +276,7 @@
       }
     } catch (err) {
       const root = document.getElementById("rec-worklist-mount");
-      if (root) root.innerHTML = `<div class="page-error">/api/portal/festina/worklist load failed: ${App.escapeHtml(String(err && err.message || err))}</div>`;
+      if (root) App.renderError(root, "/api/portal/festina/worklist load failed: " + String(err && err.message || err));
       if (status) status.textContent = "load failed";
     }
   }

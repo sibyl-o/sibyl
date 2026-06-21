@@ -273,7 +273,8 @@
         const data = await App.fetchJSON("/api/portal/risk-gates");
         body.innerHTML = (data.layers || []).map(l => {
           const cls = l.last_trip_ts && l.trips_recent > 0 ? "tripped" : "healthy";
-          return `<div class="gate ${cls}"><div class="gate-name">${App.escapeHtml(l.name)}</div><div class="gate-state">${l.trips_recent>0?"TRIPPED":"OK"}</div></div>`;
+          // A11Y-STATTILE-04: role="group" + aria-label on pop-out gate tiles.
+          return `<div class="gate ${cls}" role="group" aria-label="${App.escapeHtml(l.name)}"><div class="gate-name">${App.escapeHtml(l.name)}</div><div class="gate-state">${l.trips_recent>0?"TRIPPED":"OK"}</div></div>`;
         }).join("");
       } catch (err) {
         body.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;

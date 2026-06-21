@@ -10,12 +10,17 @@
  *       GO <page>                  → navigate to page
  *       ASK <question>             → POST /api/llm/ask (results show inline)
  *
- * Entries are indexed once on portal load and refreshed every 60 s. The
- * palette overrides the legacy Cmd-K wiring in portal.js by re-binding the
- * trigger button + global Cmd/Ctrl+K listener at boot.
+ * Entries are indexed on first open() and refreshed on each subsequent open()
+ * that is more than REFRESH_TTL_MS (5 min) after the last refresh. No
+ * background polling — the palette is operator-triggered, so on-open freshness
+ * is sufficient and avoids ~5,760 req/day of closed-palette waste.
  *
- * Fuzzy matching uses Fuse.js (CDN); falls back to substring matching if
- * the CDN script is blocked/offline.
+ * Fuzzy matching uses Fuse.js, lazy-loaded on the first open() call.
+ * CSP note: fuse.min.js is served from the same origin (/static/…); a
+ * dynamically-injected <script src="…"> covered by CSP 'self' does NOT
+ * need a nonce (nonces are only required for inline scripts). The
+ * existing substring fallback in filter() keeps search fully usable
+ * from first keystroke while Fuse loads, and permanently if it fails.
  */
 (function () {
   "use strict";
@@ -26,8 +31,16 @@
   }
   const App = window.SibylPortal;
 
-  const PAGES = ["live", "strategies", "risk", "models", "markets",
-                 "audit", "chatops", "architect", "settings"];
+  // NAV-04: derive from App.PAGES (which portal.js populates from the DOM's
+  // .nav-link[data-page] attrs — same source as the router).  This ensures all
+  // 21 pages are reachable via ⌘K and the GO verb, and stays in sync with
+  // index.html automatically.  Fall back to ["live"] only if portal.js hasn't
+  // run yet (shouldn't happen since portal.js is non-deferred and loads first).
+  const PAGES = (App.PAGES && App.PAGES.length) ? App.PAGES : ["live"];
+
+  // On-open refresh: skip refetch if the index was built less than this many
+  // milliseconds ago. Balances freshness vs. request volume.
+  const REFRESH_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
   // Bloomberg-style verbs. Lower-case keys; values are handlers that take
   // (args:string, palette:Palette).
@@ -205,12 +218,16 @@
       this.entries = [];
       this.fuse = null;
       this.focusedIdx = 0;
-      this.refreshTimer = null;
+      // Timestamp (ms) of the most recent successful buildIndex() call.
+      // Used by open() to skip redundant fetches within REFRESH_TTL_MS.
+      this.lastRefreshTs = 0;
+      // Lazy-Fuse state: prevent concurrent/repeated injections.
+      this._fuseLoading = false;
+      this._fuseLoaded = false;
       this.injectDom();
       this.bindKeys();
-      this.refresh();
-      // Refresh index every 60 s in the background
-      this.refreshTimer = setInterval(() => this.refresh(), 60_000);
+      // No background setInterval — index is built on the first open() call
+      // so that closed-palette overhead is zero.
     }
 
     injectDom() {
@@ -298,6 +315,35 @@
       this.setStatus("");
       this.render();
       setTimeout(() => this.input.focus(), 10);
+
+      // Refresh the index on open if the cache is stale (or this is the very
+      // first open). Substring fallback keeps search usable while fetching.
+      const now = Date.now();
+      if (now - this.lastRefreshTs > REFRESH_TTL_MS) {
+        this.refresh();
+      }
+
+      // Lazy-load Fuse on first open. Same-origin src script is permitted by
+      // CSP 'self' without a nonce; nonces are only for inline scripts.
+      // The substring fallback in filter() handles search until onload fires,
+      // and permanently if Fuse fails to load.
+      if (!this._fuseLoading && !this._fuseLoaded) {
+        this._fuseLoading = true;
+        const script = document.createElement("script");
+        script.src = "/static/js/vendor/fuse.min.js";
+        script.onload = () => {
+          this._fuseLoaded = true;
+          this._fuseLoading = false;
+          this.rebuildFuse();
+          if (this.isOpen()) this.render();
+        };
+        script.onerror = () => {
+          this._fuseLoading = false;
+          // Keep substring fallback; log at debug level only.
+          console.debug("cmdk: fuse.min.js failed to load — using substring fallback");
+        };
+        document.head.appendChild(script);
+      }
     }
 
     close() {
@@ -325,6 +371,7 @@
     async refresh() {
       try {
         this.entries = await buildIndex();
+        this.lastRefreshTs = Date.now();
         this.rebuildFuse();
         if (this.isOpen()) this.render();
       } catch (err) {
@@ -378,7 +425,8 @@
       }
       const items = this.filter(q);
       if (!items.length && !parsedVerb) {
-        html += `<div class="cmdk-empty">No matches</div>`;
+        // NAV-07: verb hint so operators discover the Bloomberg-grammar shortcuts.
+        html += `<div class="cmdk-empty">No matches — try: <kbd>GO</kbd> &lt;page&gt;, <kbd>HALT</kbd>, <kbd>APPROVE</kbd>, <kbd>ASK</kbd></div>`;
       } else {
         html += items.map((e, i) => `
           <div class="cmdk-result sibyl-cmdk-row ${i === this.focusedIdx ? 'focused' : ''}"
@@ -437,6 +485,10 @@
       close: () => palette.close(),
       toggle: () => palette.toggle(),
       refresh: () => palette.refresh(),
+      // NAV-07: expose the VERBS key list so portal.js initShortcutsOverlay()
+      // can derive the palette-verbs section from the live keymap, not a
+      // hardcoded duplicate.  Upper-cased so the overlay renders them as verbs.
+      _verbs: Object.keys(VERBS).map(v => v.toUpperCase()),
     };
     window.SibylCmdK = palette;
   }

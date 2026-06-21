@@ -289,3 +289,5 @@ data/regime_transition_state.json
 sweeps/
 # deep-hedger weights (runtime; cf. models/deep_hedger/ + *.pt above)
 models/deep_hedge/
+# subagent-driven-development scratch (briefs, ledger, review packages)
+.superpowers/

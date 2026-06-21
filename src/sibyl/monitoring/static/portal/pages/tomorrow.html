@@ -161,6 +161,13 @@
   // ── Single fetch · single composer ─────────────────────────────────
 
   async function loadAll() {
+    // Show loading shimmer on initial mount (EMPTY-04 — tells operator "fetching",
+    // not "frozen" or "empty"). Subsequent refreshes overwrite in-place.
+    ["tomorrow-domains-mount", "tomorrow-festina-mount", "tomorrow-promotion-mount",
+     "tomorrow-halts-mount", "tomorrow-autonomous-mount"].forEach(id => {
+      const el = document.getElementById(id);
+      if (el && !el.firstChild) App.renderLoading(el);
+    });
     try {
       const data = await App.fetchJSON("/api/portal/tomorrow");
       state.lastPayload = data;
@@ -188,11 +195,12 @@
         renderReleaseClock({ _error: clockErr.message || String(clockErr) });
       }
     } catch (err) {
-      const msg = App.escapeHtml(err.message || String(err));
+      // Use App.renderError (EMPTY-04): consistent error-state UI, message via textContent.
+      const msg = String(err.message || err);
       ["tomorrow-domains-mount", "tomorrow-festina-mount", "tomorrow-promotion-mount",
        "tomorrow-halts-mount", "tomorrow-autonomous-mount"].forEach(id => {
         const el = document.getElementById(id);
-        if (el) el.innerHTML = `<div class="page-error">/tomorrow fetch failed: ${App.escapeHtml(String(msg))}</div>`;
+        if (el) App.renderError(el, "/tomorrow fetch failed: " + msg);
       });
     }
   }
@@ -313,7 +321,7 @@
     if (!root) return;
     const f = data.festina || {};
     if (f.error) {
-      root.innerHTML = `<div class="page-error">festina: ${App.escapeHtml(f.error)}</div>`;
+      App.renderError(root, "festina: " + String(f.error));
       return;
     }
     const latest = f.latest || {};
@@ -338,7 +346,7 @@
     if (!root) return;
     const pq = data.promotion_queue || {};
     if (pq.error) {
-      root.innerHTML = `<div class="page-error">promotion queue: ${App.escapeHtml(pq.error)}</div>`;
+      App.renderError(root, "promotion queue: " + String(pq.error));
       return;
     }
     const rows = (pq.candidates || []).map(c => ({
@@ -350,7 +358,7 @@
                      : c.decision === "ERROR" ? "badge bad" : "badge warn",
     }));
     if (rows.length === 0) {
-      root.innerHTML = `<div class="muted" style="padding:8px">No candidate models pending review.</div>`;
+      App.renderEmpty(root, "No candidate models pending review.");
       return;
     }
     W.DenseTable.render(root, {
@@ -372,7 +380,7 @@
     if (!root) return;
     const h = data.halts || {};
     if (h.error) {
-      root.innerHTML = `<div class="page-error">halts: ${App.escapeHtml(h.error)}</div>`;
+      App.renderError(root, "halts: " + String(h.error));
       return;
     }
     const rows = (h.halts || []).map(c => ({
@@ -383,7 +391,7 @@
       recovery: Array.isArray(c.recovery_checklist) ? c.recovery_checklist.join(" · ") : (c.recovery_checklist || "—"),
     }));
     if (rows.length === 0) {
-      root.innerHTML = `<div class="muted" style="padding:8px">No active halts. Tomorrow is unblocked.</div>`;
+      App.renderEmpty(root, "No active halts — tomorrow is unblocked.");
       return;
     }
     W.DenseTable.render(root, {
@@ -405,7 +413,7 @@
     if (!root) return;
     const aa = data.autonomous_activity || {};
     if (aa.error) {
-      root.innerHTML = `<div class="page-error">autonomous: ${App.escapeHtml(aa.error)}</div>`;
+      App.renderError(root, "autonomous: " + String(aa.error));
       return;
     }
     const rows = (aa.lessons || []).map(le => ({
@@ -416,7 +424,7 @@
       summary: le.summary || "—",
     }));
     if (rows.length === 0) {
-      root.innerHTML = `<div class="muted" style="padding:8px">No autonomous activity in last 7d.</div>`;
+      App.renderEmpty(root, "No autonomous activity in last 7d.");
       return;
     }
     W.DenseTable.render(root, {

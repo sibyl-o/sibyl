@@ -1,0 +1,137 @@
+/* Sibyl Ops Portal — responsive breakpoints (A11Y-VIEWPORT-01)
+ *
+ * Must be loaded AFTER portal.css in index.html so these @media
+ * overrides win over the desktop rules.  The _stamp_static_fingerprints
+ * pass covers all *.css files under PORTAL_DIR, so this file is
+ * auto-fingerprinted (Cache-Control: immutable) at serve-time.
+ *
+ * Desktop density is PRESERVED above 768px — only the layout below the
+ * breakpoint changes. The 1280 viewport meta was changed to device-width
+ * so mobile browsers render at actual viewport width instead of zooming
+ * a 1280px layout to ~30%.
+ */
+
+/* ───────── Mobile breakpoint ≤768px ───────── */
+@media (max-width: 768px) {
+  /* App shell: stack to a single column (sidebar above main) */
+  .app-shell {
+    display: grid;
+    grid-template-rows: 32px auto 1fr;
+    grid-template-columns: 1fr;
+    grid-template-areas:
+      "topbar"
+      "sidebar"
+      "main";
+    height: auto;
+    min-height: 100vh;
+  }
+
+  /* Topbar: allow wrapping so stats don't overflow on narrow screens */
+  .topbar {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 32px;
+    padding: 4px var(--pad);
+    gap: 4px;
+  }
+
+  /* Sidebar: collapse to a horizontally-scrollable top bar
+   * so the nav is accessible without a drawer overlay mechanism.
+   * height: auto + overflow-x: auto turns the vertical nav into
+   * a horizontal ribbon on small screens. */
+  .sidebar {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+    overflow-y: hidden;
+    max-height: none;
+  }
+  .sidebar nav {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0;
+    padding: 0;
+    min-width: max-content;
+  }
+  .sidebar .nav-link {
+    padding: 6px 10px;
+    border-left: none;
+    border-bottom: 2px solid transparent;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .sidebar .nav-link.active {
+    border-left-color: transparent;
+    border-bottom-color: var(--blue);
+  }
+  /* Hide keyboard shortcut hints on mobile — touch users don't need them */
+  .sidebar .nav-key {
+    display: none;
+  }
+  /* Group labels: hidden on mobile (no room in horizontal nav) */
+  .sidebar .nav-group-label {
+    display: none;
+  }
+
+  /* Main content: full width */
+  .main {
+    overflow-x: hidden;
+  }
+
+  /* Grid layouts: collapse multi-column grids to single column */
+  .grid.cols-2,
+  .grid.cols-3,
+  .grid.cols-4,
+  .grid.cols-5,
+  .grid.cols-6 {
+    grid-template-columns: 1fr !important;
+  }
+  .grid {
+    grid-template-columns: 1fr !important;
+  }
+
+  /* Gates: single column */
+  .gates {
+    grid-template-columns: 1fr !important;
+  }
+
+  /* Heartbeats: single column */
+  .heartbeats {
+    grid-template-columns: 1fr !important;
+  }
+
+  /* Dense tables: scroll horizontally so data isn't truncated */
+  .table-toolbar,
+  .table-toolbar + table.dense {
+    min-width: 0;
+  }
+
+  /* Wrap every dense table in a horizontally-scrollable container.
+   * The wrapper class is added at build time; the rule below covers
+   * direct table.dense descendants of .page-section containers. */
+  .page-section {
+    overflow-x: auto;
+  }
+
+  /* sp-table-wrap in sports.html already has overflow-x:auto — keep it */
+  table.dense {
+    min-width: 600px; /* prevent column stacking below content width */
+  }
+
+  /* Shortcuts modal: full width on mobile */
+  .shortcuts-modal {
+    width: 96vw;
+  }
+}
+
+/* ───────── Reduced-motion (A11Y-REDUCEDMOTION-06) ───────── */
+/* Placed here (loaded last) so this takes precedence over any
+ * portal.css animation declarations. Also covers the decay_flash.css
+ * pulse — duplicating the rule in a final stylesheet is safe. */
+@media (prefers-reduced-motion: reduce) {
+  .skeleton,
+  .pulse-update {
+    animation: none;
+  }
+}

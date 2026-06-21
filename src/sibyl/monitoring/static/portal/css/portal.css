@@ -8,30 +8,11 @@
  *  - color semantics: green = positive/healthy, red = negative/halted,
  *    amber = warning, blue = info/links
  */
-/* Phase F-UX-B layer — workspaces + multi-monitor pop-out. */
-@import "components/workspaces.css";
-@import "components/popout.css";
-
-/* Phase F-UX-C polish layer — visual primitives. Loaded first so
- * component-level selectors can override when needed. */
-@import "components/decay_flash.css";
-@import "components/conditional_formatting.css";
-@import "components/density.css";
-@import "components/empty_states.css";
-@import "components/latency_overlay.css";
-
-/* Phase F-UX-A interaction layer — palette, recap, hover, audio. */
-@import "components/command_palette.css";
-@import "components/recap_bar.css";
-@import "components/hover_cards.css";
-@import "components/audio_cues.css";
-
-/* CI/CD page redesign 2026-05-20 — glyph table, runner grid, sparklines, drill modal. */
-@import "components/cicd.css";
-
-/* PR-fleet page (Tier-1 audit 2026-05-21) — stacked-PR row tint, modal
- * per-check + per-review row layouts. */
-@import "components/prs.css";
+/* W3-T1 ORIGIN-05: @import statements removed — component stylesheets are
+ * now loaded as parallel <link> tags in index.html so the browser can fetch
+ * all sheets concurrently over HTTP/2 without a parse-then-discover RTT.
+ * Cascade order is preserved: the <link> tags appear before this file in
+ * index.html, so the rules below can still override component styles. */
 
 :root {
   --bg: #0a0a0e;
@@ -40,7 +21,7 @@
   --border: #2a2a35;
   --border-hi: #3a3a48;
   --text: #d0d0d8;
-  --muted: #707080;
+  --muted: #9a9aa8;
   --green: #00d68f;
   --red: #ff3d71;
   --amber: #ffaa00;
@@ -54,6 +35,20 @@
   --pad-tight: 4px;
   --pad: 6px;
   --pad-loose: 10px;
+
+  /* TYPO-SCALE-02 — global font-scale knob (1.0 = default Bloomberg density).
+   * Cap at 1.15 — 18 fixed-px row heights + fixed grid tracks overflow above that.
+   * Set via localStorage['sibyl-font-scale'] → document.documentElement.style.
+   * The rem ladder below is relative to html {font-size}, so all migrated
+   * selectors scale together when the knob moves.
+   *   --fs-xs  ≈ 10px @ 1.0   (10.5 / 16 ≈ 0.65rem, rounded to 0.66rem)
+   *   --fs-sm  ≈ 11px @ 1.0   (11 / 16 ≈ 0.688rem)
+   *   --fs-base ≈ 12px @ 1.0  (12 / 16 = 0.75rem)
+   */
+  --font-scale: 1;
+  --fs-xs:   0.66rem;   /* ~10.5px @ 1.0 */
+  --fs-sm:   0.6875rem; /* ~11px   @ 1.0 */
+  --fs-base: 0.75rem;   /* ~12px   @ 1.0 */
 }
 
 * {
@@ -62,15 +57,24 @@
   padding: 0;
 }
 
+/* TYPO-SCALE-02: html sets the rem root so calc(16px * var(--font-scale))
+ * scales all rem-ladder tokens at once.  body inherits; don't set font-size
+ * on body (that would break `rem` references elsewhere).
+ * JS applies --font-scale via document.documentElement.style at boot. */
+html {
+  font-size: calc(16px * var(--font-scale));
+}
 html, body {
   height: 100%;
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-ui);
-  font-size: 12.5px;
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
   font-feature-settings: "tnum" 1, "calt" 0;
+}
+body {
+  font-size: 0.78125rem; /* 12.5px @ 1.0 — base UI size, scales with font-scale */
 }
 
 a {
@@ -146,7 +150,7 @@ code, pre {
   gap: 4px;
   align-items: baseline;
 }
-.topbar .stat-label { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; }
+.topbar .stat-label { color: var(--muted); font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.04em; } /* TYPO-SCALE-02 rem */
 .topbar .stat-value { font-family: var(--font-mono); font-weight: 600; }
 .topbar .topbar-link {
   color: inherit;
@@ -163,6 +167,18 @@ code, pre {
 .topbar .topbar-cell.sev-medium .stat-value { color: var(--amber, #f59e0b); }
 .topbar .topbar-cell.sev-low .stat-value { color: var(--muted); }
 .topbar .topbar-cell.sev-none .stat-value { color: var(--muted); opacity: 0.6; }
+/* GLANCE-01 — HALT cell: solid red pill when halts > 0, muted+icon-only at 0.
+   Uses sev-high color for the value; adds a filled chip background to distinguish
+   it from the Alert/Next cells which only tint text. */
+.topbar .topbar-halt-cell .stat-value { color: var(--muted); opacity: 0.5; }
+.topbar .topbar-halt-cell.halted .stat-value {
+  color: #fff;
+  opacity: 1;
+  background: var(--red, #ef4444);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-weight: 700;
+}
 .topbar .spacer { flex: 1; }
 .topbar .clock { color: var(--muted); font-family: var(--font-mono); }
 
@@ -193,7 +209,144 @@ code, pre {
 .sidebar .nav-key {
   color: var(--muted);
   font-family: var(--font-mono);
+  font-size: var(--fs-xs); /* TYPO-SCALE-02 rem (~10.5px @ 1.0) */
+}
+
+/* NAV-01: section group labels in the sidebar.
+ * Not .nav-link so the drift-check regex and the router ignore them.
+ * Matches the .nav-key aesthetic: small, muted, uppercase, letter-spaced. */
+.sidebar .nav-group-label {
+  padding: 10px var(--pad-loose) 3px;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-family: var(--font-ui);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  user-select: none;
+  pointer-events: none;
+  border-top: 1px solid var(--border);
+  margin-top: 2px;
+}
+/* First group label has no top border (sidebar already has a top edge). */
+.sidebar .nav-group-label:first-child {
+  border-top: none;
+  margin-top: 0;
+  padding-top: 6px;
+}
+
+/* NAV-07: keyboard shortcut overlay — styled like the command-palette modal. */
+.shortcuts-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.7);
+  z-index: 300;
+  align-items: center;
+  justify-content: center;
+}
+.shortcuts-backdrop.open {
+  display: flex;
+}
+.shortcuts-modal {
+  background: var(--panel-hi);
+  border: 1px solid var(--border-hi);
+  border-radius: 4px;
+  width: 560px;
+  max-width: 96vw;
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
+  overflow: hidden;
+}
+.shortcuts-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.shortcuts-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.shortcuts-close {
+  background: none;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 0 2px;
+  line-height: 1;
+}
+.shortcuts-close:hover { color: var(--text); }
+.shortcuts-body {
+  overflow-y: auto;
+  padding: 10px 14px 12px;
+  display: flex;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+.shortcuts-section {
+  flex: 1;
+  min-width: 200px;
+}
+.shortcuts-section-title {
+  font-size: var(--fs-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin-bottom: 6px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--border);
+}
+.shortcuts-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0;
+  font-size: var(--fs-xs);
+  color: var(--text);
+}
+.shortcuts-keys {
+  flex-shrink: 0;
+  min-width: 52px;
+  text-align: right;
+  font-family: var(--font-mono);
+}
+.shortcuts-keys kbd {
+  display: inline-block;
+  background: var(--panel);
+  border: 1px solid var(--border-hi);
+  border-radius: 3px;
+  padding: 1px 4px;
   font-size: 10px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+}
+.shortcuts-desc {
+  color: var(--muted);
+  flex: 1;
+}
+.shortcuts-footer {
+  padding: 6px 14px;
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  text-align: center;
+}
+.shortcuts-footer kbd {
+  display: inline-block;
+  background: var(--panel);
+  border: 1px solid var(--border-hi);
+  border-radius: 3px;
+  padding: 1px 4px;
+  font-size: 10px;
+  color: var(--muted);
+  font-family: var(--font-mono);
 }
 
 .main {
@@ -254,6 +407,32 @@ code, pre {
 .info { color: var(--blue); }
 .muted { color: var(--muted); }
 
+/* Status badges — chip when combined with .badge; color-only when bare.
+ * Usage: <span class="badge bad">STALE</span>  → red chip
+ *        <span class="badge good">OK</span>     → green chip
+ *        <span class="badge warn">…</span>      → amber chip (via .warn color helper)
+ *        <span class="bad">12%</span>           → red text, no chip
+ *        <span class="good">+3</span>           → green text, no chip
+ */
+.badge {
+  display: inline-block;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  border-radius: 8px;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  background: rgba(112, 112, 128, 0.15);
+  color: var(--muted);
+}
+.badge.bad  { background: rgba(255, 61, 113, 0.15); color: var(--red); }
+.badge.good { background: rgba(0, 214, 143, 0.15); color: var(--green); }
+.badge.warn { background: rgba(255, 170, 0, 0.15); color: var(--amber); }
+.badge.pos  { background: rgba(0, 214, 143, 0.15); color: var(--green); }
+.badge.neg  { background: rgba(255, 61, 113, 0.15); color: var(--red); }
+/* Bare color-only helpers — no chip background */
+.bad  { color: var(--red); }
+.good { color: var(--green); }
+
 .pulse-update {
   animation: pulse-update 0.4s ease-out;
 }
@@ -273,12 +452,13 @@ table.dense {
 table.dense thead th {
   background: var(--panel-hi);
   text-align: left;
-  padding: 3px 6px;
+  padding: 4px 8px;       /* comfortable default — TYPO-DEADTOGGLE-03 */
+  line-height: 1.35;
   border-bottom: 1px solid var(--border);
   color: var(--muted);
   font-weight: 600;
   text-transform: uppercase;
-  font-size: 10.5px;
+  font-size: var(--fs-xs); /* TYPO-SCALE-02 rem */
   letter-spacing: 0.04em;
   position: sticky;
   top: 0;
@@ -289,7 +469,8 @@ table.dense thead th {
 table.dense thead th.sort-asc::after { content: ' ↑'; color: var(--blue); }
 table.dense thead th.sort-desc::after { content: ' ↓'; color: var(--blue); }
 table.dense tbody td {
-  padding: 3px 6px;
+  padding: 4px 8px;       /* comfortable default — TYPO-DEADTOGGLE-03 */
+  line-height: 1.35;
   border-bottom: 1px solid #1f1f28;
   white-space: nowrap;
   vertical-align: middle;
@@ -325,6 +506,17 @@ table.dense .truncate {
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: var(--pad);
   margin-bottom: var(--pad);
+}
+/* HERO-02: entry-page hero numbers (raw .stat-value outside .topbar) */
+.stat-strip .stat-value {
+  font-size: 20px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+}
+.stat-strip .stat-label {
+  font-size: var(--fs-xs); /* TYPO-SCALE-02 rem */
+  text-transform: uppercase;
+  color: var(--muted);
 }
 
 .grid {
@@ -400,7 +592,7 @@ table.dense .truncate {
   font-size: 11px;
   border-radius: 2px;
 }
-.gate .gate-name { color: var(--muted); text-transform: uppercase; font-size: 10.5px; letter-spacing: 0.04em; }
+.gate .gate-name { color: var(--muted); text-transform: uppercase; font-size: var(--fs-xs); letter-spacing: 0.04em; } /* TYPO-SCALE-02 rem */
 .gate .gate-state {
   font-family: var(--font-mono);
   font-weight: 600;
@@ -656,4 +848,25 @@ table.dense .truncate {
   outline: 2px solid var(--blue);
   outline-offset: 2px;
   transition: outline-color 1.8s ease-out;
+}
+
+/* A11Y-SKIPLINK-07: skip-to-content link — visually hidden until focused.
+ * Appears at the top-left on Tab, lets keyboard users bypass nav in one press. */
+.skip-link {
+  position: absolute;
+  top: -9999px;
+  left: -9999px;
+  z-index: 9999;
+  padding: 6px 12px;
+  background: var(--panel);
+  color: var(--blue);
+  border: 1px solid var(--blue);
+  border-radius: 2px;
+  font-size: 12px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.skip-link:focus {
+  top: 4px;
+  left: 4px;
 }

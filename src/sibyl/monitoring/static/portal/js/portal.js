@@ -23,14 +23,25 @@
     .map(a => a.dataset.page)
     .filter(Boolean);
   if (!PAGES.length) PAGES.push("live"); // catastrophic-DOM fallback only
+  // NAV-03: PAGE_KEYS numeric glyphs must match the displayed number in index.html sidebar.
+  // Festina dropped its numeric glyph (now uses ✦), so the number run is:
+  //   1·Live  2·Strategies  3·Risk  4·Models  5·Markets  6·Audit  7·ChatOps
+  //   8·Futures  9·Synthesis(architect)  =·CI/CD  0·Settings
+  // (Futures bumped to 8; architect/Synthesis to 9; cicd keeps its = symbol.)
   const PAGE_KEYS = { "1": "live", "2": "strategies", "3": "risk", "4": "models", "5": "markets",
-                       "6": "audit", "7": "chatops", "8": "architect", "9": "cicd", "0": "settings" };
+                       "6": "audit", "7": "chatops", "8": "futures", "9": "architect", "0": "settings" };
+  // NAV-02: g p t (paper-trading) and g r r (prs) were dead — no multi-key parser;
+  // trailing key dropped → silently mis-navigated.  Reassigned to free single-key chords:
+  //   g b → paper-trading   (b was unused)
+  //   g q → prs             (q was unused)
   const G_PAGE_KEYS = { "o": "tomorrow", "e": "recommendations", "l": "live", "s": "strategies",
                          "r": "risk", "m": "models",
                          "k": "markets", "a": "audit", "c": "chatops", "x": "architect",
                          "d": "cicd", "u": "futures", "v": "risk-lens", "w": "positions", ",": "settings",
                          // audit 2026-06-09: nav advertises these chords but they were never mapped
-                         "f": "festina", "t": "sports", "h": "alpha-health", "p": "paper-soak" };
+                         "f": "festina", "t": "sports", "h": "alpha-health", "p": "paper-soak",
+                         // NAV-02: paper-trading and prs reassigned to free single-key chords
+                         "b": "paper-trading", "q": "prs" };
 
   const App = window.SibylPortal = {
     state: {
@@ -45,18 +56,161 @@
       gPrefix: false,       // g-prefix for jump shortcuts (vim-style)
     },
 
+    /* ─────── Appearance: font-scale + density ─────── */
+
+    /* TYPO-SCALE-02 + TYPO-DEADTOGGLE-03: apply persisted display prefs
+     * as early as possible.  Called first inside init(), which runs on
+     * DOMContentLoaded.  There is NO separate boot <script> in index.html —
+     * adding one would require a nonce'd rewrite pass in portal_routes.py
+     * (_stamp_csp_nonce / _read_index_html), which risks HTML drift on
+     * hot-deploy.
+     *
+     * Tradeoff: because application happens on DOMContentLoaded (not before
+     * first paint), a sub-frame flash is theoretically possible for non-default
+     * settings when the browser renders the unstyled HTML first.  In practice
+     * portal.js is not deferred, so it's render-blocking and the window is
+     * negligible; operator-facing dashboard — the tradeoff is acceptable.
+     *
+     * Keys:
+     *   localStorage['sibyl-font-scale'] — float 1.0–1.15 (clipped)
+     *   localStorage['sibyl-density']    — 'comfortable' | 'compact'
+     */
+    applyAppearance() {
+      const root = document.documentElement;
+
+      // Font scale — clamp to [0.85, 1.15] to protect fixed-px row heights.
+      const rawScale = parseFloat(localStorage.getItem("sibyl-font-scale") || "1");
+      const scale = isNaN(rawScale) ? 1 : Math.max(0.85, Math.min(1.15, rawScale));
+      root.style.setProperty("--font-scale", String(scale));
+
+      // Density — comfortable (default) or compact.
+      const density = localStorage.getItem("sibyl-density") || "comfortable";
+      root.dataset.density = density === "compact" ? "compact" : "comfortable";
+    },
+
+    /* Persist + apply a font-scale value (1.0–1.15). */
+    setFontScale(scale) {
+      const clamped = Math.max(0.85, Math.min(1.15, parseFloat(scale) || 1));
+      localStorage.setItem("sibyl-font-scale", String(clamped));
+      document.documentElement.style.setProperty("--font-scale", String(clamped));
+    },
+
+    /* Persist + apply density ('comfortable' | 'compact'). */
+    setDensity(value) {
+      const v = value === "compact" ? "compact" : "comfortable";
+      localStorage.setItem("sibyl-density", v);
+      document.documentElement.dataset.density = v;
+    },
+
     /* ─────── Initialization ─────── */
     init() {
+      this.applyAppearance(); // apply persisted display prefs before rendering
       this.initNav();
       this.initKeyboard();
+      this.initShortcutsOverlay(); // NAV-07: wire the `?` shortcut overlay
       this.initCmdK();
       this.connectWs();
+      // W3-T3: track the last worklist signature received from the server push
+      // so the topbar WS handler knows when to trigger a worklist refetch.
+      this._lastWorklistSig = null;
       this.refreshTopbar();
-      setInterval(() => this.refreshTopbar(), 5000);
+      // W3-T3 Poll→Push: topbar (NAV / day-P&L / halts / worklist) is now
+      // pushed server-side every ~7s via {event:'topbar'} on /ws/live.
+      // This interval is a 60s RECONCILING BACKSTOP only — it catches the rare
+      // case where the WebSocket slow-consumer queue overflowed and dropped a
+      // push. The bus can drop events for slow clients (portal_routes.py ~260).
+      // Keep it gated on visibilityState so background tabs don't poll at all.
+      // Out of scope (stay as-is): Live-page 30s health/recs polls, CI health
+      // 30s poll, command palette lazy-load — those are separate Wave-3 tasks.
+      setInterval(() => this.refreshTopbar(), 60_000);
       setInterval(() => this.tickClock(), 1000);
       // Phase L.30: poll CI health every 30s; updates the header dot.
       this.startCiHealthPoll();
+      // NAV sparkline — 60s interval (separate from topbar scalar backstop so we
+      // don't hammer the curve endpoint).
+      this.startNavSparkPoll();
       this.tickClock();
+
+      // Visibility gate: when the tab returns to the foreground, immediately
+      // refresh the topbar and CI dot so the operator sees fresh data.
+      // The interval callbacks themselves also short-circuit when hidden
+      // (see refreshTopbar / _refreshCiHealth) — this catches the gap.
+      // Mirror pattern: latency_audit.js visibilitychange handler (~:152).
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") {
+          this.refreshTopbar();
+          this._refreshCiHealth();
+          this._refreshNavSpark();
+        }
+      });
+
+      // W3-T3: topbar push handler — server emits {event:'topbar', total_nav_cents,
+      // day_pnl_cents, halt_count, worklist_sig} every ~7s when state changes.
+      // This replaces per-tab 5s polling with one server-side compute cycle fanned
+      // to all connected tabs. Latency: ≤7s for state changes, ≤60s for missed pushes.
+      //
+      // HALT cell safety (GLANCE-01): the push carries a definite halt_count so
+      // the halt cell stays responsive (~7s) for engine auto-trips even though the
+      // reconciling backstop poll is now 60s. A missed push caught by the 60s
+      // backstop retains the W2-T3 "⚠? on fetch failure" handling (never false
+      // "all clear") via the existing refreshTopbar() error path.
+      this.on("topbar", (evt) => {
+        try {
+          // NAV
+          const nav = typeof evt.total_nav_cents === "number" ? evt.total_nav_cents : null;
+          if (nav !== null) {
+            const navEl = document.getElementById("topbar-nav");
+            if (navEl) {
+              if (this.flashIfChanged) this.flashIfChanged(navEl, nav);
+              navEl.textContent = this.fmtUSD(nav / 100);
+            }
+          }
+          // Day P&L
+          const dayPnl = typeof evt.day_pnl_cents === "number" ? evt.day_pnl_cents : null;
+          if (dayPnl !== null) {
+            const pnlEl = document.getElementById("topbar-day-pnl");
+            if (pnlEl) {
+              if (this.flashIfChanged) this.flashIfChanged(pnlEl, dayPnl);
+              pnlEl.textContent = this.fmtUSDDelta(dayPnl / 100);
+              pnlEl.classList.toggle("pos", dayPnl > 0);
+              pnlEl.classList.toggle("neg", dayPnl < 0);
+              if (this.applyPnLClass) this.applyPnLClass(pnlEl, dayPnl / 100);
+            }
+          }
+          // Halt cell — push carries halt_count (integer).
+          // Synthesise a halts array so renderTopbarHalt's three-state logic
+          // ("null=unknown", "[]= confirmed 0", "[..]=active") applies cleanly.
+          // halt_count is a definite read (no fetch failure) so we never pass null.
+          const haltCount = typeof evt.halt_count === "number" ? evt.halt_count : null;
+          if (haltCount !== null) {
+            // Build a minimal synthetic array of the right length; renderTopbarHalt
+            // only checks .length and sets the chip label — it doesn't read items.
+            const syntheticHalts = haltCount > 0 ? new Array(haltCount).fill({}) : [];
+            this.renderTopbarHalt(syntheticHalts);
+          }
+          // Worklist — refetch only when the server-side sig changes.
+          // This keeps the ALERT/NEXT cells responsive to worklist mutations
+          // without paying per-tab per-7s worklist query costs.
+          const sig = typeof evt.worklist_sig === "string" ? evt.worklist_sig : null;
+          if (sig !== null && sig !== this._lastWorklistSig) {
+            this._lastWorklistSig = sig;
+            // Refetch and re-render the worklist cells (ALERT+NEXT) via the
+            // existing refreshTopbar() code path which already parses the
+            // /api/portal/worklist response and calls renderTopbarItem.
+            // We pass a lightweight flag so it skips the NAV/halt re-fetches
+            // and only re-renders the worklist-derived cells.
+            this._refreshWorklistCells();
+          }
+        } catch (e) {
+          console.debug("topbar WS handler error:", e);
+        }
+      });
+
+      // GLANCE-01: kill_switch_change WS event as an invalidation hint for the
+      // HALT cell. Fires only for dashboard-initiated halts; engine auto-trips
+      // arrive via the topbar push (~7s) above. Kept as defence-in-depth.
+      this.on("kill_switch_change", () => { this.refreshTopbar(); });
+
 
       // Initial route from hash or default to live
       const initial = this.parseHash(location.hash);
@@ -102,6 +256,14 @@
 
     async navigate(page, opts) {
       opts = opts || {};
+      // Capture the outgoing page BEFORE we overwrite state so teardown runs
+      // on the page we are leaving, not the one we are navigating to.
+      const prevPage = this.state.page;
+      // Teardown hook: clear per-page timers/listeners registered during init.
+      // Fully optional — pages without a teardown still navigate normally.
+      if (prevPage && prevPage !== page) {
+        try { if (App.pages[prevPage] && typeof App.pages[prevPage].teardown === "function") App.pages[prevPage].teardown(); } catch (e) { console.warn("teardown failed", prevPage, e); }
+      }
       this.state.page = page;
       this.state.sub = opts.sub || null;
       // Update active style
@@ -153,6 +315,20 @@
           orig.parentNode.replaceChild(s, orig);
         });
         this.bootPage(page, opts.sub || null);
+        // A11Y-SKIPLINK-07: move focus to #page-root after each SPA route
+        // change so keyboard users aren't stranded at their last focus
+        // position inside the old page.  focus() works because #page-root
+        // carries tabindex="-1" (set in index.html).  Skip if:
+        //   (a) the current focus is already on an interactive element inside
+        //       page-root (user is in the right place, e.g. from Cmd-K jump), OR
+        //   (b) a sub-locator is present (deep link like "#audit?ticket=1519") —
+        //       scrollToSub() owns the scroll destination; focusing page-root
+        //       here would override the scrollIntoView() call in bootPage().
+        const active = document.activeElement;
+        const insidePage = root.contains(active) && active !== root;
+        if (!insidePage && !opts.sub) {
+          root.focus({ preventScroll: true });
+        }
       } catch (err) {
         root.innerHTML = `<div class="page-error">Network error: ${App.escapeHtml(String(err))}</div>`;
       }
@@ -176,6 +352,10 @@
       if (sub) this.scrollToSub(sub);
     },
     pages: {},
+    // NAV-04: expose the DOM-derived page list so command_palette.js can derive
+    // its index from the same single source of truth (index.html nav attrs).
+    // Assigned after buildIndex on boot — see initCmdK() call in init().
+    PAGES,
 
     /* Generic deep-link anchor: "ticket=1519" / legacy "ticket-1519" →
      * element id "ticket-1519". Page data loads async, so retry briefly;
@@ -419,6 +599,8 @@
     _ciState: { last: null, timer: null },
 
     async _refreshCiHealth() {
+      // Skip interval firings when hidden; visibilitychange handler calls us on return.
+      if (document.visibilityState !== "visible") return;
       const dot = document.getElementById("ci-dot");
       const txt = document.getElementById("ci-state");
       if (!dot || !txt) return;
@@ -476,11 +658,55 @@
       this._ciState.timer = setInterval(() => this._refreshCiHealth(), 30_000);
     },
 
+    /* ─────── NAV sparkline (7-day curve in topbar) ─────── */
+    /* Separate 60s interval from the 5s scalar topbar poll so the full
+     * curve fetch (window_h=168 = 7 days of hourly nav_cents) doesn't
+     * hit the server 12× more than needed.  The scalar NAV number is
+     * already updated by refreshTopbar(); this only draws the sparkline. */
+    _navSparkTimer: null,
+
+    async _refreshNavSpark() {
+      if (document.visibilityState !== "visible") return;
+      const svgEl = document.getElementById("topbar-nav-spark");
+      if (!svgEl) return;
+      if (!window.SibylWidgets || !window.SibylWidgets.Spark) return;
+      try {
+        const data = await this.fetchJSON("/api/portal/portfolio/nav?curve=true&window_h=168");
+        const curve = (data && Array.isArray(data.curve)) ? data.curve : [];
+        if (curve.length >= 2) {
+          SibylWidgets.Spark.render(svgEl, {
+            data: curve.map(p => p.nav_cents),
+            color: "#4a9eff",
+            width: 70,
+            height: 18,
+          });
+        }
+      } catch (_) {
+        /* best-effort — topbar spark is decorative */
+      }
+    },
+
+    startNavSparkPoll() {
+      if (this._navSparkTimer) return;  // idempotent
+      this._refreshNavSpark();
+      this._navSparkTimer = setInterval(() => this._refreshNavSpark(), 60_000);
+    },
+
     /* ─────── Event-bus ─────── */
     on(eventType, handler) {
       const list = this.state.eventListeners[eventType] || [];
       list.push(handler);
       this.state.eventListeners[eventType] = list;
+    },
+
+    // Mirror of App.on — removes the exact handler reference from the list.
+    // No-op if the handler was never registered or already removed.
+    // Called by per-page teardown() to prevent listener accumulation across visits.
+    off(eventType, handler) {
+      const list = this.state.eventListeners[eventType];
+      if (!list) return;
+      const idx = list.indexOf(handler);
+      if (idx !== -1) list.splice(idx, 1);
     },
 
     dispatchEvent(evt) {
@@ -493,6 +719,10 @@
 
     /* ─────── Top-bar refresh ─────── */
     async refreshTopbar() {
+      // Skip interval firings when the tab is hidden; the visibilitychange
+      // listener in init() will call us immediately when the tab returns.
+      // The initial direct call (init() line above) always runs while visible.
+      if (document.visibilityState !== "visible") return;
       const t0 = (typeof performance !== "undefined" && performance.now)
         ? performance.now() : Date.now();
       try {
@@ -505,9 +735,15 @@
         // live positions — from /api/portal/portfolio/nav (the ledger the topbar
         // used to ignore). Fall back to paper-only /api/trading if it's down so
         // the headline degrades rather than blanks.
-        const [navData, worklist] = await Promise.all([
+        // GLANCE-01: fold halts/active into the existing 5s topbar poll so the
+        // HALT cell is always driven by polling, not WS-only. Engine auto-trips
+        // (VPIN/drawdown/reconciliation) fire in other processes and never reach
+        // the dashboard's in-process WS bus. kill_switch_change WS event is wired
+        // only as an invalidation hint below (see dispatchEvent handling in init).
+        const [navData, worklist, haltsData] = await Promise.all([
           this.fetchJSON("/api/portal/portfolio/nav?curve=false").catch(() => null),
           this.fetchJSON("/api/portal/worklist").catch(() => ({ items: [] })),
+          this.fetchJSON("/api/portal/halts/active").catch(() => null),
         ]);
         let nav = 0;
         let dayPnl = 0;
@@ -551,8 +787,18 @@
           || items[1]
           || alertItem;
         this.renderTopbarItem("next", nextItem);
+
+        // HALT cell (GLANCE-01) — dedicated kill-switch status.
+        // Red+solid chip when any halt is active; muted+icon-only at 0.
+        // null = fetch failed (unknown state); [] = confirmed empty; [..] = halted.
+        // Poll is the authoritative driver; WS event is an invalidation hint only.
+        const halts = (haltsData && Array.isArray(haltsData.halts)) ? haltsData.halts : null;
+        this.renderTopbarHalt(halts);
       } catch (err) {
-        // Fail soft — topbar shouldn't error-page the whole shell
+        // Fail soft — topbar shouldn't error-page the whole shell.
+        // Defensively mark the halt cell unknown so a sync throw before the
+        // halt render doesn't leave a misleading "no halts" state.
+        try { this.renderTopbarHalt(null); } catch (_) {}
         console.debug("topbar refresh failed:", err);
       } finally {
         try {
@@ -560,6 +806,26 @@
             ? performance.now() : Date.now();
           this.markLatency("topbar", t1 - t0);
         } catch (_) {}
+      }
+    },
+
+    /* ─────── W3-T3: Worklist-only topbar refresh (push-driven) ────────────
+     * Called when the server topbar push reports a changed worklist_sig.
+     * Refetches /api/portal/worklist and re-renders ALERT + NEXT cells only,
+     * leaving NAV / day-P&L / halt cell (already updated by the push) untouched.
+     * Fail-soft: errors are swallowed so a stale worklist never breaks the shell.
+     */
+    async _refreshWorklistCells() {
+      try {
+        const worklist = await this.fetchJSON("/api/portal/worklist").catch(() => ({ items: [] }));
+        const items = Array.isArray(worklist.items) ? worklist.items : [];
+        const alertItem = items[0] || null;
+        this.renderTopbarItem("alert", alertItem);
+        const ACTIONABLE = new Set(["approve", "clear", "restart", "backfill"]);
+        const nextItem = items.find(i => ACTIONABLE.has(i.action)) || items[1] || alertItem;
+        this.renderTopbarItem("next", nextItem);
+      } catch (e) {
+        console.debug("_refreshWorklistCells failed:", e);
       }
     },
 
@@ -605,6 +871,50 @@
       cell.classList.add(`sev-${severity}`);
     },
 
+    /* ─────── Topbar HALT cell renderer (GLANCE-01) ─────────────────────────
+     * Drives #topbar-halt-cell from the /api/portal/halts/active response.
+     * halts: array of halt objects | null (fetch failed / unknown state).
+     *
+     * Three states:
+     *   null          → amber "⚠ ?" — halt status unavailable (NOT "no halts").
+     *   []  (length 0)→ muted "—"  — confirmed no active halts.
+     *   [..] (count>0)→ red ".halted" chip "⏹ N" — halts are active.
+     *
+     * The cell always links to #risk (where halt details live). The link href
+     * is static in index.html so it works even before the first poll resolves.
+     */
+    renderTopbarHalt(halts) {
+      const cell = document.getElementById("topbar-halt-cell");
+      const link = document.getElementById("topbar-halt");
+      if (!cell || !link) return;
+
+      if (halts === null) {
+        // Unknown: fetch failed — show amber warning, NOT the reassuring "—".
+        cell.classList.remove("halted");
+        cell.classList.add("warn");
+        const label = "⚠ ?";
+        if (this.flashIfChanged) this.flashIfChanged(link, label);
+        link.textContent = label;
+        cell.title = "Halt status unavailable — check connection";
+      } else {
+        cell.classList.remove("warn");
+        const count = halts.length;
+        const halted = count > 0;
+        cell.classList.toggle("halted", halted);
+        if (halted) {
+          const label = `⏹ ${count}`;
+          if (this.flashIfChanged) this.flashIfChanged(link, label);
+          link.textContent = label;
+          cell.title = `${count} active halt${count === 1 ? "" : "s"} — click to review`;
+        } else {
+          const label = "—";
+          if (this.flashIfChanged) this.flashIfChanged(link, label);
+          link.textContent = label;
+          cell.title = "No active halts";
+        }
+      }
+    },
+
     /* ─────── Latency annotation badges (dev-mode `?`) ─────── */
     markLatency(scope, ms) {
       // Find or create a latency badge in the topbar by default; per-page
@@ -634,6 +944,127 @@
 
     toggleDevMode() {
       document.body.classList.toggle("dev-mode");
+    },
+
+    /* ─────── Keyboard shortcut overlay (NAV-07) ─────── */
+
+    /* Open/close the `?` shortcut overlay. Content is generated once from
+     * the live keymaps (PAGE_KEYS, G_PAGE_KEYS, and VERBS from
+     * command_palette.js) so it can never drift from the real bindings. */
+    toggleShortcutsOverlay() {
+      const el = document.getElementById("shortcuts-overlay");
+      if (!el) return;
+      const isOpen = el.classList.contains("open");
+      if (isOpen) {
+        el.classList.remove("open");
+      } else {
+        this._populateShortcutsOverlay();
+        el.classList.add("open");
+      }
+    },
+
+    /* Build overlay content from the LIVE keymaps at open time.
+     * Sections:
+     *   1. Number keys (PAGE_KEYS) — direct page jumps
+     *   2. g-chord keys (G_PAGE_KEYS) — vim-style page jumps
+     *   3. Command palette verbs (VERBS from SibylCmdK if available)
+     *   4. Workspace hotkeys (static — Ctrl+1-9, Ctrl+Shift+S)
+     *   5. Global utility keys (/, Ctrl+Shift+D, Cmd+K)
+     */
+    _populateShortcutsOverlay() {
+      const body = document.getElementById("shortcuts-body");
+      if (!body) return;
+
+      const esc = s => String(s).replace(/[&<>"']/g, c => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+
+      /* Build a section HTML block: title + rows [{keys, desc}]. */
+      const section = (title, rows) => {
+        const rowsHtml = rows.map(({ keys, desc }) =>
+          `<div class="shortcuts-row">` +
+          `<span class="shortcuts-keys">${keys.map(k => `<kbd>${esc(k)}</kbd>`).join(" ")}</span>` +
+          `<span class="shortcuts-desc">${esc(desc)}</span>` +
+          `</div>`
+        ).join("");
+        return `<div class="shortcuts-section">` +
+               `<div class="shortcuts-section-title">${esc(title)}</div>` +
+               rowsHtml +
+               `</div>`;
+      };
+
+      // Section 1: Number key page jumps (PAGE_KEYS — live binding).
+      const numRows = Object.entries(PAGE_KEYS).map(([key, page]) =>
+        ({ keys: [key], desc: page })
+      );
+
+      // Section 2: g-chord page jumps (G_PAGE_KEYS — live binding).
+      const gRows = Object.entries(G_PAGE_KEYS).map(([key, page]) =>
+        ({ keys: ["g", key === "," ? "," : key], desc: page })
+      );
+
+      // Section 3: Command-palette verbs.
+      // SibylCmdK is the Palette instance exported by command_palette.js.
+      // We reach VERBS via the palette's parsed-verb contract.  If not yet
+      // loaded, list the known static set so the overlay is always useful.
+      let verbRows;
+      try {
+        // command_palette.js exposes VERBS via App._cmdk._verbs (set below)
+        // or we fall back to the static known list.
+        const verbs = (App._cmdk && App._cmdk._verbs) || [
+          "LIVE", "STRATEGIES", "RISK", "MODELS", "MARKETS", "AUDIT",
+          "CHATOPS", "ARCHITECT", "SETTINGS", "GO", "HALT", "APPROVE", "ASK",
+        ];
+        verbRows = verbs.map(v => ({ keys: [v], desc: "palette verb" }));
+      } catch (_) {
+        verbRows = [{ keys: ["…"], desc: "open palette to see verbs" }];
+      }
+
+      // Section 4: Workspace hotkeys (static — wired in workspaces.js).
+      const wsRows = [
+        { keys: ["Ctrl+1–9"],  desc: "switch workspace by index" },
+        { keys: ["Ctrl+⇧+S"], desc: "save current workspace" },
+      ];
+
+      // Section 5: Global utility.
+      const utilRows = [
+        { keys: ["⌘K / Ctrl+K"], desc: "open command palette" },
+        { keys: ["?"],             desc: "this overlay" },
+        { keys: ["/"],             desc: "focus page search input" },
+        { keys: ["Ctrl+⇧+D"],    desc: "toggle dev-mode (latency badges)" },
+      ];
+
+      body.innerHTML =
+        section("Number keys → page", numRows) +
+        section("g + key → page", gRows) +
+        section("Palette verbs (⌘K)", verbRows) +
+        section("Workspaces", wsRows) +
+        section("Global", utilRows);
+    },
+
+    /* Wire the overlay's close button + backdrop-click. Called from init(). */
+    initShortcutsOverlay() {
+      const backdrop = document.getElementById("shortcuts-overlay");
+      if (!backdrop) return;
+      // Close on backdrop click.
+      backdrop.addEventListener("click", e => {
+        if (e.target === backdrop) {
+          backdrop.classList.remove("open");
+        }
+      });
+      // Close button.
+      const closeBtn = document.getElementById("shortcuts-close");
+      if (closeBtn) {
+        closeBtn.addEventListener("click", () => backdrop.classList.remove("open"));
+      }
+      // Escape closes the overlay (handled in initKeyboard via the global
+      // Escape listener in command_palette.js; also add here for defence-in-depth).
+      document.addEventListener("keydown", e => {
+        if (e.key === "Escape" && backdrop.classList.contains("open")) {
+          backdrop.classList.remove("open");
+          e.stopPropagation();
+        }
+      });
     },
 
     tickClock() {
@@ -781,8 +1212,18 @@
           if (inp) { inp.focus(); e.preventDefault(); }
         }
 
-        // ? toggles dev-mode (latency badge overlay).
+        // NAV-07: ? opens the keyboard-shortcut overlay (universal convention).
+        // Dev-mode was moved off `?` to Ctrl+Shift+D (handled below).
         if (e.key === "?") {
+          App.toggleShortcutsOverlay();
+          e.preventDefault();
+        }
+      });
+
+      // NAV-07: Ctrl+Shift+D toggles dev-mode (latency badge overlay).
+      // Moved off `?` so `?` can open the shortcut overlay per universal convention.
+      document.addEventListener("keydown", e => {
+        if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "d") {
           App.toggleDevMode();
           e.preventDefault();
         }
@@ -829,6 +1270,80 @@
       if (!el) return;
       el.classList.add("pulse-update");
       setTimeout(() => el.classList.remove("pulse-update"), 450);
+    },
+
+    /* ─────── Empty / error / loading state helpers (EMPTY-04) ─────────
+     *
+     * Routes through the existing `empty_states.css` classes so all pages
+     * get a consistent, styled placeholder rather than a faint `class="muted"`
+     * string that the operator can't distinguish from a "no data" good state.
+     *
+     * All three helpers replace the children of `mountEl` so callers don't
+     * need to clear first.  Backend-derived strings are always set via
+     * `textContent` (never innerHTML) to prevent XSS — the dashboard runs
+     * under CSP `script-src 'self'` and we keep it clean.
+     *
+     * Usage:
+     *   App.renderLoading(el)                     → shimmer skeleton line
+     *   App.renderEmpty(el, "No data to show")    → empty-state icon + text
+     *   App.renderError(el, err.message)           → red error-state box
+     */
+
+    /* Render a loading skeleton into `mountEl`. `label` defaults to
+     * "loading…" and is displayed as a small muted caption above the
+     * shimmer bar.  The shimmer uses the `.skeleton` CSS keyframe already
+     * defined in `portal.css`. */
+    renderLoading(mountEl, label) {
+      if (!mountEl) return;
+      label = label || "loading…";
+      const wrap = document.createElement("div");
+      wrap.className = "empty-state";
+      const cap = document.createElement("span");
+      cap.className = "hint";
+      cap.textContent = String(label);   // textContent — no XSS risk even for labels
+      const bar = document.createElement("div");
+      bar.className = "skeleton";
+      bar.style.cssText = "width:80%;height:10px;border-radius:2px;margin-top:6px";
+      wrap.appendChild(cap);
+      wrap.appendChild(bar);
+      mountEl.replaceChildren(wrap);
+    },
+
+    /* Render a styled empty state into `mountEl`.
+     * `message` is the human-readable explanation (e.g. "No candidates
+     * this run" or "No active halts — all clear").  Not HTML-escaped by
+     * the caller; we set it via textContent. */
+    renderEmpty(mountEl, message) {
+      if (!mountEl) return;
+      const wrap = document.createElement("div");
+      wrap.className = "empty-state";
+      const icon = document.createElement("div");
+      icon.className = "icon";
+      icon.textContent = "○";  // neutral circle — not a warning symbol
+      const title = document.createElement("div");
+      title.className = "title";
+      title.textContent = String(message || "Nothing here");
+      wrap.appendChild(icon);
+      wrap.appendChild(title);
+      mountEl.replaceChildren(wrap);
+    },
+
+    /* Render a styled error state into `mountEl`.
+     * `message` may come from a backend `Error` object or an API error
+     * string — it is ALWAYS set via `textContent` to prevent XSS. */
+    renderError(mountEl, message) {
+      if (!mountEl) return;
+      const wrap = document.createElement("div");
+      wrap.className = "error-state";
+      const title = document.createElement("div");
+      title.className = "title";
+      title.textContent = "Load failed";
+      const detail = document.createElement("div");
+      detail.className = "detail";
+      detail.textContent = String(message || "unknown error");  // textContent — never innerHTML
+      wrap.appendChild(title);
+      wrap.appendChild(detail);
+      mountEl.replaceChildren(wrap);
     },
   };
 

@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import hashlib
 import json
 import logging
 import os
@@ -355,6 +356,81 @@ async def _backfill_since(websocket: Any, since_id: int) -> int:
 
 _INLINE_SCRIPT_OPEN_RE = re.compile(r"<script>")
 
+# W3-T1 ORIGIN-02: process-scoped fingerprint map {relative_url: ?v=<hash>}.
+# Built lazily on first shell render; reset only on process restart (which is
+# when code actually changes, so the fingerprints are always accurate).
+# Keys are bare paths like "/static/js/portal.js"; values are the full URL
+# with the version query param appended, e.g. "/static/js/portal.js?v=ab12cd34".
+_STATIC_FINGERPRINT_CACHE: dict[str, str] = {}
+
+
+def _compute_static_fingerprint(path: Path) -> str:
+    """Return the first 8 hex chars of the SHA-256 of the file's content.
+
+    The hash is content-derived, not time-derived, so it changes only when
+    the file actually changes — safe for ``Cache-Control: immutable`` headers.
+    """
+    try:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        return digest[:8]
+    except OSError:
+        return "00000000"
+
+
+def _build_fingerprint_map() -> dict[str, str]:
+    """Walk PORTAL_DIR and build a {url_path: fingerprinted_url} map.
+
+    Only fingerprints files referenced directly from index.html
+    (CSS and JS).  The URL scheme mirrors how StaticFiles mounts PORTAL_DIR
+    at ``/static``: PORTAL_DIR/js/portal.js → /static/js/portal.js.
+    """
+    fmap: dict[str, str] = {}
+    for suffix in ("*.css", "*.js"):
+        for fpath in PORTAL_DIR.rglob(suffix):
+            # Compute the URL path: PORTAL_DIR maps to /static
+            try:
+                rel = fpath.relative_to(PORTAL_DIR)
+            except ValueError:
+                continue
+            url = "/static/" + str(rel).replace("\\", "/")
+            fhash = _compute_static_fingerprint(fpath)
+            fmap[url] = f"{url}?v={fhash}"
+    return fmap
+
+
+# Regex that matches /static/... references in HTML attribute values
+# (href="..." or src="...").  Stops at the quote boundary.
+_STATIC_URL_RE = re.compile(r'(/static/[^\s"\'?#>]+)')
+
+
+def _stamp_static_fingerprints(body: str) -> str:
+    """Rewrite every /static/... URL in the shell HTML to carry a content version.
+
+    W3-T1 ORIGIN-02: fingerprinted URLs let /static/* assets be served with
+    ``Cache-Control: public, max-age=31536000, immutable``.  When a file
+    changes, its hash changes → new URL → cache miss → fresh fetch.  The shell
+    (``/``) is never cached, so it always renders with the current hashes; old
+    immutable URLs are simply never requested again.
+
+    The fingerprint map is process-scoped (built once, stable for a process
+    lifetime).  This is correct because the process restarts on every deploy.
+    """
+    global _STATIC_FINGERPRINT_CACHE  # noqa: PLW0603
+    if not _STATIC_FINGERPRINT_CACHE:
+        _STATIC_FINGERPRINT_CACHE = _build_fingerprint_map()
+
+    def _replace(m: re.Match[str]) -> str:
+        url = m.group(1)
+        return _STATIC_FINGERPRINT_CACHE.get(url, url)
+
+    return _STATIC_URL_RE.sub(_replace, body)
+
+
+def _reset_fingerprint_cache() -> None:
+    """Clear the process-scoped fingerprint map.  Used by tests only."""
+    global _STATIC_FINGERPRINT_CACHE  # noqa: PLW0603
+    _STATIC_FINGERPRINT_CACHE = {}
+
 
 def _stamp_csp_nonce(body: str) -> str:
     """Inject the per-process CSP nonce into every bare ``<script>`` tag.
@@ -418,15 +494,29 @@ def _read_index_html() -> str:
     """Read the shell HTML or fall back to a minimal scaffold.
 
     Used by ``GET /`` on the main app — we keep this reader colocated
-    with the page logic so layout + routing stay in lock-step. The CSP
-    nonce is stamped onto inline scripts (none today, but future-proof)
-    so the shell doesn't break the moment somebody adds an inline
-    <script>; external <script src=…> tags are unaffected.
+    with the page logic so layout + routing stay in lock-step.
+
+    Two rewrite passes are applied to the raw HTML (order matters):
+    1. ``_stamp_static_fingerprints`` — rewrites ``/static/...`` URLs to
+       carry a ``?v=<content-hash>`` version (W3-T1 ORIGIN-02).  Must run
+       before the CSP-nonce pass so the nonce regex never sees URL text.
+    2. ``_stamp_csp_nonce`` — adds a ``nonce`` attribute to bare
+       ``<script>`` tags so they execute under the shell's CSP policy.
+
+    The shell is served with ``Cache-Control: no-cache, must-revalidate``
+    (set by ``_SecurityHeadersMiddleware``) so it is always re-fetched.
+    This is the BUST POINT: whenever a static asset changes, the new hash
+    appears here and the browser sees a new URL → cache miss → fresh fetch.
+    The immutable cached assets at the old URLs are simply never requested.
     """
     path = PORTAL_DIR / "index.html"
     if path.is_file():
         try:
-            return _stamp_csp_nonce(path.read_text(encoding="utf-8"))
+            raw = path.read_text(encoding="utf-8")
+            # Pass 1: fingerprint /static/... URLs (content-hash ?v= suffix)
+            raw = _stamp_static_fingerprints(raw)
+            # Pass 2: inject CSP nonces into bare <script> tags
+            return _stamp_csp_nonce(raw)
         except OSError as exc:
             logger.warning("portal_routes: index read failed: %s", exc)
     # Minimal scaffold — still server-renderable in case static file is gone.
@@ -857,6 +947,7 @@ async def _read_festina_weights_cached(project_root: Path) -> dict[str, Any] | N
         "min_sources": None,
         "halflife_days": None,
         "missing_source_policy": None,
+        "min_conviction": None,
     }
     for line in out.splitlines():
         # Lines look like: │ accumulation │ 0.2000 │
@@ -884,6 +975,11 @@ async def _read_festina_weights_cached(project_root: Path) -> dict[str, Any] | N
                             pass
                     elif k == "policy":
                         parsed["missing_source_policy"] = v
+                    elif k == "min_conviction":
+                        try:
+                            parsed["min_conviction"] = float(v)
+                        except ValueError:
+                            pass
 
     _FESTINA_WEIGHTS_CACHE.set(cache_key, parsed)
     return parsed
@@ -892,6 +988,153 @@ async def _read_festina_weights_cached(project_root: Path) -> dict[str, Any] | N
 def _reset_festina_weights_cache() -> None:
     """Test helper — drop the cached weights so next call re-fetches."""
     _FESTINA_WEIGHTS_CACHE.clear()
+
+
+def _festina_details_pg_queries(latest_run_id: Any) -> dict[str, Any]:
+    """Synchronous helper — all PG reads for api_portal_festina_details.
+
+    Extracted so the caller can offload this block to a threadpool worker
+    via ``await asyncio.to_thread(_festina_details_pg_queries, run_id)``
+    without blocking the event loop.  Returns a partial result dict whose
+    keys are merged into the handler's ``result``; on failure returns an
+    empty dict (caller keeps existing defaults).
+    """
+    partial: dict[str, Any] = {}
+    try:
+        from sibyl.db import get_db
+
+        with get_db().get_connection() as conn, conn.cursor() as cur:
+            if latest_run_id is not None:
+                # Verdict distribution
+                cur.execute(
+                    "SELECT verdict, count(*) FROM festina_shadow_positions "
+                    "WHERE run_id = %s GROUP BY verdict",
+                    (latest_run_id,),
+                )
+                partial["verdict_distribution"] = {r[0]: r[1] for r in cur.fetchall()}
+                # Top 10 HOLDs by composite
+                cur.execute(
+                    "SELECT ticker, composite, acceleration FROM festina_shadow_positions "
+                    "WHERE run_id = %s AND verdict = 'HOLD' "
+                    "ORDER BY composite DESC LIMIT 10",
+                    (latest_run_id,),
+                )
+                partial["top_holds"] = [
+                    {"ticker": r[0], "composite": float(r[1]), "acceleration": float(r[2] or 0)}
+                    for r in cur.fetchall()
+                ]
+                # Top 10 EXITs (most negative composites)
+                cur.execute(
+                    "SELECT ticker, composite, acceleration FROM festina_shadow_positions "
+                    "WHERE run_id = %s AND verdict = 'EXIT' "
+                    "ORDER BY composite ASC LIMIT 10",
+                    (latest_run_id,),
+                )
+                partial["top_exits"] = [
+                    {"ticker": r[0], "composite": float(r[1]), "acceleration": float(r[2] or 0)}
+                    for r in cur.fetchall()
+                ]
+
+                # Top movers since last run — biggest composite deltas
+                # vs the previous run. Empty list when no prior run exists.
+                cur.execute(
+                    "SELECT run_id FROM festina_runs "
+                    "WHERE run_id < %s ORDER BY run_at DESC LIMIT 1",
+                    (latest_run_id,),
+                )
+                prev_row = cur.fetchone()
+                if prev_row:
+                    prev_run_id = prev_row[0]
+                    cur.execute(
+                        "SELECT l.ticker, l.composite, p.composite, "
+                        "       l.composite - p.composite AS delta, "
+                        "       l.verdict, p.verdict "
+                        "FROM festina_shadow_positions l "
+                        "JOIN festina_shadow_positions p ON l.ticker = p.ticker "
+                        "WHERE l.run_id = %s AND p.run_id = %s "
+                        "ORDER BY abs(l.composite - p.composite) DESC LIMIT 10",
+                        (latest_run_id, prev_run_id),
+                    )
+                    partial["top_movers"] = [
+                        {
+                            "ticker": r[0],
+                            "composite_now": float(r[1]),
+                            "composite_prev": float(r[2]),
+                            "delta": float(r[3]),
+                            "verdict_now": r[4],
+                            "verdict_prev": r[5],
+                            "verdict_changed": r[4] != r[5],
+                        }
+                        for r in cur.fetchall()
+                    ]
+                    partial["prev_run_id"] = prev_run_id
+                else:
+                    partial["top_movers"] = []
+                    partial["prev_run_id"] = None
+
+            # Source IC stats — most-recent row per source.
+            cur.execute(
+                "SELECT DISTINCT ON (source) "
+                "source, n_observations, n_periods, mean_ic, std_ic, ic_ir, refit_at "
+                "FROM festina_source_stats "
+                "ORDER BY source, refit_at DESC NULLS LAST"
+            )
+            partial["source_stats"] = [
+                {
+                    "source": r[0],
+                    "n_observations": r[1],
+                    "n_periods": r[2],
+                    "mean_ic": float(r[3]) if r[3] is not None else None,
+                    "std_ic": float(r[4]) if r[4] is not None else None,
+                    "ic_ir": float(r[5]) if r[5] is not None else None,
+                    "refit_at": r[6].isoformat() if r[6] else None,
+                }
+                for r in cur.fetchall()
+            ]
+
+            # Composite IC trend — last 8 runs.
+            cur.execute(
+                "SELECT run_id, run_at, rank_ic, hit_rate, n_tickers, mean_excess "
+                "FROM festina_composite_stats ORDER BY run_at DESC LIMIT 8"
+            )
+            partial["composite_trend"] = [
+                {
+                    "run_id": r[0],
+                    "run_at": r[1].isoformat() if r[1] else None,
+                    "rank_ic": float(r[2]) if r[2] is not None else None,
+                    "hit_rate": float(r[3]) if r[3] is not None else None,
+                    "n_tickers": r[4],
+                    "mean_excess": float(r[5]) if r[5] is not None else None,
+                }
+                for r in cur.fetchall()
+            ]
+
+            # Conviction distribution — all composites for the run,
+            # bucketed into 20 bins from -1.0 to +1.0.
+            if latest_run_id is not None:
+                cur.execute(
+                    "SELECT composite FROM festina_shadow_positions WHERE run_id = %s LIMIT 5000",
+                    (latest_run_id,),
+                )
+                composites = [float(r[0]) for r in cur.fetchall() if r[0] is not None]
+                _lo, _hi, _n_bins = -1.0, 1.0, 20
+                _step = (_hi - _lo) / _n_bins
+                _bins: dict[int, int] = {}
+                for _c in composites:
+                    _idx = int((_c - _lo) / _step)
+                    _idx = max(0, min(_n_bins - 1, _idx))
+                    _bins[_idx] = _bins.get(_idx, 0) + 1
+                partial["conviction_distribution"] = [
+                    {
+                        "lo": round(_lo + i * _step, 4),
+                        "hi": round(_lo + (i + 1) * _step, 4),
+                        "count": _bins.get(i, 0),
+                    }
+                    for i in range(_n_bins)
+                ]
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("festina-details: PG queries failed: %s", exc)
+    return partial
 
 
 # ---------------------------------------------------------------------------
@@ -1094,6 +1337,104 @@ _RISK_SERIES_CACHE: _TTLCache[tuple[str, int], dict[str, Any]] = _TTLCache(ttl_s
 def _reset_risk_series_cache() -> None:
     """Test helper — drop the cached risk series."""
     _RISK_SERIES_CACHE.clear()
+
+
+# ---------------------------------------------------------------------------
+# Hot-endpoint TTL caches (perf Wave 1, 2026-06-20)
+#
+# /api/portal/portfolio/nav  — topbar polls every 5s with curve=false;
+#   Live page polls with window_h=168 + curve=true.  Both calls hit 3
+#   synchronous DB queries (read_paper_states, history, day_open_nav_cents).
+#   Broker balances / the position ledger only change every ~10 min, so a
+#   10s TTL captures the entire burst of tab-open polls from zero to warm.
+#   Key: (curve, window_h) so the two call patterns never collide.
+#
+# /api/portal/worklist — aggregates 5 surfaces per call (risk-state,
+#   recommendations, lessons, festina DB queries, research queue).  30s TTL.
+#
+# Festina-cohort maturity check — runs 2 DB queries that answer a question
+#   that changes at most quarterly.  Decoupled into its own ~1h cache so the
+#   worklist TTL can stay short without paying for the cohort query every 30s.
+#   The cohort item is still included in every worklist response.
+# ---------------------------------------------------------------------------
+
+# Key: (curve: bool, window_h: int)
+_NAV_CACHE: _TTLCache[tuple[bool, int], dict[str, Any]] = _TTLCache(ttl_seconds=10.0)
+
+# Singleton key — worklist has no query params.
+_WORKLIST_CACHE: _TTLCache[str, dict[str, Any]] = _TTLCache(ttl_seconds=30.0)
+
+# Singleton key — cohort maturity answer changes ~quarterly.
+_FESTINA_COHORT_CACHE: _TTLCache[str, dict[str, Any] | None] = _TTLCache(ttl_seconds=3600.0)
+
+
+def _reset_nav_cache() -> None:
+    """Test helper — drop the NAV cache."""
+    _NAV_CACHE.clear()
+
+
+def _reset_worklist_cache() -> None:
+    """Test helper — drop the worklist cache (and the cohort sub-cache)."""
+    _WORKLIST_CACHE.clear()
+    _FESTINA_COHORT_CACHE.clear()
+
+
+def _get_festina_cohort_item() -> dict[str, Any] | None:
+    """Return a worklist item dict if a Festina cohort has matured, else None.
+
+    Result is cached for ~1h because the underlying check (oldest festina_runs
+    row vs. last refit_at) changes at most quarterly — recomputing it on every
+    30s worklist poll wastes 2 DB round-trips 720× per hour.
+
+    Returns None if the cohort check passes or PG is unavailable.
+    """
+    _COHORT_KEY = "v1"
+    cached = _FESTINA_COHORT_CACHE.get(_COHORT_KEY)
+    if cached is not None:
+        # Sentinel: empty dict means "no item to surface".
+        return cached if cached else None
+
+    result: dict[str, Any] | None = None
+    try:
+        from datetime import UTC, datetime, timedelta
+
+        from sibyl.db import get_db
+
+        cutoff = datetime.now(UTC) - timedelta(days=90)
+        with get_db().get_connection() as c, c.cursor() as cur:
+            cur.execute(
+                "SELECT run_id, run_at FROM festina_runs "
+                "WHERE run_at <= %s ORDER BY run_at ASC LIMIT 1",
+                (cutoff,),
+            )
+            oldest = cur.fetchone()
+            if oldest:
+                cur.execute("SELECT max(refit_at) FROM festina_source_stats")
+                last_refit_row = cur.fetchone()
+                last_refit = last_refit_row[0] if last_refit_row else None
+                if last_refit is None or last_refit < oldest[1]:
+                    result = {
+                        "severity": "low",
+                        "kind": "cohort",
+                        "summary": (
+                            f"festina cohort matured (run #{oldest[0]} from "
+                            f"{oldest[1].date()}); backfill due"
+                        ),
+                        "action": "backfill",
+                        "link": "festina",
+                        "ts": oldest[1].isoformat(),
+                    }
+    except Exception as exc:  # noqa: BLE001
+        import logging as _logging
+
+        _logging.getLogger(__name__).warning("worklist: festina cohort read failed: %s", exc)
+        # Don't cache on error — try again next call so a transient PG
+        # hiccup doesn't suppress the cohort item for an hour.
+        return None
+
+    # Cache the result (empty dict = sentinel for "no item").
+    _FESTINA_COHORT_CACHE.set(_COHORT_KEY, result if result is not None else {})
+    return result
 
 
 def _downsample(points: list[dict[str, Any]], max_n: int) -> list[dict[str, Any]]:
@@ -2694,7 +3035,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
     All FastAPI imports are local so this module imports cheaply for tests.
     """
-    from fastapi import APIRouter, Body, HTTPException, Query
+    from fastapi import APIRouter, Body, Header, HTTPException, Query
     from fastapi.responses import HTMLResponse
 
     from sibyl.monitoring.auth import Role, require_role
@@ -2713,17 +3054,45 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     @router.get("/pages/{name}", response_class=HTMLResponse)
     async def page_fragment(
         name: str,
+        if_none_match: str | None = Header(default=None, alias="if-none-match"),
         _role: Role = require_role(Role.ANALYST),
     ) -> Any:
         """Serve a single page fragment.
 
         The shell loads these as innerHTML when the operator clicks a
         nav item. They contain no <html>/<body>; just the page content.
+
+        W3-T1 CLIENT-04: emit an ETag so the browser can 304 on repeat
+        navigations within the same process.  The ETag is stable within a
+        process because:
+        - ``CSP_NONCE`` is a per-process constant (set once at startup).
+        - The fragment mtime reflects when the file was last modified on disk
+          (which only changes on deploy / manual edit, not at runtime).
+        Both conditions together mean the body is byte-stable until the
+        process restarts — so ``If-None-Match`` matching is correct and safe.
         """
+        from fastapi.responses import Response
+
+        from sibyl.monitoring.ops_dashboard import CSP_NONCE
+
         if name not in PAGES:
             raise HTTPException(status_code=404, detail=f"unknown page '{name}'")
+
+        # Compute ETag from the process-constant nonce + file mtime.
+        fname = PAGES[name]
+        fpath = PAGES_DIR / fname
+        try:
+            mtime = int(fpath.stat().st_mtime)
+        except OSError:
+            mtime = 0
+        etag = f'"{CSP_NONCE}-{mtime}"'
+
+        # Conditional GET: return 304 if the client already has this version.
+        if if_none_match and if_none_match == etag:
+            return Response(status_code=304, headers={"ETag": etag})
+
         body = _read_page_fragment(name)
-        return HTMLResponse(content=body)
+        return HTMLResponse(content=body, headers={"ETag": etag})
 
     # -- Audit trail tail ----------------------------------------------------
 
@@ -3144,7 +3513,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     # -- Unified portfolio NAV (paper + live broker) -------------------------
 
     @router.get("/api/portal/portfolio/nav")
-    async def api_portal_portfolio_nav(
+    def api_portal_portfolio_nav(
         window_h: int = Query(default=168, ge=1, le=720),
         curve: bool = Query(default=True),
         _role: Role = require_role(Role.ANALYST),
@@ -3166,6 +3535,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         boundary (``day_pnl_source: "total"``), else the paper-only proxy
         (``"paper"``).
         """
+        _nav_key = (curve, window_h)
+        _cached_nav = _NAV_CACHE.get(_nav_key)
+        if _cached_nav is not None:
+            return _cached_nav
+
         from sibyl.positions import nav as navmod
 
         try:
@@ -3196,6 +3570,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     states, live_offset_cents=live_offset, window_h=window_h
                 )
                 out["curve_source"] = "reconstructed"
+
+        _NAV_CACHE.set(_nav_key, out)
         return out
 
     # -- Positions ledger (P1.7 — unified positions view) --------------------
@@ -6549,6 +6925,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             "configured_weights": [],
             "next_cadence_utc": None,
             "next_cadence_in_seconds": None,
+            "conviction_distribution": [],
+            "min_conviction": None,
         }
 
         # 1. Latest run + staleness — reuse the existing reader path.
@@ -6562,122 +6940,12 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
         latest_run_id = (result.get("latest") or {}).get("run_id")
 
-        # 2-5. Direct PG queries — all best-effort.
-        try:
-            from sibyl.db import get_db
-
-            with get_db().get_connection() as conn, conn.cursor() as cur:
-                if latest_run_id is not None:
-                    # Verdict distribution
-                    cur.execute(
-                        "SELECT verdict, count(*) FROM festina_shadow_positions "
-                        "WHERE run_id = %s GROUP BY verdict",
-                        (latest_run_id,),
-                    )
-                    result["verdict_distribution"] = {r[0]: r[1] for r in cur.fetchall()}
-                    # Top 10 HOLDs by composite
-                    cur.execute(
-                        "SELECT ticker, composite, acceleration FROM festina_shadow_positions "
-                        "WHERE run_id = %s AND verdict = 'HOLD' "
-                        "ORDER BY composite DESC LIMIT 10",
-                        (latest_run_id,),
-                    )
-                    result["top_holds"] = [
-                        {"ticker": r[0], "composite": float(r[1]), "acceleration": float(r[2] or 0)}
-                        for r in cur.fetchall()
-                    ]
-                    # Top 10 EXITs (most negative composites)
-                    cur.execute(
-                        "SELECT ticker, composite, acceleration FROM festina_shadow_positions "
-                        "WHERE run_id = %s AND verdict = 'EXIT' "
-                        "ORDER BY composite ASC LIMIT 10",
-                        (latest_run_id,),
-                    )
-                    result["top_exits"] = [
-                        {"ticker": r[0], "composite": float(r[1]), "acceleration": float(r[2] or 0)}
-                        for r in cur.fetchall()
-                    ]
-
-                    # Top movers since last run — biggest composite deltas
-                    # vs the previous run. Empty list when no prior run exists.
-                    # Sorted by absolute delta descending so the operator sees
-                    # both convictions strengthening AND weakening.
-                    cur.execute(
-                        "SELECT run_id FROM festina_runs "
-                        "WHERE run_id < %s ORDER BY run_at DESC LIMIT 1",
-                        (latest_run_id,),
-                    )
-                    prev_row = cur.fetchone()
-                    if prev_row:
-                        prev_run_id = prev_row[0]
-                        cur.execute(
-                            "SELECT l.ticker, l.composite, p.composite, "
-                            "       l.composite - p.composite AS delta, "
-                            "       l.verdict, p.verdict "
-                            "FROM festina_shadow_positions l "
-                            "JOIN festina_shadow_positions p ON l.ticker = p.ticker "
-                            "WHERE l.run_id = %s AND p.run_id = %s "
-                            "ORDER BY abs(l.composite - p.composite) DESC LIMIT 10",
-                            (latest_run_id, prev_run_id),
-                        )
-                        result["top_movers"] = [
-                            {
-                                "ticker": r[0],
-                                "composite_now": float(r[1]),
-                                "composite_prev": float(r[2]),
-                                "delta": float(r[3]),
-                                "verdict_now": r[4],
-                                "verdict_prev": r[5],
-                                "verdict_changed": r[4] != r[5],
-                            }
-                            for r in cur.fetchall()
-                        ]
-                        result["prev_run_id"] = prev_run_id
-                    else:
-                        result["top_movers"] = []
-                        result["prev_run_id"] = None
-
-                # Source IC stats — most-recent row per source. Bounded
-                # query: pre-fix it returned EVERY historical refit row,
-                # so over months the dashboard would pull thousands of
-                # rows on every page load.
-                cur.execute(
-                    "SELECT DISTINCT ON (source) "
-                    "source, n_observations, n_periods, mean_ic, std_ic, ic_ir, refit_at "
-                    "FROM festina_source_stats "
-                    "ORDER BY source, refit_at DESC NULLS LAST"
-                )
-                result["source_stats"] = [
-                    {
-                        "source": r[0],
-                        "n_observations": r[1],
-                        "n_periods": r[2],
-                        "mean_ic": float(r[3]) if r[3] is not None else None,
-                        "std_ic": float(r[4]) if r[4] is not None else None,
-                        "ic_ir": float(r[5]) if r[5] is not None else None,
-                        "refit_at": r[6].isoformat() if r[6] else None,
-                    }
-                    for r in cur.fetchall()
-                ]
-
-                # Composite IC trend — last 8 runs.
-                cur.execute(
-                    "SELECT run_id, run_at, rank_ic, hit_rate, n_tickers, mean_excess "
-                    "FROM festina_composite_stats ORDER BY run_at DESC LIMIT 8"
-                )
-                result["composite_trend"] = [
-                    {
-                        "run_id": r[0],
-                        "run_at": r[1].isoformat() if r[1] else None,
-                        "rank_ic": float(r[2]) if r[2] is not None else None,
-                        "hit_rate": float(r[3]) if r[3] is not None else None,
-                        "n_tickers": r[4],
-                        "mean_excess": float(r[5]) if r[5] is not None else None,
-                    }
-                    for r in cur.fetchall()
-                ]
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("festina-details: PG queries failed: %s", exc)
+        # 2-5. Direct PG queries — offloaded to the threadpool so blocking
+        # psycopg2 I/O doesn't stall the event loop while the subprocess
+        # call below (step 6) is awaited.  Logic lives in the module-level
+        # ``_festina_details_pg_queries`` helper (sync, independently testable).
+        pg_partial = await asyncio.to_thread(_festina_details_pg_queries, latest_run_id)
+        result.update(pg_partial)
 
         # 6. Configured priors — invoke ``sibyl festina weights`` and
         # parse the table output. FestinaConfig is constructed via a
@@ -6700,12 +6968,45 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         #   - call as ``sys.executable -m sibyl …`` so no path lookup is
         #     needed
         #   - cache parsed weights for 5 minutes via the shared TTLCache
+        #
+        # Moved BEFORE the conviction block so min_conviction can be sourced
+        # from the live config the executor uses (via the weights subprocess
+        # which now emits min_conviction= in its footer) rather than the bare
+        # AllocatorConfig dataclass default.
         weights_payload = await _read_festina_weights_cached(project_root)
         if weights_payload is not None:
             result["configured_weights"] = weights_payload.get("weights", [])
             for k in ("min_sources", "halflife_days", "missing_source_policy"):
                 if weights_payload.get(k) is not None:
                     result[k] = weights_payload[k]
+
+        # min_conviction gate for the conviction histogram — sourced from the
+        # live config in priority order:
+        #   (b) weights_payload["min_conviction"] — emitted by `sibyl festina
+        #       weights` footer (AllocatorConfig().min_conviction), which uses
+        #       the same constructor path the executor uses. Source tag:
+        #       "allocator_config_from_weights_cmd".
+        #   (c) AllocatorConfig() dataclass default as last resort. Source tag:
+        #       "allocator_default".
+        # Option (a) — a min_conviction recorded on the run row itself — is not
+        # yet stored in festina_runs; if it ever is, prefer it over (b).
+        _mc_from_weights = (
+            weights_payload.get("min_conviction") if weights_payload is not None else None
+        )
+        if _mc_from_weights is not None:
+            result["min_conviction"] = _mc_from_weights
+            result["min_conviction_source"] = "allocator_config_from_weights_cmd"
+        else:
+            # Fall back to the dataclass default — same value the executor uses
+            # when --min-conviction is not overridden on the CLI. Marked as
+            # approximate since we couldn't confirm via the subprocess.
+            try:
+                from sibyl.trading.festina.allocator import AllocatorConfig as _AllocCfg
+
+                result["min_conviction"] = _AllocCfg().min_conviction
+            except Exception:  # noqa: BLE001
+                result["min_conviction"] = 0.3  # documented default
+            result["min_conviction_source"] = "allocator_default"
 
         # 7. Time-to-next-cadence — Festina runs Tue 09:00 ET = 13:00 UTC.
         # When daylight savings shifts, the timer's OnCalendar still uses
@@ -6913,7 +7214,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         }
 
     @router.get("/api/portal/worklist")
-    async def api_portal_worklist(
+    def api_portal_worklist(
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
         """Operator worklist — what should I do today.
@@ -6938,6 +7239,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         Sorted by severity (high → low) then recency. Frontend renders
         first 10 inline on Live page; rest collapse behind "show more".
         """
+        _cached_worklist = _WORKLIST_CACHE.get("v1")
+        if _cached_worklist is not None:
+            return _cached_worklist
+
         from datetime import UTC, datetime, timedelta
 
         items: list[dict[str, Any]] = []
@@ -7074,39 +7379,12 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         except Exception as exc:  # noqa: BLE001
             logger.warning("worklist: anomaly read failed: %s", exc)
 
-        # 4. Matured Festina cohorts (any festina_runs row >= 90d that
-        # isn't yet covered by festina_source_stats refit_at).
-        try:
-            from sibyl.db import get_db
-
-            cutoff = datetime.now(UTC) - timedelta(days=90)
-            with get_db().get_connection() as c, c.cursor() as cur:
-                cur.execute(
-                    "SELECT run_id, run_at FROM festina_runs "
-                    "WHERE run_at <= %s ORDER BY run_at ASC LIMIT 1",
-                    (cutoff,),
-                )
-                oldest = cur.fetchone()
-                if oldest:
-                    cur.execute("SELECT max(refit_at) FROM festina_source_stats")
-                    last_refit_row = cur.fetchone()
-                    last_refit = last_refit_row[0] if last_refit_row else None
-                    if last_refit is None or last_refit < oldest[1]:
-                        items.append(
-                            {
-                                "severity": "low",
-                                "kind": "cohort",
-                                "summary": (
-                                    f"festina cohort matured (run #{oldest[0]} from "
-                                    f"{oldest[1].date()}); backfill due"
-                                ),
-                                "action": "backfill",
-                                "link": "festina",
-                                "ts": oldest[1].isoformat(),
-                            }
-                        )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("worklist: festina cohort read failed: %s", exc)
+        # 4. Matured Festina cohorts — decoupled into a ~1h cache because the
+        # underlying DB check (oldest festina_runs vs. last refit_at) changes
+        # at most quarterly. The item is still included in every response.
+        _cohort_item = _get_festina_cohort_item()
+        if _cohort_item is not None:
+            items.append(_cohort_item)
 
         # 5. Failing services from research_queue OPS_TICKETs.
         # Audit 2026-05-04 atomic-trace BUG #1: previously read
@@ -7164,11 +7442,13 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             ),
         )
 
-        return {
+        payload = {
             "items": items,
             "n_items": len(items),
             "n_high": sum(1 for x in items if x.get("severity") == "high"),
         }
+        _WORKLIST_CACHE.set("v1", payload)
+        return payload
 
     # -- Memory-layer routes (lessons / playbooks / operator-model / trajectories) --
     # Extracted to portal_routes_memory.py to prove the sub-router-registration
@@ -7783,6 +8063,7 @@ __all__ = [
     "read_audit_trail",
     "grafana_solo_url",
     "_read_index_html",
+    "_reset_fingerprint_cache",
     "_build_hover_card",
     "list_workspaces",
     "get_workspace",

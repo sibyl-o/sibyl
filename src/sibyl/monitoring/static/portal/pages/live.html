@@ -118,13 +118,36 @@
     bootRecs();
     // Refresh the triaged health section every 30s (failed units + halts flip
     // state quickly); refresh the money hero on the same cadence.
+    // visibilitychange guard: skip the interval firing when the tab is hidden
+    // to avoid wasted fetches; the tab-return refresh is handled by the
+    // global visibilitychange handler in portal.js init().
     if (App.pages.live._healthTimer) clearInterval(App.pages.live._healthTimer);
-    App.pages.live._healthTimer = setInterval(() => { bootSystemHealth(); bootStats(); }, 30_000);
+    App.pages.live._healthTimer = setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      bootSystemHealth(); bootStats();
+    }, 30_000);
     // Refresh recs on the same cadence — the recommendation_* WS events the page
     // used to subscribe to are never published, so poll instead of listening dead.
     if (App.pages.live._recsTimer) clearInterval(App.pages.live._recsTimer);
-    App.pages.live._recsTimer = setInterval(bootRecs, 30_000);
-    App.on("kill_switch_change", () => { bootSystemHealth(); bootStats(); bootGates(); });
+    App.pages.live._recsTimer = setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      bootRecs();
+    }, 30_000);
+
+    // Store the handler in a named const so the same reference can be passed
+    // to both App.on and App.off — required for correct deregistration on teardown.
+    const onKillSwitchChange = () => { bootSystemHealth(); bootStats(); bootGates(); };
+    App.pages.live._ksHandler = onKillSwitchChange;
+    App.on("kill_switch_change", onKillSwitchChange);
+  };
+
+  // Teardown: clears both polling timers and removes the WS listener.
+  // Called by navigate() when leaving the Live page. Prevents timer and
+  // listener accumulation across repeated Live→OtherPage→Live navigations.
+  App.pages.live.teardown = function () {
+    if (App.pages.live._healthTimer) { clearInterval(App.pages.live._healthTimer); App.pages.live._healthTimer = null; }
+    if (App.pages.live._recsTimer) { clearInterval(App.pages.live._recsTimer); App.pages.live._recsTimer = null; }
+    if (App.pages.live._ksHandler) { App.off("kill_switch_change", App.pages.live._ksHandler); App.pages.live._ksHandler = null; }
   };
 
   // ───────── money hero ─────────
@@ -190,6 +213,9 @@
     const mount = document.getElementById("live-health-mount");
     const summary = document.getElementById("live-health-summary");
     if (!mount) return;
+    // Show loading shimmer on first call (mount has no children yet).
+    // Subsequent 30s refreshes overwrite in-place with real content.
+    if (!mount.firstChild) App.renderLoading(mount, "loading health…");
     try {
       const [haltsResp, unitsResp] = await Promise.all([
         App.fetchJSON("/api/portal/halts/active").catch(() => ({ halts: [] })),
@@ -211,8 +237,9 @@
         `${services.length} service · ${batch.length} batch`;
 
       if (incidents.length === 0 && services.length === 0 && batch.length === 0) {
-        mount.innerHTML = `<div class="muted" style="font-size:12px;padding:10px">
-          ✓ all clear — no active halts, no failed services, no batch errors.</div>`;
+        // Distinct "good empty" via App.renderEmpty (EMPTY-04):
+        // operator can tell "nothing to do" from "load failed".
+        App.renderEmpty(mount, "✓ all clear — no active halts, no failed services, no batch errors.");
         return;
       }
 
@@ -287,7 +314,7 @@
         });
       });
     } catch (err) {
-      mount.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
+      App.renderError(mount, String(err));
     }
   }
 
@@ -296,6 +323,7 @@
     const mount = document.getElementById("live-traders-mount");
     const summary = document.getElementById("live-traders-summary");
     if (!mount) return;
+    if (!mount.firstChild) App.renderLoading(mount, "loading traders…");
     try {
       const data = await App.fetchJSON("/api/trading");
       const rows = Array.isArray(data) ? data : (data.strategies || []);
@@ -333,7 +361,7 @@
           </div>`;
         }).join("");
     } catch (err) {
-      mount.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
+      App.renderError(mount, String(err));
     }
   }
 
@@ -405,7 +433,7 @@
         <div class="muted" style="font-size:10px;margin-top:6px">${App.escapeHtml(String(nOpts))} option · ${App.escapeHtml(String(nEq))} equity · ${App.escapeHtml(String(ageS))} ago</div>`;
       setBadge();
     } catch (err) {
-      mount.innerHTML = `<div class="page-error">greeks read failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+      App.renderError(mount, "greeks read failed: " + String(err.message || err));
       if (summary) summary.textContent = "—";
     }
   }
@@ -468,7 +496,7 @@
         }
       }
     } catch (err) {
-      mount.innerHTML = `<div class="page-error">dx-live read failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+      App.renderError(mount, "dx-live read failed: " + String(err.message || err));
       if (summary) summary.textContent = "—";
     }
   }
@@ -502,7 +530,7 @@
         summary.textContent = `${reqActive}/${required.length} required active · ${reqStale} stale`;
       }
     } catch (err) {
-      mount.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
+      App.renderError(mount, String(err));
     }
   }
 
@@ -517,14 +545,16 @@
         const status = l.status || (l.currently_tripped ? "tripped" : "ok");
         const cls = status === "tripped" ? "tripped" : (status === "no-data" ? "nodata" : "healthy");
         const label = status === "tripped" ? "TRIPPED" : (status === "no-data" ? "NO DATA" : "OK");
-        return `<div class="gate ${cls}">
+        // A11Y-STATTILE-04: role="group" + aria-label so screen readers
+        // announce the gate tile as a named group (e.g. "KillSwitch group").
+        return `<div class="gate ${cls}" role="group" aria-label="${App.escapeHtml(l.name)}">
           <div class="gate-name">${App.escapeHtml(l.name)}</div>
           <div class="gate-state">${label}</div>
           <div class="gate-meta">${l.trips_recent || 0} historical · ${l.last_trip_ts ? App.fmtAge((Date.now() - new Date(l.last_trip_ts).getTime()) / 1000) + " ago" : "never"}</div>
         </div>`;
       }).join("");
     } catch (err) {
-      root.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
+      App.renderError(root, String(err));
     }
   }
 
@@ -549,12 +579,13 @@
         let tooltip = `path: ${s.path || "?"}\nresponsible: ${unit}\ncadence: ${s.cadence_label || "?"}\nstate: ${cls}`;
         if (cls === "writer-empty") tooltip += `\n\nwriter ran but produced 0 rows — likely upstream outage; check journalctl -u ${unit}`;
         else if (cls === "missing") tooltip += "\n\nfile never written — first-run state or deletion.";
-        return `<div class="heartbeat-cell ${cls}" title="${App.escapeHtml(tooltip)}">
+        // A11Y-STATTILE-04: role="group" + aria-label on heartbeat tiles.
+        return `<div class="heartbeat-cell ${cls}" title="${App.escapeHtml(tooltip)}" role="group" aria-label="${App.escapeHtml(name)}">
           <span class="name">${App.escapeHtml(name)} ${cadence}</span>
           <span class="age">${ageLabel}</span></div>`;
       }).join("");
     } catch (err) {
-      root.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
+      App.renderError(root, String(err));
     }
   }
 
@@ -585,7 +616,7 @@
         ],
       });
     } catch (err) {
-      root.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
+      App.renderError(root, String(err));
     }
   }
 

@@ -9,6 +9,45 @@
   <div class="span-5" data-stat="settings-last-action"></div>
 </div>
 
+<div class="grid cols-12" style="margin-bottom: 8px">
+  <!-- TYPO-SCALE-02 + TYPO-DEADTOGGLE-03: Display Preferences widget.
+       Writes localStorage['sibyl-font-scale'] + ['sibyl-density'] and
+       applies live via SibylPortal.setFontScale / .setDensity. -->
+  <div class="span-12">
+    <div class="widget" data-widget-id="settings-display">
+      <div class="widget-header"><span class="title">Display Preferences</span><span class="muted" style="font-size: var(--fs-xs)">persisted in localStorage · applied on boot</span></div>
+      <div class="widget-body" style="display: flex; gap: 24px; align-items: flex-start; flex-wrap: wrap;">
+
+        <!-- Font scale -->
+        <div>
+          <div class="h-section" style="margin-bottom: 6px">Font Scale</div>
+          <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap">
+            <button class="font-scale-btn" data-scale="1.0">1× default</button>
+            <button class="font-scale-btn" data-scale="1.1">1.1×</button>
+            <button class="font-scale-btn" data-scale="1.15">1.15× (max)</button>
+          </div>
+          <div class="muted" style="font-size: var(--fs-xs); margin-top: 4px">
+            Current: <span id="display-scale-current">1.0</span>× · cap 1.15 (fixed row heights)
+          </div>
+        </div>
+
+        <!-- Density -->
+        <div>
+          <div class="h-section" style="margin-bottom: 6px">Table Density</div>
+          <div style="display: flex; gap: 6px;">
+            <button class="density-btn" data-density="comfortable">Comfortable</button>
+            <button class="density-btn" data-density="compact">Compact</button>
+          </div>
+          <div class="muted" style="font-size: var(--fs-xs); margin-top: 4px">
+            Current: <span id="display-density-current">comfortable</span>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="grid cols-12">
   <div class="span-6">
     <div class="widget" data-widget-id="settings-api-key">
@@ -205,6 +244,44 @@
     if (s < 86400) return Math.floor(s / 3600) + "h ago";
     return Math.floor(s / 86400) + "d ago";
   }
+
+  // ── Display Preferences (TYPO-SCALE-02 + TYPO-DEADTOGGLE-03) ─────────────
+  (function initDisplayPrefs() {
+    const scaleLabel   = document.getElementById("display-scale-current");
+    const densityLabel = document.getElementById("display-density-current");
+
+    // Reflect current state into the labels.
+    function refreshLabels() {
+      const scale = parseFloat(localStorage.getItem("sibyl-font-scale") || "1");
+      const density = localStorage.getItem("sibyl-density") || "comfortable";
+      if (scaleLabel)   scaleLabel.textContent = isNaN(scale) ? "1.0" : scale.toFixed(2).replace(/\.?0+$/, "");
+      if (densityLabel) densityLabel.textContent = density;
+
+      // Highlight active button
+      document.querySelectorAll(".font-scale-btn").forEach(btn => {
+        btn.classList.toggle("primary", parseFloat(btn.dataset.scale) === (isNaN(scale) ? 1 : scale));
+      });
+      document.querySelectorAll(".density-btn").forEach(btn => {
+        btn.classList.toggle("primary", btn.dataset.density === density);
+      });
+    }
+
+    document.querySelectorAll(".font-scale-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        App.setFontScale(parseFloat(btn.dataset.scale));
+        refreshLabels();
+      });
+    });
+
+    document.querySelectorAll(".density-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        App.setDensity(btn.dataset.density);
+        refreshLabels();
+      });
+    });
+
+    refreshLabels();
+  })();
 
   // Reuse handlers from strategies page if present
   window.__sibylHalt = window.__sibylHalt || (async function (strategy) {

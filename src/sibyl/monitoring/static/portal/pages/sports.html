@@ -4,7 +4,7 @@
     --sp-bg: transparent;
     --sp-text: rgba(222, 224, 232, 0.96);
     --sp-text-muted: rgba(222, 224, 232, 0.62);
-    --sp-text-dim: rgba(222, 224, 232, 0.40);
+    --sp-text-dim: rgba(222, 224, 232, 0.58); /* TYPO-INVISIBLE-04: was 0.40 (3.15:1) → 0.58 */
     --sp-grid: rgba(255, 255, 255, 0.060);
     --sp-grid-strong: rgba(255, 255, 255, 0.110);
     --sp-row-stripe: rgba(255, 255, 255, 0.018);
@@ -831,11 +831,25 @@
         th.appendChild(arrow);
       }
       if (col.sortable) {
-        th.addEventListener("click", () => {
+        // A11Y-SORTTH-03: make sortable headers keyboard-reachable.
+        th.setAttribute("role", "columnheader");
+        th.setAttribute("tabindex", "0");
+        // Set initial aria-sort state.
+        th.setAttribute("aria-sort", (sort.key === col.key)
+          ? (sort.dir === "asc" ? "ascending" : "descending")
+          : "none");
+        function doSpSort() {
           const cur = _state.sort[domain];
           if (cur.key === col.key) cur.dir = (cur.dir === "asc" ? "desc" : "asc");
           else { cur.key = col.key; cur.dir = (col.key === "starts_at_ms" ? "asc" : "desc"); }
           renderDomain(domain);
+        }
+        th.addEventListener("click", doSpSort);
+        th.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            doSpSort();
+          }
         });
       }
       tr.appendChild(th);

@@ -286,14 +286,26 @@
       });
     },
 
+    /* A11Y-ICONBTN-02: keep aria-expanded in sync at ALL three
+     * menu-visibility change sites (toggle / close / outside-click).
+     * The trigger button in index.html has aria-haspopup="menu" +
+     * aria-expanded="false" as initial attributes; we only need to
+     * keep the expanded state in sync here. */
+    _syncAriaExpanded(open) {
+      const trigger = document.getElementById("workspace-dropdown-trigger");
+      if (trigger) trigger.setAttribute("aria-expanded", open ? "true" : "false");
+    },
+
     toggleDropdown() {
       const dd = document.getElementById("workspace-dropdown-list");
       if (!dd) return;
       dd.classList.toggle("open");
+      this._syncAriaExpanded(dd.classList.contains("open"));
     },
     closeDropdown() {
       const dd = document.getElementById("workspace-dropdown-list");
       if (dd) dd.classList.remove("open");
+      this._syncAriaExpanded(false);
     },
 
     /* ─────── Keyboard shortcuts ─────── */
@@ -338,8 +350,9 @@
         document.addEventListener("click", e => {
           const dd = document.getElementById("workspace-dropdown-list");
           if (!dd) return;
+          // A11Y-ICONBTN-02: use closeDropdown() so aria-expanded stays in sync.
           if (!dd.contains(e.target) && !trigger.contains(e.target)) {
-            dd.classList.remove("open");
+            this.closeDropdown();
           }
         });
       }

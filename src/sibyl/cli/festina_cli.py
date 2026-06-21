@@ -160,10 +160,14 @@ def weights(
         else:
             table.add_row(source, f"{weight:.4f}")
     console.print(table)
+    from sibyl.trading.festina.allocator import AllocatorConfig as _AllocCfg
+
+    _alloc_cfg = _AllocCfg()
     console.print(
         f"[dim]min_sources={composite.config.min_sources}  "
         f"policy={composite.config.missing_source_policy}  "
-        f"halflife_days={composite.config.decay_halflife_days}[/]"
+        f"halflife_days={composite.config.decay_halflife_days}  "
+        f"min_conviction={_alloc_cfg.min_conviction}[/]"
     )
 
     if persist_stats:
