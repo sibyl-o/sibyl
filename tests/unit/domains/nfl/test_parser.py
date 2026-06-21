@@ -42,6 +42,79 @@ class TestCanHandle:
     def test_nfc_prefix(self, parser):
         assert parser.can_handle("KXNFC-25-PHI")
 
+    def test_kxnflgame_prefix(self, parser):
+        """KXNFLGAME game-ticker must be recognized (was silently dropped before)."""
+        assert parser.can_handle("KXNFLGAME-26SEP08KCBAL-KC")
+
+    def test_kxnflgame_prefix_case_insensitive(self, parser):
+        assert parser.can_handle("kxnflgame-26sep08kcbal-kc")
+
+
+# ============================================================
+# KXNFLGAME moneyline contracts (current Kalshi game-ticker format)
+# ============================================================
+
+
+class TestGameMoneylineParsing:
+    """Regression tests for KXNFLGAME-* game tickers (were silently dropped before fix)."""
+
+    def test_basic_moneyline(self, parser):
+        # KXNFLGAME-26SEP08KCBAL-KC: 2026-09-08, KC (away) @ BAL (home), YES on KC
+        meta = parser.parse("KXNFLGAME-26SEP08KCBAL-KC")
+        assert meta is not None
+        assert meta.domain == "nfl"
+        assert meta.contract_type == "moneyline"
+        assert meta.extra["team"] == "KC"
+        assert meta.extra["away_team"] == "KC"
+        assert meta.extra["home_team"] == "BAL"
+        assert meta.extra["season"] == 2026
+        assert meta.extra["game_date"] == "2026-09-08"
+        assert meta.extra["is_home"] is False
+
+    def test_home_team_side(self, parser):
+        # BAL contract from the same game — YES on BAL (home)
+        meta = parser.parse("KXNFLGAME-26SEP08KCBAL-BAL")
+        assert meta is not None
+        assert meta.extra["team"] == "BAL"
+        assert meta.extra["is_home"] is True
+        assert meta.extra["away_team"] == "KC"
+        assert meta.extra["home_team"] == "BAL"
+
+    def test_game_key_format(self, parser):
+        meta = parser.parse("KXNFLGAME-26SEP08KCBAL-KC")
+        assert meta is not None
+        assert meta.extra["game_key"] == "2026-SEP08-KCBAL"
+
+    def test_three_letter_teams(self, parser):
+        # BUF (away) @ PHI (home)
+        meta = parser.parse("KXNFLGAME-26NOV27BUFPHI-BUF")
+        assert meta is not None
+        assert meta.extra["away_team"] == "BUF"
+        assert meta.extra["home_team"] == "PHI"
+        assert meta.extra["game_date"] == "2026-11-27"
+
+    def test_month_parsing(self, parser):
+        meta = parser.parse("KXNFLGAME-26OCT12SFDET-SF")
+        assert meta is not None
+        assert meta.extra["game_date"] == "2026-10-12"
+        assert meta.extra["season"] == 2026
+
+    def test_raw_id_preserved(self, parser):
+        raw = "KXNFLGAME-26SEP08KCBAL-KC"
+        meta = parser.parse(raw)
+        assert meta is not None
+        assert meta.raw_id == raw
+
+    def test_cache_key(self, parser):
+        meta = parser.parse("KXNFLGAME-26SEP08KCBAL-KC")
+        assert meta is not None
+        assert meta.cache_key == "nfl:KXNFLGAME-26SEP08KCBAL-KC"
+
+    def test_case_insensitive(self, parser):
+        meta = parser.parse("kxnflgame-26sep08kcbal-kc")
+        assert meta is not None
+        assert meta.extra["team"] == "KC"
+
 
 # ============================================================
 # Win contracts
@@ -245,9 +318,17 @@ class TestMVPParsing:
 
 class TestEdgeCases:
     def test_unrecognized_nfl_pattern(self, parser):
-        """NFL prefix but unrecognized format returns None."""
+        """NFL prefix but genuinely-unrecognized format returns None."""
         meta = parser.parse("KXNFL-26-SOMETHING-WEIRD")
         assert meta is None
+
+    def test_kxnflgame_is_not_unrecognized(self, parser):
+        """KXNFLGAME tickers must NOT return None (regression guard for ST7 fix)."""
+        meta = parser.parse("KXNFLGAME-26SEP08KCBAL-KC")
+        assert meta is not None, (
+            "KXNFLGAME game tickers were silently dropped before the ST7 fix; "
+            "this asserts the regression does not recur"
+        )
 
     def test_cache_key(self, parser):
         meta = parser.parse("KXNFL-26-WIN-KC")
