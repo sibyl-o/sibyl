@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -28,6 +30,15 @@ from sibyl.domains.mlb.parser import MLBContractParser
 logger = logging.getLogger(__name__)
 
 _CONTEXT_TTL = 300  # 5-minute cache for supporting DataFrames
+_ET = ZoneInfo("America/New_York")
+
+
+def _current_mlb_season() -> int:
+    """Current MLB season label = calendar year (an MLB season runs Mar–Oct of
+    one year). Used to default the prediction-context season when the config
+    doesn't pin one — without it get_prediction_context returns no DataFrames
+    and the model silently scores every contract at 0.5/confidence-0."""
+    return datetime.now(_ET).year
 
 
 class MLBDomainPlugin(DomainPlugin):
@@ -88,11 +99,18 @@ class MLBDomainPlugin(DomainPlugin):
             dict with "season" and DataFrame keys for feature extraction.
         """
         ctx: dict[str, Any] = {}
-        if "season" in self._config:
-            ctx["season"] = self._config["season"]
+        # Default to the current MLB season when the config doesn't pin one
+        # (paper configs never do). Previously an absent season left ctx empty
+        # → zero feature DataFrames → the model scored every contract at
+        # 0.5/confidence-0 silently. An explicit config season still wins
+        # (e.g. historical backtests). Off-season the query returns an empty
+        # frame, so the model falls back to its no-edge stub — no garbage trade.
+        season = self._config.get("season")
+        if season is None:
+            season = _current_mlb_season()
+        ctx["season"] = season
 
-        season = ctx.get("season")
-        if season is not None and self._db is not None:
+        if self._db is not None:
             ctx.update(self._get_cached_context(season))
 
         return ctx

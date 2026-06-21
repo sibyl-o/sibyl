@@ -37,14 +37,26 @@ _BACKOFF_DELAYS = (0.5, 1.0, 2.0)
 
 _SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 
-# Default connection parameters (read from environment with fallbacks).
-_DEFAULTS: dict[str, Any] = {
-    "host": os.environ.get("DB_HOST", "localhost"),
-    "port": int(os.environ.get("DB_PORT", "5432")),
-    "dbname": os.environ.get("DB_NAME", "sibyl"),
-    "user": os.environ.get("DB_USER", "sibyl"),
-    "password": os.environ.get("DB_PASSWORD", ""),
-}
+
+def _env_defaults() -> dict[str, Any]:
+    """Default connection parameters read from the environment at CALL time.
+
+    Reading here (not at module import) keeps env-read consistent with NFL's
+    NFLDatabaseConfig.from_env() and avoids the import-time env-freeze: a process
+    that sets DB_* after first importing this module still picks up the values.
+    """
+    return {
+        "host": os.environ.get("DB_HOST", "localhost"),
+        "port": int(os.environ.get("DB_PORT", "5432")),
+        "dbname": os.environ.get("DB_NAME", "sibyl"),
+        "user": os.environ.get("DB_USER", "sibyl"),
+        "password": os.environ.get("DB_PASSWORD", ""),
+    }
+
+
+# Back-compat snapshot for external importers (read once at import). The class
+# itself reads env fresh per-construction via _env_defaults().
+_DEFAULTS: dict[str, Any] = _env_defaults()
 
 
 class NHLDatabase:
@@ -52,13 +64,13 @@ class NHLDatabase:
 
     Args:
         config: Dict with optional keys: host, port, dbname, user, password.
-            Any omitted keys fall back to the defaults (localhost:5433/sibyl, or DB_* env vars).
+            Any omitted keys fall back to the DB_* env vars (read at call time).
     """
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
-        cfg = dict(_DEFAULTS)
+        cfg = _env_defaults()
         if config:
-            cfg.update({k: v for k, v in config.items() if k in _DEFAULTS})
+            cfg.update({k: v for k, v in config.items() if k in cfg})
         self._host: str = str(cfg["host"])
         self._port: int = int(cfg["port"])
         self._dbname: str = str(cfg["dbname"])
