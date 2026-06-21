@@ -103,7 +103,10 @@ class TestPaperSoakReport:
         assert not any("events" in b for b in report.blockers)
         assert any("approval" in b for b in report.blockers)  # nothing resolved yet
 
-    def test_ready_when_all_gates_pass(self):
+    def test_live_when_all_gates_pass_approved_and_reconciled(self):
+        # ADR-020 Phase-1 A: all measurable §7 gates green AND operator sign-off
+        # recorded AND the broker ledger freshly reconciled → LIVE (the verdict the
+        # live-routing interlock reads). Previously LIVE was hardcoded-unreachable.
         soak_start = (NOW - timedelta(days=SOAK_DAYS_TARGET + 1)).isoformat()
         reg = _FakeRegistry(
             [_FakeEntry(domain="nhl", status="shadow_production", registered_at=soak_start)]
@@ -111,15 +114,31 @@ class TestPaperSoakReport:
         db = _FakeDb()
         db.settlement_counts["nhl"] = SOAK_EVENTS_TARGET + 5
         db.approvals["nhl"] = "confirmed"  # operator signed off (real status)
+        db.reconcile_ts["nhl"] = NOW - timedelta(minutes=5)  # fresh reconciliation
         soak = PaperSoakProgress(reg, db, domains=("nhl",), now=NOW)
         report = soak.report_one("nhl")
-        # reconciliation is still "unknown" in the v1 schema — that's
-        # explicitly NOT a blocker since the field defaults to unknown
-        # until a reconciler publishes a verdict event.
-        assert report.gate_verdict == "READY"
-        assert report.status == "ready"
+        assert report.gate_verdict == "LIVE"
+        assert report.status == "live"
         assert report.approval_status == "approved"
         assert report.blockers == []
+
+    def test_not_live_when_approved_but_unreconciled(self):
+        # ADR-020 safety-review fix: a never-reconciled ('unknown') ledger must NOT
+        # admit LIVE even with gates green + operator approval — it renders READY,
+        # not LIVE, so the live-routing interlock refuses. (Closes the finding that
+        # 'unknown' left the §7 reconciliation gate decorative.)
+        soak_start = (NOW - timedelta(days=SOAK_DAYS_TARGET + 1)).isoformat()
+        reg = _FakeRegistry(
+            [_FakeEntry(domain="nhl", status="shadow_production", registered_at=soak_start)]
+        )
+        db = _FakeDb()
+        db.settlement_counts["nhl"] = SOAK_EVENTS_TARGET + 5
+        db.approvals["nhl"] = "confirmed"
+        # No reconcile_ts → reconciliation == "unknown".
+        soak = PaperSoakProgress(reg, db, domains=("nhl",), now=NOW)
+        report = soak.report_one("nhl")
+        assert report.gate_verdict == "READY"  # approved + gates green, but NOT live
+        assert report.gate_verdict != "LIVE"
 
     def test_ready_for_approval_when_only_approval_pending(self):
         # All measurable gates pass; the operator sign-off is the only
@@ -156,9 +175,10 @@ class TestPaperSoakReport:
         assert any("clock" in b for b in report.blockers)
 
     def test_confirmed_approval_clears_the_gate(self):
-        # The whole point of the fix: a 'confirmed' PROMOTION_APPROVAL row
-        # makes approval='approved' and the verdict READY (not stuck WAITING
-        # on the phantom 'resolved' status the old code compared against).
+        # A 'confirmed' PROMOTION_APPROVAL row makes approval='approved'. With all
+        # measurable gates also green (events + fresh reconciliation), the verdict
+        # is LIVE per ADR-020 Phase-1 A — the terminal live-eligible state, not
+        # stuck WAITING on the phantom 'resolved' status the old code compared.
         soak_start = (NOW - timedelta(days=SOAK_DAYS_TARGET + 1)).isoformat()
         reg = _FakeRegistry(
             [_FakeEntry(domain="crypto", status="shadow_production", registered_at=soak_start)]
@@ -170,7 +190,7 @@ class TestPaperSoakReport:
         soak = PaperSoakProgress(reg, db, domains=("crypto",), now=NOW)
         report = soak.report_one("crypto")
         assert report.approval_status == "approved"
-        assert report.gate_verdict == "READY"
+        assert report.gate_verdict == "LIVE"
 
     def test_denied_approval_reads_as_pending(self):
         soak_start = (NOW - timedelta(days=SOAK_DAYS_TARGET + 1)).isoformat()

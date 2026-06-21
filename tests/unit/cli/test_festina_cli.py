@@ -1103,16 +1103,55 @@ class TestExecuteCommand:
         assert row["order_id"] == "NEW-456"
 
     def test_live_mode_with_i_mean_it_aborts_on_n_prompt(self):
-        # Even past the --i-mean-it gate, the y/N prompt is the second
-        # confirmation. Reject it → exit 1 with "Aborted".
+        # Past --i-mean-it AND the ADR-020 Phase-1 gates (small capital, additive,
+        # §7 override), the y/N prompt is the final confirmation. Reject → exit 1.
         runner = CliRunner()
         result = runner.invoke(
             festina_app,
-            ["execute", "--live", "--i-mean-it"],
+            [
+                "execute",
+                "--live",
+                "--i-mean-it",
+                "--capital",
+                "500",
+                "--additive",
+                "--override-soak-gate",
+            ],
             input="n\n",
         )
         assert result.exit_code == 1
         assert "Aborted" in result.output
+
+    # ── ADR-020 Phase-1 D + A live-safety interlocks ──────────────────────
+
+    def test_live_refuses_capital_over_ceiling(self):
+        # Phase-1 D: the $100k --capital default (and any value over the ceiling)
+        # is rejected under --live before the broker is ever touched.
+        runner = CliRunner()
+        result = runner.invoke(festina_app, ["execute", "--live", "--i-mean-it"])  # default capital
+        assert result.exit_code == 2
+        assert "exceeds" in result.output and "ceiling" in result.output
+
+    def test_live_refuses_closeout_without_allow(self):
+        # Phase-1 D: --closeout-outside (the default) would liquidate the account;
+        # under --live it is refused unless explicitly allowed.
+        runner = CliRunner()
+        result = runner.invoke(
+            festina_app, ["execute", "--live", "--i-mean-it", "--capital", "500"]
+        )
+        assert result.exit_code == 2
+        assert "closeout-outside" in result.output
+
+    def test_live_refuses_when_soak_gate_not_live(self):
+        # Phase-1 A: with capital + closeout safe, a non-LIVE §7 verdict still
+        # refuses live routing unless the operator overrides.
+        runner = CliRunner()
+        result = runner.invoke(
+            festina_app,
+            ["execute", "--live", "--i-mean-it", "--capital", "500", "--additive"],
+        )
+        assert result.exit_code == 2
+        assert "§7 gate verdict" in result.output
 
     def test_failed_order_not_recorded_so_retry_can_succeed(self, tmp_path):
         """Per code review: previously, recording failures to the ledger

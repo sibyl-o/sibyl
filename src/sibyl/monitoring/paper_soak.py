@@ -125,6 +125,17 @@ def _verdict(
     if approval_pending:
         blockers.append("approval: pending operator /promote_from_shadow")
 
+    # ADR-020 Phase-1 A: every measurable §7 gate is green, the operator sign-off
+    # (a resolved PROMOTION_APPROVAL chat_action) is recorded, AND the broker
+    # ledger is freshly reconciled → the domain is genuinely live-eligible. This
+    # is the verdict the live-routing interlock (`festina execute --live`) reads.
+    # Fail-closed: anything short of all-gates-green + approved + reconciled is
+    # NOT LIVE. The reconciliation==`reconciled` requirement is scoped to LIVE only
+    # (the READY path keeps treating an 'unknown' v1-schema ledger as non-blocking)
+    # so a never-reconciled or stale ledger can never admit a live order — closing
+    # the ADR-020 safety-review finding that 'unknown' left one §7 gate decorative.
+    if not measurable_blockers and approval == "approved" and reconciliation == "reconciled":
+        return "LIVE", []
     if not blockers:
         return "READY", []
     if not measurable_blockers and approval_pending:
@@ -339,6 +350,9 @@ class PaperSoakProgress:
             # Both count as "promotion-ready" for the dashboard header — the
             # only difference is whether the operator sign-off is still pending.
             status = "ready"
+        elif verdict == "LIVE":
+            # ADR-020 Phase-1 A: gates green + approval recorded → live-eligible.
+            status = "live"
 
         return PaperSoakReport(
             domain=domain,
