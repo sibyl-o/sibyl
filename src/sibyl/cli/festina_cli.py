@@ -1092,6 +1092,32 @@ def allocate(
     )
 
 
+# ADR-020 Phase-1 D: hard ceiling on live capital. Phase-0/1 live is deliberately
+# sub-$1k (ADR-020 "What stays out of scope"); this rejects the $100k --capital
+# default and any large value under --live. Raising it is a deliberate code change
+# after a live soak, NOT an operator flag.
+# NOTE: this bounds BUY notional only — closeout SELLs are sized from held shares,
+# not --capital, so the account-liquidation blast radius is bounded instead by the
+# explicit --allow-live-closeout flag (refused by default under --live), not by this.
+LIVE_CAPITAL_CEILING = 1000.0
+
+
+def _equities_soak_verdict() -> str:
+    """ADR-004 §7 gate verdict for equities — the live-routing interlock signal.
+
+    Returns the ``gate_verdict`` ('LIVE'/'READY'/'READY_FOR_APPROVAL'/'WAITING'/
+    'NOT_IN_SOAK'). **Fail-closed**: any error returns a non-LIVE sentinel so a
+    monitoring/DB hiccup can never be read as "gate passed" and admit a live order.
+    """
+    try:
+        from sibyl.monitoring.paper_soak import PaperSoakProgress
+
+        return PaperSoakProgress().report_one("equities").gate_verdict
+    except Exception as exc:  # noqa: BLE001 — fail-closed: never admit live on an error
+        logger.warning("equities §7 verdict unavailable (%s); treating as not-LIVE", exc)
+        return "UNKNOWN"
+
+
 @festina_app.command("execute")
 def execute(
     run_id: str = typer.Option(
@@ -1222,6 +1248,24 @@ def execute(
         "(∝composite, cap-clipped), breaking the equal-weight-at-cap bang-bang. "
         "0=off (default). Soak on the paper book first.",
     ),
+    allow_live_closeout: bool = typer.Option(
+        False,
+        "--allow-live-closeout",
+        help=(
+            "ADR-020 Phase-1 D: required to use --closeout-outside under --live. "
+            "Without it, live mode refuses to liquidate non-Festina positions "
+            "(pass --additive). No effect in paper mode."
+        ),
+    ),
+    override_soak_gate: bool = typer.Option(
+        False,
+        "--override-soak-gate",
+        help=(
+            "ADR-020 Phase-1 A: take operator responsibility for a live order "
+            "before equities passes the ADR-004 §7 gate (a manual Phase-0 order). "
+            "Without it, --live is refused unless the §7 verdict is LIVE."
+        ),
+    ),
 ) -> None:
     """Execute orders for a Festina run.
 
@@ -1270,6 +1314,46 @@ def execute(
                 "from a typo or forgotten --paper."
             )
             raise typer.Exit(code=2)
+        # ADR-020 Phase-1 D + A: bound the blast radius and enforce the §7 gate
+        # BEFORE the confirmation prompt, so a live invocation can never reach the
+        # broker with the $100k default, an account-liquidating closeout, or an
+        # un-gated domain.
+        if not dry_run:
+            # D — capital ceiling: reject the $100k default (and any large value).
+            if capital > LIVE_CAPITAL_CEILING:
+                console.print(
+                    f"[bold red]REFUSING LIVE EXECUTION[/] — --capital ${capital:,.0f} exceeds "
+                    f"the ${LIVE_CAPITAL_CEILING:,.0f} live ceiling. Phase-0/1 live is bounded "
+                    f"sub-$1k; pass a smaller --capital (e.g. --capital 500). Raising the ceiling "
+                    f"is a deliberate code change after a live soak."
+                )
+                raise typer.Exit(code=2)
+            # D — closeout safety: never liquidate non-Festina positions under
+            # --live by default.
+            if closeout_outside and not allow_live_closeout:
+                console.print(
+                    "[bold red]REFUSING LIVE EXECUTION[/] — --closeout-outside would EXIT every "
+                    "non-Festina position in your real account. Pass --additive (recommended) or "
+                    "--allow-live-closeout to confirm the liquidation is intended."
+                )
+                raise typer.Exit(code=2)
+            # A — §7 interlock: refuse live routing unless equities passed the
+            # ADR-004 §7 gate, unless the operator consciously overrides for a
+            # manual Phase-0 order.
+            verdict = _equities_soak_verdict()
+            if verdict != "LIVE" and not override_soak_gate:
+                console.print(
+                    f"[bold red]REFUSING LIVE EXECUTION[/] — equities ADR-004 §7 gate verdict is "
+                    f"'{verdict}', not LIVE. Live routing is gated until the soak passes. Pass "
+                    f"--override-soak-gate to take operator responsibility for a manual order."
+                )
+                raise typer.Exit(code=2)
+            if verdict != "LIVE":
+                console.print(
+                    f"[bold yellow]⚠ §7 OVERRIDE[/] — equities gate verdict is '{verdict}', not "
+                    f"LIVE; proceeding on operator judgment (--override-soak-gate). This is a "
+                    f"manual Phase-0 order, not automation."
+                )
         if not dry_run:
             console.print(
                 "[bold red]LIVE EXECUTION REQUESTED[/]  "
