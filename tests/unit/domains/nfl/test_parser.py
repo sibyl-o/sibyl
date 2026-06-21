@@ -115,6 +115,20 @@ class TestGameMoneylineParsing:
         assert meta is not None
         assert meta.extra["team"] == "KC"
 
+    def test_three_two_team_split(self, parser):
+        # 3+2 split: BUFKC → away=BUF (3), home=KC (2), YES on KC (home)
+        meta = parser.parse("KXNFLGAME-26SEP14BUFKC-KC")
+        assert meta is not None
+        assert meta.extra["away_team"] == "BUF"
+        assert meta.extra["home_team"] == "KC"
+        assert meta.extra["is_home"] is True
+        assert meta.extra["game_date"] == "2026-09-14"
+
+    def test_unknown_month_returns_none(self, parser):
+        # Bogus month abbreviation must fail closed rather than silently default to January.
+        meta = parser.parse("KXNFLGAME-26XYZ14KCBAL-KC")
+        assert meta is None, "Unparseable month must return None, not a silent January date"
+
 
 # ============================================================
 # Win contracts

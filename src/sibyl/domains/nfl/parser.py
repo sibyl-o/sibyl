@@ -150,7 +150,9 @@ class NFLContractParser(ContractParser):
             teams_blob = m.group(4)
             team = m.group(5).upper()
             year = 2000 + int(yy)
-            month = _MONTH_MAP.get(mon_str.upper(), 1)
+            month = _MONTH_MAP.get(mon_str.upper())
+            if month is None:
+                return None
             game_date = f"{year}-{month:02d}-{int(dd):02d}"
             split = _split_teams(teams_blob, team)
             if split is None:
