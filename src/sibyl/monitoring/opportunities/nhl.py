@@ -123,6 +123,13 @@ class NHLOpportunityScanner:
         self._odds_client = odds_client
         self._model: NHLPredictionModel | None = None
         self._parser = NHLContractParser()
+        # Scanner-owned standings season cache.  Populated by _ensure_model()
+        # via a direct MAX(season) query so the futures season-mismatch guard
+        # is deterministic regardless of whether the model has built its
+        # bracket yet (cold-model case: _futures_standings_season is None
+        # until the first futures prediction runs the lazy bracket build).
+        # None = DB unavailable or no rows → fall through, do NOT suppress.
+        self._standings_season_cache: int | None = None
 
     # ────────────────────────────────────────────────────────────────
     # PUBLIC API
@@ -286,12 +293,16 @@ class NHLOpportunityScanner:
                 # the model has no valid bracket and would emit confident edges
                 # on a field that doesn't exist yet.  Suppress the row entirely
                 # so the pane stays clean.
+                #
+                # Use the scanner-owned _standings_season_cache (populated once
+                # in _ensure_model via a direct MAX(season) query) instead of
+                # the model's _futures_standings_season attribute which is only
+                # set as a side-effect of the lazy bracket build.  On a cold
+                # model the attribute is None until the FIRST futures prediction
+                # runs, meaning the first KXNHL-27-* row in a scan leaked
+                # through unguarded (ghost row per cold scan).
                 contract_season: int | None = extras.get("season")
-                standings_season: int | None = (
-                    self._model._futures_standings_season  # noqa: SLF001
-                    if self._model is not None
-                    else None
-                )
+                standings_season: int | None = self._standings_season_cache
                 if (
                     contract_season is not None
                     and standings_season is not None
@@ -441,6 +452,20 @@ class NHLOpportunityScanner:
             self._nhl_db = NHLDatabase()
         self._model = NHLPredictionModel(model_dir=self._model_dir, db=self._nhl_db)
         self._model.load()
+        # Query the standings season directly so the futures season-mismatch
+        # guard is deterministic — no dependency on the model's lazy bracket
+        # build which only sets _futures_standings_season as a side effect of
+        # the first futures prediction call (cold-model gap).
+        try:
+            df = self._nhl_db.fetch_dataframe(
+                "SELECT MAX(season) AS season FROM nhl_standings",
+                (),
+            )
+            if df is not None and not df.empty and df.iloc[0]["season"] is not None:
+                self._standings_season_cache = int(df.iloc[0]["season"])
+        except Exception as exc:
+            logger.debug("NHL standings MAX(season) query failed: %s", exc)
+            # Fall through: _standings_season_cache stays None → guard disarmed.
 
     def _load_supporting(self) -> dict[str, pd.DataFrame]:
         if self._nhl_db is None:
