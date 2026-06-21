@@ -274,6 +274,7 @@ class MLBOpportunityScanner:
         )
 
         starts_at = self._parse_starts_at(extras.get("game_date"), extras.get("game_time_utc"))
+        closes_at = self._parse_expiry(market.get("expiration_time"))
         title = self._title(meta, extras)
         op_status = self._opp_status(extras, starts_at)
         return EventOpportunity(
@@ -283,7 +284,7 @@ class MLBOpportunityScanner:
             event_type=ctype,
             title=title,
             starts_at=starts_at,
-            closes_at=None,
+            closes_at=closes_at,
             status=op_status,
             yes_ask_cents=yes_ask,
             yes_bid_cents=yes_bid,
@@ -480,6 +481,23 @@ class MLBOpportunityScanner:
             assert isinstance(dt, datetime)
             return dt
         except Exception:
+            return None
+
+    @staticmethod
+    def _parse_expiry(expiry: Any) -> datetime | None:
+        """Parse a Kalshi ``expiration_time`` string into an aware datetime.
+
+        Returns ``None`` when ``expiry`` is absent, ``None``, or unparseable —
+        never raises.
+        """
+        if expiry is None:
+            return None
+        try:
+            dt = datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            return dt
+        except (ValueError, AttributeError):
             return None
 
     @staticmethod

@@ -368,6 +368,7 @@ class NHLOpportunityScanner:
         )
 
         starts_at = self._parse_starts_at(extras.get("game_date"))
+        closes_at = self._parse_expiry(res.expiry)
 
         title = self._title(meta, extras)
         op_status = self._opp_status(extras, starts_at)
@@ -378,7 +379,7 @@ class NHLOpportunityScanner:
             event_type=ctype,
             title=title,
             starts_at=starts_at,
-            closes_at=None,
+            closes_at=closes_at,
             status=op_status,
             yes_ask_cents=int(res.yes_ask or 0),
             yes_bid_cents=int(res.yes_bid or 0),
@@ -601,6 +602,25 @@ class NHLOpportunityScanner:
             assert isinstance(dt, datetime)
             return dt
         except Exception:
+            return None
+
+    @staticmethod
+    def _parse_expiry(expiry: Any) -> datetime | None:
+        """Parse a Kalshi ``expiration_time`` string into an aware datetime.
+
+        Returns ``None`` when ``expiry`` is absent, ``None``, or unparseable —
+        never raises.  The value is wired into ``closes_at`` on the opportunity
+        for the detail-panel "Closes at" field; it is NOT used as a headline
+        horizon (that is ST6's job).
+        """
+        if expiry is None:
+            return None
+        try:
+            dt = datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            return dt
+        except (ValueError, AttributeError):
             return None
 
     @staticmethod
