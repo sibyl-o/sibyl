@@ -106,6 +106,14 @@ class NHLPredictionModel(PredictionModel):
         # Pre-2026-04-19 futures returned a 0.5 uniform fallback.
         self._futures_model: Any = None
         self._futures_load_failed: bool = False
+        # Season that the futures bracket was actually seeded from (MAX(season)
+        # in nhl_standings at build time).  None until _build_2026_playoff_bracket
+        # has run successfully.  Exposed so the scanner can detect contracts
+        # for a season ahead of the available standings and suppress them.
+        self._futures_standings_season: int | None = None
+        # Age of the standings snapshot used to seed the bracket (days from
+        # as_of_date to today).  -1 = unknown.  Exposed for the dashboard.
+        self._futures_standings_age_days: int = -1
         # Phase B #22 / audit F3: predict-time drift guard.
         self._feature_schema: Any | None = None
         self._schema_warn_seen: set[str] = set()
@@ -538,7 +546,7 @@ class NHLPredictionModel(PredictionModel):
         if self._db is not None:
             try:
                 df = self._db.fetch_dataframe(
-                    "SELECT team, division, points, regulation_wins, as_of_date "
+                    "SELECT team, division, points, regulation_wins, as_of_date, season "
                     "FROM nhl_standings "
                     "WHERE (season, as_of_date) IN ("
                     "  SELECT season, MAX(as_of_date) FROM nhl_standings "
@@ -549,6 +557,15 @@ class NHLPredictionModel(PredictionModel):
                     (),
                 )
                 if df is not None and not df.empty:
+                    # Capture the season these standings cover so callers can
+                    # detect next-season futures contracts (contract_season >
+                    # standings_season) and suppress them.
+                    if "season" in df.columns:
+                        try:
+                            self._futures_standings_season = int(df["season"].iloc[0])
+                        except (ValueError, TypeError):
+                            pass
+
                     # Staleness check: warn if standings are >7 days old.
                     # Playoff seeding is set at end of regular season so
                     # late-season standings (e.g. last 2 weeks of season)
@@ -563,6 +580,7 @@ class NHLPredictionModel(PredictionModel):
                             age_days = (_date.today() - latest_as_of).days
                         except TypeError:
                             age_days = -1
+                        self._futures_standings_age_days = age_days
                         if age_days > 7:
                             logger.warning(
                                 "NHL standings are %d days stale (latest %s) — "

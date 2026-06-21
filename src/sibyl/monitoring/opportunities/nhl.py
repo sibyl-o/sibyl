@@ -280,6 +280,31 @@ class NHLOpportunityScanner:
             if ctype == "moneyline":
                 full = self._predict_moneyline(meta, supporting)
             elif ctype in ("stanley_cup", "conference", "division"):
+                # Season-mismatch guard (SF-2/SF-3): the futures bracket is
+                # seeded from MAX(season) in nhl_standings.  When the contract
+                # references a later season (e.g. KXNHL-27-* vs 2026 standings)
+                # the model has no valid bracket and would emit confident edges
+                # on a field that doesn't exist yet.  Suppress the row entirely
+                # so the pane stays clean.
+                contract_season: int | None = extras.get("season")
+                standings_season: int | None = (
+                    self._model._futures_standings_season  # noqa: SLF001
+                    if self._model is not None
+                    else None
+                )
+                if (
+                    contract_season is not None
+                    and standings_season is not None
+                    and contract_season > standings_season
+                ):
+                    logger.debug(
+                        "NHL futures suppressed — contract season %d > standings season %d "
+                        "(no bracket available yet): %s",
+                        contract_season,
+                        standings_season,
+                        res.ticker,
+                    )
+                    return None
                 full = self._predict_futures(meta)
             else:
                 return None  # puck_line/total: deferred
@@ -316,6 +341,14 @@ class NHLOpportunityScanner:
                 ref_label = "DK · FD · BetMGM · Caesars · Pinnacle (median, de-vigged)"
                 ref_n_books = game_odds.n_books
                 ref_books = game_odds.books
+
+        # For futures, annotate the prediction dict with standings staleness so
+        # _model_notes can surface it to the dashboard without a separate query.
+        if ctype in ("stanley_cup", "conference", "division") and self._model is not None:
+            age = self._model._futures_standings_age_days  # noqa: SLF001
+            if age >= 0:
+                full = dict(full)  # shallow copy — don't mutate the model's cache
+                full["standings_age_days"] = age
 
         edge_market, edge_ref, ev = compute_edges(
             yes_ask_cents=res.yes_ask,
@@ -595,4 +628,7 @@ class NHLOpportunityScanner:
             n = full.get("n_sims")
             if n:
                 bits.append(f"{n:,} bracket sims")
+            age = full.get("standings_age_days")
+            if age is not None and age >= 0:
+                bits.append(f"standings {age}d stale")
         return "; ".join(bits) if bits else ""
