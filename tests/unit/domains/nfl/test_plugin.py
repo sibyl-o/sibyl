@@ -42,6 +42,54 @@ class TestNFLPlugin:
         plugin.configure({"model_dir": "/new/path"})
         assert plugin._model is None  # Cleared
 
+    def test_db_auto_inits_from_env_in_constructor(self):
+        """NFLDomainPlugin() auto-inits self._db from env (mirrors MLB/NHL).
+
+        Regression guard: previously self._db stayed None unless configure()
+        carried a "database" key (which the paper configs never do), so every
+        db-backed sub-extractor failed with 'NoneType has no attribute fetch_one'
+        and the model silently scored on degraded features.
+        """
+        with (
+            patch("sibyl.domains.nfl.db.NFLDatabase") as mock_db_cls,
+            patch("sibyl.domains.nfl.db.NFLDatabaseConfig") as mock_cfg_cls,
+        ):
+            mock_cfg = MagicMock()
+            mock_cfg_cls.from_env.return_value = mock_cfg
+            mock_db = MagicMock()
+            mock_db_cls.return_value = mock_db
+
+            plugin = NFLDomainPlugin()
+
+            mock_cfg_cls.from_env.assert_called_once_with()  # call-time env read
+            mock_db_cls.assert_called_once_with(mock_cfg)
+            assert plugin._db is mock_db
+            # And the live handle reaches the model.
+            assert plugin.get_model()._db is mock_db
+
+    def test_db_auto_init_failure_degrades_to_none(self):
+        """If env DB construction raises, the plugin still builds (db=None)."""
+        with patch("sibyl.domains.nfl.db.NFLDatabase", side_effect=RuntimeError("no pg")):
+            plugin = NFLDomainPlugin()
+            assert plugin._db is None  # graceful — never blocks plugin init
+
+    def test_configure_database_overrides_env_default(self):
+        """An explicit configure(database=...) still overrides the env default."""
+        with (
+            patch("sibyl.domains.nfl.db.NFLDatabase") as mock_db_cls,
+            patch("sibyl.domains.nfl.db.NFLDatabaseConfig") as mock_cfg_cls,
+        ):
+            mock_cfg_cls.from_env.return_value = MagicMock()
+            mock_cfg_cls.from_dict.return_value = MagicMock()
+            mock_db_cls.return_value = MagicMock()
+
+            plugin = NFLDomainPlugin()
+            plugin.configure({"database": {"host": "override"}})
+
+            # from_dict path ran for the explicit override (in addition to the
+            # from_env auto-init at construction).
+            mock_cfg_cls.from_dict.assert_called_once_with({"host": "override"})
+
     def test_configure_with_database(self):
         """configure() with database config creates NFLDatabase."""
         with (
@@ -62,7 +110,9 @@ class TestNFLPlugin:
             mock_cfg_cls.from_dict.assert_called_once_with(
                 {"host": "localhost", "port": 5544, "dbname": "testdb"}
             )
-            mock_db_cls.assert_called_once_with(mock_cfg_instance)
+            # NFLDatabase is now constructed twice — once from_env in __init__,
+            # once from_dict in configure; assert the configure (last) call.
+            mock_db_cls.assert_called_with(mock_cfg_instance)
             assert plugin._db is not None
 
     def test_configure_db_passed_to_model(self):

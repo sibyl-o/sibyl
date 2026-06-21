@@ -14,11 +14,14 @@ Usage:
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from sibyl.domains.base import ContractMetadata, ContractParser, DomainPlugin, PredictionModel
 from sibyl.domains.nfl.model import NFLPredictionModel
 from sibyl.domains.nfl.parser import NFLContractParser
+
+logger = logging.getLogger(__name__)
 
 # NFL-specific feature groups for the FeatureHealthChecker
 NFL_FEATURE_GROUPS = {
@@ -110,6 +113,24 @@ class NFLDomainPlugin(DomainPlugin):
         self._parser = NFLContractParser()
         self._model: NFLPredictionModel | None = None
         self._db: Any = None
+        # Auto-initialize the DB from the environment so the feature extractors
+        # always have a live handle — mirrors MLBDomainPlugin/NHLDomainPlugin.
+        # Without this, self._db stayed None whenever the config carried no
+        # "database" key (which the paper configs never do): every db-backed
+        # sub-extractor then hit "'NoneType' has no attribute fetch_one" and the
+        # model silently scored on NaN-filled/default features. Must go through
+        # from_env() (call-time, .env-merging) — bare NFLDatabase() hardcodes
+        # password="" and won't connect where a password is required (e.g. gmk).
+        # An explicit `database` key in configure() still overrides this default.
+        try:
+            from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
+
+            self._db = NFLDatabase(NFLDatabaseConfig.from_env())
+        except Exception as e:  # noqa: BLE001 — degrade to None, never block plugin init
+            logger.warning(
+                "NFL plugin: DB auto-init from env failed (%s); features will degrade", e
+            )
+            self._db = None
 
     @property
     def name(self) -> str:
