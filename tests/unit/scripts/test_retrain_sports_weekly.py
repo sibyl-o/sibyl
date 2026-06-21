@@ -1,18 +1,20 @@
 """Unit tests for scripts/retrain_sports_weekly.sh.
 
-This is a bash wrapper that drives `sibyl train <domain>` from a timer.
+This is a bash wrapper that drives a weekly sports retrain from a timer.
 The interesting behavior is:
 
   1. Seasons window MUST include the current year — otherwise the
      temporal split returns an empty val set (caught 2026-05-25 in NHL
      retry: `Validation set is empty`).
   2. Domain validation: only mlb/nhl accepted.
-  3. Exec replacement (script ends with `exec`) so the trainer's exit
-     code becomes the unit's exit code (systemd marks failed on
-     non-zero, no retry loop).
+  3. It trains into a VERSIONED candidate dir (models/<domain>_<UTC-date>),
+     never the fixed models/<domain>_v1 — so a retrain can't blind-overwrite
+     a production artifact.
+  4. It then runs the Phase-2 gate (`sibyl model auto-promote <domain>
+     --candidate <id>`) which promotes the fresh candidate iff it beats
+     production. Two `uv` calls, in order; train failure aborts before the gate.
 
-We test (1) and (2) by stubbing `uv` to echo the args instead of
-running the real trainer.
+We test these by stubbing `uv` to log each invocation's args.
 """
 
 from __future__ import annotations
@@ -29,14 +31,19 @@ SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "retrain_sports_weekl
 
 @pytest.fixture
 def stubbed_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    """Build a sandbox where the script's `uv` call writes to a log
-    instead of invoking the real trainer.
+    """Build a sandbox where each `uv` call appends its args to a log
+    (one call per ``CALL``-delimited block) instead of invoking the real
+    trainer / gate.
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "uv-call.log"
     uv_stub = bin_dir / "uv"
-    uv_stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "{log}"\n')
+    # Append a `CALL` marker then one line per arg, so multiple invocations
+    # are all captured and separable.
+    uv_stub.write_text(
+        f'#!/usr/bin/env bash\n{{ printf "CALL\\n"; printf "%s\\n" "$@"; }} >> "{log}"\n'
+    )
     uv_stub.chmod(0o755)
 
     # Mimic the repo layout the script expects.
@@ -62,39 +69,64 @@ def _run(domain: str, stubbed_env: dict[str, str]) -> subprocess.CompletedProces
     )
 
 
-def test_mlb_invokes_uv_with_5_seasons_including_current_year(stubbed_env):
-    """Regression guard for 2026-05-25 NHL retry: --val-season must be in --seasons."""
+def _calls(log_path: str) -> list[list[str]]:
+    """Parse the stub log into a list of per-invocation arg lists."""
+    text = Path(log_path).read_text()
+    calls: list[list[str]] = []
+    for block in text.split("CALL\n"):
+        block = block.strip("\n")
+        if block:
+            calls.append(block.splitlines())
+    return calls
+
+
+def test_mlb_trains_versioned_dir_then_gates(stubbed_env):
+    """Regression guard for 2026-05-25 NHL retry (--val-season must be in
+    --seasons) plus the Phase-2 wiring: train into a versioned dir, then gate."""
     result = _run("mlb", stubbed_env)
     assert result.returncode == 0, result.stderr
-    log = Path(stubbed_env["log_path"]).read_text().splitlines()
-    # `uv run sibyl train mlb --seasons <list> --val-season <year>`
-    assert log[0] == "run"
-    assert log[1] == "sibyl"
-    assert log[2] == "train"
-    assert log[3] == "mlb"
-    assert log[4] == "--seasons"
-    seasons = log[5].split(",")
+    calls = _calls(stubbed_env["log_path"])
+    assert len(calls) == 2, f"expected train + auto-promote, got {calls}"
+
+    # --- call 1: uv run sibyl train mlb --seasons <list> --val-season <y> --output <dir>
+    train = calls[0]
+    assert train[:4] == ["run", "sibyl", "train", "mlb"]
+    assert train[4] == "--seasons"
+    seasons = train[5].split(",")
     assert len(seasons) == 5, f"expected 5 seasons (trailing 4 + current), got: {seasons}"
     current = datetime.now(UTC).year
-    # Current year MUST be in the list — otherwise val set is empty.
     assert str(current) in seasons, f"current year {current} missing from {seasons}"
-    # Trailing 4 also present.
     for offset in range(1, 5):
         assert str(current - offset) in seasons, (
             f"trailing year {current - offset} missing from {seasons}"
         )
-    # --val-season must match current year.
-    assert log[6] == "--val-season"
-    assert log[7] == str(current)
+    assert train[6] == "--val-season"
+    assert train[7] == str(current)
+    # Versioned candidate dir, NOT the fixed models/mlb_v1.
+    assert train[8] == "--output"
+    out_dir = train[9]
+    assert out_dir.startswith("models/mlb_"), out_dir
+    assert out_dir != "models/mlb_v1", "must not write the fixed production-name dir"
+    candidate_id = Path(out_dir).name
+
+    # --- call 2: uv run sibyl model auto-promote mlb --candidate <id>
+    gate = calls[1]
+    assert gate[:5] == ["run", "sibyl", "model", "auto-promote", "mlb"]
+    assert gate[5] == "--candidate"
+    assert gate[6] == candidate_id, "gate must target the dir just trained"
 
 
-def test_nhl_invokes_uv_with_5_seasons_including_current_year(stubbed_env):
+def test_nhl_trains_versioned_dir_then_gates(stubbed_env):
     result = _run("nhl", stubbed_env)
     assert result.returncode == 0, result.stderr
-    log = Path(stubbed_env["log_path"]).read_text().splitlines()
-    assert log[3] == "nhl"
-    assert log[6] == "--val-season"
-    assert log[7] == str(datetime.now(UTC).year)
+    calls = _calls(stubbed_env["log_path"])
+    assert len(calls) == 2
+    assert calls[0][:4] == ["run", "sibyl", "train", "nhl"]
+    assert calls[0][6] == "--val-season"
+    assert calls[0][7] == str(datetime.now(UTC).year)
+    assert calls[0][9].startswith("models/nhl_")
+    assert calls[0][9] != "models/nhl_v1"
+    assert calls[1][:5] == ["run", "sibyl", "model", "auto-promote", "nhl"]
 
 
 def test_rejects_unsupported_domain(stubbed_env):
