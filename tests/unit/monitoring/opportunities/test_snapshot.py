@@ -105,6 +105,101 @@ class TestComputeSnapshot:
         assert loaded["domains"]["nhl"]["opportunities"][0]["starts_at"]
 
 
+class TestOffseasonGate:
+    """ST5 — OFFSEASON domains skip scan(); non-offseason domains still scan."""
+
+    @pytest.mark.asyncio
+    async def test_offseason_produces_empty_opportunities_without_calling_scan(self):
+        """OFFSEASON domain: status block present, opportunities empty, scan() NOT called."""
+        scan_called = {"n": 0}
+
+        class _SpyScanner(_StubScanner):
+            async def scan(self):
+                scan_called["n"] += 1
+                return [_make_opp("OFFSEASON-1")]
+
+        scanner = _SpyScanner("nhl", OpportunityStatus.OFFSEASON)
+        # Inject next_milestone so we can assert it passes through.
+        scanner._next_milestone = "Regular season · ~Oct 1"
+
+        # Patch status() to include the milestone.
+        async def _status(today=None):
+            return DomainStatus(
+                domain="nhl",
+                status=OpportunityStatus.OFFSEASON,
+                season_label="NHL · Offseason",
+                next_milestone="Regular season · ~Oct 1",
+            )
+
+        scanner.status = _status  # type: ignore[method-assign]
+
+        snap = await compute_snapshot([scanner])
+
+        assert scan_called["n"] == 0, "scan() must NOT be called during OFFSEASON"
+        ds = snap.domains["nhl"]
+        assert ds.status == "offseason"
+        assert ds.season_label == "NHL · Offseason"
+        assert ds.next_milestone == "Regular season · ~Oct 1"
+        assert ds.opportunities == []
+        assert ds.scanner_error is None
+
+    @pytest.mark.asyncio
+    async def test_regular_season_still_scans(self):
+        """REGULAR_SEASON domain: scan() IS called and opportunities are returned."""
+        scanner = _StubScanner("mlb", OpportunityStatus.REGULAR_SEASON, [_make_opp("MLB-1")])
+        snap = await compute_snapshot([scanner])
+        assert len(snap.domains["mlb"].opportunities) == 1
+
+    @pytest.mark.asyncio
+    async def test_playoffs_still_scans(self):
+        """PLAYOFFS domain: scan() IS called."""
+        scanner = _StubScanner("nhl", OpportunityStatus.PLAYOFFS, [_make_opp("NHL-P1")])
+        snap = await compute_snapshot([scanner])
+        assert len(snap.domains["nhl"].opportunities) == 1
+
+    @pytest.mark.asyncio
+    async def test_preseason_still_scans(self):
+        """PRESEASON futures are relevant — scan() IS called (do not suppress)."""
+        scanner = _StubScanner("nfl", OpportunityStatus.PRESEASON, [_make_opp("NFL-PRE-1")])
+        snap = await compute_snapshot([scanner])
+        assert len(snap.domains["nfl"].opportunities) == 1
+
+    @pytest.mark.asyncio
+    async def test_unknown_status_falls_back_to_scan(self):
+        """UNKNOWN (e.g. status() failed) must NOT suppress scan — fall through."""
+        scanner = _StubScanner("mlb", OpportunityStatus.UNKNOWN, [_make_opp("MLB-UNK-1")])
+        snap = await compute_snapshot([scanner])
+        assert len(snap.domains["mlb"].opportunities) == 1
+
+    @pytest.mark.asyncio
+    async def test_dormant_status_falls_back_to_scan(self):
+        """DORMANT must NOT suppress scan — configured-but-disabled states fall through."""
+        scanner = _StubScanner("crypto", OpportunityStatus.DORMANT, [_make_opp("CRYPTO-1")])
+        snap = await compute_snapshot([scanner])
+        assert len(snap.domains["crypto"].opportunities) == 1
+
+    @pytest.mark.asyncio
+    async def test_offseason_with_status_error_scans_normally(self):
+        """If status() raises, the gate must NOT fire — scan() is called as usual."""
+        scan_called = {"n": 0}
+
+        class _ErrorStatusScanner(_StubScanner):
+            async def status(self, today=None):
+                raise RuntimeError("calendar API down")
+
+            async def scan(self):
+                scan_called["n"] += 1
+                return [_make_opp("NHL-ERR-1")]
+
+        scanner = _ErrorStatusScanner("nhl", OpportunityStatus.OFFSEASON)
+        snap = await compute_snapshot([scanner])
+
+        # status() failed → UNKNOWN fallback → gate does NOT fire → scan() runs
+        assert scan_called["n"] == 1
+        assert snap.domains["nhl"].status == "unknown"
+        assert len(snap.domains["nhl"].opportunities) == 1
+
+
 class TestSnapshotCache:
     @pytest.mark.asyncio
     async def test_get_or_load_returns_empty_on_first_call(self, tmp_path):
