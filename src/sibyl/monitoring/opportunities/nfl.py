@@ -28,6 +28,7 @@ from .base import (
     compute_edges,
 )
 from .calendar import (
+    _et_today,
     detect_season_status,
     next_milestone,
     season_label,
@@ -106,7 +107,7 @@ class NFLOpportunityScanner:
         self._parser = NFLContractParser()
 
     async def status(self, today: date | None = None) -> DomainStatus:
-        today = today or datetime.now(UTC).date()
+        today = today or _et_today()
         last, nxt = await self._db_game_window()
         season = detect_season_status(
             "nfl",
@@ -245,6 +246,7 @@ class NFLOpportunityScanner:
             reference_prob=ref_prob,
         )
 
+        closes_at = self._parse_expiry(market.get("expiration_time"))
         title = self._title(meta, extras)
         return EventOpportunity(
             domain="nfl",
@@ -253,7 +255,7 @@ class NFLOpportunityScanner:
             event_type=ctype,
             title=title,
             starts_at=None,  # NFL parser doesn't encode game_date
-            closes_at=None,
+            closes_at=closes_at,
             status="scheduled",
             yes_ask_cents=yes_ask,
             yes_bid_cents=yes_bid,
@@ -324,6 +326,23 @@ class NFLOpportunityScanner:
         except (TypeError, ValueError):
             return 0
         return int(round(f * 100)) if f <= 1.5 else int(round(f))
+
+    @staticmethod
+    def _parse_expiry(expiry: Any) -> datetime | None:
+        """Parse a Kalshi ``expiration_time`` string into an aware datetime.
+
+        Returns ``None`` when ``expiry`` is absent, ``None``, or unparseable —
+        never raises.
+        """
+        if expiry is None:
+            return None
+        try:
+            dt = datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            return dt
+        except (ValueError, AttributeError):
+            return None
 
     @staticmethod
     def _title(meta: Any, extras: dict[str, Any]) -> str:

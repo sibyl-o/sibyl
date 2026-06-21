@@ -44,6 +44,7 @@ from .base import (
     compute_edges,
 )
 from .calendar import (
+    _et_today,
     detect_season_status,
     next_milestone,
     season_label,
@@ -122,18 +123,27 @@ class NHLOpportunityScanner:
         self._odds_client = odds_client
         self._model: NHLPredictionModel | None = None
         self._parser = NHLContractParser()
+        # Scanner-owned standings season cache.  Populated by _ensure_model()
+        # via a direct MAX(season) query so the futures season-mismatch guard
+        # is deterministic regardless of whether the model has built its
+        # bracket yet (cold-model case: _futures_standings_season is None
+        # until the first futures prediction runs the lazy bracket build).
+        # None = DB unavailable or no rows → fall through, do NOT suppress.
+        self._standings_season_cache: int | None = None
 
     # ────────────────────────────────────────────────────────────────
     # PUBLIC API
     # ────────────────────────────────────────────────────────────────
     async def status(self, today: date | None = None) -> DomainStatus:
-        today = today or datetime.now(UTC).date()
-        last, nxt = await self._db_game_window()
+        today = today or _et_today()
+        last, nxt, last_game_type, last_game_state = await self._db_game_window()
         season = detect_season_status(
             "nhl",
             today,
             last_completed_game=last,
             next_scheduled_game=nxt,
+            last_game_type=last_game_type,
+            last_game_state=last_game_state,
         )
         op_status = season_to_opportunity_status(season)
         if op_status == OpportunityStatus.UNKNOWN:
@@ -277,6 +287,35 @@ class NHLOpportunityScanner:
             if ctype == "moneyline":
                 full = self._predict_moneyline(meta, supporting)
             elif ctype in ("stanley_cup", "conference", "division"):
+                # Season-mismatch guard (SF-2/SF-3): the futures bracket is
+                # seeded from MAX(season) in nhl_standings.  When the contract
+                # references a later season (e.g. KXNHL-27-* vs 2026 standings)
+                # the model has no valid bracket and would emit confident edges
+                # on a field that doesn't exist yet.  Suppress the row entirely
+                # so the pane stays clean.
+                #
+                # Use the scanner-owned _standings_season_cache (populated once
+                # in _ensure_model via a direct MAX(season) query) instead of
+                # the model's _futures_standings_season attribute which is only
+                # set as a side-effect of the lazy bracket build.  On a cold
+                # model the attribute is None until the FIRST futures prediction
+                # runs, meaning the first KXNHL-27-* row in a scan leaked
+                # through unguarded (ghost row per cold scan).
+                contract_season: int | None = extras.get("season")
+                standings_season: int | None = self._standings_season_cache
+                if (
+                    contract_season is not None
+                    and standings_season is not None
+                    and contract_season > standings_season
+                ):
+                    logger.debug(
+                        "NHL futures suppressed — contract season %d > standings season %d "
+                        "(no bracket available yet): %s",
+                        contract_season,
+                        standings_season,
+                        res.ticker,
+                    )
+                    return None
                 full = self._predict_futures(meta)
             else:
                 return None  # puck_line/total: deferred
@@ -314,6 +353,14 @@ class NHLOpportunityScanner:
                 ref_n_books = game_odds.n_books
                 ref_books = game_odds.books
 
+        # For futures, annotate the prediction dict with standings staleness so
+        # _model_notes can surface it to the dashboard without a separate query.
+        if ctype in ("stanley_cup", "conference", "division") and self._model is not None:
+            age = self._model._futures_standings_age_days  # noqa: SLF001
+            if age >= 0:
+                full = dict(full)  # shallow copy — don't mutate the model's cache
+                full["standings_age_days"] = age
+
         edge_market, edge_ref, ev = compute_edges(
             yes_ask_cents=res.yes_ask,
             model_prob=model_prob,
@@ -321,6 +368,7 @@ class NHLOpportunityScanner:
         )
 
         starts_at = self._parse_starts_at(extras.get("game_date"))
+        closes_at = self._parse_expiry(res.expiry)
 
         title = self._title(meta, extras)
         op_status = self._opp_status(extras, starts_at)
@@ -331,7 +379,7 @@ class NHLOpportunityScanner:
             event_type=ctype,
             title=title,
             starts_at=starts_at,
-            closes_at=None,
+            closes_at=closes_at,
             status=op_status,
             yes_ask_cents=int(res.yes_ask or 0),
             yes_bid_cents=int(res.yes_bid or 0),
@@ -405,6 +453,20 @@ class NHLOpportunityScanner:
             self._nhl_db = NHLDatabase()
         self._model = NHLPredictionModel(model_dir=self._model_dir, db=self._nhl_db)
         self._model.load()
+        # Query the standings season directly so the futures season-mismatch
+        # guard is deterministic — no dependency on the model's lazy bracket
+        # build which only sets _futures_standings_season as a side effect of
+        # the first futures prediction call (cold-model gap).
+        try:
+            df = self._nhl_db.fetch_dataframe(
+                "SELECT MAX(season) AS season FROM nhl_standings",
+                (),
+            )
+            if df is not None and not df.empty and df.iloc[0]["season"] is not None:
+                self._standings_season_cache = int(df.iloc[0]["season"])
+        except Exception as exc:
+            logger.debug("NHL standings MAX(season) query failed: %s", exc)
+            # Fall through: _standings_season_cache stays None → guard disarmed.
 
     def _load_supporting(self) -> dict[str, pd.DataFrame]:
         if self._nhl_db is None:
@@ -442,23 +504,40 @@ class NHLOpportunityScanner:
                 pass
         return out
 
-    async def _db_game_window(self) -> tuple[date | None, date | None]:
-        """Most-recent completed game date + next scheduled game date."""
+    async def _db_game_window(self) -> tuple[date | None, date | None, str | None, str | None]:
+        """Most-recent completed game date, next scheduled date, last game_type and game_state.
+
+        Returns a 4-tuple: (last_date, next_date, last_game_type, last_game_state).
+        ``last_game_type`` is the ``game_type`` column value from the most-recent
+        completed row (``'P'`` = playoff, ``'R'`` = regular season), or ``None``
+        if the DB is unavailable or the column is absent.
+        ``last_game_state`` is the ``game_state`` column value from the same row
+        (e.g. ``'OFF'`` = official/final), or ``None`` if unavailable.
+        """
         if self._nhl_db is None:
             try:
                 self._nhl_db = NHLDatabase()
             except Exception:
-                return None, None
+                return None, None, None, None
         last: date | None = None
+        last_game_type: str | None = None
+        last_game_state: str | None = None
         nxt: date | None = None
         try:
             df = self._nhl_db.fetch_dataframe(
-                "SELECT MAX(game_date) AS d FROM nhl_games "
-                "WHERE home_score IS NOT NULL AND away_score IS NOT NULL",
+                "SELECT game_date, game_type, game_state FROM nhl_games "
+                "WHERE home_score IS NOT NULL AND away_score IS NOT NULL "
+                "ORDER BY game_date DESC LIMIT 1",
                 (),
             )
-            if df is not None and not df.empty and df.iloc[0]["d"] is not None:
-                last = pd.to_datetime(df.iloc[0]["d"]).date()
+            if df is not None and not df.empty:
+                row = df.iloc[0]
+                if row["game_date"] is not None:
+                    last = pd.to_datetime(row["game_date"]).date()
+                if "game_type" in df.columns and row["game_type"] is not None:
+                    last_game_type = str(row["game_type"]).upper()
+                if "game_state" in df.columns and row["game_state"] is not None:
+                    last_game_state = str(row["game_state"]).upper()
         except Exception:
             pass
         try:
@@ -472,7 +551,7 @@ class NHLOpportunityScanner:
                 nxt = pd.to_datetime(df.iloc[0]["d"]).date()
         except Exception:
             pass
-        return last, nxt
+        return last, nxt, last_game_type, last_game_state
 
     async def _fetch_odds(self) -> dict[tuple[str, str], GameOdds]:
         client = self._odds_client or OddsClient.from_env()
@@ -490,7 +569,7 @@ class NHLOpportunityScanner:
     # ────────────────────────────────────────────────────────────────
     @staticmethod
     def _current_seasons() -> list[int]:
-        today = datetime.now(UTC).date()
+        today = _et_today()
         # NHL season: October–April. October-December → season-end-year = year+1.
         if today.month >= 7:
             end_year = today.year + 1
@@ -500,7 +579,7 @@ class NHLOpportunityScanner:
 
     @staticmethod
     def _is_playoff_window() -> bool:
-        today = datetime.now(UTC).date()
+        today = _et_today()
         if today.month in (5, 6):
             return True
         if today.month == 4 and today.day >= 15:
@@ -523,6 +602,25 @@ class NHLOpportunityScanner:
             assert isinstance(dt, datetime)
             return dt
         except Exception:
+            return None
+
+    @staticmethod
+    def _parse_expiry(expiry: Any) -> datetime | None:
+        """Parse a Kalshi ``expiration_time`` string into an aware datetime.
+
+        Returns ``None`` when ``expiry`` is absent, ``None``, or unparseable —
+        never raises.  The value is wired into ``closes_at`` on the opportunity
+        for the detail-panel "Closes at" field; it is NOT used as a headline
+        horizon (that is ST6's job).
+        """
+        if expiry is None:
+            return None
+        try:
+            dt = datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            return dt
+        except (ValueError, AttributeError):
             return None
 
     @staticmethod
@@ -575,4 +673,7 @@ class NHLOpportunityScanner:
             n = full.get("n_sims")
             if n:
                 bits.append(f"{n:,} bracket sims")
+            age = full.get("standings_age_days")
+            if age is not None and age >= 0:
+                bits.append(f"standings {age}d stale")
         return "; ".join(bits) if bits else ""

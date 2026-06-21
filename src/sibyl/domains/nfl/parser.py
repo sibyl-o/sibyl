@@ -3,7 +3,13 @@ NFL contract ID parser for Kalshi prediction markets.
 
 Parses Kalshi NFL contract IDs into structured metadata:
 
-Game-level (during season):
+Game-level moneyline (during season):
+    KXNFLGAME-{YY}{MON}{DD}{AWAY}{HOME}-{TEAM}
+
+    Example: KXNFLGAME-26SEP08KCBAL-KC
+      YY=26, MON=SEP, DD=08, AWAY=KC, HOME=BAL, TEAM=KC
+
+Legacy game-level (KXNFL-* series):
     Win:    KXNFL-{YY}-WIN-{TEAM}
     Spread: KXNFL-{YY}-SPREAD-{HOME}-{AWAY}-{LINE}
     Total:  KXNFL-{YY}-TOTAL-{HOME}-{AWAY}-{LINE}
@@ -20,9 +26,9 @@ Usage:
     from sibyl.domains.nfl.parser import NFLContractParser
 
     parser = NFLContractParser()
-    if parser.can_handle("KXSB-26-KC"):
-        meta = parser.parse("KXSB-26-KC")
-        print(meta.contract_type)  # "super_bowl"
+    if parser.can_handle("KXNFLGAME-26SEP08KCBAL-KC"):
+        meta = parser.parse("KXNFLGAME-26SEP08KCBAL-KC")
+        print(meta.contract_type)  # "moneyline"
         print(meta.extra["team"])  # "KC"
 """
 
@@ -33,7 +39,60 @@ import re
 from sibyl.domains.base import ContractMetadata, ContractParser
 
 # All prefixes that identify NFL contracts on Kalshi.
-NFL_PREFIXES = ("KXNFL", "KXSB", "KXAFC", "KXNFC")
+NFL_PREFIXES = ("KXNFLGAME", "KXNFL", "KXSB", "KXAFC", "KXNFC")
+
+# Month abbreviation -> integer mapping for date parsing in KXNFLGAME tickers.
+_MONTH_MAP: dict[str, int] = {
+    "JAN": 1,
+    "FEB": 2,
+    "MAR": 3,
+    "APR": 4,
+    "MAY": 5,
+    "JUN": 6,
+    "JUL": 7,
+    "AUG": 8,
+    "SEP": 9,
+    "OCT": 10,
+    "NOV": 11,
+    "DEC": 12,
+}
+
+# ---------------------------------------------------------------------------
+# Game-level moneyline pattern (KXNFLGAME-*)
+# Format: KXNFLGAME-{YY}{MON}{DD}{AWAYHOME}-{TEAM}
+# Example: KXNFLGAME-26SEP08KCBAL-KC  (KC away, BAL home, YES on KC)
+#
+# NFL uses 2- and 3-letter team codes (KC, SF, GB, BUF, PHI …) so the
+# concatenated AWAYHOME blob (4-6 chars) is ambiguous without knowing which
+# teams are playing.  We capture the entire blob as a single group and use
+# the trailing -TEAM outcome to disambiguate at parse time.
+# ---------------------------------------------------------------------------
+_GAME_ML_PATTERN = re.compile(
+    r"KXNFLGAME-(\d{2})([A-Z]{3})(\d{2})([A-Z]{4,6})-([A-Z]{2,3})$",
+    re.IGNORECASE,
+)
+
+
+def _split_teams(teams_blob: str, known_team: str) -> tuple[str, str] | None:
+    """Split a concatenated AWAYHOME blob into (away, home) using a known team.
+
+    NFL team codes are 2 or 3 letters, so the blob is 4-6 chars.  We iterate
+    over the two valid cut points and pick the one that yields the known_team
+    as either away or home.  Returns None if no consistent split is found.
+    """
+    upper_blob = teams_blob.upper()
+    upper_known = known_team.upper()
+    n = len(upper_blob)
+    for first_len in (2, 3):
+        second_len = n - first_len
+        if second_len < 2 or second_len > 3:
+            continue
+        first = upper_blob[:first_len]
+        second = upper_blob[first_len:]
+        if first == upper_known or second == upper_known:
+            return first, second
+    return None
+
 
 # ---------------------------------------------------------------------------
 # Game-level patterns (KXNFL-*)
@@ -65,8 +124,9 @@ _MVP_PATTERN = re.compile(r"KXNFLMVP-(\d{2})-(.+)$", re.IGNORECASE)
 class NFLContractParser(ContractParser):
     """Parses Kalshi NFL contract IDs into structured metadata.
 
-    Supports game-level (win, spread, total, win-total) and futures
-    (Super Bowl, AFC/NFC championship, division, MVP) contract types.
+    Supports game-level moneyline (KXNFLGAME-*), legacy game-level
+    (win/spread/total/win-total via KXNFL-*), and futures (Super Bowl,
+    AFC/NFC championship, division, MVP) contract types.
     Returns None for unrecognized patterns.
     """
 
@@ -82,7 +142,39 @@ class NFLContractParser(ContractParser):
             season: int — Season year (e.g., 2026)
             game_key: str — Unique key for caching predictions
         """
-        # --- Game-level markets ---
+        # --- KXNFLGAME moneyline (current Kalshi game-ticker format) ---
+
+        m = _GAME_ML_PATTERN.match(contract_id)
+        if m:
+            yy, mon_str, dd = m.group(1), m.group(2), m.group(3)
+            teams_blob = m.group(4)
+            team = m.group(5).upper()
+            year = 2000 + int(yy)
+            month = _MONTH_MAP.get(mon_str.upper())
+            if month is None:
+                return None
+            game_date = f"{year}-{month:02d}-{int(dd):02d}"
+            split = _split_teams(teams_blob, team)
+            if split is None:
+                # Blob can't be resolved with the known team — skip
+                return None
+            away, home = split
+            return ContractMetadata(
+                domain="nfl",
+                contract_type="moneyline",
+                raw_id=contract_id,
+                extra={
+                    "team": team,
+                    "home_team": home,
+                    "away_team": away,
+                    "season": year,
+                    "game_date": game_date,
+                    "is_home": team == home,
+                    "game_key": f"{year}-{mon_str.upper()}{int(dd):02d}-{away}{home}",
+                },
+            )
+
+        # --- Legacy game-level markets (KXNFL-* series) ---
 
         m = _WIN_PATTERN.match(contract_id)
         if m:

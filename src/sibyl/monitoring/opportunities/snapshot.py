@@ -97,17 +97,25 @@ async def _scan_one(scanner: OpportunityScanner) -> DomainSnapshot:
 
     op_dicts: list[dict[str, Any]] = []
     err: str | None = None
-    # Skip scan if domain is offseason — futures may still be listed but
-    # are low-signal; the scanner can override by returning anyway.
-    try:
-        opps = await scanner.scan()
-        # Scanners intentionally emit both sides of each binary game (NO on A ==
-        # YES on B); collapse them to the single highest-edge side so the Sports
-        # page doesn't present the Kalshi correlated-bet trap.
-        op_dicts = [_opportunity_to_dict(o) for o in dedupe_event_opportunities(opps)]
-    except Exception as exc:
-        logger.warning("opportunities.%s scan() raised: %s", domain, exc)
-        err = str(exc)
+    # Gate: skip scan() when the domain is OFFSEASON.  The status badge +
+    # next_milestone ("Regular season · ~Oct 1") still render in the pane; we
+    # just don't show a wall of low-signal next-season futures.
+    #
+    # ONLY gate on OFFSEASON — preseason futures are legitimately relevant so
+    # let those through.  UNKNOWN/DORMANT fall through to scan() so a status()
+    # failure never silently empties a live domain.
+    if status.status is OpportunityStatus.OFFSEASON:
+        logger.debug("opportunities.%s offseason — skipping scan()", domain)
+    else:
+        try:
+            opps = await scanner.scan()
+            # Scanners intentionally emit both sides of each binary game (NO on
+            # A == YES on B); collapse them to the single highest-edge side so
+            # the Sports page doesn't present the Kalshi correlated-bet trap.
+            op_dicts = [_opportunity_to_dict(o) for o in dedupe_event_opportunities(opps)]
+        except Exception as exc:
+            logger.warning("opportunities.%s scan() raised: %s", domain, exc)
+            err = str(exc)
 
     return DomainSnapshot(
         domain=domain,
