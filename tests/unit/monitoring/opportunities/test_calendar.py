@@ -100,11 +100,24 @@ class TestNextMilestone:
         assert "Sept" in m
         assert "118d" in m  # exact day count from May 9 → Sept 4
 
-    def test_active_season_returns_none(self):
-        # NHL May → playoffs, not offseason → no milestone needed.
-        assert next_milestone("nhl", date(2026, 5, 9)) is None or "Regular" not in (
-            next_milestone("nhl", date(2026, 5, 9)) or ""
-        )
+    def test_nhl_june_tail_month_shows_milestone(self):
+        # End-of-season detection now flips NHL to OFFSEASON in June (after the
+        # Cup), so the badge must carry a countdown — previously None for June.
+        m = next_milestone("nhl", date(2026, 6, 21))
+        assert m is not None
+        assert "~Oct 1" in m
+        assert "102d" in m  # Jun 21 → Oct 1
+
+    def test_mlb_october_tail_month_rolls_to_next_year(self):
+        # MLB World Series can be decided in October (a playoff-tail month the
+        # terminal guard reaches); the milestone must roll to next March.
+        m = next_milestone("mlb", date(2026, 10, 30))
+        assert m is not None
+        assert "~Mar 27" in m
+        assert "148d" in m  # Oct 30 2026 → Mar 27 2027
+
+    def test_unknown_domain_returns_none(self):
+        assert next_milestone("cricket", date(2026, 6, 21)) is None
 
 
 class TestTerminalSeasonGuard:
