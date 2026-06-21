@@ -308,6 +308,21 @@
   }
   #sports-page .sp-tstart[data-state="done"] { color: var(--sp-text-dim); }
   #sports-page .sp-tstart[data-state="imminent"] { color: var(--sp-amber); }
+  #sports-page .sp-tstart[data-state="futures"] { color: var(--sp-text-dim); font-style: italic; }
+  /* futures rows — slightly muted so multi-month-out bets don't read as imminent */
+  #sports-page .sp-table tbody tr.row[data-row-type="futures"] { opacity: 0.82; }
+  #sports-page .sp-table tbody tr.row[data-row-type="futures"]:hover { opacity: 1.0; }
+  /* futures horizon tag in matchup cell */
+  #sports-page .sp-matchup .futures-tag {
+    display: inline-block;
+    margin-left: 8px;
+    padding: 0 4px;
+    font-size: 9px;
+    letter-spacing: 0.10em;
+    color: var(--sp-text-dim);
+    border: 1px solid var(--sp-grid);
+    text-transform: uppercase;
+  }
 
   /* finished games — dim the row + drop a "finished" divider above the DONE
      block (default status-grouped sort). See deriveStatus() + dashboard audit
@@ -889,12 +904,41 @@
     return tr;
   }
 
+  // Futures rows have no home/away teams and no starts_at (multi-team, no
+  // single game date). Detect by: no home AND no away AND event_type is a
+  // known futures type (stanley_cup / world_series / super_bowl / conference /
+  // division / pennant). Fallback: no home/away AND starts_at_ms == null.
+  const _FUTURES_EVENT_TYPES = new Set([
+    "stanley_cup", "world_series", "super_bowl",
+    "conference", "division", "pennant",
+  ]);
+  function isFuturesOp(op) {
+    const hasTeams = (op.extras && (op.extras.home_team || op.extras.away_team));
+    if (hasTeams) return false;
+    if (_FUTURES_EVENT_TYPES.has(op.event_type)) return true;
+    // Broader fallback: no home/away and no game start time
+    return op.starts_at_ms == null;
+  }
+
+  // Format a season integer/string like 2027 → "26-27", 2026 → "25-26".
+  // If parsing fails, returns the raw value as a string.
+  function fmtFuturesSeason(season) {
+    const y = parseInt(season, 10);
+    if (isNaN(y) || y < 2000) return String(season);
+    const end2 = String(y).slice(-2);
+    const start2 = String(y - 1).slice(-2);
+    return start2 + "-" + end2;
+  }
+
   function buildRow(domain, op, expanded) {
     const tr = document.createElement("tr");
     tr.className = "row" + (expanded ? " expanded" : "");
     tr.dataset.contract = op.contract_id;
     // Time-derived status drives dimming of finished rows (CSS keys off this).
     tr.dataset.derivedStatus = deriveStatus(op, Date.now());
+    // Mark futures rows so CSS can lightly dim them (multi-month-out bets
+    // should not look identical to imminent game rows).
+    if (isFuturesOp(op)) tr.dataset.rowType = "futures";
     // uniform_prior = futures placeholder (no trained model). Its 0.5 "model"
     // prob is meaningless, so Mdl / model-derived edge pips / EV all em-dash.
     const isUniform = op.model_notes === "uniform_prior";
@@ -998,7 +1042,15 @@
         span.innerHTML += `<span class="ctype-tag">${App.escapeHtml(String(op.event_type || "").replace(/_/g, " "))}</span>`;
       }
     } else if (op.title) {
-      span.textContent = op.title;
+      // Futures row: no home/away team. Render the title + a horizon tag so
+      // a multi-month-out futures bet is visually distinct from a data-missing
+      // game row (fixing GS-3 / finding #5 — see sports_pane_time_awareness_audit).
+      const season = op.extras && op.extras.season;
+      const futuresTagHtml = (season != null)
+        ? `<span class="futures-tag">FUTURES · ${App.escapeHtml(String(fmtFuturesSeason(season)))}</span>`
+        : `<span class="futures-tag">FUTURES</span>`;
+      span.innerHTML =
+        `<span>${App.escapeHtml(String(op.title))}</span>` + futuresTagHtml;
     } else {
       span.textContent = op.contract_id || "—";
     }
@@ -1068,7 +1120,9 @@
 
   // Paint a T- cell's text/state for a derived status. Strips the ticker
   // datasets once DONE so a finished game stops being re-processed.
-  function paintTimeCell(el, status, startMs, now) {
+  // op is optional — pass it when the call site has the opportunity object so
+  // futures rows show "FUTURES" instead of a bare "—" (GS-3 / finding #5).
+  function paintTimeCell(el, status, startMs, now, op) {
     if (status === "live") {
       el.textContent = "LIVE";
       el.dataset.state = "live";
@@ -1079,8 +1133,16 @@
       delete el.dataset.durMs;
       delete el.dataset.closesMs;
     } else if (status === "unknown" || startMs == null) {
-      el.textContent = "—";
-      el.dataset.state = "unknown";
+      // Distinguish futures rows (no game start by design) from game rows
+      // with missing data. Futures rows show "FUTURES" so they can't be
+      // mistaken for data-missing scheduled games.
+      if (op != null && isFuturesOp(op)) {
+        el.textContent = "FUTURES";
+        el.dataset.state = "futures";
+      } else {
+        el.textContent = "—";
+        el.dataset.state = "unknown";
+      }
     } else {
       const delta = Math.max(0, startMs - now);
       el.textContent = "T-" + fmtCountdown(delta);
@@ -1101,7 +1163,7 @@
       span.dataset.durMs = String(gameDurationMs(op.domain));
       if (closesMs != null && !isNaN(closesMs)) span.dataset.closesMs = String(closesMs);
     }
-    paintTimeCell(span, deriveStatus(op, now), startMs, now);
+    paintTimeCell(span, deriveStatus(op, now), startMs, now, op);
     return span;
   }
 
