@@ -64,3 +64,86 @@ class TestWriteArtifact:
         out = tmp_path / "deep" / "festina" / "accumulation.json"
         score_accumulation._write_artifact(out, {"AAPL": 1.0})
         assert out.exists()
+
+
+def _ohlcv(rising: bool = True, n: int = 120):
+    """Synthetic OHLCV frame; closes near the high when rising."""
+    import numpy as np
+    import pandas as pd
+
+    idx = pd.date_range("2026-01-01", periods=n, freq="D")
+    base = np.linspace(100.0, 120.0, n) if rising else np.linspace(120.0, 100.0, n)
+    return pd.DataFrame(
+        {
+            "Open": base,
+            "High": base + 1.0,
+            "Low": base - 1.0,
+            # Close near High on accumulation days → positive money-flow multiplier.
+            "Close": base + (0.9 if rising else -0.9),
+            "Volume": np.full(n, 1_000_000.0),
+            "Adj Close": base,
+        },
+        index=idx,
+    )
+
+
+def _batched(tickers, rising_map=None):
+    """Build a group_by='ticker' MultiIndex frame like yf.download returns."""
+    import pandas as pd
+
+    rising_map = rising_map or {}
+    return pd.concat({t: _ohlcv(rising=rising_map.get(t, True)) for t in tickers}, axis=1)
+
+
+class TestComputeAdFromFrame:
+    def test_rising_close_is_positive(self, score_accumulation):
+        ad = score_accumulation._compute_ad_from_frame(_ohlcv(rising=True))
+        assert ad is not None and ad > 0
+
+    def test_falling_close_is_negative(self, score_accumulation):
+        ad = score_accumulation._compute_ad_from_frame(_ohlcv(rising=False))
+        assert ad is not None and ad < 0
+
+    def test_too_few_rows_returns_none(self, score_accumulation):
+        assert score_accumulation._compute_ad_from_frame(_ohlcv(n=3)) is None
+
+    def test_none_frame_returns_none(self, score_accumulation):
+        assert score_accumulation._compute_ad_from_frame(None) is None
+
+
+class TestExtractFrame:
+    def test_pulls_one_ticker_from_multiindex(self, score_accumulation):
+        raw = _batched(["AAPL", "MSFT"])
+        sub = score_accumulation._extract_frame(raw, "AAPL")
+        assert sub is not None and {"High", "Low", "Close", "Volume"}.issubset(sub.columns)
+
+    def test_missing_ticker_returns_none(self, score_accumulation):
+        raw = _batched(["AAPL", "MSFT"])
+        assert score_accumulation._extract_frame(raw, "ZZZZ") is None
+
+
+class TestDownloadBatch:
+    def test_downloads_in_one_call_not_per_ticker(self, score_accumulation, monkeypatch):
+        """The whole point of the fix: N tickers, not N HTTP calls."""
+        import sys
+        import types
+
+        calls = {"n": 0, "ticker_args": []}
+
+        def fake_download(tickers, **kw):
+            calls["n"] += 1
+            calls["ticker_args"].append(tickers)
+            return _batched(list(tickers))
+
+        fake_yf = types.ModuleType("yfinance")
+        fake_yf.download = fake_download  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "yfinance", fake_yf)
+
+        tickers = ["AAPL", "MSFT", "NVDA"]  # < _CHUNK_SIZE → exactly one batch
+        frames = score_accumulation._download_batch(tickers, window_days=90)
+
+        assert calls["n"] == 1, "must batch, not call yf.download per ticker"
+        assert calls["ticker_args"][0] == tickers  # passed as a list
+        assert set(frames) == set(tickers)
+        for t in tickers:
+            assert score_accumulation._compute_ad_from_frame(frames[t]) is not None

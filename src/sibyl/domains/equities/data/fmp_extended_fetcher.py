@@ -32,9 +32,28 @@ class FMPExtendedFetcher:
         self._api_key = api_key or os.environ.get("FMP_API_KEY", "")
         self._client = httpx.AsyncClient(base_url=base_url, timeout=timeout)
         self._delay = delay
+        # `/sectors-pe-ratio` is market-wide (no symbol) — identical for every
+        # ticker — so it's fetched once per fetcher lifetime, not per ticker.
+        self._sector_pe_cache: list | dict | None = None
 
     async def close(self) -> None:
         await self._client.aclose()
+
+    async def _get_sector_pe(self) -> list | dict:
+        """Return the market-wide sector-PE table, fetched once and memoized.
+
+        Before this, ``fetch()`` called ``/sectors-pe-ratio`` per ticker — on
+        the ~439-ticker prod universe that hit one shared, ticker-independent
+        endpoint 439× per run (a fifth of FMP-extended's load, redundant). We
+        cache the first *successful* (truthy) result so a transient failure on
+        an early ticker doesn't poison sector PE for the whole run.
+        """
+        if self._sector_pe_cache:
+            return self._sector_pe_cache
+        result = await self._get("/sectors-pe-ratio")
+        if result:
+            self._sector_pe_cache = result
+        return result
 
     async def _get(self, path: str, **params) -> list | dict:
         import asyncio
@@ -54,7 +73,8 @@ class FMPExtendedFetcher:
             return []
 
     async def fetch(self, ticker: str) -> dict:
-        """Fetch all extended data for a ticker (5 API calls)."""
+        """Fetch all extended data for a ticker (4 per-ticker calls + 1 shared,
+        memoized sector-PE call amortized across the whole run)."""
         ticker = ticker.upper()
 
         hist_mcap = await self._get("/historical-market-capitalization", symbol=ticker, limit="252")
@@ -64,7 +84,7 @@ class FMPExtendedFetcher:
         as_reported_cf = await self._get(
             "/cash-flow-statement-as-reported", symbol=ticker, period="annual", limit="3"
         )
-        sector_pe = await self._get("/sectors-pe-ratio")
+        sector_pe = await self._get_sector_pe()
         insider_trades = await self._get("/insider-trading", symbol=ticker, limit="50")
 
         return {

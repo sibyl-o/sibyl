@@ -529,3 +529,60 @@ class TestCacheFreshness:
         counts = await ingestion._ingest_prices(["AAPL"], lookback_days=30)
         assert counts["prices"] == 0
         mock_fetcher.fetch_daily.assert_not_awaited()
+
+
+# ------------------------------------------------------------------ #
+#  Generic UW lane — per-lane freshness skip (#audit)                  #
+# ------------------------------------------------------------------ #
+
+
+class _FakeUWClient:
+    has_key = True
+
+
+def _make_uw_fetcher(calls: list[str]):
+    class _Fetcher:
+        def __init__(self, client=None):
+            pass
+
+        async def fetch(self, ticker):
+            calls.append(ticker)
+            return {"raw": 1}
+
+    return _Fetcher
+
+
+class TestGenericUWLaneFreshness:
+    @pytest.mark.asyncio
+    async def test_slow_lane_skips_fresh_ticker(self, ingestion, store, monkeypatch):
+        """A 13F (quarterly) lane skips a ticker whose parquet is still fresh."""
+        lane = "uw_inst_ownership"  # in _UW_LANE_TTL_S → 7-day TTL
+        d = store._dir / lane
+        d.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame([{"date": "2026-06-20", "x": 1.0}]).to_parquet(
+            d / "AAPL.parquet", index=False
+        )  # fresh on disk; MSFT has none
+
+        monkeypatch.setattr(ingestion, "_get_uw_client", lambda: _FakeUWClient())
+        calls: list[str] = []
+        res = await ingestion._ingest_generic_uw_ticker(
+            lane, _make_uw_fetcher(calls), lambda raw: {"sig": 1.0}, ["AAPL", "MSFT"]
+        )
+
+        assert calls == ["MSFT"], "fresh AAPL must be served from cache, not refetched"
+        assert res[lane] == 2, "both tickers counted as covered (1 cached + 1 fetched)"
+
+    @pytest.mark.asyncio
+    async def test_daily_lane_always_fetches(self, ingestion, store, monkeypatch):
+        """A daily options lane (no TTL) refetches even with a fresh parquet."""
+        lane = "uw_net_premium"  # NOT in _UW_LANE_TTL_S → always fetch
+        d = store._dir / lane
+        d.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame([{"date": "2026-06-20", "x": 1.0}]).to_parquet(d / "AAPL.parquet", index=False)
+
+        monkeypatch.setattr(ingestion, "_get_uw_client", lambda: _FakeUWClient())
+        calls: list[str] = []
+        await ingestion._ingest_generic_uw_ticker(
+            lane, _make_uw_fetcher(calls), lambda raw: {"sig": 1.0}, ["AAPL"]
+        )
+        assert calls == ["AAPL"], "daily lane must refetch despite a fresh parquet"

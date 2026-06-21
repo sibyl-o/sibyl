@@ -31,9 +31,15 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import sys
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -41,6 +47,13 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_UNIVERSE_FILE = PROJECT_ROOT / "configs" / "festina_universe.txt"
 DEFAULT_OUTPUT = PROJECT_ROOT / "data" / "festina" / "accumulation.json"
+
+# yfinance accepts a list of tickers and returns all of them in ONE HTTP
+# round-trip — so we batch instead of calling yf.download() per ticker (which,
+# over the ~300-470-ticker universe in a tight daily burst, is exactly the
+# shape that trips Yahoo's IP throttle/temp-ban and silently zeroes the signal).
+_CHUNK_SIZE = 100
+_INTER_CHUNK_SLEEP_S = 1.0
 
 
 def _load_universe(path: Path) -> list[str]:
@@ -61,50 +74,24 @@ def _load_universe(path: Path) -> list[str]:
     return tickers
 
 
-def _compute_ad_line(ticker: str, window_days: int = 90) -> float | None:
-    """Fetch OHLCV for ``ticker`` over ``window_days`` and return the
-    cumulative A/D line value at the most recent close.
+def _compute_ad_from_frame(df: pd.DataFrame | None, window_days: int = 90) -> float | None:
+    """Cumulative A/D line value at the most recent close, from an OHLCV frame.
 
-    Returns None when:
-      - yfinance returns no rows for the ticker
-      - any required column is missing
-      - the (High - Low) span is zero everywhere (degenerate, never happens
-        in real equity data but defensive against synthetic / mocked feeds)
+    Pure function (no network) so it's unit-testable. Returns None when the
+    frame is empty, a required column is missing, or fewer than 5 valid rows
+    remain (delisted ticker / universe typo) — skip rather than emit garbage.
     """
-    try:
-        import yfinance as yf
-    except ImportError:
-        logger.error("yfinance not installed; pip install yfinance")
-        return None
-
-    end = datetime.now(UTC)
-    start = end - timedelta(days=window_days * 2)  # 2x buffer for weekends/holidays
-
-    try:
-        df = yf.download(
-            ticker,
-            start=start.date(),
-            end=end.date(),
-            progress=False,
-            auto_adjust=False,
-            multi_level_index=False,
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("yfinance fetch failed for %s: %s", ticker, exc)
-        return None
-
     if df is None or df.empty:
         return None
     required = {"High", "Low", "Close", "Volume"}
     if not required.issubset(df.columns):
-        logger.debug("yfinance returned missing columns for %s: %s", ticker, set(df.columns))
+        logger.debug("missing OHLCV columns: %s", set(df.columns))
         return None
 
-    # Keep the last `window_days` trading days.
-    df = df.tail(window_days)
+    # Batched downloads align all tickers on a shared index, so a ticker that
+    # didn't trade on some dates carries NaN rows — drop them before counting.
+    df = df.dropna(subset=["High", "Low", "Close", "Volume"]).tail(window_days)
     if len(df) < 5:
-        # Too few rows to compute a meaningful A/D — typical for delisted
-        # tickers or universe-file typos. Skip rather than emit garbage.
         return None
 
     high = df["High"].astype(float)
@@ -119,6 +106,82 @@ def _compute_ad_line(ticker: str, window_days: int = 90) -> float | None:
     mfm = mfm.where(span != 0, 0.0)
     mfv = mfm * volume
     return float(mfv.sum())
+
+
+def _extract_frame(raw: pd.DataFrame | None, ticker: str) -> pd.DataFrame | None:
+    """Pull one ticker's OHLCV sub-frame out of a batched yf.download result.
+
+    With ``group_by="ticker"`` the columns are a MultiIndex keyed by ticker;
+    a single-ticker download can come back flat — handle both.
+    """
+    import pandas as pd
+
+    if raw is None or raw.empty:
+        return None
+    cols = raw.columns
+    if isinstance(cols, pd.MultiIndex):
+        if ticker not in cols.get_level_values(0):
+            return None
+        return raw[ticker]
+    return raw  # flat (single-ticker) frame
+
+
+def _download_batch(tickers: list[str], window_days: int = 90) -> dict[str, pd.DataFrame]:
+    """Fetch OHLCV for ALL tickers in a few batched calls (not one per ticker).
+
+    Chunked at ``_CHUNK_SIZE`` with a polite inter-chunk sleep and a single
+    retry per chunk. ~300-470 per-ticker HTTP calls collapse to a handful.
+    """
+    try:
+        import yfinance as yf
+    except ImportError:
+        logger.error("yfinance not installed; pip install yfinance")
+        return {}
+
+    end = datetime.now(UTC)
+    start = end - timedelta(days=window_days * 2)  # 2x buffer for weekends/holidays
+    chunks = [tickers[i : i + _CHUNK_SIZE] for i in range(0, len(tickers), _CHUNK_SIZE)]
+    frames: dict[str, pd.DataFrame] = {}
+
+    for ci, chunk in enumerate(chunks, 1):
+        raw = None
+        for attempt in (1, 2):
+            try:
+                raw = yf.download(
+                    chunk,
+                    start=start.date(),
+                    end=end.date(),
+                    progress=False,
+                    auto_adjust=False,
+                    group_by="ticker",
+                    threads=True,
+                )
+                break
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "yfinance batch %d/%d (attempt %d, %d tickers) failed: %s",
+                    ci,
+                    len(chunks),
+                    attempt,
+                    len(chunk),
+                    exc,
+                )
+                if attempt == 1:
+                    time.sleep(2.0)
+        if raw is not None and not raw.empty:
+            for t in chunk:
+                sub = _extract_frame(raw, t)
+                if sub is not None:
+                    frames[t] = sub
+        if ci < len(chunks):
+            time.sleep(_INTER_CHUNK_SLEEP_S)
+    return frames
+
+
+def _compute_ad_line(ticker: str, window_days: int = 90) -> float | None:
+    """Single-ticker A/D (back-compat wrapper around the batched path)."""
+    frames = _download_batch([ticker], window_days)
+    return _compute_ad_from_frame(frames.get(ticker), window_days)
 
 
 def _stub_scores(tickers: list[str]) -> dict[str, float]:
@@ -184,19 +247,24 @@ def main(argv: list[str] | None = None) -> int:
     if not tickers:
         logger.error("empty universe at %s", universe_path)
         return 2
-    logger.info("scoring %d tickers (window=%dd, mode=%s)",
-                len(tickers), args.window_days, "stub" if args.stub else "yfinance")
+    logger.info(
+        "scoring %d tickers (window=%dd, mode=%s)",
+        len(tickers),
+        args.window_days,
+        "stub" if args.stub else "yfinance",
+    )
 
     if args.stub:
         scores = _stub_scores(tickers)
     else:
+        # One batched download for the whole universe, then pure per-ticker math.
+        frames = _download_batch(tickers, args.window_days)
         scores = {}
-        for i, ticker in enumerate(tickers, 1):
-            value = _compute_ad_line(ticker, args.window_days)
-            if value is not None and value == value and value not in (float("inf"), float("-inf")):
+        for ticker in tickers:
+            value = _compute_ad_from_frame(frames.get(ticker), args.window_days)
+            if value is not None and math.isfinite(value):
                 scores[ticker] = value
-            if i % 50 == 0:
-                logger.info("  progress: %d/%d (%d scored)", i, len(tickers), len(scores))
+        logger.info("computed A/D for %d/%d tickers", len(scores), len(tickers))
 
     if not scores:
         logger.error("no tickers scored — refusing to write empty artifact")
