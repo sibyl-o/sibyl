@@ -18,10 +18,13 @@ from typing import Any
 import pytest
 
 from sibyl.research.service_failure_digest import (
+    _KNOWN_RECURRING_ONESHOTS,
     ServiceFailure,
     enqueue_for_failures,
     extract_cause_hint,
     is_failure,
+    last_failure_at,
+    resolved_recurring_instances,
     run_digest,
     synthesize_cause_hint,
 )
@@ -786,6 +789,48 @@ class TestServiceFailurePayload:
         assert p["exec_main_status"] == "0"
 
 
+class TestLastFailureAt:
+    """``last_failure_at`` picks the run-completion wall-clock timestamp that
+    keys 'the same physical failed-state' for the stale-recurrence dedup."""
+
+    def test_prefers_exec_main_exit_timestamp(self) -> None:
+        props = {
+            "ExecMainExitTimestamp": "Tue 2026-06-16 04:00:13 EDT",
+            "InactiveEnterTimestamp": "Tue 2026-06-16 04:00:14 EDT",
+        }
+        assert last_failure_at(props) == "Tue 2026-06-16 04:00:13 EDT"
+
+    def test_falls_back_to_inactive_enter_timestamp(self) -> None:
+        # systemd renders an unset timestamp as ``n/a`` — treat that as missing.
+        props = {
+            "ExecMainExitTimestamp": "n/a",
+            "InactiveEnterTimestamp": "Tue 2026-06-16 04:00:14 EDT",
+        }
+        assert last_failure_at(props) == "Tue 2026-06-16 04:00:14 EDT"
+
+    def test_blank_exec_main_exit_falls_back(self) -> None:
+        props = {
+            "ExecMainExitTimestamp": "",
+            "InactiveEnterTimestamp": "Tue 2026-06-16 04:00:14 EDT",
+        }
+        assert last_failure_at(props) == "Tue 2026-06-16 04:00:14 EDT"
+
+    def test_both_unset_returns_blank(self) -> None:
+        both_na = {"ExecMainExitTimestamp": "n/a", "InactiveEnterTimestamp": "n/a"}
+        assert last_failure_at(both_na) == ""
+        assert last_failure_at({}) == ""
+
+    def test_flows_into_payload(self) -> None:
+        f = ServiceFailure(
+            unit="sibyl-train.service",
+            active_state="failed",
+            sub_state="failed",
+            is_oneshot=True,
+            last_failure_at="Tue 2026-06-16 04:00:13 EDT",
+        )
+        assert f.to_payload()["last_failure_at"] == "Tue 2026-06-16 04:00:13 EDT"
+
+
 # ─── Stub queue ─────────────────────────────────────────────────────────
 
 
@@ -950,6 +995,152 @@ class TestEnqueueForFailures:
         ]
         enqueue_for_failures(failures, queue=queue)
         assert queue.rows[0].payload["unit_file_state"] == "enabled"
+
+
+# A unit known to chronically re-ticket as a stuck oneshot failed-state. Using a
+# real key keeps the tests honest; the first test pins that it's registered so a
+# rename is caught here, not by silently no-op'ing the dedup.
+_RECURRING_UNIT = "sibyl-train.service"
+
+
+def _recurring_failure(ts: str) -> ServiceFailure:
+    return ServiceFailure(
+        unit=_RECURRING_UNIT,
+        active_state="failed",
+        sub_state="failed",
+        is_oneshot=True,
+        result="exit-code",
+        exec_main_status="1",
+        last_failure_at=ts,
+    )
+
+
+def _resolved_ticket(unit: str, ts: str, *, tid: int = 1, status: str = "completed"):
+    return _StubTicket(
+        ticket_id=tid,
+        kind="OPS_TICKET",
+        payload={"unit": unit, "last_failure_at": ts},
+        status=status,
+    )
+
+
+class TestStaleRecurrenceDedup:
+    """OPS #1954: a ``Type=oneshot`` holds ``failed`` until its next run, so once
+    a worker closes the stale-stuck-state ticket the next scan re-fires for the
+    same physical failure. Suppress that re-fire for known-recurring oneshots
+    when the resolved ticket covers the *same* ``last_failure_at`` instance —
+    but never suppress a genuinely-new run (new timestamp)."""
+
+    def test_recurring_unit_is_registered(self) -> None:
+        assert _RECURRING_UNIT in _KNOWN_RECURRING_ONESHOTS
+
+    def test_stale_recurrence_is_suppressed(self) -> None:
+        ts = "Tue 2026-06-16 04:00:13 EDT"
+        queue = _StubQueue()
+        queue.rows.append(_resolved_ticket(_RECURRING_UNIT, ts, tid=1))
+        queue.next_id = 2
+        summary = enqueue_for_failures([_recurring_failure(ts)], queue=queue)
+        assert summary["enqueued"] == 0
+        assert summary["skipped_stale_recurrence"] == 1
+        assert summary["skipped"] == [_RECURRING_UNIT]
+        # No new ticket was written — only the pre-seeded resolved one remains.
+        assert [r.ticket_id for r in queue.rows] == [1]
+
+    def test_new_run_still_fires(self) -> None:
+        # The prior failed-state was resolved; the oneshot has since re-run and
+        # failed again (a *different* last_failure_at) — a genuinely-new failure.
+        queue = _StubQueue()
+        queue.rows.append(_resolved_ticket(_RECURRING_UNIT, "Tue 2026-06-16 04:00:13 EDT", tid=1))
+        queue.next_id = 2
+        summary = enqueue_for_failures(
+            [_recurring_failure("Tue 2026-06-23 04:00:09 EDT")], queue=queue
+        )
+        assert summary["enqueued"] == 1
+        assert summary["skipped_stale_recurrence"] == 0
+
+    def test_first_failure_fires(self) -> None:
+        # No prior ticket at all → the instance must surface once.
+        queue = _StubQueue()
+        summary = enqueue_for_failures(
+            [_recurring_failure("Tue 2026-06-16 04:00:13 EDT")], queue=queue
+        )
+        assert summary["enqueued"] == 1
+        assert summary["skipped_stale_recurrence"] == 0
+
+    def test_empty_timestamp_fails_open(self) -> None:
+        # A unit whose run timestamp is unknown ("") must NOT collapse onto a
+        # resolved ticket that also lacks one — fail open and surface it.
+        queue = _StubQueue()
+        queue.rows.append(_resolved_ticket(_RECURRING_UNIT, "", tid=1))
+        queue.next_id = 2
+        summary = enqueue_for_failures([_recurring_failure("")], queue=queue)
+        assert summary["enqueued"] == 1
+        assert summary["skipped_stale_recurrence"] == 0
+
+    def test_non_recurring_unit_not_suppressed(self) -> None:
+        # Scope guard: a non-recurring unit with a resolved ticket for the same
+        # instance still fires (preserves test_completed_ticket_does_not_block;
+        # the general daemon path is untouched).
+        ts = "Tue 2026-06-16 04:00:13 EDT"
+        queue = _StubQueue()
+        queue.rows.append(_resolved_ticket("sibyl-foo.service", ts, tid=1))
+        queue.next_id = 2
+        foo = ServiceFailure(
+            unit="sibyl-foo.service",
+            active_state="failed",
+            sub_state="failed",
+            is_oneshot=False,
+            last_failure_at=ts,
+        )
+        summary = enqueue_for_failures([foo], queue=queue)
+        assert summary["enqueued"] == 1
+        assert summary["skipped_stale_recurrence"] == 0
+
+    def test_open_ticket_takes_precedence(self) -> None:
+        # An OPEN ticket for the unit dedups first (skipped_existing), so the
+        # stale-recurrence branch doesn't double-count even when a resolved
+        # ticket for the same instance also exists.
+        ts = "Tue 2026-06-16 04:00:13 EDT"
+        queue = _StubQueue()
+        queue.rows.append(_resolved_ticket(_RECURRING_UNIT, ts, tid=1, status="completed"))
+        queue.rows.append(_resolved_ticket(_RECURRING_UNIT, ts, tid=2, status="queued"))
+        queue.next_id = 3
+        summary = enqueue_for_failures([_recurring_failure(ts)], queue=queue)
+        assert summary["enqueued"] == 0
+        assert summary["skipped_existing"] == 1
+        assert summary["skipped_stale_recurrence"] == 0
+
+    def test_payload_carries_last_failure_at(self) -> None:
+        ts = "Tue 2026-06-16 04:00:13 EDT"
+        queue = _StubQueue()
+        enqueue_for_failures([_recurring_failure(ts)], queue=queue)
+        assert queue.rows[0].payload["last_failure_at"] == ts
+
+    def test_dry_run_bypasses_stale_dedup(self) -> None:
+        # Dry-run reports what *would* be enqueued, ignoring dedup (mirrors the
+        # open-ticket dry-run behavior), and writes nothing.
+        ts = "Tue 2026-06-16 04:00:13 EDT"
+        queue = _StubQueue()
+        queue.rows.append(_resolved_ticket(_RECURRING_UNIT, ts, tid=1))
+        queue.next_id = 2
+        summary = enqueue_for_failures([_recurring_failure(ts)], queue=queue, dry_run=True)
+        assert summary["enqueued"] == 1
+        assert summary["skipped_stale_recurrence"] == 0
+        assert [r.ticket_id for r in queue.rows] == [1]
+
+    def test_resolved_recurring_instances_scopes_to_known_units(self) -> None:
+        ts = "Tue 2026-06-16 04:00:13 EDT"
+        queue = _StubQueue()
+        queue.rows.append(_resolved_ticket(_RECURRING_UNIT, ts, tid=1))
+        # A non-recurring unit's resolved ticket must NOT enter the instance set.
+        queue.rows.append(_resolved_ticket("sibyl-foo.service", ts, tid=2))
+        # A recurring-unit ticket missing the timestamp is ignored (can't key it).
+        queue.rows.append(
+            _StubTicket(
+                ticket_id=3, kind="OPS_TICKET", payload={"unit": _RECURRING_UNIT}, status="failed"
+            )
+        )
+        assert resolved_recurring_instances(queue) == {(_RECURRING_UNIT, ts)}
 
 
 class TestRunDigest:
