@@ -203,6 +203,38 @@ def model_promote_impl(model_id: str, to_status: str) -> None:
         console.print(f"[dim]{old_prod.model_id} -> deprecated[/]")
 
 
+def model_auto_promote_impl(domain: str, candidate: str | None, dry_run: bool) -> None:
+    """Gate the freshest sports candidate for a domain and promote if it wins.
+
+    Implements the documented ``retrain_sports_weekly.sh`` Phase-2 gate: compare
+    a fresh candidate against the current production model and flip it to
+    ``production`` iff it clears the accuracy/AUC/Brier thresholds. Fail-closed.
+    """
+    from sibyl.autopilot.sports_promotion import auto_promote_domain
+
+    decision = auto_promote_domain(domain, candidate_id=candidate, dry_run=dry_run)
+
+    if decision.deltas:
+        d = decision.deltas
+        console.print(
+            f"[dim]Δacc {d.get('accuracy', 0):+.4f}  "
+            f"ΔAUC {d.get('auc', 0):+.4f}  "
+            f"ΔBrier {d.get('brier', 0):+.4f}[/]"
+        )
+    if decision.new_features:
+        shown = ", ".join(decision.new_features[:8])
+        n_extra = len(decision.new_features) - 8
+        more = f" (+{n_extra} more)" if n_extra > 0 else ""
+        console.print(f"[dim]new features vs prod: {shown}{more}[/]")
+
+    if decision.promote and dry_run:
+        console.print(f"[yellow]would promote[/] [cyan]{domain}[/]: {decision.reason}")
+    elif decision.promote:
+        console.print(f"[green]promoted[/] [cyan]{domain}[/] → production: {decision.reason}")
+    else:
+        console.print(f"[dim]held[/] [cyan]{domain}[/]: {decision.reason}")
+
+
 def model_promote_from_shadow_impl(
     domain: str,
     *,

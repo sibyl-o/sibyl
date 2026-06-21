@@ -1,0 +1,357 @@
+"""Autonomous promotion gate for SPORTS domains (mlb / nhl / nfl).
+
+Implements the "Phase 2" gate that ``scripts/retrain_sports_weekly.sh`` scoped
+but never built (see that script's header, lines 18-32). After a scheduled
+retrain produces a fresh candidate model, compare it against the current
+production model and promote the candidate to ``production`` iff it clears the
+documented thresholds AND passes validation-integrity checks.
+
+Why auto-promote to ``production`` is safe here
+-----------------------------------------------
+Sports domains are **paper-only** — they have no live-capital routing (unlike
+equities via Public.com). ADR-005's PROMOTE asymmetry makes paper→shadow
+autonomous and reserves operator sign-off for *live capital*. For a paper-only
+domain, the ``production`` pointer merely selects which model the paper flywheel
+loads, so a gated autonomous flip is the paper-autonomous step, not a
+live-capital decision. It is also fully reversible (``registry.promote`` is a
+status flip).
+
+The gap this closes
+-------------------
+Three independent reasons a better sports model never reached production:
+
+1. The trainer writes a *fixed* dir (``models/<domain>_v1``); production may be
+   pinned to a different version (``mlb_v2``) → the retrain output is orphaned,
+   or to the *same* version (``nhl_v1``) → the retrain blind-overwrites the
+   production artifact with zero evaluation. ``retrain_sports_weekly.sh`` now
+   writes a *versioned* candidate dir so each retrain is a fresh, gate-eligible
+   model and production is never mutated except through this gate.
+2. ``_auto_register_model`` preserves a stale ``deprecated`` status on
+   re-register — sidestepped because versioned dirs always mint a new model_id
+   (registered ``experimental``).
+3. No gate existed — this module is it.
+
+Fail-closed
+-----------
+Any missing/non-finite metric, a too-small validation set, a missing model
+artifact, or any exception leaves production unchanged. A candidate is promoted
+only on an unambiguous, finite, out-of-sample win.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import structlog
+
+if TYPE_CHECKING:
+    from sibyl.models.registry import ModelEntry, ModelRegistry
+
+logger = structlog.get_logger(__name__)
+
+
+# Documented thresholds (scripts/retrain_sports_weekly.sh, operator playbook):
+#   "if newest experimental beats prod by >= +0.015 AUC, +0.01 acc".
+DEFAULT_MIN_ACC_GAIN = 0.01
+DEFAULT_MIN_AUC_GAIN = 0.015
+# Brier is a calibration loss (lower is better). Don't promote a model that
+# trades discrimination for materially worse calibration.
+DEFAULT_MAX_BRIER_REGRESSION = 0.005
+# A candidate whose validation set is tiny hasn't really been measured
+# out-of-sample — its metrics can't be trusted to gate a production flip. This
+# also doubles as the live-computability guard: a model whose features are
+# all-NaN at score time cannot post real OOS metrics that beat production.
+DEFAULT_MIN_VAL_SAMPLES = 100
+# When there is no incumbent (bootstrap), refuse to enthrone a coin-flip model.
+DEFAULT_MIN_BOOTSTRAP_AUC = 0.53
+
+# Metric key fallbacks (mirror models_cli.py's list rendering).
+_ACC_KEYS = ("win_accuracy", "accuracy", "hit_rate")
+_AUC_KEYS = ("win_auc", "auc", "roc_auc")
+_BRIER_KEYS = ("win_brier", "brier", "brier_score")
+
+
+@dataclass
+class SportsPromotionDecision:
+    """Outcome of a single sports promotion evaluation.
+
+    Attributes:
+        promote: True iff the candidate should become production.
+        reason: Short audit-log-friendly explanation.
+        deltas: candidate-minus-production per metric (acc/auc/brier), when
+            both sides are available. Empty in the bootstrap / reject-early case.
+        new_features: features the candidate carries that production lacks —
+            surfaced for the audit log (e.g. a newly-fixed feature like
+            ``home_starter_whiff_pct``). Advisory only; does not gate.
+    """
+
+    promote: bool
+    reason: str
+    deltas: dict[str, float] = field(default_factory=dict)
+    new_features: list[str] = field(default_factory=list)
+
+
+def _metric(metrics: dict[str, object] | None, *keys: str) -> float | None:
+    """First finite float among ``keys`` in ``metrics``, else None."""
+    if not metrics:
+        return None
+    for k in keys:
+        v = metrics.get(k)
+        if v is None:
+            continue
+        try:
+            f = float(v)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            continue
+        if f != f or f in (float("inf"), float("-inf")):  # NaN / inf guard
+            continue
+        return f
+    return None
+
+
+def evaluate_sports_promotion(
+    prod_metrics: dict[str, object] | None,
+    cand_metrics: dict[str, object] | None,
+    *,
+    n_val_cand: int | None = None,
+    min_acc_gain: float = DEFAULT_MIN_ACC_GAIN,
+    min_auc_gain: float = DEFAULT_MIN_AUC_GAIN,
+    max_brier_regression: float = DEFAULT_MAX_BRIER_REGRESSION,
+    min_val_samples: int = DEFAULT_MIN_VAL_SAMPLES,
+    min_bootstrap_auc: float = DEFAULT_MIN_BOOTSTRAP_AUC,
+) -> SportsPromotionDecision:
+    """Pure promotion decision for a sports candidate vs the incumbent.
+
+    Args:
+        prod_metrics: incumbent production model's metrics dict (None if there
+            is no production model yet — the bootstrap case).
+        cand_metrics: candidate model's metrics dict.
+        n_val_cand: candidate's validation-set size (gates against a tiny,
+            untrustworthy holdout). None skips the check.
+        min_acc_gain / min_auc_gain: absolute gains the candidate must clear.
+        max_brier_regression: how much *worse* (higher) the candidate's Brier
+            may be before the promotion is refused.
+        min_val_samples: minimum trustworthy validation size.
+        min_bootstrap_auc: floor AUC to enthrone a candidate when no incumbent.
+
+    Returns:
+        SportsPromotionDecision (fail-closed: any ambiguity → promote=False).
+    """
+    acc_c = _metric(cand_metrics, *_ACC_KEYS)
+    auc_c = _metric(cand_metrics, *_AUC_KEYS)
+    brier_c = _metric(cand_metrics, *_BRIER_KEYS)
+
+    # --- validation integrity / live-computability proxy -----------------
+    missing = [
+        name
+        for name, val in (("accuracy", acc_c), ("auc", auc_c), ("brier", brier_c))
+        if val is None
+    ]
+    if missing:
+        return SportsPromotionDecision(
+            promote=False,
+            reason=f"candidate missing finite metric(s): {', '.join(missing)} — fail-closed",
+        )
+    if n_val_cand is not None and n_val_cand < min_val_samples:
+        return SportsPromotionDecision(
+            promote=False,
+            reason=(
+                f"candidate validated on too few samples (n_val={n_val_cand} "
+                f"< {min_val_samples}) — fail-closed"
+            ),
+        )
+
+    # --- bootstrap: genuinely no incumbent (prod_metrics is None) ---------
+    if prod_metrics is None:
+        if auc_c < min_bootstrap_auc:  # type: ignore[operator]
+            return SportsPromotionDecision(
+                promote=False,
+                reason=(
+                    f"no incumbent, but candidate AUC {auc_c:.4f} < bootstrap floor "
+                    f"{min_bootstrap_auc:.2f} (looks like a coin flip) — fail-closed"
+                ),
+            )
+        return SportsPromotionDecision(
+            promote=True,
+            reason=f"no incumbent production model — bootstrapping (AUC={auc_c:.4f})",
+        )
+
+    # An incumbent EXISTS — read its metrics. If they're unreadable we cannot
+    # gate honestly, so keep the incumbent (operator can intervene) rather than
+    # flip blind. (Distinct from the prod_metrics-is-None bootstrap above: a
+    # present-but-unreadable incumbent must never be silently displaced.)
+    acc_p = _metric(prod_metrics, *_ACC_KEYS)
+    auc_p = _metric(prod_metrics, *_AUC_KEYS)
+    brier_p = _metric(prod_metrics, *_BRIER_KEYS)
+    if acc_p is None or auc_p is None or brier_p is None:
+        return SportsPromotionDecision(
+            promote=False,
+            reason="incumbent metrics unreadable — cannot gate, keeping incumbent (fail-closed)",
+        )
+
+    d_acc = acc_c - acc_p  # type: ignore[operator]
+    d_auc = auc_c - auc_p  # type: ignore[operator]
+    d_brier = brier_c - brier_p  # type: ignore[operator]
+    deltas = {"accuracy": d_acc, "auc": d_auc, "brier": d_brier}
+
+    reasons: list[str] = []
+    if d_acc < min_acc_gain:
+        reasons.append(f"Δacc {d_acc:+.4f} < {min_acc_gain:+.4f}")
+    if d_auc < min_auc_gain:
+        reasons.append(f"ΔAUC {d_auc:+.4f} < {min_auc_gain:+.4f}")
+    if d_brier > max_brier_regression:
+        reasons.append(
+            f"ΔBrier {d_brier:+.4f} > {max_brier_regression:+.4f} (calibration regressed)"
+        )
+
+    if reasons:
+        return SportsPromotionDecision(
+            promote=False,
+            reason="held: " + "; ".join(reasons),
+            deltas=deltas,
+        )
+    return SportsPromotionDecision(
+        promote=True,
+        reason=(
+            f"promote: Δacc {d_acc:+.4f} ≥ {min_acc_gain:+.4f}, "
+            f"ΔAUC {d_auc:+.4f} ≥ {min_auc_gain:+.4f}, "
+            f"ΔBrier {d_brier:+.4f} ≤ {max_brier_regression:+.4f}"
+        ),
+        deltas=deltas,
+    )
+
+
+def _artifacts_ok(entry: ModelEntry) -> bool:
+    """True iff the candidate's model dir exists and holds at least one model
+    artifact — a half-written / cleaned-up dir must never be promotable."""
+    path = getattr(entry, "path", None) or getattr(entry, "model_dir", None)
+    if not path:
+        return False
+    p = Path(path)
+    if not p.is_dir():
+        return False
+    return any(p.glob("*model*.json")) or any(p.glob("*.json"))
+
+
+def _feature_names(entry: ModelEntry | None) -> set[str]:
+    """Best-effort feature-name set from the registry entry (advisory audit)."""
+    if entry is None:
+        return set()
+    fi = getattr(entry, "feature_importance", None)
+    if isinstance(fi, dict):
+        return set(fi.keys())
+    return set()
+
+
+def auto_promote_domain(
+    domain: str,
+    *,
+    candidate_id: str | None = None,
+    registry: ModelRegistry | None = None,
+    dry_run: bool = False,
+    min_acc_gain: float = DEFAULT_MIN_ACC_GAIN,
+    min_auc_gain: float = DEFAULT_MIN_AUC_GAIN,
+    max_brier_regression: float = DEFAULT_MAX_BRIER_REGRESSION,
+    min_val_samples: int = DEFAULT_MIN_VAL_SAMPLES,
+) -> SportsPromotionDecision:
+    """Gate the freshest sports candidate for ``domain`` and (maybe) promote it.
+
+    Resolves the candidate (explicit ``candidate_id`` or the newest non-
+    production/shadow model for the domain), checks artifact integrity, runs the
+    pure gate vs the current production model, logs the decision loudly, and —
+    unless ``dry_run`` — flips the winner to ``production`` (demoting the
+    incumbent via ``registry.promote``).
+
+    Never raises on a registry/IO problem: returns a non-promoting decision so a
+    retrain unit calling this can't be wedged and production can't be flipped on
+    a partial read.
+    """
+    try:
+        if registry is None:
+            from sibyl.models.registry import ModelRegistry
+
+            registry = ModelRegistry()
+
+        cand = _resolve_candidate(registry, domain, candidate_id)
+        if cand is None:
+            decision = SportsPromotionDecision(
+                promote=False,
+                reason=(
+                    f"no candidate found for '{domain}'"
+                    + (f" (id={candidate_id})" if candidate_id else "")
+                ),
+            )
+            logger.warning(
+                "sports_promotion.no_candidate", domain=domain, candidate_id=candidate_id
+            )
+            return decision
+
+        if not _artifacts_ok(cand):
+            decision = SportsPromotionDecision(
+                promote=False,
+                reason=f"candidate '{cand.model_id}' has no usable model artifacts — fail-closed",
+            )
+            logger.warning("sports_promotion.bad_artifacts", domain=domain, candidate=cand.model_id)
+            return decision
+
+        prod = registry.get_production(domain)
+        decision = evaluate_sports_promotion(
+            prod.metrics if prod else None,
+            cand.metrics,
+            n_val_cand=getattr(cand, "n_val", None),
+            min_acc_gain=min_acc_gain,
+            min_auc_gain=min_auc_gain,
+            max_brier_regression=max_brier_regression,
+            min_val_samples=min_val_samples,
+        )
+        decision.new_features = sorted(_feature_names(cand) - _feature_names(prod))
+
+        logger.info(
+            "sports_promotion.decision",
+            domain=domain,
+            candidate=cand.model_id,
+            incumbent=prod.model_id if prod else None,
+            promote=decision.promote,
+            reason=decision.reason,
+            deltas=decision.deltas,
+            new_features=decision.new_features[:25],
+            dry_run=dry_run,
+        )
+
+        if decision.promote and not dry_run:
+            registry.promote(cand.model_id, "production")
+            logger.info(
+                "sports_promotion.promoted",
+                domain=domain,
+                candidate=cand.model_id,
+                demoted=prod.model_id if prod else None,
+            )
+        return decision
+    except Exception as e:  # noqa: BLE001 — fail-closed by contract
+        logger.error("sports_promotion.error", domain=domain, error=str(e))
+        return SportsPromotionDecision(
+            promote=False, reason=f"error during promotion evaluation: {e} — fail-closed"
+        )
+
+
+def _resolve_candidate(
+    registry: ModelRegistry, domain: str, candidate_id: str | None
+) -> ModelEntry | None:
+    """Explicit candidate by id, else the newest non-prod/shadow model for the
+    domain (by ``registered_at``)."""
+    if candidate_id:
+        entry = registry.get(candidate_id)
+        if entry is None or entry.domain != domain:
+            return None
+        return entry
+
+    candidates = [
+        e
+        for e in registry.list_all(domain=domain)
+        if e.status not in ("production", "shadow_production")
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda e: getattr(e, "registered_at", "") or "")
