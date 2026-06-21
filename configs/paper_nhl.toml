@@ -27,7 +27,7 @@ log_dir = "logs/trading"
 
 [domains.nhl]
 enabled = true
-model_dir = "models/nhl_v1"
+model_dir = "@production"    # follow registry production NHL model (sports_promotion gate auto-promotes; was pinned models/nhl_v1)
 
 [trader]
 mode = "paper"

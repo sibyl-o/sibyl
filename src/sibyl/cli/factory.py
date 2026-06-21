@@ -400,6 +400,45 @@ def create_market_client(config: SibylConfig, exchange: str, paper: bool) -> Mar
     )
 
 
+# Sentinels a config's ``model_dir`` may use to follow the registry's production
+# pointer instead of pinning a fixed path. Paper sports domains use this so an
+# autonomous promotion (the sports_promotion gate) actually reaches the running
+# flywheel on the next service start. The equities LIVE path deliberately keeps
+# an explicit pin (registry-independent, ADR-011) and must NOT use a sentinel.
+_REGISTRY_MODEL_DIR_SENTINELS = frozenset({"@production", "registry", "registry:production"})
+
+
+def _resolve_model_dir(domain: str, model_dir: str) -> str:
+    """Resolve a ``model_dir`` that follows the registry's production model.
+
+    A config may set ``model_dir = "@production"`` to load whichever model the
+    registry currently marks ``production`` for ``domain`` — so a promotion
+    auto-propagates to the next service start instead of being stranded behind a
+    hardcoded path. A plain filesystem path is returned unchanged.
+
+    Raises ValueError if the sentinel is used but no production model exists for
+    the domain — a loud misconfiguration beats silently loading nothing.
+    """
+    if model_dir not in _REGISTRY_MODEL_DIR_SENTINELS:
+        return model_dir
+    from sibyl.models.registry import ModelRegistry
+
+    prod = ModelRegistry().get_production(domain)
+    if prod is None or not getattr(prod, "path", ""):
+        msg = (
+            f"config model_dir='{model_dir}' for domain '{domain}' follows the "
+            f"registry, but no production model is registered for it"
+        )
+        raise ValueError(msg)
+    logger.info(
+        "factory: %s model_dir follows registry → production %s (%s)",
+        domain,
+        prod.model_id,
+        prod.path,
+    )
+    return prod.path
+
+
 def create_domain_plugin(
     domain: str,
     config: SibylConfig,
@@ -430,10 +469,10 @@ def create_domain_plugin(
         from sibyl.domains.nfl.plugin import NFLDomainPlugin
 
         domain_cfg = config.domains.get("nfl")
-        model_dir = domain_cfg.model_dir if domain_cfg else ""
+        model_dir = _resolve_model_dir("nfl", domain_cfg.model_dir if domain_cfg else "")
         plugin = NFLDomainPlugin(model_dir=model_dir)
         if domain_cfg:
-            plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
+            plugin.configure({"model_dir": model_dir, **domain_cfg.extra})
         return plugin
 
     if domain == "crypto":
@@ -461,22 +500,20 @@ def create_domain_plugin(
         from sibyl.domains.mlb.plugin import MLBDomainPlugin
 
         domain_cfg = config.domains.get("mlb")
-        mlb_plugin = MLBDomainPlugin(
-            model_dir=domain_cfg.model_dir if domain_cfg else "",
-        )
+        model_dir = _resolve_model_dir("mlb", domain_cfg.model_dir if domain_cfg else "")
+        mlb_plugin = MLBDomainPlugin(model_dir=model_dir)
         if domain_cfg:
-            mlb_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
+            mlb_plugin.configure({"model_dir": model_dir, **domain_cfg.extra})
         return mlb_plugin
 
     if domain == "nhl":
         from sibyl.domains.nhl.plugin import NHLDomainPlugin
 
         domain_cfg = config.domains.get("nhl")
-        nhl_plugin = NHLDomainPlugin(
-            model_dir=domain_cfg.model_dir if domain_cfg else "",
-        )
+        model_dir = _resolve_model_dir("nhl", domain_cfg.model_dir if domain_cfg else "")
+        nhl_plugin = NHLDomainPlugin(model_dir=model_dir)
         if domain_cfg:
-            nhl_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
+            nhl_plugin.configure({"model_dir": model_dir, **domain_cfg.extra})
         return nhl_plugin
 
     if domain == "weather":
