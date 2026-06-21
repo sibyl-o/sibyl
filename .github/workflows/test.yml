@@ -81,6 +81,9 @@ jobs:
       - name: Alembic destructive-migration lint (A12)
         run: uv run python scripts/check_migration_safety.py --no-heads
 
+      - name: Wiring-gap ratchet (tested-but-unwired modules)
+        run: uv run python scripts/audit_wiring.py --check
+
   # COR-11 / DRY-10 (audit 2026-05-29): the prior NOTE here claimed the
   # integration `test` job's coverage was "preserved via ci.yml's `test`
   # job (pytest tests/ -m 'not integration')". That was stale on two
