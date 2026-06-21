@@ -129,12 +129,13 @@ class NHLOpportunityScanner:
     # ────────────────────────────────────────────────────────────────
     async def status(self, today: date | None = None) -> DomainStatus:
         today = today or _et_today()
-        last, nxt = await self._db_game_window()
+        last, nxt, last_game_type = await self._db_game_window()
         season = detect_season_status(
             "nhl",
             today,
             last_completed_game=last,
             next_scheduled_game=nxt,
+            last_game_type=last_game_type,
         )
         op_status = season_to_opportunity_status(season)
         if op_status == OpportunityStatus.UNKNOWN:
@@ -443,23 +444,35 @@ class NHLOpportunityScanner:
                 pass
         return out
 
-    async def _db_game_window(self) -> tuple[date | None, date | None]:
-        """Most-recent completed game date + next scheduled game date."""
+    async def _db_game_window(self) -> tuple[date | None, date | None, str | None]:
+        """Most-recent completed game date, next scheduled game date, and last game_type.
+
+        Returns a 3-tuple: (last_date, next_date, last_game_type).
+        ``last_game_type`` is the ``game_type`` column value from the most-recent
+        completed row (``'P'`` = playoff, ``'R'`` = regular season), or ``None``
+        if the DB is unavailable or the column is absent.
+        """
         if self._nhl_db is None:
             try:
                 self._nhl_db = NHLDatabase()
             except Exception:
-                return None, None
+                return None, None, None
         last: date | None = None
+        last_game_type: str | None = None
         nxt: date | None = None
         try:
             df = self._nhl_db.fetch_dataframe(
-                "SELECT MAX(game_date) AS d FROM nhl_games "
-                "WHERE home_score IS NOT NULL AND away_score IS NOT NULL",
+                "SELECT game_date, game_type FROM nhl_games "
+                "WHERE home_score IS NOT NULL AND away_score IS NOT NULL "
+                "ORDER BY game_date DESC LIMIT 1",
                 (),
             )
-            if df is not None and not df.empty and df.iloc[0]["d"] is not None:
-                last = pd.to_datetime(df.iloc[0]["d"]).date()
+            if df is not None and not df.empty:
+                row = df.iloc[0]
+                if row["game_date"] is not None:
+                    last = pd.to_datetime(row["game_date"]).date()
+                if "game_type" in df.columns and row["game_type"] is not None:
+                    last_game_type = str(row["game_type"]).upper()
         except Exception:
             pass
         try:
@@ -473,7 +486,7 @@ class NHLOpportunityScanner:
                 nxt = pd.to_datetime(df.iloc[0]["d"]).date()
         except Exception:
             pass
-        return last, nxt
+        return last, nxt, last_game_type
 
     async def _fetch_odds(self) -> dict[tuple[str, str], GameOdds]:
         client = self._odds_client or OddsClient.from_env()

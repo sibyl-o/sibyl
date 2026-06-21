@@ -89,23 +89,56 @@ def detect_season_status(
     *,
     last_completed_game: date | None = None,
     next_scheduled_game: date | None = None,
+    last_game_type: str | None = None,
 ) -> SeasonStatus:
     """Combine calendar window + DB game activity to detect status.
 
     Priority:
-        1. Scheduled game within 14 days → active (resolve playoff/regular by calendar).
-        2. Recent completed game (<7 days) → active.
-        3. Calendar fallback.
+        1. Terminal-season guard: championship final completed, no games
+           scheduled, within playoff-tail window → OFFSEASON.
+        2. Scheduled game within 14 days → active (resolve playoff/regular by calendar).
+        3. Recent completed game (<7 days) → active.
+        4. Calendar fallback.
 
     Kalshi presence is intentionally NOT used here — Kalshi lists
     Cup/World Series futures year-round, so it's not a reliable
     "is the season actually happening" signal.
+
+    ``last_game_type`` carries the game_type column from the most-recent
+    completed DB row (e.g. ``'P'`` for playoff, ``'R'`` for regular season).
+    Currently only threaded through by the NHL scanner.  MLB and NFL callers
+    leave it at the default ``None``; the guard simply won't fire for them
+    until their callers are updated.
     """
     win = _WINDOWS.get(domain)
     if win is None:
         return SeasonStatus.UNKNOWN
 
     cal = _calendar_status(domain, today)
+
+    # ── Terminal-season guard ─────────────────────────────────────────────
+    # Fire when ALL of:
+    #   (a) no next scheduled game (season is over from the DB's perspective)
+    #   (b) most-recent completed game was a playoff game  (game_type == 'P')
+    #   (c) today is in / just past the league's playoff-tail month
+    #       (NHL=June, MLB=November, NFL=February) — guards against an empty
+    #       DB in October forcing OFFSEASON at the start of a new season
+    #   (d) last completed game is recent-but-not-ancient (≤ 45 days)
+    #
+    # The tail-month check is the critical false-OFFSEASON guard: a stale DB
+    # in October won't fire this (October is not in NHL's playoff tail).
+    _PLAYOFF_TAIL_MONTHS: dict[str, int] = {"nhl": 6, "mlb": 11, "nfl": 2}
+    tail_month = _PLAYOFF_TAIL_MONTHS.get(domain)
+    if (
+        tail_month is not None
+        and next_scheduled_game is None
+        and last_game_type is not None
+        and last_game_type.upper() == "P"
+        and last_completed_game is not None
+        and 0 <= (today - last_completed_game).days <= 45
+        and today.month in (tail_month, tail_month + 1 if tail_month < 12 else 1)
+    ):
+        return SeasonStatus.OFFSEASON
 
     if next_scheduled_game is not None:
         gap = (next_scheduled_game - today).days
