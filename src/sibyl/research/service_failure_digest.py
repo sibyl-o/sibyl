@@ -149,9 +149,13 @@ _RESULT_HINTS: dict[str, str] = {
 # unit's recurrence context to its aged-out exit-code hint so each re-ticket
 # arrives pre-triaged (stale-stuck-state vs genuinely-new) instead of re-paying
 # the whole investigation. ``sibyl-train.service`` (weekly NFL retrain) has done
-# this across OPS #1743 / #1762 / #1791 / #1891 / #1915 — every recurrence
-# ``Result=exit-code``, never a timeout. Keep the note to the failure classes
-# this unit actually hits (all exit-1) so it's only appended in that branch.
+# this across OPS #1743 / #1762 / #1791 / #1891 / #1915 / #1983 — every
+# recurrence ``Result=exit-code``, never a timeout. Keep the note to the failure
+# classes this unit actually hits (all exit-1) so it's only appended in that
+# branch. The synthesized hint also carries the failing run's
+# ``ExecMainExitTimestamp`` (see the aged-out-failed branch in
+# ``synthesize_cause_hint``) so the note's "dated after the fix?" test is
+# answerable from the ticket alone.
 _KNOWN_RECURRING_ONESHOTS: dict[str, str] = {
     "sibyl-train.service": (
         "NOTE: this is the weekly NFL retrain (Type=oneshot) — it holds `failed` "
@@ -255,6 +259,18 @@ class ServiceFailure:
     # didn't report the property.
     result: str = ""
     exec_main_status: str = ""
+    # The last run's wall-clock exit time (systemd ``ExecMainExitTimestamp``,
+    # e.g. ``Tue 2026-06-16 04:03:21 UTC``). Like ``result`` / ``exec_main_status``
+    # it survives journal rotation, so it is the one *date* left when a ``failed``
+    # unit's journal has aged out — and it is exactly the datum the recurring-
+    # oneshot triage note tells the reader to check ("only a failure dated *after*
+    # gmk pulled the fix is genuinely new"; see ``_KNOWN_RECURRING_ONESHOTS``).
+    # Without it the aged-out ticket carries no timestamp at all (empty journal,
+    # no date in the payload), so a reader — especially an autonomous worker with
+    # no host access — cannot apply that test and re-investigates an already-fixed
+    # stuck state from scratch (OPS_TICKET #1983). "" when systemctl didn't report
+    # the property (e.g. a unit that never ran).
+    last_exit_timestamp: str = ""
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -266,6 +282,7 @@ class ServiceFailure:
             "load_state": self.load_state,
             "result": self.result,
             "exec_main_status": self.exec_main_status,
+            "last_exit_timestamp": self.last_exit_timestamp,
             "journal_tail": self.journal_tail,
             "cause_hint": self.cause_hint,
         }
@@ -323,7 +340,7 @@ def _systemctl_show(unit: str) -> dict[str, str]:
                 "systemctl",
                 "show",
                 unit,
-                "--property=ActiveState,SubState,Type,Result,ExecMainStatus,InactiveExitTimestampMonotonic,UnitFileState,LoadState",
+                "--property=ActiveState,SubState,Type,Result,ExecMainStatus,ExecMainExitTimestamp,InactiveExitTimestampMonotonic,UnitFileState,LoadState",
                 "--no-pager",
             ],
             capture_output=True,
@@ -555,25 +572,34 @@ def synthesize_cause_hint(
         result = (props.get("Result") or "").strip().lower()
         exec_status = (props.get("ExecMainStatus") or "").strip()
         rerun = f"re-run it to capture fresh logs (`sudo systemctl start {unit}`)"
+        # The wall-clock exit time of the failing run survives journal rotation
+        # (like Result/ExecMainStatus) and is the only *date* left once the
+        # journal ages out. Surface it so the reader can apply the recurring-
+        # oneshot triage test ("a failure dated *after* the fix is genuinely new")
+        # from the hint alone, without shelling onto the box (OPS_TICKET #1983).
+        when = (props.get("ExecMainExitTimestamp") or "").strip()
+        when_clause = f" Its last run exited at {when}." if when and when.lower() != "n/a" else ""
         if result == "exit-code":
             status = f" (status {exec_status})" if exec_status and exec_status != "0" else ""
             base = (
                 f"Unit's ExecStart exited non-zero{status} but its journal has aged out, "
-                f"so the traceback is gone — {rerun}."
+                f"so the traceback is gone — {rerun}.{when_clause}"
             )
             # A chronically re-ticketing oneshot (holds ``failed`` between runs)
             # gets its known-recurrence context appended so the ticket is
-            # pre-triaged instead of re-investigated each cycle. See
+            # pre-triaged instead of re-investigated each cycle. The exit
+            # timestamp above sits right before the note so the "dated after the
+            # fix?" check it prescribes is immediately answerable. See
             # ``_KNOWN_RECURRING_ONESHOTS``.
             note = _KNOWN_RECURRING_ONESHOTS.get(unit)
             return f"{base} {note}" if note else base
         diagnosis = _RESULT_HINTS.get(result)
         if diagnosis:
-            return f"Unit failed — {diagnosis}; its journal has aged out, so {rerun}."
+            return f"Unit failed — {diagnosis}; its journal has aged out, so {rerun}.{when_clause}"
         return (
             f"Unit is in a failed state but its journal has aged out (no lines captured). "
             f"Read the failure class with `systemctl show {unit} -p Result -p ExecMainStatus`, "
-            f"then {rerun}."
+            f"then {rerun}.{when_clause}"
         )
     if not journal_tail:
         return f"No journal lines captured — inspect `systemctl status {unit}` directly."
@@ -717,6 +743,7 @@ def gather_failures(
                 load_state=props.get("LoadState", ""),
                 result=props.get("Result", ""),
                 exec_main_status=props.get("ExecMainStatus", ""),
+                last_exit_timestamp=props.get("ExecMainExitTimestamp", ""),
             )
         )
     return failures

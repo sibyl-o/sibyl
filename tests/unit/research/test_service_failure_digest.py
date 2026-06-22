@@ -590,6 +590,68 @@ class TestSynthesizeCauseHint:
         assert "OPS #1891" not in hint
         assert "reset-failed" not in hint
 
+    def test_failed_empty_journal_surfaces_exit_timestamp(self) -> None:
+        # OPS_TICKET #1983: a stuck-`failed` re-fire of sibyl-train.service whose
+        # journal aged out carries NO date — yet the recurrence note tells the
+        # reader to check whether the failure is "dated *after* gmk pulled the
+        # fix". The surviving ``ExecMainExitTimestamp`` is that date; surface it
+        # in the hint, right before the note, so the test is answerable from the
+        # ticket alone (no host access needed).
+        props = {
+            "ActiveState": "failed",
+            "SubState": "failed",
+            "Type": "oneshot",
+            "UnitFileState": "static",
+            "LoadState": "loaded",
+            "Result": "exit-code",
+            "ExecMainStatus": "1",
+            "ExecMainExitTimestamp": "Tue 2026-06-16 04:03:21 UTC",
+        }
+        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-train.service")
+        assert "Tue 2026-06-16 04:03:21 UTC" in hint
+        assert "last run exited at" in hint
+        # The date precedes the recurrence note so the "dated after the fix?"
+        # check reads as one narrative.
+        assert hint.index("2026-06-16") < hint.index("PR #985")
+
+    def test_exit_timestamp_surfaced_for_unknown_unit_too(self) -> None:
+        # The timestamp clause is generic (not gated on _KNOWN_RECURRING_ONESHOTS)
+        # — every aged-out failure benefits from carrying its date.
+        props = {
+            "ActiveState": "failed",
+            "Type": "oneshot",
+            "UnitFileState": "static",
+            "LoadState": "loaded",
+            "Result": "exit-code",
+            "ExecMainStatus": "1",
+            "ExecMainExitTimestamp": "Wed 2026-06-17 09:00:00 UTC",
+        }
+        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-other.service")
+        assert "Wed 2026-06-17 09:00:00 UTC" in hint
+        # ...also folded into the timeout/other-Result branch.
+        props["Result"] = "timeout"
+        hint2 = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-other.service")
+        assert "Wed 2026-06-17 09:00:00 UTC" in hint2
+
+    def test_missing_exit_timestamp_omits_clause(self) -> None:
+        # Graceful absence: when systemd doesn't report ExecMainExitTimestamp
+        # (older systemd, or a unit that never ran) the clause is dropped — no
+        # dangling "exited at ." and the pre-existing hint is unchanged.
+        props = {
+            "ActiveState": "failed",
+            "SubState": "failed",
+            "Type": "oneshot",
+            "UnitFileState": "static",
+            "LoadState": "loaded",
+            "Result": "exit-code",
+            "ExecMainStatus": "1",
+        }
+        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-train.service")
+        assert "last run exited at" not in hint
+        # The rest of the hint (base + recurrence note) is intact.
+        assert "exited non-zero" in hint
+        assert "PR #985" in hint
+
     def test_failed_empty_journal_signal_is_named(self) -> None:
         props = {
             "ActiveState": "failed",
@@ -784,6 +846,37 @@ class TestServiceFailurePayload:
         p = f.to_payload()
         assert p["result"] == "timeout"
         assert p["exec_main_status"] == "0"
+
+    def test_payload_carries_last_exit_timestamp(self) -> None:
+        # OPS_TICKET #1983: the failing run's wall-clock exit time survives
+        # journal rotation and is the one *date* the aged-out ticket can carry —
+        # the payload must expose it so the reader can apply the recurrence note's
+        # "dated after the fix?" test without shelling onto the box.
+        f = ServiceFailure(
+            unit="sibyl-train.service",
+            active_state="failed",
+            sub_state="failed",
+            is_oneshot=True,
+            journal_tail=[],
+            cause_hint="Unit's ExecStart exited non-zero (status 1) ...",
+            unit_file_state="static",
+            load_state="loaded",
+            result="exit-code",
+            exec_main_status="1",
+            last_exit_timestamp="Tue 2026-06-16 04:03:21 UTC",
+        )
+        p = f.to_payload()
+        assert p["last_exit_timestamp"] == "Tue 2026-06-16 04:03:21 UTC"
+
+    def test_payload_defaults_blank_last_exit_timestamp(self) -> None:
+        # Callers that don't pass the new field still serialise (blank default).
+        f = ServiceFailure(
+            unit="sibyl-foo.service",
+            active_state="failed",
+            sub_state="failed",
+            is_oneshot=False,
+        )
+        assert f.to_payload()["last_exit_timestamp"] == ""
 
 
 # ─── Stub queue ─────────────────────────────────────────────────────────
@@ -1113,6 +1206,7 @@ class TestGatherFailuresEnrichment:
                 "LoadState": "loaded",
                 "Result": "timeout",
                 "ExecMainStatus": "0",
+                "ExecMainExitTimestamp": "Tue 2026-06-16 04:03:21 UTC",
             },
         )
         monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50: [])
@@ -1124,10 +1218,15 @@ class TestGatherFailuresEnrichment:
         assert f.result == "timeout"
         assert "TimeoutStartSec" in f.cause_hint
         assert "No journal lines captured" not in f.cause_hint
+        # The wall-clock exit time (OPS #1983) is read from ExecMainExitTimestamp
+        # and flows into both the field and the hint.
+        assert f.last_exit_timestamp == "Tue 2026-06-16 04:03:21 UTC"
+        assert "Tue 2026-06-16 04:03:21 UTC" in f.cause_hint
 
         payload = f.to_payload()
         assert payload["result"] == "timeout"
         assert payload["exec_main_status"] == "0"
+        assert payload["last_exit_timestamp"] == "Tue 2026-06-16 04:03:21 UTC"
         assert "TimeoutStartSec" in payload["cause_hint"]
 
     def test_static_timer_oneshot_is_not_gathered(self, monkeypatch: pytest.MonkeyPatch) -> None:

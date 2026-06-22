@@ -342,9 +342,12 @@ sudo systemctl start <unit>   # re-run to capture a fresh journal
 
 The digest now synthesizes the `cause_hint` from `Result` (e.g. `timeout` →
 "raise `TimeoutStartSec=`", `oom-kill` → "raise `MemoryMax=`", `exit-code` →
-the exit status) and carries `result` / `exec_main_status` in the ticket payload,
-so the ticket is actionable even with an empty journal. Remediation is
-unit-specific (fix the timeout/OOM/data issue, then re-run); after a clean run
+the exit status) and carries `result` / `exec_main_status` **and the failing
+run's wall-clock `last_exit_timestamp`** (`ExecMainExitTimestamp`) in the ticket
+payload — plus folds that timestamp into the `cause_hint` itself ("Its last run
+exited at …") — so the ticket is actionable even with an empty journal and you do
+not need to shell onto the box to learn *when* it failed (OPS #1983). Remediation
+is unit-specific (fix the timeout/OOM/data issue, then re-run); after a clean run
 the `failed` state clears on its own.
 
 **The NFL-retrain recurrence (OPS #1743 / #1762 / #1791) is already fixed in
@@ -379,6 +382,16 @@ sibyl-train.service` clears it now). The digest now appends this unit's recurren
 context to its aged-out exit-code `cause_hint` (`_KNOWN_RECURRING_ONESHOTS` in
 `src/sibyl/research/service_failure_digest.py`, PR for OPS #1915) so the next
 re-ticket arrives pre-triaged instead of re-paying the whole investigation.
+
+**OPS #1983 is the next stuck-`failed` re-ticket in that same chain** (the prior
+ticket closed, the unit was still `failed` from the 2026-06-16 run, so the next
+scan re-fired — the dedup spans open tickets only). It is **not** a new bug. To
+tell a stuck re-ticket from a genuinely-new failure, apply the test below: the
+ticket payload now carries `last_exit_timestamp` (and the `cause_hint` says "Its
+last run exited at …"). If that exit time is **before** gmk pulled PR #985
+(merged 2026-06-18), it is the already-fixed #1891 stuck state — let the next
+Tue 04:00 run clear it, or `systemctl reset-failed sibyl-train.service`. Only an
+exit time **after** gmk pulled #934 + #985 is a genuinely-new cause to dig into.
 
 So an OPS ticket for `sibyl-train.service` whose `cause_hint` is the bare
 "No journal lines captured — inspect `systemctl status` directly" **and** whose
