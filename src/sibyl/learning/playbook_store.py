@@ -465,10 +465,20 @@ def lookup_by_signature(
     Returns dict-form so callers don't import the Playbook class, and an
     empty list on any failure (no PG, table missing) — the injection is
     informational, never load-bearing.
+
+    When PG holds no distilled playbook for the signature (empty result *or* a
+    PG error), fall back to the version-controlled curated baseline in
+    :mod:`sibyl.learning.curated_playbooks`. This closes the
+    ``kill_switch_no_playbook`` gap for trip classes that are well-understood but
+    structurally un-distillable (the structural mitigation shipped, the deeper
+    fix is operator-gated) — e.g. crypto ``drawdown`` scalar-bracket
+    over-concentration. A real distilled playbook always wins because the
+    fallback only fires when PG returns nothing.
     """
+    rows: list[dict[str, Any]] = []
     try:
         store = PlaybookStore()
-        return [
+        rows = [
             p.to_dict()
             for p in store.lookup_by_signature(trigger_kind, signature, domain, limit=limit)
         ]
@@ -479,4 +489,8 @@ def lookup_by_signature(
             signature,
             exc_info=True,
         )
-        return []
+    if rows:
+        return rows
+    from sibyl.learning.curated_playbooks import curated_lookup
+
+    return curated_lookup(trigger_kind, signature, domain, limit=limit)
