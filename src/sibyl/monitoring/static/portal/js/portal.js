@@ -447,16 +447,68 @@
       return h;
     },
 
+    /* URL-keyed coalescing cache (XC-PERF-02). Concurrent or near-duplicate
+     * identical GETs within _FETCH_TTL_MS share ONE network round-trip, killing
+     * the per-load duplicate fetches (chatops /actions /lessons, live /api/trading).
+     * Each caller receives a CLONE, so a caller mutating its result cannot pollute
+     * another caller's copy or the cached value (the un-cached path always returned
+     * a fresh object). GET-only; failures are never cached; `opts.noCache` opts out. */
+    _fetchCoalesce: {},
+    _FETCH_TTL_MS: 3000,
+
+    _cloneJSON(v) {
+      if (v === null || typeof v !== "object") return v;
+      try {
+        return (typeof structuredClone === "function")
+          ? structuredClone(v)
+          : JSON.parse(JSON.stringify(v));
+      } catch (_) {
+        return JSON.parse(JSON.stringify(v));
+      }
+    },
+
     async fetchJSON(url, opts) {
       opts = opts || {};
-      opts.headers = this.apiHeaders(opts.headers);
-      const res = await fetch(url, opts);
-      if (!res.ok) {
-        let msg = `HTTP ${res.status}`;
-        try { const j = await res.json(); msg = j.detail || j.error || msg; } catch (_) {}
-        throw new Error(msg);
+      const method = (opts.method || "GET").toUpperCase();
+      const cacheable = method === "GET" && !opts.noCache;
+
+      if (cacheable) {
+        const hit = this._fetchCoalesce[url];
+        if (hit && (Date.now() - hit.ts) < this._FETCH_TTL_MS) {
+          // In-flight or freshly-resolved: reuse the round-trip, hand back a clone.
+          return this._cloneJSON(await hit.promise);
+        }
       }
-      return await res.json();
+
+      opts.headers = this.apiHeaders(opts.headers);
+      const promise = (async () => {
+        const res = await fetch(url, opts);
+        if (!res.ok) {
+          let msg = `HTTP ${res.status}`;
+          try { const j = await res.json(); msg = j.detail || j.error || msg; } catch (_) {}
+          throw new Error(msg);
+        }
+        return await res.json();
+      })();
+
+      if (cacheable) {
+        const entry = { ts: Date.now(), promise };
+        this._fetchCoalesce[url] = entry;
+        // Never cache a failure — evict at once so a transient blip isn't served.
+        promise.catch(() => {
+          if (this._fetchCoalesce[url] === entry) delete this._fetchCoalesce[url];
+        });
+        // Evict after the TTL so the next page-load re-fetches fresh data.
+        promise.then(
+          () => setTimeout(() => {
+            if (this._fetchCoalesce[url] === entry) delete this._fetchCoalesce[url];
+          }, this._FETCH_TTL_MS),
+          () => {},
+        );
+        return this._cloneJSON(await promise);
+      }
+
+      return await promise;
     },
 
     /* ─────── Day P&L helper — replaces the unrealized-aggregate proxy ─────── */
@@ -654,6 +706,15 @@
 
     startCiHealthPoll() {
       if (this._ciState.timer) return;  // idempotent
+      // XC-POLISH-01: seed a distinct loading state so the cell reads "CI …"
+      // (pulsing) before the first poll resolves, instead of the static "CI —"
+      // placeholder that looks stuck on fast-painting pages.
+      const dot = document.getElementById("ci-dot");
+      const txt = document.getElementById("ci-state");
+      if (dot && txt && (txt.textContent === "CI —" || txt.textContent === "—" || !txt.textContent.trim())) {
+        dot.className = "conn-dot warn";
+        txt.textContent = "CI …";
+      }
       this._refreshCiHealth();
       this._ciState.timer = setInterval(() => this._refreshCiHealth(), 30_000);
     },
