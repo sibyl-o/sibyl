@@ -509,6 +509,77 @@
     font-weight: 500;
   }
 
+  /* ── SBK-UNAVAILABLE BANNER ──────────────────────────────────────── */
+  #sports-page .sp-sbk-banner {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 12px;
+    margin-bottom: 8px;
+    background: rgba(255, 95, 109, 0.07);
+    border: 1px solid rgba(255, 95, 109, 0.22);
+    border-left: 3px solid var(--sp-neg);
+    font-family: var(--sp-mono);
+    font-size: 10.5px;
+    color: rgba(255, 95, 109, 0.80);
+    letter-spacing: 0.04em;
+  }
+  #sports-page .sp-sbk-banner .sp-sbk-icon {
+    font-size: 12px;
+    flex-shrink: 0;
+    color: var(--sp-neg);
+    opacity: 0.75;
+  }
+  #sports-page .sp-sbk-banner .sp-sbk-msg strong {
+    font-weight: 600;
+    color: var(--sp-neg);
+  }
+  #sports-page .sp-sbk-banner .sp-sbk-msg em {
+    font-style: normal;
+    color: var(--sp-text-muted);
+  }
+
+  /* ── GAMES / FUTURES SUB-SECTIONS ───────────────────────────────── */
+  #sports-page .sp-subsection {
+    margin-bottom: 0;
+  }
+  #sports-page .sp-subsection-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 12px;
+    background: rgba(0, 0, 0, 0.14);
+    border-bottom: 1px solid var(--sp-grid);
+    cursor: pointer;
+    user-select: none;
+    font-family: var(--sp-mono);
+    font-size: 9.5px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--sp-text-dim);
+    transition: background 100ms ease, color 100ms ease;
+  }
+  #sports-page .sp-subsection-head:hover { background: rgba(255, 255, 255, 0.028); color: var(--sp-text-muted); }
+  #sports-page .sp-subsection-head .sp-subsec-caret {
+    display: inline-block;
+    width: 10px;
+    text-align: center;
+    transition: transform 140ms ease;
+    flex-shrink: 0;
+  }
+  #sports-page .sp-subsection[data-collapsed="true"] .sp-subsec-caret { transform: rotate(-90deg); }
+  #sports-page .sp-subsection[data-collapsed="true"] .sp-subsec-body { display: none; }
+  #sports-page .sp-subsection-head .sp-subsec-count {
+    display: inline-block;
+    margin-left: 4px;
+    padding: 0 5px;
+    font-size: 9px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--sp-grid-strong);
+    color: var(--sp-text-dim);
+  }
+  #sports-page .sp-subsection + .sp-subsection { border-top: 1px solid var(--sp-grid); }
+
   /* ── TABLE WRAPPER (overflow control) ────────────────────────────── */
   #sports-page .sp-table-wrap {
     max-height: calc(100vh - 320px);
@@ -547,11 +618,12 @@
 <div class="sp-shell">
   <header class="sp-page-head">
     <span class="title">Sports</span>
-    <span class="subtitle">— Cross-domain Kalshi opportunities · model · sportsbook consensus</span>
+    <span class="subtitle" id="sp-page-subtitle">— Cross-domain Kalshi opportunities · model · sportsbook consensus</span>
     <span class="spacer"></span>
     <span class="last-updated" id="sp-last-updated">— · awaiting first snapshot</span>
     <button class="global-refresh" id="sp-global-refresh" title="Refresh all domains">Refresh All</button>
   </header>
+  <div id="sp-sbk-banner-container"></div>
 
   <section class="sp-domain" id="sp-domain-nhl" data-domain="nhl">
     <div class="sp-domain-body">
@@ -609,6 +681,9 @@
             mlb: { key: "_status_group", dir: "asc" },
             nfl: { key: "_status_group", dir: "asc" } },
     expanded: new Set(),
+    // Tracks sub-section collapse state across re-renders. Keys: "<domain>:games",
+    // "<domain>:futures", "<domain>:games:expanded", "<domain>:futures:expanded".
+    collapsedSubsecs: new Set(),
   };
   let _countdownTimer = null;
 
@@ -733,6 +808,46 @@
   // ────────────────────────────────────────────────────────────────
   // RENDER
   // ────────────────────────────────────────────────────────────────
+  // ────────────────────────────────────────────────────────────────
+  // SPORTSBOOK-AVAILABILITY DETECTION
+  //
+  // The sportsbook reference (ODDS_API_KEY) is an optional config.
+  // When unset, every row's reference_prob is null. Detect this
+  // globally so we can surface a banner instead of silently showing
+  // 66 em-dash cells. "Globally absent" = at least 1 game-type opp
+  // exists and none of them carry a non-null reference_prob.
+  // ────────────────────────────────────────────────────────────────
+  function isSbkGloballyAbsent(snapshot) {
+    if (!snapshot || !snapshot.domains) return false;
+    let anyGame = false;
+    let anyRef = false;
+    DOMAINS.forEach(d => {
+      const opps = (snapshot.domains[d] && snapshot.domains[d].opportunities) || [];
+      opps.forEach(op => {
+        if (!isFuturesOp(op)) {
+          anyGame = true;
+          if (op.reference_prob != null) anyRef = true;
+        }
+      });
+    });
+    return anyGame && !anyRef;
+  }
+
+  function renderSbkBanner(absent) {
+    const container = document.getElementById("sp-sbk-banner-container");
+    if (!container) return;
+    if (!absent) { container.innerHTML = ""; return; }
+    const banner = document.createElement("div");
+    banner.className = "sp-sbk-banner";
+    banner.innerHTML =
+      '<span class="sp-sbk-icon">&#9888;</span>' +
+      '<span class="sp-sbk-msg"><strong>Sportsbook consensus unavailable</strong> &mdash; ' +
+      '<em>ODDS_API_KEY not configured; showing model-vs-market only. ' +
+      'K&#x2194;S and M&#x2194;S edge pips have no sportsbook reference.</em></span>';
+    container.innerHTML = "";
+    container.appendChild(banner);
+  }
+
   function renderAll() {
     if (!_state.snapshot) return;
     const luEl = document.getElementById("sp-last-updated");
@@ -745,6 +860,8 @@
         : `updated ${App.fmtAge(ageS)} ago`;
       luEl.classList.toggle("stale", stale);
     }
+    const sbkAbsent = isSbkGloballyAbsent(_state.snapshot);
+    renderSbkBanner(sbkAbsent);
     DOMAINS.forEach(renderDomain);
   }
 
@@ -822,9 +939,10 @@
   // ────────────────────────────────────────────────────────────────
   // TABLE
   // ────────────────────────────────────────────────────────────────
-  function buildTable(domain, opps) {
-    const wrap = document.createElement("div");
-    wrap.className = "sp-table-wrap";
+
+  // Build a single <table> element for a flat list of opportunities.
+  // Used for both the Games and Futures sub-tables.
+  function buildTableEl(domain, opps) {
     const table = document.createElement("table");
     table.className = "sp-table";
 
@@ -890,8 +1008,83 @@
       if (expanded) tbody.appendChild(buildDetailRow(op));
     });
     table.appendChild(tbody);
-    wrap.appendChild(table);
-    return wrap;
+    return table;
+  }
+
+  // Build a collapsible sub-section (Games or Futures) within a domain block.
+  // subsecKey is a stable string used in _state.collapsedSubsecs to persist state.
+  function buildSubsection(domain, label, opps, subsecKey, defaultCollapsed) {
+    const sec = document.createElement("div");
+    sec.className = "sp-subsection";
+    const collapsed = _state.collapsedSubsecs.has(subsecKey) ? true
+                    : (!_state.collapsedSubsecs.has(subsecKey + ":expanded") && defaultCollapsed);
+    sec.dataset.collapsed = collapsed ? "true" : "false";
+
+    const head = document.createElement("div");
+    head.className = "sp-subsection-head";
+    head.setAttribute("role", "button");
+    head.setAttribute("tabindex", "0");
+    head.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    head.innerHTML =
+      '<span class="sp-subsec-caret">&#9660;</span>' +
+      App.escapeHtml(label) +
+      '<span class="sp-subsec-count">' + App.escapeHtml(String(opps.length)) + '</span>';
+    sec.appendChild(head);
+
+    const body = document.createElement("div");
+    body.className = "sp-subsec-body";
+    if (opps.length > 0) {
+      const wrap = document.createElement("div");
+      wrap.className = "sp-table-wrap";
+      wrap.appendChild(buildTableEl(domain, opps));
+      body.appendChild(wrap);
+    }
+    sec.appendChild(body);
+
+    function toggleSubsec() {
+      const nowCollapsed = sec.dataset.collapsed === "true";
+      sec.dataset.collapsed = nowCollapsed ? "false" : "true";
+      head.setAttribute("aria-expanded", nowCollapsed ? "true" : "false");
+      if (nowCollapsed) {
+        // Expanded: remove collapsed marker, add expanded marker so
+        // it survives a re-render of the same domain.
+        _state.collapsedSubsecs.delete(subsecKey);
+        _state.collapsedSubsecs.add(subsecKey + ":expanded");
+      } else {
+        _state.collapsedSubsecs.add(subsecKey);
+        _state.collapsedSubsecs.delete(subsecKey + ":expanded");
+      }
+    }
+    head.addEventListener("click", toggleSubsec);
+    head.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleSubsec(); }
+    });
+    return sec;
+  }
+
+  function buildTable(domain, opps) {
+    // Split into game rows and futures rows.
+    const games = opps.filter(op => !isFuturesOp(op));
+    const futures = opps.filter(op => isFuturesOp(op));
+
+    // If there are no futures, render the flat table in a single scroll wrap
+    // (no sub-section overhead — keeps the simple case simple).
+    if (futures.length === 0) {
+      const wrap = document.createElement("div");
+      wrap.className = "sp-table-wrap";
+      wrap.appendChild(buildTableEl(domain, opps));
+      return wrap;
+    }
+
+    // Mixed: render two sub-sections. Games is open by default; Futures collapsed.
+    const container = document.createElement("div");
+    container.appendChild(
+      buildSubsection(domain, "Games", games, domain + ":games", false)
+    );
+    container.appendChild(
+      buildSubsection(domain, "Futures", futures, domain + ":futures", true)
+    );
+    return container;
   }
 
   function buildFinishedDivider() {
