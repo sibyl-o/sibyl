@@ -2306,12 +2306,31 @@ def create_app(project_root: Path | None = None) -> Any:
     Returns a FastAPI instance. FastAPI is imported lazily to keep the
     module importable even without the dashboard extra installed.
     """
+    import orjson
     from fastapi import FastAPI, Query
-    from fastapi.responses import ORJSONResponse
+    from fastapi.responses import JSONResponse
 
     from sibyl.monitoring.auth import Role, require_role
     from sibyl.monitoring.portal_routes import _safe_error
     from sibyl.monitoring.risk_analytics import PortfolioRiskAnalyzer
+
+    class _OrjsonResponse(JSONResponse):
+        """In-repo orjson response class.
+
+        Equivalent to the (now ``@deprecated`` in fastapi 0.137) ``ORJSONResponse``:
+        same orjson speed, same ``NaN``/``Infinity`` → ``null`` coercion (orjson's
+        default), and ``OPT_SERIALIZE_NUMPY`` for numpy scalars. Using our own
+        subclass sheds the per-request ``FastAPIDeprecationWarning`` log flood that
+        ``default_response_class=ORJSONResponse`` emitted on every JSON response.
+        """
+
+        media_type = "application/json"
+
+        def render(self, content: Any) -> bytes:
+            return orjson.dumps(
+                content,
+                option=orjson.OPT_NON_STR_KEYS | orjson.OPT_SERIALIZE_NUMPY,
+            )
 
     if project_root is None:
         # Infer from package location: src/sibyl/monitoring → 3 levels up
@@ -2535,7 +2554,7 @@ def create_app(project_root: Path | None = None) -> Any:
         description="Read-only view of Sibyl trading system state",
         version="0.3.0",
         lifespan=_lifespan,
-        default_response_class=ORJSONResponse,
+        default_response_class=_OrjsonResponse,
     )
 
     # -- Bearer token auth middleware (fail-closed) --------------------------

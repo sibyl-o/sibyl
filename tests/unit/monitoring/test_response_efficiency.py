@@ -1,8 +1,8 @@
-"""Tests for Task A: GZip middleware + ORJSONResponse default.
+"""Tests for Task A: GZip middleware + orjson default response class.
 
 Verifies:
   1. GZipMiddleware is present in the app's middleware stack.
-  2. app uses ORJSONResponse as its default response class.
+  2. app uses the in-repo orjson ``_OrjsonResponse`` as its default response class.
   3. Functional gzip: a large JSON endpoint carries the gzip header or emits
      gzip-compressed bytes when the client advertises ``accept-encoding: gzip``.
 
@@ -115,13 +115,23 @@ class TestGZipMiddlewarePresence:
 
 class TestORJSONResponseDefault:
     def test_default_response_class_is_orjson(self, app_and_client):
-        """app.router.default_response_class must be ORJSONResponse."""
-        from fastapi.responses import ORJSONResponse
+        """default_response_class must serialize via orjson (in-repo subclass).
+
+        The app uses an in-repo ``_OrjsonResponse(JSONResponse)`` rather than
+        fastapi's ``ORJSONResponse`` (``@deprecated`` in 0.137, which logged a
+        per-request warning). It must still be orjson-backed — not the deprecated
+        class, and not stdlib JSONResponse.
+        """
+        import json as _json
 
         app, _client = app_and_client
-        assert app.router.default_response_class is ORJSONResponse, (
-            f"Expected ORJSONResponse, got {app.router.default_response_class}"
-        )
+        rc = app.router.default_response_class
+        cls = getattr(rc, "value", rc)
+        assert cls.__name__ == "_OrjsonResponse", f"Expected in-repo _OrjsonResponse, got {cls}"
+        # Behavioral guard: renders compact orjson (NaN→null, no ': ' separator).
+        body = cls(content={"a": 1, "b": float("nan")}).body
+        assert b": " not in body, f"expected compact orjson output, got {body!r}"
+        assert _json.loads(body) == {"a": 1, "b": None}
 
     def test_orjson_compact_serialization(self, app_and_client):
         """orjson emits compact JSON (no space after colon separator).
@@ -148,13 +158,13 @@ class TestORJSONResponseDefault:
 class TestFunctionalGzip:
     def _add_large_endpoint(self, app):
         """Attach a throwaway route that returns a >500-byte JSON payload."""
-        from fastapi.responses import ORJSONResponse
 
         @app.get("/api/_test_large")
         async def _large():
             # Build a payload clearly > 500 bytes compressed (list of 50 items).
+            # Plain dict → serialized by the app's default _OrjsonResponse.
             items = [{"index": i, "label": f"item-{i:04d}", "value": i * 1.5} for i in range(50)]
-            return ORJSONResponse({"items": items})
+            return {"items": items}
 
     def test_large_response_gzipped(self, app_and_client):
         """GET /api/_test_large with accept-encoding: gzip → gzip response.
