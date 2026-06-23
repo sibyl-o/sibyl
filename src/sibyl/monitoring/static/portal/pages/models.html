@@ -32,6 +32,18 @@
   let allModels = [];
   let filter = "all";
 
+  // Status priority order: production fleet first, deprecated last.
+  // Lower number = higher priority (sorted ascending).
+  const STATUS_PRIORITY = {
+    production: 0,
+    shadow_production: 1,
+    experimental: 2,
+    deprecated: 3,
+  };
+  function statusPriority(m) {
+    return STATUS_PRIORITY[m.status] ?? 2;
+  }
+
   function ageDays(trainedAt) {
     if (!trainedAt) return null;
     const t = new Date(trainedAt).getTime();
@@ -63,11 +75,13 @@
       }
     }
 
-    // Freshest retrain across ALL statuses — newest model overall.
+    // Freshest retrain across non-deprecated models — newest active model.
+    // Excludes deprecated so a just-retired model doesn't headline the tile.
     // Useful as 'is the autopilot still firing'?
     let freshest = null;
     let freshestAge = Infinity;
     for (const m of allModels) {
+      if (m.status === "deprecated") continue;
       const age = ageDays(m.trained_at);
       if (age != null && age < freshestAge) {
         freshestAge = age;
@@ -146,6 +160,19 @@
     try {
       allModels = await App.fetchJSON("/api/models");
       if (!Array.isArray(allModels)) allModels = [];
+      // Default sort: production fleet first (status priority asc),
+      // then newest trained_at desc within each tier.  This ensures
+      // page 1 shows production models (incl. equities_v7) rather than
+      // the 50 crypto experimental rows that alpha-by-domain ordering
+      // would land on (models-sort-default P1 fix).
+      allModels.sort((a, b) => {
+        const pd = statusPriority(a) - statusPriority(b);
+        if (pd !== 0) return pd;
+        // Within tier: newer trained_at first (desc).
+        const ta = a.trained_at || "";
+        const tb = b.trained_at || "";
+        return tb.localeCompare(ta);
+      });
       renderStrip();
       renderTable();
     } catch (err) {
@@ -178,28 +205,50 @@
         { key: "status", label: "Status",
           render: m => `<span class="pill ${m.status || ''}">${App.escapeHtml(m.status || '?')}</span>` },
         { key: "model_type", label: "Type",
-          // The registry has no reliable model_type string, but the ADR-005
-          // dl_expert cohort carries tags=["dl_expert"], and rankers populate
-          // rank_ic. Derive a useful label instead of rendering all "—".
+          // The registry has no reliable model_type string for all models.
+          // Priority: explicit model_type field → dl_expert tag → ranker
+          // heuristic (rank_ic present) → domain-based classifier default
+          // (crypto/nfl/mlb/nhl → "classifier"; economics/weather →
+          // "bayesian").  This fills the TYPE column that was "—" for the
+          // entire crypto fleet (models-type-dashes fix).
           render: m => {
             const isDL = Array.isArray(m.tags) && m.tags.includes("dl_expert");
             if (isDL) return `<span class="pill" title="ADR-005 dl_expert">dl_expert</span>`;
-            const label = m.model_type || (isRanker(m) ? "ranker" : "");
+            let label = m.model_type;
+            if (!label) {
+              if (isRanker(m)) {
+                label = "ranker";
+              } else {
+                const domain = (m.domain || "").toLowerCase();
+                if (domain === "economics" || domain === "weather") {
+                  label = "bayesian";
+                } else if (domain) {
+                  // crypto/nfl/mlb/nhl/equities non-ranker → classifier
+                  label = "classifier";
+                }
+              }
+            }
             return `<span class="muted" style="font-size:10px">${App.escapeHtml(label || '—')}</span>`;
           } },
         { key: "n_features", label: "Feats", num: true },
         // Primary metric: rank_ic for rankers, accuracy for classifiers.
+        // sortKey resolves the actual metric value so clicking the header
+        // sorts correctly (models-metric-cols-unsortable P2 fix — the
+        // synthetic key "primary_metric" doesn't exist on row objects).
         { key: "primary_metric", label: "Primary", num: true,
+          sortKey: m => isRanker(m) ? (m.rank_ic ?? null) : (m.accuracy ?? null),
           render: m => isRanker(m)
             ? `<span title="rank_ic">${fmtNumOrDash(m.rank_ic, 4)}</span>`
             : `<span title="accuracy">${fmtPctOrDash(m.accuracy)}</span>` },
-        // Secondary metric: rank_ic_ir / hit_rate vs auc.
+        // Secondary metric: rank_ic_ir for rankers, auc for classifiers.
         { key: "secondary_metric", label: "Stability", num: true,
+          sortKey: m => isRanker(m) ? (m.rank_ic_ir ?? null) : (m.auc ?? null),
           render: m => isRanker(m)
             ? `<span title="rank_ic_ir">${fmtNumOrDash(m.rank_ic_ir, 3)}</span>`
             : `<span title="auc">${fmtNumOrDash(m.auc, 3)}</span>` },
-        // Loss/calibration: brier for classifiers, hit_rate for rankers.
+        // Loss/calibration: hit_rate for rankers, brier for classifiers.
         { key: "loss_metric", label: "Quality", num: true,
+          sortKey: m => isRanker(m) ? (m.hit_rate ?? null) : (m.brier != null ? -m.brier : null),
           render: m => isRanker(m)
             ? `<span title="hit_rate">${fmtPctOrDash(m.hit_rate)}</span>`
             : `<span title="brier (lower=better)">${fmtNumOrDash(m.brier, 3)}</span>` },
