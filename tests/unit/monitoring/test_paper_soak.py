@@ -26,6 +26,10 @@ class _FakeEntry:
     status: str
     registered_at: str
     trained_at: str = ""
+    # Empty-string default keeps the legacy tests' current_model_ids empty (the
+    # §7 model_id provenance check skips when no current model_id is known);
+    # provenance tests opt in by passing a real model_id.
+    model_id: str = ""
 
 
 class _FakeRegistry:
@@ -60,6 +64,12 @@ class _FakeDb:
         # operator approval lands as 'confirmed' (NOT the phantom 'resolved'
         # the consumer + this stub both used before 2026-06-10).
         self.approvals: dict[str, str] = {}
+        # Optional per-domain §7 provenance fields. Default payload {} + ts None
+        # make the model_id/recency checks skip, so a bare approvals[domain]=
+        # 'confirmed' still reads as 'approved' (legacy behaviour). Provenance
+        # tests populate these to exercise forced/stale_model/stale_age rejection.
+        self.approval_payloads: dict[str, dict] = {}
+        self.approval_ts: dict[str, datetime | None] = {}
         self.reconcile_ts: dict[str, datetime] = {}  # domain → newest broker_reconciled_ts
 
     def fetch_one(self, sql: str, params: tuple) -> tuple | None:
@@ -67,7 +77,10 @@ class _FakeDb:
             return (self.settlement_counts.get(params[0], 0),)
         if "FROM chat_actions" in sql and "PROMOTION_APPROVAL" in sql:
             val = self.approvals.get(params[0])
-            return (val,) if val is not None else None
+            if val is None:
+                return None
+            # Mirror the real 3-column SELECT (status, payload, requested_at).
+            return (val, self.approval_payloads.get(params[0], {}), self.approval_ts.get(params[0]))
         if "FROM positions_ledger" in sql and "broker_reconciled_ts" in sql:
             return (self.reconcile_ts.get(params[0]),)
         return None
@@ -189,6 +202,75 @@ class TestPaperSoakReport:
         db.approvals["crypto"] = "confirmed"
         soak = PaperSoakProgress(reg, db, domains=("crypto",), now=NOW)
         report = soak.report_one("crypto")
+        assert report.approval_status == "approved"
+        assert report.gate_verdict == "LIVE"
+
+    # ── ADR-020 §7 provenance-binding (2026-06-23) ────────────────────────────
+    # A confirmed PROMOTION_APPROVAL row is no longer sufficient on its own to
+    # admit a live order: the sign-off must be unforced, for the model that is
+    # still current, and recent. These guard the asymmetry "an approval may
+    # authorise a *promotion* but not necessarily a *live order*".
+
+    def _live_ready_db(self, model_id: str) -> tuple[_FakeRegistry, _FakeDb]:
+        """Registry + DB with every *measurable* §7 gate green for nhl/model_id.
+
+        Caller sets the approval provenance fields to exercise one rejection.
+        """
+        soak_start = (NOW - timedelta(days=SOAK_DAYS_TARGET + 1)).isoformat()
+        reg = _FakeRegistry(
+            [
+                _FakeEntry(
+                    domain="nhl",
+                    status="shadow_production",
+                    registered_at=soak_start,
+                    model_id=model_id,
+                )
+            ]
+        )
+        db = _FakeDb()
+        db.settlement_counts["nhl"] = SOAK_EVENTS_TARGET + 5
+        db.reconcile_ts["nhl"] = NOW - timedelta(minutes=5)
+        db.approvals["nhl"] = "confirmed"
+        return reg, db
+
+    def test_forced_approval_never_admits_live(self):
+        # A --force'd sign-off bypassed the canary gates → it may promote, but a
+        # live order must still be refused (forced → not 'approved').
+        reg, db = self._live_ready_db("nhl_v1")
+        db.approval_payloads["nhl"] = {"model_id": "nhl_v1", "forced": True}
+        db.approval_ts["nhl"] = NOW - timedelta(days=1)
+        report = PaperSoakProgress(reg, db, domains=("nhl",), now=NOW).report_one("nhl")
+        assert report.approval_status == "forced"
+        assert report.gate_verdict != "LIVE"
+        assert any("approval: forced" in b for b in report.blockers)
+
+    def test_stale_model_approval_never_admits_live(self):
+        # The approval named a model that has since been replaced (current model
+        # is nhl_v2, approval was for nhl_v1) → provenance mismatch, not LIVE.
+        reg, db = self._live_ready_db("nhl_v2")
+        db.approval_payloads["nhl"] = {"model_id": "nhl_v1"}
+        db.approval_ts["nhl"] = NOW - timedelta(days=1)
+        report = PaperSoakProgress(reg, db, domains=("nhl",), now=NOW).report_one("nhl")
+        assert report.approval_status == "stale_model"
+        assert report.gate_verdict != "LIVE"
+
+    def test_stale_age_approval_never_admits_live(self):
+        # An approval older than the 14-day freshness window must be re-confirmed
+        # before it can admit a real order.
+        reg, db = self._live_ready_db("nhl_v1")
+        db.approval_payloads["nhl"] = {"model_id": "nhl_v1"}
+        db.approval_ts["nhl"] = NOW - timedelta(days=20)
+        report = PaperSoakProgress(reg, db, domains=("nhl",), now=NOW).report_one("nhl")
+        assert report.approval_status == "stale_age"
+        assert report.gate_verdict != "LIVE"
+
+    def test_valid_provenance_admits_live(self):
+        # Positive control: unforced + current-model + recent + gates green +
+        # reconciled → LIVE. (Proves the provenance checks don't over-reject.)
+        reg, db = self._live_ready_db("nhl_v1")
+        db.approval_payloads["nhl"] = {"model_id": "nhl_v1", "forced": False}
+        db.approval_ts["nhl"] = NOW - timedelta(days=3)
+        report = PaperSoakProgress(reg, db, domains=("nhl",), now=NOW).report_one("nhl")
         assert report.approval_status == "approved"
         assert report.gate_verdict == "LIVE"
 

@@ -38,6 +38,7 @@ Design notes
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -120,10 +121,16 @@ def _verdict(
     if reconciliation == "stale":
         measurable_blockers.append("reconciliation: stale")
 
-    approval_pending = approval == "pending"
+    # A provenance-bound approval reads exactly "approved"; anything else
+    # (pending / forced / stale_model / stale_age / unknown — see
+    # _approval_status) must NOT admit a live order. Fail-closed: only an exact
+    # "approved" clears the operator gate, so a --force'd, stale, or wrong-model
+    # sign-off can never reach the LIVE verdict (ADR-020 §7 provenance-binding).
+    approval_pending = approval != "approved"
     blockers = list(measurable_blockers)
     if approval_pending:
-        blockers.append("approval: pending operator /promote_from_shadow")
+        detail = "pending operator /promote_from_shadow" if approval == "pending" else approval
+        blockers.append(f"approval: {detail}")
 
     # ADR-020 Phase-1 A: every measurable §7 gate is green, the operator sign-off
     # (a resolved PROMOTION_APPROVAL chat_action) is recorded, AND the broker
@@ -144,11 +151,15 @@ def _verdict(
     return "WAITING", blockers
 
 
-def _soak_start_from_registry(domain: str, registry: Any) -> tuple[datetime | None, bool]:
-    """Pull soak start (earliest registered_at) + ``is_live`` for ``domain``.
+def _soak_start_from_registry(
+    domain: str, registry: Any
+) -> tuple[datetime | None, bool, frozenset[str]]:
+    """Pull soak start (earliest registered_at) + ``is_live`` + current model_ids.
 
-    Returns ``(None, False)`` when the registry has no entry whose status is
-    one of ``shadow_production`` / ``production`` for the domain.
+    The third element is the set of ``model_id``s currently in
+    ``production``/``shadow_production`` for the domain — used to provenance-bind
+    the §7 approval (an approval for a model no longer current is stale).
+    Returns ``(None, False, frozenset())`` when the registry has no such entry.
     """
     try:
         # ModelRegistry's public API is list_all(); there is no list().
@@ -158,7 +169,7 @@ def _soak_start_from_registry(domain: str, registry: Any) -> tuple[datetime | No
         entries = registry.list_all(domain=domain)
     except Exception as exc:  # noqa: BLE001
         logger.warning("paper_soak: registry list failed for %s: %s", domain, exc)
-        return None, False
+        return None, False, frozenset()
 
     soak_entries: list[Any] = []
     # is_live stays False: a registry status of 'production' means the model is
@@ -175,7 +186,7 @@ def _soak_start_from_registry(domain: str, registry: Any) -> tuple[datetime | No
             soak_entries.append(entry)
 
     if not soak_entries:
-        return None, False
+        return None, False, frozenset()
 
     earliest: datetime | None = None
     for entry in soak_entries:
@@ -190,7 +201,8 @@ def _soak_start_from_registry(domain: str, registry: Any) -> tuple[datetime | No
             ts = ts.replace(tzinfo=UTC)
         if earliest is None or ts < earliest:
             earliest = ts
-    return earliest, is_live
+    model_ids = frozenset(mid for e in soak_entries if (mid := getattr(e, "model_id", None)))
+    return earliest, is_live, model_ids
 
 
 def _settlement_count(domain: str, since: datetime, db: Any) -> int:
@@ -216,16 +228,45 @@ def _settlement_count(domain: str, since: datetime, db: Any) -> int:
     return int(row[0] or 0) if row else 0
 
 
-def _approval_status(domain: str, db: Any) -> str:
-    """Most recent resolved PROMOTION_APPROVAL for the domain, or ``'pending'``."""
+# A §7 live-routing sign-off older than this is stale — re-confirm before it can
+# admit a real order. A model soaks ~28d; 14d keeps the approval fresh-ish.
+_LIVE_APPROVAL_MAX_AGE_DAYS = 14
+
+
+def _approval_status(
+    domain: str,
+    db: Any,
+    *,
+    current_model_ids: frozenset[str] = frozenset(),
+    now: datetime | None = None,
+) -> str:
+    """Provenance-bound PROMOTION_APPROVAL status for the §7 live gate.
+
+    Returns ``"approved"`` ONLY when the most-recent confirmed approval is
+    trustworthy enough to admit a real live order:
+
+    * status is ``confirmed``/``consumed`` (an operator sign-off landed), AND
+    * it was NOT a ``--force``'d approval (a forced sign-off bypassed the canary
+      gates, so it may authorise a *promotion* but never a *live order*), AND
+    * its ``model_id`` is still one of the domain's current production/
+      shadow_production models (an approval for a since-replaced model is stale),
+      AND
+    * it is recent (within :data:`_LIVE_APPROVAL_MAX_AGE_DAYS`).
+
+    Otherwise returns the disqualifying reason — ``"forced"`` / ``"stale_model"``
+    / ``"stale_age"`` / ``"pending"`` / ``"unknown"`` — which ``_verdict`` treats
+    as not-LIVE. The model_id and recency checks fire only when
+    ``current_model_ids`` / ``now`` are supplied, so the dashboard's display-only
+    calls (which omit them) keep the pre-existing behaviour.
+    """
     if db is None:
         return "unknown"
     try:
         # fetch_one, not the non-existent .query(); chat_actions is keyed by
-        # requested_at (there is no created_at column — the old ORDER BY would
-        # have errored even past the method fix). 2026-06-03 fix.
+        # requested_at (there is no created_at column). 2026-06-03 fix. Now also
+        # selects payload + requested_at for the §7 provenance checks.
         row = db.fetch_one(
-            "SELECT status FROM chat_actions "
+            "SELECT status, payload, requested_at FROM chat_actions "
             "WHERE kind = 'PROMOTION_APPROVAL' "
             "AND payload ->> 'domain' = %s "
             "ORDER BY requested_at DESC LIMIT 1",
@@ -236,13 +277,23 @@ def _approval_status(domain: str, db: Any) -> str:
         return "unknown"
     if not row:
         return "pending"
-    # chat_actions terminal statuses are confirmed/denied/expired/consumed —
-    # an operator approval (record_promotion_approval) lands as 'confirmed'.
-    # The old code compared against 'resolved', which is NOT a valid status, so
-    # a genuine approval was always read back as 'pending' and the gate could
-    # never clear (2026-06-10 fix, paired with the PROMOTION_APPROVAL producer
-    # that previously did not exist).
-    return "approved" if row[0] in ("confirmed", "consumed") else "pending"
+    # An operator approval (record_promotion_approval) lands as 'confirmed' (the
+    # old 'resolved' compare never matched; 2026-06-10 fix). Anything else =
+    # denied/expired/pending → not approved.
+    if row[0] not in ("confirmed", "consumed"):
+        return "pending"
+    payload = row[1] if isinstance(row[1], dict) else json.loads(row[1] or "{}")
+    # ADR-020 §7 provenance-binding — these gate a REAL live order, so be strict.
+    if payload.get("forced"):
+        return "forced"
+    if current_model_ids and payload.get("model_id") not in current_model_ids:
+        return "stale_model"
+    requested_at = row[2]
+    if now is not None and requested_at is not None:
+        ts = requested_at if requested_at.tzinfo else requested_at.replace(tzinfo=UTC)
+        if (now - ts).days > _LIVE_APPROVAL_MAX_AGE_DAYS:
+            return "stale_age"
+    return "approved"
 
 
 # Reconcile cadence on gmk is every 10 min; 1h gives headroom for a missed tick
@@ -317,7 +368,7 @@ class PaperSoakProgress:
         self._now = now or datetime.now(tz=UTC)
 
     def report_one(self, domain: str) -> PaperSoakReport:
-        soak_start, is_live = _soak_start_from_registry(domain, self._registry)
+        soak_start, is_live, current_model_ids = _soak_start_from_registry(domain, self._registry)
         in_soak = soak_start is not None
 
         days_elapsed: int | None = None
@@ -327,7 +378,11 @@ class PaperSoakProgress:
             days_elapsed = _days_between(soak_start, self._now)
             settlement_events = _settlement_count(domain, soak_start, self._db)
 
-        approval = _approval_status(domain, self._db) if in_soak else "not_required"
+        approval = (
+            _approval_status(domain, self._db, current_model_ids=current_model_ids, now=self._now)
+            if in_soak
+            else "not_required"
+        )
         reconciliation = _reconciliation_status(domain, self._db, self._now)
 
         status: str
