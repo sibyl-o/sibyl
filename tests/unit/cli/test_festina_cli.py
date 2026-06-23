@@ -1153,6 +1153,494 @@ class TestExecuteCommand:
         assert result.exit_code == 2
         assert "§7 gate verdict" in result.output
 
+    # ── ADR-020 Item ③ — kill-switch consult at the live boundary ─────────
+
+    def test_live_refuses_when_festina_kill_switch_halted(self):
+        # A file-backed `festina` halt (operator or drawdown-tripped) refuses
+        # live routing BEFORE the broker is reached — even with every other
+        # live gate satisfied (small capital, additive, §7 override).
+        runner = CliRunner()
+        with patch("sibyl.monitoring.strategy_kill_switch.is_halted", return_value=True):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "execute",
+                    "--live",
+                    "--i-mean-it",
+                    "--capital",
+                    "500",
+                    "--additive",
+                    "--override-soak-gate",
+                ],
+            )
+        assert result.exit_code == 2
+        assert "kill switch" in result.output.lower()
+        assert "clear festina" in result.output
+
+    def test_skip_gate_does_not_bypass_festina_kill_switch(self):
+        # Load-bearing invariant: --skip-gate waives the per-run mechanical risk
+        # gate, NEVER the hard operator kill-switch. This pins the OUTSIDE-of-
+        # skip-gate placement against a refactor that might silently move the
+        # consult inside `if not skip_gate:`.
+        runner = CliRunner()
+        with patch("sibyl.monitoring.strategy_kill_switch.is_halted", return_value=True):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "execute",
+                    "--live",
+                    "--i-mean-it",
+                    "--capital",
+                    "500",
+                    "--additive",
+                    "--override-soak-gate",
+                    "--skip-gate",
+                    "--skip-gate-reason",
+                    "operator override of mechanical gate",
+                ],
+            )
+        assert result.exit_code == 2
+        assert "kill switch" in result.output.lower()
+
+    def test_kill_switch_does_not_block_paper(self, tmp_path):
+        # The hard halt gates only the LIVE boundary (it lives in the `if not
+        # paper:` block). A halt must NOT freeze the paper soak.
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = None  # exits 1 (no run) — but NOT on the halt
+        with (
+            patch("sibyl.monitoring.strategy_kill_switch.is_halted", return_value=True),
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+        ):
+            result = runner.invoke(festina_app, ["execute", "--paper", "--dry-run"])
+        # Reaches the run-lookup (exit 1, "No run found"), proving the paper path
+        # is not short-circuited by the festina halt.
+        assert result.exit_code == 1
+        assert "No run found" in result.output
+
+    # ── ADR-020 Item ② — real drawdown gate on the live path ──────────────
+
+    def test_live_drawdown_gate_blocks_when_below_peak(self, tmp_path, monkeypatch):
+        # Seed a high-water-mark of $10k; the live broker reports $8k NAV → 20%
+        # drawdown ≥ the 15% halt threshold → the HARD live drawdown halt refuses
+        # (exit 2) before any order is placed.
+        from unittest.mock import AsyncMock
+
+        from sibyl.markets.base import MarketData
+
+        monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path))
+        (tmp_path / "festina_live_hwm.json").write_text(
+            '{"hwm_cents": 1000000, "nav_cents": 1000000}'
+        )
+
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = {
+            "run_id": 7,
+            "run_at": NOW,
+            "scores": self._scores_payload(AAPL=0.8),
+            "operator_override": {},
+        }
+
+        fake_client = MagicMock()
+        fake_client.get_positions = AsyncMock(return_value=[])
+        fake_client.get_batch_quotes = AsyncMock(
+            return_value={
+                "AAPL": MarketData(
+                    contract_id="AAPL",
+                    last_price_cents=20000,
+                    yes_bid_cents=19990,
+                    yes_ask_cents=20010,
+                    volume_24h=0,
+                    open_interest=0,
+                ),
+            }
+        )
+        fake_client.place_order = AsyncMock()
+        fake_client.get_balance_cents = AsyncMock(return_value=800_000)  # $8k, 20% below peak
+        fake_client.close = AsyncMock()
+
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch(
+                "sibyl.cli.festina_cli._make_broker_client",
+                return_value=(fake_client, "public-live"),
+            ),
+        ):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "execute",
+                    "--live",
+                    "--i-mean-it",
+                    "--capital",
+                    "500",
+                    "--additive",
+                    "--override-soak-gate",
+                    "--max-position",
+                    "1.0",
+                    "--ledger",
+                    str(tmp_path / "ledger.jsonl"),
+                ],
+                input="y\n",
+            )
+
+        assert result.exit_code == 2, result.output
+        # rich wraps the refusal across lines — normalize whitespace, assert on
+        # a single-word token ("threshold") unique to the halt message.
+        assert "threshold" in " ".join(result.output.split())
+        fake_client.place_order.assert_not_called()
+
+    def test_skip_gate_does_not_bypass_live_drawdown_halt(self, tmp_path, monkeypatch):
+        # The HARD live drawdown halt gates EVERY live run — --skip-gate (which
+        # waives the mechanical per-run gate) must NOT let a >threshold-drawdown
+        # run reach the broker.
+        from unittest.mock import AsyncMock
+
+        from sibyl.markets.base import MarketData
+
+        monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path))
+        (tmp_path / "festina_live_hwm.json").write_text(
+            '{"hwm_cents": 1000000, "nav_cents": 1000000}'
+        )
+
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = {
+            "run_id": 7,
+            "run_at": NOW,
+            "scores": self._scores_payload(AAPL=0.8),
+            "operator_override": {},
+        }
+
+        fake_client = MagicMock()
+        fake_client.get_positions = AsyncMock(return_value=[])
+        fake_client.get_batch_quotes = AsyncMock(
+            return_value={
+                "AAPL": MarketData(
+                    contract_id="AAPL",
+                    last_price_cents=20000,
+                    yes_bid_cents=19990,
+                    yes_ask_cents=20010,
+                    volume_24h=0,
+                    open_interest=0,
+                ),
+            }
+        )
+        fake_client.place_order = AsyncMock()
+        fake_client.get_balance_cents = AsyncMock(return_value=800_000)  # 20% below peak
+        fake_client.close = AsyncMock()
+
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch(
+                "sibyl.cli.festina_cli._make_broker_client",
+                return_value=(fake_client, "public-live"),
+            ),
+        ):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "execute",
+                    "--live",
+                    "--i-mean-it",
+                    "--capital",
+                    "500",
+                    "--additive",
+                    "--override-soak-gate",
+                    "--skip-gate",
+                    "--skip-gate-reason",
+                    "operator override of mechanical gate",
+                    "--max-position",
+                    "1.0",
+                    "--ledger",
+                    str(tmp_path / "ledger.jsonl"),
+                ],
+                input="y\n",
+            )
+
+        assert result.exit_code == 2, result.output
+        # The hard-halt refusal fired despite --skip-gate (normalize rich's
+        # wrapping; "threshold" is unique to the halt message).
+        assert "threshold" in " ".join(result.output.split())
+        fake_client.place_order.assert_not_called()
+
+    def test_override_drawdown_halt_allows_live_at_drawdown(self, tmp_path, monkeypatch):
+        # --override-drawdown-halt lets the operator consciously place a live
+        # order while at/above the drawdown threshold (e.g. de-risking) → the
+        # run proceeds past the halt and reaches the broker.
+        from unittest.mock import AsyncMock
+
+        from sibyl.markets.base import MarketData, OrderStatus
+
+        monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path))
+        (tmp_path / "festina_live_hwm.json").write_text(
+            '{"hwm_cents": 1000000, "nav_cents": 1000000}'
+        )
+
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = {
+            "run_id": 7,
+            "run_at": NOW,
+            "scores": self._scores_payload(AAPL=0.8),
+            "operator_override": {},
+        }
+
+        fake_client = MagicMock()
+        fake_client.get_positions = AsyncMock(return_value=[])
+        fake_client.get_batch_quotes = AsyncMock(
+            return_value={
+                "AAPL": MarketData(
+                    contract_id="AAPL",
+                    last_price_cents=20000,
+                    yes_bid_cents=19990,
+                    yes_ask_cents=20010,
+                    volume_24h=0,
+                    open_interest=0,
+                ),
+            }
+        )
+
+        async def _fake_place(order):
+            order.exchange_order_id = "OVR-1"
+            order.status = OrderStatus.PENDING
+            return order
+
+        fake_client.place_order = AsyncMock(side_effect=_fake_place)
+        # $9.999M NAV vs $10M peak is below threshold? No — keep it 20% down to
+        # prove the OVERRIDE (not a sub-threshold pass) is what admits the order.
+        fake_client.get_balance_cents = AsyncMock(return_value=800_000)
+        fake_client.get_fills = AsyncMock(return_value=[])
+        fake_client.close = AsyncMock()
+
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch(
+                "sibyl.cli.festina_cli._make_broker_client",
+                return_value=(fake_client, "public-live"),
+            ),
+        ):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "execute",
+                    "--live",
+                    "--i-mean-it",
+                    "--capital",
+                    "500",
+                    "--additive",
+                    "--override-soak-gate",
+                    "--override-drawdown-halt",
+                    "--skip-gate",
+                    "--skip-gate-reason",
+                    "de-risking at drawdown",
+                    "--max-position",
+                    "1.0",
+                    "--ledger",
+                    str(tmp_path / "ledger.jsonl"),
+                ],
+                input="y\n",
+            )
+
+        assert result.exit_code == 0, result.output
+        assert "DRAWDOWN OVERRIDE" in " ".join(result.output.split())
+        fake_client.place_order.assert_called()
+
+    def test_live_refuses_on_nonpositive_nav(self, tmp_path, monkeypatch):
+        # A live account reporting $0 total equity is anomalous — fail CLOSED
+        # rather than feed a 0 NAV through the drawdown gate as "0% drawdown".
+        from unittest.mock import AsyncMock
+
+        from sibyl.markets.base import MarketData
+
+        monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path))
+
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = {
+            "run_id": 7,
+            "run_at": NOW,
+            "scores": self._scores_payload(AAPL=0.8),
+            "operator_override": {},
+        }
+
+        fake_client = MagicMock()
+        fake_client.get_positions = AsyncMock(return_value=[])
+        fake_client.get_batch_quotes = AsyncMock(
+            return_value={
+                "AAPL": MarketData(
+                    contract_id="AAPL",
+                    last_price_cents=20000,
+                    yes_bid_cents=19990,
+                    yes_ask_cents=20010,
+                    volume_24h=0,
+                    open_interest=0,
+                ),
+            }
+        )
+        fake_client.place_order = AsyncMock()
+        fake_client.get_balance_cents = AsyncMock(return_value=0)  # anomalous
+        fake_client.close = AsyncMock()
+
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch(
+                "sibyl.cli.festina_cli._make_broker_client",
+                return_value=(fake_client, "public-live"),
+            ),
+        ):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "execute",
+                    "--live",
+                    "--i-mean-it",
+                    "--capital",
+                    "500",
+                    "--additive",
+                    "--override-soak-gate",
+                    "--max-position",
+                    "1.0",
+                    "--ledger",
+                    str(tmp_path / "ledger.jsonl"),
+                ],
+                input="y\n",
+            )
+
+        assert result.exit_code == 2, result.output
+        assert "anomalous" in " ".join(result.output.split())
+        fake_client.place_order.assert_not_called()
+
+    def test_live_run_at_peak_reaches_place_order(self, tmp_path, monkeypatch):
+        # Positive control: a clean live run (NAV == HWM → 0% drawdown, gates
+        # green) actually REACHES the broker — proves the NAV→HWM→drawdown→gate
+        # seam admits a good order, not just blocks bad ones.
+        from unittest.mock import AsyncMock
+
+        from sibyl.markets.base import MarketData, OrderStatus
+
+        monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path))
+        # HWM == NAV → 0% drawdown.
+        (tmp_path / "festina_live_hwm.json").write_text(
+            '{"hwm_cents": 1000000000, "nav_cents": 1000000000}'
+        )
+
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = {
+            "run_id": 7,
+            "run_at": NOW,
+            "scores": self._scores_payload(AAPL=0.8),
+            "operator_override": {},
+        }
+
+        fake_client = MagicMock()
+        fake_client.get_positions = AsyncMock(return_value=[])
+        fake_client.get_batch_quotes = AsyncMock(
+            return_value={
+                "AAPL": MarketData(
+                    contract_id="AAPL",
+                    last_price_cents=20000,
+                    yes_bid_cents=19990,
+                    yes_ask_cents=20010,
+                    volume_24h=0,
+                    open_interest=0,
+                ),
+            }
+        )
+
+        async def _fake_place(order):
+            order.exchange_order_id = "PEAK-1"
+            order.status = OrderStatus.PENDING
+            return order
+
+        fake_client.place_order = AsyncMock(side_effect=_fake_place)
+        fake_client.get_balance_cents = AsyncMock(return_value=1_000_000_000)  # == HWM
+        fake_client.get_fills = AsyncMock(return_value=[])
+        fake_client.close = AsyncMock()
+
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch(
+                "sibyl.cli.festina_cli._make_broker_client",
+                return_value=(fake_client, "public-live"),
+            ),
+        ):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "execute",
+                    "--live",
+                    "--i-mean-it",
+                    "--capital",
+                    "500",
+                    "--additive",
+                    "--override-soak-gate",
+                    "--max-position",
+                    "1.0",
+                    "--ledger",
+                    str(tmp_path / "ledger.jsonl"),
+                ],
+                input="y\n",
+            )
+
+        assert result.exit_code == 0, result.output
+        fake_client.place_order.assert_called()
+
+    def test_paper_run_does_not_write_live_hwm(self, tmp_path, monkeypatch):
+        # On the paper path the live-equity HWM file must never be created —
+        # the paper book's balance must not pollute the live drawdown gate.
+        from unittest.mock import AsyncMock
+
+        from sibyl.markets.base import MarketData
+
+        monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path))
+
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = {
+            "run_id": 7,
+            "run_at": NOW,
+            "scores": self._scores_payload(AAPL=0.8),
+            "operator_override": {},
+        }
+
+        fake_client = MagicMock()
+        fake_client.get_positions = AsyncMock(return_value=[])
+        fake_client.get_batch_quotes = AsyncMock(
+            return_value={
+                "AAPL": MarketData(
+                    contract_id="AAPL",
+                    last_price_cents=20000,
+                    yes_bid_cents=19990,
+                    yes_ask_cents=20010,
+                    volume_24h=0,
+                    open_interest=0,
+                ),
+            }
+        )
+        fake_client.place_order = AsyncMock()
+        fake_client.get_balance_cents = AsyncMock(
+            return_value=10_000_000_00
+        )  # ample, clears cash floor
+        fake_client.close = AsyncMock()
+
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch(
+                "sibyl.cli.festina_cli._make_broker_client",
+                return_value=(fake_client, "test-broker"),
+            ),
+        ):
+            result = runner.invoke(
+                festina_app,
+                ["execute", "--paper", "--dry-run", "--max-position", "1.0"],
+            )
+
+        assert result.exit_code == 0, result.output
+        assert not (tmp_path / "festina_live_hwm.json").exists()
+
     def test_failed_order_not_recorded_so_retry_can_succeed(self, tmp_path):
         """Per code review: previously, recording failures to the ledger
         permanently skipped them on retry. Fix: NOT recording failures —
@@ -1479,14 +1967,17 @@ class TestBrokerSafetyGates:
         assert "REFUSING LIVE EXECUTION" in result.output
         assert "--i-mean-it" in result.output
 
-    def test_live_dry_run_does_not_require_i_mean_it(self):
+    def test_live_dry_run_does_not_require_i_mean_it(self, tmp_path, monkeypatch):
         # --dry-run is safe — no orders fire — so --i-mean-it gate is
         # bypassed for --live --dry-run. Lets the operator preview a
-        # live plan without authorizing live execution.
+        # live plan without authorizing live execution. The live drawdown gate
+        # reads the HWM here, so isolate SIBYL_DATA_DIR and assert the dry run
+        # writes NOTHING (a preview must be side-effect-free).
         from unittest.mock import AsyncMock
 
         from sibyl.markets.base import MarketData
 
+        monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path))
         runner = CliRunner()
         fake_repo = MagicMock()
         fake_repo.get_latest.return_value = {
@@ -1536,6 +2027,8 @@ class TestBrokerSafetyGates:
         assert result.exit_code == 0, result.output
         # Broker label propagates to the output.
         assert "public-live" in result.output
+        # Regression: a --live --dry-run must NOT persist the HWM (side-effect-free).
+        assert not (tmp_path / "festina_live_hwm.json").exists()
 
     def test_paper_uses_alpaca_paper_label(self):
         # The default --paper path should bind to the alpaca-paper broker.
