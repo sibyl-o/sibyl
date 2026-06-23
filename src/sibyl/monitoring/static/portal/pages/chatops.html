@@ -35,11 +35,25 @@
     </div>
   </div>
 
-  <!-- Row 2: Recent verdicts -->
+  <!-- Row 2: Recent verdicts — actionable (HALT/GATE/TRADE/PROMOTE/DEPRECATE)
+       split from informational ALERTs so expiring ALERTs don't bury an
+       unactioned HALT/GATE in one all-expired table. -->
   <div class="span-12">
     <div class="widget" data-widget-id="chatops-recent">
-      <div class="widget-header"><span class="title">Recent Verdicts (24h)</span></div>
+      <div class="widget-header">
+        <span class="title">Recent Verdicts (24h)</span>
+        <span class="muted" id="chatops-recent-meta"></span>
+      </div>
       <div class="widget-body" id="chatops-recent-mount"></div>
+    </div>
+  </div>
+  <div class="span-12">
+    <div class="widget" data-widget-id="chatops-recent-alerts">
+      <div class="widget-header">
+        <span class="title">Recent Alerts (informational)</span>
+        <span class="muted">action-optional · ALERT kind</span>
+      </div>
+      <div class="widget-body" id="chatops-recent-alerts-mount"></div>
     </div>
   </div>
 
@@ -109,6 +123,14 @@
     pollTimer: null,
     wsHandlerRegistered: false,
   };
+
+  // Actionable verdict kinds: HALT/GATE/TRADE/PROMOTE/DEPRECATE require (or
+  // recorded) an operator/auto decision. ALERT is informational — action is
+  // optional, so expiring ALERTs must NOT inflate the "all expired" impression
+  // or bury an unactioned HALT/GATE. Shared by renderStats (24h-by-kind table)
+  // and renderRecent (actionable-vs-informational feed split).
+  const ACTIONABLE_KINDS = ["HALT", "GATE", "TRADE", "PROMOTE", "DEPRECATE"];
+  const isActionableKind = k => ACTIONABLE_KINDS.includes(k);
 
   // ── Helpers ────────────────────────────────────────────────────────
 
@@ -245,7 +267,10 @@
       W.StatCard.render(strip.querySelector("[data-stat=chatops-auto-rate]"), {
         title: "AUTO-RESOLVED",
         value: autoPct === "—" ? "—" : `${autoPct}%`,
-        delta: `${consumed}/${resolved.length} of 24h`,
+        // 500 is the recent FETCH LIMIT, not a 24h window (unlike HALTS, which
+        // applies a real _within24h filter). Label it truthfully so operators
+        // don't read this as a 24h auto-resolution rate.
+        delta: `${consumed}/${resolved.length} · last 500 resolved`,
         valueClass: "info",
       });
       W.StatCard.render(strip.querySelector("[data-stat=chatops-halts]"), {
@@ -324,6 +349,7 @@
 
   function renderRecent(data) {
     const root = document.getElementById("chatops-recent-mount");
+    const alertsRoot = document.getElementById("chatops-recent-alerts-mount");
     if (!root) return;
     {
       const isAuto = a => {
@@ -335,7 +361,7 @@
         if (typeof a.resolved_by === "string" && a.resolved_by.startsWith("auto:")) return true;
         return false;
       };
-      const rows = (data.actions || []).slice(0, 50).map(a => ({
+      const allRows = (data.actions || []).slice(0, 50).map(a => ({
         ...a,
         age: ageString(a.resolved_at || a.requested_at),
         verdict: a.status,
@@ -343,27 +369,58 @@
         auto: isAuto(a),
         summary: payloadSummary(a.payload),
       }));
+      // Partition: actionable (HALT/GATE/TRADE/PROMOTE/DEPRECATE) vs
+      // informational ALERTs (anything not actionable). Action-optional ALERTs
+      // expiring should not inflate an "everything expired" read or bury an
+      // unactioned HALT/GATE — keep them in their own sub-section.
+      const actionableRows = allRows.filter(r => isActionableKind(r.kind));
+      const alertRows = allRows.filter(r => !isActionableKind(r.kind));
+      const actionableExpired = actionableRows.filter(r => r.status === "expired").length;
+
+      const recentColumns = [
+        { key: "kind", label: "Kind",
+          render: r => r.auto
+            ? `${App.escapeHtml(r.kind)} <span class="badge" style="background:#3a5a40;color:#fff" title="auto-executed (ADR-005): post-hoc audit, not a pending approval">AUTO</span>`
+            : App.escapeHtml(r.kind) },
+        { key: "action_id", label: "ID", num: true },
+        { key: "verdict", label: "Status",
+          render: r => `<span class="badge ${r.status}">${App.escapeHtml(r.status)}</span>` },
+        { key: "age", label: "Age" },
+        { key: "actor", label: "Resolved by",
+          render: r => App.escapeHtml(r.actor) },
+        { key: "summary", label: "Payload",
+          render: r => r.summary },
+      ];
+
       W.DenseTable.render(root, {
         pageSize: 25,
-        search: rows.length > 10,
-        columns: [
-          { key: "kind", label: "Kind",
-            render: r => r.auto
-              ? `${App.escapeHtml(r.kind)} <span class="badge" style="background:#3a5a40;color:#fff" title="auto-executed (ADR-005): post-hoc audit, not a pending approval">AUTO</span>`
-              : App.escapeHtml(r.kind) },
-          { key: "action_id", label: "ID", num: true },
-          { key: "verdict", label: "Status",
-            render: r => `<span class="badge ${r.status}">${App.escapeHtml(r.status)}</span>` },
-          { key: "age", label: "Age" },
-          { key: "actor", label: "Resolved by",
-            render: r => App.escapeHtml(r.actor) },
-          { key: "summary", label: "Payload",
-            render: r => r.summary },
-        ],
-        rows,
+        search: actionableRows.length > 10,
+        columns: recentColumns,
+        rows: actionableRows,
       });
+
+      if (alertsRoot) {
+        if (alertRows.length === 0) {
+          App.renderEmpty(alertsRoot, "No informational alerts in the recent window.");
+        } else {
+          W.DenseTable.render(alertsRoot, {
+            pageSize: 25,
+            search: alertRows.length > 10,
+            columns: recentColumns,
+            rows: alertRows,
+          });
+        }
+      }
+
+      // Title badge stays the all-rows count (pending/recent header semantics);
+      // the meta line surfaces the actionable split + expired counter.
       const counter = document.getElementById("chatops-recent-count");
-      if (counter) counter.textContent = String(rows.length);
+      if (counter) counter.textContent = String(allRows.length);
+      const meta = document.getElementById("chatops-recent-meta");
+      if (meta) {
+        meta.textContent = `${actionableRows.length} actionable · ${alertRows.length} alerts`
+          + (actionableExpired > 0 ? ` · ${actionableExpired} actionable expired` : "");
+      }
     }
   }
 
@@ -398,7 +455,7 @@
           const key = `${a.kind}:${a.status}`;
           counts[key] = (counts[key] || 0) + 1;
         });
-      const kinds = ["HALT", "GATE", "TRADE", "PROMOTE", "DEPRECATE"];
+      const kinds = ACTIONABLE_KINDS;
       const statuses = ["pending", "confirmed", "denied", "expired", "consumed"];
       let html = `<table class="dense"><thead><tr><th>Kind</th>`;
       statuses.forEach(s => { html += `<th class="num">${s}</th>`; });
