@@ -258,8 +258,12 @@
     const root = document.getElementById("chatops-pending-mount");
     if (!root) return;
     try {
-      const data = await App.fetchJSON("/api/portal/chatops/actions?status=pending&limit=100");
-      const rows = (data.actions || []).map(a => ({
+      // chatops-xhr-dupe-fanout: fetch each stream at the MAX limit any consumer
+      // needs (pending=200, set by loadStrip) so the shared URL coalesces with
+      // loadStrip's identical request via the App.fetchJSON cache, then slice
+      // client-side to this panel's display count (was a 2nd limit=100 XHR).
+      const data = await App.fetchJSON("/api/portal/chatops/actions?status=pending&limit=200");
+      const rows = (data.actions || []).slice(0, 100).map(a => ({
         ...a,
         age: ageString(a.requested_at),
         ttl: ageString(a.expires_at),
@@ -294,7 +298,8 @@
     const root = document.getElementById("chatops-recent-mount");
     if (!root) return;
     try {
-      const data = await App.fetchJSON("/api/portal/chatops/actions?status=recent&limit=50");
+      // recent stream at max limit 500 (loadStrip) → coalesces; slice to 50.
+      const data = await App.fetchJSON("/api/portal/chatops/actions?status=recent&limit=500");
       const isAuto = a => {
         // ADR-005 §"PROMOTE auto-execution asymmetry": auto:tournament
         // and supervisor-deploy rows are post-hoc audit, NOT pending
@@ -304,7 +309,7 @@
         if (typeof a.resolved_by === "string" && a.resolved_by.startsWith("auto:")) return true;
         return false;
       };
-      const rows = (data.actions || []).map(a => ({
+      const rows = (data.actions || []).slice(0, 50).map(a => ({
         ...a,
         age: ageString(a.resolved_at || a.requested_at),
         verdict: a.status,
@@ -342,12 +347,15 @@
     const root = document.getElementById("chatops-stats-mount");
     if (!root) return;
     try {
-      const data = await App.fetchJSON("/api/portal/chatops/actions?status=recent&limit=200");
+      // recent stream at max limit 500 (coalesces with loadStrip/loadRecent);
+      // slice to the original 200-row window before the 24h filter (behavior-preserving).
+      const data = await App.fetchJSON("/api/portal/chatops/actions?status=recent&limit=500");
       const counts = {};
       // "LAST 24H BY KIND" must actually be 24h — the recent list has no time
       // filter, so an unfiltered count reported all-time rows under a 24h label.
       const since24h = Date.now() - 24 * 3600 * 1000;
       (data.actions || [])
+        .slice(0, 200)
         .filter(a => {
           const t = Date.parse(a.requested_at || a.created_at || "");
           return !isNaN(t) && t >= since24h;
@@ -380,18 +388,19 @@
     const root = document.getElementById("chatops-intake-mount");
     if (!root) return;
     try {
+      // intake at max limit 200 (loadStrip) → coalesces; slice each to this panel's 20.
       const [voice, photo] = await Promise.all([
-        App.fetchJSON("/api/portal/chatops/intake/voice?days=7&limit=20"),
-        App.fetchJSON("/api/portal/chatops/intake/photo?days=7&limit=20"),
+        App.fetchJSON("/api/portal/chatops/intake/voice?days=7&limit=200"),
+        App.fetchJSON("/api/portal/chatops/intake/photo?days=7&limit=200"),
       ]);
       const rows = [
-        ...(voice.items || []).map(i => ({
+        ...(voice.items || []).slice(0, 20).map(i => ({
           source: "voice",
           ts: i._ts || i.fetched_at || "",
           summary: App.escapeHtml((i.transcript || i.kind || i._filename || "").slice(0, 120)),
           ticket: i.ticket_id ? `#${i.ticket_id}` : "",
         })),
-        ...(photo.items || []).map(i => ({
+        ...(photo.items || []).slice(0, 20).map(i => ({
           source: "photo",
           ts: i._ts || i.fetched_at || "",
           summary: App.escapeHtml(((i.key_claims && i.key_claims.join("; ")) || i.ocr_text || i._filename || "").slice(0, 120)),
@@ -532,8 +541,9 @@
       // weekly synthesizer) — the flywheel writes lessons, NOT audit-trail
       // OPERATOR_OVERRIDE rows (of which there are 0), so this panel was
       // permanently empty while the flywheel was busy. 2026-06-03 fix.
-      const data = await App.fetchJSON("/api/portal/lessons?days=7&limit=200");
-      const events = (data.lessons || []).filter(l => {
+      // lessons at max limit 500 (loadLessons) → coalesces; slice to the original 200.
+      const data = await App.fetchJSON("/api/portal/lessons?days=7&limit=500");
+      const events = (data.lessons || []).slice(0, 200).filter(l => {
         const src = l.source || "";
         return typeof src === "string" && src.startsWith("auto");
       });
