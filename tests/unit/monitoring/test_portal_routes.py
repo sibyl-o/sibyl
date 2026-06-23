@@ -2315,8 +2315,6 @@ class TestPRsMergeableGate:
     """
 
     def _make_fake_exec(self, prs_json: bytes):
-        import asyncio
-
         async def fake_exec(*args, **kwargs):  # noqa: ARG001
             class _Fake:
                 returncode = 0
