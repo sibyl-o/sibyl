@@ -1153,6 +1153,110 @@ def _festina_details_pg_queries(latest_run_id: Any) -> dict[str, Any]:
     return partial
 
 
+def _read_festina_shadow_pnl(
+    horizon: int = 90,
+    benchmark: str = "SPY",
+    limit: int = 180,
+) -> dict[str, Any]:
+    """Synchronous body for ``/api/portal/festina/shadow-pnl``.
+
+    Extracted (behavior-preserving) so the ``/api/portal/festina``
+    composite can call the same code path as the standalone route. Output
+    is byte-identical to the original handler; the route is now a one-line
+    ``return _read_festina_shadow_pnl(...)``. Synchronous PG I/O — callers
+    on the event loop must offload via ``asyncio.to_thread``.
+    """
+    try:
+        from sibyl.db import get_db
+
+        db = get_db()
+        with db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT run_id, ticker, entry_date,
+                       hypothetical_pnl_cents, excess_return_pct,
+                       net_pnl_cents, turnover_cost_cents
+                FROM festina_shadow_pnl
+                WHERE horizon_days = %s
+                  AND matured = TRUE
+                  AND cohort = 'festina_composite'
+                  AND hypothetical_pnl_cents IS NOT NULL
+                ORDER BY entry_date DESC
+                LIMIT %s
+                """,
+                (horizon, limit),
+            )
+            rows = cur.fetchall()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("festina shadow_pnl read failed: %s", exc)
+        return {
+            "horizon_days": horizon,
+            "benchmark": benchmark,
+            "series": [],
+            "net_series": [],
+            "cumulative_excess_cents": 0,
+            "cumulative_net_cents": 0,
+            "cost_drag_pct": 0.0,
+            "profitable": None,
+            "error": _safe_error(exc),
+        }
+
+    # Re-sort ASC (oldest→newest) and accumulate for chart consumption.
+    rows = list(reversed(rows))
+    series = []
+    running = 0
+    # Net-of-cost (Lever 1): a parallel cumulative over only the rows that
+    # carry a net P&L (net_pnl_cents IS NOT NULL — populated for cohorts
+    # matured after migration 038). Older rows have NULL net and so don't
+    # contribute to net_series, but they still contribute gross to `series`
+    # above (unchanged for back-compat).
+    net_series = []
+    running_net = 0
+    gross_for_net = 0
+    cost_for_net = 0
+    for r in rows:
+        pnl = int(r[3] or 0)
+        running += pnl
+        series.append(
+            {
+                "run_id": int(r[0]),
+                "ticker": str(r[1]),
+                "entry_date": (r[2].isoformat() if hasattr(r[2], "isoformat") else str(r[2])),
+                "pnl_cents": pnl,
+                "cumulative_pnl_cents": running,
+                "excess_return_pct": (float(r[4]) if r[4] is not None else None),
+            }
+        )
+        if r[5] is not None:
+            net_pnl = int(r[5])
+            running_net += net_pnl
+            gross_for_net += pnl
+            cost_for_net += int(r[6] or 0)
+            net_series.append(
+                {
+                    "run_id": int(r[0]),
+                    "ticker": str(r[1]),
+                    "entry_date": (r[2].isoformat() if hasattr(r[2], "isoformat") else str(r[2])),
+                    "net_pnl_cents": net_pnl,
+                    "turnover_cost_cents": int(r[6] or 0),
+                    "cumulative_net_cents": running_net,
+                }
+            )
+    cumulative = running
+    cost_drag_pct = (cost_for_net / abs(gross_for_net) * 100.0) if gross_for_net else 0.0
+    return {
+        "horizon_days": horizon,
+        "benchmark": benchmark,
+        "series": series,
+        "net_series": net_series,
+        "cumulative_excess_cents": cumulative,
+        "cumulative_net_cents": running_net,
+        "cost_drag_pct": cost_drag_pct,
+        "profitable": (cumulative > 0) if series else None,
+        "n_rows": len(series),
+    }
+
+
 # ---------------------------------------------------------------------------
 # CI/CD page data — feeds the operator-facing /cicd panel without depending
 # on Grafana being configured. Audit follow-up after Phase L.10 visual
@@ -6438,98 +6542,12 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         gmk (env pins ``DB_HOST=127.0.0.1``), so every call errored and the UI
         rendered a benign "$0.00 / no matured trades" instead of the failure.
         2026-06-03 fix.
+
+        Body factored to the module-level ``_read_festina_shadow_pnl`` so the
+        ``/api/portal/festina`` composite shares the same code path. Output is
+        unchanged.
         """
-        try:
-            from sibyl.db import get_db
-
-            db = get_db()
-            with db.get_connection() as conn, conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT run_id, ticker, entry_date,
-                           hypothetical_pnl_cents, excess_return_pct,
-                           net_pnl_cents, turnover_cost_cents
-                    FROM festina_shadow_pnl
-                    WHERE horizon_days = %s
-                      AND matured = TRUE
-                      AND cohort = 'festina_composite'
-                      AND hypothetical_pnl_cents IS NOT NULL
-                    ORDER BY entry_date DESC
-                    LIMIT %s
-                    """,
-                    (horizon, limit),
-                )
-                rows = cur.fetchall()
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("festina shadow_pnl read failed: %s", exc)
-            return {
-                "horizon_days": horizon,
-                "benchmark": benchmark,
-                "series": [],
-                "net_series": [],
-                "cumulative_excess_cents": 0,
-                "cumulative_net_cents": 0,
-                "cost_drag_pct": 0.0,
-                "profitable": None,
-                "error": _safe_error(exc),
-            }
-
-        # Re-sort ASC (oldest→newest) and accumulate for chart consumption.
-        rows = list(reversed(rows))
-        series = []
-        running = 0
-        # Net-of-cost (Lever 1): a parallel cumulative over only the rows that
-        # carry a net P&L (net_pnl_cents IS NOT NULL — populated for cohorts
-        # matured after migration 038). Older rows have NULL net and so don't
-        # contribute to net_series, but they still contribute gross to `series`
-        # above (unchanged for back-compat).
-        net_series = []
-        running_net = 0
-        gross_for_net = 0
-        cost_for_net = 0
-        for r in rows:
-            pnl = int(r[3] or 0)
-            running += pnl
-            series.append(
-                {
-                    "run_id": int(r[0]),
-                    "ticker": str(r[1]),
-                    "entry_date": (r[2].isoformat() if hasattr(r[2], "isoformat") else str(r[2])),
-                    "pnl_cents": pnl,
-                    "cumulative_pnl_cents": running,
-                    "excess_return_pct": (float(r[4]) if r[4] is not None else None),
-                }
-            )
-            if r[5] is not None:
-                net_pnl = int(r[5])
-                running_net += net_pnl
-                gross_for_net += pnl
-                cost_for_net += int(r[6] or 0)
-                net_series.append(
-                    {
-                        "run_id": int(r[0]),
-                        "ticker": str(r[1]),
-                        "entry_date": (
-                            r[2].isoformat() if hasattr(r[2], "isoformat") else str(r[2])
-                        ),
-                        "net_pnl_cents": net_pnl,
-                        "turnover_cost_cents": int(r[6] or 0),
-                        "cumulative_net_cents": running_net,
-                    }
-                )
-        cumulative = running
-        cost_drag_pct = (cost_for_net / abs(gross_for_net) * 100.0) if gross_for_net else 0.0
-        return {
-            "horizon_days": horizon,
-            "benchmark": benchmark,
-            "series": series,
-            "net_series": net_series,
-            "cumulative_excess_cents": cumulative,
-            "cumulative_net_cents": running_net,
-            "cost_drag_pct": cost_drag_pct,
-            "profitable": (cumulative > 0) if series else None,
-            "n_rows": len(series),
-        }
+        return await asyncio.to_thread(_read_festina_shadow_pnl, horizon, benchmark, limit)
 
     # -- Hover-card popover data --------------------------------------------
 
@@ -7949,6 +7967,166 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         except Exception as exc:  # noqa: BLE001
             logger.warning("live: units_failed read failed: %s", exc)
             result["units_failed"] = {"units": [], "count": 0, "error": _safe_error(exc)}
+
+        return result
+
+    # -- /festina composite boot (A2) ---------------------------------------
+    #
+    # Single composer that folds the Festina-page reads the client used to
+    # fan out into one round-trip. Mirrors /api/portal/tomorrow: every
+    # sub-section is best-effort — a failure in any one degrades that
+    # section to an ``error`` string while the rest of the payload stands.
+    # The page at ``static/portal/pages/festina.html`` boots from this and
+    # falls back to the individual endpoints per-section on error.
+
+    @router.get("/api/portal/festina")
+    async def api_portal_festina(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Composer that aggregates the Festina-page boot surface.
+
+        Sections (payload keys):
+          * ``details`` — comprehensive Festina state (latest run, verdict
+            distribution, top holds/exits, source/composite stats,
+            conviction histogram, configured weights, next-cadence
+            countdown) — same shape as ``/api/portal/festina/details``.
+          * ``shadow_pnl`` — matured composite-cohort cumulative P&L
+            (``/api/portal/festina/shadow-pnl``, default params).
+          * ``worklist`` — display-only equity order plan diffed against
+            live holdings (``/api/portal/festina/worklist``, default
+            params).
+
+        Every sub-section that fails sets an ``error`` key inside its own
+        dict and is logged; the response never 500s.
+        """
+        from datetime import UTC, datetime, timedelta
+
+        result: dict[str, Any] = {
+            "generated_at": datetime.now(UTC).isoformat(),
+            "details": None,
+            "shadow_pnl": None,
+            "worklist": None,
+        }
+
+        # 1. Details — same code path as /api/portal/festina/details:
+        #    reader.read_festina() resolves latest_run_id, then the PG
+        #    helper is offloaded to a thread, then weights + cadence.
+        try:
+            details: dict[str, Any] = {
+                "latest": None,
+                "staleness": None,
+                "verdict_distribution": {},
+                "top_holds": [],
+                "top_exits": [],
+                "source_stats": [],
+                "composite_trend": [],
+                "configured_weights": [],
+                "next_cadence_utc": None,
+                "next_cadence_in_seconds": None,
+                "conviction_distribution": [],
+                "min_conviction": None,
+            }
+            try:
+                base = reader.read_festina()
+                details["latest"] = base.get("latest")
+                details["staleness"] = base.get("staleness")
+                details["override_rate_30d"] = base.get("override_rate_30d")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("festina-composite: reader.read_festina failed: %s", exc)
+
+            latest_run_id = (details.get("latest") or {}).get("run_id")
+            pg_partial = await asyncio.to_thread(_festina_details_pg_queries, latest_run_id)
+            details.update(pg_partial)
+
+            weights_payload = await _read_festina_weights_cached(project_root)
+            if weights_payload is not None:
+                details["configured_weights"] = weights_payload.get("weights", [])
+                for k in ("min_sources", "halflife_days", "missing_source_policy"):
+                    if weights_payload.get(k) is not None:
+                        details[k] = weights_payload[k]
+
+            _mc_from_weights = (
+                weights_payload.get("min_conviction") if weights_payload is not None else None
+            )
+            if _mc_from_weights is not None:
+                details["min_conviction"] = _mc_from_weights
+                details["min_conviction_source"] = "allocator_config_from_weights_cmd"
+            else:
+                try:
+                    from sibyl.trading.festina.allocator import AllocatorConfig as _AllocCfg
+
+                    details["min_conviction"] = _AllocCfg().min_conviction
+                except Exception:  # noqa: BLE001
+                    details["min_conviction"] = 0.3  # documented default
+                details["min_conviction_source"] = "allocator_default"
+
+            now_utc = datetime.now(UTC)
+            days_ahead = (1 - now_utc.weekday()) % 7  # 1 = Tuesday
+            next_run = (now_utc + timedelta(days=days_ahead)).replace(
+                hour=13, minute=0, second=0, microsecond=0
+            )
+            if days_ahead == 0 and next_run <= now_utc:
+                next_run = next_run + timedelta(days=7)
+            details["next_cadence_utc"] = next_run.isoformat()
+            details["next_cadence_in_seconds"] = int((next_run - now_utc).total_seconds())
+            result["details"] = details
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("festina-composite: details read failed: %s", exc)
+            result["details"] = {
+                "latest": None,
+                "staleness": None,
+                "verdict_distribution": {},
+                "top_holds": [],
+                "top_exits": [],
+                "source_stats": [],
+                "composite_trend": [],
+                "configured_weights": [],
+                "next_cadence_utc": None,
+                "next_cadence_in_seconds": None,
+                "conviction_distribution": [],
+                "min_conviction": None,
+                "error": _safe_error(exc),
+            }
+
+        # 2. Shadow P&L — factored helper, same body as the standalone
+        #    /api/portal/festina/shadow-pnl route (default params).
+        try:
+            result["shadow_pnl"] = await asyncio.to_thread(_read_festina_shadow_pnl, 90, "SPY", 180)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("festina-composite: shadow_pnl read failed: %s", exc)
+            result["shadow_pnl"] = {
+                "horizon_days": 90,
+                "benchmark": "SPY",
+                "series": [],
+                "net_series": [],
+                "cumulative_excess_cents": 0,
+                "cumulative_net_cents": 0,
+                "cost_drag_pct": 0.0,
+                "profitable": None,
+                "error": _safe_error(exc),
+            }
+
+        # 3. Worklist — same WorklistReader the standalone
+        #    /api/portal/festina/worklist route delegates to (default params).
+        try:
+            from sibyl.monitoring.recommendations_panel import WorklistReader
+
+            def _assemble_worklist() -> dict[str, Any]:
+                return (
+                    WorklistReader(project_root)
+                    .assemble(capital_dollars=5000.0, discount_pct=2.0)
+                    .to_dict()
+                )
+
+            result["worklist"] = await asyncio.to_thread(_assemble_worklist)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("festina-composite: worklist read failed: %s", exc)
+            result["worklist"] = {
+                "header": {},
+                "rows": [],
+                "errors": {"fatal": _safe_error(exc)},
+                "generated_at": "",
+            }
 
         return result
 
