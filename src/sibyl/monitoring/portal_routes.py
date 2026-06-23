@@ -3043,6 +3043,335 @@ def _safe_error(exc: BaseException, *, path: str | None = None) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Factored route bodies (shared by their /api route + the /api/portal/live
+# composite). Each is behavior-preserving — the original route is now a
+# one-line caller, and the composite calls the SAME helper.
+# ---------------------------------------------------------------------------
+
+
+def _read_portfolio_nav(reader: Any, *, window_h: int = 168, curve: bool = True) -> dict[str, Any]:
+    """Assemble the /api/portal/portfolio/nav payload — whole-book NAV folding
+    paper equity + live cash + marked live value, with an optional equity curve.
+
+    Extracted verbatim from the ``/api/portal/portfolio/nav`` route closure so
+    the ``/api/portal/live`` composite can reuse the identical read.
+    """
+    _nav_key = (curve, window_h)
+    _cached_nav = _NAV_CACHE.get(_nav_key)
+    if _cached_nav is not None:
+        return _cached_nav
+
+    from sibyl.positions import nav as navmod
+
+    try:
+        states = reader.read_paper_states()
+    except Exception as exc:  # noqa: BLE001 — degrade to live-only NAV
+        logger.warning("portfolio/nav: read_paper_states failed: %s", exc)
+        states = []
+
+    snap = navmod.compute_snapshot(states)
+    out = snap.to_dict()
+
+    day_open = navmod.day_open_nav_cents()
+    if day_open is not None:
+        out["day_pnl_cents"] = snap.total_nav_cents - day_open
+        out["day_pnl_source"] = "total"
+    else:
+        out["day_pnl_cents"] = snap.paper_day_pnl_cents
+        out["day_pnl_source"] = "paper"
+
+    if curve:
+        persisted = navmod.history(window_h=window_h)
+        if len(persisted) >= 2:
+            out["curve"] = persisted
+            out["curve_source"] = "history"
+        else:
+            live_offset = snap.live_cash_cents + snap.live_value_cents
+            out["curve"] = navmod.reconstruct_curve(
+                states, live_offset_cents=live_offset, window_h=window_h
+            )
+            out["curve_source"] = "reconstructed"
+
+    _NAV_CACHE.set(_nav_key, out)
+    return out
+
+
+def _read_risk_gates(project_root: Path) -> dict[str, Any]:
+    """Assemble the /api/portal/risk-gates payload — risk layers + currently-
+    tripped flag + last-trip timestamps, sourced from RISK_CHECK audit events
+    with KillSwitch history from PG.
+
+    Extracted verbatim from the ``/api/portal/risk-gates`` route closure so the
+    ``/api/portal/live`` composite can reuse the identical computation.
+    """
+    from sibyl.risk.position_limits import POSITION_LIMIT_SUBCHECK_LAYERS
+
+    # Panel layers shown on the Live-page strip. There is NO standalone
+    # "CorrelationGate" risk layer — ``correlation`` is a PositionLimits
+    # sub-check and now rolls up there, so the phantom strip is dropped
+    # (re-audit 2026-06-10). VPINGate / MarginGate were firing invisibly
+    # until the 2026-06-09 alias fix surfaced them.
+    layers = [
+        "PredictionQualityGate",
+        "KillSwitch",
+        "PositionLimits",
+        "LiquidityGate",
+        "FeatureHealth",
+        "CVaRGate",
+        "DriftGate",
+        "VPINGate",
+        "MarginGate",
+    ]
+    # Layers with NO RISK_CHECK emit path today: DriftGate only SCALES (its
+    # outcome is folded into the all_passed row, never its own layer) and
+    # PredictionQualityGate blocks in directional.py via ``return None``
+    # without an audit write. An ``all_passed`` row therefore must NOT clear
+    # them to OK — that's the "permanently green" bug (re-audit 2026-06-10).
+    # They stay ``no-data`` until something actually emits a decisive row.
+    unsourced = {"DriftGate", "PredictionQualityGate"}
+    # Raw RISK_CHECK ``layer`` value -> panel key. ``kill_switch`` (the
+    # RiskManager snake_case) AND ``KillSwitch`` (the AuditTrail companion)
+    # both roll up to KillSwitch; every PositionLimits sub-check rolls up to
+    # PositionLimits; tail-risk tiers roll up to CVaRGate.
+    alias = {
+        "kill_switch": "KillSwitch",
+        "KillSwitch": "KillSwitch",
+        "liquidity": "LiquidityGate",
+        "feature_health": "FeatureHealth",
+        "cvar_gate": "CVaRGate",
+        # Tail-risk tiers are CVaR/tail-risk gate outputs (re-audit
+        # 2026-06-10) — without this an extreme-tail-risk block was invisible.
+        "extreme_tail_risk": "CVaRGate",
+        "elevated_tail_risk": "CVaRGate",
+        "drift_gate": "DriftGate",
+        "prediction_quality": "PredictionQualityGate",
+        "vpin": "VPINGate",
+        "margin_gate": "MarginGate",
+    }
+    # Roll every PositionLimits sub-check up to the PositionLimits strip —
+    # only position_size used to map, so total_exposure / correlation /
+    # sector_concentration / cash_reserve / … breaches were dropped.
+    for _sub in POSITION_LIMIT_SUBCHECK_LAYERS:
+        alias[_sub] = "PositionLimits"
+    last_trip: dict[str, str] = {}
+    last_count: dict[str, int] = {n: 0 for n in layers}
+    currently_tripped: dict[str, bool] = dict.fromkeys(layers, False)
+    decided: set[str] = set()
+    try:
+        tail = read_audit_trail(
+            project_root,
+            event_type="RISK_CHECK",
+            limit=2000,
+        )
+        # Newest-first walk. The first decisive event we see for a panel
+        # layer fixes its current state; an ``all_passed`` row clears
+        # every not-yet-decided SOURCED layer (each gate passed at that
+        # instant). The same loop tallies historical rejections per layer —
+        # within the audit window only, so the PG override below replaces
+        # the KillSwitch count with the persistent one.
+        for evt in tail:
+            raw = str(evt.get("layer") or "")
+            approved = bool(evt.get("approved"))
+            if raw == "all_passed":
+                for name in layers:
+                    if name not in decided and name not in unsourced:
+                        decided.add(name)
+                        currently_tripped[name] = False
+                continue
+            panel = alias.get(raw)
+            if panel is None:
+                continue
+            if panel not in decided:
+                decided.add(panel)
+                currently_tripped[panel] = not approved
+            if not approved:
+                last_count[panel] += 1
+                ts = evt.get("timestamp") or ""
+                if ts and (panel not in last_trip or ts > last_trip[panel]):
+                    last_trip[panel] = ts
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("risk-gates audit read failed: %s", exc)
+
+    # KillSwitch history from the persistent store. Falls back to the
+    # (short-window) audit-file tally when PG is unavailable. The PG count
+    # is authoritative history, so it also marks KillSwitch as decided (we
+    # have data for it) — otherwise an empty audit window would render it
+    # no-data despite a known trip history.
+    ks_count, ks_last = _kill_switch_history_from_pg()
+    if ks_count is not None:
+        last_count["KillSwitch"] = ks_count
+        decided.add("KillSwitch")
+        if ks_last:
+            last_trip["KillSwitch"] = ks_last
+
+    def _layer_status(name: str) -> str:
+        """ok | tripped | no-data — no-data when nothing has ever reported
+        the layer (unsourced gate, or empty audit window)."""
+        if currently_tripped.get(name):
+            return "tripped"
+        return "ok" if name in decided else "no-data"
+
+    return {
+        "layers": [
+            {
+                "name": layer,
+                "status": _layer_status(layer),
+                "currently_tripped": currently_tripped.get(layer, False),
+                "last_trip_ts": last_trip.get(layer),
+                "trips_recent": last_count.get(layer, 0),
+            }
+            for layer in layers
+        ],
+    }
+
+
+def _read_recommendations(status: str | None = None, limit: int = 50) -> dict[str, Any]:
+    """Assemble the /api/portal/recommendations payload — the rec queue as
+    JSON for the Live page table.
+
+    Extracted verbatim from the ``/api/portal/recommendations`` route closure
+    so the ``/api/portal/live`` composite can reuse the identical read.
+    """
+    try:
+        from sibyl.monitoring.recommendations import RecommendationQueue
+
+        q = RecommendationQueue()
+        recs = list(q.current_state().values())
+        if status:
+            recs = [r for r in recs if r.status == status]
+        recs.sort(key=lambda r: r.created_at, reverse=True)
+        recs = recs[:limit]
+        return {
+            "count": len(recs),
+            "recommendations": [
+                {
+                    "request_id": r.request_id,
+                    "strategy": r.strategy,
+                    "ticker": r.ticker,
+                    "side": r.side,
+                    "qty": r.qty,
+                    "est_price": r.est_price,
+                    "reason": r.reason,
+                    "confidence": r.confidence,
+                    "status": r.status,
+                    "created_at": r.created_at,
+                    "expires_at": r.expires_at,
+                }
+                for r in recs
+            ],
+        }
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("portal recommendations failed")
+        return {"count": 0, "recommendations": [], "error": _safe_error(exc)}
+
+
+def _read_dx_live() -> dict[str, Any]:
+    """Assemble the /api/portal/dx-live payload — OCaml DX vol regime + top
+    contract edges parsed server-side from the IPC files.
+
+    Extracted verbatim from the ``/api/portal/dx-live`` route closure so the
+    ``/api/portal/live`` composite can reuse the identical read.
+    """
+    import time as _time
+
+    from sibyl.constants import IPC_BASE_DIR
+
+    ipc_dir = Path(IPC_BASE_DIR)
+    now = _time.time()
+
+    def _read_ipc(name: str) -> dict[str, Any]:
+        path = ipc_dir / name
+        if not path.is_file():
+            return {"status": "missing", "path": str(path)}
+        try:
+            blob = json.loads(path.read_text())
+            if not isinstance(blob, dict):
+                return {"status": "corrupt", "detail": "not a dict"}
+            blob["status"] = "ok"
+            blob["age_s"] = round(now - path.stat().st_mtime, 1)
+            return blob
+        except (OSError, json.JSONDecodeError) as exc:
+            return {"status": "corrupt", "detail": str(exc)}
+
+    vol_regime = _read_ipc("vol_regime.json")
+    edges_raw = _read_ipc("contract_edges.json")
+
+    # Normalise contract_edges: collect a top-5 list. The OCaml writer
+    # emits {"edges": [{contract_id, domain, edge_cents, ...}, ...]} or
+    # a per-domain dict; handle both, sort by |edge_cents| desc.
+    contract_edges: dict[str, Any] = {"status": edges_raw.get("status", "missing")}
+    if edges_raw.get("status") == "ok":
+        candidates: list[dict[str, Any]] = []
+        payload = edges_raw.get("edges")
+        if isinstance(payload, list):
+            candidates = [e for e in payload if isinstance(e, dict)]
+        elif isinstance(payload, dict):
+            # Per-domain shape: {"crypto": [...], "equities": [...]}
+            for domain, lst in payload.items():
+                if isinstance(lst, list):
+                    for entry in lst:
+                        if isinstance(entry, dict):
+                            entry = dict(entry)
+                            entry.setdefault("domain", domain)
+                            candidates.append(entry)
+        # The IPC contract_edges writer emits net_edge_cents /
+        # gross_edge_cents (ipc/message.py ContractEdge), but the sort below
+        # and the live-page widget read a flat edge_cents. Normalize the
+        # alias (prefer net = post-round-trip-cost edge) so edges rank and
+        # render instead of every entry reading 0 / blank.
+        for c in candidates:
+            if c.get("edge_cents") is None:
+                c["edge_cents"] = c.get("net_edge_cents", c.get("gross_edge_cents"))
+
+        # Drop phantom edges. The crypto bracket feed is dominated by a
+        # NaN-floor artifact: the model prob saturates near 99¢ on illiquid
+        # brackets (0 open-interest, 0 24h volume) that the market quotes ~1-2¢,
+        # producing a fake ~96¢ "edge" that never trades. Earlier mid==0 / volume
+        # filters missed it (the brackets quote 1-2¢, not 0, and the field was
+        # `yes_bid_cents` not `yes_bid`). An edge is credible only when the market
+        # quotes it in a real range AND the model prob isn't saturated AND there's
+        # a two-sided quote; keep when we can't judge (fields absent). 2026-06-03.
+        def _credible(e: dict[str, Any]) -> bool:
+            mid = e.get("market_mid_cents")
+            mp = e.get("model_prob_cents")
+            bid = e.get("yes_bid_cents")
+            ask = e.get("yes_ask_cents")
+            if mid is None or mp is None:
+                return True
+            if not (5 <= mid <= 95):  # market prices it near-impossible/certain
+                return False
+            if not (5 <= mp <= 95):  # model prob saturated → NaN-floor artifact
+                return False
+            if (bid or 0) == 0 or (ask or 0) == 0:  # no two-sided quote
+                return False
+            return True
+
+        n_before = len(candidates)
+        candidates = [c for c in candidates if _credible(c)]
+        contract_edges["phantom_filtered"] = n_before - len(candidates)
+        candidates.sort(key=lambda e: abs(float(e.get("edge_cents") or 0)), reverse=True)
+        contract_edges["top"] = candidates[:5]
+        contract_edges["total"] = len(candidates)
+        contract_edges["age_s"] = edges_raw.get("age_s")
+        # All surviving edges still have 0 open-interest / 0 24h volume → these
+        # are shadow signals, not currently tradeable. Flag it so the widget can
+        # caption "shadow — 0 OI" rather than imply a live opportunity.
+        contract_edges["all_illiquid"] = bool(candidates) and all(
+            (c.get("open_interest") or 0) == 0 and (c.get("volume_24h") or 0) == 0
+            for c in candidates
+        )
+    else:
+        contract_edges["detail"] = edges_raw.get("detail", "")
+        contract_edges["top"] = []
+        contract_edges["total"] = 0
+
+    return {
+        "vol_regime": vol_regime,
+        "contract_edges": contract_edges,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Router builder
 # ---------------------------------------------------------------------------
 
@@ -3560,44 +3889,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         boundary (``day_pnl_source: "total"``), else the paper-only proxy
         (``"paper"``).
         """
-        _nav_key = (curve, window_h)
-        _cached_nav = _NAV_CACHE.get(_nav_key)
-        if _cached_nav is not None:
-            return _cached_nav
-
-        from sibyl.positions import nav as navmod
-
-        try:
-            states = reader.read_paper_states()
-        except Exception as exc:  # noqa: BLE001 — degrade to live-only NAV
-            logger.warning("portfolio/nav: read_paper_states failed: %s", exc)
-            states = []
-
-        snap = navmod.compute_snapshot(states)
-        out = snap.to_dict()
-
-        day_open = navmod.day_open_nav_cents()
-        if day_open is not None:
-            out["day_pnl_cents"] = snap.total_nav_cents - day_open
-            out["day_pnl_source"] = "total"
-        else:
-            out["day_pnl_cents"] = snap.paper_day_pnl_cents
-            out["day_pnl_source"] = "paper"
-
-        if curve:
-            persisted = navmod.history(window_h=window_h)
-            if len(persisted) >= 2:
-                out["curve"] = persisted
-                out["curve_source"] = "history"
-            else:
-                live_offset = snap.live_cash_cents + snap.live_value_cents
-                out["curve"] = navmod.reconstruct_curve(
-                    states, live_offset_cents=live_offset, window_h=window_h
-                )
-                out["curve_source"] = "reconstructed"
-
-        _NAV_CACHE.set(_nav_key, out)
-        return out
+        return _read_portfolio_nav(reader, window_h=window_h, curve=curve)
 
     # -- Positions ledger (P1.7 — unified positions view) --------------------
 
@@ -4446,37 +4738,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
         """Surface the rec queue as JSON for the Live page table."""
-        try:
-            from sibyl.monitoring.recommendations import RecommendationQueue
-
-            q = RecommendationQueue()
-            recs = list(q.current_state().values())
-            if status:
-                recs = [r for r in recs if r.status == status]
-            recs.sort(key=lambda r: r.created_at, reverse=True)
-            recs = recs[:limit]
-            return {
-                "count": len(recs),
-                "recommendations": [
-                    {
-                        "request_id": r.request_id,
-                        "strategy": r.strategy,
-                        "ticker": r.ticker,
-                        "side": r.side,
-                        "qty": r.qty,
-                        "est_price": r.est_price,
-                        "reason": r.reason,
-                        "confidence": r.confidence,
-                        "status": r.status,
-                        "created_at": r.created_at,
-                        "expires_at": r.expires_at,
-                    }
-                    for r in recs
-                ],
-            }
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("portal recommendations failed")
-            return {"count": 0, "recommendations": [], "error": _safe_error(exc)}
+        return _read_recommendations(status=status, limit=limit)
 
     # -- Workspaces (Launchpad-lite) ----------------------------------------
 
@@ -4666,125 +4928,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
           ``PgEventBus.publish_kill_switch``), degrading to the audit-file
           tally when PG is unavailable.
         """
-        from sibyl.risk.position_limits import POSITION_LIMIT_SUBCHECK_LAYERS
-
-        # Panel layers shown on the Live-page strip. There is NO standalone
-        # "CorrelationGate" risk layer — ``correlation`` is a PositionLimits
-        # sub-check and now rolls up there, so the phantom strip is dropped
-        # (re-audit 2026-06-10). VPINGate / MarginGate were firing invisibly
-        # until the 2026-06-09 alias fix surfaced them.
-        layers = [
-            "PredictionQualityGate",
-            "KillSwitch",
-            "PositionLimits",
-            "LiquidityGate",
-            "FeatureHealth",
-            "CVaRGate",
-            "DriftGate",
-            "VPINGate",
-            "MarginGate",
-        ]
-        # Layers with NO RISK_CHECK emit path today: DriftGate only SCALES (its
-        # outcome is folded into the all_passed row, never its own layer) and
-        # PredictionQualityGate blocks in directional.py via ``return None``
-        # without an audit write. An ``all_passed`` row therefore must NOT clear
-        # them to OK — that's the "permanently green" bug (re-audit 2026-06-10).
-        # They stay ``no-data`` until something actually emits a decisive row.
-        unsourced = {"DriftGate", "PredictionQualityGate"}
-        # Raw RISK_CHECK ``layer`` value -> panel key. ``kill_switch`` (the
-        # RiskManager snake_case) AND ``KillSwitch`` (the AuditTrail companion)
-        # both roll up to KillSwitch; every PositionLimits sub-check rolls up to
-        # PositionLimits; tail-risk tiers roll up to CVaRGate.
-        alias = {
-            "kill_switch": "KillSwitch",
-            "KillSwitch": "KillSwitch",
-            "liquidity": "LiquidityGate",
-            "feature_health": "FeatureHealth",
-            "cvar_gate": "CVaRGate",
-            # Tail-risk tiers are CVaR/tail-risk gate outputs (re-audit
-            # 2026-06-10) — without this an extreme-tail-risk block was invisible.
-            "extreme_tail_risk": "CVaRGate",
-            "elevated_tail_risk": "CVaRGate",
-            "drift_gate": "DriftGate",
-            "prediction_quality": "PredictionQualityGate",
-            "vpin": "VPINGate",
-            "margin_gate": "MarginGate",
-        }
-        # Roll every PositionLimits sub-check up to the PositionLimits strip —
-        # only position_size used to map, so total_exposure / correlation /
-        # sector_concentration / cash_reserve / … breaches were dropped.
-        for _sub in POSITION_LIMIT_SUBCHECK_LAYERS:
-            alias[_sub] = "PositionLimits"
-        last_trip: dict[str, str] = {}
-        last_count: dict[str, int] = {n: 0 for n in layers}
-        currently_tripped: dict[str, bool] = dict.fromkeys(layers, False)
-        decided: set[str] = set()
-        try:
-            tail = read_audit_trail(
-                project_root,
-                event_type="RISK_CHECK",
-                limit=2000,
-            )
-            # Newest-first walk. The first decisive event we see for a panel
-            # layer fixes its current state; an ``all_passed`` row clears
-            # every not-yet-decided SOURCED layer (each gate passed at that
-            # instant). The same loop tallies historical rejections per layer —
-            # within the audit window only, so the PG override below replaces
-            # the KillSwitch count with the persistent one.
-            for evt in tail:
-                raw = str(evt.get("layer") or "")
-                approved = bool(evt.get("approved"))
-                if raw == "all_passed":
-                    for name in layers:
-                        if name not in decided and name not in unsourced:
-                            decided.add(name)
-                            currently_tripped[name] = False
-                    continue
-                panel = alias.get(raw)
-                if panel is None:
-                    continue
-                if panel not in decided:
-                    decided.add(panel)
-                    currently_tripped[panel] = not approved
-                if not approved:
-                    last_count[panel] += 1
-                    ts = evt.get("timestamp") or ""
-                    if ts and (panel not in last_trip or ts > last_trip[panel]):
-                        last_trip[panel] = ts
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("risk-gates audit read failed: %s", exc)
-
-        # KillSwitch history from the persistent store. Falls back to the
-        # (short-window) audit-file tally when PG is unavailable. The PG count
-        # is authoritative history, so it also marks KillSwitch as decided (we
-        # have data for it) — otherwise an empty audit window would render it
-        # no-data despite a known trip history.
-        ks_count, ks_last = _kill_switch_history_from_pg()
-        if ks_count is not None:
-            last_count["KillSwitch"] = ks_count
-            decided.add("KillSwitch")
-            if ks_last:
-                last_trip["KillSwitch"] = ks_last
-
-        def _layer_status(name: str) -> str:
-            """ok | tripped | no-data — no-data when nothing has ever reported
-            the layer (unsourced gate, or empty audit window)."""
-            if currently_tripped.get(name):
-                return "tripped"
-            return "ok" if name in decided else "no-data"
-
-        return {
-            "layers": [
-                {
-                    "name": layer,
-                    "status": _layer_status(layer),
-                    "currently_tripped": currently_tripped.get(layer, False),
-                    "last_trip_ts": last_trip.get(layer),
-                    "trips_recent": last_count.get(layer, 0),
-                }
-                for layer in layers
-            ],
-        }
+        return _read_risk_gates(project_root)
 
     # -- Active halts with reason + recovery (decision-support) -------------
 
@@ -5510,103 +5654,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         Returns a `status` field per sub-source (`ok` / `missing` /
         `corrupt`) so the front-end can soft-render each independently.
         """
-        import time as _time
-
-        from sibyl.constants import IPC_BASE_DIR
-
-        ipc_dir = Path(IPC_BASE_DIR)
-        now = _time.time()
-
-        def _read_ipc(name: str) -> dict[str, Any]:
-            path = ipc_dir / name
-            if not path.is_file():
-                return {"status": "missing", "path": str(path)}
-            try:
-                blob = json.loads(path.read_text())
-                if not isinstance(blob, dict):
-                    return {"status": "corrupt", "detail": "not a dict"}
-                blob["status"] = "ok"
-                blob["age_s"] = round(now - path.stat().st_mtime, 1)
-                return blob
-            except (OSError, json.JSONDecodeError) as exc:
-                return {"status": "corrupt", "detail": str(exc)}
-
-        vol_regime = _read_ipc("vol_regime.json")
-        edges_raw = _read_ipc("contract_edges.json")
-
-        # Normalise contract_edges: collect a top-5 list. The OCaml writer
-        # emits {"edges": [{contract_id, domain, edge_cents, ...}, ...]} or
-        # a per-domain dict; handle both, sort by |edge_cents| desc.
-        contract_edges: dict[str, Any] = {"status": edges_raw.get("status", "missing")}
-        if edges_raw.get("status") == "ok":
-            candidates: list[dict[str, Any]] = []
-            payload = edges_raw.get("edges")
-            if isinstance(payload, list):
-                candidates = [e for e in payload if isinstance(e, dict)]
-            elif isinstance(payload, dict):
-                # Per-domain shape: {"crypto": [...], "equities": [...]}
-                for domain, lst in payload.items():
-                    if isinstance(lst, list):
-                        for entry in lst:
-                            if isinstance(entry, dict):
-                                entry = dict(entry)
-                                entry.setdefault("domain", domain)
-                                candidates.append(entry)
-            # The IPC contract_edges writer emits net_edge_cents /
-            # gross_edge_cents (ipc/message.py ContractEdge), but the sort below
-            # and the live-page widget read a flat edge_cents. Normalize the
-            # alias (prefer net = post-round-trip-cost edge) so edges rank and
-            # render instead of every entry reading 0 / blank.
-            for c in candidates:
-                if c.get("edge_cents") is None:
-                    c["edge_cents"] = c.get("net_edge_cents", c.get("gross_edge_cents"))
-
-            # Drop phantom edges. The crypto bracket feed is dominated by a
-            # NaN-floor artifact: the model prob saturates near 99¢ on illiquid
-            # brackets (0 open-interest, 0 24h volume) that the market quotes ~1-2¢,
-            # producing a fake ~96¢ "edge" that never trades. Earlier mid==0 / volume
-            # filters missed it (the brackets quote 1-2¢, not 0, and the field was
-            # `yes_bid_cents` not `yes_bid`). An edge is credible only when the market
-            # quotes it in a real range AND the model prob isn't saturated AND there's
-            # a two-sided quote; keep when we can't judge (fields absent). 2026-06-03.
-            def _credible(e: dict[str, Any]) -> bool:
-                mid = e.get("market_mid_cents")
-                mp = e.get("model_prob_cents")
-                bid = e.get("yes_bid_cents")
-                ask = e.get("yes_ask_cents")
-                if mid is None or mp is None:
-                    return True
-                if not (5 <= mid <= 95):  # market prices it near-impossible/certain
-                    return False
-                if not (5 <= mp <= 95):  # model prob saturated → NaN-floor artifact
-                    return False
-                if (bid or 0) == 0 or (ask or 0) == 0:  # no two-sided quote
-                    return False
-                return True
-
-            n_before = len(candidates)
-            candidates = [c for c in candidates if _credible(c)]
-            contract_edges["phantom_filtered"] = n_before - len(candidates)
-            candidates.sort(key=lambda e: abs(float(e.get("edge_cents") or 0)), reverse=True)
-            contract_edges["top"] = candidates[:5]
-            contract_edges["total"] = len(candidates)
-            contract_edges["age_s"] = edges_raw.get("age_s")
-            # All surviving edges still have 0 open-interest / 0 24h volume → these
-            # are shadow signals, not currently tradeable. Flag it so the widget can
-            # caption "shadow — 0 OI" rather than imply a live opportunity.
-            contract_edges["all_illiquid"] = bool(candidates) and all(
-                (c.get("open_interest") or 0) == 0 and (c.get("volume_24h") or 0) == 0
-                for c in candidates
-            )
-        else:
-            contract_edges["detail"] = edges_raw.get("detail", "")
-            contract_edges["top"] = []
-            contract_edges["total"] = 0
-
-        return {
-            "vol_regime": vol_regime,
-            "contract_edges": contract_edges,
-        }
+        return _read_dx_live()
 
     @router.get("/api/portal/calendar/24h")
     async def api_portal_calendar_24h(
@@ -7729,6 +7777,160 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "count": 0,
                 "error": _safe_error(exc),
             }
+
+        return result
+
+    @router.get("/api/portal/live")
+    async def api_portal_live(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Composite boot payload for the Live page — one round-trip that
+        folds the ~10 individual Live-page reads into a single response.
+
+        Sections (payload keys):
+          * ``trading`` — paper-state books + registry status badges
+            (``/api/trading``).
+          * ``portfolio_greeks`` — portfolio-level Greeks from OCaml DX
+            (``/api/portfolio-greeks``).
+          * ``risk`` — risk-state snapshot (``/api/risk``).
+          * ``ipc`` — IPC heartbeat status (``/api/ipc``).
+          * ``data_freshness`` — per-source freshness (``/api/data-freshness``).
+          * ``ibkr_status`` — IBKR gateway connectivity
+            (``/api/broker/ibkr/status``).
+          * ``nav`` — whole-book NAV + 168h curve
+            (``/api/portal/portfolio/nav?window_h=168``).
+          * ``dx_live`` — OCaml DX vol regime + top edges (``/api/portal/dx-live``).
+          * ``risk_gates`` — per-layer risk-gate state (``/api/portal/risk-gates``).
+          * ``recommendations`` — pending rec queue
+            (``/api/portal/recommendations?status=pending``).
+          * ``halts_active`` — active halts (``/api/portal/halts/active``).
+          * ``units_failed`` — failed sibyl-* systemd units
+            (``/api/portal/units/failed``).
+
+        Every sub-section that fails sets an ``error`` key inside its own
+        dict and is logged; the response never 500s. The client falls
+        back to the individual endpoints per-section on error.
+        """
+        result: dict[str, Any] = {
+            "generated_at": datetime.now(UTC).isoformat(),
+            "trading": None,
+            "portfolio_greeks": None,
+            "risk": None,
+            "ipc": None,
+            "data_freshness": None,
+            "ibkr_status": None,
+            "nav": None,
+            "dx_live": None,
+            "risk_gates": None,
+            "recommendations": None,
+            "halts_active": None,
+            "units_failed": None,
+        }
+
+        # 1. Trading books + registry status badges.
+        try:
+            from sibyl.monitoring.ops_dashboard import _read_trading_with_status
+
+            result["trading"] = await asyncio.to_thread(_read_trading_with_status, reader)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: trading read failed: %s", exc)
+            result["trading"] = {"states": [], "error": _safe_error(exc)}
+
+        # 2. Portfolio-level Greeks (OCaml DX IPC file).
+        try:
+            from sibyl.monitoring.ops_dashboard import _read_portfolio_greeks
+
+            result["portfolio_greeks"] = await asyncio.to_thread(_read_portfolio_greeks, reader)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: portfolio_greeks read failed: %s", exc)
+            result["portfolio_greeks"] = {"status": "corrupt", "error": _safe_error(exc)}
+
+        # 3. Risk-state snapshot.
+        try:
+            result["risk"] = await asyncio.to_thread(reader.read_risk_state)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: risk read failed: %s", exc)
+            result["risk"] = {"error": _safe_error(exc)}
+
+        # 4. IPC heartbeat status.
+        try:
+            result["ipc"] = await asyncio.to_thread(reader.read_ipc_status)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: ipc read failed: %s", exc)
+            result["ipc"] = {"error": _safe_error(exc)}
+
+        # 5. Data freshness.
+        try:
+            result["data_freshness"] = await asyncio.to_thread(reader.read_data_freshness)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: data_freshness read failed: %s", exc)
+            result["data_freshness"] = {"error": _safe_error(exc)}
+
+        # 6. IBKR gateway connectivity.
+        try:
+            from sibyl.monitoring.ops_dashboard import _read_ibkr_status
+
+            result["ibkr_status"] = await asyncio.to_thread(_read_ibkr_status)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: ibkr_status read failed: %s", exc)
+            result["ibkr_status"] = {"state": "unknown", "error": _safe_error(exc)}
+
+        # 7. Whole-book NAV + 168h curve (match live.html boot params).
+        try:
+            result["nav"] = await asyncio.to_thread(
+                _read_portfolio_nav, reader, window_h=168, curve=True
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: nav read failed: %s", exc)
+            result["nav"] = {"error": _safe_error(exc)}
+
+        # 8. OCaml DX live values.
+        try:
+            result["dx_live"] = await asyncio.to_thread(_read_dx_live)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: dx_live read failed: %s", exc)
+            result["dx_live"] = {"error": _safe_error(exc)}
+
+        # 9. Risk-gate per-layer state.
+        try:
+            result["risk_gates"] = await asyncio.to_thread(_read_risk_gates, project_root)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: risk_gates read failed: %s", exc)
+            result["risk_gates"] = {"layers": [], "error": _safe_error(exc)}
+
+        # 10. Pending recommendation queue.
+        try:
+            result["recommendations"] = await asyncio.to_thread(
+                _read_recommendations, "pending", 50
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: recommendations read failed: %s", exc)
+            result["recommendations"] = {
+                "count": 0,
+                "recommendations": [],
+                "error": _safe_error(exc),
+            }
+
+        # 11. Active halts.
+        try:
+            from sibyl.monitoring.decision_support import list_active_halts
+
+            paper_states = await asyncio.to_thread(reader.read_paper_states)
+            halts = [c.to_dict() for c in list_active_halts(paper_states=paper_states)]
+            result["halts_active"] = {"halts": halts, "count": len(halts)}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: halts_active read failed: %s", exc)
+            result["halts_active"] = {"halts": [], "count": 0, "error": _safe_error(exc)}
+
+        # 12. Failed sibyl-* systemd units.
+        try:
+            from sibyl.monitoring.decision_support import list_failed_units
+
+            units = [u.to_dict() for u in await asyncio.to_thread(list_failed_units)]
+            result["units_failed"] = {"units": units, "count": len(units)}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: units_failed read failed: %s", exc)
+            result["units_failed"] = {"units": [], "count": 0, "error": _safe_error(exc)}
 
         return result
 
