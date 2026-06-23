@@ -237,3 +237,129 @@ class TestChatopsOverviewSoftFail:
         # pending (same class, different method) still succeeds.
         assert "error" not in data["pending"]
         assert data["pending"]["actions"][0]["action_id"] == 1
+
+    def test_voice_failure_isolated(self, client, monkeypatch):
+        """A raise inside the voice intake producer degrades only voice.
+
+        voice + photo share ``_list_intake_dir``; patch it to raise only for
+        the voice_notes subdir so the sibling photo section stays populated.
+        """
+        _install_happy_fakes(monkeypatch)
+
+        real = _portal_routes()._list_intake_dir
+
+        def _boom(directory: Path, **kwargs: Any) -> dict[str, Any]:
+            if directory.name == "voice_notes":
+                raise RuntimeError("voice intake boom")
+            return real(directory, **kwargs)
+
+        monkeypatch.setattr("sibyl.monitoring.portal_routes._list_intake_dir", _boom)
+
+        r = client.get("/api/portal/chatops/overview")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["voice"]["error"]
+        assert data["voice"]["items"] == []
+        # Siblings — including photo, which shares the producer — stay clean.
+        for k in ("pending", "recent", "photo", "scrapers", "digests", "lessons"):
+            assert k in data
+            assert "error" not in data[k], f"sibling {k} should not have errored"
+
+    def test_photo_failure_isolated(self, client, monkeypatch):
+        """A raise inside the photo intake producer degrades only photo."""
+        _install_happy_fakes(monkeypatch)
+
+        real = _portal_routes()._list_intake_dir
+
+        def _boom(directory: Path, **kwargs: Any) -> dict[str, Any]:
+            if directory.name == "photo_notes":
+                raise RuntimeError("photo intake boom")
+            return real(directory, **kwargs)
+
+        monkeypatch.setattr("sibyl.monitoring.portal_routes._list_intake_dir", _boom)
+
+        r = client.get("/api/portal/chatops/overview")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["photo"]["error"]
+        assert data["photo"]["items"] == []
+        for k in ("pending", "recent", "voice", "scrapers", "digests", "lessons"):
+            assert k in data
+            assert "error" not in data[k], f"sibling {k} should not have errored"
+
+    def test_scrapers_failure_isolated(self, client, monkeypatch):
+        """A raise inside the scrapers producer degrades only scrapers."""
+        _install_happy_fakes(monkeypatch)
+
+        def _boom(project_root: Path) -> dict[str, Any]:
+            raise RuntimeError("scrapers boom")
+
+        monkeypatch.setattr("sibyl.monitoring.portal_routes._list_scrapers", _boom)
+
+        r = client.get("/api/portal/chatops/overview")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["scrapers"]["error"]
+        assert data["scrapers"]["scrapers"] == []
+        for k in ("pending", "recent", "voice", "photo", "digests", "lessons"):
+            assert k in data
+            assert "error" not in data[k], f"sibling {k} should not have errored"
+
+    def test_digests_failure_isolated(self, client, monkeypatch):
+        """A raise inside the digests producer degrades only digests."""
+        _install_happy_fakes(monkeypatch)
+
+        def _boom(project_root: Path, days: int, **kwargs: Any) -> dict[str, Any]:
+            raise RuntimeError("digests boom")
+
+        monkeypatch.setattr("sibyl.monitoring.portal_routes._list_digests", _boom)
+
+        r = client.get("/api/portal/chatops/overview")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["digests"]["error"]
+        assert data["digests"]["digests"] == []
+        for k in ("pending", "recent", "voice", "photo", "scrapers", "lessons"):
+            assert k in data
+            assert "error" not in data[k], f"sibling {k} should not have errored"
+
+    def test_producer_level_error_dict_surfaces(self, client, monkeypatch):
+        """The producers swallow internally + return an ``error``-keyed dict.
+
+        The composite must surface that producer-level error dict verbatim
+        (it does not re-wrap a clean return). Patch the *inner* dependency each
+        producer catches so the producer itself takes its except branch and
+        returns ``{..., "error": ...}`` — then assert that dict reaches the
+        composite while siblings stay clean.
+        """
+        _install_happy_fakes(monkeypatch)
+
+        # _list_scrapers wraps its whole body in try/except and returns an
+        # error-keyed dict when REGISTRY access raises. Swap REGISTRY for an
+        # object whose ``.keys()`` raises so the producer takes its own except
+        # branch (NOT the composite's) and surfaces a producer-level error dict.
+        class _BoomRegistry:
+            def keys(self) -> Any:
+                raise RuntimeError("registry keys boom")
+
+        monkeypatch.setattr(
+            "sibyl.research.browser_scrapers.REGISTRY",
+            _BoomRegistry(),
+        )
+
+        r = client.get("/api/portal/chatops/overview")
+        assert r.status_code == 200
+        data = r.json()
+        # Producer-level error dict surfaced through the composite.
+        assert data["scrapers"]["error"]
+        assert data["scrapers"]["scrapers"] == []
+        # Siblings unaffected by the producer-internal failure.
+        for k in ("pending", "recent", "voice", "photo", "digests", "lessons"):
+            assert "error" not in data[k], f"sibling {k} should not have errored"
+
+
+def _portal_routes() -> Any:
+    """Return the portal_routes module (helper for monkeypatch targets)."""
+    import sibyl.monitoring.portal_routes as pr
+
+    return pr
