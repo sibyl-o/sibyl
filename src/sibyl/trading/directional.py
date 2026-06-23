@@ -1644,6 +1644,32 @@ class DirectionalStrategy(TradingStrategy):
                 prob = float(result.get("probability", 0.5))
                 conf = float(result.get("confidence", 0.0))
 
+                # Observe-only feature-starvation tripwire (never blocks). The
+                # model already returns the neutral 0.5/conf-0 stub when its
+                # feature pipeline is starved; surface that loudly instead of
+                # letting the book go silently dark. Reads, never mutates.
+                try:
+                    from sibyl.monitoring.feature_starvation import (
+                        classify_prediction,
+                        get_counter,
+                    )
+
+                    _verdict = classify_prediction(result, prob, conf)
+                    if _verdict is not None:
+                        _groups = plugin.get_feature_groups() if plugin else None
+                        get_counter().observe(
+                            metadata.domain,
+                            contract_id,
+                            _verdict,
+                            feature_groups=_groups,
+                        )
+                except Exception:
+                    logger.debug(
+                        "feature-starvation observe failed for %s",
+                        contract_id,
+                        exc_info=True,
+                    )
+
                 pred = CachedPrediction(
                     cache_key=cache_key,
                     probability=prob,
