@@ -666,7 +666,6 @@ class TestReadIpcStatus:
 
         # These are the runtime-required IPC files: missing = real outage.
         required = {
-            "contract_edges.json",
             "heartbeat.json",
             "portfolio_greeks.json",
             "options_chain.json",
@@ -674,7 +673,10 @@ class TestReadIpcStatus:
         }
         # These are conditional: only written when the corresponding
         # subsystem is active. Missing = "subsystem not engaged" = normal.
+        # contract_edges.json is conditional: off by design in ADR-002
+        # live mode (edge scanner not active when live-routing equities).
         conditional = {
+            "contract_edges.json",
             "halt.json",
             "vol_regime.json",
             "vol_arb_status.json",

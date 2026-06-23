@@ -955,9 +955,16 @@ class DashboardDataReader:
             # 60s gives generous slack.
             ("heartbeat.json", "required", 60, ""),
             # contract_edges.json: edge_scanner_service.py interval —
-            # research mode, off in live ADR-002 setup so threshold
-            # is generous.
-            ("contract_edges.json", "required", 600, ""),
+            # off by design in ADR-002 live mode (equity options edge
+            # harvesting is conditional on the vol-arb / edge-scan
+            # strategies being active). Reclassified conditional so its
+            # absence doesn't alarm when live-routing equities.
+            (
+                "contract_edges.json",
+                "conditional",
+                600,
+                "off by design in ADR-002 live mode (edge scanner not active)",
+            ),
             # portfolio_greeks.json: DX engine writes every cycle.
             ("portfolio_greeks.json", "required", 60, ""),
             # options_chain.json: options_chain_service.py runs every
