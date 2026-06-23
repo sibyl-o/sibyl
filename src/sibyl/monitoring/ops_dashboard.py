@@ -563,6 +563,8 @@ class DashboardDataReader:
             # Holding horizon (252 for the primary book) — lets callers label
             # the bare data/equities_value_ledger.json without re-reading it.
             "max_holding_days": raw.get("max_holding_days"),
+            # Equities ledger has no fee tracking; default 0 for API shape parity.
+            "cumulative_fees_cents": 0,
         }
 
     @staticmethod
@@ -621,6 +623,7 @@ class DashboardDataReader:
             "sortino": metrics["sortino"],
             "calmar": metrics["calmar"],
             "max_drawdown_pct": metrics["max_drawdown_pct"],
+            "cumulative_fees_cents": int(raw.get("cumulative_fees_cents") or 0),
         }
 
         # Pass through domain-specific extras
@@ -713,6 +716,9 @@ class DashboardDataReader:
             "calmar": metrics["calmar"],
             "max_drawdown_pct": metrics["max_drawdown_pct"],
         }
+
+        # DX-edge has no fee tracking; default 0 for API shape parity.
+        result["cumulative_fees_cents"] = 0
 
         # DX-specific extras
         for key in ("cycle_count", "total_orders", "greeks_snapshot"):
