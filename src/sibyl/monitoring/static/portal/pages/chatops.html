@@ -182,6 +182,17 @@
         App.fetchJSON("/api/portal/chatops/intake/voice?days=7&limit=200").catch(() => ({items: []})),
         App.fetchJSON("/api/portal/chatops/intake/photo?days=7&limit=200").catch(() => ({items: []})),
       ]);
+      renderStrip(pendingResp, recentResp, voiceResp, photoResp);
+    } catch (err) {
+      // Soft-fail: leave the strip empty rather than crashing the page.
+      console.warn("chatops strip:", err);
+    }
+  }
+
+  function renderStrip(pendingResp, recentResp, voiceResp, photoResp) {
+    const strip = document.getElementById("chatops-strip");
+    if (!strip) return;
+    {
       const pending = pendingResp.actions || [];
       const recent = recentResp.actions || [];
       const now = Date.now();
@@ -248,9 +259,6 @@
         value: String(intakeTotal),
         delta: `${voice}v · ${photo}p`,
       });
-    } catch (err) {
-      // Soft-fail: leave the strip empty rather than crashing the page.
-      console.warn("chatops strip:", err);
     }
   }
 
@@ -263,6 +271,16 @@
       // loadStrip's identical request via the App.fetchJSON cache, then slice
       // client-side to this panel's display count (was a 2nd limit=100 XHR).
       const data = await App.fetchJSON("/api/portal/chatops/actions?status=pending&limit=200");
+      renderPending(data);
+    } catch (err) {
+      App.renderError(root, "pending load failed: " + (err.message || String(err)));
+    }
+  }
+
+  function renderPending(data) {
+    const root = document.getElementById("chatops-pending-mount");
+    if (!root) return;
+    {
       const rows = (data.actions || []).slice(0, 100).map(a => ({
         ...a,
         age: ageString(a.requested_at),
@@ -289,8 +307,6 @@
       if (counter) counter.textContent = String(rows.length);
       const meta = document.getElementById("chatops-pending-meta");
       if (meta) meta.textContent = rows.length === 0 ? "(none)" : "";
-    } catch (err) {
-      App.renderError(root, "pending load failed: " + (err.message || String(err)));
     }
   }
 
@@ -300,6 +316,16 @@
     try {
       // recent stream at max limit 500 (loadStrip) → coalesces; slice to 50.
       const data = await App.fetchJSON("/api/portal/chatops/actions?status=recent&limit=500");
+      renderRecent(data);
+    } catch (err) {
+      App.renderError(root, "recent load failed: " + (err.message || String(err)));
+    }
+  }
+
+  function renderRecent(data) {
+    const root = document.getElementById("chatops-recent-mount");
+    if (!root) return;
+    {
       const isAuto = a => {
         // ADR-005 §"PROMOTE auto-execution asymmetry": auto:tournament
         // and supervisor-deploy rows are post-hoc audit, NOT pending
@@ -338,8 +364,6 @@
       });
       const counter = document.getElementById("chatops-recent-count");
       if (counter) counter.textContent = String(rows.length);
-    } catch (err) {
-      App.renderError(root, "recent load failed: " + (err.message || String(err)));
     }
   }
 
@@ -350,6 +374,16 @@
       // recent stream at max limit 500 (coalesces with loadStrip/loadRecent);
       // slice to the original 200-row window before the 24h filter (behavior-preserving).
       const data = await App.fetchJSON("/api/portal/chatops/actions?status=recent&limit=500");
+      renderStats(data);
+    } catch (err) {
+      App.renderError(root, "stats load failed");
+    }
+  }
+
+  function renderStats(data) {
+    const root = document.getElementById("chatops-stats-mount");
+    if (!root) return;
+    {
       const counts = {};
       // "LAST 24H BY KIND" must actually be 24h — the recent list has no time
       // filter, so an unfiltered count reported all-time rows under a 24h label.
@@ -379,8 +413,6 @@
       });
       html += `</tbody></table>`;
       root.innerHTML = html;
-    } catch (err) {
-      App.renderError(root, "stats load failed");
     }
   }
 
@@ -393,6 +425,16 @@
         App.fetchJSON("/api/portal/chatops/intake/voice?days=7&limit=200"),
         App.fetchJSON("/api/portal/chatops/intake/photo?days=7&limit=200"),
       ]);
+      renderIntake(voice, photo);
+    } catch (err) {
+      App.renderError(root, "intake load failed");
+    }
+  }
+
+  function renderIntake(voice, photo) {
+    const root = document.getElementById("chatops-intake-mount");
+    if (!root) return;
+    {
       const rows = [
         ...(voice.items || []).slice(0, 20).map(i => ({
           source: "voice",
@@ -425,8 +467,6 @@
         ],
         rows,
       });
-    } catch (err) {
-      App.renderError(root, "intake load failed");
     }
   }
 
@@ -435,6 +475,16 @@
     if (!root) return;
     try {
       const data = await App.fetchJSON("/api/portal/chatops/scrapers");
+      renderScrapers(data);
+    } catch (err) {
+      App.renderError(root, "scrapers load failed");
+    }
+  }
+
+  function renderScrapers(data) {
+    const root = document.getElementById("chatops-scrapers-mount");
+    if (!root) return;
+    {
       const rows = (data.scrapers || []).map(s => ({
         ...s,
         last_run: ageString(s.last_run_ts),
@@ -476,8 +526,6 @@
           }
         });
       });
-    } catch (err) {
-      App.renderError(root, "scrapers load failed");
     }
   }
 
@@ -507,6 +555,42 @@
     if (!root) return;
     try {
       const data = await App.fetchJSON("/api/portal/chatops/digests?days=7");
+      renderDigests(data);
+    } catch (err) {
+      App.renderError(root, "digests load failed");
+    }
+  }
+
+  // Lazily fetch + inject one digest's full body when its <details> opens.
+  // Composite-boot digests are body-omitted (metadata + has_body), so the
+  // body is loaded on demand from the still-standalone /digests route.
+  const _digestCache = new Map();
+  async function fillDigestBody(filename, pre) {
+    if (!filename || !pre) return;
+    if (pre.dataset.loaded === "1") return;
+    pre.dataset.loaded = "1";
+    if (_digestCache.has(filename)) {
+      pre.textContent = _digestCache.get(filename);
+      return;
+    }
+    try {
+      const data = await App.fetchJSON("/api/portal/chatops/digests?days=7");
+      (data.digests || []).forEach(d => {
+        if (typeof d.content === "string") _digestCache.set(d.filename, d.content);
+      });
+      pre.textContent = _digestCache.has(filename)
+        ? _digestCache.get(filename)
+        : "(body unavailable)";
+    } catch (err) {
+      pre.dataset.loaded = "";
+      pre.textContent = "digest body load failed";
+    }
+  }
+
+  function renderDigests(data) {
+    const root = document.getElementById("chatops-digests-mount");
+    if (!root) return;
+    {
       const items = data.digests || [];
       if (items.length === 0) {
         root.innerHTML = `<div class="muted" style="font-size:11px">
@@ -515,17 +599,31 @@
         </div>`;
         return;
       }
-      root.innerHTML = items.map((d, i) => `
-        <details ${i === 0 ? "open" : ""} style="margin-bottom:6px;border:1px solid var(--border, #333);padding:4px 8px">
+      // A digest may arrive with inline content (standalone /digests route)
+      // or body-omitted with a has_body flag (composite boot). When the body
+      // is present we render it directly; otherwise we lazy-load on expand.
+      root.innerHTML = items.map((d, i) => {
+        const hasInline = typeof d.content === "string";
+        return `
+        <details ${i === 0 ? "open" : ""} style="margin-bottom:6px;border:1px solid var(--border, #333);padding:4px 8px"
+                 data-digest-file="${App.escapeHtml(String(d.filename))}">
           <summary>
-            <strong>${App.escapeHtml(d.filename)}</strong>
-            <span class="muted">· ${App.escapeHtml(d.ts || "")} · ${d.size_bytes}b</span>
+            <strong>${App.escapeHtml(String(d.filename))}</strong>
+            <span class="muted">· ${App.escapeHtml(String(d.ts || ""))} · ${App.escapeHtml(String(d.size_bytes))}b</span>
           </summary>
-          <pre style="white-space:pre-wrap;font-size:11px;margin-top:8px">${App.escapeHtml(d.content || "")}</pre>
-        </details>
-      `).join("");
-    } catch (err) {
-      App.renderError(root, "digests load failed");
+          <pre class="chatops-digest-body" data-loaded="${hasInline ? "1" : ""}"
+               style="white-space:pre-wrap;font-size:11px;margin-top:8px">${App.escapeHtml(String(hasInline ? d.content : (d.has_body ? "(loading…)" : "(empty)")))}</pre>
+        </details>`;
+      }).join("");
+      // Wire lazy body-load for any body-omitted digest.
+      root.querySelectorAll("details[data-digest-file]").forEach(det => {
+        const pre = det.querySelector(".chatops-digest-body");
+        if (!pre || pre.dataset.loaded === "1") return;
+        const filename = det.getAttribute("data-digest-file");
+        const load = () => fillDigestBody(filename, pre);
+        det.addEventListener("toggle", () => { if (det.open) load(); });
+        if (det.open) load();
+      });
     }
   }
 
@@ -543,6 +641,16 @@
       // permanently empty while the flywheel was busy. 2026-06-03 fix.
       // lessons at max limit 500 (loadLessons) → coalesces; slice to the original 200.
       const data = await App.fetchJSON("/api/portal/lessons?days=7&limit=500");
+      renderAutoActions(data);
+    } catch (err) {
+      App.renderError(root, "auto-actions load failed");
+    }
+  }
+
+  function renderAutoActions(data) {
+    const root = document.getElementById("chatops-auto-actions-mount");
+    if (!root) return;
+    {
       const events = (data.lessons || []).slice(0, 200).filter(l => {
         const src = l.source || "";
         return typeof src === "string" && src.startsWith("auto");
@@ -579,8 +687,6 @@
         ],
         rows,
       });
-    } catch (err) {
-      App.renderError(root, "auto-actions load failed");
     }
   }
 
@@ -594,6 +700,18 @@
     if (!synthRoot || !tableRoot) return;
     try {
       const data = await App.fetchJSON("/api/portal/lessons?days=7&limit=500");
+      renderLessons(data);
+    } catch (err) {
+      App.renderError(synthRoot, "lessons load failed");
+      tableRoot.innerHTML = "";
+    }
+  }
+
+  function renderLessons(data) {
+    const synthRoot = document.getElementById("chatops-lessons-synthesis-mount");
+    const tableRoot = document.getElementById("chatops-lessons-table-mount");
+    if (!synthRoot || !tableRoot) return;
+    {
       const lessons = data.lessons || [];
       if (lessons.length === 0) {
         synthRoot.innerHTML = `<div class="muted" style="font-size:11px">
@@ -706,9 +824,71 @@
         ],
         rows,
       });
+    }
+  }
+
+  // ── Composite boot ─────────────────────────────────────────────────
+
+  async function bootComposite() {
+    // One round-trip that folds the 9 individual boot loaders into a single
+    // /api/portal/chatops/overview fetch, then dispatches each section to the
+    // existing render code. Per-section error (or a missing section) falls
+    // back to that section's individual loader; a total fetch failure falls
+    // back to ALL of them. The 30s poll + WS handlers still call the
+    // individual load*() functions, so this is purely a boot fast-path.
+    let data;
+    try {
+      data = await App.fetchJSON("/api/portal/chatops/overview");
     } catch (err) {
-      App.renderError(synthRoot, "lessons load failed");
-      tableRoot.innerHTML = "";
+      console.warn("chatops overview boot failed; falling back to per-loader:", err);
+      loadStrip(); loadPending(); loadRecent(); loadStats();
+      loadIntake(); loadScrapers(); loadDigests(); loadAutoActions(); loadLessons();
+      return;
+    }
+
+    const ok = (s) => data && data[s] && !data[s].error;
+
+    // Strip + 24h stats need pending + recent together; render from the
+    // composite when BOTH are clean, else fall back to their own loaders.
+    if (ok("pending") && ok("recent")) {
+      try {
+        renderStrip(data.pending, data.recent, data.voice || {items: []}, data.photo || {items: []});
+      } catch (e) { console.warn("renderStrip:", e); loadStrip(); }
+    } else {
+      loadStrip();
+    }
+
+    if (ok("pending")) {
+      try { renderPending(data.pending); } catch (e) { console.warn("renderPending:", e); loadPending(); }
+    } else { loadPending(); }
+
+    if (ok("recent")) {
+      try { renderRecent(data.recent); } catch (e) { console.warn("renderRecent:", e); loadRecent(); }
+    } else { loadRecent(); }
+
+    if (ok("recent")) {
+      try { renderStats(data.recent); } catch (e) { console.warn("renderStats:", e); loadStats(); }
+    } else { loadStats(); }
+
+    if (ok("voice") && ok("photo")) {
+      try { renderIntake(data.voice, data.photo); } catch (e) { console.warn("renderIntake:", e); loadIntake(); }
+    } else { loadIntake(); }
+
+    if (ok("scrapers")) {
+      try { renderScrapers(data.scrapers); } catch (e) { console.warn("renderScrapers:", e); loadScrapers(); }
+    } else { loadScrapers(); }
+
+    if (ok("digests")) {
+      try { renderDigests(data.digests); } catch (e) { console.warn("renderDigests:", e); loadDigests(); }
+    } else { loadDigests(); }
+
+    // loadAutoActions + loadLessons both consume the lessons stream.
+    if (ok("lessons")) {
+      try { renderAutoActions(data.lessons); } catch (e) { console.warn("renderAutoActions:", e); loadAutoActions(); }
+      try { renderLessons(data.lessons); } catch (e) { console.warn("renderLessons:", e); loadLessons(); }
+    } else {
+      loadAutoActions();
+      loadLessons();
     }
   }
 
@@ -753,15 +933,10 @@
   // ── Entry point ───────────────────────────────────────────────────
 
   App.pages.chatops = function () {
-    loadStrip();
-    loadPending();
-    loadRecent();
-    loadStats();
-    loadIntake();
-    loadScrapers();
-    loadDigests();
-    loadAutoActions();
-    loadLessons();
+    // Boot via the single /api/portal/chatops/overview composite (A3); each
+    // section soft-falls-back to its individual loader. The 30s poll + WS
+    // handlers below continue to call the individual load*() functions.
+    bootComposite();
     ensureWsHandlers();
     startPolling();
   };

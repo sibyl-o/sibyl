@@ -3104,6 +3104,119 @@ def _list_intake_dir(
     return {"items": out, "count": len(out)}
 
 
+def _list_scrapers(project_root: Path) -> dict[str, Any]:
+    """List registered Playwright scrapers + last-run mtime + output counts.
+
+    Extracted (A3) from ``api_chatops_scrapers`` so the standalone route and
+    the ``/api/portal/chatops/overview`` composite share one body. Behaviour-
+    preserving: the original route is a one-line ``return _list_scrapers(...)``.
+    """
+    try:
+        from sibyl.research.browser_scrapers import (
+            REGISTRY,
+            _autoload,  # noqa: F401
+        )
+
+        scrape_root = project_root / "data" / "research" / "scrape"
+        out: list[dict[str, Any]] = []
+        for name in sorted(REGISTRY.keys()):
+            src_dir = scrape_root / name
+            if src_dir.is_dir():
+                files = sorted(
+                    src_dir.glob("*.md"),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+                if files:
+                    last_mtime = files[0].stat().st_mtime
+                    out.append(
+                        {
+                            "name": name,
+                            "last_run_ts": datetime.fromtimestamp(last_mtime, UTC).isoformat(),
+                            "output_count": len(files),
+                            "latest_file": files[0].name,
+                        }
+                    )
+                    continue
+            out.append(
+                {
+                    "name": name,
+                    "last_run_ts": None,
+                    "output_count": 0,
+                    "latest_file": None,
+                }
+            )
+        return {"scrapers": out, "count": len(out)}
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("chatops scrapers list failed")
+        return {"scrapers": [], "count": 0, "error": _safe_error(exc)}
+
+
+def _list_digests(
+    project_root: Path,
+    days: int,
+    *,
+    include_body: bool = True,
+) -> dict[str, Any]:
+    """List recent operator-brief daily-digest markdowns.
+
+    Extracted (A3) from ``api_chatops_digests`` so the standalone route and
+    the ``/api/portal/chatops/overview`` composite share one body. The
+    standalone route passes ``include_body=True`` (verbatim 50k-capped
+    content); the composite passes ``include_body=False`` to keep the boot
+    payload light, emitting only metadata + a ``has_body`` bool — the page
+    lazy-loads full content via the standalone route on expand.
+    """
+    digest_dir = project_root / "data" / "llm_reports"
+    if not digest_dir.is_dir():
+        return {"digests": [], "count": 0}
+    cutoff = datetime.now(UTC).timestamp() - days * 86400
+    try:
+        candidates = sorted(
+            digest_dir.glob("operator_brief_*.md"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError as exc:
+        logger.warning("digest list failed: %s", exc)
+        return {"digests": [], "count": 0, "error": _safe_error(exc)}
+    out: list[dict[str, Any]] = []
+    for f in candidates:
+        try:
+            mtime = f.stat().st_mtime
+        except OSError:
+            continue
+        if mtime < cutoff:
+            continue
+        if include_body:
+            try:
+                content = f.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            out.append(
+                {
+                    "filename": f.name,
+                    "ts": datetime.fromtimestamp(mtime, UTC).isoformat(),
+                    "size_bytes": f.stat().st_size,
+                    "content": content[:50_000],
+                }
+            )
+        else:
+            try:
+                size_bytes = f.stat().st_size
+            except OSError:
+                continue
+            out.append(
+                {
+                    "filename": f.name,
+                    "ts": datetime.fromtimestamp(mtime, UTC).isoformat(),
+                    "size_bytes": size_bytes,
+                    "has_body": size_bytes > 0,
+                }
+            )
+    return {"digests": out, "count": len(out)}
+
+
 def _safe_source_name(source: str) -> bool:
     """Source names must be alphanumeric + underscore/hyphen (no path traversal)."""
     if not source or len(source) > 64:
@@ -6752,45 +6865,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
         """List registered Playwright scrapers + last-run mtime + output counts."""
-        try:
-            from sibyl.research.browser_scrapers import (
-                REGISTRY,
-                _autoload,  # noqa: F401
-            )
-
-            scrape_root = project_root / "data" / "research" / "scrape"
-            out: list[dict[str, Any]] = []
-            for name in sorted(REGISTRY.keys()):
-                src_dir = scrape_root / name
-                if src_dir.is_dir():
-                    files = sorted(
-                        src_dir.glob("*.md"),
-                        key=lambda p: p.stat().st_mtime,
-                        reverse=True,
-                    )
-                    if files:
-                        last_mtime = files[0].stat().st_mtime
-                        out.append(
-                            {
-                                "name": name,
-                                "last_run_ts": datetime.fromtimestamp(last_mtime, UTC).isoformat(),
-                                "output_count": len(files),
-                                "latest_file": files[0].name,
-                            }
-                        )
-                        continue
-                out.append(
-                    {
-                        "name": name,
-                        "last_run_ts": None,
-                        "output_count": 0,
-                        "latest_file": None,
-                    }
-                )
-            return {"scrapers": out, "count": len(out)}
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("chatops scrapers list failed")
-            return {"scrapers": [], "count": 0, "error": _safe_error(exc)}
+        return _list_scrapers(project_root)
 
     @router.get("/api/portal/chatops/scrapes/{source}")
     async def api_chatops_scrape_latest(
@@ -6969,40 +7044,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
         """List recent operator-brief daily-digest markdowns with content."""
-        digest_dir = project_root / "data" / "llm_reports"
-        if not digest_dir.is_dir():
-            return {"digests": [], "count": 0}
-        cutoff = datetime.now(UTC).timestamp() - days * 86400
-        try:
-            candidates = sorted(
-                digest_dir.glob("operator_brief_*.md"),
-                key=lambda p: p.stat().st_mtime,
-                reverse=True,
-            )
-        except OSError as exc:
-            logger.warning("digest list failed: %s", exc)
-            return {"digests": [], "count": 0, "error": _safe_error(exc)}
-        out: list[dict[str, Any]] = []
-        for f in candidates:
-            try:
-                mtime = f.stat().st_mtime
-            except OSError:
-                continue
-            if mtime < cutoff:
-                continue
-            try:
-                content = f.read_text(encoding="utf-8")
-            except OSError:
-                continue
-            out.append(
-                {
-                    "filename": f.name,
-                    "ts": datetime.fromtimestamp(mtime, UTC).isoformat(),
-                    "size_bytes": f.stat().st_size,
-                    "content": content[:50_000],
-                }
-            )
-        return {"digests": out, "count": len(out)}
+        return _list_digests(project_root, days, include_body=True)
 
     @router.get("/api/portal/festina/details")
     async def api_portal_festina_details(
@@ -8127,6 +8169,145 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "errors": {"fatal": _safe_error(exc)},
                 "generated_at": "",
             }
+
+        return result
+
+    # -- ChatOps composite boot surface (A3) -------------------------------
+    #
+    # One round-trip that folds the chatops page's 9 boot loaders into a
+    # single response. Mirrors /api/portal/tomorrow: each section is a raw
+    # max-limit stream (all client-side reductions — strip counters, 24h
+    # pivot, auto:* filter, isAuto — stay on the page); a failure in any one
+    # section degrades only that section to an ``error`` key while the rest
+    # render. The standalone /actions, /intake/*, /scrapers, /digests and
+    # /lessons routes all stay (hit by the 30s poll + WS handlers); this is
+    # purely a boot-coalescing fast path. The ``digests`` section is
+    # body-omitted (metadata + has_body) so the boot payload stays light —
+    # the page lazy-loads full content via the standalone /digests on expand.
+
+    @router.get("/api/portal/chatops/overview")
+    async def api_chatops_overview(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Composer that folds the ChatOps page's boot reads into one call.
+
+        Sections (raw streams at the max limit any client reducer needs):
+          * ``pending`` — non-expired pending chat-actions (limit 200).
+          * ``recent`` — newest-first chat-actions across statuses (limit 500).
+          * ``voice`` / ``photo`` — last-7d intake JSON records (limit 200).
+          * ``scrapers`` — registered scrapers + last-run + counts.
+          * ``digests`` — last-7d operator-brief metadata (body omitted).
+          * ``lessons`` — last-7d cross-side lessons (limit 500).
+
+        Every sub-section that fails sets an ``error`` key inside its own
+        dict and is logged; the response never 500s.
+        """
+        result: dict[str, Any] = {
+            "generated_at": datetime.now(UTC).isoformat(),
+            "pending": None,
+            "recent": None,
+            "voice": None,
+            "photo": None,
+            "scrapers": None,
+            "digests": None,
+            "lessons": None,
+        }
+
+        # 1. Pending chat-actions — raw stream at the strip's max limit (200).
+        try:
+
+            def _read_pending() -> dict[str, Any]:
+                from sibyl.chat_ops.actions import ChatActions
+
+                rows = ChatActions().pending(kinds=None, limit=200)
+                return {
+                    "actions": [_chat_action_to_dict(a) for a in rows],
+                    "count": len(rows),
+                    "status": "pending",
+                }
+
+            result["pending"] = await asyncio.to_thread(_read_pending)
+        except Exception as exc:  # noqa: BLE001 — soft-fail
+            logger.warning("chatops-overview: pending read failed: %s", exc)
+            result["pending"] = {"actions": [], "count": 0, "error": _safe_error(exc)}
+
+        # 2. Recent chat-actions — newest-first, max limit 500.
+        try:
+
+            def _read_recent() -> dict[str, Any]:
+                from sibyl.chat_ops.actions import ChatActions
+
+                rows = ChatActions().list_recent(kind=None, limit=500)
+                return {
+                    "actions": [_chat_action_to_dict(a) for a in rows],
+                    "count": len(rows),
+                    "status": "recent",
+                }
+
+            result["recent"] = await asyncio.to_thread(_read_recent)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chatops-overview: recent read failed: %s", exc)
+            result["recent"] = {"actions": [], "count": 0, "error": _safe_error(exc)}
+
+        # 3. Voice intake (last 7d, max limit 200).
+        try:
+            result["voice"] = await asyncio.to_thread(
+                _list_intake_dir,
+                project_root / "data" / "research" / "voice_notes",
+                days=7,
+                limit=200,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chatops-overview: voice intake read failed: %s", exc)
+            result["voice"] = {"items": [], "count": 0, "error": _safe_error(exc)}
+
+        # 4. Photo intake (last 7d, max limit 200).
+        try:
+            result["photo"] = await asyncio.to_thread(
+                _list_intake_dir,
+                project_root / "data" / "research" / "photo_notes",
+                days=7,
+                limit=200,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chatops-overview: photo intake read failed: %s", exc)
+            result["photo"] = {"items": [], "count": 0, "error": _safe_error(exc)}
+
+        # 5. Scraper catalog.
+        try:
+            result["scrapers"] = await asyncio.to_thread(_list_scrapers, project_root)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chatops-overview: scrapers read failed: %s", exc)
+            result["scrapers"] = {"scrapers": [], "count": 0, "error": _safe_error(exc)}
+
+        # 6. Digests — metadata + has_body only (body lazy-loaded on expand).
+        try:
+            result["digests"] = await asyncio.to_thread(
+                _list_digests, project_root, 7, include_body=False
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chatops-overview: digests read failed: %s", exc)
+            result["digests"] = {"digests": [], "count": 0, "error": _safe_error(exc)}
+
+        # 7. Cross-side lessons (last 7d, max limit 500).
+        try:
+
+            def _read_lessons() -> dict[str, Any]:
+                # LessonsStore lives in a different module — lazy-import inside
+                # the section try so an import failure degrades only this
+                # section, never the whole composite.
+                from sibyl.learning.lessons import LessonsStore
+
+                lessons = LessonsStore().list_recent(days=7, limit=500)
+                return {
+                    "lessons": [le.to_dict() for le in lessons],
+                    "count": len(lessons),
+                }
+
+            result["lessons"] = await asyncio.to_thread(_read_lessons)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chatops-overview: lessons read failed: %s", exc)
+            result["lessons"] = {"lessons": [], "count": 0, "error": _safe_error(exc)}
 
         return result
 
