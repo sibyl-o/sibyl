@@ -786,17 +786,23 @@
       App.renderEmpty(root, "no HOLD verdicts in latest run");
       return;
     }
+    // W4-5.4: the Accel column is structurally zero (producer-side gap).
+    // Omit it entirely when no row carries a non-zero acceleration so the
+    // table doesn't show a dead all-"—"/"+0.000" column.
+    const columns = [
+      { key: "ticker", label: "Ticker",
+        render: r => `<strong>${App.escapeHtml(r.ticker)}</strong>` },
+      { key: "composite", label: "Composite", num: true,
+        render: r => fmtComposite(r.composite) },
+    ];
+    if (holds.some(r => r.acceleration)) {
+      columns.push({ key: "acceleration", label: "Accel", num: true,
+        render: r => fmtComposite(r.acceleration) });
+    }
     W.DenseTable.render(root, {
       rows: holds,
       pageSize: 10,
-      columns: [
-        { key: "ticker", label: "Ticker",
-          render: r => `<strong>${App.escapeHtml(r.ticker)}</strong>` },
-        { key: "composite", label: "Composite", num: true,
-          render: r => fmtComposite(r.composite) },
-        { key: "acceleration", label: "Accel", num: true,
-          render: r => fmtComposite(r.acceleration) },
-      ],
+      columns: columns,
     });
   }
 
@@ -807,17 +813,23 @@
       App.renderEmpty(root, "no EXIT verdicts in latest run");
       return;
     }
+    // W4-5.4: the Accel column is structurally zero (producer-side gap).
+    // Omit it entirely when no row carries a non-zero acceleration so the
+    // table doesn't show a dead all-"—"/"+0.000" column.
+    const columns = [
+      { key: "ticker", label: "Ticker",
+        render: r => `<strong>${App.escapeHtml(r.ticker)}</strong>` },
+      { key: "composite", label: "Composite", num: true,
+        render: r => fmtComposite(r.composite) },
+    ];
+    if (exits.some(r => r.acceleration)) {
+      columns.push({ key: "acceleration", label: "Accel", num: true,
+        render: r => fmtComposite(r.acceleration) });
+    }
     W.DenseTable.render(root, {
       rows: exits,
       pageSize: 10,
-      columns: [
-        { key: "ticker", label: "Ticker",
-          render: r => `<strong>${App.escapeHtml(r.ticker)}</strong>` },
-        { key: "composite", label: "Composite", num: true,
-          render: r => fmtComposite(r.composite) },
-        { key: "acceleration", label: "Accel", num: true,
-          render: r => fmtComposite(r.acceleration) },
-      ],
+      columns: columns,
     });
   }
 
