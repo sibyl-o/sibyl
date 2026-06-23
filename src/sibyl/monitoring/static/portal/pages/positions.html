@@ -106,10 +106,18 @@
         : "what positions cost (marks pending)",
     });
     const breaches = summary.drift_breach_count ?? 0;
+    // A stale reconcile (positions-1) makes the breach count unreliable — the
+    // hero degrades to "stale" past the asof neg threshold (>2h) rather than
+    // showing a falsely-reassuring "0 / reconciled".
+    const recAge = summary.reconcile_age_s;
+    const reconStale = recAge != null && recAge > 7200;
     W.StatCard.render(strip.querySelector("[data-stat=pos-drift]"), {
       title: "DRIFT BREACHES",
-      value: String(breaches),
-      delta: breaches > 0 ? "ledger ≠ broker" : "reconciled",
+      value: reconStale ? "stale" : String(breaches),
+      valueClass: reconStale ? "warn" : (breaches > 0 ? "neg" : undefined),
+      delta: reconStale
+        ? `reconcile ${App.fmtAge(recAge)} old · ${breaches} last seen`
+        : (breaches > 0 ? "ledger ≠ broker" : "reconciled"),
     });
   }
 
@@ -169,6 +177,28 @@
       badge.textContent = isLive(acct) ? "LIVE" : "paper";
       titleSpan.appendChild(badge);
       titleSpan.appendChild(document.createTextNode(" " + acct));
+      // Account-level reconcile freshness (positions-1): surface the account's
+      // most-recent reconcile age in the header so a stale LIVE book (e.g. Alpaca
+      // 16d) is visible without scanning the per-row Reconciled column. Only LIVE
+      // books escalate to warn/neg (10-min reconcile cadence); paper books show a
+      // muted, informational age.
+      const reconTimes = rows
+        .map(r => r.broker_reconciled_ts)
+        .filter(Boolean)
+        .map(ts => new Date(ts).getTime())
+        .filter(t => !isNaN(t));
+      if (reconTimes.length) {
+        const ageS = Math.max(0, (Date.now() - Math.max(...reconTimes)) / 1000);
+        const cls = !isLive(acct)
+          ? "muted"
+          : (ageS > 7200 ? "neg" : ageS > 1800 ? "warn" : "pos");
+        const fresh = document.createElement("span");
+        fresh.className = "badge " + cls;
+        fresh.style.fontSize = "10px";
+        fresh.style.marginLeft = "6px";
+        fresh.textContent = "reconciled " + App.fmtAge(ageS) + " ago";
+        titleSpan.appendChild(fresh);
+      }
       const metaSpan = document.createElement("span");
       metaSpan.className = "muted";
       metaSpan.textContent = agg.marked > 0
