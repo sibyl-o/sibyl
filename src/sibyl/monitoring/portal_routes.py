@@ -4959,6 +4959,33 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             total_1h = 0
         return {"sections": sections, "total_1h": total_1h}
 
+    @router.get("/api/portal/feature-starvation")
+    async def api_portal_feature_starvation(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Per-domain feature-starvation stub counts (observe-only tripwire).
+
+        A domain whose feature pipeline is starved (no DB / empty context /
+        all-NaN features) scores the neutral 0.5/confidence-0 stub for every
+        contract. This surfaces that as per-domain rolling-window counts
+        (``domain / stub_5m / stub_1h / color``). Display-only — never blocks a
+        trade. Counter resets on process restart.
+        """
+        from sibyl.monitoring.feature_starvation import get_counter
+
+        try:
+            domains = get_counter().snapshot()
+            total_1h = 0
+            for d in domains:
+                count = d.get("stub_1h", 0)
+                if isinstance(count, int):
+                    total_1h += count
+        except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
+            logger.warning("feature-starvation snapshot failed: %s", exc)
+            domains = []
+            total_1h = 0
+        return {"domains": domains, "total_1h": total_1h}
+
     # -- Failed sibyl-* systemd units (audit R-P2-3) ------------------------
 
     @router.get("/api/portal/units/failed")

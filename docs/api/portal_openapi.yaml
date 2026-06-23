@@ -3965,6 +3965,22 @@ paths:
             application/json:
               schema: { type: object, additionalProperties: true }
 
+  /api/portal/feature-starvation:
+    get:
+      tags: [portal]
+      summary: Per-domain feature-starvation stub counts (observe-only tripwire)
+      description: |
+        Per-domain rolling-window counts of contracts scored at the neutral
+        0.5/confidence-0 stub — the signature of a starved feature pipeline
+        (no DB / empty context / all-NaN features). Display-only; never blocks
+        a trade. Counter resets on process restart.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
   /api/portal/listener-health:
     get:
       tags: [portal]
