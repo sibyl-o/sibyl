@@ -3,6 +3,7 @@
 Tests that _shadow_ledger_fill passes fee_cents from the Order onto the
 LedgerEvent written to the append-only shadow log.
 """
+
 import sibyl.execution.live_trader as lt
 from sibyl.markets.base import Order, OrderType, Side
 
@@ -30,8 +31,12 @@ def test_shadow_ledger_fill_carries_order_fee(monkeypatch):
     trader._resolve_ledger_domain = lambda cid: "crypto"
     trader._ledger_account = lambda: "paper"
     order = Order(
-        order_id="o1", contract_id="KXBTC-26JUN2111-B63950", side=Side.YES,
-        quantity=100, price_cents=50, order_type=OrderType.LIMIT,
+        order_id="o1",
+        contract_id="KXBTC-26JUN2111-B63950",
+        side=Side.YES,
+        quantity=100,
+        price_cents=50,
+        order_type=OrderType.LIMIT,
     )
     order.filled_quantity = 100
     order.fee_cents = 200

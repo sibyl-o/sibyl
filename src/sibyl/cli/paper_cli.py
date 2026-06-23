@@ -189,13 +189,15 @@ def fee_audit(
         gross = fold_to_tracker(events, 1_000_000)
         net = fold_with_synthetic_fees(events, 1_000_000, cm)
         fees = gross.realized_pnl_cents - net.realized_pnl_cents
-        out.append({
-            "domain": dom,
-            "fills": sum(1 for e in events if e.event_type == "fill"),
-            "gross_realized_cents": gross.realized_pnl_cents,
-            "fees_cents": fees,
-            "net_realized_cents": net.realized_pnl_cents,
-        })
+        out.append(
+            {
+                "domain": dom,
+                "fills": sum(1 for e in events if e.event_type == "fill"),
+                "gross_realized_cents": gross.realized_pnl_cents,
+                "fees_cents": fees,
+                "net_realized_cents": net.realized_pnl_cents,
+            }
+        )
 
     if as_json:
         console.print(json.dumps(out, default=str, indent=2))
@@ -208,10 +210,11 @@ def fee_audit(
         table.add_column(col, justify="right" if col != "domain" else "left")
     for r in out:
         table.add_row(
-            r["domain"], str(r["fills"]),
-            f"{r['gross_realized_cents']/100:,.2f}",
-            f"-{r['fees_cents']/100:,.2f}",
-            f"{r['net_realized_cents']/100:,.2f}",
+            r["domain"],
+            str(r["fills"]),
+            f"{r['gross_realized_cents'] / 100:,.2f}",
+            f"-{r['fees_cents'] / 100:,.2f}",
+            f"{r['net_realized_cents'] / 100:,.2f}",
         )
     console.print(table)
 
