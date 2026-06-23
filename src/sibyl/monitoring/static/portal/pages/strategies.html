@@ -144,7 +144,7 @@
               const v = s.realized_30d_cents / 100;
               return `<span class="${v >= 0 ? 'pos' : 'neg'}">${App.fmtUSDDelta(v)}</span>`;
             } },
-          { key: "realized_90d_cents", label: "PnL 90d ($)", num: true,
+          { key: "realized_90d_cents", label: "PnL all-time", num: true,
             render: s => {
               if (s.realized_90d_cents == null) return `<span class="muted">—</span>`;
               const v = s.realized_90d_cents / 100;
