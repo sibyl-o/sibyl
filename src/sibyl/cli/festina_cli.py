@@ -1266,6 +1266,16 @@ def execute(
             "Without it, --live is refused unless the §7 verdict is LIVE."
         ),
     ),
+    override_drawdown_halt: bool = typer.Option(
+        False,
+        "--override-drawdown-halt",
+        help=(
+            "ADR-020 Item ②: consciously place a live order while the sleeve is "
+            "at/above the --halt-drawdown threshold below its high-water-mark "
+            "(e.g. a de-risking order). The live drawdown halt is HARD — it is "
+            "NOT waived by --skip-gate; only this flag overrides it."
+        ),
+    ),
 ) -> None:
     """Execute orders for a Festina run.
 
@@ -1319,6 +1329,30 @@ def execute(
         # broker with the $100k default, an account-liquidating closeout, or an
         # un-gated domain.
         if not dry_run:
+            # ADR-020 Item ③ — hard kill-switch. The file-backed `festina` halt
+            # (sibyl.monitoring.strategy_kill_switch) is the cross-process "stop
+            # trading festina" signal — set by the operator (`sibyl kill-switches`),
+            # the durable manual halt the ops dashboard already surfaces. (The
+            # strategy_kill_switch auto-trip path is not yet wired for festina —
+            # nothing writes festina realized-PnL recs it can score — so today
+            # this is an OPERATOR halt, not an automated drawdown backstop; the
+            # automated live-drawdown stop is Item ②'s hard gate in _execute_async.)
+            # A one-shot CLI can't carry the in-memory RiskManager.KillSwitch (it
+            # would start un-tripped every run), so we consult the durable file
+            # halt here, BEFORE the broker is reached. Checked FIRST and OUTSIDE
+            # the --skip-gate path on purpose: a hard operator halt must not be
+            # bypassable by --skip-gate (which only waives the per-run risk gate).
+            # Refuse on ANY active halt — the file model is binary (exists ==
+            # halted, manual-clear only).
+            from sibyl.monitoring.strategy_kill_switch import is_halted
+
+            if is_halted("festina"):
+                console.print(
+                    "[bold red]REFUSING LIVE EXECUTION[/] — the 'festina' kill switch is "
+                    "ACTIVE (operator halt). Review the trip, then clear it "
+                    "with `sibyl kill-switches clear festina` before live routing resumes."
+                )
+                raise typer.Exit(code=2)
             # D — capital ceiling: reject the $100k default (and any large value).
             if capital > LIVE_CAPITAL_CEILING:
                 console.print(
@@ -1380,6 +1414,7 @@ def execute(
             skip_gate=skip_gate,
             skip_gate_reason=skip_gate_reason,
             closeout_outside=closeout_outside,
+            override_drawdown_halt=override_drawdown_halt,
             turnover_penalty=turnover_penalty,
             covariance_lambda=covariance_lambda,
             mu_shrinkage=mu_shrinkage,
@@ -1502,6 +1537,7 @@ async def _execute_async(
     skip_gate: bool = False,
     skip_gate_reason: str = "",
     closeout_outside: bool = True,
+    override_drawdown_halt: bool = False,
     turnover_penalty: float = 0.0,
     covariance_lambda: float = 0.0,
     mu_shrinkage: float = 0.0,
@@ -1658,8 +1694,67 @@ async def _execute_async(
             f"buys=${plan.total_buy_cents / 100:,.0f}  sells=${plan.total_sell_cents / 100:,.0f}"
         )
 
-        # Risk gate: pre-execution check on max-orders, drawdown halt,
-        # cash floor. Operator can bypass with --skip-gate (loud).
+        # ADR-020 Item ② — HARD live drawdown halt. The live sleeve's measured
+        # drawdown (NAV vs its persisted high-water-mark) is an account-STATE
+        # stop, not a plan-shape sanity check, so — like the Item ③ kill switch —
+        # it gates EVERY live run and is NOT waived by --skip-gate (that only
+        # waives the mechanical FestinaRiskGate layers below). NAV is fetched
+        # once here and reused for the gate's cash floor. A non-positive live NAV
+        # is itself anomalous → fail CLOSED (refuse). The operator overrides ONLY
+        # with the explicit --override-drawdown-halt (e.g. a de-risking order).
+        # Paper never reaches this — no real capital, and the live HWM file must
+        # stay live-only (never polluted with the paper book's balance).
+        live_nav_cents: int | None = None
+        if not paper:
+            try:
+                live_nav_cents = int(await client.get_balance_cents())
+            except Exception as exc:  # noqa: BLE001 — CLI boundary; fail CLOSED
+                console.print(f"[red]Could not fetch live NAV for the drawdown gate:[/] {exc}")
+                raise typer.Exit(code=1) from exc
+
+            from sibyl.trading.festina.live_hwm import update_live_drawdown
+
+            # persist=not dry_run: a --dry-run preview reads the HWM but must
+            # never advance the persisted peak (a dry run is side-effect-free).
+            drawdown_pct, hwm_cents = update_live_drawdown(live_nav_cents, persist=not dry_run)
+            console.print(
+                f"[dim]live drawdown gate: NAV=${live_nav_cents / 100:,.0f} "
+                f"HWM=${hwm_cents / 100:,.0f} → {drawdown_pct:.1%} below peak "
+                f"(halt at {halt_drawdown:.0%})[/]"
+            )
+            if not dry_run:
+                if live_nav_cents <= 0:
+                    console.print(
+                        f"[bold red]REFUSING LIVE EXECUTION[/] — live account NAV is "
+                        f"${live_nav_cents / 100:,.0f} (non-positive). A live equity account "
+                        f"reporting zero total equity is anomalous; refusing rather than trading "
+                        f"blind. Re-check the broker connection."
+                    )
+                    raise typer.Exit(code=2)
+                if drawdown_pct >= halt_drawdown and not override_drawdown_halt:
+                    console.print(
+                        f"[bold red]REFUSING LIVE EXECUTION[/] — live drawdown "
+                        f"{drawdown_pct:.1%} is at/above the {halt_drawdown:.0%} halt threshold. "
+                        f"This is a HARD stop, NOT waived by --skip-gate. Pass "
+                        f"--override-drawdown-halt to consciously place a de-risking order."
+                    )
+                    raise typer.Exit(code=2)
+                if drawdown_pct >= halt_drawdown:
+                    console.print(
+                        f"[bold yellow]⚠ DRAWDOWN OVERRIDE[/] — live drawdown {drawdown_pct:.1%} ≥ "
+                        f"{halt_drawdown:.0%}; proceeding on operator --override-drawdown-halt."
+                    )
+            elif drawdown_pct >= halt_drawdown:
+                console.print(
+                    f"[yellow]NOTE:[/] a real --live run would be REFUSED — drawdown "
+                    f"{drawdown_pct:.1%} ≥ {halt_drawdown:.0%} halt threshold "
+                    f"(override with --override-drawdown-halt)."
+                )
+
+        # Risk gate: per-run mechanical checks (max-orders, cash floor). Operator
+        # can bypass with --skip-gate (loud). The gate's own drawdown LAYER is
+        # redundant on the live path (Item ②'s hard halt above owns it) and inert
+        # on paper (no real capital) — pass current_drawdown_pct=0.0.
         if not skip_gate:
             from sibyl.risk.festina_gate import (
                 AccountState,
@@ -1667,11 +1762,15 @@ async def _execute_async(
                 FestinaRiskGateConfig,
             )
 
-            try:
-                buying_power_cents = await client.get_balance_cents()
-            except Exception as exc:  # noqa: BLE001 — CLI boundary
-                console.print(f"[red]Could not fetch buying power for risk gate:[/] {exc}")
-                raise typer.Exit(code=1) from exc
+            buying_power_cents: int
+            if live_nav_cents is not None:
+                buying_power_cents = live_nav_cents
+            else:
+                try:
+                    buying_power_cents = int(await client.get_balance_cents())
+                except Exception as exc:  # noqa: BLE001 — CLI boundary
+                    console.print(f"[red]Could not fetch buying power for risk gate:[/] {exc}")
+                    raise typer.Exit(code=1) from exc
 
             gate = FestinaRiskGate(
                 FestinaRiskGateConfig(
@@ -1682,9 +1781,6 @@ async def _execute_async(
             )
             account = AccountState(
                 buying_power_cents=int(buying_power_cents),
-                # No DrawdownMonitor injected here yet — pass 0.0 to skip
-                # the layer until equity-history wiring lands. The
-                # operator can still tune --halt-drawdown for when it does.
                 current_drawdown_pct=0.0,
             )
             decision = gate.check(plan, account)
