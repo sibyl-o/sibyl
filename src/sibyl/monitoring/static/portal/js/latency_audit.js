@@ -62,8 +62,17 @@
       }, 5000);
     },
 
-    /* ─────── Periodic POST to /api/portal/latency-stats ─────── */
-    async flush() {
+    /* ─────── POST to /api/portal/latency-stats ─────── */
+    /* `opts.unload` marks a page-teardown flush (beforeunload / tab-hidden).
+     * Those use navigator.sendBeacon — the purpose-built, abort-proof,
+     * fire-and-forget unload API — so a navigating page can't reject the
+     * request and spew "latency flush failed: Failed to fetch" on every page
+     * load. sendBeacon can't carry our ANALYST bearer header, so on an
+     * auth-enabled deployment those last-gasp observations may be rejected;
+     * that's acceptable — the 60s periodic flush below is the authenticated
+     * primary data path. */
+    async flush(opts) {
+      opts = opts || {};
       const observations = [];
       for (const [widget_id, s] of Object.entries(this.state.stats)) {
         if (!s.samples.length) continue;
@@ -77,17 +86,34 @@
         });
       }
       if (!observations.length) return;
+      const payload = JSON.stringify({ observations });
+
+      if (opts.unload && typeof navigator !== "undefined" && navigator.sendBeacon) {
+        try {
+          navigator.sendBeacon(
+            "/api/portal/latency-stats",
+            new Blob([payload], { type: "application/json" }),
+          );
+          this.state.lastFlushAt = Date.now();
+        } catch (_) { /* sendBeacon does not normally throw — ignore */ }
+        return;
+      }
+
       try {
         await fetch("/api/portal/latency-stats", {
           method: "POST",
           headers: App.apiHeaders(),
-          body: JSON.stringify({ observations }),
-          // keepalive ensures the request completes during page unload
+          body: payload,
+          // keepalive lets the periodic flush complete even if it overlaps unload
           keepalive: true,
         });
         this.state.lastFlushAt = Date.now();
       } catch (err) {
-        console.debug("latency flush failed:", err);
+        // Benign transients (navigation abort, brief offline) must not spam the
+        // console — only genuinely unexpected errors get a dev-mode debug line.
+        const benign = err && (err.name === "AbortError"
+          || /Failed to fetch|NetworkError|load failed/i.test(err.message || ""));
+        if (!benign) console.debug("latency flush failed:", err);
       }
     },
 
@@ -145,12 +171,12 @@
     /* ─────── Bootstrap ─────── */
     init() {
       this.wrapFetch();
-      // Periodic flush
+      // Periodic flush — authenticated keepalive fetch (primary data path)
       setInterval(() => this.flush(), FLUSH_MS);
-      // Flush before unload + on tab hide
-      window.addEventListener("beforeunload", () => this.flush());
+      // Teardown flushes use sendBeacon (abort-proof, no console noise)
+      window.addEventListener("beforeunload", () => this.flush({ unload: true }));
       document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "hidden") this.flush();
+        if (document.visibilityState === "hidden") this.flush({ unload: true });
       });
     },
   };
