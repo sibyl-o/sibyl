@@ -274,9 +274,24 @@
       const d = (opps.domains && opps.domains[name]) || {};
       const oppsCount = Array.isArray(d.opportunities) ? d.opportunities.length
         : (typeof d.count === "number" ? d.count : 0);
-      const topEdge = Array.isArray(d.opportunities) && d.opportunities.length > 0
-        ? d.opportunities[0]
-        : null;
+      // Pick top candidate by max |edge|, skipping None-edge opps (e.g.
+      // uniform-0.5 WS futures that dedupe_event_opportunities prepends to
+      // index 0 — those hide real game edges). Fall back to opps[0] only
+      // when every opportunity has null/undefined edge (FUT-W1-6a, 2026-06-21).
+      let topEdge = null;
+      if (Array.isArray(d.opportunities) && d.opportunities.length > 0) {
+        let bestEdgeAbs = -1;
+        for (const opp of d.opportunities) {
+          const e = opp.edge_vs_reference_cents ?? opp.edge_vs_market_cents ?? null;
+          if (e == null) continue;
+          if (Math.abs(e) > bestEdgeAbs) {
+            bestEdgeAbs = Math.abs(e);
+            topEdge = opp;
+          }
+        }
+        // Fall back to first opp if all edges are null
+        if (topEdge === null) topEdge = d.opportunities[0];
+      }
       const health = healthByDomain[name] || {};
       // EventOpportunity exposes edge_vs_reference_cents / edge_vs_market_cents
       // (see opportunities/base.py + sports.html); there is no flat edge_cents.
@@ -361,18 +376,60 @@
       App.renderEmpty(root, "No candidate models pending review.");
       return;
     }
-    W.DenseTable.render(root, {
-      pageSize: 10,
-      search: false,
-      columns: [
-        { key: "domain", label: "Domain" },
-        { key: "model_id", label: "Candidate" },
-        { key: "decision", label: "Verdict",
-          render: r => `<span class="${r._decision_class}">${App.escapeHtml(r.decision)}</span>` },
-        { key: "reason", label: "Why" },
-      ],
-      rows,
-    });
+
+    // Collapse same-verdict rows into a one-line summary with expand-for-detail
+    // (W1-6b audit 2026-06-21). A span-N wall of identical WAIT rows carries 1
+    // bit of information; the "0/N promote-ready" hero already conveys the
+    // headline. Distinct verdicts (any PROMOTE or ERROR) always expand the full
+    // table immediately.
+    const verdicts = new Set(rows.map(r => r.decision));
+    const promoteCount = rows.filter(r => r.decision === "PROMOTE").length;
+    const allSameVerdict = verdicts.size === 1;
+    const onlyVerdict = allSameVerdict ? [...verdicts][0] : null;
+    const shouldCollapse = allSameVerdict && onlyVerdict !== "PROMOTE" && onlyVerdict !== "ERROR";
+
+    const detailId = "tomorrow-promotion-detail";
+
+    function renderDetailTable(mountEl) {
+      W.DenseTable.render(mountEl, {
+        pageSize: 10,
+        search: false,
+        columns: [
+          { key: "domain", label: "Domain" },
+          { key: "model_id", label: "Candidate" },
+          { key: "decision", label: "Verdict",
+            render: r => `<span class="${App.escapeHtml(r._decision_class)}">${App.escapeHtml(r.decision)}</span>` },
+          { key: "reason", label: "Why" },
+        ],
+        rows,
+      });
+    }
+
+    if (shouldCollapse) {
+      const verdictClass = onlyVerdict === "WAIT" ? "badge warn" : "badge";
+      const summaryHtml = `
+        <div style="display:flex; align-items:center; gap:8px; padding:6px 0">
+          <span class="${App.escapeHtml(verdictClass)}">${App.escapeHtml(onlyVerdict)}</span>
+          <span class="muted" style="font-size:11px">
+            ${App.escapeHtml(String(rows.length))} candidates · ${App.escapeHtml(String(promoteCount))} promote-ready
+          </span>
+          <button class="btn-link" style="font-size:11px; margin-left:auto"
+            onclick="(function(btn){
+              var d=document.getElementById('${detailId}');
+              if(!d) return;
+              var hidden=d.style.display==='none';
+              d.style.display=hidden?'':'none';
+              btn.textContent=hidden?'collapse':'expand for detail';
+            })(this)">expand for detail</button>
+        </div>
+        <div id="${App.escapeHtml(detailId)}" style="display:none"></div>
+      `;
+      root.innerHTML = summaryHtml;
+      const detailMount = document.getElementById(detailId);
+      if (detailMount) renderDetailTable(detailMount);
+    } else {
+      renderDetailTable(root);
+    }
   }
 
   function renderHalts(data) {

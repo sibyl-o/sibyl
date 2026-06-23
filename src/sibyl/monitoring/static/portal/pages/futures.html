@@ -1,7 +1,7 @@
 <div class="page-title">
   Futures · ADR-003 production layer
-  <span class="muted" style="font-size: 11px">
-    ES / MES / NQ / MNQ · TSMOM + beta-hedge · 60s refresh
+  <span class="muted" style="font-size: 11px" id="futures-subtitle">
+    TSMOM + beta-hedge · 60s refresh
   </span>
 </div>
 
@@ -103,6 +103,13 @@
       value: String(roots.length),
       delta: roots.join(" "),
     });
+    // Drive page subtitle from live enabled_roots so it can't drift from
+    // configs/paper_futures.toml (FUT-1 audit 2026-06-21).
+    const subtitle = document.getElementById("futures-subtitle");
+    if (subtitle && roots.length > 0) {
+      subtitle.textContent =
+        roots.join(" / ") + " · TSMOM + beta-hedge · 60s refresh";
+    }
     const tv = allocation.target_vol_annualized;
     W.StatCard.render(strip.querySelector("[data-stat=futures-target-vol]"), {
       title: "TARGET VOL",
