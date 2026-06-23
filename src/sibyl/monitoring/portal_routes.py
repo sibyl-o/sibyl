@@ -657,8 +657,13 @@ _AUDIT_WINDOW_MAX_S = 31 * 86400
 
 
 def _reset_audit_summary_cache() -> None:
-    """Drop the per-archive aggregate cache (tests only)."""
+    """Drop the per-archive aggregate cache and the route-level TTL (tests only)."""
     _AUDIT_ARCHIVE_CACHE.clear()
+    # _AUDIT_SUMMARY_CACHE is initialised after the _TTLCache import below;
+    # we clear it lazily so this helper is safe to call before that point too.
+    cache = globals().get("_AUDIT_SUMMARY_CACHE")
+    if cache is not None:
+        cache.clear()
 
 
 def _parse_audit_window(window: str) -> int:
@@ -898,6 +903,15 @@ def summarize_audit_trail(
 from sibyl.cache import TTLCache as _TTLCache  # noqa: E402
 
 _FESTINA_WEIGHTS_CACHE: _TTLCache[str, dict[str, Any]] = _TTLCache(ttl_seconds=300.0)
+
+# Route-level TTL cache for /api/audit-trail/summary (audit-strip-blank-loading
+# P2 fix).  Scanning the live trail + gz archives is blocking I/O that takes
+# ~50–200 ms; the summary tiles don't need sub-second freshness (values change
+# only when a kill-switch trips or an order is rejected).  Key: window string
+# ("24h" / "7d") so the two UI toggles stay independent.  45 s TTL cuts the
+# blank-strip wait to zero for the common case where the operator opens the page
+# within a minute of the last poll, without hiding a kill-switch trip for long.
+_AUDIT_SUMMARY_CACHE: _TTLCache[str, dict[str, Any]] = _TTLCache(ttl_seconds=45.0)
 
 
 async def _read_festina_weights_cached(project_root: Path) -> dict[str, Any] | None:
@@ -3149,11 +3163,19 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             window_seconds = _parse_audit_window(window)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        # Scanning the live file + gz archives is blocking IO/CPU — keep it off
-        # the event loop.
-        return await asyncio.to_thread(
+        # Route-level TTL cache (audit-strip-blank-loading P2): serve from
+        # cache when available so the summary strip renders instantly on
+        # repeated page opens.  The window string is the cache key so the
+        # two UI toggle values ("24h" / "7d") never collide.
+        cached = _AUDIT_SUMMARY_CACHE.get(window)
+        if cached is not None:
+            return cached
+        # Cold path — scan the live file + gz archives (blocking IO/CPU).
+        result = await asyncio.to_thread(
             summarize_audit_trail, project_root, window_seconds=window_seconds
         )
+        _AUDIT_SUMMARY_CACHE.set(window, result)
+        return result
 
     # -- LLM ask -------------------------------------------------------------
 

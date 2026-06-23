@@ -217,3 +217,90 @@ class TestWorklist:
         body = r.json()
         cohort_items = [i for i in body.get("items", []) if i.get("kind") == "cohort"]
         assert cohort_items == [], f"expected no cohort items, got {cohort_items}"
+
+
+# ─────────────────────────────────────────────────────────────
+# Audit summary route-level TTL cache tests (audit-strip-blank-loading P2)
+# ─────────────────────────────────────────────────────────────
+
+
+class TestAuditSummaryCache:
+    """_AUDIT_SUMMARY_CACHE keyed on window string — second call within TTL must
+    be served from cache without re-scanning the audit trail files."""
+
+    def _stub_summarize(self, monkeypatch: pytest.MonkeyPatch, call_counter: list[int]) -> None:
+        """Patch summarize_audit_trail so we can count how many times it runs."""
+        import sibyl.monitoring.portal_routes as pr
+
+        _orig = pr.summarize_audit_trail
+
+        def _fake(project_root: Any, *, window_seconds: int, **kw: Any) -> dict[str, Any]:
+            call_counter.append(1)
+            return {
+                "window_seconds": window_seconds,
+                "since": "2026-06-01T00:00:00+00:00",
+                "until": "2026-06-02T00:00:00+00:00",
+                "total": 42,
+                "by_event_type": {"SIGNAL": 40, "RISK_CHECK": 2},
+                "overrides": 0,
+                "kill_switches": 0,
+                "rejected_orders": 0,
+                "blocked_risk_checks": 1,
+                "blocked_risk_checks_by_reason": {"Liquidity block": 1},
+                "window_covered": [
+                    "2026-06-01T00:00:00+00:00",
+                    "2026-06-02T00:00:00+00:00",
+                ],
+                "archives_scanned": 0,
+                "live_scanned": True,
+            }
+
+        monkeypatch.setattr(pr, "summarize_audit_trail", _fake)
+
+    def test_second_call_served_from_cache(
+        self, client: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Two summary calls with the same window → summarize runs once."""
+        from sibyl.monitoring import portal_routes
+
+        portal_routes._reset_audit_summary_cache()
+
+        call_count: list[int] = []
+        self._stub_summarize(monkeypatch, call_count)
+
+        r1 = client.get("/api/audit-trail/summary?window=24h")
+        assert r1.status_code == 200
+        r2 = client.get("/api/audit-trail/summary?window=24h")
+        assert r2.status_code == 200
+
+        assert len(call_count) == 1, (
+            f"expected 1 scan (cache hit on 2nd call), got {len(call_count)}"
+        )
+        assert r1.json() == r2.json()
+
+    def test_distinct_windows_do_not_collide(
+        self, client: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """24h and 7d window keys must be cached independently."""
+        from sibyl.monitoring import portal_routes
+
+        portal_routes._reset_audit_summary_cache()
+
+        call_count: list[int] = []
+        self._stub_summarize(monkeypatch, call_count)
+
+        r1 = client.get("/api/audit-trail/summary?window=24h")
+        assert r1.status_code == 200
+
+        r2 = client.get("/api/audit-trail/summary?window=7d")
+        assert r2.status_code == 200
+
+        # Both windows computed independently — no key collision.
+        assert len(call_count) == 2, (
+            f"expected 2 scans (distinct window keys), got {len(call_count)}"
+        )
+
+        # A third call with the first window is now cached — still 2 total.
+        r3 = client.get("/api/audit-trail/summary?window=24h")
+        assert r3.status_code == 200
+        assert len(call_count) == 2, f"expected no extra scan on cache-hit, got {len(call_count)}"
