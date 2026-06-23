@@ -413,20 +413,23 @@
           <span class="muted" style="font-size:11px">
             ${App.escapeHtml(String(rows.length))} candidates · ${App.escapeHtml(String(promoteCount))} promote-ready
           </span>
-          <button class="btn-link" style="font-size:11px; margin-left:auto"
-            onclick="(function(btn){
-              var d=document.getElementById('${detailId}');
-              if(!d) return;
-              var hidden=d.style.display==='none';
-              d.style.display=hidden?'':'none';
-              btn.textContent=hidden?'collapse':'expand for detail';
-            })(this)">expand for detail</button>
+          <button class="btn-link" id="tomorrow-promotion-toggle" style="font-size:11px; margin-left:auto">expand for detail</button>
         </div>
         <div id="${App.escapeHtml(detailId)}" style="display:none"></div>
       `;
       root.innerHTML = summaryHtml;
       const detailMount = document.getElementById(detailId);
       if (detailMount) renderDetailTable(detailMount);
+      // CSP (script-src 'self' 'nonce-…', no unsafe-inline) blocks inline onclick
+      // attributes — wire the toggle from this nonce'd page script instead.
+      const toggleBtn = document.getElementById("tomorrow-promotion-toggle");
+      if (toggleBtn && detailMount) {
+        toggleBtn.addEventListener("click", () => {
+          const hidden = detailMount.style.display === "none";
+          detailMount.style.display = hidden ? "" : "none";
+          toggleBtn.textContent = hidden ? "collapse" : "expand for detail";
+        });
+      }
     } else {
       renderDetailTable(root);
     }
