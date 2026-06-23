@@ -724,38 +724,70 @@
     root.appendChild(table);
   }
 
-  async function loadPaperTrading() {
-    try {
-      const [bookData, tournamentData, validatorData, tradesData, freshnessData, horizonsData, dxData, expertsData] = await Promise.all([
-        App.fetchJSON("/api/portal/paper_trading").catch(() => ({ rows: [], summary: {} })),
-        App.fetchJSON("/api/tournament").catch(() => ({ variants: [] })),
-        App.fetchJSON("/api/portal/validator_progress").catch(() => ({ rows: [] })),
-        App.fetchJSON("/api/trades?limit=50").catch(() => []),
-        App.fetchJSON("/api/data-freshness").catch(() => ({ sources: [] })),
-        App.fetchJSON("/api/portal/equities-horizons").catch(() => ({ horizons: [] })),
-        App.fetchJSON("/api/portal/dx-strategies").catch(() => ({ strategies: [] })),
-        App.fetchJSON("/api/portal/crypto-experts").catch(() => ({ experts: [] })),
-      ]);
-      renderStrip(bookData.summary || {});
-      renderFreshness(freshnessData);
-      renderBooks(bookData.rows || []);
-      patchWeekMonthStrip(bookData.rows || []);
-      // /api/tournament returns {leaderboard, halted, promoted} (or rarely a
-      // bare list). The page used to read .variants/.rows — neither key exists
-      // — so the leaderboard panel was ALWAYS empty. Read .leaderboard first.
-      // 2026-06-03 fix.
-      const variants = Array.isArray(tournamentData) ? tournamentData
-        : (tournamentData.leaderboard || tournamentData.variants || tournamentData.rows || []);
-      renderTournament(variants);
-      renderHorizons(horizonsData.horizons || []);
-      renderDxStrategies(dxData.strategies || []);
-      renderCryptoExperts(expertsData);
-      renderValidator(validatorData.rows || []);
-      renderActivity(Array.isArray(tradesData) ? tradesData : (tradesData.trades || []));
-    } catch (err) {
-      const root = document.getElementById("paper-trading-books-mount");
-      if (root) root.innerHTML = `<div class="page-error">paper_trading load failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+  // Per-panel mount IDs — used for synchronous skeletons + per-panel error
+  // settling so the slowest endpoint can't blank the whole page (paper-trading-1).
+  const PANEL_MOUNTS = {
+    books: "paper-trading-books-mount",
+    tournament: "paper-trading-tournament-mount",
+    validator: "paper-trading-validator-mount",
+    activity: "paper-trading-activity-mount",
+    freshness: "paper-trading-freshness-mount",
+    horizons: "paper-trading-horizons-mount",
+    dx: "paper-trading-dx-mount",
+    experts: "paper-trading-crypto-experts-mount",
+  };
+
+  function renderSkeletons() {
+    // Synchronous first-paint: seed every panel with a loading shimmer so the
+    // page never shows 8 empty headers for ~3.5s while slow endpoints settle.
+    for (const id of Object.values(PANEL_MOUNTS)) {
+      const el = document.getElementById(id);
+      if (el) App.renderLoading(el);
     }
+  }
+
+  function failPanel(id, name, err) {
+    const el = document.getElementById(id);
+    if (el) App.renderError(el, `${name} failed: ${(err && err.message) || err}`);
+  }
+
+  async function loadPaperTrading() {
+    // Each panel fetches + renders INDEPENDENTLY (was a blocking 8-way
+    // Promise.all that left the whole page empty until the slowest settled).
+    // The strip + books share the one paper_trading fetch. A per-panel failure
+    // renders an error into THAT panel instead of a stuck skeleton.
+    const jobs = [
+      App.fetchJSON("/api/portal/paper_trading").then((d) => {
+        renderStrip(d.summary || {});
+        renderBooks(d.rows || []);
+        patchWeekMonthStrip(d.rows || []);
+      }).catch((err) => failPanel(PANEL_MOUNTS.books, "paper_trading", err)),
+      App.fetchJSON("/api/tournament").then((d) => {
+        // /api/tournament returns {leaderboard, halted, promoted} (or rarely a
+        // bare list). Read .leaderboard first (.variants/.rows don't exist).
+        const variants = Array.isArray(d) ? d : (d.leaderboard || d.variants || d.rows || []);
+        renderTournament(variants);
+      }).catch((err) => failPanel(PANEL_MOUNTS.tournament, "tournament", err)),
+      App.fetchJSON("/api/portal/validator_progress")
+        .then((d) => renderValidator(d.rows || []))
+        .catch((err) => failPanel(PANEL_MOUNTS.validator, "validator", err)),
+      App.fetchJSON("/api/trades?limit=50")
+        .then((d) => renderActivity(Array.isArray(d) ? d : (d.trades || [])))
+        .catch((err) => failPanel(PANEL_MOUNTS.activity, "activity", err)),
+      App.fetchJSON("/api/data-freshness")
+        .then((d) => renderFreshness(d))
+        .catch((err) => failPanel(PANEL_MOUNTS.freshness, "data-freshness", err)),
+      App.fetchJSON("/api/portal/equities-horizons")
+        .then((d) => renderHorizons(d.horizons || []))
+        .catch((err) => failPanel(PANEL_MOUNTS.horizons, "equities-horizons", err)),
+      App.fetchJSON("/api/portal/dx-strategies")
+        .then((d) => renderDxStrategies(d.strategies || []))
+        .catch((err) => failPanel(PANEL_MOUNTS.dx, "dx-strategies", err)),
+      App.fetchJSON("/api/portal/crypto-experts")
+        .then((d) => renderCryptoExperts(d))
+        .catch((err) => failPanel(PANEL_MOUNTS.experts, "crypto-experts", err)),
+    ];
+    await Promise.allSettled(jobs);
   }
 
   function startPolling() {
@@ -772,6 +804,7 @@
 
   App.pages = App.pages || {};
   App.pages["paper-trading"] = function () {
+    renderSkeletons();   // synchronous first-paint — no more 8 empty headers
     loadPaperTrading();
     startPolling();
   };
