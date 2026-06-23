@@ -1142,6 +1142,7 @@ class WalkForwardLiveBacktester:
             order.side,
             fill_price,
             order.filled_quantity,
+            fee_cents=getattr(order, "fee_cents", 0),
         )
 
         # Update equity on risk manager
