@@ -145,6 +145,77 @@ def reconcile(
         raise typer.Exit(code=1)
 
 
+# Domain -> venue cost model for the re-fold audit. Most paper books are Kalshi
+# prediction markets; futures books are IBKR; equities notional books are $0.
+_AUDIT_DOMAIN_COSTS: dict[str, str] = {
+    "crypto": "kalshi",
+    "economics": "kalshi",
+    "weather": "kalshi",
+    "weather_ensemble": "kalshi",
+    "nfl": "kalshi",
+    "mlb": "kalshi",
+    "nhl": "kalshi",
+    "futures": "ibkr",
+    "futures_commodity": "ibkr",
+}
+
+
+@paper_app.command(name="fee-audit")
+def fee_audit(
+    domain: str = typer.Option("", "--domain", help="Audit a single ledger domain."),
+    account: str = typer.Option("paper", "--account", help="Ledger account tag."),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON."),
+) -> None:
+    """Re-fold the paper ledger with real venue fees (READ-ONLY).
+
+    Reports gross / fees / net realized per book. Does not write any state
+    file or mutate ledger rows. Example: crypto +$7,702 -> ~-$12,040.
+    """
+    from sibyl.execution.trade_executor import cost_model_for_exchange
+    from sibyl.learning.paper_ledger import (
+        fold_to_tracker,
+        fold_with_synthetic_fees,
+        load_events,
+    )
+
+    domains = [domain] if domain else list(_AUDIT_DOMAIN_COSTS)
+    out = []
+    for dom in domains:
+        events = load_events(dom, account=account)
+        if not events:
+            continue
+        product = "futures" if dom.startswith("futures") else None
+        cm = cost_model_for_exchange(_AUDIT_DOMAIN_COSTS.get(dom, "kalshi"), product=product)
+        gross = fold_to_tracker(events, 1_000_000)
+        net = fold_with_synthetic_fees(events, 1_000_000, cm)
+        fees = gross.realized_pnl_cents - net.realized_pnl_cents
+        out.append({
+            "domain": dom,
+            "fills": sum(1 for e in events if e.event_type == "fill"),
+            "gross_realized_cents": gross.realized_pnl_cents,
+            "fees_cents": fees,
+            "net_realized_cents": net.realized_pnl_cents,
+        })
+
+    if as_json:
+        console.print(json.dumps(out, default=str, indent=2))
+        return
+    if not out:
+        console.print("[yellow]No ledger events found.[/]")
+        return
+    table = Table(title="Paper fee audit (read-only re-fold)")
+    for col in ("domain", "fills", "gross $", "fees $", "net $"):
+        table.add_column(col, justify="right" if col != "domain" else "left")
+    for r in out:
+        table.add_row(
+            r["domain"], str(r["fills"]),
+            f"{r['gross_realized_cents']/100:,.2f}",
+            f"-{r['fees_cents']/100:,.2f}",
+            f"{r['net_realized_cents']/100:,.2f}",
+        )
+    console.print(table)
+
+
 def _state_to_row(state: dict[str, Any]) -> dict[str, Any]:
     """Same shape as the /api/portal/paper_trading row, derived locally."""
     from sibyl.monitoring.pnl_history import pnl_window_cents

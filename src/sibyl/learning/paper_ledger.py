@@ -35,7 +35,7 @@ Design:
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from sibyl.markets.base import Side
@@ -56,6 +56,7 @@ __all__ = [
     "seed_events_from_tracker",
     "seed_realized_baseline",
     "seed_genesis_marker",
+    "fold_with_synthetic_fees",
 ]
 
 
@@ -292,6 +293,24 @@ def fold_to_tracker(events: list[LedgerEvent], initial_equity_cents: int) -> PnL
             if ev.realized_pnl_cents is not None:
                 tracker.record_mtm(ev.realized_pnl_cents)
     return tracker
+
+
+def fold_with_synthetic_fees(
+    events: list[LedgerEvent], initial_equity_cents: int, cost_model: object
+) -> PnLTracker:
+    """Like ``fold_to_tracker`` but recompute each fill's fee from ``cost_model``.
+
+    Read-only analysis: the input events are NOT mutated and nothing is written
+    back. ``cost_model`` must expose ``fee_cents(price_cents, quantity) -> int``.
+    """
+    priced: list[LedgerEvent] = []
+    for ev in events:
+        if ev.event_type == "fill":
+            fee = int(cost_model.fee_cents(ev.price_cents, ev.quantity))  # type: ignore[attr-defined]
+            priced.append(replace(ev, fee_cents=fee))
+        else:
+            priced.append(ev)
+    return fold_to_tracker(priced, initial_equity_cents)
 
 
 def seed_realized_baseline(
