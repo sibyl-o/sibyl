@@ -109,11 +109,15 @@
     if (!strip) return;
     const ageH = header.age_hours;
     const ageText = ageH == null ? "—" : `${ageH.toFixed(1)}h ago`;
+    // Surface the run date alongside the age so an old run reads honestly.
+    const runDate = header.run_at ? String(header.run_at).slice(0, 10) : null;
+    const runDelta = runDate ? `${runDate} · ${ageText}` : ageText;
     W.StatCard.render(strip.querySelector("[data-stat=rec-run-age]"), {
       title: "LATEST RUN",
       value: header.run_id == null ? "no run" : `#${header.run_id}`,
-      delta: ageText,
-      valueClass: header.stale ? "neg" : "",
+      delta: runDelta,
+      // Stale → red; merely aging (>24h, sub-stale) → amber; fresh → neutral.
+      valueClass: header.stale ? "neg" : (ageH != null && ageH > 24 ? "warn" : ""),
     });
     W.StatCard.render(strip.querySelector("[data-stat=rec-actionable]"), {
       title: "ACTIONABLE",
@@ -179,6 +183,21 @@
     if (sum) {
       sum.textContent = `${rows.length} scored · ${header.n_actionable ?? 0} actionable`;
     }
+    // Normalize the conviction BAR width across this run's actual composite
+    // range (narrow range → bars otherwise all look identical). Computed once
+    // here; the numeric label still shows the true composite value.
+    let domainMin = Infinity;
+    let domainMax = -Infinity;
+    for (const r of rows) {
+      const v = r.composite;
+      if (v == null || !isFinite(v)) continue;
+      if (v < domainMin) domainMin = v;
+      if (v > domainMax) domainMax = v;
+    }
+    if (!isFinite(domainMin) || !isFinite(domainMax)) {
+      domainMin = 0;
+      domainMax = 1;
+    }
     W.DenseTable.render(root, {
       pageSize: 50,
       search: true,
@@ -189,7 +208,7 @@
           render: r => `<strong>${App.escapeHtml(String(r.ticker))}</strong>` },
         { key: "composite", label: "Conviction",
           sortKey: r => r.composite || 0,
-          render: r => convictionBar(r.composite) },
+          render: r => convictionBar(r.composite, domainMin, domainMax) },
         { key: "acceleration", label: "Trend", num: true,
           sortKey: r => r.acceleration || 0,
           render: r => `<span class="${trendClass(r.acceleration)}">${trendArrow(r.acceleration)}</span>` },
@@ -221,10 +240,19 @@
     });
   }
 
-  // Conviction rendered as a 0..1-clamped bar + the numeric value.
-  function convictionBar(c) {
+  // Conviction rendered as a bar (width normalized over this run's composite
+  // range so a narrow range still differentiates names) + the TRUE numeric
+  // value. When min==max (single name / flat run), show a half bar to avoid
+  // div-by-zero.
+  function convictionBar(c, domainMin, domainMax) {
     const v = c == null ? 0 : c;
-    const pct = Math.max(0, Math.min(1, v)) * 100;
+    let frac;
+    if (domainMin == null || domainMax == null || domainMax <= domainMin) {
+      frac = 0.5;
+    } else {
+      frac = (v - domainMin) / (domainMax - domainMin);
+    }
+    const pct = Math.max(0, Math.min(1, frac)) * 100;
     const label = App.escapeHtml(String(v.toFixed(3)));
     const width = App.escapeHtml(String(pct.toFixed(1)));
     return `<div style="display:flex;align-items:center;gap:6px">
