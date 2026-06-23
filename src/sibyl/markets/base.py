@@ -110,6 +110,7 @@ class Order:
     status: OrderStatus = OrderStatus.PENDING
     filled_quantity: int = 0
     avg_fill_price_cents: int = 0
+    fee_cents: int = 0  # Cumulative exchange fee across this order's fills
     strategy: str = ""  # Which strategy placed this order
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
