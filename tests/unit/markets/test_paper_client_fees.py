@@ -8,8 +8,6 @@ Verifies that when a CostModel is supplied the paper client:
 
 import asyncio
 
-import pytest
-
 from sibyl.execution.trade_executor import KALSHI_COSTS
 from sibyl.markets.base import Order, OrderType, Side
 from sibyl.markets.paper_client import PaperMarketClient
