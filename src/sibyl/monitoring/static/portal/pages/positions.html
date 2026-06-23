@@ -1,7 +1,7 @@
 <div class="page-title">
   Positions · holdings across every book &amp; broker
   <span class="muted" style="font-size: 11px">
-    paper + live · Kalshi / Alpaca / IBKR · 30s refresh · cost basis (value/MTM: pending mark_cents)
+    paper + live · Kalshi / Alpaca / IBKR · 30s refresh · cost basis<span id="pos-marks-note"></span>
   </span>
 </div>
 
@@ -208,6 +208,9 @@
       // broker_balances refresh, so each account shows held + worth + CASH.
       const cash = state.balancesByAccount[acct];
       if (cash != null) metaSpan.textContent += ` · cash ${fmtCents(cash)}`;
+      // Marks-pending tag (W4-5.5): only when some rows lack a mark, so a partially
+      // marked account is visible without scanning the per-row Value column.
+      if (agg.marked < agg.total) metaSpan.textContent += ` · ${agg.total - agg.marked} marks pending`;
       header.appendChild(titleSpan);
       header.appendChild(metaSpan);
       const body = document.createElement("div");
@@ -270,9 +273,20 @@
       const data = await App.fetchJSON(url);
       await loadBalances();
       const summary = data.summary || {};
-      renderStrip(summary, data.positions || []);
+      const positions = data.positions || [];
+      renderStrip(summary, positions);
+      // Subtitle marks-coverage note: most positions now carry a mark, so the old
+      // "(value/MTM: pending mark_cents)" blanket is stale. Surface the live count
+      // and omit the note entirely once every position is marked.
+      const marksNote = document.getElementById("pos-marks-note");
+      if (marksNote) {
+        const agg = valueAgg(positions);
+        marksNote.textContent = agg.marked < agg.total
+          ? ` · ${agg.marked}/${agg.total} marked`
+          : "";
+      }
       renderAccountFilter(summary.by_account || {});
-      renderAccounts(data.positions || []);
+      renderAccounts(positions);
       const asof = document.getElementById("pos-asof");
       if (asof) {
         // Reconcile freshness (audit H9): a stale age means the reconcile job
