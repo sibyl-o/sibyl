@@ -585,6 +585,8 @@
           render: r => `<span class="${pnlClass(r.realized_pnl_cents)}">${App.fmtUSDDelta((r.realized_pnl_cents||0)/100)}</span>` },
         { key: "unrealized_pnl_cents", label: "Unrealized",
           render: r => `<span class="${pnlClass(r.unrealized_pnl_cents)}">${App.fmtUSDDelta((r.unrealized_pnl_cents||0)/100)}</span>` },
+        { key: "cumulative_fees_cents", label: "Fees",
+          render: r => `<span class="muted" title="exchange fees charged; gross ${App.fmtUSDDelta((r.gross_pnl_cents||0)/100)}">${fmtCents(r.cumulative_fees_cents||0)}</span>` },
         { key: "n_positions", label: "Pos" },
         { key: "age_s", label: "Age",
           render: r => r.age_s == null ? "—" : App.fmtAge(r.age_s) },
