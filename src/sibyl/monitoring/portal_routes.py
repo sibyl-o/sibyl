@@ -2193,10 +2193,13 @@ async def _read_prs_payload() -> dict[str, Any]:
     s["ci_green"] = sum(1 for p in prs_out if p["ci_rollup"] == "success")
     s["ci_red"] = sum(1 for p in prs_out if p["ci_rollup"] == "failure")
     s["ci_pending"] = sum(1 for p in prs_out if p["ci_rollup"] == "pending")
-    s["mergeable_clean"] = sum(1 for p in prs_out if p["merge_state"] == "clean")
-    s["mergeable_blocked"] = sum(
-        1 for p in prs_out if p["merge_state"] in ("blocked", "dirty", "behind")
-    )
+    # Use gh's `mergeable` tri-state (MERGEABLE/CONFLICTING/UNKNOWN) rather
+    # than `mergeStateStatus` (CLEAN/DIRTY/…/UNKNOWN) for the strip hero.
+    # mergeStateStatus stays UNKNOWN until GitHub forces a recompute (push/
+    # visit), so it reliably read "0 clean" even for a ready PR.  The simpler
+    # `mergeable` boolean resolves much more readily from gh pr list.
+    s["mergeable_clean"] = sum(1 for p in prs_out if p["mergeable"] == "MERGEABLE")
+    s["mergeable_blocked"] = sum(1 for p in prs_out if p["mergeable"] == "CONFLICTING")
     s["stale_count"] = sum(1 for p in prs_out if p["is_stale"])
     s["drafts_count"] = sum(1 for p in prs_out if p["isDraft"])
 
