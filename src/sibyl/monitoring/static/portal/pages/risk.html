@@ -89,7 +89,7 @@
   function bootStrip(r) {
     const strip = document.getElementById("risk-strip");
     if (!r) {
-      strip.innerHTML = `<div class="page-error">risk-report unavailable</div>`;
+      App.renderError(strip, "risk-report unavailable");
       return;
     }
     strip.innerHTML = ["var", "var99", "worst", "conc", "pos"].map(k =>
@@ -132,7 +132,7 @@
     const scenarios = r.scenarios || [];
     summary.textContent = `${scenarios.length} scenarios · NAV $${(r.portfolio_value_cents / 100).toFixed(0)}`;
     if (scenarios.length === 0) {
-      mount.innerHTML = `<div class="muted" style="padding:8px">no stress scenarios available</div>`;
+      App.renderEmpty(mount, "no stress scenarios available");
       return;
     }
     const sorted = scenarios.slice().sort((a, b) => (b.loss_cents || 0) - (a.loss_cents || 0));
@@ -161,7 +161,7 @@
     const exp = r.domain_exposure || {};
     const entries = Object.entries(exp).sort((a, b) => b[1] - a[1]);
     if (entries.length === 0) {
-      mount.innerHTML = `<div class="muted" style="padding:8px">no exposure data</div>`;
+      App.renderEmpty(mount, "no exposure data");
       return;
     }
     const total = entries.reduce((s, [, v]) => s + (v || 0), 0);
@@ -193,7 +193,7 @@
     const mount = document.getElementById("risk-equity-mount");
     const summary = document.getElementById("risk-equity-summary");
     if (!s || !Array.isArray(s.strategies) || s.strategies.length === 0) {
-      mount.innerHTML = `<div class="muted" style="padding:12px">no equity history (no paper_*_state.json with pnl_history rows in window)</div>`;
+      App.renderEmpty(mount, "no equity history (no paper_*_state.json with pnl_history rows in window)");
       summary.textContent = "";
       return;
     }
@@ -284,7 +284,7 @@
     const mount = document.getElementById("risk-dd-mount");
     const summary = document.getElementById("risk-dd-summary");
     if (!s || !Array.isArray(s.strategies) || s.strategies.length === 0) {
-      mount.innerHTML = `<div class="muted" style="padding:12px">no drawdown data</div>`;
+      App.renderEmpty(mount, "no drawdown data");
       summary.textContent = "";
       return;
     }
@@ -351,7 +351,7 @@
     const mount = document.getElementById("risk-strategy-mount");
     const summary = document.getElementById("risk-strategy-summary");
     if (!s || !Array.isArray(s.strategies) || s.strategies.length === 0) {
-      mount.innerHTML = `<div class="muted" style="padding:12px">no strategy series</div>`;
+      App.renderEmpty(mount, "no strategy series");
       summary.textContent = "";
       return;
     }

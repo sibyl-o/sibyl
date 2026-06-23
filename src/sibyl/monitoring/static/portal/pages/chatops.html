@@ -290,7 +290,7 @@
       const meta = document.getElementById("chatops-pending-meta");
       if (meta) meta.textContent = rows.length === 0 ? "(none)" : "";
     } catch (err) {
-      root.innerHTML = `<div class="page-error">pending load failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+      App.renderError(root, "pending load failed: " + (err.message || String(err)));
     }
   }
 
@@ -339,7 +339,7 @@
       const counter = document.getElementById("chatops-recent-count");
       if (counter) counter.textContent = String(rows.length);
     } catch (err) {
-      root.innerHTML = `<div class="page-error">recent load failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+      App.renderError(root, "recent load failed: " + (err.message || String(err)));
     }
   }
 
@@ -380,7 +380,7 @@
       html += `</tbody></table>`;
       root.innerHTML = html;
     } catch (err) {
-      root.innerHTML = `<div class="page-error">stats load failed</div>`;
+      App.renderError(root, "stats load failed");
     }
   }
 
@@ -409,7 +409,7 @@
       ];
       rows.sort((a, b) => (b.ts || "").localeCompare(a.ts || ""));
       if (rows.length === 0) {
-        root.innerHTML = `<div class="muted" style="font-size:11px">No voice or photo intakes in the last 7 days.</div>`;
+        App.renderEmpty(root, "No voice or photo intakes in the last 7 days.");
         return;
       }
       W.DenseTable.render(root, {
@@ -426,7 +426,7 @@
         rows,
       });
     } catch (err) {
-      root.innerHTML = `<div class="page-error">intake load failed</div>`;
+      App.renderError(root, "intake load failed");
     }
   }
 
@@ -477,7 +477,7 @@
         });
       });
     } catch (err) {
-      root.innerHTML = `<div class="page-error">scrapers load failed</div>`;
+      App.renderError(root, "scrapers load failed");
     }
   }
 
@@ -525,7 +525,7 @@
         </details>
       `).join("");
     } catch (err) {
-      root.innerHTML = `<div class="page-error">digests load failed</div>`;
+      App.renderError(root, "digests load failed");
     }
   }
 
@@ -580,7 +580,7 @@
         rows,
       });
     } catch (err) {
-      root.innerHTML = `<div class="page-error">auto-actions load failed</div>`;
+      App.renderError(root, "auto-actions load failed");
     }
   }
 
@@ -707,7 +707,7 @@
         rows,
       });
     } catch (err) {
-      synthRoot.innerHTML = `<div class="page-error">lessons load failed</div>`;
+      App.renderError(synthRoot, "lessons load failed");
       tableRoot.innerHTML = "";
     }
   }

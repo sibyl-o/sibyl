@@ -288,7 +288,7 @@
       }
     } catch (err) {
       const root = document.getElementById("pos-accounts-mount");
-      if (root) root.innerHTML = `<div class="page-error">/api/portal/positions/ledger load failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+      if (root) App.renderError(root, "/api/portal/positions/ledger load failed: " + (err.message || String(err)));
     }
   }
 

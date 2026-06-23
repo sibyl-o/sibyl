@@ -194,7 +194,7 @@
     try {
       data = await App.fetchJSON("/api/portal/festina/details");
     } catch (err) {
-      document.getElementById("festina-strip").innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
+      App.renderError(document.getElementById("festina-strip"), String(err));
       return;
     }
     bootStrip(data);
@@ -400,7 +400,7 @@
         );
       }
     } catch (err) {
-      mount.innerHTML = `<div class="page-error">ocaml-outputs read failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+      App.renderError(mount, "ocaml-outputs read failed: " + (err.message || String(err)));
     }
   }
 
@@ -490,7 +490,7 @@
     const order = ["HOLD", "WATCH", "TRIM", "EXIT"];
     const total = Object.values(v).reduce((a, b) => a + b, 0);
     if (total === 0) {
-      root.innerHTML = `<div class="muted" style="font-size:11px">no verdicts in latest run</div>`;
+      App.renderEmpty(root, "no verdicts in latest run");
       return;
     }
     // Stacked horizontal bar — each verdict as a coloured segment.
@@ -722,7 +722,7 @@
     const root = document.getElementById("festina-holds-mount");
     const holds = data.top_holds || [];
     if (holds.length === 0) {
-      root.innerHTML = `<div class="muted" style="font-size:11px">no HOLD verdicts in latest run</div>`;
+      App.renderEmpty(root, "no HOLD verdicts in latest run");
       return;
     }
     W.DenseTable.render(root, {
@@ -743,7 +743,7 @@
     const root = document.getElementById("festina-exits-mount");
     const exits = data.top_exits || [];
     if (exits.length === 0) {
-      root.innerHTML = `<div class="muted" style="font-size:11px">no EXIT verdicts in latest run</div>`;
+      App.renderEmpty(root, "no EXIT verdicts in latest run");
       return;
     }
     W.DenseTable.render(root, {
@@ -853,7 +853,7 @@
       }
     }
     if (rows.length === 0) {
-      root.innerHTML = `<div class="muted" style="font-size:11px">no source weights or stats available</div>`;
+      App.renderEmpty(root, "no source weights or stats available");
       return;
     }
     W.DenseTable.render(root, {
@@ -892,7 +892,7 @@
     if (data && data.error) {
       // Show degraded-read state explicitly so a DB outage doesn't
       // masquerade as "everything healthy / no rows yet".
-      root.innerHTML = `<div class="page-error" style="font-size:11px">revalidations endpoint failed — ${App.escapeHtml(data.error)}</div>`;
+      App.renderError(root, "revalidations endpoint failed — " + data.error);
       return;
     }
     if (rows.length === 0) {
@@ -945,7 +945,7 @@
     const mount = document.getElementById("festina-es-stress-soak-mount");
     if (!mount) return;
     if (data && data.error) {
-      mount.innerHTML = `<div class="page-error">${App.escapeHtml(data.error)}</div>`;
+      App.renderError(mount, String(data.error));
       return;
     }
     if (!data || !data.es_enabled) {
