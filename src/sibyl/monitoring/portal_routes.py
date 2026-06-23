@@ -66,6 +66,8 @@ if TYPE_CHECKING:
     from fastapi import WebSocket
     from starlette.websockets import WebSocketDisconnect
 
+    from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
 logger = logging.getLogger(__name__)
 
 
@@ -3263,6 +3265,24 @@ def _read_recommendations(status: str | None = None, limit: int = 50) -> dict[st
     except Exception as exc:  # noqa: BLE001
         logger.exception("portal recommendations failed")
         return {"count": 0, "recommendations": [], "error": _safe_error(exc)}
+
+
+def _collect_active_halts(reader: DashboardDataReader) -> dict[str, Any]:
+    """Assemble the ``/api/portal/halts/active`` payload — ``{halts, count}``.
+
+    Bundles the two blocking reads (``reader.read_paper_states()`` plus
+    ``list_active_halts()``, which globs ``data/kill_switches/*.halted`` and
+    issues a synchronous PG trip lookup) so the ``/api/portal/live`` composite
+    can run the whole thing in a single ``asyncio.to_thread`` instead of
+    offloading only the paper-state read and leaving the file-glob + PG
+    round-trip on the event loop. Output shape is byte-identical to the
+    standalone route.
+    """
+    from sibyl.monitoring.decision_support import list_active_halts
+
+    paper_states = reader.read_paper_states()
+    halts = [c.to_dict() for c in list_active_halts(paper_states=paper_states)]
+    return {"halts": halts, "count": len(halts)}
 
 
 def _read_dx_live() -> dict[str, Any]:
@@ -7911,13 +7931,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "error": _safe_error(exc),
             }
 
-        # 11. Active halts.
+        # 11. Active halts. The whole assembly is offloaded — list_active_halts
+        # globs data/kill_switches/*.halted and runs a synchronous PG trip
+        # lookup, so it must NOT run inline on the event loop.
         try:
-            from sibyl.monitoring.decision_support import list_active_halts
-
-            paper_states = await asyncio.to_thread(reader.read_paper_states)
-            halts = [c.to_dict() for c in list_active_halts(paper_states=paper_states)]
-            result["halts_active"] = {"halts": halts, "count": len(halts)}
+            result["halts_active"] = await asyncio.to_thread(_collect_active_halts, reader)
         except Exception as exc:  # noqa: BLE001
             logger.warning("live: halts_active read failed: %s", exc)
             result["halts_active"] = {"halts": [], "count": 0, "error": _safe_error(exc)}

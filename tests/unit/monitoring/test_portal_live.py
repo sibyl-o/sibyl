@@ -99,9 +99,42 @@ class TestLiveCompositeHappy:
 # ─────────────────────────────────────────────────────────────────────
 
 
+def _assert_only_failed(
+    data: dict[str, Any], failed: str, *, also_degraded: tuple[str, ...] = ()
+) -> None:
+    """Pin the ISOLATION property: every sibling section is present, was
+    actually POPULATED by its producer (not left at the pre-set ``None``
+    sentinel), and did NOT inherit an ``error`` key from the failing section.
+
+    The composite pre-keys all 12 sections to ``None`` before running any
+    producer, so a bare ``key in data`` is vacuously true even if a sibling
+    also failed or never ran. Asserting ``is not None`` + ``"error" not in``
+    is what actually proves the failure stayed contained to ``failed``.
+
+    ``also_degraded`` names siblings whose PRODUCER legitimately shares the
+    patched dependency (e.g. ``read_risk_state`` itself calls
+    ``read_ipc_status``), so they are expected to surface their own error and
+    are exempted from the no-error check — the composite isolation still holds
+    (each owns its try/except), the coupling lives in the producer.
+    """
+    assert data[failed].get("error"), f"{failed} should carry an error key"
+    for k in _SECTIONS:
+        assert k in data, f"missing section: {k}"
+        if k == failed:
+            continue
+        val = data[k]
+        # Producer actually ran (not the pre-set None sentinel). ``trading``
+        # legitimately serializes to a list in this env; the rest are dicts.
+        assert val is not None, f"sibling {k} left at None sentinel (producer never ran)"
+        if k in also_degraded:
+            continue
+        if isinstance(val, dict):
+            assert "error" not in val, f"sibling {k} inherited an error: {val.get('error')!r}"
+
+
 class TestLiveCompositeSoftFail:
     """Patching ONE producer to raise leaves only THAT section with an
-    ``error`` key while siblings stay intact."""
+    ``error`` key while every sibling stays populated and error-free."""
 
     def test_trading_failure_isolated(self, client, monkeypatch):
         def _boom(_reader: Any) -> Any:
@@ -112,46 +145,73 @@ class TestLiveCompositeSoftFail:
         r = client.get("/api/portal/live")
         assert r.status_code == 200
         data = r.json()
-        assert data["trading"]["error"]  # surfaced
-        # Siblings still present (None or populated, not missing).
-        for k in _SECTIONS:
-            assert k in data
-        # No other section inherited the error.
-        assert (
-            not isinstance(data["risk"], dict)
-            or "error" not in data["risk"]
-            or (data["risk"].get("error") != data["trading"]["error"])
-        )
+        _assert_only_failed(data, "trading")
 
-    def test_risk_gates_failure_isolated(self, client, monkeypatch):
-        def _boom(_project_root: Any) -> Any:
-            raise RuntimeError("risk-gates exploded")
+    def test_portfolio_greeks_failure_isolated(self, client, monkeypatch):
+        def _boom(_reader: Any) -> Any:
+            raise RuntimeError("greeks exploded")
 
-        monkeypatch.setattr("sibyl.monitoring.portal_routes._read_risk_gates", _boom)
+        monkeypatch.setattr("sibyl.monitoring.ops_dashboard._read_portfolio_greeks", _boom)
 
         r = client.get("/api/portal/live")
         assert r.status_code == 200
         data = r.json()
-        assert data["risk_gates"]["error"]
-        assert data["risk_gates"]["layers"] == []
-        # Spot-check siblings still rendered.
-        assert "trading" in data
-        assert "nav" in data
+        assert data["portfolio_greeks"]["status"] == "corrupt"
+        _assert_only_failed(data, "portfolio_greeks")
 
-    def test_recommendations_failure_isolated(self, client, monkeypatch):
-        def _boom(*_args: Any, **_kwargs: Any) -> Any:
-            raise RuntimeError("rec queue down")
+    def test_risk_failure_isolated(self, client, monkeypatch):
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
 
-        monkeypatch.setattr("sibyl.monitoring.portal_routes._read_recommendations", _boom)
+        def _boom(_self: Any) -> Any:
+            raise RuntimeError("risk exploded")
+
+        monkeypatch.setattr(DashboardDataReader, "read_risk_state", _boom)
 
         r = client.get("/api/portal/live")
         assert r.status_code == 200
         data = r.json()
-        assert data["recommendations"]["error"]
-        assert data["recommendations"]["recommendations"] == []
-        assert data["recommendations"]["count"] == 0
-        # Siblings intact.
-        assert "halts_active" in data
+        _assert_only_failed(data, "risk")
+
+    def test_ipc_failure_isolated(self, client, monkeypatch):
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        def _boom(_self: Any) -> Any:
+            raise RuntimeError("ipc exploded")
+
+        monkeypatch.setattr(DashboardDataReader, "read_ipc_status", _boom)
+
+        r = client.get("/api/portal/live")
+        assert r.status_code == 200
+        data = r.json()
+        # read_risk_state() itself calls read_ipc_status() (ops_dashboard.py),
+        # so the ``risk`` producer legitimately fails too — coupling is in the
+        # producer, not the composite. Every OTHER sibling stays clean.
+        _assert_only_failed(data, "ipc", also_degraded=("risk",))
+
+    def test_data_freshness_failure_isolated(self, client, monkeypatch):
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        def _boom(_self: Any) -> Any:
+            raise RuntimeError("freshness exploded")
+
+        monkeypatch.setattr(DashboardDataReader, "read_data_freshness", _boom)
+
+        r = client.get("/api/portal/live")
+        assert r.status_code == 200
+        data = r.json()
+        _assert_only_failed(data, "data_freshness")
+
+    def test_ibkr_status_failure_isolated(self, client, monkeypatch):
+        def _boom() -> Any:
+            raise RuntimeError("ibkr exploded")
+
+        monkeypatch.setattr("sibyl.monitoring.ops_dashboard._read_ibkr_status", _boom)
+
+        r = client.get("/api/portal/live")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["ibkr_status"]["state"] == "unknown"
+        _assert_only_failed(data, "ibkr_status")
 
     def test_nav_failure_isolated(self, client, monkeypatch):
         def _boom(*_args: Any, **_kwargs: Any) -> Any:
@@ -162,10 +222,69 @@ class TestLiveCompositeSoftFail:
         r = client.get("/api/portal/live")
         assert r.status_code == 200
         data = r.json()
-        assert data["nav"]["error"]
-        # Siblings intact.
-        for k in _SECTIONS:
-            assert k in data
+        _assert_only_failed(data, "nav")
+
+    def test_dx_live_failure_isolated(self, client, monkeypatch):
+        def _boom() -> Any:
+            raise RuntimeError("dx exploded")
+
+        monkeypatch.setattr("sibyl.monitoring.portal_routes._read_dx_live", _boom)
+
+        r = client.get("/api/portal/live")
+        assert r.status_code == 200
+        data = r.json()
+        _assert_only_failed(data, "dx_live")
+
+    def test_risk_gates_failure_isolated(self, client, monkeypatch):
+        def _boom(_project_root: Any) -> Any:
+            raise RuntimeError("risk-gates exploded")
+
+        monkeypatch.setattr("sibyl.monitoring.portal_routes._read_risk_gates", _boom)
+
+        r = client.get("/api/portal/live")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["risk_gates"]["layers"] == []
+        _assert_only_failed(data, "risk_gates")
+
+    def test_recommendations_failure_isolated(self, client, monkeypatch):
+        def _boom(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("rec queue down")
+
+        monkeypatch.setattr("sibyl.monitoring.portal_routes._read_recommendations", _boom)
+
+        r = client.get("/api/portal/live")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["recommendations"]["recommendations"] == []
+        assert data["recommendations"]["count"] == 0
+        _assert_only_failed(data, "recommendations")
+
+    def test_halts_active_failure_isolated(self, client, monkeypatch):
+        def _boom(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("halts exploded")
+
+        monkeypatch.setattr("sibyl.monitoring.portal_routes._collect_active_halts", _boom)
+
+        r = client.get("/api/portal/live")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["halts_active"]["halts"] == []
+        assert data["halts_active"]["count"] == 0
+        _assert_only_failed(data, "halts_active")
+
+    def test_units_failed_failure_isolated(self, client, monkeypatch):
+        def _boom(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("units exploded")
+
+        monkeypatch.setattr("sibyl.monitoring.decision_support.list_failed_units", _boom)
+
+        r = client.get("/api/portal/live")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["units_failed"]["units"] == []
+        assert data["units_failed"]["count"] == 0
+        _assert_only_failed(data, "units_failed")
 
 
 # ─────────────────────────────────────────────────────────────────────
