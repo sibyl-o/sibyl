@@ -5,22 +5,9 @@
   <span class="muted">ADR-004 promotion gate · 60s refresh</span>
 </div>
 
-<!-- Working-as-designed explainer (audit 2026-05-24 Batch 4 §4b).
-     A domain enters soak only when one of its models reaches
-     `shadow_production` or `production` status in the registry.
-     Currently only `equities_v7` qualifies; the other 7 domains
-     correctly show NOT_IN_SOAK. Documenting here so the operator
-     doesn't read 7/8 NOT_IN_SOAK as a regression. -->
-<div class="muted" style="font-size: 11px; margin-bottom: 12px; padding: 8px 12px; border-left: 2px solid #444">
-  <strong>Why do most domains show NOT_IN_SOAK?</strong>
-  A domain enters soak only when a model reaches
-  <code>shadow_production</code> status. Today only
-  <code>equities_v7</code> qualifies; the other domains have
-  experimental models only. They'll appear on this board once the
-  tournament auto-promotes a candidate (which requires the gate
-  documented on
-  <a href="#alpha-health">/portal/alpha-health</a>).
-</div>
+<!-- Explainer text is generated dynamically from the table payload in
+     loadSoak() below — never hardcode domain counts or names here. -->
+<div id="paper-soak-explainer" class="muted" style="font-size: 11px; margin-bottom: 12px; padding: 8px 12px; border-left: 2px solid #444"></div>
 
 <div class="grid cols-12">
   <div class="span-12">
@@ -62,6 +49,18 @@
             </div>`;
   }
 
+  function eventsCell(d) {
+    // A domain that is not in soak has no settlement ledger by design — the
+    // ranker/engine for that domain writes no per-event settlement records.
+    // Rendering bare "0 / 100" is indistinguishable from a broken soak that
+    // should have events (paper-soak-2 honesty fix). Match the existing
+    // "no ledger data" muted pattern used for the reconciliation column.
+    if (d.status === "not_in_soak") {
+      return `<span class="muted">no ledger data</span>`;
+    }
+    return progressCell(d.settlement_events, d.events_target);
+  }
+
   async function loadSoak() {
     const root = document.getElementById("paper-soak-mount");
     if (!root) return;
@@ -72,7 +71,7 @@
         status: d.status,
         verdict: d.gate_verdict,
         clock: progressCell(d.days_elapsed, d.days_target),
-        events: progressCell(d.settlement_events, d.events_target),
+        events: eventsCell(d),
         reconciliation: d.reconciliation_status,
         approval: d.approval_status,
         blockers: (d.blockers || []).join("; ") || "—",
@@ -124,6 +123,22 @@
       if (wc) {
         wc.textContent = String(waitingCount);
         wc.className = "badge " + (waitingCount > 0 ? "warn" : "muted");
+      }
+      // Dynamic explainer — generated from the same payload as the table rows
+      // so the header text can never contradict the table (paper-soak-1 fix).
+      const explainer = document.getElementById("paper-soak-explainer");
+      if (explainer) {
+        const notInSoakDomains = rows.filter(r => r.verdict === "NOT_IN_SOAK").map(r => r.domain);
+        if (notInSoakDomains.length === 0) {
+          explainer.innerHTML = "<strong>All domains are in soak.</strong> They'll appear as WAITING or better on this board once gate criteria are checked.";
+        } else {
+          const notInSoakList = notInSoakDomains.map(n => `<code>${App.escapeHtml(n)}</code>`).join(", ");
+          explainer.innerHTML = "<strong>Why do some domains show NOT_IN_SOAK?</strong> " +
+            "A domain enters soak only when a model reaches <code>shadow_production</code> status. " +
+            notInSoakList + " " + (notInSoakDomains.length === 1 ? "has" : "have") + " experimental models only " +
+            "and will appear on this board once the tournament auto-promotes a candidate " +
+            "(see <a href=\"#alpha-health\">/portal/alpha-health</a>).";
+        }
       }
     } catch (err) {
       root.innerHTML = `<div class="page-error">paper_soak load failed: ${App.escapeHtml(err.message || String(err))}</div>`;
