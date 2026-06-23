@@ -809,6 +809,19 @@
     const root = document.getElementById("festina-sources-mount");
     const priors = data.configured_weights || [];
     const empirical = data.source_stats || [];
+    // Degraded-state hint: configured_weights is populated by the
+    // `sibyl festina weights` subprocess in the dashboard backend.  If it
+    // returned nothing (subprocess failure, missing __main__, etc.) surface
+    // a legible warning rather than silently rendering all "—" prior cells.
+    if (priors.length === 0 && empirical.length > 0) {
+      root.insertAdjacentHTML("afterbegin",
+        `<div class="alert alert-warn" style="font-size:11px;margin-bottom:6px">
+          ⚠ Prior weights unavailable — <code>sibyl festina weights</code> returned no data.
+          Prior weight column will show <strong>—</strong> for all sources.
+         </div>`);
+    } else if (priors.length === 0 && empirical.length === 0) {
+      // Full empty case handled below; skip duplicate banner.
+    }
     // Merge by source name. Configured priors are ALWAYS shown even
     // when empirical hasn't populated yet (empirical column = "—").
     const empBySource = Object.fromEntries(empirical.map(e => [e.source, e]));
