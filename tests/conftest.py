@@ -3,10 +3,12 @@
 SIBYL_TEST_MODE=1 reduces XGBoost hyperparameters (n_estimators=10, max_depth=3)
 so trainer tests verify code paths in seconds instead of minutes.
 
-OMP_NUM_THREADS=1 prevents XGBoost/OpenMP segfaults when pytest-xdist
-spawns multiple workers that train concurrently.
+Native thread pools (OpenMP / OpenBLAS / MKL / NumExpr) are forced to a single
+thread to stop XGBoost/sklearn oversubscription from crashing pytest-xdist
+workers — see the thread-cap block below for why this is assignment, not
+setdefault.
 
-Override with: SIBYL_TEST_MODE=0 uv run pytest ... -n0
+Override SIBYL_TEST_MODE with: SIBYL_TEST_MODE=0 uv run pytest ... -n0
 """
 
 import os
@@ -15,8 +17,27 @@ import sys
 import pytest
 
 os.environ.setdefault("SIBYL_TEST_MODE", "1")
-os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("SIBYL_AUTH_DISABLED", "1")
+
+# Force every native thread pool to one thread — *assignment, not setdefault*.
+# The unit suite runs under pytest-xdist `-n 4` (pyproject addopts), and the
+# dispatch-worker environment that invokes `just pre-push` exports
+# OMP_NUM_THREADS=8 / OPENBLAS_NUM_THREADS=8 / MKL_NUM_THREADS=8 /
+# NUMEXPR_MAX_THREADS=8. With setdefault those pre-set values won, so each of the
+# 4 workers ran XGBoost/sklearn fits at 8 threads = 32 threads on 8 cores; the
+# oversubscription crashed xdist workers (execnet IOError) non-deterministically
+# — a different model-fitting learning test went red each run. The controller
+# sets these before xdist spawns workers, so the workers inherit the capped env.
+# TEST_MODE models are tiny, so single-threaded fits are also faster here.
+for _thread_var in (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "NUMEXPR_MAX_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+):
+    os.environ[_thread_var] = "1"
 
 
 # External-service credentials that gate *network* dispatch. The unit suite runs
