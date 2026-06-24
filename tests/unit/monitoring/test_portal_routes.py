@@ -100,7 +100,7 @@ class TestShellAndPages:
             "markets",
             "audit",
             "chatops",
-            "architect",
+            "synthesis",
             "alpha-health",
             "cicd",
             "prs",

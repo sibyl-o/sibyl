@@ -63,7 +63,7 @@
     "markets":   (_a, p) => { p.close(); App.navigate("markets"); },
     "audit":     (_a, p) => { p.close(); App.navigate("audit"); },
     "chatops":   (_a, p) => { p.close(); App.navigate("chatops"); },
-    "architect": (_a, p) => { p.close(); App.navigate("architect"); },
+    "synthesis": (_a, p) => { p.close(); App.navigate("synthesis"); },
     "settings":  (_a, p) => { p.close(); App.navigate("settings"); },
     "go": (args, p) => {
       const target = (args || "").trim().toLowerCase();

@@ -26,17 +26,17 @@
   // NAV-03: PAGE_KEYS numeric glyphs must match the displayed number in index.html sidebar.
   // Festina dropped its numeric glyph (now uses ✦), so the number run is:
   //   1·Live  2·Strategies  3·Risk  4·Models  5·Markets  6·Audit  7·ChatOps
-  //   8·Futures  9·Synthesis(architect)  =·CI/CD  0·Settings
-  // (Futures bumped to 8; architect/Synthesis to 9; cicd keeps its = symbol.)
+  //   8·Futures  9·Synthesis  =·CI/CD  0·Settings
+  // (Futures bumped to 8; Synthesis to 9; cicd keeps its = symbol.)
   const PAGE_KEYS = { "1": "live", "2": "strategies", "3": "risk", "4": "models", "5": "markets",
-                       "6": "audit", "7": "chatops", "8": "futures", "9": "architect", "0": "settings" };
+                       "6": "audit", "7": "chatops", "8": "futures", "9": "synthesis", "0": "settings" };
   // NAV-02: g p t (paper-trading) and g r r (prs) were dead — no multi-key parser;
   // trailing key dropped → silently mis-navigated.  Reassigned to free single-key chords:
   //   g b → paper-trading   (b was unused)
   //   g q → prs             (q was unused)
   const G_PAGE_KEYS = { "o": "tomorrow", "e": "recommendations", "l": "live", "s": "strategies",
                          "r": "risk", "m": "models",
-                         "k": "markets", "a": "audit", "c": "chatops", "x": "architect",
+                         "k": "markets", "a": "audit", "c": "chatops", "x": "synthesis",
                          "d": "cicd", "u": "futures", "v": "risk-lens", "w": "positions", ",": "settings",
                          // audit 2026-06-09: nav advertises these chords but they were never mapped
                          "f": "festina", "t": "sports", "h": "alpha-health", "p": "paper-soak",
