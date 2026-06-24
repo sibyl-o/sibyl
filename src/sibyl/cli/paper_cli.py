@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import Any
+from typing import Any, cast
 
 import typer
 from rich.console import Console
@@ -210,11 +210,11 @@ def fee_audit(
         table.add_column(col, justify="right" if col != "domain" else "left")
     for r in out:
         table.add_row(
-            r["domain"],
+            str(r["domain"]),
             str(r["fills"]),
-            f"{r['gross_realized_cents'] / 100:,.2f}",
-            f"-{r['fees_cents'] / 100:,.2f}",
-            f"{r['net_realized_cents'] / 100:,.2f}",
+            f"{cast(int, r['gross_realized_cents']) / 100:,.2f}",
+            f"-{cast(int, r['fees_cents']) / 100:,.2f}",
+            f"{cast(int, r['net_realized_cents']) / 100:,.2f}",
         )
     console.print(table)
 
