@@ -13,6 +13,19 @@ import pytest
 # Pre-import sklearn to prevent xgboost module corruption
 import sklearn.metrics  # noqa: F401
 
+# These Boruta/denoiser tests fit XGBoost + sklearn estimators. Under pytest-xdist
+# `-n 4` on a contended box (many concurrent dispatch sessions), 4 trains running
+# at once starve each other for cores and oversubscribe native thread pools, which
+# crashes an xdist worker (execnet IOError) — a spurious red unrelated to the code
+# under test, and it surfaces as a *different* test each run (even a
+# deterministic-seed one). Same fix as tests/unit/risk/test_drawdown_predictor.py:
+#   • `serial` → the runner executes these on a single worker (`-n 0`); CI
+#     nightly.yml and pre-push's pytest_changed.sh both split serial out of the
+#     `-n 4` pass, the config that stays green under load.
+#   • `slow`   → the root conftest grants every `slow` test timeout(180), headroom
+#     for the single-worker pass under external load.
+pytestmark = [pytest.mark.slow, pytest.mark.serial]
+
 # ============================================================
 # 5A: Boruta-SHAP Feature Selection
 # ============================================================
