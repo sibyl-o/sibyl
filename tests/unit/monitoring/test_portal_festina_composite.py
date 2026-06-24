@@ -1,10 +1,14 @@
 """Tests for the A2 ``/api/portal/festina`` composer.
 
-The composer folds the three Festina-page boot reads (``details``,
-``shadow_pnl``, ``worklist``) into one round-trip. Each sub-section is
-best-effort — failure in one degrades that section's value to an
-``error`` key while the rest of the response still renders. The tests
-below pin:
+The composer folds the two Festina-page boot reads the page actually
+consumes (``details``, ``shadow_pnl``) into one round-trip. A worklist
+section is intentionally *not* part of the composite — the festina page
+has no worklist panel, and assembling it would diff an order plan against
+live Public.com holdings (broker I/O) the page never reads; the standalone
+``/api/portal/festina/worklist`` route serves the Recommended-Actions page
+instead. Each sub-section is best-effort — failure in one degrades that
+section's value to an ``error`` key while the rest of the response still
+renders. The tests below pin:
 
 1. Happy path — the composed response has every section present and the
    degraded-but-not-crashed shape (200, every key, no top-level error).
@@ -59,13 +63,13 @@ def client(project_root: Path, monkeypatch: pytest.MonkeyPatch):
     return TestClient(app)
 
 
-_SECTIONS = ("details", "shadow_pnl", "worklist")
+_SECTIONS = ("details", "shadow_pnl")
 
 
 # ─────────────────────────────────────────────────────────────────────
-# Clean stand-ins so a section that is NOT under test succeeds (the test
-# env has no PG, so the live shadow_pnl/worklist producers would set
-# their own error and muddy the isolation check).
+# Clean stand-in so a section that is NOT under test succeeds (the test
+# env has no PG, so the live shadow_pnl producer would set its own error
+# and muddy the isolation check).
 # ─────────────────────────────────────────────────────────────────────
 
 
@@ -83,23 +87,11 @@ def _ok_shadow_pnl(*args: Any, **kwargs: Any) -> dict[str, Any]:
     }
 
 
-class _OkWorklistReader:
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        pass
-
-    def assemble(self, *args: Any, **kwargs: Any) -> Any:
-        return self
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"header": {}, "rows": [], "errors": {}, "generated_at": ""}
-
-
 def _patch_clean_siblings(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make shadow_pnl + worklist succeed; details degrades to empty
-    (its inner PG/weights reads are self-catching) so isolation tests can
-    target one producer without DB-absence noise."""
+    """Make shadow_pnl succeed; details degrades to empty (its inner
+    PG/weights reads are self-catching) so isolation tests can target one
+    producer without DB-absence noise."""
     monkeypatch.setattr("sibyl.monitoring.portal_routes._read_festina_shadow_pnl", _ok_shadow_pnl)
-    monkeypatch.setattr("sibyl.monitoring.recommendations_panel.WorklistReader", _OkWorklistReader)
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -109,11 +101,12 @@ def _patch_clean_siblings(monkeypatch: pytest.MonkeyPatch) -> None:
 
 class TestFestinaComposerHappy:
     def test_returns_all_sections_present(self, client):
-        """All three sections + generated_at present; never 500s.
+        """Both sections + generated_at present; never 500s.
 
         With ``_try_pg`` stubbed to ``None`` the live producers degrade
-        gracefully (empty PG reads, no worklist ledger), but every
-        section key must still be present and the call must return 200.
+        gracefully (empty PG reads), but every section key must still be
+        present and the call must return 200. The composite deliberately
+        carries no worklist section.
         """
         r = client.get("/api/portal/festina")
         assert r.status_code == 200
@@ -130,8 +123,8 @@ class TestFestinaComposerHappy:
         # Shadow-pnl carries its series scaffold.
         assert "series" in data["shadow_pnl"]
         assert "horizon_days" in data["shadow_pnl"]
-        # Worklist carries its rows scaffold.
-        assert "rows" in data["worklist"]
+        # No worklist section — the page never consumes it.
+        assert "worklist" not in data
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -144,8 +137,7 @@ class TestFestinaComposerSoftFail:
 
     @staticmethod
     def _has_error(section: dict[str, Any]) -> bool:
-        # Most sections surface a top-level ``error`` string; the worklist
-        # section preserves the standalone route's ``errors.fatal`` shape.
+        # Sections surface a top-level ``error`` string on soft-failure.
         return bool(section.get("error")) or bool(section.get("errors"))
 
     def _assert_only(self, data: dict[str, Any], *clean: str, errored: str) -> None:
@@ -156,7 +148,7 @@ class TestFestinaComposerSoftFail:
             assert not self._has_error(data[sec]), f"sibling {sec} should be intact"
 
     def test_details_failure_isolated(self, client, monkeypatch):
-        # Siblings clean; only the details PG helper raises. The whole
+        # Sibling clean; only the details PG helper raises. The whole
         # details section is wrapped, so it degrades to an error key.
         _patch_clean_siblings(monkeypatch)
 
@@ -168,15 +160,11 @@ class TestFestinaComposerSoftFail:
         r = client.get("/api/portal/festina")
         assert r.status_code == 200
         data = r.json()
-        self._assert_only(data, "shadow_pnl", "worklist", errored="details")
+        self._assert_only(data, "shadow_pnl", errored="details")
 
     def test_shadow_pnl_failure_isolated(self, client, monkeypatch):
-        # Worklist clean; details self-catches its PG misses to an empty
-        # (no-error) shape; only shadow_pnl raises.
-        monkeypatch.setattr(
-            "sibyl.monitoring.recommendations_panel.WorklistReader", _OkWorklistReader
-        )
-
+        # Details self-catches its PG misses to an empty (no-error) shape;
+        # only shadow_pnl raises.
         def _boom(*args: Any, **kwargs: Any) -> Any:
             raise RuntimeError("shadow-pnl read exploded")
 
@@ -185,21 +173,4 @@ class TestFestinaComposerSoftFail:
         r = client.get("/api/portal/festina")
         assert r.status_code == 200
         data = r.json()
-        self._assert_only(data, "details", "worklist", errored="shadow_pnl")
-
-    def test_worklist_failure_isolated(self, client, monkeypatch):
-        # Shadow-pnl clean; details self-catches; only worklist raises.
-        monkeypatch.setattr(
-            "sibyl.monitoring.portal_routes._read_festina_shadow_pnl", _ok_shadow_pnl
-        )
-
-        class _BoomReader:
-            def __init__(self, *args: Any, **kwargs: Any) -> None:
-                raise RuntimeError("worklist assemble exploded")
-
-        monkeypatch.setattr("sibyl.monitoring.recommendations_panel.WorklistReader", _BoomReader)
-
-        r = client.get("/api/portal/festina")
-        assert r.status_code == 200
-        data = r.json()
-        self._assert_only(data, "details", "shadow_pnl", errored="worklist")
+        self._assert_only(data, "details", errored="shadow_pnl")

@@ -8034,9 +8034,14 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             countdown) — same shape as ``/api/portal/festina/details``.
           * ``shadow_pnl`` — matured composite-cohort cumulative P&L
             (``/api/portal/festina/shadow-pnl``, default params).
-          * ``worklist`` — display-only equity order plan diffed against
-            live holdings (``/api/portal/festina/worklist``, default
-            params).
+
+        The festina page's ``bootComposite()`` consumes only ``details`` and
+        ``shadow_pnl``; a worklist section is intentionally *not* assembled
+        here — the page has no worklist panel, and ``WorklistReader.assemble``
+        diffs an order plan against live Public.com holdings (broker I/O), so
+        folding it into the boot surface would add a blocking read the page
+        never makes. The standalone ``/api/portal/festina/worklist`` route
+        remains for the Recommended-Actions page.
 
         Every sub-section that fails sets an ``error`` key inside its own
         dict and is logged; the response never 500s.
@@ -8047,7 +8052,6 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             "generated_at": datetime.now(UTC).isoformat(),
             "details": None,
             "shadow_pnl": None,
-            "worklist": None,
         }
 
         # 1. Details — same code path as /api/portal/festina/details:
@@ -8146,28 +8150,6 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "cost_drag_pct": 0.0,
                 "profitable": None,
                 "error": _safe_error(exc),
-            }
-
-        # 3. Worklist — same WorklistReader the standalone
-        #    /api/portal/festina/worklist route delegates to (default params).
-        try:
-            from sibyl.monitoring.recommendations_panel import WorklistReader
-
-            def _assemble_worklist() -> dict[str, Any]:
-                return (
-                    WorklistReader(project_root)
-                    .assemble(capital_dollars=5000.0, discount_pct=2.0)
-                    .to_dict()
-                )
-
-            result["worklist"] = await asyncio.to_thread(_assemble_worklist)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("festina-composite: worklist read failed: %s", exc)
-            result["worklist"] = {
-                "header": {},
-                "rows": [],
-                "errors": {"fatal": _safe_error(exc)},
-                "generated_at": "",
             }
 
         return result

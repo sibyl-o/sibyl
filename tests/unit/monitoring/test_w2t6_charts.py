@@ -96,14 +96,30 @@ class TestW2T6ConvictionDistribution:
         assert "conviction_distribution" in body, "conviction_distribution key missing"
         assert isinstance(body["conviction_distribution"], list)
 
-    def test_min_conviction_key_present(self, client):
+    def test_min_conviction_key_present(self, client, monkeypatch):
         """min_conviction key must be present; falls back to AllocatorConfig default (0.3)
-        when the weights subprocess is unavailable (unit test environment)."""
+        when the weights subprocess is unavailable.
+
+        Since ``src/sibyl/__main__.py`` was added, ``python -m sibyl festina
+        weights`` now resolves inside the unit-test env, so the weights
+        subprocess succeeds and supplies a min_conviction footer
+        (source="allocator_config_from_weights_cmd"). To exercise the
+        *unavailable-subprocess* fallback path this test targets, we
+        monkeypatch ``_read_festina_weights_cached`` to return None (the same
+        value it yields when the subprocess can't be run)."""
+        import sibyl.monitoring.portal_routes as _pr
+
+        async def _no_weights(_project_root):
+            return None
+
+        monkeypatch.setattr(_pr, "_read_festina_weights_cached", _no_weights)
+        _pr._FESTINA_WEIGHTS_CACHE.clear()
+
         r = client.get("/api/portal/festina/details")
         assert r.status_code == 200, r.text
         body = r.json()
         assert "min_conviction" in body, "min_conviction key missing"
-        # Weights subprocess unavailable in unit tests → fallback to AllocatorConfig
+        # Weights subprocess unavailable → fallback to AllocatorConfig
         # default (0.3) with source="allocator_default".
         assert body["min_conviction"] == pytest.approx(0.3)
         assert "min_conviction_source" in body, "min_conviction_source key missing"
