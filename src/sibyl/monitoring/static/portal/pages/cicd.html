@@ -797,8 +797,12 @@
       return;
     }
     const failedJob = (detail.jobs || []).find(j => j.conclusion === "failure" && j.failed_excerpt);
-    if (!failedJob) return;
+    // Mark annotated even when there's no excerpt to inject (e.g. billing-blocked
+    // workflow-lint/secret-scan rows that are permanently red with no job excerpt).
+    // Otherwise the loop-side guard finds no `_annotatedRunIds` entry and no
+    // excerpt sub-row, and re-fires the drill fetch for this run on every 30s tick.
     _annotatedRunIds.add(String(runId));
+    if (!failedJob) return;
     const colCount = tr.children.length;
     const excerptTr = document.createElement("tr");
     excerptTr.className = "cicd-fail-excerpt-row";
