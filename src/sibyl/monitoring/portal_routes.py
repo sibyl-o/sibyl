@@ -1153,6 +1153,119 @@ def _festina_details_pg_queries(latest_run_id: Any) -> dict[str, Any]:
     return partial
 
 
+async def _read_festina_details(reader: DashboardDataReader, project_root: Path) -> dict[str, Any]:
+    """Assemble the comprehensive Festina-page state — ``/api/portal/festina/details``.
+
+    Extracted (behavior-preserving) so the ``/api/portal/festina`` composite
+    calls the SAME code path as the standalone route instead of re-implementing
+    the whole assembly inline (the silent-drift trap a whole-branch review
+    flagged). Output is byte-identical to the original standalone handler; both
+    callers now share this one implementation.
+
+    Steps:
+      1. Latest run + staleness via ``reader.read_festina()``.
+      2-5. Direct PG queries via ``_festina_details_pg_queries`` (offloaded to
+         the threadpool so blocking psycopg2 I/O doesn't stall the event loop).
+      6. Configured priors + ``min_conviction`` via the cached
+         ``sibyl festina weights`` subprocess (priority: weights-cmd footer →
+         ``AllocatorConfig()`` default), tagged in ``min_conviction_source``.
+      7. Time-to-next-cadence (Tue 09:00 ET = 13:00 UTC).
+
+    Async because it awaits ``asyncio.to_thread`` (PG) and the cached weights
+    subprocess. Every sub-step is best-effort — any failure degrades that
+    sub-section to empty rather than raising; the caller owns the outer
+    try/except that turns a total failure into a section ``error`` key.
+    """
+    result: dict[str, Any] = {
+        "latest": None,
+        "staleness": None,
+        "verdict_distribution": {},
+        "top_holds": [],
+        "top_exits": [],
+        "source_stats": [],
+        "composite_trend": [],
+        "configured_weights": [],
+        "next_cadence_utc": None,
+        "next_cadence_in_seconds": None,
+        "conviction_distribution": [],
+        "min_conviction": None,
+    }
+
+    # 1. Latest run + staleness — reuse the existing reader path.
+    try:
+        base = reader.read_festina()
+        result["latest"] = base.get("latest")
+        result["staleness"] = base.get("staleness")
+        result["override_rate_30d"] = base.get("override_rate_30d")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("festina-details: reader.read_festina failed: %s", exc)
+
+    latest_run_id = (result.get("latest") or {}).get("run_id")
+
+    # 2-5. Direct PG queries — offloaded to the threadpool so blocking
+    # psycopg2 I/O doesn't stall the event loop. Logic lives in the
+    # module-level ``_festina_details_pg_queries`` helper (sync, independently
+    # testable).
+    pg_partial = await asyncio.to_thread(_festina_details_pg_queries, latest_run_id)
+    result.update(pg_partial)
+
+    # 6. Configured priors — invoke ``sibyl festina weights`` (cached 5 min)
+    # and parse the table output. Moved BEFORE the conviction block so
+    # min_conviction can be sourced from the live config the executor uses
+    # (the weights subprocess emits min_conviction= in its footer) rather than
+    # the bare AllocatorConfig dataclass default.
+    weights_payload = await _read_festina_weights_cached(project_root)
+    if weights_payload is not None:
+        result["configured_weights"] = weights_payload.get("weights", [])
+        for k in ("min_sources", "halflife_days", "missing_source_policy"):
+            if weights_payload.get(k) is not None:
+                result[k] = weights_payload[k]
+
+    # min_conviction gate for the conviction histogram — sourced from the live
+    # config in priority order:
+    #   (b) weights_payload["min_conviction"] — emitted by `sibyl festina
+    #       weights` footer (AllocatorConfig().min_conviction), same constructor
+    #       path the executor uses. Source tag: "allocator_config_from_weights_cmd".
+    #   (c) AllocatorConfig() dataclass default as last resort. Source tag:
+    #       "allocator_default".
+    # Option (a) — a min_conviction recorded on the run row itself — is not yet
+    # stored in festina_runs; if it ever is, prefer it over (b).
+    _mc_from_weights = (
+        weights_payload.get("min_conviction") if weights_payload is not None else None
+    )
+    if _mc_from_weights is not None:
+        result["min_conviction"] = _mc_from_weights
+        result["min_conviction_source"] = "allocator_config_from_weights_cmd"
+    else:
+        # Fall back to the dataclass default — same value the executor uses when
+        # --min-conviction is not overridden. Marked approximate since we
+        # couldn't confirm via the subprocess.
+        try:
+            from sibyl.trading.festina.allocator import AllocatorConfig as _AllocCfg
+
+            result["min_conviction"] = _AllocCfg().min_conviction
+        except Exception:  # noqa: BLE001
+            result["min_conviction"] = 0.3  # documented default
+        result["min_conviction_source"] = "allocator_default"
+
+    # 7. Time-to-next-cadence — Festina runs Tue 09:00 ET = 13:00 UTC. When DST
+    # shifts, the timer's OnCalendar still uses ET so 13:00 UTC during EDT,
+    # 14:00 UTC during EST; approximate with 13:00 UTC since gmk lives in EDT
+    # most of the year. When today is Tuesday and we're past 13:00 UTC, jump a
+    # full week (days_ahead==0 would otherwise show today's already-past slot).
+    now_utc = datetime.now(UTC)
+    days_ahead = (1 - now_utc.weekday()) % 7  # 1 = Tuesday
+    next_run = (now_utc + timedelta(days=days_ahead)).replace(
+        hour=13, minute=0, second=0, microsecond=0
+    )
+    if days_ahead == 0 and next_run <= now_utc:
+        next_run = next_run + timedelta(days=7)
+    result["next_cadence_utc"] = next_run.isoformat()
+    result["next_cadence_in_seconds"] = int((next_run - now_utc).total_seconds())
+
+    return result
+
+
 def _read_festina_shadow_pnl(
     horizon: int = 90,
     benchmark: str = "SPY",
@@ -5187,17 +5300,16 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         ``data/kill_switches/{strategy}.halted`` files; returns empty
         list when none exist.
         """
-        from sibyl.monitoring.decision_support import list_active_halts
-
+        # Shared assembly: ``_collect_active_halts`` bundles read_paper_states()
+        # + list_active_halts() (the .halted file glob + PG trip lookup) into the
+        # ONE helper the /api/portal/live composite also uses — so this route and
+        # the composite can't silently drift. Offloaded to a thread (blocking
+        # file-glob + PG); output shape is identical to the original inline body.
         try:
-            # Paper states cover the "auto-halt without halt-file" case where
-            # the trader trips its kill switch but no .halted file was written.
-            paper_states = reader.read_paper_states()
-            halts = [c.to_dict() for c in list_active_halts(paper_states=paper_states)]
+            return await asyncio.to_thread(_collect_active_halts, reader)
         except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
             logger.warning("halts/active read failed: %s", exc)
-            halts = []
-        return {"halts": halts, "count": len(halts)}
+            return {"halts": [], "count": 0}
 
     # -- v1.0 release soak clock (ADR-006 §C4 + §C5) ------------------------
 
@@ -7064,127 +7176,13 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         All sub-queries are best-effort: any failure degrades that
         sub-section to empty rather than 500-ing the whole endpoint —
         the page still renders the parts that succeeded.
+
+        Factored to the module-level ``_read_festina_details`` helper so this
+        standalone route and the ``/api/portal/festina`` composite's ``details``
+        section share ONE implementation — a future edit to one can't silently
+        drift from the other (whole-branch review finding).
         """
-        from datetime import UTC, datetime, timedelta
-
-        result: dict[str, Any] = {
-            "latest": None,
-            "staleness": None,
-            "verdict_distribution": {},
-            "top_holds": [],
-            "top_exits": [],
-            "source_stats": [],
-            "composite_trend": [],
-            "configured_weights": [],
-            "next_cadence_utc": None,
-            "next_cadence_in_seconds": None,
-            "conviction_distribution": [],
-            "min_conviction": None,
-        }
-
-        # 1. Latest run + staleness — reuse the existing reader path.
-        try:
-            base = reader.read_festina()
-            result["latest"] = base.get("latest")
-            result["staleness"] = base.get("staleness")
-            result["override_rate_30d"] = base.get("override_rate_30d")
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("festina-details: reader.read_festina failed: %s", exc)
-
-        latest_run_id = (result.get("latest") or {}).get("run_id")
-
-        # 2-5. Direct PG queries — offloaded to the threadpool so blocking
-        # psycopg2 I/O doesn't stall the event loop while the subprocess
-        # call below (step 6) is awaited.  Logic lives in the module-level
-        # ``_festina_details_pg_queries`` helper (sync, independently testable).
-        pg_partial = await asyncio.to_thread(_festina_details_pg_queries, latest_run_id)
-        result.update(pg_partial)
-
-        # 6. Configured priors — invoke ``sibyl festina weights`` and
-        # parse the table output. FestinaConfig is constructed via a
-        # per-call factory inside the CLI, not exposed via from_env(),
-        # so shelling out is the cleanest read-only path that doesn't
-        # duplicate config-loading logic.
-        #
-        # Audit 2026-05-02 H9 / W3 HIGH / W7 F5 (484ms cold start):
-        #   - synchronous ``subprocess.check_output`` blocked the event
-        #     loop for the entire CLI startup (~480ms cold)
-        #   - hardcoded ``project_root / ".venv" / "bin" / "sibyl"`` failed
-        #     anywhere the venv lived elsewhere (Mac dev box, ad-hoc
-        #     uv-managed envs)
-        #   - the weights config rarely changes — most calls just paid the
-        #     cold-start cost for an unchanged answer.
-        #
-        # Fix:
-        #   - run via ``asyncio.create_subprocess_exec`` so the route
-        #     stays cooperative
-        #   - call as ``sys.executable -m sibyl …`` so no path lookup is
-        #     needed
-        #   - cache parsed weights for 5 minutes via the shared TTLCache
-        #
-        # Moved BEFORE the conviction block so min_conviction can be sourced
-        # from the live config the executor uses (via the weights subprocess
-        # which now emits min_conviction= in its footer) rather than the bare
-        # AllocatorConfig dataclass default.
-        weights_payload = await _read_festina_weights_cached(project_root)
-        if weights_payload is not None:
-            result["configured_weights"] = weights_payload.get("weights", [])
-            for k in ("min_sources", "halflife_days", "missing_source_policy"):
-                if weights_payload.get(k) is not None:
-                    result[k] = weights_payload[k]
-
-        # min_conviction gate for the conviction histogram — sourced from the
-        # live config in priority order:
-        #   (b) weights_payload["min_conviction"] — emitted by `sibyl festina
-        #       weights` footer (AllocatorConfig().min_conviction), which uses
-        #       the same constructor path the executor uses. Source tag:
-        #       "allocator_config_from_weights_cmd".
-        #   (c) AllocatorConfig() dataclass default as last resort. Source tag:
-        #       "allocator_default".
-        # Option (a) — a min_conviction recorded on the run row itself — is not
-        # yet stored in festina_runs; if it ever is, prefer it over (b).
-        _mc_from_weights = (
-            weights_payload.get("min_conviction") if weights_payload is not None else None
-        )
-        if _mc_from_weights is not None:
-            result["min_conviction"] = _mc_from_weights
-            result["min_conviction_source"] = "allocator_config_from_weights_cmd"
-        else:
-            # Fall back to the dataclass default — same value the executor uses
-            # when --min-conviction is not overridden on the CLI. Marked as
-            # approximate since we couldn't confirm via the subprocess.
-            try:
-                from sibyl.trading.festina.allocator import AllocatorConfig as _AllocCfg
-
-                result["min_conviction"] = _AllocCfg().min_conviction
-            except Exception:  # noqa: BLE001
-                result["min_conviction"] = 0.3  # documented default
-            result["min_conviction_source"] = "allocator_default"
-
-        # 7. Time-to-next-cadence — Festina runs Tue 09:00 ET = 13:00 UTC.
-        # When daylight savings shifts, the timer's OnCalendar still uses
-        # ET so 13:00 UTC during EDT, 14:00 UTC during EST. Approximate
-        # with 13:00 UTC since gmk lives in EDT most of the year.
-        #
-        # Off-by-one fix: when today is Tuesday, ``days_ahead`` is 0,
-        # so the candidate ``next_run`` is *today* at 13:00 UTC. If the
-        # current time is past that (e.g. Tue 14:00 UTC), we must add
-        # 7 days to get next Tuesday — earlier code's ``next_run <= now``
-        # check did that, but the comparison + add was symmetric in a
-        # way that displayed "+7 days" for the entire post-13:00-UTC
-        # half of every Tuesday. Restructured to be explicit.
-        now_utc = datetime.now(UTC)
-        days_ahead = (1 - now_utc.weekday()) % 7  # 1 = Tuesday
-        next_run = (now_utc + timedelta(days=days_ahead)).replace(
-            hour=13, minute=0, second=0, microsecond=0
-        )
-        # If today is Tuesday and we're past 13:00 UTC, jump a full week.
-        if days_ahead == 0 and next_run <= now_utc:
-            next_run = next_run + timedelta(days=7)
-        result["next_cadence_utc"] = next_run.isoformat()
-        result["next_cadence_in_seconds"] = int((next_run - now_utc).total_seconds())
-
-        return result
+        return await _read_festina_details(reader, project_root)
 
     @router.get("/api/festina/revalidations")
     async def api_festina_revalidations(
@@ -7770,13 +7768,12 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "error": _safe_error(exc),
             }
 
-        # 5. Active halts.
+        # 5. Active halts — shared ``_collect_active_halts`` helper (same read
+        #    the standalone /api/portal/halts/active route and the /api/portal/live
+        #    composite use). Offloaded: it globs .halted files + runs a PG trip
+        #    lookup, so it must NOT run inline on the event loop.
         try:
-            from sibyl.monitoring.decision_support import list_active_halts
-
-            paper_states = reader.read_paper_states()
-            halts_list = [c.to_dict() for c in list_active_halts(paper_states=paper_states)]
-            result["halts"] = {"halts": halts_list, "count": len(halts_list)}
+            result["halts"] = await asyncio.to_thread(_collect_active_halts, reader)
         except Exception as exc:  # noqa: BLE001
             logger.warning("tomorrow: halts read failed: %s", exc)
             result["halts"] = {
@@ -8046,76 +8043,18 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         Every sub-section that fails sets an ``error`` key inside its own
         dict and is logged; the response never 500s.
         """
-        from datetime import UTC, datetime, timedelta
-
         result: dict[str, Any] = {
             "generated_at": datetime.now(UTC).isoformat(),
             "details": None,
             "shadow_pnl": None,
         }
 
-        # 1. Details — same code path as /api/portal/festina/details:
-        #    reader.read_festina() resolves latest_run_id, then the PG
-        #    helper is offloaded to a thread, then weights + cadence.
+        # 1. Details — SAME code path as /api/portal/festina/details: the whole
+        #    assembly (reader.read_festina → PG helper → weights → cadence) is
+        #    the module-level ``_read_festina_details`` helper, so the standalone
+        #    route and this composite section can never silently drift.
         try:
-            details: dict[str, Any] = {
-                "latest": None,
-                "staleness": None,
-                "verdict_distribution": {},
-                "top_holds": [],
-                "top_exits": [],
-                "source_stats": [],
-                "composite_trend": [],
-                "configured_weights": [],
-                "next_cadence_utc": None,
-                "next_cadence_in_seconds": None,
-                "conviction_distribution": [],
-                "min_conviction": None,
-            }
-            try:
-                base = reader.read_festina()
-                details["latest"] = base.get("latest")
-                details["staleness"] = base.get("staleness")
-                details["override_rate_30d"] = base.get("override_rate_30d")
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("festina-composite: reader.read_festina failed: %s", exc)
-
-            latest_run_id = (details.get("latest") or {}).get("run_id")
-            pg_partial = await asyncio.to_thread(_festina_details_pg_queries, latest_run_id)
-            details.update(pg_partial)
-
-            weights_payload = await _read_festina_weights_cached(project_root)
-            if weights_payload is not None:
-                details["configured_weights"] = weights_payload.get("weights", [])
-                for k in ("min_sources", "halflife_days", "missing_source_policy"):
-                    if weights_payload.get(k) is not None:
-                        details[k] = weights_payload[k]
-
-            _mc_from_weights = (
-                weights_payload.get("min_conviction") if weights_payload is not None else None
-            )
-            if _mc_from_weights is not None:
-                details["min_conviction"] = _mc_from_weights
-                details["min_conviction_source"] = "allocator_config_from_weights_cmd"
-            else:
-                try:
-                    from sibyl.trading.festina.allocator import AllocatorConfig as _AllocCfg
-
-                    details["min_conviction"] = _AllocCfg().min_conviction
-                except Exception:  # noqa: BLE001
-                    details["min_conviction"] = 0.3  # documented default
-                details["min_conviction_source"] = "allocator_default"
-
-            now_utc = datetime.now(UTC)
-            days_ahead = (1 - now_utc.weekday()) % 7  # 1 = Tuesday
-            next_run = (now_utc + timedelta(days=days_ahead)).replace(
-                hour=13, minute=0, second=0, microsecond=0
-            )
-            if days_ahead == 0 and next_run <= now_utc:
-                next_run = next_run + timedelta(days=7)
-            details["next_cadence_utc"] = next_run.isoformat()
-            details["next_cadence_in_seconds"] = int((next_run - now_utc).total_seconds())
-            result["details"] = details
+            result["details"] = await _read_festina_details(reader, project_root)
         except Exception as exc:  # noqa: BLE001
             logger.warning("festina-composite: details read failed: %s", exc)
             result["details"] = {
