@@ -4452,6 +4452,9 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "bankroll_cents": initial,
                 "nav_cents": equity,
                 "realized_pnl_cents": int(s.get("realized_pnl_cents") or 0),
+                "cumulative_fees_cents": int(s.get("cumulative_fees_cents") or 0),
+                "gross_pnl_cents": int(s.get("realized_pnl_cents") or 0)
+                + int(s.get("cumulative_fees_cents") or 0),
                 "unrealized_pnl_cents": int(s.get("unrealized_pnl_cents") or 0),
                 "day_pnl_cents": day_pnl,
                 "wk_pnl_cents": wk_pnl,
@@ -5735,6 +5738,9 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     "model_status": s.get("model_status", "unknown"),
                     "equity_cents": equity,
                     "realized_pnl_cents": int(s.get("realized_pnl_cents") or 0),
+                    "cumulative_fees_cents": int(s.get("cumulative_fees_cents") or 0),
+                    "gross_pnl_cents": int(s.get("realized_pnl_cents") or 0)
+                    + int(s.get("cumulative_fees_cents") or 0),
                     "unrealized_pnl_cents": int(s.get("unrealized_pnl_cents") or 0),
                     "open_positions": int(s.get("open_positions") or 0),
                     "kill_switch_active": bool(s.get("kill_switch_active")),

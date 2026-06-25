@@ -234,6 +234,33 @@ IBKR_EQUITY_COSTS = CostModel(slippage_cents=1, exchange_fee_cents=1, exchange_f
 IBKR_FUTURES_COSTS = CostModel(slippage_cents=2, exchange_fee_cents=4, exchange_fee_pct=0.0)
 FORECASTEX_COSTS = CostModel(slippage_cents=1, exchange_fee_cents=1, exchange_fee_pct=0.0)
 
+# Alpaca options: $0.65/contract commission (equities/ETFs are commission-free
+# → ALPACA_COSTS with exchange_fee_cents=0). Options are a distinct product.
+ALPACA_OPTIONS_COSTS = CostModel(slippage_cents=1, exchange_fee_cents=65, exchange_fee_pct=0.0)
+
+
+def cost_model_for_exchange(exchange: str, *, product: str | None = None) -> CostModel:
+    """Resolve the per-fill cost model for a venue (and product where it matters).
+
+    Used by the paper client (forward fee accrual) and the fee-audit re-fold.
+    Defaults to Kalshi's variable model — the dominant paper venue — for any
+    unrecognised exchange so an unknown book over-, never under-, counts fees.
+    """
+    ex = (exchange or "").lower()
+    prod = (product or "").lower()
+    if ex == "alpaca":
+        return ALPACA_OPTIONS_COSTS if prod == "options" else ALPACA_COSTS
+    if ex == "ibkr":
+        return IBKR_FUTURES_COSTS if prod == "futures" else IBKR_EQUITY_COSTS
+    return {
+        "kalshi": KALSHI_COSTS,
+        "polymarket": POLYMARKET_COSTS,
+        "kraken": KRAKEN_COSTS,
+        "public": ALPACA_COSTS,  # commission-free equities
+        "forecastex": FORECASTEX_COSTS,
+    }.get(ex, KALSHI_COSTS)
+
+
 # Dynamic (order-book-aware) cost models for known exchanges
 KALSHI_DYNAMIC_COSTS = DynamicCostModel(
     slippage_cents=1,

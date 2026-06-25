@@ -712,6 +712,7 @@ class LiveTrader:
                     side=side,
                     quantity=order.filled_quantity,
                     price_cents=fill_price,
+                    fee_cents=getattr(order, "fee_cents", 0),
                     occurred_at=occurred,
                     idempotency_key=idempotency_key(
                         "fill", order.contract_id, occurred, order.order_id
@@ -2098,6 +2099,7 @@ class LiveTrader:
             order.side,
             fill_price,
             order.filled_quantity,
+            fee_cents=getattr(order, "fee_cents", 0),
         )
         # Shadow paper-ledger producer (ADR-013 phase 2, off by default).
         # Appends the same fill to the append-only event log so a fold can be

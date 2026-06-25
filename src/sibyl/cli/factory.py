@@ -345,11 +345,15 @@ def create_market_client(config: SibylConfig, exchange: str, paper: bool) -> Mar
         return AlpacaClient(auth=alpaca_auth)
 
     if paper:
+        from sibyl.execution.trade_executor import cost_model_for_exchange
         from sibyl.markets.paper_client import PaperMarketClient
 
         return PaperMarketClient(
             initial_balance_cents=config.risk.bankroll_cents,
             default_spread_cents=config.trader.paper_spread_cents,
+            fee_model=cost_model_for_exchange(
+                exchange, product=getattr(config.trader, "product", None)
+            ),
             ioc_mode=False,  # Maker orders rest on book for realistic fills
         )
 

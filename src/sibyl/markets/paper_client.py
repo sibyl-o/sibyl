@@ -32,6 +32,10 @@ import uuid
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from sibyl.execution.trade_executor import CostModel
 
 from sibyl.markets.base import (
     Contract,
@@ -138,6 +142,7 @@ class PaperMarketClient(MarketClient):
         initial_balance_cents: int = 100_000,
         default_spread_cents: int = 4,
         fee_per_contract_cents: int = 0,
+        fee_model: CostModel | None = None,
         ioc_mode: bool = True,
         conservative_fill: bool = False,  # Item 5.3: require trade-through
         trade_through_ticks: int = 1,  # Price must move N ticks beyond limit
@@ -147,6 +152,7 @@ class PaperMarketClient(MarketClient):
         self._initial_balance_cents = initial_balance_cents
         self._default_half_spread = default_spread_cents // 2
         self._fee_cents = fee_per_contract_cents
+        self._fee_model = fee_model
         self._ioc_mode = ioc_mode
         self._conservative_fill = conservative_fill
         self._trade_through_ticks = trade_through_ticks
@@ -579,6 +585,10 @@ class PaperMarketClient(MarketClient):
 
         # Fill the full remaining quantity (simplified — no partial depth)
         fill_qty = order.remaining_quantity
+        if self._fee_model is not None:
+            fill_fee_cents = self._fee_model.fee_cents(fill_price, fill_qty)
+        else:
+            fill_fee_cents = self._fee_cents * fill_qty
         fill = Fill(
             fill_id=str(uuid.uuid4()),
             order_id=order.order_id,
@@ -586,13 +596,14 @@ class PaperMarketClient(MarketClient):
             side=order.side,
             price_cents=fill_price,
             quantity=fill_qty,
-            fee_cents=self._fee_cents * fill_qty,
+            fee_cents=fill_fee_cents,
             executed_at=datetime.now(UTC),
         )
 
         # Update order
         order.filled_quantity += fill_qty
         order.avg_fill_price_cents = fill_price
+        order.fee_cents += fill_fee_cents
         order.status = OrderStatus.FILLED
         order.updated_at = datetime.now(UTC)
 
