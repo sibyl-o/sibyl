@@ -105,6 +105,22 @@ _YELLOW_THRESHOLD = 0.50
 _AGE_CAP_DAYS = 90
 _ANOMALY_CAP_COUNT = 10
 
+# Frozen-model age exemption (W4-3a).
+#
+# A deliberately-frozen canonical production model — e.g. equities v7, frozen
+# per ADR-002 — must NOT alarm on model-age staleness: its age is policy, not
+# neglect. We detect frozen by EITHER a ``frozen``/``canonical`` registry tag
+# (preferred, future-proof — ``ModelEntry.tags`` already serializes) OR an
+# explicit allow-list. As of 2026-06-23 no production registry entry actually
+# carries such a tag, so the allow-list is the load-bearing path; the tag check
+# rides alongside so any later tagging Just Works without a code change.
+#
+# This exempts ONLY the age component — promotion_drought and anomaly_density
+# still bite, because a frozen model that stops promoting challengers or drowns
+# in anomalies is still stagnant.
+_FROZEN_TAGS = frozenset({"frozen", "canonical"})
+_FROZEN_DOMAINS = frozenset({"equities"})
+
 
 class StagnationScorecard:
     """Compute per-domain stagnation reports.
@@ -161,6 +177,10 @@ class StagnationScorecard:
         age_days = _model_age_days(prod, self._now) if prod else None
         n_features = prod.n_features if prod else None
 
+        # A deliberately-frozen canonical model (e.g. equities v7) is exempt
+        # from the model-age alarm — its age is policy, not stagnation (W4-3a).
+        is_frozen = _is_frozen_model(domain, prod)
+
         # Lesson counts — never block scorecard on a lessons-side outage.
         try:
             anomalies = lessons.list_recent(
@@ -196,7 +216,11 @@ class StagnationScorecard:
         n_deprecations = len(deprecations)
 
         # Score components.
-        if age_days is None:
+        if is_frozen:
+            # Frozen-model age exemption: age never drives the score.
+            # promotion_drought / anomaly_density are deliberately untouched.
+            age_component = 0.0
+        elif age_days is None:
             age_component = 1.0  # No production model = maximally stagnant.
         else:
             age_component = min(age_days / _AGE_CAP_DAYS, 1.0)
@@ -221,6 +245,7 @@ class StagnationScorecard:
             age_component,
             promotion_component,
             anomaly_component,
+            suppress_age=is_frozen,
         )
 
         return DomainStagnationReport(
@@ -264,6 +289,21 @@ class StagnationScorecard:
         }
 
 
+def _is_frozen_model(domain: str, entry: ModelEntry | None) -> bool:
+    """True if ``domain``'s production model is deliberately frozen.
+
+    Frozen = exempt from the model-age stagnation alarm (W4-3a). Detected by
+    a ``frozen``/``canonical`` registry tag on a ``production`` entry, OR by
+    membership in the explicit :data:`_FROZEN_DOMAINS` allow-list (the
+    load-bearing path today — no registry entry carries the tag yet).
+    """
+    if entry is not None and getattr(entry, "status", None) == "production":
+        tags = getattr(entry, "tags", None) or []
+        if any(t in _FROZEN_TAGS for t in tags):
+            return True
+    return domain in _FROZEN_DOMAINS
+
+
 def _model_age_days(entry: ModelEntry, now: datetime) -> int | None:
     """Days since ``entry.trained_at``. Returns ``None`` on parse failure."""
     if not entry.trained_at:
@@ -282,17 +322,23 @@ def _identify_contributors(
     age: float,
     promotion: float,
     anomaly: float,
+    *,
+    suppress_age: bool = False,
 ) -> list[str]:
     """Human-readable list of which components are pushing the score up.
 
     Used by the dashboard to render "why is this domain red?" tooltips.
     Order matches contribution magnitude.
+
+    ``suppress_age`` drops the ``model_old``/``model_aging`` contributors for a
+    deliberately-frozen model (W4-3a) — its age must not read as a problem.
     """
     items: list[tuple[float, str]] = []
-    if age >= 0.75:
-        items.append((age, "model_old"))
-    elif age >= 0.50:
-        items.append((age, "model_aging"))
+    if not suppress_age:
+        if age >= 0.75:
+            items.append((age, "model_old"))
+        elif age >= 0.50:
+            items.append((age, "model_aging"))
     if promotion >= 0.99:
         items.append((promotion, "no_promotions_7d"))
     if anomaly >= 0.50:

@@ -105,17 +105,10 @@
   };
 
   App.pages.live = function (root) {
-    bootStats();
-    bootTraders();
+    // A1: one composite round-trip (/api/portal/live) feeds every section's
+    // pure renderXxx(). bootTape stays a websocket mount (not in the composite).
+    bootComposite();
     bootTape();
-    bootSystemHealth();
-    bootPortfolioGreeks();
-    bootDxLive();
-    bootIPCFeeds();
-    bootBrokerStatus();
-    bootGates();
-    bootHeartbeats();
-    bootRecs();
     // Refresh the triaged health section every 30s (failed units + halts flip
     // state quickly); refresh the money hero on the same cadence.
     // visibilitychange guard: skip the interval firing when the tab is hidden
@@ -150,15 +143,59 @@
     if (App.pages.live._ksHandler) { App.off("kill_switch_change", App.pages.live._ksHandler); App.pages.live._ksHandler = null; }
   };
 
-  // ───────── money hero ─────────
-  async function bootStats() {
+  // ───────── composite boot (A1) ─────────
+  // One /api/portal/live round-trip replaces the ~10-way fan-out. Each section
+  // dispatches to its pure renderXxx(); a per-section error (or a missing key)
+  // falls back to that section's own individual loadXxx(). On a TOTAL composite
+  // failure, every loadXxx() runs (the pre-A1 behaviour).
+  async function bootComposite() {
+    let data;
     try {
-      const [trading, risk, recs, navData] = await Promise.all([
-        App.fetchJSON("/api/trading").catch(() => []),
-        App.fetchJSON("/api/risk").catch(() => ({})),
-        App.fetchJSON("/api/portal/recommendations?status=pending").catch(() => ({})),
-        App.fetchJSON("/api/portal/portfolio/nav?window_h=168").catch(() => null),
-      ]);
+      data = await App.fetchJSON("/api/portal/live");
+    } catch (err) {
+      console.warn("live composite fetch failed, falling back to individual loads:", err);
+      loadStats(); loadTraders(); loadSystemHealth(); loadPortfolioGreeks();
+      loadDxLive(); loadIPCFeeds(); loadBrokerStatus(); loadGates();
+      loadHeartbeats(); loadRecs();
+      return;
+    }
+    // Per-section dispatch with per-section fallback. A section is "bad" when
+    // its key is absent or carries an {error} marker — then re-fetch just it.
+    const bad = (sec) => !data[sec] || data[sec].error;
+
+    // money hero + traders + recs all derive from several sections.
+    if (bad("trading") || bad("risk") || bad("recommendations") || bad("nav")) {
+      loadStats();
+    } else {
+      renderStats({ trading: data.trading, risk: data.risk, recs: data.recommendations, navData: data.nav });
+    }
+    if (bad("trading")) loadTraders(); else renderTraders(data.trading);
+    if (bad("halts_active") || bad("units_failed")) loadSystemHealth();
+    else renderSystemHealth({ haltsResp: data.halts_active, unitsResp: data.units_failed });
+    if (bad("portfolio_greeks")) loadPortfolioGreeks(); else renderPortfolioGreeks(data.portfolio_greeks);
+    if (bad("dx_live")) loadDxLive(); else renderDxLive(data.dx_live);
+    if (bad("ipc")) loadIPCFeeds(); else renderIPCFeeds(data.ipc);
+    if (bad("ibkr_status")) loadBrokerStatus(); else renderBrokerStatus(data.ibkr_status);
+    if (bad("risk_gates")) loadGates(); else renderGates(data.risk_gates);
+    if (bad("data_freshness")) loadHeartbeats(); else renderHeartbeats(data.data_freshness);
+    if (bad("recommendations")) loadRecs(); else renderRecs(data.recommendations);
+  }
+
+  // ───────── money hero ─────────
+  // loadStats(): fetch the 4 sources, then renderStats(). bootStats keeps its
+  // name for the 30s poll + kill-switch handler.
+  function bootStats() { return loadStats(); }
+  async function loadStats() {
+    const [trading, risk, recs, navData] = await Promise.all([
+      App.fetchJSON("/api/trading").catch(() => []),
+      App.fetchJSON("/api/risk").catch(() => ({})),
+      App.fetchJSON("/api/portal/recommendations?status=pending").catch(() => ({})),
+      App.fetchJSON("/api/portal/portfolio/nav?window_h=168").catch(() => null),
+    ]);
+    renderStats({ trading, risk, recs, navData });
+  }
+  function renderStats({ trading, risk, recs, navData }) {
+    try {
       let posCount = 0;
       if (Array.isArray(trading)) {
         for (const s of trading) posCount += (s.open_positions || 0);
@@ -209,7 +246,17 @@
   }
 
   // ───────── system health (triaged: incidents → services → batch) ─────────
-  async function bootSystemHealth() {
+  function bootSystemHealth() { return loadSystemHealth(); }
+  async function loadSystemHealth() {
+    const mount = document.getElementById("live-health-mount");
+    if (mount && !mount.firstChild) App.renderLoading(mount, "loading health…");
+    const [haltsResp, unitsResp] = await Promise.all([
+      App.fetchJSON("/api/portal/halts/active").catch(() => ({ halts: [] })),
+      App.fetchJSON("/api/portal/units/failed").catch(() => ({ units: [] })),
+    ]);
+    renderSystemHealth({ haltsResp, unitsResp });
+  }
+  function renderSystemHealth({ haltsResp, unitsResp }) {
     const mount = document.getElementById("live-health-mount");
     const summary = document.getElementById("live-health-summary");
     if (!mount) return;
@@ -217,10 +264,6 @@
     // Subsequent 30s refreshes overwrite in-place with real content.
     if (!mount.firstChild) App.renderLoading(mount, "loading health…");
     try {
-      const [haltsResp, unitsResp] = await Promise.all([
-        App.fetchJSON("/api/portal/halts/active").catch(() => ({ halts: [] })),
-        App.fetchJSON("/api/portal/units/failed").catch(() => ({ units: [] })),
-      ]);
       const incidents = haltsResp.halts || [];
       // Drop clean exits (exit-0 oneshots that hit a start-limit are not real
       // failures). Split the rest: genuinely-down services vs scheduled/oneshot
@@ -319,13 +362,18 @@
   }
 
   // ───────── what's trading ─────────
-  async function bootTraders() {
+  function bootTraders() { return loadTraders(); }
+  async function loadTraders() {
+    const mount = document.getElementById("live-traders-mount");
+    if (mount && !mount.firstChild) App.renderLoading(mount, "loading traders…");
+    renderTraders(await App.fetchJSON("/api/trading").catch(() => []));
+  }
+  function renderTraders(data) {
     const mount = document.getElementById("live-traders-mount");
     const summary = document.getElementById("live-traders-summary");
     if (!mount) return;
     if (!mount.firstChild) App.renderLoading(mount, "loading traders…");
     try {
-      const data = await App.fetchJSON("/api/trading");
       const rows = Array.isArray(data) ? data : (data.strategies || []);
       const now = Date.now();
       const sampleTs = (s) => s && (s.ts || s.timestamp);
@@ -366,12 +414,24 @@
   }
 
   // ───────── broker connectivity ─────────
-  async function bootBrokerStatus() {
+  function bootBrokerStatus() { return loadBrokerStatus(); }
+  async function loadBrokerStatus() {
+    try {
+      renderBrokerStatus(await App.fetchJSON("/api/broker/ibkr/status"));
+    } catch (e) {
+      renderBrokerStatus(null);
+    }
+  }
+  function renderBrokerStatus(data) {
     const mount = document.getElementById("live-broker-mount");
     const summary = document.getElementById("live-broker-summary");
     if (!mount) return;
+    if (!data) {
+      mount.innerHTML = `<div class="muted">probe state unavailable</div>`;
+      if (summary) summary.textContent = "—";
+      return;
+    }
     try {
-      const data = await App.fetchJSON("/api/broker/ibkr/status");
       const state = String(data.state || "unknown").toLowerCase();
       const dotColor = ({ green: "#22c55e", yellow: "#eab308", red: "#ef4444", stale: "#94a3b8", unknown: "#64748b" })[state] || "#64748b";
       // "last ok": time-of-day alone is ambiguous once the outage spans a
@@ -404,12 +464,22 @@
   }
 
   // ───────── portfolio greeks ─────────
-  async function bootPortfolioGreeks() {
+  function bootPortfolioGreeks() { return loadPortfolioGreeks(); }
+  async function loadPortfolioGreeks() {
+    const mount = document.getElementById("live-greeks-mount");
+    const summary = document.getElementById("live-greeks-summary");
+    try {
+      renderPortfolioGreeks(await App.fetchJSON("/api/portfolio-greeks"));
+    } catch (err) {
+      if (mount) App.renderError(mount, "greeks read failed: " + String(err.message || err));
+      if (summary) summary.textContent = "—";
+    }
+  }
+  function renderPortfolioGreeks(data) {
     const mount = document.getElementById("live-greeks-mount");
     const summary = document.getElementById("live-greeks-summary");
     if (!mount) return;
     try {
-      const data = await App.fetchJSON("/api/portfolio-greeks");
       const status = data.status || "missing";
       function setBadge() {
         if (!summary) return;
@@ -439,12 +509,22 @@
   }
 
   // ───────── vol regime + contract edges ─────────
-  async function bootDxLive() {
+  function bootDxLive() { return loadDxLive(); }
+  async function loadDxLive() {
+    const mount = document.getElementById("live-dx-live-mount");
+    const summary = document.getElementById("live-dx-live-summary");
+    try {
+      renderDxLive(await App.fetchJSON("/api/portal/dx-live"));
+    } catch (err) {
+      if (mount) App.renderError(mount, "dx-live read failed: " + String(err.message || err));
+      if (summary) summary.textContent = "—";
+    }
+  }
+  function renderDxLive(data) {
     const mount = document.getElementById("live-dx-live-mount");
     const summary = document.getElementById("live-dx-live-summary");
     if (!mount) return;
     try {
-      const data = await App.fetchJSON("/api/portal/dx-live");
       const vr = data.vol_regime || {};
       const edges = data.contract_edges || {};
       const regimeStatus = vr.status || "missing";
@@ -502,12 +582,20 @@
   }
 
   // ───────── DX / Alpaca IPC feeds ─────────
-  async function bootIPCFeeds() {
+  function bootIPCFeeds() { return loadIPCFeeds(); }
+  async function loadIPCFeeds() {
+    const mount = document.getElementById("live-ipc-mount");
+    try {
+      renderIPCFeeds(await App.fetchJSON("/api/ipc"));
+    } catch (err) {
+      if (mount) App.renderError(mount, String(err));
+    }
+  }
+  function renderIPCFeeds(data) {
     const mount = document.getElementById("live-ipc-mount");
     const summary = document.getElementById("live-ipc-summary");
     if (!mount) return;
     try {
-      const data = await App.fetchJSON("/api/ipc");
       const files = data.files || [];
       mount.innerHTML = files.length === 0
         ? `<div class="muted" style="padding:8px;font-size:11px">no IPC files (DX engine + Alpaca paper-trader inactive)</div>`
@@ -535,11 +623,19 @@
   }
 
   // ───────── risk gates ─────────
-  async function bootGates() {
+  function bootGates() { return loadGates(); }
+  async function loadGates() {
+    const root = document.getElementById("live-risk-gates");
+    try {
+      renderGates(await App.fetchJSON("/api/portal/risk-gates"));
+    } catch (err) {
+      if (root) App.renderError(root, String(err));
+    }
+  }
+  function renderGates(data) {
     const root = document.getElementById("live-risk-gates");
     if (!root) return;
     try {
-      const data = await App.fetchJSON("/api/portal/risk-gates");
       root.innerHTML = (data.layers || []).map(l => {
         // status: ok | tripped | no-data (fall back to the legacy boolean).
         const status = l.status || (l.currently_tripped ? "tripped" : "ok");
@@ -559,11 +655,19 @@
   }
 
   // ───────── data freshness heartbeats ─────────
-  async function bootHeartbeats() {
+  function bootHeartbeats() { return loadHeartbeats(); }
+  async function loadHeartbeats() {
+    const root = document.getElementById("live-heartbeats");
+    try {
+      renderHeartbeats(await App.fetchJSON("/api/data-freshness"));
+    } catch (err) {
+      if (root) App.renderError(root, String(err));
+    }
+  }
+  function renderHeartbeats(data) {
     const root = document.getElementById("live-heartbeats");
     if (!root) return;
     try {
-      const data = await App.fetchJSON("/api/data-freshness");
       const sources = Array.isArray(data.sources) ? data.sources : (Array.isArray(data) ? data : []);
       root.innerHTML = sources.map(s => {
         const name = s.label || s.name || s.source || s.path || "?";
@@ -590,12 +694,20 @@
   }
 
   // ───────── pending recommendations (hidden when none) ─────────
-  async function bootRecs() {
+  function bootRecs() { return loadRecs(); }
+  async function loadRecs() {
+    const root = document.getElementById("live-recs-table");
+    try {
+      renderRecs(await App.fetchJSON("/api/portal/recommendations?status=pending&limit=50"));
+    } catch (err) {
+      if (root) App.renderError(root, String(err));
+    }
+  }
+  function renderRecs(data) {
     const section = document.getElementById("live-recs-section");
     const root = document.getElementById("live-recs-table");
     if (!root) return;
     try {
-      const data = await App.fetchJSON("/api/portal/recommendations?status=pending&limit=50");
       const recs = data.recommendations || [];
       if (section) section.style.display = recs.length === 0 ? "none" : "";
       if (recs.length === 0) return;

@@ -13,26 +13,22 @@
 </div>
 
 <div class="grid cols-12">
-  <div class="span-6">
+  <div class="span-8">
     <div class="widget" data-widget-id="markets-freshness">
       <div class="widget-header"><span class="title">Data freshness</span></div>
       <div class="widget-body"><div id="freshness-grid"></div></div>
     </div>
   </div>
-  <div class="span-6">
+  <div class="span-4">
     <div class="widget" data-widget-id="markets-ipc">
       <div class="widget-header"><span class="title">IPC files</span></div>
       <div class="widget-body"><div id="ipc-grid"></div></div>
     </div>
-  </div>
-  <div class="span-6">
-    <div class="widget" data-widget-id="markets-ingestion">
-      <div class="widget-header"><span class="title">Ingestion timer</span></div>
+    <div class="widget" data-widget-id="markets-ingestion" style="margin-top: 8px">
+      <div class="widget-header"><span class="title">Equities ingest timer</span></div>
       <div class="widget-body" id="ingestion-status"></div>
     </div>
-  </div>
-  <div class="span-6">
-    <div class="widget" data-widget-id="markets-options">
+    <div class="widget" data-widget-id="markets-options" style="margin-top: 8px">
       <div class="widget-header"><span class="title">Options proxy</span></div>
       <div class="widget-body" id="options-status"></div>
     </div>
@@ -55,44 +51,69 @@
       });
     });
 
-    try {
-      const fresh = await App.fetchJSON("/api/data-freshness");
+    // Batch all four boot fetches in parallel to avoid serial round-trips.
+    const [freshResult, ipcResult, ingResult, optResult] = await Promise.allSettled([
+      App.fetchJSON("/api/data-freshness"),
+      App.fetchJSON("/api/ipc"),
+      App.fetchJSON("/api/ingestion/status"),
+      App.fetchJSON("/api/options/status"),
+    ]);
+
+    if (freshResult.status === "fulfilled") {
+      const fresh = freshResult.value;
       allFreshness = Array.isArray(fresh) ? fresh : (fresh.sources || []);
       renderFresh();
-    } catch (err) {
-      document.getElementById("freshness-grid").innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
+    } else {
+      document.getElementById("freshness-grid").innerHTML = `<div class="page-error">${App.escapeHtml(String(freshResult.reason))}</div>`;
     }
-    try {
-      const ipc = await App.fetchJSON("/api/ipc");
+
+    if (ipcResult.status === "fulfilled") {
+      const ipc = ipcResult.value;
       const files = (ipc.files || []).slice(0, 30);
-      document.getElementById("ipc-grid").innerHTML = files.map(f => `
-        <!-- A11Y-STATTILE-04: role="group" + aria-label on IPC heartbeat tiles. -->
-        <div class="heartbeat-cell ${f.stale ? 'stale' : 'fresh'}" role="group" aria-label="${App.escapeHtml(f.file || f.name || f.path || '?')}">
-          <span class="name">${App.escapeHtml(f.file || f.name || f.path || "?")}</span>
-          <span class="age">${App.fmtAge(f.age_seconds ?? f.age_s ?? 0)}</span>
-        </div>
-      `).join("") || `<div class="muted">no IPC files</div>`;
-    } catch (err) {
-      document.getElementById("ipc-grid").innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
+      // Conditional IPC files (e.g. contract_edges.json off by design in
+      // ADR-002 live mode) show amber "warn" when absent, not red "stale".
+      document.getElementById("ipc-grid").innerHTML = files.map(f => {
+        const name = f.file || f.name || f.path || "?";
+        const isConditionalMissing = !f.exists && f.category === "conditional";
+        const cls = isConditionalMissing ? "warn" : (f.stale ? "stale" : "fresh");
+        let ageLabel;
+        if (!f.exists) {
+          ageLabel = isConditionalMissing
+            ? `<span class="muted" style="font-size:9px">${App.escapeHtml(f.missing_reason || "conditional · not active")}</span>`
+            : "missing";
+        } else {
+          ageLabel = App.fmtAge(f.age_seconds ?? f.age_s ?? 0);
+        }
+        // A11Y-STATTILE-04: role="group" + aria-label on IPC heartbeat tiles.
+        return `<div class="heartbeat-cell ${cls}" role="group" aria-label="${App.escapeHtml(name)}">
+          <span class="name">${App.escapeHtml(name)}</span>
+          <span class="age">${ageLabel}</span>
+        </div>`;
+      }).join("") || `<div class="muted">no IPC files</div>`;
+    } else {
+      document.getElementById("ipc-grid").innerHTML = `<div class="page-error">${App.escapeHtml(String(ipcResult.reason))}</div>`;
     }
+
     // Render ingestion + options status as readable summaries instead
     // of pretty-printed JSON dumps — pre-fix the operator had to parse
     // JSON to derive "is the timer active, when does it next fire".
-    try {
-      const ing = await App.fetchJSON("/api/ingestion/status");
+    if (ingResult.status === "fulfilled") {
+      const ing = ingResult.value;
       const active = ing.timer_active === true ? `<span class="pos">ACTIVE</span>`
                    : ing.timer_active === false ? `<span class="neg">INACTIVE</span>`
                    : `<span class="muted">unknown</span>`;
       document.getElementById("ingestion-status").innerHTML = `
         <div style="font-size:12px">
           <div><strong>Status:</strong> ${active}</div>
+          ${ing.last_run ? `<div><strong>Last run:</strong> ${App.escapeHtml(String(ing.last_run))}</div>` : ""}
           <div><strong>Next trigger:</strong> ${App.escapeHtml(ing.next_trigger || "—")}</div>
         </div>`;
-    } catch (err) {
-      document.getElementById("ingestion-status").innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
+    } else {
+      document.getElementById("ingestion-status").innerHTML = `<div class="page-error">${App.escapeHtml(String(ingResult.reason))}</div>`;
     }
-    try {
-      const opt = await App.fetchJSON("/api/options/status");
+
+    if (optResult.status === "fulfilled") {
+      const opt = optResult.value;
       const modeColor = opt.proxy_mode === "live" ? "warn" : "info";
       const svc = opt.service_active === "active" ? `<span class="pos">active</span>`
                 : `<span class="neg">${App.escapeHtml(opt.service_active || "?")}</span>`;
@@ -112,8 +133,8 @@
           <div><strong>Orders:</strong> ${opt.total_orders ?? 0} total · ${opt.pending_orders ?? 0} pending</div>
           <div><strong>Options data age:</strong> ${dataAge}</div>
         </div>`;
-    } catch (err) {
-      document.getElementById("options-status").innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
+    } else {
+      document.getElementById("options-status").innerHTML = `<div class="page-error">${App.escapeHtml(String(optResult.reason))}</div>`;
     }
   };
 

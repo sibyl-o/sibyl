@@ -1,7 +1,7 @@
 <div class="page-title">
   Positions · holdings across every book &amp; broker
   <span class="muted" style="font-size: 11px">
-    paper + live · Kalshi / Alpaca / IBKR · 30s refresh · cost basis (value/MTM: pending mark_cents)
+    paper + live · Kalshi / Alpaca / IBKR · 30s refresh · cost basis<span id="pos-marks-note"></span>
   </span>
 </div>
 
@@ -106,10 +106,18 @@
         : "what positions cost (marks pending)",
     });
     const breaches = summary.drift_breach_count ?? 0;
+    // A stale reconcile (positions-1) makes the breach count unreliable — the
+    // hero degrades to "stale" past the asof neg threshold (>2h) rather than
+    // showing a falsely-reassuring "0 / reconciled".
+    const recAge = summary.reconcile_age_s;
+    const reconStale = recAge != null && recAge > 7200;
     W.StatCard.render(strip.querySelector("[data-stat=pos-drift]"), {
       title: "DRIFT BREACHES",
-      value: String(breaches),
-      delta: breaches > 0 ? "ledger ≠ broker" : "reconciled",
+      value: reconStale ? "stale" : String(breaches),
+      valueClass: reconStale ? "warn" : (breaches > 0 ? "neg" : undefined),
+      delta: reconStale
+        ? `reconcile ${App.fmtAge(recAge)} old · ${breaches} last seen`
+        : (breaches > 0 ? "ledger ≠ broker" : "reconciled"),
     });
   }
 
@@ -169,6 +177,28 @@
       badge.textContent = isLive(acct) ? "LIVE" : "paper";
       titleSpan.appendChild(badge);
       titleSpan.appendChild(document.createTextNode(" " + acct));
+      // Account-level reconcile freshness (positions-1): surface the account's
+      // most-recent reconcile age in the header so a stale LIVE book (e.g. Alpaca
+      // 16d) is visible without scanning the per-row Reconciled column. Only LIVE
+      // books escalate to warn/neg (10-min reconcile cadence); paper books show a
+      // muted, informational age.
+      const reconTimes = rows
+        .map(r => r.broker_reconciled_ts)
+        .filter(Boolean)
+        .map(ts => new Date(ts).getTime())
+        .filter(t => !isNaN(t));
+      if (reconTimes.length) {
+        const ageS = Math.max(0, (Date.now() - Math.max(...reconTimes)) / 1000);
+        const cls = !isLive(acct)
+          ? "muted"
+          : (ageS > 7200 ? "neg" : ageS > 1800 ? "warn" : "pos");
+        const fresh = document.createElement("span");
+        fresh.className = "badge " + cls;
+        fresh.style.fontSize = "10px";
+        fresh.style.marginLeft = "6px";
+        fresh.textContent = "reconciled " + App.fmtAge(ageS) + " ago";
+        titleSpan.appendChild(fresh);
+      }
       const metaSpan = document.createElement("span");
       metaSpan.className = "muted";
       metaSpan.textContent = agg.marked > 0
@@ -178,6 +208,9 @@
       // broker_balances refresh, so each account shows held + worth + CASH.
       const cash = state.balancesByAccount[acct];
       if (cash != null) metaSpan.textContent += ` · cash ${fmtCents(cash)}`;
+      // Marks-pending tag (W4-5.5): only when some rows lack a mark, so a partially
+      // marked account is visible without scanning the per-row Value column.
+      if (agg.marked < agg.total) metaSpan.textContent += ` · ${agg.total - agg.marked} marks pending`;
       header.appendChild(titleSpan);
       header.appendChild(metaSpan);
       const body = document.createElement("div");
@@ -240,9 +273,20 @@
       const data = await App.fetchJSON(url);
       await loadBalances();
       const summary = data.summary || {};
-      renderStrip(summary, data.positions || []);
+      const positions = data.positions || [];
+      renderStrip(summary, positions);
+      // Subtitle marks-coverage note: most positions now carry a mark, so the old
+      // "(value/MTM: pending mark_cents)" blanket is stale. Surface the live count
+      // and omit the note entirely once every position is marked.
+      const marksNote = document.getElementById("pos-marks-note");
+      if (marksNote) {
+        const agg = valueAgg(positions);
+        marksNote.textContent = agg.marked < agg.total
+          ? ` · ${agg.marked}/${agg.total} marked`
+          : "";
+      }
       renderAccountFilter(summary.by_account || {});
-      renderAccounts(data.positions || []);
+      renderAccounts(positions);
       const asof = document.getElementById("pos-asof");
       if (asof) {
         // Reconcile freshness (audit H9): a stale age means the reconcile job
@@ -258,7 +302,7 @@
       }
     } catch (err) {
       const root = document.getElementById("pos-accounts-mount");
-      if (root) root.innerHTML = `<div class="page-error">/api/portal/positions/ledger load failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+      if (root) App.renderError(root, "/api/portal/positions/ledger load failed: " + (err.message || String(err)));
     }
   }
 

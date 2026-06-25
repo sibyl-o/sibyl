@@ -379,6 +379,118 @@ class TestPaperSoakReport:
         assert [r.domain for r in reports] == list(domains)
 
 
+class TestExplainerCountConsistency:
+    """The dashboard explainer is generated from the same payload as the table.
+
+    These tests assert that the NOT_IN_SOAK count derived from report_all()
+    matches a fresh filter over the same rows — i.e. the invariant that the JS
+    explainer is supposed to enforce (paper-soak-1 fix).  A static hardcoded
+    text block cannot drift because the count is never computed separately.
+    """
+
+    def test_not_in_soak_count_matches_table_membership(self):
+        # 2 domains in soak, 1 not — the explainer derived from the payload must
+        # agree with the table rows for the same payload.
+        soak_start = (NOW - timedelta(days=10)).isoformat()
+        reg = _FakeRegistry(
+            [
+                _FakeEntry(domain="equities", status="production", registered_at=soak_start),
+                _FakeEntry(domain="crypto", status="shadow_production", registered_at=soak_start),
+            ]
+        )
+        db = _FakeDb()
+        domains = ("equities", "crypto", "nfl")
+        soak = PaperSoakProgress(reg, db, domains=domains, now=NOW)
+        reports = soak.report_all()
+
+        # Build the same counts the JS would compute.
+        not_in_soak = [r for r in reports if r.gate_verdict == "NOT_IN_SOAK"]
+        in_soak = [r for r in reports if r.gate_verdict != "NOT_IN_SOAK"]
+
+        # The explainer list == the NOT_IN_SOAK rows, never more, never less.
+        assert len(not_in_soak) == 1
+        assert not_in_soak[0].domain == "nfl"
+        assert len(in_soak) == 2
+
+        # Cross-check: the explainer domain list (what JS renders) is exactly
+        # the NOT_IN_SOAK rows — no hardcoded names.
+        explainer_domains = [r.domain for r in reports if r.gate_verdict == "NOT_IN_SOAK"]
+        table_not_in_soak_domains = [r.domain for r in reports if r.status == "not_in_soak"]
+        assert explainer_domains == table_not_in_soak_domains
+
+    def test_explainer_count_all_in_soak(self):
+        # When every domain has a shadow/production model, the explainer should
+        # describe 0 NOT_IN_SOAK domains — not silently show stale static text.
+        soak_start = (NOW - timedelta(days=10)).isoformat()
+        reg = _FakeRegistry(
+            [
+                _FakeEntry(domain="equities", status="production", registered_at=soak_start),
+                _FakeEntry(domain="crypto", status="shadow_production", registered_at=soak_start),
+            ]
+        )
+        db = _FakeDb()
+        soak = PaperSoakProgress(reg, db, domains=("equities", "crypto"), now=NOW)
+        reports = soak.report_all()
+
+        not_in_soak = [r for r in reports if r.gate_verdict == "NOT_IN_SOAK"]
+        assert len(not_in_soak) == 0  # all-in-soak → empty explainer list
+
+    def test_explainer_count_none_in_soak(self):
+        # When no domain has a registered model, all should be NOT_IN_SOAK.
+        reg = _FakeRegistry([])
+        db = _FakeDb()
+        domains = ("equities", "crypto", "nfl")
+        soak = PaperSoakProgress(reg, db, domains=domains, now=NOW)
+        reports = soak.report_all()
+
+        not_in_soak = [r for r in reports if r.gate_verdict == "NOT_IN_SOAK"]
+        assert len(not_in_soak) == len(domains)
+
+        # Explainer list == table list (both derived from same source).
+        explainer_domains = sorted(r.domain for r in reports if r.gate_verdict == "NOT_IN_SOAK")
+        table_not_in_soak_domains = sorted(r.domain for r in reports if r.status == "not_in_soak")
+        assert explainer_domains == table_not_in_soak_domains
+
+
+class TestEventsEmptyState:
+    """paper-soak-2: not_in_soak domains have no settlement ledger by design.
+
+    The Python layer must expose ``settlement_events=0`` and ``status='not_in_soak'``
+    for these domains so the JS ``eventsCell()`` helper can render the
+    "no ledger data" muted pattern instead of a misleading bare 0/100.
+    """
+
+    def test_not_in_soak_has_zero_events_and_no_soak_status(self):
+        reg = _FakeRegistry([])
+        db = _FakeDb()
+        # Give the db a settlement row for this domain — it should NOT be read
+        # because settlement is only queried when the domain is in soak.
+        db.settlement_counts["nfl"] = 42
+        soak = PaperSoakProgress(reg, db, domains=("nfl",), now=NOW)
+        report = soak.report_one("nfl")
+
+        assert report.status == "not_in_soak"
+        assert report.gate_verdict == "NOT_IN_SOAK"
+        # settlement_events is 0 (not queried) — the JS reads status to decide
+        # whether to show the empty-state cell or the progress bar.
+        assert report.settlement_events == 0
+
+    def test_in_soak_domain_shows_real_event_count(self):
+        # Contrast: a domain in soak with real events should expose the count
+        # so the JS renders a progress bar (not the empty-state cell).
+        soak_start = (NOW - timedelta(days=10)).isoformat()
+        reg = _FakeRegistry(
+            [_FakeEntry(domain="equities", status="production", registered_at=soak_start)]
+        )
+        db = _FakeDb()
+        db.settlement_counts["equities"] = 53
+        soak = PaperSoakProgress(reg, db, domains=("equities",), now=NOW)
+        report = soak.report_one("equities")
+
+        assert report.status == "in_progress"
+        assert report.settlement_events == 53
+
+
 class TestToDict:
     def test_to_dict_includes_all_public_fields(self):
         report = PaperSoakReport(

@@ -138,24 +138,27 @@
       title: "CI status", value: ciVal, valueClass: ciCls, subtitle: ciSub,
     });
 
-    // GitHub computes mergeStateStatus lazily; `gh pr list` returns the cached
-    // value, which is UNKNOWN until something forces computation. Don't conflate
-    // "unknown for every PR" with "0 conflicts / all clean" — the per-row column
-    // honestly shows "unknown", so the hero must too.
+    // Strip hero uses gh's `mergeable` tri-state (MERGEABLE/CONFLICTING/UNKNOWN)
+    // which resolves much more readily than mergeStateStatus (CLEAN/DIRTY/…/
+    // UNKNOWN). mergeStateStatus stays UNKNOWN until GitHub forces a recompute
+    // on push/visit, so it would always read "0 clean" for a PR GitHub hasn't
+    // recently visited. The simpler `mergeable` boolean resolves on every gh
+    // pr list call. When still genuinely UNKNOWN, label "unknown" (not the
+    // misleading "computing…").
     const prsArr = (p && p.prs) || [];
-    const knownMerge = prsArr.filter(r => r.merge_state && r.merge_state !== "unknown").length;
-    const allUnknown = prsArr.length > 0 && knownMerge === 0;
+    const unknownCount = prsArr.filter(r => r.mergeable === "UNKNOWN").length;
+    const allUnknown = prsArr.length > 0 && unknownCount === prsArr.length;
     W.StatCard.render(strip.querySelector("[data-stat=mergeable]"), {
       title: "Mergeable",
-      value: ghFailed ? "?" : allUnknown ? "—" : s.mergeable_clean.toString(),
+      value: ghFailed ? "?" : s.mergeable_clean.toString(),
       valueClass: ghFailed ? "warn" :
-                  allUnknown ? "muted" :
                   s.mergeable_clean > 0 ? "pos" :
                   s.mergeable_blocked > 0 ? "neg" : "muted",
       subtitle: ghFailed ? "no data" :
-                allUnknown ? "computing…" :
-                s.mergeable_blocked > 0 ? `${s.mergeable_blocked} blocked / dirty` :
-                "all clean",
+                allUnknown ? "unknown" :
+                s.mergeable_blocked > 0 ? `${s.mergeable_blocked} conflicting` :
+                s.open_count === 0 ? "no open PRs" :
+                "all clear",
     });
 
     W.StatCard.render(strip.querySelector("[data-stat=stale]"), {
@@ -188,9 +191,10 @@
     // → updatedAt desc). Slice to top 25 for the default view.
     const prs = allPrs.slice(0, 25);
     const stacked = prs.filter(p => p.parent_pr_number != null).length;
+    const sparseHint = allPrs.length === 1 ? " · fleet quiet" : "";
     summary.textContent = stacked > 0
-      ? `${prs.length} of ${allPrs.length} · ${stacked} stacked`
-      : `${prs.length} of ${allPrs.length}`;
+      ? `${prs.length} of ${allPrs.length} · ${stacked} stacked${sparseHint}`
+      : `${prs.length} of ${allPrs.length}${sparseHint}`;
 
     W.DenseTable.render(root, {
       rows: prs,
@@ -233,8 +237,28 @@
         {
           key: "merge_state", label: "Mergeable",
           render: r => {
-            const cls = MERGE_CLS[r.merge_state] || "muted";
-            return `<span class="${cls}" title="${App.escapeHtml(r.merge_state)}">${App.escapeHtml(r.merge_state || "?")}</span>`;
+            // Prefer gh's `mergeable` tri-state (resolves readily) over
+            // mergeStateStatus (UNKNOWN until GitHub forces recompute).
+            // Show mergeStateStatus as tooltip detail when available.
+            const mg = (r.mergeable || "UNKNOWN").toUpperCase();
+            let label, cls;
+            if (mg === "MERGEABLE") {
+              // If mergeStateStatus has more detail (clean/has_hooks/unstable)
+              // prefer it; otherwise just show "mergeable".
+              const ms = r.merge_state;
+              label = (ms && ms !== "unknown") ? ms : "mergeable";
+              cls = MERGE_CLS[ms] || "pos";
+            } else if (mg === "CONFLICTING") {
+              label = "conflicting";
+              cls = "neg";
+            } else {
+              // UNKNOWN — show mergeStateStatus if it's more informative
+              const ms = r.merge_state;
+              label = (ms && ms !== "unknown") ? ms : "unknown";
+              cls = MERGE_CLS[ms] || "muted";
+            }
+            const tooltip = r.merge_state ? r.merge_state : r.mergeable;
+            return `<span class="${cls}" title="${App.escapeHtml(tooltip)}">${App.escapeHtml(label)}</span>`;
           },
           sortKey: r => r.merge_state,
         },
@@ -388,8 +412,11 @@
       <div class="prs-modal-reviews">${reviews || `<div class="muted" style="padding:6px">No reviews yet.</div>`}</div>
     `;
 
-    // Enable Merge button only if mergeable + CI green + not draft.
-    const canMerge = detail.merge_state === "clean" &&
+    // Enable Merge button when gh's `mergeable` boolean is MERGEABLE (resolves
+    // readily) OR mergeStateStatus is "clean" (for repos where it's computed),
+    // plus CI green + not draft.  mergeStateStatus alone stays UNKNOWN until
+    // GitHub forces a recompute, so it can never enable the button on its own.
+    const canMerge = (detail.mergeable === "MERGEABLE" || detail.merge_state === "clean") &&
                      !detail.isDraft &&
                      (detail.checks || []).every(c =>
                        c.conclusion === "success" || c.conclusion === "neutral" || c.conclusion === "skipped");

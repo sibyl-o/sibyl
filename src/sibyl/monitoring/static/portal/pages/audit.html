@@ -103,8 +103,25 @@
             render: r => `<span class="muted">${App.escapeHtml((r.timestamp || '').slice(0, 23))}</span>` },
           { key: "event_type", label: "Event",
             render: r => {
-              const cls = r.event_type === "OPERATOR_OVERRIDE" ? "warn" : "info";
-              return `<span class="${cls}">${App.escapeHtml(r.event_type || "")}</span>`;
+              // audit-blocked-not-distinct (P2): RISK_CHECK rows that are
+              // blocked (approved===false) get a neg/warn tint + ✗ glyph so
+              // real correlation-cap / Layer-4c blocks are visually distinct
+              // from passing checks (which stay neutral/info).
+              let cls, glyph = "";
+              if (r.event_type === "OPERATOR_OVERRIDE") {
+                cls = "warn";
+              } else if (r.event_type === "RISK_CHECK") {
+                if (r.approved === false) {
+                  cls = "neg";
+                  glyph = " ✗";
+                } else {
+                  cls = "muted";
+                  glyph = " ✓";
+                }
+              } else {
+                cls = "info";
+              }
+              return `<span class="${App.escapeHtml(cls)}">${App.escapeHtml((r.event_type || "") + glyph)}</span>`;
             } },
           { key: "contract_id", label: "Contract" },
           { key: "strategy", label: "Strategy" },
@@ -130,6 +147,22 @@
     const win = (document.getElementById("audit-window") || {}).value || "24h";
     const note = document.getElementById("audit-window-note");
     if (note) note.textContent = "loading…";
+    // audit-strip-blank-loading (P2): render per-tile skeletons immediately
+    // so the strip shows shimmer bars instead of blank cells while the
+    // server-side scan runs.  Tiles with real data will replace these on
+    // success; on error they stay as skeletons (not blank).
+    const TILE_IDS = [
+      "audit-total", "audit-kinds", "audit-overrides",
+      "audit-kills", "audit-rejects", "audit-blocked",
+    ];
+    const TILE_LABELS = [
+      "EVENTS", "EVENT KINDS", "OVERRIDES",
+      "KILL SWITCH", "REJECTED ORDERS", "BLOCKED RISK CHECKS",
+    ];
+    TILE_IDS.forEach(function (id, i) {
+      const el = strip.querySelector("[data-stat=" + id + "]");
+      if (el && !el.firstChild) App.renderLoading(el, TILE_LABELS[i]);
+    });
     try {
       const s = await App.fetchJSON(
         "/api/audit-trail/summary?window=" + encodeURIComponent(win));

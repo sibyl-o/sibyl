@@ -7,7 +7,7 @@ the exact thresholds + component weights.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -30,6 +30,8 @@ class _FakeModelEntry:
     version: int
     trained_at: str
     n_features: int = 100
+    status: str = "production"
+    tags: list[str] = field(default_factory=list)
 
 
 class _FakeRegistry:
@@ -78,13 +80,20 @@ class _FakeLessons:
 NOW = datetime(2026, 4, 30, 12, 0, tzinfo=UTC)
 
 
-def _entry_aged(domain: str, days: int, version: int = 1) -> _FakeModelEntry:
+def _entry_aged(
+    domain: str,
+    days: int,
+    version: int = 1,
+    *,
+    tags: list[str] | None = None,
+) -> _FakeModelEntry:
     trained = (NOW - timedelta(days=days)).isoformat()
     return _FakeModelEntry(
         model_id=f"{domain}_v{version}",
         domain=domain,
         version=version,
         trained_at=trained,
+        tags=tags or [],
     )
 
 
@@ -122,27 +131,30 @@ class TestDefaultDomains:
 
 
 class TestModelAgeComponent:
+    # Uses a NON-frozen domain (crypto) so the live age formula is exercised.
+    # The frozen-model age exemption (equities) is covered separately in
+    # TestFrozenModelAgeExemption.
     def test_no_production_model_maxes_age_component(self) -> None:
         scorer = _make(registry={})
-        report = scorer.score_domain("equities")
+        report = scorer.score_domain("crypto")
         assert report.has_production_model is False
         assert report.model_age_component == 1.0
         assert report.model_age_days is None
 
     def test_fresh_model_has_low_age_component(self) -> None:
-        scorer = _make(registry={"equities": _entry_aged("equities", 9)})
-        report = scorer.score_domain("equities")
+        scorer = _make(registry={"crypto": _entry_aged("crypto", 9)})
+        report = scorer.score_domain("crypto")
         assert report.model_age_days == 9
         assert report.model_age_component == pytest.approx(0.1)
 
     def test_45_day_model_is_half_aged(self) -> None:
-        scorer = _make(registry={"equities": _entry_aged("equities", 45)})
-        report = scorer.score_domain("equities")
+        scorer = _make(registry={"crypto": _entry_aged("crypto", 45)})
+        report = scorer.score_domain("crypto")
         assert report.model_age_component == pytest.approx(0.5)
 
     def test_old_model_caps_at_one(self) -> None:
-        scorer = _make(registry={"equities": _entry_aged("equities", 365)})
-        report = scorer.score_domain("equities")
+        scorer = _make(registry={"crypto": _entry_aged("crypto", 365)})
+        report = scorer.score_domain("crypto")
         assert report.model_age_component == 1.0
 
 
@@ -219,28 +231,29 @@ class TestCompositeScore:
         assert report.severity == "green"
 
     def test_no_model_no_promotion_no_anomaly_is_red(self) -> None:
+        # Non-frozen domain so the age component is live.
         scorer = _make(registry={}, lessons=[])
-        report = scorer.score_domain("equities")
+        report = scorer.score_domain("crypto")
         # 0.4 * 1 + 0.4 * 1 + 0.2 * 0 = 0.80
         assert report.stagnation_score == pytest.approx(0.80)
         assert report.severity == "red"
 
     def test_aging_model_no_promotion_yellow_to_red_band(self) -> None:
         scorer = _make(
-            registry={"equities": _entry_aged("equities", 60)},
+            registry={"crypto": _entry_aged("crypto", 60)},
             lessons=[],
         )
-        report = scorer.score_domain("equities")
+        report = scorer.score_domain("crypto")
         # 0.4 * (60/90) + 0.4 * 1 + 0.2 * 0 = 0.267 + 0.4 = 0.667
         assert report.stagnation_score == pytest.approx(0.6667, abs=1e-3)
         assert report.severity == "yellow"
 
     def test_old_model_no_activity_high_anomalies_pegs_red(self) -> None:
         scorer = _make(
-            registry={"equities": _entry_aged("equities", 90)},
-            lessons=[_FakeLesson(kind="anomaly", domain="equities") for _ in range(10)],
+            registry={"crypto": _entry_aged("crypto", 90)},
+            lessons=[_FakeLesson(kind="anomaly", domain="crypto") for _ in range(10)],
         )
-        report = scorer.score_domain("equities")
+        report = scorer.score_domain("crypto")
         # 0.4 * 1 + 0.4 * 1 + 0.2 * 1 = 1.0
         assert report.stagnation_score == 1.0
         assert report.severity == "red"
@@ -318,8 +331,9 @@ class TestLessonsOutage:
 
 class TestContributors:
     def test_old_model_no_promotion_lists_both(self) -> None:
-        scorer = _make(registry={"equities": _entry_aged("equities", 100)}, lessons=[])
-        report = scorer.score_domain("equities")
+        # Non-frozen domain so the model_old contributor is emitted.
+        scorer = _make(registry={"crypto": _entry_aged("crypto", 100)}, lessons=[])
+        report = scorer.score_domain("crypto")
         assert "model_old" in report.contributors
         assert "no_promotions_7d" in report.contributors
 
@@ -344,3 +358,59 @@ class TestDomainStagnationReport:
         assert isinstance(report, DomainStagnationReport)
         with pytest.raises(Exception):
             report.severity = "red"  # type: ignore[misc]
+
+
+# ---------------------------------------------------------------------------
+# Frozen-model age exemption (W4-3a)
+# ---------------------------------------------------------------------------
+
+
+class TestFrozenModelAgeExemption:
+    """A deliberately-frozen canonical model (e.g. equities v7) must not
+    alarm on model-age staleness. ONLY the age component is exempt —
+    promotion_drought and anomaly_density still bite."""
+
+    def test_frozen_allowlist_domain_zeroes_age_component(self) -> None:
+        # equities is on the allow-list — an ancient model must not age-alarm.
+        scorer = _make(registry={"equities": _entry_aged("equities", 365)})
+        report = scorer.score_domain("equities")
+        assert report.model_age_days == 365
+        assert report.model_age_component == 0.0
+        # ...and the model_old contributor is suppressed.
+        assert "model_old" not in report.contributors
+        assert "model_aging" not in report.contributors
+
+    def test_non_frozen_domain_at_same_age_still_trips_model_old(self) -> None:
+        # crypto is NOT on the allow-list and carries no frozen tag — the
+        # same old age must still raise the age alarm + model_old contributor.
+        scorer = _make(registry={"crypto": _entry_aged("crypto", 365)})
+        report = scorer.score_domain("crypto")
+        assert report.model_age_days == 365
+        assert report.model_age_component == 1.0
+        assert "model_old" in report.contributors
+
+    def test_frozen_via_tag_zeroes_age_component(self) -> None:
+        # A non-allow-list domain carrying a 'frozen' registry tag is exempt
+        # too (future-proofs the tag path alongside the allow-list).
+        scorer = _make(registry={"crypto": _entry_aged("crypto", 365, tags=["frozen"])})
+        report = scorer.score_domain("crypto")
+        assert report.model_age_component == 0.0
+        assert "model_old" not in report.contributors
+
+    def test_canonical_tag_also_exempts(self) -> None:
+        scorer = _make(registry={"crypto": _entry_aged("crypto", 365, tags=["canonical"])})
+        report = scorer.score_domain("crypto")
+        assert report.model_age_component == 0.0
+
+    def test_frozen_exemption_leaves_promotion_drought_untouched(self) -> None:
+        # Frozen exempts ONLY age. Zero promotions still drives drought to 1.0.
+        scorer = _make(
+            registry={"equities": _entry_aged("equities", 365)},
+            lessons=[],
+        )
+        report = scorer.score_domain("equities")
+        assert report.model_age_component == 0.0
+        assert report.promotion_drought_component == 1.0
+        assert "no_promotions_7d" in report.contributors
+        # score = 0.4*0 + 0.4*1 + 0.2*0 = 0.40 (drought still bites).
+        assert report.stagnation_score == pytest.approx(0.40)

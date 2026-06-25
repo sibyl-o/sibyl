@@ -66,6 +66,8 @@ if TYPE_CHECKING:
     from fastapi import WebSocket
     from starlette.websockets import WebSocketDisconnect
 
+    from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
 logger = logging.getLogger(__name__)
 
 
@@ -90,7 +92,7 @@ PAGES = {
     "markets": "markets.html",
     "audit": "audit.html",
     "chatops": "chatops.html",
-    "architect": "architect.html",
+    "synthesis": "architect.html",
     "festina": "festina.html",
     "sports": "sports.html",
     "alpha-health": "alpha-health.html",
@@ -657,8 +659,13 @@ _AUDIT_WINDOW_MAX_S = 31 * 86400
 
 
 def _reset_audit_summary_cache() -> None:
-    """Drop the per-archive aggregate cache (tests only)."""
+    """Drop the per-archive aggregate cache and the route-level TTL (tests only)."""
     _AUDIT_ARCHIVE_CACHE.clear()
+    # _AUDIT_SUMMARY_CACHE is initialised after the _TTLCache import below;
+    # we clear it lazily so this helper is safe to call before that point too.
+    cache = globals().get("_AUDIT_SUMMARY_CACHE")
+    if cache is not None:
+        cache.clear()
 
 
 def _parse_audit_window(window: str) -> int:
@@ -899,6 +906,15 @@ from sibyl.cache import TTLCache as _TTLCache  # noqa: E402
 
 _FESTINA_WEIGHTS_CACHE: _TTLCache[str, dict[str, Any]] = _TTLCache(ttl_seconds=300.0)
 
+# Route-level TTL cache for /api/audit-trail/summary (audit-strip-blank-loading
+# P2 fix).  Scanning the live trail + gz archives is blocking I/O that takes
+# ~50–200 ms; the summary tiles don't need sub-second freshness (values change
+# only when a kill-switch trips or an order is rejected).  Key: window string
+# ("24h" / "7d") so the two UI toggles stay independent.  45 s TTL cuts the
+# blank-strip wait to zero for the common case where the operator opens the page
+# within a minute of the last poll, without hiding a kill-switch trip for long.
+_AUDIT_SUMMARY_CACHE: _TTLCache[str, dict[str, Any]] = _TTLCache(ttl_seconds=45.0)
+
 
 async def _read_festina_weights_cached(project_root: Path) -> dict[str, Any] | None:
     """Async wrapper around ``sibyl festina weights`` with 5-min TTL.
@@ -1135,6 +1151,223 @@ def _festina_details_pg_queries(latest_run_id: Any) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         logger.warning("festina-details: PG queries failed: %s", exc)
     return partial
+
+
+async def _read_festina_details(reader: DashboardDataReader, project_root: Path) -> dict[str, Any]:
+    """Assemble the comprehensive Festina-page state — ``/api/portal/festina/details``.
+
+    Extracted (behavior-preserving) so the ``/api/portal/festina`` composite
+    calls the SAME code path as the standalone route instead of re-implementing
+    the whole assembly inline (the silent-drift trap a whole-branch review
+    flagged). Output is byte-identical to the original standalone handler; both
+    callers now share this one implementation.
+
+    Steps:
+      1. Latest run + staleness via ``reader.read_festina()``.
+      2-5. Direct PG queries via ``_festina_details_pg_queries`` (offloaded to
+         the threadpool so blocking psycopg2 I/O doesn't stall the event loop).
+      6. Configured priors + ``min_conviction`` via the cached
+         ``sibyl festina weights`` subprocess (priority: weights-cmd footer →
+         ``AllocatorConfig()`` default), tagged in ``min_conviction_source``.
+      7. Time-to-next-cadence (Tue 09:00 ET = 13:00 UTC).
+
+    Async because it awaits ``asyncio.to_thread`` (PG) and the cached weights
+    subprocess. Every sub-step is best-effort — any failure degrades that
+    sub-section to empty rather than raising; the caller owns the outer
+    try/except that turns a total failure into a section ``error`` key.
+    """
+    result: dict[str, Any] = {
+        "latest": None,
+        "staleness": None,
+        "verdict_distribution": {},
+        "top_holds": [],
+        "top_exits": [],
+        "source_stats": [],
+        "composite_trend": [],
+        "configured_weights": [],
+        "next_cadence_utc": None,
+        "next_cadence_in_seconds": None,
+        "conviction_distribution": [],
+        "min_conviction": None,
+    }
+
+    # 1. Latest run + staleness — reuse the existing reader path.
+    try:
+        base = reader.read_festina()
+        result["latest"] = base.get("latest")
+        result["staleness"] = base.get("staleness")
+        result["override_rate_30d"] = base.get("override_rate_30d")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("festina-details: reader.read_festina failed: %s", exc)
+
+    latest_run_id = (result.get("latest") or {}).get("run_id")
+
+    # 2-5. Direct PG queries — offloaded to the threadpool so blocking
+    # psycopg2 I/O doesn't stall the event loop. Logic lives in the
+    # module-level ``_festina_details_pg_queries`` helper (sync, independently
+    # testable).
+    pg_partial = await asyncio.to_thread(_festina_details_pg_queries, latest_run_id)
+    result.update(pg_partial)
+
+    # 6. Configured priors — invoke ``sibyl festina weights`` (cached 5 min)
+    # and parse the table output. Moved BEFORE the conviction block so
+    # min_conviction can be sourced from the live config the executor uses
+    # (the weights subprocess emits min_conviction= in its footer) rather than
+    # the bare AllocatorConfig dataclass default.
+    weights_payload = await _read_festina_weights_cached(project_root)
+    if weights_payload is not None:
+        result["configured_weights"] = weights_payload.get("weights", [])
+        for k in ("min_sources", "halflife_days", "missing_source_policy"):
+            if weights_payload.get(k) is not None:
+                result[k] = weights_payload[k]
+
+    # min_conviction gate for the conviction histogram — sourced from the live
+    # config in priority order:
+    #   (b) weights_payload["min_conviction"] — emitted by `sibyl festina
+    #       weights` footer (AllocatorConfig().min_conviction), same constructor
+    #       path the executor uses. Source tag: "allocator_config_from_weights_cmd".
+    #   (c) AllocatorConfig() dataclass default as last resort. Source tag:
+    #       "allocator_default".
+    # Option (a) — a min_conviction recorded on the run row itself — is not yet
+    # stored in festina_runs; if it ever is, prefer it over (b).
+    _mc_from_weights = (
+        weights_payload.get("min_conviction") if weights_payload is not None else None
+    )
+    if _mc_from_weights is not None:
+        result["min_conviction"] = _mc_from_weights
+        result["min_conviction_source"] = "allocator_config_from_weights_cmd"
+    else:
+        # Fall back to the dataclass default — same value the executor uses when
+        # --min-conviction is not overridden. Marked approximate since we
+        # couldn't confirm via the subprocess.
+        try:
+            from sibyl.trading.festina.allocator import AllocatorConfig as _AllocCfg
+
+            result["min_conviction"] = _AllocCfg().min_conviction
+        except Exception:  # noqa: BLE001
+            result["min_conviction"] = 0.3  # documented default
+        result["min_conviction_source"] = "allocator_default"
+
+    # 7. Time-to-next-cadence — Festina runs Tue 09:00 ET = 13:00 UTC. When DST
+    # shifts, the timer's OnCalendar still uses ET so 13:00 UTC during EDT,
+    # 14:00 UTC during EST; approximate with 13:00 UTC since gmk lives in EDT
+    # most of the year. When today is Tuesday and we're past 13:00 UTC, jump a
+    # full week (days_ahead==0 would otherwise show today's already-past slot).
+    now_utc = datetime.now(UTC)
+    days_ahead = (1 - now_utc.weekday()) % 7  # 1 = Tuesday
+    next_run = (now_utc + timedelta(days=days_ahead)).replace(
+        hour=13, minute=0, second=0, microsecond=0
+    )
+    if days_ahead == 0 and next_run <= now_utc:
+        next_run = next_run + timedelta(days=7)
+    result["next_cadence_utc"] = next_run.isoformat()
+    result["next_cadence_in_seconds"] = int((next_run - now_utc).total_seconds())
+
+    return result
+
+
+def _read_festina_shadow_pnl(
+    horizon: int = 90,
+    benchmark: str = "SPY",
+    limit: int = 180,
+) -> dict[str, Any]:
+    """Synchronous body for ``/api/portal/festina/shadow-pnl``.
+
+    Extracted (behavior-preserving) so the ``/api/portal/festina``
+    composite can call the same code path as the standalone route. Output
+    is byte-identical to the original handler; the route is now a one-line
+    ``return _read_festina_shadow_pnl(...)``. Synchronous PG I/O — callers
+    on the event loop must offload via ``asyncio.to_thread``.
+    """
+    try:
+        from sibyl.db import get_db
+
+        db = get_db()
+        with db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT run_id, ticker, entry_date,
+                       hypothetical_pnl_cents, excess_return_pct,
+                       net_pnl_cents, turnover_cost_cents
+                FROM festina_shadow_pnl
+                WHERE horizon_days = %s
+                  AND matured = TRUE
+                  AND cohort = 'festina_composite'
+                  AND hypothetical_pnl_cents IS NOT NULL
+                ORDER BY entry_date DESC
+                LIMIT %s
+                """,
+                (horizon, limit),
+            )
+            rows = cur.fetchall()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("festina shadow_pnl read failed: %s", exc)
+        return {
+            "horizon_days": horizon,
+            "benchmark": benchmark,
+            "series": [],
+            "net_series": [],
+            "cumulative_excess_cents": 0,
+            "cumulative_net_cents": 0,
+            "cost_drag_pct": 0.0,
+            "profitable": None,
+            "error": _safe_error(exc),
+        }
+
+    # Re-sort ASC (oldest→newest) and accumulate for chart consumption.
+    rows = list(reversed(rows))
+    series = []
+    running = 0
+    # Net-of-cost (Lever 1): a parallel cumulative over only the rows that
+    # carry a net P&L (net_pnl_cents IS NOT NULL — populated for cohorts
+    # matured after migration 038). Older rows have NULL net and so don't
+    # contribute to net_series, but they still contribute gross to `series`
+    # above (unchanged for back-compat).
+    net_series = []
+    running_net = 0
+    gross_for_net = 0
+    cost_for_net = 0
+    for r in rows:
+        pnl = int(r[3] or 0)
+        running += pnl
+        series.append(
+            {
+                "run_id": int(r[0]),
+                "ticker": str(r[1]),
+                "entry_date": (r[2].isoformat() if hasattr(r[2], "isoformat") else str(r[2])),
+                "pnl_cents": pnl,
+                "cumulative_pnl_cents": running,
+                "excess_return_pct": (float(r[4]) if r[4] is not None else None),
+            }
+        )
+        if r[5] is not None:
+            net_pnl = int(r[5])
+            running_net += net_pnl
+            gross_for_net += pnl
+            cost_for_net += int(r[6] or 0)
+            net_series.append(
+                {
+                    "run_id": int(r[0]),
+                    "ticker": str(r[1]),
+                    "entry_date": (r[2].isoformat() if hasattr(r[2], "isoformat") else str(r[2])),
+                    "net_pnl_cents": net_pnl,
+                    "turnover_cost_cents": int(r[6] or 0),
+                    "cumulative_net_cents": running_net,
+                }
+            )
+    cumulative = running
+    cost_drag_pct = (cost_for_net / abs(gross_for_net) * 100.0) if gross_for_net else 0.0
+    return {
+        "horizon_days": horizon,
+        "benchmark": benchmark,
+        "series": series,
+        "net_series": net_series,
+        "cumulative_excess_cents": cumulative,
+        "cumulative_net_cents": running_net,
+        "cost_drag_pct": cost_drag_pct,
+        "profitable": (cumulative > 0) if series else None,
+        "n_rows": len(series),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -2193,10 +2426,13 @@ async def _read_prs_payload() -> dict[str, Any]:
     s["ci_green"] = sum(1 for p in prs_out if p["ci_rollup"] == "success")
     s["ci_red"] = sum(1 for p in prs_out if p["ci_rollup"] == "failure")
     s["ci_pending"] = sum(1 for p in prs_out if p["ci_rollup"] == "pending")
-    s["mergeable_clean"] = sum(1 for p in prs_out if p["merge_state"] == "clean")
-    s["mergeable_blocked"] = sum(
-        1 for p in prs_out if p["merge_state"] in ("blocked", "dirty", "behind")
-    )
+    # Use gh's `mergeable` tri-state (MERGEABLE/CONFLICTING/UNKNOWN) rather
+    # than `mergeStateStatus` (CLEAN/DIRTY/…/UNKNOWN) for the strip hero.
+    # mergeStateStatus stays UNKNOWN until GitHub forces a recompute (push/
+    # visit), so it reliably read "0 clean" even for a ready PR.  The simpler
+    # `mergeable` boolean resolves much more readily from gh pr list.
+    s["mergeable_clean"] = sum(1 for p in prs_out if p["mergeable"] == "MERGEABLE")
+    s["mergeable_blocked"] = sum(1 for p in prs_out if p["mergeable"] == "CONFLICTING")
     s["stale_count"] = sum(1 for p in prs_out if p["is_stale"])
     s["drafts_count"] = sum(1 for p in prs_out if p["isDraft"])
 
@@ -2981,6 +3217,119 @@ def _list_intake_dir(
     return {"items": out, "count": len(out)}
 
 
+def _list_scrapers(project_root: Path) -> dict[str, Any]:
+    """List registered Playwright scrapers + last-run mtime + output counts.
+
+    Extracted (A3) from ``api_chatops_scrapers`` so the standalone route and
+    the ``/api/portal/chatops/overview`` composite share one body. Behaviour-
+    preserving: the original route is a one-line ``return _list_scrapers(...)``.
+    """
+    try:
+        from sibyl.research.browser_scrapers import (
+            REGISTRY,
+            _autoload,  # noqa: F401
+        )
+
+        scrape_root = project_root / "data" / "research" / "scrape"
+        out: list[dict[str, Any]] = []
+        for name in sorted(REGISTRY.keys()):
+            src_dir = scrape_root / name
+            if src_dir.is_dir():
+                files = sorted(
+                    src_dir.glob("*.md"),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+                if files:
+                    last_mtime = files[0].stat().st_mtime
+                    out.append(
+                        {
+                            "name": name,
+                            "last_run_ts": datetime.fromtimestamp(last_mtime, UTC).isoformat(),
+                            "output_count": len(files),
+                            "latest_file": files[0].name,
+                        }
+                    )
+                    continue
+            out.append(
+                {
+                    "name": name,
+                    "last_run_ts": None,
+                    "output_count": 0,
+                    "latest_file": None,
+                }
+            )
+        return {"scrapers": out, "count": len(out)}
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("chatops scrapers list failed")
+        return {"scrapers": [], "count": 0, "error": _safe_error(exc)}
+
+
+def _list_digests(
+    project_root: Path,
+    days: int,
+    *,
+    include_body: bool = True,
+) -> dict[str, Any]:
+    """List recent operator-brief daily-digest markdowns.
+
+    Extracted (A3) from ``api_chatops_digests`` so the standalone route and
+    the ``/api/portal/chatops/overview`` composite share one body. The
+    standalone route passes ``include_body=True`` (verbatim 50k-capped
+    content); the composite passes ``include_body=False`` to keep the boot
+    payload light, emitting only metadata + a ``has_body`` bool — the page
+    lazy-loads full content via the standalone route on expand.
+    """
+    digest_dir = project_root / "data" / "llm_reports"
+    if not digest_dir.is_dir():
+        return {"digests": [], "count": 0}
+    cutoff = datetime.now(UTC).timestamp() - days * 86400
+    try:
+        candidates = sorted(
+            digest_dir.glob("operator_brief_*.md"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError as exc:
+        logger.warning("digest list failed: %s", exc)
+        return {"digests": [], "count": 0, "error": _safe_error(exc)}
+    out: list[dict[str, Any]] = []
+    for f in candidates:
+        try:
+            mtime = f.stat().st_mtime
+        except OSError:
+            continue
+        if mtime < cutoff:
+            continue
+        if include_body:
+            try:
+                content = f.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            out.append(
+                {
+                    "filename": f.name,
+                    "ts": datetime.fromtimestamp(mtime, UTC).isoformat(),
+                    "size_bytes": f.stat().st_size,
+                    "content": content[:50_000],
+                }
+            )
+        else:
+            try:
+                size_bytes = f.stat().st_size
+            except OSError:
+                continue
+            out.append(
+                {
+                    "filename": f.name,
+                    "ts": datetime.fromtimestamp(mtime, UTC).isoformat(),
+                    "size_bytes": size_bytes,
+                    "has_body": size_bytes > 0,
+                }
+            )
+    return {"digests": out, "count": len(out)}
+
+
 def _safe_source_name(source: str) -> bool:
     """Source names must be alphanumeric + underscore/hyphen (no path traversal)."""
     if not source or len(source) > 64:
@@ -3023,6 +3372,353 @@ def _safe_error(exc: BaseException, *, path: str | None = None) -> str:
     except Exception:  # noqa: BLE001 — counter bump must never crash the route
         logger.debug("handler-error counter bump failed", exc_info=True)
     return f"internal error (id={request_id})"
+
+
+# ---------------------------------------------------------------------------
+# Factored route bodies (shared by their /api route + the /api/portal/live
+# composite). Each is behavior-preserving — the original route is now a
+# one-line caller, and the composite calls the SAME helper.
+# ---------------------------------------------------------------------------
+
+
+def _read_portfolio_nav(reader: Any, *, window_h: int = 168, curve: bool = True) -> dict[str, Any]:
+    """Assemble the /api/portal/portfolio/nav payload — whole-book NAV folding
+    paper equity + live cash + marked live value, with an optional equity curve.
+
+    Extracted verbatim from the ``/api/portal/portfolio/nav`` route closure so
+    the ``/api/portal/live`` composite can reuse the identical read.
+    """
+    _nav_key = (curve, window_h)
+    _cached_nav = _NAV_CACHE.get(_nav_key)
+    if _cached_nav is not None:
+        return _cached_nav
+
+    from sibyl.positions import nav as navmod
+
+    try:
+        states = reader.read_paper_states()
+    except Exception as exc:  # noqa: BLE001 — degrade to live-only NAV
+        logger.warning("portfolio/nav: read_paper_states failed: %s", exc)
+        states = []
+
+    snap = navmod.compute_snapshot(states)
+    out = snap.to_dict()
+
+    day_open = navmod.day_open_nav_cents()
+    if day_open is not None:
+        out["day_pnl_cents"] = snap.total_nav_cents - day_open
+        out["day_pnl_source"] = "total"
+    else:
+        out["day_pnl_cents"] = snap.paper_day_pnl_cents
+        out["day_pnl_source"] = "paper"
+
+    if curve:
+        persisted = navmod.history(window_h=window_h)
+        if len(persisted) >= 2:
+            out["curve"] = persisted
+            out["curve_source"] = "history"
+        else:
+            live_offset = snap.live_cash_cents + snap.live_value_cents
+            out["curve"] = navmod.reconstruct_curve(
+                states, live_offset_cents=live_offset, window_h=window_h
+            )
+            out["curve_source"] = "reconstructed"
+
+    _NAV_CACHE.set(_nav_key, out)
+    return out
+
+
+def _read_risk_gates(project_root: Path) -> dict[str, Any]:
+    """Assemble the /api/portal/risk-gates payload — risk layers + currently-
+    tripped flag + last-trip timestamps, sourced from RISK_CHECK audit events
+    with KillSwitch history from PG.
+
+    Extracted verbatim from the ``/api/portal/risk-gates`` route closure so the
+    ``/api/portal/live`` composite can reuse the identical computation.
+    """
+    from sibyl.risk.position_limits import POSITION_LIMIT_SUBCHECK_LAYERS
+
+    # Panel layers shown on the Live-page strip. There is NO standalone
+    # "CorrelationGate" risk layer — ``correlation`` is a PositionLimits
+    # sub-check and now rolls up there, so the phantom strip is dropped
+    # (re-audit 2026-06-10). VPINGate / MarginGate were firing invisibly
+    # until the 2026-06-09 alias fix surfaced them.
+    layers = [
+        "PredictionQualityGate",
+        "KillSwitch",
+        "PositionLimits",
+        "LiquidityGate",
+        "FeatureHealth",
+        "CVaRGate",
+        "DriftGate",
+        "VPINGate",
+        "MarginGate",
+    ]
+    # Layers with NO RISK_CHECK emit path today: DriftGate only SCALES (its
+    # outcome is folded into the all_passed row, never its own layer) and
+    # PredictionQualityGate blocks in directional.py via ``return None``
+    # without an audit write. An ``all_passed`` row therefore must NOT clear
+    # them to OK — that's the "permanently green" bug (re-audit 2026-06-10).
+    # They stay ``no-data`` until something actually emits a decisive row.
+    unsourced = {"DriftGate", "PredictionQualityGate"}
+    # Raw RISK_CHECK ``layer`` value -> panel key. ``kill_switch`` (the
+    # RiskManager snake_case) AND ``KillSwitch`` (the AuditTrail companion)
+    # both roll up to KillSwitch; every PositionLimits sub-check rolls up to
+    # PositionLimits; tail-risk tiers roll up to CVaRGate.
+    alias = {
+        "kill_switch": "KillSwitch",
+        "KillSwitch": "KillSwitch",
+        "liquidity": "LiquidityGate",
+        "feature_health": "FeatureHealth",
+        "cvar_gate": "CVaRGate",
+        # Tail-risk tiers are CVaR/tail-risk gate outputs (re-audit
+        # 2026-06-10) — without this an extreme-tail-risk block was invisible.
+        "extreme_tail_risk": "CVaRGate",
+        "elevated_tail_risk": "CVaRGate",
+        "drift_gate": "DriftGate",
+        "prediction_quality": "PredictionQualityGate",
+        "vpin": "VPINGate",
+        "margin_gate": "MarginGate",
+    }
+    # Roll every PositionLimits sub-check up to the PositionLimits strip —
+    # only position_size used to map, so total_exposure / correlation /
+    # sector_concentration / cash_reserve / … breaches were dropped.
+    for _sub in POSITION_LIMIT_SUBCHECK_LAYERS:
+        alias[_sub] = "PositionLimits"
+    last_trip: dict[str, str] = {}
+    last_count: dict[str, int] = {n: 0 for n in layers}
+    currently_tripped: dict[str, bool] = dict.fromkeys(layers, False)
+    decided: set[str] = set()
+    try:
+        tail = read_audit_trail(
+            project_root,
+            event_type="RISK_CHECK",
+            limit=2000,
+        )
+        # Newest-first walk. The first decisive event we see for a panel
+        # layer fixes its current state; an ``all_passed`` row clears
+        # every not-yet-decided SOURCED layer (each gate passed at that
+        # instant). The same loop tallies historical rejections per layer —
+        # within the audit window only, so the PG override below replaces
+        # the KillSwitch count with the persistent one.
+        for evt in tail:
+            raw = str(evt.get("layer") or "")
+            approved = bool(evt.get("approved"))
+            if raw == "all_passed":
+                for name in layers:
+                    if name not in decided and name not in unsourced:
+                        decided.add(name)
+                        currently_tripped[name] = False
+                continue
+            panel = alias.get(raw)
+            if panel is None:
+                continue
+            if panel not in decided:
+                decided.add(panel)
+                currently_tripped[panel] = not approved
+            if not approved:
+                last_count[panel] += 1
+                ts = evt.get("timestamp") or ""
+                if ts and (panel not in last_trip or ts > last_trip[panel]):
+                    last_trip[panel] = ts
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("risk-gates audit read failed: %s", exc)
+
+    # KillSwitch history from the persistent store. Falls back to the
+    # (short-window) audit-file tally when PG is unavailable. The PG count
+    # is authoritative history, so it also marks KillSwitch as decided (we
+    # have data for it) — otherwise an empty audit window would render it
+    # no-data despite a known trip history.
+    ks_count, ks_last = _kill_switch_history_from_pg()
+    if ks_count is not None:
+        last_count["KillSwitch"] = ks_count
+        decided.add("KillSwitch")
+        if ks_last:
+            last_trip["KillSwitch"] = ks_last
+
+    def _layer_status(name: str) -> str:
+        """ok | tripped | no-data — no-data when nothing has ever reported
+        the layer (unsourced gate, or empty audit window)."""
+        if currently_tripped.get(name):
+            return "tripped"
+        return "ok" if name in decided else "no-data"
+
+    return {
+        "layers": [
+            {
+                "name": layer,
+                "status": _layer_status(layer),
+                "currently_tripped": currently_tripped.get(layer, False),
+                "last_trip_ts": last_trip.get(layer),
+                "trips_recent": last_count.get(layer, 0),
+            }
+            for layer in layers
+        ],
+    }
+
+
+def _read_recommendations(status: str | None = None, limit: int = 50) -> dict[str, Any]:
+    """Assemble the /api/portal/recommendations payload — the rec queue as
+    JSON for the Live page table.
+
+    Extracted verbatim from the ``/api/portal/recommendations`` route closure
+    so the ``/api/portal/live`` composite can reuse the identical read.
+    """
+    try:
+        from sibyl.monitoring.recommendations import RecommendationQueue
+
+        q = RecommendationQueue()
+        recs = list(q.current_state().values())
+        if status:
+            recs = [r for r in recs if r.status == status]
+        recs.sort(key=lambda r: r.created_at, reverse=True)
+        recs = recs[:limit]
+        return {
+            "count": len(recs),
+            "recommendations": [
+                {
+                    "request_id": r.request_id,
+                    "strategy": r.strategy,
+                    "ticker": r.ticker,
+                    "side": r.side,
+                    "qty": r.qty,
+                    "est_price": r.est_price,
+                    "reason": r.reason,
+                    "confidence": r.confidence,
+                    "status": r.status,
+                    "created_at": r.created_at,
+                    "expires_at": r.expires_at,
+                }
+                for r in recs
+            ],
+        }
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("portal recommendations failed")
+        return {"count": 0, "recommendations": [], "error": _safe_error(exc)}
+
+
+def _collect_active_halts(reader: DashboardDataReader) -> dict[str, Any]:
+    """Assemble the ``/api/portal/halts/active`` payload — ``{halts, count}``.
+
+    Bundles the two blocking reads (``reader.read_paper_states()`` plus
+    ``list_active_halts()``, which globs ``data/kill_switches/*.halted`` and
+    issues a synchronous PG trip lookup) so the ``/api/portal/live`` composite
+    can run the whole thing in a single ``asyncio.to_thread`` instead of
+    offloading only the paper-state read and leaving the file-glob + PG
+    round-trip on the event loop. Output shape is byte-identical to the
+    standalone route.
+    """
+    from sibyl.monitoring.decision_support import list_active_halts
+
+    paper_states = reader.read_paper_states()
+    halts = [c.to_dict() for c in list_active_halts(paper_states=paper_states)]
+    return {"halts": halts, "count": len(halts)}
+
+
+def _read_dx_live() -> dict[str, Any]:
+    """Assemble the /api/portal/dx-live payload — OCaml DX vol regime + top
+    contract edges parsed server-side from the IPC files.
+
+    Extracted verbatim from the ``/api/portal/dx-live`` route closure so the
+    ``/api/portal/live`` composite can reuse the identical read.
+    """
+    import time as _time
+
+    from sibyl.constants import IPC_BASE_DIR
+
+    ipc_dir = Path(IPC_BASE_DIR)
+    now = _time.time()
+
+    def _read_ipc(name: str) -> dict[str, Any]:
+        path = ipc_dir / name
+        if not path.is_file():
+            return {"status": "missing", "path": str(path)}
+        try:
+            blob = json.loads(path.read_text())
+            if not isinstance(blob, dict):
+                return {"status": "corrupt", "detail": "not a dict"}
+            blob["status"] = "ok"
+            blob["age_s"] = round(now - path.stat().st_mtime, 1)
+            return blob
+        except (OSError, json.JSONDecodeError) as exc:
+            return {"status": "corrupt", "detail": str(exc)}
+
+    vol_regime = _read_ipc("vol_regime.json")
+    edges_raw = _read_ipc("contract_edges.json")
+
+    # Normalise contract_edges: collect a top-5 list. The OCaml writer
+    # emits {"edges": [{contract_id, domain, edge_cents, ...}, ...]} or
+    # a per-domain dict; handle both, sort by |edge_cents| desc.
+    contract_edges: dict[str, Any] = {"status": edges_raw.get("status", "missing")}
+    if edges_raw.get("status") == "ok":
+        candidates: list[dict[str, Any]] = []
+        payload = edges_raw.get("edges")
+        if isinstance(payload, list):
+            candidates = [e for e in payload if isinstance(e, dict)]
+        elif isinstance(payload, dict):
+            # Per-domain shape: {"crypto": [...], "equities": [...]}
+            for domain, lst in payload.items():
+                if isinstance(lst, list):
+                    for entry in lst:
+                        if isinstance(entry, dict):
+                            entry = dict(entry)
+                            entry.setdefault("domain", domain)
+                            candidates.append(entry)
+        # The IPC contract_edges writer emits net_edge_cents /
+        # gross_edge_cents (ipc/message.py ContractEdge), but the sort below
+        # and the live-page widget read a flat edge_cents. Normalize the
+        # alias (prefer net = post-round-trip-cost edge) so edges rank and
+        # render instead of every entry reading 0 / blank.
+        for c in candidates:
+            if c.get("edge_cents") is None:
+                c["edge_cents"] = c.get("net_edge_cents", c.get("gross_edge_cents"))
+
+        # Drop phantom edges. The crypto bracket feed is dominated by a
+        # NaN-floor artifact: the model prob saturates near 99¢ on illiquid
+        # brackets (0 open-interest, 0 24h volume) that the market quotes ~1-2¢,
+        # producing a fake ~96¢ "edge" that never trades. Earlier mid==0 / volume
+        # filters missed it (the brackets quote 1-2¢, not 0, and the field was
+        # `yes_bid_cents` not `yes_bid`). An edge is credible only when the market
+        # quotes it in a real range AND the model prob isn't saturated AND there's
+        # a two-sided quote; keep when we can't judge (fields absent). 2026-06-03.
+        def _credible(e: dict[str, Any]) -> bool:
+            mid = e.get("market_mid_cents")
+            mp = e.get("model_prob_cents")
+            bid = e.get("yes_bid_cents")
+            ask = e.get("yes_ask_cents")
+            if mid is None or mp is None:
+                return True
+            if not (5 <= mid <= 95):  # market prices it near-impossible/certain
+                return False
+            if not (5 <= mp <= 95):  # model prob saturated → NaN-floor artifact
+                return False
+            if (bid or 0) == 0 or (ask or 0) == 0:  # no two-sided quote
+                return False
+            return True
+
+        n_before = len(candidates)
+        candidates = [c for c in candidates if _credible(c)]
+        contract_edges["phantom_filtered"] = n_before - len(candidates)
+        candidates.sort(key=lambda e: abs(float(e.get("edge_cents") or 0)), reverse=True)
+        contract_edges["top"] = candidates[:5]
+        contract_edges["total"] = len(candidates)
+        contract_edges["age_s"] = edges_raw.get("age_s")
+        # All surviving edges still have 0 open-interest / 0 24h volume → these
+        # are shadow signals, not currently tradeable. Flag it so the widget can
+        # caption "shadow — 0 OI" rather than imply a live opportunity.
+        contract_edges["all_illiquid"] = bool(candidates) and all(
+            (c.get("open_interest") or 0) == 0 and (c.get("volume_24h") or 0) == 0
+            for c in candidates
+        )
+    else:
+        contract_edges["detail"] = edges_raw.get("detail", "")
+        contract_edges["top"] = []
+        contract_edges["total"] = 0
+
+    return {
+        "vol_regime": vol_regime,
+        "contract_edges": contract_edges,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -3146,11 +3842,19 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             window_seconds = _parse_audit_window(window)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        # Scanning the live file + gz archives is blocking IO/CPU — keep it off
-        # the event loop.
-        return await asyncio.to_thread(
+        # Route-level TTL cache (audit-strip-blank-loading P2): serve from
+        # cache when available so the summary strip renders instantly on
+        # repeated page opens.  The window string is the cache key so the
+        # two UI toggle values ("24h" / "7d") never collide.
+        cached = _AUDIT_SUMMARY_CACHE.get(window)
+        if cached is not None:
+            return cached
+        # Cold path — scan the live file + gz archives (blocking IO/CPU).
+        result = await asyncio.to_thread(
             summarize_audit_trail, project_root, window_seconds=window_seconds
         )
+        _AUDIT_SUMMARY_CACHE.set(window, result)
+        return result
 
     # -- LLM ask -------------------------------------------------------------
 
@@ -3535,44 +4239,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         boundary (``day_pnl_source: "total"``), else the paper-only proxy
         (``"paper"``).
         """
-        _nav_key = (curve, window_h)
-        _cached_nav = _NAV_CACHE.get(_nav_key)
-        if _cached_nav is not None:
-            return _cached_nav
-
-        from sibyl.positions import nav as navmod
-
-        try:
-            states = reader.read_paper_states()
-        except Exception as exc:  # noqa: BLE001 — degrade to live-only NAV
-            logger.warning("portfolio/nav: read_paper_states failed: %s", exc)
-            states = []
-
-        snap = navmod.compute_snapshot(states)
-        out = snap.to_dict()
-
-        day_open = navmod.day_open_nav_cents()
-        if day_open is not None:
-            out["day_pnl_cents"] = snap.total_nav_cents - day_open
-            out["day_pnl_source"] = "total"
-        else:
-            out["day_pnl_cents"] = snap.paper_day_pnl_cents
-            out["day_pnl_source"] = "paper"
-
-        if curve:
-            persisted = navmod.history(window_h=window_h)
-            if len(persisted) >= 2:
-                out["curve"] = persisted
-                out["curve_source"] = "history"
-            else:
-                live_offset = snap.live_cash_cents + snap.live_value_cents
-                out["curve"] = navmod.reconstruct_curve(
-                    states, live_offset_cents=live_offset, window_h=window_h
-                )
-                out["curve_source"] = "reconstructed"
-
-        _NAV_CACHE.set(_nav_key, out)
-        return out
+        return _read_portfolio_nav(reader, window_h=window_h, curve=curve)
 
     # -- Positions ledger (P1.7 — unified positions view) --------------------
 
@@ -4421,37 +5088,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
         """Surface the rec queue as JSON for the Live page table."""
-        try:
-            from sibyl.monitoring.recommendations import RecommendationQueue
-
-            q = RecommendationQueue()
-            recs = list(q.current_state().values())
-            if status:
-                recs = [r for r in recs if r.status == status]
-            recs.sort(key=lambda r: r.created_at, reverse=True)
-            recs = recs[:limit]
-            return {
-                "count": len(recs),
-                "recommendations": [
-                    {
-                        "request_id": r.request_id,
-                        "strategy": r.strategy,
-                        "ticker": r.ticker,
-                        "side": r.side,
-                        "qty": r.qty,
-                        "est_price": r.est_price,
-                        "reason": r.reason,
-                        "confidence": r.confidence,
-                        "status": r.status,
-                        "created_at": r.created_at,
-                        "expires_at": r.expires_at,
-                    }
-                    for r in recs
-                ],
-            }
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("portal recommendations failed")
-            return {"count": 0, "recommendations": [], "error": _safe_error(exc)}
+        return _read_recommendations(status=status, limit=limit)
 
     # -- Workspaces (Launchpad-lite) ----------------------------------------
 
@@ -4641,125 +5278,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
           ``PgEventBus.publish_kill_switch``), degrading to the audit-file
           tally when PG is unavailable.
         """
-        from sibyl.risk.position_limits import POSITION_LIMIT_SUBCHECK_LAYERS
-
-        # Panel layers shown on the Live-page strip. There is NO standalone
-        # "CorrelationGate" risk layer — ``correlation`` is a PositionLimits
-        # sub-check and now rolls up there, so the phantom strip is dropped
-        # (re-audit 2026-06-10). VPINGate / MarginGate were firing invisibly
-        # until the 2026-06-09 alias fix surfaced them.
-        layers = [
-            "PredictionQualityGate",
-            "KillSwitch",
-            "PositionLimits",
-            "LiquidityGate",
-            "FeatureHealth",
-            "CVaRGate",
-            "DriftGate",
-            "VPINGate",
-            "MarginGate",
-        ]
-        # Layers with NO RISK_CHECK emit path today: DriftGate only SCALES (its
-        # outcome is folded into the all_passed row, never its own layer) and
-        # PredictionQualityGate blocks in directional.py via ``return None``
-        # without an audit write. An ``all_passed`` row therefore must NOT clear
-        # them to OK — that's the "permanently green" bug (re-audit 2026-06-10).
-        # They stay ``no-data`` until something actually emits a decisive row.
-        unsourced = {"DriftGate", "PredictionQualityGate"}
-        # Raw RISK_CHECK ``layer`` value -> panel key. ``kill_switch`` (the
-        # RiskManager snake_case) AND ``KillSwitch`` (the AuditTrail companion)
-        # both roll up to KillSwitch; every PositionLimits sub-check rolls up to
-        # PositionLimits; tail-risk tiers roll up to CVaRGate.
-        alias = {
-            "kill_switch": "KillSwitch",
-            "KillSwitch": "KillSwitch",
-            "liquidity": "LiquidityGate",
-            "feature_health": "FeatureHealth",
-            "cvar_gate": "CVaRGate",
-            # Tail-risk tiers are CVaR/tail-risk gate outputs (re-audit
-            # 2026-06-10) — without this an extreme-tail-risk block was invisible.
-            "extreme_tail_risk": "CVaRGate",
-            "elevated_tail_risk": "CVaRGate",
-            "drift_gate": "DriftGate",
-            "prediction_quality": "PredictionQualityGate",
-            "vpin": "VPINGate",
-            "margin_gate": "MarginGate",
-        }
-        # Roll every PositionLimits sub-check up to the PositionLimits strip —
-        # only position_size used to map, so total_exposure / correlation /
-        # sector_concentration / cash_reserve / … breaches were dropped.
-        for _sub in POSITION_LIMIT_SUBCHECK_LAYERS:
-            alias[_sub] = "PositionLimits"
-        last_trip: dict[str, str] = {}
-        last_count: dict[str, int] = {n: 0 for n in layers}
-        currently_tripped: dict[str, bool] = dict.fromkeys(layers, False)
-        decided: set[str] = set()
-        try:
-            tail = read_audit_trail(
-                project_root,
-                event_type="RISK_CHECK",
-                limit=2000,
-            )
-            # Newest-first walk. The first decisive event we see for a panel
-            # layer fixes its current state; an ``all_passed`` row clears
-            # every not-yet-decided SOURCED layer (each gate passed at that
-            # instant). The same loop tallies historical rejections per layer —
-            # within the audit window only, so the PG override below replaces
-            # the KillSwitch count with the persistent one.
-            for evt in tail:
-                raw = str(evt.get("layer") or "")
-                approved = bool(evt.get("approved"))
-                if raw == "all_passed":
-                    for name in layers:
-                        if name not in decided and name not in unsourced:
-                            decided.add(name)
-                            currently_tripped[name] = False
-                    continue
-                panel = alias.get(raw)
-                if panel is None:
-                    continue
-                if panel not in decided:
-                    decided.add(panel)
-                    currently_tripped[panel] = not approved
-                if not approved:
-                    last_count[panel] += 1
-                    ts = evt.get("timestamp") or ""
-                    if ts and (panel not in last_trip or ts > last_trip[panel]):
-                        last_trip[panel] = ts
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("risk-gates audit read failed: %s", exc)
-
-        # KillSwitch history from the persistent store. Falls back to the
-        # (short-window) audit-file tally when PG is unavailable. The PG count
-        # is authoritative history, so it also marks KillSwitch as decided (we
-        # have data for it) — otherwise an empty audit window would render it
-        # no-data despite a known trip history.
-        ks_count, ks_last = _kill_switch_history_from_pg()
-        if ks_count is not None:
-            last_count["KillSwitch"] = ks_count
-            decided.add("KillSwitch")
-            if ks_last:
-                last_trip["KillSwitch"] = ks_last
-
-        def _layer_status(name: str) -> str:
-            """ok | tripped | no-data — no-data when nothing has ever reported
-            the layer (unsourced gate, or empty audit window)."""
-            if currently_tripped.get(name):
-                return "tripped"
-            return "ok" if name in decided else "no-data"
-
-        return {
-            "layers": [
-                {
-                    "name": layer,
-                    "status": _layer_status(layer),
-                    "currently_tripped": currently_tripped.get(layer, False),
-                    "last_trip_ts": last_trip.get(layer),
-                    "trips_recent": last_count.get(layer, 0),
-                }
-                for layer in layers
-            ],
-        }
+        return _read_risk_gates(project_root)
 
     # -- Active halts with reason + recovery (decision-support) -------------
 
@@ -4781,17 +5300,16 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         ``data/kill_switches/{strategy}.halted`` files; returns empty
         list when none exist.
         """
-        from sibyl.monitoring.decision_support import list_active_halts
-
+        # Shared assembly: ``_collect_active_halts`` bundles read_paper_states()
+        # + list_active_halts() (the .halted file glob + PG trip lookup) into the
+        # ONE helper the /api/portal/live composite also uses — so this route and
+        # the composite can't silently drift. Offloaded to a thread (blocking
+        # file-glob + PG); output shape is identical to the original inline body.
         try:
-            # Paper states cover the "auto-halt without halt-file" case where
-            # the trader trips its kill switch but no .halted file was written.
-            paper_states = reader.read_paper_states()
-            halts = [c.to_dict() for c in list_active_halts(paper_states=paper_states)]
+            return await asyncio.to_thread(_collect_active_halts, reader)
         except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
             logger.warning("halts/active read failed: %s", exc)
-            halts = []
-        return {"halts": halts, "count": len(halts)}
+            return {"halts": [], "count": 0}
 
     # -- v1.0 release soak clock (ADR-006 §C4 + §C5) ------------------------
 
@@ -5512,103 +6030,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         Returns a `status` field per sub-source (`ok` / `missing` /
         `corrupt`) so the front-end can soft-render each independently.
         """
-        import time as _time
-
-        from sibyl.constants import IPC_BASE_DIR
-
-        ipc_dir = Path(IPC_BASE_DIR)
-        now = _time.time()
-
-        def _read_ipc(name: str) -> dict[str, Any]:
-            path = ipc_dir / name
-            if not path.is_file():
-                return {"status": "missing", "path": str(path)}
-            try:
-                blob = json.loads(path.read_text())
-                if not isinstance(blob, dict):
-                    return {"status": "corrupt", "detail": "not a dict"}
-                blob["status"] = "ok"
-                blob["age_s"] = round(now - path.stat().st_mtime, 1)
-                return blob
-            except (OSError, json.JSONDecodeError) as exc:
-                return {"status": "corrupt", "detail": str(exc)}
-
-        vol_regime = _read_ipc("vol_regime.json")
-        edges_raw = _read_ipc("contract_edges.json")
-
-        # Normalise contract_edges: collect a top-5 list. The OCaml writer
-        # emits {"edges": [{contract_id, domain, edge_cents, ...}, ...]} or
-        # a per-domain dict; handle both, sort by |edge_cents| desc.
-        contract_edges: dict[str, Any] = {"status": edges_raw.get("status", "missing")}
-        if edges_raw.get("status") == "ok":
-            candidates: list[dict[str, Any]] = []
-            payload = edges_raw.get("edges")
-            if isinstance(payload, list):
-                candidates = [e for e in payload if isinstance(e, dict)]
-            elif isinstance(payload, dict):
-                # Per-domain shape: {"crypto": [...], "equities": [...]}
-                for domain, lst in payload.items():
-                    if isinstance(lst, list):
-                        for entry in lst:
-                            if isinstance(entry, dict):
-                                entry = dict(entry)
-                                entry.setdefault("domain", domain)
-                                candidates.append(entry)
-            # The IPC contract_edges writer emits net_edge_cents /
-            # gross_edge_cents (ipc/message.py ContractEdge), but the sort below
-            # and the live-page widget read a flat edge_cents. Normalize the
-            # alias (prefer net = post-round-trip-cost edge) so edges rank and
-            # render instead of every entry reading 0 / blank.
-            for c in candidates:
-                if c.get("edge_cents") is None:
-                    c["edge_cents"] = c.get("net_edge_cents", c.get("gross_edge_cents"))
-
-            # Drop phantom edges. The crypto bracket feed is dominated by a
-            # NaN-floor artifact: the model prob saturates near 99¢ on illiquid
-            # brackets (0 open-interest, 0 24h volume) that the market quotes ~1-2¢,
-            # producing a fake ~96¢ "edge" that never trades. Earlier mid==0 / volume
-            # filters missed it (the brackets quote 1-2¢, not 0, and the field was
-            # `yes_bid_cents` not `yes_bid`). An edge is credible only when the market
-            # quotes it in a real range AND the model prob isn't saturated AND there's
-            # a two-sided quote; keep when we can't judge (fields absent). 2026-06-03.
-            def _credible(e: dict[str, Any]) -> bool:
-                mid = e.get("market_mid_cents")
-                mp = e.get("model_prob_cents")
-                bid = e.get("yes_bid_cents")
-                ask = e.get("yes_ask_cents")
-                if mid is None or mp is None:
-                    return True
-                if not (5 <= mid <= 95):  # market prices it near-impossible/certain
-                    return False
-                if not (5 <= mp <= 95):  # model prob saturated → NaN-floor artifact
-                    return False
-                if (bid or 0) == 0 or (ask or 0) == 0:  # no two-sided quote
-                    return False
-                return True
-
-            n_before = len(candidates)
-            candidates = [c for c in candidates if _credible(c)]
-            contract_edges["phantom_filtered"] = n_before - len(candidates)
-            candidates.sort(key=lambda e: abs(float(e.get("edge_cents") or 0)), reverse=True)
-            contract_edges["top"] = candidates[:5]
-            contract_edges["total"] = len(candidates)
-            contract_edges["age_s"] = edges_raw.get("age_s")
-            # All surviving edges still have 0 open-interest / 0 24h volume → these
-            # are shadow signals, not currently tradeable. Flag it so the widget can
-            # caption "shadow — 0 OI" rather than imply a live opportunity.
-            contract_edges["all_illiquid"] = bool(candidates) and all(
-                (c.get("open_interest") or 0) == 0 and (c.get("volume_24h") or 0) == 0
-                for c in candidates
-            )
-        else:
-            contract_edges["detail"] = edges_raw.get("detail", "")
-            contract_edges["top"] = []
-            contract_edges["total"] = 0
-
-        return {
-            "vol_regime": vol_regime,
-            "contract_edges": contract_edges,
-        }
+        return _read_dx_live()
 
     @router.get("/api/portal/calendar/24h")
     async def api_portal_calendar_24h(
@@ -6372,98 +6794,12 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         gmk (env pins ``DB_HOST=127.0.0.1``), so every call errored and the UI
         rendered a benign "$0.00 / no matured trades" instead of the failure.
         2026-06-03 fix.
+
+        Body factored to the module-level ``_read_festina_shadow_pnl`` so the
+        ``/api/portal/festina`` composite shares the same code path. Output is
+        unchanged.
         """
-        try:
-            from sibyl.db import get_db
-
-            db = get_db()
-            with db.get_connection() as conn, conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT run_id, ticker, entry_date,
-                           hypothetical_pnl_cents, excess_return_pct,
-                           net_pnl_cents, turnover_cost_cents
-                    FROM festina_shadow_pnl
-                    WHERE horizon_days = %s
-                      AND matured = TRUE
-                      AND cohort = 'festina_composite'
-                      AND hypothetical_pnl_cents IS NOT NULL
-                    ORDER BY entry_date DESC
-                    LIMIT %s
-                    """,
-                    (horizon, limit),
-                )
-                rows = cur.fetchall()
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("festina shadow_pnl read failed: %s", exc)
-            return {
-                "horizon_days": horizon,
-                "benchmark": benchmark,
-                "series": [],
-                "net_series": [],
-                "cumulative_excess_cents": 0,
-                "cumulative_net_cents": 0,
-                "cost_drag_pct": 0.0,
-                "profitable": None,
-                "error": _safe_error(exc),
-            }
-
-        # Re-sort ASC (oldest→newest) and accumulate for chart consumption.
-        rows = list(reversed(rows))
-        series = []
-        running = 0
-        # Net-of-cost (Lever 1): a parallel cumulative over only the rows that
-        # carry a net P&L (net_pnl_cents IS NOT NULL — populated for cohorts
-        # matured after migration 038). Older rows have NULL net and so don't
-        # contribute to net_series, but they still contribute gross to `series`
-        # above (unchanged for back-compat).
-        net_series = []
-        running_net = 0
-        gross_for_net = 0
-        cost_for_net = 0
-        for r in rows:
-            pnl = int(r[3] or 0)
-            running += pnl
-            series.append(
-                {
-                    "run_id": int(r[0]),
-                    "ticker": str(r[1]),
-                    "entry_date": (r[2].isoformat() if hasattr(r[2], "isoformat") else str(r[2])),
-                    "pnl_cents": pnl,
-                    "cumulative_pnl_cents": running,
-                    "excess_return_pct": (float(r[4]) if r[4] is not None else None),
-                }
-            )
-            if r[5] is not None:
-                net_pnl = int(r[5])
-                running_net += net_pnl
-                gross_for_net += pnl
-                cost_for_net += int(r[6] or 0)
-                net_series.append(
-                    {
-                        "run_id": int(r[0]),
-                        "ticker": str(r[1]),
-                        "entry_date": (
-                            r[2].isoformat() if hasattr(r[2], "isoformat") else str(r[2])
-                        ),
-                        "net_pnl_cents": net_pnl,
-                        "turnover_cost_cents": int(r[6] or 0),
-                        "cumulative_net_cents": running_net,
-                    }
-                )
-        cumulative = running
-        cost_drag_pct = (cost_for_net / abs(gross_for_net) * 100.0) if gross_for_net else 0.0
-        return {
-            "horizon_days": horizon,
-            "benchmark": benchmark,
-            "series": series,
-            "net_series": net_series,
-            "cumulative_excess_cents": cumulative,
-            "cumulative_net_cents": running_net,
-            "cost_drag_pct": cost_drag_pct,
-            "profitable": (cumulative > 0) if series else None,
-            "n_rows": len(series),
-        }
+        return await asyncio.to_thread(_read_festina_shadow_pnl, horizon, benchmark, limit)
 
     # -- Hover-card popover data --------------------------------------------
 
@@ -6668,45 +7004,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
         """List registered Playwright scrapers + last-run mtime + output counts."""
-        try:
-            from sibyl.research.browser_scrapers import (
-                REGISTRY,
-                _autoload,  # noqa: F401
-            )
-
-            scrape_root = project_root / "data" / "research" / "scrape"
-            out: list[dict[str, Any]] = []
-            for name in sorted(REGISTRY.keys()):
-                src_dir = scrape_root / name
-                if src_dir.is_dir():
-                    files = sorted(
-                        src_dir.glob("*.md"),
-                        key=lambda p: p.stat().st_mtime,
-                        reverse=True,
-                    )
-                    if files:
-                        last_mtime = files[0].stat().st_mtime
-                        out.append(
-                            {
-                                "name": name,
-                                "last_run_ts": datetime.fromtimestamp(last_mtime, UTC).isoformat(),
-                                "output_count": len(files),
-                                "latest_file": files[0].name,
-                            }
-                        )
-                        continue
-                out.append(
-                    {
-                        "name": name,
-                        "last_run_ts": None,
-                        "output_count": 0,
-                        "latest_file": None,
-                    }
-                )
-            return {"scrapers": out, "count": len(out)}
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("chatops scrapers list failed")
-            return {"scrapers": [], "count": 0, "error": _safe_error(exc)}
+        return _list_scrapers(project_root)
 
     @router.get("/api/portal/chatops/scrapes/{source}")
     async def api_chatops_scrape_latest(
@@ -6885,40 +7183,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
         """List recent operator-brief daily-digest markdowns with content."""
-        digest_dir = project_root / "data" / "llm_reports"
-        if not digest_dir.is_dir():
-            return {"digests": [], "count": 0}
-        cutoff = datetime.now(UTC).timestamp() - days * 86400
-        try:
-            candidates = sorted(
-                digest_dir.glob("operator_brief_*.md"),
-                key=lambda p: p.stat().st_mtime,
-                reverse=True,
-            )
-        except OSError as exc:
-            logger.warning("digest list failed: %s", exc)
-            return {"digests": [], "count": 0, "error": _safe_error(exc)}
-        out: list[dict[str, Any]] = []
-        for f in candidates:
-            try:
-                mtime = f.stat().st_mtime
-            except OSError:
-                continue
-            if mtime < cutoff:
-                continue
-            try:
-                content = f.read_text(encoding="utf-8")
-            except OSError:
-                continue
-            out.append(
-                {
-                    "filename": f.name,
-                    "ts": datetime.fromtimestamp(mtime, UTC).isoformat(),
-                    "size_bytes": f.stat().st_size,
-                    "content": content[:50_000],
-                }
-            )
-        return {"digests": out, "count": len(out)}
+        return _list_digests(project_root, days, include_body=True)
 
     @router.get("/api/portal/festina/details")
     async def api_portal_festina_details(
@@ -6938,127 +7203,13 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         All sub-queries are best-effort: any failure degrades that
         sub-section to empty rather than 500-ing the whole endpoint —
         the page still renders the parts that succeeded.
+
+        Factored to the module-level ``_read_festina_details`` helper so this
+        standalone route and the ``/api/portal/festina`` composite's ``details``
+        section share ONE implementation — a future edit to one can't silently
+        drift from the other (whole-branch review finding).
         """
-        from datetime import UTC, datetime, timedelta
-
-        result: dict[str, Any] = {
-            "latest": None,
-            "staleness": None,
-            "verdict_distribution": {},
-            "top_holds": [],
-            "top_exits": [],
-            "source_stats": [],
-            "composite_trend": [],
-            "configured_weights": [],
-            "next_cadence_utc": None,
-            "next_cadence_in_seconds": None,
-            "conviction_distribution": [],
-            "min_conviction": None,
-        }
-
-        # 1. Latest run + staleness — reuse the existing reader path.
-        try:
-            base = reader.read_festina()
-            result["latest"] = base.get("latest")
-            result["staleness"] = base.get("staleness")
-            result["override_rate_30d"] = base.get("override_rate_30d")
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("festina-details: reader.read_festina failed: %s", exc)
-
-        latest_run_id = (result.get("latest") or {}).get("run_id")
-
-        # 2-5. Direct PG queries — offloaded to the threadpool so blocking
-        # psycopg2 I/O doesn't stall the event loop while the subprocess
-        # call below (step 6) is awaited.  Logic lives in the module-level
-        # ``_festina_details_pg_queries`` helper (sync, independently testable).
-        pg_partial = await asyncio.to_thread(_festina_details_pg_queries, latest_run_id)
-        result.update(pg_partial)
-
-        # 6. Configured priors — invoke ``sibyl festina weights`` and
-        # parse the table output. FestinaConfig is constructed via a
-        # per-call factory inside the CLI, not exposed via from_env(),
-        # so shelling out is the cleanest read-only path that doesn't
-        # duplicate config-loading logic.
-        #
-        # Audit 2026-05-02 H9 / W3 HIGH / W7 F5 (484ms cold start):
-        #   - synchronous ``subprocess.check_output`` blocked the event
-        #     loop for the entire CLI startup (~480ms cold)
-        #   - hardcoded ``project_root / ".venv" / "bin" / "sibyl"`` failed
-        #     anywhere the venv lived elsewhere (Mac dev box, ad-hoc
-        #     uv-managed envs)
-        #   - the weights config rarely changes — most calls just paid the
-        #     cold-start cost for an unchanged answer.
-        #
-        # Fix:
-        #   - run via ``asyncio.create_subprocess_exec`` so the route
-        #     stays cooperative
-        #   - call as ``sys.executable -m sibyl …`` so no path lookup is
-        #     needed
-        #   - cache parsed weights for 5 minutes via the shared TTLCache
-        #
-        # Moved BEFORE the conviction block so min_conviction can be sourced
-        # from the live config the executor uses (via the weights subprocess
-        # which now emits min_conviction= in its footer) rather than the bare
-        # AllocatorConfig dataclass default.
-        weights_payload = await _read_festina_weights_cached(project_root)
-        if weights_payload is not None:
-            result["configured_weights"] = weights_payload.get("weights", [])
-            for k in ("min_sources", "halflife_days", "missing_source_policy"):
-                if weights_payload.get(k) is not None:
-                    result[k] = weights_payload[k]
-
-        # min_conviction gate for the conviction histogram — sourced from the
-        # live config in priority order:
-        #   (b) weights_payload["min_conviction"] — emitted by `sibyl festina
-        #       weights` footer (AllocatorConfig().min_conviction), which uses
-        #       the same constructor path the executor uses. Source tag:
-        #       "allocator_config_from_weights_cmd".
-        #   (c) AllocatorConfig() dataclass default as last resort. Source tag:
-        #       "allocator_default".
-        # Option (a) — a min_conviction recorded on the run row itself — is not
-        # yet stored in festina_runs; if it ever is, prefer it over (b).
-        _mc_from_weights = (
-            weights_payload.get("min_conviction") if weights_payload is not None else None
-        )
-        if _mc_from_weights is not None:
-            result["min_conviction"] = _mc_from_weights
-            result["min_conviction_source"] = "allocator_config_from_weights_cmd"
-        else:
-            # Fall back to the dataclass default — same value the executor uses
-            # when --min-conviction is not overridden on the CLI. Marked as
-            # approximate since we couldn't confirm via the subprocess.
-            try:
-                from sibyl.trading.festina.allocator import AllocatorConfig as _AllocCfg
-
-                result["min_conviction"] = _AllocCfg().min_conviction
-            except Exception:  # noqa: BLE001
-                result["min_conviction"] = 0.3  # documented default
-            result["min_conviction_source"] = "allocator_default"
-
-        # 7. Time-to-next-cadence — Festina runs Tue 09:00 ET = 13:00 UTC.
-        # When daylight savings shifts, the timer's OnCalendar still uses
-        # ET so 13:00 UTC during EDT, 14:00 UTC during EST. Approximate
-        # with 13:00 UTC since gmk lives in EDT most of the year.
-        #
-        # Off-by-one fix: when today is Tuesday, ``days_ahead`` is 0,
-        # so the candidate ``next_run`` is *today* at 13:00 UTC. If the
-        # current time is past that (e.g. Tue 14:00 UTC), we must add
-        # 7 days to get next Tuesday — earlier code's ``next_run <= now``
-        # check did that, but the comparison + add was symmetric in a
-        # way that displayed "+7 days" for the entire post-13:00-UTC
-        # half of every Tuesday. Restructured to be explicit.
-        now_utc = datetime.now(UTC)
-        days_ahead = (1 - now_utc.weekday()) % 7  # 1 = Tuesday
-        next_run = (now_utc + timedelta(days=days_ahead)).replace(
-            hour=13, minute=0, second=0, microsecond=0
-        )
-        # If today is Tuesday and we're past 13:00 UTC, jump a full week.
-        if days_ahead == 0 and next_run <= now_utc:
-            next_run = next_run + timedelta(days=7)
-        result["next_cadence_utc"] = next_run.isoformat()
-        result["next_cadence_in_seconds"] = int((next_run - now_utc).total_seconds())
-
-        return result
+        return await _read_festina_details(reader, project_root)
 
     @router.get("/api/festina/revalidations")
     async def api_festina_revalidations(
@@ -7397,7 +7548,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                         "summary": summary_display,
                         "summary_full": summary,
                         "action": "investigate",
-                        "link": f"architect?lesson={lesson.id}",
+                        "link": f"synthesis?lesson={lesson.id}",
                         "ts": lesson.created_at.isoformat() if lesson.created_at else None,
                         "lesson_id": lesson.id,
                         "dedup_key": dedup_key,
@@ -7644,13 +7795,12 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "error": _safe_error(exc),
             }
 
-        # 5. Active halts.
+        # 5. Active halts — shared ``_collect_active_halts`` helper (same read
+        #    the standalone /api/portal/halts/active route and the /api/portal/live
+        #    composite use). Offloaded: it globs .halted files + runs a PG trip
+        #    lookup, so it must NOT run inline on the event loop.
         try:
-            from sibyl.monitoring.decision_support import list_active_halts
-
-            paper_states = reader.read_paper_states()
-            halts_list = [c.to_dict() for c in list_active_halts(paper_states=paper_states)]
-            result["halts"] = {"halts": halts_list, "count": len(halts_list)}
+            result["halts"] = await asyncio.to_thread(_collect_active_halts, reader)
         except Exception as exc:  # noqa: BLE001
             logger.warning("tomorrow: halts read failed: %s", exc)
             result["halts"] = {
@@ -7731,6 +7881,381 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "count": 0,
                 "error": _safe_error(exc),
             }
+
+        return result
+
+    @router.get("/api/portal/live")
+    async def api_portal_live(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Composite boot payload for the Live page — one round-trip that
+        folds the ~10 individual Live-page reads into a single response.
+
+        Sections (payload keys):
+          * ``trading`` — paper-state books + registry status badges
+            (``/api/trading``).
+          * ``portfolio_greeks`` — portfolio-level Greeks from OCaml DX
+            (``/api/portfolio-greeks``).
+          * ``risk`` — risk-state snapshot (``/api/risk``).
+          * ``ipc`` — IPC heartbeat status (``/api/ipc``).
+          * ``data_freshness`` — per-source freshness (``/api/data-freshness``).
+          * ``ibkr_status`` — IBKR gateway connectivity
+            (``/api/broker/ibkr/status``).
+          * ``nav`` — whole-book NAV + 168h curve
+            (``/api/portal/portfolio/nav?window_h=168``).
+          * ``dx_live`` — OCaml DX vol regime + top edges (``/api/portal/dx-live``).
+          * ``risk_gates`` — per-layer risk-gate state (``/api/portal/risk-gates``).
+          * ``recommendations`` — pending rec queue
+            (``/api/portal/recommendations?status=pending``).
+          * ``halts_active`` — active halts (``/api/portal/halts/active``).
+          * ``units_failed`` — failed sibyl-* systemd units
+            (``/api/portal/units/failed``).
+
+        Every sub-section that fails sets an ``error`` key inside its own
+        dict and is logged; the response never 500s. The client falls
+        back to the individual endpoints per-section on error.
+        """
+        result: dict[str, Any] = {
+            "generated_at": datetime.now(UTC).isoformat(),
+            "trading": None,
+            "portfolio_greeks": None,
+            "risk": None,
+            "ipc": None,
+            "data_freshness": None,
+            "ibkr_status": None,
+            "nav": None,
+            "dx_live": None,
+            "risk_gates": None,
+            "recommendations": None,
+            "halts_active": None,
+            "units_failed": None,
+        }
+
+        # 1. Trading books + registry status badges.
+        try:
+            from sibyl.monitoring.ops_dashboard import _read_trading_with_status
+
+            result["trading"] = await asyncio.to_thread(_read_trading_with_status, reader)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: trading read failed: %s", exc)
+            result["trading"] = {"states": [], "error": _safe_error(exc)}
+
+        # 2. Portfolio-level Greeks (OCaml DX IPC file).
+        try:
+            from sibyl.monitoring.ops_dashboard import _read_portfolio_greeks
+
+            result["portfolio_greeks"] = await asyncio.to_thread(_read_portfolio_greeks, reader)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: portfolio_greeks read failed: %s", exc)
+            result["portfolio_greeks"] = {"status": "corrupt", "error": _safe_error(exc)}
+
+        # 3. Risk-state snapshot.
+        try:
+            result["risk"] = await asyncio.to_thread(reader.read_risk_state)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: risk read failed: %s", exc)
+            result["risk"] = {"error": _safe_error(exc)}
+
+        # 4. IPC heartbeat status.
+        try:
+            result["ipc"] = await asyncio.to_thread(reader.read_ipc_status)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: ipc read failed: %s", exc)
+            result["ipc"] = {"error": _safe_error(exc)}
+
+        # 5. Data freshness.
+        try:
+            result["data_freshness"] = await asyncio.to_thread(reader.read_data_freshness)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: data_freshness read failed: %s", exc)
+            result["data_freshness"] = {"error": _safe_error(exc)}
+
+        # 6. IBKR gateway connectivity.
+        try:
+            from sibyl.monitoring.ops_dashboard import _read_ibkr_status
+
+            result["ibkr_status"] = await asyncio.to_thread(_read_ibkr_status)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: ibkr_status read failed: %s", exc)
+            result["ibkr_status"] = {"state": "unknown", "error": _safe_error(exc)}
+
+        # 7. Whole-book NAV + 168h curve (match live.html boot params).
+        try:
+            result["nav"] = await asyncio.to_thread(
+                _read_portfolio_nav, reader, window_h=168, curve=True
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: nav read failed: %s", exc)
+            result["nav"] = {"error": _safe_error(exc)}
+
+        # 8. OCaml DX live values.
+        try:
+            result["dx_live"] = await asyncio.to_thread(_read_dx_live)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: dx_live read failed: %s", exc)
+            result["dx_live"] = {"error": _safe_error(exc)}
+
+        # 9. Risk-gate per-layer state.
+        try:
+            result["risk_gates"] = await asyncio.to_thread(_read_risk_gates, project_root)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: risk_gates read failed: %s", exc)
+            result["risk_gates"] = {"layers": [], "error": _safe_error(exc)}
+
+        # 10. Pending recommendation queue.
+        try:
+            result["recommendations"] = await asyncio.to_thread(
+                _read_recommendations, "pending", 50
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: recommendations read failed: %s", exc)
+            result["recommendations"] = {
+                "count": 0,
+                "recommendations": [],
+                "error": _safe_error(exc),
+            }
+
+        # 11. Active halts. The whole assembly is offloaded — list_active_halts
+        # globs data/kill_switches/*.halted and runs a synchronous PG trip
+        # lookup, so it must NOT run inline on the event loop.
+        try:
+            result["halts_active"] = await asyncio.to_thread(_collect_active_halts, reader)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: halts_active read failed: %s", exc)
+            result["halts_active"] = {"halts": [], "count": 0, "error": _safe_error(exc)}
+
+        # 12. Failed sibyl-* systemd units.
+        try:
+            from sibyl.monitoring.decision_support import list_failed_units
+
+            units = [u.to_dict() for u in await asyncio.to_thread(list_failed_units)]
+            result["units_failed"] = {"units": units, "count": len(units)}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live: units_failed read failed: %s", exc)
+            result["units_failed"] = {"units": [], "count": 0, "error": _safe_error(exc)}
+
+        return result
+
+    # -- /festina composite boot (A2) ---------------------------------------
+    #
+    # Single composer that folds the Festina-page reads the client used to
+    # fan out into one round-trip. Mirrors /api/portal/tomorrow: every
+    # sub-section is best-effort — a failure in any one degrades that
+    # section to an ``error`` string while the rest of the payload stands.
+    # The page at ``static/portal/pages/festina.html`` boots from this and
+    # falls back to the individual endpoints per-section on error.
+
+    @router.get("/api/portal/festina")
+    async def api_portal_festina(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Composer that aggregates the Festina-page boot surface.
+
+        Sections (payload keys):
+          * ``details`` — comprehensive Festina state (latest run, verdict
+            distribution, top holds/exits, source/composite stats,
+            conviction histogram, configured weights, next-cadence
+            countdown) — same shape as ``/api/portal/festina/details``.
+          * ``shadow_pnl`` — matured composite-cohort cumulative P&L
+            (``/api/portal/festina/shadow-pnl``, default params).
+
+        The festina page's ``bootComposite()`` consumes only ``details`` and
+        ``shadow_pnl``; a worklist section is intentionally *not* assembled
+        here — the page has no worklist panel, and ``WorklistReader.assemble``
+        diffs an order plan against live Public.com holdings (broker I/O), so
+        folding it into the boot surface would add a blocking read the page
+        never makes. The standalone ``/api/portal/festina/worklist`` route
+        remains for the Recommended-Actions page.
+
+        Every sub-section that fails sets an ``error`` key inside its own
+        dict and is logged; the response never 500s.
+        """
+        result: dict[str, Any] = {
+            "generated_at": datetime.now(UTC).isoformat(),
+            "details": None,
+            "shadow_pnl": None,
+        }
+
+        # 1. Details — SAME code path as /api/portal/festina/details: the whole
+        #    assembly (reader.read_festina → PG helper → weights → cadence) is
+        #    the module-level ``_read_festina_details`` helper, so the standalone
+        #    route and this composite section can never silently drift.
+        try:
+            result["details"] = await _read_festina_details(reader, project_root)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("festina-composite: details read failed: %s", exc)
+            result["details"] = {
+                "latest": None,
+                "staleness": None,
+                "verdict_distribution": {},
+                "top_holds": [],
+                "top_exits": [],
+                "source_stats": [],
+                "composite_trend": [],
+                "configured_weights": [],
+                "next_cadence_utc": None,
+                "next_cadence_in_seconds": None,
+                "conviction_distribution": [],
+                "min_conviction": None,
+                "error": _safe_error(exc),
+            }
+
+        # 2. Shadow P&L — factored helper, same body as the standalone
+        #    /api/portal/festina/shadow-pnl route (default params).
+        try:
+            result["shadow_pnl"] = await asyncio.to_thread(_read_festina_shadow_pnl, 90, "SPY", 180)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("festina-composite: shadow_pnl read failed: %s", exc)
+            result["shadow_pnl"] = {
+                "horizon_days": 90,
+                "benchmark": "SPY",
+                "series": [],
+                "net_series": [],
+                "cumulative_excess_cents": 0,
+                "cumulative_net_cents": 0,
+                "cost_drag_pct": 0.0,
+                "profitable": None,
+                "error": _safe_error(exc),
+            }
+
+        return result
+
+    # -- ChatOps composite boot surface (A3) -------------------------------
+    #
+    # One round-trip that folds the chatops page's 9 boot loaders into a
+    # single response. Mirrors /api/portal/tomorrow: each section is a raw
+    # max-limit stream (all client-side reductions — strip counters, 24h
+    # pivot, auto:* filter, isAuto — stay on the page); a failure in any one
+    # section degrades only that section to an ``error`` key while the rest
+    # render. The standalone /actions, /intake/*, /scrapers, /digests and
+    # /lessons routes all stay (hit by the 30s poll + WS handlers); this is
+    # purely a boot-coalescing fast path. The ``digests`` section is
+    # body-omitted (metadata + has_body) so the boot payload stays light —
+    # the page lazy-loads full content via the standalone /digests on expand.
+
+    @router.get("/api/portal/chatops/overview")
+    async def api_chatops_overview(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Composer that folds the ChatOps page's boot reads into one call.
+
+        Sections (raw streams at the max limit any client reducer needs):
+          * ``pending`` — non-expired pending chat-actions (limit 200).
+          * ``recent`` — newest-first chat-actions across statuses (limit 500).
+          * ``voice`` / ``photo`` — last-7d intake JSON records (limit 200).
+          * ``scrapers`` — registered scrapers + last-run + counts.
+          * ``digests`` — last-7d operator-brief metadata (body omitted).
+          * ``lessons`` — last-7d cross-side lessons (limit 500).
+
+        Every sub-section that fails sets an ``error`` key inside its own
+        dict and is logged; the response never 500s.
+        """
+        result: dict[str, Any] = {
+            "generated_at": datetime.now(UTC).isoformat(),
+            "pending": None,
+            "recent": None,
+            "voice": None,
+            "photo": None,
+            "scrapers": None,
+            "digests": None,
+            "lessons": None,
+        }
+
+        # 1. Pending chat-actions — raw stream at the strip's max limit (200).
+        try:
+
+            def _read_pending() -> dict[str, Any]:
+                from sibyl.chat_ops.actions import ChatActions
+
+                rows = ChatActions().pending(kinds=None, limit=200)
+                return {
+                    "actions": [_chat_action_to_dict(a) for a in rows],
+                    "count": len(rows),
+                    "status": "pending",
+                }
+
+            result["pending"] = await asyncio.to_thread(_read_pending)
+        except Exception as exc:  # noqa: BLE001 — soft-fail
+            logger.warning("chatops-overview: pending read failed: %s", exc)
+            result["pending"] = {"actions": [], "count": 0, "error": _safe_error(exc)}
+
+        # 2. Recent chat-actions — newest-first, max limit 500.
+        try:
+
+            def _read_recent() -> dict[str, Any]:
+                from sibyl.chat_ops.actions import ChatActions
+
+                rows = ChatActions().list_recent(kind=None, limit=500)
+                return {
+                    "actions": [_chat_action_to_dict(a) for a in rows],
+                    "count": len(rows),
+                    "status": "recent",
+                }
+
+            result["recent"] = await asyncio.to_thread(_read_recent)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chatops-overview: recent read failed: %s", exc)
+            result["recent"] = {"actions": [], "count": 0, "error": _safe_error(exc)}
+
+        # 3. Voice intake (last 7d, max limit 200).
+        try:
+            result["voice"] = await asyncio.to_thread(
+                _list_intake_dir,
+                project_root / "data" / "research" / "voice_notes",
+                days=7,
+                limit=200,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chatops-overview: voice intake read failed: %s", exc)
+            result["voice"] = {"items": [], "count": 0, "error": _safe_error(exc)}
+
+        # 4. Photo intake (last 7d, max limit 200).
+        try:
+            result["photo"] = await asyncio.to_thread(
+                _list_intake_dir,
+                project_root / "data" / "research" / "photo_notes",
+                days=7,
+                limit=200,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chatops-overview: photo intake read failed: %s", exc)
+            result["photo"] = {"items": [], "count": 0, "error": _safe_error(exc)}
+
+        # 5. Scraper catalog.
+        try:
+            result["scrapers"] = await asyncio.to_thread(_list_scrapers, project_root)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chatops-overview: scrapers read failed: %s", exc)
+            result["scrapers"] = {"scrapers": [], "count": 0, "error": _safe_error(exc)}
+
+        # 6. Digests — metadata + has_body only (body lazy-loaded on expand).
+        try:
+            result["digests"] = await asyncio.to_thread(
+                _list_digests, project_root, 7, include_body=False
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chatops-overview: digests read failed: %s", exc)
+            result["digests"] = {"digests": [], "count": 0, "error": _safe_error(exc)}
+
+        # 7. Cross-side lessons (last 7d, max limit 500).
+        try:
+
+            def _read_lessons() -> dict[str, Any]:
+                # LessonsStore lives in a different module — lazy-import inside
+                # the section try so an import failure degrades only this
+                # section, never the whole composite.
+                from sibyl.learning.lessons import LessonsStore
+
+                lessons = LessonsStore().list_recent(days=7, limit=500)
+                return {
+                    "lessons": [le.to_dict() for le in lessons],
+                    "count": len(lessons),
+                }
+
+            result["lessons"] = await asyncio.to_thread(_read_lessons)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chatops-overview: lessons read failed: %s", exc)
+            result["lessons"] = {"lessons": [], "count": 0, "error": _safe_error(exc)}
 
         return result
 

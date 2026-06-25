@@ -955,9 +955,16 @@ class DashboardDataReader:
             # 60s gives generous slack.
             ("heartbeat.json", "required", 60, ""),
             # contract_edges.json: edge_scanner_service.py interval —
-            # research mode, off in live ADR-002 setup so threshold
-            # is generous.
-            ("contract_edges.json", "required", 600, ""),
+            # off by design in ADR-002 live mode (equity options edge
+            # harvesting is conditional on the vol-arb / edge-scan
+            # strategies being active). Reclassified conditional so its
+            # absence doesn't alarm when live-routing equities.
+            (
+                "contract_edges.json",
+                "conditional",
+                600,
+                "off by design in ADR-002 live mode (edge scanner not active)",
+            ),
             # portfolio_greeks.json: DX engine writes every cycle.
             ("portfolio_greeks.json", "required", 60, ""),
             # options_chain.json: options_chain_service.py runs every
@@ -2293,18 +2300,175 @@ def _summarize_trading_pnl_history(
     return out
 
 
+def _read_trading_with_status(reader: DashboardDataReader) -> list[dict[str, Any]]:
+    """Assemble the /api/trading payload — paper-state books cross-referenced
+    with the model registry for status badges, then summarized to the two
+    scalars the Live page consumers need.
+
+    Extracted verbatim from the ``/api/trading`` route closure so the
+    ``/api/portal/live`` composite can reuse the identical enrichment.
+    """
+    states = reader.read_paper_states()
+    # Cross-reference with model registry for status badges
+    models = reader.read_model_registry()
+    model_status: dict[str, str] = {}
+    domain_status: dict[str, str] = {}
+    for m in models:
+        mid = m.get("model_id", "")
+        # crypto_v11 → v11
+        version_key = mid.split("_", 1)[-1] if "_" in mid else ""
+        if version_key:
+            model_status[version_key] = m.get("status", "")
+        d = m.get("domain", "")
+        s = m.get("status", "")
+        if d and s == "production":
+            domain_status[d] = "production"
+    for s in states:
+        status = model_status.get(s["version"], "unknown")
+        if status == "unknown":
+            status = domain_status.get(s.get("domain", ""), "unknown")
+        s["model_status"] = status
+    # Replace bulk pnl_history with the two scalars consumers actually need
+    # (last_pnl_ts + day_open_equity_cents) so the Live page hydrates within
+    # the visual audit's settle window — see _summarize_trading_pnl_history.
+    return _summarize_trading_pnl_history(states)
+
+
+def _read_portfolio_greeks(reader: DashboardDataReader) -> dict[str, Any]:
+    """Assemble the /api/portfolio-greeks payload from the OCaml DX IPC file.
+
+    Returns explicit staleness status instead of zero-filling on error —
+    previously a zero-fill looked identical to a genuine flat book.
+
+    Extracted verbatim from the ``/api/portfolio-greeks`` route closure so
+    the ``/api/portal/live`` composite can reuse the identical read.
+    """
+    import time as _time
+
+    from sibyl.monitoring.portal_routes import _safe_error
+
+    greeks_path = reader.ipc_dir / "portfolio_greeks.json"
+    if not greeks_path.is_file():
+        return {
+            "status": "missing",
+            "net_delta": 0.0,
+            "net_gamma": 0.0,
+            "net_vega": 0.0,
+            "net_theta": 0.0,
+            "n_options_positions": 0,
+            "n_equity_positions": 0,
+            "updated_at": None,
+        }
+    age_s = _time.time() - greeks_path.stat().st_mtime
+    try:
+        data: dict[str, Any] = json.loads(greeks_path.read_text())
+        data["status"] = "stale" if age_s > 120 else "fresh"
+        data["age_s"] = age_s
+        return data
+    except Exception as exc:
+        return {
+            "status": "corrupt",
+            "error": _safe_error(exc),
+            "net_delta": 0.0,
+            "net_gamma": 0.0,
+            "net_vega": 0.0,
+            "net_theta": 0.0,
+            "n_options_positions": 0,
+            "n_equity_positions": 0,
+            "updated_at": None,
+        }
+
+
+def _read_ibkr_status() -> dict[str, Any]:
+    """Assemble the /api/broker/ibkr/status payload — IBKR gateway
+    connectivity snapshot read from the ``IbkrConnectivityMonitor`` state file.
+
+    When the file is absent or stale, the broker is treated as ``unknown``
+    rather than green — staleness here means the probe service itself is down.
+
+    Extracted verbatim from the ``/api/broker/ibkr/status`` route closure so
+    the ``/api/portal/live`` composite can reuse the identical read.
+    """
+    from sibyl.monitoring.ibkr_connectivity import (
+        DEFAULT_STATE_PATH,
+        IbkrConnectivityMonitor,
+    )
+
+    state_path = os.environ.get("IBKR_MONITOR_STATE_PATH", DEFAULT_STATE_PATH)
+    snap = IbkrConnectivityMonitor.read_state_file(state_path)
+    if snap is None:
+        return {
+            "state": "unknown",
+            "reason": "state_file_missing",
+            "state_path": state_path,
+        }
+
+    # Treat probes older than 3× the expected interval as stale.
+    # Default interval is 60s, so 180s is the staleness threshold.
+    staleness_threshold_s = float(os.environ.get("IBKR_MONITOR_STALE_S", "180"))
+    last_probe_at = snap.get("last_probe_at")
+    age_s: float | None = None
+    if last_probe_at:
+        try:
+            last_probe_dt = datetime.fromisoformat(last_probe_at)
+            age_s = (datetime.now(UTC) - last_probe_dt).total_seconds()
+        except (TypeError, ValueError):
+            age_s = None
+
+    snap["age_s"] = age_s
+    snap["staleness_threshold_s"] = staleness_threshold_s
+    if age_s is not None and age_s > staleness_threshold_s:
+        snap["state"] = "stale"
+
+    # Down-duration: seconds since the last SUCCESSFUL probe, so the
+    # panel can render "down 3d (3964 fails)" instead of a raw fails
+    # counter the operator has to multiply by the probe interval
+    # (dashboard audit 2026-06-09 finding 51). Computed after the
+    # staleness override on purpose — a stale probe is also "not
+    # green". None when green or when the probe has never succeeded.
+    down_duration_s: float | None = None
+    last_success_at = snap.get("last_success_at")
+    if snap.get("state") != "green" and last_success_at:
+        try:
+            last_success_dt = datetime.fromisoformat(last_success_at)
+            down_duration_s = (datetime.now(UTC) - last_success_dt).total_seconds()
+        except (TypeError, ValueError):
+            down_duration_s = None
+    snap["down_duration_s"] = down_duration_s
+    return snap
+
+
 def create_app(project_root: Path | None = None) -> Any:
     """Factory — creates the dashboard FastAPI app.
 
     Returns a FastAPI instance. FastAPI is imported lazily to keep the
     module importable even without the dashboard extra installed.
     """
+    import orjson
     from fastapi import FastAPI, Query
-    from fastapi.responses import ORJSONResponse
+    from fastapi.responses import JSONResponse
 
     from sibyl.monitoring.auth import Role, require_role
     from sibyl.monitoring.portal_routes import _safe_error
     from sibyl.monitoring.risk_analytics import PortfolioRiskAnalyzer
+
+    class _OrjsonResponse(JSONResponse):
+        """In-repo orjson response class.
+
+        Equivalent to the (now ``@deprecated`` in fastapi 0.137) ``ORJSONResponse``:
+        same orjson speed, same ``NaN``/``Infinity`` → ``null`` coercion (orjson's
+        default), and ``OPT_SERIALIZE_NUMPY`` for numpy scalars. Using our own
+        subclass sheds the per-request ``FastAPIDeprecationWarning`` log flood that
+        ``default_response_class=ORJSONResponse`` emitted on every JSON response.
+        """
+
+        media_type = "application/json"
+
+        def render(self, content: Any) -> bytes:
+            return orjson.dumps(
+                content,
+                option=orjson.OPT_NON_STR_KEYS | orjson.OPT_SERIALIZE_NUMPY,
+            )
 
     if project_root is None:
         # Infer from package location: src/sibyl/monitoring → 3 levels up
@@ -2528,7 +2692,7 @@ def create_app(project_root: Path | None = None) -> Any:
         description="Read-only view of Sibyl trading system state",
         version="0.3.0",
         lifespan=_lifespan,
-        default_response_class=ORJSONResponse,
+        default_response_class=_OrjsonResponse,
     )
 
     # -- Bearer token auth middleware (fail-closed) --------------------------
@@ -3075,30 +3239,7 @@ def create_app(project_root: Path | None = None) -> Any:
 
     @app.get("/api/trading")
     async def api_trading(_role: Role = require_role(Role.ANALYST)) -> list[dict[str, Any]]:
-        states = reader.read_paper_states()
-        # Cross-reference with model registry for status badges
-        models = reader.read_model_registry()
-        model_status: dict[str, str] = {}
-        domain_status: dict[str, str] = {}
-        for m in models:
-            mid = m.get("model_id", "")
-            # crypto_v11 → v11
-            version_key = mid.split("_", 1)[-1] if "_" in mid else ""
-            if version_key:
-                model_status[version_key] = m.get("status", "")
-            d = m.get("domain", "")
-            s = m.get("status", "")
-            if d and s == "production":
-                domain_status[d] = "production"
-        for s in states:
-            status = model_status.get(s["version"], "unknown")
-            if status == "unknown":
-                status = domain_status.get(s.get("domain", ""), "unknown")
-            s["model_status"] = status
-        # Replace bulk pnl_history with the two scalars consumers actually need
-        # (last_pnl_ts + day_open_equity_cents) so the Live page hydrates within
-        # the visual audit's settle window — see _summarize_trading_pnl_history.
-        return _summarize_trading_pnl_history(states)
+        return _read_trading_with_status(reader)
 
     @app.get("/api/models")
     async def api_models(_role: Role = require_role(Role.ANALYST)) -> list[dict[str, Any]]:
@@ -3540,38 +3681,7 @@ def create_app(project_root: Path | None = None) -> Any:
         Returns explicit staleness status instead of zero-filling on error —
         previously a zero-fill looked identical to a genuine flat book.
         """
-        import time as _time
-
-        greeks_path = reader.ipc_dir / "portfolio_greeks.json"
-        if not greeks_path.is_file():
-            return {
-                "status": "missing",
-                "net_delta": 0.0,
-                "net_gamma": 0.0,
-                "net_vega": 0.0,
-                "net_theta": 0.0,
-                "n_options_positions": 0,
-                "n_equity_positions": 0,
-                "updated_at": None,
-            }
-        age_s = _time.time() - greeks_path.stat().st_mtime
-        try:
-            data: dict[str, Any] = json.loads(greeks_path.read_text())
-            data["status"] = "stale" if age_s > 120 else "fresh"
-            data["age_s"] = age_s
-            return data
-        except Exception as exc:
-            return {
-                "status": "corrupt",
-                "error": _safe_error(exc),
-                "net_delta": 0.0,
-                "net_gamma": 0.0,
-                "net_vega": 0.0,
-                "net_theta": 0.0,
-                "n_options_positions": 0,
-                "n_equity_positions": 0,
-                "updated_at": None,
-            }
+        return _read_portfolio_greeks(reader)
 
     @app.get("/api/broker/ibkr/status")
     async def api_broker_ibkr_status(
@@ -3585,53 +3695,7 @@ def create_app(project_root: Path | None = None) -> Any:
         than green — staleness here means the probe service itself is
         down, which is independently bad.
         """
-        from sibyl.monitoring.ibkr_connectivity import (
-            DEFAULT_STATE_PATH,
-            IbkrConnectivityMonitor,
-        )
-
-        state_path = os.environ.get("IBKR_MONITOR_STATE_PATH", DEFAULT_STATE_PATH)
-        snap = IbkrConnectivityMonitor.read_state_file(state_path)
-        if snap is None:
-            return {
-                "state": "unknown",
-                "reason": "state_file_missing",
-                "state_path": state_path,
-            }
-
-        # Treat probes older than 3× the expected interval as stale.
-        # Default interval is 60s, so 180s is the staleness threshold.
-        staleness_threshold_s = float(os.environ.get("IBKR_MONITOR_STALE_S", "180"))
-        last_probe_at = snap.get("last_probe_at")
-        age_s: float | None = None
-        if last_probe_at:
-            try:
-                last_probe_dt = datetime.fromisoformat(last_probe_at)
-                age_s = (datetime.now(UTC) - last_probe_dt).total_seconds()
-            except (TypeError, ValueError):
-                age_s = None
-
-        snap["age_s"] = age_s
-        snap["staleness_threshold_s"] = staleness_threshold_s
-        if age_s is not None and age_s > staleness_threshold_s:
-            snap["state"] = "stale"
-
-        # Down-duration: seconds since the last SUCCESSFUL probe, so the
-        # panel can render "down 3d (3964 fails)" instead of a raw fails
-        # counter the operator has to multiply by the probe interval
-        # (dashboard audit 2026-06-09 finding 51). Computed after the
-        # staleness override on purpose — a stale probe is also "not
-        # green". None when green or when the probe has never succeeded.
-        down_duration_s: float | None = None
-        last_success_at = snap.get("last_success_at")
-        if snap.get("state") != "green" and last_success_at:
-            try:
-                last_success_dt = datetime.fromisoformat(last_success_at)
-                down_duration_s = (datetime.now(UTC) - last_success_dt).total_seconds()
-            except (TypeError, ValueError):
-                down_duration_s = None
-        snap["down_duration_s"] = down_duration_s
-        return snap
+        return _read_ibkr_status()
 
     @app.get("/api/options/status")
     async def api_options_status(

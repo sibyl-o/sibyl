@@ -100,7 +100,7 @@ class TestShellAndPages:
             "markets",
             "audit",
             "chatops",
-            "architect",
+            "synthesis",
             "alpha-health",
             "cicd",
             "prs",
@@ -2302,6 +2302,118 @@ class TestPRStackedDetection:
         assert s["ci_red"] == 0
         assert s["drafts_count"] == 1
         assert s["mergeable_clean"] == 3
+
+
+class TestPRsMergeableGate:
+    """mergeable_clean/blocked are driven from gh's `mergeable` tri-state
+    (MERGEABLE/CONFLICTING/UNKNOWN), NOT mergeStateStatus.
+
+    Root cause of prs-mergeable-stuck (dashboard audit 2026-06-21):
+    mergeStateStatus stays UNKNOWN until GitHub forces a recompute on push/
+    visit, so the old code would always report 0 mergeable_clean and keep the
+    strip hero stuck at "computing…" and the Merge button permanently disabled.
+    """
+
+    def _make_fake_exec(self, prs_json: bytes):
+        async def fake_exec(*args, **kwargs):  # noqa: ARG001
+            class _Fake:
+                returncode = 0
+
+                async def communicate(self):
+                    return (prs_json, b"")
+
+                def kill(self):
+                    pass
+
+                async def wait(self):
+                    return 0
+
+            return _Fake()
+
+        return fake_exec
+
+    def test_mergeable_true_with_unknown_mergestatestatus(self, project_root, monkeypatch):
+        """When mergeStateStatus=UNKNOWN but mergeable=MERGEABLE, the PR counts
+        as clean — the merge button can enable and the strip shows 1 not 0."""
+        import asyncio
+        import json as _json
+
+        from sibyl.monitoring import portal_routes
+
+        portal_routes._reset_cicd_cache()
+
+        prs = [
+            {
+                "number": 200,
+                "title": "fix: ready PR with lazy mergeStateStatus",
+                "isDraft": False,
+                "state": "OPEN",
+                "headRefName": "claude/fix-200",
+                "baseRefName": "main",
+                "headRefOid": "dddd",
+                "author": {"login": "raold"},
+                "createdAt": "2026-06-21T10:00:00Z",
+                "updatedAt": "2026-06-21T10:30:00Z",
+                "additions": 10,
+                "deletions": 5,
+                "statusCheckRollup": [{"conclusion": "SUCCESS"}],
+                "reviewDecision": "APPROVED",
+                # The broken state: GitHub hasn't recomputed mergeStateStatus yet
+                "mergeable": "MERGEABLE",
+                "mergeStateStatus": "UNKNOWN",
+                "url": "https://example/200",
+            },
+        ]
+        prs_json = _json.dumps(prs).encode("utf-8")
+        monkeypatch.setattr("asyncio.create_subprocess_exec", self._make_fake_exec(prs_json))
+        payload = asyncio.run(portal_routes._read_prs_payload())
+
+        s = payload["summary"]
+        # Was 0 before the fix (driven from mergeStateStatus=UNKNOWN → merge_state="unknown")
+        assert s["mergeable_clean"] == 1, "MERGEABLE tri-state must count as clean"
+        assert s["mergeable_blocked"] == 0
+
+        pr = payload["prs"][0]
+        assert pr["mergeable"] == "MERGEABLE"
+        assert pr["merge_state"] == "unknown"  # mergeStateStatus still UNKNOWN — that's OK
+
+    def test_conflicting_counts_as_blocked(self, project_root, monkeypatch):
+        """CONFLICTING counts toward mergeable_blocked."""
+        import asyncio
+        import json as _json
+
+        from sibyl.monitoring import portal_routes
+
+        portal_routes._reset_cicd_cache()
+
+        prs = [
+            {
+                "number": 201,
+                "title": "fix: conflicting PR",
+                "isDraft": False,
+                "state": "OPEN",
+                "headRefName": "claude/fix-201",
+                "baseRefName": "main",
+                "headRefOid": "eeee",
+                "author": {"login": "raold"},
+                "createdAt": "2026-06-21T11:00:00Z",
+                "updatedAt": "2026-06-21T11:30:00Z",
+                "additions": 5,
+                "deletions": 5,
+                "statusCheckRollup": [{"conclusion": "FAILURE"}],
+                "reviewDecision": "REVIEW_REQUIRED",
+                "mergeable": "CONFLICTING",
+                "mergeStateStatus": "DIRTY",
+                "url": "https://example/201",
+            },
+        ]
+        prs_json = _json.dumps(prs).encode("utf-8")
+        monkeypatch.setattr("asyncio.create_subprocess_exec", self._make_fake_exec(prs_json))
+        payload = asyncio.run(portal_routes._read_prs_payload())
+
+        s = payload["summary"]
+        assert s["mergeable_clean"] == 0
+        assert s["mergeable_blocked"] == 1
 
 
 # ─────────────────────────────────────────────────────────────────────

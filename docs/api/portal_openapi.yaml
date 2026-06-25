@@ -4054,6 +4054,59 @@ paths:
             application/json:
               schema: { type: object, additionalProperties: true }
 
+  /api/portal/live:
+    get:
+      tags: [portal]
+      summary: Live-page boot composite (single fan-in for the live operator surface)
+      description: |
+        Boot composite for the `live` page: one request fans in the ~13
+        sub-endpoints the page previously fetched separately (`trading`,
+        `risk`, `ipc`, `data_freshness`, `portfolio_greeks`, `ibkr_status`,
+        `nav`, `dx_live`, `risk_gates`, `recommendations`, `halts_active`,
+        `units_failed`). Each section soft-fails to an `error` key without
+        taking the whole response down. The standalone endpoints remain for
+        the page's 30s poll + websocket/event refreshes.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/festina:
+    get:
+      tags: [portal]
+      summary: Festina-page boot composite
+      description: |
+        Boot composite for the `festina` page: sections `details` (latest
+        conviction-composite run, weights + Tue-cadence) and `shadow_pnl`
+        (matured composite-cohort cumulative P&L). Each section soft-fails
+        to an `error` key. Standalone endpoints remain for refreshes.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/chatops/overview:
+    get:
+      tags: [portal]
+      summary: ChatOps-page boot composite
+      description: |
+        Boot composite for the `chatops` page: raw max-limit streams
+        `pending`, `recent`, `voice`, `photo`, `scrapers`, `digests`
+        (body-omitted with a `has_body` flag) and `lessons`. All client-side
+        reductions stay on the page; each section soft-fails to an `error`
+        key. Standalone endpoints remain for the 30s poll + websocket
+        refreshes.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
   /api/portal/opportunities/refresh:
     post:
       tags: [portal]

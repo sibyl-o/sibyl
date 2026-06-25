@@ -400,12 +400,16 @@ code, pre {
 .stat-card .stat-delta { font-size: 11px; font-family: var(--font-mono); }
 .stat-card .stat-spark { height: 24px; margin-top: 4px; }
 
-/* Color helpers */
+/* Color helpers.
+ * `.muted` is declared FIRST so the semantic-state colors below win the cascade
+ * when an element carries both (e.g. the positions `pos-asof` strip seeds
+ * `class="muted"` then adds `neg`/`warn` on staleness). Equal specificity →
+ * source order decides; muted-last used to silently swallow the red/amber state. */
+.muted { color: var(--muted); }
 .pos { color: var(--green); }
 .neg { color: var(--red); }
 .warn { color: var(--amber); }
 .info { color: var(--blue); }
-.muted { color: var(--muted); }
 
 /* Status badges — chip when combined with .badge; color-only when bare.
  * Usage: <span class="badge bad">STALE</span>  → red chip

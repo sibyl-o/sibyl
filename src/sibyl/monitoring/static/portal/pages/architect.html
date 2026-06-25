@@ -1,6 +1,5 @@
 <div class="page-title">
   Synthesis · Cross-side lessons + auto-action history
-  <span class="muted" style="font-size:11px">repurposed 2026-04-29; the architect daemon never produced data</span>
 </div>
 
 <div class="grid cols-12">
@@ -58,7 +57,7 @@
     return `${Math.floor(h / 24)}d`;
   }
 
-  App.pages.architect = async function () {
+  App.pages.synthesis = async function () {
     bootSynthesis();
     bootByKind();
     bootBySource();
@@ -77,33 +76,63 @@
         </div>`;
         return;
       }
-      root.innerHTML = synth.map((s, i) => {
+      // Visual-audit fix (2026-05-03): patterns / recs come back as
+      // either bare strings OR rich objects ({name, description, ...})
+      // depending on which synthesizer fired. The previous code
+      // unconditionally ``String(p)``ed them, which renders as
+      // "[object Object]" for the rich-object form. Mirror the
+      // hypos render — pull a sensible string field, else stringify
+      // a short JSON snippet so the operator at least sees what's
+      // there instead of opaque garbage.
+      const _stringify = (v) => {
+        if (v == null) return "";
+        if (typeof v === "string") return v;
+        if (typeof v === "object") {
+          // Field priority: ``headline`` is the synthesizer's
+          // single-line summary (the right thing 90% of the time).
+          // ``detail`` is the longer prose, fine as a fallback.
+          // The rest cover assorted older shapes.
+          return v.headline || v.summary || v.title || v.name ||
+                 v.description || v.detail || v.pattern ||
+                 JSON.stringify(v).slice(0, 120);
+        }
+        return String(v);
+      };
+      // W4-1b (2026-06-21): the 20-row limit yields ~15 near-duplicate
+      // cards (the daily/weekly synth re-emits the same theme). Cluster
+      // by theme so the operator sees one card per distinct lesson.
+      // Theme key = the summary headline, falling back to patterns[0].
+      // Fold s.source INTO the key so the flywheel vs crypto split stays
+      // distinct (those are genuinely different lessons). The cluster
+      // representative is the most-recent row; same-theme rows collapse
+      // into one card with an occurrence count.
+      const _themeKey = (s) => {
+        const detail = s.detail || {};
+        const patterns = Array.isArray(detail.patterns) ? detail.patterns : [];
+        const headline = (s.summary || _stringify(patterns[0]) || "")
+          .trim().toLowerCase();
+        return `${s.source || "synthesis"}::${headline}`;
+      };
+      const clusters = new Map();
+      for (const s of synth) {
+        const key = _themeKey(s);
+        const existing = clusters.get(key);
+        if (!existing) {
+          clusters.set(key, { rep: s, count: 1 });
+        } else {
+          existing.count += 1;
+          // Keep the most-recent row as the representative.
+          if (new Date(s.created_at || 0) > new Date(existing.rep.created_at || 0)) {
+            existing.rep = s;
+          }
+        }
+      }
+      const clustered = Array.from(clusters.values());
+      root.innerHTML = clustered.map(({ rep: s, count }, i) => {
         const detail = s.detail || {};
         const patterns = Array.isArray(detail.patterns) ? detail.patterns : [];
         const hypos = Array.isArray(detail.hypotheses) ? detail.hypotheses : [];
         const recs = Array.isArray(detail.recommendations) ? detail.recommendations : [];
-        // Visual-audit fix (2026-05-03): patterns / recs come back as
-        // either bare strings OR rich objects ({name, description, ...})
-        // depending on which synthesizer fired. The previous code
-        // unconditionally ``String(p)``ed them, which renders as
-        // "[object Object]" for the rich-object form. Mirror the
-        // hypos render — pull a sensible string field, else stringify
-        // a short JSON snippet so the operator at least sees what's
-        // there instead of opaque garbage.
-        const _stringify = (v) => {
-          if (v == null) return "";
-          if (typeof v === "string") return v;
-          if (typeof v === "object") {
-            // Field priority: ``headline`` is the synthesizer's
-            // single-line summary (the right thing 90% of the time).
-            // ``detail`` is the longer prose, fine as a fallback.
-            // The rest cover assorted older shapes.
-            return v.headline || v.summary || v.title || v.name ||
-                   v.description || v.detail || v.pattern ||
-                   JSON.stringify(v).slice(0, 120);
-          }
-          return String(v);
-        };
         const patternsHtml = patterns.length === 0 ? "" : `
           <div style="margin-top:6px"><strong>Patterns:</strong></div>
           <ul style="margin:2px 0 4px 18px;font-size:11px">
@@ -123,7 +152,7 @@
           <details ${i === 0 ? "open" : ""} style="margin-bottom:6px;border:1px solid var(--border, #333);padding:4px 8px">
             <summary>
               <span class="badge">${App.escapeHtml(s.source || "synthesis")}</span>
-              <strong>${App.escapeHtml(s.summary || "(no summary)")}</strong>
+              <strong>${App.escapeHtml(s.summary || "(no summary)")}${count > 1 ? ` (×${count})` : ""}</strong>
               <span class="muted">· ${ageString(s.created_at)} ago</span>
             </summary>
             ${patternsHtml}${hyposHtml}${recsHtml}

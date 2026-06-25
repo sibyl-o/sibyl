@@ -190,23 +190,13 @@
   }
 
   App.pages.festina = async function () {
-    let data = null;
-    try {
-      data = await App.fetchJSON("/api/portal/festina/details");
-    } catch (err) {
-      document.getElementById("festina-strip").innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
-      return;
-    }
-    bootStrip(data);
-    bootShadowPnl();
+    // A2 single boot: one /api/portal/festina round-trip feeds the
+    // details + shadow_pnl renderers; per-section error or total failure
+    // falls back to the individual loaders. The OCaml-outputs,
+    // revalidations and ES-soak panels keep their own independent
+    // fetches (they are not part of the composite).
+    await bootComposite();
     bootDxOutputs();
-    bootVerdicts(data);
-    bootTrend(data);
-    bootConvictionDist(data);
-    bootHolds(data);
-    bootExits(data);
-    bootMovers(data);
-    bootSources(data);
     // Stream 7d — revalidation verdicts have their own endpoint so the
     // panel renders even if /api/portal/festina/details is degraded.
     // Failure to fetch surfaces as the "no data" state, not a hard
@@ -229,13 +219,77 @@
     }
   };
 
+  // ────────────── A2 composite boot ──────────────
+  // One fetch /api/portal/festina → dispatch to renderDetails +
+  // renderShadowPnl. A degraded section (its own `error` key) or a missing
+  // section falls back to the standalone loader so the panel still renders.
+  // A total fetch failure falls back to BOTH loaders (the prior behaviour).
+  async function bootComposite() {
+    let data = null;
+    try {
+      data = await App.fetchJSON("/api/portal/festina");
+    } catch (err) {
+      // Total failure — fall back to the individual loaders so each
+      // panel still tries its own endpoint (preserves prior behaviour).
+      await loadDetails();
+      await loadShadowPnl();
+      return;
+    }
+    // Details — dispatch the composite section, else fall back.
+    if (data && data.details && !data.details.error) {
+      renderDetails(data.details);
+    } else {
+      await loadDetails();
+    }
+    // Shadow P&L — the composite section carries its own `error` field on
+    // a backend failure, which renderShadowPnl surfaces. A missing section
+    // falls back to the standalone fetch.
+    if (data && data.shadow_pnl) {
+      renderShadowPnl(data.shadow_pnl);
+    } else {
+      await loadShadowPnl();
+    }
+  }
+
+  // Thin standalone loader for the details surface — fetches
+  // /api/portal/festina/details and dispatches to renderDetails. Used on
+  // the composite fallback path and available for any future refresh.
+  async function loadDetails() {
+    let data = null;
+    try {
+      data = await App.fetchJSON("/api/portal/festina/details");
+    } catch (err) {
+      App.renderError(document.getElementById("festina-strip"), String(err));
+      return;
+    }
+    renderDetails(data);
+  }
+
+  // Render every details-driven panel from one details payload. Matches the
+  // prior inline sequence exactly.
+  function renderDetails(data) {
+    bootStrip(data);
+    bootVerdicts(data);
+    bootTrend(data);
+    bootConvictionDist(data);
+    bootHolds(data);
+    bootExits(data);
+    bootMovers(data);
+    bootSources(data);
+  }
+
   // ────────────── Festina P&L (audit H6) ──────────────
   // /api/portal/festina/shadow-pnl → cumulative benchmark-relative excess over
   // matured composite-cohort trades + a green/red profitable badge. DOM-built
   // (textContent) so the innerHTML-escape lint never sees a string template.
-  async function bootShadowPnl() {
+  //
+  // Split into renderShadowPnl(data) + thin loadShadowPnl() (A2) so the
+  // /api/portal/festina composite can feed the same renderer without a
+  // second fetch. The composite path passes its `shadow_pnl` section
+  // straight to renderShadowPnl; loadShadowPnl is the standalone fetcher
+  // used on the per-section fallback (and any future refresh/poll).
+  async function loadShadowPnl() {
     const mount = document.getElementById("festina-shadow-pnl-mount");
-    const badge = document.getElementById("festina-pnl-badge");
     if (!mount) return;
     let data;
     try {
@@ -249,6 +303,13 @@
       mount.appendChild(d);
       return;
     }
+    renderShadowPnl(data);
+  }
+
+  function renderShadowPnl(data) {
+    const mount = document.getElementById("festina-shadow-pnl-mount");
+    const badge = document.getElementById("festina-pnl-badge");
+    if (!mount) return;
     // The endpoint returns HTTP 200 with an `error` field on a backend failure
     // (e.g. DB unreachable), so the try/catch above won't fire. Surface it
     // instead of rendering a benign "$0.00 / no matured trades" over a broken
@@ -400,7 +461,7 @@
         );
       }
     } catch (err) {
-      mount.innerHTML = `<div class="page-error">ocaml-outputs read failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+      App.renderError(mount, "ocaml-outputs read failed: " + (err.message || String(err)));
     }
   }
 
@@ -490,7 +551,7 @@
     const order = ["HOLD", "WATCH", "TRIM", "EXIT"];
     const total = Object.values(v).reduce((a, b) => a + b, 0);
     if (total === 0) {
-      root.innerHTML = `<div class="muted" style="font-size:11px">no verdicts in latest run</div>`;
+      App.renderEmpty(root, "no verdicts in latest run");
       return;
     }
     // Stacked horizontal bar — each verdict as a coloured segment.
@@ -722,20 +783,26 @@
     const root = document.getElementById("festina-holds-mount");
     const holds = data.top_holds || [];
     if (holds.length === 0) {
-      root.innerHTML = `<div class="muted" style="font-size:11px">no HOLD verdicts in latest run</div>`;
+      App.renderEmpty(root, "no HOLD verdicts in latest run");
       return;
+    }
+    // W4-5.4: the Accel column is structurally zero (producer-side gap).
+    // Omit it entirely when no row carries a non-zero acceleration so the
+    // table doesn't show a dead all-"—"/"+0.000" column.
+    const columns = [
+      { key: "ticker", label: "Ticker",
+        render: r => `<strong>${App.escapeHtml(r.ticker)}</strong>` },
+      { key: "composite", label: "Composite", num: true,
+        render: r => fmtComposite(r.composite) },
+    ];
+    if (holds.some(r => r.acceleration)) {
+      columns.push({ key: "acceleration", label: "Accel", num: true,
+        render: r => fmtComposite(r.acceleration) });
     }
     W.DenseTable.render(root, {
       rows: holds,
       pageSize: 10,
-      columns: [
-        { key: "ticker", label: "Ticker",
-          render: r => `<strong>${App.escapeHtml(r.ticker)}</strong>` },
-        { key: "composite", label: "Composite", num: true,
-          render: r => fmtComposite(r.composite) },
-        { key: "acceleration", label: "Accel", num: true,
-          render: r => fmtComposite(r.acceleration) },
-      ],
+      columns: columns,
     });
   }
 
@@ -743,20 +810,26 @@
     const root = document.getElementById("festina-exits-mount");
     const exits = data.top_exits || [];
     if (exits.length === 0) {
-      root.innerHTML = `<div class="muted" style="font-size:11px">no EXIT verdicts in latest run</div>`;
+      App.renderEmpty(root, "no EXIT verdicts in latest run");
       return;
+    }
+    // W4-5.4: the Accel column is structurally zero (producer-side gap).
+    // Omit it entirely when no row carries a non-zero acceleration so the
+    // table doesn't show a dead all-"—"/"+0.000" column.
+    const columns = [
+      { key: "ticker", label: "Ticker",
+        render: r => `<strong>${App.escapeHtml(r.ticker)}</strong>` },
+      { key: "composite", label: "Composite", num: true,
+        render: r => fmtComposite(r.composite) },
+    ];
+    if (exits.some(r => r.acceleration)) {
+      columns.push({ key: "acceleration", label: "Accel", num: true,
+        render: r => fmtComposite(r.acceleration) });
     }
     W.DenseTable.render(root, {
       rows: exits,
       pageSize: 10,
-      columns: [
-        { key: "ticker", label: "Ticker",
-          render: r => `<strong>${App.escapeHtml(r.ticker)}</strong>` },
-        { key: "composite", label: "Composite", num: true,
-          render: r => fmtComposite(r.composite) },
-        { key: "acceleration", label: "Accel", num: true,
-          render: r => fmtComposite(r.acceleration) },
-      ],
+      columns: columns,
     });
   }
 
@@ -809,6 +882,19 @@
     const root = document.getElementById("festina-sources-mount");
     const priors = data.configured_weights || [];
     const empirical = data.source_stats || [];
+    // Degraded-state hint: configured_weights is populated by the
+    // `sibyl festina weights` subprocess in the dashboard backend.  If it
+    // returned nothing (subprocess failure, missing __main__, etc.) surface
+    // a legible warning rather than silently rendering all "—" prior cells.
+    if (priors.length === 0 && empirical.length > 0) {
+      root.insertAdjacentHTML("afterbegin",
+        `<div class="alert alert-warn" style="font-size:11px;margin-bottom:6px">
+          ⚠ Prior weights unavailable — <code>sibyl festina weights</code> returned no data.
+          Prior weight column will show <strong>—</strong> for all sources.
+         </div>`);
+    } else if (priors.length === 0 && empirical.length === 0) {
+      // Full empty case handled below; skip duplicate banner.
+    }
     // Merge by source name. Configured priors are ALWAYS shown even
     // when empirical hasn't populated yet (empirical column = "—").
     const empBySource = Object.fromEntries(empirical.map(e => [e.source, e]));
@@ -840,7 +926,7 @@
       }
     }
     if (rows.length === 0) {
-      root.innerHTML = `<div class="muted" style="font-size:11px">no source weights or stats available</div>`;
+      App.renderEmpty(root, "no source weights or stats available");
       return;
     }
     W.DenseTable.render(root, {
@@ -879,7 +965,7 @@
     if (data && data.error) {
       // Show degraded-read state explicitly so a DB outage doesn't
       // masquerade as "everything healthy / no rows yet".
-      root.innerHTML = `<div class="page-error" style="font-size:11px">revalidations endpoint failed — ${App.escapeHtml(data.error)}</div>`;
+      App.renderError(root, "revalidations endpoint failed — " + data.error);
       return;
     }
     if (rows.length === 0) {
@@ -932,7 +1018,7 @@
     const mount = document.getElementById("festina-es-stress-soak-mount");
     if (!mount) return;
     if (data && data.error) {
-      mount.innerHTML = `<div class="page-error">${App.escapeHtml(data.error)}</div>`;
+      App.renderError(mount, String(data.error));
       return;
     }
     if (!data || !data.es_enabled) {
