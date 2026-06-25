@@ -174,7 +174,7 @@ jobs:
           cache-suffix: dev
       - name: Cache mypy
         id: mypy-cache
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache@2c8a9bd7457de244a408f35966fab2fb45fda9c8 # v6.0.0
         with:
           path: .mypy_cache
           # PERF-8 (audit 2026-05-29): dropped the `-${{ github.sha }}`
@@ -254,7 +254,7 @@ jobs:
           cache-suffix: dev-dashboard
       - name: Cache pytest (per-shard)
         id: pytest-cache
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache@2c8a9bd7457de244a408f35966fab2fb45fda9c8 # v6.0.0
         with:
           path: .pytest_cache
           key: pytest-${{ runner.os }}-${{ runner.name }}--${{ matrix.shard }}-${{ github.sha }}
@@ -321,7 +321,7 @@ jobs:
         with:
           extras: --extra dev --extra deep
       - name: Cache pytest (deep)
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache@2c8a9bd7457de244a408f35966fab2fb45fda9c8 # v6.0.0
         with:
           path: .pytest_cache
           key: pytest-${{ runner.os }}-${{ runner.name }}--deep-${{ github.sha }}

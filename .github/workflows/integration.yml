@@ -112,14 +112,14 @@ jobs:
       # side (runner CRAN apt).
       - name: Setup R (for NFL minimal seed — F8)
         id: setup-r-1
-        uses: r-lib/actions/setup-r@a51a8012b0aab7c32ef9d19bf54da93f3254335e # v2.11.4
+        uses: r-lib/actions/setup-r@d3c5be51b12e724e68f33216ca3c148b66d5f0b6 # v2.11.4
         continue-on-error: true
         with:
           r-version: 'release'
           use-public-rspm: true
       - name: Setup R (retry after transient apt failure)
         if: steps.setup-r-1.outcome == 'failure'
-        uses: r-lib/actions/setup-r@a51a8012b0aab7c32ef9d19bf54da93f3254335e # v2.11.4
+        uses: r-lib/actions/setup-r@d3c5be51b12e724e68f33216ca3c148b66d5f0b6 # v2.11.4
         with:
           r-version: 'release'
           use-public-rspm: true
