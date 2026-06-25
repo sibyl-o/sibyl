@@ -1762,10 +1762,25 @@ async def _execute_async(
                 FestinaRiskGateConfig,
             )
 
+            # cash_floor must gate on AVAILABLE buying power (settled cash that
+            # can fund a buy), NOT total equity — a fully-invested live account
+            # has high equity but ~$0 free cash, so total equity would pass an
+            # unfundable buy (ADR-020 follow-up). The Item ② drawdown NAV above
+            # legitimately keeps using total equity (live_nav_cents) — a
+            # deliberately different quantity. Fail CLOSED on the live path: a
+            # wrong/missing buying-power value risks an unfundable order.
             buying_power_cents: int
-            if live_nav_cents is not None:
-                buying_power_cents = live_nav_cents
+            if not paper:
+                try:
+                    buying_power_cents = int(await client.get_buying_power_cents())
+                except Exception as exc:  # noqa: BLE001 — CLI boundary; fail CLOSED
+                    console.print(
+                        f"[red]Could not fetch available buying power for cash floor:[/] {exc}"
+                    )
+                    raise typer.Exit(code=1) from exc
             else:
+                # Paper (Alpaca) has no cash-only buying-power method; total
+                # balance is the available-funds proxy for the paper book.
                 try:
                     buying_power_cents = int(await client.get_balance_cents())
                 except Exception as exc:  # noqa: BLE001 — CLI boundary

@@ -1557,6 +1557,7 @@ class TestExecuteCommand:
 
         fake_client.place_order = AsyncMock(side_effect=_fake_place)
         fake_client.get_balance_cents = AsyncMock(return_value=1_000_000_000)  # == HWM
+        fake_client.get_buying_power_cents = AsyncMock(return_value=1_000_000_000)  # ample cash
         fake_client.get_fills = AsyncMock(return_value=[])
         fake_client.close = AsyncMock()
 
@@ -1587,6 +1588,80 @@ class TestExecuteCommand:
 
         assert result.exit_code == 0, result.output
         fake_client.place_order.assert_called()
+
+    def test_live_cash_floor_uses_available_buying_power_not_total_equity(
+        self, tmp_path, monkeypatch
+    ):
+        # ADR-020 follow-up: a fully-invested live account (high TOTAL equity but
+        # ~$0 available cash) must BLOCK a buy at the cash floor — the gate now
+        # reads get_buying_power_cents (cash-only BP), not get_balance_cents.
+        from unittest.mock import AsyncMock
+
+        from sibyl.markets.base import MarketData
+
+        monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path))
+        # HWM == total-equity NAV → 0% drawdown, so the Item ② halt does NOT
+        # fire first and execution reaches the cash floor.
+        (tmp_path / "festina_live_hwm.json").write_text(
+            '{"hwm_cents": 1000000000, "nav_cents": 1000000000}'
+        )
+
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = {
+            "run_id": 7,
+            "run_at": NOW,
+            "scores": self._scores_payload(AAPL=0.8),
+            "operator_override": {},
+        }
+
+        fake_client = MagicMock()
+        fake_client.get_positions = AsyncMock(return_value=[])
+        fake_client.get_batch_quotes = AsyncMock(
+            return_value={
+                "AAPL": MarketData(
+                    contract_id="AAPL",
+                    last_price_cents=20000,
+                    yes_bid_cents=19990,
+                    yes_ask_cents=20010,
+                    volume_24h=0,
+                    open_interest=0,
+                ),
+            }
+        )
+        fake_client.place_order = AsyncMock()
+        fake_client.get_balance_cents = AsyncMock(return_value=1_000_000_000)  # $10M total equity
+        fake_client.get_buying_power_cents = AsyncMock(return_value=0)  # fully invested, $0 cash
+        fake_client.close = AsyncMock()
+
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch(
+                "sibyl.cli.festina_cli._make_broker_client",
+                return_value=(fake_client, "public-live"),
+            ),
+        ):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "execute",
+                    "--live",
+                    "--i-mean-it",
+                    "--capital",
+                    "500",
+                    "--additive",
+                    "--override-soak-gate",
+                    "--max-position",
+                    "1.0",
+                    "--ledger",
+                    str(tmp_path / "ledger.jsonl"),
+                ],
+                input="y\n",
+            )
+
+        assert result.exit_code == 1, result.output
+        assert "cash_floor" in " ".join(result.output.split())
+        fake_client.place_order.assert_not_called()
 
     def test_paper_run_does_not_write_live_hwm(self, tmp_path, monkeypatch):
         # On the paper path the live-equity HWM file must never be created —
@@ -2011,6 +2086,7 @@ class TestBrokerSafetyGates:
             }
         )
         fake_client.get_balance_cents = AsyncMock(return_value=10_000_000_00)
+        fake_client.get_buying_power_cents = AsyncMock(return_value=10_000_000_00)
         fake_client.close = AsyncMock()
 
         with (

@@ -250,8 +250,13 @@ jobs:
       - uses: ./.github/actions/clean-runner-tmp
       - uses: ./.github/actions/setup-sibyl-venv
         with:
-          extras: --extra dev --extra dashboard
-          cache-suffix: dev-dashboard
+          # --extra public installs publicdotcom-py so the Public exchange tests
+          # (tests/unit/exchanges/public/*) run as a MERGE GATE instead of
+          # silently importorskip-ing. Previously NO pytest shard installed it,
+          # so the money-path get_buying_power_cents field-name test never ran
+          # (ADR-020 follow-up review). 87 public tests, verified green on gmk.
+          extras: --extra dev --extra dashboard --extra public
+          cache-suffix: dev-dashboard-public
       - name: Cache pytest (per-shard)
         id: pytest-cache
         uses: actions/cache@2c8a9bd7457de244a408f35966fab2fb45fda9c8 # v6.0.0

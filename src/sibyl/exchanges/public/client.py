@@ -271,7 +271,9 @@ class PublicClient(MarketClient):
         """Get total account equity in cents.
 
         Sums all asset types (stock, cash, options, crypto, bonds) from the
-        portfolio equity breakdown.
+        portfolio equity breakdown. This is TOTAL equity — for the funds that can
+        actually fund a *new buy*, use :meth:`get_buying_power_cents` instead (a
+        fully-invested account has high equity but ~$0 free cash).
         """
         sdk = await self._client()
         portfolio = await self._call_sdk(sdk.get_portfolio())
@@ -280,6 +282,31 @@ class PublicClient(MarketClient):
             Decimal(0),
         )
         return _dollars_to_cents(total)
+
+    async def get_buying_power_cents(self) -> int:
+        """Available CASH-only buying power in cents (settled funds that fund a buy).
+
+        NOT total account equity (that is :meth:`get_balance_cents`). Reads
+        ``portfolio.buying_power.cash_only_buying_power`` — the conservative floor
+        for a cash equity sleeve. Margin buying power is deliberately NOT used:
+        festina is a cash sleeve, and margin BP would let a leveraged buy pass a
+        cash-floor check. Fails CLOSED — a missing field falls back to the CASH
+        equity entry, then to 0 (blocks a buy) rather than over-funding it.
+
+        SDK field names verified against publicdotcom-py on gmk:
+        ``Portfolio.buying_power.cash_only_buying_power`` (Decimal).
+        """
+        sdk = await self._client()
+        portfolio = await self._call_sdk(sdk.get_portfolio())
+        bp = getattr(portfolio, "buying_power", None)
+        cash_bp = getattr(bp, "cash_only_buying_power", None) if bp is not None else None
+        if cash_bp is not None:
+            return _dollars_to_cents(cash_bp)
+        # Fallback: the settled CASH entry in the equity breakdown.
+        for eq in portfolio.equity or []:
+            if str(getattr(eq, "type", "")).upper().endswith("CASH"):
+                return _dollars_to_cents(eq.value)
+        return 0
 
     async def get_orderbook(self, contract_id: str) -> OrderBook:
         """Get a single-level order book from the NBBO quote."""

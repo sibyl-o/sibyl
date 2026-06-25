@@ -59,15 +59,24 @@ logger = logging.getLogger(__name__)
 class AccountState:
     """Snapshot of broker-side state needed for risk checks.
 
-    Caller queries this once and passes the same snapshot through every
-    gate check so the layers see a consistent view (no race against a
-    parallel deposit/withdrawal).
+    Built once per gate run and passed through every layer. ``buying_power_cents``
+    (cash floor) and the Item ② drawdown NAV come from two separate broker calls
+    (available cash-only BP vs total equity — different quantities), so they are
+    not a single atomic snapshot; this is benign because a deposit/withdrawal
+    landing between them can only loosen the cash floor, while the drawdown gate
+    has already decided on the total-equity NAV it fetched.
 
     Money fields: cents only (project convention from CLAUDE.md). The
     prior `buying_power_dollars: float` shadow + auto-mirror was removed
     in the 2026-04-19 audit cleanup once all callers migrated.
     """
 
+    # AVAILABLE buying power (settled cash that can fund a new buy), NOT total
+    # account equity — the Layer-3 cash_floor gates BUYS only (sells are
+    # reduce-only and free up cash), so a fully-invested account can still
+    # de-risk. On the live path festina_cli sources this from
+    # PublicClient.get_buying_power_cents (cash-only BP), keeping total equity
+    # for the separate Item ② drawdown NAV.
     buying_power_cents: int = 0
     current_drawdown_pct: float = 0.0  # 0.0 = at peak; if no monitor, pass 0.0
 
