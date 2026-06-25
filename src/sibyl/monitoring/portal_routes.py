@@ -5,7 +5,7 @@ Bloomberg-terminal-density ops portal that fronts the Grafana embeds and
 every existing ``/api/*`` reader. This module owns:
 
 * ``GET /pages/<name>`` — server-rendered HTML fragments per page
-  (live, strategies, risk, models, markets, audit, chatops, architect,
+  (live, strategies, risk, models, markets, audit, chatops, synthesis,
   settings). Each is a self-contained chunk loaded by the shell either
   on initial render or via HTMX-style fetch.
 * ``GET /api/audit-trail`` — filtered tail of the append-only audit
@@ -92,7 +92,7 @@ PAGES = {
     "markets": "markets.html",
     "audit": "audit.html",
     "chatops": "chatops.html",
-    "synthesis": "architect.html",
+    "synthesis": "synthesis.html",
     "festina": "festina.html",
     "sports": "sports.html",
     "alpha-health": "alpha-health.html",

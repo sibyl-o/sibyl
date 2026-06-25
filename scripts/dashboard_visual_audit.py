@@ -109,7 +109,7 @@ def _discover_pages() -> list[str]:
             "audit",
             "chatops",
             "alpha-health",
-            "architect",
+            "synthesis",
             "cicd",
             "settings",
         ]
