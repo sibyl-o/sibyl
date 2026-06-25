@@ -44,6 +44,16 @@ Idempotent: a service that's already represented by a queued / claimed
 ``OPS_TICKET`` (matched by unit name) does NOT get a duplicate. New
 failure → new ticket; same failure → existing ticket stays open.
 
+That open-ticket dedup spans *open* tickets only, which left one noise leak: a
+``Type=oneshot`` holds ``failed`` until its next scheduled run, so once a worker
+*closes* the stale-stuck-state ticket the next scan re-fires a fresh one for the
+same physical failure (the OPS #1743…#1954 chain on ``sibyl-train.service``, the
+weekly NFL retrain). For the chronically-re-ticketing oneshots in
+``_KNOWN_RECURRING_ONESHOTS`` we therefore also dedup against *resolved* tickets,
+keyed on the unit's last-run wall-clock timestamp (``last_failure_at``): an
+identical stuck-state is suppressed, while a genuinely-new run carries a new
+timestamp and still surfaces (``resolved_recurring_instances``).
+
 Input is the local ``systemctl`` / ``journalctl`` binaries (already
 how the dashboard reads process health) — no extra deps. Designed to
 run from a daily timer; safe to run more often.
@@ -58,7 +68,7 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Any
 
-from sibyl.research.queue import ResearchQueue, Ticket
+from sibyl.research.queue import TERMINAL_STATUSES, ResearchQueue, Ticket
 
 logger = logging.getLogger(__name__)
 
@@ -144,14 +154,22 @@ _RESULT_HINTS: dict[str, str] = {
 # ``systemctl reset-failed``), and its journal ages out within days — so a unit
 # whose known root cause was *just* code-fixed keeps self-ticketing in the gap
 # before the next run clears the stuck state, with an empty journal that makes
-# every re-ticket look like a fresh exit-code failure. The dedup spans open
-# tickets only, so once the prior ticket closes a new scan re-fires. Append the
-# unit's recurrence context to its aged-out exit-code hint so each re-ticket
-# arrives pre-triaged (stale-stuck-state vs genuinely-new) instead of re-paying
-# the whole investigation. ``sibyl-train.service`` (weekly NFL retrain) has done
-# this across OPS #1743 / #1762 / #1791 / #1891 / #1915 — every recurrence
-# ``Result=exit-code``, never a timeout. Keep the note to the failure classes
-# this unit actually hits (all exit-1) so it's only appended in that branch.
+# every re-ticket look like a fresh exit-code failure. The open-ticket dedup
+# (by unit name) spans open tickets only, so once the prior ticket closes a new
+# scan re-fires. Two defenses, both keyed off this set:
+#   1. ``resolved_recurring_instances`` suppresses the re-fire outright when the
+#      unit's last-run timestamp (``last_failure_at``) matches an already-resolved
+#      ticket — i.e. the identical stuck-state, not a new run. This is the durable
+#      fix for the noise; a genuinely-new run carries a new timestamp and still
+#      fires.
+#   2. As a fallback (and for the first ticket of each instance, which is *not*
+#      suppressed), append the unit's recurrence context to its aged-out
+#      exit-code hint so that one ticket arrives pre-triaged (stale-stuck-state
+#      vs genuinely-new) instead of re-paying the whole investigation.
+# ``sibyl-train.service`` (weekly NFL retrain) has done this across OPS #1743 /
+# #1762 / #1791 / #1891 / #1915 / #1954 — every recurrence ``Result=exit-code``,
+# never a timeout. Keep the note to the failure classes this unit actually hits
+# (all exit-1) so it's only appended in that branch.
 _KNOWN_RECURRING_ONESHOTS: dict[str, str] = {
     "sibyl-train.service": (
         "NOTE: this is the weekly NFL retrain (Type=oneshot) — it holds `failed` "
@@ -255,6 +273,14 @@ class ServiceFailure:
     # didn't report the property.
     result: str = ""
     exec_main_status: str = ""
+    # Wall-clock time the last run finished (systemd ``ExecMainExitTimestamp``,
+    # falling back to ``InactiveEnterTimestamp``). It identifies *which* run
+    # produced this failed-state: a oneshot stuck in ``failed`` reports the same
+    # value across scans, while a fresh run carries a new one. Recorded in the
+    # ticket payload so a stale stuck-state re-ticket can be deduped against the
+    # already-resolved ticket for the same instance (OPS #1954, see
+    # ``resolved_recurring_instances``). "" when systemctl didn't report it.
+    last_failure_at: str = ""
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -266,6 +292,7 @@ class ServiceFailure:
             "load_state": self.load_state,
             "result": self.result,
             "exec_main_status": self.exec_main_status,
+            "last_failure_at": self.last_failure_at,
             "journal_tail": self.journal_tail,
             "cause_hint": self.cause_hint,
         }
@@ -323,7 +350,7 @@ def _systemctl_show(unit: str) -> dict[str, str]:
                 "systemctl",
                 "show",
                 unit,
-                "--property=ActiveState,SubState,Type,Result,ExecMainStatus,InactiveExitTimestampMonotonic,UnitFileState,LoadState",
+                "--property=ActiveState,SubState,Type,Result,ExecMainStatus,InactiveExitTimestampMonotonic,ExecMainExitTimestamp,InactiveEnterTimestamp,UnitFileState,LoadState",
                 "--no-pager",
             ],
             capture_output=True,
@@ -369,6 +396,23 @@ def _journalctl_tail(unit: str, *, n: int = DEFAULT_JOURNAL_TAIL) -> list[str]:
 
 
 # ─── Pure logic (testable without systemd) ──────────────────────────────
+
+
+def last_failure_at(props: dict[str, str]) -> str:
+    """Wall-clock time the unit's last run finished, or "" if unknown.
+
+    Prefers ``ExecMainExitTimestamp`` (when the ExecStart process exited — the
+    precise failure moment for a oneshot), falling back to
+    ``InactiveEnterTimestamp`` (when the unit went inactive/failed). systemd
+    renders an unset timestamp as ``n/a``; treat that as missing. The value is a
+    stable per-run wall-clock string (reboot-safe, unlike the monotonic clock),
+    so it equality-keys "the same physical failed-state" across digest scans.
+    """
+    for key in ("ExecMainExitTimestamp", "InactiveEnterTimestamp"):
+        val = (props.get(key) or "").strip()
+        if val and val.lower() != "n/a":
+            return val
+    return ""
 
 
 def extract_cause_hint(journal_lines: list[str]) -> str:
@@ -717,6 +761,7 @@ def gather_failures(
                 load_state=props.get("LoadState", ""),
                 result=props.get("Result", ""),
                 exec_main_status=props.get("ExecMainStatus", ""),
+                last_failure_at=last_failure_at(props),
             )
         )
     return failures
@@ -739,6 +784,47 @@ def open_units_in_queue(queue: ResearchQueue) -> set[str]:
     return open_units
 
 
+def resolved_recurring_instances(queue: ResearchQueue) -> set[tuple[str, str]]:
+    """``(unit, last_failure_at)`` pairs already ticketed-and-resolved for the
+    chronically-re-ticketing oneshots in ``_KNOWN_RECURRING_ONESHOTS``.
+
+    Why this exists: a ``Type=oneshot`` holds ``failed`` until its next scheduled
+    run (or a manual ``reset-failed``). The open-ticket dedup (by unit name)
+    stops re-firing only *while* a ticket is open — once a worker closes the
+    stale-stuck-state ticket, the next scan re-opens a fresh one for the **same**
+    physical failure, because the unit is still ``failed`` and won't clear until
+    its next run. That re-fire chain is the recurring noise behind OPS #1743 /
+    #1762 / #1791 / #1891 / #1915 / #1954 (``sibyl-train.service``, the weekly
+    NFL retrain), every one a stale stuck-state whose root cause was already
+    code-fixed before the re-ticket.
+
+    Keying the resolved instance on the unit's last-run wall-clock timestamp
+    (``last_failure_at``) makes the suppression precise and safe: a re-ticket of
+    the *identical* stuck-state matches and is dropped, while a genuinely-new run
+    carries a new timestamp, matches nothing here, and still surfaces. Scoped to
+    ``_KNOWN_RECURRING_ONESHOTS`` so the general daemon path (where a re-failure
+    after a close is a real new problem) is untouched. Tickets predating this
+    field simply omit ``last_failure_at`` and fail open — they fire once more,
+    after which the new ticket carries the field and subsequent re-fires dedup.
+    """
+    if not _KNOWN_RECURRING_ONESHOTS:
+        return set()
+    instances: set[tuple[str, str]] = set()
+    for status in TERMINAL_STATUSES:
+        for t in queue.list_tickets(status=status, kind="OPS_TICKET", limit=200):
+            payload = t.payload or {}
+            unit = payload.get("unit")
+            ts = payload.get("last_failure_at")
+            if (
+                isinstance(unit, str)
+                and unit in _KNOWN_RECURRING_ONESHOTS
+                and isinstance(ts, str)
+                and ts
+            ):
+                instances.add((unit, ts))
+    return instances
+
+
 def enqueue_for_failures(
     failures: list[ServiceFailure],
     *,
@@ -749,14 +835,19 @@ def enqueue_for_failures(
     """For each failure not already represented in the queue, enqueue one ticket.
 
     Returns a summary ``{enqueued: int, skipped_existing: int,
-    failures: int, ticket_ids: [int, ...], skipped: [unit, ...]}``.
-    ``priority=6`` is one notch above the default 5 so OPS_TICKETs sort
-    above ad-hoc research; bump higher for emergencies.
+    skipped_stale_recurrence: int, failures: int, ticket_ids: [int, ...],
+    skipped: [unit, ...]}``. ``skipped_existing`` counts failures dropped because
+    an *open* ticket already covers the unit; ``skipped_stale_recurrence`` counts
+    known-recurring oneshots dropped because a *resolved* ticket already covers
+    the same stuck-state instance (see ``resolved_recurring_instances``). Both
+    populate ``skipped``. ``priority=6`` is one notch above the default 5 so
+    OPS_TICKETs sort above ad-hoc research; bump higher for emergencies.
     """
     queue = queue or ResearchQueue()
     summary: dict[str, Any] = {
         "enqueued": 0,
         "skipped_existing": 0,
+        "skipped_stale_recurrence": 0,
         "failures": len(failures),
         "ticket_ids": [],
         "skipped": [],
@@ -765,9 +856,22 @@ def enqueue_for_failures(
     if not failures:
         return summary
     open_units = set() if dry_run else open_units_in_queue(queue)
+    resolved_instances = set() if dry_run else resolved_recurring_instances(queue)
     for f in failures:
         if f.unit in open_units:
             summary["skipped_existing"] += 1
+            summary["skipped"].append(f.unit)
+            continue
+        if (
+            f.unit in _KNOWN_RECURRING_ONESHOTS
+            and f.last_failure_at
+            and (f.unit, f.last_failure_at) in resolved_instances
+        ):
+            # Same physical stuck failed-state we already ticketed and a worker
+            # resolved; the oneshot has not re-run (identical last_failure_at),
+            # so this is stale recurrence, not a new failure. Suppressing it is
+            # what stops the OPS #1743…#1954 re-fire chain (sibyl-train.service).
+            summary["skipped_stale_recurrence"] += 1
             summary["skipped"].append(f.unit)
             continue
         if dry_run:
@@ -804,7 +908,9 @@ __all__ = [
     "extract_cause_hint",
     "gather_failures",
     "is_failure",
+    "last_failure_at",
     "open_units_in_queue",
+    "resolved_recurring_instances",
     "run_digest",
     "synthesize_cause_hint",
 ]

@@ -396,6 +396,9 @@ def service_failure_digest_impl(
             console.print(f"    [red]✗[/] {u}")
     console.print(f"  Tickets enqueued: {summary['enqueued']}")
     console.print(f"  Skipped (existing open ticket): {summary['skipped_existing']}")
+    stale = summary.get("skipped_stale_recurrence", 0)
+    if stale:
+        console.print(f"  Skipped (stale recurrence, already resolved): {stale}")
     if summary["ticket_ids"]:
         console.print(f"  ticket_ids: {summary['ticket_ids']}")
 
