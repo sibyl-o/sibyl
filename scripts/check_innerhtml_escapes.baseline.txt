@@ -4,7 +4,7 @@
 # Each entry: ``<repo-relative-path>::<expression-text>``.
 # Regenerate after fixes: scripts/check_innerhtml_escapes.py --write-baseline
 src/sibyl/monitoring/static/portal/js/portal.js::res.status
-src/sibyl/monitoring/static/portal/pages/architect.html::ageString(latest.created_at)
+src/sibyl/monitoring/static/portal/pages/synthesis.html::ageString(latest.created_at)
 src/sibyl/monitoring/static/portal/pages/cicd.html::headerLines
 src/sibyl/monitoring/static/portal/pages/cicd.html::logTail
 src/sibyl/monitoring/static/portal/pages/festina.html::segments

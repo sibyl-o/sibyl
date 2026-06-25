@@ -1691,14 +1691,14 @@ paths:
         Server-rendered HTML fragment for a single page. Loaded by the
         shell as innerHTML on nav. Valid names live in PAGES dict:
         live, strategies, risk, models, markets, audit, chatops,
-        architect, festina, alpha-health, settings.
+        synthesis, festina, alpha-health, settings.
       parameters:
         - in: path
           name: name
           required: true
           schema:
             type: string
-            enum: [live, strategies, risk, models, markets, audit, chatops, architect, festina, alpha-health, settings]
+            enum: [live, strategies, risk, models, markets, audit, chatops, synthesis, festina, alpha-health, settings]
       responses:
         '200':
           description: Page fragment HTML
