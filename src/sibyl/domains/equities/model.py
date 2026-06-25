@@ -819,6 +819,66 @@ class EquitiesPredictionModel(PredictionModel):
             except Exception:
                 logger.debug("gkx feature computation failed for %s", ticker, exc_info=True)
 
+        # Earnings-event features — shared producer, identical to training.
+        # The 4 event features (days_since_earnings, earnings_drift_5d/20d,
+        # surprise_vs_history) are computed at train + tournament-score via
+        # equity_feature_assembly.build_feature_row, but the live predict path
+        # left them NaN (the extractor reads them from the fundamentals dict,
+        # which never carries them live — the gkx-class present-at-train /
+        # NaN-at-serve skew). Reuse the SAME EarningsFetcher.compute_earnings_
+        # event_signals so train==score is guaranteed by shared code, not
+        # hand-matched math. PIT-filter BOTH earnings and prices to <= as_of
+        # (plugin.get_prediction_context loads UNFILTERED history). v7 itself
+        # does not use these (frozen, not in feature_names) — this closes the
+        # asymmetry so a *promoted* earnings challenger serves them non-NaN.
+        earnings_ctx = context.get("earnings")
+        if (
+            earnings_ctx is not None
+            and len(earnings_ctx)
+            and prices_ctx is not None
+            and len(prices_ctx)
+        ):
+            try:
+                from sibyl.domains.equities.data.earnings_fetcher import (
+                    EarningsFetcher,
+                    naive_dates,
+                    naive_ts,
+                )
+
+                # EquityDataStore loads dates as tz-AWARE UTC but the live as_of
+                # (datetime.now(UTC)) and these frames must share a tz flavor or
+                # the comparison raises → silent NaN. Strip BOTH sides to naive
+                # (UTC wall, ordering-preserving → train-identical values), then
+                # PIT-filter earnings AND prices to <= as_of (the FMP earnings
+                # parquet carries the next *scheduled* earnings date; without the
+                # filter last_earn lands in the future → NaN drift / leak).
+                # Fail CLOSED: any error skips the block (leaves the 4 NaN) rather
+                # than computing on an unfiltered, future-leaking frame.
+                as_of_raw = context.get("as_of")
+                as_of_e = naive_ts(as_of_raw) if as_of_raw is not None else None
+                earn_pit = (
+                    naive_dates(earnings_ctx)
+                    if "date" in getattr(earnings_ctx, "columns", [])
+                    else earnings_ctx
+                )
+                prices_pit_e = (
+                    naive_dates(prices_ctx)
+                    if "date" in getattr(prices_ctx, "columns", [])
+                    else prices_ctx
+                )
+                if as_of_e is not None and "date" in getattr(earn_pit, "columns", []):
+                    earn_pit = earn_pit[earn_pit["date"] <= as_of_e]
+                if as_of_e is not None and "date" in getattr(prices_pit_e, "columns", []):
+                    prices_pit_e = prices_pit_e[prices_pit_e["date"] <= as_of_e]
+                if len(earn_pit):
+                    result.update(
+                        EarningsFetcher.compute_earnings_event_signals(
+                            earn_pit.to_dict("records"), prices_pit_e, as_of=as_of_e
+                        )
+                    )
+            except Exception:
+                logger.debug("earnings-event computation failed for %s", ticker, exc_info=True)
+
         # Sector-relative features: computed from sector medians if provided.
         # At inference time, the scanner/pipeline passes sector_medians dict
         # with keys matching SECTOR_RELATIVE_BASES → median values.
