@@ -7,6 +7,14 @@ import pytest
 
 from sibyl.learning.rfe_stability import RFEStabilityResult, RFEStabilitySelector
 
+# RFE fits XGBoost + sklearn estimators repeatedly. Under pytest-xdist `-n 4` on a
+# contended box, concurrent trains starve cores / oversubscribe native thread pools
+# and crash an xdist worker (execnet IOError) — a spurious red that surfaces as a
+# different test each run. Same fix as tests/unit/risk/test_drawdown_predictor.py:
+# `serial` runs these on a single worker (`-n 0`, split out of the `-n 4` pass by
+# CI nightly.yml + pre-push pytest_changed.sh); `slow` grants timeout(180) headroom.
+pytestmark = [pytest.mark.slow, pytest.mark.serial]
+
 # Light XGBoost params for fast tests
 _FAST_KWARGS = dict(n_estimators=10, max_depth=3)
 

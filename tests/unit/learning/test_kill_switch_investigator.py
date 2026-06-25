@@ -13,7 +13,7 @@ import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -506,6 +506,32 @@ class TestBenignNoFixGapSuppression:
         )
         assert result.status == "investigation_only"
         sub._enqueue_gap_ticket.assert_called_once()
+        assert sub.benign_no_fix_count == 0
+
+    def test_mlb_daily_loss_no_diff_suppressed_by_curated_playbook(self, tmp_repo, artifact_dir):
+        # OPS #2007: an mlb daily_loss trip the LLM can't auto-fix must NOT mint a
+        # kill_switch_no_playbook gap ticket — the curated baseline makes
+        # `playbooks` non-empty, hitting KSI's suppression branch. PG is forced
+        # dry so the *real* curated fallback (not a mock) is the path exercised.
+        sub, _, _ = _make_subscriber(
+            repo=tmp_repo,
+            artifact_dir=artifact_dir,
+            llm_response="Root cause: correct halt of a losing book; no code fix.\n",
+        )
+        sub._enqueue_gap_ticket = MagicMock()
+        with patch(
+            "sibyl.learning.playbook_store.PlaybookStore", side_effect=RuntimeError("no pg")
+        ):
+            result = sub.handle(
+                trip_id=1122,
+                payload=_trip_payload(reason="daily_loss", domain="mlb"),
+                domain="mlb",
+            )
+        assert result.status == "investigation_only"
+        assert result.note == "no_diff_block"
+        # Curated baseline found → gap ticket suppressed, and it is NOT counted as
+        # a benign-reason skip (daily_loss ∉ BENIGN_NO_FIX_REASONS).
+        sub._enqueue_gap_ticket.assert_not_called()
         assert sub.benign_no_fix_count == 0
 
     def test_benign_reason_with_clean_diff_still_opens_pr(self, tmp_repo, artifact_dir):
