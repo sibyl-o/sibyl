@@ -46,7 +46,13 @@ logger = logging.getLogger(__name__)
 DEFAULT_TRIP_THRESHOLDS = {
     "put_write": 0.12,  # 12% — consistent with PutWriteConfig.max_drawdown_pct
     "funding_harvest": 0.05,  # 5%  — funding arb should be low-DD by construction
-    "festina": 0.15,  # 15% — equity sleeve higher tolerance
+    # festina auto-latch is intentionally ABOVE the execute-time Item ② halt
+    # (festina_cli --halt-drawdown default 0.15): the OVERRIDABLE execute halt
+    # fires at 15% (operator can still place a de-risking order with
+    # --override-drawdown-halt) BEFORE this UNBYPASSABLE 20% file-halt latches.
+    # INVARIANT: keep this strictly > the execute-time halt_drawdown default, or
+    # an operator can't de-risk between the two. ADR-020 follow-up.
+    "festina": 0.20,  # 20% — hard auto-latch backstop (NAV vs HWM, not per-trade)
 }
 
 DEFAULT_WINDOW_DAYS = 30
@@ -262,6 +268,54 @@ def compute_window_dd(
     return worst_dd, len(filled)
 
 
+def _festina_live_dd() -> tuple[float, int] | None:
+    """Live festina drawdown for the auto-trip, or ``None`` to SKIP this tick.
+
+    festina is a NAV-vs-HWM equity-curve rebalancer, not a per-trade-PnL strategy,
+    so :func:`compute_window_dd` (which reads RecommendationQueue *filled* recs)
+    does not apply — festina writes no such recs, which is why its auto-trip was
+    dead. Instead fetch the live broker's total account equity and fold it through
+    the ADR-020 Item ② high-water-mark (the SAME persisted peak the execute-time
+    hard gate uses), advancing the HWM between weekly executes so this 15-min
+    backstop catches intra-week dips the weekly execute would miss.
+
+    Returns ``(drawdown_pct, 1)`` — one live NAV sample is one observation (so the
+    ``n > 0`` trip guard in :func:`check_all` is satisfied). Returns ``None``
+    (skip, no trip) on ANY failure: this is a BACKSTOP layered on top of the
+    in-process Item ② hard gate, so a missing Public credential / network error /
+    corrupt HWM must never crash the shared check that also serves put_write and
+    funding_harvest. ``update_live_drawdown`` itself fails soft on a non-positive
+    NAV (returns ``(0.0, prior)`` without persisting), so a transient zero read
+    can neither reset the HWM nor fabricate a 100% drawdown.
+
+    LIMITATION: ``get_balance_cents`` is WHOLE-ACCOUNT equity, not festina-isolated.
+    While festina owns the live equity book (ADR-020 ``--additive`` posture) this
+    approximates the sleeve's drawdown, but a non-festina position — or a deposit/
+    withdrawal — in the same account would move the NAV. This matches the
+    (already-shipped) Item ② posture; festina-isolated NAV is the proper next step.
+    """
+    try:
+        import asyncio
+
+        from sibyl.exchanges.public.auth import PublicAuth
+        from sibyl.exchanges.public.client import PublicClient
+        from sibyl.trading.festina.live_hwm import update_live_drawdown
+
+        async def _fetch_nav() -> int:
+            client = PublicClient(auth=PublicAuth.from_env())
+            try:
+                return int(await client.get_balance_cents())
+            finally:
+                await client.close()
+
+        nav = asyncio.run(_fetch_nav())
+        dd, _hwm = update_live_drawdown(nav, persist=True)
+        return dd, 1
+    except Exception as exc:  # noqa: BLE001 — backstop must never crash check_all
+        logger.warning("festina live-drawdown auto-trip skipped: %s", exc)
+        return None
+
+
 def check_all(
     *,
     queue: RecommendationQueue | None = None,
@@ -273,12 +327,32 @@ def check_all(
     thr = thresholds or DEFAULT_TRIP_THRESHOLDS
     out: list[KillSwitchStatus] = []
     for strategy, threshold in thr.items():
-        dd, n = compute_window_dd(
-            strategy,
-            queue=queue,
-            window_days=window_days,
-            bankroll_usd=bankroll_usd,
-        )
+        # festina is NAV-vs-HWM (Item ②), not a per-trade-PnL strategy, so it
+        # gets a live-equity drawdown source instead of compute_window_dd. A
+        # None result (no creds / network / corrupt HWM) SKIPS festina this tick
+        # — never trips, never crashes the shared check.
+        if strategy == "festina":
+            festina_dd = _festina_live_dd()
+            if festina_dd is None:
+                out.append(
+                    KillSwitchStatus(
+                        strategy=strategy,
+                        halted=is_halted(strategy),
+                        tripped_dd_pct=0.0,
+                        threshold_pct=threshold,
+                        n_trades_in_window=0,
+                        reason="festina live NAV unavailable; skipped",
+                    )
+                )
+                continue
+            dd, n = festina_dd
+        else:
+            dd, n = compute_window_dd(
+                strategy,
+                queue=queue,
+                window_days=window_days,
+                bankroll_usd=bankroll_usd,
+            )
         tripped = dd > threshold and n > 0
         already_halted = is_halted(strategy)
         status = KillSwitchStatus(
@@ -289,7 +363,11 @@ def check_all(
             n_trades_in_window=n,
         )
         if tripped and not already_halted:
-            reason = f"dd={dd * 100:.1f}% > {threshold * 100:.0f}% over {window_days}d ({n} trades)"
+            reason = (
+                f"live drawdown {dd * 100:.1f}% > {threshold * 100:.0f}% (NAV vs HWM)"
+                if strategy == "festina"
+                else f"dd={dd * 100:.1f}% > {threshold * 100:.0f}% over {window_days}d ({n} trades)"
+            )
             halt_file(strategy, reason)
             status.reason = reason
             _post_slack_alert(strategy, reason)

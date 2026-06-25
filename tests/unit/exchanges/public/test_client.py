@@ -283,6 +283,55 @@ class TestGetBalance:
         assert balance == 650000
 
 
+class TestGetBuyingPower:
+    @pytest.mark.asyncio
+    async def test_returns_cash_only_buying_power(self):
+        # ADR-020 follow-up: cash_floor must see CASH-ONLY buying power, NOT
+        # total equity. _make_portfolio: cashOnlyBuyingPower=1000 → 100000 cents,
+        # distinct from 650000 (total equity) and 150000 (CASH equity entry).
+        client, mock_sdk = _make_client_with_mock()
+        mock_sdk.get_portfolio.return_value = _make_portfolio()
+
+        bp = await client.get_buying_power_cents()
+
+        assert bp == 100000
+
+    @pytest.mark.asyncio
+    async def test_falls_back_to_cash_equity_when_no_buying_power_object(self):
+        # SDK omits the buying_power object → fall back to the CASH equity entry
+        # (still tighter + capital-safer than total equity).
+        from types import SimpleNamespace
+
+        client, mock_sdk = _make_client_with_mock()
+        mock_sdk.get_portfolio.return_value = SimpleNamespace(
+            buying_power=None,
+            equity=[
+                SimpleNamespace(type="STOCK", value=Decimal("5000")),
+                SimpleNamespace(type="CASH", value=Decimal("1500")),
+            ],
+        )
+
+        bp = await client.get_buying_power_cents()
+
+        assert bp == 150000
+
+    @pytest.mark.asyncio
+    async def test_returns_zero_when_no_cash_signal(self):
+        # No buying_power object AND no CASH entry → 0 (fail-closed: block buys,
+        # never fall back to total equity, which is the bug being fixed).
+        from types import SimpleNamespace
+
+        client, mock_sdk = _make_client_with_mock()
+        mock_sdk.get_portfolio.return_value = SimpleNamespace(
+            buying_power=None,
+            equity=[SimpleNamespace(type="STOCK", value=Decimal("5000"))],
+        )
+
+        bp = await client.get_buying_power_cents()
+
+        assert bp == 0
+
+
 # ============================================================
 # Get Orderbook
 # ============================================================

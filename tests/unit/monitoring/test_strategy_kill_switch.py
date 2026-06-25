@@ -12,6 +12,8 @@ from sibyl.monitoring.recommendations import (
     TradeRecommendation,
 )
 from sibyl.monitoring.strategy_kill_switch import (
+    DEFAULT_TRIP_THRESHOLDS,
+    _festina_live_dd,
     check_all,
     clear_halt,
     compute_window_dd,
@@ -223,6 +225,20 @@ class TestWindowDD:
 
 
 class TestCheckAll:
+    @pytest.fixture(autouse=True)
+    def _no_live_festina(self, monkeypatch, tmp_path):
+        # check_all now branches on strategy=="festina" → _festina_live_dd(),
+        # which on a box WITH the Public SDK + creds (the gmk/CI runner) would
+        # make a REAL network call AND persist the production festina_live_hwm.json.
+        # These tests target put_write/funding_harvest, so stub the festina branch
+        # to None (skip) and redirect SIBYL_DATA_DIR to tmp — no test touches the
+        # live broker or writes real money-path state.
+        monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path))
+        monkeypatch.setattr(
+            "sibyl.monitoring.strategy_kill_switch._festina_live_dd",
+            lambda: None,
+        )
+
     def test_trips_when_dd_exceeds_threshold(self, tmp_path: Path, monkeypatch):
         _patched_halt_dir(tmp_path, monkeypatch)
         q = RecommendationQueue(queue_dir=tmp_path)
@@ -290,3 +306,94 @@ class TestHaltFileAtomicity:
         assert payload["strategy"] == "vrp"
         assert payload["reason"] == "test reason"
         assert payload["cleared_at"] is None
+
+
+class TestFestinaAutoTrip:
+    """ADR-020 follow-up: festina gets a NAV-vs-HWM auto-trip (it does NOT fit the
+    per-trade-rec compute_window_dd model, which was DEAD for festina)."""
+
+    def _patch_dd(self, monkeypatch, value):
+        monkeypatch.setattr(
+            "sibyl.monitoring.strategy_kill_switch._festina_live_dd",
+            lambda: value,
+        )
+
+    def test_threshold_is_above_execute_time_halt(self):
+        # INVARIANT: the auto-latch must stay strictly above the execute-time
+        # Item ② halt default so the OVERRIDABLE stop fires first and the operator
+        # can de-risk before the unbypassable file-halt latches. Tie the assertion
+        # to the gate's actual halt default (source of truth), not a copied literal,
+        # so raising one without the other fails this test.
+        from sibyl.risk.festina_gate import FestinaRiskGateConfig
+
+        execute_halt_default = FestinaRiskGateConfig().halt_threshold_pct
+        assert DEFAULT_TRIP_THRESHOLDS["festina"] > execute_halt_default
+
+    def test_trips_when_live_dd_exceeds_threshold(self, tmp_path: Path, monkeypatch):
+        _patched_halt_dir(tmp_path, monkeypatch)
+        self._patch_dd(monkeypatch, (0.25, 1))  # 25% > 20%
+        statuses = check_all(queue=RecommendationQueue(queue_dir=tmp_path))
+        festina = next(s for s in statuses if s.strategy == "festina")
+        assert festina.halted is True
+        assert is_halted("festina")
+        assert "NAV vs HWM" in (festina.reason or "")
+
+    def test_no_trip_below_threshold(self, tmp_path: Path, monkeypatch):
+        _patched_halt_dir(tmp_path, monkeypatch)
+        self._patch_dd(monkeypatch, (0.10, 1))  # 10% < 20%
+        statuses = check_all(queue=RecommendationQueue(queue_dir=tmp_path))
+        festina = next(s for s in statuses if s.strategy == "festina")
+        assert festina.halted is False
+        assert not is_halted("festina")
+
+    def test_skipped_when_live_nav_unavailable_does_not_crash(self, tmp_path, monkeypatch):
+        # Fail-soft: a None (no creds / network / corrupt HWM) SKIPS festina and
+        # must NOT crash the shared check that also serves put_write.
+        _patched_halt_dir(tmp_path, monkeypatch)
+        self._patch_dd(monkeypatch, None)
+        statuses = check_all(queue=RecommendationQueue(queue_dir=tmp_path))
+        festina = next(s for s in statuses if s.strategy == "festina")
+        assert festina.halted is False
+        assert not is_halted("festina")
+        assert "unavailable" in (festina.reason or "")
+        # put_write still processed (the shared loop didn't crash).
+        assert any(s.strategy == "put_write" for s in statuses)
+
+    def test_live_dd_helper_fails_soft_on_client_error(self, monkeypatch):
+        # PublicAuth.from_env raising → _festina_live_dd returns None (skip).
+        # Needs the Public SDK installed (patching PublicAuth imports the
+        # public package); runs on gmk/CI, skips locally.
+        pytest.importorskip("public_api_sdk", reason="needs Public SDK")
+
+        def _boom(*a, **k):
+            raise RuntimeError("no creds")
+
+        monkeypatch.setattr("sibyl.exchanges.public.auth.PublicAuth.from_env", _boom)
+        assert _festina_live_dd() is None
+
+    def test_live_dd_helper_advances_hwm_on_success(self, tmp_path, monkeypatch):
+        # Fake the Public client; seed HWM at $10k; NAV $8k → 20% drawdown, and
+        # the persisted HWM is read/advanced via the live_hwm primitive.
+        pytest.importorskip("public_api_sdk", reason="needs Public SDK")
+        monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path))
+        (tmp_path / "festina_live_hwm.json").write_text(
+            '{"hwm_cents": 1000000, "nav_cents": 1000000}'
+        )
+
+        class _FakeClient:
+            def __init__(self, *a, **k):
+                pass
+
+            async def get_balance_cents(self):
+                return 800_000
+
+            async def close(self):
+                return None
+
+        monkeypatch.setattr("sibyl.exchanges.public.client.PublicClient", _FakeClient)
+        monkeypatch.setattr("sibyl.exchanges.public.auth.PublicAuth.from_env", lambda: None)
+        result = _festina_live_dd()
+        assert result is not None
+        dd, n = result
+        assert n == 1
+        assert dd == pytest.approx(0.20)
