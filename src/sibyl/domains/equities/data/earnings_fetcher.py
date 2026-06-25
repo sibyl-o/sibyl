@@ -24,6 +24,30 @@ logger = logging.getLogger(__name__)
 FMP_BASE = "https://financialmodelingprep.com/stable"
 
 
+def naive_dates(df: pd.DataFrame, col: str = "date") -> pd.DataFrame:
+    """Return a copy of ``df`` with ``col`` coerced to tz-NAIVE datetime.
+
+    ``EquityDataStore._load_df`` loads every date column as tz-AWARE UTC, but the
+    earnings-event producer compares dates across the earnings + price frames and
+    the ``as_of`` scalar. The live score paths must normalize all of them to a
+    single tz flavor or a naive-vs-aware comparison raises (silently NaN-ing the
+    features). Stripping to naive (UTC wall time) preserves ordering, so the
+    feature *values* are identical to the tz-aware train path. Idempotent on
+    already-naive frames.
+    """
+    out = df.copy()
+    s = pd.to_datetime(out[col])
+    out[col] = s.dt.tz_localize(None) if s.dt.tz is not None else s
+    return out
+
+
+def naive_ts(value: object) -> pd.Timestamp:
+    """Coerce any datetime-like to a tz-NAIVE, day-granularity pandas Timestamp."""
+    ts = pd.Timestamp(value)  # type: ignore[arg-type]
+    ts = ts.tz_localize(None) if ts.tzinfo is not None else ts
+    return ts.normalize()
+
+
 class EarningsFetcher:
     """Fetch earnings data from FMP."""
 

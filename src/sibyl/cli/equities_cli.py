@@ -599,6 +599,47 @@ def score_equities_v7_impl(
             except Exception:
                 logger.debug("gkx computation failed for %s", ticker, exc_info=True)
 
+            # Earnings-event features — the production Festina path. Same
+            # present-at-train / NaN-at-serve skew as gkx: build_feature_row
+            # merges these at train+tournament time, but this batch scorer never
+            # loaded earnings, so any earnings feature in a challenger's
+            # feature_names served as NaN. Reuse the SAME producer (no
+            # reimplementation → train==score). Scored as_of=now with
+            # full-history prices → PIT-consistent.
+            try:
+                earn_df = store.load_earnings(ticker)
+                if not earn_df.empty:
+                    from sibyl.domains.equities.data.earnings_fetcher import (
+                        EarningsFetcher,
+                        naive_dates,
+                        naive_ts,
+                    )
+
+                    # Store loads dates as tz-AWARE UTC; _score_as_of is tz-aware
+                    # datetime.now(UTC). Strip BOTH the frames AND as_of to naive
+                    # (ordering-preserving → train-identical) so the comparison
+                    # doesn't raise → NaN. PIT-filter earnings AND prices (the FMP
+                    # parquet carries the next *scheduled* earnings date).
+                    as_of_norm = naive_ts(_score_as_of)
+                    earn_n = naive_dates(earn_df) if "date" in earn_df.columns else earn_df
+                    prices_n = naive_dates(prices) if "date" in prices.columns else prices
+                    earn_pit = (
+                        earn_n[earn_n["date"] <= as_of_norm] if "date" in earn_n.columns else earn_n
+                    )
+                    prices_pit = (
+                        prices_n[prices_n["date"] <= as_of_norm]
+                        if "date" in prices_n.columns
+                        else prices_n
+                    )
+                    if not earn_pit.empty:
+                        features.update(
+                            EarningsFetcher.compute_earnings_event_signals(
+                                earn_pit.to_dict("records"), prices_pit, as_of=as_of_norm
+                            )
+                        )
+            except Exception:
+                logger.debug("earnings-event computation failed for %s", ticker, exc_info=True)
+
             batch_rows.append({fn: features.get(fn, float("nan")) for fn in feature_names})
             batch_tickers.append(ticker)
 
