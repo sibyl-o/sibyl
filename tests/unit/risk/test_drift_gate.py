@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from sibyl.learning.drift_detector import CalibrationDriftDetector
 from sibyl.markets.base import Side
@@ -60,15 +60,23 @@ class TestDriftActive:
         detector.scale_factor = 0.5
         detector._n_updates = 100
         alert_mgr = MagicMock()
-        gate = DriftGate(detector=detector, alert_manager=alert_mgr)
 
-        gate.check(_signal())
-        gate.check(_signal())
+        with patch("sibyl.research.queue.ResearchQueue") as mock_q:
+            gate = DriftGate(detector=detector, alert_manager=alert_mgr)
 
-        assert alert_mgr.alert.call_count == 1
-        call_args = alert_mgr.alert.call_args
-        assert call_args[0][0] == AlertLevel.WARNING
-        assert "Drift" in call_args[0][1]
+            gate.check(_signal())
+            gate.check(_signal())
+
+            assert alert_mgr.alert.call_count == 1
+            call_args = alert_mgr.alert.call_args
+            assert call_args[0][0] == AlertLevel.WARNING
+            assert "Drift" in call_args[0][1]
+
+            # verify a retrain ticket was enqueued
+            mock_q.return_value.enqueue.assert_called_once()
+            enqueue_kwargs = mock_q.return_value.enqueue.call_args.kwargs
+            assert enqueue_kwargs["kind"] == "RETRAIN"
+            assert enqueue_kwargs["payload"]["trigger"] == "drift_gate"
 
     def test_alert_resets_when_drift_clears(self):
         detector = MagicMock(spec=CalibrationDriftDetector)

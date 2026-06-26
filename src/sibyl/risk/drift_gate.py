@@ -70,14 +70,39 @@ class DriftGate:
             else self._detector.scale_factor
         )
 
-        if not self._alerted and self._alert_manager:
-            self._alert_manager.alert(
-                AlertLevel.WARNING,
-                "Calibration Drift",
-                f"ADWIN detected calibration drift after "
-                f"{self._detector._n_updates} settlements — "
-                f"scaling positions to {scale:.0%}",
-            )
+        if not self._alerted:
+            if self._alert_manager:
+                self._alert_manager.alert(
+                    AlertLevel.WARNING,
+                    "Calibration Drift",
+                    f"ADWIN detected calibration drift after "
+                    f"{self._detector._n_updates} settlements — "
+                    f"scaling positions to {scale:.0%}",
+                )
+
+            try:
+                from sibyl.research.queue import ResearchQueue
+
+                queue = ResearchQueue()
+                # Create a RETRAIN ticket for this domain
+                domain = signal.domain if signal.domain else "unknown"
+                queue.enqueue(
+                    kind="RETRAIN",
+                    payload={
+                        "domain": domain,
+                        "trigger": "drift_gate",
+                        "details": (
+                            f"ADWIN detected calibration drift after "
+                            f"{self._detector._n_updates} settlements"
+                        ),
+                        "scale_applied": scale,
+                    },
+                    priority=4,  # High priority but below emergency ops
+                )
+                logger.info("Enqueued RETRAIN ticket for %s due to drift", domain)
+            except Exception:
+                logger.warning("Failed to enqueue RETRAIN ticket for drift", exc_info=True)
+
             self._alerted = True
 
         return DriftGateResult(
