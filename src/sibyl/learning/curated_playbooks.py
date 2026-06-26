@@ -114,6 +114,82 @@ CURATED_PLAYBOOKS: tuple[dict[str, Any], ...] = (
     {
         "trigger_kind": "kill_switch",
         "signature": "daily_loss",
+        "domain": "crypto",
+        "title": "Crypto daily_loss trip — bracket over-concentration + model miscalibration",
+        "steps": [
+            {
+                "phase": "diagnose",
+                "text": (
+                    "A crypto `daily_loss` kill-switch trip is almost always a CORRECT "
+                    "halt of a losing paper book, NOT a kill-switch bug. It fires in "
+                    "KillSwitch.update_equity (src/sibyl/risk/kill_switch.py) when "
+                    "daily_pnl_pct <= -effective_daily_loss_limit "
+                    "(max_daily_loss_pct=0.10 default, vol-scaled) — the same threshold as "
+                    "the crypto `drawdown` trip but measured on the single-day P&L axis "
+                    "rather than peak-to-trough. Two structural causes drive the crypto "
+                    "book negative within one session: (1) SCALAR-BRACKET LADDER "
+                    "OVER-CONCENTRATION — DirectionalStrategy sizes each leg of one crypto "
+                    "price event independently, so a single event (e.g. KXBTC-26JUN0508) "
+                    "accumulates many positively-correlated `less`/`between`/`greater` legs "
+                    "that mark down together in one day (canonical shape trip #382 -> "
+                    "OPS #1436: 6-8 legs on one BTC/ETH event filled ~55c, marked ~6c). "
+                    "(2) MODEL MISCALIBRATION — the crypto binary-option model emits "
+                    "over-confident 0.93-0.98 `yes` calls that settle false AND unfiltered "
+                    "near-0.50 trades; a cluster settling wrong on one day pushes daily PnL "
+                    "below the limit (project_crypto_model_miscalibration memory). Confirm "
+                    "by grouping the trip's recent_fills on scalar_bracket_event_id "
+                    "(sibyl.domains.shared.scalar_bracket) and counting distinct legs per "
+                    "event, and by flagging fills near prob 0.50 or over-confident wrong "
+                    "settlements in the trip window."
+                ),
+            },
+            {
+                "phase": "fix",
+                "text": (
+                    "Do NOT loosen the kill switch or raise max_daily_loss_pct — the trip "
+                    "was correct. The structural mitigations already shipped: at the risk "
+                    "layer, PositionLimits Layer 4c _check_bracket_concentration "
+                    "(src/sibyl/risk/position_limits.py) enforces a per-event leg-COUNT cap "
+                    "(max_same_expiry_contracts=3) AND an aggregate $-ceiling "
+                    "(max_bracket_event_pct=0.10 of bankroll); on the model side the crypto "
+                    "cohort gained a window-rebuild rolling recalibrator "
+                    "(src/sibyl/domains/crypto/rolling_calibration.py) that tracks live "
+                    "base-rate drift instead of averaging stale regimes. Verify Layer 4c is "
+                    "active for crypto and the rolling recalibrator is being applied on the "
+                    "live predict path. The remaining OPEN levers are operator-gated and "
+                    "must NOT be auto-drafted blind: (a) joint-Kelly sizing of bracket legs "
+                    "— DirectionalStrategy._compute_quantity (src/sibyl/trading/"
+                    "directional.py) still sizes each leg i.i.d., so the count-cap bounds "
+                    "breadth but not per-leg over-sizing; (b) a hard entry/abstain gate "
+                    "that filters near-0.50 crypto signals before they trade. Hand both off "
+                    "as a [needs-human] draft."
+                ),
+            },
+            {
+                "phase": "verify",
+                "text": (
+                    "After the trip, confirm no single crypto event holds more than "
+                    "max_same_expiry_contracts legs, that aggregate bracket cost-basis "
+                    "stays under max_bracket_event_pct of bankroll, and that no fills sit "
+                    "at prob~=0.50. If crypto `daily_loss` recurs despite Layer 4c + the "
+                    "rolling recalibrator, the next levers are joint-Kelly bracket sizing "
+                    "(treat all legs of one event as ONE exposure unit, per the "
+                    "scalar-bracket rule in .claude/rules/kalshi-betting.md section 4) and "
+                    "a crypto entry gate — NOT a kill-switch threshold change. Full "
+                    "lineage: project_crypto_bracket_concentration + "
+                    "project_crypto_model_miscalibration memories."
+                ),
+            },
+        ],
+        "applies_to": {
+            "reason": "daily_loss",
+            "domain": "crypto",
+            "class": "bracket_concentration_plus_miscalibration",
+        },
+    },
+    {
+        "trigger_kind": "kill_switch",
+        "signature": "daily_loss",
         "domain": "mlb",
         "title": "MLB daily_loss trip — correlated-bet doubling + model miscalibration",
         "steps": [
