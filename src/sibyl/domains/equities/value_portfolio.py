@@ -480,6 +480,15 @@ def score_universe(
     tickers = universe.get_tickers()
     sector_map = dict(getattr(universe, "sector_map", {}))
 
+    # This loop builds the model vector DIRECTLY from extractor.extract, which
+    # does not compute gkx_* (~28% of v7 importance) or the earnings-event
+    # features — so without this they serve as NaN (the present-at-train /
+    # NaN-at-serve skew). The shared helper computes both, identically to the
+    # Festina batch scorer. SPY loaded once for gkx market-relative features.
+    from sibyl.domains.equities.serving_features import apply_serving_features, load_spy_prices
+
+    spy_prices = load_spy_prices(store)
+
     scores: dict[str, float] = {}
     quality_data: dict[str, dict] = {}
     latest_close: dict[str, float] = {}
@@ -507,6 +516,14 @@ def score_universe(
                 prices=prices,
                 fundamentals=fund_dict,
                 fundamentals_history=fund_history,
+            )
+            apply_serving_features(
+                features,
+                prices=prices,
+                fund_dict=fund_dict,
+                ticker=ticker,
+                spy_prices=spy_prices,
+                store=store,
             )
             feature_vec = pd.DataFrame(
                 [{fn: features.get(fn, float("nan")) for fn in feature_names}]

@@ -27,6 +27,42 @@ Format: `[effort S/M/L] module — the one missing wire — why this rank`.
 
 ---
 
+## ★ NEXT 5 — ranked by overall leverage (2026-06-25)
+
+The active worklist, re-ranked after the Tier-1 redundancy sweep + the
+Tier-3 #16 earnings wire. Leverage = deployment-advancing **or** loss-preventing
+**or** silent-degradation-fixing; paper-only alpha is down-weighted (≈ $0).
+
+1. `[M]` **value_portfolio gkx/earnings wire → ✅ DONE (PR #1071).** The 3
+   remaining direct-vector scorers (rank table, portfolio report, the
+   `value_portfolio.score_universe` paper-equities flywheel) served gkx_* (~28%
+   of v7 importance) + the 4 earnings-event features as NaN — only the Festina
+   batch scorer was wired (#1070). Extracted a single shared
+   `equities/serving_features.apply_serving_features` (gkx + earnings, tz-safe,
+   PIT-safe) that ALL FOUR loops now call (the Festina scorer refactored onto it
+   too), ending the "keep the loops in sync" drift footgun. Silent-degradation
+   fix on the flywheel scoring path → better soak signal quality (deployment-adjacent).
+2. `[M]` **festina-isolated NAV** — ADR-020 follow-up on the LIVE money path (the
+   binding constraint). The drawdown gates (Item ② hard halt + the FU1 auto-trip)
+   use whole-account `get_balance_cents`, not the festina sleeve → a deposit/
+   withdrawal or a non-festina position move false-trips the halt. Needs
+   position-level attribution (festina's own marked value). Hardens every live order.
+3. `[M]` **domain silent-degradation triage** — the #1 recurring damage class,
+   multi-domain (2026-06-21 audit): MLB CONFIRMED scoring **0.5 every contract**
+   (no `season` key → empty context), economics macro-None, weather empty-cache —
+   all warn-not-fail → silent garbage scoring. Route critical-group-absent through
+   `FeatureHealthChecker` (loud fail) or fix the per-domain context builders. A
+   trap when those domains route live; loud-fail > silent-0.5 regardless.
+4. `[M]` **correlation_stress (#5)** — the genuine surviving Tier-1 risk gate:
+   `CorrelationShockTester` → `RiskManager`/`position_limits`. Stress the book
+   against correlation breaks. Loss-prevention, touches the live gate (human review).
+5. `[M]` **TCA / transaction_cost (Tier-2 #10)** — `PostTradeTCA` /
+   `TransactionCostAnalyzer` in the executor: measure real slippage on live fills,
+   closing the loop the Festina net-of-cost TCA (#1019) opened. Value scales with
+   live capital; cost-truth on the live path.
+
+---
+
 ## TIER 1 — Loss-prevention & silent-failure detection (do first; near-guaranteed value)
 
 1. `[M]` **execution_auditor** — wire `ExecutionAuditor` into a scheduled reconciliation (factory + timer). *Reconciliation/ledger-drift false-positives consumed multiple full debugging sessions this quarter; an automated audit catches them early — attacks the #1 recurring pain.*
