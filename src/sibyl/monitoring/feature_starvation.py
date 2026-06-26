@@ -233,6 +233,14 @@ class FeatureStarvationCounter:
         except Exception:  # noqa: BLE001 — observe must never raise into the score path
             logger.debug("feature_starvation observe failed", exc_info=True)
 
+    def is_starved_recently(
+        self, domain: str, *, window_s: float = 300.0, threshold: int = 5
+    ) -> bool:
+        """Return True if this domain has logged `threshold` starvation events in the window.
+        This is the read-path for the fail-closed RiskManager gate.
+        """
+        return self.count_in_window(domain, window_s=window_s) >= threshold
+
     def count_in_window(self, domain: str, *, window_s: float = 3600.0) -> int:
         cutoff = time.time() - window_s
         with self._lock:

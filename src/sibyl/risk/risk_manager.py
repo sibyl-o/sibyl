@@ -885,6 +885,18 @@ class RiskManager:
 
         Returns RiskCheckResult if blocked, None if passed.
         """
+        if getattr(self.config, "enforce_feature_starvation", False):
+            from sibyl.monitoring.feature_starvation import get_counter
+
+            if get_counter().is_starved_recently(signal.domain):
+                return RiskCheckResult(
+                    approved=False,
+                    signal=signal,
+                    reason=f"Feature starvation detected (domain={signal.domain})",
+                    layer="feature_health",
+                    original_quantity=signal.quantity,
+                )
+
         ttl_s = self.config.health_check_cache_seconds
         now = time.monotonic()
         cache_fresh = (
