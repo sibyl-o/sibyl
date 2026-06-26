@@ -39,6 +39,16 @@ class TestCuratedCatalog:
         ]
         assert len(match) == 1, "mlb daily_loss curated baseline must exist (OPS #2007)"
 
+    def test_crypto_daily_loss_entry_exists(self) -> None:
+        match = [
+            pb
+            for pb in CURATED_PLAYBOOKS
+            if pb["trigger_kind"] == "kill_switch"
+            and pb["signature"] == "daily_loss"
+            and pb["domain"] == "crypto"
+        ]
+        assert len(match) == 1, "crypto daily_loss curated baseline must exist (OPS #2029)"
+
     def test_all_entries_are_well_formed(self) -> None:
         # Every curated entry must satisfy the same enums PlaybookStore.write
         # validates, so a real distilled supersede stays type-compatible.
@@ -77,12 +87,27 @@ class TestCuratedLookup:
         assert "id" not in out[0]
         assert any(s["phase"] == "fix" for s in out[0]["steps"])
 
-    def test_mlb_daily_loss_does_not_leak_to_other_domains(self) -> None:
-        # daily_loss is curated only for mlb; a crypto/equities daily_loss trip
-        # (different root cause) must still miss so its gap ticket is preserved.
-        assert curated_lookup("kill_switch", "daily_loss", "crypto") == []
+    def test_matches_crypto_daily_loss(self) -> None:
+        out = curated_lookup("kill_switch", "daily_loss", "crypto")
+        assert len(out) == 1
+        assert out[0]["signature"] == "daily_loss"
+        assert out[0]["domain"] == "crypto"
+        assert "id" not in out[0]
+        assert any(s["phase"] == "fix" for s in out[0]["steps"])
+
+    def test_daily_loss_entries_are_domain_isolated(self) -> None:
+        # daily_loss is curated separately for mlb and crypto (different root
+        # causes — correlated-bet doubling vs bracket concentration). Each domain
+        # must surface ONLY its own entry, never the sibling's.
+        crypto = curated_lookup("kill_switch", "daily_loss", "crypto")
+        mlb = curated_lookup("kill_switch", "daily_loss", "mlb")
+        assert len(crypto) == 1 and crypto[0]["domain"] == "crypto"
+        assert len(mlb) == 1 and mlb[0]["domain"] == "mlb"
+        assert crypto[0]["applies_to"]["class"] != mlb[0]["applies_to"]["class"]
+        # An uncurated domain (equities) must still miss so its gap ticket is
+        # preserved, and a domain-agnostic query never picks up a domain-specific
+        # entry.
         assert curated_lookup("kill_switch", "daily_loss", "equities") == []
-        # ...and a domain-agnostic query never picks up the domain-specific entry.
         assert curated_lookup("kill_switch", "daily_loss", None) == []
 
     def test_normalizes_signature_case_and_whitespace(self) -> None:
@@ -171,6 +196,17 @@ class TestPlaybookStoreFallback:
         assert len(out) == 1
         assert out[0]["signature"] == "daily_loss"
         assert out[0]["domain"] == "mlb"
+
+    def test_crypto_daily_loss_falls_back_to_curated(self) -> None:
+        # OPS #2029: a crypto daily_loss trip with PG dry must surface the curated
+        # baseline so KSI's `elif not playbooks` branch suppresses the gap ticket.
+        with patch(
+            "sibyl.learning.playbook_store.PlaybookStore", side_effect=RuntimeError("no pg")
+        ):
+            out = lookup_by_signature("kill_switch", "daily_loss", "crypto")
+        assert len(out) == 1
+        assert out[0]["signature"] == "daily_loss"
+        assert out[0]["domain"] == "crypto"
 
     def test_non_curated_signature_still_empty_on_error(self) -> None:
         # Backward-compat: a signature with no curated baseline still returns []

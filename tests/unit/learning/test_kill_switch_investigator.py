@@ -490,8 +490,9 @@ class TestBenignNoFixGapSuppression:
         assert sub.benign_no_fix_count == 1
 
     def test_non_benign_reason_no_diff_still_enqueues_gap_ticket(self, tmp_repo, artifact_dir):
-        # A genuine research gap (daily_loss, no playbook, no fix) must STILL
-        # enqueue — the benign skip is narrow, not a blanket disable.
+        # A genuine research gap (rolling_realized_loss — a non-benign CRITICAL
+        # reason with no curated baseline, no playbook, no fix) must STILL enqueue;
+        # the benign skip is narrow, not a blanket disable.
         sub, _, _ = _make_subscriber(
             repo=tmp_repo,
             artifact_dir=artifact_dir,
@@ -501,7 +502,7 @@ class TestBenignNoFixGapSuppression:
         sub._enqueue_gap_ticket = MagicMock()
         result = sub.handle(
             trip_id=441,
-            payload=_trip_payload(reason="daily_loss"),
+            payload=_trip_payload(reason="rolling_realized_loss"),
             domain="crypto",
         )
         assert result.status == "investigation_only"
@@ -526,6 +527,32 @@ class TestBenignNoFixGapSuppression:
                 trip_id=1122,
                 payload=_trip_payload(reason="daily_loss", domain="mlb"),
                 domain="mlb",
+            )
+        assert result.status == "investigation_only"
+        assert result.note == "no_diff_block"
+        # Curated baseline found → gap ticket suppressed, and it is NOT counted as
+        # a benign-reason skip (daily_loss ∉ BENIGN_NO_FIX_REASONS).
+        sub._enqueue_gap_ticket.assert_not_called()
+        assert sub.benign_no_fix_count == 0
+
+    def test_crypto_daily_loss_no_diff_suppressed_by_curated_playbook(self, tmp_repo, artifact_dir):
+        # OPS #2029: a crypto daily_loss trip the LLM can't auto-fix must NOT mint a
+        # kill_switch_no_playbook gap ticket — the curated baseline makes
+        # `playbooks` non-empty, hitting KSI's suppression branch. PG is forced
+        # dry so the *real* curated fallback (not a mock) is the path exercised.
+        sub, _, _ = _make_subscriber(
+            repo=tmp_repo,
+            artifact_dir=artifact_dir,
+            llm_response="Root cause: correct halt of a losing book; no code fix.\n",
+        )
+        sub._enqueue_gap_ticket = MagicMock()
+        with patch(
+            "sibyl.learning.playbook_store.PlaybookStore", side_effect=RuntimeError("no pg")
+        ):
+            result = sub.handle(
+                trip_id=1151,
+                payload=_trip_payload(reason="daily_loss", domain="crypto"),
+                domain="crypto",
             )
         assert result.status == "investigation_only"
         assert result.note == "no_diff_block"
