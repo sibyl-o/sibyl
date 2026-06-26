@@ -622,6 +622,7 @@ sibyl dashboard                    # ops portal on :8271
 sibyl ingest nfl bulk --seasons 2022,2023,2024
 sibyl train crypto --val-season 2025          # + --tune / --regime-moe / --boruta / --kan / --mamba / …
 sibyl model list                   # · model show / compare / promote / scan
+sibyl model auto-promote nfl --dry-run  # sports candidate→production gate (Δacc/ΔAUC thresholds, fail-closed)
 sibyl research list                # · research show / roadmap / status / benchmark
 sibyl logs signals --limit 50      # · logs fills / trace / latency / query
 sibyl monitor check --config configs/paper_crypto.toml   # · monitor status / reset / history
