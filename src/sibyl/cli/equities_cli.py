@@ -82,6 +82,12 @@ def rank_impl(
 
     from rich.progress import Progress
 
+    # Direct-vector scorer (not via build_feature_row) → needs gkx + earnings or
+    # serves them NaN (the rank table would mis-rank on ~28% missing importance).
+    from sibyl.domains.equities.serving_features import apply_serving_features, load_spy_prices
+
+    spy_prices = load_spy_prices(store)
+
     scores: dict[str, float] = {}
     quality_data: dict[str, dict] = {}
     ticker_info: dict[str, dict] = {}
@@ -113,6 +119,15 @@ def rank_impl(
                 )
             except Exception:
                 continue
+
+            apply_serving_features(
+                features,
+                prices=prices,
+                fund_dict=fund_dict,
+                ticker=ticker,
+                spy_prices=spy_prices,
+                store=store,
+            )
 
             # Build feature vector in model order
             try:
@@ -272,6 +287,11 @@ def report_equities_impl(model_dir: str, top: int) -> None:
     console.print(f"  Date: [cyan]{datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}[/]")
     console.print()
 
+    # Direct-vector scorer → needs gkx + earnings or serves them NaN.
+    from sibyl.domains.equities.serving_features import apply_serving_features, load_spy_prices
+
+    spy_prices = load_spy_prices(store)
+
     # Score universe
     scores: dict[str, float] = {}
     ticker_info: dict[str, dict] = {}
@@ -287,6 +307,14 @@ def report_equities_impl(model_dir: str, top: int) -> None:
             fund_dict = fundamentals.sort_values("date").iloc[-1].to_dict()
         try:
             features = extractor.extract(prices=prices, fundamentals=fund_dict)
+            apply_serving_features(
+                features,
+                prices=prices,
+                fund_dict=fund_dict,
+                ticker=ticker,
+                spy_prices=spy_prices,
+                store=store,
+            )
             fv = pd.DataFrame([{fn: features.get(fn, float("nan")) for fn in feat_names}])
             scores[ticker] = float(mdl.predict(fv)[0])
         except Exception:
@@ -510,18 +538,14 @@ def score_equities_v7_impl(
     # artifact's `as_of` so they cannot drift within one run.
     _score_as_of = datetime.now(UTC)
 
-    # SPY series for gkx_* risk features (beta/coskewness/downside_beta).
-    # Loaded once; compute_gkx_features filters to <= as_of per ticker.
     # This batch scorer builds feature vectors directly (not via
-    # model._extract_features), so it needs its own gkx wiring — without it
-    # the production Festina artifact serves all gkx_* (28% of v7 importance)
-    # as NaN. See compute_gkx_features / the gkx-parity work.
-    try:
-        spy_prices = store.load_prices("SPY")
-        if spy_prices.empty:
-            spy_prices = None
-    except Exception:
-        spy_prices = None
+    # model._extract_features / build_feature_row), so it needs its own gkx_* +
+    # earnings-event wiring or it serves them as NaN (~28% of v7 importance for
+    # gkx). The shared apply_serving_features is the single implementation across
+    # all batch scorers. SPY (for gkx beta/coskewness) loaded once per run.
+    from sibyl.domains.equities.serving_features import apply_serving_features, load_spy_prices
+
+    spy_prices = load_spy_prices(store)
 
     console.print(
         f"[bold green]sibyl score-equities-v7[/] -- scoring {len(tickers)} tickers with {model_dir}"
@@ -581,64 +605,19 @@ def score_equities_v7_impl(
                 feature_errors.append(ticker)
                 continue
 
-            # gkx_* firm characteristics — the production Festina path. Scored
-            # live (as_of=now, full-history prices → PIT-consistent). Restores
-            # ~28% of v7 importance that this batch scorer served as NaN.
-            try:
-                from sibyl.domains.equities.firm_characteristics import compute_gkx_features
-
-                features.update(
-                    compute_gkx_features(
-                        prices,
-                        fund_dict,
-                        ticker,
-                        str(_score_as_of.date()),
-                        spy_prices=spy_prices,
-                    )
-                )
-            except Exception:
-                logger.debug("gkx computation failed for %s", ticker, exc_info=True)
-
-            # Earnings-event features — the production Festina path. Same
-            # present-at-train / NaN-at-serve skew as gkx: build_feature_row
-            # merges these at train+tournament time, but this batch scorer never
-            # loaded earnings, so any earnings feature in a challenger's
-            # feature_names served as NaN. Reuse the SAME producer (no
-            # reimplementation → train==score). Scored as_of=now with
-            # full-history prices → PIT-consistent.
-            try:
-                earn_df = store.load_earnings(ticker)
-                if not earn_df.empty:
-                    from sibyl.domains.equities.data.earnings_fetcher import (
-                        EarningsFetcher,
-                        naive_dates,
-                        naive_ts,
-                    )
-
-                    # Store loads dates as tz-AWARE UTC; _score_as_of is tz-aware
-                    # datetime.now(UTC). Strip BOTH the frames AND as_of to naive
-                    # (ordering-preserving → train-identical) so the comparison
-                    # doesn't raise → NaN. PIT-filter earnings AND prices (the FMP
-                    # parquet carries the next *scheduled* earnings date).
-                    as_of_norm = naive_ts(_score_as_of)
-                    earn_n = naive_dates(earn_df) if "date" in earn_df.columns else earn_df
-                    prices_n = naive_dates(prices) if "date" in prices.columns else prices
-                    earn_pit = (
-                        earn_n[earn_n["date"] <= as_of_norm] if "date" in earn_n.columns else earn_n
-                    )
-                    prices_pit = (
-                        prices_n[prices_n["date"] <= as_of_norm]
-                        if "date" in prices_n.columns
-                        else prices_n
-                    )
-                    if not earn_pit.empty:
-                        features.update(
-                            EarningsFetcher.compute_earnings_event_signals(
-                                earn_pit.to_dict("records"), prices_pit, as_of=as_of_norm
-                            )
-                        )
-            except Exception:
-                logger.debug("earnings-event computation failed for %s", ticker, exc_info=True)
+            # gkx_* (~28% of v7 importance) + earnings-event features — the
+            # production Festina path builds vectors directly, so it must compute
+            # both or serve them as NaN (present-at-train/NaN-at-serve skew). The
+            # shared helper is the single implementation across all batch scorers.
+            apply_serving_features(
+                features,
+                prices=prices,
+                fund_dict=fund_dict,
+                ticker=ticker,
+                spy_prices=spy_prices,
+                store=store,
+                as_of=_score_as_of,
+            )
 
             batch_rows.append({fn: features.get(fn, float("nan")) for fn in feature_names})
             batch_tickers.append(ticker)
