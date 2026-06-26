@@ -42,12 +42,20 @@ Tier-3 #16 earnings wire. Leverage = deployment-advancing **or** loss-preventing
    PIT-safe) that ALL FOUR loops now call (the Festina scorer refactored onto it
    too), ending the "keep the loops in sync" drift footgun. Silent-degradation
    fix on the flywheel scoring path → better soak signal quality (deployment-adjacent).
-2. `[M]` **festina-isolated NAV** — ADR-020 follow-up on the LIVE money path (the
-   binding constraint). The drawdown gates (Item ② hard halt + the FU1 auto-trip)
-   use whole-account `get_balance_cents`, not the festina sleeve → a deposit/
-   withdrawal or a non-festina position move false-trips the halt. Needs
-   position-level attribution (festina's own marked value). Hardens every live order.
-3. `[M]` **domain silent-degradation triage** — the #1 recurring damage class,
+2. `[M]` **festina-isolated NAV → ✅ DONE (PR #1072).** The ADR-020 drawdown gates
+   (Item ② hard halt + the FU1 auto-trip) measured whole-account
+   `get_balance_cents`, not the festina sleeve → a deposit/withdrawal or a
+   non-festina position move false-trips the halt under `--additive`. Built
+   `trading/festina/sleeve_nav.py`: reconstructs festina's OWN sleeve by replaying
+   `get_fills` through `PnLTracker` (FIFO, NAV = cash + Σ net_qty×mark), seeded
+   with `--capital`, marked via `EquityDataStore`. `compute_sleeve_nav` (CLI gate,
+   fail-CLOSED, sole writer) + `load_sleeve_nav_readonly` (auto-trip, pure-read,
+   fail-SOFT); separate `festina_sleeve_hwm.json` so the sleeve peak never reads
+   the stale ~$21k whole-account HWM. gmk-deployed+verified (sleeve empty — no
+   §7-live fills yet). KEY BUG fixed: an unimported `json` made the saved-marks
+   fallback silently dead (swallowed NameError). See
+   `mem:project_festina_sleeve_nav_2026-06-26`.
+3. `[M]` **▶ NEXT — domain silent-degradation triage** — the #1 recurring damage class,
    multi-domain (2026-06-21 audit): MLB CONFIRMED scoring **0.5 every contract**
    (no `season` key → empty context), economics macro-None, weather empty-cache —
    all warn-not-fail → silent garbage scoring. Route critical-group-absent through
