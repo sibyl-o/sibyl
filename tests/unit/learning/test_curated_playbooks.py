@@ -49,6 +49,36 @@ class TestCuratedCatalog:
         ]
         assert len(match) == 1, "crypto daily_loss curated baseline must exist (OPS #2029)"
 
+    def test_nhl_daily_loss_entry_exists(self) -> None:
+        match = [
+            pb
+            for pb in CURATED_PLAYBOOKS
+            if pb["trigger_kind"] == "kill_switch"
+            and pb["signature"] == "daily_loss"
+            and pb["domain"] == "nhl"
+        ]
+        assert len(match) == 1, "nhl daily_loss curated baseline must exist"
+
+    def test_nfl_daily_loss_entry_exists(self) -> None:
+        match = [
+            pb
+            for pb in CURATED_PLAYBOOKS
+            if pb["trigger_kind"] == "kill_switch"
+            and pb["signature"] == "daily_loss"
+            and pb["domain"] == "nfl"
+        ]
+        assert len(match) == 1, "nfl daily_loss curated baseline must exist"
+
+    def test_equities_drawdown_entry_exists(self) -> None:
+        match = [
+            pb
+            for pb in CURATED_PLAYBOOKS
+            if pb["trigger_kind"] == "kill_switch"
+            and pb["signature"] == "drawdown"
+            and pb["domain"] == "equities"
+        ]
+        assert len(match) == 1, "equities drawdown curated baseline must exist"
+
     def test_all_entries_are_well_formed(self) -> None:
         # Every curated entry must satisfy the same enums PlaybookStore.write
         # validates, so a real distilled supersede stays type-compatible.
@@ -120,7 +150,7 @@ class TestCuratedLookup:
         assert curated_lookup("trade", "drawdown", "crypto") == []
 
     def test_wrong_domain_no_match(self) -> None:
-        assert curated_lookup("kill_switch", "drawdown", "equities") == []
+        assert curated_lookup("kill_switch", "drawdown", "economics") == []
 
     def test_unknown_domain_does_not_match_domain_specific_entry(self) -> None:
         # A domain-specific curated entry must not leak into an unknown-domain

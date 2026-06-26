@@ -257,6 +257,170 @@ CURATED_PLAYBOOKS: tuple[dict[str, Any], ...] = (
             "class": "correlated_bet_doubling_plus_miscalibration",
         },
     },
+    {
+        "trigger_kind": "kill_switch",
+        "signature": "daily_loss",
+        "domain": "nhl",
+        "title": "NHL daily_loss trip — correlated-bet doubling + model miscalibration",
+        "steps": [
+            {
+                "phase": "diagnose",
+                "text": (
+                    "An NHL `daily_loss` kill-switch trip is almost always a CORRECT "
+                    "halt of a losing paper book, NOT a kill-switch bug. It fires in "
+                    "KillSwitch.update_equity (src/sibyl/risk/kill_switch.py) when "
+                    "daily_pnl_pct <= -effective_daily_loss_limit "
+                    "(max_daily_loss_pct=0.10 default, vol-scaled). Two structural causes "
+                    "drive the NHL book negative: (1) CORRELATED-BET DOUBLING — Kalshi "
+                    "lists each game as two contracts (one per team) where `NO on A` == "
+                    "`YES on B`; domains/nhl/market_scanner.py intentionally emits BOTH "
+                    "sides. Only the scanner-level dedupe_binary_pairs in "
+                    "domains/nhl/contract_generator.generate_nhl_contracts removes the "
+                    "pair. Any path that bypasses contract_generator (ad-hoc CLI, "
+                    "dashboards, raw scanner) double-sizes one game -> 2x exposure that "
+                    "magnifies a losing day. (2) MODEL MISCALIBRATION — the NHL model "
+                    "emits empty-`side` / prob~=0.50 signals (the zero-edge cluster) "
+                    "plus over-confident wrong calls. Confirm by grouping the trip's "
+                    "recent_fills on event and counting >1 leg per event."
+                ),
+            },
+            {
+                "phase": "fix",
+                "text": (
+                    "Do NOT loosen the kill switch or raise max_daily_loss_pct — the trip "
+                    "was correct. The structural mitigations already shipped: "
+                    "scanner-level dedupe_binary_pairs in generate_nhl_contracts and the "
+                    "zero-edge entry gate. First verify the losing fills actually went "
+                    "through contract_generator (deduped) and not a raw scanner/CLI path. "
+                    "If a bypass path doubled the bets, route it through "
+                    "generate_nhl_contracts or build a BinaryPortfolio. The remaining OPEN "
+                    "levers are operator-gated model/strategy changes that must NOT be "
+                    "auto-drafted blind: (a) recalibrate the NHL model / tighten the entry "
+                    "gate; (b) halve Kelly sizing for effectively-doubled sports bets. Hand "
+                    "those off as a [needs-human] draft."
+                ),
+            },
+            {
+                "phase": "verify",
+                "text": (
+                    "After the trip, confirm no single NHL event_ticker holds more than "
+                    "one leg in the open book and that no fills sit at prob~=0.50 with an "
+                    "empty `side`. If NHL `daily_loss` recurs despite scanner dedup + the "
+                    "zero-edge gate, the next lever is model recalibration + halved Kelly "
+                    "sizing, NOT a kill-switch threshold change."
+                ),
+            },
+        ],
+        "applies_to": {
+            "reason": "daily_loss",
+            "domain": "nhl",
+            "class": "correlated_bet_doubling_plus_miscalibration",
+        },
+    },
+    {
+        "trigger_kind": "kill_switch",
+        "signature": "daily_loss",
+        "domain": "nfl",
+        "title": "NFL daily_loss trip — correlated-bet doubling + model miscalibration",
+        "steps": [
+            {
+                "phase": "diagnose",
+                "text": (
+                    "An NFL `daily_loss` kill-switch trip is almost always a CORRECT "
+                    "halt of a losing paper book, NOT a kill-switch bug. It fires in "
+                    "KillSwitch.update_equity (src/sibyl/risk/kill_switch.py) when "
+                    "daily_pnl_pct <= -effective_daily_loss_limit "
+                    "(max_daily_loss_pct=0.10 default, vol-scaled). Two structural causes "
+                    "drive the NFL book negative: (1) CORRELATED-BET DOUBLING — Kalshi "
+                    "lists each game as two contracts (one per team) where `NO on A` == "
+                    "`YES on B`; domains/nfl/market_scanner.py intentionally emits BOTH "
+                    "sides. Only the scanner-level dedupe_binary_pairs in "
+                    "domains/nfl/contract_generator.generate_nfl_contracts removes the "
+                    "pair. Any path that bypasses contract_generator double-sizes one game "
+                    "-> 2x exposure. (2) MODEL MISCALIBRATION — the NFL model emits "
+                    "empty-`side` / prob~=0.50 signals plus over-confident wrong calls. "
+                    "Confirm by grouping the trip's recent_fills on event and counting >1 "
+                    "leg per event."
+                ),
+            },
+            {
+                "phase": "fix",
+                "text": (
+                    "Do NOT loosen the kill switch or raise max_daily_loss_pct — the trip "
+                    "was correct. The structural mitigations already shipped: "
+                    "scanner-level dedupe_binary_pairs in generate_nfl_contracts and the "
+                    "zero-edge entry gate. Verify the losing fills went through "
+                    "contract_generator (deduped). The remaining OPEN levers are "
+                    "operator-gated: (a) recalibrate the NFL model / tighten the entry "
+                    "gate; (b) halve Kelly sizing. Hand those off as a [needs-human] draft."
+                ),
+            },
+            {
+                "phase": "verify",
+                "text": (
+                    "After the trip, confirm no single NFL event_ticker holds more than "
+                    "one leg in the open book and that no fills sit at prob~=0.50 with an "
+                    "empty `side`. If NFL `daily_loss` recurs despite scanner dedup + the "
+                    "zero-edge gate, the next lever is model recalibration + halved Kelly "
+                    "sizing, NOT a kill-switch threshold change."
+                ),
+            },
+        ],
+        "applies_to": {
+            "reason": "daily_loss",
+            "domain": "nfl",
+            "class": "correlated_bet_doubling_plus_miscalibration",
+        },
+    },
+    {
+        "trigger_kind": "kill_switch",
+        "signature": "drawdown",
+        "domain": "equities",
+        "title": "Equities drawdown trip — market-wide selloff or factor decay",
+        "steps": [
+            {
+                "phase": "diagnose",
+                "text": (
+                    "An Equities `drawdown` kill-switch trip on the live or paper book "
+                    "is typically a correct halt, NOT a kill-switch bug. Festina is a "
+                    "long-only, reduce-only execution mode (ADR-002), so it is fully "
+                    "exposed to broad market beta. Two structural causes drive an "
+                    "Equities drawdown: (1) MARKET-WIDE SELLOFF — SPY/QQQ draws down "
+                    "and drags the long-only sleeve with it. (2) FACTOR DECAY — the v7 "
+                    "LightGBM factor model's Rank IC has decayed below the 0.08 threshold "
+                    "for an extended period. Confirm the drawdown was correctly measured "
+                    "on the isolated sleeve NAV (feat/festina: isolated live-sleeve NAV), "
+                    "not commingled broker equity."
+                ),
+            },
+            {
+                "phase": "fix",
+                "text": (
+                    "Do NOT loosen the kill switch. The trip was correct. Mitigations for "
+                    "broad market beta exist: the OCaml Deep Hedger (ADR-012) can overlay "
+                    "hedges, or the portfolio can retreat to a cash floor (ADR-020 Item "
+                    "③). Mitigations for factor decay require a full model retrain or "
+                    "v8/v9 challenger promotion. These are operator-gated decisions. Hand "
+                    "off a [needs-human] draft to either un-freeze the deep hedger, raise "
+                    "the cash floor, or promote a new model."
+                ),
+            },
+            {
+                "phase": "verify",
+                "text": (
+                    "Confirm the isolated sleeve NAV (`data/festina_sleeve_pnl.json`) "
+                    "matches the realized drawdown. If trips recur, the operator must "
+                    "decide between accepting the beta exposure, activating the Deep "
+                    "Hedger, or halting the domain."
+                ),
+            },
+        ],
+        "applies_to": {
+            "reason": "drawdown",
+            "domain": "equities",
+            "class": "market_selloff_or_factor_decay",
+        },
+    },
 )
 
 
