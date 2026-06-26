@@ -103,7 +103,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/positions/` | Unified positions ledger + reconcilers (Alpaca / IBKR / Kalshi / paper) + drift policy + DriftEvaluator. PR #19 + Phase-1 lineage. |
 | `src/sibyl/integrations/` | Optional: MLflow, DuckDB analytics, Prefect workflows. |
 | `src/sibyl/backtesting/` | MultiDomain + WalkForwardLive + FestinaIC backtesters. `winprob.py` = shared win-probability result types (`WinProbReport`/`winprob_metrics`) for the NFL/NHL/MLB autopilot backtesters (F11). WalkForwardLive `_load_data` fails loudly for PG-backed domains (nfl/mlb/nhl/economics) instead of silently globbing empty parquet. |
-| `src/sibyl/trading/festina/` | Festina operating-mode subpackage (ADR-002 production): ConvictionComposite, ConvictionAllocator (SLSQP), plan_orders, FestinaRunRepository, FestinaShadowPortfolio. Closes signals→composite→gate→allocator→broker loop. |
+| `src/sibyl/trading/festina/` | Festina operating-mode subpackage (ADR-002 production): ConvictionComposite, ConvictionAllocator (SLSQP), plan_orders, FestinaRunRepository, FestinaShadowPortfolio. Closes signals→composite→gate→allocator→broker loop. ADR-020 live-routing gate stack: `live_hwm.py` (drawdown vs HWM) + `sleeve_nav.py` (festina-ISOLATED sleeve NAV — replays `get_fills` through PnLTracker so `--additive` commingling can't false-trip the drawdown gates; separate `festina_sleeve_hwm.json`). |
 | `src/sibyl/trading/hedging/` | Deep-hedger cross-domain glue (ADR-012): HestonCalibrator, hedger_gate (fail-closed ADR-005 §5), promote, policy_inference (NumPy twin of OCaml `Nn_inference`), registry_sync, status. Drives `scripts/run_deep_hedger_cycle.py`. Full breakdown: `docs/KEY_CLASSES.md`. |
 | `src/sibyl/chat_ops/` | OpenClaw × Telegram approval substrate. ChatActions PG queue (5 kinds × 5 statuses), ChatActionsListener (LISTEN/NOTIFY fan-out). Drives `/api/portal/chatops/*` + `chatops.html`. |
 | `src/sibyl/learning/lessons.py` (+ anomaly_router/anomaly_to_ticket) | Self-improving flywheel. AnomalyToTicketSubscriber turns settlement losses / drift / flash-crash / alpha decay into research-queue tickets. LessonsStore = cross-side mac↔gmk knowledge store (migration 011). Weekly synthesizer auto-enqueues HYPOTHESIS tickets. |
@@ -263,7 +263,7 @@ NFL ingestion via nflreadr R scripts (`ingest_{pbp,current_season,tracking,injur
 
 > Counts drift fast — treat as a snapshot. Audit history, production-hardening enumeration, and infra growth detail live in `docs/SESSION_LOG.md`; load-bearing hardening internals in `docs/KEY_CLASSES.md`.
 
-- ~1082 Python src + 43 R + 7 SQL + 6 Stan + 234 OCaml + 403 deploy units (222 system / 181 user), ~352K LOC src, 37 alembic migrations
+- ~1110 Python src + 43 R + 7 SQL + 6 Stan + 234 OCaml + 403 deploy units (222 system / 181 user), ~352K LOC src, 37 alembic migrations
 - ~24K unit (collected) + 722 integration tests, CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR/ForecastEx, Public.com (primary, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
