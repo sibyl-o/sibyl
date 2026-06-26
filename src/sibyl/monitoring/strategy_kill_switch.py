@@ -269,50 +269,41 @@ def compute_window_dd(
 
 
 def _festina_live_dd() -> tuple[float, int] | None:
-    """Live festina drawdown for the auto-trip, or ``None`` to SKIP this tick.
+    """Live festina-SLEEVE drawdown for the auto-trip, or ``None`` to SKIP this tick.
 
     festina is a NAV-vs-HWM equity-curve rebalancer, not a per-trade-PnL strategy,
     so :func:`compute_window_dd` (which reads RecommendationQueue *filled* recs)
-    does not apply — festina writes no such recs, which is why its auto-trip was
-    dead. Instead fetch the live broker's total account equity and fold it through
-    the ADR-020 Item ② high-water-mark (the SAME persisted peak the execute-time
-    hard gate uses), advancing the HWM between weekly executes so this 15-min
-    backstop catches intra-week dips the weekly execute would miss.
+    does not apply. PURE-READ the festina SLEEVE NAV — the EXACT marked equity of
+    festina's OWN positions reconstructed from its fills (see
+    ``sibyl.trading.festina.sleeve_nav``) — from the checkpoint the weekly
+    ``festina execute --live`` writes, mark it via the local price parquet, and
+    fold it through the SAME Item ② high-water-mark. NO broker call, NO write: this
+    15-min backstop now depends only on the durable checkpoint + price parquet, not
+    on Public API availability, and cannot race the weekly execute (the sole writer).
+    Sleeve NAV (not whole-account equity) means deposits/withdrawals + non-festina
+    holdings no longer false-trip the gate (ADR-020 follow-up — the prior limitation).
 
-    Returns ``(drawdown_pct, 1)`` — one live NAV sample is one observation (so the
-    ``n > 0`` trip guard in :func:`check_all` is satisfied). Returns ``None``
-    (skip, no trip) on ANY failure: this is a BACKSTOP layered on top of the
-    in-process Item ② hard gate, so a missing Public credential / network error /
-    corrupt HWM must never crash the shared check that also serves put_write and
-    funding_harvest. ``update_live_drawdown`` itself fails soft on a non-positive
-    NAV (returns ``(0.0, prior)`` without persisting), so a transient zero read
-    can neither reset the HWM nor fabricate a 100% drawdown.
-
-    LIMITATION: ``get_balance_cents`` is WHOLE-ACCOUNT equity, not festina-isolated.
-    While festina owns the live equity book (ADR-020 ``--additive`` posture) this
-    approximates the sleeve's drawdown, but a non-festina position — or a deposit/
-    withdrawal — in the same account would move the NAV. This matches the
-    (already-shipped) Item ② posture; festina-isolated NAV is the proper next step.
+    Returns ``(drawdown_pct, 1)`` when the sleeve is funded + markable; ``None``
+    (skip, no trip) when the sleeve is empty (pre-go-live), the checkpoint is
+    absent/corrupt, a position is unmarkable, or on any error — a BACKSTOP under
+    the in-process Item ② hard gate must never crash the shared check.
     """
     try:
-        import asyncio
+        from sibyl.domains.equities.data.store import EquityDataStore
+        from sibyl.trading.festina.live_hwm import SLEEVE_HWM_FILENAME, update_live_drawdown
+        from sibyl.trading.festina.sleeve_nav import load_sleeve_nav_readonly
 
-        from sibyl.exchanges.public.auth import PublicAuth
-        from sibyl.exchanges.public.client import PublicClient
-        from sibyl.trading.festina.live_hwm import update_live_drawdown
-
-        async def _fetch_nav() -> int:
-            client = PublicClient(auth=PublicAuth.from_env())
-            try:
-                return int(await client.get_balance_cents())
-            finally:
-                await client.close()
-
-        nav = asyncio.run(_fetch_nav())
-        dd, _hwm = update_live_drawdown(nav, persist=True)
+        res = load_sleeve_nav_readonly(store=EquityDataStore())
+        if res is None or res.is_empty:
+            return None  # empty/absent sleeve → skip the tick (no trip)
+        # The auto-trip writes ONLY the (separate, atomic) sleeve HWM file — never
+        # the sleeve PnL checkpoint (the weekly execute is its sole writer).
+        dd, _hwm = update_live_drawdown(
+            res.nav_cents, persist=True, filename=SLEEVE_HWM_FILENAME, basis="sleeve"
+        )
         return dd, 1
     except Exception as exc:  # noqa: BLE001 — backstop must never crash check_all
-        logger.warning("festina live-drawdown auto-trip skipped: %s", exc)
+        logger.warning("festina sleeve-drawdown auto-trip skipped: %s", exc)
         return None
 
 

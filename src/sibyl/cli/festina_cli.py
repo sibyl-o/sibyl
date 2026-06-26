@@ -1704,52 +1704,83 @@ async def _execute_async(
         # with the explicit --override-drawdown-halt (e.g. a de-risking order).
         # Paper never reaches this — no real capital, and the live HWM file must
         # stay live-only (never polluted with the paper book's balance).
-        live_nav_cents: int | None = None
         if not paper:
+            from sibyl.domains.equities.data.store import EquityDataStore
+            from sibyl.trading.festina.live_hwm import SLEEVE_HWM_FILENAME, update_live_drawdown
+            from sibyl.trading.festina.sleeve_nav import compute_sleeve_nav
+
+            # SLEEVE NAV (not whole-account): the EXACT marked equity of festina's
+            # OWN positions, reconstructed from its fills (commingled --additive
+            # account → whole-account equity false-trips on deposits/non-festina
+            # moves). Reconcile this run's prior fills, mark via the store (live
+            # quotes as fallback), persist the checkpoint (persist=not dry_run).
+            # Fail CLOSED on a hard error.
             try:
-                live_nav_cents = int(await client.get_balance_cents())
-            except Exception as exc:  # noqa: BLE001 — CLI boundary; fail CLOSED
-                console.print(f"[red]Could not fetch live NAV for the drawdown gate:[/] {exc}")
+                sleeve = await compute_sleeve_nav(
+                    client=client,
+                    ledger_path=ledger_path,
+                    store=EquityDataStore(),
+                    initial_capital_cents=int(round(capital * 100)),
+                    reconcile=True,
+                    persist=not dry_run,
+                    fallback_marks=prices_cents,
+                )
+            except Exception as exc:  # noqa: BLE001 — capital at risk → fail CLOSED
+                console.print(
+                    f"[red]Could not compute the festina sleeve NAV for the drawdown gate:[/] {exc}"
+                )
                 raise typer.Exit(code=1) from exc
 
-            from sibyl.trading.festina.live_hwm import update_live_drawdown
-
-            # persist=not dry_run: a --dry-run preview reads the HWM but must
-            # never advance the persisted peak (a dry run is side-effect-free).
-            drawdown_pct, hwm_cents = update_live_drawdown(live_nav_cents, persist=not dry_run)
-            console.print(
-                f"[dim]live drawdown gate: NAV=${live_nav_cents / 100:,.0f} "
-                f"HWM=${hwm_cents / 100:,.0f} → {drawdown_pct:.1%} below peak "
-                f"(halt at {halt_drawdown:.0%})[/]"
-            )
-            if not dry_run:
-                if live_nav_cents <= 0:
-                    console.print(
-                        f"[bold red]REFUSING LIVE EXECUTION[/] — live account NAV is "
-                        f"${live_nav_cents / 100:,.0f} (non-positive). A live equity account "
-                        f"reporting zero total equity is anomalous; refusing rather than trading "
-                        f"blind. Re-check the broker connection."
-                    )
-                    raise typer.Exit(code=2)
-                if drawdown_pct >= halt_drawdown and not override_drawdown_halt:
-                    console.print(
-                        f"[bold red]REFUSING LIVE EXECUTION[/] — live drawdown "
-                        f"{drawdown_pct:.1%} is at/above the {halt_drawdown:.0%} halt threshold. "
-                        f"This is a HARD stop, NOT waived by --skip-gate. Pass "
-                        f"--override-drawdown-halt to consciously place a de-risking order."
-                    )
-                    raise typer.Exit(code=2)
-                if drawdown_pct >= halt_drawdown:
-                    console.print(
-                        f"[bold yellow]⚠ DRAWDOWN OVERRIDE[/] — live drawdown {drawdown_pct:.1%} ≥ "
-                        f"{halt_drawdown:.0%}; proceeding on operator --override-drawdown-halt."
-                    )
-            elif drawdown_pct >= halt_drawdown:
+            if sleeve.is_empty:
+                # STATE A — pre-live empty sleeve (no booked live fills yet). The
+                # drawdown gate has nothing to measure; skip it (no HWM read/write,
+                # no refusal). The first live fills create the sleeve. An empty
+                # sleeve is NOT the anomalous non-positive-NAV case (#1064 conflated
+                # them when NAV was whole-account equity).
                 console.print(
-                    f"[yellow]NOTE:[/] a real --live run would be REFUSED — drawdown "
-                    f"{drawdown_pct:.1%} ≥ {halt_drawdown:.0%} halt threshold "
-                    f"(override with --override-drawdown-halt)."
+                    "[dim]live drawdown gate: festina sleeve empty (no live fills) — skipping.[/]"
                 )
+            else:
+                drawdown_pct, hwm_cents = update_live_drawdown(
+                    sleeve.nav_cents,
+                    persist=not dry_run,
+                    filename=SLEEVE_HWM_FILENAME,
+                    basis="sleeve",
+                )
+                console.print(
+                    f"[dim]live drawdown gate: sleeve NAV=${sleeve.nav_cents / 100:,.0f} "
+                    f"({sleeve.n_open_positions} pos) HWM=${hwm_cents / 100:,.0f} → "
+                    f"{drawdown_pct:.1%} below peak (halt at {halt_drawdown:.0%})[/]"
+                )
+                if not dry_run:
+                    if sleeve.nav_cents <= 0:
+                        # STATE C — a FUNDED sleeve marking to non-positive equity.
+                        console.print(
+                            f"[bold red]REFUSING LIVE EXECUTION[/] — the funded festina sleeve "
+                            f"marks to ${sleeve.nav_cents / 100:,.0f} (non-positive). Refusing "
+                            f"rather than trading blind; re-check prices / fills."
+                        )
+                        raise typer.Exit(code=2)
+                    if drawdown_pct >= halt_drawdown and not override_drawdown_halt:
+                        console.print(
+                            f"[bold red]REFUSING LIVE EXECUTION[/] — festina sleeve drawdown "
+                            f"{drawdown_pct:.1%} is at/above the {halt_drawdown:.0%} halt "
+                            f"threshold. This is a HARD stop, NOT waived by --skip-gate. Pass "
+                            f"--override-drawdown-halt to consciously place a de-risking order."
+                        )
+                        raise typer.Exit(code=2)
+                    if drawdown_pct >= halt_drawdown:
+                        console.print(
+                            f"[bold yellow]⚠ DRAWDOWN OVERRIDE[/] — sleeve drawdown "
+                            f"{drawdown_pct:.1%} ≥ {halt_drawdown:.0%}; proceeding on "
+                            f"operator --override-drawdown-halt."
+                        )
+                elif drawdown_pct >= halt_drawdown:
+                    console.print(
+                        f"[yellow]NOTE:[/] a real --live run would be REFUSED — sleeve drawdown "
+                        f"{drawdown_pct:.1%} ≥ {halt_drawdown:.0%} halt threshold "
+                        f"(override with --override-drawdown-halt)."
+                    )
 
         # Risk gate: per-run mechanical checks (max-orders, cash floor). Operator
         # can bypass with --skip-gate (loud). The gate's own drawdown LAYER is
@@ -1763,12 +1794,11 @@ async def _execute_async(
             )
 
             # cash_floor must gate on AVAILABLE buying power (settled cash that
-            # can fund a buy), NOT total equity — a fully-invested live account
-            # has high equity but ~$0 free cash, so total equity would pass an
-            # unfundable buy (ADR-020 follow-up). The Item ② drawdown NAV above
-            # legitimately keeps using total equity (live_nav_cents) — a
-            # deliberately different quantity. Fail CLOSED on the live path: a
-            # wrong/missing buying-power value risks an unfundable order.
+            # can fund a buy) — a distinct ACCOUNT-LEVEL quantity from the Item ②
+            # sleeve drawdown NAV above. "Can the broker fund this buy" is about
+            # the whole account's free cash (get_buying_power_cents); the drawdown
+            # gate is about festina's own sleeve equity. Both stay separate. Fail
+            # CLOSED on the live path: a wrong/missing BP value risks an unfundable buy.
             buying_power_cents: int
             if not paper:
                 try:
@@ -2050,6 +2080,29 @@ async def _execute_async(
                 FestinaFillCostRepository().record_fill_costs(fill_cost_rows)
             except Exception as exc:  # noqa: BLE001 — TCA write is best-effort
                 console.print(f"[yellow]festina_fill_costs write failed (non-fatal): {exc}[/]")
+
+        # Book THIS run's realized fills into the festina sleeve checkpoint so the
+        # pure-read 15-min auto-trip sees them within the week (next week's start
+        # reconcile catches any that fill late). Live-only, best-effort: the orders
+        # are already placed, so a reconcile hiccup must not fail the run. Skipped on
+        # --dry-run (no real orders were placed, and a dry run must be side-effect-free
+        # — no broker get_fills, no checkpoint write).
+        if not paper and not dry_run:
+            try:
+                from sibyl.domains.equities.data.store import EquityDataStore
+                from sibyl.trading.festina.sleeve_nav import compute_sleeve_nav
+
+                await compute_sleeve_nav(
+                    client=client,
+                    ledger_path=ledger_path,
+                    store=EquityDataStore(),
+                    initial_capital_cents=int(round(capital * 100)),
+                    reconcile=True,
+                    persist=True,
+                    fallback_marks=prices_cents,
+                )
+            except Exception as exc:  # noqa: BLE001 — post-placement bookkeeping is best-effort
+                console.print(f"[yellow]festina sleeve reconcile failed (non-fatal): {exc}[/]")
 
         console.print(
             f"[green]Placed: {placed}  "

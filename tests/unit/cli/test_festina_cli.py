@@ -828,6 +828,31 @@ class TestExecuteCommand:
             for ticker, composite in tickers_and_composites.items()
         }
 
+    @staticmethod
+    def _sleeve_patch(nav_cents, *, is_empty=False):
+        """Patch the Item ② sleeve-NAV with a controlled value.
+
+        The sleeve RECONSTRUCTION (fills → NAV) is covered by test_sleeve_nav.py;
+        these CLI tests exercise the 3-state GATE LOGIC, so they inject a known
+        sleeve NAV rather than wiring a full fill replay.
+        """
+        from unittest.mock import AsyncMock, patch
+
+        from sibyl.trading.festina.sleeve_nav import SleeveNavResult
+
+        return patch(
+            "sibyl.trading.festina.sleeve_nav.compute_sleeve_nav",
+            AsyncMock(
+                return_value=SleeveNavResult(
+                    nav_cents=nav_cents,
+                    is_empty=is_empty,
+                    n_open_positions=0 if is_empty else 1,
+                    realized_cents=0,
+                    unrealized_cents=0,
+                )
+            ),
+        )
+
     def test_invalid_run_id_exits_2(self):
         runner = CliRunner()
         result = runner.invoke(festina_app, ["execute", "--run-id", "garbage", "--dry-run"])
@@ -1229,8 +1254,8 @@ class TestExecuteCommand:
         from sibyl.markets.base import MarketData
 
         monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path))
-        (tmp_path / "festina_live_hwm.json").write_text(
-            '{"hwm_cents": 1000000, "nav_cents": 1000000}'
+        (tmp_path / "festina_sleeve_hwm.json").write_text(
+            '{"hwm_cents": 1000000, "nav_cents": 1000000, "basis": "sleeve"}'
         )
 
         runner = CliRunner()
@@ -1257,10 +1282,10 @@ class TestExecuteCommand:
             }
         )
         fake_client.place_order = AsyncMock()
-        fake_client.get_balance_cents = AsyncMock(return_value=800_000)  # $8k, 20% below peak
         fake_client.close = AsyncMock()
 
         with (
+            self._sleeve_patch(800_000),  # sleeve $8k vs $10k HWM → 20% drawdown
             patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
             patch(
                 "sibyl.cli.festina_cli._make_broker_client",
@@ -1300,8 +1325,8 @@ class TestExecuteCommand:
         from sibyl.markets.base import MarketData
 
         monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path))
-        (tmp_path / "festina_live_hwm.json").write_text(
-            '{"hwm_cents": 1000000, "nav_cents": 1000000}'
+        (tmp_path / "festina_sleeve_hwm.json").write_text(
+            '{"hwm_cents": 1000000, "nav_cents": 1000000, "basis": "sleeve"}'
         )
 
         runner = CliRunner()
@@ -1328,10 +1353,10 @@ class TestExecuteCommand:
             }
         )
         fake_client.place_order = AsyncMock()
-        fake_client.get_balance_cents = AsyncMock(return_value=800_000)  # 20% below peak
         fake_client.close = AsyncMock()
 
         with (
+            self._sleeve_patch(800_000),  # sleeve 20% below the $10k HWM
             patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
             patch(
                 "sibyl.cli.festina_cli._make_broker_client",
@@ -1374,8 +1399,8 @@ class TestExecuteCommand:
         from sibyl.markets.base import MarketData, OrderStatus
 
         monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path))
-        (tmp_path / "festina_live_hwm.json").write_text(
-            '{"hwm_cents": 1000000, "nav_cents": 1000000}'
+        (tmp_path / "festina_sleeve_hwm.json").write_text(
+            '{"hwm_cents": 1000000, "nav_cents": 1000000, "basis": "sleeve"}'
         )
 
         runner = CliRunner()
@@ -1408,13 +1433,13 @@ class TestExecuteCommand:
             return order
 
         fake_client.place_order = AsyncMock(side_effect=_fake_place)
-        # $9.999M NAV vs $10M peak is below threshold? No — keep it 20% down to
-        # prove the OVERRIDE (not a sub-threshold pass) is what admits the order.
-        fake_client.get_balance_cents = AsyncMock(return_value=800_000)
         fake_client.get_fills = AsyncMock(return_value=[])
         fake_client.close = AsyncMock()
 
         with (
+            # Sleeve 20% below the $10k HWM — the OVERRIDE (not a sub-threshold
+            # pass) is what admits the order.
+            self._sleeve_patch(800_000),
             patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
             patch(
                 "sibyl.cli.festina_cli._make_broker_client",
@@ -1447,9 +1472,10 @@ class TestExecuteCommand:
         assert "DRAWDOWN OVERRIDE" in " ".join(result.output.split())
         fake_client.place_order.assert_called()
 
-    def test_live_refuses_on_nonpositive_nav(self, tmp_path, monkeypatch):
-        # A live account reporting $0 total equity is anomalous — fail CLOSED
-        # rather than feed a 0 NAV through the drawdown gate as "0% drawdown".
+    def test_live_refuses_on_nonpositive_sleeve_nav(self, tmp_path, monkeypatch):
+        # STATE C: a FUNDED sleeve (not empty) that marks to non-positive equity is
+        # anomalous — fail CLOSED rather than trade blind. (Distinct from STATE A,
+        # an empty sleeve at $0, which SKIPS the gate — see the next test.)
         from unittest.mock import AsyncMock
 
         from sibyl.markets.base import MarketData
@@ -1480,10 +1506,10 @@ class TestExecuteCommand:
             }
         )
         fake_client.place_order = AsyncMock()
-        fake_client.get_balance_cents = AsyncMock(return_value=0)  # anomalous
         fake_client.close = AsyncMock()
 
         with (
+            self._sleeve_patch(0, is_empty=False),  # funded sleeve, non-positive mark
             patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
             patch(
                 "sibyl.cli.festina_cli._make_broker_client",
@@ -1509,8 +1535,81 @@ class TestExecuteCommand:
             )
 
         assert result.exit_code == 2, result.output
-        assert "anomalous" in " ".join(result.output.split())
+        assert "non-positive" in " ".join(result.output.split())
         fake_client.place_order.assert_not_called()
+
+    def test_empty_sleeve_skips_gate_and_proceeds(self, tmp_path, monkeypatch):
+        # STATE A: an EMPTY sleeve (festina just going live, no booked fills) must
+        # SKIP the drawdown gate entirely — no refusal — and proceed to the broker.
+        from unittest.mock import AsyncMock
+
+        from sibyl.markets.base import MarketData, OrderStatus
+
+        monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path))
+
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = {
+            "run_id": 7,
+            "run_at": NOW,
+            "scores": self._scores_payload(AAPL=0.8),
+            "operator_override": {},
+        }
+
+        fake_client = MagicMock()
+        fake_client.get_positions = AsyncMock(return_value=[])
+        fake_client.get_batch_quotes = AsyncMock(
+            return_value={
+                "AAPL": MarketData(
+                    contract_id="AAPL",
+                    last_price_cents=20000,
+                    yes_bid_cents=19990,
+                    yes_ask_cents=20010,
+                    volume_24h=0,
+                    open_interest=0,
+                ),
+            }
+        )
+
+        async def _fake_place(order):
+            order.exchange_order_id = "EMPTY-1"
+            order.status = OrderStatus.PENDING
+            return order
+
+        fake_client.place_order = AsyncMock(side_effect=_fake_place)
+        fake_client.get_buying_power_cents = AsyncMock(return_value=10_000_000_00)
+        fake_client.get_fills = AsyncMock(return_value=[])
+        fake_client.close = AsyncMock()
+
+        with (
+            self._sleeve_patch(0, is_empty=True),  # empty sleeve → skip the gate
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch(
+                "sibyl.cli.festina_cli._make_broker_client",
+                return_value=(fake_client, "public-live"),
+            ),
+        ):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "execute",
+                    "--live",
+                    "--i-mean-it",
+                    "--capital",
+                    "500",
+                    "--additive",
+                    "--override-soak-gate",
+                    "--max-position",
+                    "1.0",
+                    "--ledger",
+                    str(tmp_path / "ledger.jsonl"),
+                ],
+                input="y\n",
+            )
+
+        assert result.exit_code == 0, result.output
+        assert "sleeve empty" in " ".join(result.output.split())
+        fake_client.place_order.assert_called()
 
     def test_live_run_at_peak_reaches_place_order(self, tmp_path, monkeypatch):
         # Positive control: a clean live run (NAV == HWM → 0% drawdown, gates
@@ -1714,7 +1813,7 @@ class TestExecuteCommand:
             )
 
         assert result.exit_code == 0, result.output
-        assert not (tmp_path / "festina_live_hwm.json").exists()
+        assert not (tmp_path / "festina_sleeve_hwm.json").exists()
 
     def test_failed_order_not_recorded_so_retry_can_succeed(self, tmp_path):
         """Per code review: previously, recording failures to the ledger
@@ -2104,7 +2203,7 @@ class TestBrokerSafetyGates:
         # Broker label propagates to the output.
         assert "public-live" in result.output
         # Regression: a --live --dry-run must NOT persist the HWM (side-effect-free).
-        assert not (tmp_path / "festina_live_hwm.json").exists()
+        assert not (tmp_path / "festina_sleeve_hwm.json").exists()
 
     def test_paper_uses_alpaca_paper_label(self):
         # The default --paper path should bind to the alpaca-paper broker.
