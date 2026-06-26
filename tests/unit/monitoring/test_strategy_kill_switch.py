@@ -359,39 +359,42 @@ class TestFestinaAutoTrip:
         # put_write still processed (the shared loop didn't crash).
         assert any(s.strategy == "put_write" for s in statuses)
 
-    def test_live_dd_helper_fails_soft_on_client_error(self, monkeypatch):
-        # PublicAuth.from_env raising → _festina_live_dd returns None (skip).
-        # Needs the Public SDK installed (patching PublicAuth imports the
-        # public package); runs on gmk/CI, skips locally.
-        pytest.importorskip("public_api_sdk", reason="needs Public SDK")
+    def test_live_dd_helper_fails_soft_on_read_error(self, monkeypatch):
+        # The pure-read sleeve NAV raising → _festina_live_dd returns None (skip).
+        # No Public SDK / broker call — the auto-trip reads the durable checkpoint.
+        def _boom(**k):
+            raise RuntimeError("checkpoint corrupt")
 
-        def _boom(*a, **k):
-            raise RuntimeError("no creds")
+        monkeypatch.setattr("sibyl.trading.festina.sleeve_nav.load_sleeve_nav_readonly", _boom)
+        assert _festina_live_dd() is None
 
-        monkeypatch.setattr("sibyl.exchanges.public.auth.PublicAuth.from_env", _boom)
+    def test_live_dd_helper_skips_when_sleeve_empty(self, monkeypatch):
+        # Empty/absent sleeve → None (no trip), no broker call.
+        monkeypatch.setattr(
+            "sibyl.trading.festina.sleeve_nav.load_sleeve_nav_readonly", lambda **k: None
+        )
         assert _festina_live_dd() is None
 
     def test_live_dd_helper_advances_hwm_on_success(self, tmp_path, monkeypatch):
-        # Fake the Public client; seed HWM at $10k; NAV $8k → 20% drawdown, and
-        # the persisted HWM is read/advanced via the live_hwm primitive.
-        pytest.importorskip("public_api_sdk", reason="needs Public SDK")
+        # A funded sleeve NAV $8k vs a seeded $10k HWM → 20% drawdown, folded
+        # through the SAME live_hwm primitive. Sleeve NAV is injected (its
+        # reconstruction is covered by test_sleeve_nav.py).
+        from sibyl.trading.festina.sleeve_nav import SleeveNavResult
+
         monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path))
-        (tmp_path / "festina_live_hwm.json").write_text(
-            '{"hwm_cents": 1000000, "nav_cents": 1000000}'
+        (tmp_path / "festina_sleeve_hwm.json").write_text(
+            '{"hwm_cents": 1000000, "nav_cents": 1000000, "basis": "sleeve"}'
         )
-
-        class _FakeClient:
-            def __init__(self, *a, **k):
-                pass
-
-            async def get_balance_cents(self):
-                return 800_000
-
-            async def close(self):
-                return None
-
-        monkeypatch.setattr("sibyl.exchanges.public.client.PublicClient", _FakeClient)
-        monkeypatch.setattr("sibyl.exchanges.public.auth.PublicAuth.from_env", lambda: None)
+        monkeypatch.setattr(
+            "sibyl.trading.festina.sleeve_nav.load_sleeve_nav_readonly",
+            lambda **k: SleeveNavResult(
+                nav_cents=800_000,
+                is_empty=False,
+                n_open_positions=1,
+                realized_cents=0,
+                unrealized_cents=-200_000,
+            ),
+        )
         result = _festina_live_dd()
         assert result is not None
         dd, n = result

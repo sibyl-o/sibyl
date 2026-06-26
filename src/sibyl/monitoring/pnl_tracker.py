@@ -507,6 +507,21 @@ class PnLTracker:
     # Accounting self-consistency (the audit's "loud-failure backstop")
     # ------------------------------------------------------------------
 
+    def position_quantity(self, contract_id: str) -> int:
+        """Open quantity held for ``contract_id`` (0 if flat). Read-only.
+
+        Long (BUY) / YES / NO lots return a positive open qty; a SHORT (SELL)
+        open also returns its positive qty (the side is :meth:`position_side`).
+        Used by the festina sleeve reconciler to clamp a reduce-only SELL to the
+        held long so a corrupt fill can't silently open a synthetic short.
+        """
+        pos = self._positions.get(contract_id)
+        return pos.quantity if pos is not None else 0
+
+    def open_contract_ids(self) -> list[str]:
+        """Contract ids with a non-zero open position (for mark-to-market)."""
+        return [cid for cid, pos in self._positions.items() if pos.quantity > 0]
+
     def open_cost_basis_cents(self) -> int:
         """Net cash moved into open positions (Σ ± entry_price × qty).
 

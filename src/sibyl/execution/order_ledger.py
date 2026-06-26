@@ -95,6 +95,15 @@ class OrderLedger:
         """Get the cached response for a previously processed request."""
         return self._cache.get(request_id)
 
+    def all_records(self) -> list[dict]:
+        """All recorded order entries (a snapshot copy).
+
+        Used by the festina sleeve-NAV reconciler as the membership filter —
+        which broker order_ids are festina's own (vs the commingled account).
+        """
+        with self._lock:
+            return list(self._cache.values())
+
     def record(self, request_id: str, response_dict: dict) -> None:
         """Append an order result to the ledger (in-proc + cross-proc locked).
 
