@@ -36,10 +36,13 @@ Feature groups (71 total):
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 
 import numpy as np
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 # FRED series IDs consumed by the extractor.
 # Original 5:
@@ -985,7 +988,7 @@ class EconomicsFeatureExtractor:
             else:
                 features["fomc_pre_drift_24h"] = 0.0
         except Exception:
-            pass
+            logger.debug("fomc_pre_drift calc failed", exc_info=True)
 
         if macro is None:
             return features
@@ -1058,14 +1061,18 @@ class EconomicsFeatureExtractor:
         if houst is not None and len(houst) >= 12:
             latest = float(houst["value"].iloc[-1])
             year_ago = float(houst["value"].iloc[-12])
-            features["housing_starts_yoy"] = (latest - year_ago) / max(year_ago, 1.0)
+            ratio = (latest - year_ago) / max(year_ago, 1.0)
+            if np.isfinite(ratio):
+                features["housing_starts_yoy"] = float(np.clip(ratio, -2.0, 2.0))
 
         # Building permits YoY (monthly series)
         permit = macro.get("PERMIT")
         if permit is not None and len(permit) >= 12:
             latest = float(permit["value"].iloc[-1])
             year_ago = float(permit["value"].iloc[-12])
-            features["building_permits_yoy"] = (latest - year_ago) / max(year_ago, 1.0)
+            ratio = (latest - year_ago) / max(year_ago, 1.0)
+            if np.isfinite(ratio):
+                features["building_permits_yoy"] = float(np.clip(ratio, -2.0, 2.0))
 
         # Months supply of new houses (monthly)
         msacsr = macro.get("MSACSR")
