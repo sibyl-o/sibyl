@@ -68,6 +68,7 @@ def write_state(
     multiplier: float, intensity: str, *, n_domains: int, ttl_s: float = DEFAULT_TTL_S
 ) -> None:
     """Persist the computed multiplier atomically (observe artifact for the risk reader)."""
+    global _mult_cache
     now = datetime.now(UTC)
     payload = {
         "multiplier": float(multiplier),
@@ -82,6 +83,14 @@ def write_state(
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(json.dumps(payload))
         os.replace(tmp, path)
+        # Bust the read cache: a fresh value was just written. The mtime-keyed
+        # cache alone can serve a stale value when two writes land within the
+        # filesystem's mtime resolution (a same-process write→read, e.g. tests or
+        # a writer that also reads) — having the writer invalidate it makes
+        # read_multiplier correct regardless of mtime granularity. Cross-process
+        # hot-path readers never call write_state, so their stat()-cheap mtime
+        # cache is unaffected.
+        _mult_cache = None
     except OSError:
         logger.warning("correlation_stress: failed to write %s", path, exc_info=True)
 
