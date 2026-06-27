@@ -40,8 +40,8 @@
     "reason": "tool/experiment/helper not meant to auto-run (verified)"
   },
   "src/sibyl/domains/crypto/data/news_sentiment.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Wire NewsSentimentAnalyzer instantiation + fetch() call in CryptoDomainPlugin.get_prediction_context() to populate context['news_sentiment']; add config key for enable/disable; else pass None for graceful NaN-fill."
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): paper-domain feature/tool \u2014 $0 realizable until the domain routes live (ADR-004 per-domain gate). Wire on promotion."
   },
   "src/sibyl/domains/crypto/features/efficiency_test.py": {
     "class": "DARK_TOOL",
@@ -56,12 +56,12 @@
     "reason": "tool/experiment/helper not meant to auto-run (verified)"
   },
   "src/sibyl/domains/crypto/llm_signals/narrative_regime.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Wire NarrativeRegimeDetector instantiation in model or feature pipeline; integrate with news_analyzer output (NewsAnalysis) and inject regime features (llm_regime_risk_on, llm_regime_risk_off, llm_regime_regulatory_fear, llm_regime_neutral)"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): paper-domain feature/tool \u2014 $0 realizable until the domain routes live (ADR-004 per-domain gate). Wire on promotion."
   },
   "src/sibyl/domains/crypto/llm_signals/signal_cache.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Instantiate LLMSignalCache in CryptoPredictionModel or plugin; wire an upstream analyzer callback (news_analyzer + regime detector) as refresh_fn; call start_background_refresh() at model init; inject cache.get(asset) into predict_full() co"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): paper-domain feature/tool \u2014 $0 realizable until the domain routes live (ADR-004 per-domain gate). Wire on promotion."
   },
   "src/sibyl/domains/crypto/onchain_llm.py": {
     "class": "DARK_TOOL",
@@ -104,16 +104,16 @@
     "reason": "tool/experiment/helper not meant to auto-run (verified)"
   },
   "src/sibyl/domains/equities/buy_dip_analysis.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Either: (a) add a comment flag like '# ADR-005 NEGATIVE_RESULT_ARCHIVE' to signal this is intentional dark storage, or (b) wire it into a research-results registry/analysis CLI tool that users can optionally invoke."
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): negative-result archive (ADR-005); not a gap to wire."
   },
   "src/sibyl/domains/equities/data/technical_fetcher.py": {
     "class": "DARK_FORGOTTEN",
     "reason": "Either: (a) integrate into EquitiesFeatureExtractor if ADX/CCI features are desired, or (b) wire into a validation/comparison script that reconciles FMP's pre-computed indicators against locally computed equivalents."
   },
   "src/sibyl/domains/equities/dl_factor_alpha.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Either: (a) integrate as an optional expert in dl_experts/ pipeline with a training script (analogous to KAN/Mamba models), or (b) move to a research-only experiments/ folder if it's not mature enough for the challenge-model flywheel."
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 needs the DL-expert pipeline (ADR-005 defers DL until >=5 experts)."
   },
   "src/sibyl/domains/equities/earnings_drift.py": {
     "class": "DARK_DEFERRED",
@@ -208,24 +208,24 @@
     "reason": "tool/experiment/helper not meant to auto-run (verified)"
   },
   "src/sibyl/domains/mlb/features/biomechanics.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Nothing calls BiomechanicsCalculator.extract(); needs to add to MLBFeatureExtractor.__init__ and orchestrator.extract() + retrain to include in feature_names.json"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): blocked on data ingestion \u2014 pitch-level Statcast not persisted anywhere."
   },
   "src/sibyl/domains/mlb/features/personnel_park.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Nothing calls PersonnelParkAdjuster.extract(); needs to add to MLBFeatureExtractor.__init__ and orchestrator.extract() + retrain"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): paper-domain feature/tool \u2014 $0 realizable until the domain routes live (ADR-004 per-domain gate). Wire on promotion."
   },
   "src/sibyl/domains/mlb/features/pitch_sequence.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Nothing calls PitchSequenceAnalyzer.extract(); needs to add to MLBFeatureExtractor.__init__ and orchestrator.extract() + retrain"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): blocked on data ingestion \u2014 pitch-level Statcast not persisted anywhere."
   },
   "src/sibyl/domains/mlb/features/sabermetrics.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Nothing calls SabermetricsCalculator.extract(); needs to add to MLBFeatureExtractor.__init__ and orchestrator.extract() + retrain"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): paper-domain feature/tool \u2014 $0 realizable until the domain routes live (ADR-004 per-domain gate). Wire on promotion."
   },
   "src/sibyl/domains/mlb/features/strikeout_matchup.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Nothing calls StrikeoutMatchupModel.extract(); needs to add to MLBFeatureExtractor.__init__ and orchestrator.extract() + retrain"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): paper-domain feature/tool \u2014 $0 realizable until the domain routes live (ADR-004 per-domain gate). Wire on promotion."
   },
   "src/sibyl/domains/nfl/calibration_benchmark.py": {
     "class": "DARK_TOOL",
@@ -236,8 +236,8 @@
     "reason": "Module docstring (lines 1-27) explicitly states 'STUB for August 2026 retrain', 'planned-but-not-implemented placeholder', 'intentionally a thin stub'. Returns NaN for all 7 planned features. Docstring says 'Until the August retrain, this e"
   },
   "src/sibyl/domains/nhl/features/skill_xgoals.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Nothing calls SkillXGoalsCalculator methods; needs to add SkillXGoalsFeatureExtractor wrapper to NHLFeatureExtractor.__init__ and orchestrator.extract()"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): paper-domain feature/tool \u2014 $0 realizable until the domain routes live (ADR-004 per-domain gate). Wire on promotion."
   },
   "src/sibyl/domains/shared/bayesian_matchup.py": {
     "class": "DARK_TOOL",
@@ -276,76 +276,76 @@
     "reason": "tool/experiment/helper not meant to auto-run (verified)"
   },
   "src/sibyl/domains/shared/semantic_clustering.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Needs instantiation in src/sibyl/cli/factory.py or a domain plugin's feature_extractor.py that calls it at model initialization"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): paper-domain feature/tool \u2014 $0 realizable until the domain routes live (ADR-004 per-domain gate). Wire on promotion."
   },
   "src/sibyl/domains/shared/spread_distribution.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Needs wiring into sports domain (nfl/nhl/mlb) models for margin prediction; add to model.py predict() pipeline"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): paper-domain feature/tool \u2014 $0 realizable until the domain routes live (ADR-004 per-domain gate). Wire on promotion."
   },
   "src/sibyl/domains/shared/synthetic_augmentation.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Needs call in a domain trainer (e.g., src/sibyl/domains/crypto/trainer.py) at fit() time to augment tail samples before training model"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): paper-domain feature/tool \u2014 $0 realizable until the domain routes live (ADR-004 per-domain gate). Wire on promotion."
   },
   "src/sibyl/domains/shared/text_baseline.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Needs integration into a domain Bayesian expert or pre-model baseline layer; add to factory.py as a signal source"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): paper-domain feature/tool \u2014 $0 realizable until the domain routes live (ADR-004 per-domain gate). Wire on promotion."
   },
   "src/sibyl/domains/shared/ts_imputation.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Needs call in forecast_service.py or a data fetcher to impute missing daily values before feature extraction"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): paper-domain feature/tool \u2014 $0 realizable until the domain routes live (ADR-004 per-domain gate). Wire on promotion."
   },
   "src/sibyl/domains/shared/universal_contract_matcher.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Needs instantiation in src/sibyl/execution/copy_trade_executor.py.find_matches() or a CopyExecutor.match_cross_exchange() method"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 Polymarket cross-exchange matcher; Polymarket on US waitlist."
   },
   "src/sibyl/domains/shared/win_strength.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Needs call in sports domain feature extractors (nfl/nhl/mlb/equities) at prediction time to compute win quality features"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): paper-domain feature/tool \u2014 $0 realizable until the domain routes live (ADR-004 per-domain gate). Wire on promotion."
   },
   "src/sibyl/domains/weather/data/gem_fetcher.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Needs instantiation in src/sibyl/domains/weather/data/forecast_service.py.refresh() alongside existing GFS/ECMWF/HRRR fetchers for ensemble consensus"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): paper-domain feature/tool \u2014 $0 realizable until the domain routes live (ADR-004 per-domain gate). Wire on promotion."
   },
   "src/sibyl/domains/weather/data/metar_fetcher.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Needs instantiation in src/sibyl/domains/weather/model.py or a nowcast correction layer to fetch latest observations for trajectory-based adjustments"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): paper-domain feature/tool \u2014 $0 realizable until the domain routes live (ADR-004 per-domain gate). Wire on promotion."
   },
   "src/sibyl/domains/weather/threshold_arb.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Missing: weather strategy should call ThresholdArbScanner.scan() in its main loop, or factory.py needs create_strategy('threshold_arb') route to wire it as an opt-in strategy (like cycle_sniper, hrrr_override in factory.py:1063-1113)"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): paper-domain feature/tool \u2014 $0 realizable until the domain routes live (ADR-004 per-domain gate). Wire on promotion."
   },
   "src/sibyl/domains/weather/weather_mm.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Missing: weather strategies need to wire WeatherFairValueBridge into their market_maker if enabled; or factory.py:create_strategy() weather branch needs to instantiate WeatherFairValueBridge and inject it into MarketMaker.set_fair_value() c"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): paper-domain feature/tool \u2014 $0 realizable until the domain routes live (ADR-004 per-domain gate). Wire on promotion."
   },
   "src/sibyl/execution/adaptive_aggression.py": {
     "class": "DARK_DEFERRED",
     "reason": "REDUNDANT (verified 2026-06-27): the rule-based AdaptiveAggressionController is superseded by the wired (opt-in) ExecutionMLSelector in live_trader. Do not wire."
   },
   "src/sibyl/execution/algo_execution.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Missing: trade_executor.py should wire AlmgrenChrissScheduler/TWAP/VWAP for slice generation based on total_quantity and available time window. Currently no adaptive scheduling runs \u2014 orders are submitted all-at-once. Need config flag [exec"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 needs execution/microstructure infra not on the live path."
   },
   "src/sibyl/execution/fragmentation_tracker.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Missing: DualExchangeExecutor or SmartOrderRouter should instantiate FragmentationTracker and call update() on every price update; smart_router.route_to_exchange() should consult get_routing_signal() for venue selection"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 needs execution/microstructure infra not on the live path."
   },
   "src/sibyl/execution/hawkes_mm.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Missing: create_strategy('market_maker') should offer hawkes_mm as variant via config [strategy.market_maker.use_hawkes_intensity]; factory needs to instantiate HawkesMarketMaker and wire HawkesEstimator state into its quote() loop"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 needs execution/microstructure infra not on the live path."
   },
   "src/sibyl/execution/kyle_lambda.py": {
     "class": "DARK_DEFERRED",
     "reason": "DEFERRED (verified 2026-06-27): execution.KyleLambda's intended cost-model consumer (impact_coeff in DynamicCostModel) is unbuilt; the crypto micro-extractor computes its own kyle-lambda proxy."
   },
   "src/sibyl/execution/latency_arb.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Missing: DualExchangeExecutor or arb_orchestrator.py should instantiate LatencyArbDetector and call update_price() on every price tick; generated DivergenceSignal should feed into CrossExchangeArbStrategy.scan_opportunities() or trigger ind"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 needs live cross-exchange arb infra (not running)."
   },
   "src/sibyl/execution/latency_tracker.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Missing: TradeExecutor or DualExchangeExecutor should instantiate LatencyTracker, record latency on every API call, and pass to SmartOrderRouter constructor. Router.estimated_cost_bps() should consult tracker for latency-based cost adjustme"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 needs execution/microstructure infra not on the live path."
   },
   "src/sibyl/execution/leader_bandit.py": {
     "class": "DARK_DEFERRED",
@@ -356,40 +356,40 @@
     "reason": "LeaderCorrelationTracker is referenced in copy_trade_executor.py but gated behind enable_leader_correlation: bool = False (line 82), which is never set to True. Designed for leader correlation tracking but currently disabled off-by-default."
   },
   "src/sibyl/execution/lp_microstructure.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "No caller; needs integration point (e.g., trade analyzer microstructure auditor). Grep found zero instantiations of LPMicrostructureAnalyzer() in runtime code."
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 needs execution/microstructure infra not on the live path."
   },
   "src/sibyl/execution/multi_venue_router.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Needs factory wiring and CLI route to enable multi-venue routing (currently only dual-venue SmartOrderRouter is deployed)"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 needs multi-venue live routing (only dual-venue SmartOrderRouter deployed)."
   },
   "src/sibyl/execution/option_intent_ports.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Needs OptionExecutionEngine instantiation in factory and wiring to live options broker; currently the engine exists but ports are never built/injected"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 needs a live options broker (ADR-002 retired standalone options)."
   },
   "src/sibyl/execution/pin_model.py": {
     "class": "DARK_TOOL",
     "reason": "tool/experiment/helper not meant to auto-run (verified)"
   },
   "src/sibyl/execution/pmxt_lob.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Needs integration point (e.g., PMXT snapshot ingestion service or price_feed module). Currently orphaned as a Polymarket LOB analysis tool without a runner."
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 orphaned Polymarket LOB tool; needs a PMXT ingestion runner."
   },
   "src/sibyl/execution/price_discovery.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Need to instantiate PriceDiscoveryShare in factory and inject into SmartOrderRouter if use_price_discovery_tiebreak=True"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 needs execution/microstructure infra not on the live path."
   },
   "src/sibyl/execution/relative_value_signal.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Needs integration as a composite signal generator for cross-venue routing (combining price discovery, latency arb, mean reversion). Currently orphaned design with no caller."
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 needs execution/microstructure infra not on the live path."
   },
   "src/sibyl/execution/rl_scheduler.py": {
     "class": "DARK_DEFERRED",
     "reason": "ADR-005 \u00a75 explicitly defers RL execution agent: 'ADR-005 \u00a75 defers **both** the OCaml deep-hedger NN and the PPO RL execution' (src/sibyl/learning/adr005_gate.py:3). Gate checks preconditions: '\u22655 diverse DL experts' + '\u2265100 settlement-con"
   },
   "src/sibyl/execution/spread_decomposition.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Either: (a) instantiate SpreadDecomposition in factory when use_adverse_selection=True, or (b) document as experimental/deferred with explicit flag."
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 needs execution/microstructure infra not on the live path."
   },
   "src/sibyl/execution/structured_concurrency.py": {
     "class": "DARK_TOOL",
@@ -416,8 +416,8 @@
     "reason": "REDUNDANT (verified 2026-06-27): prefix routing is superseded by the wired DomainRegistry + ContractParser.can_handle(); the config-loader 'callers' are a DomainConfig name collision."
   },
   "src/sibyl/monitoring/adverse_selection.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Wire CLI command in src/sibyl/cli/monitor_cli.py (add subcommand handler + register in app), or remove docstring promise and document as deferred analysis tool."
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 needs execution/microstructure infra not on the live path."
   },
   "src/sibyl/monitoring/anomaly_explainer.py": {
     "class": "DARK_TOOL",
@@ -435,10 +435,6 @@
     "class": "DARK_TOOL",
     "reason": "tool/experiment/helper not meant to auto-run (verified)"
   },
-  "src/sibyl/monitoring/data_quality.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Add `sibyl monitor data-quality` CLI command in src/sibyl/cli/__init__.py monitor_app, or wire into a periodic timer (e.g. sibyl-data-quality-check.timer) in deploy/systemd/."
-  },
   "src/sibyl/monitoring/dx_paper_health.py": {
     "class": "WIRED_FP",
     "reason": "src/sibyl/cli/__init__.py:1616 registers @monitor_app.command('dx-paper-health') that directly imports and calls assess_dx_paper(), snapshot_from_checkpoint(). CLI entry point: `sibyl monitor dx-paper-health`. Checks if OCaml delta-hedge en"
@@ -452,8 +448,8 @@
     "reason": "tool/experiment/helper not meant to auto-run (verified)"
   },
   "src/sibyl/monitoring/manipulation_detector.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Add invocation in market data stream handler (likely LiveTrader order flow processing or exchange connectivity layer) to update detector per trade, then check() and raise alerts via AlertManager or webhook."
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 needs execution/microstructure infra not on the live path."
   },
   "src/sibyl/monitoring/paper_state_db.py": {
     "class": "DARK_DEFERRED",
@@ -464,8 +460,8 @@
     "reason": "REDUNDANT (verified 2026-06-27): training-pipeline drift is covered by the wired FeaturePSIMonitor (save/load_psi across all 5 trainers/models) + PCA/AE/ADWIN in the risk gate."
   },
   "src/sibyl/monitoring/strategy_correlation.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Feed per-strategy PnL to StrategyCorrelationMonitor in paper_monitor.py; call check() to alert if multi-strategy correlation exceeds 0.4 threshold"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 genuine but needs PnL-history persistence (its in-mem buffer is empty per run)."
   },
   "src/sibyl/monitoring/tca.py": {
     "class": "DARK_DEFERRED",
@@ -476,12 +472,12 @@
     "reason": "REDUNDANT (verified 2026-06-27): primary-path TCA is the wired festina net-of-cost TCA (#1019, FestinaFillCostRepository); the generic 3-way analyzer has no consumer."
   },
   "src/sibyl/monitoring/vrp_pnl_decomp.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Instantiate VRPPnLDecomposer in vrp_harvest strategy; call decompose() with realized/implied vol arrays to decompose P&L into variance edge vs gamma contribution"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 needs execution/microstructure infra not on the live path."
   },
   "src/sibyl/optim/rewards/explain_downstream.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Wire downstream_feature_check() into hypothesis promotion gate; call after explain reward selects candidates, materialize proposed_features via autopilot materializer, score via tournament_fn to validate offline IC before promotion"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 promotion-gate check blocked: the explain prompt emits prose so materialize yields n=0."
   },
   "src/sibyl/research/photo_intake.py": {
     "class": "WIRED_FP",
@@ -491,21 +487,17 @@
     "class": "WIRED_FP",
     "reason": "src/sibyl/cli/__init__.py:2151 - imported and called in intake_voice_cmd CLI command (research intake voice subcommand)"
   },
-  "src/sibyl/risk/correlation_stress.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "instantiate CorrelationShockTester in RiskManager or position_limits.py; add to PositionLimitChecker as optional correlation_stress_enabled flag"
-  },
   "src/sibyl/risk/greeks_stress.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "create GreeksStressGate class, integrate into RiskManager layer 5.5 (post-CVaR, pre-DriftGate for hedged books); wire via risk_manager_config.enable_greeks_stress_gate"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 deep-hedger D4 prereq (ADR-012); no live options/hedger book to gate."
   },
   "src/sibyl/risk/var_backtest.py": {
     "class": "WIRED_FP",
     "reason": "src/sibyl/cli/__init__.py:1055-1070 - var_backtest() CLI command imports backtest_var and uses it to validate risk forecasts"
   },
   "src/sibyl/supervisor/autonomy_gates.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "instantiate GateEvaluator in SupervisorState; call during watcher cycle to compute autonomy_level before intervention decisions; wire track-record from intervention_tracker"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 automation governor; value only as the supervisor scales beyond observe/recommend."
   },
   "src/sibyl/supervisor/unix_runner.py": {
     "class": "DARK_DEFERRED",

@@ -5,6 +5,17 @@ Re-run `just audit-wiring` for the live list; this doc is the point-in-time back
 
 **63 DARK_FORGOTTEN** modules (production-shaped, nothing calls them), ranked by value/effort:
 
+> **Update 2026-06-27 (live count is now 8, not 63).** The original 63 have been triaged in
+> `configs/wiring_baseline.json`: 12 verified-redundant reclassified in #1086, and 43 more in #15 —
+> 17 `DARK_DEFERRED` (paper-domain, $0 until ADR-004 live routing), 21 `DARK_DEFERRED` (infra-gated:
+> options broker / DL pipeline / cross-exchange / microstructure not on the live path), 3
+> `DARK_DEFERRED` (data-blocked: Statcast not persisted), and 2 pruned-as-wired (`data_quality` #1084,
+> `correlation_stress` #1090). The **8 remaining `DARK_FORGOTTEN`** are the flywheel-feed equities/trading
+> alpha candidates (`fundamental_momentum`, `iv_skew_signal`, `forecast_dispersion`, `technical_fetcher`,
+> `ibs_calculator`, `alpha_orthogonalizer`, `calendar_overlay`, `boltzmann_kelly`) — to be routed into the
+> tournament, not deferred. The table below is the original 2026-06-20 verification record; run
+> `just audit-wiring --report` for the live list.
+
 | value | effort | module | the one missing wire |
 |---|---|---|---|
 | high | M | `execution_auditor` | Add ExecutionAuditor instantiation to src/sibyl/cli/factory.py create_live_trader() or a new create_execution_auditor() factory function, plus wire into a sched |
