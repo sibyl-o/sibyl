@@ -108,8 +108,8 @@
     "reason": "DEFERRED (verified 2026-06-27): negative-result archive (ADR-005); not a gap to wire."
   },
   "src/sibyl/domains/equities/data/technical_fetcher.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Either: (a) integrate into EquitiesFeatureExtractor if ADX/CCI features are desired, or (b) wire into a validation/comparison script that reconciles FMP's pre-computed indicators against locally computed equivalents."
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (2026-06-27, #14): data-blocked (pipeline) \u2014 live FMP HTTP, not run during flywheel training; fmp_technical isn't passed at train. Proper home is batch ingestion."
   },
   "src/sibyl/domains/equities/dl_factor_alpha.py": {
     "class": "DARK_DEFERRED",
@@ -120,20 +120,20 @@
     "reason": "REDUNDANT (verified 2026-06-27): the earnings-event serving skew is closed via EarningsFetcher.compute_earnings_event_signals wired into all 4 score paths (#1070/#1071); EarningsDriftCalculator is a redundant SUE/CAR re-impl. Park as reference."
   },
   "src/sibyl/domains/equities/forecast_dispersion.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Either: (a) wire into the equities feature pipeline if forecast_dispersion is a live feature the model uses, or (b) document in plugin.py that it is available as an optional supplementary analysis tool (e.g. for consensus-confidence analysi"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (2026-06-27, #14): data-blocked \u2014 needs the per-analyst EPS estimate array; estimates_data is a single aggregate row."
   },
   "src/sibyl/domains/equities/fundamental_momentum.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Either: (a) integrate into extractor as optional cross-sectional feature (with cardinality check for cross-section dimension), or (b) move to a research/backtesting folder and document the reason it was deprioritized vs. the existing moment"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (2026-06-27, #14): cross-sectional-by-design \u2014 a per-ticker raw wire mis-signs it (pe-scale-dominated); a correct cross-sectional wire breaks per-ticker train==score. Needs sector-relative machinery, not a clean single wire."
   },
   "src/sibyl/domains/equities/ibs_calculator.py": {
     "class": "DARK_FORGOTTEN",
-    "reason": "Either: (a) integrate as an optional intraday signal into the data layer (if real-time OHLC updates are available), or (b) document in a research runbook as an offline backtesting tool only, with a note about why it wasn't wired into live t"
+    "reason": "WIRED by #1102 (draft): IBSCalculator now feeds ibs_smoothed/ibs_percentile via the equities extractor + under-used proposer. Prune from baseline once #1102 merges (the detector will stop flagging it)."
   },
   "src/sibyl/domains/equities/iv_skew_signal.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Either: (a) wire into OptionsSignalGenerator or options_flow_fetcher.compute_options_signals() if skew is a live feature, or (b) document in the options pipeline runbook as a research-only module pending validation of skew-return predictabi"
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (2026-06-27, #14): data-blocked \u2014 needs a full IV surface (25d/10d put/call deltas + term tenors); store has only aggregate options_flow and options_iv_features isn't passed at flywheel train time."
   },
   "src/sibyl/domains/equities/ivol_puzzle.py": {
     "class": "DARK_TOOL",
@@ -504,16 +504,16 @@
     "reason": "REDUNDANT (verified 2026-06-27): the supervisor Watcher/Retrainer/Analyst are wired and live (sibyl supervisor watch + architect daemon); unix_runner is a speculative pipe re-wrap."
   },
   "src/sibyl/trading/alpha_orthogonalizer.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "integrate into equities domain strategy (e.g., causal_regime_portfolio.py) to orthogonalize signals before weighted combination; needs factor_betas DataFrame source"
+    "class": "DARK_TOOL",
+    "reason": "DARK_TOOL (2026-06-27, #14): strategy signal-combination tool, not an IC-scored feature; would wire into the strategy signal path (needs factor_betas), not the EquityTournament."
   },
   "src/sibyl/trading/boltzmann_kelly.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "replace simple kelly_fraction() calls in copy_trade_executor.py with BoltzmannKellyCalculator.compute(edge, cost, pnl_history); thread pnl_history from portfolio state"
+    "class": "DARK_TOOL",
+    "reason": "DARK_TOOL (2026-06-27, #14): allocator (Boltzmann-Kelly sizing) \u2014 would replace kelly_fraction() in copy_trade_executor (needs pnl_history), not a tournament feature."
   },
   "src/sibyl/trading/calendar_overlay.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "integrate into signal ensemble or directional strategy to compute composite_tilt(as_of) and scale position sizes or adjust target probabilities by tilt magnitude"
+    "class": "DARK_TOOL",
+    "reason": "DARK_TOOL (2026-06-27, #14): directional-strategy size-tilt overlay, not a feature; wires into DirectionalStrategy sizing, not the tournament."
   },
   "src/sibyl/trading/cem_allocator.py": {
     "class": "DARK_TOOL",
