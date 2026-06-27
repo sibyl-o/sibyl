@@ -103,8 +103,10 @@ def read_state() -> dict | None:
     return data
 
 
-def read_multiplier() -> float:
-    """Current position-limit multiplier in [0, 1]. Missing/corrupt/stale → 1.0 (no stress)."""
+_mult_cache: tuple[float, float] | None = None  # (multiplier, state-file mtime)
+
+
+def _read_multiplier_uncached() -> float:
     state = read_state()
     if not state:
         return 1.0
@@ -112,3 +114,23 @@ def read_multiplier() -> float:
         return max(0.0, min(1.0, float(state["multiplier"])))
     except (KeyError, ValueError, TypeError):
         return 1.0
+
+
+def read_multiplier() -> float:
+    """Current position-limit multiplier in [0, 1]. Missing/corrupt/stale → 1.0 (no stress).
+
+    Cached on the state-file mtime so the per-signal RiskManager read is a cheap stat()
+    between the weekly writes (not a full read+parse on the hot path) while still picking
+    up a new file immediately.
+    """
+    global _mult_cache
+    path = _state_path()
+    try:
+        mtime = path.stat().st_mtime if path.exists() else 0.0
+    except OSError:
+        mtime = 0.0
+    if _mult_cache is not None and _mult_cache[1] == mtime:
+        return _mult_cache[0]
+    val = _read_multiplier_uncached()
+    _mult_cache = (val, mtime)
+    return val

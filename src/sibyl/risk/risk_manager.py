@@ -544,16 +544,18 @@ class RiskManager:
             _corr_mult = read_multiplier()
             if _corr_mult < 1.0:
                 if self.config.enforce_correlation_stress:
-                    new_qty = max(1, int(working.quantity * _corr_mult))
-                    logger.info(
-                        "correlation-stress scale: %s qty %d→%d (%.0f%%)",
-                        working.contract_id,
-                        working.quantity,
-                        new_qty,
-                        _corr_mult * 100,
-                    )
-                    working.quantity = new_qty
-                    self._total_reduced += 1
+                    _old_qty = working.quantity
+                    _new_qty = max(1, int(_old_qty * _corr_mult))
+                    if _new_qty < _old_qty:  # reduce-only — never increase or false-count
+                        logger.info(
+                            "correlation-stress scale: %s qty %d→%d (%.0f%%)",
+                            working.contract_id,
+                            _old_qty,
+                            _new_qty,
+                            _corr_mult * 100,
+                        )
+                        working.quantity = _new_qty
+                        self._total_reduced += 1
                 else:
                     logger.debug(
                         "correlation-stress multiplier=%.2f for %s (observe-only)",
