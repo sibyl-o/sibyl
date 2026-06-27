@@ -191,6 +191,12 @@ class FeatureStarvationCounter:
     def __init__(self, *, bucket_maxlen: int = _BUCKET_MAXLEN) -> None:
         self._buckets: dict[str, deque[float]] = defaultdict(lambda: deque(maxlen=bucket_maxlen))
         self._last_warn: dict[str, float] = {}
+        # #1078 shadow metric: how many signals the RiskManager feature-starvation
+        # gate WOULD have blocked per domain (recorded whether or not enforcement is
+        # on). The operator watches this to size the false-positive rate before
+        # flipping enforce_feature_starvation True.
+        self._would_block: dict[str, int] = defaultdict(int)
+        self._would_block_last_log: dict[str, float] = {}
         self._lock = threading.Lock()
 
     def observe(
@@ -233,6 +239,14 @@ class FeatureStarvationCounter:
         except Exception:  # noqa: BLE001 — observe must never raise into the score path
             logger.debug("feature_starvation observe failed", exc_info=True)
 
+    def is_starved_recently(
+        self, domain: str, *, window_s: float = 300.0, threshold: int = 5
+    ) -> bool:
+        """Return True if this domain has logged `threshold` starvation events in the window.
+        This is the read-path for the fail-closed RiskManager gate.
+        """
+        return self.count_in_window(domain, window_s=window_s) >= threshold
+
     def count_in_window(self, domain: str, *, window_s: float = 3600.0) -> int:
         cutoff = time.time() - window_s
         with self._lock:
@@ -240,6 +254,40 @@ class FeatureStarvationCounter:
             if not bucket:
                 return 0
             return sum(1 for ts in bucket if ts >= cutoff)
+
+    def record_would_block(self, domain: str | None) -> int:
+        """Record that the RiskManager feature-starvation gate would block a signal.
+
+        Called on every starved signal — whether or not ``enforce_feature_starvation``
+        is active — so the operator can measure the would-have-blocked rate during the
+        observe soak before enabling enforcement. Returns the running per-domain count.
+        Fully fail-soft (a shadow metric must never raise into the signal path).
+        """
+        dom = domain or "unknown"
+        n = 0
+        should_log = False
+        try:
+            now = time.time()
+            with self._lock:
+                self._would_block[dom] += 1
+                n = self._would_block[dom]
+                if now - self._would_block_last_log.get(dom, 0.0) >= _WARN_COOLDOWN_S:
+                    self._would_block_last_log[dom] = now
+                    should_log = True
+            if should_log:
+                logger.warning(
+                    "feature_starvation: domain=%s would-have-blocked %d signal(s) at the "
+                    "RiskManager gate — measure this before enabling enforce_feature_starvation.",
+                    dom,
+                    n,
+                )
+        except Exception:  # noqa: BLE001 — shadow metric must never raise into the signal path
+            logger.debug("feature_starvation record_would_block failed", exc_info=True)
+        return n
+
+    def would_block_count(self, domain: str) -> int:
+        with self._lock:
+            return self._would_block.get(domain, 0)
 
     def snapshot(
         self,
@@ -264,6 +312,7 @@ class FeatureStarvationCounter:
                 row[label] = c
                 if label == "stub_1h":
                     count_1h = c
+            row["would_block"] = self.would_block_count(dom)
             row["color"] = _color_for(count_1h)
             out.append(row)
         return out

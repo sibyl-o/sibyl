@@ -184,3 +184,45 @@ def test_features_degraded_threshold() -> None:
     # 0.0 counts as PRESENT (legitimately-zero feature, not starvation)
     assert _features_degraded({f"f{i}": 0.0 for i in range(10)}) is False
     assert math.isnan(_NAN)  # sanity
+
+
+# ---------------------------------------------------------------------------
+# #1078 shadow "would-have-blocked" metric + gate read-path
+# ---------------------------------------------------------------------------
+
+
+def test_record_would_block_counts_per_domain() -> None:
+    c = FeatureStarvationCounter()
+    assert c.would_block_count("nfl") == 0
+    assert c.record_would_block("nfl") == 1
+    assert c.record_would_block("nfl") == 2
+    assert c.record_would_block("mlb") == 1
+    assert c.would_block_count("nfl") == 2
+    assert c.would_block_count("mlb") == 1
+    assert c.record_would_block(None) == 1  # None -> "unknown", fail-soft
+
+
+def test_is_starved_recently_threshold_and_self_heal() -> None:
+    import time
+
+    c = FeatureStarvationCounter()
+    now = time.time()
+    for _ in range(4):
+        c._buckets["nfl"].append(now)
+    assert c.is_starved_recently("nfl") is False  # 4 < threshold 5
+    c._buckets["nfl"].append(now)
+    assert c.is_starved_recently("nfl") is True  # 5 >= threshold
+
+    # events older than the 300s window are not counted -> self-heals
+    stale = FeatureStarvationCounter()
+    for _ in range(8):
+        stale._buckets["nfl"].append(now - 1000.0)
+    assert stale.is_starved_recently("nfl") is False
+
+
+def test_would_block_appears_in_snapshot() -> None:
+    c = FeatureStarvationCounter()
+    c.record_would_block("nfl")
+    c.record_would_block("nfl")
+    row = c.snapshot(domains=["nfl"])[0]
+    assert row["would_block"] == 2
