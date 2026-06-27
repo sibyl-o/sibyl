@@ -491,6 +491,7 @@ class TestDispatch:
         before_branch = _g("rev-parse", "--abbrev-ref", "HEAD")
         before_head = _g("rev-parse", "HEAD")
         before_status = _g("status", "--porcelain")  # fixture leaves .claude/ untracked
+        before_prfix = _g("rev-parse", "pr-fix")
 
         sub, _, _ = _make_subscriber(repo=tmp_repo, artifact_dir=artifact_dir)
         sub._subprocess_runner = subprocess.run  # REAL git, not the injected mock
@@ -503,14 +504,50 @@ class TestDispatch:
         assert _g("rev-parse", "HEAD") == before_head
         assert _g("status", "--porcelain") == before_status  # tree unchanged by us
         assert _g("worktree", "list").count("\n") == 0  # only main remains
-        # The patch DID land on the PR branch, in the isolated worktree.
+        # On push FAILURE the PR branch ref is rolled back — never left committed-
+        # but-unpushed (else a re-apply of the same patch would stall the retry).
+        assert _g("rev-parse", "pr-fix") == before_prfix
         shown = subprocess.run(
-            ["git", "show", "pr-fix:TARGET.md"],
-            cwd=tmp_repo,
-            capture_output=True,
-            text=True,
+            ["git", "show", "pr-fix:TARGET.md"], cwd=tmp_repo, capture_output=True, text=True
         ).stdout
-        assert "BETA" in shown
+        assert "BETA" not in shown  # commit rolled back on push failure
+
+    def test_push_retry_patch_lands_on_branch_when_push_succeeds(self, tmp_repo, artifact_dir):
+        """Happy path: the fixture's default runner stubs `git push` success while
+        running real git for everything else, so the patch is applied + committed on
+        the PR branch in the isolated worktree, the call returns True, and the
+        daemon's own checkout stays pristine."""
+
+        def _g(*args: str) -> str:
+            return subprocess.run(
+                ["git", *args], cwd=tmp_repo, capture_output=True, text=True, check=True
+            ).stdout.strip()
+
+        target = tmp_repo / "TARGET.md"
+        original = target.read_text()
+        target.write_text("alpha\nBETA\ngamma\n")
+        patch = subprocess.run(
+            ["git", "diff", "HEAD"], cwd=tmp_repo, capture_output=True, text=True, check=True
+        ).stdout
+        target.write_text(original)
+        subprocess.run(["git", "branch", "pr-fix"], cwd=tmp_repo, check=True)
+
+        before_branch = _g("rev-parse", "--abbrev-ref", "HEAD")
+        before_head = _g("rev-parse", "HEAD")
+
+        # Default runner: real git for local ops, `git push` stubbed to success.
+        sub, _, _ = _make_subscriber(repo=tmp_repo, artifact_dir=artifact_dir)
+
+        ok = sub._push_retry_patch(branch="pr-fix", patch=patch, commit_message="ci retry ok\n")
+
+        assert ok is True  # push "succeeded" -> commit kept, not rolled back
+        assert _g("rev-parse", "--abbrev-ref", "HEAD") == before_branch == "main"
+        assert _g("rev-parse", "HEAD") == before_head  # daemon checkout untouched
+        assert _g("worktree", "list").count("\n") == 0  # worktree torn down
+        shown = subprocess.run(
+            ["git", "show", "pr-fix:TARGET.md"], cwd=tmp_repo, capture_output=True, text=True
+        ).stdout
+        assert "BETA" in shown  # patch landed + committed on the PR branch
 
     def test_handle_returns_result_dataclass(self, tmp_repo, artifact_dir):
         sub, _, _ = _make_subscriber(

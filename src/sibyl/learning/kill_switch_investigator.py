@@ -1436,18 +1436,30 @@ auto-clear kill switches or that disable risk gates.
                 )
                 return False
             wt = str(wt_dir)
+            # Branch tip before we touch it — used to roll the ref back if the push
+            # fails, so the PR branch is never left committed-but-unpushed (a
+            # re-apply of the same patch would otherwise fail and stall the retry).
+            base = _git("rev-parse", "HEAD", cwd=wt).stdout.strip()
             if _git("apply", "--recount", "--3way", str(patch_path), cwd=wt).returncode != 0:
                 return False
             if _git("add", "-A", cwd=wt).returncode != 0:
                 return False
             if _git("commit", "-m", commit_message, cwd=wt).returncode != 0:
                 return False
-            return _git("push", _PR_REMOTE, branch, cwd=wt).returncode == 0
+            if _git("push", _PR_REMOTE, branch, cwd=wt).returncode == 0:
+                return True
+            # Push failed: undo the local commit so the branch ref stays == remote.
+            if base:
+                _git("reset", "--hard", base, cwd=wt)
+            return False
         finally:
             # Best-effort teardown — never leave a worktree or temp dir behind.
+            # Order matters: remove the worktree, delete our dir, THEN prune — so a
+            # failed `remove` (busy) still gets its registry entry cleaned once the
+            # directory is gone.
             _git("worktree", "remove", "--force", str(wt_dir), cwd=repo)
-            _git("worktree", "prune", cwd=repo)
             shutil.rmtree(wt_parent, ignore_errors=True)
+            _git("worktree", "prune", cwd=repo)
 
     def _build_ci_retry_prompt(
         self,
