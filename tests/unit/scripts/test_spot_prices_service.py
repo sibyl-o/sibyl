@@ -122,3 +122,54 @@ class TestRunOnce:
         assert not (temp_ipc / "spot_prices.json").exists()
         # The client should never be called when the universe is empty
         client.get_batch_quotes.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_total_outage_preserves_last_good_and_alarms(
+        self, temp_ipc: Path, temp_universe: Path
+    ) -> None:
+        """A feed-wide outage (every symbol fails) must NOT clobber the
+        last-good spot file with empties, and MUST drive the health monitor
+        loud once the streak crosses the warning threshold."""
+        from sibyl.monitoring.feed_health import FeedHealthMonitor
+
+        # Seed a last-good file the outage must preserve.
+        last_good = {"source": "alpaca", "prices": {"AAPL": 100.0}}
+        spot = temp_ipc / "spot_prices.json"
+        spot.write_text(json.dumps(last_good))
+
+        # quotes/latest hard-fails for ALL symbols → batch returns {} after the
+        # per-symbol fallback also fails (mirrors get_batch_quotes' behavior).
+        client = AsyncMock()
+        client.get_batch_quotes.return_value = {}
+
+        notifier_calls: list[dict] = []
+
+        class _FakeNotifier:
+            async def notify(self, *, event_type, message, details, severity):  # type: ignore[no-untyped-def]
+                notifier_calls.append({"severity": severity, "message": message})
+                return True
+
+        monitor = FeedHealthMonitor(
+            "alpaca_spot",
+            warning_threshold=2,
+            critical_threshold=4,
+            state_path=temp_ipc / "spot_prices_health.json",
+            notifier=_FakeNotifier(),
+        )
+
+        # Two consecutive total-outage cycles → YELLOW + a warning alert.
+        n1 = await _mod.run_once(client, monitor)
+        n2 = await _mod.run_once(client, monitor)
+        assert n1 == 0 and n2 == 0
+
+        # The last-good file is untouched — NOT overwritten with empties.
+        assert json.loads(spot.read_text()) == last_good
+
+        # The outage is loud: state degraded + a structured webhook fired.
+        assert monitor.state == "yellow"
+        assert [c["severity"] for c in notifier_calls] == ["warning"]
+
+        # And a machine-readable health artifact exists for the dashboard.
+        health = json.loads((temp_ipc / "spot_prices_health.json").read_text())
+        assert health["state"] == "yellow"
+        assert health["last_classification"] == "outage"

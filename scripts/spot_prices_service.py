@@ -45,7 +45,17 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 IPC_DIR = Path(os.environ.get("IPC_BASE_DIR", "/tmp/sibyl-dx"))
 SPOT_FILE = IPC_DIR / "spot_prices.json"
 CHAIN_FILE = IPC_DIR / "options_chain.json"
+HEALTH_FILE = IPC_DIR / "spot_prices_health.json"
 UNIVERSE_FILE = PROJECT_ROOT / "configs" / "festina_universe.txt"
+
+# Feed name surfaced in webhook alerts + the JSON health artifact.
+FEED_NAME = "alpaca_spot"
+
+# When the feed is in a sustained outage (RED), back off the poll cadence so we
+# stop hammering a dead/entitlement-blocked endpoint every `--interval`
+# seconds. Bounded so recovery is still detected within ~30 min.
+OUTAGE_BACKOFF_MULTIPLIER = 3.0
+MAX_OUTAGE_INTERVAL_S = 1800.0  # 30 min ceiling on the backed-off interval
 
 
 def _load_universe() -> list[str]:
@@ -102,16 +112,53 @@ def build_payload(prices: dict[str, float]) -> dict[str, Any]:
     }
 
 
-async def run_once(client: Any) -> int:
-    """One poll-and-write cycle. Returns the number of prices written."""
+def _build_monitor() -> Any:
+    """Construct the feed-health monitor pointed at the IPC health artifact.
+
+    Imported lazily so the script stays importable (and its pure helpers
+    unit-testable) even if the monitoring extra is unavailable.
+    """
+    from sibyl.monitoring.feed_health import FeedHealthMonitor
+
+    return FeedHealthMonitor(FEED_NAME, state_path=HEALTH_FILE)
+
+
+async def run_once(client: Any, monitor: Any | None = None) -> int:
+    """One poll-and-write cycle. Returns the number of prices written.
+
+    On a total feed outage (Alpaca ``quotes/latest`` failing for ~every
+    symbol — typically a data-plan entitlement issue), the writer is SKIPPED
+    so the last-good ``spot_prices.json`` is preserved rather than clobbered
+    with an empty payload that the OCaml options loop misreads as "no
+    opportunities". The outage is recorded by `monitor`, which fires a
+    structured webhook + writes a health artifact once the streak crosses the
+    warning threshold.
+    """
     tickers = _load_universe()
     if not tickers:
         logger.warning("Universe is empty — skipping write")
         return 0
     prices = await _fetch_quotes(client, tickers)
+
+    monitor = monitor or _build_monitor()
+    result = await monitor.record_cycle(requested=len(tickers), received=len(prices))
+
+    if not result.should_write_data:
+        # Full outage: do NOT overwrite the last-good file with empties.
+        logger.warning(
+            "spot-prices: feed OUTAGE — only %d/%d symbols returned a price "
+            "(state=%s); SKIPPING write to preserve last-good %s",
+            len(prices),
+            len(tickers),
+            monitor.state,
+            SPOT_FILE,
+        )
+        return len(prices)
+
     payload = build_payload(prices)
     _atomic_write(SPOT_FILE, payload)
-    logger.info(
+    log = logger.warning if result.classification == "partial" else logger.info
+    log(
         "spot-prices: wrote %d prices (%d requested) to %s",
         len(prices),
         len(tickers),
@@ -121,7 +168,12 @@ async def run_once(client: Any) -> int:
 
 
 async def run_loop(client: Any, interval_seconds: float) -> None:
-    """Forever loop until SIGTERM."""
+    """Forever loop until SIGTERM.
+
+    Owns a single FeedHealthMonitor so the outage streak persists across
+    cycles. During a sustained outage (RED) the poll interval is backed off
+    (bounded by ``MAX_OUTAGE_INTERVAL_S``) so we stop hammering a dead feed.
+    """
     stop = asyncio.Event()
 
     def _handle_sig(*_: Any) -> None:
@@ -132,13 +184,19 @@ async def run_loop(client: Any, interval_seconds: float) -> None:
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, _handle_sig)
 
+    monitor = _build_monitor()
     while not stop.is_set():
         try:
-            await run_once(client)
+            await run_once(client, monitor)
         except Exception as exc:  # noqa: BLE001 — fail-soft, retry on next tick
             logger.warning("spot-prices cycle failed: %s", exc)
+        # Graceful backoff: a dead feed is polled less often, not in a tight
+        # loop. `monitor.state == "red"` only after the critical streak.
+        sleep_for = interval_seconds
+        if monitor.state == "red":
+            sleep_for = min(interval_seconds * OUTAGE_BACKOFF_MULTIPLIER, MAX_OUTAGE_INTERVAL_S)
         try:
-            await asyncio.wait_for(stop.wait(), timeout=interval_seconds)
+            await asyncio.wait_for(stop.wait(), timeout=sleep_for)
         except TimeoutError:
             pass
 
