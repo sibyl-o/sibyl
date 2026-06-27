@@ -383,6 +383,14 @@ def _run_inject(path: str, *, dry_run: bool) -> int:
         pid = _persist_playbook(parsed, dry_run=dry_run)
         if pid is not None or dry_run:
             written += 1
+    if not dry_run:
+        # Keep active set self-maintaining even for inject/backfill workflows.
+        try:
+            from sibyl.learning.playbook_store import PlaybookStore
+
+            PlaybookStore().recompute_scores()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("inject recompute_scores skipped: %s", exc)
     print(json.dumps({"injected": written, "dry_run": dry_run}))
     return 0
 

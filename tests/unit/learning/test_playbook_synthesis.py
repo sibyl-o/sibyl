@@ -118,3 +118,31 @@ class TestInjectPath:
         rc = syn._run_inject(str(p), dry_run=True)
         assert rc == 0
         assert '"injected": 0' in capsys.readouterr().out
+
+    def test_inject_recomputes_scores_when_writing(self, syn, tmp_path) -> None:
+        spec = [
+            {
+                "signature": "daily_loss",
+                "trigger_kind": "kill_switch",
+                "title": "Fix",
+                "steps": [{"phase": "diagnose", "text": "x"}],
+            }
+        ]
+        p = tmp_path / "pb.json"
+        p.write_text(json.dumps(spec))
+
+        class _FakeStore:
+            def recompute_scores(self):
+                return {"rescored": 1, "deprecated": 0}
+
+        from unittest.mock import patch
+
+        with (
+            patch.object(syn, "_persist_playbook", return_value=7),
+            patch(
+                "sibyl.learning.playbook_store.PlaybookStore", return_value=_FakeStore()
+            ) as mock_cls,
+        ):
+            rc = syn._run_inject(str(p), dry_run=False)
+        assert rc == 0
+        mock_cls.assert_called_once()
