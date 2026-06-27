@@ -21,8 +21,10 @@ This module closes that loop:
                ``claude_print_invoker.call_llm`` (Ollama fallback)
             4. extract unified diff; if it applies cleanly, push a branch
                + open a draft PR via ``gh pr create``
-            5. one-shot rerun of failed required checks (``gh run rerun``)
-            6. Telegram notification on any terminal outcome
+            5. on failed required checks: one-shot rerun + reflective LLM fix loop
+               (retry commit on the PR branch)
+            6. if checks still fail, enqueue OPS_TICKET (ci_retry_exhausted)
+            7. Telegram notification on any terminal outcome
 
 Mirrors :class:`AnomalyToTicketSubscriber` in shape but terminates in a
 draft PR instead of a research-queue ticket.
@@ -151,6 +153,7 @@ _DEFAULT_GIT_BIN = "git"
 _CLAUDE_TIMEOUT_S = 900
 _GIT_SUBPROC_TIMEOUT_S = 120
 _GH_RERUN_WAIT_S = 1800  # 30 min — single attempt, not a poll loop
+_CI_RETRY_MAX_ATTEMPTS = 1
 _AUDIT_TAIL_MAX_LINES = 200
 _RELATED_EVENTS_MAX = 200
 _JOURNALCTL_TAIL_MAX_LINES = 500
@@ -413,8 +416,40 @@ class KillSwitchInvestigatorSubscriber:
                 note="pr_open_failed",
             )
 
+        ci_stabilized = self._maybe_rerun_ci(
+            pr_url=pr_url,
+            trip_id=trip_id,
+            reason=reason,
+            domain=dom,
+            packet=packet,
+            base_response=response,
+        )
+        if ci_stabilized is False:
+            self.investigation_only_count += 1
+            self._enqueue_ci_failure_ticket(
+                trip_id=trip_id,
+                reason=reason,
+                domain=dom,
+                pr_url=pr_url,
+            )
+            self._notify_telegram(
+                trip_id=trip_id,
+                reason=reason,
+                domain=dom,
+                status="investigation_only",
+                pr_url=pr_url,
+                note="ci failed after rerun + retry loop (OPS_TICKET queued)",
+                artifact_path=str(artifact_path),
+            )
+            return InvestigationResult(
+                status="investigation_only",
+                trip_id=trip_id,
+                pr_url=pr_url,
+                artifact_path=str(artifact_path),
+                note="ci_retry_exhausted",
+            )
+
         self.pr_opened_count += 1
-        self._maybe_rerun_ci(pr_url)
         self._notify_telegram(
             trip_id=trip_id,
             reason=reason,
@@ -1142,8 +1177,49 @@ auto-clear kill switches or that disable risk gates.
 
     # ── CI rerun ──────────────────────────────────────────────────
 
-    def _maybe_rerun_ci(self, pr_url: str) -> None:
-        """One-shot rerun of failed required checks. No polling loops."""
+    def _maybe_rerun_ci(
+        self,
+        *,
+        pr_url: str,
+        trip_id: int,
+        reason: str,
+        domain: str | None,
+        packet: dict[str, Any],
+        base_response: str,
+    ) -> bool | None:
+        """Try to stabilize PR checks; return True/False/None.
+
+        Returns:
+            True: checks are green.
+            False: checks failed after rerun + reflective retry loop.
+            None: gh unavailable/timeout (unknown; do not auto-ticket).
+        """
+        first = self._watch_required_checks(pr_url, timeout_s=_GH_RERUN_WAIT_S)
+        if first is True:
+            return True
+        if first is None:
+            return None
+
+        failed_checks = self._list_failed_checks(pr_url)
+        self._rerun_failed_workflows(pr_url)
+        second = self._watch_required_checks(pr_url, timeout_s=_GH_RERUN_WAIT_S)
+        if second is True:
+            return True
+        if second is None:
+            return None
+
+        return self._retry_fix_loop(
+            pr_url=pr_url,
+            trip_id=trip_id,
+            reason=reason,
+            domain=domain,
+            packet=packet,
+            base_response=base_response,
+            failed_checks=failed_checks,
+        )
+
+    def _watch_required_checks(self, pr_url: str, *, timeout_s: int) -> bool | None:
+        """Watch required checks. True=green, False=red, None=gh unavailable."""
         try:
             proc = self._subprocess_runner(
                 [
@@ -1159,17 +1235,31 @@ auto-clear kill switches or that disable risk gates.
                 cwd=str(self._repo_dir),
                 capture_output=True,
                 text=True,
-                timeout=_GH_RERUN_WAIT_S,
+                timeout=timeout_s,
                 check=False,
                 env=_scrubbed_env(),
             )
         except (FileNotFoundError, subprocess.TimeoutExpired):
-            return
-        # gh pr checks exits 0 on all-green, non-zero on failure.
-        if proc.returncode == 0:
-            return
-        # On failure, try one rerun of failed jobs. ``gh run rerun --failed``
-        # needs a run id; pull the latest run for the PR's head ref.
+            return None
+        return proc.returncode == 0
+
+    def _list_failed_checks(self, pr_url: str) -> str:
+        """Raw failed-check lines from `gh pr checks --failed` (best-effort)."""
+        try:
+            proc = self._subprocess_runner(
+                [_DEFAULT_GH_BIN, "pr", "checks", pr_url, "--required", "--failed"],
+                cwd=str(self._repo_dir),
+                capture_output=True,
+                text=True,
+                timeout=90,
+                check=False,
+                env=_scrubbed_env(),
+            )
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            return ""
+        return (proc.stdout or proc.stderr or "").strip()
+
+    def _pr_head_ref(self, pr_url: str) -> str | None:
         try:
             head_proc = self._subprocess_runner(
                 [
@@ -1190,8 +1280,13 @@ auto-clear kill switches or that disable risk gates.
                 env=_scrubbed_env(),
             )
         except (FileNotFoundError, subprocess.TimeoutExpired):
-            return
+            return None
         head_ref = (head_proc.stdout or "").strip()
+        return head_ref or None
+
+    def _rerun_failed_workflows(self, pr_url: str) -> None:
+        """Dispatch one rerun for failed jobs on the PR's latest run."""
+        head_ref = self._pr_head_ref(pr_url)
         if not head_ref:
             return
         try:
@@ -1234,6 +1329,214 @@ auto-clear kill switches or that disable risk gates.
             logger.info("kill_switch_investigator: rerun-failed dispatched on run_id=%s", run_id)
         except (FileNotFoundError, subprocess.TimeoutExpired):
             return
+
+    def _retry_fix_loop(
+        self,
+        *,
+        pr_url: str,
+        trip_id: int,
+        reason: str,
+        domain: str | None,
+        packet: dict[str, Any],
+        base_response: str,
+        failed_checks: str,
+    ) -> bool:
+        """Reflective CI-fix loop: ask LLM for a follow-up patch and push it."""
+        head_ref = self._pr_head_ref(pr_url)
+        if not head_ref:
+            return False
+        for attempt in range(1, _CI_RETRY_MAX_ATTEMPTS + 1):
+            prompt = self._build_ci_retry_prompt(
+                trip_id=trip_id,
+                pr_url=pr_url,
+                reason=reason,
+                domain=domain,
+                packet=packet,
+                base_response=base_response,
+                failed_checks=failed_checks,
+                attempt=attempt,
+            )
+            try:
+                response, _provider = self._llm_caller(prompt, timeout_s=self._llm_timeout_s)  # type: ignore[call-arg]
+            except TypeError:
+                response, _provider = self._llm_caller(prompt)
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "kill_switch_investigator: ci retry llm call failed (attempt=%s)",
+                    attempt,
+                    exc_info=True,
+                )
+                continue
+            if response is None:
+                continue
+            patch = self._extract_unified_diff(response)
+            if patch is None or not self._patch_applies(patch):
+                continue
+            if not self._push_retry_patch(
+                branch=head_ref,
+                patch=patch,
+                commit_message=(
+                    f"auto-investigate killswitch trip {trip_id}: ci retry {attempt}\n\n"
+                    f"reason={reason} domain={domain} pr={pr_url}\n"
+                ),
+            ):
+                continue
+            check = self._watch_required_checks(pr_url, timeout_s=_GH_RERUN_WAIT_S)
+            if check is True:
+                return True
+            if check is None:
+                return False
+            failed_checks = self._list_failed_checks(pr_url)
+        return False
+
+    def _push_retry_patch(self, *, branch: str, patch: str, commit_message: str) -> bool:
+        """Apply patch, commit, push on an existing PR branch; restore HEAD."""
+
+        def _git(*args: str) -> subprocess.CompletedProcess[str]:
+            return self._subprocess_runner(
+                [_DEFAULT_GIT_BIN, *args],
+                cwd=str(self._repo_dir),
+                capture_output=True,
+                text=True,
+                timeout=_GIT_SUBPROC_TIMEOUT_S,
+                check=False,
+                env=_scrubbed_env(),
+            )
+
+        try:
+            head_before = _git("rev-parse", "HEAD").stdout.strip()
+        except Exception:  # noqa: BLE001
+            return False
+        if not head_before:
+            return False
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".patch", delete=False, dir=str(self._artifact_dir)
+        ) as tmp:
+            tmp.write(patch)
+            patch_path = tmp.name
+        ok = False
+        try:
+            if _git("checkout", branch).returncode != 0:
+                return False
+            if _git("apply", "--recount", "--3way", patch_path).returncode != 0:
+                return False
+            if _git("add", "-A").returncode != 0:
+                return False
+            commit = _git("commit", "-m", commit_message)
+            if commit.returncode != 0:
+                return False
+            push = _git("push", _PR_REMOTE, branch)
+            ok = push.returncode == 0
+            return ok
+        finally:
+            try:
+                _git("checkout", head_before)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                Path(patch_path).unlink()
+            except OSError:
+                pass
+
+    def _build_ci_retry_prompt(
+        self,
+        *,
+        trip_id: int,
+        pr_url: str,
+        reason: str,
+        domain: str | None,
+        packet: dict[str, Any],
+        base_response: str,
+        failed_checks: str,
+        attempt: int,
+    ) -> str:
+        packet_json = json.dumps(packet, indent=2, default=str)
+        return f"""You previously proposed a patch for kill-switch trip {trip_id},
+opened as {pr_url}.
+
+That patch failed required CI checks.
+
+Trip metadata:
+- reason: {reason}
+- domain: {domain}
+- retry attempt: {attempt}/{_CI_RETRY_MAX_ATTEMPTS}
+
+Failed checks summary:
+{failed_checks or "(no gh failed-check output available)"}
+
+Previous response:
+{base_response}
+
+Packet:
+```json
+{packet_json}
+```
+
+Return exactly:
+1. Root cause of the CI failure (max 3 sentences).
+2. A single unified diff in a ```diff fenced block that fixes the failing checks.
+3. A short test plan.
+
+If no safe patch is possible, omit the diff block.
+"""
+
+    @staticmethod
+    def _ci_failure_ticket_trip_ids(queue: Any) -> set[int]:
+        seen: set[int] = set()
+
+        def _collect(tickets: Any) -> None:
+            for t in tickets:
+                payload = getattr(t, "payload", None) or {}
+                if payload.get("origin") != "kill_switch_ci_retry_exhausted":
+                    continue
+                tid = payload.get("trip_id")
+                if isinstance(tid, int):
+                    seen.add(tid)
+
+        try:
+            for status in ("queued", "claimed", "in_progress"):
+                _collect(queue.list_tickets(status=status, kind="OPS_TICKET", limit=500))
+            _collect(queue.recent_outcomes("OPS_TICKET", hours=_DEDUP_WINDOW_S // 3600))
+        except Exception:  # noqa: BLE001
+            logger.debug(
+                "kill_switch_investigator: ci-failure ticket dedup sweep skipped",
+                exc_info=True,
+            )
+        return seen
+
+    def _enqueue_ci_failure_ticket(
+        self,
+        *,
+        trip_id: int,
+        reason: str,
+        domain: str | None,
+        pr_url: str,
+    ) -> None:
+        """Escalate failed CI retries to an OPS_TICKET (idempotent per trip)."""
+        try:
+            from sibyl.research.queue import ResearchQueue
+
+            queue = ResearchQueue()
+            if trip_id in self._ci_failure_ticket_trip_ids(queue):
+                return
+            queue.enqueue(
+                "OPS_TICKET",
+                {
+                    "origin": "kill_switch_ci_retry_exhausted",
+                    "trip_id": trip_id,
+                    "reason": reason,
+                    "domain": domain,
+                    "pr_url": pr_url,
+                    "note": (
+                        "kill-switch investigator PR failed required CI after rerun + retry loop"
+                    ),
+                },
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug(
+                "kill_switch_investigator: ci-failure ticket enqueue skipped",
+                exc_info=True,
+            )
 
     # ── Telegram ──────────────────────────────────────────────────
 

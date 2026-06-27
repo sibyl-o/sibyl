@@ -440,6 +440,32 @@ class TestDispatch:
         push_calls = [c for c in runner.call_args_list if c.args[0][:2] == ["git", "push"]]
         assert push_calls, "expected a git push call"
 
+    def test_ci_retry_exhausted_escalates_to_ops_ticket(self, tmp_repo, artifact_dir):
+        target = tmp_repo / "TARGET.md"
+        original = target.read_text()
+        target.write_text("alpha\nBETA\ngamma\n")
+        diff = subprocess.run(
+            ["git", "diff", "HEAD"],
+            cwd=tmp_repo,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        target.write_text(original)
+        response = f"Root cause: BETA matters.\n\n```diff\n{diff}```\n\nTest plan: vibes\n"
+        sub, _, _ = _make_subscriber(
+            repo=tmp_repo, artifact_dir=artifact_dir, llm_response=response
+        )
+        sub._maybe_rerun_ci = MagicMock(return_value=False)
+        sub._enqueue_ci_failure_ticket = MagicMock()
+
+        result = sub.handle(trip_id=431, payload=_trip_payload(), domain="crypto")
+
+        assert result.status == "investigation_only"
+        assert result.note == "ci_retry_exhausted"
+        assert result.pr_url == "https://example/pr/1"
+        sub._enqueue_ci_failure_ticket.assert_called_once()
+
     def test_handle_returns_result_dataclass(self, tmp_repo, artifact_dir):
         sub, _, _ = _make_subscriber(
             repo=tmp_repo, artifact_dir=artifact_dir, llm_response="no diff\n"
