@@ -10,13 +10,17 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import sibyl.trading.festina.sleeve_nav as sleeve_nav
 from sibyl.domains.equities.data.store import EquityDataStore
+from sibyl.markets.base import Side as MarketSide
+from sibyl.monitoring.pnl_tracker import PnLTracker
 from sibyl.positions.ledger import Position, PositionsLedger
 from sibyl.trading.futures.beta_snapshot import (
     compute_and_write,
     index_price_cents,
     live_equity_positions,
     make_beta_fetcher,
+    sleeve_equity_positions,
     trailing_beta,
 )
 
@@ -176,6 +180,16 @@ def test_live_equity_positions_filters_and_maps() -> None:
     assert all(p.multiplier == 1 and p.domain == "equities" for p in out)
 
 
+def test_sleeve_equity_positions_missing_checkpoint_returns_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    missing = Path("/tmp/definitely_missing_sleeve_checkpoint.json")
+    monkeypatch.setattr(sleeve_nav, "sleeve_checkpoint_path", lambda: missing)
+    out, nav = sleeve_equity_positions()
+    assert out == []
+    assert nav is None
+
+
 # --------------------------------------------------------------------------- #
 # compute_and_write — end to end
 # --------------------------------------------------------------------------- #
@@ -197,6 +211,8 @@ def test_compute_and_write_persists_real_target(tmp_path: Path) -> None:
     assert res.index_price_cents == 528_000
     assert res.dollar_beta_cents == 2_640_000
     assert res.target_hedge_quantity == -1
+    assert res.book_source == "live_ledger"
+    assert res.sleeve_nav_cents is None
     written = json.loads((Path(state_dir) / "equity_index_beta_hedge.json").read_text())
     assert written["dollar_beta_cents"] == 2_640_000
     assert written["target_hedge_quantity"] == -1
@@ -218,3 +234,29 @@ def test_compute_and_write_no_index_price(tmp_path: Path) -> None:
     )
     res = compute_and_write(ledger=ledger, store=store, state_dir=str(tmp_path / "data"))
     assert res.status == "no_index_price"
+
+
+def test_compute_and_write_prefers_festina_sleeve_checkpoint(tmp_path: Path) -> None:
+    store = EquityDataStore(tmp_path / "equities")
+    spy = _spy_closes(last=528.0)
+    store.save_prices("SPY", _price_df(spy))
+    store.save_prices("AAA", _price_df(spy))
+
+    # live ledger has no equity rows; sleeve checkpoint should still drive sizing.
+    ledger = _StubLedger([])
+
+    ckpt = tmp_path / "festina_sleeve_pnl_checkpoint.json"
+    tracker = PnLTracker(initial_equity_cents=1_000_000)
+    tracker.record_fill("AAA", MarketSide.BUY, 10_000, 264)
+    tracker.save_checkpoint(ckpt)
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(sleeve_nav, "sleeve_checkpoint_path", lambda: ckpt)
+    try:
+        res = compute_and_write(ledger=ledger, store=store, state_dir=str(tmp_path / "data"))
+    finally:
+        monkeypatch.undo()
+
+    assert res.status == "written"
+    assert res.book_source == "festina_sleeve_checkpoint"
+    assert res.sleeve_nav_cents == tracker.total_equity_cents

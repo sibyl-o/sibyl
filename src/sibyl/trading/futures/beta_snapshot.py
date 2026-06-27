@@ -1,6 +1,7 @@
 """Analytical equity-index beta-hedge snapshot — observability-only.
 
-Computes the analytical MES beta-hedge target for the **live equity book** and
+Computes the analytical MES beta-hedge target for the **Festina equity sleeve**
+when available (falling back to the live equity ledger) and
 persists it to ``data/equity_index_beta_hedge.json`` so the ``/portal/futures``
 dashboard widget renders live values instead of the "writer not wired"
 placeholder. This is the *consumption* half that was always missing:
@@ -15,9 +16,9 @@ the festina-writer family (a one-shot, timer-driven IPC artifact).
 Every input is real (the #679 lesson: a snapshot that *looks* precise but is
 sourced from garbage is worse than an honest empty state):
 
-* **equity book** — open ``live:*`` equity rows from the positions ledger
-  (``PositionsLedger.snapshot``). The canonical D0 book (``BookReader``) is empty
-  in production, so the ledger is the real book.
+* **equity book** — open positions from the Festina sleeve checkpoint
+  (``festina_sleeve_pnl_checkpoint.json``); if unavailable, falls back to
+  ``live:*`` equity rows from the positions ledger.
 * **per-ticker β** — trailing OLS of daily returns vs SPY (``EquityDataStore``).
   Unknown / thin-history tickers fall back to the hedger's ``default_beta`` (1.0).
 * **index level** — SPY latest close × 1000 → cents. SPY ≈ SPX/10, so ×10 lifts
@@ -189,6 +190,39 @@ def live_equity_positions(
     return out
 
 
+def sleeve_equity_positions() -> tuple[list[Position], int | None]:
+    """Open Festina sleeve positions + sleeve NAV from the sleeve checkpoint.
+
+    Returns ``([], None)`` when the checkpoint is missing/unreadable. This is a
+    pure-read path: no broker calls, no writes.
+    """
+    try:
+        from sibyl.monitoring.pnl_tracker import PnLTracker
+        from sibyl.trading.festina.sleeve_nav import sleeve_checkpoint_path
+
+        ckpt = sleeve_checkpoint_path()
+        if not ckpt.is_file():
+            return [], None
+        tracker = PnLTracker.from_checkpoint(ckpt)
+        positions = [
+            Position(
+                contract_id=p.contract_id,
+                side=Side.BUY if p.side == Side.BUY else p.side,
+                quantity=p.quantity,
+                avg_entry_cents=p.avg_entry_cents,
+                multiplier=1,
+                domain="equities",
+                asset_class="us_equity",
+            )
+            for p in tracker.open_positions
+            if p.side in (Side.BUY, Side.YES) and p.quantity > 0
+        ]
+        return positions, tracker.total_equity_cents
+    except Exception as exc:  # noqa: BLE001 — missing/corrupt checkpoint is non-fatal
+        logger.debug("sleeve checkpoint read failed: %s", exc)
+        return [], None
+
+
 @dataclass(frozen=True)
 class SnapshotResult:
     """What the snapshot run computed (for logging / tests / the --once stdout)."""
@@ -200,6 +234,8 @@ class SnapshotResult:
     target_hedge_quantity: int | None
     hedge_root: str
     state_path: str | None
+    book_source: str = "live_ledger"
+    sleeve_nav_cents: int | None = None
     detail: str = ""
 
 
@@ -219,7 +255,13 @@ def compute_and_write(
     long-equity dollar-beta and a valid index price). Returns a structured result
     either way — never raises on an empty book / missing prices.
     """
-    positions = live_equity_positions(ledger)
+    sleeve_positions, sleeve_nav_cents = sleeve_equity_positions()
+    if sleeve_positions:
+        positions = sleeve_positions
+        book_source = "festina_sleeve_checkpoint"
+    else:
+        positions = live_equity_positions(ledger)
+        book_source = "live_ledger"
     idx_cents = index_price_cents(store, as_of=as_of)
 
     if not positions:
@@ -231,7 +273,9 @@ def compute_and_write(
             target_hedge_quantity=None,
             hedge_root=hedge_root,
             state_path=None,
-            detail="no open live:* equity positions to hedge",
+            book_source=book_source,
+            sleeve_nav_cents=sleeve_nav_cents,
+            detail="no open equity positions to hedge",
         )
     if idx_cents is None:
         return SnapshotResult(
@@ -242,6 +286,8 @@ def compute_and_write(
             target_hedge_quantity=None,
             hedge_root=hedge_root,
             state_path=None,
+            book_source=book_source,
+            sleeve_nav_cents=sleeve_nav_cents,
             detail="SPY price history unavailable — cannot size the hedge",
         )
 
@@ -268,6 +314,8 @@ def compute_and_write(
             target_hedge_quantity=None,
             hedge_root=hedge_root,
             state_path=None,
+            book_source=book_source,
+            sleeve_nav_cents=sleeve_nav_cents,
             detail="no positive long-equity dollar-beta — nothing to hedge",
         )
     blob = json.loads(state_path.read_text())
@@ -279,6 +327,8 @@ def compute_and_write(
         target_hedge_quantity=blob.get("target_hedge_quantity"),
         hedge_root=hedge_root,
         state_path=str(state_path),
+        book_source=book_source,
+        sleeve_nav_cents=sleeve_nav_cents,
         detail=f"front {blob.get('front_month')} · {len(positions)} legs",
     )
 
