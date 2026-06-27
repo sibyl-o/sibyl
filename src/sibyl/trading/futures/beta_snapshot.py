@@ -207,7 +207,10 @@ def sleeve_equity_positions() -> tuple[list[Position], int | None]:
         positions = [
             Position(
                 contract_id=p.contract_id,
-                side=Side.BUY if p.side == Side.BUY else p.side,
+                # Filtered to long positions (BUY/YES, qty>0) below; an equity
+                # holding is a long, so normalize the side to BUY for the
+                # beta-hedge Position (the prior `BUY if ==BUY else side` was a no-op).
+                side=Side.BUY,
                 quantity=p.quantity,
                 avg_entry_cents=p.avg_entry_cents,
                 multiplier=1,
