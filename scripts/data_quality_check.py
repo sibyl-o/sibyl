@@ -120,6 +120,24 @@ def run_once(*, stores: list[tuple[str, str]], max_unhealthy_frac: float) -> int
             indent=2,
         )
     )
+    
+    # Enforce data quality using StrategyKillSwitch
+    # (creates/clears data/kill_switches/data_quality.halted).
+    try:
+        from sibyl.monitoring.strategy_kill_switch import clear_halt, halt_file
+
+        if v.is_systemic:
+            halt_file(
+                "data_quality",
+                f"systemic degradation: {v.unhealthy}/{v.total} ({v.unhealthy_frac*100:.1f}%) > threshold",
+            )
+        else:
+            # Auto-clear once the store health is back below threshold so
+            # training/live routing can resume without manual intervention.
+            clear_halt("data_quality", reason="systemic_data_quality_recovered")
+    except Exception as exc:
+        logger.warning("failed to write data_quality halt file: %s", exc)
+
     if v.is_systemic:
         logger.error(
             "SYSTEMIC data degradation: %d/%d (%.1f%%) unhealthy > %.1f%% threshold",

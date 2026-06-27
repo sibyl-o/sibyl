@@ -965,6 +965,21 @@ class RiskManager:
 
         Returns RiskCheckResult if blocked, None if passed.
         """
+        try:
+            from sibyl.monitoring.strategy_kill_switch import is_halted
+
+            if is_halted("data_quality"):
+                return RiskCheckResult(
+                    approved=False,
+                    signal=signal,
+                    reason="Kill switch active: systemic data quality degradation",
+                    layer="kill_switch",
+                    original_quantity=signal.quantity,
+                    kill_switch_active=True,
+                )
+        except Exception:
+            logger.warning("strategy kill-switch read failed for data_quality", exc_info=True)
+
         if self._kill_switch.is_triggered:
             event = self._kill_switch.trigger_event
             reason = f"Kill switch active: {event.reason}" if event else "Kill switch active"

@@ -112,6 +112,21 @@ def run_impl(
     domain = domain or cfg.trader.domain or "nfl"
     mode = "PAPER" if paper or cfg.paper_mode else "LIVE"
 
+    try:
+        from sibyl.monitoring.strategy_kill_switch import is_halted
+
+        if is_halted("data_quality"):
+            console.print(
+                "[red]Blocked by data-quality kill switch:[/] systemic input degradation detected. "
+                "Run `python scripts/data_quality_check.py --once` and clear once healthy."
+            )
+            raise typer.Exit(1)
+    except typer.Exit:
+        raise
+    except Exception:
+        # Fail-soft on read errors: the risk layer still enforces the gate.
+        pass
+
     # Fix 2: Validate CLI option values
     _validate_option(strategy, VALID_STRATEGIES, "strategy")
     _validate_option(domain, VALID_DOMAINS, "domain")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -81,3 +82,49 @@ def test_run_once_returns_exit_code(tmp_path: Path) -> None:
     reports = Q.scan_stores([("data/equities/prices", "1d")], root=tmp_path)
     v = Q.systemic_verdict(reports, max_unhealthy_frac=0.05)
     assert v.is_systemic  # → run_once would return 1
+
+
+def test_run_once_halts_on_systemic_degradation() -> None:
+    bad = Q.QualityReport(
+        source="x.parquet",
+        checked_at=0.0,
+        staleness_hours=0.0,
+        completeness=1.0,
+        nan_ratio=0.8,
+        anomaly_count=0,
+        row_count=200,
+        is_healthy=False,
+        issues=("nan_ratio",),
+    )
+    with (
+        patch.object(Q, "scan_stores", return_value=[bad]),
+        patch("sibyl.monitoring.strategy_kill_switch.halt_file") as halt_file,
+        patch("sibyl.monitoring.strategy_kill_switch.clear_halt") as clear_halt,
+    ):
+        rc = Q.run_once(stores=[("data/equities/prices", "1d")], max_unhealthy_frac=0.05)
+    assert rc == 1
+    halt_file.assert_called_once()
+    clear_halt.assert_not_called()
+
+
+def test_run_once_clears_halt_when_recovered() -> None:
+    good = Q.QualityReport(
+        source="x.parquet",
+        checked_at=0.0,
+        staleness_hours=0.0,
+        completeness=1.0,
+        nan_ratio=0.0,
+        anomaly_count=0,
+        row_count=200,
+        is_healthy=True,
+        issues=(),
+    )
+    with (
+        patch.object(Q, "scan_stores", return_value=[good]),
+        patch("sibyl.monitoring.strategy_kill_switch.halt_file") as halt_file,
+        patch("sibyl.monitoring.strategy_kill_switch.clear_halt") as clear_halt,
+    ):
+        rc = Q.run_once(stores=[("data/equities/prices", "1d")], max_unhealthy_frac=0.05)
+    assert rc == 0
+    clear_halt.assert_called_once()
+    halt_file.assert_not_called()

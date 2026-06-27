@@ -1129,6 +1129,21 @@ def train_impl(
     horizons: str | None = None,
 ) -> None:
     """Implementation of the 'train' command."""
+    try:
+        from sibyl.monitoring.strategy_kill_switch import is_halted
+
+        if is_halted("data_quality"):
+            console.print(
+                "[red]Blocked by data-quality kill switch:[/] systemic input degradation detected. "
+                "Run `python scripts/data_quality_check.py --once` and clear once healthy."
+            )
+            raise typer.Exit(1)
+    except typer.Exit:
+        raise
+    except Exception:
+        # Fail-soft on read errors: the risk layer still enforces the gate.
+        pass
+
     # `--horizons 21,42,63` (equities multi-horizon sibling training, #37).
     # Parses to a sorted unique tuple of ints and flips `multi_horizon` on
     # so the equities branch takes the sibling-training path.

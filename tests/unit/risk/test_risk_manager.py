@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from sibyl.domains.nfl.plugin import NFL_FEATURE_GROUPS as FEATURE_GROUPS
 from sibyl.learning.drift_detector import CalibrationDriftDetector
@@ -216,6 +216,14 @@ class TestKillSwitchBlocking:
         rm.record_api_success()
         rm.record_api_error()  # Back to 1
         assert not rm.kill_switch.is_triggered
+
+    def test_data_quality_halt_blocks_signals(self):
+        rm = RiskManager(bankroll_cents=100_000)
+        with patch("sibyl.monitoring.strategy_kill_switch.is_halted", return_value=True):
+            result = rm.check_signal(_signal(), features=_healthy_features())
+        assert not result.approved
+        assert result.layer == "kill_switch"
+        assert "data quality" in result.reason.lower()
 
 
 # ============================================================
