@@ -94,6 +94,12 @@ class RiskManagerConfig:
     # rate is ~0 FP for the soak window. A default-True fail-closed gate would
     # dormant-book a degraded domain mid-soak and starve the flywheel.
     enforce_feature_starvation: bool = False
+    # Opt-in (#1080-A): hard-reject signals for a domain under a scoped, TTL'd
+    # data-quality halt. DEFAULT FALSE — observe-first (logs the would-halt). The
+    # halt is PER-DOMAIN (within data_quality_env) and never blocks the control
+    # plane (run/train/settlement). Flip True per book after the observe soak.
+    enforce_data_quality_halt: bool = False
+    data_quality_env: str = "paper"  # data-quality halt namespace for this book (paper|live)
     enforce_margin_gate: bool = True  # Layer 2.6 — no-op when margin_gate is None
 
     # If True, layer exceptions block the signal (fail-closed).
@@ -1004,6 +1010,31 @@ class RiskManager:
                 original_quantity=signal.quantity,
                 kill_switch_active=True,
             )
+
+        # Scoped data-quality halt (#1080-A). Per-domain + per-env, TTL-bounded,
+        # control-plane-safe (gates ONLY signal approval here — never run/train/
+        # settlement/queue consumers). Observe-first: log a would-halt and only
+        # hard-reject THIS signal's domain (never globally) when
+        # enforce_data_quality_halt is enabled. Fail-soft + LOUD on a read error.
+        try:
+            from sibyl.risk.data_quality_halt import is_halted as _dq_is_halted
+
+            if _dq_is_halted(signal.domain, env=self.config.data_quality_env):
+                if self.config.enforce_data_quality_halt:
+                    return RiskCheckResult(
+                        approved=False,
+                        signal=signal,
+                        reason=f"Data-quality halt active (domain={signal.domain})",
+                        layer="kill_switch",
+                        original_quantity=signal.quantity,
+                        kill_switch_active=True,
+                    )
+                # observe-only: the writer logs the halt SET once; keep this at DEBUG
+                # so it cannot flood the hot path (runs on every signal).
+                logger.debug("data_quality halt active for domain=%s (observe-only)", signal.domain)
+        except Exception:  # noqa: BLE001 — a halt-read fault must not crash the signal path
+            logger.warning("data_quality halt read failed (continuing)", exc_info=True)
+
         return None  # Passed
 
     def _record_block(self, layer: str) -> None:
