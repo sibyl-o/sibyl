@@ -190,6 +190,15 @@ class DomainPlugin(ABC):
         Default: no-op.
         """
 
+    def routing_health(self) -> tuple[bool, str | None]:
+        """Return whether this plugin is healthy enough for contract routing.
+
+        The DomainRegistry consults this before accepting ``can_handle()``
+        matches. Plugins with hard external dependencies (DB/API) should
+        override this and fail closed when those dependencies are cold.
+        """
+        return True, None
+
 
 # ---------------------------------------------------------------------------
 # Shared utilities

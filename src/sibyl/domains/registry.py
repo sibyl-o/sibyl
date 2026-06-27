@@ -41,6 +41,7 @@ class DomainRegistry:
         self._plugins: dict[str, DomainPlugin] = {}
         self._parsers: list[tuple[str, ContractParser]] = []
         self._models: dict[str, PredictionModel | None] = {}
+        self._unhealthy_routing_domains: set[str] = set()
 
     def register(self, plugin: DomainPlugin) -> None:
         """Register a domain plugin.
@@ -90,7 +91,7 @@ class DomainRegistry:
         """
         return self._plugins.get(domain)
 
-    def get_plugin(self, contract_id: str) -> DomainPlugin | None:
+    def get_plugin(self, contract_id: str, *, require_healthy: bool = False) -> DomainPlugin | None:
         """Find the plugin that handles a contract ID.
 
         Returns None if no registered domain can handle the contract.
@@ -100,14 +101,29 @@ class DomainRegistry:
 
         for name, parser in self._parsers:
             try:
+                plugin = self._plugins[name]
+                if require_healthy:
+                    healthy, reason = plugin.routing_health()
+                    if not healthy:
+                        if name not in self._unhealthy_routing_domains:
+                            self._unhealthy_routing_domains.add(name)
+                            logger.warning(
+                                "Domain '%s' routing disabled by preflight: %s",
+                                name,
+                                reason or "unhealthy",
+                            )
+                        continue
+                    self._unhealthy_routing_domains.discard(name)
                 if parser.can_handle(contract_id):
-                    return self._plugins[name]
+                    return plugin
             except Exception:
                 logger.exception("Parser error in domain '%s' for contract '%s'", name, contract_id)
         logger.debug("No domain matched contract: %s", contract_id)
         return None
 
-    def parse_contract(self, contract_id: str) -> ContractMetadata | None:
+    def parse_contract(
+        self, contract_id: str, *, require_healthy: bool = False
+    ) -> ContractMetadata | None:
         """Parse a contract ID using the appropriate domain parser.
 
         Returns None if no domain can handle the contract.
@@ -117,6 +133,19 @@ class DomainRegistry:
 
         for name, parser in self._parsers:
             try:
+                plugin = self._plugins[name]
+                if require_healthy:
+                    healthy, reason = plugin.routing_health()
+                    if not healthy:
+                        if name not in self._unhealthy_routing_domains:
+                            self._unhealthy_routing_domains.add(name)
+                            logger.warning(
+                                "Domain '%s' routing disabled by preflight: %s",
+                                name,
+                                reason or "unhealthy",
+                            )
+                        continue
+                    self._unhealthy_routing_domains.discard(name)
                 if parser.can_handle(contract_id):
                     result = parser.parse(contract_id)
                     if result is not None:
@@ -151,12 +180,14 @@ class DomainRegistry:
 
         return self._models.get(domain)
 
-    def get_model_for_contract(self, contract_id: str) -> PredictionModel | None:
+    def get_model_for_contract(
+        self, contract_id: str, *, require_healthy: bool = False
+    ) -> PredictionModel | None:
         """Get the prediction model for a contract ID.
 
         Combines get_plugin() and get_model() into a single call.
         """
-        plugin = self.get_plugin(contract_id)
+        plugin = self.get_plugin(contract_id, require_healthy=require_healthy)
         if plugin is None:
             return None
         return self.get_model(plugin.name)
@@ -173,6 +204,7 @@ class DomainRegistry:
             "parser_count": len(self._parsers),
             "loaded_models": [d for d, m in self._models.items() if m is not None],
             "failed_models": [d for d, m in self._models.items() if m is None],
+            "routing_disabled_domains": sorted(self._unhealthy_routing_domains),
         }
 
     def configure_all(self, config: dict[str, dict[str, Any]]) -> None:

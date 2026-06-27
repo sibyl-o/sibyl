@@ -394,15 +394,15 @@ def model_init_price(registry: DomainRegistry, contract_id: str) -> int:
     spam made the dashboard look broken.
     """
     try:
-        metadata = registry.parse_contract(contract_id)
+        metadata = registry.parse_contract(contract_id, require_healthy=True)
         if metadata is None:
             return 50
 
-        model = registry.get_model_for_contract(contract_id)
+        model = registry.get_model_for_contract(contract_id, require_healthy=True)
         if model is None:
             return 50
 
-        plugin = registry.get_plugin(contract_id)
+        plugin = registry.get_plugin(contract_id, require_healthy=True)
         context = plugin.get_prediction_context(metadata) if plugin else {}
         prob = model.predict(contract_id, metadata, **context)
         if prob is None:
