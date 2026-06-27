@@ -88,6 +88,12 @@ class RiskManagerConfig:
     enforce_cvar_gate: bool = True
     enforce_vpin_gate: bool = False  # Opt-in VPIN toxicity gate
     enforce_flash_crash: bool = False  # Opt-in flash crash kill switch enhancement
+    # Opt-in (#1078): hard-reject signals from a domain whose feature pipeline is
+    # starved (scoring the {0.5, 0.0} neutral stub). DEFAULT FALSE — observe-first via
+    # the #1061 tripwire + shadow counter; flip True only after the would-have-blocked
+    # rate is ~0 FP for the soak window. A default-True fail-closed gate would
+    # dormant-book a degraded domain mid-soak and starve the flywheel.
+    enforce_feature_starvation: bool = False
     enforce_margin_gate: bool = True  # Layer 2.6 — no-op when margin_gate is None
 
     # If True, layer exceptions block the signal (fail-closed).
@@ -885,10 +891,17 @@ class RiskManager:
 
         Returns RiskCheckResult if blocked, None if passed.
         """
-        if getattr(self.config, "enforce_feature_starvation", False):
-            from sibyl.monitoring.feature_starvation import get_counter
+        # Feature-starvation gate (#1078). The #1061 tripwire flags a domain scoring
+        # the {0.5, 0.0} neutral stub (starved feature pipeline). Record the
+        # would-have-blocked SHADOW metric on every starved signal (observe-first) so
+        # the operator can size the false-positive rate, and only hard-reject when
+        # enforce_feature_starvation is explicitly enabled (default OFF — see config).
+        from sibyl.monitoring.feature_starvation import get_counter
 
-            if get_counter().is_starved_recently(signal.domain):
+        _starvation = get_counter()
+        if _starvation.is_starved_recently(signal.domain):
+            _starvation.record_would_block(signal.domain)
+            if self.config.enforce_feature_starvation:
                 return RiskCheckResult(
                     approved=False,
                     signal=signal,
