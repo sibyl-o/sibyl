@@ -440,6 +440,115 @@ class TestDispatch:
         push_calls = [c for c in runner.call_args_list if c.args[0][:2] == ["git", "push"]]
         assert push_calls, "expected a git push call"
 
+    def test_ci_retry_exhausted_escalates_to_ops_ticket(self, tmp_repo, artifact_dir):
+        target = tmp_repo / "TARGET.md"
+        original = target.read_text()
+        target.write_text("alpha\nBETA\ngamma\n")
+        diff = subprocess.run(
+            ["git", "diff", "HEAD"],
+            cwd=tmp_repo,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        target.write_text(original)
+        response = f"Root cause: BETA matters.\n\n```diff\n{diff}```\n\nTest plan: vibes\n"
+        sub, _, _ = _make_subscriber(
+            repo=tmp_repo, artifact_dir=artifact_dir, llm_response=response
+        )
+        sub._maybe_rerun_ci = MagicMock(return_value=False)
+        sub._enqueue_ci_failure_ticket = MagicMock()
+
+        result = sub.handle(trip_id=431, payload=_trip_payload(), domain="crypto")
+
+        assert result.status == "investigation_only"
+        assert result.note == "ci_retry_exhausted"
+        assert result.pr_url == "https://example/pr/1"
+        sub._enqueue_ci_failure_ticket.assert_called_once()
+
+    def test_push_retry_patch_isolates_git_from_main_checkout(self, tmp_repo, artifact_dir):
+        """Regression for the pre-merge panel's CRITICAL finding: the retry-patch
+        apply+commit+push runs in an ISOLATED worktree, leaving the daemon's own
+        checkout exactly as it was — same branch, same HEAD, clean tree, no
+        detached HEAD, no leftover worktree. (Push itself fails — no remote —
+        which is fine; isolation is the property under test.)"""
+
+        def _g(*args: str) -> str:
+            return subprocess.run(
+                ["git", *args], cwd=tmp_repo, capture_output=True, text=True, check=True
+            ).stdout.strip()
+
+        # Build a valid patch from a real edit, then restore the working tree.
+        target = tmp_repo / "TARGET.md"
+        original = target.read_text()
+        target.write_text("alpha\nBETA\ngamma\n")
+        patch = subprocess.run(
+            ["git", "diff", "HEAD"], cwd=tmp_repo, capture_output=True, text=True, check=True
+        ).stdout
+        target.write_text(original)
+        subprocess.run(["git", "branch", "pr-fix"], cwd=tmp_repo, check=True)
+
+        before_branch = _g("rev-parse", "--abbrev-ref", "HEAD")
+        before_head = _g("rev-parse", "HEAD")
+        before_status = _g("status", "--porcelain")  # fixture leaves .claude/ untracked
+        before_prfix = _g("rev-parse", "pr-fix")
+
+        sub, _, _ = _make_subscriber(repo=tmp_repo, artifact_dir=artifact_dir)
+        sub._subprocess_runner = subprocess.run  # REAL git, not the injected mock
+
+        ok = sub._push_retry_patch(branch="pr-fix", patch=patch, commit_message="ci retry test\n")
+
+        assert ok is False  # no 'origin' remote -> push fails, but cleanly
+        # The daemon's own checkout is pristine — the whole point of the redesign.
+        assert _g("rev-parse", "--abbrev-ref", "HEAD") == before_branch == "main"
+        assert _g("rev-parse", "HEAD") == before_head
+        assert _g("status", "--porcelain") == before_status  # tree unchanged by us
+        assert _g("worktree", "list").count("\n") == 0  # only main remains
+        # On push FAILURE the PR branch ref is rolled back — never left committed-
+        # but-unpushed (else a re-apply of the same patch would stall the retry).
+        assert _g("rev-parse", "pr-fix") == before_prfix
+        shown = subprocess.run(
+            ["git", "show", "pr-fix:TARGET.md"], cwd=tmp_repo, capture_output=True, text=True
+        ).stdout
+        assert "BETA" not in shown  # commit rolled back on push failure
+
+    def test_push_retry_patch_lands_on_branch_when_push_succeeds(self, tmp_repo, artifact_dir):
+        """Happy path: the fixture's default runner stubs `git push` success while
+        running real git for everything else, so the patch is applied + committed on
+        the PR branch in the isolated worktree, the call returns True, and the
+        daemon's own checkout stays pristine."""
+
+        def _g(*args: str) -> str:
+            return subprocess.run(
+                ["git", *args], cwd=tmp_repo, capture_output=True, text=True, check=True
+            ).stdout.strip()
+
+        target = tmp_repo / "TARGET.md"
+        original = target.read_text()
+        target.write_text("alpha\nBETA\ngamma\n")
+        patch = subprocess.run(
+            ["git", "diff", "HEAD"], cwd=tmp_repo, capture_output=True, text=True, check=True
+        ).stdout
+        target.write_text(original)
+        subprocess.run(["git", "branch", "pr-fix"], cwd=tmp_repo, check=True)
+
+        before_branch = _g("rev-parse", "--abbrev-ref", "HEAD")
+        before_head = _g("rev-parse", "HEAD")
+
+        # Default runner: real git for local ops, `git push` stubbed to success.
+        sub, _, _ = _make_subscriber(repo=tmp_repo, artifact_dir=artifact_dir)
+
+        ok = sub._push_retry_patch(branch="pr-fix", patch=patch, commit_message="ci retry ok\n")
+
+        assert ok is True  # push "succeeded" -> commit kept, not rolled back
+        assert _g("rev-parse", "--abbrev-ref", "HEAD") == before_branch == "main"
+        assert _g("rev-parse", "HEAD") == before_head  # daemon checkout untouched
+        assert _g("worktree", "list").count("\n") == 0  # worktree torn down
+        shown = subprocess.run(
+            ["git", "show", "pr-fix:TARGET.md"], cwd=tmp_repo, capture_output=True, text=True
+        ).stdout
+        assert "BETA" in shown  # patch landed + committed on the PR branch
+
     def test_handle_returns_result_dataclass(self, tmp_repo, artifact_dir):
         sub, _, _ = _make_subscriber(
             repo=tmp_repo, artifact_dir=artifact_dir, llm_response="no diff\n"
