@@ -100,6 +100,10 @@ class RiskManagerConfig:
     # plane (run/train/settlement). Flip True per book after the observe soak.
     enforce_data_quality_halt: bool = False
     data_quality_env: str = "paper"  # data-quality halt namespace for this book (paper|live)
+    # Opt-in (#12): scale position size by the cross-domain correlation-stress multiplier
+    # (1.0/0.5/0.2, computed weekly by correlation_stress_check). DEFAULT FALSE —
+    # observe-first (logs the would-scale); the read is fail-safe to 1.0.
+    enforce_correlation_stress: bool = False
     enforce_margin_gate: bool = True  # Layer 2.6 — no-op when margin_gate is None
 
     # If True, layer exceptions block the signal (fail-closed).
@@ -528,6 +532,38 @@ class RiskManager:
                     # M7: Track VPIN scaling in total_reduced counter so it
                     # is reflected in stats and the reduced flag on the result.
                     self._total_reduced += 1
+
+        # Correlation-stress scaling (#12, observe-first). A book-level multiplier
+        # (1.0/0.5/0.2) from cross-domain P&L correlation under an elevated-correlation shock
+        # (computed weekly by scripts/correlation_stress_check.py). Default OFF: log the
+        # would-scale; only reduce quantity when enforce_correlation_stress is on. The read
+        # is fail-safe to 1.0 (a stress signal must never create a dormant book on its own).
+        try:
+            from sibyl.risk.correlation_stress_state import read_multiplier
+
+            _corr_mult = read_multiplier()
+            if _corr_mult < 1.0:
+                if self.config.enforce_correlation_stress:
+                    _old_qty = working.quantity
+                    _new_qty = max(1, int(_old_qty * _corr_mult))
+                    if _new_qty < _old_qty:  # reduce-only — never increase or false-count
+                        logger.info(
+                            "correlation-stress scale: %s qty %d→%d (%.0f%%)",
+                            working.contract_id,
+                            _old_qty,
+                            _new_qty,
+                            _corr_mult * 100,
+                        )
+                        working.quantity = _new_qty
+                        self._total_reduced += 1
+                else:
+                    logger.debug(
+                        "correlation-stress multiplier=%.2f for %s (observe-only)",
+                        _corr_mult,
+                        working.contract_id,
+                    )
+        except Exception:  # noqa: BLE001 — a stress read must not crash the signal path
+            logger.warning("correlation-stress read failed (continuing)", exc_info=True)
 
         # Layer 2.6: Margin gate — futures margin utilization (Phase 1 of futures expansion).
         # No-op for prediction-market and equity signals; the underlying MarginManager
