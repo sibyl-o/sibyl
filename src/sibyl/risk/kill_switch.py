@@ -759,13 +759,13 @@ class KillSwitch:
                         prior.get("created_at"),
                         prior.get("summary"),
                     )
-        except Exception:
-            logger.debug("KillSwitch lessons-consult failed", exc_info=True)
+        except Exception:  # noqa: BLE001 — advisory forensic enrichment; a failure must not block the trip
+            logger.warning("KillSwitch lessons-consult failed", exc_info=True)
 
         if self._on_trigger is not None:
             try:
                 self._on_trigger(event)
-            except Exception:
+            except Exception:  # noqa: BLE001 — callback is third-party; its failure must not block the trip
                 logger.warning("Kill switch on_trigger callback failed", exc_info=True)
 
         return event
@@ -804,8 +804,11 @@ class KillSwitch:
             tid = ctx.get("trace_id")
             if isinstance(tid, str):
                 trace_id = tid
-        except Exception:  # pragma: no cover — defensive
-            pass
+        except Exception:  # noqa: BLE001 — forensic enrichment only; trace_id stays None (expected during teardown)
+            # Debug, not warning: a missing trace_id is the documented norm on
+            # teardown/restart (no active LiveTrader poll), so this must not be
+            # noisy — but it is no longer a silent `pass`.
+            logger.debug("KillSwitch: trace_id contextvar unavailable for trip row", exc_info=True)
 
         # Audit JSONL — both the dedicated KILL_SWITCH event AND a
         # companion RISK_CHECK event (layer="KillSwitch", approved=False)
@@ -820,7 +823,7 @@ class KillSwitch:
                     threshold=threshold,
                     domain=self._domain,
                 )
-        except Exception:
+        except Exception:  # noqa: BLE001 — observability write; in-memory trip is SoT, must not be lost
             logger.warning(
                 "KillSwitch: audit_trail.log_kill_switch failed",
                 exc_info=True,
@@ -841,7 +844,7 @@ class KillSwitch:
                     domain=self._domain,
                     trace_id=trace_id,
                 )
-        except Exception:
+        except Exception:  # noqa: BLE001 — observability write; in-memory trip is SoT, must not be lost
             logger.warning(
                 "KillSwitch: event_bus.publish_kill_switch failed",
                 exc_info=True,

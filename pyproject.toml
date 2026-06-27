@@ -213,7 +213,10 @@ select = ["E", "F", "I", "W", "UP", "BLE"]
 "src/sibyl/cli/**/*.py" = ["BLE001"]
 "src/sibyl/execution/**/*.py" = ["BLE001"]
 "src/sibyl/monitoring/**/*.py" = ["BLE001"]
-"src/sibyl/risk/**/*.py" = ["BLE001"]
+# risk/ is NOT grandfathered: it carries a stricter standalone `ruff.toml`
+# (src/sibyl/risk/ruff.toml) that BANS silent exception-swallowing
+# (BLE001 + S110 + S112) in the risk control path. ruff discovers that nested
+# config per-file, so a root entry here would be dead.
 "src/sibyl/trading/**/*.py" = ["BLE001"]
 "src/sibyl/learning/**/*.py" = ["BLE001"]
 "src/sibyl/integrations/**/*.py" = ["BLE001"]
@@ -221,7 +224,9 @@ select = ["E", "F", "I", "W", "UP", "BLE"]
 "src/sibyl/architect/**/*.py" = ["BLE001"]
 "src/sibyl/serving/**/*.py" = ["BLE001"]
 "src/sibyl/agents/**/*.py" = ["BLE001"]
-"src/sibyl/research/**/*.py" = ["BLE001"]
+# research/ is NOT grandfathered: it carries a stricter standalone `ruff.toml`
+# (src/sibyl/research/ruff.toml) banning silent exception-swallowing in the
+# research-queue control path. Legacy non-queue modules are grandfathered there.
 "src/sibyl/tracking/**/*.py" = ["BLE001"]
 "src/sibyl/supervisor/**/*.py" = ["BLE001"]
 "src/sibyl/domains/**/*.py" = ["BLE001"]

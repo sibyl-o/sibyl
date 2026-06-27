@@ -1,0 +1,28 @@
+# Research-queue control path — stricter than the repo root.
+#
+# The research queue (queue.py) and its consumers drive the autonomous learning
+# loop (settlement -> anomaly -> ticket -> tournament -> promote). A swallowed
+# exception here silently drops work from the flywheel, so this directory bans
+# silent exception-swallowing — the same rules as risk/ (see risk/ruff.toml):
+#
+#   BLE001  blind `except Exception:`        (must log loudly + justify, or type it)
+#   E722    bare `except:`                   (always banned, repo-wide via "E")
+#   S110    try-except-pass  (silent swallow)
+#   S112    try-except-continue (silent skip)
+#
+# Standalone config (no `extend`): for files under research/, ruff uses THIS
+# file, not the root pyproject. Mirrors the root lint selection (E/F/I/W/UP/BLE)
+# plus S110/S112. queue.py is the in-scope target and is clean under the strict
+# rules; the legacy non-queue modules below carry pre-existing swallows that are
+# out of this change's named scope and are grandfathered pending follow-up.
+# Shrink this grandfather over time; do not grow it.
+target-version = "py311"
+line-length = 100
+
+[lint]
+select = ["E", "F", "I", "W", "UP", "BLE", "S110", "S112"]
+
+[lint.per-file-ignores]
+"digest_renderer.py" = ["BLE001", "S110"]
+"explain_consumer.py" = ["S110"]
+"sec_scout.py" = ["S110"]

@@ -1,0 +1,23 @@
+# Risk control path — stricter than the repo root.
+#
+# Silent exception-swallowing is Sibyl's #1 recurring defect class, and a risk
+# gate that swallows an error and falls back to a benign default is worse than
+# one that fails loud (a no-op gate gives false safety). This directory opts OUT
+# of the root pyproject's tree-wide BLE001 grandfather and additionally bans the
+# silent try/except/pass + try/except/continue patterns:
+#
+#   BLE001  blind `except Exception:`        (must log loudly + justify, or type it)
+#   E722    bare `except:`                   (always banned, repo-wide via "E")
+#   S110    try-except-pass  (silent swallow)
+#   S112    try-except-continue (silent skip)
+#
+# This is a standalone config (no `extend`): for files under risk/, ruff uses
+# THIS file, not the root pyproject. It mirrors the root's lint selection
+# (E/F/I/W/UP/BLE) — keep in sync if the root select changes — and adds S110/S112.
+# New blind catches here must either use a typed exception, or log at
+# WARNING/ERROR with a one-line justification and a `# noqa: BLE001`.
+target-version = "py311"
+line-length = 100
+
+[lint]
+select = ["E", "F", "I", "W", "UP", "BLE", "S110", "S112"]
