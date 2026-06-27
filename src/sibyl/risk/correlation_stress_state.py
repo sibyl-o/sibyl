@@ -98,8 +98,8 @@ def read_state() -> dict | None:
     except (OSError, ValueError, KeyError, TypeError):
         logger.warning("correlation_stress: corrupt state %s → ignoring", path, exc_info=True)
         return None
-    if datetime.now(UTC) >= expires_at:
-        return None  # stale → fail-safe to no-stress
+    if not isinstance(data, dict) or datetime.now(UTC) >= expires_at:
+        return None  # malformed or stale → fail-safe to no-stress
     return data
 
 
