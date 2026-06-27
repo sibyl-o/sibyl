@@ -57,6 +57,8 @@ class MLBDomainPlugin(DomainPlugin):
         self._db: Any = None
         self._cached_context: dict[str, Any] = {}
         self._cache_time: float = 0.0
+        self._routing_health_cache: tuple[bool, str | None] = (False, "mlb_db_uninitialized")
+        self._routing_health_at: float = 0.0
         # Auto-initialize DB from environment if psycopg2 is available
         try:
             from sibyl.domains.mlb.db import MLBDatabase
@@ -196,6 +198,22 @@ class MLBDomainPlugin(DomainPlugin):
         self._model = None
         self._cached_context = {}
         self._cache_time = 0.0
+        self._routing_health_at = 0.0
+
+    def routing_health(self) -> tuple[bool, str | None]:
+        now = time.monotonic()
+        if now - self._routing_health_at < 60.0:
+            return self._routing_health_cache
+        if self._db is None:
+            self._routing_health_cache = (False, "mlb_db_missing")
+        else:
+            try:
+                self._db.fetch_one("SELECT 1")
+                self._routing_health_cache = (True, None)
+            except Exception as exc:  # noqa: BLE001
+                self._routing_health_cache = (False, f"mlb_db_unhealthy:{type(exc).__name__}")
+        self._routing_health_at = now
+        return self._routing_health_cache
 
     def get_feature_groups(self) -> dict[str, dict]:
         """MLB-specific feature groups for the FeatureHealthChecker."""
