@@ -9,6 +9,7 @@ from sibyl.domains.crypto.bracket_scan import (
     get_scanned_market,
     register_scanned_markets,
     scan_crypto_bracket_markets,
+    scan_crypto_bracket_markets_sync,
     select_event_ladder,
 )
 
@@ -114,11 +115,15 @@ class _FakeClient:
     def __init__(self, by_series, fail=()):
         self._by_series = by_series
         self._fail = set(fail)
+        self.closed = False
 
     async def get_markets(self, *, series_ticker, status="open"):
         if series_ticker in self._fail:
             raise RuntimeError("kalshi down")
         return self._by_series.get(series_ticker, [])
+
+    async def close(self):
+        self.closed = True
 
 
 class TestScan:
@@ -152,3 +157,21 @@ class TestScan:
         client = _FakeClient({}, fail=("KXBTC", "KXETH"))
         out = await scan_crypto_bracket_markets(client, ("BTC", "ETH"), {})
         assert out == []
+
+
+class TestScanSync:
+    def test_sync_wrapper_closes_client_in_loop(self):
+        # The sync wrapper runs asyncio.run() once per cohort cycle. It MUST close
+        # the client's httpx pool WITHIN that loop — otherwise the pool's HTTP/2
+        # keep-alive connections finalize against the now-closed loop on the next
+        # cycle, raising "RuntimeError: Event loop is closed" (2652/day on gmk).
+        client = _FakeClient({"KXBTC": _ladder("KXBTC-26JUN0213")})
+        out = scan_crypto_bracket_markets_sync(client, ("BTC",), {"BTC": 63450.0}, cap_between=2)
+        assert out  # the scan still returns markets
+        assert client.closed is True  # ...and the client was closed in-loop
+
+    def test_sync_wrapper_closes_client_even_on_scan_error(self):
+        client = _FakeClient({}, fail=("KXBTC",))  # series scan raises → empty out
+        out = scan_crypto_bracket_markets_sync(client, ("BTC",), {"BTC": 1.0})
+        assert out == []
+        assert client.closed is True  # closed even when the scan yields nothing

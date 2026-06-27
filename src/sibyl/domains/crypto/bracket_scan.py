@@ -113,12 +113,32 @@ def scan_crypto_bracket_markets_sync(
     cap_between: int = DEFAULT_CAP_BETWEEN_PER_ASSET,
     status: str = "open",
 ) -> list[dict]:
-    """Synchronous wrapper for callers without an event loop (factory/daemon)."""
+    """Synchronous wrapper for callers without an event loop (factory/daemon).
+
+    Scans AND closes ``client`` inside the same ``asyncio.run`` loop. The caller
+    MUST pass a FRESH client per call (the cohort daemon builds one per cycle via
+    its ``client_factory``): a persistent ``KalshiClient`` reused across calls
+    binds its httpx HTTP/2 keep-alive pool to the first loop, and when a later
+    ``asyncio.run`` closes its loop the surviving connections finalize against the
+    dead loop → ``RuntimeError: Event loop is closed`` (2652/day on gmk). Closing
+    in-loop here, paired with a fresh client per call, eliminates that.
+    """
     import asyncio
 
-    return asyncio.run(
-        scan_crypto_bracket_markets(client, assets, spot, cap_between=cap_between, status=status)
-    )
+    async def _run() -> list[dict]:
+        try:
+            return await scan_crypto_bracket_markets(
+                client, assets, spot, cap_between=cap_between, status=status
+            )
+        finally:
+            close = getattr(client, "close", None)
+            if close is not None:
+                try:
+                    await close()
+                except Exception:  # noqa: BLE001 — close failure must not mask the scan
+                    pass
+
+    return asyncio.run(_run())
 
 
 def markets_to_synthetic(contract_ids: list[str]) -> list[dict[str, Any]]:

@@ -182,9 +182,12 @@ class CohortShadowDaemon:
     the entire production stack. The CLI entrypoint at
     ``scripts/run_crypto_v17_cohort_shadow.py`` constructs the real versions.
 
-    ``scan_client`` (a ``KalshiClient``) enables the live bracket scan; without
-    it (or with ``config.use_live_scan=False``) the daemon falls back to the
-    synthetic ``generate_paper_contracts`` path for offline/CI use.
+    ``client_factory`` (``() -> KalshiClient``) enables the live bracket scan;
+    without it (or with ``config.use_live_scan=False``) the daemon falls back to
+    the synthetic ``generate_paper_contracts`` path for offline/CI use. The daemon
+    builds a FRESH client per cycle from the factory and the scan wrapper closes
+    it in-loop — never a persistent client (which would leak httpx pools across
+    ``asyncio.run`` loops → "Event loop is closed").
     """
 
     def __init__(
@@ -196,7 +199,7 @@ class CohortShadowDaemon:
         parser: CryptoContractParser,
         predictors: list[SingleExpertPredictor],
         runner: CohortShadowRunner | None = None,
-        scan_client: KalshiClient | None = None,
+        client_factory: Callable[[], KalshiClient] | None = None,
         data_store: Any = None,  # CryptoDataStore (typed Any to avoid heavy import)
         now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
         sleep_fn: Callable[[float], None] = time.sleep,
@@ -226,7 +229,7 @@ class CohortShadowDaemon:
         self._price_service = price_service
         self._extractor = extractor
         self._parser = parser
-        self._scan_client = scan_client
+        self._client_factory = client_factory
         self._data_store = data_store  # E10: optional supplementary-data source
         self._now_fn = now_fn
         self._sleep_fn = sleep_fn
@@ -259,12 +262,14 @@ class CohortShadowDaemon:
         otherwise the synthetic ``generate_paper_contracts`` path wrapped as
         geometry-less market dicts for offline/CI.
         """
-        if self._scan_client is not None and self._config.use_live_scan:
+        if self._client_factory is not None and self._config.use_live_scan:
             from sibyl.domains.crypto.bracket_scan import scan_crypto_bracket_markets_sync
 
             try:
+                # Fresh client per cycle; the wrapper closes it inside the scan's
+                # event loop, so no httpx pool survives to a later closed loop.
                 markets = scan_crypto_bracket_markets_sync(
-                    self._scan_client,
+                    self._client_factory(),
                     self._config.assets,
                     spot,
                     cap_between=self._config.cap_between,
