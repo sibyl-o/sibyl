@@ -36,7 +36,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 # (store dir relative to project root, expected bar freq). Staleness/completeness are
 # relaxed in _input_config(), so freq only shades the (disabled) completeness calc.
-DEFAULT_STORES: list[tuple[str, str]] = [("data/equities/prices", "1d")]
+DEFAULT_STORES: list[tuple[str, str, str]] = [("data/equities/prices", "1d", "equities")]
 
 
 def _input_config() -> DataQualityConfig:
@@ -103,34 +103,78 @@ def systemic_verdict(reports: list[QualityReport], *, max_unhealthy_frac: float)
     )
 
 
-def run_once(*, stores: list[tuple[str, str]], max_unhealthy_frac: float) -> int:
-    reports = scan_stores(stores)
-    v = systemic_verdict(reports, max_unhealthy_frac=max_unhealthy_frac)
-    print(
-        json.dumps(
-            {
-                "stores": [s[0] for s in stores],
-                "checked": v.total,
-                "unhealthy": v.unhealthy,
-                "unhealthy_frac": v.unhealthy_frac,
-                "threshold": max_unhealthy_frac,
-                "systemic_degradation": v.is_systemic,
-                "worst": v.worst,
-            },
-            indent=2,
+def _domain_for_store(store: tuple[str, ...]) -> str:
+    """Domain for a store: explicit 3rd element, else derived from a data/<domain>/ path."""
+    if len(store) >= 3 and store[2]:
+        return store[2]
+    parts = store[0].strip("/").split("/")
+    if len(parts) >= 2 and parts[0] == "data":
+        return parts[1]
+    return parts[0] if parts and parts[0] else "unknown"
+
+
+def run_once(
+    *,
+    stores: list[tuple[str, ...]],
+    max_unhealthy_frac: float,
+    env: str = "paper",
+    write_halts: bool = False,
+) -> int:
+    """Scan each store, report, and (if ``write_halts``) set/clear a PER-DOMAIN
+    data-quality halt (#1080-A).
+
+    The halt is scoped per-domain (never global), TTL-bounded (a missed run can't
+    hang the book), and observe-only on the RiskManager side until
+    ``enforce_data_quality_halt`` is flipped on. It NEVER gates the control plane
+    (run/train/settlement). Returns 1 if any store is systemically degraded, else 0.
+    """
+    set_halt = clear_halt = None
+    if write_halts:
+        from sibyl.risk.data_quality_halt import clear_halt, set_halt
+
+    overall_systemic = False
+    for store in stores:
+        path, freq = store[0], store[1]
+        domain = _domain_for_store(store)
+        v = systemic_verdict(scan_stores([(path, freq)]), max_unhealthy_frac=max_unhealthy_frac)
+        print(
+            json.dumps(
+                {
+                    "store": path,
+                    "domain": domain,
+                    "env": env,
+                    "checked": v.total,
+                    "unhealthy": v.unhealthy,
+                    "unhealthy_frac": v.unhealthy_frac,
+                    "threshold": max_unhealthy_frac,
+                    "systemic_degradation": v.is_systemic,
+                    "halt_written": bool(write_halts and v.is_systemic),
+                    "worst": v.worst,
+                },
+                indent=2,
+            )
         )
-    )
-    if v.is_systemic:
-        logger.error(
-            "SYSTEMIC data degradation: %d/%d (%.1f%%) unhealthy > %.1f%% threshold",
-            v.unhealthy,
-            v.total,
-            v.unhealthy_frac * 100,
-            max_unhealthy_frac * 100,
-        )
-        return 1
-    logger.info("data-quality scan OK: %d/%d unhealthy (≤ threshold)", v.unhealthy, v.total)
-    return 0
+        if v.is_systemic:
+            overall_systemic = True
+            logger.error(
+                "SYSTEMIC data degradation domain=%s: %d/%d (%.1f%%) > %.1f%% threshold",
+                domain,
+                v.unhealthy,
+                v.total,
+                v.unhealthy_frac * 100,
+                max_unhealthy_frac * 100,
+            )
+            if write_halts and set_halt is not None:
+                set_halt(
+                    domain,
+                    env=env,
+                    reason=f"{v.unhealthy}/{v.total} unhealthy ({v.unhealthy_frac * 100:.1f}%)",
+                )
+        else:
+            logger.info("data-quality OK domain=%s: %d/%d unhealthy", domain, v.unhealthy, v.total)
+            if write_halts and clear_halt is not None:
+                clear_halt(domain, env=env)
+    return 1 if overall_systemic else 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -148,6 +192,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.05,
         help="Systemic alert threshold: fraction of a store unhealthy (default 0.05 = 5%%).",
     )
+    p.add_argument(
+        "--no-halts",
+        action="store_true",
+        help="Scan + report only; do NOT write/clear per-domain data-quality halts.",
+    )
     return p
 
 
@@ -161,7 +210,11 @@ def main(argv: list[str] | None = None) -> int:
             stores.append((rel, freq or "1d"))
     else:
         stores = DEFAULT_STORES
-    return run_once(stores=stores, max_unhealthy_frac=args.max_unhealthy_frac)
+    return run_once(
+        stores=stores,
+        max_unhealthy_frac=args.max_unhealthy_frac,
+        write_halts=not args.no_halts,
+    )
 
 
 if __name__ == "__main__":
