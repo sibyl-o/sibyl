@@ -57,6 +57,16 @@ _STUB_KEYS = frozenset(
         "should_trade",
         "_features",
         "domain",
+        # Universal conformal-interval + drift payload that EVERY XGBoost-domain
+        # result carries (Venn-ABERS bounds + drift de-lever scale) — present on a
+        # bare stub too, so they are NOT a "rich signal". Without these, the sports
+        # honest stub ({prob:0.5, conf:0, prob_lower, prob_upper, drift_scale}) read
+        # as rich and escaped the tripwire (the MLB/NHL gap behind #1095/#1101).
+        # Safe because the conf<=_CONF_EPS gate already excludes real predictions
+        # (those floor confidence > 0); only the no-data stub reaches here.
+        "prob_lower",
+        "prob_upper",
+        "drift_scale",
     }
 )
 

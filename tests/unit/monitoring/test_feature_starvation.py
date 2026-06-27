@@ -62,7 +62,35 @@ def test_flags_crypto_underscore_features_key() -> None:
     assert classify_prediction(result, 0.5, 0.0) is not None
 
 
+def test_flags_sports_honest_stub_with_conformal_payload() -> None:
+    """MLB/NHL no-data stub: prob 0.5, conf 0, but carrying the universal
+    prob_lower/prob_upper/drift_scale payload. Before the _STUB_KEYS fix these
+    keys read as a 'rich' result and escaped the tripwire (the #1095/#1101 gap)."""
+    result = {
+        "probability": 0.5,
+        "confidence": 0.0,
+        "prob_lower": None,
+        "prob_upper": None,
+        "drift_scale": 1.0,
+    }
+    v = classify_prediction(result, 0.5, 0.0)
+    assert isinstance(v, StarvationVerdict)
+
+
 # --- classify_prediction: does NOT flag (false-positive guards) -------------
+
+
+def test_does_not_flag_sports_real_prediction_with_payload() -> None:
+    """Same conformal payload keys, but a REAL prediction (conf > 0) is never
+    flagged — the conf<=eps gate excludes it before _STUB_KEYS is consulted."""
+    result = {
+        "probability": 0.59,
+        "confidence": 0.55,
+        "prob_lower": 0.50,
+        "prob_upper": 0.68,
+        "drift_scale": 1.0,
+    }
+    assert classify_prediction(result, 0.59, 0.55) is None
 
 
 def test_does_not_flag_healthy_confident_prediction() -> None:
