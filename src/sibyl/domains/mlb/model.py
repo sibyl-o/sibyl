@@ -324,7 +324,9 @@ class MLBPredictionModel(PredictionModel):
         # the documented contract ("Off-season the query returns an empty frame,
         # so the model falls back to its no-edge stub — no garbage trade").
         games_df = context.get("games_df")
-        has_games = games_df is not None and not games_df.empty
+        # `len() > 0` (not `.empty`) also guards a non-DataFrame games_df and
+        # matches the NHL gate (#1101) — one idiom across the sports domains.
+        has_games = games_df is not None and len(games_df) > 0
         extracted = bool(has_games and game["home_team"] and game["away_team"])
 
         features: dict[str, Any] = {}  # always bound (drift_scale_for reads it below)
