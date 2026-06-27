@@ -57,11 +57,21 @@ class _StubParser(ContractParser):
 class _StubPlugin(DomainPlugin):
     """Minimal domain plugin for testing."""
 
-    def __init__(self, name: str, prefix: str, prob: float = 0.55):
+    def __init__(
+        self,
+        name: str,
+        prefix: str,
+        prob: float = 0.55,
+        *,
+        healthy: bool = True,
+        health_reason: str | None = None,
+    ):
         self._name = name
         self._prefix = prefix
         self._prob = prob
         self._config: dict = {}
+        self._healthy = healthy
+        self._health_reason = health_reason
 
     @property
     def name(self) -> str:
@@ -75,6 +85,9 @@ class _StubPlugin(DomainPlugin):
 
     def configure(self, config):
         self._config = config
+
+    def routing_health(self) -> tuple[bool, str | None]:
+        return self._healthy, self._health_reason
 
 
 # ============================================================
@@ -157,6 +170,19 @@ class TestRouting:
         meta = reg.parse_contract("KXNFL-26-WIN-KC")
         assert meta is not None
         assert meta.raw_id == "KXNFL-26-WIN-KC"
+
+    def test_unhealthy_domain_is_skipped_for_routing(self):
+        reg = DomainRegistry()
+        reg.register(_StubPlugin("nfl", "KXNFL", healthy=False, health_reason="db_down"))
+        assert reg.get_plugin("KXNFL-26-WIN-KC") is not None
+        assert reg.get_plugin("KXNFL-26-WIN-KC", require_healthy=True) is None
+
+    def test_status_includes_routing_disabled_domains(self):
+        reg = DomainRegistry()
+        reg.register(_StubPlugin("nfl", "KXNFL", healthy=False, health_reason="db_down"))
+        reg.get_plugin("KXNFL-26-WIN-KC", require_healthy=True)
+        status = reg.status()
+        assert status["routing_disabled_domains"] == ["nfl"]
 
 
 # ============================================================

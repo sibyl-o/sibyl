@@ -15,6 +15,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 from sibyl.domains.base import ContractMetadata, ContractParser, DomainPlugin, PredictionModel
@@ -113,6 +114,8 @@ class NFLDomainPlugin(DomainPlugin):
         self._parser = NFLContractParser()
         self._model: NFLPredictionModel | None = None
         self._db: Any = None
+        self._routing_health_cache: tuple[bool, str | None] = (False, "nfl_db_uninitialized")
+        self._routing_health_at: float = 0.0
         # Auto-initialize the DB from the environment so the feature extractors
         # always have a live handle — mirrors MLBDomainPlugin/NHLDomainPlugin.
         # Without this, self._db stayed None whenever the config carried no
@@ -171,6 +174,22 @@ class NFLDomainPlugin(DomainPlugin):
 
         # Reset model so it's re-created with new config + db
         self._model = None
+        self._routing_health_at = 0.0
+
+    def routing_health(self) -> tuple[bool, str | None]:
+        now = time.monotonic()
+        if now - self._routing_health_at < 60.0:
+            return self._routing_health_cache
+        if self._db is None:
+            self._routing_health_cache = (False, "nfl_db_missing")
+        else:
+            try:
+                self._db.fetch_one("SELECT 1")
+                self._routing_health_cache = (True, None)
+            except Exception as exc:  # noqa: BLE001
+                self._routing_health_cache = (False, f"nfl_db_unhealthy:{type(exc).__name__}")
+        self._routing_health_at = now
+        return self._routing_health_cache
 
     def get_feature_groups(self) -> dict[str, dict]:
         """NFL-specific feature groups for the FeatureHealthChecker."""
