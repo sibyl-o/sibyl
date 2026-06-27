@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import pytest
 
@@ -71,6 +73,21 @@ def test_multiplier_clamped_to_unit_interval():
     assert S.read_multiplier() == 1.0
     S.write_state(-0.5, "extreme", n_domains=2)
     assert S.read_multiplier() == 0.0
+
+
+def test_write_busts_read_cache_even_at_same_mtime():
+    """A second write that lands at the SAME file mtime must still be picked up:
+    write_state invalidates the read cache, so read_multiplier never serves a
+    stale value when two writes fall within the filesystem's mtime resolution.
+    Deterministic guard for the #1090 cache staleness that only surfaced under
+    CI timing (a same-mtime write→read returned the stale cached value)."""
+    S.write_state(0.5, "elevated", n_domains=3)
+    assert S.read_multiplier() == 0.5  # caches (0.5, mtime)
+    path = S._state_path()
+    mt = path.stat().st_mtime
+    S.write_state(0.2, "extreme", n_domains=3)
+    os.utime(path, (mt, mt))  # force the SAME mtime the cached read saw
+    assert S.read_multiplier() == 0.2  # cache busted on write -> fresh read, not stale 0.5
 
 
 # --- compute_stress (fail-safe) --------------------------------------------
