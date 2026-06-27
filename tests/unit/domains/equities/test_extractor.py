@@ -59,8 +59,8 @@ class TestFeatureNames:
     def test_feature_names_count(self, extractor: EquitiesFeatureExtractor) -> None:
         names = extractor.feature_names()
         assert (
-            len(names) == 325
-        )  # +2 for llm_lead_time_weeks, llm_lead_time_x_capex_ratio (Phase 2B)
+            len(names) == 327
+        )  # +2 Phase 2B (lead-time); +2 IBS extension (ibs_smoothed, ibs_percentile)
 
     def test_feature_names_are_strings(self, extractor: EquitiesFeatureExtractor) -> None:
         names = extractor.feature_names()
@@ -78,8 +78,8 @@ class TestEmptyFeatures:
 
     def test_correct_count(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor._empty_features()
-        # +2 for Phase 2B lead-time features
-        assert len(features) == 325
+        # +2 Phase 2B lead-time; +2 IBS extension (ibs_smoothed, ibs_percentile)
+        assert len(features) == 327
 
 
 # ------------------------------------------------------------------ #
@@ -95,9 +95,10 @@ class TestExtractNoData:
         # 30 ADR-004 fan-out (uw_etf_passive 2 + uw_insiderflow 7 +
         # fmp_div 3 + fmp_split 2 + fmp_ipo 1 + sec_8k 6 + sec_13d 4 +
         # finnhub_earn 5) +
-        # 2 Phase 2B lead-time (llm_lead_time_weeks, llm_lead_time_x_capex_ratio)
-        # = 481.
-        assert len(features) == 481
+        # 2 Phase 2B lead-time (llm_lead_time_weeks, llm_lead_time_x_capex_ratio) +
+        # 2 IBS extension (ibs_smoothed, ibs_percentile)
+        # = 483.
+        assert len(features) == 483
         assert all(np.isnan(v) for v in features.values())
 
     def test_none_prices_all_nan_technical(self, extractor: EquitiesFeatureExtractor) -> None:
