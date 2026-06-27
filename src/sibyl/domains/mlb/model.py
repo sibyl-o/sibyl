@@ -314,9 +314,20 @@ class MLBPredictionModel(PredictionModel):
             "series_length": context.get("series_length"),
         }
 
-        # Feature extraction: requires games_df + team identifiers at minimum.
+        # Feature extraction: requires a NON-EMPTY games_df + team identifiers.
+        # `is not None` alone is not enough — pd.DataFrame() is not None, so an
+        # empty frame (current season not yet ingested, or off-season) would slip
+        # through and run XGBoost on an all-NaN vector. That yields a
+        # fake-confident neutral (prob ~0.51 / conf ~0.55) that (a) masquerades as
+        # a real ~50/50 call and (b) evades the feature-starvation tripwire, which
+        # keys on conf ~= 0. Falling through to the no-edge stub here is exactly
+        # the documented contract ("Off-season the query returns an empty frame,
+        # so the model falls back to its no-edge stub — no garbage trade").
         games_df = context.get("games_df")
-        extracted = games_df is not None and game["home_team"] and game["away_team"]
+        # `len() > 0` (not `.empty`) also guards a non-DataFrame games_df and
+        # matches the NHL gate (#1101) — one idiom across the sports domains.
+        has_games = games_df is not None and len(games_df) > 0
+        extracted = bool(has_games and game["home_team"] and game["away_team"])
 
         features: dict[str, Any] = {}  # always bound (drift_scale_for reads it below)
         if extracted:
