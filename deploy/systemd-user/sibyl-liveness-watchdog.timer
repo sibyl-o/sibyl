@@ -1,0 +1,10 @@
+[Unit]
+Description=Sibyl liveness / dormant-book watchdog timer (daily)
+
+[Timer]
+OnCalendar=*-*-* 13:00:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
