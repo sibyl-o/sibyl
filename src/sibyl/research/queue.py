@@ -55,6 +55,12 @@ VALID_KINDS = frozenset(
         # which runs run_optimization for payload["artifact_key"] and opens a
         # draft PR for human review. See src/sibyl/optim/.
         "PROMPT_OPTIMIZE",
+        # Drift-driven retrain ticket: emitted by risk.drift_gate on first
+        # ADWIN calibration-drift alert per episode; consumed by
+        # sibyl.research.retrain_consumer (sibyl-retrain-consumer.timer), which
+        # dispatches `sibyl autopilot retrain --domain <domain>`. Closes the
+        # drift → retrain → shadow-promotion loop.
+        "RETRAIN",
     }
 )
 VALID_STATUSES = frozenset({"queued", "claimed", "in_progress", "completed", "failed", "cancelled"})

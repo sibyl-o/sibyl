@@ -1,0 +1,17 @@
+[Unit]
+Description=Sibyl RETRAIN ticket consumer (drift -> autopilot retrain)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+# Opt-in: default 0 (OBSERVE — claims+completes RETRAIN tickets without
+# dispatching) so a stray deploy doesn't auto-trigger heavy training during
+# paper soak. Flip to 1 to dispatch `sibyl autopilot retrain` for real.
+Environment=SIBYL_RETRAIN_CONSUMER=0
+Environment=PATH=/home/sibyl/.nvm/versions/node/v24.15.0/bin:/home/sibyl/sibyl/.venv/bin:/home/sibyl/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python -m sibyl.research.retrain_consumer --max-tickets 3
+# Real retrains can run the full autopilot train window when enabled.
+TimeoutStartSec=21600
