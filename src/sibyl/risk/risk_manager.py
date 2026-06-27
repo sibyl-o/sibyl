@@ -898,17 +898,20 @@ class RiskManager:
         # enforce_feature_starvation is explicitly enabled (default OFF — see config).
         from sibyl.monitoring.feature_starvation import get_counter
 
-        _starvation = get_counter()
-        if _starvation.is_starved_recently(signal.domain):
-            _starvation.record_would_block(signal.domain)
-            if self.config.enforce_feature_starvation:
-                return RiskCheckResult(
-                    approved=False,
-                    signal=signal,
-                    reason=f"Feature starvation detected (domain={signal.domain})",
-                    layer="feature_health",
-                    original_quantity=signal.quantity,
-                )
+        try:
+            _starvation = get_counter()
+            if _starvation.is_starved_recently(signal.domain):
+                _starvation.record_would_block(signal.domain)
+                if self.config.enforce_feature_starvation:
+                    return RiskCheckResult(
+                        approved=False,
+                        signal=signal,
+                        reason=f"Feature starvation detected (domain={signal.domain})",
+                        layer="feature_health",
+                        original_quantity=signal.quantity,
+                    )
+        except Exception:  # noqa: BLE001 — a shadow-counter fault must NOT fail-closed into the score path
+            logger.warning("feature_starvation gate check failed (continuing)", exc_info=True)
 
         ttl_s = self.config.health_check_cache_seconds
         now = time.monotonic()
