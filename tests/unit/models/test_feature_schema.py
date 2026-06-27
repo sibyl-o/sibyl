@@ -91,6 +91,21 @@ def test_validate_fails_on_unknown_feature():
         s.validate({"a": 1.0, "rogue": 2.0})
 
 
+def test_validate_allows_unknown_when_flagged():
+    # allow_unknown suppresses ONLY the extra-feature branch — used at predict
+    # time, where the extractor emits a superset of the (pruned) trained schema.
+    s = _schema(("a", "float", False))
+    s.validate({"a": 1.0, "rogue": 2.0}, allow_unknown=True)  # no raise
+
+
+def test_validate_allow_unknown_still_catches_missing():
+    # allow_unknown must NOT mask a genuinely missing required feature — it
+    # only relaxes the extra-feature check, never the missing-feature check.
+    s = _schema(("a", "float", False), ("b", "int", False))
+    with pytest.raises(FeatureSchemaError, match="missing feature"):
+        s.validate({"b": 7}, allow_unknown=True)
+
+
 def test_validate_fails_on_none_for_non_nullable():
     s = _schema(("a", "float", False))
     with pytest.raises(FeatureSchemaError, match="non-nullable but got None"):

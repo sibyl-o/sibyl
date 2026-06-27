@@ -209,3 +209,30 @@ def test_no_warning_when_schema_satisfied(tmp_path: Path, monkeypatch):
     metadata = ContractMetadata(domain="equities", contract_type="equity_outperform", raw_id="AAPL")
     m.predict_full("AAPL", metadata)
     assert not any("feature_schema drift" in w for w in warnings_emitted), warnings_emitted
+
+
+def test_no_warning_on_extra_extractor_feature(tmp_path: Path, monkeypatch):
+    """Predict-time guard must NOT warn when the extractor emits a SUPERSET of
+    the (pruned) trained schema. Trainers prune features (Boruta-SHAP /
+    importance), so live extractor output is a strict superset and the predictor
+    projects onto its trained feature_names anyway — extra columns are harmless.
+    Only genuinely MISSING features (the silent-NaN class) should still warn.
+    """
+    m = _make_loaded_model(tmp_path, with_schema=True)  # schema = [ret_5d, rsi_14]
+    # superset: both trained features PLUS an extra pruned-out column
+    m._extract_features = lambda ticker, ctx: {"ret_5d": 0.01, "rsi_14": 0.55, "pruned_extra": 9.9}
+
+    warnings_emitted: list[str] = []
+    import sibyl.domains.equities.model as eq_model
+
+    monkeypatch.setattr(
+        eq_model.logger,
+        "warning",
+        lambda fmt, *args, **kw: warnings_emitted.append(fmt % args if args else fmt),
+    )
+
+    from sibyl.domains.base import ContractMetadata
+
+    metadata = ContractMetadata(domain="equities", contract_type="equity_outperform", raw_id="AAPL")
+    m.predict_full("AAPL", metadata)
+    assert not any("feature_schema drift" in w for w in warnings_emitted), warnings_emitted

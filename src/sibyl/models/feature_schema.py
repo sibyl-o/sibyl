@@ -156,13 +156,22 @@ class FeatureSchema:
     def feature_names(self) -> list[str]:
         return [f.name for f in self.features]
 
-    def validate(self, inputs: dict[str, Any]) -> None:
+    def validate(self, inputs: dict[str, Any], *, allow_unknown: bool = False) -> None:
         """Validate an input dict against the schema.
 
         Raises :class:`FeatureSchemaError` on:
           * missing required feature (in schema, not in inputs)
-          * unknown feature (in inputs, not in schema)
+          * unknown feature (in inputs, not in schema) — unless ``allow_unknown``
           * non-nullable feature with None / NaN value
+
+        ``allow_unknown=True`` relaxes ONLY the unknown/extra-feature check. It
+        is for the predict-time guard: trainers prune features (Boruta-SHAP /
+        importance), so the saved schema is a strict subset of the live
+        extractor output, and the predictor projects onto its trained
+        ``feature_names`` anyway — extra extractor columns are harmless. The
+        valuable signals (genuinely *missing* features, non-nullable None/NaN)
+        still raise, so this never masks a real degradation — only the
+        structural "extra extractor column" noise.
 
         Does NOT enforce dtype at runtime — type-coercion at the
         predictor boundary (pandas DataFrame, numpy array) catches
@@ -183,14 +192,15 @@ class FeatureSchema:
             )
             raise FeatureSchemaError(msg)
 
-        unknown = actual - expected
-        if unknown:
-            msg = (
-                f"feature_schema validation failed: {len(unknown)} unknown "
-                f"feature(s) not in trained schema: {sorted(unknown)[:5]}"
-                f"{'…' if len(unknown) > 5 else ''}"
-            )
-            raise FeatureSchemaError(msg)
+        if not allow_unknown:
+            unknown = actual - expected
+            if unknown:
+                msg = (
+                    f"feature_schema validation failed: {len(unknown)} unknown "
+                    f"feature(s) not in trained schema: {sorted(unknown)[:5]}"
+                    f"{'…' if len(unknown) > 5 else ''}"
+                )
+                raise FeatureSchemaError(msg)
 
         for spec in self.features:
             if spec.nullable:
