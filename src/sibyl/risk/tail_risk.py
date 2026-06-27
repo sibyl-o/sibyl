@@ -178,7 +178,7 @@ class TailRiskEstimator:
         # MLE fit with location fixed at 0 (standard for POT)
         try:
             c, _loc, sigma = genpareto.fit(exceedances, floc=0)
-        except Exception:
+        except Exception:  # noqa: BLE001 — loud fallback: mark unfitted so CVaR callers see the failure
             self._fitted = False
             logger.warning("GPD fit failed", exc_info=True)
             return
@@ -215,7 +215,7 @@ class TailRiskEstimator:
                 quantile=self.config.cvar_confidence,
                 threshold_quantile=self.config.threshold_quantile,
             )
-        except Exception:
+        except Exception:  # noqa: BLE001 — loud fallback: any R failure -> scipy genpareto path (ADR-008)
             logger.warning("R EVT fit failed; falling back to scipy genpareto", exc_info=True)
             return False
         try:
@@ -272,7 +272,9 @@ class TailRiskEstimator:
             lo, hi = res.get("shape_ci_lo"), res.get("shape_ci_hi")
             if lo is not None and hi is not None:
                 return (float(lo), float(hi))
-        except Exception:
+        except Exception:  # noqa: BLE001 — advisory uncertainty signal only; the weighted fit stands
+            # Debug, not warning: the shape-CI is a non-blocking enrichment and
+            # R is frequently absent — but no longer a silent swallow.
             logger.debug(
                 "R EVT shape-CI fetch failed; weighted fit keeps scipy params", exc_info=True
             )
@@ -376,7 +378,7 @@ class TailRiskEstimator:
 
         try:
             c, _loc, sigma = genpareto.fit(exceedances, floc=0)
-        except Exception:
+        except Exception:  # noqa: BLE001 — loud fallback: mark unfitted so CVaR callers see the failure
             self._fitted = False
             logger.warning("GPD weighted fit failed", exc_info=True)
             return

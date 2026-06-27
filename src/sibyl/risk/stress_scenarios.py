@@ -89,7 +89,10 @@ def build_basket_returns_matrix(
         for ticker in basket:
             try:
                 df = store.load_prices(ticker, start, now)
-            except Exception:  # noqa: BLE001 — missing parquet for this name
+            except Exception:  # noqa: BLE001 — missing parquet for this name; skip it, do not abort the basket
+                # Debug, not warning: an unbacked ticker in the basket is common
+                # and expected — but no longer a silent skip.
+                logger.debug("stress basket: no price history for %s; skipping", ticker)
                 continue
             if df is None or getattr(df, "empty", True) or "close" not in df:
                 continue
@@ -405,7 +408,7 @@ class StressScenarioGenerator:
             return None
         try:
             res = rbridge.fit_copula(returns.tolist())
-        except Exception:
+        except Exception:  # noqa: BLE001 — loud fallback: any R failure -> Gaussian copula (documented)
             logger.warning("R t-copula fit failed; falling back to Gaussian copula", exc_info=True)
             return None
         try:

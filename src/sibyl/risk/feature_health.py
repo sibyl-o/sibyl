@@ -348,8 +348,8 @@ class FeatureHealthChecker:
         X = np.array(vals).reshape(1, -1)
         try:
             return self._pca_detector.check(X)
-        except Exception:
-            logger.debug("PCA drift check failed", exc_info=True)
+        except Exception:  # noqa: BLE001 — degrade visibly: a broken optional detector must not block the gate
+            logger.warning("PCA drift check failed; treating as no drift signal", exc_info=True)
             return None
 
     def _check_ae_drift(self, features: dict[str, float]):
@@ -362,8 +362,10 @@ class FeatureHealthChecker:
         X = np.array(vals).reshape(1, -1)
         try:
             return self._ae_detector.check(X)
-        except Exception:
-            logger.debug("Autoencoder drift check failed", exc_info=True)
+        except Exception:  # noqa: BLE001 — degrade visibly: a broken optional detector must not block the gate
+            logger.warning(
+                "Autoencoder drift check failed; treating as no drift signal", exc_info=True
+            )
             return None
 
     def _check_psi_drift(self, features: dict[str, float]):
@@ -375,6 +377,6 @@ class FeatureHealthChecker:
             return None
         try:
             return self._psi_monitor.check(features)
-        except Exception:
-            logger.debug("PSI drift check failed", exc_info=True)
+        except Exception:  # noqa: BLE001 — degrade visibly: a broken optional detector must not block the gate
+            logger.warning("PSI drift check failed; treating as no drift signal", exc_info=True)
             return None
