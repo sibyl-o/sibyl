@@ -36,7 +36,7 @@ Feature groups:
     - Financial Scores (4): Altman Z, Piotroski F, interest coverage
     - FMP Technical (3): ADX, CCI, sector perf relative
 
-Total: 323 features (counted programmatically via feature_names())
+Total: 327 features (counted programmatically via feature_names())
 """
 
 from __future__ import annotations
@@ -291,6 +291,10 @@ class EquitiesFeatureExtractor:
 
         # Cat 6: Calendar & seasonality features (4)
         features.update(self._cat6_calendar_features(prices, as_of))
+
+        # IBS mean-reversion extension (2): EWM-smoothed level + 252d percentile
+        # rank, computed by IBSCalculator from the (PIT-filtered) OHLC frame.
+        features.update(self._ibs_extended_features(prices))
 
         # Cat 14: Quality-value & composite features (6)
         features.update(self._cat14_quality_value_features(fundamentals, prices, as_of))
@@ -1091,6 +1095,12 @@ class EquitiesFeatureExtractor:
             "days_to_month_end",  # Turn-of-month effect (6.6)
             "is_nov_apr_window",  # Sell-in-May seasonal (6.11)
             "month_seasonal_return",  # Historical monthly return avg (6.11)
+            # --- IBS mean-reversion extension (2) — via IBSCalculator ---
+            # Computed from the per-ticker OHLC frame already passed to extract()
+            # (same window guarantee as the 252d technical features), so they are
+            # train==score-consistent and seedable as feature_additions challengers.
+            "ibs_smoothed",  # EWM(span=5)-smoothed IBS level (Connors & Alvarez 2009)
+            "ibs_percentile",  # 252d rolling percentile rank of raw IBS
             # --- Cat 14: Quality-Value & Composite (6) ---
             "gross_profit_to_assets",  # 14.1 Novy-Marx GPA
             "gpoa_change_1y",  # 14.1 GPA trend
@@ -3537,6 +3547,43 @@ class EquitiesFeatureExtractor:
             )
 
         return features
+
+    # ================================================================== #
+    #  IBS mean-reversion extension (2)                                   #
+    # ================================================================== #
+
+    def _ibs_extended_features(
+        self,
+        prices: pd.DataFrame | None,
+    ) -> dict[str, float]:
+        """EWM-smoothed IBS + 252d percentile rank, via :class:`IBSCalculator`.
+
+        The base ``ibs`` (raw Internal Bar Strength) is emitted by
+        ``_cat6_calendar_features``; this adds the two derived signals the
+        :class:`~sibyl.domains.equities.ibs_calculator.IBSCalculator` computes
+        on top of it (``ibs_smoothed`` = EWM(span=5) level, ``ibs_percentile`` =
+        252d rolling percentile rank). Both use only past+present bars of the
+        already-PIT-filtered ``prices`` frame (look-ahead-safe), and are computed
+        from the SAME frame at train (``equity_feature_assembly.build_feature_row``)
+        and at score (``model.predict`` / ``ValueScorer``), so they satisfy the
+        present-at-train/present-at-serve invariant. Fail-soft → NaN.
+        """
+        out: dict[str, float] = {"ibs_smoothed": NAN, "ibs_percentile": NAN}
+        if prices is None or prices.empty:
+            return out
+        for col in ("high", "low", "close"):
+            if col not in prices.columns:
+                return out
+        try:
+            from sibyl.domains.equities.ibs_calculator import IBSCalculator
+
+            batch = IBSCalculator().compute_batch(prices)
+            last = batch.iloc[-1]
+            out["ibs_smoothed"] = float(last.get("ibs_smoothed", NAN))
+            out["ibs_percentile"] = float(last.get("ibs_percentile", NAN))
+        except Exception:
+            logger.warning("IBS extended feature extraction failed", exc_info=True)
+        return out
 
     # ================================================================== #
     #  Cat 14: Quality-Value & Composite Features (6)                    #

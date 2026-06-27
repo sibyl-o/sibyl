@@ -308,5 +308,5 @@ class TestExtractorIntegration:
         from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
 
         ext = EquitiesFeatureExtractor()
-        # +2 for Phase 2B lead-time features
-        assert len(ext.feature_names()) == 325
+        # +2 Phase 2B lead-time; +2 IBS extension (ibs_smoothed, ibs_percentile)
+        assert len(ext.feature_names()) == 327
