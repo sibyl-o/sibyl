@@ -1,15 +1,15 @@
 {
   "src/sibyl/agents/execution_auditor.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Add ExecutionAuditor instantiation to src/sibyl/cli/factory.py create_live_trader() or a new create_execution_auditor() factory function, plus wire into a scheduled reconciliation daemon (systemd timer or cron job calling `sibyl reconcile-d"
+    "class": "DARK_DEFERRED",
+    "reason": "REDUNDANT (verified 2026-06-27): reconciliation is covered by the wired DailyReconciler (sibyl-daily-reconciler), fill-reconciler, and positions-reconcile timers. Do not wire."
   },
   "src/sibyl/agents/trade_overseer.py": {
     "class": "DARK_DEFERRED",
     "reason": "OverseerConfig.enabled defaults to False (line 76: 'enabled: bool = False # Opt-in'). Docstring (lines 1-9) states 'Opt-in via [claude_overseer] config section'. Only imported by tests. Never instantiated in src/. Feature is designed off-by"
   },
   "src/sibyl/agents/trading_validator.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Add TradingValidator instantiation to factory's create_live_trader() and call validate(signal, features) before RiskManager.check_signal() in the strategy's signal loop."
+    "class": "DARK_DEFERRED",
+    "reason": "REDUNDANT (verified 2026-06-27): pre-trade validation is covered by the wired PredictionQualityGate (directional.py) + the 6-layer RiskManager. Do not wire."
   },
   "src/sibyl/backtesting/pmxt_loader.py": {
     "class": "WIRED_FP",
@@ -116,8 +116,8 @@
     "reason": "Either: (a) integrate as an optional expert in dl_experts/ pipeline with a training script (analogous to KAN/Mamba models), or (b) move to a research-only experiments/ folder if it's not mature enough for the challenge-model flywheel."
   },
   "src/sibyl/domains/equities/earnings_drift.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Either: (a) wire into earnings_fetcher.compute_earnings_event_signals() to compute SUE/CAR on-the-fly if not already cached, or (b) document in earnings_fetcher that EarningsDriftCalculator is a reference implementation and the live path us"
+    "class": "DARK_DEFERRED",
+    "reason": "REDUNDANT (verified 2026-06-27): the earnings-event serving skew is closed via EarningsFetcher.compute_earnings_event_signals wired into all 4 score paths (#1070/#1071); EarningsDriftCalculator is a redundant SUE/CAR re-impl. Park as reference."
   },
   "src/sibyl/domains/equities/forecast_dispersion.py": {
     "class": "DARK_FORGOTTEN",
@@ -320,8 +320,8 @@
     "reason": "Missing: weather strategies need to wire WeatherFairValueBridge into their market_maker if enabled; or factory.py:create_strategy() weather branch needs to instantiate WeatherFairValueBridge and inject it into MarketMaker.set_fair_value() c"
   },
   "src/sibyl/execution/adaptive_aggression.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Missing: trade_executor.py's select_execution_style() should instantiate AdaptiveAggressionController (or defer to ExecutionMLSelector if enabled), and apply its recommendation to signal.execution_style. Currently no execution style selecti"
+    "class": "DARK_DEFERRED",
+    "reason": "REDUNDANT (verified 2026-06-27): the rule-based AdaptiveAggressionController is superseded by the wired (opt-in) ExecutionMLSelector in live_trader. Do not wire."
   },
   "src/sibyl/execution/algo_execution.py": {
     "class": "DARK_FORGOTTEN",
@@ -336,8 +336,8 @@
     "reason": "Missing: create_strategy('market_maker') should offer hawkes_mm as variant via config [strategy.market_maker.use_hawkes_intensity]; factory needs to instantiate HawkesMarketMaker and wire HawkesEstimator state into its quote() loop"
   },
   "src/sibyl/execution/kyle_lambda.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Missing: DynamicCostModel or a new PriceImpactEstimator should instantiate KyleLambda and call update() on every execution; impact_coeff in cost model should derive from kyle_lambda.estimate(). Currently cost model uses fixed impact_coeff."
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (verified 2026-06-27): execution.KyleLambda's intended cost-model consumer (impact_coeff in DynamicCostModel) is unbuilt; the crypto micro-extractor computes its own kyle-lambda proxy."
   },
   "src/sibyl/execution/latency_arb.py": {
     "class": "DARK_FORGOTTEN",
@@ -412,8 +412,8 @@
     "reason": "Imported in src/sibyl/ingestion/exchange_adapters/__init__.py:16 and instantiated in build_adapter factory (line 33). Factory is called by LOBCapturer in src/sibyl/ingestion/lob_capture.py:40. Part of exchange adapter contract consumed by L"
   },
   "src/sibyl/markets/market_router.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Either: (a) instantiate and register router in cli/factory.py strategy selection, or (b) document as experimental with a comment explaining why routing is handled elsewhere (e.g., domain config)."
+    "class": "DARK_DEFERRED",
+    "reason": "REDUNDANT (verified 2026-06-27): prefix routing is superseded by the wired DomainRegistry + ContractParser.can_handle(); the config-loader 'callers' are a DomainConfig name collision."
   },
   "src/sibyl/monitoring/adverse_selection.py": {
     "class": "DARK_FORGOTTEN",
@@ -456,24 +456,24 @@
     "reason": "Add invocation in market data stream handler (likely LiveTrader order flow processing or exchange connectivity layer) to update detector per trade, then check() and raise alerts via AlertManager or webhook."
   },
   "src/sibyl/monitoring/paper_state_db.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Instantiate PaperTradingStateDB in paper_monitor.py or trading executor to persist state to PostgreSQL instead of JSON checkpoint"
+    "class": "DARK_DEFERRED",
+    "reason": "REDUNDANT (verified 2026-06-27): paper state is already persisted via the wired JSON-checkpoint path this PG class was meant to replace; festina/repo.py is a docstring mention, not a wire."
   },
   "src/sibyl/monitoring/shap_monitor.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Wire SHAPMonitor into model training pipeline to track SHAP drift; instantiate after model fit and call check_drift() periodically during trading"
+    "class": "DARK_DEFERRED",
+    "reason": "REDUNDANT (verified 2026-06-27): training-pipeline drift is covered by the wired FeaturePSIMonitor (save/load_psi across all 5 trainers/models) + PCA/AE/ADWIN in the risk gate."
   },
   "src/sibyl/monitoring/strategy_correlation.py": {
     "class": "DARK_FORGOTTEN",
     "reason": "Feed per-strategy PnL to StrategyCorrelationMonitor in paper_monitor.py; call check() to alert if multi-strategy correlation exceeds 0.4 threshold"
   },
   "src/sibyl/monitoring/tca.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Instantiate PostTradeTCA in trade executor; call record_fill() and record_post_fill_mid() to track 4-way decomposition (timing/spread/impact/opportunity costs) with adverse selection measurement"
+    "class": "DARK_DEFERRED",
+    "reason": "REDUNDANT (verified 2026-06-27): PostTradeTCA is not instantiated in the executor; the production festina path is net-of-cost-tracked by #1019."
   },
   "src/sibyl/monitoring/transaction_cost.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Instantiate TransactionCostAnalyzer in execution layer; call record_trade() after each fill to track 3-way slippage decomposition (spread/timing/impact), save report for execution quality audits"
+    "class": "DARK_DEFERRED",
+    "reason": "REDUNDANT (verified 2026-06-27): primary-path TCA is the wired festina net-of-cost TCA (#1019, FestinaFillCostRepository); the generic 3-way analyzer has no consumer."
   },
   "src/sibyl/monitoring/vrp_pnl_decomp.py": {
     "class": "DARK_FORGOTTEN",
@@ -508,8 +508,8 @@
     "reason": "instantiate GateEvaluator in SupervisorState; call during watcher cycle to compute autonomy_level before intervention decisions; wire track-record from intervention_tracker"
   },
   "src/sibyl/supervisor/unix_runner.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "refactor supervisor watcher/retrainer/analyst as pure run(RunInput)->RunResult functions; wire via PipelineRunner.pipe(steps=[('watcher',watcher_run), ('retrainer',retrainer_run), ('analyst',analyst_run)])"
+    "class": "DARK_DEFERRED",
+    "reason": "REDUNDANT (verified 2026-06-27): the supervisor Watcher/Retrainer/Analyst are wired and live (sibyl supervisor watch + architect daemon); unix_runner is a speculative pipe re-wrap."
   },
   "src/sibyl/trading/alpha_orthogonalizer.py": {
     "class": "DARK_FORGOTTEN",
@@ -580,8 +580,8 @@
     "reason": "tool/experiment/helper not meant to auto-run (verified)"
   },
   "src/sibyl/trading/vrp_regime.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "Either: (1) add 'if name == \"vrp_harvest\" to factory.py create_strategy() to instantiate VRPHarvestStrategy, OR (2) remove the config/docstring and mark it DARK_TOOL (acknowledged pure research). Currently in limbo: production-ready code wi"
+    "class": "DARK_DEFERRED",
+    "reason": "REDUNDANT (verified 2026-06-27): VRP put-selling is the deployed VRPHarvestStrategy (sibyl-paper-vrp.service); vrp_regime is not a TradingStrategy so create_strategy() can't reach it."
   },
   "src/sibyl/trading/weather_straddle.py": {
     "class": "WIRED_FP",
