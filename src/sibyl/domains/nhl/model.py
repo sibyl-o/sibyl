@@ -292,9 +292,14 @@ class NHLPredictionModel(PredictionModel):
             "venue": context.get("venue"),
         }
 
-        # Feature extraction: requires games_df + team identifiers at minimum.
+        # Feature extraction: requires a NON-EMPTY games_df + team identifiers.
+        # An empty DataFrame is not None, so guarding only on `is not None` ran
+        # the models on an all-NaN row and emitted a fake-confident neutral
+        # instead of the honest no-edge stub below. Mirror of the MLB fix (#1095).
         games_df = context.get("games_df")
-        extracted = games_df is not None and game["home_team"] and game["away_team"]
+        extracted = bool(
+            games_df is not None and len(games_df) > 0 and game["home_team"] and game["away_team"]
+        )
 
         features: dict[str, Any] = {}  # always bound (drift_scale_for reads it below)
         if extracted:
