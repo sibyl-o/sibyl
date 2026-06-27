@@ -57,6 +57,7 @@ def test_run_registers_and_records(tmp_path) -> None:
         data_dir=str(tmp_path),
         out_dir=str(tmp_path / "out"),
         state_path=state,
+        auto_promote=False,
         scorer=fake_scorer,
     )
     # Both registered (capacity-permitting), but only alpha has a recorded round.
@@ -79,3 +80,19 @@ def test_failed_run_records_nothing(tmp_path) -> None:
     assert rr is None
     assert t.state.rounds == []  # nothing recorded for a failed run
     assert "alpha" in t.state.challengers  # but it was registered
+
+
+def test_score_into_tournament_sets_strategy_model_id(tmp_path) -> None:
+    r_dir = _fake_r_dir(tmp_path)
+    t = StrategyTournament(domain="rstrat", state_path=str(tmp_path / "s.json"))
+    rr = runner.score_into_tournament(
+        t,
+        "alpha",
+        str(Path(r_dir) / "alpha.R"),
+        as_of="2026-06-01",
+        data_dir=str(tmp_path),
+        out_dir=str(tmp_path / "out"),
+        scorer=lambda *a, **k: _round("alpha", ic=0.4),
+    )
+    assert rr is not None
+    assert t.state.challengers["alpha"]["parent_model_id"] == "rstrat_alpha"

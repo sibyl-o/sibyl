@@ -29,6 +29,12 @@ DEFAULT_R_DIR = "r_strategies"
 DEFAULT_DATA_DIR = "data/equities/prices"
 DEFAULT_OUT_DIR = "data/research/r_strategy_returns"
 DOMAIN = "rstrat"
+MODEL_ID_PREFIX = "rstrat_"
+
+
+def strategy_model_id(name: str) -> str:
+    """Canonical model-registry id for an R strategy challenger."""
+    return f"{MODEL_ID_PREFIX}{name}"
 
 
 def discover_strategies(r_dir: str) -> list[tuple[str, str]]:
@@ -49,12 +55,14 @@ def score_into_tournament(
     as_of: str,
     data_dir: str,
     out_dir: str,
+    model_id: str | None = None,
     scorer: Callable[..., RoundResult | None] = score_r_strategy,
 ) -> RoundResult | None:
     """Register (if new), run, and record one strategy's round. Returns the round
     (or ``None`` when the run failed / was too short — then nothing is recorded)."""
+    parent_model_id = model_id or strategy_model_id(name)
     if name not in tournament.state.challengers:
-        tournament.register_challenger(ChallengerSpec(name=name, parent_model_id="r_strategy"))
+        tournament.register_challenger(ChallengerSpec(name=name, parent_model_id=parent_model_id))
     out_path = str(Path(out_dir) / f"{name}.jsonl")
     result = scorer(
         script,
@@ -69,6 +77,64 @@ def score_into_tournament(
     return result
 
 
+def _ensure_registry_entry(
+    registry: object | None,
+    *,
+    name: str,
+    script_path: str,
+) -> str:
+    """Ensure the strategy has a model-registry row; return its model_id.
+
+    The tournament's auto-promote path promotes by ``parent_model_id``. R
+    strategies are script-based, so we register lightweight entries once
+    (experimental status) to give the gate a real id to promote to shadow.
+    """
+    model_id = strategy_model_id(name)
+    if registry is None:
+        return model_id
+    try:
+        existing = registry.get(model_id) if hasattr(registry, "get") else None
+        if existing is not None:
+            return model_id
+        from sibyl.models.registry import ModelEntry
+
+        now = datetime.now(UTC).isoformat()
+        registry.register(
+            ModelEntry(
+                model_id=model_id,
+                domain=DOMAIN,
+                version=1,
+                path=script_path,
+                status="experimental",
+                trained_at=now,
+                registered_at=now,
+                n_features=0,
+                features=[],
+                metrics={},
+                description=f"R strategy script: {name}",
+            )
+        )
+    except Exception:  # noqa: BLE001 — best-effort registry; never block scoring
+        logger.warning(
+            "run_r_strategies: failed to ensure model-registry entry for %s", name, exc_info=True
+        )
+    return model_id
+
+
+def _maybe_auto_promote(tournament: StrategyTournament, registry: object | None) -> None:
+    """Run the tournament strict-gate promotion step (best-effort)."""
+    if registry is None:
+        logger.warning("run_r_strategies: model registry unavailable — skipping auto-promote")
+        return
+    leaderboard = tournament.compute_leaderboard()
+    if not leaderboard:
+        return
+    decisions = tournament.auto_promote_eligible(leaderboard, registry)
+    promoted = [d.model_id for d in decisions if d.promoted and d.model_id]
+    if promoted:
+        logger.info("run_r_strategies: auto-promoted to shadow: %s", ", ".join(promoted))
+
+
 def run(
     *,
     as_of: str,
@@ -76,15 +142,33 @@ def run(
     data_dir: str = DEFAULT_DATA_DIR,
     out_dir: str = DEFAULT_OUT_DIR,
     state_path: str | None = None,
+    auto_promote: bool = True,
     scorer: Callable[..., RoundResult | None] = score_r_strategy,
 ) -> StrategyTournament:
     """Score all discovered strategies into the ``rstrat`` tournament + recompute
     the leaderboard. Returns the tournament (for inspection/tests)."""
     tournament = StrategyTournament(domain=DOMAIN, state_path=state_path)
     Path(out_dir).mkdir(parents=True, exist_ok=True)
+    registry = None
+    if auto_promote:
+        try:
+            from sibyl.models.registry import ModelRegistry
+
+            registry = ModelRegistry()
+        except Exception:  # noqa: BLE001 — registry init is best-effort
+            logger.warning("run_r_strategies: could not init model registry", exc_info=True)
+            registry = None
     for name, script in discover_strategies(r_dir):
+        model_id = _ensure_registry_entry(registry, name=name, script_path=script)
         rr = score_into_tournament(
-            tournament, name, script, as_of=as_of, data_dir=data_dir, out_dir=out_dir, scorer=scorer
+            tournament,
+            name,
+            script,
+            as_of=as_of,
+            data_dir=data_dir,
+            out_dir=out_dir,
+            model_id=model_id,
+            scorer=scorer,
         )
         if rr is None:
             logger.warning("run_r_strategies: %s — skipped (run failed/too short)", name)
@@ -93,6 +177,8 @@ def run(
                 "run_r_strategies: %s PSR=%.4f n=%d", name, rr.ic or float("nan"), rr.n_observations
             )
     tournament.compute_leaderboard()
+    if auto_promote:
+        _maybe_auto_promote(tournament, registry)
     return tournament
 
 
@@ -107,6 +193,11 @@ def main() -> int:
     parser.add_argument("--data-dir", default=DEFAULT_DATA_DIR)
     parser.add_argument("--out-dir", default=DEFAULT_OUT_DIR)
     parser.add_argument("--state-path", default=None)
+    parser.add_argument(
+        "--skip-promote",
+        action="store_true",
+        help="Score rounds and recompute leaderboard, but skip auto-promotion to shadow.",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     t = run(
@@ -115,6 +206,7 @@ def main() -> int:
         data_dir=args.data_dir,
         out_dir=args.out_dir,
         state_path=args.state_path,
+        auto_promote=not args.skip_promote,
     )
     for entry in t.compute_leaderboard():
         logger.info("leaderboard: %s", entry)
