@@ -466,6 +466,52 @@ class TestDispatch:
         assert result.pr_url == "https://example/pr/1"
         sub._enqueue_ci_failure_ticket.assert_called_once()
 
+    def test_push_retry_patch_isolates_git_from_main_checkout(self, tmp_repo, artifact_dir):
+        """Regression for the pre-merge panel's CRITICAL finding: the retry-patch
+        apply+commit+push runs in an ISOLATED worktree, leaving the daemon's own
+        checkout exactly as it was — same branch, same HEAD, clean tree, no
+        detached HEAD, no leftover worktree. (Push itself fails — no remote —
+        which is fine; isolation is the property under test.)"""
+
+        def _g(*args: str) -> str:
+            return subprocess.run(
+                ["git", *args], cwd=tmp_repo, capture_output=True, text=True, check=True
+            ).stdout.strip()
+
+        # Build a valid patch from a real edit, then restore the working tree.
+        target = tmp_repo / "TARGET.md"
+        original = target.read_text()
+        target.write_text("alpha\nBETA\ngamma\n")
+        patch = subprocess.run(
+            ["git", "diff", "HEAD"], cwd=tmp_repo, capture_output=True, text=True, check=True
+        ).stdout
+        target.write_text(original)
+        subprocess.run(["git", "branch", "pr-fix"], cwd=tmp_repo, check=True)
+
+        before_branch = _g("rev-parse", "--abbrev-ref", "HEAD")
+        before_head = _g("rev-parse", "HEAD")
+        before_status = _g("status", "--porcelain")  # fixture leaves .claude/ untracked
+
+        sub, _, _ = _make_subscriber(repo=tmp_repo, artifact_dir=artifact_dir)
+        sub._subprocess_runner = subprocess.run  # REAL git, not the injected mock
+
+        ok = sub._push_retry_patch(branch="pr-fix", patch=patch, commit_message="ci retry test\n")
+
+        assert ok is False  # no 'origin' remote -> push fails, but cleanly
+        # The daemon's own checkout is pristine — the whole point of the redesign.
+        assert _g("rev-parse", "--abbrev-ref", "HEAD") == before_branch == "main"
+        assert _g("rev-parse", "HEAD") == before_head
+        assert _g("status", "--porcelain") == before_status  # tree unchanged by us
+        assert _g("worktree", "list").count("\n") == 0  # only main remains
+        # The patch DID land on the PR branch, in the isolated worktree.
+        shown = subprocess.run(
+            ["git", "show", "pr-fix:TARGET.md"],
+            cwd=tmp_repo,
+            capture_output=True,
+            text=True,
+        ).stdout
+        assert "BETA" in shown
+
     def test_handle_returns_result_dataclass(self, tmp_repo, artifact_dir):
         sub, _, _ = _make_subscriber(
             repo=tmp_repo, artifact_dir=artifact_dir, llm_response="no diff\n"

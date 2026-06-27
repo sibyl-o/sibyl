@@ -57,6 +57,7 @@ import logging
 import os
 import re
 import select
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -1390,12 +1391,20 @@ auto-clear kill switches or that disable risk gates.
         return False
 
     def _push_retry_patch(self, *, branch: str, patch: str, commit_message: str) -> bool:
-        """Apply patch, commit, push on an existing PR branch; restore HEAD."""
+        """Apply patch + commit + push on the PR branch in an ISOLATED worktree.
 
-        def _git(*args: str) -> subprocess.CompletedProcess[str]:
+        The apply→commit→push runs in a throwaway ``git worktree`` so the daemon's
+        own checkout (``self._repo_dir``) is NEVER checked out or mutated. The old
+        ``git checkout <branch>`` / ``git checkout <sha>`` dance left the shared
+        working tree in detached HEAD and raced with any concurrent process using
+        it; a dedicated worktree removes both hazards. The worktree + temp patch
+        are always torn down.
+        """
+
+        def _git(*args: str, cwd: str) -> subprocess.CompletedProcess[str]:
             return self._subprocess_runner(
                 [_DEFAULT_GIT_BIN, *args],
-                cwd=str(self._repo_dir),
+                cwd=cwd,
                 capture_output=True,
                 text=True,
                 timeout=_GIT_SUBPROC_TIMEOUT_S,
@@ -1403,40 +1412,42 @@ auto-clear kill switches or that disable risk gates.
                 env=_scrubbed_env(),
             )
 
+        repo = str(self._repo_dir)
+        # A unique parent dir we own; git creates the (non-existent) leaf worktree.
         try:
-            head_before = _git("rev-parse", "HEAD").stdout.strip()
-        except Exception:  # noqa: BLE001
+            wt_parent = Path(tempfile.mkdtemp(prefix="ksi-ci-retry-", dir=str(self._artifact_dir)))
+        except OSError:
             return False
-        if not head_before:
-            return False
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".patch", delete=False, dir=str(self._artifact_dir)
-        ) as tmp:
-            tmp.write(patch)
-            patch_path = tmp.name
-        ok = False
+        wt_dir = wt_parent / "tree"
+        patch_path = wt_parent / "patch.diff"
         try:
-            if _git("checkout", branch).returncode != 0:
+            patch_path.write_text(patch)
+        except OSError:
+            shutil.rmtree(wt_parent, ignore_errors=True)
+            return False
+
+        try:
+            add = _git("worktree", "add", "--force", str(wt_dir), branch, cwd=repo)
+            if add.returncode != 0:
+                logger.warning(
+                    "kill_switch_investigator: worktree add failed for %s: %s",
+                    branch,
+                    (add.stderr or "").strip(),
+                )
                 return False
-            if _git("apply", "--recount", "--3way", patch_path).returncode != 0:
+            wt = str(wt_dir)
+            if _git("apply", "--recount", "--3way", str(patch_path), cwd=wt).returncode != 0:
                 return False
-            if _git("add", "-A").returncode != 0:
+            if _git("add", "-A", cwd=wt).returncode != 0:
                 return False
-            commit = _git("commit", "-m", commit_message)
-            if commit.returncode != 0:
+            if _git("commit", "-m", commit_message, cwd=wt).returncode != 0:
                 return False
-            push = _git("push", _PR_REMOTE, branch)
-            ok = push.returncode == 0
-            return ok
+            return _git("push", _PR_REMOTE, branch, cwd=wt).returncode == 0
         finally:
-            try:
-                _git("checkout", head_before)
-            except Exception:  # noqa: BLE001
-                pass
-            try:
-                Path(patch_path).unlink()
-            except OSError:
-                pass
+            # Best-effort teardown — never leave a worktree or temp dir behind.
+            _git("worktree", "remove", "--force", str(wt_dir), cwd=repo)
+            _git("worktree", "prune", cwd=repo)
+            shutil.rmtree(wt_parent, ignore_errors=True)
 
     def _build_ci_retry_prompt(
         self,
