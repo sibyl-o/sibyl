@@ -2,13 +2,32 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 from sibyl.learning.drift_detector import CalibrationDriftDetector
 from sibyl.markets.base import Side
 from sibyl.monitoring.alert_manager import AlertLevel
+from sibyl.research.queue import VALID_KINDS
 from sibyl.risk.drift_gate import DriftGate
 from sibyl.trading.signal import Signal
+
+
+class _FakeQueue:
+    """ResearchQueue double that enforces the REAL VALID_KINDS, so a wrong
+    ``kind`` (the original #1079 bug) surfaces as a test failure instead of a
+    silently-swallowed no-op."""
+
+    def __init__(self) -> None:
+        self.enqueued: list[dict] = []
+
+    def list_tickets(self, *, kind=None, status=None, limit=50):
+        return []
+
+    def enqueue(self, kind, payload, *, priority=5, caused_by_lesson_id=None):
+        if kind not in VALID_KINDS:
+            raise ValueError(f"invalid kind: {kind!r}")
+        self.enqueued.append({"kind": kind, "payload": payload, "priority": priority})
+        return len(self.enqueued)
 
 
 def _signal() -> Signal:
@@ -60,23 +79,25 @@ class TestDriftActive:
         detector.scale_factor = 0.5
         detector._n_updates = 100
         alert_mgr = MagicMock()
+        fake_queue = _FakeQueue()
 
-        with patch("sibyl.research.queue.ResearchQueue") as mock_q:
-            gate = DriftGate(detector=detector, alert_manager=alert_mgr)
+        # Inject a real-validating queue (NOT a blanket mock) so the RETRAIN kind
+        # is checked against the live VALID_KINDS — the #1079 regression guard.
+        gate = DriftGate(detector=detector, alert_manager=alert_mgr, research_queue=fake_queue)
 
-            gate.check(_signal())
-            gate.check(_signal())
+        gate.check(_signal())
+        gate.check(_signal())
 
-            assert alert_mgr.alert.call_count == 1
-            call_args = alert_mgr.alert.call_args
-            assert call_args[0][0] == AlertLevel.WARNING
-            assert "Drift" in call_args[0][1]
+        assert alert_mgr.alert.call_count == 1
+        call_args = alert_mgr.alert.call_args
+        assert call_args[0][0] == AlertLevel.WARNING
+        assert "Drift" in call_args[0][1]
 
-            # verify a retrain ticket was enqueued
-            mock_q.return_value.enqueue.assert_called_once()
-            enqueue_kwargs = mock_q.return_value.enqueue.call_args.kwargs
-            assert enqueue_kwargs["kind"] == "RETRAIN"
-            assert enqueue_kwargs["payload"]["trigger"] == "drift_gate"
+        # exactly one RETRAIN ticket actually enqueued (kind validated against VALID_KINDS)
+        assert len(fake_queue.enqueued) == 1
+        assert fake_queue.enqueued[0]["kind"] == "RETRAIN"
+        assert fake_queue.enqueued[0]["payload"]["trigger"] == "drift_gate"
+        assert fake_queue.enqueued[0]["payload"]["domain"]
 
     def test_alert_resets_when_drift_clears(self):
         detector = MagicMock(spec=CalibrationDriftDetector)

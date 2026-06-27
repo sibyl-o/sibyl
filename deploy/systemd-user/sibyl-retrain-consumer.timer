@@ -1,0 +1,11 @@
+[Unit]
+Description=Sibyl RETRAIN ticket consumer timer (hourly)
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=1h
+RandomizedDelaySec=120
+Unit=sibyl-retrain-consumer.service
+
+[Install]
+WantedBy=timers.target
