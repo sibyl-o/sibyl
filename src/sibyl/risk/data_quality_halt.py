@@ -72,9 +72,11 @@ def set_halt(
         "expires_at": (now + timedelta(seconds=ttl_s)).isoformat(),
     }
     path = _halt_path(domain, env)
+    tmp = path.with_name(path.name + ".tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload))
+        tmp.write_text(json.dumps(payload))
+        os.replace(tmp, path)  # atomic — a reader never sees a partial file
     except OSError:
         logger.warning("data_quality_halt: failed to write %s", path, exc_info=True)
         return False
@@ -114,9 +116,14 @@ def is_halted(domain: str, *, env: str = "paper", _check_override: bool = True) 
     try:
         data = json.loads(path.read_text())
         expires_at = datetime.fromisoformat(data["expires_at"])
-    except (OSError, ValueError, KeyError):
-        logger.warning(
-            "data_quality_halt: unreadable halt file %s → not halted", path, exc_info=True
+        if expires_at.tzinfo is None:  # legacy/naive timestamp → can't compare to UTC
+            raise ValueError("naive expires_at")
+    except (OSError, ValueError, KeyError, TypeError):
+        # Atomic writes make partial files impossible, so a corrupt file here is a
+        # real anomaly. Fail OPEN (a data-quality halt is a quality signal, not an
+        # account stop — failing closed would dormant-book the domain) but log LOUDLY.
+        logger.error(
+            "data_quality_halt: corrupt halt file %s → treating as not halted", path, exc_info=True
         )
         return False
     if datetime.now(UTC) >= expires_at:

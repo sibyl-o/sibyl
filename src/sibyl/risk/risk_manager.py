@@ -1029,11 +1029,9 @@ class RiskManager:
                         original_quantity=signal.quantity,
                         kill_switch_active=True,
                     )
-                logger.warning(
-                    "data_quality halt active for domain=%s (observe-only; "
-                    "enforce_data_quality_halt off)",
-                    signal.domain,
-                )
+                # observe-only: the writer logs the halt SET once; keep this at DEBUG
+                # so it cannot flood the hot path (runs on every signal).
+                logger.debug("data_quality halt active for domain=%s (observe-only)", signal.domain)
         except Exception:  # noqa: BLE001 — a halt-read fault must not crash the signal path
             logger.warning("data_quality halt read failed (continuing)", exc_info=True)
 
