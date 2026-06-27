@@ -105,6 +105,13 @@ class RiskConfig:
     flash_crash_vpin_threshold: float = 0.6
     flash_crash_spread_multiplier: float = 3.0
     flash_crash_cooldown_seconds: int = 600
+    # Domain-degradation + data-quality + correlation-stress gates (opt-in, all
+    # observe-first; see RiskManagerConfig for the per-gate rationale). DEFAULT
+    # FALSE — flip per-book only after the observe soak shows ~0 false-positives.
+    enforce_feature_starvation: bool = False  # #1078: feature-starved domain
+    enforce_data_quality_halt: bool = False  # #1080-A: scoped data-quality halt
+    data_quality_env: str = "paper"  # data-quality halt namespace (paper|live)
+    enforce_correlation_stress: bool = False  # #1090: correlation-stress sizing
     # Option-strategy caps (paper_alpaca / kalshi / ibkr DX configs).
     # Read by the OCaml option-strategy harness via the config TOML;
     # Python-side risk gate is a follow-up. None = unset (no enforcement).
@@ -115,6 +122,15 @@ class RiskConfig:
     max_abs_vega: float | None = None
     max_concentration: float | None = None
     max_exposure_pct: float | None = None
+
+    def __post_init__(self) -> None:
+        # Validate enum-like config loudly at load — a typo'd value must fail
+        # fast, not silently mis-namespace a halt or quietly disable a gate.
+        if self.data_quality_env not in ("paper", "live"):
+            raise ValueError(
+                f"RiskConfig.data_quality_env must be 'paper' or 'live', "
+                f"got {self.data_quality_env!r}"
+            )
 
 
 @dataclass

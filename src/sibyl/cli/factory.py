@@ -1319,6 +1319,10 @@ def create_risk_manager(
         enforce_cvar_gate=risk.enforce_cvar_gate,
         enforce_vpin_gate=risk.enforce_vpin_gate,
         enforce_margin_gate=risk.enable_margin_gate,
+        enforce_feature_starvation=risk.enforce_feature_starvation,
+        enforce_data_quality_halt=risk.enforce_data_quality_halt,
+        data_quality_env=risk.data_quality_env,
+        enforce_correlation_stress=risk.enforce_correlation_stress,
     )
     rm = RiskManager(
         bankroll_cents=risk.bankroll_cents,
