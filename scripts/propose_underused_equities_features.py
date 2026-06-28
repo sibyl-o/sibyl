@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 from typing import Any, Final
 
@@ -41,6 +42,46 @@ PARENT_MODEL_ID: Final[str] = "equities_v7"
 MODEL_DIR: Final[str] = "models/equities_v7"
 DEFAULT_BUDGET: Final[int] = 5
 DEFAULT_ROUNDS: Final[int] = 8
+
+# ADR-021 Phase 0 — demote the dumbest exploration source.
+#
+# This deterministic proposer advances an ALPHABETICAL cursor through the
+# under-used feature catalog (``under_used_features()`` is sorted-by-name) and
+# registers the next ``--budget`` not-yet-proposed features as challengers. It
+# has no exploit-what-won signal: it sweeps names in sorted order regardless of
+# which prior challengers actually beat v7. That makes it the *dumbest* of the
+# two challenger-feature sources (the other being the catalog-grounded LLM
+# synthesizer in scripts/weekly_lessons_synthesis.py + the feature autopilot).
+#
+# Per ADR-021 Phase 0 (measurement-first flywheel cleanup) the WRITE path of
+# this sweep is now DEACTIVATED BY DEFAULT so it is no longer the default
+# challenger-feature driver. The LLM synthesizer stays the live candidate
+# source. The code + tests are KEPT intact (reversible): flip it back on with
+# ``--enable`` or ``SIBYL_UNDERUSED_SWEEP_ENABLED=1``, and ``--dry-run`` preview
+# is always allowed (it never writes).
+#
+# TODO(ADR-021 Phase 3 — bandit): subordinate BOTH this deterministic sweep and
+# the LLM synthesizer under a real exploration policy (a bandit that ranks
+# under-used features by their realized tournament IC / posterior so we exploit
+# what has won instead of marching alphabetically). When that lands, replace
+# ``select_underused_batch``'s alphabetical cursor with the bandit's ranking and
+# turn this default-off gate into the bandit's "deterministic-sweep" arm rather
+# than a standalone driver. Hook point: ``select_underused_batch`` + ``main``.
+_SWEEP_ENABLED_ENV: Final[str] = "SIBYL_UNDERUSED_SWEEP_ENABLED"
+_TRUTHY: Final[frozenset[str]] = frozenset({"1", "true", "yes", "on"})
+
+
+def _sweep_enabled(cli_flag: bool) -> bool:
+    """Whether the sweep's WRITE path (register challengers + enqueue runs) is allowed.
+
+    Default OFF (ADR-021 Phase 0): the alphabetical under-used sweep is no longer
+    the default challenger driver. Enable per-run with ``--enable`` or by exporting
+    ``SIBYL_UNDERUSED_SWEEP_ENABLED=1``. ``--dry-run`` preview bypasses this gate
+    entirely (it never writes), so inspection stays friction-free.
+    """
+    if cli_flag:
+        return True
+    return os.environ.get(_SWEEP_ENABLED_ENV, "").strip().lower() in _TRUTHY
 
 
 def select_underused_batch(
@@ -157,6 +198,16 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print the batch; do not register challengers or enqueue tickets.",
     )
+    p.add_argument(
+        "--enable",
+        action="store_true",
+        help=(
+            "Opt in to the WRITE path (register challengers + enqueue TOURNAMENT_RUNs). "
+            "DEFAULT OFF per ADR-021 Phase 0 — the alphabetical under-used sweep is no "
+            "longer the default challenger driver. Also enabled via "
+            f"{_SWEEP_ENABLED_ENV}=1. (--dry-run preview needs no opt-in.)"
+        ),
+    )
     p.add_argument("--json", action="store_true", help="Emit a JSON summary line on stdout.")
     return p
 
@@ -164,6 +215,28 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     args = _build_parser().parse_args(argv)
+
+    # ADR-021 Phase 0: deactivate the alphabetical-next-unused sweep as the
+    # default driver. The WRITE path runs only when explicitly opted in; the
+    # read-only --dry-run preview is always allowed. Exit early (before any
+    # tournament/queue/catalog import) so the disabled default is fully
+    # side-effect-free.
+    if not (args.dry_run or _sweep_enabled(args.enable)):
+        msg = (
+            "under-used sweep DEACTIVATED by default (ADR-021 Phase 0) — it is no "
+            "longer the default challenger-feature driver. The LLM synthesizer remains "
+            f"the live candidate source. Re-enable with --enable or {_SWEEP_ENABLED_ENV}=1, "
+            "or use --dry-run to preview the next batch."
+        )
+        logger.info(msg)
+        print(f"sweep-disabled: {msg}")
+        if args.json:
+            print(
+                json.dumps(
+                    {"enabled": False, "dry_run": args.dry_run, "selected": [], "result": []}
+                )
+            )
+        return 0
 
     under_used = under_used_features(MODEL_DIR)
     if not under_used:
