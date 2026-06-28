@@ -1,0 +1,581 @@
+"""Unit tests for the ADR-021 Phase-1 alpha event ledger (PR-1).
+
+Covers the real path: two-phase write (open row → settled back-fill matched by
+prediction_id), replay dedup, the is_backtest gate, gross-vs-net cost handling,
+feature_set_id determinism, provenance mint, and the SettlementEvent
+serialize/deserialize + JSONL-replay round-trips (guarding the strike_type-style
+field-strip trap, datetime flavor for opened_at).
+
+These run DB-free via an in-memory FakeDb that models ``alpha_event_ledger``
+semantically, so they execute in CI (no devdb). A separate integration-marked
+test exercises real PG.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from sibyl.learning.alpha_event_ledger import (
+    AlphaEventLedger,
+    feature_set_id,
+    mint_signal_provenance,
+)
+from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent
+from sibyl.markets.base import Side
+from sibyl.trading.signal import Signal
+
+# ── In-memory FakeDb modelling alpha_event_ledger ──────────────────────────
+
+
+class FakeDb:
+    """Minimal in-memory model of the ``alpha_event_ledger`` table.
+
+    Interprets exactly the queries the ledger issues (INSERT … ON CONFLICT,
+    UPDATE … RETURNING by prediction_id / natural key, the settlement-only
+    existence SELECT). Rows are dicts keyed by ``prediction_id``.
+    """
+
+    # SET clause column order in mark_settled (must mirror the ledger SQL).
+    _SETTLE_COLS = (
+        "outcome",
+        "settled_price_cents",
+        "gross_pnl_cents",
+        "cost_cents",
+        "realized_pnl_cents",
+        "settled_at",
+        "settle_reason",
+        "time_to_resolution_hours",
+    )
+
+    def __init__(self) -> None:
+        self.rows: dict[str, dict[str, Any]] = {}
+        self.execute_calls = 0
+        self.execute_returning_calls = 0
+
+    @staticmethod
+    def _insert_columns(query: str) -> list[str]:
+        m = re.search(r"alpha_event_ledger\s*\((.*?)\)\s*VALUES", query, re.DOTALL)
+        assert m, f"could not parse INSERT columns from: {query}"
+        return [c.strip() for c in m.group(1).split(",")]
+
+    def _natural_key_exists(self, row: dict[str, Any]) -> bool:
+        key = (row["model_id"], row["model_version"], row["contract_id"], row["predicted_at"])
+        return any(
+            (r["model_id"], r["model_version"], r["contract_id"], r["predicted_at"]) == key
+            for r in self.rows.values()
+        )
+
+    def execute(self, query: str, params: tuple[Any, ...] | None = None) -> None:
+        self.execute_calls += 1
+        params = params or ()
+        if query.lstrip().startswith("INSERT INTO alpha_event_ledger"):
+            cols = self._insert_columns(query)
+            row = dict(zip(cols, params, strict=True))
+            row.setdefault("settled_at", None)
+            if "ON CONFLICT" in query and self._natural_key_exists(row):
+                return  # DO NOTHING
+            self.rows[row["prediction_id"]] = row
+            return
+        raise AssertionError(f"unexpected execute query: {query}")
+
+    def execute_returning(
+        self, query: str, params: tuple[Any, ...] | None = None
+    ) -> tuple[Any, ...] | None:
+        self.execute_returning_calls += 1
+        params = params or ()
+        q = query.strip()
+        if q.startswith("UPDATE alpha_event_ledger"):
+            settle = dict(zip(self._SETTLE_COLS, params[:8], strict=True))
+            if "WHERE prediction_id=%s" in q:
+                pid = params[8]
+                row = self.rows.get(pid)
+                if row is not None and row.get("settled_at") is None:
+                    row.update(settle)
+                    return (pid,)
+                return None
+            if "WHERE model_id=%s" in q:
+                model_id, model_version, contract_id, predicted_at = params[8:12]
+                for row in self.rows.values():
+                    if (
+                        row.get("settled_at") is None
+                        and row["model_id"] == model_id
+                        and row["model_version"] == model_version
+                        and row["contract_id"] == contract_id
+                        and row["predicted_at"] == predicted_at
+                    ):
+                        row.update(settle)
+                        return (row["prediction_id"],)
+                return None
+            raise AssertionError(f"unexpected UPDATE: {q}")
+        if q.startswith("SELECT 1 FROM alpha_event_ledger"):
+            contract_id, settled_at = params[0], params[1]
+            for row in self.rows.values():
+                if row["contract_id"] == contract_id and row.get("settled_at") == settled_at:
+                    return (1,)
+            return None
+        if q.startswith("INSERT INTO alpha_event_ledger"):
+            # settlement-only insert path issued via execute(), not here
+            raise AssertionError("settlement-only insert should use execute()")
+        raise AssertionError(f"unexpected execute_returning query: {q}")
+
+
+# ── Helpers ────────────────────────────────────────────────────────────────
+
+
+def _make_signal(
+    *,
+    contract_id: str = "KXNFLGAME-26-KC",
+    domain: str = "nfl",
+    model_prob: float = 0.62,
+    edge_cents: int = 8,
+    price_cents: int = 54,
+    metadata: dict[str, Any] | None = None,
+) -> Signal:
+    return Signal(
+        contract_id=contract_id,
+        side=Side.YES,
+        quantity=10,
+        price_cents=price_cents,
+        edge_cents=edge_cents,
+        model_prob=model_prob,
+        confidence=0.8,
+        strategy="directional",
+        domain=domain,
+        metadata=metadata or {},
+    )
+
+
+def _stamped_signal(**kw: Any) -> Signal:
+    sig = _make_signal(**kw)
+    mint_signal_provenance(sig, model_id="nfl_v3", model_version=3, model_dir=None, regime_id="1")
+    return sig
+
+
+# ── feature_set_id determinism ─────────────────────────────────────────────
+
+
+def test_feature_set_id_none_when_no_schema(tmp_path):
+    # Empty dir → no feature_schema.json → None (carry NULL).
+    assert feature_set_id(tmp_path) is None
+    assert feature_set_id(None) is None
+
+
+def test_feature_set_id_deterministic_and_order_sensitive(tmp_path):
+    from sibyl.models.feature_schema import (
+        FeatureSchema,
+        FeatureSpec,
+        write_feature_schema,
+    )
+
+    d1 = tmp_path / "m1"
+    d2 = tmp_path / "m2"
+    d3 = tmp_path / "m3"
+    feats_a = [FeatureSpec("a", "float"), FeatureSpec("b", "float"), FeatureSpec("c", "float")]
+    feats_reordered = [
+        FeatureSpec("c", "float"),
+        FeatureSpec("b", "float"),
+        FeatureSpec("a", "float"),
+    ]
+    write_feature_schema(d1, FeatureSchema("nfl_v3", "3", list(feats_a)))
+    write_feature_schema(d2, FeatureSchema("nfl_v3", "3", list(feats_a)))
+    write_feature_schema(d3, FeatureSchema("nfl_v3", "3", list(feats_reordered)))
+
+    fid1 = feature_set_id(d1)
+    fid2 = feature_set_id(d2)
+    fid3 = feature_set_id(d3)
+    assert fid1 is not None
+    assert fid1 == fid2  # same ordered names → identical hash
+    assert fid1 != fid3  # reordered names → different hash (order-sensitive)
+    assert len(fid1) == 64  # sha256 hexdigest
+
+
+# ── provenance mint ────────────────────────────────────────────────────────
+
+
+def test_mint_signal_provenance_stamps_metadata():
+    sig = _make_signal(metadata={})
+    pid = mint_signal_provenance(
+        sig,
+        model_id="nfl_v3",
+        model_version=3,
+        model_dir=None,
+        regime_id="2",
+        challenger_name="chal_x",
+    )
+    assert sig.metadata["prediction_id"] == pid
+    assert sig.metadata["model_id"] == "nfl_v3"
+    assert sig.metadata["model_version"] == 3
+    assert sig.metadata["regime_id"] == "2"
+    assert sig.metadata["challenger_name"] == "chal_x"
+
+
+def test_mint_idempotent_prediction_id():
+    sig = _make_signal(metadata={})
+    pid1 = mint_signal_provenance(sig, model_id="nfl_v3", model_version=3)
+    pid2 = mint_signal_provenance(sig, model_id="nfl_v3", model_version=3)
+    assert pid1 == pid2  # re-stamp keeps the same prediction_id (one prediction)
+
+
+# ── record_prediction (open row) ───────────────────────────────────────────
+
+
+def test_record_prediction_writes_open_row():
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal()
+    pid = ledger.record_prediction(sig, market_price_cents=46)
+    assert pid is not None
+    assert pid in db.rows
+    row = db.rows[pid]
+    assert row["model_id"] == "nfl_v3"
+    assert row["model_version"] == 3
+    assert row["contract_id"] == sig.contract_id
+    assert row["predicted_prob"] == pytest.approx(0.62)
+    assert row["market_price_cents"] == 46
+    assert row["settled_at"] is None  # open
+    assert row["is_backtest"] is False
+
+
+def test_record_prediction_skips_without_model_identity():
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _make_signal(metadata={})  # no model_id/version stamped
+    assert ledger.record_prediction(sig) is None
+    assert db.rows == {}
+    # Panel review: the skip must be VISIBLE (counted), never a silent drop that
+    # biases the IC denominator.
+    assert ledger.skipped_missing_identity == 1
+    ledger.record_prediction(_make_signal(metadata={}))
+    assert ledger.skipped_missing_identity == 2
+
+
+def test_record_prediction_idempotent_on_natural_key():
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal()
+    ledger.record_prediction(sig)
+    # A second, distinct prediction_id but identical natural key → DO NOTHING.
+    sig2 = _make_signal(metadata=dict(sig.metadata))
+    sig2.metadata["prediction_id"] = "different_pid"
+    sig2.created_at = sig.created_at  # same predicted_at
+    ledger.record_prediction(sig2)
+    assert len(db.rows) == 1
+
+
+# ── mark_settled: the two-phase join ───────────────────────────────────────
+
+
+def _settlement_for(
+    sig: Signal, *, pnl: int, outcome: bool = True, cost: int | None = None
+) -> SettlementEvent:
+    meta = sig.metadata
+    return SettlementEvent(
+        contract_id=sig.contract_id,
+        predicted_prob=sig.model_prob,
+        outcome=outcome,
+        realized_pnl_cents=pnl,
+        side=sig.side.value,
+        domain=sig.domain,
+        settled_at=datetime.now(UTC),
+        prediction_id=meta.get("prediction_id"),
+        model_id=meta.get("model_id"),
+        model_version=meta.get("model_version"),
+        opened_at=sig.created_at,
+        entry_price_cents=sig.price_cents,
+        edge_cents=sig.edge_cents,
+        regime_id=meta.get("regime_id"),
+        cost_cents=cost,
+    )
+
+
+def test_two_phase_write_backfills_open_row():
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal()
+    pid = ledger.record_prediction(sig, market_price_cents=46)
+
+    ev = _settlement_for(sig, pnl=400, outcome=True)
+    assert ledger.mark_settled(ev) is True
+
+    row = db.rows[pid]
+    assert row["settled_at"] is not None
+    assert row["outcome"] is True
+    assert row["gross_pnl_cents"] == 400
+    assert row["realized_pnl_cents"] == 400  # cost unknown → gross carried
+    assert row["cost_cents"] is None  # NULL = un-costed flag
+    assert row["settled_price_cents"] == 100
+    assert row["time_to_resolution_hours"] is not None
+    # Only ONE row total — the join updated the open row, no duplicate insert.
+    assert len(db.rows) == 1
+
+
+def test_mark_settled_gross_vs_net_subtracts_known_cost():
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal()
+    pid = ledger.record_prediction(sig)
+    ev = _settlement_for(sig, pnl=400, cost=37)
+    assert ledger.mark_settled(ev) is True
+    row = db.rows[pid]
+    assert row["gross_pnl_cents"] == 400
+    assert row["cost_cents"] == 37
+    assert row["realized_pnl_cents"] == 363  # net = gross - cost
+
+
+def test_mark_settled_dedup_replayed_duplicate():
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal()
+    ledger.record_prediction(sig)
+    ev = _settlement_for(sig, pnl=400)
+
+    assert ledger.mark_settled(ev) is True
+    calls_after_first = db.execute_returning_calls
+    # Identical settlement replayed (PgEventBus 24h replay / NOTIFY fan-out).
+    assert ledger.mark_settled(ev) is False  # deduped on (contract_id, settled_at)
+    # No further DB work on the duplicate — the seen-set short-circuits.
+    assert db.execute_returning_calls == calls_after_first
+
+
+def test_mark_settled_is_backtest_gate():
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal()
+    ledger.record_prediction(sig)
+    ev = _settlement_for(sig, pnl=400)
+    assert ledger.mark_settled(ev, is_backtest=True) is False
+    # The open row is untouched (no settlement back-filled).
+    row = next(iter(db.rows.values()))
+    assert row["settled_at"] is None
+    assert db.execute_returning_calls == 0
+
+
+def test_mark_settled_explicit_cost_overrides_event():
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal()
+    pid = ledger.record_prediction(sig)
+    ev = _settlement_for(sig, pnl=400, cost=10)
+    assert ledger.mark_settled(ev, cost_cents=50) is True
+    assert db.rows[pid]["realized_pnl_cents"] == 350  # 400 - 50 (explicit wins)
+
+
+def test_mark_settled_unmatched_settlement_is_counted_not_inserted():
+    # Panel review: a settlement with NO open prediction row must NOT be inserted
+    # as a phantom (a fabricated predicted_at can never match a future real
+    # prediction's natural key → corrupts the IC numerator). It is counted +
+    # logged instead, and mark_settled returns False.
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal()
+    ev = _settlement_for(sig, pnl=250)  # no record_prediction → no open row
+    assert ledger.mark_settled(ev) is False
+    assert len(db.rows) == 0  # no phantom row inserted
+    assert ledger.unmatched_settlements == 1
+
+
+def test_unmatched_settlement_never_inserts_even_across_restart():
+    # A fresh ledger (empty seen-set, e.g. after a restart) still refuses to
+    # insert a phantom for an unmatched settlement — the canonical ledger holds
+    # only real prediction→settlement joins.
+    db = FakeDb()
+    ev = _settlement_for(_stamped_signal(), pnl=250)
+    assert AlphaEventLedger(db=db).mark_settled(ev) is False
+    assert AlphaEventLedger(db=db).mark_settled(ev) is False  # fresh ledger, same db
+    assert len(db.rows) == 0
+
+
+# ── SettlementEvent round-trip (the field-strip trap) ──────────────────────
+
+
+def test_settlement_event_pg_roundtrip_preserves_all_provenance():
+    from sibyl.learning.pg_event_bus import (
+        _deserialize_settlement,
+        _serialize_settlement,
+    )
+
+    opened = datetime(2026, 6, 28, 12, 0, tzinfo=UTC)
+    settled = datetime(2026, 6, 28, 18, 30, tzinfo=UTC)
+    ev = SettlementEvent(
+        contract_id="KXNFLGAME-26-KC",
+        predicted_prob=0.62,
+        outcome=True,
+        realized_pnl_cents=400,
+        side="yes",
+        domain="nfl",
+        settled_at=settled,
+        trace_id="abc123def456",
+        side_known=True,
+        strike_type="greater",
+        floor_strike=1.5,
+        cap_strike=None,
+        prediction_id="pid_xyz",
+        model_id="nfl_v3",
+        model_version=3,
+        opened_at=opened,
+        entry_price_cents=54,
+        edge_cents=8,
+        regime_id="2",
+        cost_cents=37,
+    )
+    out = _deserialize_settlement(_serialize_settlement(ev))
+    for f in (
+        "prediction_id",
+        "model_id",
+        "model_version",
+        "entry_price_cents",
+        "edge_cents",
+        "regime_id",
+        "cost_cents",
+        "strike_type",
+        "trace_id",
+    ):
+        assert getattr(out, f) == getattr(ev, f), f"field {f} stripped in PG round-trip"
+    assert out.opened_at == opened  # datetime survives isoformat round-trip
+
+
+def test_settlement_event_jsonl_replay_preserves_provenance(tmp_path):
+    # The asdict()→json.dumps() persist path: opened_at is a datetime like
+    # settled_at and must isoformat or the whole retry queue fails to persist.
+    path = tmp_path / "retry.jsonl"
+    bus = SettlementBus(persistence_path=path)
+
+    class _Failing:
+        def on_settlement(self, event: SettlementEvent) -> None:
+            raise RuntimeError("boom")  # forces enqueue + persist
+
+    bus.subscribe(_Failing())
+    opened = datetime(2026, 6, 28, 12, 0, tzinfo=UTC)
+    ev = SettlementEvent(
+        contract_id="KXNFLGAME-26-KC",
+        predicted_prob=0.62,
+        outcome=True,
+        realized_pnl_cents=400,
+        side="yes",
+        domain="nfl",
+        settled_at=datetime(2026, 6, 28, 18, 30, tzinfo=UTC),
+        prediction_id="pid_xyz",
+        model_id="nfl_v3",
+        model_version=3,
+        opened_at=opened,
+        edge_cents=8,
+        regime_id="2",
+        cost_cents=37,
+    )
+    bus.publish(ev)  # subscriber raises → event persisted to JSONL
+    assert path.exists()
+
+    bus2 = SettlementBus(persistence_path=path)
+    replayed = bus2.replay_events()
+    assert len(replayed) == 1
+    r = replayed[0]
+    assert r.prediction_id == "pid_xyz"
+    assert r.model_id == "nfl_v3"
+    assert r.model_version == 3
+    assert r.opened_at == opened
+    assert r.edge_cents == 8
+    assert r.regime_id == "2"
+    assert r.cost_cents == 37
+
+
+# ── Real-PG integration (devdb) ────────────────────────────────────────────
+
+
+@pytest.mark.integration
+def test_two_phase_against_real_pg():
+    """End-to-end against devdb: record an open row then settle it.
+
+    Uses an existing registered model_id so the FK is satisfied. Cleans up the
+    row it writes. Skips if PG / a usable model_id is unavailable.
+    """
+    from sibyl.db import get_db
+
+    db = get_db()
+    try:
+        row = db.fetch_one_dict(
+            "SELECT model_id, version FROM model_registry "
+            "WHERE domain = 'nfl' ORDER BY version DESC LIMIT 1"
+        )
+    except Exception as exc:  # pragma: no cover - env dependent
+        pytest.skip(f"devdb unavailable: {exc}")
+    if not row:
+        pytest.skip("no nfl model in model_registry to satisfy the FK")
+
+    model_id = row["model_id"]
+    version = int(row["version"])
+    ledger = AlphaEventLedger(db=db)
+    sig = _make_signal(contract_id="KXNFLTEST-INTEG-XYZ", metadata={})
+    mint_signal_provenance(sig, model_id=model_id, model_version=version, regime_id="1")
+    pid = sig.metadata["prediction_id"]
+    try:
+        assert ledger.record_prediction(sig, market_price_cents=46) == pid
+        opened = sig.created_at
+        ev = SettlementEvent(
+            contract_id=sig.contract_id,
+            predicted_prob=sig.model_prob,
+            outcome=True,
+            realized_pnl_cents=400,
+            side=sig.side.value,
+            domain="nfl",
+            settled_at=datetime.now(UTC),
+            prediction_id=pid,
+            model_id=model_id,
+            model_version=version,
+            opened_at=opened,
+            cost_cents=37,
+        )
+        assert ledger.mark_settled(ev) is True
+        out = db.fetch_one_dict(
+            "SELECT outcome, gross_pnl_cents, cost_cents, realized_pnl_cents, "
+            "settled_at, time_to_resolution_hours FROM alpha_event_ledger "
+            "WHERE prediction_id = %s",
+            (pid,),
+        )
+        assert out is not None
+        assert out["outcome"] is True
+        assert out["gross_pnl_cents"] == 400
+        assert out["cost_cents"] == 37
+        assert out["realized_pnl_cents"] == 363
+        assert out["settled_at"] is not None
+    finally:
+        db.execute("DELETE FROM alpha_event_ledger WHERE prediction_id = %s", (pid,))
+
+
+@pytest.mark.integration
+def test_real_pg_natural_key_idempotent():
+    """The DB UNIQUE backstop: a second insert on the natural key is a no-op."""
+    from sibyl.db import get_db
+
+    db = get_db()
+    try:
+        row = db.fetch_one_dict(
+            "SELECT model_id, version FROM model_registry "
+            "WHERE domain = 'nfl' ORDER BY version DESC LIMIT 1"
+        )
+    except Exception as exc:  # pragma: no cover
+        pytest.skip(f"devdb unavailable: {exc}")
+    if not row:
+        pytest.skip("no nfl model in model_registry")
+
+    model_id, version = row["model_id"], int(row["version"])
+    ledger = AlphaEventLedger(db=db)
+    created = datetime.now(UTC)
+    pids = []
+    try:
+        for _ in range(2):
+            sig = _make_signal(contract_id="KXNFLTEST-IDEMPO-XYZ", metadata={})
+            sig.created_at = created  # identical natural key
+            mint_signal_provenance(sig, model_id=model_id, model_version=version)
+            pids.append(sig.metadata["prediction_id"])
+            ledger.record_prediction(sig)
+        n = db.fetch_one_dict(
+            "SELECT count(*) AS n FROM alpha_event_ledger "
+            "WHERE contract_id = 'KXNFLTEST-IDEMPO-XYZ'"
+        )
+        assert n["n"] == 1  # ON CONFLICT DO NOTHING held
+    finally:
+        db.execute("DELETE FROM alpha_event_ledger WHERE contract_id = 'KXNFLTEST-IDEMPO-XYZ'")

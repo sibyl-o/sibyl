@@ -429,6 +429,13 @@ class LiveTrader:
 
         # Signal registry: maps contract_id → prediction data for settlement pairing
         self._signal_registry: dict[str, dict] = signal_registry or {}
+        # ADR-021 P1-1 alpha event ledger (NFL-only in PR-1). Lazily constructed
+        # on the first NFL prediction; fail-soft so a ledger / DB outage never
+        # blocks the trade path. ``_alpha_model_cache`` memoizes the registry
+        # lookup of (version, model_dir) per model_id (the hot path mustn't hit
+        # the registry every signal).
+        self._alpha_ledger: Any = None  # AlphaEventLedger
+        self._alpha_model_cache: dict[str, tuple[int | None, str | None]] = {}
         # When True, the next loop iteration in _poll_cycle will re-fetch
         # positions from the exchange. Set in the fill callback (so refreshes
         # happen only after actual broker state changes), not on signal
@@ -1452,6 +1459,9 @@ class LiveTrader:
                     self._signal_registry[signal.contract_id]["model_id"] = (
                         self._config.tournament_model_id
                     )
+                # ADR-021 P1-1: mint provenance + record the open alpha-event
+                # ledger row (NFL-only, fail-soft).
+                self._record_alpha_prediction(signal)
                 if self._foreign_contract_blocked(result.signal.contract_id):
                     continue
                 if not self._trade_approval_check(result.signal):
@@ -1735,6 +1745,9 @@ class LiveTrader:
                     self._signal_registry[signal.contract_id]["model_id"] = (
                         self._config.tournament_model_id
                     )
+                # ADR-021 P1-1: mint provenance + record the open alpha-event
+                # ledger row (NFL-only, fail-soft).
+                self._record_alpha_prediction(signal)
                 # NOTE: Signal metadata is modified below AFTER risk check approval.
                 # This is a known issue (audit C18): the risk-checked parameters
                 # may not match execution. Only metadata (execution_style) is
@@ -3223,6 +3236,22 @@ class LiveTrader:
                             contract_id,
                             domain,
                         )
+                    # ADR-021 P1-1: thread the prediction-time provenance spine
+                    # (stamped onto signal.metadata at record_prediction) through
+                    # to the settlement event so the alpha_event_ledger can join
+                    # the settlement back to the model that predicted it. NFL-only
+                    # in PR-1: non-NFL sig_data lacks these keys → None (the
+                    # optional-default contract). cost_cents is carried NULL here
+                    # (the publish site has no venue CostModel handle) — a NULL is
+                    # the explicit "un-costed / gross" flag the join honors.
+                    _meta = sig_data.get("metadata") or {}
+                    _opened_raw = sig_data.get("created_at") or sig_data.get("registered_at")
+                    _opened_at: datetime | None = None
+                    if isinstance(_opened_raw, str):
+                        try:
+                            _opened_at = datetime.fromisoformat(_opened_raw)
+                        except (ValueError, TypeError):
+                            _opened_at = None
                     self._settlement_bus.publish(
                         SettlementEvent(
                             contract_id=contract_id,
@@ -3234,6 +3263,14 @@ class LiveTrader:
                             settled_at=datetime.now(UTC),
                             trace_id=settlement_trace_id,
                             side_known=side_known,
+                            prediction_id=_meta.get("prediction_id"),
+                            model_id=_meta.get("model_id") or sig_data.get("model_id"),
+                            model_version=_meta.get("model_version"),
+                            opened_at=_opened_at,
+                            entry_price_cents=sig_data.get("price_cents"),
+                            edge_cents=sig_data.get("edge_cents"),
+                            regime_id=_meta.get("regime_id"),
+                            cost_cents=None,
                         )
                     )
 
@@ -3351,6 +3388,75 @@ class LiveTrader:
     # ------------------------------------------------------------------
     # PPO tuner helpers
     # ------------------------------------------------------------------
+
+    def _resolve_alpha_model_identity(self, model_id: str) -> tuple[int | None, str | None]:
+        """Look up (model_version, model_dir) for ``model_id`` from the registry.
+
+        Cached per process — the registry is the source of truth for the
+        config-pinned live model's version + dir, but we must not query it on
+        every signal. Returns ``(None, None)`` when the model isn't registered;
+        ``record_prediction`` then skips the row (logged) rather than fabricate
+        identity.
+        """
+        cached = self._alpha_model_cache.get(model_id)
+        if cached is not None:
+            return cached
+        version: int | None = None
+        model_dir: str | None = None
+        try:
+            from sibyl.models.registry import ModelRegistry
+
+            entry = ModelRegistry().get(model_id)
+            if entry is not None:
+                version = int(entry.version)
+                model_dir = entry.path
+        except Exception:
+            logger.debug("alpha ledger: registry lookup failed for %s", model_id, exc_info=True)
+        self._alpha_model_cache[model_id] = (version, model_dir)
+        return version, model_dir
+
+    def _record_alpha_prediction(self, signal: Any) -> None:
+        """Record an open alpha_event_ledger row for an NFL prediction (ADR-021).
+
+        NFL-only in PR-1 (other domains stamp in PR-3). Fail-soft: any error is
+        logged and swallowed — the keystone ledger must never break the trade
+        path. Mints + stamps the provenance spine onto ``signal.metadata`` and
+        writes the open row.
+        """
+        try:
+            if getattr(signal, "domain", "") != "nfl":
+                return
+            model_id = self._config.tournament_model_id or (
+                (signal.metadata or {}).get("model_id") if signal.metadata else None
+            )
+            if not model_id:
+                return
+            version, model_dir = self._resolve_alpha_model_identity(model_id)
+
+            from sibyl.learning.alpha_event_ledger import (
+                AlphaEventLedger,
+                mint_signal_provenance,
+            )
+
+            mint_signal_provenance(
+                signal,
+                model_id=model_id,
+                model_version=version,
+                model_dir=model_dir,
+                regime_id=str(self._get_regime_state()),
+                challenger_name=self._config.tournament_variant or None,
+            )
+            if self._alpha_ledger is None:
+                self._alpha_ledger = AlphaEventLedger()
+            self._alpha_ledger.record_prediction(signal, market_price_cents=signal.price_cents)
+            # Mirror the minted provenance into the settlement-pairing registry
+            # so the publish site can enrich the SettlementEvent (the join half).
+            reg = self._signal_registry.get(signal.contract_id)
+            if reg is not None:
+                reg["metadata"] = signal.metadata
+                reg["created_at"] = signal.created_at.isoformat()
+        except Exception:  # noqa: BLE001 — never block the trade path
+            logger.debug("alpha ledger record_prediction skipped", exc_info=True)
 
     def _get_regime_state(self) -> int:
         """Extract regime state from the most recent cycle signals."""
