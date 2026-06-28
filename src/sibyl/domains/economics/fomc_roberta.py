@@ -13,10 +13,13 @@ Usage:
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 
 from sibyl.domains.shared.fomc_analysis import FOMCMinutesAnalyzer
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -56,7 +59,12 @@ class FOMCRoBERTaAnalyzer:
                     truncation=True,
                     max_length=512,
                 )
-            except (ImportError, OSError, Exception):
+            except Exception:
+                logger.warning(
+                    "Failed to load FOMC-RoBERTa pipeline (%s); falling back to keyword scoring",
+                    self.MODEL_NAME,
+                    exc_info=True,
+                )
                 self._pipeline = None
 
     def analyze(self, text: str) -> RoBERTaSentiment:
