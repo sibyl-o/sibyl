@@ -17,6 +17,12 @@
 
 ## Per-Session Changelog
 
+### 2026-06-28 — ADR-021 Phase 0: honest re-labeling of the "autonomous learning flywheel" (docs-only)
+
+A 2026-06-28 audit of the ADR-005 learning loop found the marketing framing ("the learning loop is autonomous," "the flywheel actually runs unattended," "gets smarter and trades on it") **overclaims what the code does**. The loop is a **research-generation + challenger-evaluation system with incomplete actuation and measurement**: auto-promotion flips a registry `shadow_production` **label that nothing on the live order path reads** (the surface is 99% paper — cf. ADR-020's grounded "binding constraint is the deployment leg" finding), and the ADR-005 §4 shadow-soak **measurement half is partial** (starved per-domain settlement streams, no closed "did this challenger actually earn?" loop). Net: the loop earns **$0 by construction**.
+
+ADR-021 (Proposed) corrects the framing first (this PR, docs-only — no code, generative machinery + tests untouched) and sequences a later measurement-first cleanup. Changes: new `docs/adr/021-measurement-first-flywheel.md`; CLAUDE.md Overview + Strategic Direction re-labeled with a pointer to ADR-021; ADR-005 carries an append-only "framing correction" banner (ADR-005's prose preserved unaltered below it); ADR README index gains the missing 019/020 rows + the 021 row and the production-posture thread now ends at 021. The re-labeling downgrades the *claim*, not the *capability* — the research/challenger machinery is genuinely built.
+
 ### 2026-06-20/21 — Sports promotion gap + all-domain feature-source consistency (PRs #1047, #1049–#1056, #1061)
 
 Two arcs on top of the OCaml/R-expansion lead-up (#1029–#1047 cluster + 6 R strategies via `r_strategy_runner`), ADR-020 Phase-1 D+A (#1047: `LIVE_CAPITAL_CEILING=$1000` refuses the $100k default before the broker is touched + a real fail-closed §7 interlock, verified REFUSING on gmk), and the MLB Statcast backfill→retrain (whiff now real, importance 0.0078).
