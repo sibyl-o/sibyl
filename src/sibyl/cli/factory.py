@@ -97,6 +97,34 @@ def create_settlement_subscribers(
     bus.subscribe(tracker)
     subscribers.append(tracker)
 
+    # ADR-021 P1 measurement keystone. ORDER MATTERS: the AlphaEventLedger MUST
+    # subscribe BEFORE the ScoreboardSubscriber so the settled row is back-filled
+    # (mark_settled) before the scoreboard reads the ledger to compute the series
+    # point. Both are fail-soft (a write failure never breaks the settle path) and
+    # the scoreboard is NFL-only in PR-2 (ScoreboardConfig.domains); the other
+    # binary domains fan out in PR-3. Equities is untouched — it stays served by
+    # festina_composite_stats (no double-write).
+    alpha_ledger: Any | None = None
+    try:
+        from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+        alpha_ledger = AlphaEventLedger()
+        bus.subscribe(alpha_ledger)
+        subscribers.append(alpha_ledger)
+    except Exception:
+        logger.debug("AlphaEventLedger settlement subscriber not wired", exc_info=True)
+
+    try:
+        from sibyl.monitoring.scoreboard import ScoreboardSubscriber
+
+        # Pass the settlement-side ledger so the scoreboard surfaces its health
+        # counters (skipped_missing_identity / unmatched_settlements).
+        scoreboard = ScoreboardSubscriber(ledger=alpha_ledger)
+        bus.subscribe(scoreboard)
+        subscribers.append(scoreboard)
+    except Exception:
+        logger.debug("ScoreboardSubscriber not wired", exc_info=True)
+
     # Domain-specific refit triggers
     for domain in domain_names:
         if domain in ("nfl", "nhl", "mlb"):

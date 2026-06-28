@@ -350,6 +350,19 @@ class AlphaEventLedger:
 
     # -- Phase 2: settlement --------------------------------------------------
 
+    def on_settlement(self, event: SettlementEvent) -> None:
+        """SettlementBus subscriber entrypoint (ADR-021 §1c, wired in PR-2).
+
+        Adapts the ``SettlementSubscriber`` protocol (``on_settlement``) onto
+        :meth:`mark_settled`. ``is_backtest`` is detected from an explicit marker
+        on the event when present — walk_forward_live publishes to its OWN
+        ``SettlementBus`` (not the factory hub), so production never sees backtest
+        events, but the gate is honoured defensively. ``mark_settled`` is itself
+        fail-soft, so this never raises into the bus.
+        """
+        is_bt = bool(getattr(event, "is_backtest", False))
+        self.mark_settled(event, is_backtest=is_bt)
+
     def mark_settled(
         self,
         event: SettlementEvent,
