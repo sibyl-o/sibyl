@@ -144,13 +144,31 @@ _DEFAULT_AUDIT_PATH = "data/audit_trail.jsonl"
 # gate harder once a multi-candidate sweep raises this.
 _EQUITIES_DSR_N_TRIALS = 1
 
+# ADR-021 P0c follow-up (crypto under the DSR gate). The crypto generic
+# walk-forward (WalkForwardLiveBacktester) likewise evaluates a single
+# candidate head-to-head against production at gate time — no
+# hyperparameter sweep happens here — so n_trials == 1 (the honest
+# scalar, mirroring equities). NOTE: the selection bias from crypto's
+# on-freshness model flood (3-4 experimental models/day, evaluate_newest
+# picks the newest) is a SEQUENTIAL, over-time multiple-testing exposure,
+# NOT a pick-best-of-N at a single gate; each gate genuinely tests one
+# candidate. Correcting for the sequential exposure would need the
+# research tournament's cumulative_trials mechanism and is out of scope
+# for this per-gate DSR. With n_trials == 1 the DSR reduces to the
+# Probabilistic Sharpe Ratio (deflate the Sharpe by its observation
+# count) — exactly the validation the audit asked for: a Sharpe that
+# cannot clear PSR >= dsr_threshold is no longer rubber-stamped.
+_CRYPTO_DSR_N_TRIALS = 1
+
 # Domains whose walk-forward emits DSR inputs (sharpe + n_observations +
 # n_trials) and must therefore FAIL CLOSED when those inputs are absent
-# at gate time. Equities is the audited path. Sports domains don't emit a
-# Sharpe (gated on ic/hit_rate) and the crypto generic backtester emits a
-# Sharpe without deflation inputs — bringing the latter under the gate is
-# a follow-up, so they keep the backwards-compatible skip-on-missing.
-_DSR_FAILCLOSED_DOMAINS: frozenset[str] = frozenset({"equities"})
+# at gate time. Equities is the audited path; crypto is the ADR-021 P0c
+# follow-up — its generic backtester now emits n_observations (= the
+# daily-return observation count behind the Sharpe) + n_trials (= 1)
+# alongside the Sharpe, so the gate can deflate it instead of certifying
+# an unvalidated Sharpe. Sports domains don't emit a Sharpe (gated on
+# ic/hit_rate) so they keep the backwards-compatible skip-on-missing.
+_DSR_FAILCLOSED_DOMAINS: frozenset[str] = frozenset({"equities", "crypto"})
 
 
 @dataclass
@@ -470,6 +488,20 @@ def _backtest_metrics_from_result(result: Any) -> dict[str, float]:
     The walk-forward harness emits a ``LiveBacktestResult`` with sharpe,
     win_rate, total_return_pct, etc. We map these onto the canary
     metric vocabulary the gate expects.
+
+    ADR-021 P0c follow-up: this generic (crypto) extractor now also emits
+    the DSR inputs the overfitting gate needs — ``n_observations`` (= the
+    number of daily-return observations the Sharpe is computed from,
+    == ``days_traded`` == ``len(equity_curve)``) and ``n_trials`` (= 1,
+    a single head-to-head candidate at gate time). This is the generic
+    walk-forward's analogue of ``_run_equities_walk_forward``'s DSR
+    emission, so crypto (now in ``_DSR_FAILCLOSED_DOMAINS``) can have its
+    Sharpe deflated rather than rubber-stamped. A degenerate backtest
+    (``days_traded`` < 2 — e.g. missing data) yields ``n_observations`` < 2,
+    which makes the gate FAIL CLOSED (reject the candidate, not crash);
+    that same degenerate backtest already produces a zeroed Sharpe that
+    fails the canary gate, so emitting honest inputs adds rigor without
+    newly blocking a candidate that was otherwise promotable.
     """
     if result is None:
         return {}
@@ -488,6 +520,16 @@ def _backtest_metrics_from_result(result: Any) -> dict[str, float]:
     sig_app = summary.get("signals_approved", 0)
     if isinstance(sig_gen, (int, float)) and sig_gen > 0:
         out["ic"] = float(sig_app) / float(sig_gen)
+    # ── ADR-021 P0c: DSR inputs (mirror _run_equities_walk_forward) ──────
+    # n_observations = the daily-return observation count behind the
+    # Sharpe; n_trials = 1 (single head-to-head candidate, no sweep).
+    # Emitted alongside the Sharpe so the fail-closed overfitting gate can
+    # deflate it. days_traded is always present in LiveBacktestResult's
+    # summary; guard the type defensively for non-standard result shapes.
+    days_traded = summary.get("days_traded")
+    if isinstance(days_traded, (int, float)):
+        out["n_observations"] = float(days_traded)
+    out["n_trials"] = float(_CRYPTO_DSR_N_TRIALS)
     return out
 
 

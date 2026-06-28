@@ -12,6 +12,7 @@ import pytest
 from sibyl.autopilot.retrain_loop import (
     AutopilotConfig,
     _append_audit,
+    _backtest_metrics_from_result,
     _run_equities_walk_forward,
     _shadow_age_weeks,
     canary_check,
@@ -121,11 +122,12 @@ def test_run_once_dry_run_does_not_mutate_registry(
         tmp_registry.register(_entry("crypto_v2", "crypto", 2, tmp_path / "crypto_v2"))
         return _make_completed(returncode=0, stdout="crypto_v2 done")
 
-    # Candidate wins — but dry_run → no promote.
+    # Candidate wins — but dry_run → no promote. Crypto is now under the
+    # fail-closed DSR gate, so the candidate must carry valid DSR inputs.
     bt_vals = iter(
         [
-            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55},  # prod
-            {"ic": 0.12, "sharpe": 1.10, "hit_rate": 0.60},  # cand
+            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55, "n_observations": 180, "n_trials": 1},
+            {"ic": 0.12, "sharpe": 1.10, "hit_rate": 0.60, "n_observations": 180, "n_trials": 1},
         ]
     )
 
@@ -180,10 +182,12 @@ def test_run_once_promotes_winning_candidate_to_shadow(
         tmp_registry.register(_entry("crypto_v2", "crypto", 2, tmp_path / "crypto_v2"))
         return _make_completed(returncode=0, stdout="crypto_v2 shipped")
 
+    # Crypto is now under the fail-closed DSR gate (ADR-021 P0c follow-up):
+    # the candidate must carry valid DSR inputs (n_observations + n_trials).
     bt_vals = iter(
         [
-            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55},
-            {"ic": 0.12, "sharpe": 1.10, "hit_rate": 0.60},
+            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55, "n_observations": 180, "n_trials": 1},
+            {"ic": 0.12, "sharpe": 1.10, "hit_rate": 0.60, "n_observations": 180, "n_trials": 1},
         ]
     )
 
@@ -348,6 +352,204 @@ def test_run_once_equities_promotes_with_valid_dsr_inputs(
     )
     assert outcome.decision == "promoted_to_shadow"
     assert tmp_registry.get_shadow_production("equities").model_id == "equities_v8"
+
+
+# ---------------------------------------------------------------------------
+# ADR-021 P0c follow-up: crypto under the fail-closed DSR gate
+# ---------------------------------------------------------------------------
+
+
+class _FakeLiveResult:
+    """Stand-in for ``LiveBacktestResult`` exposing the ``summary()`` shape
+    ``_backtest_metrics_from_result`` reads."""
+
+    def __init__(
+        self,
+        *,
+        sharpe: float = 1.2,
+        win_rate: float = 0.55,
+        signals_generated: int = 100,
+        signals_approved: int = 40,
+        days_traded: int = 180,
+    ) -> None:
+        self._summary = {
+            "sharpe_ratio": sharpe,
+            "win_rate": win_rate,
+            "signals_generated": signals_generated,
+            "signals_approved": signals_approved,
+            "days_traded": days_traded,
+        }
+
+    def summary(self) -> dict:
+        return dict(self._summary)
+
+
+def test_backtest_metrics_from_result_emits_dsr_inputs() -> None:
+    """The crypto/generic extractor emits n_observations (= days_traded)
+    and n_trials (= 1) alongside the Sharpe so the gate can deflate it."""
+    metrics = _backtest_metrics_from_result(_FakeLiveResult(sharpe=1.4, days_traded=176))
+    assert metrics["sharpe"] == 1.4
+    assert metrics["n_observations"] == 176.0
+    assert metrics["n_trials"] == 1.0
+    # ic proxy = approved / generated
+    assert metrics["ic"] == pytest.approx(0.4)
+
+
+def test_backtest_metrics_from_result_degenerate_days_traded() -> None:
+    """A near-empty backtest (days_traded < 2) emits n_observations < 2,
+    which the fail-closed gate rejects (DSR uncomputable). The extractor
+    itself never crashes."""
+    metrics = _backtest_metrics_from_result(_FakeLiveResult(sharpe=0.0, days_traded=1))
+    assert metrics["n_observations"] == 1.0
+    assert metrics["n_trials"] == 1.0
+
+
+def test_backtest_metrics_from_result_none_returns_empty() -> None:
+    assert _backtest_metrics_from_result(None) == {}
+
+
+def test_run_once_crypto_fails_closed_without_dsr_inputs(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """ADR-021 P0c follow-up: a crypto candidate that beats production on
+    the canary metrics but emits NO DSR inputs (n_observations / n_trials)
+    must be REJECTED — closing the same unvalidated-Sharpe loophole #1113
+    closed for equities, now for crypto."""
+    tmp_registry.register(
+        _entry("crypto_v1", "crypto", 1, tmp_path / "crypto_v1", status="production")
+    )
+
+    def fake_runner(cmd, **kwargs):  # noqa: ANN001
+        tmp_registry.register(_entry("crypto_v2", "crypto", 2, tmp_path / "crypto_v2"))
+        return _make_completed(returncode=0, stdout="crypto_v2 trained")
+
+    # Candidate wins canary (ic + sharpe + hit_rate) but carries NO DSR inputs.
+    bt_vals = iter(
+        [
+            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55},
+            {"ic": 0.12, "sharpe": 1.10, "hit_rate": 0.60},
+        ]
+    )
+
+    cfg = AutopilotConfig(audit_path=str(audit_path))
+    outcome = run_once(
+        "crypto",
+        cfg,
+        tmp_registry,
+        train_runner=fake_runner,
+        backtest_runner=lambda *a, **k: next(bt_vals),
+    )
+    assert outcome.decision == "rejected"
+    assert "overfitting" in outcome.reason and "fail-closed" in outcome.reason
+    cand = tmp_registry.get("crypto_v2")
+    assert cand is not None and cand.status == "deprecated"
+
+
+def test_run_once_crypto_fails_closed_on_degenerate_inputs(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """A degenerate backtest (n_observations < 2) → DSR uncomputable →
+    candidate REJECTED, never crashes the retrain loop."""
+    tmp_registry.register(
+        _entry("crypto_v1", "crypto", 1, tmp_path / "crypto_v1", status="production")
+    )
+
+    def fake_runner(cmd, **kwargs):  # noqa: ANN001
+        tmp_registry.register(_entry("crypto_v2", "crypto", 2, tmp_path / "crypto_v2"))
+        return _make_completed(returncode=0, stdout="crypto_v2 trained")
+
+    # Candidate wins canary, supplies n_trials but n_observations = 1 (degenerate).
+    bt_vals = iter(
+        [
+            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55, "n_observations": 1, "n_trials": 1},
+            {"ic": 0.12, "sharpe": 1.10, "hit_rate": 0.60, "n_observations": 1, "n_trials": 1},
+        ]
+    )
+
+    cfg = AutopilotConfig(audit_path=str(audit_path))
+    outcome = run_once(
+        "crypto",
+        cfg,
+        tmp_registry,
+        train_runner=fake_runner,
+        backtest_runner=lambda *a, **k: next(bt_vals),
+    )
+    assert outcome.decision == "rejected"
+    assert "fail-closed" in outcome.reason
+    assert tmp_registry.get("crypto_v2").status == "deprecated"
+
+
+def test_run_once_crypto_promotes_with_valid_dsr_inputs(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """With valid, non-degenerate DSR inputs and a strong Sharpe, the
+    crypto gate decides on merit and promotes — the fail-closed flag does
+    not block genuinely promotable candidates (no collateral)."""
+    tmp_registry.register(
+        _entry("crypto_v1", "crypto", 1, tmp_path / "crypto_v1", status="production")
+    )
+
+    def fake_runner(cmd, **kwargs):  # noqa: ANN001
+        tmp_registry.register(_entry("crypto_v2", "crypto", 2, tmp_path / "crypto_v2"))
+        return _make_completed(returncode=0, stdout="crypto_v2 trained")
+
+    # n_trials=1 → DSR reduces to PSR; a clearly-positive Sharpe over 180
+    # observations clears DSR >= 0.5.
+    bt_vals = iter(
+        [
+            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55, "n_observations": 180, "n_trials": 1},
+            {"ic": 0.12, "sharpe": 1.30, "hit_rate": 0.60, "n_observations": 180, "n_trials": 1},
+        ]
+    )
+
+    cfg = AutopilotConfig(audit_path=str(audit_path))
+    outcome = run_once(
+        "crypto",
+        cfg,
+        tmp_registry,
+        train_runner=fake_runner,
+        backtest_runner=lambda *a, **k: next(bt_vals),
+    )
+    assert outcome.decision == "promoted_to_shadow"
+    assert tmp_registry.get_shadow_production("crypto").model_id == "crypto_v2"
+
+
+def test_run_once_crypto_rejects_negative_sharpe_via_dsr(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """A crypto candidate that wins the (weak) ic/hit_rate proxies but has
+    a NEGATIVE backtest Sharpe is now rejected by the DSR floor — the rigor
+    the audit asked for. (With n_trials=1, DSR >= 0.5 ⟺ Sharpe >= 0.)"""
+    tmp_registry.register(
+        _entry("crypto_v1", "crypto", 1, tmp_path / "crypto_v1", status="production")
+    )
+
+    def fake_runner(cmd, **kwargs):  # noqa: ANN001
+        tmp_registry.register(_entry("crypto_v2", "crypto", 2, tmp_path / "crypto_v2"))
+        return _make_completed(returncode=0, stdout="crypto_v2 trained")
+
+    # Candidate beats prod on ic + hit_rate (2 canary wins); Sharpe is a tie
+    # on the canary (prod omits it) but the candidate's negative Sharpe fails
+    # the DSR floor. Prod must omit Sharpe so the canary regression hard-block
+    # (which would fire first on a sharpe drop) does not pre-empt the DSR gate.
+    bt_vals = iter(
+        [
+            {"ic": 0.10, "hit_rate": 0.50},
+            {"ic": 0.12, "sharpe": -0.5, "hit_rate": 0.56, "n_observations": 180, "n_trials": 1},
+        ]
+    )
+
+    cfg = AutopilotConfig(audit_path=str(audit_path))
+    outcome = run_once(
+        "crypto",
+        cfg,
+        tmp_registry,
+        train_runner=fake_runner,
+        backtest_runner=lambda *a, **k: next(bt_vals),
+    )
+    assert outcome.decision == "rejected"
+    assert "DSR" in outcome.reason
+    assert tmp_registry.get("crypto_v2").status == "deprecated"
 
 
 def test_audit_trail_is_appended_per_call(
@@ -953,10 +1155,11 @@ def test_evaluate_newest_skips_training_and_evaluates_freshest(
         train_called["n"] += 1
         return _make_completed(returncode=0)
 
+    # Crypto under the fail-closed DSR gate → candidate carries DSR inputs.
     bt_vals = iter(
         [
-            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55},  # prod
-            {"ic": 0.12, "sharpe": 1.1, "hit_rate": 0.60},  # candidate
+            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55, "n_observations": 180, "n_trials": 1},
+            {"ic": 0.12, "sharpe": 1.1, "hit_rate": 0.60, "n_observations": 180, "n_trials": 1},
         ]
     )
     outcome = run_once(
