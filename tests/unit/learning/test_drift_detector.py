@@ -154,11 +154,14 @@ class TestAnomalyPublish:
             event_type, payload = drift_publishes[0]
             assert payload["domain"] == "crypto"  # from SettlementEvent
             assert payload["feature"] == "calibration_error"
-            # ADR-021 Phase 0: psi is an honest sentinel (None), never the old
+            # ADR-021 P0-F: psi is an honest sentinel (None), never the old
             # fabricated 0.31 floor that lied to the router about severity.
             assert payload["psi"] is None
             assert payload["psi"] != 0.31
             assert payload["severity"] == "unknown"
+            # The REAL signal carried instead of a fake PSI: a confirmed ADWIN
+            # rising edge. drift_route gates the HYPOTHESIS ticket on this.
+            assert payload["drift_confirmed"] is True
             # The real measured magnitude (ADWIN mean error) is preserved for
             # observability under an honest key — not relabeled as a PSI.
             assert "adwin_mean_error" in payload
@@ -182,10 +185,11 @@ class TestAnomalyPublish:
             # anomaly_router.drift_route requires domain + feature non-empty
             assert payload["domain"]
             assert payload["feature"]
-            # ADR-021 Phase 0: psi is a real-or-sentinel value, never the old
-            # hardcoded 0.31. Importance/calibration drift here has no measured
-            # PSI, so the sentinel is None (drift_route drops a non-numeric psi).
+            # ADR-021 P0-F: no measured PSI here, so psi is the honest None
+            # sentinel (never the old hardcoded 0.31). drift_route now routes a
+            # ticket on the real drift_confirmed flag when psi is non-numeric.
             assert payload["psi"] is None
             assert payload["psi"] != 0.31
+            assert payload["drift_confirmed"] is True
         finally:
             teardown()

@@ -210,6 +210,119 @@ class TestDrift:
         )
 
 
+class TestDriftConfirmedNoPsi:
+    """ADR-021 P0-F: the ADWIN calibration detector and the feature-retirement
+    selector hold no value distributions, so they can't compute a PSI. They
+    carry the REAL signal — ``drift_confirmed=True`` (a confirmed change) — and
+    the router fires a HYPOTHESIS ticket on it, never a fabricated PSI."""
+
+    def test_confirmed_drift_without_psi_routes_to_hypothesis(self) -> None:
+        d = route_anomaly(
+            "drift_detected",
+            {
+                "domain": "crypto",
+                "feature": "calibration_error",
+                "psi": None,  # honest: not measurable at the ADWIN source
+                "drift_confirmed": True,
+                "adwin_mean_error": 0.22,
+                "model": "crypto_v16b",
+            },
+            now=NOW,
+        )
+        assert d is not None
+        assert d.kind == "HYPOTHESIS"
+        assert d.severity == "high"  # routing decision (ticket-worthy)
+        assert d.payload["origin"] == "feature_drift"
+        assert d.payload["feature"] == "calibration_error"
+        # NO fabricated magnitude: psi stays None, the real magnitude is carried.
+        assert d.payload["psi"] is None
+        assert d.payload["drift_confirmed"] is True
+        assert d.payload["adwin_mean_error"] == 0.22
+        assert d.dedup_key == f"drift:crypto:calibration_error:{DATE}"
+
+    def test_confirmed_retirement_carries_mean_importance(self) -> None:
+        d = route_anomaly(
+            "drift_detected",
+            {
+                "domain": "equities",
+                "feature": "intangibles_to_assets",
+                "psi": None,
+                "drift_confirmed": True,
+                "mean_importance": 0.0004,
+                "origin": "online_feature_retirement",
+            },
+            now=NOW,
+        )
+        assert d is not None
+        assert d.kind == "HYPOTHESIS"
+        assert d.payload["psi"] is None
+        assert d.payload["mean_importance"] == 0.0004
+
+    def test_no_psi_and_no_confirmation_returns_none(self) -> None:
+        # A non-drift event: no numeric PSI, drift_confirmed absent → no ticket.
+        assert (
+            route_anomaly(
+                "drift_detected",
+                {"domain": "equities", "feature": "x", "psi": None},
+                now=NOW,
+            )
+            is None
+        )
+
+    def test_drift_confirmed_false_returns_none(self) -> None:
+        assert (
+            route_anomaly(
+                "drift_detected",
+                {
+                    "domain": "equities",
+                    "feature": "x",
+                    "psi": None,
+                    "drift_confirmed": False,
+                },
+                now=NOW,
+            )
+            is None
+        )
+
+    def test_confirmed_drift_missing_domain_returns_none(self) -> None:
+        assert (
+            route_anomaly(
+                "drift_detected",
+                {"feature": "calibration_error", "drift_confirmed": True},
+                now=NOW,
+            )
+            is None
+        )
+
+    def test_psi_true_is_not_treated_as_numeric(self) -> None:
+        # bool is an int subclass; psi=True must NOT pass the numeric gate as 1.0.
+        # Without a real confirmation it falls through to None.
+        assert (
+            route_anomaly(
+                "drift_detected",
+                {"domain": "equities", "feature": "x", "psi": True},
+                now=NOW,
+            )
+            is None
+        )
+
+    def test_numeric_psi_still_wins_over_confirmation_flag(self) -> None:
+        # If a genuine PSI IS present, the two-band path takes it (no double-count).
+        d = route_anomaly(
+            "drift_detected",
+            {
+                "domain": "equities",
+                "feature": "x",
+                "psi": DRIFT_PSI_THRESHOLD + 0.05,
+                "drift_confirmed": True,
+            },
+            now=NOW,
+        )
+        assert d is not None
+        assert d.severity == "high"
+        assert d.payload["psi"] == DRIFT_PSI_THRESHOLD + 0.05  # real PSI carried, not None
+
+
 # ── flash crash ─────────────────────────────────────────────────────
 
 

@@ -356,19 +356,23 @@ class OnlineFeatureSelector:
         if subscriber is None:
             return
         for fname, mean_imp in retired:
-            # ADR-021 Phase 0 (measurement-first cleanup): retirement is driven
-            # by SHAP-importance decay, NOT by a population-stability computation,
-            # so we have NO real PSI to report. The previous hardcoded psi=0.31
-            # existed only to clear the anomaly_router's `psi > 0.3` gate and lied
-            # to the router/analyst about drift severity. Emit an honest sentinel
-            # instead: psi=None + severity="unknown". The router drops a non-numeric
-            # psi (drift_route returns None), so a retirement no longer masquerades
-            # as a measured drift event. mean_importance carries the real signal.
+            # ADR-021 P0-F (real drift→ticket, no fabricated number): retirement
+            # is driven by SHAP-importance decay over a multi-criteria cooldown,
+            # NOT by a population-stability computation, so we have NO real PSI to
+            # report. The previous hardcoded psi=0.31 existed only to clear the
+            # anomaly_router's `psi > 0.3` gate and lied about drift severity. We
+            # emit no PSI (psi=None) and instead carry the REAL signal: a
+            # confirmed retirement (`drift_confirmed=True`) plus the measured
+            # `mean_importance` for observability. `drift_route` gates a ticket on
+            # `drift_confirmed` when no numeric PSI is present, so a genuine
+            # retirement fires a HYPOTHESIS ticket again — without the lie.
+            # severity="unknown" is honest: magnitude unquantified, router decides.
             payload = {
                 "domain": domain,
                 "feature": fname,
                 "psi": None,  # honest: no PSI measured for importance-decay retirement
-                "severity": "unknown",
+                "drift_confirmed": True,  # REAL signal: multi-criteria retirement confirmed
+                "severity": "unknown",  # magnitude unquantified; router decides ticket policy
                 "mean_importance": mean_imp,
                 "origin": "online_feature_retirement",
             }

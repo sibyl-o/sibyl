@@ -82,9 +82,9 @@ class CalibrationDriftDetector:
         """Forward a rising-edge drift to the AnomalyToTicketSubscriber.
 
         Best-effort. Subscriber may be None (tests, dashboard-only
-        deployments) — silently skip. Payload uses ``psi`` as the
-        anomaly_router's expected key; we feed ADWIN's running estimation
-        as a proxy magnitude (router only checks ``psi > 0.3``).
+        deployments) — silently skip. Carries ``drift_confirmed=True`` (the
+        real signal the detector measured) so ``drift_route`` enqueues a
+        HYPOTHESIS ticket without a fabricated PSI.
         """
         try:
             from sibyl.learning.anomaly_to_ticket import get_subscriber
@@ -93,15 +93,19 @@ class CalibrationDriftDetector:
         subscriber = get_subscriber()
         if subscriber is None:
             return
-        # ADR-021 Phase 0 (measurement-first cleanup): ADWIN genuinely detected
-        # drift on the calibration-error stream, but its running estimation is a
-        # mean ``|predicted_prob - outcome|``, NOT a population-stability index.
-        # The old ``max(float(estimation), 0.31)`` floor relabeled that mean as a
-        # PSI and forced it above the router's ``psi > 0.3`` gate — fabricating a
-        # severity the detector never measured. Emit an honest sentinel instead
-        # (``psi=None`` + ``severity="unknown"``) so the router / analyst aren't
-        # told a lie, and carry the real measured magnitude under an honest key
-        # for observability. ``drift_route`` drops a non-numeric ``psi``.
+        # ADR-021 P0-F (real drift→ticket, no fabricated number): ADWIN genuinely
+        # detected drift on the calibration-error stream, but its running
+        # estimation is a mean ``|predicted_prob - outcome|``, NOT a
+        # population-stability index. The old ``max(float(estimation), 0.31)``
+        # floor relabeled that mean as a PSI and forced it above the router's
+        # ``psi > 0.3`` gate — fabricating a severity the detector never measured.
+        # We emit no PSI (``psi=None``) and instead carry the REAL signal the
+        # detector DOES have: ``drift_confirmed=True`` (ADWIN's Hoeffding-bounded
+        # rising-edge detection) plus the measured ``adwin_mean_error`` magnitude
+        # for observability. ``drift_route`` gates a ticket on ``drift_confirmed``
+        # when no numeric PSI is present, so genuine drift fires a HYPOTHESIS
+        # ticket again — without the lie. ``severity="unknown"`` is honest: the
+        # magnitude is unquantified; the router applies the ticket policy.
         try:
             adwin_mean_error: float | None = float(self._adwin.estimation)
         except Exception:
@@ -112,7 +116,8 @@ class CalibrationDriftDetector:
             "domain": domain,
             "feature": feature,
             "psi": None,  # honest: ADWIN estimation is not a PSI
-            "severity": "unknown",
+            "drift_confirmed": True,  # REAL signal: ADWIN confirmed a rising-edge change
+            "severity": "unknown",  # magnitude unquantified; router decides ticket policy
             "adwin_mean_error": adwin_mean_error,
             "model": self._model,
             "n_updates": self._n_updates,
