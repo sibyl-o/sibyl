@@ -73,6 +73,22 @@ class SettlementEvent:
     strike_type: str | None = None  # "greater" | "less" | "between" | "custom"
     floor_strike: float | None = None
     cap_strike: float | None = None
+    # ADR-021 P1-1 provenance spine — carried prediction→settlement so the
+    # alpha_event_ledger can join a settlement back to the (model_id,
+    # model_version) that produced it (the root gap: settlements are model-blind
+    # today). Optional + None (trace_id precedent): every existing caller and
+    # historical PG/JSONL row deserializes unchanged. MUST be mirrored in BOTH
+    # ``_serialize_settlement`` AND ``_deserialize_settlement`` (pg_event_bus.py)
+    # and ``replay_events`` below, or the fields silently strip cross-process —
+    # the documented strike_type round-trip trap.
+    prediction_id: str | None = None
+    model_id: str | None = None
+    model_version: int | None = None
+    opened_at: datetime | None = None  # = originating Signal.created_at
+    entry_price_cents: int | None = None
+    edge_cents: int | None = None
+    regime_id: str | None = None
+    cost_cents: int | None = None  # venue CostModel/TCA; NULL = un-costed (gross)
 
 
 @dataclass(frozen=True)
@@ -351,9 +367,22 @@ class SettlementBus:
             with self._lock:
                 items = [
                     {
+                        # ADR-021: ``opened_at`` is a datetime like ``settled_at``
+                        # — render it via isoformat too or ``json.dumps`` below
+                        # raises and the whole retry queue silently fails to
+                        # persist (the strike_type round-trip trap, datetime
+                        # flavor). ``asdict`` would otherwise hand a raw datetime
+                        # to ``json.dumps``.
                         "event": {
-                            **{k: v for k, v in asdict(event).items() if k != "settled_at"},
+                            **{
+                                k: v
+                                for k, v in asdict(event).items()
+                                if k not in ("settled_at", "opened_at")
+                            },
                             "settled_at": event.settled_at.isoformat(),
+                            "opened_at": (
+                                event.opened_at.isoformat() if event.opened_at is not None else None
+                            ),
                         },
                         "subscriber_type": type(sub).__name__,
                         "attempt": attempt,
@@ -431,6 +460,22 @@ class SettlementBus:
                             strike_type=ev.get("strike_type"),
                             floor_strike=ev.get("floor_strike"),
                             cap_strike=ev.get("cap_strike"),
+                            # ADR-021 provenance spine — same trap: asdict() in
+                            # _persist_queue serializes ALL of these, so replay
+                            # MUST read them back or a crash-restart silently
+                            # strips the model→settlement join.
+                            prediction_id=ev.get("prediction_id"),
+                            model_id=ev.get("model_id"),
+                            model_version=ev.get("model_version"),
+                            opened_at=(
+                                datetime.fromisoformat(ev["opened_at"])
+                                if ev.get("opened_at")
+                                else None
+                            ),
+                            entry_price_cents=ev.get("entry_price_cents"),
+                            edge_cents=ev.get("edge_cents"),
+                            regime_id=ev.get("regime_id"),
+                            cost_cents=ev.get("cost_cents"),
                         )
                     )
             # Clear the file after successful read

@@ -624,6 +624,30 @@ def _serialize_settlement(event: SettlementEvent) -> dict:
         payload["floor_strike"] = event.floor_strike
     if event.cap_strike is not None:
         payload["cap_strike"] = event.cap_strike
+    # ADR-021 P1-1 provenance spine — MUST round-trip cross-process or the
+    # alpha_event_ledger settlement join silently loses model identity (the
+    # documented strike_type trap). Dropped when None so legacy/binary events
+    # stay compact. ``opened_at`` is a datetime → isoformat like settled_at.
+    if event.prediction_id is not None:
+        payload["prediction_id"] = event.prediction_id
+    if event.model_id is not None:
+        payload["model_id"] = event.model_id
+    if event.model_version is not None:
+        payload["model_version"] = event.model_version
+    if event.opened_at is not None:
+        payload["opened_at"] = (
+            event.opened_at.isoformat()
+            if isinstance(event.opened_at, datetime)
+            else str(event.opened_at)
+        )
+    if event.entry_price_cents is not None:
+        payload["entry_price_cents"] = event.entry_price_cents
+    if event.edge_cents is not None:
+        payload["edge_cents"] = event.edge_cents
+    if event.regime_id is not None:
+        payload["regime_id"] = event.regime_id
+    if event.cost_cents is not None:
+        payload["cost_cents"] = event.cost_cents
     return payload
 
 
@@ -654,7 +678,30 @@ def _deserialize_settlement(payload: dict) -> SettlementEvent:
         strike_type=payload.get("strike_type"),
         floor_strike=payload.get("floor_strike"),
         cap_strike=payload.get("cap_strike"),
+        # ADR-021 provenance spine — absent in legacy rows → None (matches the
+        # dataclass defaults; no migration needed). ``opened_at`` parsed back
+        # from isoformat.
+        prediction_id=payload.get("prediction_id"),
+        model_id=payload.get("model_id"),
+        model_version=payload.get("model_version"),
+        opened_at=_parse_dt(payload.get("opened_at")),
+        entry_price_cents=payload.get("entry_price_cents"),
+        edge_cents=payload.get("edge_cents"),
+        regime_id=payload.get("regime_id"),
+        cost_cents=payload.get("cost_cents"),
     )
+
+
+def _parse_dt(value: Any) -> datetime | None:
+    """Parse an ISO datetime string back to a datetime, tolerating None/bad data."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(str(value))
+    except (ValueError, TypeError):
+        return None
 
 
 # ── Module-level singleton accessor (W3 of 2026-05-18) ─────────────────────
