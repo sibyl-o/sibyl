@@ -11,6 +11,7 @@
 #   SIBYL_DEPLOY_REQUIRE_CI=1  — fail if HEAD's CI/Test aren't green
 #                                (default: advisory warn only)
 #   SIBYL_DEPLOY_SKIP_MIGRATE=1 — skip the alembic upgrade step
+#   SIBYL_DEPLOY_SKIP_OCAML=1   — skip the OCaml `dune build` step
 #
 # Concurrency: holds a non-blocking flock on /tmp/sibyl-deploy-local.lock
 # so two parallel sessions can't race through "smoke → migrate → restart".
@@ -103,6 +104,25 @@ log "Ensuring skip-worktree on runtime-mutated seeds..."
 # beyond that window still alerts.
 mkdir -p data/deploy
 date +%s >> data/deploy/restart-events.log
+
+# Step 2.7: Rebuild the OCaml engine.
+# OCaml source ships in the same git pulls as Python, but deploy-local.sh only
+# ever synced Python deps (`uv sync`) + migrations — the OCaml binary was NEVER
+# rebuilt here. So a pull that advanced OCaml left the installed binary stale:
+# `sibyl-dx-kernel.service` crash-looped `unknown subcommand serve` because it
+# was running a 2026-05-27 build that predated the `serve` subcommand. Rebuild
+# in-place so the dx-kernel / IPC consumers run code that matches the checkout.
+# Gated on toolchain+project presence so non-OCaml hosts still deploy clean;
+# SIBYL_DEPLOY_SKIP_OCAML=1 is the escape hatch (mirrors SKIP_MIGRATE).
+if [ "${SIBYL_DEPLOY_SKIP_OCAML:-}" = "1" ]; then
+    log "Skipping OCaml rebuild (SIBYL_DEPLOY_SKIP_OCAML=1)."
+elif [ -f ocaml/dune-project ] && command -v opam >/dev/null 2>&1; then
+    log "Rebuilding OCaml engine (dune build)..."
+    (cd ocaml && eval "$(opam env)" && dune build) \
+        || fail "OCaml dune build failed — fix it before restarting (dx-kernel would run a stale binary)"
+else
+    log "OCaml toolchain/project absent — skipping OCaml rebuild."
+fi
 
 # Step 3: Restart active paper trading services
 SERVICES=(sibyl-paper-crypto)
