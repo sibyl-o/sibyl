@@ -211,13 +211,19 @@ def test_full_promotion_path_closes(tmp_path, monkeypatch):
         f"pred_std={ch_entry.pred_std}"
     )
     assert challenger_decision.reason == "auto:strict_gates"
-    assert challenger_decision.model_id == "equities_v8_use_meta_features"
+    # ADR-021 §0: the promotion target is the CHALLENGER's own artifact
+    # ("v8-subset"), NEVER its parent_model_id ("equities_v8_use_meta_features",
+    # the incumbent). _FakeRegistry has no get(), so the artifact-registration
+    # guard fails open and promote() is the backstop.
+    assert challenger_decision.model_id == "v8-subset"
 
-    # registry.promote() was called with the right args
+    # registry.promote() was called with the challenger, not the parent.
     assert len(registry.promoted) == 1, f"Expected exactly 1 promotion, got {registry.promoted}"
-    assert registry.promoted[0] == ("equities_v8_use_meta_features", "shadow_production"), (
+    assert registry.promoted[0] == ("v8-subset", "shadow_production"), (
         f"Unexpected promotion call: {registry.promoted[0]}"
     )
+    # The incumbent parent must never be a promotion target.
+    assert all(mid != "equities_v8_use_meta_features" for mid, _ in registry.promoted)
 
 
 def test_challenger_not_promoted_when_ic_below_threshold(tmp_path, monkeypatch):

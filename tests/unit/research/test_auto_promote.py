@@ -174,14 +174,16 @@ class TestIsAutoPromotable:
 
 class TestAutoPromoteEligible:
     def test_eligible_entry_calls_registry_promote(self, tournament):
-        # Register the challenger so spec lookup yields a parent_model_id.
+        # ADR-021 §0: the promotion target is the TRAINED CHALLENGER artifact
+        # (its own name), NOT spec.parent_model_id (the incumbent). The parent
+        # here ("equities_v7c") must never be promoted.
         from sibyl.research.tournament import ChallengerSpec
 
         tournament.register_challenger(
             ChallengerSpec(name="v7-strict", parent_model_id="equities_v7c")
         )
         leaderboard = [_entry(name="v7-strict")]
-        registry = MagicMock()
+        registry = MagicMock()  # get() returns a truthy mock → artifact "registered"
 
         decisions = tournament.auto_promote_eligible(leaderboard, registry)
 
@@ -189,9 +191,12 @@ class TestAutoPromoteEligible:
         d = decisions[0]
         assert isinstance(d, AutoPromoteDecision)
         assert d.promoted is True
-        assert d.model_id == "equities_v7c"
+        assert d.model_id == "v7-strict"  # the challenger, NOT the parent
         assert d.reason == "auto:strict_gates"
-        registry.promote.assert_called_once_with("equities_v7c", to_status="shadow_production")
+        registry.promote.assert_called_once_with("v7-strict", to_status="shadow_production")
+        # The incumbent parent must never be a promotion target.
+        for call in registry.promote.call_args_list:
+            assert call.args[0] != "equities_v7c"
 
     def test_ineligible_entry_skipped(self, tournament):
         leaderboard = [_entry(deflated_sharpe=0.5)]  # below 0.6 floor
@@ -216,17 +221,17 @@ class TestAutoPromoteEligible:
         assert decisions[0].promoted is False
         assert "PG down" in decisions[0].reason
 
-    def test_missing_parent_model_id_uses_challenger_name(self, tournament):
+    def test_challenger_name_is_the_target(self, tournament):
         from sibyl.research.tournament import ChallengerSpec
 
-        # No parent_model_id on this spec
+        # ADR-021 §0: model_id is ALWAYS the challenger's own name (the trained
+        # artifact), regardless of parent_model_id. Empty parent here.
         tournament.register_challenger(ChallengerSpec(name="v7-orphan", parent_model_id=""))
         leaderboard = [_entry(name="v7-orphan")]
         registry = MagicMock()
 
         decisions = tournament.auto_promote_eligible(leaderboard, registry)
 
-        # Falls back to challenger_name as model_id.
         assert decisions[0].model_id == "v7-orphan"
         registry.promote.assert_called_once_with("v7-orphan", to_status="shadow_production")
 
@@ -246,7 +251,7 @@ class TestAutoPromoteEligible:
         promoted = [d for d in decisions if d.promoted]
         assert len(promoted) == 1
         assert promoted[0].challenger_name == "strong"
-        registry.promote.assert_called_once_with("m_strong", to_status="shadow_production")
+        registry.promote.assert_called_once_with("strong", to_status="shadow_production")
 
     def test_threshold_overrides_pass_through(self, tournament):
         from sibyl.research.tournament import ChallengerSpec
@@ -259,6 +264,90 @@ class TestAutoPromoteEligible:
         decisions = tournament.auto_promote_eligible(leaderboard, registry, dsr_floor=0.5)
 
         assert decisions[0].promoted is True
+
+
+# ── ADR-021 §0: promotion target is the challenger, never the parent ──
+
+
+class TestPromotionTargetIsChallenger:
+    """The mis-key fix: a winning challenger promotes its OWN trained artifact
+    to shadow_production — never re-promotes the incumbent parent (v7)."""
+
+    def test_challenger_wins_promotes_challenger_not_parent(self, tournament):
+        from sibyl.research.tournament import ChallengerSpec
+
+        tournament.register_challenger(
+            ChallengerSpec(name="v7-mom12", parent_model_id="equities_v7")
+        )
+        registry = MagicMock()
+        # Challenger artifact IS registered (non-shadow status).
+        registry.get.return_value = MagicMock(status="experimental")
+
+        decisions = tournament.auto_promote_eligible([_entry(name="v7-mom12")], registry)
+
+        assert decisions[0].promoted is True
+        assert decisions[0].model_id == "v7-mom12"
+        registry.promote.assert_called_once_with("v7-mom12", to_status="shadow_production")
+        # The incumbent parent must NEVER be a promotion target.
+        assert all(c.args[0] != "equities_v7" for c in registry.promote.call_args_list)
+
+    def test_incumbent_wins_no_promotion(self, tournament):
+        """An entry that IS the incumbent (challenger_name == parent_model_id)
+        must not be promoted — that is the exact mis-key symptom."""
+        from sibyl.research.tournament import ChallengerSpec
+
+        tournament.register_challenger(
+            ChallengerSpec(name="equities_v7", parent_model_id="equities_v7")
+        )
+        registry = MagicMock()
+
+        decisions = tournament.auto_promote_eligible([_entry(name="equities_v7")], registry)
+
+        assert decisions[0].promoted is False
+        assert "incumbent" in decisions[0].reason
+        registry.promote.assert_not_called()
+
+    def test_winning_challenger_without_registered_artifact_hard_fails(self, tournament):
+        """A challenger that clears every gate but has NO registered artifact
+        must HARD FAIL — never silently fall through to promote the parent."""
+        from sibyl.research.tournament import ChallengerSpec
+
+        tournament.register_challenger(
+            ChallengerSpec(name="v7-ghost", parent_model_id="equities_v7")
+        )
+        registry = MagicMock()
+        registry.get.return_value = None  # artifact not registered
+
+        decisions = tournament.auto_promote_eligible([_entry(name="v7-ghost")], registry)
+
+        assert decisions[0].promoted is False
+        assert "no_registered_artifact" in decisions[0].reason
+        assert "v7-ghost" in decisions[0].reason
+        # Nothing is promoted — and the parent is NEVER the fallback target.
+        registry.promote.assert_not_called()
+
+    def test_hard_fail_only_when_registry_queryable(self, tournament):
+        """A promote-only (no get()) registry can't be queried, so it fails
+        OPEN: registry.promote() is the backstop. The challenger (not the
+        parent) is still the target."""
+        from sibyl.research.tournament import ChallengerSpec
+
+        tournament.register_challenger(
+            ChallengerSpec(name="v7-noget", parent_model_id="equities_v7")
+        )
+
+        class _PromoteOnly:
+            def __init__(self):
+                self.calls = []
+
+            def promote(self, model_id, to_status):
+                self.calls.append((model_id, to_status))
+
+        registry = _PromoteOnly()
+        decisions = tournament.auto_promote_eligible([_entry(name="v7-noget")], registry)
+
+        assert decisions[0].promoted is True
+        assert registry.calls == [("v7-noget", "shadow_production")]
 
 
 # ── ADR-005 §5 gate wiring (D2) ──────────────────────────────────────
@@ -291,7 +380,7 @@ class TestAdr005GateInAutoPromote:
         decisions = tournament.auto_promote_eligible([_entry(name="plain")], registry)
 
         assert decisions[0].promoted is True
-        registry.promote.assert_called_once_with("m_plain", to_status="shadow_production")
+        registry.promote.assert_called_once_with("plain", to_status="shadow_production")
 
     def test_dl_challenger_held_when_gate_fails(self, tournament, monkeypatch):
         from sibyl.research.tournament import ChallengerSpec
@@ -320,7 +409,7 @@ class TestAdr005GateInAutoPromote:
         decisions = tournament.auto_promote_eligible([_entry(name="dlok")], registry)
 
         assert decisions[0].promoted is True
-        registry.promote.assert_called_once_with("m_dlok", to_status="shadow_production")
+        registry.promote.assert_called_once_with("dlok", to_status="shadow_production")
 
     def test_bypass_env_skips_gate_for_dl_challenger(self, tournament, monkeypatch):
         from sibyl.research.tournament import ChallengerSpec
@@ -374,7 +463,7 @@ class TestAdr005GateInAutoPromote:
         held = [d for d in decisions if not d.promoted]
         assert [d.challenger_name for d in promoted] == ["p2"]
         assert [d.challenger_name for d in held] == ["dl2"]
-        registry.promote.assert_called_once_with("m_p2", to_status="shadow_production")
+        registry.promote.assert_called_once_with("p2", to_status="shadow_production")
 
 
 # ── idempotency + test-mode telemetry suppression (audit 2026-06-09 F#31) ──
@@ -439,7 +528,9 @@ class TestTestModeTelemetrySuppression:
         monkeypatch.setattr("sibyl.learning.lessons.LessonsStore", lessons)
         monkeypatch.setattr("sibyl.chat_ops.actions.ChatActions", actions)
         registry = MagicMock()
-        registry.get.return_value = None
+        # Registered (non-shadow) so the artifact-registration guard passes and
+        # the idempotency guard does not skip — promotion proceeds.
+        registry.get.return_value = MagicMock(status="experimental")
 
         decisions = tournament.auto_promote_eligible([_entry()], registry)
 
@@ -454,7 +545,8 @@ class TestTestModeTelemetrySuppression:
         monkeypatch.setattr("sibyl.learning.lessons.LessonsStore", lessons)
         monkeypatch.setattr("sibyl.chat_ops.actions.ChatActions", actions)
         registry = MagicMock()
-        registry.get.return_value = None
+        # Registered (non-shadow) so promotion proceeds and telemetry fires.
+        registry.get.return_value = MagicMock(status="experimental")
 
         decisions = tournament.auto_promote_eligible([_entry()], registry)
 
