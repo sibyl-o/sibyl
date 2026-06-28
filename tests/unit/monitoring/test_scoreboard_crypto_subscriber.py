@@ -1,0 +1,319 @@
+"""End-to-end tests for the ADR-021 PR-3a ScoreboardSubscriber crypto branch.
+
+Mirrors ``test_scoreboard.py`` (NFL) but for the scalar-bracket / event-level RPS
+path: record bracket predictions for two crypto events (3 ordered brackets each),
+settle every bracket, drive the subscriber, and assert it persists an
+``rps``-kind ``model_performance_series`` row + the ``data/crypto/rolling_ic.jsonl``
+sidecar — with ``n_observations`` = EVENTS (not bracket rows), ``metric_kind='rps'``,
+``rank_ic=None``, and a real RPS in [0, 1].
+
+DB-free via a ``ScalarLedgerFakeDb`` modelling the alpha_event_ledger
+INSERT/UPDATE, the scalar SELECT, and the rps series INSERT in memory.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from sibyl.learning.alpha_event_ledger import AlphaEventLedger, mint_signal_provenance
+from sibyl.learning.settlement_bus import SettlementEvent
+from sibyl.markets.base import Side
+from sibyl.monitoring.scoreboard import ScoreboardConfig, ScoreboardSubscriber
+from sibyl.trading.signal import Signal
+
+_MODEL_ID = "crypto_v16b"
+_VERSION = 1
+
+
+class ScalarLedgerFakeDb:
+    """In-memory alpha_event_ledger + model_performance_series + scalar SELECT."""
+
+    _SETTLE_COLS = (
+        "outcome",
+        "settled_price_cents",
+        "gross_pnl_cents",
+        "cost_cents",
+        "realized_pnl_cents",
+        "settled_at",
+        "settle_reason",
+        "time_to_resolution_hours",
+    )
+
+    def __init__(self) -> None:
+        self.ledger: dict[str, dict[str, Any]] = {}  # prediction_id → row
+        self.series: list[dict[str, Any]] = []
+
+    def execute(self, query: str, params: tuple[Any, ...] | None = None) -> None:
+        params = params or ()
+        q = query.lstrip()
+        if q.startswith("INSERT INTO alpha_event_ledger"):
+            cols = [
+                c.strip()
+                for c in re.search(r"\((.*?)\)\s*VALUES", query, re.DOTALL).group(1).split(",")
+            ]
+            row = dict(zip(cols, params, strict=True))
+            row.setdefault("settled_at", None)
+            key = (row["model_id"], row["model_version"], row["contract_id"], row["predicted_at"])
+            if "ON CONFLICT" in query and any(
+                (r["model_id"], r["model_version"], r["contract_id"], r["predicted_at"]) == key
+                for r in self.ledger.values()
+            ):
+                return
+            self.ledger[row["prediction_id"]] = row
+            return
+        if q.startswith("INSERT INTO model_performance_series"):
+            cols = [
+                c.strip()
+                for c in re.search(r"\((.*?)\)\s*VALUES", query, re.DOTALL).group(1).split(",")
+            ]
+            self.series.append(dict(zip(cols, params, strict=True)))
+            return
+        raise AssertionError(f"unexpected execute: {query}")
+
+    def execute_returning(
+        self, query: str, params: tuple[Any, ...] | None = None
+    ) -> tuple[Any, ...] | None:
+        params = params or ()
+        q = query.strip()
+        if q.startswith("UPDATE alpha_event_ledger") and "WHERE prediction_id=%s" in q:
+            settle = dict(zip(self._SETTLE_COLS, params[:8], strict=True))
+            pid = params[8]
+            row = self.ledger.get(pid)
+            if row is not None and row.get("settled_at") is None:
+                row.update(settle)
+                return (pid,)
+            return None
+        raise AssertionError(f"unexpected execute_returning: {q}")
+
+    def fetch_all_dicts(
+        self, query: str, params: tuple[Any, ...] | None = None
+    ) -> list[dict[str, Any]]:
+        params = params or ()
+        assert "FROM alpha_event_ledger" in query
+        # Scalar select: (model_id, model_version, domain, model_id, model_version,
+        # domain, window). We ignore the window bound; the completeness gate +
+        # event grouping carry correctness on a small fixture.
+        assert "floor_strike" in query and "scalar_bracket_event_id" in query
+        model_id, model_version, domain = params[0], params[1], params[2]
+        # Mirror the inner subquery: events with >=1 settled bracket are in scope;
+        # the outer pulls ALL brackets of those events (settled AND open) so the
+        # completeness gate can see an unfinished partition.
+        resolving_events = {
+            row.get("event_ticker")
+            for row in self.ledger.values()
+            if row.get("settled_at") is not None
+            and row["model_id"] == model_id
+            and row["model_version"] == model_version
+            and row.get("domain") == domain
+        }
+        out: list[dict[str, Any]] = []
+        for row in self.ledger.values():
+            if bool(row.get("is_backtest")):
+                continue
+            if row["model_id"] != model_id or row["model_version"] != model_version:
+                continue
+            if row.get("domain") != domain:
+                continue
+            if row.get("event_ticker") not in resolving_events:
+                continue
+            out.append(
+                {
+                    "predicted_prob": row.get("predicted_prob"),
+                    "outcome": row.get("outcome"),
+                    "contract_id": row.get("contract_id"),
+                    "floor_strike": row.get("floor_strike"),
+                    "cap_strike": row.get("cap_strike"),
+                    "strike_type": row.get("strike_type"),
+                    "predicted_at": row.get("predicted_at"),
+                    "settled_at": row.get("settled_at"),
+                    "horizon_bucket": row.get("horizon_bucket"),
+                    # The SELECT aliases event_ticker AS scalar_bracket_event_id.
+                    "scalar_bracket_event_id": row.get("event_ticker"),
+                }
+            )
+        # settled_at NULLS LAST (open rows sort after settled ones).
+        out.sort(key=lambda r: (r["settled_at"] is None, r["settled_at"] or datetime.min))
+        return out
+
+
+# 3 ordered brackets per event: less[,100] / between[100,110] / greater[110,].
+# probs [.2,.5,.3], realized = between → per-event RPS = 0.065.
+def _event_brackets(
+    eid_ticker: str,
+) -> list[tuple[str, float, str, float | None, float | None, bool]]:
+    return [
+        (f"{eid_ticker}-B100", 0.2, "less", None, 100.0, False),
+        (f"{eid_ticker}-B110", 0.5, "between", 100.0, 110.0, True),
+        (f"{eid_ticker}-T110", 0.3, "greater", 110.0, None, False),
+    ]
+
+
+def _signal(cid: str, prob: float) -> Signal:
+    sig = Signal(
+        contract_id=cid,
+        side=Side.YES,
+        quantity=10,
+        price_cents=round(prob * 100),
+        edge_cents=0,
+        model_prob=prob,
+        confidence=0.8,
+        strategy="directional",
+        domain="crypto",
+        metadata={},
+    )
+    mint_signal_provenance(sig, model_id=_MODEL_ID, model_version=_VERSION, regime_id="1")
+    return sig
+
+
+def _settlement(sig: Signal, *, outcome: bool, st: str, floor, cap) -> SettlementEvent:
+    m = sig.metadata
+    return SettlementEvent(
+        contract_id=sig.contract_id,
+        predicted_prob=sig.model_prob,
+        outcome=outcome,
+        realized_pnl_cents=0,
+        side=sig.side.value,
+        domain="crypto",
+        settled_at=datetime.now(UTC),
+        strike_type=st,
+        floor_strike=floor,
+        cap_strike=cap,
+        prediction_id=m.get("prediction_id"),
+        model_id=m.get("model_id"),
+        model_version=m.get("model_version"),
+        opened_at=sig.created_at,
+        regime_id=m.get("regime_id"),
+        cost_cents=None,
+    )
+
+
+def _run(db: ScalarLedgerFakeDb, cfg: ScoreboardConfig, event_tickers: list[str]):
+    """Production-shaped flow: the scanner RECORDS the full bracket ladder of every
+    event at decision time, THEN (hours later) the brackets SETTLE one-by-one on
+    the bus. Recording the whole ladder up front is what lets the completeness gate
+    tell a partially-settled partition from a finished one."""
+    from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+
+    ledger = AlphaEventLedger(db=db)
+    scoreboard = ScoreboardSubscriber(db=db, config=cfg)
+    settlements: list[SettlementEvent] = []
+    # Phase 1 — record every bracket of every event (scan time).
+    for ticker in event_tickers:
+        for cid, prob, st, floor, cap, outcome in _event_brackets(ticker):
+            sig = _signal(cid, prob)
+            ledger.record_prediction(
+                sig,
+                market_price_cents=sig.price_cents,
+                event_ticker=scalar_bracket_event_id(cid),
+                horizon_bucket="1-4h",
+                strike_type=st,
+                floor_strike=floor,
+                cap_strike=cap,
+            )
+            settlements.append(_settlement(sig, outcome=outcome, st=st, floor=floor, cap=cap))
+    # Phase 2 — brackets settle (resolution time).
+    for ev in settlements:
+        ledger.on_settlement(ev)  # back-fills the open row
+        scoreboard.on_settlement(ev)  # scalar branch
+    return ledger, scoreboard
+
+
+def test_crypto_two_events_writes_rps_series_and_sidecar(tmp_path):
+    db = ScalarLedgerFakeDb()
+    cfg = ScoreboardConfig(bootstrap_n=200, data_root=tmp_path)
+    _ledger, scoreboard = _run(db, cfg, ["KXBTC-26JUN0508", "KXBTC-26JUN0512"])
+
+    # A real RPS series row landed with metric_kind='rps'.
+    assert db.series, "no series row written"
+    rps_rows = [r for r in db.series if r.get("metric_kind") == "rps"]
+    assert rps_rows
+    last = rps_rows[-1]
+    assert last["metric_kind"] == "rps"
+    assert int(last["n_events"]) == 2  # two complete partitions
+    assert int(last["n_observations"]) == 2  # events, NOT bracket rows
+    assert last["rank_ic"] is None  # degenerate for a partition
+    rps_val = float(last["rps"])
+    assert 0.0 <= rps_val <= 1.0
+    assert rps_val == pytest.approx(0.065)
+
+    # The crypto sidecar exists at the portal-globbed path + is RPS-shaped.
+    sidecar = tmp_path / "crypto" / "rolling_ic.jsonl"
+    assert sidecar.is_file()
+    lines = [json.loads(line) for line in sidecar.read_text().splitlines() if line.strip()]
+    sc = lines[-1]
+    assert sc["metric_kind"] == "rps"
+    assert sc["rps"] == pytest.approx(0.065)
+    assert sc["rank_ic"] is None
+    assert sc["n_observations"] == 2  # events
+    assert sc["ci_metric"] == "rps"
+
+
+def test_crypto_batch_by_event_dedup_skips_redundant_recompute(tmp_path):
+    # A completed event re-delivered (replay / late co-settling bracket) must NOT
+    # trigger a second scoring recompute for that event.
+    db = ScalarLedgerFakeDb()
+    cfg = ScoreboardConfig(bootstrap_n=50, data_root=tmp_path)
+    _ledger, scoreboard = _run(db, cfg, ["KXBTC-26JUN0508"])
+    assert scoreboard.last_scalar_result is not None
+    n_series = len(db.series)
+    computed = scoreboard.computed
+
+    # Re-deliver the (already-scored) event's last settlement: subscriber-level
+    # _seen dedup or the per-event scored-set must make this a no-op.
+    from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+
+    sig = _signal("KXBTC-26JUN0508-T110", 0.3)
+    ev = _settlement(sig, outcome=False, st="greater", floor=110.0, cap=None)
+    object.__setattr__(ev, "settled_at", datetime.now(UTC) + timedelta(seconds=5))
+    scoreboard.on_settlement(ev)
+    assert len(db.series) == n_series
+    assert scoreboard.computed == computed
+    # The event id is recorded as scored.
+    assert scalar_bracket_event_id("KXBTC-26JUN0508-T110") in scoreboard._scored_events
+
+
+def test_crypto_incomplete_event_writes_nothing(tmp_path):
+    # All 3 brackets are RECORDED but only the first two SETTLE — the third stays
+    # open (outcome NULL). The partition is unfinished, so the completeness gate
+    # drops it: no series point, event not marked scored. (A partition must never
+    # score prematurely off a settled subset.)
+    from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+
+    db = ScalarLedgerFakeDb()
+    cfg = ScoreboardConfig(bootstrap_n=50, data_root=tmp_path)
+    ledger = AlphaEventLedger(db=db)
+    scoreboard = ScoreboardSubscriber(db=db, config=cfg)
+    brackets = _event_brackets("KXBTC-26JUN0508")
+    sigs = []
+    for cid, prob, st, floor, cap, _outcome in brackets:
+        sig = _signal(cid, prob)
+        ledger.record_prediction(
+            sig,
+            market_price_cents=sig.price_cents,
+            event_ticker=scalar_bracket_event_id(cid),
+            strike_type=st,
+            floor_strike=floor,
+            cap_strike=cap,
+        )
+        sigs.append(sig)
+    # Settle only the first TWO brackets; the greater tail stays open.
+    for sig, (cid, prob, st, floor, cap, outcome) in list(zip(sigs, brackets, strict=True))[:2]:
+        ev = _settlement(sig, outcome=outcome, st=st, floor=floor, cap=cap)
+        ledger.on_settlement(ev)
+        scoreboard.on_settlement(ev)
+    assert scoreboard.computed == 0
+    assert db.series == []
+    assert not (tmp_path / "crypto" / "rolling_ic.jsonl").is_file()
+
+
+def test_crypto_not_in_binary_domains_no_double_write(tmp_path):
+    # Crypto is routed via scalar_bracket_domains, NOT the binary `domains` tuple;
+    # a binary compute must never run for crypto (no rank_ic/brier headline row).
+    cfg = ScoreboardConfig()
+    assert "crypto" not in cfg.domains
+    assert "crypto" in cfg.scalar_bracket_domains
