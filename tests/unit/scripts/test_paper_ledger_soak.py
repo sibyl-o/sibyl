@@ -779,3 +779,44 @@ def test_corrupt_checkpoint_still_fails_require_all(
     # Default soak tolerates it (rc 0) but the cutover gate must still fail (rc 1).
     assert soak.main(["--json", "--no-webhook"]) == 0
     assert soak.main(["--json", "--no-webhook", "--require-all"]) == 1
+
+
+def test_corrupt_checkpoint_with_realized_cents_typo_not_foreign(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Adversarial: a corrupt checkpoint carrying the naming-adjacent
+    `realized_cents` typo — even one that also happens to satisfy the foreign
+    structural core ({holdings, nav_history, realized_cents}) — must NOT be
+    clean-skipped as foreign while it shares ANY PnLTracker key. It has to fall
+    through to the strict loader and still FAIL the --require-all gate, so the
+    exact corruption the soak exists to catch is never silently swallowed."""
+    import json as _json
+
+    data = tmp_path / "data"
+    data.mkdir(parents=True)
+    # initial_equity_cents (a real PnLTracker key) + the typo realized_cents +
+    # the full foreign core — but MISSING cash_cents/day_start_equity_cents/etc.
+    corrupt = {
+        "initial_equity_cents": 100_000,
+        "holdings": {},
+        "nav_history": [],
+        "realized_cents": 500,
+    }
+    # Predicate-level: the tracker-key overlap wins over the foreign core.
+    assert soak._is_foreign_ledger_schema(corrupt) is False
+    # And the strong-signature guard: realized_cents ALONE is never foreign.
+    assert soak._is_foreign_ledger_schema({"realized_cents": 500}) is False
+
+    (data / "paper_crypto_state.json").write_text(_json.dumps(corrupt))
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(data))
+    monkeypatch.setenv("SIBYL_COPY_STATE_PATH", str(tmp_path / "no_copy.json"))
+    monkeypatch.setenv("SIBYL_LIVE_BOOKS", str(tmp_path / "no_live.json") + ":crypto")
+
+    results = soak.run_soak(
+        data, tolerance_cents=5, db=_FakeDB(), include_copy_book=False, include_live_books=False
+    )
+    crypto = next(r for r in results if r["domain"] == "crypto")
+    assert crypto.get("foreign_schema") is None  # corruption NOT hidden as foreign
+    assert "skipped" in crypto and "missing keys" in crypto["skipped"]
+    assert soak.main(["--json", "--no-webhook"]) == 0
+    assert soak.main(["--json", "--no-webhook", "--require-all"]) == 1

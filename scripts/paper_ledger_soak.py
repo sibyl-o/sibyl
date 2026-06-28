@@ -183,6 +183,30 @@ def _broker_leg(
     }
 
 
+# The 7 keys PnLTracker.from_checkpoint() requires (pnl_tracker.py::_required).
+# A file carrying ANY of these has a (partial) PnLTracker shape and must NOT be
+# clean-skipped as foreign — it has to reach the strict loader and fail loudly.
+_PNL_TRACKER_KEYS = frozenset(
+    {
+        "initial_equity_cents",
+        "winning_trades",
+        "cash_cents",
+        "day_start_equity_cents",
+        "realized_pnl_cents",
+        "trade_count",
+        "unrealized_pnl_cents",
+    }
+)
+
+# The unambiguous structural core of the equities-value cohort's dollar ledger
+# (equities_value.py::_save_ledger writes {cash, holdings, nav_history,
+# realized_cents, max_holding_days, model_dir}). All three required together —
+# none is naming-adjacent to a PnLTracker key, so the conjunction is a strong
+# foreign signature (`cash` is intentionally excluded: too generic). `realized_cents`
+# alone is naming-adjacent to `realized_pnl_cents`, so it is NEVER sufficient.
+_FOREIGN_LEDGER_CORE = frozenset({"holdings", "nav_history", "realized_cents"})
+
+
 def _is_foreign_ledger_schema(raw: Any) -> bool:
     """True for a non-PnLTracker, non-residual-snapshot ledger the soak must
     SKIP rather than fail to load.
@@ -200,13 +224,24 @@ def _is_foreign_ledger_schema(raw: Any) -> bool:
     failure in the service log (the reported symptom) and is a hard FAILURE under
     the ``--require-all`` cutover gate.
 
-    Identified by its private-ledger marker keys. A genuinely-corrupt PnLTracker
-    checkpoint carries NONE of these, so it still falls through to
-    ``from_checkpoint`` and registers as a real skip/failure (detection preserved).
+    Tight on purpose (two conditions, both required):
+
+    1. **No PnLTracker-key overlap.** A file sharing ANY of ``_PNL_TRACKER_KEYS``
+       has a partial checkpoint shape — including the dangerous typo case where a
+       key-name bug wrote ``realized_cents`` *alongside* (or instead of) the real
+       keys — and must fall through to the strict loader so the corruption the
+       soak exists to catch is NOT silently clean-skipped.
+    2. **Strong foreign signature.** Require the whole ``_FOREIGN_LEDGER_CORE``
+       set, not an OR-of-one — ``realized_cents`` alone is naming-adjacent to
+       ``realized_pnl_cents`` and must never be sufficient on its own.
     """
-    return isinstance(raw, dict) and (
-        "realized_cents" in raw or "holdings" in raw or "nav_history" in raw
-    )
+    if not isinstance(raw, dict):
+        return False
+    keys = raw.keys()
+    if _PNL_TRACKER_KEYS & keys:
+        # Any tracker-key overlap → NOT foreign; let it fail strictly.
+        return False
+    return _FOREIGN_LEDGER_CORE <= keys
 
 
 def _soak_one_book(
