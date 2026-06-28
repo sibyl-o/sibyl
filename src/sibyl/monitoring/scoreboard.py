@@ -60,11 +60,14 @@ from sibyl.monitoring.scoreboard_metrics import (
     DEFAULT_BOOTSTRAP_SEED,
     DEFAULT_CONFIDENCE,
     bootstrap_brier_ci,
+    bootstrap_mean_ci,
     bootstrap_rank_ic_ci,
     brier_score,
     expected_calibration_error,
     log_loss,
     rank_ic,
+    ranked_probability_score,
+    top1_hit,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -96,8 +99,21 @@ class ScoreboardConfig:
     # Rolling window over which the series point is computed. 365d = a full NFL
     # season + offseason, and matches the portal /api/portal/rolling-ic default.
     window_days: int = 365
-    # Domains the scoreboard is live for. PR-2 = NFL only; PR-3 fans out.
+    # Binary domains the scoreboard is live for (Brier / rank-IC scoring). PR-2 =
+    # NFL only; PR-3 fans the OTHER binary domains out here. Scalar-bracket
+    # (crypto/weather) domains are routed SEPARATELY (``scalar_bracket_domains``)
+    # because their authoritative score is event-level RPS, not per-row Brier —
+    # keep them OUT of this tuple.
     domains: tuple[str, ...] = ("nfl",)
+    # Scalar-bracket (mutually-exclusive ORDERED partition) domains scored with
+    # event-level RPS (ADR-021 PR-3a). Crypto first; weather follows once its
+    # ladder geometry is stamped onto the ledger.
+    scalar_bracket_domains: tuple[str, ...] = ("crypto",)
+    # Rolling window for a scalar-bracket recompute, bounded by EVENT COUNT (not
+    # days): crypto event density (hourly/daily partitions) is far higher than a
+    # weekly NFL cadence, so a day-window would either be a huge row scan or a
+    # noisy one-point series. The N most-recently-settled events are scored.
+    scalar_window_events: int = 500
     # Bootstrap CI controls (config-driven per the promote spec; seed documented
     # so the CI is reproducible).
     bootstrap_n: int = DEFAULT_BOOTSTRAP_N
@@ -425,6 +441,312 @@ def sidecar_record(result: ScoreboardResult) -> dict[str, Any]:
     }
 
 
+# ── Scalar-bracket (crypto/weather) event-level compute (ADR-021 PR-3) ──────
+
+
+@dataclass(frozen=True)
+class ScalarBracketResult:
+    """Event-level quality for one ``(model_id, model_version, domain)`` over a
+    scalar-bracket (crypto/weather) cohort. ``metric_kind='rps'``; the headline is
+    the mean per-event RPS (LOWER is better). Per-bracket Brier/ECE are carried as
+    a calibration DIAGNOSTIC only (panel: never the headline for a partition)."""
+
+    model_id: str
+    model_version: int
+    domain: str
+    horizon_bucket: str
+    window_days: int
+    computed_at: datetime
+    metric_kind: str  # 'rps'
+    n_events: int  # complete partitions scored (the RPS denominator — honest N)
+    n_brackets: int  # bracket rows across the scored events (diagnostic denom)
+    rps: float | None  # mean per-event RPS, lower=better
+    rps_ci_low: float | None
+    rps_ci_high: float | None
+    top1_hit_rate: float | None  # mean per-event argmax accuracy
+    top1_baseline: float | None  # mean 1/M — the no-skill floor (read top1 vs this)
+    brier: float | None  # per-bracket Brier — DIAGNOSTIC, not headline
+    ece: float | None
+    health: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "model_id": self.model_id,
+            "model_version": self.model_version,
+            "domain": self.domain,
+            "horizon_bucket": self.horizon_bucket,
+            "window_days": self.window_days,
+            "computed_at": self.computed_at.isoformat(),
+            "metric_kind": self.metric_kind,
+            "n_events": self.n_events,
+            "n_brackets": self.n_brackets,
+            "rps": self.rps,
+            "rps_ci_low": self.rps_ci_low,
+            "rps_ci_high": self.rps_ci_high,
+            "top1_hit_rate": self.top1_hit_rate,
+            "top1_baseline": self.top1_baseline,
+            "brier": self.brier,
+            "ece": self.ece,
+            "health": dict(self.health),
+        }
+
+
+def _bracket_sort_key(row: dict[str, Any]) -> float:
+    """Ascending price-axis sort key for a bracket row.
+
+    A scalar partition is ``less`` (bottom tail, floor NULL) < ``between
+    [floor,cap]`` (ordered by floor) < ``greater`` (top tail, floor = the highest
+    strike). Sorting by ``floor_strike`` with NULL→−inf places the ``less`` tail
+    first; ``greater``'s real floor is ≥ every ``between`` floor so it lands last.
+    """
+    floor = row.get("floor_strike")
+    if floor is None:
+        return float("-inf")
+    try:
+        return float(floor)
+    except (TypeError, ValueError):
+        return float("-inf")
+
+
+def _scalar_event_id(row: dict[str, Any]) -> str | None:
+    """The partition key for a bracket row: explicit column if stamped, else
+    derived from the contract id via the shared classifier."""
+    eid = row.get("scalar_bracket_event_id")
+    if eid:
+        return str(eid)
+    cid = row.get("contract_id")
+    if not cid:
+        return None
+    try:
+        from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+
+        return scalar_bracket_event_id(str(cid))
+    except Exception:  # pragma: no cover - classifier import/parse guard
+        return None
+
+
+def compute_scalar_bracket_scoreboard(
+    rows: Sequence[dict[str, Any]],
+    *,
+    model_id: str,
+    model_version: int,
+    domain: str,
+    config: ScoreboardConfig,
+    computed_at: datetime | None = None,
+) -> ScalarBracketResult:
+    """Event-level RPS scoreboard for a scalar-bracket cohort (pure, DB-free).
+
+    Each input row is a settled BRACKET prediction carrying: ``contract_id``,
+    ``predicted_prob``, ``outcome`` (did THIS bracket settle YES), ``floor_strike``
+    /``cap_strike`` (price axis + ordering), ``predicted_at`` (decision-time
+    dedup), and optionally ``scalar_bracket_event_id``.
+
+    Pipeline (every step is a panel "would-make-it-wrong" guardrail):
+      1. **Group** rows by scalar-bracket event id.
+      2. **Dedup to the decision-time snapshot**: ``record_prediction`` fires every
+         scan, so keep ONE row per bracket — the EARLIEST ``predicted_at`` (the
+         decision the position was opened on), not the latest scan.
+      3. **Completeness gate**: drop the event unless every bracket is settled
+         (``outcome`` non-NULL), M ≥ 2, and EXACTLY ONE bracket settled YES (a
+         valid mutually-exclusive partition). Incomplete/void partitions are
+         counted (``n_incomplete_events``), never scored.
+      4. **Order** brackets ascending by price (`_bracket_sort_key`), normalize the
+         probability vector, and compute per-event **RPS** + **top-1 hit** + the
+         ``1/M`` baseline.
+      5. **Aggregate** across events: mean RPS (the headline, lower=better) with a
+         bootstrap CI resampled OVER EVENTS (not bracket rows — they are not
+         independent), mean top-1 hit vs mean baseline, and a per-bracket
+         Brier/ECE DIAGNOSTIC over all scored brackets.
+
+    KNOWN LIMITATION — measured, not silent (panel review 2026-06-28): step (3)
+    drops any event with a NULL-``outcome`` bracket. A bracket that never receives
+    a settlement (voided / cancelled / expired-without-resolve) keeps its event
+    perpetually incomplete, so that event is EXCLUDED from the RPS FOREVER — a
+    non-random exclusion (never-resolving partitions may differ systematically
+    from clean ones). It is not hidden: ``health['n_incomplete_events']`` counts
+    every dropped partition so a rising exclusion rate is measurable (the
+    subscriber logs it and the sidecar surfaces it). Expiry-based void handling
+    (settling an unresolved leg lost at expiry so the partition can complete) is a
+    tracked follow-up, deliberately NOT built here.
+    """
+    computed_at = computed_at or datetime.now(UTC)
+
+    events: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        eid = _scalar_event_id(r)
+        if eid is None:
+            continue
+        events.setdefault(eid, []).append(r)
+
+    per_event_rps: list[float] = []
+    per_event_hit: list[float] = []
+    per_event_baseline: list[float] = []
+    diag_prob: list[float] = []  # per-bracket P, for the Brier/ECE diagnostic
+    diag_out: list[float] = []
+    scored_eids: list[str] = []  # event ids that scored complete (subscriber dedup)
+    n_incomplete = 0
+    n_brackets_scored = 0
+
+    for _eid, erows in events.items():
+        # (2) dedup to decision-time: one row per bracket (contract_id), earliest
+        # predicted_at. A None predicted_at sorts last so a stamped row wins.
+        by_bracket: dict[str, dict[str, Any]] = {}
+        for r in erows:
+            cid = str(r.get("contract_id") or "")
+            if not cid:
+                continue
+            cur = by_bracket.get(cid)
+            if cur is None or _earlier(r.get("predicted_at"), cur.get("predicted_at")):
+                by_bracket[cid] = r
+        brows = list(by_bracket.values())
+
+        # (3) completeness gate.
+        outcomes = [_to_bool(b.get("outcome")) for b in brows]
+        n_yes = sum(1 for o in outcomes if o)
+        if len(brows) < 2 or any(o is None for o in outcomes) or n_yes != 1:
+            n_incomplete += 1
+            continue
+        if any(b.get("predicted_prob") is None for b in brows):
+            n_incomplete += 1
+            continue
+
+        # (4) order by price, score.
+        brows.sort(key=_bracket_sort_key)
+        probs = np.asarray([float(b["predicted_prob"]) for b in brows], dtype=float)
+        realized_idx = next(i for i, b in enumerate(brows) if _to_bool(b.get("outcome")))
+        rps = ranked_probability_score(probs, realized_idx)
+        hit = top1_hit(probs, realized_idx)
+        if rps is None or hit is None:
+            n_incomplete += 1
+            continue
+        per_event_rps.append(rps)
+        per_event_hit.append(hit)
+        per_event_baseline.append(1.0 / len(brows))
+        scored_eids.append(_eid)
+        n_brackets_scored += len(brows)
+        for i, b in enumerate(brows):
+            diag_prob.append(float(b["predicted_prob"]))
+            diag_out.append(1.0 if i == realized_idx else 0.0)
+
+    n_events = len(per_event_rps)
+    rps_mean = float(np.mean(per_event_rps)) if per_event_rps else None
+    rps_lo, rps_hi = (
+        bootstrap_mean_ci(
+            np.asarray(per_event_rps, dtype=float),
+            bootstrap_n=config.bootstrap_n,
+            seed=config.bootstrap_seed,
+            confidence=config.confidence,
+        )
+        if n_events >= 2
+        else (None, None)
+    )
+    top1 = float(np.mean(per_event_hit)) if per_event_hit else None
+    baseline = float(np.mean(per_event_baseline)) if per_event_baseline else None
+    brier_diag: float | None = None
+    ece_diag: float | None = None
+    if diag_prob:
+        dp = np.asarray(diag_prob, dtype=float)
+        do = np.asarray(diag_out, dtype=float)
+        brier_diag = brier_score(do, dp)
+        ece_diag = float(expected_calibration_error(do, dp, n_bins=config.n_bins))
+
+    health = {
+        "n_events": n_events,
+        "n_incomplete_events": n_incomplete,
+        "n_brackets_scored": n_brackets_scored,
+        "window_days": config.window_days,
+        # Honesty: per-bracket Brier is a DIAGNOSTIC here, never the headline; the
+        # headline is RPS over n_events. Surfaced so a reader can't mistake the
+        # deceptively-low partition Brier for skill.
+        "brier_is_diagnostic_only": True,
+        # The events that scored complete this run — the subscriber uses this to
+        # dedup the per-event recompute trigger (every bracket of an event settles
+        # ~together; without this the panel re-scores the same completed event
+        # once per co-settling bracket). Order = grouping/iteration order.
+        "scored_event_ids": tuple(scored_eids),
+    }
+    return ScalarBracketResult(
+        model_id=model_id,
+        model_version=model_version,
+        domain=domain,
+        horizon_bucket=config.horizon_bucket,
+        window_days=config.window_days,
+        computed_at=computed_at,
+        metric_kind="rps",
+        n_events=n_events,
+        n_brackets=n_brackets_scored,
+        rps=rps_mean,
+        rps_ci_low=rps_lo,
+        rps_ci_high=rps_hi,
+        top1_hit_rate=top1,
+        top1_baseline=baseline,
+        brier=brier_diag,
+        ece=ece_diag,
+        health=health,
+    )
+
+
+def _earlier(a: Any, b: Any) -> bool:
+    """True if timestamp ``a`` is strictly earlier than ``b`` (None sorts last, so
+    a real ``a`` beats a None ``b``; two Nones → keep the incumbent)."""
+    if a is None:
+        return False
+    if b is None:
+        return True
+    try:
+        return bool(a < b)
+    except TypeError:
+        return False
+
+
+def scalar_bracket_sidecar_record(result: ScalarBracketResult) -> dict[str, Any]:
+    """Portal-parseable JSONL line for a scalar-bracket (RPS) domain.
+
+    Unlike the binary sidecar, the headline is **RPS (lower is better)**, NOT
+    rank_ic. The portal must render this on its own axis — a Brier/IC-shaped plot
+    of an RPS series would mislead (panel guardrail). ``metric_kind='rps'`` tells
+    the reader which axis to use. ``rps`` is the plotted value; ``ci_low/ci_high``
+    band it and are labelled ``ci_metric='rps'``. The legacy ``rank_ic`` key is
+    deliberately ``None`` for crypto so a portal that still keys on it shows
+    "no IC" (honest) rather than a fabricated number.
+
+    KNOWN LIMITATION — measured, not silent (panel review 2026-06-28): the RPS
+    headline reflects ONLY cleanly-settled partitions. A bracket that never
+    receives a settlement (a voided / cancelled / expired-without-resolve leg)
+    keeps ``outcome`` NULL forever, so the completeness gate drops its event
+    PERPETUALLY — a NON-RANDOM exclusion (the never-resolving events may differ
+    systematically from the clean ones). That exclusion is not hidden: it is
+    surfaced here as ``n_incomplete_events`` (the count of dropped partitions in
+    the scored window) so a rising void-exclusion rate is visible on the portal.
+    Expiry-based void handling (marking an unresolved leg lost at expiry so the
+    partition can complete) is a tracked follow-up, deliberately NOT built here.
+    """
+    return {
+        "computed_at": result.computed_at.isoformat(),
+        "metric_kind": "rps",
+        "rps": result.rps,
+        "ci_low": result.rps_ci_low,
+        "ci_high": result.rps_ci_high,
+        "ci_metric": "rps",
+        "rps_ci_low": result.rps_ci_low,
+        "rps_ci_high": result.rps_ci_high,
+        "n_observations": result.n_events,  # EVENTS, not bracket rows
+        "n_events": result.n_events,
+        "n_brackets": result.n_brackets,
+        # Void-exclusion visibility (panel review): partitions dropped as
+        # incomplete in this window. A perpetually-open (never-settled) leg keeps
+        # its event excluded; this counter makes that exclusion measurable.
+        "n_incomplete_events": result.health.get("n_incomplete_events"),
+        "top1_hit_rate": result.top1_hit_rate,
+        "top1_baseline": result.top1_baseline,
+        "brier": result.brier,  # per-bracket DIAGNOSTIC
+        "ece": result.ece,
+        "rank_ic": None,  # not meaningful for a scalar partition (see docstring)
+        "model_id": result.model_id,
+        "model_version": result.model_version,
+    }
+
+
 # ── Subscriber (DB I/O + bus glue) ─────────────────────────────────────────
 
 
@@ -459,6 +781,54 @@ _SERIES_INSERT = (
     "ON CONFLICT ON CONSTRAINT model_performance_series_natural_key DO NOTHING"
 )
 
+# Scalar-bracket cohort read. The ledger has no ``scalar_bracket_event_id``
+# column (migration 039), but the crypto record path stamps the partition key
+# into ``event_ticker`` (= ``scalar_bracket_event_id``), so we alias it back here:
+# ``compute_scalar_bracket_scoreboard._scalar_event_id`` reads it directly, and a
+# NULL (legacy/unstamped row) falls back to deriving the key from ``contract_id``.
+# Bounded by EVENT COUNT (config.scalar_window_events): the inner query picks the
+# N most-recently-RESOLVING events (≥1 settled bracket).
+#
+# The OUTER query deliberately does NOT filter ``settled_at IS NOT NULL`` — it
+# pulls EVERY bracket of those events including the still-OPEN ones. A scalar
+# partition resolves atomically but its per-bracket settlement events arrive on
+# the bus one-by-one; if we read only the settled subset, a partition with 2 of N
+# brackets resolved (one of them YES) would look like a complete 2-bracket
+# partition and score PREMATURELY. Including the open rows (outcome NULL) lets the
+# completeness gate (``compute_scalar_bracket_scoreboard`` drops any event with an
+# ``outcome IS NULL`` bracket) wait until the WHOLE partition is settled.
+_SCALAR_LEDGER_SELECT = (
+    "SELECT predicted_prob, outcome, contract_id, floor_strike, cap_strike, "
+    "strike_type, predicted_at, settled_at, horizon_bucket, "
+    "event_ticker AS scalar_bracket_event_id "
+    "FROM alpha_event_ledger "
+    "WHERE model_id = %s AND model_version = %s AND domain = %s "
+    "AND COALESCE(is_backtest, FALSE) = FALSE "
+    "AND event_ticker IN ("
+    "  SELECT event_ticker FROM alpha_event_ledger "
+    "  WHERE model_id = %s AND model_version = %s AND domain = %s "
+    "  AND settled_at IS NOT NULL AND COALESCE(is_backtest, FALSE) = FALSE "
+    "  AND event_ticker IS NOT NULL "
+    "  GROUP BY event_ticker ORDER BY max(settled_at) DESC LIMIT %s"
+    ") "
+    "ORDER BY settled_at NULLS LAST"
+)
+
+# RPS series row. Same append-only longitudinal contract as ``_SERIES_INSERT``
+# (computed_at in the natural key), but populates the migration-040 rps columns +
+# carries the per-bracket Brier/ECE as a calibration DIAGNOSTIC in the existing
+# brier/calibration_mae columns. ``metric_kind='rps'`` discriminates these rows
+# from the binary brier rows; ``rank_ic`` stays NULL (degenerate for a partition).
+_SCALAR_SERIES_INSERT = (
+    "INSERT INTO model_performance_series ("
+    "model_id, model_version, domain, horizon_bucket, window_days, regime_id, "
+    "n_observations, rank_ic, brier, calibration_mae, metric_kind, "
+    "rps, rps_ci_low, rps_ci_high, top1_hit_rate, top1_baseline, n_events, "
+    "computed_at"
+    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+    "ON CONFLICT ON CONSTRAINT model_performance_series_natural_key DO NOTHING"
+)
+
 
 class ScoreboardSubscriber:
     """Settlement-bus subscriber that computes + persists the quality series.
@@ -484,11 +854,18 @@ class ScoreboardSubscriber:
         # visible (panel order). None when not wired (counters just omitted).
         self._ledger = ledger
         self._seen: set[str] = set()  # replay dedup (contract|settled_at|prediction_id)
+        # Scalar-bracket per-event recompute dedup: an event id lands here once it
+        # has been scored COMPLETE, so a later co-settling bracket (or a replay) of
+        # the SAME event is a no-op (panel: batch-by-event, not N redundant
+        # recomputes). A still-incomplete event is NOT added, so its eventual
+        # completion still triggers exactly one scoring recompute.
+        self._scored_events: set[str] = set()
         # Health counters (panel: a biased denominator must be visible).
         self.skipped_no_identity = 0  # settlements with no model_id/version to attribute
         self.skipped_backtest = 0
         self.computed = 0
         self.last_result: ScoreboardResult | None = None
+        self.last_scalar_result: ScalarBracketResult | None = None
 
     @property
     def _db(self) -> _DbLike | None:
@@ -525,8 +902,9 @@ class ScoreboardSubscriber:
 
     def _on_settlement(self, event: SettlementEvent) -> None:
         domain = getattr(event, "domain", "") or ""
-        if domain not in self._config.domains:
-            return  # PR-2: NFL only; other domains fan out in PR-3.
+        is_scalar = domain in self._config.scalar_bracket_domains
+        if not is_scalar and domain not in self._config.domains:
+            return  # PR-2: NFL binary; crypto scalar-bracket routed below (PR-3a).
 
         # Backtest pollution gate. walk_forward_live publishes to its OWN
         # SettlementBus (not this factory hub), so production never sees backtest
@@ -559,6 +937,10 @@ class ScoreboardSubscriber:
 
         db = self._db
         if db is None:
+            return
+
+        if is_scalar:
+            self._on_settlement_scalar(event, db, domain, str(model_id), int(model_version))
             return
 
         cutoff = datetime.now(UTC) - timedelta(days=self._config.window_days)
@@ -657,11 +1039,163 @@ class ScoreboardSubscriber:
 
     def _write_sidecar(self, result: ScoreboardResult) -> None:
         """Append the portal-parseable headline to data/<domain>/rolling_ic.jsonl."""
-        path = self._config.data_root / result.domain / "rolling_ic.jsonl"
+        self._append_sidecar(result.domain, sidecar_record(result))
+
+    def _append_sidecar(self, domain: str, record: dict[str, Any]) -> None:
+        path = self._config.data_root / domain / "rolling_ic.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
-        line = json.dumps(sidecar_record(result))
         with open(path, "a", encoding="utf-8") as f:
-            f.write(line + "\n")
+            f.write(json.dumps(record) + "\n")
+
+    # ── Scalar-bracket (crypto) event-level RPS branch (ADR-021 PR-3a) ──────
+
+    def _on_settlement_scalar(
+        self,
+        event: SettlementEvent,
+        db: _DbLike,
+        domain: str,
+        model_id: str,
+        model_version: int,
+    ) -> None:
+        """Compute + persist an event-level RPS series point for a scalar-bracket
+        (crypto) settlement. Reached only after the shared gates (backtest, replay
+        dedup, identity, db) pass. Fail-soft via the ``on_settlement`` wrapper.
+
+        Batch-by-event: every bracket of one partition settles ~together, so a
+        naive recompute-per-settlement would re-score the same completed event
+        once per co-settling bracket. We dedup on the SETTLING event's id — already
+        scored ⇒ skip — and only write a point (+ mark the event done) when the
+        settling event is itself newly complete (other events driving ``n_events``
+        must not write a point for an unrelated, still-partial settlement).
+        """
+        from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+
+        # The per-event dedup relies on the settling event's ``contract_id``
+        # producing the SAME ``scalar_bracket_event_id`` as the signal-path
+        # ``contract_id`` did when the ledger row's ``event_ticker`` was stamped
+        # (both flow unchanged signal → position → settlement). The PG integration
+        # test exercises that the two keys match.
+        cid = getattr(event, "contract_id", "") or ""
+        try:
+            eid = scalar_bracket_event_id(cid)
+        except Exception:  # pragma: no cover - classifier guard
+            eid = None
+        if eid is None:
+            # Not a recognised scalar-bracket leg — it does not belong to the RPS
+            # scoreboard (e.g. a non-bracket crypto contract). Skip cleanly.
+            return
+        if eid in self._scored_events:
+            logger.debug("scoreboard scalar: event %s already scored — skip recompute", eid)
+            return
+
+        rows = db.fetch_all_dicts(
+            _SCALAR_LEDGER_SELECT,
+            (
+                model_id,
+                model_version,
+                domain,
+                model_id,
+                model_version,
+                domain,
+                int(self._config.scalar_window_events),
+            ),
+        )
+        if not rows:
+            return
+
+        result = compute_scalar_bracket_scoreboard(
+            rows,
+            model_id=model_id,
+            model_version=model_version,
+            domain=domain,
+            config=self._config,
+        )
+        if result.n_events < 1:
+            return  # no complete partition yet — wait for the event to finish.
+
+        scored = {str(s) for s in (result.health.get("scored_event_ids") or ())}
+        if eid not in scored:
+            # n_events>0 was driven by OTHER (already-complete) events, not this
+            # settlement's partition — don't write a redundant point for an
+            # unrelated settlement, and don't mark this still-partial event done.
+            return
+
+        result.health["scoreboard_skipped_no_identity"] = self.skipped_no_identity
+        result.health["scoreboard_skipped_backtest"] = self.skipped_backtest
+        if self._ledger is not None:
+            result.health["ledger_skipped_missing_identity"] = getattr(
+                self._ledger, "skipped_missing_identity", None
+            )
+            result.health["ledger_unmatched_settlements"] = getattr(
+                self._ledger, "unmatched_settlements", None
+            )
+
+        self._persist_scalar_series(db, result)
+        self._append_sidecar(result.domain, scalar_bracket_sidecar_record(result))
+        self._scored_events.update(scored)
+        self.computed += 1
+        self.last_scalar_result = result
+        n_incomplete = int(result.health.get("n_incomplete_events") or 0)
+        logger.info(
+            "scoreboard %s v%s domain=%s: RPS n_events=%d rps=%s top1=%s (baseline=%s) "
+            "brier_diag=%s n_incomplete=%d",
+            model_id,
+            model_version,
+            domain,
+            result.n_events,
+            _fmt(result.rps),
+            _fmt(result.top1_hit_rate),
+            _fmt(result.top1_baseline),
+            _fmt(result.brier),
+            n_incomplete,
+        )
+        if n_incomplete > 0:
+            # Void-exclusion visibility (panel review): partitions with a
+            # never-settled (void/cancel/expire-without-resolve) leg are dropped
+            # PERPETUALLY — a non-random exclusion. Surface a rising count loudly so
+            # it is not silent. Expiry-based void handling is a tracked follow-up.
+            logger.warning(
+                "scoreboard %s v%s domain=%s: %d partition(s) EXCLUDED from RPS this "
+                "window as incomplete (a never-settled bracket keeps its event "
+                "perpetually excluded — void-exclusion bias). n_events scored=%d",
+                model_id,
+                model_version,
+                domain,
+                n_incomplete,
+                result.n_events,
+            )
+
+    def _persist_scalar_series(self, db: _DbLike, result: ScalarBracketResult) -> None:
+        """Persist an RPS series row (migration-040 columns). ``n_observations`` =
+        n_events (the honest RPS denominator); ``rank_ic`` NULL; brier/calibration_mae
+        carry the per-bracket DIAGNOSTIC. Every value is coerced via ``_py`` so a
+        numpy scalar never reaches the psycopg2 driver."""
+        db.execute(
+            _SCALAR_SERIES_INSERT,
+            tuple(
+                _py(v)
+                for v in (
+                    result.model_id,
+                    result.model_version,
+                    result.domain,
+                    result.horizon_bucket,
+                    result.window_days,
+                    None,  # regime_id — aggregate across regimes (per-regime: future)
+                    result.n_events,  # n_observations := events (the RPS denominator)
+                    None,  # rank_ic — degenerate for a partition
+                    result.brier,  # per-bracket DIAGNOSTIC, not the headline
+                    result.ece,  # calibration_mae := per-bracket ECE diagnostic
+                    result.metric_kind,  # 'rps'
+                    result.rps,
+                    result.rps_ci_low,
+                    result.rps_ci_high,
+                    result.top1_hit_rate,
+                    result.top1_baseline,
+                    result.n_events,
+                    result.computed_at,
+                )
+            ),
+        )
 
 
 def _py(v: Any) -> Any:
