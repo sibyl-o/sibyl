@@ -111,6 +111,23 @@ def test_far_miss_scores_worse_than_near_miss_at_event_level():
     assert ra.rps < rb.rps  # the model that located the region better scores lower
 
 
+def test_void_exclusion_is_measured_in_health_and_sidecar():
+    # An event with one permanently-open bracket (outcome=None, e.g. a voided /
+    # never-resolved leg) is dropped as incomplete — and that exclusion must be
+    # MEASURED, not silent: counted in health['n_incomplete_events'] AND surfaced
+    # in the sidecar record (panel review 2026-06-28).
+    good = _event("G")
+    voided = _event("V")
+    voided[2]["outcome"] = None  # the greater tail never settles → perpetual void
+    r = compute_scalar_bracket_scoreboard(
+        good + voided, model_id="m", model_version=1, domain="crypto", config=_CFG
+    )
+    assert r.n_events == 1  # only the clean event scored
+    assert r.health["n_incomplete_events"] == 1  # the voided event measured
+    rec = scalar_bracket_sidecar_record(r)
+    assert rec["n_incomplete_events"] == 1  # exclusion visible on the portal sidecar
+
+
 def test_sidecar_is_rps_shaped_not_rank_ic():
     rows = _event("E1") + _event("E2")
     r = compute_scalar_bracket_scoreboard(

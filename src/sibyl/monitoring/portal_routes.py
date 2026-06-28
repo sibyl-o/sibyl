@@ -6604,8 +6604,17 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     except (TypeError, ValueError):
                         continue
                     d_rps_values.append(rps_val)
+                    # Void-exclusion count (panel review): partitions dropped as
+                    # incomplete (a never-settled bracket excludes its event
+                    # perpetually). Surface it so a rising exclusion rate is visible.
+                    d_incomplete = row.get("n_incomplete_events")
                     d_series.append(
-                        {"run_at": ts_dt.isoformat(), "rps": rps_val, "metric_kind": "rps"}
+                        {
+                            "run_at": ts_dt.isoformat(),
+                            "rps": rps_val,
+                            "metric_kind": "rps",
+                            "n_incomplete_events": d_incomplete,
+                        }
                     )
                 else:
                     rank_ic_raw = row.get("rank_ic")
@@ -6620,6 +6629,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             is_rps = bool(d_rps_values) and not d_ic_values
             if is_rps:
                 d_latest_rps = d_rps_values[-1] if d_rps_values else None
+                latest_incomplete = d_series[-1].get("n_incomplete_events") if d_series else None
                 domains[d] = {
                     "status": "ok" if d_series else "no_data",
                     "metric": "rps",
@@ -6627,6 +6637,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     "series": d_series,
                     "n_points": len(d_series),
                     "latest_rps": d_latest_rps,
+                    # Void-exclusion (panel review): partitions excluded as
+                    # incomplete in the latest window — a never-settled leg keeps
+                    # its event excluded perpetually. Visible, not silent.
+                    "latest_n_incomplete_events": latest_incomplete,
                     # ADR-002 IC trigger is not an RPS concept — null it so the
                     # front-end never renders an IC threshold against an RPS series.
                     "latest_rank_ic": None,

@@ -557,6 +557,17 @@ def compute_scalar_bracket_scoreboard(
          bootstrap CI resampled OVER EVENTS (not bracket rows — they are not
          independent), mean top-1 hit vs mean baseline, and a per-bracket
          Brier/ECE DIAGNOSTIC over all scored brackets.
+
+    KNOWN LIMITATION — measured, not silent (panel review 2026-06-28): step (3)
+    drops any event with a NULL-``outcome`` bracket. A bracket that never receives
+    a settlement (voided / cancelled / expired-without-resolve) keeps its event
+    perpetually incomplete, so that event is EXCLUDED from the RPS FOREVER — a
+    non-random exclusion (never-resolving partitions may differ systematically
+    from clean ones). It is not hidden: ``health['n_incomplete_events']`` counts
+    every dropped partition so a rising exclusion rate is measurable (the
+    subscriber logs it and the sidecar surfaces it). Expiry-based void handling
+    (settling an unresolved leg lost at expiry so the partition can complete) is a
+    tracked follow-up, deliberately NOT built here.
     """
     computed_at = computed_at or datetime.now(UTC)
 
@@ -698,6 +709,17 @@ def scalar_bracket_sidecar_record(result: ScalarBracketResult) -> dict[str, Any]
     band it and are labelled ``ci_metric='rps'``. The legacy ``rank_ic`` key is
     deliberately ``None`` for crypto so a portal that still keys on it shows
     "no IC" (honest) rather than a fabricated number.
+
+    KNOWN LIMITATION — measured, not silent (panel review 2026-06-28): the RPS
+    headline reflects ONLY cleanly-settled partitions. A bracket that never
+    receives a settlement (a voided / cancelled / expired-without-resolve leg)
+    keeps ``outcome`` NULL forever, so the completeness gate drops its event
+    PERPETUALLY — a NON-RANDOM exclusion (the never-resolving events may differ
+    systematically from the clean ones). That exclusion is not hidden: it is
+    surfaced here as ``n_incomplete_events`` (the count of dropped partitions in
+    the scored window) so a rising void-exclusion rate is visible on the portal.
+    Expiry-based void handling (marking an unresolved leg lost at expiry so the
+    partition can complete) is a tracked follow-up, deliberately NOT built here.
     """
     return {
         "computed_at": result.computed_at.isoformat(),
@@ -711,6 +733,10 @@ def scalar_bracket_sidecar_record(result: ScalarBracketResult) -> dict[str, Any]
         "n_observations": result.n_events,  # EVENTS, not bracket rows
         "n_events": result.n_events,
         "n_brackets": result.n_brackets,
+        # Void-exclusion visibility (panel review): partitions dropped as
+        # incomplete in this window. A perpetually-open (never-settled) leg keeps
+        # its event excluded; this counter makes that exclusion measurable.
+        "n_incomplete_events": result.health.get("n_incomplete_events"),
         "top1_hit_rate": result.top1_hit_rate,
         "top1_baseline": result.top1_baseline,
         "brier": result.brier,  # per-bracket DIAGNOSTIC
@@ -1044,6 +1070,11 @@ class ScoreboardSubscriber:
         """
         from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
 
+        # The per-event dedup relies on the settling event's ``contract_id``
+        # producing the SAME ``scalar_bracket_event_id`` as the signal-path
+        # ``contract_id`` did when the ledger row's ``event_ticker`` was stamped
+        # (both flow unchanged signal → position → settlement). The PG integration
+        # test exercises that the two keys match.
         cid = getattr(event, "contract_id", "") or ""
         try:
             eid = scalar_bracket_event_id(cid)
@@ -1104,9 +1135,10 @@ class ScoreboardSubscriber:
         self._scored_events.update(scored)
         self.computed += 1
         self.last_scalar_result = result
+        n_incomplete = int(result.health.get("n_incomplete_events") or 0)
         logger.info(
             "scoreboard %s v%s domain=%s: RPS n_events=%d rps=%s top1=%s (baseline=%s) "
-            "brier_diag=%s",
+            "brier_diag=%s n_incomplete=%d",
             model_id,
             model_version,
             domain,
@@ -1115,7 +1147,23 @@ class ScoreboardSubscriber:
             _fmt(result.top1_hit_rate),
             _fmt(result.top1_baseline),
             _fmt(result.brier),
+            n_incomplete,
         )
+        if n_incomplete > 0:
+            # Void-exclusion visibility (panel review): partitions with a
+            # never-settled (void/cancel/expire-without-resolve) leg are dropped
+            # PERPETUALLY — a non-random exclusion. Surface a rising count loudly so
+            # it is not silent. Expiry-based void handling is a tracked follow-up.
+            logger.warning(
+                "scoreboard %s v%s domain=%s: %d partition(s) EXCLUDED from RPS this "
+                "window as incomplete (a never-settled bracket keeps its event "
+                "perpetually excluded — void-exclusion bias). n_events scored=%d",
+                model_id,
+                model_version,
+                domain,
+                n_incomplete,
+                result.n_events,
+            )
 
     def _persist_scalar_series(self, db: _DbLike, result: ScalarBracketResult) -> None:
         """Persist an RPS series row (migration-040 columns). ``n_observations`` =

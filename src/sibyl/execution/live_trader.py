@@ -127,6 +127,15 @@ _CANONICAL_SETTLEMENTS_PATH = Path("logs/trading/settlements.jsonl")
 # domains fan out as their ledger geometry + settlement-identity wiring lands.
 _LEDGER_DOMAINS = frozenset({"nfl", "crypto"})
 
+# Module-level, reused crypto parser (stateless regex + in-memory bracket cache,
+# no I/O). The alpha-ledger geometry/horizon helpers run once per scored signal on
+# the trade path, so we construct ONE instance here rather than per call. The
+# import is cheap + dependency-light (only ``re`` + ``sibyl.domains.base``), so it
+# is safe at module scope.
+from sibyl.domains.crypto.parser import CryptoContractParser  # noqa: E402
+
+_CRYPTO_PARSER = CryptoContractParser()
+
 
 def _crypto_scalar_bracket_fields(
     signal: Any,
@@ -149,12 +158,11 @@ def _crypto_scalar_bracket_fields(
     floor_strike: float | None = None
     cap_strike: float | None = None
     try:
-        from sibyl.domains.crypto.parser import CryptoContractParser
         from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
 
         cid = getattr(signal, "contract_id", "") or ""
         event_ticker = scalar_bracket_event_id(cid)
-        meta = CryptoContractParser().parse(cid)
+        meta = _CRYPTO_PARSER.parse(cid)
         if meta is not None:
             extra = meta.extra or {}
             st = extra.get("strike_type")
@@ -189,9 +197,7 @@ def _crypto_horizon_bucket(signal: Any) -> str:
     expiry truly cannot be parsed.
     """
     try:
-        from sibyl.domains.crypto.parser import CryptoContractParser
-
-        meta = CryptoContractParser().parse(getattr(signal, "contract_id", "") or "")
+        meta = _CRYPTO_PARSER.parse(getattr(signal, "contract_id", "") or "")
         if meta is None:
             return "unknown"
         extra = meta.extra or {}

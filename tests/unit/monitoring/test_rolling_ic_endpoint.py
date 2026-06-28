@@ -165,6 +165,7 @@ def test_crypto_rps_sidecar_surfaced_on_own_orientation(
             "rps": 0.065,
             "rank_ic": None,
             "n_observations": 7,
+            "n_incomplete_events": 2,  # void-exclusion measured
         },
     ]
     (crypto_dir / "rolling_ic.jsonl").write_text("\n".join(_json.dumps(r) for r in rows) + "\n")
@@ -176,6 +177,8 @@ def test_crypto_rps_sidecar_surfaced_on_own_orientation(
     assert crypto["orientation"] == "lower_is_better"
     assert crypto["latest_rps"] == pytest.approx(0.065)
     assert crypto["n_points"] == 2
+    # Void-exclusion count surfaced from the latest sidecar line (measured, not silent).
+    assert crypto["latest_n_incomplete_events"] == 2
     # RPS series carries `rps`, NOT `rank_ic` (must not be plotted on the IC axis).
     assert crypto["series"][-1]["rps"] == pytest.approx(0.065)
     assert crypto["series"][-1]["metric_kind"] == "rps"
