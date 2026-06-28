@@ -66,11 +66,14 @@ from sibyl.monitoring.scoreboard_metrics import (
     DEFAULT_BOOTSTRAP_N,
     DEFAULT_BOOTSTRAP_SEED,
     DEFAULT_CONFIDENCE,
+    DEFAULT_MIN_N_FOR_CI,
+    SmallSampleConfig,
     bootstrap_brier_ci,
     bootstrap_mean_ci,
     bootstrap_rank_ic_ci,
     brier_score,
     expected_calibration_error,
+    guard_small_sample,
     log_loss,
     rank_ic,
     ranked_probability_score,
@@ -129,10 +132,27 @@ class ScoreboardConfig:
     n_bins: int = 10
     # Minimum settled predictions before a series point is written at all.
     min_observations: int = 1
+    # Small-sample CI guards (ADR-021 Phase-2 PR-B). A persisted CI on fewer than
+    # ``min_n_for_ci`` observations is written NULL (ABSENT, not tentative) and the
+    # row's ``low_sample`` column is set; a CI wider than ``max_ci_halfwidth`` (when
+    # set) is kept but ALSO flags ``low_sample`` (underpowered despite the count).
+    # These named knobs drive BOTH the binary (NFL) and scalar-bracket (crypto)
+    # persist paths; the equities path takes its own kwargs (a cross-sectional
+    # rebalance has its own per-domain floor). Defaults are conservative: the count
+    # floor is on, the width ceiling off (None) until calibrated per metric.
+    min_n_for_ci: int = DEFAULT_MIN_N_FOR_CI
+    max_ci_halfwidth: float | None = None
     # NFL does not yet stamp a horizon bucket (PR-3); the aggregate row uses this.
     horizon_bucket: str = "all"
     # Where the JSONL sidecar tree lives (overridable for tests).
     data_root: Path = field(default_factory=lambda: _REPO_ROOT / "data")
+
+    @property
+    def small_sample(self) -> SmallSampleConfig:
+        """The small-sample guard config derived from the named knobs above."""
+        return SmallSampleConfig(
+            min_n_for_ci=self.min_n_for_ci, max_ci_halfwidth=self.max_ci_halfwidth
+        )
 
 
 @dataclass(frozen=True)
@@ -821,8 +841,10 @@ _SERIES_INSERT = (
     "model_id, model_version, domain, horizon_bucket, window_days, regime_id, "
     "n_observations, rank_ic, rank_ic_ci_low, rank_ic_ci_high, "
     "brier, brier_ci_low, brier_ci_high, log_loss, calibration_mae, hit_rate, "
-    "edge_vs_market, realized_return_after_costs, metric_kind, window_anchor, computed_at"
-    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+    "edge_vs_market, realized_return_after_costs, metric_kind, low_sample, "
+    "window_anchor, computed_at"
+    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
+    "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
     "ON CONFLICT ON CONSTRAINT model_performance_series_natural_key DO UPDATE SET "
     "n_observations = EXCLUDED.n_observations, "
     "rank_ic = EXCLUDED.rank_ic, "
@@ -836,6 +858,7 @@ _SERIES_INSERT = (
     "hit_rate = EXCLUDED.hit_rate, "
     "edge_vs_market = EXCLUDED.edge_vs_market, "
     "realized_return_after_costs = EXCLUDED.realized_return_after_costs, "
+    "low_sample = EXCLUDED.low_sample, "
     "computed_at = EXCLUDED.computed_at"
 )
 
@@ -888,8 +911,8 @@ _SCALAR_SERIES_INSERT = (
     "model_id, model_version, domain, horizon_bucket, window_days, regime_id, "
     "n_observations, rank_ic, brier, calibration_mae, metric_kind, "
     "rps, rps_ci_low, rps_ci_high, top1_hit_rate, top1_baseline, n_events, "
-    "window_anchor, computed_at"
-    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+    "low_sample, window_anchor, computed_at"
+    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
     "ON CONFLICT ON CONSTRAINT model_performance_series_natural_key DO UPDATE SET "
     "n_observations = EXCLUDED.n_observations, "
     "rank_ic = EXCLUDED.rank_ic, "
@@ -901,6 +924,7 @@ _SCALAR_SERIES_INSERT = (
     "top1_hit_rate = EXCLUDED.top1_hit_rate, "
     "top1_baseline = EXCLUDED.top1_baseline, "
     "n_events = EXCLUDED.n_events, "
+    "low_sample = EXCLUDED.low_sample, "
     "computed_at = EXCLUDED.computed_at"
 )
 
@@ -932,8 +956,8 @@ _EQUITIES_SERIES_INSERT = (
     "INSERT INTO model_performance_series ("
     "model_id, model_version, domain, horizon_bucket, window_days, regime_id, "
     "n_observations, rank_ic, rank_ic_ci_low, rank_ic_ci_high, hit_rate, "
-    "metric_kind, universe_hash, window_anchor, computed_at"
-    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+    "metric_kind, universe_hash, low_sample, window_anchor, computed_at"
+    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
     "ON CONFLICT ON CONSTRAINT model_performance_series_natural_key DO UPDATE SET "
     "n_observations = EXCLUDED.n_observations, "
     "rank_ic = EXCLUDED.rank_ic, "
@@ -941,6 +965,7 @@ _EQUITIES_SERIES_INSERT = (
     "rank_ic_ci_high = EXCLUDED.rank_ic_ci_high, "
     "hit_rate = EXCLUDED.hit_rate, "
     "universe_hash = EXCLUDED.universe_hash, "
+    "low_sample = EXCLUDED.low_sample, "
     "computed_at = EXCLUDED.computed_at"
 )
 
@@ -957,6 +982,8 @@ def persist_equities_rank_ic_point(
     window_days: int,
     universe_hash: str | None,
     hit_rate: float | None = None,
+    min_n_for_ci: int = DEFAULT_MIN_N_FOR_CI,
+    max_ci_halfwidth: float | None = None,
     computed_at: datetime | None = None,
 ) -> None:
     """Write ONE equities cross-sectional rank-IC point to model_performance_series.
@@ -974,8 +1001,23 @@ def persist_equities_rank_ic_point(
     name-bootstrap CI would be falsely tight; the across-rebalance CI is the gate's
     job). Every value is coerced via ``_py`` so a numpy scalar never reaches the
     psycopg2 driver.
+
+    Small-sample guard (ADR-021 Phase-2 PR-B): ``low_sample`` is set when the scored
+    universe has fewer than ``min_n_for_ci`` NAMES — a rebalance whose
+    cross-section is too thin to trust. The per-rebalance CI is already NULL, so the
+    guard's width ceiling is a no-op here; the count floor is what lets the Phase-2
+    gate DROP a thin rebalance from the paired set rather than averaging its noisy
+    IC in.
     """
     computed_at = computed_at or datetime.now(UTC)
+    # n = names in the universe; the marginal CI is NULL by design, so only the
+    # count floor bites (the width ceiling has no width to measure).
+    _ci_lo, _ci_hi, low_sample = guard_small_sample(
+        n_observations,
+        None,
+        None,
+        SmallSampleConfig(min_n_for_ci=min_n_for_ci, max_ci_halfwidth=max_ci_halfwidth),
+    )
     db.execute(
         _EQUITIES_SERIES_INSERT,
         tuple(
@@ -994,6 +1036,7 @@ def persist_equities_rank_ic_point(
                 hit_rate,
                 "rank_ic",  # domain-discriminated; cross-domain metric arithmetic forbidden
                 universe_hash,
+                low_sample,  # thin-universe flag (PR-B); gate drops these from the pair
                 window_anchor,
                 computed_at,
             )
@@ -1175,6 +1218,19 @@ class ScoreboardSubscriber:
     def _persist_series(self, db: _DbLike, result: ScoreboardResult) -> None:
         s = result.signal
         e = result.executed
+        # Small-sample guards (ADR-021 Phase-2 PR-B). Each CI is guarded by its OWN
+        # cohort n — Brier over the full signal cohort (``s.n``), rank IC over the
+        # side_known subset (``s.n_directional``) — so a thin directional cohort
+        # nulls the IC CI without touching a healthy Brier CI. ``low_sample`` tracks
+        # the AUTHORITATIVE metric named by ``metric_kind`` (Brier for a binary
+        # domain) — the quantity the gate scores on.
+        ss = self._config.small_sample
+        brier_lo, brier_hi, low_brier = guard_small_sample(s.n, s.brier_ci_low, s.brier_ci_high, ss)
+        ic_lo, ic_hi, _low_ic = guard_small_sample(
+            s.n_directional, s.rank_ic_ci_low, s.rank_ic_ci_high, ss
+        )
+        low_sample = low_brier
+        result.health["low_sample"] = low_sample
         # calibration_mae := ECE (the count-weighted mean absolute calibration
         # error). realized_return_after_costs := NET return, NULL when no costed
         # rows (never net-of-zero). Every value is run through ``_py`` so a stray
@@ -1192,17 +1248,18 @@ class ScoreboardSubscriber:
                     None,  # regime_id — aggregate across regimes in PR-2
                     s.n,
                     s.rank_ic,
-                    s.rank_ic_ci_low,
-                    s.rank_ic_ci_high,
+                    ic_lo,
+                    ic_hi,
                     s.brier,
-                    s.brier_ci_low,
-                    s.brier_ci_high,
+                    brier_lo,
+                    brier_hi,
                     s.log_loss,
                     s.ece,
                     s.hit_rate,
                     s.edge_vs_market,
                     e.realized_return_net,
                     result.metric_kind,
+                    low_sample,
                     result.window_anchor,
                     result.computed_at,
                 )
@@ -1341,7 +1398,16 @@ class ScoreboardSubscriber:
         """Persist an RPS series row (migration-040 columns). ``n_observations`` =
         n_events (the honest RPS denominator); ``rank_ic`` NULL; brier/calibration_mae
         carry the per-bracket DIAGNOSTIC. Every value is coerced via ``_py`` so a
-        numpy scalar never reaches the psycopg2 driver."""
+        numpy scalar never reaches the psycopg2 driver.
+
+        Small-sample guard (ADR-021 Phase-2 PR-B): the RPS CI is guarded by
+        ``n_events`` (the EVENT count — the honest resampling unit, never bracket
+        rows), so an RPS interval over too few partitions is written NULL and
+        ``low_sample`` is set."""
+        rps_lo, rps_hi, low_sample = guard_small_sample(
+            result.n_events, result.rps_ci_low, result.rps_ci_high, self._config.small_sample
+        )
+        result.health["low_sample"] = low_sample
         db.execute(
             _SCALAR_SERIES_INSERT,
             tuple(
@@ -1359,11 +1425,12 @@ class ScoreboardSubscriber:
                     result.ece,  # calibration_mae := per-bracket ECE diagnostic
                     result.metric_kind,  # 'rps'
                     result.rps,
-                    result.rps_ci_low,
-                    result.rps_ci_high,
+                    rps_lo,
+                    rps_hi,
                     result.top1_hit_rate,
                     result.top1_baseline,
                     result.n_events,
+                    low_sample,
                     result.window_anchor,
                     result.computed_at,
                 )

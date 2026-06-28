@@ -253,7 +253,7 @@ class TestBacktestCompositeDualWrite:
         params = mps[0]
         # column order: model_id, model_version, domain, horizon_bucket, window_days,
         # regime_id, n_observations, rank_ic, ci_low, ci_high, hit_rate, metric_kind,
-        # universe_hash, window_anchor, computed_at
+        # universe_hash, low_sample, window_anchor, computed_at
         assert params[0] == "equities_v7"
         assert params[1] == 7
         assert params[2] == "equities"
@@ -263,7 +263,8 @@ class TestBacktestCompositeDualWrite:
         assert params[8] is None and params[9] is None  # per-row CI NULL
         assert params[11] == "rank_ic"  # metric_kind
         assert params[12] is not None  # universe_hash set
-        assert params[13] == datetime(2026, 3, 6, tzinfo=UTC)  # window_anchor = rebalance date
+        assert params[13] is False  # low_sample — 480 names >= the default min_n
+        assert params[14] == datetime(2026, 3, 6, tzinfo=UTC)  # window_anchor = rebalance date
         assert "model_performance_series" in result.output
 
 
