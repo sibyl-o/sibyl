@@ -208,6 +208,34 @@ def evaluate_domain(
     return verdict
 
 
+def _ensure_anomaly_subscriber() -> None:
+    """Attach an ``AnomalyToTicketSubscriber`` if this process has none.
+
+    ``alpha_decay_watcher`` runs as a standalone daily oneshot service (see
+    ``deploy/systemd/sibyl-alpha-decay-watcher.{service,timer}``) that does NOT
+    go through the LiveTrader factory (``cli/factory.py``), so without this the
+    publisher's ``get_subscriber()`` is ``None`` and every ``alpha_decay`` event
+    silently no-ops — the ADR-002 "v7 rank-IC < 0.08 for 2 quarters" revisit
+    signal would emit ZERO tickets, silently. Mirrors the self-wire in
+    ``scripts/regime_refresh.py`` and the factory's attach. Fail-soft: a missing
+    DB just leaves the subscriber unattached (publish degrades to a no-op, as
+    before).
+    """
+    try:
+        from sibyl.learning.anomaly_to_ticket import (
+            AnomalyToTicketSubscriber,
+            get_subscriber,
+            set_subscriber,
+        )
+
+        if get_subscriber() is None:
+            from sibyl.research.queue import ResearchQueue
+
+            set_subscriber(AnomalyToTicketSubscriber(queue=ResearchQueue()))
+    except Exception:  # noqa: BLE001 — missing DB leaves the publisher a no-op
+        logger.debug("anomaly subscriber attach skipped", exc_info=True)
+
+
 def publish_decay(verdict: dict[str, Any]) -> int | None:
     """Forward a decay verdict to AnomalyToTicketSubscriber. Best-effort."""
     try:
@@ -319,6 +347,13 @@ def main() -> int:
         if not buckets_by_domain:
             print(f"[alpha-decay] no rows for domain={args.domain}")
             return 0
+
+    # Self-wire the anomaly subscriber before publishing — this standalone
+    # oneshot never goes through the LiveTrader factory, so without it every
+    # publish_decay() dead-ends at get_subscriber() is None (zero tickets,
+    # silently). Skipped in dry-run (we don't publish, so don't open a DB).
+    if not args.dry_run:
+        _ensure_anomaly_subscriber()
 
     summaries: list[dict[str, Any]] = []
     n_published = 0
