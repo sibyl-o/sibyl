@@ -787,8 +787,33 @@ class Tournament:
                 )
                 continue
             spec = self.state.challengers.get(entry.challenger_name) or {}
-            # Challengers carry parent_model_id; that's the registry key.
-            model_id = spec.get("parent_model_id") or entry.challenger_name
+            # ADR-021 §0 mis-key fix: the promotion target is the TRAINED
+            # CHALLENGER artifact — keyed by the challenger's OWN name (its
+            # ``models/<challenger_name>/`` dir + registry id) — NEVER
+            # ``spec.parent_model_id`` (the incumbent, e.g. equities_v7).
+            # The old ``spec.get("parent_model_id") or entry.challenger_name``
+            # promoted the parent: a winning variant re-shadowed the incumbent
+            # (and ModelRegistry.promote()'s demote-sweep would deprecate the
+            # legitimate shadow), so the variant never shipped. parent_model_id
+            # stays on the spec purely as lineage; it must never be a target.
+            parent_model_id = spec.get("parent_model_id") or ""
+            model_id = entry.challenger_name
+            # An entry whose own name IS its parent is the incumbent, not a
+            # distinct challenger — promoting it to shadow_production would
+            # re-shadow production. Refuse (the exact mis-key symptom).
+            if parent_model_id and model_id == parent_model_id:
+                decisions.append(
+                    AutoPromoteDecision(
+                        challenger_name=entry.challenger_name,
+                        model_id=model_id,
+                        promoted=False,
+                        reason=(
+                            "incumbent (challenger_name == parent_model_id) — "
+                            "refusing self-promotion"
+                        ),
+                    )
+                )
+                continue
             # ADR-005 §5 gate (D2) — applies ONLY to DL/NN challengers tagged
             # "dl_expert". Plain LightGBM/XGBoost challengers (empty tags) skip
             # this block. Fail-closed: gate import/eval failure → held.
@@ -828,17 +853,36 @@ class Tournament:
                         )
                     )
                     continue
-            # Idempotency guard (audit 2026-06-09 F#31): repeated
+            # Idempotency + artifact-registration guard.
+            #
+            # Idempotency (audit 2026-06-09 F#31): repeated
             # auto_promote_eligible calls over the same leaderboard
             # re-promoted + re-emitted lessons/chat-actions for models
             # already in shadow_production (the 8-model double burst of
-            # 2026-06-04). Duck-typed + fail-open: registries without
-            # get() (test doubles) just promote as before.
-            try:
-                current = registry.get(model_id) if hasattr(registry, "get") else None
-                current_status = getattr(current, "status", None)
-            except Exception:  # noqa: BLE001 — guard must never block promotion
-                current_status = None
+            # 2026-06-04).
+            #
+            # Artifact registration (ADR-021 §0): now that ``model_id`` is the
+            # challenger itself, a *positively* unregistered challenger
+            # (``registry.get`` returns None) must HARD FAIL — never fall
+            # through to promote the parent. ``registered`` stays True
+            # (fail-open) only when the registry can't be queried: a duck-typed
+            # promote-only registry, or a get() that raises (infra hiccup must
+            # not block) — registry.promote() is then the backstop. NOTE:
+            # train_challenger_model() writes ``models/<challenger>/`` to disk
+            # but does NOT register a ModelEntry yet, so equities additions /
+            # formula challengers hard-fail here today (safe) until that
+            # registration is wired — flagged for human.
+            registry_has_get = hasattr(registry, "get")
+            current_status = None
+            registered = True
+            if registry_has_get:
+                try:
+                    current = registry.get(model_id)
+                    current_status = getattr(current, "status", None)
+                    registered = current is not None
+                except Exception:  # noqa: BLE001 — guard must never block on infra
+                    current_status = None
+                    registered = True
             if current_status == "shadow_production":
                 decisions.append(
                     AutoPromoteDecision(
@@ -847,6 +891,27 @@ class Tournament:
                         promoted=False,
                         reason="already shadow_production (idempotent skip)",
                     )
+                )
+                continue
+            if not registered:
+                decisions.append(
+                    AutoPromoteDecision(
+                        challenger_name=entry.challenger_name,
+                        model_id=model_id,
+                        promoted=False,
+                        reason=(
+                            f"no_registered_artifact:{model_id} — refusing to "
+                            "promote (parent must never be the target)"
+                        ),
+                    )
+                )
+                logger.warning(
+                    "auto-promote HARD FAIL: challenger %s has no registered "
+                    "artifact (model_id=%s); refusing to promote — never falls "
+                    "back to parent %s",
+                    entry.challenger_name,
+                    model_id,
+                    parent_model_id or "<unknown>",
                 )
                 continue
             try:

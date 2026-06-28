@@ -9,6 +9,7 @@ hard-capped at shadow_production (live is unreachable — ADR-005 asymmetry).
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 from sibyl.research.tournament import (
     ChallengerSpec,
@@ -112,7 +113,9 @@ def test_auto_promote_never_reaches_live(tmp_path, monkeypatch):
             self.promotions: list[tuple] = []
 
         def get(self, _model_id):
-            return None
+            # ADR-021 §0: the challenger artifact is registered (non-shadow) so
+            # the artifact-registration guard passes and promotion proceeds.
+            return SimpleNamespace(status="experimental")
 
         def promote(self, model_id, to_status):
             self.promotions.append((model_id, to_status))
