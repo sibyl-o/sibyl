@@ -43,13 +43,17 @@ Deferred follow-ups (documented, not in this slice):
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import re
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from sibyl.domains.equities.trainer import EquitiesTrainerConfig
+    from sibyl.models.registry import ModelRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -195,3 +199,167 @@ def train_challenger_model(
         cfg.n_estimators,
     )
     return EquitiesModelTrainer(config=cfg).train()
+
+
+# ── P0.5: lazy challenger registration (ADR-021 Phase-2 PR-A) ───────────────
+#
+# ``train_challenger_model`` writes ``models/<challenger>/`` but never registers
+# the challenger, so a ``model_performance_series`` row keyed on its model_id had
+# no ``model_registry`` row behind it (and the alpha_event_ledger FK
+# ``model_id REFERENCES model_registry(model_id)`` would reject it). Registering at
+# TRAIN time would mint a registry row for every ephemeral tournament trial; the
+# panel-decided fix is to register LAZILY at the PERSIST path — only a challenger
+# that is actually being folded into the unified quality series gets a row, and the
+# get-or-create is idempotent on (challenger_name, config_hash) so a re-persist
+# never duplicates.
+
+
+def challenger_model_id(challenger_name: str) -> str:
+    """Stable registry slug for an equities tournament challenger.
+
+    Deterministic + idempotent: the same ``challenger_name`` always maps to the
+    same ``model_id`` (so a re-persist resolves the existing registry row, never a
+    new one). Lowercased, non-alphanumerics collapsed to ``_``.
+    """
+    slug = re.sub(r"[^a-z0-9]+", "_", str(challenger_name).strip().lower()).strip("_")
+    if not slug:
+        raise ValueError(f"challenger_name produced an empty slug: {challenger_name!r}")
+    return f"equities_challenger_{slug}"
+
+
+def challenger_config_hash(model_dir: str | Path) -> str:
+    """Deterministic config hash for a trained challenger from its feature set.
+
+    The feature allowlist (``parent ∪ additions``) is what makes one challenger
+    config distinct from another, so hashing it yields a stable id that changes
+    EXACTLY when the feature set changes — which is precisely when the registry
+    ``version`` should bump (``register_challenger``). Prefers
+    ``feature_allowlist.txt`` (what the challenger was trained on), falls back to
+    ``feature_names.json``. Raises if neither exists — a challenger with no
+    defining feature artifact has no config to hash, and silently inventing one
+    would defeat the version-bump-on-config-change contract.
+    """
+    d = Path(model_dir)
+    allow = d / "feature_allowlist.txt"
+    names = d / "feature_names.json"
+    if allow.exists():
+        payload = allow.read_text(encoding="utf-8")
+    elif names.exists():
+        # Normalize JSON to its sorted name list so ordering/whitespace don't
+        # perturb the hash.
+        loaded = json.loads(names.read_text(encoding="utf-8"))
+        payload = "\n".join(sorted(str(n) for n in loaded))
+    else:
+        raise FileNotFoundError(
+            f"challenger {model_dir} has neither feature_allowlist.txt nor "
+            f"feature_names.json — no config to hash"
+        )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def register_challenger(
+    *,
+    challenger_name: str,
+    config_hash: str,
+    model_dir: str | Path,
+    metrics: dict[str, Any] | None = None,
+    n_features: int | None = None,
+    registry: ModelRegistry | None = None,
+) -> tuple[str, int]:
+    """Idempotent get-or-create of an ``experimental`` registry entry for a challenger.
+
+    Returns ``(model_id, version)`` — what a ``model_performance_series`` row keys
+    on. The model is registered as ``status='experimental'``, ``domain='equities'``,
+    ``path=model_dir``. Lifecycle is ``experimental → candidate → promoted /
+    archived``; a TTL-archive sweep of long-unscored experimental challengers is a
+    tracked follow-up (deliberately NOT built here).
+
+    Version policy — monotonic per CONFIG change (panel spec):
+
+    * No existing entry → ``version = 1``.
+    * Existing entry, SAME ``config_hash`` → returned UNCHANGED: same model_id +
+      same version (no bump, no duplicate row — the registry PK is model_id). The
+      passed ``metrics`` are merged onto the existing ones (latest IC refreshed),
+      and the lifecycle ``status`` is PRESERVED (a challenger already promoted to
+      ``candidate`` is not silently reset).
+    * Existing entry, DIFFERENT ``config_hash`` → ``version += 1`` (the config
+      genuinely changed → a different model → new series rows under the new
+      version) and the soak restarts at ``status='experimental'``.
+
+    ``config_hash`` is stored in ``metrics['config_hash']`` so the next call can
+    detect a config change. Idempotent on (challenger_name, config_hash) end to end.
+    """
+    from sibyl.models.registry import ModelEntry
+    from sibyl.models.registry import ModelRegistry as _Registry
+
+    reg = registry if registry is not None else _Registry()
+    model_id = challenger_model_id(challenger_name)
+    existing = reg.get(model_id)
+    now = datetime.now(UTC).isoformat()
+
+    new_metrics: dict[str, Any] = dict(metrics or {})
+    new_metrics["config_hash"] = config_hash
+    new_metrics["challenger_name"] = str(challenger_name)
+
+    if existing is None:
+        version = 1
+        trained_at = now
+        status = "experimental"
+        merged_metrics = new_metrics
+    elif (existing.metrics or {}).get("config_hash") == config_hash:
+        # Same config → same identity. Idempotent: keep version + lifecycle status,
+        # refresh metrics in place (merge, don't clobber unrelated keys).
+        version = int(existing.version)
+        trained_at = existing.trained_at or now
+        status = existing.status
+        merged_metrics = {**(existing.metrics or {}), **new_metrics}
+    else:
+        # Config changed → a genuinely different model. Bump version, restart soak.
+        version = int(existing.version) + 1
+        trained_at = now
+        status = "experimental"
+        merged_metrics = {**(existing.metrics or {}), **new_metrics}
+
+    if n_features is None:
+        n_features = _challenger_n_features(model_dir)
+
+    entry = ModelEntry(
+        model_id=model_id,
+        domain="equities",
+        version=version,
+        path=str(model_dir),
+        status=status,
+        trained_at=trained_at,
+        registered_at=now,
+        n_features=n_features,
+        metrics=merged_metrics,
+        description=(
+            f"equities tournament challenger {challenger_name!r} (ADR-021 PR-A lazy registration)"
+        ),
+        tags=["equities_challenger"],
+    )
+    reg.register(entry)
+    logger.info(
+        "registered equities challenger %s v%d (config_hash=%s, status=%s)",
+        model_id,
+        version,
+        config_hash,
+        status,
+    )
+    return model_id, version
+
+
+def _challenger_n_features(model_dir: str | Path) -> int:
+    """Best-effort feature count from the challenger's artifacts (0 if unknown)."""
+    d = Path(model_dir)
+    for fname in ("feature_allowlist.txt", "feature_names.json"):
+        path = d / fname
+        if not path.exists():
+            continue
+        try:
+            if fname.endswith(".json"):
+                return len(json.loads(path.read_text(encoding="utf-8")))
+            return sum(1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+        except Exception:  # pragma: no cover - artifact read guard
+            return 0
+    return 0
