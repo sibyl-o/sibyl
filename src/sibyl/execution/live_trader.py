@@ -122,6 +122,102 @@ _RECON_AUTOCLEAR_CLEAN_ROUNDS = 2
 # match the poller's DEFAULT_SETTLEMENTS_PATH.
 _CANONICAL_SETTLEMENTS_PATH = Path("logs/trading/settlements.jsonl")
 
+# Domains whose predictions are recorded into the ADR-021 alpha_event_ledger.
+# PR-1 was NFL-only; PR-3a adds crypto (scalar-bracket / RPS scoring). Other
+# domains fan out as their ledger geometry + settlement-identity wiring lands.
+_LEDGER_DOMAINS = frozenset({"nfl", "crypto"})
+
+
+def _crypto_scalar_bracket_fields(
+    signal: Any,
+) -> tuple[str | None, str | None, float | None, float | None]:
+    """Bracket geometry + event key for a crypto scalar-bracket prediction.
+
+    Returns ``(event_ticker, strike_type, floor_strike, cap_strike)``.
+
+    The values feed ``AlphaEventLedger.record_prediction`` so the settled ledger
+    row carries the ORDERED-partition geometry the RPS scoreboard needs
+    (``_bracket_sort_key`` orders on ``floor_strike``; ``scalar_bracket_event_id``
+    groups the legs). Best-effort: any parse miss yields ``None`` so the row still
+    lands (the completeness gate drops geometry-less events). Authoritative
+    geometry comes from the live scan cache via ``CryptoContractParser.parse``;
+    when only the ticker string is available (offline/CI) we map the tail
+    direction onto ``greater``/``less`` so a tail still orders correctly.
+    """
+    event_ticker: str | None = None
+    strike_type: str | None = None
+    floor_strike: float | None = None
+    cap_strike: float | None = None
+    try:
+        from sibyl.domains.crypto.parser import CryptoContractParser
+        from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+
+        cid = getattr(signal, "contract_id", "") or ""
+        event_ticker = scalar_bracket_event_id(cid)
+        meta = CryptoContractParser().parse(cid)
+        if meta is not None:
+            extra = meta.extra or {}
+            st = extra.get("strike_type")
+            if st is not None:
+                strike_type = str(st)
+                fl = extra.get("floor")
+                cp = extra.get("cap")
+                floor_strike = float(fl) if fl is not None else None
+                cap_strike = float(cp) if cp is not None else None
+            else:
+                # String-only fallback (no live scan cache): the ticker encodes a
+                # single tail threshold. Map it onto the partition's tail geometry
+                # so the bracket still orders on floor_strike.
+                direction = extra.get("direction")
+                strike = extra.get("strike")
+                if direction == "above" and strike is not None:
+                    strike_type, floor_strike = "greater", float(strike)
+                elif direction == "below" and strike is not None:
+                    strike_type, cap_strike = "less", float(strike)
+    except Exception:  # noqa: BLE001 — never block the trade path
+        logger.debug("crypto scalar-bracket geometry parse failed", exc_info=True)
+    return event_ticker, strike_type, floor_strike, cap_strike
+
+
+def _crypto_horizon_bucket(signal: Any) -> str:
+    """Decision→settle horizon bucket for a crypto prediction (NOT a constant).
+
+    Computes hours from the decision time (``signal.created_at``) to the contract
+    expiry (parsed from the ticker) and buckets it. Crypto Kalshi events span
+    intraday → multi-day, so a single constant bucket would be a lie; this returns
+    a real per-prediction bucket and only falls back to ``"unknown"`` when the
+    expiry truly cannot be parsed.
+    """
+    try:
+        from sibyl.domains.crypto.parser import CryptoContractParser
+
+        meta = CryptoContractParser().parse(getattr(signal, "contract_id", "") or "")
+        if meta is None:
+            return "unknown"
+        extra = meta.extra or {}
+        y = extra.get("expiry_year")
+        mo = extra.get("expiry_month")
+        d = extra.get("expiry_day")
+        if not (y and mo and d):
+            return "unknown"
+        hh = int(extra.get("expiry_hour_utc", 23))
+        mm = int(extra.get("expiry_minute_utc", 59))
+        expiry = datetime(int(y), int(mo), int(d), hh, mm, tzinfo=UTC)
+        decided = getattr(signal, "created_at", None) or datetime.now(UTC)
+        hours = (expiry - decided).total_seconds() / 3600.0
+        if hours <= 1:
+            return "<=1h"
+        if hours <= 4:
+            return "1-4h"
+        if hours <= 24:
+            return "4-24h"
+        if hours <= 168:
+            return "1-7d"
+        return ">7d"
+    except Exception:  # noqa: BLE001
+        logger.debug("crypto horizon bucket compute failed", exc_info=True)
+        return "unknown"
+
 
 def _append_jsonl_locked(path: Path, line: str) -> None:
     """Append one line to ``path`` under an exclusive advisory lock.
@@ -3416,15 +3512,20 @@ class LiveTrader:
         return version, model_dir
 
     def _record_alpha_prediction(self, signal: Any) -> None:
-        """Record an open alpha_event_ledger row for an NFL prediction (ADR-021).
+        """Record an open alpha_event_ledger row for a prediction (ADR-021).
 
-        NFL-only in PR-1 (other domains stamp in PR-3). Fail-soft: any error is
-        logged and swallowed — the keystone ledger must never break the trade
-        path. Mints + stamps the provenance spine onto ``signal.metadata`` and
-        writes the open row.
+        NFL (binary) + crypto (scalar-bracket / RPS) in PR-3a; other domains fan
+        out as their geometry + settlement-identity wiring lands. Fail-soft: any
+        error is logged and swallowed — the keystone ledger must never break the
+        trade path. Mints + stamps the provenance spine onto ``signal.metadata``
+        and writes the open row. For a crypto scalar-bracket signal the row also
+        captures the ORDERED-partition geometry (strike_type / floor / cap), the
+        ``scalar_bracket_event_id`` (as ``event_ticker``), and the real
+        decision→settle ``horizon_bucket`` the RPS scoreboard needs.
         """
         try:
-            if getattr(signal, "domain", "") != "nfl":
+            domain = getattr(signal, "domain", "") or ""
+            if domain not in _LEDGER_DOMAINS:
                 return
             model_id = self._config.tournament_model_id or (
                 (signal.metadata or {}).get("model_id") if signal.metadata else None
@@ -3443,12 +3544,36 @@ class LiveTrader:
                 model_id=model_id,
                 model_version=version,
                 model_dir=model_dir,
+                # Regime stamped AT DECISION TIME (0/1/2 from the latest cycle) so
+                # the ledger row carries the regime the prediction was made under.
                 regime_id=str(self._get_regime_state()),
                 challenger_name=self._config.tournament_variant or None,
             )
             if self._alpha_ledger is None:
                 self._alpha_ledger = AlphaEventLedger()
-            self._alpha_ledger.record_prediction(signal, market_price_cents=signal.price_cents)
+
+            # Scalar-bracket (crypto) geometry + horizon so the settled row is
+            # RPS-scoreable. NFL leaves these None (binary path is unchanged).
+            event_ticker: str | None = None
+            horizon_bucket: str | None = None
+            strike_type: str | None = None
+            floor_strike: float | None = None
+            cap_strike: float | None = None
+            if domain == "crypto":
+                event_ticker, strike_type, floor_strike, cap_strike = _crypto_scalar_bracket_fields(
+                    signal
+                )
+                horizon_bucket = _crypto_horizon_bucket(signal)
+
+            self._alpha_ledger.record_prediction(
+                signal,
+                market_price_cents=signal.price_cents,
+                event_ticker=event_ticker,
+                horizon_bucket=horizon_bucket,
+                strike_type=strike_type,
+                floor_strike=floor_strike,
+                cap_strike=cap_strike,
+            )
             # Mirror the minted provenance into the settlement-pairing registry
             # so the publish site can enrich the SettlementEvent (the join half).
             reg = self._signal_registry.get(signal.contract_id)
