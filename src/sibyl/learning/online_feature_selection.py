@@ -356,10 +356,19 @@ class OnlineFeatureSelector:
         if subscriber is None:
             return
         for fname, mean_imp in retired:
+            # ADR-021 Phase 0 (measurement-first cleanup): retirement is driven
+            # by SHAP-importance decay, NOT by a population-stability computation,
+            # so we have NO real PSI to report. The previous hardcoded psi=0.31
+            # existed only to clear the anomaly_router's `psi > 0.3` gate and lied
+            # to the router/analyst about drift severity. Emit an honest sentinel
+            # instead: psi=None + severity="unknown". The router drops a non-numeric
+            # psi (drift_route returns None), so a retirement no longer masquerades
+            # as a measured drift event. mean_importance carries the real signal.
             payload = {
                 "domain": domain,
                 "feature": fname,
-                "psi": 0.31,  # router checks > 0.3; we've already retired
+                "psi": None,  # honest: no PSI measured for importance-decay retirement
+                "severity": "unknown",
                 "mean_importance": mean_imp,
                 "origin": "online_feature_retirement",
             }

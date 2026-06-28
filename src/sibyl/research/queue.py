@@ -46,8 +46,13 @@ VALID_KINDS = frozenset(
         "HYPOTHESIS",
         "TOURNAMENT_RUN",
         "EXPLAIN",
-        "SENTIMENT_LABEL",
-        "ADVERSARIAL_VALIDATION",
+        # ADR-021 Phase 0 (measurement-first flywheel cleanup): "SENTIMENT_LABEL"
+        # and "ADVERSARIAL_VALIDATION" are DEACTIVATED — they have zero producers
+        # and zero consumers, so the only effect of keeping them enqueueable was a
+        # misleading "supported ticket kind" surface. Removing them from the
+        # frozenset makes enqueue() reject them (see ValueError below). The names
+        # are intentionally preserved in this comment, not deleted: re-add a kind
+        # here the moment a real producer + consumer ship.
         # SSL #5: failure-driven micro-tasks emitted by service_health digest
         # (one ticket per failed systemd unit / stale data source).
         "OPS_TICKET",

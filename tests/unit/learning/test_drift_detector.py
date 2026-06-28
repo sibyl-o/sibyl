@@ -154,7 +154,17 @@ class TestAnomalyPublish:
             event_type, payload = drift_publishes[0]
             assert payload["domain"] == "crypto"  # from SettlementEvent
             assert payload["feature"] == "calibration_error"
-            assert payload["psi"] >= 0.31  # router threshold guard
+            # ADR-021 Phase 0: psi is an honest sentinel (None), never the old
+            # fabricated 0.31 floor that lied to the router about severity.
+            assert payload["psi"] is None
+            assert payload["psi"] != 0.31
+            assert payload["severity"] == "unknown"
+            # The real measured magnitude (ADWIN mean error) is preserved for
+            # observability under an honest key — not relabeled as a PSI.
+            assert "adwin_mean_error" in payload
+            assert payload["adwin_mean_error"] is None or isinstance(
+                payload["adwin_mean_error"], float
+            )
         finally:
             teardown()
 
@@ -172,6 +182,10 @@ class TestAnomalyPublish:
             # anomaly_router.drift_route requires domain + feature non-empty
             assert payload["domain"]
             assert payload["feature"]
-            assert isinstance(payload["psi"], float)
+            # ADR-021 Phase 0: psi is a real-or-sentinel value, never the old
+            # hardcoded 0.31. Importance/calibration drift here has no measured
+            # PSI, so the sentinel is None (drift_route drops a non-numeric psi).
+            assert payload["psi"] is None
+            assert payload["psi"] != 0.31
         finally:
             teardown()

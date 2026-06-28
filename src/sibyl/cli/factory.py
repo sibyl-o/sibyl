@@ -2536,6 +2536,84 @@ def _wire_optional_modules(
             trader._contract_settler = _composed_settler
 
 
+# Env flag that re-wires the PCA / autoencoder drift detectors (default OFF).
+_DARK_DRIFT_DETECTORS_FLAG = "SIBYL_ENABLE_DARK_DRIFT_DETECTORS"
+
+
+def _load_dark_drift_detectors(
+    domain_names: list[str],
+    config: SibylConfig,
+) -> tuple[Any | None, list[str] | None, Any | None, list[str] | None]:
+    """Load the PCA / autoencoder feature-drift detectors from model artifacts.
+
+    ADR-021 Phase 0 (measurement-first flywheel cleanup): these two detectors
+    are **DEACTIVATED by default**. No production code path writes their input
+    artifacts (``pca_drift.json`` / ``autoencoder_drift.json``), so this load
+    has always been a silent no-op in practice, and FeatureHealth treats their
+    output as non-blocking — i.e. a dark, misleading "drift is being watched"
+    surface. The detector classes and their tests are kept intact; set
+    ``SIBYL_ENABLE_DARK_DRIFT_DETECTORS=1`` to re-wire construction here.
+    DEACTIVATE, don't delete — this is reversible by a single env flag.
+
+    Returns ``(pca_detector, pca_feature_names, ae_detector, ae_feature_names)``;
+    every element is ``None`` while the flag is unset.
+    """
+    import os
+
+    pca_detector: Any | None = None
+    pca_feature_names: list[str] | None = None
+    ae_detector: Any | None = None
+    ae_feature_names: list[str] | None = None
+
+    if os.environ.get(_DARK_DRIFT_DETECTORS_FLAG, "") != "1":
+        return pca_detector, pca_feature_names, ae_detector, ae_feature_names
+
+    for dname in domain_names:
+        dcfg = config.domains.get(dname)
+        if dcfg is None or not dcfg.model_dir:
+            continue
+        model_dir = Path(dcfg.model_dir)
+        # Load feature names (shared by both detectors)
+        _feat_names: list[str] | None = None
+        feat_path = model_dir / "feature_importance.json"
+        if feat_path.is_file():
+            try:
+                import json as _json
+
+                _feat_names = list(_json.loads(feat_path.read_text()).keys())
+            except Exception:
+                logger.debug("Failed to load feature names from %s", feat_path)
+
+        # PCA drift detector
+        pca_path = model_dir / "pca_drift.json"
+        if pca_path.is_file():
+            try:
+                from sibyl.learning.feature_drift import PCADriftDetector
+
+                pca_detector = PCADriftDetector.load(pca_path)
+                pca_feature_names = _feat_names
+                logger.info("Loaded PCA drift detector from %s", pca_path)
+            except Exception:
+                logger.debug("Failed to load PCA drift detector from %s", pca_path)
+
+        # Autoencoder drift detector
+        ae_path = model_dir / "autoencoder_drift.json"
+        if ae_path.is_file():
+            try:
+                from sibyl.learning.autoencoder_drift import AutoencoderDriftDetector
+
+                ae_detector = AutoencoderDriftDetector.load(ae_path)
+                ae_feature_names = _feat_names
+                logger.info("Loaded autoencoder drift detector from %s", ae_path)
+            except Exception:
+                logger.debug(
+                    "Failed to load autoencoder drift detector from %s",
+                    ae_path,
+                )
+
+    return pca_detector, pca_feature_names, ae_detector, ae_feature_names
+
+
 def create_live_trader(
     config: SibylConfig,
     *,
@@ -2741,53 +2819,14 @@ def create_live_trader(
 
         cvar_gate = CVaRGate(config=cvar_config, rbridge=get_rbridge())
 
-    # Load drift detectors from model directories (if artifacts exist)
-    pca_detector = None
-    pca_feature_names: list[str] | None = None
-    ae_detector = None
-    ae_feature_names: list[str] | None = None
-    for dname in domain_names:
-        dcfg = config.domains.get(dname)
-        if dcfg is None or not dcfg.model_dir:
-            continue
-        model_dir = Path(dcfg.model_dir)
-        # Load feature names (shared by both detectors)
-        _feat_names: list[str] | None = None
-        feat_path = model_dir / "feature_importance.json"
-        if feat_path.is_file():
-            try:
-                import json as _json
-
-                _feat_names = list(_json.loads(feat_path.read_text()).keys())
-            except Exception:
-                logger.debug("Failed to load feature names from %s", feat_path)
-
-        # PCA drift detector
-        pca_path = model_dir / "pca_drift.json"
-        if pca_path.is_file():
-            try:
-                from sibyl.learning.feature_drift import PCADriftDetector
-
-                pca_detector = PCADriftDetector.load(pca_path)
-                pca_feature_names = _feat_names
-                logger.info("Loaded PCA drift detector from %s", pca_path)
-            except Exception:
-                logger.debug("Failed to load PCA drift detector from %s", pca_path)
-
-        # Autoencoder drift detector
-        ae_path = model_dir / "autoencoder_drift.json"
-        if ae_path.is_file():
-            try:
-                from sibyl.learning.autoencoder_drift import AutoencoderDriftDetector
-
-                ae_detector = AutoencoderDriftDetector.load(ae_path)
-                ae_feature_names = _feat_names
-                logger.info("Loaded autoencoder drift detector from %s", ae_path)
-            except Exception:
-                logger.debug(
-                    "Failed to load autoencoder drift detector from %s",
-                    ae_path,
-                )
+    # Load drift detectors from model directories (DEACTIVATED by default —
+    # see _load_dark_drift_detectors / ADR-021 Phase 0).
+    (
+        pca_detector,
+        pca_feature_names,
+        ae_detector,
+        ae_feature_names,
+    ) = _load_dark_drift_detectors(domain_names, config)
 
     # Drawdown predictor (opt-in, scales Kelly via strategy — NOT a risk layer)
     dd_predictor = None
