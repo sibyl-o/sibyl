@@ -1,0 +1,468 @@
+"""Paired challenger-vs-incumbent read-path over ``model_performance_series``.
+
+ADR-021 Phase-2 PR-B — the foundation the Phase-2 promotion gate (PR-C) consumes.
+
+THE PROBLEM WITH THE MARGINAL SERIES
+------------------------------------
+``model_performance_series`` is a per-(model, version) MARGINAL quality series:
+each row is one model's metric over one window, with its own bootstrap CI. A gate
+that promotes "challenger CI clears incumbent CI" off those marginal rows is
+**gameable**: the two models may have been scored on DIFFERENT events. A challenger
+that happened to shadow a calmer window (fewer hard names, lower-vol crypto hour)
+posts a better marginal number with no real edge. Comparing marginal CIs of two
+models scored on disjoint event sets is not a comparison — it is two unrelated
+measurements.
+
+THE FIX — PAIR ON IDENTICAL UNITS
+---------------------------------
+The gate needs a PAIRED comparison: the per-unit DELTA (challenger − incumbent) over
+the EXACT SAME units, with a CI bootstrapped by resampling the MATCHED UNITS (not
+the model names). On identical units the shared-window luck cancels, so a positive,
+CI-clear mean delta is real relative edge.
+
+This module is the read-path that produces that paired view. The matching key is
+PER-DOMAIN (the panel's Phase-2 kickoff marching order):
+
+* **equities (implemented here):** the unit is a weekly REBALANCE. Two models are
+  paired at a rebalance only when they scored it on the IDENTICAL UNIVERSE —
+  enforced by ``universe_hash`` equality (migration 042). A rebalance where the
+  universe_hash differs, or is NULL on either side, is DROPPED and counted: the
+  upstream festina/tournament path does NOT guarantee same-universe scoring, so the
+  comparability must be enforced HERE, at read time. The incumbent metric is read
+  AT THE MATCHED rebalance (``window_anchor``) — never a trailing or cherry-picked
+  incumbent window.
+
+* **binary / scalar-bracket (crypto) — DEFERRED to a follow-up.** Their natural
+  unit is per-PREDICTION (``contract_id`` + ``settled_at`` for binary;
+  ``scalar_bracket_event_id`` for crypto), read from ``alpha_event_ledger`` rather
+  than the rolled-up series. The abstraction (the same ``PairedComparison`` shape +
+  a per-domain matcher) is defined here so they plug in cleanly, but the matchers
+  raise ``NotImplementedError`` with a TODO — they are NOT built this PR.
+
+SIGN CONVENTION
+---------------
+``mean_delta`` is sign-normalized so **positive always means the challenger is
+better**. For a higher-is-better metric (rank IC) the delta is
+``challenger − incumbent``; for a lower-is-better metric (Brier, RPS, log-loss) it
+is ``incumbent − challenger``. The orientation is looked up per metric_kind, so the
+gate (PR-C) reads one rule — "positive delta, CI above 0 ⇒ challenger wins" —
+regardless of domain.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+import numpy as np
+
+from sibyl.monitoring.scoreboard_metrics import (
+    DEFAULT_BOOTSTRAP_N,
+    DEFAULT_BOOTSTRAP_SEED,
+    DEFAULT_CONFIDENCE,
+    DEFAULT_MIN_N_FOR_CI,
+    bootstrap_mean_ci,
+)
+
+logger = logging.getLogger(__name__)
+
+# Higher-is-better orientation per metric_kind. The DELTA is sign-normalized to this
+# so a positive mean_delta always means "challenger better". LOWER-is-better metrics
+# (Brier/RPS/log-loss) flip the subtraction. Unknown kinds default to higher-better
+# (rank IC family) — the equities path is the only one wired this PR.
+_HIGHER_IS_BETTER: dict[str, bool] = {
+    "rank_ic": True,
+    "ic": True,
+    "hit_rate": True,
+    "edge_vs_market": True,
+    "brier": False,
+    "rps": False,
+    "log_loss": False,
+    "calibration_mae": False,
+}
+
+
+def _higher_is_better(metric_kind: str) -> bool:
+    return _HIGHER_IS_BETTER.get(metric_kind, True)
+
+
+class _DbLike(Protocol):
+    """The slice of ``SibylDatabase`` the paired read needs (lets tests inject a fake)."""
+
+    def fetch_all_dicts(
+        self, query: str, params: tuple[Any, ...] | None = ...
+    ) -> list[dict[str, Any]]: ...
+
+
+@dataclass(frozen=True)
+class PairedComparisonConfig:
+    """Named knobs for the paired bootstrap (ADR-021 Phase-2 PR-B).
+
+    ``bootstrap_n`` / ``bootstrap_seed`` / ``confidence`` drive the resampling of the
+    MATCHED UNITS (rebalance deltas) — the seed makes the delta CI reproducible so
+    "the challenger's delta CI clears 0" is a decidable test, not a coin flip.
+    ``max_ci_halfwidth`` (optional) flags ``low_sample`` when the delta CI is wide
+    even at ``n_matched >= min_n`` (underpowered despite the count).
+    """
+
+    bootstrap_n: int = DEFAULT_BOOTSTRAP_N
+    bootstrap_seed: int = DEFAULT_BOOTSTRAP_SEED
+    confidence: float = DEFAULT_CONFIDENCE
+    max_ci_halfwidth: float | None = None
+
+
+@dataclass(frozen=True)
+class PairedComparison:
+    """Result of a paired challenger-vs-incumbent comparison over identical units.
+
+    ``mean_delta`` is sign-normalized: POSITIVE = challenger better (see module
+    docstring). ``delta_ci_low/high`` bootstrap-resample the MATCHED UNITS (NOT the
+    model names), so the CI reflects across-unit variability of the relative edge.
+    ``sufficient`` is False when ``n_matched < min_n`` — a clearly-flagged
+    INSUFFICIENT result the gate must refuse to act on (no decisive delta).
+    """
+
+    domain: str
+    metric_kind: str
+    higher_is_better: bool
+    challenger_id: str
+    challenger_version: int
+    incumbent_id: str
+    incumbent_version: int
+    # The columns the units were matched on (the per-domain natural key).
+    match_key: tuple[str, ...]
+    n_matched: int
+    # Rebalances dropped because universe_hash differed / was NULL on either side
+    # (the same-universe ENFORCEMENT the gate relies on — surfaced, never silent).
+    n_dropped_universe_mismatch: int
+    mean_delta: float | None
+    delta_ci_low: float | None
+    delta_ci_high: float | None
+    # True when underpowered: n_matched < min_n, OR the delta CI half-width exceeds
+    # the configured ceiling. The gate down-weights / refuses a low_sample pair.
+    low_sample: bool
+    sufficient: bool
+    min_n: int
+    # The minimal dict the PR-C gate scores on (mirrors the fields above).
+    verdict_inputs: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "domain": self.domain,
+            "metric_kind": self.metric_kind,
+            "higher_is_better": self.higher_is_better,
+            "challenger_id": self.challenger_id,
+            "challenger_version": self.challenger_version,
+            "incumbent_id": self.incumbent_id,
+            "incumbent_version": self.incumbent_version,
+            "match_key": list(self.match_key),
+            "n_matched": self.n_matched,
+            "n_dropped_universe_mismatch": self.n_dropped_universe_mismatch,
+            "mean_delta": self.mean_delta,
+            "delta_ci_low": self.delta_ci_low,
+            "delta_ci_high": self.delta_ci_high,
+            "low_sample": self.low_sample,
+            "sufficient": self.sufficient,
+            "min_n": self.min_n,
+            "verdict_inputs": dict(self.verdict_inputs),
+        }
+
+
+# Equities: the unit is a weekly rebalance, matched on (window_anchor,
+# horizon_bucket, window_days). universe_hash is the comparability ENFORCEMENT
+# (checked after the join so a mismatch can be COUNTED, not silently un-joined).
+_EQUITIES_MATCH_KEY = ("window_anchor", "horizon_bucket", "window_days")
+
+_EQUITIES_ROWS_SELECT = (
+    "SELECT window_anchor, horizon_bucket, window_days, universe_hash, rank_ic, "
+    "n_observations, low_sample "
+    "FROM model_performance_series "
+    "WHERE model_id = %s AND model_version = %s AND domain = 'equities' "
+    "AND metric_kind = 'rank_ic' AND rank_ic IS NOT NULL "
+    "ORDER BY window_anchor"
+)
+
+
+def _rebalance_key(row: dict[str, Any]) -> tuple[Any, Any, Any]:
+    """The rebalance identity a challenger and incumbent are paired on."""
+    return (row.get("window_anchor"), row.get("horizon_bucket"), row.get("window_days"))
+
+
+def _insufficient(
+    *,
+    domain: str,
+    metric_kind: str,
+    higher_is_better: bool,
+    challenger_id: str,
+    challenger_version: int,
+    incumbent_id: str,
+    incumbent_version: int,
+    match_key: tuple[str, ...],
+    n_matched: int,
+    n_dropped: int,
+    min_n: int,
+    mean_delta: float | None = None,
+    delta_ci_low: float | None = None,
+    delta_ci_high: float | None = None,
+) -> PairedComparison:
+    """Build a clearly-flagged INSUFFICIENT result (no decisive delta).
+
+    ``mean_delta`` may still be reported descriptively (so an operator sees which
+    way the thin sample leaned), but ``sufficient=False`` + ``low_sample=True`` tell
+    the gate to refuse to act.
+    """
+    verdict_inputs = {
+        "n_matched": n_matched,
+        "n_dropped_universe_mismatch": n_dropped,
+        "mean_delta": mean_delta,
+        "delta_ci_low": delta_ci_low,
+        "delta_ci_high": delta_ci_high,
+        "low_sample": True,
+        "sufficient": False,
+        "min_n": min_n,
+        "reason": "insufficient_matched_units",
+    }
+    return PairedComparison(
+        domain=domain,
+        metric_kind=metric_kind,
+        higher_is_better=higher_is_better,
+        challenger_id=challenger_id,
+        challenger_version=challenger_version,
+        incumbent_id=incumbent_id,
+        incumbent_version=incumbent_version,
+        match_key=match_key,
+        n_matched=n_matched,
+        n_dropped_universe_mismatch=n_dropped,
+        mean_delta=mean_delta,
+        delta_ci_low=delta_ci_low,
+        delta_ci_high=delta_ci_high,
+        low_sample=True,
+        sufficient=False,
+        min_n=min_n,
+        verdict_inputs=verdict_inputs,
+    )
+
+
+def _equities_paired_comparison(
+    challenger_rows: Sequence[dict[str, Any]],
+    incumbent_rows: Sequence[dict[str, Any]],
+    *,
+    challenger_id: str,
+    challenger_version: int,
+    incumbent_id: str,
+    incumbent_version: int,
+    min_n: int,
+    config: PairedComparisonConfig,
+) -> PairedComparison:
+    """Pure equities paired comparison (DB-free; the read lives in the caller).
+
+    Joins challenger ↔ incumbent rebalance rows on ``_EQUITIES_MATCH_KEY``, ENFORCES
+    same-universe (``universe_hash`` must be equal AND non-NULL on both — else the
+    rebalance is dropped + counted), takes the per-rebalance IC delta
+    (challenger − incumbent, IC is higher-better), and bootstraps the mean delta CI
+    over the MATCHED REBALANCES.
+    """
+    metric_kind = "rank_ic"
+    higher_is_better = True
+
+    # Index the incumbent rows by rebalance identity. The migration-041 natural key
+    # guarantees at most one row per (window_anchor, horizon_bucket, window_days) per
+    # model (regime_id is NULL), so this is a unique map — and reading the incumbent
+    # AT the matched window_anchor is the FROZEN-incumbent guarantee (never a
+    # trailing/cherry-picked incumbent window).
+    incumbent_by_key: dict[tuple[Any, Any, Any], dict[str, Any]] = {}
+    for r in incumbent_rows:
+        incumbent_by_key[_rebalance_key(r)] = r
+
+    deltas: list[float] = []
+    n_dropped = 0
+    for cr in challenger_rows:
+        key = _rebalance_key(cr)
+        ir = incumbent_by_key.get(key)
+        if ir is None:
+            continue  # incumbent did not score this rebalance — no pair, no drop count
+        # SAME-UNIVERSE ENFORCEMENT: drop (and COUNT) any rebalance where the two
+        # models scored different name sets, or either side has no universe_hash. A
+        # NULL hash is non-comparable by construction (we cannot prove identity).
+        ch = cr.get("universe_hash")
+        ih = ir.get("universe_hash")
+        if ch is None or ih is None or ch != ih:
+            n_dropped += 1
+            continue
+        c_ic = cr.get("rank_ic")
+        i_ic = ir.get("rank_ic")
+        if c_ic is None or i_ic is None:
+            continue
+        # IC is higher-is-better → challenger − incumbent (positive = challenger up).
+        deltas.append(float(c_ic) - float(i_ic))
+
+    n_matched = len(deltas)
+    if n_matched < min_n:
+        mean_delta = float(np.mean(deltas)) if deltas else None
+        logger.info(
+            "paired_comparison equities INSUFFICIENT: challenger=%s v%s incumbent=%s v%s "
+            "n_matched=%d (<%d) dropped_universe_mismatch=%d",
+            challenger_id,
+            challenger_version,
+            incumbent_id,
+            incumbent_version,
+            n_matched,
+            min_n,
+            n_dropped,
+        )
+        return _insufficient(
+            domain="equities",
+            metric_kind=metric_kind,
+            higher_is_better=higher_is_better,
+            challenger_id=challenger_id,
+            challenger_version=challenger_version,
+            incumbent_id=incumbent_id,
+            incumbent_version=incumbent_version,
+            match_key=_EQUITIES_MATCH_KEY,
+            n_matched=n_matched,
+            n_dropped=n_dropped,
+            min_n=min_n,
+            mean_delta=mean_delta,
+        )
+
+    arr = np.asarray(deltas, dtype=float)
+    mean_delta = float(np.mean(arr))
+    # Bootstrap the mean delta by resampling the MATCHED REBALANCES (rebalances, NOT
+    # names): across-rebalance variability is the honest uncertainty of the edge.
+    ci_low, ci_high = bootstrap_mean_ci(
+        arr,
+        bootstrap_n=config.bootstrap_n,
+        seed=config.bootstrap_seed,
+        confidence=config.confidence,
+    )
+    low_sample = False
+    if (
+        config.max_ci_halfwidth is not None
+        and ci_low is not None
+        and ci_high is not None
+        and (ci_high - ci_low) / 2.0 > config.max_ci_halfwidth
+    ):
+        low_sample = True
+
+    verdict_inputs = {
+        "n_matched": n_matched,
+        "n_dropped_universe_mismatch": n_dropped,
+        "mean_delta": mean_delta,
+        "delta_ci_low": ci_low,
+        "delta_ci_high": ci_high,
+        "low_sample": low_sample,
+        "sufficient": True,
+        "min_n": min_n,
+    }
+    logger.info(
+        "paired_comparison equities: challenger=%s v%s incumbent=%s v%s n_matched=%d "
+        "dropped_universe_mismatch=%d mean_delta=%.5f ci=[%s, %s] low_sample=%s",
+        challenger_id,
+        challenger_version,
+        incumbent_id,
+        incumbent_version,
+        n_matched,
+        n_dropped,
+        mean_delta,
+        f"{ci_low:.5f}" if ci_low is not None else "n/a",
+        f"{ci_high:.5f}" if ci_high is not None else "n/a",
+        low_sample,
+    )
+    return PairedComparison(
+        domain="equities",
+        metric_kind=metric_kind,
+        higher_is_better=higher_is_better,
+        challenger_id=challenger_id,
+        challenger_version=challenger_version,
+        incumbent_id=incumbent_id,
+        incumbent_version=incumbent_version,
+        match_key=_EQUITIES_MATCH_KEY,
+        n_matched=n_matched,
+        n_dropped_universe_mismatch=n_dropped,
+        mean_delta=mean_delta,
+        delta_ci_low=ci_low,
+        delta_ci_high=ci_high,
+        low_sample=low_sample,
+        sufficient=True,
+        min_n=min_n,
+        verdict_inputs=verdict_inputs,
+    )
+
+
+def paired_comparison(
+    db: _DbLike,
+    *,
+    domain: str,
+    challenger_id: str,
+    challenger_version: int,
+    incumbent_id: str,
+    incumbent_version: int,
+    min_n: int = DEFAULT_MIN_N_FOR_CI,
+    config: PairedComparisonConfig | None = None,
+) -> PairedComparison:
+    """Paired challenger-vs-incumbent comparison on IDENTICAL units (per domain).
+
+    Reads ``model_performance_series`` for both models, matches them on the
+    per-domain natural key, takes the sign-normalized per-unit delta (positive =
+    challenger better), and bootstraps the mean-delta CI over the MATCHED UNITS.
+
+    ``EQUITIES`` is fully implemented: the unit is a weekly rebalance, matched on
+    ``(window_anchor, horizon_bucket, window_days)`` with ``universe_hash`` equality
+    ENFORCED (mismatched / NULL-on-either-side rebalances dropped + counted in
+    ``n_dropped_universe_mismatch``). ``n_matched < min_n`` → a clearly-flagged
+    INSUFFICIENT result (``sufficient=False``).
+
+    ``binary`` / ``crypto`` (scalar-bracket) are DEFERRED: per-prediction pairing off
+    ``alpha_event_ledger`` (match_key = contract_id+settled_at for binary,
+    scalar_bracket_event_id for crypto). The abstraction is in place; the matchers
+    raise ``NotImplementedError`` — NOT built this PR.
+
+    The INCUMBENT identity is supplied by the CALLER (the PR-C gate resolves it —
+    typically ``ModelRegistry.get_production(domain)``); this function is identity-
+    agnostic and never picks the incumbent itself.
+    """
+    config = config or PairedComparisonConfig()
+    d = (domain or "").lower()
+
+    if d == "equities":
+        challenger_rows = db.fetch_all_dicts(
+            _EQUITIES_ROWS_SELECT, (challenger_id, int(challenger_version))
+        )
+        incumbent_rows = db.fetch_all_dicts(
+            _EQUITIES_ROWS_SELECT, (incumbent_id, int(incumbent_version))
+        )
+        return _equities_paired_comparison(
+            challenger_rows,
+            incumbent_rows,
+            challenger_id=challenger_id,
+            challenger_version=int(challenger_version),
+            incumbent_id=incumbent_id,
+            incumbent_version=int(incumbent_version),
+            min_n=min_n,
+            config=config,
+        )
+
+    if d in ("nfl", "mlb", "nhl", "economics", "weather_binary"):
+        # DEFERRED (follow-up): per-prediction pairing from alpha_event_ledger on
+        # match_key = (contract_id, settled_at) — the rolled-up brier series row is
+        # NOT pairable per-event. Brier is lower-is-better → delta = incumbent −
+        # challenger. Abstraction (PairedComparison + this dispatch) is ready.
+        raise NotImplementedError(
+            f"paired_comparison for binary domain {domain!r} is deferred to a "
+            "follow-up (per-prediction ledger pairing on contract_id+settled_at). "
+            "Only equities is implemented in ADR-021 PR-B."
+        )
+
+    if d in ("crypto", "weather"):
+        # DEFERRED (follow-up): per-event pairing from alpha_event_ledger on
+        # match_key = scalar_bracket_event_id, RPS delta (lower-is-better → delta =
+        # incumbent − challenger). Abstraction ready; matcher NOT built this PR.
+        raise NotImplementedError(
+            f"paired_comparison for scalar-bracket domain {domain!r} is deferred to "
+            "a follow-up (per-event ledger pairing on scalar_bracket_event_id). "
+            "Only equities is implemented in ADR-021 PR-B."
+        )
+
+    raise ValueError(f"paired_comparison: unknown domain {domain!r}")

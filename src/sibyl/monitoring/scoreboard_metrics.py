@@ -25,6 +25,7 @@ Reuses ``brier_score`` / ``expected_calibration_error`` from
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -42,9 +43,12 @@ __all__ = [
     "ranked_probability_score",
     "top1_hit",
     "bootstrap_mean_ci",
+    "SmallSampleConfig",
+    "guard_small_sample",
     "DEFAULT_BOOTSTRAP_N",
     "DEFAULT_BOOTSTRAP_SEED",
     "DEFAULT_CONFIDENCE",
+    "DEFAULT_MIN_N_FOR_CI",
 ]
 
 # Historical NFL defaults (calibration_benchmark.BenchmarkConfig) — preserved so
@@ -52,6 +56,73 @@ __all__ = [
 DEFAULT_BOOTSTRAP_N = 1000
 DEFAULT_BOOTSTRAP_SEED = 42
 DEFAULT_CONFIDENCE = 0.95
+
+# Minimum observations under which a confidence interval is ABSENT, not tentative
+# (ADR-021 Phase-2 PR-B small-sample guard). 30 is the conventional small-sample
+# floor; per-domain overridable via SmallSampleConfig.
+DEFAULT_MIN_N_FOR_CI = 30
+
+
+@dataclass(frozen=True)
+class SmallSampleConfig:
+    """Small-sample guards for a CI-bearing metric (ADR-021 Phase-2 PR-B).
+
+    A confidence interval computed over too few observations is not "tentative" —
+    it is ABSENT: a resampled bootstrap on n=8 yields a number that LOOKS decisive
+    but carries no statistical power, and a downstream promotion gate that reads it
+    is gameable (a challenger that shadowed a calm 8-event window would clear an
+    incumbent's wide CI on noise). Two guards make a small-n row un-gameable:
+
+    * ``min_n_for_ci`` — a HARD count floor. Below it the persisted CI columns are
+      written NULL (not a wide-but-present band) and ``low_sample`` is set, so the
+      gate can never read a decisive-looking interval off an underpowered row.
+    * ``max_ci_halfwidth`` — a width CEILING. Even at ``n >= min_n_for_ci`` a CI
+      whose half-width exceeds this is flagged ``low_sample`` (underpowered despite
+      clearing the count floor). ``None`` disables the width check (count floor
+      only). The unit is the metric's OWN scale (Brier / RPS / rank-IC all sit in
+      roughly ``[0, 1]`` / ``[-1, 1]``, so a single ceiling is meaningful per row;
+      cross-metric ceilings are the caller's concern via per-domain config).
+
+    Both knobs are named config (panel order: thresholds are documented, not buried)
+    and the same dataclass drives the binary, scalar-bracket, and equities persist
+    paths plus the Phase-2 paired-comparison delta CI (one definition of "too small
+    to trust").
+    """
+
+    min_n_for_ci: int = DEFAULT_MIN_N_FOR_CI
+    max_ci_halfwidth: float | None = None
+
+
+def guard_small_sample(
+    n: int,
+    ci_low: float | None,
+    ci_high: float | None,
+    config: SmallSampleConfig,
+) -> tuple[float | None, float | None, bool]:
+    """Apply the small-sample guards to one metric's CI (ADR-021 Phase-2 PR-B).
+
+    Returns ``(ci_low, ci_high, low_sample)``:
+
+    * ``n < config.min_n_for_ci`` → ``(None, None, True)`` — the CI is ABSENT (a CI
+      on too few observations is not tentative; it is removed) and the row is
+      flagged. This is the HARD guard: a small-n row can never present a CI.
+    * ``n >= config.min_n_for_ci`` but the CI half-width exceeds
+      ``config.max_ci_halfwidth`` → ``(ci_low, ci_high, True)`` — the CI is kept (it
+      cleared the count floor) but the row is flagged underpowered.
+    * otherwise → ``(ci_low, ci_high, False)``.
+
+    A missing CI (``None`` on either bound) at ``n >= min_n_for_ci`` is passed
+    through with ``low_sample`` from the count test alone — the width check is
+    skipped when there is no width to measure (e.g. the equities per-rebalance row,
+    whose marginal CI is intentionally NULL: the honest CI is across rebalances).
+    """
+    if n < config.min_n_for_ci:
+        return None, None, True
+    if config.max_ci_halfwidth is not None and ci_low is not None and ci_high is not None:
+        halfwidth = (ci_high - ci_low) / 2.0
+        if halfwidth > config.max_ci_halfwidth:
+            return ci_low, ci_high, True
+    return ci_low, ci_high, False
 
 
 def log_loss(y_true: np.ndarray, y_prob: np.ndarray, *, eps: float = 1e-7) -> float:

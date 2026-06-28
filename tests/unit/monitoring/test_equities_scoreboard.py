@@ -34,11 +34,12 @@ _COLS = [
     "hit_rate",
     "metric_kind",
     "universe_hash",
+    "low_sample",
     "window_anchor",
     "computed_at",
 ]
 # (model_id, model_version, domain, horizon_bucket, window_days, regime_id, window_anchor)
-_NATURAL_KEY_IDX = (0, 1, 2, 3, 4, 5, 13)
+_NATURAL_KEY_IDX = (0, 1, 2, 3, 4, 5, 14)
 
 
 class FakeUpsertDb:
