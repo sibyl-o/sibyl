@@ -59,6 +59,15 @@ def db():
     )
     if has_rps is None:
         pytest.skip("model_performance_series.rps missing — run `sibyl db migrate` to 040")
+    # Require migration 041 (the window_anchor natural key) for the idempotency test.
+    has_anchor = instance.fetch_one(
+        "SELECT 1 FROM information_schema.columns "
+        "WHERE table_name = 'model_performance_series' AND column_name = 'window_anchor'"
+    )
+    if has_anchor is None:
+        pytest.skip(
+            "model_performance_series.window_anchor missing — run `sibyl db migrate` to 041"
+        )
     return instance
 
 
@@ -168,3 +177,119 @@ def test_crypto_scoreboard_end_to_end_real_pg(db, tmp_path):
         db.execute("DELETE FROM model_performance_series WHERE model_id = %s", (_MODEL_ID,))
         db.execute("DELETE FROM alpha_event_ledger WHERE model_id = %s", (_MODEL_ID,))
         db.execute("DELETE FROM model_registry WHERE model_id = %s", (_MODEL_ID,))
+
+
+_MODEL_ID_REPLAY = "crypto_p3a_integ_scoreboard_replay"
+
+
+def test_crypto_rescore_same_events_no_duplicate_series_rows(db, tmp_path):
+    """ADR-021 Phase-2 idempotency on the scalar/RPS path: re-running the
+    subscriber over the SAME crypto events must NOT grow the longitudinal series.
+
+    This matters MORE for crypto than NFL: the crypto branch's per-event dedup
+    (``_scored_events``) is in-memory, so a FRESH subscriber (the restart-replay
+    shape) re-scores every event. Each re-score computes over the same complete
+    window → the SAME max(settled_at) anchor → ON CONFLICT DO UPDATE upserts the
+    existing RPS row rather than appending a duplicate."""
+    from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+
+    def _sig(cid: str, prob: float) -> Signal:
+        s = Signal(
+            contract_id=cid,
+            side=Side.YES,
+            quantity=10,
+            price_cents=round(prob * 100),
+            edge_cents=0,
+            model_prob=prob,
+            confidence=0.8,
+            strategy="directional",
+            domain="crypto",
+            metadata={},
+        )
+        mint_signal_provenance(s, model_id=_MODEL_ID_REPLAY, model_version=_VERSION, regime_id="1")
+        return s
+
+    def _ev(sig: Signal, *, outcome: bool, st: str, floor, cap) -> SettlementEvent:
+        m = sig.metadata
+        return SettlementEvent(
+            contract_id=sig.contract_id,
+            predicted_prob=sig.model_prob,
+            outcome=outcome,
+            realized_pnl_cents=0,
+            side=sig.side.value,
+            domain="crypto",
+            settled_at=datetime.now(UTC),
+            strike_type=st,
+            floor_strike=floor,
+            cap_strike=cap,
+            prediction_id=m.get("prediction_id"),
+            model_id=m.get("model_id"),
+            model_version=m.get("model_version"),
+            opened_at=sig.created_at,
+            regime_id=m.get("regime_id"),
+            cost_cents=None,
+        )
+
+    def _counts() -> tuple[int, int]:
+        total = db.fetch_one(
+            "SELECT count(*) FROM model_performance_series WHERE model_id = %s",
+            (_MODEL_ID_REPLAY,),
+        )[0]
+        distinct = db.fetch_one(
+            "SELECT count(DISTINCT window_anchor) FROM model_performance_series "
+            "WHERE model_id = %s",
+            (_MODEL_ID_REPLAY,),
+        )[0]
+        return total, distinct
+
+    cfg = ScoreboardConfig(bootstrap_n=40, data_root=tmp_path)
+    ledger = AlphaEventLedger(db=db)
+    scoreboard = ScoreboardSubscriber(db=db, config=cfg)
+    settlements: list[SettlementEvent] = []
+    try:
+        db.execute(
+            "INSERT INTO model_registry (model_id, domain, version, path, status) "
+            "VALUES (%s, 'crypto', %s, '/tmp/p3a-integ-replay', 'experimental') "
+            "ON CONFLICT (model_id) DO NOTHING",
+            (_MODEL_ID_REPLAY, _VERSION),
+        )
+        for ticker in _EVENTS:
+            for suffix, prob, st, floor, cap, outcome in _BRACKETS:
+                cid = f"{ticker}-{suffix}"
+                sig = _sig(cid, prob)
+                ledger.record_prediction(
+                    sig,
+                    market_price_cents=sig.price_cents,
+                    event_ticker=scalar_bracket_event_id(cid),
+                    horizon_bucket="1-4h",
+                    strike_type=st,
+                    floor_strike=floor,
+                    cap_strike=cap,
+                )
+                settlements.append(_ev(sig, outcome=outcome, st=st, floor=floor, cap=cap))
+        for ev in settlements:
+            ledger.on_settlement(ev)
+            scoreboard.on_settlement(ev)
+
+        total_first, distinct_first = _counts()
+        # Each event's completion created a NEW RPS point — the series GREW (one
+        # per resolved event), NOT collapsed to a single row.
+        assert total_first == len(_EVENTS)
+        assert total_first == distinct_first  # every point a distinct window_anchor
+
+        # Re-score with a FRESH subscriber (empty _scored_events) — the restart
+        # replay. Each event is re-scored over the full window → same anchor → upsert.
+        scoreboard2 = ScoreboardSubscriber(db=db, config=cfg)
+        for ev in settlements:
+            scoreboard2.on_settlement(ev)
+
+        total_second, distinct_second = _counts()
+        assert total_second == total_first, (
+            "re-scoring the same crypto events DUPLICATED RPS rows "
+            f"({total_first} → {total_second}) — window_anchor key not idempotent"
+        )
+        assert distinct_second == distinct_first
+    finally:
+        db.execute("DELETE FROM model_performance_series WHERE model_id = %s", (_MODEL_ID_REPLAY,))
+        db.execute("DELETE FROM alpha_event_ledger WHERE model_id = %s", (_MODEL_ID_REPLAY,))
+        db.execute("DELETE FROM model_registry WHERE model_id = %s", (_MODEL_ID_REPLAY,))

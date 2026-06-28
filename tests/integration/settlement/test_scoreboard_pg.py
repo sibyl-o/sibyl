@@ -59,6 +59,17 @@ def db():
     # Require migration 039 (the ledger tables) — skip with a clear message if not.
     if instance.fetch_one("SELECT to_regclass('public.alpha_event_ledger')") == (None,):
         pytest.skip("alpha_event_ledger missing — run `sibyl db migrate` to 039")
+    # Require migration 041 (the window_anchor natural key) for the idempotency test.
+    if (
+        instance.fetch_one(
+            "SELECT 1 FROM information_schema.columns "
+            "WHERE table_name = 'model_performance_series' AND column_name = 'window_anchor'"
+        )
+        is None
+    ):
+        pytest.skip(
+            "model_performance_series.window_anchor missing — run `sibyl db migrate` to 041"
+        )
     return instance
 
 
@@ -147,6 +158,117 @@ def test_scoreboard_end_to_end_real_pg(db, tmp_path):
         db.execute("DELETE FROM model_performance_series WHERE model_id = %s", (_MODEL_ID,))
         db.execute("DELETE FROM alpha_event_ledger WHERE model_id = %s", (_MODEL_ID,))
         db.execute("DELETE FROM model_registry WHERE model_id = %s", (_MODEL_ID,))
+
+
+_MODEL_ID_REPLAY = "nfl_p2_integ_scoreboard_replay"
+
+
+def test_rescore_same_settlements_no_duplicate_series_rows(db, tmp_path):
+    """ADR-021 Phase-2 idempotency: re-running the subscriber over the SAME
+    settlement set must NOT grow the longitudinal series (window_anchor natural
+    key → ON CONFLICT DO UPDATE), even though the in-process ``_seen`` dedup is
+    bypassed by a fresh subscriber (the exact restart-replay shape: PgEventBus
+    replays the last 24h after a restart with an empty seen-set).
+
+    The first pass delivers 4 settlements incrementally, so the series grows to N
+    distinct ``window_anchor`` points (one per genuine new settlement — the series
+    is NOT collapsed to one row). The re-score (fresh subscriber, same ledger
+    state) re-computes each settlement over the now-complete window → the SAME
+    max(settled_at) anchor → upserts the existing row. Row count is unchanged and
+    every row still has a distinct window_anchor (no duplicate)."""
+
+    def _sig(cid: str, prob: float, market: int) -> Signal:
+        s = Signal(
+            contract_id=cid,
+            side=Side.YES,
+            quantity=10,
+            price_cents=market,
+            edge_cents=round(prob * 100) - market,
+            model_prob=prob,
+            confidence=0.8,
+            strategy="directional",
+            domain="nfl",
+            metadata={},
+        )
+        mint_signal_provenance(s, model_id=_MODEL_ID_REPLAY, model_version=_VERSION, regime_id="1")
+        return s
+
+    def _ev(sig: Signal, *, outcome: bool, pnl: int) -> SettlementEvent:
+        m = sig.metadata
+        return SettlementEvent(
+            contract_id=sig.contract_id,
+            predicted_prob=sig.model_prob,
+            outcome=outcome,
+            realized_pnl_cents=pnl,
+            side=sig.side.value,
+            domain="nfl",
+            settled_at=datetime.now(UTC),
+            prediction_id=m.get("prediction_id"),
+            model_id=m.get("model_id"),
+            model_version=m.get("model_version"),
+            opened_at=sig.created_at,
+            entry_price_cents=sig.price_cents,
+            edge_cents=sig.edge_cents,
+            regime_id=m.get("regime_id"),
+            cost_cents=None,
+        )
+
+    def _counts() -> tuple[int, int]:
+        total = db.fetch_one(
+            "SELECT count(*) FROM model_performance_series WHERE model_id = %s",
+            (_MODEL_ID_REPLAY,),
+        )[0]
+        distinct = db.fetch_one(
+            "SELECT count(DISTINCT window_anchor) FROM model_performance_series "
+            "WHERE model_id = %s",
+            (_MODEL_ID_REPLAY,),
+        )[0]
+        return total, distinct
+
+    cfg = ScoreboardConfig(bootstrap_n=40, data_root=tmp_path)
+    ledger = AlphaEventLedger(db=db)
+    scoreboard = ScoreboardSubscriber(db=db, config=cfg)
+    events: list[SettlementEvent] = []
+    try:
+        db.execute(
+            "INSERT INTO model_registry (model_id, domain, version, path, status) "
+            "VALUES (%s, 'nfl', %s, '/tmp/p2-integ-replay', 'experimental') "
+            "ON CONFLICT (model_id) DO NOTHING",
+            (_MODEL_ID_REPLAY, _VERSION),
+        )
+        # First pass — incremental settlements grow the series.
+        for cid, prob, market, outcome, pnl in _FIXTURE:
+            sig = _sig(cid, prob, market)
+            ledger.record_prediction(sig, market_price_cents=market)
+            ev = _ev(sig, outcome=outcome, pnl=pnl)
+            ledger.on_settlement(ev)
+            scoreboard.on_settlement(ev)
+            events.append(ev)
+
+        total_first, distinct_first = _counts()
+        # Genuinely-new settlements each created a NEW point — the longitudinal
+        # series GREW (one per settlement), it is NOT collapsed to a single row.
+        assert total_first == len(_FIXTURE)
+        # Every row has a distinct window_anchor (the series genuinely grew).
+        assert total_first == distinct_first
+
+        # Re-score with a FRESH subscriber (empty _seen) over the SAME settlements
+        # — the restart-replay shape. Each re-delivery upserts onto an existing
+        # window_anchor row instead of appending a duplicate.
+        scoreboard2 = ScoreboardSubscriber(db=db, config=cfg)
+        for ev in events:
+            scoreboard2.on_settlement(ev)
+
+        total_second, distinct_second = _counts()
+        assert total_second == total_first, (
+            "re-scoring the same settlement set DUPLICATED longitudinal rows "
+            f"({total_first} → {total_second}) — window_anchor key not idempotent"
+        )
+        assert distinct_second == distinct_first
+    finally:
+        db.execute("DELETE FROM model_performance_series WHERE model_id = %s", (_MODEL_ID_REPLAY,))
+        db.execute("DELETE FROM alpha_event_ledger WHERE model_id = %s", (_MODEL_ID_REPLAY,))
+        db.execute("DELETE FROM model_registry WHERE model_id = %s", (_MODEL_ID_REPLAY,))
 
 
 # Panel review #1118 finding (a): "bus order guarantees CALL order, not DB commit

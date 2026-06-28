@@ -39,8 +39,15 @@ Panel marching orders honoured here
 
 Replay double-count (the 11x economics gotcha): dedup on the same
 ``(prediction_id|contract_id|settled_at)`` key the ledger uses, via a per-process
-seen-set. The ``model_performance_series`` UNIQUE (… , computed_at) is the
-DB-level backstop.
+seen-set. The DB-level backstop (ADR-021 Phase-2, migration 041) is the
+``model_performance_series`` natural key keyed on ``window_anchor`` (= MAX
+settled_at of the scored window) IN PLACE OF ``computed_at``: a genuinely-new
+settlement advances the anchor (a new longitudinal point), while a replay/restart
+re-scoring the SAME settlement set reproduces the anchor → ``ON CONFLICT DO
+UPDATE`` upserts the existing point rather than appending a duplicate. The
+per-process seen-set still short-circuits the common case before any DB I/O; the
+upsert is the durable backstop for the case it can't see (an in-memory seen-set
+is empty after a restart).
 """
 
 from __future__ import annotations
@@ -180,6 +187,12 @@ class ScoreboardResult:
     horizon_bucket: str
     window_days: int
     computed_at: datetime
+    # Deterministic idempotency anchor = MAX settled_at of the scored window (the
+    # latest settlement this point reflects). The longitudinal natural key, in
+    # PLACE OF computed_at: a genuinely-new settlement advances it (a new point);
+    # a replay re-scoring the same settlement set reproduces it (an upsert, not a
+    # duplicate). None only when no settled rows were scored (never persisted).
+    window_anchor: datetime | None
     metric_kind: str  # 'brier' for binary domains (authoritative scoring metric)
     signal: CohortMetrics
     executed: CohortMetrics
@@ -194,6 +207,7 @@ class ScoreboardResult:
             "horizon_bucket": self.horizon_bucket,
             "window_days": self.window_days,
             "computed_at": self.computed_at.isoformat(),
+            "window_anchor": self.window_anchor.isoformat() if self.window_anchor else None,
             "metric_kind": self.metric_kind,
             "signal": self.signal.to_dict(),
             "executed": self.executed.to_dict(),
@@ -208,6 +222,15 @@ def _to_bool(v: Any) -> bool | None:
     if v is None:
         return None
     return bool(v)
+
+
+def _max_settled_at(rows: Sequence[dict[str, Any]]) -> datetime | None:
+    """MAX ``settled_at`` over the rows (the latest settlement reflected) — the
+    deterministic ``window_anchor`` for the longitudinal natural key. Open rows
+    (NULL ``settled_at``) and rows lacking the column are ignored. Returns None
+    only when no row carries a settled_at."""
+    settled = [s for r in rows if (s := r.get("settled_at")) is not None]
+    return max(settled) if settled else None
 
 
 def compute_scoreboard(
@@ -240,6 +263,13 @@ def compute_scoreboard(
         is never cast to 0).
     """
     computed_at = computed_at or datetime.now(UTC)
+
+    # Idempotency anchor: the MAX settled_at over the scored rows = the latest
+    # settlement this point reflects. A new settlement advances it (a new point);
+    # a replay over the same settlement set reproduces it (an upsert, not a
+    # duplicate). None only when no row carries a settled_at (pure-compute callers
+    # that omit it never persist).
+    window_anchor = _max_settled_at(rows)
 
     # --- Signal cohort: every settled row with an outcome + a probability. ---
     sig_prob: list[float] = []
@@ -386,6 +416,7 @@ def compute_scoreboard(
         horizon_bucket=config.horizon_bucket,
         window_days=config.window_days,
         computed_at=computed_at,
+        window_anchor=window_anchor,
         metric_kind=metric_kind,
         signal=signal,
         executed=executed,
@@ -457,6 +488,8 @@ class ScalarBracketResult:
     horizon_bucket: str
     window_days: int
     computed_at: datetime
+    # Idempotency anchor = MAX settled_at of the scored window (see ScoreboardResult).
+    window_anchor: datetime | None
     metric_kind: str  # 'rps'
     n_events: int  # complete partitions scored (the RPS denominator — honest N)
     n_brackets: int  # bracket rows across the scored events (diagnostic denom)
@@ -477,6 +510,7 @@ class ScalarBracketResult:
             "horizon_bucket": self.horizon_bucket,
             "window_days": self.window_days,
             "computed_at": self.computed_at.isoformat(),
+            "window_anchor": self.window_anchor.isoformat() if self.window_anchor else None,
             "metric_kind": self.metric_kind,
             "n_events": self.n_events,
             "n_brackets": self.n_brackets,
@@ -570,6 +604,11 @@ def compute_scalar_bracket_scoreboard(
     tracked follow-up, deliberately NOT built here.
     """
     computed_at = computed_at or datetime.now(UTC)
+    # Idempotency anchor over the WHOLE input window (the latest settlement
+    # reflected); open brackets of incomplete events carry NULL settled_at and
+    # are ignored. A genuinely-new partition resolution advances it; a replay over
+    # the same ledger state reproduces it.
+    window_anchor = _max_settled_at(rows)
 
     events: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
@@ -672,6 +711,7 @@ def compute_scalar_bracket_scoreboard(
         horizon_bucket=config.horizon_bucket,
         window_days=config.window_days,
         computed_at=computed_at,
+        window_anchor=window_anchor,
         metric_kind="rps",
         n_events=n_events,
         n_brackets=n_brackets_scored,
@@ -762,23 +802,41 @@ _LEDGER_SELECT = (
     "ORDER BY settled_at"
 )
 
-# Append-only longitudinal series (panel review #1118 finding (b)): the natural
-# key INCLUDES ``computed_at`` (migration 039), so each settlement's recompute is
-# a NEW row — the series GROWS one point per settlement, by design (that is the
-# "longitudinal" in the table name). ``DO NOTHING`` is therefore NOT
-# first-write-wins freezing; it is purely the replay-collision backstop for the
-# vanishingly-rare case of two settlements producing a microsecond-identical
-# ``computed_at`` (the 11x economics double-count class). At NFL volume
-# (~hundreds of settlements/season) the monotonic growth is negligible; a
-# higher-volume domain in PR-3 may want a retention/rollup policy.
+# Idempotent-on-the-settlement-set longitudinal series (ADR-021 Phase-2 entry
+# criterion, migration 041): the natural key carries ``window_anchor`` (= MAX
+# settled_at of the scored window) IN PLACE OF ``computed_at``. A genuinely-new
+# settlement advances the window's max(settled_at) → a new ``window_anchor`` → a
+# NEW row, so the series STILL GROWS one point per genuine new settlement (the
+# "longitudinal" plot-over-time behavior — NOT collapsed to one row). A REPLAY
+# (PgEventBus 24h restart replay / NOTIFY fan-out) re-scores the SAME settlement
+# set → the SAME ``window_anchor`` → ``ON CONFLICT DO UPDATE`` refreshes the
+# metrics + ``computed_at`` in place (no duplicate). This kills the
+# restart-duplicates-a-point class (the prior ``computed_at``-in-key fragility)
+# at the DB level, so a downstream consumer (esp. the Phase-2 promotion gate) no
+# longer has to remember to read latest-by-computed_at. ``computed_at`` stays a
+# plain column = the wall-clock of the latest compute. (The constraint is
+# ``NULLS NOT DISTINCT`` so a NULL regime_id still collides — see migration 041.)
 _SERIES_INSERT = (
     "INSERT INTO model_performance_series ("
     "model_id, model_version, domain, horizon_bucket, window_days, regime_id, "
     "n_observations, rank_ic, rank_ic_ci_low, rank_ic_ci_high, "
     "brier, brier_ci_low, brier_ci_high, log_loss, calibration_mae, hit_rate, "
-    "edge_vs_market, realized_return_after_costs, metric_kind, computed_at"
-    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
-    "ON CONFLICT ON CONSTRAINT model_performance_series_natural_key DO NOTHING"
+    "edge_vs_market, realized_return_after_costs, metric_kind, window_anchor, computed_at"
+    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+    "ON CONFLICT ON CONSTRAINT model_performance_series_natural_key DO UPDATE SET "
+    "n_observations = EXCLUDED.n_observations, "
+    "rank_ic = EXCLUDED.rank_ic, "
+    "rank_ic_ci_low = EXCLUDED.rank_ic_ci_low, "
+    "rank_ic_ci_high = EXCLUDED.rank_ic_ci_high, "
+    "brier = EXCLUDED.brier, "
+    "brier_ci_low = EXCLUDED.brier_ci_low, "
+    "brier_ci_high = EXCLUDED.brier_ci_high, "
+    "log_loss = EXCLUDED.log_loss, "
+    "calibration_mae = EXCLUDED.calibration_mae, "
+    "hit_rate = EXCLUDED.hit_rate, "
+    "edge_vs_market = EXCLUDED.edge_vs_market, "
+    "realized_return_after_costs = EXCLUDED.realized_return_after_costs, "
+    "computed_at = EXCLUDED.computed_at"
 )
 
 # Scalar-bracket cohort read. The ledger has no ``scalar_bracket_event_id``
@@ -814,19 +872,36 @@ _SCALAR_LEDGER_SELECT = (
     "ORDER BY settled_at NULLS LAST"
 )
 
-# RPS series row. Same append-only longitudinal contract as ``_SERIES_INSERT``
-# (computed_at in the natural key), but populates the migration-040 rps columns +
-# carries the per-bracket Brier/ECE as a calibration DIAGNOSTIC in the existing
-# brier/calibration_mae columns. ``metric_kind='rps'`` discriminates these rows
-# from the binary brier rows; ``rank_ic`` stays NULL (degenerate for a partition).
+# RPS series row. Same idempotent-on-the-settlement-set longitudinal contract as
+# ``_SERIES_INSERT`` (``window_anchor`` in the natural key, migration 041), but
+# populates the migration-040 rps columns + carries the per-bracket Brier/ECE as a
+# calibration DIAGNOSTIC in the existing brier/calibration_mae columns.
+# ``metric_kind='rps'`` discriminates these rows from the binary brier rows;
+# ``rank_ic`` stays NULL (degenerate for a partition). A genuinely-new partition
+# resolution advances ``window_anchor`` → a new point; a replay/restart re-scoring
+# the same events reproduces it → ``ON CONFLICT DO UPDATE`` refreshes in place (no
+# duplicate). This matters MORE for crypto than NFL: the crypto branch's per-event
+# dedup (``_scored_events``) is in-memory, so a restart's replay WOULD re-score —
+# the DB-level upsert is what makes that restart safe.
 _SCALAR_SERIES_INSERT = (
     "INSERT INTO model_performance_series ("
     "model_id, model_version, domain, horizon_bucket, window_days, regime_id, "
     "n_observations, rank_ic, brier, calibration_mae, metric_kind, "
     "rps, rps_ci_low, rps_ci_high, top1_hit_rate, top1_baseline, n_events, "
-    "computed_at"
-    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
-    "ON CONFLICT ON CONSTRAINT model_performance_series_natural_key DO NOTHING"
+    "window_anchor, computed_at"
+    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+    "ON CONFLICT ON CONSTRAINT model_performance_series_natural_key DO UPDATE SET "
+    "n_observations = EXCLUDED.n_observations, "
+    "rank_ic = EXCLUDED.rank_ic, "
+    "brier = EXCLUDED.brier, "
+    "calibration_mae = EXCLUDED.calibration_mae, "
+    "rps = EXCLUDED.rps, "
+    "rps_ci_low = EXCLUDED.rps_ci_low, "
+    "rps_ci_high = EXCLUDED.rps_ci_high, "
+    "top1_hit_rate = EXCLUDED.top1_hit_rate, "
+    "top1_baseline = EXCLUDED.top1_baseline, "
+    "n_events = EXCLUDED.n_events, "
+    "computed_at = EXCLUDED.computed_at"
 )
 
 
@@ -1032,6 +1107,7 @@ class ScoreboardSubscriber:
                     s.edge_vs_market,
                     e.realized_return_net,
                     result.metric_kind,
+                    result.window_anchor,
                     result.computed_at,
                 )
             ),
@@ -1192,6 +1268,7 @@ class ScoreboardSubscriber:
                     result.top1_hit_rate,
                     result.top1_baseline,
                     result.n_events,
+                    result.window_anchor,
                     result.computed_at,
                 )
             ),
