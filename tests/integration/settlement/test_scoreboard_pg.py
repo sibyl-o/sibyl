@@ -147,3 +147,91 @@ def test_scoreboard_end_to_end_real_pg(db, tmp_path):
         db.execute("DELETE FROM model_performance_series WHERE model_id = %s", (_MODEL_ID,))
         db.execute("DELETE FROM alpha_event_ledger WHERE model_id = %s", (_MODEL_ID,))
         db.execute("DELETE FROM model_registry WHERE model_id = %s", (_MODEL_ID,))
+
+
+# Panel review #1118 finding (a): "bus order guarantees CALL order, not DB commit
+# visibility — could the scoreboard read a not-yet-committed ledger row and lag by
+# one settlement?" This isolates the exact case GLM asked for: ONE settlement, a
+# model with NO prior history, delivered through the REAL SettlementBus in factory
+# subscribe-order (ledger FIRST, scoreboard SECOND). If the scoreboard's
+# cross-connection SELECT could NOT see the ledger's just-committed back-fill, it
+# would compute n_observations==0 (no row) and write nothing. Asserting
+# n_observations==1 proves the commit is visible — there is no lag-by-one. (Why it
+# holds: SibylDatabase.execute() commits before returning the connection to the
+# pool, so by the time publish() advances to the scoreboard the UPDATE is durable
+# and READ COMMITTED sees it on any pooled connection.)
+_MODEL_ID_SINGLE = "nfl_p2_integ_scoreboard_single"
+
+
+def test_single_settlement_visible_through_bus(db, tmp_path):
+    from sibyl.learning.settlement_bus import SettlementBus
+
+    cfg = ScoreboardConfig(bootstrap_n=50, data_root=tmp_path)
+    ledger = AlphaEventLedger(db=db)
+    scoreboard = ScoreboardSubscriber(db=db, config=cfg, ledger=ledger)
+
+    bus = SettlementBus()  # persistence_path=None → no replay, hermetic
+    # Factory subscribe-order: ledger MUST precede scoreboard.
+    bus.subscribe(ledger)
+    bus.subscribe(scoreboard)
+
+    try:
+        db.execute(
+            "INSERT INTO model_registry (model_id, domain, version, path, status) "
+            "VALUES (%s, 'nfl', %s, '/tmp/p2-integ-single', 'experimental') "
+            "ON CONFLICT (model_id) DO NOTHING",
+            (_MODEL_ID_SINGLE, _VERSION),
+        )
+        sig = Signal(
+            contract_id="KXNFLP2SINGLE-0",
+            side=Side.YES,
+            quantity=10,
+            price_cents=60,
+            edge_cents=10,
+            model_prob=0.7,
+            confidence=0.8,
+            strategy="directional",
+            domain="nfl",
+            metadata={},
+        )
+        mint_signal_provenance(
+            sig, model_id=_MODEL_ID_SINGLE, model_version=_VERSION, regime_id="1"
+        )
+        ledger.record_prediction(sig, market_price_cents=60)
+
+        ev = SettlementEvent(
+            contract_id=sig.contract_id,
+            predicted_prob=sig.model_prob,
+            outcome=True,
+            realized_pnl_cents=400,
+            side=sig.side.value,
+            domain="nfl",
+            settled_at=datetime.now(UTC),
+            prediction_id=sig.metadata.get("prediction_id"),
+            model_id=sig.metadata.get("model_id"),
+            model_version=sig.metadata.get("model_version"),
+            opened_at=sig.created_at,
+            entry_price_cents=sig.price_cents,
+            edge_cents=sig.edge_cents,
+            regime_id=sig.metadata.get("regime_id"),
+            cost_cents=None,
+        )
+        # ONE publish through the real bus: ledger back-fills (+commits), then the
+        # scoreboard reads — across the pool — and MUST see the one settled row.
+        bus.publish(ev)
+
+        assert scoreboard.last_result is not None, "scoreboard never computed a point"
+        assert scoreboard.last_result.signal.n == 1, (
+            "scoreboard did not see the just-committed ledger back-fill "
+            "(commit-visibility lag-by-one)"
+        )
+        row = db.fetch_one_dict(
+            "SELECT n_observations FROM model_performance_series "
+            "WHERE model_id = %s ORDER BY computed_at DESC LIMIT 1",
+            (_MODEL_ID_SINGLE,),
+        )
+        assert row is not None and row["n_observations"] == 1
+    finally:
+        db.execute("DELETE FROM model_performance_series WHERE model_id = %s", (_MODEL_ID_SINGLE,))
+        db.execute("DELETE FROM alpha_event_ledger WHERE model_id = %s", (_MODEL_ID_SINGLE,))
+        db.execute("DELETE FROM model_registry WHERE model_id = %s", (_MODEL_ID_SINGLE,))

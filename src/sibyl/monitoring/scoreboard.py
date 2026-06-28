@@ -380,14 +380,26 @@ def compute_scoreboard(
 def sidecar_record(result: ScoreboardResult) -> dict[str, Any]:
     """The portal-parseable JSONL line for ``data/<domain>/rolling_ic.jsonl``.
 
-    The portal reader (``/api/portal/rolling-ic``) consumes only ``computed_at``
-    + ``rank_ic`` (it ignores unknown keys), so emitting this shape flips the
-    domain from ``not_tracked`` to live with no portal change. ``rank_ic`` carries
-    the SIGNAL rank IC (the genuine binary signal IC; ``metric_kind`` still labels
-    Brier authoritative in PG). ``ci_low``/``ci_high`` are the CI on ``rank_ic``
-    (the field they sit beside / a future portal would band the plotted line with
-    them); the Brier CI travels in the explicit ``brier_ci_*`` extras so both CIs
-    are present and unambiguous.
+    The portal reader (``/api/portal/rolling-ic``) consumes ONLY ``computed_at``
+    + ``rank_ic`` — verified against ``portal_routes.py`` (it reads
+    ``row['rank_ic']`` + the timestamp and ignores every other key). Emitting
+    this shape flips the domain from ``not_tracked`` to live with no portal
+    change.
+
+    Metric labelling (panel review #1118, finding (c) — never let a bare CI be
+    misread as a different metric's CI):
+
+    * ``rank_ic`` is the SIGNAL rank IC (the genuine binary signal IC; the
+      plotted headline). ``ci_low``/``ci_high`` band THAT line and are now
+      explicitly tagged ``ci_metric='rank_ic'`` so they can never be mistaken
+      for the Brier CI. (Kept for forward-compat: a future portal bands the
+      plotted line with them.)
+    * ``metric_kind`` names the AUTHORITATIVE scoring metric persisted to PG
+      (Brier for a binary domain) — a *different field describing a different
+      thing*, now disjoint from the CI label, so there is no
+      ``metric_kind=brier`` ⇒ ``ci_low=brier-CI`` trap.
+    * Every CI also travels under its metric-prefixed name (``rank_ic_ci_*`` /
+      ``brier_ci_*``) so each is unambiguous standalone.
     """
     s = result.signal
     return {
@@ -396,11 +408,17 @@ def sidecar_record(result: ScoreboardResult) -> dict[str, Any]:
         "n_observations": s.n,
         "brier": s.brier,
         "ece": s.ece,
+        # Bare CI bands the plotted rank_ic line — LABELLED so it is never read
+        # as the Brier CI (the ``metric_kind`` confusion finding (c) fixed).
         "ci_low": s.rank_ic_ci_low,
         "ci_high": s.rank_ic_ci_high,
-        # Unambiguous extras (portal ignores unknown keys).
+        "ci_metric": "rank_ic",
+        # Every CI also under its metric-prefixed name — unambiguous standalone.
+        "rank_ic_ci_low": s.rank_ic_ci_low,
+        "rank_ic_ci_high": s.rank_ic_ci_high,
         "brier_ci_low": s.brier_ci_low,
         "brier_ci_high": s.brier_ci_high,
+        # metric_kind = the AUTHORITATIVE PG scoring metric (Brier), NOT the CI label.
         "metric_kind": result.metric_kind,
         "model_id": result.model_id,
         "model_version": result.model_version,
@@ -422,6 +440,15 @@ _LEDGER_SELECT = (
     "ORDER BY settled_at"
 )
 
+# Append-only longitudinal series (panel review #1118 finding (b)): the natural
+# key INCLUDES ``computed_at`` (migration 039), so each settlement's recompute is
+# a NEW row — the series GROWS one point per settlement, by design (that is the
+# "longitudinal" in the table name). ``DO NOTHING`` is therefore NOT
+# first-write-wins freezing; it is purely the replay-collision backstop for the
+# vanishingly-rare case of two settlements producing a microsecond-identical
+# ``computed_at`` (the 11x economics double-count class). At NFL volume
+# (~hundreds of settlements/season) the monotonic growth is negligible; a
+# higher-volume domain in PR-3 may want a retention/rollup policy.
 _SERIES_INSERT = (
     "INSERT INTO model_performance_series ("
     "model_id, model_version, domain, horizon_bucket, window_days, regime_id, "
