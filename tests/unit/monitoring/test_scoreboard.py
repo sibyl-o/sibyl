@@ -1,0 +1,594 @@
+"""End-to-end tests for the ADR-021 PR-2 ScoreboardSubscriber (NFL slice).
+
+The real spine, DB-free via an in-memory ``LedgerScoreboardFakeDb`` that models
+BOTH ``alpha_event_ledger`` and ``model_performance_series`` plus the
+``fetch_all_dicts`` the scoreboard reads with:
+
+    mint provenance → record_prediction (open row) → settlement event →
+    ledger.on_settlement back-fills → scoreboard.on_settlement computes a real
+    Brier / ECE / rank-IC with a bootstrap CI → writes data/nfl/rolling_ic.jsonl
+
+Assertions cover the panel marching orders: the sidecar shape matches the real
+portal parser; signal vs executed are distinct (NOT conflated); a NULL
+``cost_cents`` is reported gross-labelled, never zero-costed; and the metric
+values are correct on a known fixture.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from sibyl.learning.alpha_event_ledger import AlphaEventLedger, mint_signal_provenance
+from sibyl.learning.settlement_bus import SettlementEvent
+from sibyl.markets.base import Side
+from sibyl.monitoring.scoreboard import (
+    ScoreboardConfig,
+    ScoreboardSubscriber,
+    compute_scoreboard,
+    sidecar_record,
+)
+from sibyl.monitoring.scoreboard_metrics import brier_score, rank_ic
+from sibyl.trading.signal import Signal
+
+# ── In-memory FakeDb modelling BOTH ledger + series + the scoreboard SELECT ──
+
+
+class LedgerScoreboardFakeDb:
+    """Models ``alpha_event_ledger`` (INSERT/UPDATE) + ``model_performance_series``
+    (INSERT) + the scoreboard ``fetch_all_dicts`` SELECT, in memory."""
+
+    _SETTLE_COLS = (
+        "outcome",
+        "settled_price_cents",
+        "gross_pnl_cents",
+        "cost_cents",
+        "realized_pnl_cents",
+        "settled_at",
+        "settle_reason",
+        "time_to_resolution_hours",
+    )
+
+    def __init__(self) -> None:
+        self.ledger: dict[str, dict[str, Any]] = {}  # prediction_id → row
+        self.series: list[dict[str, Any]] = []
+
+    # -- INSERTs (ledger open row + series row) --
+    def execute(self, query: str, params: tuple[Any, ...] | None = None) -> None:
+        params = params or ()
+        q = query.lstrip()
+        if q.startswith("INSERT INTO alpha_event_ledger"):
+            cols = [
+                c.strip()
+                for c in re.search(r"\((.*?)\)\s*VALUES", query, re.DOTALL).group(1).split(",")
+            ]
+            row = dict(zip(cols, params, strict=True))
+            row.setdefault("settled_at", None)
+            key = (row["model_id"], row["model_version"], row["contract_id"], row["predicted_at"])
+            if "ON CONFLICT" in query and any(
+                (r["model_id"], r["model_version"], r["contract_id"], r["predicted_at"]) == key
+                for r in self.ledger.values()
+            ):
+                return
+            self.ledger[row["prediction_id"]] = row
+            return
+        if q.startswith("INSERT INTO model_performance_series"):
+            cols = [
+                c.strip()
+                for c in re.search(r"\((.*?)\)\s*VALUES", query, re.DOTALL).group(1).split(",")
+            ]
+            self.series.append(dict(zip(cols, params, strict=True)))
+            return
+        raise AssertionError(f"unexpected execute: {query}")
+
+    # -- UPDATE … RETURNING (mark_settled) --
+    def execute_returning(
+        self, query: str, params: tuple[Any, ...] | None = None
+    ) -> tuple[Any, ...] | None:
+        params = params or ()
+        q = query.strip()
+        if q.startswith("UPDATE alpha_event_ledger"):
+            settle = dict(zip(self._SETTLE_COLS, params[:8], strict=True))
+            if "WHERE prediction_id=%s" in q:
+                pid = params[8]
+                row = self.ledger.get(pid)
+                if row is not None and row.get("settled_at") is None:
+                    row.update(settle)
+                    return (pid,)
+                return None
+            if "WHERE model_id=%s" in q:
+                model_id, model_version, contract_id, predicted_at = params[8:12]
+                for row in self.ledger.values():
+                    if (
+                        row.get("settled_at") is None
+                        and row["model_id"] == model_id
+                        and row["model_version"] == model_version
+                        and row["contract_id"] == contract_id
+                        and row["predicted_at"] == predicted_at
+                    ):
+                        row.update(settle)
+                        return (row["prediction_id"],)
+                return None
+        raise AssertionError(f"unexpected execute_returning: {q}")
+
+    # -- SELECT (scoreboard reads the settled cohort) --
+    def fetch_all_dicts(
+        self, query: str, params: tuple[Any, ...] | None = None
+    ) -> list[dict[str, Any]]:
+        params = params or ()
+        assert "FROM alpha_event_ledger" in query
+        model_id, model_version, domain, cutoff = params
+        out: list[dict[str, Any]] = []
+        for row in self.ledger.values():
+            if row.get("settled_at") is None:
+                continue
+            if bool(row.get("is_backtest")):
+                continue
+            if row["model_id"] != model_id or row["model_version"] != model_version:
+                continue
+            if row.get("domain") != domain:
+                continue
+            if row["settled_at"] < cutoff:
+                continue
+            out.append(dict(row))
+        out.sort(key=lambda r: r["settled_at"])
+        return out
+
+
+# ── Helpers ──────────────────────────────────────────────────────────────────
+
+
+def _signal(
+    cid: str,
+    prob: float,
+    market: int,
+    *,
+    side: Side = Side.YES,
+    model_id: str = "nfl_v3",
+    model_version: int = 3,
+) -> Signal:
+    sig = Signal(
+        contract_id=cid,
+        side=side,
+        quantity=10,
+        price_cents=market,
+        edge_cents=round(prob * 100) - market,
+        model_prob=prob,
+        confidence=0.8,
+        strategy="directional",
+        domain="nfl",
+        metadata={},
+    )
+    mint_signal_provenance(sig, model_id=model_id, model_version=model_version, regime_id="1")
+    return sig
+
+
+def _settlement(
+    sig: Signal, *, outcome: bool, pnl: int, cost: int | None = None
+) -> SettlementEvent:
+    m = sig.metadata
+    return SettlementEvent(
+        contract_id=sig.contract_id,
+        predicted_prob=sig.model_prob,
+        outcome=outcome,
+        realized_pnl_cents=pnl,
+        side=sig.side.value,
+        domain="nfl",
+        settled_at=datetime.now(UTC),
+        prediction_id=m.get("prediction_id"),
+        model_id=m.get("model_id"),
+        model_version=m.get("model_version"),
+        opened_at=sig.created_at,
+        entry_price_cents=sig.price_cents,
+        edge_cents=sig.edge_cents,
+        regime_id=m.get("regime_id"),
+        cost_cents=cost,
+    )
+
+
+# A deterministic 4-prediction fixture with hand-checkable metrics.
+#   probs [.7,.6,.4,.3], outcomes [Y,Y,N,N]
+#   Brier = (0.09+0.16+0.16+0.09)/4 = 0.125 ; hit-rate = 1.0 ; edge = 0
+_FIXTURE = [
+    # (contract, prob, market_cents, outcome, gross_pnl_cents)
+    ("KXNFLGAME-26-KC", 0.7, 60, True, 400),
+    ("KXNFLGAME-26-BUF", 0.6, 55, True, 300),
+    ("KXNFLGAME-26-MIA", 0.4, 45, False, 100),
+    ("KXNFLGAME-26-NYJ", 0.3, 40, False, 50),
+]
+
+
+def _run_full_flow(
+    db: LedgerScoreboardFakeDb, config: ScoreboardConfig, *, cost: int | None = None
+):
+    ledger = AlphaEventLedger(db=db)
+    scoreboard = ScoreboardSubscriber(db=db, config=config)
+    for cid, prob, market, outcome, pnl in _FIXTURE:
+        sig = _signal(cid, prob, market)
+        ledger.record_prediction(sig, market_price_cents=market)
+        ev = _settlement(sig, outcome=outcome, pnl=pnl, cost=cost)
+        # Simulate the bus delivering to subscribers in subscription order:
+        # ledger FIRST (back-fills the row), scoreboard SECOND (reads it).
+        ledger.on_settlement(ev)
+        scoreboard.on_settlement(ev)
+    return ledger, scoreboard
+
+
+# ── Pure compute correctness on the known fixture ───────────────────────────
+
+
+def test_compute_scoreboard_known_fixture_values():
+    rows = [
+        {
+            "predicted_prob": prob,
+            "outcome": outcome,
+            "side_known": True,
+            "market_price_cents": market,
+            "gross_pnl_cents": pnl,
+            "cost_cents": None,
+            "realized_pnl_cents": pnl,
+        }
+        for _cid, prob, market, outcome, pnl in _FIXTURE
+    ]
+    cfg = ScoreboardConfig(bootstrap_n=200)
+    res = compute_scoreboard(rows, model_id="nfl_v3", model_version=3, domain="nfl", config=cfg)
+
+    probs = [r["predicted_prob"] for r in rows]
+    outs = [1.0 if r["outcome"] else 0.0 for r in rows]
+    assert res.signal.n == 4
+    assert res.signal.brier == pytest.approx(0.125)
+    assert res.signal.brier == pytest.approx(brier_score(outs, probs))
+    assert res.signal.rank_ic == pytest.approx(rank_ic(probs, outs))
+    assert res.signal.hit_rate == pytest.approx(1.0)
+    assert res.signal.edge_vs_market == pytest.approx(0.0)
+    # Brier CI brackets the point estimate.
+    assert res.signal.brier_ci_low <= res.signal.brier <= res.signal.brier_ci_high
+
+
+# ── Panel: signal vs executed are DISTINCT (never conflated) ────────────────
+
+
+def test_signal_and_executed_are_distinct_blocks():
+    rows = [
+        {
+            "predicted_prob": prob,
+            "outcome": outcome,
+            "side_known": True,
+            "market_price_cents": market,
+            "gross_pnl_cents": pnl,
+            "cost_cents": None,
+            "realized_pnl_cents": pnl,
+        }
+        for _cid, prob, market, outcome, pnl in _FIXTURE
+    ]
+    # Inject one settled-but-UNFILLED name (outcome present, no fill / no P&L).
+    # This is the PR-3+ shape (a market-settler back-filling unfilled names); in
+    # PR-1's NFL bus flow the cohorts coincide. It proves the partition is real,
+    # not cosmetic: signal counts it, executed does not.
+    rows.append(
+        {
+            "predicted_prob": 0.55,
+            "outcome": True,
+            "side_known": True,
+            "market_price_cents": 50,
+            "gross_pnl_cents": None,  # never filled → no realized P&L
+            "cost_cents": None,
+            "realized_pnl_cents": None,
+        }
+    )
+    cfg = ScoreboardConfig(bootstrap_n=100)
+    res = compute_scoreboard(rows, model_id="nfl_v3", model_version=3, domain="nfl", config=cfg)
+
+    # Distinct cohort SIZES.
+    assert res.signal.n == 5  # all settled predictions (model quality)
+    assert res.executed.n == 4  # filled subset only (execution quality)
+    assert res.health["signal_executed_coincide"] is False
+    # Distinct QUANTITIES: signal carries probabilistic skill; executed carries
+    # realized economics. Neither block borrows the other's number.
+    assert res.signal.brier is not None
+    assert res.executed.realized_return_gross is not None
+    assert res.executed.brier is None  # executed block is NOT a probabilistic score
+    assert res.signal.realized_return_gross is None  # signal block is NOT a P&L score
+
+
+# ── Panel: NULL cost is gross-labelled, NEVER zero-costed ────────────────────
+
+
+def test_null_cost_is_gross_not_zero_costed():
+    rows = [
+        {
+            "predicted_prob": prob,
+            "outcome": outcome,
+            "side_known": True,
+            "market_price_cents": market,
+            "gross_pnl_cents": pnl,
+            "cost_cents": None,  # un-costed (the live NFL state — publish carries NULL)
+            "realized_pnl_cents": pnl,
+        }
+        for _cid, prob, market, outcome, pnl in _FIXTURE
+    ]
+    cfg = ScoreboardConfig(bootstrap_n=50)
+    res = compute_scoreboard(rows, model_id="nfl_v3", model_version=3, domain="nfl", config=cfg)
+    assert res.executed.realized_return_net is None  # NOT 0 — no costed rows
+    assert res.executed.n_costed == 0
+    assert res.executed.realized_return_gross is not None  # gross IS reported
+    assert res.health["realized_return_is_gross"] is True
+
+
+def test_known_cost_nets_only_over_costed_rows():
+    # 2 costed rows, 2 un-costed. Net must average ONLY the costed two; the
+    # un-costed rows are NOT folded in at cost=0.
+    rows = [
+        {
+            "predicted_prob": 0.7,
+            "outcome": True,
+            "side_known": True,
+            "market_price_cents": 100,
+            "gross_pnl_cents": 400,
+            "cost_cents": 40,
+            "realized_pnl_cents": 360,
+        },
+        {
+            "predicted_prob": 0.6,
+            "outcome": True,
+            "side_known": True,
+            "market_price_cents": 100,
+            "gross_pnl_cents": 200,
+            "cost_cents": 20,
+            "realized_pnl_cents": 180,
+        },
+        {
+            "predicted_prob": 0.4,
+            "outcome": False,
+            "side_known": True,
+            "market_price_cents": 100,
+            "gross_pnl_cents": 100,
+            "cost_cents": None,
+            "realized_pnl_cents": 100,
+        },
+        {
+            "predicted_prob": 0.3,
+            "outcome": False,
+            "side_known": True,
+            "market_price_cents": 100,
+            "gross_pnl_cents": 50,
+            "cost_cents": None,
+            "realized_pnl_cents": 50,
+        },
+    ]
+    cfg = ScoreboardConfig(bootstrap_n=50)
+    res = compute_scoreboard(rows, model_id="nfl_v3", model_version=3, domain="nfl", config=cfg)
+    assert res.executed.n_costed == 2
+    # net = mean((400-40)/100, (200-20)/100) = mean(3.6, 1.8) = 2.7
+    assert res.executed.realized_return_net == pytest.approx(2.7)
+    # gross = mean over all 4 filled rows with an entry basis.
+    assert res.executed.realized_return_gross == pytest.approx((4.0 + 2.0 + 1.0 + 0.5) / 4)
+    assert res.health["realized_return_is_gross"] is False
+
+
+# ── Panel: directional skill excludes side_known=False ──────────────────────
+
+
+def test_side_unknown_excluded_from_directional_but_counts_for_brier():
+    rows = [
+        {
+            "predicted_prob": 0.7,
+            "outcome": True,
+            "side_known": True,
+            "market_price_cents": 60,
+            "gross_pnl_cents": 1,
+            "cost_cents": None,
+            "realized_pnl_cents": 1,
+        },
+        {
+            "predicted_prob": 0.6,
+            "outcome": True,
+            "side_known": True,
+            "market_price_cents": 55,
+            "gross_pnl_cents": 1,
+            "cost_cents": None,
+            "realized_pnl_cents": 1,
+        },
+        {
+            "predicted_prob": 0.2,
+            "outcome": False,
+            "side_known": False,  # side-less
+            "market_price_cents": 30,
+            "gross_pnl_cents": -1,
+            "cost_cents": None,
+            "realized_pnl_cents": -1,
+        },
+    ]
+    cfg = ScoreboardConfig(bootstrap_n=50)
+    res = compute_scoreboard(rows, model_id="nfl_v3", model_version=3, domain="nfl", config=cfg)
+    assert res.signal.n == 3  # Brier/ECE over ALL three (incl. side-less)
+    assert res.signal.n_directional == 2  # rank-IC/hit-rate over side_known only
+
+
+# ── End-to-end through the ledger + bus + sidecar ───────────────────────────
+
+
+def test_end_to_end_nfl_flow_writes_portal_sidecar(tmp_path):
+    db = LedgerScoreboardFakeDb()
+    cfg = ScoreboardConfig(bootstrap_n=200, data_root=tmp_path)
+    _ledger, scoreboard = _run_full_flow(db, cfg)
+
+    # A real series point was computed + persisted.
+    assert scoreboard.computed >= 1
+    assert scoreboard.last_result is not None
+    assert len(db.series) >= 1
+
+    # The JSONL sidecar exists at the portal-globbed path.
+    sidecar = tmp_path / "nfl" / "rolling_ic.jsonl"
+    assert sidecar.is_file()
+    lines = [json.loads(line) for line in sidecar.read_text().splitlines() if line.strip()]
+    last = lines[-1]
+
+    # Headline reflects all 4 settled predictions, with the hand-checked values.
+    assert last["n_observations"] == 4
+    assert last["brier"] == pytest.approx(0.125)
+    probs = [p for _c, p, _m, _o, _pl in _FIXTURE]
+    outs = [1.0 if o else 0.0 for _c, _p, _m, o, _pl in _FIXTURE]
+    assert last["rank_ic"] == pytest.approx(rank_ic(probs, outs))
+    assert last["ci_low"] is not None and last["ci_high"] is not None
+
+
+def test_sidecar_shape_matches_real_portal_parser(tmp_path):
+    db = LedgerScoreboardFakeDb()
+    cfg = ScoreboardConfig(bootstrap_n=100, data_root=tmp_path)
+    _ledger, scoreboard = _run_full_flow(db, cfg)
+    rec = sidecar_record(scoreboard.last_result)
+
+    # Exact keys the spec mandates are all present.
+    for key in ("computed_at", "rank_ic", "n_observations", "brier", "ece", "ci_low", "ci_high"):
+        assert key in rec
+
+    # Faithful mirror of the portal's per-line parse loop
+    # (monitoring/portal_routes.py api_portal_rolling_ic, ~lines 6572-6596):
+    # it consumes ONLY computed_at(or ts) + rank_ic, requires both non-None, the
+    # timestamp ISO-parseable and rank_ic float-able, and filters by window.
+    def portal_renders(row: dict[str, Any], window_days: int = 365) -> float | None:
+        ts_iso = row.get("computed_at") or row.get("ts")
+        rank_ic_raw = row.get("rank_ic")
+        if ts_iso is None or rank_ic_raw is None:
+            return None
+        ts_dt = datetime.fromisoformat(str(ts_iso).replace("Z", "+00:00"))
+        if ts_dt.tzinfo is None:
+            ts_dt = ts_dt.replace(tzinfo=UTC)
+        if ts_dt < datetime.now(UTC) - timedelta(days=window_days):
+            return None
+        return float(rank_ic_raw)
+
+    rendered = portal_renders(rec)
+    assert rendered is not None
+    assert rendered == pytest.approx(rec["rank_ic"])
+    # The domain is one the portal's sidecar loop reads (flips not_tracked→live).
+    assert "nfl" in ("crypto", "nfl", "mlb", "nhl", "weather", "economics", "futures")
+
+
+# ── Replay dedup + gates ────────────────────────────────────────────────────
+
+
+def test_scoreboard_dedups_replayed_settlement(tmp_path):
+    db = LedgerScoreboardFakeDb()
+    cfg = ScoreboardConfig(bootstrap_n=50, data_root=tmp_path)
+    ledger = AlphaEventLedger(db=db)
+    scoreboard = ScoreboardSubscriber(db=db, config=cfg)
+    sig = _signal("KXNFLGAME-26-KC", 0.7, 60)
+    ledger.record_prediction(sig, market_price_cents=60)
+    ev = _settlement(sig, outcome=True, pnl=400)
+    ledger.on_settlement(ev)
+    scoreboard.on_settlement(ev)
+    n_after_first = scoreboard.computed
+    # PgEventBus 24h replay / NOTIFY fan-out delivers the identical event again.
+    scoreboard.on_settlement(ev)
+    assert scoreboard.computed == n_after_first  # deduped, no second series point
+
+
+def test_scoreboard_skips_backtest(tmp_path):
+    db = LedgerScoreboardFakeDb()
+    cfg = ScoreboardConfig(bootstrap_n=50, data_root=tmp_path)
+    scoreboard = ScoreboardSubscriber(db=db, config=cfg)
+    sig = _signal("KXNFLGAME-26-KC", 0.7, 60)
+    ev = _settlement(sig, outcome=True, pnl=400)
+    object.__setattr__(ev, "is_backtest", True)  # frozen dataclass — force the marker
+    scoreboard.on_settlement(ev)
+    assert scoreboard.skipped_backtest == 1
+    assert scoreboard.computed == 0
+
+
+def test_scoreboard_skips_unattributable_settlement(tmp_path):
+    db = LedgerScoreboardFakeDb()
+    cfg = ScoreboardConfig(bootstrap_n=50, data_root=tmp_path)
+    scoreboard = ScoreboardSubscriber(db=db, config=cfg)
+    ev = SettlementEvent(
+        contract_id="KXNFLGAME-26-KC",
+        predicted_prob=0.7,
+        outcome=True,
+        realized_pnl_cents=400,
+        side="yes",
+        domain="nfl",
+        settled_at=datetime.now(UTC),
+        # no model_id / model_version
+    )
+    scoreboard.on_settlement(ev)
+    assert scoreboard.skipped_no_identity == 1
+    assert scoreboard.computed == 0
+
+
+def test_scoreboard_ignores_non_nfl_domain_in_pr2(tmp_path):
+    db = LedgerScoreboardFakeDb()
+    cfg = ScoreboardConfig(bootstrap_n=50, data_root=tmp_path)  # domains=("nfl",)
+    scoreboard = ScoreboardSubscriber(db=db, config=cfg)
+    ev = SettlementEvent(
+        contract_id="MLB-26-NYY",
+        predicted_prob=0.7,
+        outcome=True,
+        realized_pnl_cents=400,
+        side="yes",
+        domain="mlb",
+        settled_at=datetime.now(UTC),
+        model_id="mlb_v1",
+        model_version=1,
+    )
+    scoreboard.on_settlement(ev)
+    assert scoreboard.computed == 0
+    # No equities double-write either: nothing is written for non-configured domains.
+    assert db.series == []
+
+
+def test_scoreboard_surfaces_ledger_health_counters(tmp_path):
+    # Panel order: the ledger-health counters (a biased denominator) must be
+    # visible in the scoreboard output.
+    db = LedgerScoreboardFakeDb()
+    ledger = AlphaEventLedger(db=db)
+    cfg = ScoreboardConfig(bootstrap_n=50, data_root=tmp_path)
+    scoreboard = ScoreboardSubscriber(db=db, config=cfg, ledger=ledger)
+    # A prediction with no model identity bumps the ledger's skipped counter.
+    bad = Signal(
+        contract_id="KXNFLGAME-26-XX",
+        side=Side.YES,
+        quantity=1,
+        price_cents=50,
+        edge_cents=0,
+        model_prob=0.5,
+        confidence=0.5,
+        strategy="directional",
+        domain="nfl",
+        metadata={},
+    )
+    ledger.record_prediction(bad)  # no model_id → skipped_missing_identity += 1
+    assert ledger.skipped_missing_identity == 1
+
+    for cid, prob, market, outcome, pnl in _FIXTURE:
+        sig = _signal(cid, prob, market)
+        ledger.record_prediction(sig, market_price_cents=market)
+        ev = _settlement(sig, outcome=outcome, pnl=pnl)
+        ledger.on_settlement(ev)
+        scoreboard.on_settlement(ev)
+
+    assert scoreboard.last_result is not None
+    health = scoreboard.last_result.health
+    assert health["ledger_skipped_missing_identity"] == 1
+    assert health["ledger_unmatched_settlements"] == 0
+    assert "scoreboard_skipped_no_identity" in health
+
+
+def test_scoreboard_write_failure_is_fail_soft(tmp_path):
+    # A DB that raises on the series INSERT must NOT propagate into the settle path.
+    class _BoomDb(LedgerScoreboardFakeDb):
+        def execute(self, query: str, params: tuple[Any, ...] | None = None) -> None:
+            if query.lstrip().startswith("INSERT INTO model_performance_series"):
+                raise RuntimeError("db down")
+            super().execute(query, params)
+
+    db = _BoomDb()
+    cfg = ScoreboardConfig(bootstrap_n=50, data_root=tmp_path)
+    # Should not raise.
+    _ledger, scoreboard = _run_full_flow(db, cfg)
+    # The failure was swallowed; no series point recorded as "computed".
+    assert scoreboard.last_result is None or scoreboard.computed == 0

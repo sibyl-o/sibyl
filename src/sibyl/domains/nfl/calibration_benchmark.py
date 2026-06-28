@@ -12,6 +12,11 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from sibyl.learning.calibration_metrics import brier_score, expected_calibration_error
+from sibyl.monitoring.scoreboard_metrics import (
+    bootstrap_brier_ci,
+    log_loss,
+    reliability_diagram_data,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -128,26 +133,10 @@ class CalibrationBenchmark:
         """Bin predictions and compute per-bin calibration statistics.
 
         Returns list of (mean_predicted, mean_actual, count) tuples.
-        Only non-empty bins are included.
+        Only non-empty bins are included. Delegates to the promoted shared
+        helper (``monitoring.scoreboard_metrics``) — single source of truth.
         """
-        predictions = np.asarray(predictions, dtype=float)
-        outcomes = np.asarray(outcomes, dtype=float)
-        n_bins = self._config.n_bins
-        boundaries = np.linspace(0, 1, n_bins + 1)
-
-        bins: list[tuple[float, float, int]] = []
-        for i in range(n_bins):
-            lo, hi = boundaries[i], boundaries[i + 1]
-            if i == n_bins - 1:
-                mask = (predictions >= lo) & (predictions <= hi)
-            else:
-                mask = (predictions >= lo) & (predictions < hi)
-            count = int(mask.sum())
-            if count > 0:
-                mean_pred = float(predictions[mask].mean())
-                mean_actual = float(outcomes[mask].mean())
-                bins.append((mean_pred, mean_actual, count))
-        return bins
+        return reliability_diagram_data(outcomes, predictions, n_bins=self._config.n_bins)
 
     def bootstrap_brier(
         self,
@@ -157,23 +146,16 @@ class CalibrationBenchmark:
         """Bootstrap confidence interval on Brier score.
 
         Returns (ci_lower, ci_upper) at the configured confidence level.
+        Delegates to the promoted shared helper with the historical seed (42)
+        so results are byte-identical to the pre-promotion implementation.
         """
-        predictions = np.asarray(predictions, dtype=float)
-        outcomes = np.asarray(outcomes, dtype=float)
-        n = len(predictions)
-        if n == 0:
-            return 0.0, 0.0
-
-        rng = np.random.RandomState(42)
-        bootstrap_scores = np.empty(self._config.bootstrap_n)
-        for i in range(self._config.bootstrap_n):
-            idx = rng.randint(0, n, size=n)
-            bootstrap_scores[i] = brier_score(outcomes[idx], predictions[idx])
-
-        alpha = 1 - self._config.confidence_level
-        ci_lower = float(np.percentile(bootstrap_scores, 100 * alpha / 2))
-        ci_upper = float(np.percentile(bootstrap_scores, 100 * (1 - alpha / 2)))
-        return ci_lower, ci_upper
+        return bootstrap_brier_ci(
+            outcomes,
+            predictions,
+            bootstrap_n=self._config.bootstrap_n,
+            seed=42,
+            confidence=self._config.confidence_level,
+        )
 
     def _compute_ece(self, predictions: np.ndarray, outcomes: np.ndarray) -> float:
         """Delegate to calibration_metrics.expected_calibration_error."""
@@ -200,13 +182,8 @@ class CalibrationBenchmark:
         return max_error
 
     def _compute_log_loss(self, predictions: np.ndarray, outcomes: np.ndarray) -> float:
-        """Binary log-loss with clipping to avoid log(0)."""
-        predictions = np.asarray(predictions, dtype=float)
-        outcomes = np.asarray(outcomes, dtype=float)
-        n = len(predictions)
-        if n == 0:
-            return 0.0
+        """Binary log-loss with clipping to avoid log(0).
 
-        clipped = np.clip(predictions, 1e-7, 1 - 1e-7)
-        loss = -(outcomes * np.log(clipped) + (1 - outcomes) * np.log(1 - clipped))
-        return float(np.mean(loss))
+        Delegates to the promoted shared ``log_loss`` helper.
+        """
+        return log_loss(outcomes, predictions)
