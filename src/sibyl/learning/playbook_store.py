@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -35,6 +36,26 @@ from typing import Any
 from sibyl.db import get_db
 
 logger = logging.getLogger(__name__)
+
+
+#: ADR-021 Phase 0 quarantine (measurement-first flywheel cleanup). The Hermes
+#: procedural-memory self-improvement loop has no resolver wired:
+#: :meth:`PlaybookStore.record_application` is only ever called with
+#: ``status="pending"``, so ``times_succeeded`` stays 0 and ``success_score`` is
+#: frozen at 0.0 for *every* row. With a frozen 0.0 score the auto-deprecate
+#: sweep would garbage-collect exactly the playbooks that ARE being used (any
+#: row reaching ``DEPRECATE_MIN_APPLICATIONS``), so it is quarantined two ways:
+#: (1) it is fail-safe — never deprecates while ``MAX(times_succeeded)`` across
+#: the whole store is 0 (the resolver is demonstrably not running), and (2) it
+#: is gated behind this default-off flag. Flip to ``1`` only once a resolver
+#: lands and scores reflect real outcomes. Retrieval→LLM injection (KSI,
+#: architect) is unaffected and stays live.
+AUTODEPRECATE_ENV = "SIBYL_PLAYBOOK_AUTODEPRECATE"
+
+
+def _autodeprecate_enabled() -> bool:
+    """True only if the operator has opted into auto-deprecation (ADR-021)."""
+    return os.environ.get(AUTODEPRECATE_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 VALID_TRIGGER_KINDS = frozenset(
@@ -357,11 +378,18 @@ class PlaybookStore:
     def recompute_scores(self, *, auto_deprecate: bool = True) -> dict[str, int]:
         """Recompute ``success_score`` for all rows; optionally deprecate.
 
-        ``success_score = times_succeeded / max(times_applied, 1)``. When
-        ``auto_deprecate`` is set, active playbooks with
+        ``success_score = times_succeeded / max(times_applied, 1)``. Always
+        rescores. Auto-deprecation is **quarantined** per ADR-021 Phase 0 (see
+        :data:`AUTODEPRECATE_ENV`): even with ``auto_deprecate=True`` it only
+        runs when (a) the operator has set :data:`AUTODEPRECATE_ENV`, AND (b) the
+        fail-safe holds — ``MAX(times_succeeded)`` across the whole store is > 0,
+        i.e. a resolver is actually marking applications succeeded. While the
+        resolver is idle, every ``success_score`` is a frozen 0.0 and deprecating
+        on it would garbage-collect the playbooks that are in active use. When
+        enabled and safe, active playbooks with
         ``times_applied >= DEPRECATE_MIN_APPLICATIONS`` and
-        ``success_score < DEPRECATE_SCORE_FLOOR`` are marked deprecated
-        (mirrors ``auto_deprecate.py`` for lessons). Returns counts.
+        ``success_score < DEPRECATE_SCORE_FLOOR`` are marked deprecated (mirrors
+        ``auto_deprecate.py`` for lessons). Returns counts.
         """
         rescored = 0
         deprecated = 0
@@ -371,13 +399,23 @@ class PlaybookStore:
                 "times_succeeded::real / GREATEST(times_applied, 1), updated_at = now()"
             )
             rescored = cur.rowcount
-            if auto_deprecate:
-                cur.execute(
-                    "UPDATE playbooks SET status = 'deprecated', updated_at = now() "
-                    "WHERE status = 'active' AND times_applied >= %s AND success_score < %s",
-                    (DEPRECATE_MIN_APPLICATIONS, DEPRECATE_SCORE_FLOOR),
-                )
-                deprecated = cur.rowcount
+            if auto_deprecate and _autodeprecate_enabled():
+                # Fail-safe: refuse to garbage-collect while the resolver is
+                # demonstrably idle (no row has ever been marked succeeded).
+                cur.execute("SELECT COALESCE(MAX(times_succeeded), 0) FROM playbooks")
+                (max_succeeded,) = cur.fetchone()
+                if int(max_succeeded) > 0:
+                    cur.execute(
+                        "UPDATE playbooks SET status = 'deprecated', updated_at = now() "
+                        "WHERE status = 'active' AND times_applied >= %s AND success_score < %s",
+                        (DEPRECATE_MIN_APPLICATIONS, DEPRECATE_SCORE_FLOOR),
+                    )
+                    deprecated = cur.rowcount
+                else:
+                    logger.warning(
+                        "playbook auto-deprecate skipped (fail-safe): MAX(times_succeeded)==0 "
+                        "storewide — resolver not running; refusing to deprecate used playbooks"
+                    )
         logger.info("playbook recompute_scores: rescored=%d deprecated=%d", rescored, deprecated)
         return {"rescored": rescored, "deprecated": deprecated}
 
