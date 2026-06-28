@@ -9,7 +9,7 @@ Five event types currently routed (see :func:`route_anomaly`):
 | event_type        | trigger                                              | ticket kind |
 |-------------------|------------------------------------------------------|-------------|
 | ``settlement``    | ``realized_pnl_cents < -SETTLEMENT_LOSS_THRESHOLD``  | EXPLAIN     |
-| ``drift_detected``| ``psi > DRIFT_PSI_THRESHOLD``                        | HYPOTHESIS  |
+| ``drift_detected``| ``psi > DRIFT_PSI_THRESHOLD`` OR ``drift_confirmed`` | HYPOTHESIS  |
 | ``flash_crash``   | composite trip (any payload accepted)                | AUDIT       |
 | ``alpha_decay``   | ``ic_delta < -ALPHA_DECAY_IC_DELTA_THRESHOLD``       | HYPOTHESIS  |
 | ``regime_change`` | ``confidence > REGIME_CHANGE_CONFIDENCE_THRESHOLD``  | EXPLAIN     |
@@ -130,36 +130,78 @@ def settlement_route(
 
 
 def drift_route(payload: dict[str, Any], *, now: datetime | None = None) -> RouteDecision | None:
-    """Drift PSI router with two-band severity (W7.2).
+    """Drift router — two REAL-signal paths, neither fabricates a magnitude.
 
-    Bands:
+    **(1) Genuine numeric ``psi``** (a real population-stability producer, e.g.
+    ``monitoring.psi_monitor.FeaturePSIMonitor``): W7.2 two-band severity —
       * ``psi <= DRIFT_PSI_LOW_THRESHOLD`` (0.1)        → None (noise floor)
       * ``DRIFT_PSI_LOW_THRESHOLD < psi <= 0.3``        → severity="low"  (lessons-only)
       * ``psi > DRIFT_PSI_THRESHOLD``                   → severity="high" (HYPOTHESIS ticket)
+
+    **(2) ``drift_confirmed is True`` with no numeric ``psi``** (ADR-021 P0-F):
+    the ADWIN calibration-drift detector and the online feature-retirement
+    selector hold no reference/current value distributions, so they CANNOT
+    compute a PSI. What they DO produce is a statistically-confirmed change —
+    ADWIN's Hoeffding-bounded rising edge, or a multi-criteria feature
+    retirement. That confirmation IS the real signal. We route it to a
+    HYPOTHESIS ticket (severity="high") and carry the detector's real measured
+    magnitude (``adwin_mean_error`` / ``mean_importance``) for observability.
+    ``psi`` stays ``None`` — never the fabricated ``0.31`` this path replaced
+    (PR #1112). The router's "high" is a ROUTING decision (ticket-worthy), not
+    a claimed drift magnitude; the detector never asserts a magnitude it
+    didn't measure.
+
+    A non-drift event — no numeric ``psi`` and ``drift_confirmed`` absent or
+    not ``True`` — returns ``None`` (no ticket).
     """
-    psi = payload.get("psi")
-    if not isinstance(psi, int | float):
-        return None
-    if psi <= DRIFT_PSI_LOW_THRESHOLD:
-        return None
     domain = str(payload.get("domain") or "")
     feature = str(payload.get("feature") or "")
     if not domain or not feature:
         return None
-    severity = "high" if psi > DRIFT_PSI_THRESHOLD else "low"
-    return RouteDecision(
-        kind="HYPOTHESIS",
-        payload={
-            "origin": "feature_drift",
-            "domain": domain,
-            "feature": feature,
-            "psi": float(psi),
-            "model": payload.get("model"),
-            "severity": severity,
-        },
-        dedup_key=f"drift:{domain}:{feature}:{_utc_date(now)}",
-        severity=severity,
-    )
+
+    # Path 1: a genuine PSI was measured upstream. ``bool`` is an ``int``
+    # subclass, so guard against a stray ``psi=True`` masquerading as 1.0.
+    psi = payload.get("psi")
+    if isinstance(psi, int | float) and not isinstance(psi, bool):
+        if psi <= DRIFT_PSI_LOW_THRESHOLD:
+            return None
+        severity = "high" if psi > DRIFT_PSI_THRESHOLD else "low"
+        return RouteDecision(
+            kind="HYPOTHESIS",
+            payload={
+                "origin": "feature_drift",
+                "domain": domain,
+                "feature": feature,
+                "psi": float(psi),
+                "model": payload.get("model"),
+                "severity": severity,
+            },
+            dedup_key=f"drift:{domain}:{feature}:{_utc_date(now)}",
+            severity=severity,
+        )
+
+    # Path 2: no PSI, but an upstream detector confirmed real drift. Only a
+    # genuine confirmation sets this True (ADWIN rising edge / completed
+    # retirement); absent/False ⇒ no ticket. psi stays None — never fabricated.
+    if payload.get("drift_confirmed") is True:
+        return RouteDecision(
+            kind="HYPOTHESIS",
+            payload={
+                "origin": "feature_drift",
+                "domain": domain,
+                "feature": feature,
+                "psi": None,  # honest: no PSI measurable at the ADWIN/retirement source
+                "drift_confirmed": True,
+                "adwin_mean_error": payload.get("adwin_mean_error"),
+                "mean_importance": payload.get("mean_importance"),
+                "model": payload.get("model"),
+                "severity": "high",
+            },
+            dedup_key=f"drift:{domain}:{feature}:{_utc_date(now)}",
+            severity="high",
+        )
+
+    return None
 
 
 def flash_crash_route(

@@ -427,12 +427,14 @@ class TestAnomalyPublishOnRetirement:
             assert payload["domain"] == "crypto"
             assert payload["feature"] == "dying_feat"
             assert payload["origin"] == "online_feature_retirement"
-            # ADR-021 Phase 0: retirement is SHAP-importance-decay driven, not a
-            # PSI computation, so the payload carries an honest sentinel instead
-            # of the old fabricated 0.31 that only existed to clear the router's
-            # `psi > 0.3` gate. mean_importance carries the real signal.
+            # ADR-021 P0-F: retirement is SHAP-importance-decay driven, not a
+            # PSI computation, so the payload carries an honest None sentinel
+            # instead of the old fabricated 0.31 that only existed to clear the
+            # router's `psi > 0.3` gate. The REAL signal that fires the ticket is
+            # drift_confirmed=True; mean_importance is the measured magnitude.
             assert payload["psi"] is None
             assert payload["psi"] != 0.31
+            assert payload["drift_confirmed"] is True
             assert payload["severity"] == "unknown"
             assert payload["mean_importance"] is not None
         finally:
