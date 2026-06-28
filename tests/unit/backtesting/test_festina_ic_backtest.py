@@ -12,6 +12,7 @@ from sibyl.backtesting.festina_ic_backtest import (
     CompositeICRow,
     aggregate,
     composite_rank_ic,
+    universe_hash,
 )
 
 T0 = datetime(2026, 1, 15, 0, 0, 0, tzinfo=UTC)
@@ -233,6 +234,57 @@ class TestAggregate:
         assert summary.mean_ic == pytest.approx(0.10)
         assert summary.ic_stdev is None  # need ≥2 for stdev
         assert summary.ic_ir is None  # depends on stdev
+
+
+class TestUniverseHash:
+    """ADR-021 PR-A: the per-rebalance universe_hash pins the scored name set so the
+    Phase-2 gate can refuse a non-comparable (e.g. survivorship-biased) universe."""
+
+    def test_order_invariant_and_dedup(self):
+        assert universe_hash(["AAPL", "MSFT"]) == universe_hash(["MSFT", "AAPL"])
+        # duplicates collapse (the cohort is a set of names).
+        assert universe_hash(["AAPL", "AAPL", "MSFT"]) == universe_hash(["AAPL", "MSFT"])
+
+    def test_different_universes_differ(self):
+        assert universe_hash(["AAPL", "MSFT"]) != universe_hash(["AAPL", "XOM"])
+
+    def test_row_universe_hash_reflects_cohort(self):
+        runs = [_run(1, T0, {"AAPL": _score(0.8), "MSFT": _score(0.4), "XOM": _score(-0.6)})]
+        store = _FakeStore(
+            {
+                "AAPL": _path(T0, 91, total_return=0.15),
+                "MSFT": _path(T0, 91, total_return=0.05),
+                "XOM": _path(T0, 91, total_return=-0.10),
+                "SPY": _flat(T0, 91, 400.0),
+            }
+        )
+        rows = list(composite_rank_ic(runs, store, horizon_days=90))
+        assert rows[0].universe_hash == universe_hash(["AAPL", "MSFT", "XOM"])
+
+    def test_empty_cohort_has_none_universe_hash(self):
+        # SPY missing → no forward returns → empty cohort → no universe to hash.
+        runs = [_run(1, T0, {"AAPL": _score(0.5), "MSFT": _score(0.3)})]
+        store = _FakeStore({"AAPL": _path(T0, 91, 0.1), "MSFT": _path(T0, 91, 0.1)})
+        rows = list(composite_rank_ic(runs, store, horizon_days=90))
+        assert rows[0].n_tickers == 0
+        assert rows[0].universe_hash is None
+
+    def test_dropped_ticker_changes_hash(self):
+        """A name without forward data drops from the cohort → the hash reflects only
+        the names that actually entered the IC (the comparability invariant)."""
+        runs = [_run(1, T0, {"AAPL": _score(0.8), "MSFT": _score(0.4), "XOM": _score(-0.6)})]
+        # XOM has no price history → drops from the cohort.
+        store = _FakeStore(
+            {
+                "AAPL": _path(T0, 91, total_return=0.15),
+                "MSFT": _path(T0, 91, total_return=0.05),
+                "SPY": _flat(T0, 91, 400.0),
+            }
+        )
+        rows = list(composite_rank_ic(runs, store, horizon_days=90))
+        assert rows[0].n_tickers == 2
+        assert rows[0].universe_hash == universe_hash(["AAPL", "MSFT"])
+        assert rows[0].universe_hash != universe_hash(["AAPL", "MSFT", "XOM"])
 
 
 class TestHorizonAndBenchmark:

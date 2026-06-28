@@ -26,6 +26,7 @@ comes from the sources or the weighting.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import statistics
 from collections.abc import Iterable, Iterator
@@ -37,6 +38,27 @@ from sibyl.trading.festina._stats import rank_correlation
 from sibyl.trading.festina.forward_returns import excess_forward_return
 
 logger = logging.getLogger(__name__)
+
+
+def universe_hash(tickers: Iterable[str]) -> str:
+    """Deterministic hash of the universe (cohort) tickers for one rebalance.
+
+    The Phase-2 promotion gate (ADR-021 PR-C) pairs a challenger's per-rebalance
+    IC against the incumbent's at the SAME ``window_anchor`` — but that pairing is
+    only valid if BOTH scored the IDENTICAL universe. This hash makes the
+    comparability ENFORCEABLE: the gate refuses to compare two
+    ``model_performance_series`` rows whose ``universe_hash`` differs.
+
+    The input is the COHORT that actually entered the IC (tickers with both a
+    composite score AND a computable forward return), so the hash captures the
+    exact name set the IC was measured over. Order-independent: the tickers are
+    sorted + de-duped before hashing, so iteration order can't change the digest.
+    Truncated SHA-256 (16 hex chars = 64 bits) — collision-negligible for a
+    ~500-name universe, compact in the column.
+    """
+    uniq = sorted({str(t) for t in tickers})
+    joined = ",".join(uniq)
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
 
 
 @dataclass(frozen=True)
@@ -56,6 +78,13 @@ class CompositeICRow:
     mean_composite: float
     mean_excess: float
     hit_rate: float | None  # fraction of (composite>0) ↔ (excess>0) agreement
+    # Deterministic hash of the sorted cohort tickers that entered the IC (the
+    # universe this rebalance's IC was measured over). The ADR-021 Phase-2 gate
+    # pairs challenger↔incumbent at the same rebalance ONLY when this matches, so a
+    # non-comparable (e.g. survivorship-biased) universe can't be silently scored.
+    # None when the cohort is empty (no IC to compare). Last field with a default so
+    # positional construction of CompositeICRow stays back-compatible.
+    universe_hash: str | None = None
 
 
 @dataclass(frozen=True)
@@ -127,6 +156,7 @@ def composite_rank_ic(
 
         composites: list[float] = []
         excesses: list[float] = []
+        cohort_tickers: list[str] = []  # tickers that entered the IC (for universe_hash)
         for ticker, score_dict in scores_by_ticker.items():
             composite = score_dict.get("composite")
             if composite is None:
@@ -143,6 +173,7 @@ def composite_rank_ic(
                 continue
             composites.append(float(composite))
             excesses.append(float(excess))
+            cohort_tickers.append(str(ticker))
 
         n_tickers = len(composites)
         if n_tickers == 0:
@@ -156,6 +187,7 @@ def composite_rank_ic(
                 mean_composite=0.0,
                 mean_excess=0.0,
                 hit_rate=None,
+                universe_hash=None,
             )
             continue
 
@@ -171,6 +203,7 @@ def composite_rank_ic(
             mean_composite=statistics.fmean(composites),
             mean_excess=statistics.fmean(excesses),
             hit_rate=hit,
+            universe_hash=universe_hash(cohort_tickers),
         )
 
 

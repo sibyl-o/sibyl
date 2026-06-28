@@ -904,6 +904,102 @@ _SCALAR_SERIES_INSERT = (
     "computed_at = EXCLUDED.computed_at"
 )
 
+# Equities cross-sectional rank-IC row (ADR-021 Phase-2 PR-A). ONE row per
+# (model, version, weekly rebalance): ``metric_kind='rank_ic'``, ``rank_ic`` = the
+# composite's cross-sectional IC vs T+horizon realized excess returns, and
+# ``n_observations`` = the number of names in the scored universe (Option A —
+# n=rebalances over the series, n=names within a row; NO per-name ledger rows).
+#
+# Same idempotent-on-the-rebalance longitudinal contract as ``_SERIES_INSERT``
+# (``window_anchor`` in the migration-041 natural key) — but here ``window_anchor``
+# is the REBALANCE DATE, not max(settled_at): two models scored at the same
+# rebalance share the anchor (different model_id), which is exactly what makes the
+# Phase-2 gate's paired challenger↔incumbent join work. A re-persist of the same
+# rebalance upserts in place (no duplicate point).
+#
+# ``universe_hash`` (migration 042) pins the scored name set so the gate can refuse
+# a non-comparable (e.g. survivorship-biased) universe. ``rank_ic_ci_low/high`` are
+# left NULL on the per-rebalance row ON PURPOSE: a name-resampled bootstrap CI of a
+# SINGLE cross-section would be falsely tight (names within one rebalance are NOT
+# independent — they share the market/sector factor). The honest CI is the
+# aggregate over REBALANCES, which is the Phase-2 gate's job (PR-C), not this row's.
+#
+# ``metric_kind='rank_ic'`` is shared with the NFL binary scoreboard's rank_ic
+# COLUMN (whose ``metric_kind`` is 'brier'), so DOMAIN is the discriminator and the
+# gate is per-domain. CROSS-DOMAIN METRIC ARITHMETIC IS FORBIDDEN — an equities IC
+# and an NFL IC are not the same quantity and must never be averaged/compared.
+_EQUITIES_SERIES_INSERT = (
+    "INSERT INTO model_performance_series ("
+    "model_id, model_version, domain, horizon_bucket, window_days, regime_id, "
+    "n_observations, rank_ic, rank_ic_ci_low, rank_ic_ci_high, hit_rate, "
+    "metric_kind, universe_hash, window_anchor, computed_at"
+    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+    "ON CONFLICT ON CONSTRAINT model_performance_series_natural_key DO UPDATE SET "
+    "n_observations = EXCLUDED.n_observations, "
+    "rank_ic = EXCLUDED.rank_ic, "
+    "rank_ic_ci_low = EXCLUDED.rank_ic_ci_low, "
+    "rank_ic_ci_high = EXCLUDED.rank_ic_ci_high, "
+    "hit_rate = EXCLUDED.hit_rate, "
+    "universe_hash = EXCLUDED.universe_hash, "
+    "computed_at = EXCLUDED.computed_at"
+)
+
+
+def persist_equities_rank_ic_point(
+    db: _DbLike,
+    *,
+    model_id: str,
+    model_version: int,
+    rank_ic: float | None,
+    n_observations: int,
+    window_anchor: datetime,
+    horizon_bucket: str,
+    window_days: int,
+    universe_hash: str | None,
+    hit_rate: float | None = None,
+    computed_at: datetime | None = None,
+) -> None:
+    """Write ONE equities cross-sectional rank-IC point to model_performance_series.
+
+    The unified-series complement of the festina dashboard's
+    ``festina_composite_stats`` write — callers DUAL-WRITE both (the dashboard
+    keeps reading composite stats; the gate reads this series). Idempotent on the
+    rebalance: a re-persist of the same ``(model_id, model_version, 'equities',
+    horizon_bucket, window_days, regime_id=NULL, window_anchor)`` upserts in place.
+
+    ``window_anchor`` MUST be the REBALANCE DATE (the period the IC reflects), not
+    the compute wall-clock — that is what lets the Phase-2 gate join a challenger
+    and the incumbent at the same rebalance. Per-row ``rank_ic_ci_*`` are written
+    NULL on purpose (see ``_EQUITIES_SERIES_INSERT``: a single-cross-section
+    name-bootstrap CI would be falsely tight; the across-rebalance CI is the gate's
+    job). Every value is coerced via ``_py`` so a numpy scalar never reaches the
+    psycopg2 driver.
+    """
+    computed_at = computed_at or datetime.now(UTC)
+    db.execute(
+        _EQUITIES_SERIES_INSERT,
+        tuple(
+            _py(v)
+            for v in (
+                model_id,
+                model_version,
+                "equities",
+                horizon_bucket,
+                window_days,
+                None,  # regime_id — aggregate across regimes (per-regime: future)
+                n_observations,  # = n names in the scored universe (Option A)
+                rank_ic,
+                None,  # rank_ic_ci_low — NULL per-rebalance (see module/SQL comment)
+                None,  # rank_ic_ci_high — NULL per-rebalance (across-rebalance CI is PR-C)
+                hit_rate,
+                "rank_ic",  # domain-discriminated; cross-domain metric arithmetic forbidden
+                universe_hash,
+                window_anchor,
+                computed_at,
+            )
+        ),
+    )
+
 
 class ScoreboardSubscriber:
     """Settlement-bus subscriber that computes + persists the quality series.
