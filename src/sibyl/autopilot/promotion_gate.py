@@ -83,6 +83,8 @@ def decide(
     prod_metrics: dict[str, float | int | None] | None,
     cand_metrics: dict[str, float | int | None] | None,
     config: AutopilotConfig,
+    *,
+    require_overfitting_inputs: bool = False,
 ) -> PromotionDecision:
     """Apply the promotion gate.
 
@@ -91,12 +93,16 @@ def decide(
       1. **Canary gate** (existing): candidate must beat production by
          ``min_improvement_pct`` on >= 2 of {ic, sharpe, hit_rate} AND
          not regress on any by more than 2× that threshold.
-      2. **Overfitting gate** (May 2 audit P1.13): if the candidate
-         supplies CPCV fold sharpes (``cpcv_fold_sharpes``) and/or DSR
-         inputs (``sharpe`` + ``n_observations`` + ``n_trials``), PBO
-         must be < 0.5 and DSR must be >= 0.5. Missing inputs skip the
-         relevant sub-gate (backwards compatible — pre-existing
-         candidates still flow through the canary gate alone).
+      2. **Overfitting gate** (May 2 audit P1.13; ADR-021 P0c): DSR is
+         gated when the candidate supplies ``sharpe`` + ``n_observations``
+         + ``n_trials`` (must be >= 0.5), and PBO is gated when
+         ``n_trials > 1`` (must be < 0.5). When
+         ``require_overfitting_inputs`` is set, *missing or degenerate*
+         DSR inputs **reject** the candidate (fail-closed) instead of
+         skipping the sub-gate — closing the autopilot-equities loophole
+         where a Sharpe-based promotion was certified without ever
+         deflating the Sharpe. With the flag unset the gate stays
+         backwards compatible (missing inputs skip the sub-gate).
 
     Both gates must pass for promotion. The reason string composes the
     outcome from both for audit-log readability.
@@ -105,9 +111,13 @@ def decide(
         prod_metrics: production model's metrics (ic/sharpe/hit_rate).
             May be None or missing keys — treated as no comparison.
         cand_metrics: candidate model's metrics (same shape, plus
-            optional ``cpcv_fold_sharpes`` / ``n_observations`` /
-            ``n_trials`` for the overfitting gate).
+            optional ``cpcv_fold_sharpes`` / ``pbo`` / ``n_observations``
+            / ``n_trials`` for the overfitting gate).
         config: autopilot config — reads ``min_improvement_pct``.
+        require_overfitting_inputs: when True, the overfitting gate
+            fails closed if the DSR inputs are absent/degenerate. The
+            retrain loop sets this for domains whose walk-forward emits
+            DSR inputs (equities).
 
     Returns:
         PromotionDecision with the decision and a human-readable reason.
@@ -154,10 +164,14 @@ def decide(
             )
         return PromotionDecision(promote=False, reason=reason, per_metric_deltas=deltas)
 
-    # Overfitting gate (PBO + DSR). Skips silently when inputs are absent.
+    # Overfitting gate (PBO + DSR). Fails closed on absent inputs when
+    # require_overfitting_inputs is set; otherwise skips silently.
     from sibyl.autopilot.overfitting_gate import check_overfitting
 
-    overfit_decision = check_overfitting(cand_metrics=cast("dict[str, object]", cand))
+    overfit_decision = check_overfitting(
+        cand_metrics=cast("dict[str, object]", cand),
+        require_dsr_inputs=require_overfitting_inputs,
+    )
     if not overfit_decision.pass_:
         return PromotionDecision(
             promote=False,

@@ -110,3 +110,50 @@ def test_none_inputs_are_tolerated() -> None:
     result = decide(None, None, _cfg())
     assert result.promote is False
     assert result.per_metric_deltas == {}
+
+
+# ── ADR-021 P0c: overfitting gate fail-closed via require_overfitting_inputs ──
+
+
+def _winning_pair() -> tuple[dict[str, float], dict[str, float]]:
+    """Prod/cand that clears the canary gate (>=2 wins, no regression)."""
+    prod = {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55}
+    cand = {"ic": 0.12, "sharpe": 1.10, "hit_rate": 0.60}
+    return prod, cand
+
+
+def test_require_inputs_rejects_canary_winner_missing_dsr_inputs() -> None:
+    """A candidate that beats production on the canary metrics but carries
+    no DSR inputs must be REJECTED when fail-closed is requested."""
+    prod, cand = _winning_pair()
+    result = decide(prod, cand, _cfg(), require_overfitting_inputs=True)
+    assert result.promote is False
+    assert "overfitting" in result.reason
+    assert "fail-closed" in result.reason
+
+
+def test_require_inputs_off_promotes_canary_winner_missing_dsr_inputs() -> None:
+    """Backwards compatible: without the flag, missing DSR inputs skip the
+    sub-gate and the canary winner promotes."""
+    prod, cand = _winning_pair()
+    result = decide(prod, cand, _cfg(), require_overfitting_inputs=False)
+    assert result.promote is True
+
+
+def test_require_inputs_promotes_when_dsr_strong() -> None:
+    """Fail-closed flag set, but the candidate supplies valid strong DSR
+    inputs → promoted on merit."""
+    prod, cand = _winning_pair()
+    cand = {**cand, "n_observations": 252, "n_trials": 1}
+    result = decide(prod, cand, _cfg(), require_overfitting_inputs=True)
+    assert result.promote is True
+
+
+def test_require_inputs_rejects_when_n_observations_zero() -> None:
+    """Degenerate (no-data) backtest → n_observations 0 → fail-closed reject
+    even though the canary metrics look like a win."""
+    prod, cand = _winning_pair()
+    cand = {**cand, "n_observations": 0, "n_trials": 1}
+    result = decide(prod, cand, _cfg(), require_overfitting_inputs=True)
+    assert result.promote is False
+    assert "overfitting" in result.reason

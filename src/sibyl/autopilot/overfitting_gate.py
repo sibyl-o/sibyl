@@ -9,13 +9,23 @@ observed Sharpe by the expected max-of-N standard normal.
 
 NOTE on PBO: the canonical Probability of Backtest Overfitting (López
 de Prado 2014) requires a strategy×fold matrix — multiple competing
-strategies evaluated across the same partitioning. Our promotion path
-has a single candidate vs production, so the canonical PBO doesn't
-apply. A scalar ``probability_backtest_overfitting`` helper is included
-for *informational use* (e.g., when running a tournament over multiple
-challengers later) but is NOT part of the production gate. This is the
-right discipline: don't ship a degraded approximation as if it were the
-real statistic.
+strategies evaluated across the same partitioning. With a *single*
+candidate vs production (``n_trials <= 1``) the canonical PBO doesn't
+apply, so PBO is reported as *informational only*. Once selection is
+actually happening (``n_trials > 1`` — a sweep or tournament) PBO is
+promoted to a hard gate alongside DSR: a candidate carrying a real
+CPCV ``pbo`` >= the threshold is rejected. The scalar
+``probability_backtest_overfitting`` helper estimates a proxy PBO from
+fold Sharpes when no direct ``pbo`` is supplied.
+
+FAIL-CLOSED (ADR-021 Phase 0): when the caller asserts that the
+walk-forward *should* have emitted DSR inputs (``require_dsr_inputs``),
+missing or degenerate inputs (no ``sharpe`` / ``n_observations`` /
+``n_trials``, or ``n_observations < 2`` / ``n_trials < 1``) **reject
+the candidate** instead of auto-passing. The autopilot equities path
+previously rubber-stamped every candidate because these inputs were
+never emitted — false rigor. The gate now refuses to certify a
+Sharpe it cannot deflate.
 
 References:
   * Bailey & López de Prado (2014), "The Deflated Sharpe Ratio"
@@ -137,66 +147,132 @@ def deflated_sharpe_ratio(
     return 0.5 * math.erfc(-z / math.sqrt(2.0))
 
 
+def _coerce_float(value: object) -> float | None:
+    """Best-effort finite-float coercion. ``None`` on failure / non-finite."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        f = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if f != f or f in (float("inf"), float("-inf")):
+        return None
+    return f
+
+
+def _coerce_int(value: object) -> int | None:
+    """Best-effort int coercion via :func:`_coerce_float`. ``None`` on failure."""
+    f = _coerce_float(value)
+    return None if f is None else int(f)
+
+
 def check_overfitting(
     *,
     cand_metrics: dict[str, object],
     dsr_threshold: float = 0.5,
+    pbo_threshold: float = 0.5,
+    require_dsr_inputs: bool = False,
 ) -> OverfittingDecision:
-    """Apply the DSR gate to a candidate's metrics.
+    """Apply the overfitting (DSR + PBO) gate to a candidate's metrics.
 
-    Looks for these optional keys in ``cand_metrics``:
+    Looks for these keys in ``cand_metrics``:
       * ``sharpe`` + ``n_observations`` + ``n_trials``: the inputs to
-        DSR. If all present, DSR is computed and gated at
-        ``dsr_threshold`` (must be >= threshold).
+        DSR. If all present (and ``n_observations`` >= 2, ``n_trials``
+        >= 1), DSR is computed and gated at ``dsr_threshold`` (must be
+        >= threshold).
+      * ``pbo``: a directly-supplied Probability of Backtest Overfitting
+        (e.g. the real CPCV value the equities trainer writes to
+        ``metrics.json``). Preferred over the ``cpcv_fold_sharpes``
+        proxy when present.
+      * ``cpcv_fold_sharpes``: a list of >= 4 fold Sharpes from which a
+        proxy PBO is estimated when no direct ``pbo`` is supplied.
 
-    The ``cpcv_fold_sharpes`` key is also supported for future use —
-    if present, PBO is computed and reported as informational data,
-    but is NOT used for the pass/fail decision (see module docstring).
+    Gating semantics:
+      * **DSR** always gates when computable (DSR < ``dsr_threshold`` →
+        REJECT).
+      * **PBO** is *promoted to a hard gate when* ``n_trials > 1`` — the
+        multiple-testing regime where selection bias is real (PBO >=
+        ``pbo_threshold`` → REJECT). With ``n_trials <= 1`` (a single
+        head-to-head candidate, no selection matrix) PBO stays
+        informational, matching the canonical LdP constraint.
 
-    Missing DSR inputs → the gate passes automatically (treated as
-    "evidence not available, defer to the canary gate"). The returned
-    ``reason`` string lists what was checked and what was skipped.
+    Fail-closed (``require_dsr_inputs=True``): if the DSR inputs are
+    missing, non-numeric, or degenerate (``n_observations < 2`` /
+    ``n_trials < 1`` / zero), DSR cannot be computed and the candidate is
+    **REJECTED** rather than waved through. This is the rigor the audit
+    requires: a Sharpe-based promotion that can't be validated against
+    selection bias must not pass. When ``require_dsr_inputs=False``
+    (default) missing inputs skip the DSR sub-gate (backwards compatible
+    — preserves the old auto-pass for callers/domains that don't emit a
+    Sharpe).
     """
     pbo: float | None = None
     dsr: float | None = None
     reasons: list[str] = []
 
-    fold_sharpes_raw = cand_metrics.get("cpcv_fold_sharpes")
-    if isinstance(fold_sharpes_raw, list) and len(fold_sharpes_raw) >= 4:
-        try:
-            fold_sharpes = [float(x) for x in fold_sharpes_raw]
-            pbo = probability_backtest_overfitting(fold_sharpes)
-        except (TypeError, ValueError):
-            reasons.append("cpcv_fold_sharpes contained non-numeric values; PBO skipped")
+    n_trials = _coerce_int(cand_metrics.get("n_trials"))
 
-    sharpe_raw = cand_metrics.get("sharpe")
-    n_obs_raw = cand_metrics.get("n_observations")
-    n_trials_raw = cand_metrics.get("n_trials")
-    if sharpe_raw is not None and n_obs_raw is not None and n_trials_raw is not None:
-        try:
-            dsr = deflated_sharpe_ratio(
-                sample_sharpe=float(sharpe_raw),  # type: ignore[arg-type,call-overload]
-                n_observations=int(n_obs_raw),  # type: ignore[arg-type,call-overload]
-                n_trials=int(n_trials_raw),  # type: ignore[arg-type,call-overload]
-            )
-        except (TypeError, ValueError):
-            reasons.append("DSR inputs not numeric; DSR skipped")
+    # PBO: prefer the directly-supplied (real CPCV) value, else the proxy.
+    pbo_direct = cand_metrics.get("pbo")
+    if pbo_direct is not None:
+        pbo = _coerce_float(pbo_direct)
+        if pbo is None:
+            reasons.append("pbo not numeric; ignored")
+    if pbo is None:
+        fold_sharpes_raw = cand_metrics.get("cpcv_fold_sharpes")
+        if isinstance(fold_sharpes_raw, list) and len(fold_sharpes_raw) >= 4:
+            try:
+                fold_sharpes = [float(x) for x in fold_sharpes_raw]
+                pbo = probability_backtest_overfitting(fold_sharpes)
+            except (TypeError, ValueError):
+                reasons.append("cpcv_fold_sharpes contained non-numeric values; PBO skipped")
 
+    # DSR inputs.
+    sharpe = _coerce_float(cand_metrics.get("sharpe"))
+    n_obs = _coerce_int(cand_metrics.get("n_observations"))
+    if sharpe is not None and n_obs is not None and n_trials is not None:
+        dsr = deflated_sharpe_ratio(
+            sample_sharpe=sharpe,
+            n_observations=n_obs,
+            n_trials=n_trials,
+        )
+
+    # Fail-closed: required DSR evidence absent or degenerate.
+    if require_dsr_inputs and dsr is None:
+        reasons.append(
+            "REJECT (fail-closed): DSR inputs missing or degenerate "
+            f"(sharpe={cand_metrics.get('sharpe')!r}, "
+            f"n_observations={cand_metrics.get('n_observations')!r}, "
+            f"n_trials={cand_metrics.get('n_trials')!r}) — "
+            "cannot validate Sharpe against selection bias"
+        )
+        return OverfittingDecision(pass_=False, pbo=pbo, dsr=None, reason="; ".join(reasons))
+
+    # DSR gate.
     dsr_pass = dsr is None or dsr >= dsr_threshold
-
     if not dsr_pass:
         reasons.append(f"REJECT: DSR {dsr:.3f} < {dsr_threshold} (selection bias)")
     elif dsr is not None:
         reasons.append(f"DSR {dsr:.3f} >= {dsr_threshold} (ok)")
 
-    if pbo is not None:
+    # PBO gate — only bites in the multiple-testing regime (n_trials > 1).
+    pbo_pass = True
+    if pbo is not None and n_trials is not None and n_trials > 1:
+        pbo_pass = pbo < pbo_threshold
+        if pbo_pass:
+            reasons.append(f"PBO {pbo:.3f} < {pbo_threshold} (ok, n_trials={n_trials})")
+        else:
+            reasons.append(
+                f"REJECT: PBO {pbo:.3f} >= {pbo_threshold} (overfit, n_trials={n_trials})"
+            )
+    elif pbo is not None:
         reasons.append(f"PBO {pbo:.3f} (informational, not gating)")
 
-    if dsr is None:
+    if dsr is None and not require_dsr_inputs:
         reasons.append("DSR inputs unavailable; skipped")
 
     return OverfittingDecision(
-        pass_=dsr_pass,
+        pass_=dsr_pass and pbo_pass,
         pbo=pbo,
         dsr=dsr,
         reason="; ".join(reasons),

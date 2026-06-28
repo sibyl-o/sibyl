@@ -12,6 +12,7 @@ import pytest
 from sibyl.autopilot.retrain_loop import (
     AutopilotConfig,
     _append_audit,
+    _run_equities_walk_forward,
     _shadow_age_weeks,
     canary_check,
     run_once,
@@ -237,6 +238,116 @@ def test_run_once_rejects_losing_candidate_and_deprecates(
     cand = tmp_registry.get("crypto_v2")
     assert cand is not None
     assert cand.status == "deprecated"
+
+
+def test_equities_walk_forward_emits_dsr_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR-021 P0c: the equities walk-forward emits n_observations
+    (= rebalance periods), n_trials (= 1), and threads the trainer's
+    real CPCV pbo from metrics.json."""
+
+    class _FakeResult:
+        sharpe_ratio = 1.3
+        hit_rate = 0.58
+        information_ratio = 0.9
+        annualized_return = 0.12
+        annualized_vol = 0.1
+        max_drawdown = 0.08
+        excess_return = 0.05
+        tracking_error = 0.04
+        n_periods = 9
+
+    class _FakeBacktester:
+        def __init__(self, *a, **k) -> None:  # noqa: ANN002, ANN003
+            pass
+
+        def run(self, *, start: str, end: str) -> _FakeResult:  # noqa: ARG002
+            return _FakeResult()
+
+    import sibyl.domains.equities.backtest as bt_mod
+
+    monkeypatch.setattr(bt_mod, "EquityBacktester", _FakeBacktester)
+    # Trainer's real CPCV pbo lands in metrics.json — thread it through.
+    model_dir = tmp_path / "equities_v8"
+    model_dir.mkdir()
+    (model_dir / "metrics.json").write_text(json.dumps({"pbo": 0.31, "ic": 0.14}))
+
+    metrics = _run_equities_walk_forward(str(model_dir), 252)
+    assert metrics["n_observations"] == 9.0
+    assert metrics["n_trials"] == 1.0
+    assert metrics["sharpe"] == 1.3
+    assert metrics["pbo"] == 0.31
+
+
+def test_run_once_equities_fails_closed_without_dsr_inputs(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """ADR-021 P0c: an equities candidate that beats production on the
+    canary metrics but emits no DSR inputs (n_observations / n_trials)
+    must be REJECTED — the autopilot can no longer rubber-stamp a Sharpe
+    it cannot deflate."""
+    tmp_registry.register(
+        _entry("equities_v7", "equities", 7, tmp_path / "equities_v7", status="production")
+    )
+
+    def fake_runner(cmd, **kwargs):  # noqa: ANN001
+        tmp_registry.register(_entry("equities_v8", "equities", 8, tmp_path / "equities_v8"))
+        return _make_completed(returncode=0, stdout="equities_v8 trained")
+
+    # Candidate wins canary (ic + sharpe + hit_rate) but carries NO DSR inputs.
+    bt_vals = iter(
+        [
+            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55},
+            {"ic": 0.12, "sharpe": 1.10, "hit_rate": 0.60},
+        ]
+    )
+
+    cfg = AutopilotConfig(audit_path=str(audit_path))
+    outcome = run_once(
+        "equities",
+        cfg,
+        tmp_registry,
+        train_runner=fake_runner,
+        backtest_runner=lambda *a, **k: next(bt_vals),
+    )
+    assert outcome.decision == "rejected"
+    assert "overfitting" in outcome.reason and "fail-closed" in outcome.reason
+    cand = tmp_registry.get("equities_v8")
+    assert cand is not None and cand.status == "deprecated"
+
+
+def test_run_once_equities_promotes_with_valid_dsr_inputs(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """ADR-021 P0c: with valid DSR inputs present, the equities gate
+    decides on merit — a strong, statistically-supported candidate
+    promotes."""
+    tmp_registry.register(
+        _entry("equities_v7", "equities", 7, tmp_path / "equities_v7", status="production")
+    )
+
+    def fake_runner(cmd, **kwargs):  # noqa: ANN001
+        tmp_registry.register(_entry("equities_v8", "equities", 8, tmp_path / "equities_v8"))
+        return _make_completed(returncode=0, stdout="equities_v8 trained")
+
+    bt_vals = iter(
+        [
+            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55, "n_observations": 252, "n_trials": 1},
+            {"ic": 0.12, "sharpe": 1.10, "hit_rate": 0.60, "n_observations": 252, "n_trials": 1},
+        ]
+    )
+
+    cfg = AutopilotConfig(audit_path=str(audit_path))
+    outcome = run_once(
+        "equities",
+        cfg,
+        tmp_registry,
+        train_runner=fake_runner,
+        backtest_runner=lambda *a, **k: next(bt_vals),
+    )
+    assert outcome.decision == "promoted_to_shadow"
+    assert tmp_registry.get_shadow_production("equities").model_id == "equities_v8"
 
 
 def test_audit_trail_is_appended_per_call(

@@ -136,6 +136,22 @@ _VALID_DOMAINS: tuple[str, ...] = (
 _VALID_CANARY_METRICS: tuple[str, ...] = ("ic", "sharpe", "hit_rate")
 _DEFAULT_AUDIT_PATH = "data/audit_trail.jsonl"
 
+# ADR-021 P0c (DSR fail-closed). Number of trials the equities winner is
+# selected from at autopilot gate time: 1, because run_once evaluates a
+# single candidate head-to-head against production (no hyperparameter
+# sweep happens here). With n_trials == 1 the DSR reduces to the
+# Probabilistic Sharpe Ratio and PBO stays informational; both correctly
+# gate harder once a multi-candidate sweep raises this.
+_EQUITIES_DSR_N_TRIALS = 1
+
+# Domains whose walk-forward emits DSR inputs (sharpe + n_observations +
+# n_trials) and must therefore FAIL CLOSED when those inputs are absent
+# at gate time. Equities is the audited path. Sports domains don't emit a
+# Sharpe (gated on ic/hit_rate) and the crypto generic backtester emits a
+# Sharpe without deflation inputs — bringing the latter under the gate is
+# a follow-up, so they keep the backwards-compatible skip-on-missing.
+_DSR_FAILCLOSED_DOMAINS: frozenset[str] = frozenset({"equities"})
+
 
 @dataclass
 class _DomainConfig:
@@ -532,7 +548,7 @@ def _run_equities_walk_forward(model_dir: str, window_days: int) -> dict[str, fl
     bt = EquityBacktester(config=config, model_dir=model_dir, use_value_scorer=True)
     result = bt.run(start=start.isoformat(), end=end.isoformat())
 
-    return {
+    metrics: dict[str, float] = {
         "sharpe": float(result.sharpe_ratio),
         "hit_rate": float(result.hit_rate),
         "information_ratio": float(result.information_ratio),
@@ -542,7 +558,25 @@ def _run_equities_walk_forward(model_dir: str, window_days: int) -> dict[str, fl
         "excess_return": float(result.excess_return),
         "tracking_error": float(result.tracking_error),
         "n_periods": float(result.n_periods),
+        # ── ADR-021 P0c: overfitting-gate (DSR) inputs ──────────────────
+        # The Deflated Sharpe Ratio needs the number of return
+        # observations and the number of trials the winner was selected
+        # from. ``n_observations`` = the rebalance periods that feed the
+        # Sharpe (``result.n_periods``); ``n_trials`` = 1 because the
+        # autopilot evaluates a single head-to-head candidate here (it is
+        # NOT running a sweep at gate time — an honest scalar, not a
+        # guess). Emitting these lets the gate FAIL CLOSED on a Sharpe it
+        # cannot deflate instead of auto-passing every candidate.
+        "n_observations": float(result.n_periods),
+        "n_trials": float(_EQUITIES_DSR_N_TRIALS),
     }
+    # Thread the real CPCV PBO the trainer already wrote to metrics.json,
+    # so the PBO gate has a genuine statistic if n_trials is ever > 1.
+    trained = _read_metrics_json(Path(model_dir) / "metrics.json")
+    pbo = trained.get("pbo")
+    if pbo is not None:
+        metrics["pbo"] = float(pbo)
+    return metrics
 
 
 def _run_nfl_walk_forward(model_dir: str) -> dict[str, float]:
@@ -911,6 +945,7 @@ def run_once(
         cast("dict[str, float | int | None] | None", prod_metrics),
         cast("dict[str, float | int | None] | None", cand_metrics),
         cast("Any", domain_cfg),
+        require_overfitting_inputs=domain in _DSR_FAILCLOSED_DOMAINS,
     )
     outcome.reason = decision.reason
     if decision.promote:
