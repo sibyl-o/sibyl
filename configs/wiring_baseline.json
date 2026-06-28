@@ -127,10 +127,6 @@
     "class": "DARK_DEFERRED",
     "reason": "DEFERRED (2026-06-27, #14): cross-sectional-by-design \u2014 a per-ticker raw wire mis-signs it (pe-scale-dominated); a correct cross-sectional wire breaks per-ticker train==score. Needs sector-relative machinery, not a clean single wire."
   },
-  "src/sibyl/domains/equities/ibs_calculator.py": {
-    "class": "DARK_FORGOTTEN",
-    "reason": "WIRED by #1102 (draft): IBSCalculator now feeds ibs_smoothed/ibs_percentile via the equities extractor + under-used proposer. Prune from baseline once #1102 merges (the detector will stop flagging it)."
-  },
   "src/sibyl/domains/equities/iv_skew_signal.py": {
     "class": "DARK_DEFERRED",
     "reason": "DEFERRED (2026-06-27, #14): data-blocked \u2014 needs a full IV surface (25d/10d put/call deltas + term tenors); store has only aggregate options_flow and options_iv_features isn't passed at flywheel train time."
@@ -454,6 +450,10 @@
   "src/sibyl/monitoring/paper_state_db.py": {
     "class": "DARK_DEFERRED",
     "reason": "REDUNDANT (verified 2026-06-27): paper state is already persisted via the wired JSON-checkpoint path this PG class was meant to replace; festina/repo.py is a docstring mention, not a wire."
+  },
+  "src/sibyl/monitoring/scoreboard_pairs.py": {
+    "class": "DARK_DEFERRED",
+    "reason": "ADR-021 Phase-2 PR-B foundation: paired_comparison() (challenger-vs-incumbent paired read-path). Intentionally dark until PR-C wires it into promotion_gate.decide() (the AND-gate). Tested in tests/unit/monitoring/test_scoreboard_pairs.py + test_scoreboard_pairs_pg.py."
   },
   "src/sibyl/monitoring/shap_monitor.py": {
     "class": "DARK_DEFERRED",
