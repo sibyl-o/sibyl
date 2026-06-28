@@ -206,9 +206,13 @@ class TestRecordApplication:
 
 
 class TestRecomputeScores:
-    def test_recompute_deprecates_low_scorers(self, fake_db) -> None:
+    def test_recompute_deprecates_low_scorers(self, fake_db, monkeypatch) -> None:
+        # ADR-021: auto-deprecate requires the opt-in flag AND a live resolver
+        # (MAX(times_succeeded) > 0). Both satisfied here → deprecation runs.
+        monkeypatch.setenv("SIBYL_PLAYBOOK_AUTODEPRECATE", "1")
         db, cur = fake_db
         cur.rowcount = 2
+        cur.fetchone.return_value = (5,)  # MAX(times_succeeded) > 0 → resolver active
         with patch("sibyl.learning.playbook_store.get_db", return_value=db):
             out = PlaybookStore().recompute_scores(auto_deprecate=True)
         assert out["rescored"] == 2
@@ -216,6 +220,37 @@ class TestRecomputeScores:
         # The deprecate UPDATE uses the floor + min-applications constants.
         deprecate_call = cur.execute.call_args_list[-1]
         assert DEPRECATE_MIN_APPLICATIONS in deprecate_call[0][1]
+
+    def test_no_deprecate_without_flag(self, fake_db, monkeypatch) -> None:
+        # ADR-021 quarantine: default-off. Even auto_deprecate=True is a no-op
+        # unless SIBYL_PLAYBOOK_AUTODEPRECATE is set — the deprecate UPDATE never
+        # runs, and rescoring still happens.
+        monkeypatch.delenv("SIBYL_PLAYBOOK_AUTODEPRECATE", raising=False)
+        db, cur = fake_db
+        cur.rowcount = 4
+        with patch("sibyl.learning.playbook_store.get_db", return_value=db):
+            out = PlaybookStore().recompute_scores(auto_deprecate=True)
+        assert out["rescored"] == 4
+        assert out["deprecated"] == 0
+        sqls = [c.args[0] for c in cur.execute.call_args_list]
+        assert not any("status = 'deprecated'" in s for s in sqls)
+
+    def test_failsafe_no_deprecate_when_resolver_idle(self, fake_db, monkeypatch) -> None:
+        # ADR-021 fail-safe: an applied-but-unresolved playbook (pending, score 0)
+        # must NOT be deprecated. Flag is SET, but MAX(times_succeeded)==0 storewide
+        # (resolver never marks succeeded) → the sweep is refused.
+        monkeypatch.setenv("SIBYL_PLAYBOOK_AUTODEPRECATE", "1")
+        db, cur = fake_db
+        cur.rowcount = 4
+        cur.fetchone.return_value = (0,)  # MAX(times_succeeded) == 0 → resolver idle
+        with patch("sibyl.learning.playbook_store.get_db", return_value=db):
+            out = PlaybookStore().recompute_scores(auto_deprecate=True)
+        assert out["rescored"] == 4
+        assert out["deprecated"] == 0
+        sqls = [c.args[0] for c in cur.execute.call_args_list]
+        # Rescore + the MAX fail-safe probe ran, but never the deprecate UPDATE.
+        assert any("MAX(times_succeeded)" in s for s in sqls)
+        assert not any("status = 'deprecated'" in s for s in sqls)
 
 
 # ---- cross-domain transfer (bridges disabled by default) ------------

@@ -95,6 +95,39 @@ class TestSkillMd:
         assert "check pnl" in md
 
 
+class TestExportSkillsQuarantine:
+    """ADR-021 Phase 0: SKILL.md export is a no-op unless its flag is set."""
+
+    def test_export_noop_without_flag(self, syn, monkeypatch) -> None:
+        monkeypatch.delenv("SIBYL_PLAYBOOK_EXPORT_SKILLS", raising=False)
+        from unittest.mock import patch
+
+        class _FakeStore:
+            def list_active(self, limit=500):  # would surface high-score rows
+                raise AssertionError("store must not be consulted while quarantined")
+
+        # No flag → returns [] before ever touching the store.
+        with patch("sibyl.learning.playbook_store.PlaybookStore", return_value=_FakeStore()):
+            assert syn.export_skills(dry_run=True) == []
+
+    def test_export_runs_when_flag_set(self, syn, monkeypatch) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        monkeypatch.setenv("SIBYL_PLAYBOOK_EXPORT_SKILLS", "1")
+        high = SimpleNamespace(success_score=0.9, signature="daily_loss")
+        low = SimpleNamespace(success_score=0.1, signature="ignored")
+
+        class _FakeStore:
+            def list_active(self, limit=500):
+                return [high, low]
+
+        with patch("sibyl.learning.playbook_store.PlaybookStore", return_value=_FakeStore()):
+            out = syn.export_skills(dry_run=True)
+        # Only the >= SKILL_EXPORT_MIN_SCORE row is exported.
+        assert out == ["daily-loss"]
+
+
 class TestInjectPath:
     def test_dry_run_inject_writes_nothing(self, syn, tmp_path, capsys) -> None:
         spec = [

@@ -18,9 +18,12 @@ Pipeline:
   3. For each group, ``call_llm`` (claude → ollama fallback, shared
      contract) returns one strict-JSON playbook; ``PlaybookStore.write``
      persists it, superseding any active same-signature playbook.
-  4. ``recompute_scores`` refreshes success scores + auto-deprecates.
+  4. ``recompute_scores`` refreshes success scores. Auto-deprecation is
+     quarantined per ADR-021 Phase 0 (fail-safe + default-off
+     ``SIBYL_PLAYBOOK_AUTODEPRECATE``) until a resolver wires real outcomes.
   5. ``export_skills`` writes high-success playbooks to ``skills/`` as
-     agentskills.io SKILL.md files (OpenClaw / Claude Code interop).
+     agentskills.io SKILL.md files (OpenClaw / Claude Code interop) — also
+     quarantined per ADR-021 Phase 0 (default-off ``SIBYL_PLAYBOOK_EXPORT_SKILLS``).
 
 Usage:
     sibyl-playbook-synthesis                      # synthesize + persist
@@ -34,6 +37,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import re
 import sys
 from datetime import UTC, datetime
@@ -47,6 +51,18 @@ DEFAULT_MIN_GROUP = 2
 #: Only export playbooks at or above this success_score as SKILL.md.
 SKILL_EXPORT_MIN_SCORE = 0.6
 SKILLS_DIR = Path("skills")
+
+#: ADR-021 Phase 0 quarantine (measurement-first flywheel cleanup). With no
+#: resolver wired, every playbook's ``success_score`` is frozen at 0.0, so the
+#: ``>= SKILL_EXPORT_MIN_SCORE`` filter exports *nothing* useful — and a
+#: structurally-empty export each run is churn, not signal. Gated default-off;
+#: flip to ``1`` only once a resolver lands and scores are real.
+EXPORT_SKILLS_ENV = "SIBYL_PLAYBOOK_EXPORT_SKILLS"
+
+
+def _export_skills_enabled() -> bool:
+    """True only if the operator has opted into SKILL.md export (ADR-021)."""
+    return os.environ.get(EXPORT_SKILLS_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _normalize_signature(raw: str) -> str:
@@ -339,7 +355,18 @@ def export_skills(*, dry_run: bool = False) -> list[str]:
     """Write high-success active playbooks to ``skills/`` as SKILL.md.
 
     Returns the list of slugs written. Git-tracked, regenerated each run.
+
+    Quarantined per ADR-021 Phase 0: a no-op (returns ``[]``) unless the operator
+    has set :data:`EXPORT_SKILLS_ENV`. Until a resolver populates real success
+    scores, the ``>= SKILL_EXPORT_MIN_SCORE`` filter would export nothing anyway,
+    so the export is gated off to avoid empty-churn passes. The rendering helpers
+    (:func:`_skill_md`, :func:`_slug`) are unchanged and still unit-tested.
     """
+    if not _export_skills_enabled():
+        logger.debug(
+            "skill export quarantined (ADR-021 Phase 0): set %s=1 to enable", EXPORT_SKILLS_ENV
+        )
+        return []
     try:
         from sibyl.learning.playbook_store import PlaybookStore
 
