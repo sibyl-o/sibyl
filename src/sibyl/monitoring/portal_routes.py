@@ -1686,10 +1686,20 @@ def _downsample(points: list[dict[str, Any]], max_n: int) -> list[dict[str, Any]
 
 
 def _compute_drawdown(equities: list[float]) -> float:
-    """Worst peak-to-trough drawdown as a positive fraction.
+    """Worst peak-to-trough drawdown as a positive fraction in [0, 1].
 
     Returns 0.0 for empty / single-point series. Operates on raw cents
     to avoid float-division precision loss across long series.
+
+    Bounded by 1.0 (100%): a drawdown can never exceed a full peak-to-zero
+    wipeout. The raw ``(peak - v) / peak`` only exceeds 1.0 when a paper
+    book's ``equity_cents`` crossed BELOW zero (negative equity / margin
+    debt) — e.g. a futures book that blew through its balance — in which
+    case v < 0 makes the ratio > 1 and the risk page rendered an impossible
+    ">100%" drawdown (observed -107.8% on the live "Drawdown by strategy"
+    panel). Clamp here so the metric stays a valid percentage; the
+    zero-crossing itself is not hidden — the equity-curve panel still plots
+    the negative excursion and its (large, red) window delta.
     """
     if not equities:
         return 0.0
@@ -1702,7 +1712,7 @@ def _compute_drawdown(equities: list[float]) -> float:
             dd = (peak - v) / peak
             if dd > worst:
                 worst = dd
-    return worst
+    return min(worst, 1.0)
 
 
 def _compute_sortino(returns: list[float], periods_per_year: float = 252.0) -> float | None:

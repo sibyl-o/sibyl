@@ -2819,6 +2819,60 @@ class TestRiskSeriesEquitiesLedgers:
         assert strategies["equities_value_252d"]["equity_cents"] == 2_500_000
 
 
+class TestComputeDrawdown:
+    """`_compute_drawdown` is bounded by 100%.
+
+    A paper book whose ``equity_cents`` crosses below zero (negative equity /
+    margin debt — e.g. a futures book that blew through its balance) made the
+    raw ``(peak - v) / peak`` exceed 1.0, which surfaced as an impossible
+    ">100%" drawdown on the live "Drawdown by strategy" panel (observed
+    -107.8%). The metric is clamped to [0, 1]."""
+
+    def test_empty_and_single_point_are_zero(self):
+        from sibyl.monitoring.portal_routes import _compute_drawdown
+
+        assert _compute_drawdown([]) == 0.0
+        assert _compute_drawdown([500_000.0]) == 0.0
+
+    def test_normal_drawdown_under_100pct(self):
+        from sibyl.monitoring.portal_routes import _compute_drawdown
+
+        # peak 100, trough 75 → 25% drawdown.
+        assert _compute_drawdown([100.0, 80.0, 75.0, 90.0]) == pytest.approx(0.25)
+
+    def test_negative_equity_clamps_to_one(self):
+        from sibyl.monitoring.portal_routes import _compute_drawdown
+
+        # peak 500_000, equity crosses to -39_000 → raw (500_000 - -39_000) /
+        # 500_000 = 1.078 (the live -107.8%). Must clamp to exactly 1.0.
+        assert _compute_drawdown([500_000.0, 200_000.0, -39_000.0]) == 1.0
+
+    def test_exact_zero_wipeout_is_one(self):
+        from sibyl.monitoring.portal_routes import _compute_drawdown
+
+        assert _compute_drawdown([100_000.0, 0.0]) == 1.0
+
+    def test_entry_dd_pct_never_exceeds_100(self):
+        # End-to-end through the shared entry builder: a series that goes
+        # negative yields dd_pct == 100.0, never the pre-fix 107.8.
+        from datetime import timedelta
+
+        from sibyl.monitoring.portal_routes import _risk_series_entry_from_points
+
+        now = datetime.now(UTC)
+        cutoff = now - timedelta(days=30)
+        points = [
+            {"ts": (now - timedelta(days=3)).isoformat(), "equity_cents": 500_000},
+            {"ts": (now - timedelta(days=2)).isoformat(), "equity_cents": 200_000},
+            {"ts": (now - timedelta(days=1)).isoformat(), "equity_cents": -39_000},
+        ]
+        entry = _risk_series_entry_from_points(
+            "futures_commodity", points, cutoff, None, now.timestamp()
+        )
+        assert entry is not None
+        assert entry["dd_pct"] == 100.0
+
+
 class TestFestinaShadowPnlNetSeries:
     """/api/portal/festina/shadow-pnl gross + net-of-cost series (Lever 1)."""
 
