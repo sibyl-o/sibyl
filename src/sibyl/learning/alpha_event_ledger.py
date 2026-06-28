@@ -180,6 +180,11 @@ class AlphaEventLedger:
         # fast-path guard mirroring PerModelTracker. The DB UNIQUE + the
         # open-row-UPDATE idempotency are the durable cross-restart backstop.
         self._seen: set[str] = set()
+        # Ledger-health counters (panel review): a measurement instrument must
+        # NEVER lose data silently. PR-2's scoreboard surfaces these so a skipped
+        # prediction or an unmatched settlement is visible, not invisible.
+        self.skipped_missing_identity = 0  # predictions dropped: no model_id/version
+        self.unmatched_settlements = 0  # settlements with no open prediction row
 
     @property
     def _db(self) -> _DbLike | None:
@@ -195,16 +200,19 @@ class AlphaEventLedger:
 
     @staticmethod
     def _settlement_key(event: SettlementEvent) -> str:
-        """Stable identity for a settlement: contract + settle time.
+        """Stable identity for a settlement: prediction + contract + settle time.
 
-        Copied verbatim from ``PerModelTracker._settlement_key`` (model_tracker.py)
-        — the dedup key PgEventBus's docstring tells counting subscribers to use.
-        ``settled_at`` is rendered via isoformat so the key round-trips through
-        JSON persistence unchanged.
+        Extends ``PerModelTracker._settlement_key`` (the dedup key PgEventBus's
+        docstring tells counting subscribers to use) with ``prediction_id``:
+        two models can settle the SAME contract at the SAME time (each its own
+        ledger row), so the bare ``contract|settled_at`` key would falsely drop
+        the second (panel review). ``settled_at`` is isoformatted so the key
+        round-trips through JSON persistence unchanged.
         """
         settled = getattr(event, "settled_at", None)
         settled_s = settled.isoformat() if settled is not None else ""
-        return f"{event.contract_id}|{settled_s}"
+        pid = getattr(event, "prediction_id", None) or ""
+        return f"{pid}|{event.contract_id}|{settled_s}"
 
     # -- Phase 1: prediction --------------------------------------------------
 
@@ -268,12 +276,19 @@ class AlphaEventLedger:
         # model_id is NOT NULL + FK; model_version is NOT NULL. Without both we
         # cannot honestly attribute the prediction — skip rather than fabricate.
         if not model_id or model_version is None:
-            logger.debug(
-                "AlphaEventLedger: skipping %s — unresolved model identity "
-                "(model_id=%r model_version=%r)",
+            # Panel review: this is the measurement instrument — a silent drop
+            # here biases the IC denominator (under-counts predictions exactly
+            # when the registry is flapping). Make it LOUD + counted, never a
+            # debug whisper. Provenance should be self-contained on the signal
+            # at mint time so this rarely fires (followup: stamp version at mint).
+            self.skipped_missing_identity += 1
+            logger.warning(
+                "AlphaEventLedger: DROPPING prediction %s — unresolved model "
+                "identity (model_id=%r model_version=%r); skipped=%d",
                 getattr(signal, "contract_id", "?"),
                 model_id,
                 model_version,
+                self.skipped_missing_identity,
             )
             return None
 
@@ -455,64 +470,25 @@ class AlphaEventLedger:
             if row is not None:
                 return True
 
-        # 3) No open row (legacy / missing provenance) → settlement-only insert,
-        #    but only when we have a registry-valid model_id (FK) + version, and
-        #    not already present (cross-restart replay guard).
-        if not model_id or model_version is None:
-            logger.debug(
-                "AlphaEventLedger: settlement %s has no open row and no model "
-                "identity — skipping settlement-only insert",
-                key,
-            )
-            return False
-
-        existing = db.execute_returning(
-            "SELECT 1 FROM alpha_event_ledger WHERE contract_id=%s AND settled_at=%s LIMIT 1",
-            (event.contract_id, settled_at),
+        # 3) No open prediction row to back-fill (legacy / un-minted signal / a
+        #    prediction skipped at record time). Panel review BLOCKED the prior
+        #    "settlement-only INSERT" here: fabricating a prediction_id + a
+        #    synthetic predicted_at (= opened_at/settled_at) creates a PHANTOM
+        #    row that no future real prediction can match on the natural key,
+        #    corrupting the IC numerator with a settlement that has no model
+        #    prediction to score against. The canonical ledger holds ONLY real
+        #    prediction→settlement joins — an unmatched settlement is counted +
+        #    logged (visible), never inserted as a phantom. (Capturing unmatched
+        #    settlements for reconciliation, if ever needed, belongs in a
+        #    separate table, not the canonical measurement ledger.)
+        self.unmatched_settlements += 1
+        logger.warning(
+            "AlphaEventLedger: UNMATCHED settlement %s (no open prediction row); "
+            "not inserting a phantom row. unmatched=%d",
+            key,
+            self.unmatched_settlements,
         )
-        if existing is not None:
-            return False
-
-        new_pred_id = uuid.uuid4().hex
-        predicted_at = opened_at or settled_at
-        db.execute(
-            "INSERT INTO alpha_event_ledger ("
-            "prediction_id, trace_id, model_id, model_version, regime_id, "
-            "domain, contract_id, event_ticker, predicted_prob, "
-            "market_price_cents, edge_cents, side, side_known, predicted_at, "
-            "outcome, settled_price_cents, gross_pnl_cents, cost_cents, "
-            "realized_pnl_cents, settled_at, settle_reason, "
-            "time_to_resolution_hours, is_backtest"
-            ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
-            "%s, %s, %s, %s, %s, %s, %s, %s, %s) "
-            "ON CONFLICT ON CONSTRAINT alpha_event_ledger_natural_key DO NOTHING",
-            (
-                new_pred_id,
-                getattr(event, "trace_id", None),
-                str(model_id),
-                int(model_version),
-                getattr(event, "regime_id", None),
-                getattr(event, "domain", "") or "",
-                event.contract_id,
-                _default_event_ticker(event.contract_id),
-                float(getattr(event, "predicted_prob", 0.0) or 0.0),
-                getattr(event, "entry_price_cents", None),
-                getattr(event, "edge_cents", None),
-                getattr(event, "side", None),
-                bool(getattr(event, "side_known", True)),
-                predicted_at,
-                outcome,
-                settled_price,
-                gross,
-                cost_val,
-                realized,
-                settled_at,
-                settle_reason or getattr(event, "settle_reason", None),
-                ttr_hours,
-                False,
-            ),
-        )
-        return True
+        return False
 
 
 def _default_event_ticker(contract_id: str) -> str:

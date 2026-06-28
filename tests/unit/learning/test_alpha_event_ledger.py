@@ -246,6 +246,11 @@ def test_record_prediction_skips_without_model_identity():
     sig = _make_signal(metadata={})  # no model_id/version stamped
     assert ledger.record_prediction(sig) is None
     assert db.rows == {}
+    # Panel review: the skip must be VISIBLE (counted), never a silent drop that
+    # biases the IC denominator.
+    assert ledger.skipped_missing_identity == 1
+    ledger.record_prediction(_make_signal(metadata={}))
+    assert ledger.skipped_missing_identity == 2
 
 
 def test_record_prediction_idempotent_on_natural_key():
@@ -359,42 +364,29 @@ def test_mark_settled_explicit_cost_overrides_event():
     assert db.rows[pid]["realized_pnl_cents"] == 350  # 400 - 50 (explicit wins)
 
 
-def test_mark_settled_settlement_only_insert_when_no_open_row():
+def test_mark_settled_unmatched_settlement_is_counted_not_inserted():
+    # Panel review: a settlement with NO open prediction row must NOT be inserted
+    # as a phantom (a fabricated predicted_at can never match a future real
+    # prediction's natural key → corrupts the IC numerator). It is counted +
+    # logged instead, and mark_settled returns False.
     db = FakeDb()
     ledger = AlphaEventLedger(db=db)
     sig = _stamped_signal()
-    # No record_prediction → no open row. Settlement carries model identity.
-    ev = _settlement_for(sig, pnl=250)
-    assert ledger.mark_settled(ev) is True
-    assert len(db.rows) == 1
-    row = next(iter(db.rows.values()))
-    assert row["settled_at"] is not None
-    assert row["gross_pnl_cents"] == 250
+    ev = _settlement_for(sig, pnl=250)  # no record_prediction → no open row
+    assert ledger.mark_settled(ev) is False
+    assert len(db.rows) == 0  # no phantom row inserted
+    assert ledger.unmatched_settlements == 1
 
 
-def test_settlement_only_insert_deduped_across_restart():
-    # Simulate a cross-restart replay (fresh ledger, same db) of a settlement
-    # that already produced a settlement-only row — the existence SELECT guards
-    # against a second insert.
+def test_unmatched_settlement_never_inserts_even_across_restart():
+    # A fresh ledger (empty seen-set, e.g. after a restart) still refuses to
+    # insert a phantom for an unmatched settlement — the canonical ledger holds
+    # only real prediction→settlement joins.
     db = FakeDb()
-    AlphaEventLedger(db=db).mark_settled(_settlement_for(_stamped_signal(), pnl=250))
-    assert len(db.rows) == 1
-    # Force the same contract + settled_at as the first row.
-    first = next(iter(db.rows.values()))
-    ev2 = SettlementEvent(
-        contract_id=first["contract_id"],
-        predicted_prob=0.6,
-        outcome=True,
-        realized_pnl_cents=250,
-        side="yes",
-        domain="nfl",
-        settled_at=first["settled_at"],
-        model_id="nfl_v3",
-        model_version=3,
-        opened_at=datetime.now(UTC),
-    )
-    AlphaEventLedger(db=db).mark_settled(ev2)  # fresh ledger = empty seen-set
-    assert len(db.rows) == 1  # existence SELECT prevented the duplicate
+    ev = _settlement_for(_stamped_signal(), pnl=250)
+    assert AlphaEventLedger(db=db).mark_settled(ev) is False
+    assert AlphaEventLedger(db=db).mark_settled(ev) is False  # fresh ledger, same db
+    assert len(db.rows) == 0
 
 
 # ── SettlementEvent round-trip (the field-strip trap) ──────────────────────
