@@ -81,8 +81,13 @@ class TestConstants:
         assert "HYPOTHESIS" in VALID_KINDS
         assert "TOURNAMENT_RUN" in VALID_KINDS
         assert "EXPLAIN" in VALID_KINDS
-        assert "SENTIMENT_LABEL" in VALID_KINDS
-        assert "ADVERSARIAL_VALIDATION" in VALID_KINDS
+
+    def test_deactivated_kinds_not_in_valid_kinds(self) -> None:
+        # ADR-021 Phase 0: SENTIMENT_LABEL + ADVERSARIAL_VALIDATION are
+        # DEACTIVATED (zero producers / zero consumers). They must not be
+        # enqueueable any longer.
+        assert "SENTIMENT_LABEL" not in VALID_KINDS
+        assert "ADVERSARIAL_VALIDATION" not in VALID_KINDS
 
     def test_valid_statuses_complete(self) -> None:
         assert {"queued", "claimed", "in_progress", "completed", "failed", "cancelled"}.issubset(
@@ -132,6 +137,16 @@ class TestEnqueue:
             q = ResearchQueue()
             with pytest.raises(ValueError, match="invalid kind"):
                 q.enqueue("BOGUS", {"x": 1})
+
+    @pytest.mark.parametrize("kind", ["SENTIMENT_LABEL", "ADVERSARIAL_VALIDATION"])
+    def test_deactivated_kinds_rejected_on_enqueue(self, fake_db, kind: str) -> None:
+        # ADR-021 Phase 0: these two kinds are deactivated, so enqueue() must
+        # reject them exactly like any other unknown kind.
+        mock_db, _ = fake_db
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            q = ResearchQueue()
+            with pytest.raises(ValueError, match="invalid kind"):
+                q.enqueue(kind, {"x": 1})
 
     def test_non_dict_payload_raises(self, fake_db) -> None:
         mock_db, _ = fake_db

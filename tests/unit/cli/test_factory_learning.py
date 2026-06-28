@@ -184,3 +184,54 @@ class TestRiskManagerDriftGateWiring:
         gate = DriftGate(detector=detector)
         rm, _vpin = create_risk_manager(config, drift_gate=gate)
         assert rm._drift_gate is gate
+
+
+class TestDarkDriftDetectorsDeactivated:
+    """ADR-021 Phase 0: PCA / autoencoder drift detectors are DEACTIVATED in the
+    default factory wiring. The classes + their tests are kept; construction is
+    gated behind SIBYL_ENABLE_DARK_DRIFT_DETECTORS (default OFF)."""
+
+    def _config_with_artifacts(self, tmp_path):
+        """Build a config whose 'equities' domain points at a model_dir that
+        contains VALID pca_drift + feature_importance artifacts on disk."""
+        import json
+
+        import numpy as np
+
+        from sibyl.config.schema import DomainConfig, SibylConfig
+        from sibyl.learning.feature_drift import PCADriftDetector
+
+        model_dir = tmp_path / "model"
+        model_dir.mkdir()
+        (model_dir / "feature_importance.json").write_text(json.dumps({"f0": 1.0, "f1": 0.5}))
+        det = PCADriftDetector(n_components=1)
+        det.fit(np.random.RandomState(0).rand(20, 2))
+        det.save(model_dir / "pca_drift.json")
+
+        config = SibylConfig(domains={"equities": DomainConfig(model_dir=str(model_dir))})
+        return config
+
+    def test_detectors_not_constructed_by_default(self, tmp_path, monkeypatch):
+        # Flag unset → no detector is constructed even though valid artifacts
+        # exist on disk. This is the "silenced dark surface" guarantee.
+        monkeypatch.delenv("SIBYL_ENABLE_DARK_DRIFT_DETECTORS", raising=False)
+        from sibyl.cli.factory import _load_dark_drift_detectors
+
+        config = self._config_with_artifacts(tmp_path)
+        pca, pca_names, ae, ae_names = _load_dark_drift_detectors(["equities"], config)
+        assert pca is None
+        assert pca_names is None
+        assert ae is None
+        assert ae_names is None
+
+    def test_detectors_constructed_when_flag_enabled(self, tmp_path, monkeypatch):
+        # Reversible: flipping the flag re-wires construction (the classes are
+        # kept, not deleted).
+        monkeypatch.setenv("SIBYL_ENABLE_DARK_DRIFT_DETECTORS", "1")
+        from sibyl.cli.factory import _load_dark_drift_detectors
+        from sibyl.learning.feature_drift import PCADriftDetector
+
+        config = self._config_with_artifacts(tmp_path)
+        pca, pca_names, _ae, _ae_names = _load_dark_drift_detectors(["equities"], config)
+        assert isinstance(pca, PCADriftDetector)
+        assert pca_names == ["f0", "f1"]

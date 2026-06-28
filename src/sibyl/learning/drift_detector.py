@@ -93,16 +93,27 @@ class CalibrationDriftDetector:
         subscriber = get_subscriber()
         if subscriber is None:
             return
+        # ADR-021 Phase 0 (measurement-first cleanup): ADWIN genuinely detected
+        # drift on the calibration-error stream, but its running estimation is a
+        # mean ``|predicted_prob - outcome|``, NOT a population-stability index.
+        # The old ``max(float(estimation), 0.31)`` floor relabeled that mean as a
+        # PSI and forced it above the router's ``psi > 0.3`` gate — fabricating a
+        # severity the detector never measured. Emit an honest sentinel instead
+        # (``psi=None`` + ``severity="unknown"``) so the router / analyst aren't
+        # told a lie, and carry the real measured magnitude under an honest key
+        # for observability. ``drift_route`` drops a non-numeric ``psi``.
         try:
-            psi_proxy = max(float(self._adwin.estimation), 0.31)
+            adwin_mean_error: float | None = float(self._adwin.estimation)
         except Exception:
-            psi_proxy = 0.31  # router threshold is 0.3; force above it
+            adwin_mean_error = None
         domain = getattr(event, "domain", None) or self._domain or "unknown"
         feature = "calibration_error"
         payload = {
             "domain": domain,
             "feature": feature,
-            "psi": psi_proxy,
+            "psi": None,  # honest: ADWIN estimation is not a PSI
+            "severity": "unknown",
+            "adwin_mean_error": adwin_mean_error,
             "model": self._model,
             "n_updates": self._n_updates,
             "drift_count": self._drift_count,

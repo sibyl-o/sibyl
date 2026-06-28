@@ -568,10 +568,18 @@ class TestRiskManagerDriftDetectorWiring:
 
 
 class TestDriftDetectorLoadingFromModelDir:
-    """Tests for factory loading drift detectors from model directory artifacts."""
+    """Tests for factory loading drift detectors from model directory artifacts.
 
-    def test_pca_detector_loaded_when_artifact_exists(self, tmp_path):
-        """PCA drift detector is loaded from model_dir/pca_drift.json."""
+    ADR-021 Phase 0: PCA / autoencoder drift detectors are DEACTIVATED by
+    default (no production path writes their artifacts; FeatureHealth treats
+    their output as non-blocking). Construction is re-wired only when
+    SIBYL_ENABLE_DARK_DRIFT_DETECTORS=1. The load path itself is unchanged, so
+    the "loaded when artifact exists" tests now set the flag to exercise it.
+    """
+
+    def test_pca_detector_loaded_when_artifact_exists(self, tmp_path, monkeypatch):
+        """PCA drift detector is loaded from model_dir/pca_drift.json (flag on)."""
+        monkeypatch.setenv("SIBYL_ENABLE_DARK_DRIFT_DETECTORS", "1")
         model_dir = tmp_path / "model"
         model_dir.mkdir()
 
@@ -599,8 +607,9 @@ class TestDriftDetectorLoadingFromModelDir:
                 "feat_c",
             ]
 
-    def test_ae_detector_loaded_when_artifact_exists(self, tmp_path):
-        """Autoencoder drift detector is loaded from model_dir/autoencoder_drift.json."""
+    def test_ae_detector_loaded_when_artifact_exists(self, tmp_path, monkeypatch):
+        """Autoencoder drift detector loaded from model_dir/autoencoder_drift.json (flag on)."""
+        monkeypatch.setenv("SIBYL_ENABLE_DARK_DRIFT_DETECTORS", "1")
         model_dir = tmp_path / "model"
         model_dir.mkdir()
 
@@ -622,6 +631,30 @@ class TestDriftDetectorLoadingFromModelDir:
 
             mock_load.assert_called_once()
             assert trader._risk_manager._health_checker._ae_detector is mock_detector
+
+    def test_detectors_deactivated_by_default_even_with_artifacts(self, tmp_path, monkeypatch):
+        """ADR-021 Phase 0: with the flag UNSET, valid artifacts on disk are NOT
+        loaded — the dark drift surface is silenced in the default production path."""
+        monkeypatch.delenv("SIBYL_ENABLE_DARK_DRIFT_DETECTORS", raising=False)
+        model_dir = tmp_path / "model"
+        model_dir.mkdir()
+        (model_dir / "pca_drift.json").write_text(
+            json.dumps({"n_components": 0.95, "threshold_k": 3.0, "fitted": True})
+        )
+        (model_dir / "autoencoder_drift.json").write_text(json.dumps({"threshold_k": 3.0}))
+        (model_dir / "feature_importance.json").write_text(json.dumps({"feat_a": 0.5}))
+
+        cfg = _cfg(domains={"nfl": DomainConfig(enabled=True, model_dir=str(model_dir))})
+
+        with (
+            patch("sibyl.learning.feature_drift.PCADriftDetector.load") as mock_pca,
+            patch("sibyl.learning.autoencoder_drift.AutoencoderDriftDetector.load") as mock_ae,
+        ):
+            trader = create_live_trader(cfg, paper=True)
+            mock_pca.assert_not_called()
+            mock_ae.assert_not_called()
+            assert trader._risk_manager._health_checker._pca_detector is None
+            assert trader._risk_manager._health_checker._ae_detector is None
 
     def test_no_artifacts_means_no_detectors(self):
         """When model dir has no drift artifacts, detectors are None."""
