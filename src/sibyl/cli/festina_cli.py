@@ -341,13 +341,46 @@ def backtest_composite(
     persist: bool = typer.Option(
         False, "--persist", help="Upsert per-run rows into festina_composite_stats."
     ),
+    challenger_name: str = typer.Option(
+        "",
+        "--challenger-name",
+        help=(
+            "Score these festina_runs as a tournament CHALLENGER (lazily registered "
+            "in model_registry) instead of the production equities model. Empty = "
+            "production (resolved via the registry)."
+        ),
+    ),
+    challenger_model_dir: str = typer.Option(
+        "",
+        "--challenger-model-dir",
+        help="Challenger model directory (defaults to models/<slug>). Used with --challenger-name.",
+    ),
+    config_hash: str = typer.Option(
+        "",
+        "--config-hash",
+        help=(
+            "Challenger config hash for the version-bump policy. Empty = derived "
+            "from the challenger's feature_allowlist.txt / feature_names.json."
+        ),
+    ),
+    model_id: str = typer.Option(
+        "",
+        "--model-id",
+        help="Explicit production model_id override (else get_production('equities')).",
+    ),
+    model_version: int = typer.Option(
+        0, "--model-version", help="Explicit production model_version override (with --model-id)."
+    ),
 ) -> None:
     """Composite-level Rank IC backtest over historical festina_runs.
 
     For each run in the window, joins composite scores to T+horizon
     excess returns vs the benchmark and reports per-run cohort metrics
     plus an aggregate summary (mean IC, IC IR, hit rate). With
-    --persist, also upserts per-run rows into festina_composite_stats.
+    --persist, upserts per-run rows into festina_composite_stats AND
+    DUAL-WRITES one ADR-021 ``model_performance_series`` rank-IC point per
+    rebalance (the unified quality series the Phase-2 promotion gate reads).
+    Pass --challenger-name to score+register a challenger instead of production.
     """
     start_dt = _parse_iso(start, "start")
     end_dt = _parse_iso(end, "end")
@@ -435,6 +468,153 @@ def backtest_composite(
             console.print(f"[red]festina_composite_stats upsert failed:[/] {exc}")
             raise typer.Exit(code=1) from exc
         console.print(f"[green]Persisted {n} rows into festina_composite_stats[/]")
+
+        # DUAL-WRITE: fold the equities strategy into the unified ADR-021
+        # model_performance_series (the Phase-2 promotion gate reads this; the
+        # festina dashboard keeps reading festina_composite_stats above).
+        #
+        # FAIL-SOFT: the festina_composite_stats write above is the PRIMARY result —
+        # the dashboard depends on it. The unified-series dual-write is best-effort
+        # (mirrors the scoreboard's "fail-soft by construction"): a missing
+        # production registry row or a transient series-write error warns LOUDLY but
+        # must NOT abort the backtest command (it already persisted the primary
+        # table). Pass --model-id / --challenger-name to make the series resolvable.
+        try:
+            resolved_id, resolved_version = _resolve_equities_model(
+                challenger_name=challenger_name,
+                challenger_model_dir=challenger_model_dir,
+                config_hash=config_hash,
+                model_id=model_id,
+                model_version=model_version,
+                rows=rows,
+                horizon_days=horizon_days,
+                benchmark=benchmark,
+                db=repo.db,
+            )
+            n_series = _persist_equities_series(
+                rows,
+                model_id=resolved_id,
+                model_version=resolved_version,
+                horizon_days=horizon_days,
+                db=repo.db,
+            )
+            console.print(
+                f"[green]Folded {n_series} rebalance(s) into model_performance_series "
+                f"as {resolved_id} v{resolved_version} (metric_kind=rank_ic)[/]"
+            )
+        except Exception as exc:  # noqa: BLE001 — CLI boundary, fail-soft (see above)
+            console.print(
+                f"[yellow]model_performance_series dual-write skipped (festina_composite_stats "
+                f"already persisted):[/] {exc}"
+            )
+
+
+def _resolve_equities_model(
+    *,
+    challenger_name: str,
+    challenger_model_dir: str,
+    config_hash: str,
+    model_id: str,
+    model_version: int,
+    rows: list,
+    horizon_days: int,
+    benchmark: str,
+    db,
+) -> tuple[str, int]:
+    """Resolve the (model_id, version) the model_performance_series rows key on.
+
+    Two paths:
+
+    * **Challenger** (``--challenger-name`` set) — LAZILY register the challenger in
+      ``model_registry`` (P0.5: a series row's model_id must exist as a registry row
+      first) and use the returned identity. Idempotent on (challenger_name,
+      config_hash). The model_dir defaults to ``models/<slug>``; the config_hash is
+      derived from the challenger's feature artifacts when not given.
+    * **Production** (default) — ``--model-id`` override if given, else
+      ``get_production('equities')`` (the v7 row keys naturally; it is already
+      registered). Raises a clear error if neither resolves so we never silently
+      mint a non-comparable series under the wrong identity.
+    """
+    if challenger_name:
+        from sibyl.domains.equities.challenger_trainer import (
+            challenger_config_hash,
+            challenger_model_id,
+            register_challenger,
+        )
+
+        slug_id = challenger_model_id(challenger_name)
+        mdir = challenger_model_dir or f"models/{slug_id}"
+        chash = config_hash or challenger_config_hash(mdir)
+        # Best-effort aggregate IC for the registry metrics (descriptive only).
+        from sibyl.backtesting.festina_ic_backtest import aggregate
+
+        summary = aggregate(rows)
+        metrics = {
+            "mean_rank_ic": summary.mean_ic,
+            "ic_ir": summary.ic_ir,
+            "n_rebalances": summary.n_runs,
+            "horizon_days": horizon_days,
+            "benchmark": benchmark,
+        }
+        return register_challenger(
+            challenger_name=challenger_name,
+            config_hash=chash,
+            model_dir=mdir,
+            metrics=metrics,
+        )
+
+    # Production path.
+    if model_id:
+        return model_id, int(model_version)
+
+    from sibyl.models.registry import ModelRegistry
+
+    prod = ModelRegistry(db=db).get_production("equities")
+    if prod is None:
+        raise RuntimeError(
+            "no production equities model in the registry — pass --model-id/--model-version "
+            "or --challenger-name. Refusing to write a series under an unknown identity."
+        )
+    return prod.model_id, int(prod.version)
+
+
+def _persist_equities_series(
+    rows: list,
+    *,
+    model_id: str,
+    model_version: int,
+    horizon_days: int,
+    db,
+) -> int:
+    """Write one model_performance_series rank-IC point per rebalance (dual-write).
+
+    Only rebalances with a computable cross-sectional IC (``rank_ic is not None``,
+    i.e. cohort >= 2 names) are written — a row with no IC has nothing for the gate
+    to compare. ``window_anchor`` = the REBALANCE DATE (``run_at``), so a challenger
+    and the incumbent scored at the same rebalance share the anchor (the Phase-2
+    paired join). Idempotent: re-persisting the same window upserts in place.
+    """
+    from sibyl.monitoring.scoreboard import persist_equities_rank_ic_point
+
+    horizon_bucket = f"{horizon_days}d"
+    written = 0
+    for r in rows:
+        if r.rank_ic is None:
+            continue  # no comparable IC for this rebalance (cohort < 2)
+        persist_equities_rank_ic_point(
+            db,
+            model_id=model_id,
+            model_version=model_version,
+            rank_ic=r.rank_ic,
+            n_observations=r.n_tickers,  # names in the scored universe (Option A)
+            window_anchor=r.run_at,  # the rebalance date — NOT the compute time
+            horizon_bucket=horizon_bucket,
+            window_days=horizon_days,  # equities: the metric window IS the fwd horizon
+            universe_hash=r.universe_hash,
+            hit_rate=r.hit_rate,
+        )
+        written += 1
+    return written
 
 
 # `backfill-shadow-pnl` subcommand removed by PR #351 consolidation

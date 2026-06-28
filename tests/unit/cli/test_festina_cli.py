@@ -162,6 +162,111 @@ class TestRunCommand:
         assert "db down" in result.output
 
 
+class _FakeMpsDb:
+    """Records execute() calls; lets the dual-write test see model_performance_series writes."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, object]] = []
+
+    def execute(self, query: str, params=None) -> None:
+        self.calls.append((query, params))
+
+    def mps_params(self) -> list[tuple]:
+        return [p for q, p in self.calls if "model_performance_series" in q]
+
+
+class TestBacktestCompositeDualWrite:
+    """ADR-021 PR-A: --persist dual-writes festina_composite_stats AND one
+    model_performance_series rank-IC point per rebalance (the unified series)."""
+
+    def _rows(self):
+        from sibyl.backtesting.festina_ic_backtest import CompositeICRow, universe_hash
+
+        return [
+            CompositeICRow(
+                run_id=1,
+                run_at=datetime(2026, 3, 6, tzinfo=UTC),
+                horizon_days=252,
+                benchmark="SPY",
+                n_tickers=480,
+                rank_ic=0.13,
+                mean_composite=0.0,
+                mean_excess=0.0,
+                hit_rate=0.57,
+                universe_hash=universe_hash(["AAPL", "MSFT"]),
+            ),
+            # A degenerate rebalance (no IC) must be SKIPPED in the series write.
+            CompositeICRow(
+                run_id=2,
+                run_at=datetime(2026, 3, 13, tzinfo=UTC),
+                horizon_days=252,
+                benchmark="SPY",
+                n_tickers=1,
+                rank_ic=None,
+                mean_composite=0.0,
+                mean_excess=0.0,
+                hit_rate=None,
+                universe_hash=None,
+            ),
+        ]
+
+    def test_persist_writes_both_tables(self, tmp_path):
+        runner = CliRunner()
+        fake_db = _FakeMpsDb()
+        fake_repo = MagicMock()
+        fake_repo.iter_runs_in_window.return_value = [{"run_id": 1, "run_at": NOW, "scores": {}}]
+        fake_repo.upsert_composite_stats.return_value = 2
+        fake_repo.db = fake_db
+
+        rows = self._rows()
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch("sibyl.domains.equities.data.store.EquityDataStore", return_value=MagicMock()),
+            patch(
+                "sibyl.backtesting.festina_ic_backtest.composite_rank_ic",
+                return_value=iter(rows),
+            ),
+        ):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "backtest-composite",
+                    "--start",
+                    "2026-01-01",
+                    "--end",
+                    "2026-04-01",
+                    "--horizon-days",
+                    "252",
+                    "--persist",
+                    "--model-id",
+                    "equities_v7",
+                    "--model-version",
+                    "7",
+                ],
+            )
+        assert result.exit_code == 0, result.output
+        # Dashboard table still written.
+        fake_repo.upsert_composite_stats.assert_called_once()
+        # Unified series written: exactly ONE row (the None-IC rebalance is skipped).
+        mps = fake_db.mps_params()
+        assert len(mps) == 1
+        params = mps[0]
+        # column order: model_id, model_version, domain, horizon_bucket, window_days,
+        # regime_id, n_observations, rank_ic, ci_low, ci_high, hit_rate, metric_kind,
+        # universe_hash, window_anchor, computed_at
+        assert params[0] == "equities_v7"
+        assert params[1] == 7
+        assert params[2] == "equities"
+        assert params[3] == "252d"
+        assert params[6] == 480  # n_observations = names in universe
+        assert params[7] == 0.13  # rank_ic
+        assert params[8] is None and params[9] is None  # per-row CI NULL
+        assert params[11] == "rank_ic"  # metric_kind
+        assert params[12] is not None  # universe_hash set
+        assert params[13] == datetime(2026, 3, 6, tzinfo=UTC)  # window_anchor = rebalance date
+        assert "model_performance_series" in result.output
+
+
 class TestGateCommand:
     def test_no_runs_exits_1(self, tmp_path):
         runner = CliRunner()
