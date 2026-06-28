@@ -6,6 +6,8 @@
 **Fully supersedes:** ADR-002 §1, §3, §4, §5 (the "research-only for non-equities" framing)
 **Preserves from ADR-002:** §2 (Equities v7 = canonical primary production) and the discipline patterns from §3 (already restated verbatim in ADR-004 §3).
 
+> **Framing correction (2026-06-28, [ADR-021](021-measurement-first-flywheel.md)).** This ADR's optimistic posture — "the learning loop is autonomous," "the flywheel actually runs unattended," the §4 promise that a degrading shadow model "gets auto-demoted, not allowed to linger" — overclaims what the code achieves. A 2026-06-28 audit found the loop is a **research-generation + challenger-evaluation system with incomplete actuation and measurement**: auto-promotion flips a registry *label* that nothing on the live order path reads (so the surface stays 99% paper and the loop earns **$0 by construction**, cf. [ADR-020](020-equities-live-routing-path.md)), and the §4 shadow-soak measurement half is partial (starved per-domain settlement streams, no closed "did this challenger actually earn?" measurement). The generative machinery described below is real and runs; the *claim* that it constitutes a value-producing autonomous flywheel is corrected by ADR-021, which sequences the measurement-first cleanup. ADR-005 is preserved unaltered below as append-only history.
+
 ## Context
 
 ADR-002 (2026-04-18) was a focusing decision that retired live production routing for everything except Equities v7 + Festina. ADR-004 (2026-05-09) lifted the equities-only restriction once the per-domain flywheel infrastructure shipped. ADR-003 (2026-05-02) added futures as a parallel overlay. The strategic picture is now intentionally multi-domain.

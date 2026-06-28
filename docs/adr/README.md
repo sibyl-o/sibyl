@@ -23,8 +23,11 @@ Each ADR captures one significant, hard-to-reverse decision and the reasoning be
 | [016](016-carry-forward-bayesian-tournament.md) | Carry-Forward Bayesian Tournament Posterior | 2026-06-10 | Accepted (dark behind gate, default off) |
 | [017](017-options-strategy-taxonomy.md) | Options Strategy Taxonomy (ADR-002 §1 Amendment) | 2026-06-14 | Proposed |
 | [018](018-volatility-strategy-suite.md) | Volatility Strategy Suite | 2026-06-14 | Proposed |
+| [019](019-v2-ga-readiness.md) | v2 GA Readiness Criteria | 2026-06-15 | Proposed |
+| [020](020-equities-live-routing-path.md) | Minimal Defensible Equities Live-Routing Path | 2026-06-20 | Proposed |
+| [021](021-measurement-first-flywheel.md) | Measurement-First Flywheel (Honest Re-Labeling + Phase 0) | 2026-06-28 | Proposed |
 
-**Next free number: 019.** (014 was skipped — never assigned to a file.)
+**Next free number: 022.** (014 was skipped — never assigned to a file.)
 
 ## Numbering convention
 
@@ -36,7 +39,7 @@ Each ADR captures one significant, hard-to-reverse decision and the reasoning be
 
 ## Cross-cutting threads
 
-- **Operating discipline / production posture:** 002 → 003 → 004 → 005 → **006 (v1.0 GA gate)**.
+- **Operating discipline / production posture:** 002 → 003 → 004 → 005 → **006 (v1.0 GA gate)** → 020 (live-routing path) → **021 (measurement-first; honestly re-labels ADR-005's "autonomous flywheel" framing)**.
 - **Options / volatility posture:** 002 §1 (retire standalone options) → **017 (taxonomy: making/naked-long retired, overlays + relative-value gated)** → 018 (vol-strategy suite roadmap).
 - **OCaml/R quant substrate:** 007 (transport) + 008 (R service) + 009 (differential testing) → 010 (crypto pricing migration) + 012 (deep hedger).
 - **Money & registry truth:** 011 (registry → PG) + 013 (canonical paper ledger).
