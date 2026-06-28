@@ -226,8 +226,16 @@
       // line at 0.08 overlaid. Pure SVG: no chart library needed and
       // it sidesteps the innerHTML lint by building with DOM ops.
       root.replaceChildren();
+      // Only rank_ic domains are plotted on the IC axis. RPS domains (crypto,
+      // lower=better) MUST NOT be plotted here — a lower-is-better score on a
+      // higher-is-better axis inverts the reading. They surface in the side
+      // table with their own orientation instead.
       const tracked = Object.entries(domains).filter(
-        ([, d]) => d.status === "ok" && d.series && d.series.length >= 2,
+        ([, d]) =>
+          d.status === "ok" &&
+          d.metric !== "rps" &&
+          d.series &&
+          d.series.length >= 2,
       );
       if (tracked.length === 0) {
         const msg = document.createElement("div");
@@ -334,7 +342,7 @@
       table.className = "dense";
       const thead = document.createElement("thead");
       const trh = document.createElement("tr");
-      for (const h of ["Domain", "Latest IC", "Status"]) {
+      for (const h of ["Domain", "Latest", "Status"]) {
         const th = document.createElement("th");
         th.textContent = h;
         trh.appendChild(th);
@@ -343,19 +351,35 @@
       table.appendChild(thead);
       const tbody = document.createElement("tbody");
       for (const [domain, d] of Object.entries(domains)) {
+        const isRps = d.metric === "rps";
         const tr = document.createElement("tr");
         const tdD = document.createElement("td");
         tdD.textContent = domain;
-        const tdIc = document.createElement("td");
-        tdIc.className = "num";
-        tdIc.textContent = d.latest_rank_ic != null
-          ? Number(d.latest_rank_ic).toFixed(3)
-          : "—";
+        const tdVal = document.createElement("td");
+        tdVal.className = "num";
+        // Metric-aware latest value: RPS (lower=better) is labelled distinctly so
+        // it can never be read as a Rank IC on the same column.
+        if (isRps) {
+          tdVal.textContent = d.latest_rps != null
+            ? `${Number(d.latest_rps).toFixed(3)} RPS↓`
+            : "—";
+        } else {
+          tdVal.textContent = d.latest_rank_ic != null
+            ? Number(d.latest_rank_ic).toFixed(3)
+            : "—";
+        }
         const tdStatus = document.createElement("td");
         if (d.status === "not_tracked") {
           const span = document.createElement("span");
           span.className = "muted";
           span.textContent = "not tracked";
+          tdStatus.appendChild(span);
+        } else if (isRps && d.status === "ok") {
+          // RPS has no ADR-002 0.08 trigger (that's a Rank IC concept). Show the
+          // metric + orientation honestly rather than an above/below-trigger badge.
+          const span = document.createElement("span");
+          span.className = "badge";
+          span.textContent = "RPS (lower=better)";
           tdStatus.appendChild(span);
         } else if (d.status === "ok") {
           const span = document.createElement("span");
@@ -373,7 +397,7 @@
           span.textContent = d.status || "?";
           tdStatus.appendChild(span);
         }
-        tr.append(tdD, tdIc, tdStatus);
+        tr.append(tdD, tdVal, tdStatus);
         tbody.appendChild(tr);
       }
       table.appendChild(tbody);

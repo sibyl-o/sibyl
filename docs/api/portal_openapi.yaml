@@ -2428,14 +2428,23 @@ paths:
   /api/portal/rolling-ic:
     get:
       tags: [risk]
-      summary: Per-domain rolling Rank IC time-series for ADR-002 trigger
+      summary: Per-domain rolling alpha-quality time-series (Rank IC / RPS)
       description: |
-        Returns the rolling Rank IC over the last N days per domain.
+        Returns the rolling quality series over the last N days per domain.
         Audit 2026-05-24 §3e: ADR-002's revisit trigger ("rolling Rank
         IC < 0.08 for 2 quarters") had no widget. Equities pulls from
-        `festina_composite_stats`; other domains report
-        `"status": "not_tracked"` until they grow their own rolling
-        table. The 0.08 trigger threshold travels in the response.
+        `festina_composite_stats`; binary domains read their
+        `data/<domain>/rolling_ic.jsonl` sidecar (Rank IC, higher=better);
+        other domains report `"status": "not_tracked"` until they grow
+        their own rolling table. The 0.08 trigger threshold travels in the
+        response.
+
+        ADR-021 PR-3a: scalar-bracket domains (crypto) instead emit an
+        event-level **RPS** series (`metric` = `"rps"`, `orientation` =
+        `"lower_is_better"`, `latest_rps`). Each domain carries a `metric` +
+        `orientation` so the front-end renders RPS on its own axis — an RPS
+        series must NOT be plotted on the Rank IC (higher=better) axis. The
+        0.08 trigger does not apply to RPS rows (`below_trigger_now` is null).
       parameters:
         - in: query
           name: days

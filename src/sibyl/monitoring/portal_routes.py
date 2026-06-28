@@ -6567,7 +6567,15 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     "series": [],
                 }
                 continue
+            # A domain's sidecar is homogeneous in metric: binary domains write
+            # rank_ic lines (metric_kind='brier'); scalar-bracket domains (crypto)
+            # write RPS lines (metric_kind='rps', lower=better). RPS is surfaced on
+            # its OWN orientation — it MUST NOT be plotted on the rank_ic axis (a
+            # lower-is-better score on a higher-is-better axis would invert the
+            # reading). The ADR-002 0.08 trigger is a rank_ic concept and does not
+            # apply to RPS.
             d_ic_values: list[float] = []
+            d_rps_values: list[float] = []
             d_series: list[dict[str, Any]] = []
             for line in raw_lines:
                 try:
@@ -6577,8 +6585,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 if not isinstance(row, dict):
                     continue
                 ts_iso = row.get("computed_at") or row.get("ts")
-                rank_ic_raw = row.get("rank_ic")
-                if ts_iso is None or rank_ic_raw is None:
+                if ts_iso is None:
                     continue
                 try:
                     ts_dt = datetime.fromisoformat(str(ts_iso).replace("Z", "+00:00"))
@@ -6588,22 +6595,56 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     continue
                 if ts_dt < cutoff_dt:
                     continue
-                try:
-                    rank_ic_val = float(rank_ic_raw)
-                except (TypeError, ValueError):
-                    continue
-                d_ic_values.append(rank_ic_val)
-                d_series.append({"run_at": ts_dt.isoformat(), "rank_ic": rank_ic_val})
-            d_latest = d_ic_values[-1] if d_ic_values else None
-            d_below_runs = sum(1 for v in d_ic_values if v < ADR_002_TRIGGER)
-            domains[d] = {
-                "status": "ok" if d_series else "no_data",
-                "series": d_series,
-                "n_points": len(d_series),
-                "latest_rank_ic": d_latest,
-                "below_trigger_runs": d_below_runs,
-                "below_trigger_now": (d_latest is not None and d_latest < ADR_002_TRIGGER),
-            }
+                if row.get("metric_kind") == "rps":
+                    rps_raw = row.get("rps")
+                    if rps_raw is None:
+                        continue
+                    try:
+                        rps_val = float(rps_raw)
+                    except (TypeError, ValueError):
+                        continue
+                    d_rps_values.append(rps_val)
+                    d_series.append(
+                        {"run_at": ts_dt.isoformat(), "rps": rps_val, "metric_kind": "rps"}
+                    )
+                else:
+                    rank_ic_raw = row.get("rank_ic")
+                    if rank_ic_raw is None:
+                        continue
+                    try:
+                        rank_ic_val = float(rank_ic_raw)
+                    except (TypeError, ValueError):
+                        continue
+                    d_ic_values.append(rank_ic_val)
+                    d_series.append({"run_at": ts_dt.isoformat(), "rank_ic": rank_ic_val})
+            is_rps = bool(d_rps_values) and not d_ic_values
+            if is_rps:
+                d_latest_rps = d_rps_values[-1] if d_rps_values else None
+                domains[d] = {
+                    "status": "ok" if d_series else "no_data",
+                    "metric": "rps",
+                    "orientation": "lower_is_better",
+                    "series": d_series,
+                    "n_points": len(d_series),
+                    "latest_rps": d_latest_rps,
+                    # ADR-002 IC trigger is not an RPS concept — null it so the
+                    # front-end never renders an IC threshold against an RPS series.
+                    "latest_rank_ic": None,
+                    "below_trigger_now": None,
+                }
+            else:
+                d_latest = d_ic_values[-1] if d_ic_values else None
+                d_below_runs = sum(1 for v in d_ic_values if v < ADR_002_TRIGGER)
+                domains[d] = {
+                    "status": "ok" if d_series else "no_data",
+                    "metric": "rank_ic",
+                    "orientation": "higher_is_better",
+                    "series": d_series,
+                    "n_points": len(d_series),
+                    "latest_rank_ic": d_latest,
+                    "below_trigger_runs": d_below_runs,
+                    "below_trigger_now": (d_latest is not None and d_latest < ADR_002_TRIGGER),
+                }
 
         return {
             "domains": domains,

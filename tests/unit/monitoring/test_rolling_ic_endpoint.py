@@ -138,6 +138,52 @@ def test_other_domains_pick_up_jsonl_sidecar_when_present(
     assert resp.json()["domains"]["nfl"]["status"] == "not_tracked"
 
 
+def test_crypto_rps_sidecar_surfaced_on_own_orientation(
+    client, project_root, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR-021 PR-3a: a crypto sidecar with ``metric_kind='rps'`` flips the panel
+    from not_tracked → live, surfaced as RPS (lower=better) on its OWN orientation
+    — NOT plotted on the rank_ic axis, and with no ADR-002 IC trigger applied."""
+    import json as _json
+    from datetime import UTC, datetime, timedelta
+
+    _patched_db(monkeypatch, [])
+    crypto_dir = project_root / "data" / "crypto"
+    crypto_dir.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(UTC)
+    rows = [
+        {
+            "computed_at": (now - timedelta(days=3)).isoformat(),
+            "metric_kind": "rps",
+            "rps": 0.12,
+            "rank_ic": None,
+            "n_observations": 5,
+        },
+        {
+            "computed_at": (now - timedelta(days=1)).isoformat(),
+            "metric_kind": "rps",
+            "rps": 0.065,
+            "rank_ic": None,
+            "n_observations": 7,
+        },
+    ]
+    (crypto_dir / "rolling_ic.jsonl").write_text("\n".join(_json.dumps(r) for r in rows) + "\n")
+
+    resp = client.get("/api/portal/rolling-ic?days=365")
+    crypto = resp.json()["domains"]["crypto"]
+    assert crypto["status"] == "ok"
+    assert crypto["metric"] == "rps"
+    assert crypto["orientation"] == "lower_is_better"
+    assert crypto["latest_rps"] == pytest.approx(0.065)
+    assert crypto["n_points"] == 2
+    # RPS series carries `rps`, NOT `rank_ic` (must not be plotted on the IC axis).
+    assert crypto["series"][-1]["rps"] == pytest.approx(0.065)
+    assert crypto["series"][-1]["metric_kind"] == "rps"
+    # The ADR-002 IC trigger does not apply to RPS.
+    assert crypto["below_trigger_now"] is None
+    assert crypto["latest_rank_ic"] is None
+
+
 def test_other_domains_corrupt_sidecar_lines_skipped(
     client, project_root, monkeypatch: pytest.MonkeyPatch
 ) -> None:
