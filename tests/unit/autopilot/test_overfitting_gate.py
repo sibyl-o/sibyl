@@ -118,3 +118,130 @@ class TestCheckOverfitting:
         assert decision.pbo is None
         assert decision.dsr is not None
         assert decision.pass_ is True
+
+
+class TestFailClosed:
+    """ADR-021 P0c: with require_dsr_inputs the gate must REJECT a
+    candidate it cannot deflate, instead of auto-passing."""
+
+    def test_missing_all_inputs_fails_closed(self) -> None:
+        decision = check_overfitting(cand_metrics={}, require_dsr_inputs=True)
+        assert decision.pass_ is False
+        assert decision.dsr is None
+        assert "fail-closed" in decision.reason
+
+    def test_missing_n_trials_fails_closed(self) -> None:
+        decision = check_overfitting(
+            cand_metrics={"sharpe": 2.0, "n_observations": 252},
+            require_dsr_inputs=True,
+        )
+        assert decision.pass_ is False
+        assert "fail-closed" in decision.reason
+
+    def test_missing_n_observations_fails_closed(self) -> None:
+        decision = check_overfitting(
+            cand_metrics={"sharpe": 2.0, "n_trials": 1},
+            require_dsr_inputs=True,
+        )
+        assert decision.pass_ is False
+
+    def test_zero_observations_fails_closed(self) -> None:
+        """A degenerate (no-data) backtest → n_observations 0 → DSR None → REJECT."""
+        decision = check_overfitting(
+            cand_metrics={"sharpe": 2.0, "n_observations": 0, "n_trials": 1},
+            require_dsr_inputs=True,
+        )
+        assert decision.pass_ is False
+        assert decision.dsr is None
+        assert "fail-closed" in decision.reason
+
+    def test_zero_trials_fails_closed(self) -> None:
+        decision = check_overfitting(
+            cand_metrics={"sharpe": 2.0, "n_observations": 252, "n_trials": 0},
+            require_dsr_inputs=True,
+        )
+        assert decision.pass_ is False
+
+    def test_non_numeric_inputs_fail_closed(self) -> None:
+        decision = check_overfitting(
+            cand_metrics={"sharpe": "n/a", "n_observations": 252, "n_trials": 1},
+            require_dsr_inputs=True,
+        )
+        assert decision.pass_ is False
+
+    def test_valid_inputs_decide_on_merit_pass(self) -> None:
+        """Fail-closed flag set, but real inputs present → DSR decides; strong → pass."""
+        decision = check_overfitting(
+            cand_metrics={"sharpe": 2.5, "n_observations": 252, "n_trials": 5},
+            require_dsr_inputs=True,
+        )
+        assert decision.pass_ is True
+        assert decision.dsr is not None and decision.dsr > 0.5
+
+    def test_valid_inputs_decide_on_merit_fail(self) -> None:
+        """Fail-closed flag set, real inputs present → DSR decides; weak → fail."""
+        decision = check_overfitting(
+            cand_metrics={"sharpe": 0.0, "n_observations": 252, "n_trials": 50},
+            require_dsr_inputs=True,
+        )
+        assert decision.pass_ is False
+        assert decision.dsr is not None and decision.dsr < 0.5
+        assert "DSR" in decision.reason
+
+    def test_default_off_preserves_auto_skip(self) -> None:
+        """Without the flag, missing inputs still skip the sub-gate (backwards compat)."""
+        decision = check_overfitting(cand_metrics={})
+        assert decision.pass_ is True
+
+
+class TestPBOGating:
+    """ADR-021 P0c: PBO is promoted to a hard gate when n_trials > 1."""
+
+    def test_high_pbo_blocks_when_multiple_trials(self) -> None:
+        decision = check_overfitting(
+            cand_metrics={
+                "sharpe": 3.0,
+                "n_observations": 252,
+                "n_trials": 20,
+                "pbo": 0.8,
+            },
+        )
+        # Strong Sharpe passes DSR, but PBO 0.8 >= 0.5 with n_trials>1 → REJECT.
+        assert decision.dsr is not None and decision.dsr > 0.5
+        assert decision.pass_ is False
+        assert "PBO" in decision.reason and "overfit" in decision.reason
+
+    def test_low_pbo_passes_when_multiple_trials(self) -> None:
+        decision = check_overfitting(
+            cand_metrics={
+                "sharpe": 3.0,
+                "n_observations": 252,
+                "n_trials": 20,
+                "pbo": 0.1,
+            },
+        )
+        assert decision.pass_ is True
+        assert "PBO 0.100 < 0.5" in decision.reason
+
+    def test_high_pbo_informational_when_single_trial(self) -> None:
+        """n_trials == 1 → PBO stays informational even if high (no selection matrix)."""
+        decision = check_overfitting(
+            cand_metrics={
+                "sharpe": 3.0,
+                "n_observations": 252,
+                "n_trials": 1,
+                "pbo": 0.9,
+            },
+        )
+        assert decision.pass_ is True
+        assert "informational" in decision.reason
+
+    def test_direct_pbo_preferred_over_fold_sharpes(self) -> None:
+        """A directly-supplied real CPCV pbo is used instead of the proxy."""
+        decision = check_overfitting(
+            cand_metrics={
+                "pbo": 0.42,
+                "cpcv_fold_sharpes": [1.0, 1.0, 1.0, 1.0, -1.0, -1.0, -1.0, -1.0],
+            },
+        )
+        assert decision.pbo == 0.42

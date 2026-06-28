@@ -31,7 +31,9 @@ pass.
    │        ├─ canary gate:   beat prod by ≥ min_improvement_pct on   │ │
    │        │                  ≥ 2 of {ic, sharpe, hit_rate}, and no  │ │
    │        │                  regression > 2× threshold on any       │ │
-   │        └─ overfitting gate: DSR ≥ 0.5 (Deflated Sharpe)          │ │
+   │        └─ overfitting gate: DSR ≥ 0.5 (Deflated Sharpe);         │ │
+   │             PBO < 0.5 when n_trials>1; equities FAILS CLOSED      │ │
+   │             when n_observations/n_trials missing (ADR-021 P0c)    │ │
    │   6a. PROMOTE  ──▶  registry.promote(cand, "shadow_production")   │ │
    │   6b. REJECT   ──▶  registry.deprecate(cand)                     │ │
    └─────────────────────────────────────────────────────────────────┘ │
@@ -75,7 +77,7 @@ retrain).
 |------|---------|
 | `retrain_loop.py` | The two public entry points — `run_once()` (train + head-to-head + shadow promotion) and `canary_check()` (shadow → production graduation). Owns `AutopilotConfig`/`_DomainConfig` (TOML loader), the per-domain walk-forward dispatch, model-id detection, and the `data/audit_trail.jsonl` append. Reuses `_TRAIN_COMMANDS` from `supervisor.retrainer` (with a kept-in-sync fallback) so it dispatches the same trainers the supervisor does. |
 | `promotion_gate.py` | Pure `decide(prod_metrics, cand_metrics, config) -> PromotionDecision`. The relative-improvement "canary gate" — composes a human-readable reason for the audit log. No I/O. |
-| `overfitting_gate.py` | `check_overfitting()` — Deflated Sharpe Ratio (Bailey & López de Prado 2014) to reject lucky-of-N candidates from a hyperparameter sweep. Pure-numeric, dependency-free. Canonical PBO is informational only (single-candidate path can't compute it honestly). |
+| `overfitting_gate.py` | `check_overfitting()` — Deflated Sharpe Ratio (Bailey & López de Prado 2014) to reject lucky-of-N candidates from a hyperparameter sweep. Pure-numeric, dependency-free. PBO is informational at `n_trials ≤ 1` and **promoted to a hard gate** (< 0.5) once `n_trials > 1` (multiple-testing regime). `require_dsr_inputs=True` makes the gate **fail closed** — a candidate whose Sharpe can't be deflated (missing/zero `n_observations`/`n_trials`) is rejected, not waved through. The retrain loop sets this for `equities` (ADR-021 P0c). |
 | `feature_autopilot.py` | Daily LLM-driven *candidate feature* proposer. Pulls cached news → asks an LLM for DSL formulas → validates (variance / KS stability / look-ahead) → registers passers in the FeatureStore tagged `["candidate", "llm", domain]` so the next retrain can score them by SHAP delta. Best-effort: a bad LLM response or unreachable server can never crash the scheduler. |
 | `formula_parser.py` | Safe formula DSL for LLM-proposed features. Parses via `ast` (`mode='eval'`) and walks a strict whitelist of operators/functions — **never** `eval()`. Untrusted-input RCE guard. |
 | `hypothesis_materializer.py` | Bridges synthesizer-produced HYPOTHESIS tickets into the FeatureStore candidate pool — parses/validates a ticket's formula (or accepts a legacy bare name), making each ticket self-contained for the tournament. |
