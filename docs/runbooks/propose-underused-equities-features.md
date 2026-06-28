@@ -15,14 +15,39 @@ This is the **deterministic** complement to the catalog-grounded LLM synthesizer
 (approach A). Together they feed the autonomous merit-promotion loop with
 computable challengers (the byte-identical-IC failure is closed).
 
+## ⚠️ Deactivated by default (ADR-021 Phase 0)
+
+This alphabetical-next-unused sweep is the *dumbest* of the two
+challenger-feature sources: it marches a cursor through `under_used_features()`
+in **sorted-name order** with no exploit-what-won signal. Per **ADR-021 Phase 0**
+(measurement-first flywheel cleanup) its WRITE path is now **deactivated by
+default** — it is no longer the default challenger-feature driver. The
+catalog-grounded LLM synthesizer (`scripts/weekly_lessons_synthesis.py` + the
+feature autopilot) remains the live candidate source.
+
+The code + tests are kept intact (reversible). To run the sweep you must opt in:
+
+- `--enable` (CLI flag), or
+- `SIBYL_UNDERUSED_SWEEP_ENABLED=1` (env var).
+
+`--dry-run` preview is always allowed (it never writes). Without an opt-in the
+script prints `sweep-disabled: …` and exits 0 without touching the
+tournament/queue.
+
+**ADR-021 Phase 3** will replace the alphabetical cursor with a real bandit that
+ranks under-used features by realized tournament IC and subordinates *both* this
+sweep and the LLM synthesizer under one exploit-what-won policy. Hook point:
+`select_underused_batch` + `main` in the script.
+
 ## Run (on gmk)
 
 ```bash
 cd /home/sibyl/sibyl && export PATH=$HOME/.local/bin:$PATH
-# preview the next batch (no writes):
+# preview the next batch (no writes, no opt-in needed):
 /home/sibyl/sibyl/.venv/bin/python scripts/propose_underused_equities_features.py --dry-run --budget 10
-# propose the next 5 (idempotent — skips features already carried by a challenger):
-/home/sibyl/sibyl/.venv/bin/python scripts/propose_underused_equities_features.py --budget 5
+# propose the next 5 — REQUIRES opt-in now (default-off per ADR-021 Phase 0):
+/home/sibyl/sibyl/.venv/bin/python scripts/propose_underused_equities_features.py --enable --budget 5
+# equivalently: SIBYL_UNDERUSED_SWEEP_ENABLED=1 … scripts/propose_underused_equities_features.py --budget 5
 ```
 
 Idempotent: `_already_proposed` collects `feature_additions` across existing
@@ -41,11 +66,13 @@ and the leaderboard / `sibyl model list` for any clearing the auto-promote gate
 
 ## Knobs
 
+- `--enable` / `SIBYL_UNDERUSED_SWEEP_ENABLED=1` — opt in to the WRITE path
+  (default OFF per ADR-021 Phase 0; see the deactivation note above).
 - `--budget N` — challengers per pass (default 5). The tournament has finite
   slots; keep batches small so the round runner isn't swamped.
 - Ranking is the `under_used_features()` sorted order + a sweep cursor (skip
-  already-proposed). A future improvement is to rank under-used features by
-  historical univariate IC if that artifact lands (documented follow-up).
+  already-proposed). ADR-021 Phase 3 replaces this with an IC/posterior-ranked
+  bandit arm (exploit-what-won) — the documented follow-up.
 
 ## Honest scope
 

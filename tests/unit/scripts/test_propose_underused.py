@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -104,3 +105,50 @@ def test_propose_registers_additions_challenger_and_enqueues_run():
     assert q.enqueued and q.enqueued[0][0] == "TOURNAMENT_RUN"
     assert q.enqueued[0][1]["challenger_name"] == spec.name
     assert any("accruals_ratio" in line for line in out)
+
+
+# --- ADR-021 Phase 0: alphabetical sweep is DEACTIVATED by default ----------
+
+
+def test_sweep_enabled_default_off_and_opt_in(monkeypatch):
+    mod = _load()
+    monkeypatch.delenv("SIBYL_UNDERUSED_SWEEP_ENABLED", raising=False)
+    # Default off — neither the CLI flag nor the env var set.
+    assert mod._sweep_enabled(False) is False
+    # CLI flag opts in.
+    assert mod._sweep_enabled(True) is True
+    # Env var opts in (truthy variants), and is case/whitespace tolerant.
+    for val in ("1", "true", "yes", "on", " ON ", "True"):
+        monkeypatch.setenv("SIBYL_UNDERUSED_SWEEP_ENABLED", val)
+        assert mod._sweep_enabled(False) is True
+    # Non-truthy values stay off.
+    for val in ("0", "off", "no", "", "maybe"):
+        monkeypatch.setenv("SIBYL_UNDERUSED_SWEEP_ENABLED", val)
+        assert mod._sweep_enabled(False) is False
+
+
+def test_main_default_disabled_does_not_sweep(monkeypatch, capsys):
+    """The real main() entry point must NOT drive the sweep by default.
+
+    Exercises the actual code path (no mock of main): with no opt-in, main
+    returns 0 having registered/enqueued nothing, and never imports the
+    tournament/queue/catalog (the early gate fires before any of that).
+    """
+    mod = _load()
+    monkeypatch.delenv("SIBYL_UNDERUSED_SWEEP_ENABLED", raising=False)
+    # If the gate failed to short-circuit, these heavy imports would run and
+    # blow up offline — proving the gate fired means they were never touched.
+    rc = mod.main([])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "sweep-disabled" in out
+
+
+def test_main_default_disabled_json_reports_not_enabled(monkeypatch, capsys):
+    mod = _load()
+    monkeypatch.delenv("SIBYL_UNDERUSED_SWEEP_ENABLED", raising=False)
+    rc = mod.main(["--json"])
+    assert rc == 0
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    payload = json.loads(lines[-1])
+    assert payload == {"enabled": False, "dry_run": False, "selected": [], "result": []}
