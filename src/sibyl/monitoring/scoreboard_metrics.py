@@ -39,6 +39,9 @@ __all__ = [
     "bootstrap_brier_ci",
     "rank_ic",
     "bootstrap_rank_ic_ci",
+    "ranked_probability_score",
+    "top1_hit",
+    "bootstrap_mean_ci",
     "DEFAULT_BOOTSTRAP_N",
     "DEFAULT_BOOTSTRAP_SEED",
     "DEFAULT_CONFIDENCE",
@@ -227,4 +230,97 @@ def bootstrap_rank_ic_ci(
         bootstrap_n=bootstrap_n,
         seed=seed,
         confidence=confidence,
+    )
+
+
+# ── Scalar-bracket (crypto/weather) event-level scoring (ADR-021 PR-3) ──────
+#
+# A scalar-bracket EVENT (e.g. "BTC price at 1pm") is a mutually-exclusive,
+# ORDERED partition of brackets: exactly one settles YES. Per-bracket binary
+# Brier is MISLEADING here (panel review 2026-06-28): most brackets settle NO so
+# a "predict ~0 everywhere" model scores a deceptively low Brier with zero skill,
+# it gives no ordinal credit (a near-miss scores the same as a far-miss), and
+# per-bracket bootstrap CIs are falsely tight (rows within an event are NOT
+# independent — they sum to ~1). The proper score for an ordered partition is the
+# Ranked Probability Score (RPS, Epstein 1969 — discrete CRPS), computed PER
+# EVENT, so N = #events and the CI is honest. Per-bracket Brier/ECE survive only
+# as a calibration DIAGNOSTIC, never the headline.
+
+
+def ranked_probability_score(probs_ordered: np.ndarray, realized_idx: int) -> float | None:
+    """Normalized Ranked Probability Score for one ordered-bracket event.
+
+    ``probs_ordered`` is the model's probability for each bracket, in ASCENDING
+    price order (``less`` tail first … ``greater`` tail last). ``realized_idx`` is
+    the 0-based index of the bracket that actually settled YES.
+
+    RPS = (1 / (M-1)) · Σ_{k=0}^{M-2} (CDF_pred(k) − CDF_obs(k))²  where CDF_obs
+    steps from 0 to 1 at ``realized_idx``. Bounded ``[0, 1]``, **lower is better**
+    (0 = all mass on the realized bracket). It rewards putting probability mass
+    NEAR the realized bracket — a forecast 1 bracket off scores far better than
+    one 10 brackets off, which per-bracket Brier cannot see.
+
+    The probabilities are normalized to sum to 1 defensively (the caller should
+    pre-normalize + gate, but a partition with Σp slightly off rounding must not
+    silently corrupt the score). Returns ``None`` on a degenerate event: fewer
+    than 2 brackets (no ordinal information), a non-finite / non-positive mass, or
+    a ``realized_idx`` out of range.
+    """
+    p = np.asarray(probs_ordered, dtype=float)
+    m = p.size
+    if m < 2 or realized_idx < 0 or realized_idx >= m:
+        return None
+    total = p.sum()
+    if not np.isfinite(total) or total <= 0:
+        return None
+    p = p / total
+    cdf_pred = np.cumsum(p)
+    cdf_obs = (np.arange(m) >= realized_idx).astype(float)
+    # The k=M-1 term is always (1-1)²=0 after normalization; sum the first M-1.
+    return float(np.sum((cdf_pred[:-1] - cdf_obs[:-1]) ** 2) / (m - 1))
+
+
+def top1_hit(probs_ordered: np.ndarray, realized_idx: int) -> float | None:
+    """1.0 if the argmax-probability bracket is the one that settled, else 0.0.
+
+    The honest directional-skill metric for a scalar partition (cross-bracket
+    rank-IC is degenerate — most outcomes are 0 and the 1s scatter across price
+    regions). MUST be read against its base-rate baseline ``1/M`` (a uniform/
+    no-skill forecast hits 1/M of the time), so the scoreboard reports the mean
+    baseline alongside. Returns ``None`` on a degenerate event (M < 2 or
+    out-of-range ``realized_idx``).
+    """
+    p = np.asarray(probs_ordered, dtype=float)
+    m = p.size
+    if m < 2 or realized_idx < 0 or realized_idx >= m:
+        return None
+    return 1.0 if int(np.argmax(p)) == realized_idx else 0.0
+
+
+def bootstrap_mean_ci(
+    values: np.ndarray,
+    *,
+    bootstrap_n: int = DEFAULT_BOOTSTRAP_N,
+    seed: int = DEFAULT_BOOTSTRAP_SEED,
+    confidence: float = DEFAULT_CONFIDENCE,
+) -> tuple[float | None, float | None]:
+    """Bootstrap CI on the MEAN of per-event scores (e.g. per-event RPS).
+
+    Resamples the event-level score vector with replacement ``bootstrap_n`` times
+    and takes the ``confidence`` percentile interval of the resampled means. The
+    resampling unit is the EVENT (panel order: bracket rows within an event are
+    not independent, so CIs must bootstrap over events, never bracket rows).
+    Deterministic via ``seed``. ``< 2`` finite values → ``(None, None)``.
+    """
+    v = np.asarray(values, dtype=float)
+    v = v[np.isfinite(v)]
+    n = v.size
+    if n < 2:
+        return None, None
+    rng = np.random.RandomState(seed)
+    means = np.array([v[rng.randint(0, n, size=n)].mean() for _ in range(bootstrap_n)])
+    alpha = 1 - confidence
+    return (
+        float(np.percentile(means, 100 * alpha / 2)),
+        float(np.percentile(means, 100 * (1 - alpha / 2))),
     )

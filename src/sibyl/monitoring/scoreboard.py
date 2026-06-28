@@ -60,11 +60,14 @@ from sibyl.monitoring.scoreboard_metrics import (
     DEFAULT_BOOTSTRAP_SEED,
     DEFAULT_CONFIDENCE,
     bootstrap_brier_ci,
+    bootstrap_mean_ci,
     bootstrap_rank_ic_ci,
     brier_score,
     expected_calibration_error,
     log_loss,
     rank_ic,
+    ranked_probability_score,
+    top1_hit,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -420,6 +423,279 @@ def sidecar_record(result: ScoreboardResult) -> dict[str, Any]:
         "brier_ci_high": s.brier_ci_high,
         # metric_kind = the AUTHORITATIVE PG scoring metric (Brier), NOT the CI label.
         "metric_kind": result.metric_kind,
+        "model_id": result.model_id,
+        "model_version": result.model_version,
+    }
+
+
+# ── Scalar-bracket (crypto/weather) event-level compute (ADR-021 PR-3) ──────
+
+
+@dataclass(frozen=True)
+class ScalarBracketResult:
+    """Event-level quality for one ``(model_id, model_version, domain)`` over a
+    scalar-bracket (crypto/weather) cohort. ``metric_kind='rps'``; the headline is
+    the mean per-event RPS (LOWER is better). Per-bracket Brier/ECE are carried as
+    a calibration DIAGNOSTIC only (panel: never the headline for a partition)."""
+
+    model_id: str
+    model_version: int
+    domain: str
+    horizon_bucket: str
+    window_days: int
+    computed_at: datetime
+    metric_kind: str  # 'rps'
+    n_events: int  # complete partitions scored (the RPS denominator — honest N)
+    n_brackets: int  # bracket rows across the scored events (diagnostic denom)
+    rps: float | None  # mean per-event RPS, lower=better
+    rps_ci_low: float | None
+    rps_ci_high: float | None
+    top1_hit_rate: float | None  # mean per-event argmax accuracy
+    top1_baseline: float | None  # mean 1/M — the no-skill floor (read top1 vs this)
+    brier: float | None  # per-bracket Brier — DIAGNOSTIC, not headline
+    ece: float | None
+    health: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "model_id": self.model_id,
+            "model_version": self.model_version,
+            "domain": self.domain,
+            "horizon_bucket": self.horizon_bucket,
+            "window_days": self.window_days,
+            "computed_at": self.computed_at.isoformat(),
+            "metric_kind": self.metric_kind,
+            "n_events": self.n_events,
+            "n_brackets": self.n_brackets,
+            "rps": self.rps,
+            "rps_ci_low": self.rps_ci_low,
+            "rps_ci_high": self.rps_ci_high,
+            "top1_hit_rate": self.top1_hit_rate,
+            "top1_baseline": self.top1_baseline,
+            "brier": self.brier,
+            "ece": self.ece,
+            "health": dict(self.health),
+        }
+
+
+def _bracket_sort_key(row: dict[str, Any]) -> float:
+    """Ascending price-axis sort key for a bracket row.
+
+    A scalar partition is ``less`` (bottom tail, floor NULL) < ``between
+    [floor,cap]`` (ordered by floor) < ``greater`` (top tail, floor = the highest
+    strike). Sorting by ``floor_strike`` with NULL→−inf places the ``less`` tail
+    first; ``greater``'s real floor is ≥ every ``between`` floor so it lands last.
+    """
+    floor = row.get("floor_strike")
+    if floor is None:
+        return float("-inf")
+    try:
+        return float(floor)
+    except (TypeError, ValueError):
+        return float("-inf")
+
+
+def _scalar_event_id(row: dict[str, Any]) -> str | None:
+    """The partition key for a bracket row: explicit column if stamped, else
+    derived from the contract id via the shared classifier."""
+    eid = row.get("scalar_bracket_event_id")
+    if eid:
+        return str(eid)
+    cid = row.get("contract_id")
+    if not cid:
+        return None
+    try:
+        from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+
+        return scalar_bracket_event_id(str(cid))
+    except Exception:  # pragma: no cover - classifier import/parse guard
+        return None
+
+
+def compute_scalar_bracket_scoreboard(
+    rows: Sequence[dict[str, Any]],
+    *,
+    model_id: str,
+    model_version: int,
+    domain: str,
+    config: ScoreboardConfig,
+    computed_at: datetime | None = None,
+) -> ScalarBracketResult:
+    """Event-level RPS scoreboard for a scalar-bracket cohort (pure, DB-free).
+
+    Each input row is a settled BRACKET prediction carrying: ``contract_id``,
+    ``predicted_prob``, ``outcome`` (did THIS bracket settle YES), ``floor_strike``
+    /``cap_strike`` (price axis + ordering), ``predicted_at`` (decision-time
+    dedup), and optionally ``scalar_bracket_event_id``.
+
+    Pipeline (every step is a panel "would-make-it-wrong" guardrail):
+      1. **Group** rows by scalar-bracket event id.
+      2. **Dedup to the decision-time snapshot**: ``record_prediction`` fires every
+         scan, so keep ONE row per bracket — the EARLIEST ``predicted_at`` (the
+         decision the position was opened on), not the latest scan.
+      3. **Completeness gate**: drop the event unless every bracket is settled
+         (``outcome`` non-NULL), M ≥ 2, and EXACTLY ONE bracket settled YES (a
+         valid mutually-exclusive partition). Incomplete/void partitions are
+         counted (``n_incomplete_events``), never scored.
+      4. **Order** brackets ascending by price (`_bracket_sort_key`), normalize the
+         probability vector, and compute per-event **RPS** + **top-1 hit** + the
+         ``1/M`` baseline.
+      5. **Aggregate** across events: mean RPS (the headline, lower=better) with a
+         bootstrap CI resampled OVER EVENTS (not bracket rows — they are not
+         independent), mean top-1 hit vs mean baseline, and a per-bracket
+         Brier/ECE DIAGNOSTIC over all scored brackets.
+    """
+    computed_at = computed_at or datetime.now(UTC)
+
+    events: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        eid = _scalar_event_id(r)
+        if eid is None:
+            continue
+        events.setdefault(eid, []).append(r)
+
+    per_event_rps: list[float] = []
+    per_event_hit: list[float] = []
+    per_event_baseline: list[float] = []
+    diag_prob: list[float] = []  # per-bracket P, for the Brier/ECE diagnostic
+    diag_out: list[float] = []
+    n_incomplete = 0
+    n_brackets_scored = 0
+
+    for _eid, erows in events.items():
+        # (2) dedup to decision-time: one row per bracket (contract_id), earliest
+        # predicted_at. A None predicted_at sorts last so a stamped row wins.
+        by_bracket: dict[str, dict[str, Any]] = {}
+        for r in erows:
+            cid = str(r.get("contract_id") or "")
+            if not cid:
+                continue
+            cur = by_bracket.get(cid)
+            if cur is None or _earlier(r.get("predicted_at"), cur.get("predicted_at")):
+                by_bracket[cid] = r
+        brows = list(by_bracket.values())
+
+        # (3) completeness gate.
+        outcomes = [_to_bool(b.get("outcome")) for b in brows]
+        n_yes = sum(1 for o in outcomes if o)
+        if len(brows) < 2 or any(o is None for o in outcomes) or n_yes != 1:
+            n_incomplete += 1
+            continue
+        if any(b.get("predicted_prob") is None for b in brows):
+            n_incomplete += 1
+            continue
+
+        # (4) order by price, score.
+        brows.sort(key=_bracket_sort_key)
+        probs = np.asarray([float(b["predicted_prob"]) for b in brows], dtype=float)
+        realized_idx = next(i for i, b in enumerate(brows) if _to_bool(b.get("outcome")))
+        rps = ranked_probability_score(probs, realized_idx)
+        hit = top1_hit(probs, realized_idx)
+        if rps is None or hit is None:
+            n_incomplete += 1
+            continue
+        per_event_rps.append(rps)
+        per_event_hit.append(hit)
+        per_event_baseline.append(1.0 / len(brows))
+        n_brackets_scored += len(brows)
+        for i, b in enumerate(brows):
+            diag_prob.append(float(b["predicted_prob"]))
+            diag_out.append(1.0 if i == realized_idx else 0.0)
+
+    n_events = len(per_event_rps)
+    rps_mean = float(np.mean(per_event_rps)) if per_event_rps else None
+    rps_lo, rps_hi = (
+        bootstrap_mean_ci(
+            np.asarray(per_event_rps, dtype=float),
+            bootstrap_n=config.bootstrap_n,
+            seed=config.bootstrap_seed,
+            confidence=config.confidence,
+        )
+        if n_events >= 2
+        else (None, None)
+    )
+    top1 = float(np.mean(per_event_hit)) if per_event_hit else None
+    baseline = float(np.mean(per_event_baseline)) if per_event_baseline else None
+    brier_diag: float | None = None
+    ece_diag: float | None = None
+    if diag_prob:
+        dp = np.asarray(diag_prob, dtype=float)
+        do = np.asarray(diag_out, dtype=float)
+        brier_diag = brier_score(do, dp)
+        ece_diag = float(expected_calibration_error(do, dp, n_bins=config.n_bins))
+
+    health = {
+        "n_events": n_events,
+        "n_incomplete_events": n_incomplete,
+        "n_brackets_scored": n_brackets_scored,
+        "window_days": config.window_days,
+        # Honesty: per-bracket Brier is a DIAGNOSTIC here, never the headline; the
+        # headline is RPS over n_events. Surfaced so a reader can't mistake the
+        # deceptively-low partition Brier for skill.
+        "brier_is_diagnostic_only": True,
+    }
+    return ScalarBracketResult(
+        model_id=model_id,
+        model_version=model_version,
+        domain=domain,
+        horizon_bucket=config.horizon_bucket,
+        window_days=config.window_days,
+        computed_at=computed_at,
+        metric_kind="rps",
+        n_events=n_events,
+        n_brackets=n_brackets_scored,
+        rps=rps_mean,
+        rps_ci_low=rps_lo,
+        rps_ci_high=rps_hi,
+        top1_hit_rate=top1,
+        top1_baseline=baseline,
+        brier=brier_diag,
+        ece=ece_diag,
+        health=health,
+    )
+
+
+def _earlier(a: Any, b: Any) -> bool:
+    """True if timestamp ``a`` is strictly earlier than ``b`` (None sorts last, so
+    a real ``a`` beats a None ``b``; two Nones → keep the incumbent)."""
+    if a is None:
+        return False
+    if b is None:
+        return True
+    try:
+        return a < b
+    except TypeError:
+        return False
+
+
+def scalar_bracket_sidecar_record(result: ScalarBracketResult) -> dict[str, Any]:
+    """Portal-parseable JSONL line for a scalar-bracket (RPS) domain.
+
+    Unlike the binary sidecar, the headline is **RPS (lower is better)**, NOT
+    rank_ic. The portal must render this on its own axis — a Brier/IC-shaped plot
+    of an RPS series would mislead (panel guardrail). ``metric_kind='rps'`` tells
+    the reader which axis to use. ``rps`` is the plotted value; ``ci_low/ci_high``
+    band it and are labelled ``ci_metric='rps'``. The legacy ``rank_ic`` key is
+    deliberately ``None`` for crypto so a portal that still keys on it shows
+    "no IC" (honest) rather than a fabricated number.
+    """
+    return {
+        "computed_at": result.computed_at.isoformat(),
+        "metric_kind": "rps",
+        "rps": result.rps,
+        "ci_low": result.rps_ci_low,
+        "ci_high": result.rps_ci_high,
+        "ci_metric": "rps",
+        "rps_ci_low": result.rps_ci_low,
+        "rps_ci_high": result.rps_ci_high,
+        "n_observations": result.n_events,  # EVENTS, not bracket rows
+        "n_events": result.n_events,
+        "n_brackets": result.n_brackets,
+        "top1_hit_rate": result.top1_hit_rate,
+        "top1_baseline": result.top1_baseline,
+        "brier": result.brier,  # per-bracket DIAGNOSTIC
+        "ece": result.ece,
+        "rank_ic": None,  # not meaningful for a scalar partition (see docstring)
         "model_id": result.model_id,
         "model_version": result.model_version,
     }
