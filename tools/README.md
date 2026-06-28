@@ -6,7 +6,7 @@ Standalone **MCP (Model Context Protocol) servers** that extend a Claude Code se
 
 | File / Module | Purpose |
 |---------------|---------|
-| `mcp-expert-panel/server.py` | FastMCP server `"expert-panel"`: bridges Claude Code to Gemini and OpenAI via raw REST (no SDK). Tools: `ask_gemini`, `ask_openai`, `panel_review`, `panel_consult`. |
+| `mcp-expert-panel/server.py` | FastMCP server `"expert-panel"`: bridges Claude Code to **7 non-Claude frontier models** (Gemini, OpenAI, Grok, DeepSeek, GLM, Kimi, Mistral) via raw REST/httpx (no SDK). Defaults to the strongest model + max thinking per leg. Tools: `ask_{gemini,openai,grok,deepseek,glm,kimi,mistral}`, `panel_consult`, `panel_review`, `panel_status`. |
 | `mcp-expert-panel/pyproject.toml` | Project metadata (`mcp[cli]>=1.0.0`, `httpx>=0.27.0`); `expert-panel = "server:main"` console script. |
 | `mcp-public/server.py` | FastMCP server `"public"`: read-only Public.com brokerage interface (portfolio, market data, options chains/greeks, pre-trade preflight) via the `publicdotcom-py` SDK. 16 tools across 3 tiers. |
 | `mcp-public/pyproject.toml` | Project metadata (`mcp[cli]>=1.0.0`, `publicdotcom-py>=0.1.10`); `mcp-public = "server:main"` console script. |
@@ -26,24 +26,30 @@ uv run --directory /path/to/<server> python server.py
 ```
    Claude Code session
         │  (stdio JSON-RPC, MCP)
-        ├──────────────────────────────┐
-        ▼                              ▼
-  expert-panel server            public server
-   server.py (FastMCP)            server.py (FastMCP)
-        │                              │
-   httpx (raw REST)              publicdotcom-py SDK
-        │                              │ (lazy singleton,
-   ┌────┴─────┐                        │  double-checked lock)
-   ▼          ▼                        ▼
- Gemini    OpenAI                Public.com API
- REST      Chat Completions      (read-only: portfolio,
- (v1beta)  (/v1)                  quotes, options, preflight)
+        ├────────────────────────────────────┐
+        ▼                                    ▼
+  expert-panel server                  public server
+   server.py (FastMCP)                  server.py (FastMCP)
+        │  httpx (raw REST, no SDK)          │  publicdotcom-py SDK
+        │                                    │  (lazy singleton, 2× lock)
+        │                                    ▼
+        │                              Public.com API
+        │                              (read-only: portfolio,
+        │                               quotes, options, preflight)
+        ▼
+   3 client paths → 7 non-Claude models (strongest + max thinking each):
+     _gemini_respond       → Gemini   REST v1beta :generateContent  (thinkingLevel=high)
+     _openai_respond       → OpenAI   /v1/responses                 (reasoning.effort=xhigh)
+     _chat_compat_respond  → Grok · DeepSeek · GLM · Kimi · Mistral (shared /chat/completions)
+          each leg injects its OWN reasoning param via extra_body, gated to its model id
+          so nothing leaks to a sibling leg that would 400 on it
 ```
 
 ### expert-panel
 
-- `ask_gemini` / `ask_openai` hit a single model; `panel_review` (code review) and `panel_consult` (Q&A) `asyncio.gather` **all configured** models in parallel and merge the responses into one markdown block.
-- "Configured" is decided by `_available_models()`: a model is included only if its API key env var is set. Claude Code itself is the Claude perspective — **no Anthropic API calls are made**, by design.
+- `ask_<provider>` hits a single model; `panel_review` (code review) and `panel_consult` (Q&A) `asyncio.gather` **all configured** legs in parallel and merge the responses into one markdown block. One leg failing or 400-ing never fails the panel — it returns an `[ERROR] …` string in its own slot.
+- "Configured" is decided by `_available_models()`: a leg is included only if its API key env var is set. Keys resolve from a repo-root `.env` (the `_load_env_keys()` bridge loads the names in `_KEY_NAMES`, OVERRIDING inherited env) — so editing `.env` is enough; no `.mcp.json` change is needed to add a provider. Claude Code itself is the Claude perspective — **no Anthropic API calls are made**, by design.
+- **Policy: strongest model + MAX thinking per leg** — the panel is only invoked for hard problems, so each leg is pinned to its best reasoning model and top effort tier. Reasoning is forced/model-encoded for some (Kimi) and a per-leg `reasoning_effort`/`thinking` dial for the rest, injected via `extra_body`. Economy is still reachable per call: pass `reasoning_effort="medium"/"low"/"off"`, and/or `providers="gemini,openai"` to fire a subset.
 
 ### public
 
@@ -53,18 +59,27 @@ uv run --directory /path/to/<server> python server.py
 
 ## Operative Env Vars / Knobs / Gotchas
 
-**expert-panel** (`server.py`):
+**expert-panel** (`server.py`) — defaults to the strongest model + max thinking per leg; a leg is live only if its key is set:
 
-| Var / Const | Value | Effect |
-|-------------|-------|--------|
-| `GEMINI_API_KEY` | env (required for Gemini) | Unset → `ask_gemini` returns `"[ERROR] GEMINI_API_KEY not set"`; excluded from panel tools. |
-| `OPENAI_API_KEY` | env (optional) | Unset → `ask_openai` returns `"[ERROR] OPENAI_API_KEY not set"`; excluded from panel tools. |
-| `GEMINI_DEFAULT` | `"gemini-2.5-flash"` | Default Gemini model (`GEMINI_API_BASE` = `…/v1beta`). |
-| `OPENAI_DEFAULT` | `"o3-mini"` | Default OpenAI model (`OPENAI_API_BASE` = `…/v1`). OpenAI uses `max_completion_tokens`. |
-| `max_tokens` | `8192` | Per-call cap on both bridges. |
-| (httpx timeout) | `120.0`s | Per external API call. |
+| Leg | Key env var | Default model | Max-thinking sent |
+|-----|-------------|---------------|-------------------|
+| Gemini | `GEMINI_API_KEY` | `gemini-3.1-pro-preview` | `thinkingLevel=high` (the 3.x ceiling) |
+| OpenAI | `OPENAI_API_KEY` | `gpt-5.5-pro` | `reasoning.effort=xhigh` (via `/v1/responses`) |
+| Grok | `GROK_API_KEY` | `grok-4.3` | `reasoning_effort=high` |
+| DeepSeek | `DEEPSEEK_API_KEY` | `deepseek-v4-pro` | `reasoning_effort=max` + thinking enabled |
+| GLM (z.ai) | `ZAI_API_KEY` | `glm-5.2` | `reasoning_effort=max` + thinking enabled |
+| Kimi (Moonshot) | `MOONSHOT_API_KEY` | `kimi-k2.7-code` | forced full thinking (no param) |
+| Mistral (EU) | `MISTRAL_API_KEY` | `mistral-medium-3-5` | `reasoning_effort=high` (its REASONING flagship) |
 
-- With neither key set, `panel_review` / `panel_consult` return `"[ERROR] No external models configured. Set GEMINI_API_KEY and/or OPENAI_API_KEY."` — they do not raise.
+| Shared const | Value | Effect |
+|--------------|-------|--------|
+| `DEFAULT_MAX_TOKENS` | `64000` | Output cap on every leg. Sized so MAX-thinking answers don't truncate (reasoning bills as output on most legs); the safe ceiling across all 7 (< Gemini's 65536 hard cap & DeepSeek's ~64K thinking cap). Billed per *actual* token, so the generous cap is free insurance. |
+| `HTTP_TIMEOUT` | `600.0`s | Per external API call (max thinking on a hard problem can run tens of seconds). |
+| `_KEY_NAMES` | tuple | The key-var names the repo-root `.env` bridge loads. Add a new provider's key name here so editing `.env` suffices. |
+
+- Per-leg reasoning params are **gated to the model id** (`"glm-5.2" in model`, `"grok-4.3" in model`, `"medium-3-5" in model`, …) so an override model can't carry a param that would 400, and nothing leaks across the shared `/chat/completions` client. OpenAI's mapper clamps `gpt-5.5-pro` to `{medium,high,xhigh}` (it rejects lower) to avoid a wasted 400.
+- Reasoning models surface their answer differently: DeepSeek/GLM/Kimi put the trace in a separate `reasoning_content` field (clean string `content`); Mistral packs typed blocks into `content`, so the shared client keeps the `type:"text"` blocks and drops the thinking trace.
+- Unset key → `ask_<provider>` returns `"[ERROR] <KEY> not set"` and the leg is excluded from panel tools. With no configured legs, `panel_consult` / `panel_review` return `"[ERROR] No external models configured/selected. Set keys or widen \`providers\`."` — they never raise.
 
 **public** (`server.py`):
 

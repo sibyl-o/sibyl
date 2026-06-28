@@ -1,155 +1,434 @@
 """
 MCP Expert Panel — External model bridge for Claude Code.
 
-Lets Claude Code query Gemini and OpenAI directly without separate
-API credits.  Claude Code IS the Claude perspective — the MCP only
-bridges to external models that Claude Code can't talk to natively.
+Bridges Claude Code to external (non-Claude) frontier models so the panel
+is a *diverse* set of voices. Claude Code IS the Claude perspective — no
+Anthropic calls here (a second Claude adds no diversity).
 
-No Anthropic API calls.  Claude Code's subscription covers Claude.
+Defaults = STRONGEST model + MAXIMUM thinking on every leg (the panel is only invoked for
+HARD problems). Each leg is pinned to its best reasoning model and its top effort tier:
+    Gemini    gemini-3.1-pro-preview      thinkingLevel=high   (max for 3.x; also the default)
+    OpenAI    gpt-5.5-pro                 reasoning.effort=xhigh
+    Grok      grok-4.3                    reasoning_effort=high (the /chat/completions ceiling)
+    DeepSeek  deepseek-v4-pro             reasoning_effort=max  ("Think Max")
+    GLM       glm-5.2                     reasoning_effort=max + thinking enabled
+    Kimi      kimi-k2.7-code              forced full thinking  (no dial to raise)
+    Mistral   mistral-medium-3-5          reasoning_effort=high  (EU reasoning flagship)
 
-Environment variables:
-    GEMINI_API_KEY  — Required for Gemini API calls (Google AI Studio, free tier)
-    OPENAI_API_KEY  — Optional for OpenAI/Codex API calls
+POLICY / COST
+    - All PAID. Defaults deliberately MAXIMIZE thinking — economy is NOT the goal; correctness
+      on hard problems is. DEFAULT_MAX_TOKENS=64000 gives reasoning headroom so a max-thinking
+      answer doesn't truncate (otherwise you pay for the thinking and get an unusable cut-off,
+      then re-run = double bill). Cost is per ACTUAL token, so the generous cap is free insurance.
+    - To economize a specific call anyway: pass reasoning_effort="medium"/"low"/"off", and/or
+      use `providers=` to fire only the legs you want (e.g. providers="gemini,openai").
+    - panel_status() reports which providers are configured + key fingerprints.
 
-Usage (stdio, for Claude Code):
-    uv run --directory /path/to/mcp-expert-panel python server.py
+Key resolution: a repo-root `.env` (if present) OVERRIDES the inherited env for
+the provider keys, so editing `.env` is enough.
+
+Usage (stdio): uv run --directory /path/to/mcp-expert-panel python server.py
 """
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
 import os
+import pathlib
 
 import httpx
 from mcp.server.fastmcp import FastMCP
 
 # ---------------------------------------------------------------------------
-# Server
+# .env bridge — repo-root .env overrides inherited env for our keys.
 # ---------------------------------------------------------------------------
+
+_KEY_NAMES = (
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "GROK_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "ZAI_API_KEY",
+    "MOONSHOT_API_KEY",
+    "MISTRAL_API_KEY",
+)
+
+
+def _load_env_keys() -> None:
+    here = pathlib.Path(__file__).resolve()
+    for parent in here.parents:
+        envf = parent / ".env"
+        if not envf.exists():
+            continue
+        try:
+            for line in envf.read_text().splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k, v = k.strip(), v.strip().strip('"').strip("'")
+                if k in _KEY_NAMES and v:
+                    os.environ[k] = v
+        except OSError:
+            pass
+        break
+
+
+_load_env_keys()
 
 mcp = FastMCP(
     "expert-panel",
     instructions=(
-        "External model bridge. Use these tools to get perspectives from "
-        "Gemini and OpenAI/Codex. Claude Code itself provides the Claude "
-        "perspective — no separate Anthropic API calls needed."
+        "External model bridge: Gemini, OpenAI, Grok, DeepSeek, GLM (z.ai), Kimi (Moonshot), "
+        "Mistral (EU) — all PAID; Gemini/DeepSeek cheapest. "
+        "Claude Code provides the Claude perspective natively. BE ECONOMICAL with "
+        "paid providers — use the `providers` arg to limit which legs fire and lower "
+        "reasoning effort for routine questions. Call panel_status() to see what's configured."
     ),
 )
 
 # ---------------------------------------------------------------------------
-# Model defaults
+# Defaults (highest available, live-validated 2026-06-27)
 # ---------------------------------------------------------------------------
 
-GEMINI_DEFAULT = "gemini-2.5-flash"
+GEMINI_DEFAULT = "gemini-3.1-pro-preview"
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 
-OPENAI_DEFAULT = "o3-mini"
+OPENAI_DEFAULT = "gpt-5.5-pro"  # strongest hard-reasoning model (was gpt-5.5)
+OPENAI_CODE_DEFAULT = "gpt-5.5-pro"  # gpt-5.3-codex sunset 2026-06; 5.5-pro for complex coding
+OPENAI_PRO = "gpt-5.5-pro"
 OPENAI_API_BASE = "https://api.openai.com/v1"
 
+GROK_DEFAULT = "grok-4.3"  # flagship; grok-4.20-0309-reasoning is a cheaper tier
+GROK_API_BASE = "https://api.x.ai/v1"
+
+DEEPSEEK_DEFAULT = "deepseek-v4-pro"  # deepseek-v4-flash is cheaper
+DEEPSEEK_API_BASE = "https://api.deepseek.com"
+
+GLM_DEFAULT = "glm-5.2"  # z.ai flagship coder; glm-4.7 / glm-4.6 are cheaper
+GLM_API_BASE = "https://api.z.ai/api/paas/v4"  # coding-plan quota base is /api/coding/paas/v4
+
+KIMI_DEFAULT = "kimi-k2.7-code"  # Moonshot coder (256K ctx, always-on thinking)
+KIMI_API_BASE = "https://api.moonshot.ai/v1"  # China override: https://api.moonshot.cn/v1
+
+# mistral-medium-3-5 = the EU REASONING flagship (plain mistral-large is non-reasoning).
+MISTRAL_DEFAULT = "mistral-medium-3-5"  # pin mistral-medium-3-5-26-04 for reproducible reviews
+MISTRAL_API_BASE = "https://api.mistral.ai/v1"
+
+# DEFAULT_MAX_TOKENS: headroom so MAX-thinking answers don't truncate. Reasoning tokens bill as
+# output on most legs, so a low cap = paid-for thinking + an unusable cut-off answer. 64000 is the
+# safe ceiling across all 7 (< Gemini's 65536 hard cap & DeepSeek's ~64K thinking cap). Billed per
+# actual token, so the generous cap is free insurance.
+DEFAULT_MAX_TOKENS = 64000
+HTTP_TIMEOUT = 600.0
+
 # ---------------------------------------------------------------------------
-# API clients
+# Provider clients — each returns text or an "[ERROR] ..." string (never raises)
 # ---------------------------------------------------------------------------
+
+
+def _gemini_thinking_config(model: str, level: str) -> dict:
+    """Gemini 3.x: thinkingLevel (low|high). 2.5: thinkingBudget (-1 = dynamic max)."""
+    if "2.5" in model or "2.0" in model:
+        return {"thinkingBudget": 0 if level == "off" else -1}
+    return {"thinkingLevel": "high" if level in ("high", "max") else "low"}
 
 
 async def _gemini_respond(
-    system: str,
-    prompt: str,
-    model: str = GEMINI_DEFAULT,
-    max_tokens: int = 8192,
+    system, prompt, model=GEMINI_DEFAULT, max_tokens=DEFAULT_MAX_TOKENS, effort="high"
 ) -> str:
-    """Call the Gemini REST API directly (no SDK dependency)."""
     api_key = os.environ.get("GEMINI_API_KEY", "")
     if not api_key:
         return "[ERROR] GEMINI_API_KEY not set"
-
-    url = f"{GEMINI_API_BASE}/models/{model}:generateContent"
+    gen: dict = {"maxOutputTokens": max_tokens}
+    if effort and effort != "off":
+        gen["thinkingConfig"] = _gemini_thinking_config(model, effort)
     body: dict = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"maxOutputTokens": max_tokens},
+        "generationConfig": gen,
     }
     if system:
         body["system_instruction"] = {"parts": [{"text": system}]}
-
-    async with httpx.AsyncClient(timeout=120.0) as client:
-        resp = await client.post(url, params={"key": api_key}, json=body)
-        resp.raise_for_status()
-        data = resp.json()
-
     try:
-        return data["candidates"][0]["content"]["parts"][0]["text"]
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+            resp = await client.post(
+                f"{GEMINI_API_BASE}/models/{model}:generateContent",
+                params={"key": api_key},
+                json=body,
+            )
+        data = resp.json()
+    except Exception as exc:  # noqa: BLE001
+        return f"[ERROR] Gemini ({model}) request failed: {exc}"
+    if isinstance(data, dict) and data.get("error"):
+        return f"[ERROR] Gemini ({model}): {data['error'].get('message', data['error'])}"
+    try:
+        cand = data["candidates"][0]
+        text = "".join(
+            p.get("text", "") for p in cand.get("content", {}).get("parts", []) if "text" in p
+        )
+        return text or f"[ERROR] Gemini ({model}) no text (finishReason={cand.get('finishReason')})"
     except (KeyError, IndexError):
-        return f"[ERROR] Unexpected Gemini response: {data}"
+        return f"[ERROR] Unexpected Gemini response: {str(data)[:400]}"
+
+
+def _openai_effort(model: str, effort: str) -> str | None:
+    """Map the panel's semantic effort to OpenAI's scale. 'max' -> 'xhigh' (the real ceiling).
+    gpt-5.5-pro rejects none/minimal/low, so clamp -pro models to 'medium' to dodge a 400."""
+    if not effort or effort == "off":
+        return None
+    eff = "xhigh" if effort == "max" else effort
+    if "pro" in model and eff in ("minimal", "low", "none"):
+        eff = "medium"
+    return eff
 
 
 async def _openai_respond(
-    system: str,
-    prompt: str,
-    model: str = OPENAI_DEFAULT,
-    max_tokens: int = 8192,
+    system, prompt, model=OPENAI_DEFAULT, max_tokens=DEFAULT_MAX_TOKENS, effort="max"
 ) -> str:
-    """Call the OpenAI Chat Completions API directly (no SDK dependency)."""
+    """OpenAI via /v1/responses (reaches gpt-5.x, -pro + reasoning effort up to xhigh)."""
     api_key = os.environ.get("OPENAI_API_KEY", "")
     if not api_key:
         return "[ERROR] OPENAI_API_KEY not set"
-
-    url = f"{OPENAI_API_BASE}/chat/completions"
-    messages = []
+    body: dict = {"model": model, "input": prompt, "max_output_tokens": max_tokens}
     if system:
-        messages.append({"role": "system", "content": system})
-    messages.append({"role": "user", "content": prompt})
-
-    body = {
-        "model": model,
-        "messages": messages,
-        "max_completion_tokens": max_tokens,
-    }
-
-    async with httpx.AsyncClient(timeout=120.0) as client:
-        resp = await client.post(
-            url,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-            json=body,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-
+        body["instructions"] = system
+    eff = _openai_effort(model, effort)
+    if eff:
+        body["reasoning"] = {"effort": eff}
     try:
-        return data["choices"][0]["message"]["content"]
-    except (KeyError, IndexError):
-        return f"[ERROR] Unexpected OpenAI response: {data}"
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+            resp = await client.post(
+                f"{OPENAI_API_BASE}/responses",
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json=body,
+            )
+        data = resp.json()
+    except Exception as exc:  # noqa: BLE001
+        return f"[ERROR] OpenAI ({model}) request failed: {exc}"
+    if isinstance(data, dict) and data.get("error"):
+        return f"[ERROR] OpenAI ({model}): {data['error'].get('message', data['error'])}"
+    try:
+        for item in data.get("output", []):
+            if item.get("type") == "message":
+                text = "".join(
+                    c.get("text", "")
+                    for c in item.get("content", [])
+                    if c.get("type") == "output_text"
+                )
+                if text:
+                    return text
+        return (
+            f"[ERROR] OpenAI ({model}) no message "
+            f"(status={data.get('status')}, incomplete={data.get('incomplete_details')})"
+        )
+    except (KeyError, IndexError, TypeError):
+        return f"[ERROR] Unexpected OpenAI response: {str(data)[:400]}"
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+async def _chat_compat_respond(
+    label,
+    base,
+    key_env,
+    system,
+    prompt,
+    model,
+    max_tokens=DEFAULT_MAX_TOKENS,
+    extra_body: dict | None = None,
+) -> str:
+    """Shared OpenAI-compatible /chat/completions client (Grok, DeepSeek, GLM, Kimi, Mistral).
+
+    Reasoning is per-provider: forced/model-encoded for some (Kimi), a top-level dial for the
+    rest (Grok/DeepSeek/GLM/Mistral). Each caller passes its OWN `extra_body` (e.g.
+    {"reasoning_effort": "max"}) gated to its model id, so a reasoning param never leaks to a
+    provider that would 400 on it. extra_body is merged last so the caller has the final say.
+    """
+    api_key = os.environ.get(key_env, "")
+    if not api_key:
+        return f"[ERROR] {key_env} not set"
+    messages = ([{"role": "system", "content": system}] if system else []) + [
+        {"role": "user", "content": prompt}
+    ]
+    body = {"model": model, "messages": messages, "max_tokens": max_tokens}
+    if extra_body:
+        body.update(extra_body)
+    try:
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+            resp = await client.post(
+                f"{base}/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json=body,
+            )
+        data = resp.json()
+    except Exception as exc:  # noqa: BLE001
+        return f"[ERROR] {label} ({model}) request failed: {exc}"
+    if isinstance(data, dict) and data.get("error"):
+        err = data["error"]
+        msg = err.get("message", err) if isinstance(err, dict) else err
+        return f"[ERROR] {label} ({model}): {msg}"
+    try:
+        content = data["choices"][0]["message"].get("content")
+        if isinstance(content, list):
+            # Reasoning models (e.g. Mistral medium-3-5) return content as typed blocks:
+            # [{"type":"thinking",...}, {"type":"text","text":...}] — keep only the answer text,
+            # drop the thinking trace. (DeepSeek/GLM/Kimi use a separate reasoning_content field.)
+            content = "".join(
+                b.get("text", "")
+                for b in content
+                if isinstance(b, dict) and b.get("type") == "text"
+            )
+        return content or f"[ERROR] {label} ({model}) empty content"
+    except (KeyError, IndexError, TypeError):
+        return f"[ERROR] Unexpected {label} response: {str(data)[:400]}"
+
+
+def _reasoning_on(effort) -> bool:
+    return bool(effort) and effort != "off"
+
+
+# Per-provider mapping of the panel's semantic effort → each API's own scale/ceiling.
+_GROK_EFFORT = {
+    "max": "high",
+    "xhigh": "high",
+    "high": "high",
+    "medium": "medium",
+    "low": "low",
+    "minimal": "low",
+}
+_DEEPSEEK_EFFORT = {
+    "max": "max",
+    "xhigh": "max",
+    "high": "high",
+    "medium": "high",
+    "low": "high",
+    "minimal": "high",
+}
+
+
+async def _grok_respond(
+    system, prompt, model=GROK_DEFAULT, max_tokens=DEFAULT_MAX_TOKENS, effort="max"
+) -> str:
+    # grok-4.3 ONLY: top-level reasoning_effort (none|low|medium|high); absent ⇒ "low".
+    # Gate to grok-4.3 so an override can't 400. Reasoning tokens don't count against output.
+    extra = (
+        {"reasoning_effort": _GROK_EFFORT.get(effort, "high")}
+        if (_reasoning_on(effort) and "grok-4.3" in model)
+        else None
+    )
+    return await _chat_compat_respond(
+        "Grok", GROK_API_BASE, "GROK_API_KEY", system, prompt, model, max_tokens, extra
+    )
+
+
+async def _deepseek_respond(
+    system, prompt, model=DEEPSEEK_DEFAULT, max_tokens=DEFAULT_MAX_TOKENS, effort="max"
+) -> str:
+    # deepseek-v4-pro "Think Max": reasoning_effort + thinking enabled; absent ⇒ "high".
+    # CoT bills toward max_tokens (keep ≤64K). Don't add logprobs or echo reasoning_content.
+    extra = (
+        {"reasoning_effort": _DEEPSEEK_EFFORT.get(effort, "max"), "thinking": {"type": "enabled"}}
+        if (_reasoning_on(effort) and "deepseek-v4" in model)
+        else None
+    )
+    return await _chat_compat_respond(
+        "DeepSeek", DEEPSEEK_API_BASE, "DEEPSEEK_API_KEY", system, prompt, model, max_tokens, extra
+    )
+
+
+async def _glm_respond(
+    system, prompt, model=GLM_DEFAULT, max_tokens=DEFAULT_MAX_TOKENS, effort="max"
+) -> str:
+    # glm-5.2 ONLY: top-level reasoning_effort takes effect only with thinking enabled.
+    # Omitting it does NOT guarantee max (default disputed), so send it explicitly. Gate to glm-5.2.
+    extra = (
+        {
+            "reasoning_effort": "max" if effort in ("max", "xhigh") else effort,
+            "thinking": {"type": "enabled"},
+        }
+        if (_reasoning_on(effort) and "glm-5.2" in model)
+        else None
+    )
+    return await _chat_compat_respond(
+        "GLM", GLM_API_BASE, "ZAI_API_KEY", system, prompt, model, max_tokens, extra
+    )
+
+
+async def _kimi_respond(
+    system, prompt, model=KIMI_DEFAULT, max_tokens=DEFAULT_MAX_TOKENS, effort="max"
+) -> str:
+    # kimi-k2.7-code forces full thinking (preserve_thinking) — no dial, nothing to send.
+    # NEVER send thinking={"type":"disabled"} — the one param that 400s on k2.7-code.
+    return await _chat_compat_respond(
+        "Kimi", KIMI_API_BASE, "MOONSHOT_API_KEY", system, prompt, model, max_tokens
+    )
+
+
+async def _mistral_respond(
+    system, prompt, model=MISTRAL_DEFAULT, max_tokens=DEFAULT_MAX_TOKENS, effort="max"
+) -> str:
+    # mistral-medium-3-5 is the REASONING flagship; reasoning_effort="high" = full thinking chunk
+    # (its documented max). The param REQUIRES a reasoning model — gate to medium-3-5 so it can't
+    # 400 on a non-reasoning generalist (plain mistral-large). EU = the only non-US/China voice.
+    extra = (
+        {"reasoning_effort": "high"} if (_reasoning_on(effort) and "medium-3-5" in model) else None
+    )
+    return await _chat_compat_respond(
+        "Mistral", MISTRAL_API_BASE, "MISTRAL_API_KEY", system, prompt, model, max_tokens, extra
+    )
+
+
+# Registry: name -> (env var, coroutine fn, default model, cost). Add a provider
+# by appending one row + (for OpenAI-compatible APIs) a one-line _*_respond wrapper.
+_PROVIDERS = {
+    "gemini": ("GEMINI_API_KEY", _gemini_respond, GEMINI_DEFAULT, "paid"),
+    "openai": ("OPENAI_API_KEY", _openai_respond, OPENAI_DEFAULT, "paid"),
+    "grok": ("GROK_API_KEY", _grok_respond, GROK_DEFAULT, "paid"),
+    "deepseek": ("DEEPSEEK_API_KEY", _deepseek_respond, DEEPSEEK_DEFAULT, "paid"),
+    "glm": ("ZAI_API_KEY", _glm_respond, GLM_DEFAULT, "paid"),
+    "kimi": ("MOONSHOT_API_KEY", _kimi_respond, KIMI_DEFAULT, "paid"),
+    "mistral": ("MISTRAL_API_KEY", _mistral_respond, MISTRAL_DEFAULT, "paid"),
+}
+_LABELS = {
+    "gemini": "Gemini",
+    "openai": "OpenAI",
+    "grok": "Grok",
+    "deepseek": "DeepSeek",
+    "glm": "GLM",
+    "kimi": "Kimi",
+    "mistral": "Mistral",
+}
 
 
 def _available_models() -> list[str]:
-    """Return list of configured external models."""
-    models = []
-    if os.environ.get("GEMINI_API_KEY"):
-        models.append("gemini")
-    if os.environ.get("OPENAI_API_KEY"):
-        models.append("openai")
-    return models
+    return [name for name, (env, *_) in _PROVIDERS.items() if os.environ.get(env)]
 
 
-async def _query_model(
-    model_name: str,
-    system: str,
-    prompt: str,
-    gemini_model: str = GEMINI_DEFAULT,
-    openai_model: str = OPENAI_DEFAULT,
-) -> str:
-    """Route to the appropriate model API."""
-    if model_name == "gemini":
-        return await _gemini_respond(system, prompt, gemini_model)
-    elif model_name == "openai":
-        return await _openai_respond(system, prompt, openai_model)
-    else:
-        return f"[ERROR] Unknown model: {model_name}"
+def _select_providers(providers: str | None) -> list[str]:
+    avail = _available_models()
+    if not providers:
+        return avail
+    want = {p.strip().lower() for p in providers.replace(",", " ").split()}
+    return [p for p in avail if p in want]
+
+
+# ---------------------------------------------------------------------------
+# Panel gather
+# ---------------------------------------------------------------------------
+
+
+async def _gather_panel(system, prompt, selected, models, effort) -> dict[str, str]:
+    tasks: dict[str, object] = {}
+    for name in selected:
+        _env, fn, default_model, _cost = _PROVIDERS[name]
+        tasks[_LABELS[name]] = fn(
+            system, prompt, models.get(name, default_model), DEFAULT_MAX_TOKENS, effort
+        )
+    results = await asyncio.gather(*tasks.values(), return_exceptions=True)
+    return {
+        name: (res if isinstance(res, str) else f"[ERROR] {name} raised: {res!r}")
+        for name, res in zip(tasks.keys(), results)
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -162,22 +441,11 @@ async def ask_gemini(
     prompt: str,
     system: str = "",
     model: str = GEMINI_DEFAULT,
-    max_tokens: int = 8192,
+    max_tokens: int = DEFAULT_MAX_TOKENS,
+    thinking_level: str = "max",
 ) -> str:
-    """
-    Ask Gemini a question directly. Returns Gemini's response.
-
-    Use this when you want a second opinion from Gemini on code,
-    architecture, analysis, or any technical question. You (Claude Code)
-    provide your own perspective — Gemini provides an independent one.
-
-    Args:
-        prompt: The question or content to send to Gemini.
-        system: Optional system instruction for Gemini.
-        model: Gemini model ID (default: gemini-2.5-flash).
-        max_tokens: Maximum response tokens.
-    """
-    return await _gemini_respond(system, prompt, model, max_tokens)
+    """Ask Gemini (PAID; default gemini-3.1-pro-preview, max thinking = thinkingLevel high)."""
+    return await _gemini_respond(system, prompt, model, max_tokens, thinking_level)
 
 
 @mcp.tool()
@@ -185,21 +453,104 @@ async def ask_openai(
     prompt: str,
     system: str = "",
     model: str = OPENAI_DEFAULT,
-    max_tokens: int = 8192,
+    max_tokens: int = DEFAULT_MAX_TOKENS,
+    reasoning_effort: str = "max",
+) -> str:
+    """Ask OpenAI (PAID; Responses API; default gpt-5.5-pro at reasoning.effort=xhigh)."""
+    return await _openai_respond(system, prompt, model, max_tokens, reasoning_effort)
+
+
+@mcp.tool()
+async def ask_grok(
+    prompt: str, system: str = "", model: str = GROK_DEFAULT, max_tokens: int = DEFAULT_MAX_TOKENS
+) -> str:
+    """Ask xAI Grok (PAID; default grok-4-fast-reasoning — economical reasoning tier)."""
+    return await _grok_respond(system, prompt, model, max_tokens)
+
+
+@mcp.tool()
+async def ask_deepseek(
+    prompt: str,
+    system: str = "",
+    model: str = DEEPSEEK_DEFAULT,
+    max_tokens: int = DEFAULT_MAX_TOKENS,
+) -> str:
+    """Ask DeepSeek (PAID, cheapest frontier; default deepseek-v4-pro. v4-flash is cheaper)."""
+    return await _deepseek_respond(system, prompt, model, max_tokens)
+
+
+@mcp.tool()
+async def ask_glm(
+    prompt: str, system: str = "", model: str = GLM_DEFAULT, max_tokens: int = DEFAULT_MAX_TOKENS
+) -> str:
+    """Ask z.ai GLM (PAID; OpenAI-compatible; default glm-5.2; glm-4.7/glm-4.6 are cheaper)."""
+    return await _glm_respond(system, prompt, model, max_tokens)
+
+
+@mcp.tool()
+async def ask_kimi(
+    prompt: str, system: str = "", model: str = KIMI_DEFAULT, max_tokens: int = DEFAULT_MAX_TOKENS
+) -> str:
+    """Ask Moonshot Kimi (PAID; OpenAI-compatible; kimi-k2.7-code, 256K, always-on thinking)."""
+    return await _kimi_respond(system, prompt, model, max_tokens)
+
+
+@mcp.tool()
+async def ask_mistral(
+    prompt: str,
+    system: str = "",
+    model: str = MISTRAL_DEFAULT,
+    max_tokens: int = DEFAULT_MAX_TOKENS,
+) -> str:
+    """Ask Mistral (PAID, EU; OpenAI-compatible; default mistral-medium-3-5 reasoning model)."""
+    return await _mistral_respond(system, prompt, model, max_tokens)
+
+
+@mcp.tool()
+async def panel_consult(
+    question: str,
+    context: str = "",
+    providers: str = "",
+    reasoning_effort: str = "max",
+    gemini_model: str = GEMINI_DEFAULT,
+    openai_model: str = OPENAI_DEFAULT,
+    grok_model: str = GROK_DEFAULT,
+    deepseek_model: str = DEEPSEEK_DEFAULT,
+    glm_model: str = GLM_DEFAULT,
+    kimi_model: str = KIMI_DEFAULT,
+    mistral_model: str = MISTRAL_DEFAULT,
 ) -> str:
     """
-    Ask OpenAI (GPT/Codex/o3) a question directly. Returns their response.
-
-    Use this when you want a perspective from OpenAI models on code,
-    architecture, analysis, or any technical question.
+    Consult external models on a question. One provider failing won't fail the panel.
 
     Args:
-        prompt: The question or content to send to OpenAI.
-        system: Optional system instruction.
-        model: OpenAI model ID (default: o3-mini).
-        max_tokens: Maximum response tokens.
+        question: The question.
+        context: Optional context.
+        providers: ECONOMY — comma list to limit which legs fire (e.g. "gemini,openai").
+                   Empty = all configured. All paid; Gemini/DeepSeek are the cheapest legs.
+        reasoning_effort: max | high | medium | low | off (default max; drives paid cost).
     """
-    return await _openai_respond(system, prompt, model, max_tokens)
+    selected = _select_providers(providers)
+    if not selected:
+        return "[ERROR] No external models configured/selected. Set keys or widen `providers`."
+    system = "Answer the question directly and specifically. Be concise but thorough."
+    if context:
+        system += f"\n\nContext: {context}"
+    models = {
+        "gemini": gemini_model,
+        "openai": openai_model,
+        "grok": grok_model,
+        "deepseek": deepseek_model,
+        "glm": glm_model,
+        "kimi": kimi_model,
+        "mistral": mistral_model,
+    }
+    answers = await _gather_panel(system, question, selected, models, reasoning_effort)
+    sections = [
+        f"## External Consultation\n**Question:** {question}\n**Providers:** {', '.join(answers)}"
+    ]
+    sections += [f"**{name}:**\n{ans}" for name, ans in answers.items()]
+    return "\n\n---\n\n".join(sections)
 
 
 @mcp.tool()
@@ -207,104 +558,81 @@ async def panel_review(
     code: str,
     focus: str = "",
     context: str = "",
+    providers: str = "",
+    reasoning_effort: str = "max",
     gemini_model: str = GEMINI_DEFAULT,
-    openai_model: str = OPENAI_DEFAULT,
+    openai_model: str = OPENAI_CODE_DEFAULT,
+    grok_model: str = GROK_DEFAULT,
+    deepseek_model: str = DEEPSEEK_DEFAULT,
+    glm_model: str = GLM_DEFAULT,
+    kimi_model: str = KIMI_DEFAULT,
+    mistral_model: str = MISTRAL_DEFAULT,
 ) -> str:
     """
-    Get code reviews from all configured external models (Gemini, OpenAI).
-
-    Claude Code provides its own review natively — this tool gets
-    independent reviews from other models. No Anthropic API credits used.
+    Independent code reviews from external models. Defaults OpenAI to the code model
+    (gpt-5.3-codex). One provider failing won't fail the panel.
 
     Args:
         code: The code to review.
-        focus: Optional focus area (security, performance, correctness, etc.).
-        context: Optional context about the codebase or requirements.
+        focus: Optional focus area.
+        context: Optional codebase context.
+        providers: ECONOMY — comma list to limit which legs fire. Empty = all configured.
+        reasoning_effort: max | high | medium | low | off (default max — strongest thinking).
     """
-    import asyncio
-
-    review_system = (
+    selected = _select_providers(providers)
+    if not selected:
+        return "[ERROR] No external models configured/selected. Set keys or widen `providers`."
+    system = (
         "You are a senior code reviewer. Provide specific, actionable feedback. "
-        "For each issue: state the problem, explain why it matters, suggest a fix. "
-        "Rate severity: CRITICAL / HIGH / MEDIUM / LOW. "
-        "If the code is good, say so — don't invent problems."
+        "For each issue: state the problem, why it matters, suggest a fix. "
+        "Rate severity CRITICAL/HIGH/MEDIUM/LOW. If the code is good, say so."
     )
     if focus:
-        review_system += f"\n\nFocus especially on: {focus}"
+        system += f"\n\nFocus especially on: {focus}"
     if context:
-        review_system += f"\n\nCodebase context: {context}"
-
-    prompt = f"Review this code:\n\n```\n{code}\n```"
-
-    # Query all available models in parallel
-    available = _available_models()
-    if not available:
-        return "[ERROR] No external models configured. Set GEMINI_API_KEY and/or OPENAI_API_KEY."
-
-    tasks = {}
-    if "gemini" in available:
-        tasks["Gemini"] = _gemini_respond(review_system, prompt, gemini_model)
-    if "openai" in available:
-        tasks["OpenAI"] = _openai_respond(review_system, prompt, openai_model)
-
-    results = await asyncio.gather(*tasks.values())
-    reviews = dict(zip(tasks.keys(), results))
-
-    sections = [f"## External Code Reviews\n{'**Focus:** ' + focus if focus else ''}"]
-    for name, review in reviews.items():
-        sections.append(f"### {name}'s Review\n\n{review}")
-
-    sections.append(
-        "\n---\n*Claude Code provides its own review natively. "
-        "Compare these external reviews with your own analysis to reconcile.*"
+        system += f"\n\nCodebase context: {context}"
+    models = {
+        "gemini": gemini_model,
+        "openai": openai_model,
+        "grok": grok_model,
+        "deepseek": deepseek_model,
+        "glm": glm_model,
+        "kimi": kimi_model,
+        "mistral": mistral_model,
+    }
+    reviews = await _gather_panel(
+        system, f"Review this code:\n\n```\n{code}\n```", selected, models, reasoning_effort
     )
-
+    sections = [f"## External Code Reviews{'  —  **Focus:** ' + focus if focus else ''}"]
+    sections += [f"### {name}\n\n{rev}" for name, rev in reviews.items()]
+    sections.append(
+        "\n---\n*Claude Code reviews natively — reconcile these with your own analysis.*"
+    )
     return "\n\n---\n\n".join(sections)
 
 
 @mcp.tool()
-async def panel_consult(
-    question: str,
-    context: str = "",
-    gemini_model: str = GEMINI_DEFAULT,
-    openai_model: str = OPENAI_DEFAULT,
-) -> str:
-    """
-    Quick consultation: ask all configured external models a question.
+async def panel_status() -> str:
+    """Report configured providers (+ cost), default models, and key fingerprints (no secrets)."""
 
-    Args:
-        question: The question to ask.
-        context: Optional context.
-    """
-    import asyncio
+    def fp(v: str) -> str:
+        return f"sha8={hashlib.sha256(v.encode()).hexdigest()[:8]} len={len(v)}" if v else "MISSING"
 
-    system = "Answer the question directly and specifically. Be concise but thorough."
-    if context:
-        system += f"\n\nContext: {context}"
-
-    available = _available_models()
-    if not available:
-        return "[ERROR] No external models configured. Set GEMINI_API_KEY and/or OPENAI_API_KEY."
-
-    tasks = {}
-    if "gemini" in available:
-        tasks["Gemini"] = _gemini_respond(system, question, gemini_model)
-    if "openai" in available:
-        tasks["OpenAI"] = _openai_respond(system, question, openai_model)
-
-    results = await asyncio.gather(*tasks.values())
-    answers = dict(zip(tasks.keys(), results))
-
-    sections = [f"## External Consultation\n**Question:** {question}"]
-    for name, answer in answers.items():
-        sections.append(f"**{name}:**\n{answer}")
-
-    return "\n\n---\n\n".join(sections)
-
-
-# ---------------------------------------------------------------------------
-# Entrypoint
-# ---------------------------------------------------------------------------
+    return json.dumps(
+        {
+            "available": _available_models(),
+            "providers": {
+                name: {"cost": cost, "default_model": dm, "key": fp(os.environ.get(env, ""))}
+                for name, (env, _fn, dm, cost) in _PROVIDERS.items()
+            },
+            "max_tokens": DEFAULT_MAX_TOKENS,
+            "note": (
+                "Strongest model + MAX thinking per leg (panel is for hard problems). "
+                "Lower reasoning_effort or use `providers` to economize a call."
+            ),
+        },
+        indent=2,
+    )
 
 
 def main():
