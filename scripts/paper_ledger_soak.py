@@ -60,17 +60,22 @@ def _domain_from_state_filename(name: str) -> str:
 
 
 def _equities_value_ledgers(data_dir: Path) -> list[tuple[Path, str]]:
-    """Discover the headless equities-value cohort ledgers as residual books.
+    """Discover the headless equities-value cohort dollar ledgers.
 
     The ``EquitiesValueRebalanceStrategy`` books (``sibyl-paper-equities*``)
     trade into an isolated dollar ledger ``data/equities_value*_ledger.json`` and
-    place NO broker orders, so the cohort's real realized P&L never reaches the
-    PnLTracker checkpoint the soak otherwise folds. These ledgers persist
-    ``realized_pnl_cents`` (ADR-013), so they fold through the existing
-    realized-residual path. Domain = filename minus ``_ledger.json``
-    (``equities_value_30d_ledger.json`` → ``equities_value_30d``; base →
-    ``equities_value``) — the SAME rule the strategy's shadow producer tags with,
-    and distinct from the ``equities_*`` PnLTracker books.
+    place NO broker orders. NOTE: that file is the strategy's PRIVATE working
+    book — ``{cash, holdings, nav_history, realized_cents}`` — NOT a soak target.
+    Its realized total is already folded via the cohort's residual snapshot
+    ``data/paper_equities_<H>d_state.json`` (which carries ``realized_pnl_cents``
+    and is discovered by the main ``paper_*_state.json`` glob). The internal
+    ledger persists realized under ``realized_cents`` (NOT ``realized_pnl_cents``)
+    and carries none of the PnLTracker keys, so ``_soak_one_book`` recognises it
+    as a foreign schema and skips it CLEANLY (see ``_is_foreign_ledger_schema``)
+    rather than mis-loading it as a checkpoint. Surfacing it here keeps the cohort
+    books visible in the soak output as intentional clean-skips. Domain =
+    filename minus ``_ledger.json`` (``equities_value_30d_ledger.json`` →
+    ``equities_value_30d``; base → ``equities_value``).
     """
     out: list[tuple[Path, str]] = []
     for p in sorted(data_dir.glob("equities_value*_ledger.json")):
@@ -178,6 +183,67 @@ def _broker_leg(
     }
 
 
+# The 7 keys PnLTracker.from_checkpoint() requires (pnl_tracker.py::_required).
+# A file carrying ANY of these has a (partial) PnLTracker shape and must NOT be
+# clean-skipped as foreign — it has to reach the strict loader and fail loudly.
+_PNL_TRACKER_KEYS = frozenset(
+    {
+        "initial_equity_cents",
+        "winning_trades",
+        "cash_cents",
+        "day_start_equity_cents",
+        "realized_pnl_cents",
+        "trade_count",
+        "unrealized_pnl_cents",
+    }
+)
+
+# The unambiguous structural core of the equities-value cohort's dollar ledger
+# (equities_value.py::_save_ledger writes {cash, holdings, nav_history,
+# realized_cents, max_holding_days, model_dir}). All three required together —
+# none is naming-adjacent to a PnLTracker key, so the conjunction is a strong
+# foreign signature (`cash` is intentionally excluded: too generic). `realized_cents`
+# alone is naming-adjacent to `realized_pnl_cents`, so it is NEVER sufficient.
+_FOREIGN_LEDGER_CORE = frozenset({"holdings", "nav_history", "realized_cents"})
+
+
+def _is_foreign_ledger_schema(raw: Any) -> bool:
+    """True for a non-PnLTracker, non-residual-snapshot ledger the soak must
+    SKIP rather than fail to load.
+
+    The equities-value cohort's INTERNAL dollar ledger
+    (``data/equities_value_<H>d_ledger.json``) is the strategy's private working
+    book — ``{cash, holdings, nav_history, realized_cents}`` — NOT a soak target.
+    Its realized total is already folded via the cohort's residual snapshot
+    (``data/paper_equities_<H>d_state.json``, which carries ``realized_pnl_cents``
+    and is discovered by the main ``paper_*_state.json`` glob). The internal
+    ledger carries NONE of the 7 PnLTracker keys and persists realized under
+    ``realized_cents`` (NOT ``realized_pnl_cents``), so it matches neither fold
+    branch. Without this guard it fell through to ``PnLTracker.from_checkpoint``,
+    which raised a spurious "missing keys" pseudo-skip that reads like a load
+    failure in the service log (the reported symptom) and is a hard FAILURE under
+    the ``--require-all`` cutover gate.
+
+    Tight on purpose (two conditions, both required):
+
+    1. **No PnLTracker-key overlap.** A file sharing ANY of ``_PNL_TRACKER_KEYS``
+       has a partial checkpoint shape — including the dangerous typo case where a
+       key-name bug wrote ``realized_cents`` *alongside* (or instead of) the real
+       keys — and must fall through to the strict loader so the corruption the
+       soak exists to catch is NOT silently clean-skipped.
+    2. **Strong foreign signature.** Require the whole ``_FOREIGN_LEDGER_CORE``
+       set, not an OR-of-one — ``realized_cents`` alone is naming-adjacent to
+       ``realized_pnl_cents`` and must never be sufficient on its own.
+    """
+    if not isinstance(raw, dict):
+        return False
+    keys = raw.keys()
+    if _PNL_TRACKER_KEYS & keys:
+        # Any tracker-key overlap → NOT foreign; let it fail strictly.
+        return False
+    return _FOREIGN_LEDGER_CORE <= keys
+
+
 def _soak_one_book(
     state_path: Path,
     domain: str,
@@ -213,6 +279,20 @@ def _soak_one_book(
             account=account,
             db=db,
         )
+    elif not is_tracker_ckpt and _is_foreign_ledger_schema(raw):
+        # Foreign-schema private ledger (e.g. the equities-value cohort's dollar
+        # book equities_value_<H>d_ledger.json) — NOT a soak target. Skip CLEANLY
+        # (ok, foreign_schema) instead of feeding it to PnLTracker.from_checkpoint,
+        # which raised the misleading "missing keys" pseudo-skip in the service
+        # log and is a hard FAILURE under the --require-all cutover gate. The
+        # foreign_schema flag exempts it from --require-all (see main()).
+        return {
+            "book": state_path.name,
+            "domain": domain,
+            "ok": True,
+            "skipped": "foreign-schema ledger (not a PnLTracker checkpoint)",
+            "foreign_schema": True,
+        }
     else:
         try:
             tracker = PnLTracker.from_checkpoint(state_path)
@@ -388,8 +468,13 @@ def main(argv: list[str] | None = None) -> int:
         # the cutover gate — cutover on a partial log is exactly the
         # clobber-risk reconcile_on_boot's completeness guard protects against.
         # EXCEPT books deliberately excluded (no money to reconcile) — their
-        # empty log is expected (PR-C audit).
-        skipped = [r for r in results if "skipped" in r and "excluded" not in r]
+        # empty log is expected (PR-C audit) — and foreign-schema ledgers, which
+        # are intentional clean-skips (not soak targets, no log to complete).
+        skipped = [
+            r
+            for r in results
+            if "skipped" in r and "excluded" not in r and not r.get("foreign_schema")
+        ]
         for r in skipped:
             if r not in drifted:
                 drifted.append(r)

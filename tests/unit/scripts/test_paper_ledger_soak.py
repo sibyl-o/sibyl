@@ -675,3 +675,148 @@ def test_soak_live_and_paper_same_domain_dont_collide(
     live_row = next(r for r in results if r["domain"] == "crypto" and r.get("account") == "live")
     assert paper_row["ok"] is True  # paper matched, not contaminated by live
     assert live_row["ok"] is False  # live drift surfaced independently
+
+
+# --------------------------------------------------------------------------- #
+# Foreign-schema ledger handling (the equities-value cohort's INTERNAL dollar
+# ledger data/equities_value_<H>d_ledger.json). Regression for the production
+# sibyl-paper-ledger-soak.service exit-1: that file is {cash, holdings,
+# nav_history, realized_cents} — NONE of the PnLTracker keys and NOT
+# realized_pnl_cents (the residual snapshot path carries that) — so it was
+# mis-loaded as a PnLTracker checkpoint, raising the misleading
+# "skipped (load: ... missing keys)" line and failing the --require-all gate.
+# --------------------------------------------------------------------------- #
+def _write_value_internal_ledger(data_dir: Path, horizon: str, realized_cents: int) -> Path:
+    """Write the REAL EquitiesValueRebalanceStrategy dollar-ledger schema (see
+    src/sibyl/trading/equities_value.py::_save_ledger) — deliberately NO
+    realized_pnl_cents / cash_cents / day_start_equity_cents."""
+    import json as _json
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    p = data_dir / f"equities_value_{horizon}_ledger.json"
+    p.write_text(
+        _json.dumps(
+            {
+                "cash": 24_800.0,
+                "holdings": {
+                    "AAPL": {"shares": 10.0, "entry_price": 190.0, "entry_date": "2026-05-01"}
+                },
+                "nav_history": [
+                    {"date": "2026-06-01", "nav": 25_100.0, "cash": 24_800.0, "n_holdings": 1}
+                ],
+                "realized_cents": realized_cents,
+                "max_holding_days": int(horizon.rstrip("d")),
+                "model_dir": "models/equities_v7",
+            }
+        )
+    )
+    return p
+
+
+def test_value_internal_ledger_skipped_as_foreign_schema(tmp_path: Path):
+    """The strategy's private dollar ledger is recognised as a foreign schema and
+    skipped CLEANLY (ok, foreign_schema) — never mis-loaded as a checkpoint."""
+    data = tmp_path / "data"
+    _write_value_internal_ledger(data, "60d", realized_cents=12_345)
+
+    results = soak.run_soak(
+        data,
+        tolerance_cents=5,
+        db=_FakeDB(),
+        include_copy_book=False,
+        include_live_books=False,
+    )
+    book = next(r for r in results if r["domain"] == "equities_value_60d")
+    assert book["ok"] is True
+    assert book.get("foreign_schema") is True
+    assert "foreign-schema" in book["skipped"]
+    # And NOT the old misleading "load: ... missing keys" pseudo-skip.
+    assert "missing keys" not in book["skipped"]
+
+
+def test_value_internal_ledger_does_not_drive_exit_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """End-to-end: a data dir whose only books are foreign-schema value ledgers
+    must EXIT 0 — both in the production default mode AND at the --require-all
+    cutover gate. This is the regression for the service exit-1."""
+    data = tmp_path / "data"
+    _write_value_internal_ledger(data, "30d", realized_cents=5_000)
+    _write_value_internal_ledger(data, "60d", realized_cents=-2_500)
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(data))
+    monkeypatch.setenv("SIBYL_COPY_STATE_PATH", str(tmp_path / "no_copy.json"))
+    monkeypatch.setenv("SIBYL_LIVE_BOOKS", str(tmp_path / "no_live.json") + ":crypto")
+
+    # Production ExecStart (`--tolerance 5`): clean exit, no hard failure.
+    assert soak.main(["--json", "--no-webhook"]) == 0
+    # Cutover gate: foreign-schema clean-skips are exempt → still exit 0.
+    assert soak.main(["--json", "--no-webhook", "--require-all"]) == 0
+
+
+def test_corrupt_checkpoint_still_fails_require_all(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Detection preserved: a genuinely-unloadable PnLTracker checkpoint (NOT a
+    recognised foreign schema) is still a 'skipped (load: ...)' that trips the
+    --require-all gate — only the value-ledger foreign schema is exempted."""
+    import json as _json
+
+    data = tmp_path / "data"
+    data.mkdir(parents=True)
+    # A paper checkpoint that is neither a valid PnLTracker checkpoint nor a
+    # value-ledger foreign schema (no realized_cents/holdings/nav_history).
+    (data / "paper_crypto_state.json").write_text(_json.dumps({"junk": 1}))
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(data))
+    monkeypatch.setenv("SIBYL_COPY_STATE_PATH", str(tmp_path / "no_copy.json"))
+    monkeypatch.setenv("SIBYL_LIVE_BOOKS", str(tmp_path / "no_live.json") + ":crypto")
+
+    results = soak.run_soak(
+        data, tolerance_cents=5, db=_FakeDB(), include_copy_book=False, include_live_books=False
+    )
+    crypto = next(r for r in results if r["domain"] == "crypto")
+    assert crypto.get("foreign_schema") is None  # NOT silently classified foreign
+    assert "skipped" in crypto and "missing keys" in crypto["skipped"]
+    # Default soak tolerates it (rc 0) but the cutover gate must still fail (rc 1).
+    assert soak.main(["--json", "--no-webhook"]) == 0
+    assert soak.main(["--json", "--no-webhook", "--require-all"]) == 1
+
+
+def test_corrupt_checkpoint_with_realized_cents_typo_not_foreign(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Adversarial: a corrupt checkpoint carrying the naming-adjacent
+    `realized_cents` typo — even one that also happens to satisfy the foreign
+    structural core ({holdings, nav_history, realized_cents}) — must NOT be
+    clean-skipped as foreign while it shares ANY PnLTracker key. It has to fall
+    through to the strict loader and still FAIL the --require-all gate, so the
+    exact corruption the soak exists to catch is never silently swallowed."""
+    import json as _json
+
+    data = tmp_path / "data"
+    data.mkdir(parents=True)
+    # initial_equity_cents (a real PnLTracker key) + the typo realized_cents +
+    # the full foreign core — but MISSING cash_cents/day_start_equity_cents/etc.
+    corrupt = {
+        "initial_equity_cents": 100_000,
+        "holdings": {},
+        "nav_history": [],
+        "realized_cents": 500,
+    }
+    # Predicate-level: the tracker-key overlap wins over the foreign core.
+    assert soak._is_foreign_ledger_schema(corrupt) is False
+    # And the strong-signature guard: realized_cents ALONE is never foreign.
+    assert soak._is_foreign_ledger_schema({"realized_cents": 500}) is False
+
+    (data / "paper_crypto_state.json").write_text(_json.dumps(corrupt))
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(data))
+    monkeypatch.setenv("SIBYL_COPY_STATE_PATH", str(tmp_path / "no_copy.json"))
+    monkeypatch.setenv("SIBYL_LIVE_BOOKS", str(tmp_path / "no_live.json") + ":crypto")
+
+    results = soak.run_soak(
+        data, tolerance_cents=5, db=_FakeDB(), include_copy_book=False, include_live_books=False
+    )
+    crypto = next(r for r in results if r["domain"] == "crypto")
+    assert crypto.get("foreign_schema") is None  # corruption NOT hidden as foreign
+    assert "skipped" in crypto and "missing keys" in crypto["skipped"]
+    assert soak.main(["--json", "--no-webhook"]) == 0
+    assert soak.main(["--json", "--no-webhook", "--require-all"]) == 1
