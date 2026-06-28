@@ -312,3 +312,134 @@ class TestEndToEnd:
         assert rc == 0
         out = capsys.readouterr().out
         assert "nothing to do" in out
+
+
+# ===========================================================================
+# Self-wire of the AnomalyToTicketSubscriber (ADR-021 P0a)
+# ===========================================================================
+
+
+class TestSelfWire:
+    """The watcher runs as a standalone oneshot that never goes through the
+    LiveTrader factory. Without a self-wire, ``publish_decay`` dead-ends at
+    ``get_subscriber() is None`` and the ADR-002 alpha-decay revisit signal
+    emits ZERO tickets, silently. ``main()`` must attach a subscriber itself.
+    """
+
+    def test_ensure_attaches_when_missing(self, monkeypatch):
+        import sibyl.learning.anomaly_to_ticket as att
+        import sibyl.research.queue as rq
+
+        att.set_subscriber(None)
+        monkeypatch.setattr(rq, "ResearchQueue", lambda *a, **k: object())
+        sentinel = object()
+        monkeypatch.setattr(att, "AnomalyToTicketSubscriber", lambda *a, **k: sentinel)
+        try:
+            mod._ensure_anomaly_subscriber()
+            assert att.get_subscriber() is sentinel
+        finally:
+            att.set_subscriber(None)
+
+    def test_ensure_keeps_existing(self):
+        """An already-attached subscriber (shared process) is not clobbered."""
+        import sibyl.learning.anomaly_to_ticket as att
+
+        existing = object()
+        att.set_subscriber(existing)
+        try:
+            mod._ensure_anomaly_subscriber()
+            assert att.get_subscriber() is existing
+        finally:
+            att.set_subscriber(None)
+
+    def test_main_self_wires_and_produces_ticket(self, tmp_path: Path, monkeypatch):
+        """End-to-end through the REAL router/subscriber with NO subscriber
+        pre-installed (production reality). ``main()`` must self-wire a real
+        ``AnomalyToTicketSubscriber`` and a synthetic alpha_decay anomaly must
+        enqueue a ResearchQueue ticket. A fake queue + no-PG dedup store keep
+        the path off a live database while exercising route → gate → enqueue.
+        """
+        import sibyl.learning.anomaly_to_ticket as att
+        import sibyl.research.queue as rq
+
+        att.reset_subscriber()
+
+        enqueued: list[tuple[str, dict]] = []
+
+        class _FakeQueue:
+            def enqueue(self, kind, payload, caused_by_lesson_id=None):
+                enqueued.append((kind, dict(payload)))
+                return 4242
+
+        class _NoPgDedup:
+            def is_recently_seen(self, *a, **k):
+                return None
+
+            def count_in_window(self, *a, **k):
+                return None
+
+            def record(self, *a, **k):
+                return None
+
+        # Build a REAL subscriber wired to a fake queue + no-PG dedup so the
+        # whole router → gate → enqueue path runs without a live database.
+        # Constructed BEFORE monkeypatching the class name so the real
+        # __init__ is used; the watcher's self-wire then hands back this same
+        # instrumented instance.
+        real_sub = att.AnomalyToTicketSubscriber(
+            queue=_FakeQueue(),
+            dedup_store=_NoPgDedup(),
+            state_path=str(tmp_path / "anomaly_state.json"),
+        )
+        monkeypatch.setattr(rq, "ResearchQueue", lambda *a, **k: _FakeQueue())
+        monkeypatch.setattr(att, "AnomalyToTicketSubscriber", lambda *a, **k: real_sub)
+
+        now = datetime.now(UTC)
+        rows = [
+            _row(
+                settled_at=now - timedelta(days=40 + i % 20),
+                predicted_prob=0.1 + (i % 10) * 0.08,
+                outcome=(i % 10) > 4,
+            )
+            for i in range(60)
+        ] + [
+            _row(
+                settled_at=now - timedelta(days=1 + i % 20),
+                predicted_prob=0.1 + (i % 10) * 0.08,
+                outcome=(i % 10) < 5,
+            )
+            for i in range(40)
+        ]
+        outcomes_path = tmp_path / "validator_outcomes.jsonl"
+        with outcomes_path.open("w") as fh:
+            for row in rows:
+                fh.write(json.dumps(row, default=str) + "\n")
+
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "alpha_decay_watcher",
+                "--outcomes-path",
+                str(outcomes_path),
+                "--domain",
+                "crypto",
+                "--min-observations",
+                "30",
+            ],
+        )
+        try:
+            rc = mod.main()
+            assert rc == 0
+            # (a) main() self-wired a subscriber even though none was pre-set.
+            assert att.get_subscriber() is real_sub
+            # (b) the synthetic alpha_decay anomaly produced a ResearchQueue ticket.
+            assert len(enqueued) == 1
+            kind, payload = enqueued[0]
+            assert kind == "HYPOTHESIS"
+            assert payload["origin"] == "alpha_decay"
+            assert payload["domain"] == "crypto"
+            assert payload["model"] == "crypto_validator"
+            assert payload["ic_delta"] < 0
+        finally:
+            att.reset_subscriber()
