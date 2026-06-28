@@ -11,6 +11,7 @@
 #   SIBYL_DEPLOY_REQUIRE_CI=1  — fail if HEAD's CI/Test aren't green
 #                                (default: advisory warn only)
 #   SIBYL_DEPLOY_SKIP_MIGRATE=1 — skip the alembic upgrade step
+#   SIBYL_DEPLOY_SKIP_OCAML=1   — skip the OCaml `dune build` step
 #
 # Concurrency: holds a non-blocking flock on /tmp/sibyl-deploy-local.lock
 # so two parallel sessions can't race through "smoke → migrate → restart".
@@ -77,6 +78,33 @@ uv run pytest tests/unit/markets/ tests/unit/config/ -q -p no:randomly || fail "
 # live break of exactly this on gmk, 2026-06-11.
 log "Syncing Python environment (prod + dev)..."
 uv sync --extra prod --extra dev
+
+# Step 2.3: Rebuild the OCaml engine — BEFORE migrations/restarts, on purpose.
+# OCaml source ships in the same git pulls as Python, but deploy-local.sh only
+# ever synced Python deps (`uv sync`) + migrations — the OCaml binary was NEVER
+# rebuilt here. So a pull that advanced OCaml left the installed binary stale:
+# `sibyl-dx-kernel.service` crash-looped `unknown subcommand serve` because it
+# was running a 2026-05-27 build that predated the `serve` subcommand. Rebuild
+# in-place so the dx-kernel / IPC consumers run code that matches the checkout.
+# Ordering: build FIRST so a `dune build` failure (fail() → exit) leaves the
+# system COMPLETELY untouched — no migration applied, no service restarted —
+# rather than a still-running service executing old code against a freshly
+# migrated schema. The later restart still picks up this fresh binary.
+# Gating: a present OCaml project with NO opam on PATH FAILS loudly — such a host
+# would otherwise silently ship a stale binary (the exact bug). Only a genuinely
+# absent project log-and-skips. SIBYL_DEPLOY_SKIP_OCAML=1 is the deliberate
+# escape hatch (mirrors SKIP_MIGRATE). `opam exec --` runs dune inside opam's
+# switch without the `eval "$(opam env)"` pitfall (a failed opam env evaluates to
+# `eval ""` → rc 0, silently leaving dune un-environmented).
+if [ "${SIBYL_DEPLOY_SKIP_OCAML:-}" = "1" ]; then
+    log "Skipping OCaml rebuild (SIBYL_DEPLOY_SKIP_OCAML=1)."
+elif [ -f ocaml/dune-project ]; then
+    command -v opam >/dev/null 2>&1 || fail "OCaml project present but opam not found on PATH; set SIBYL_DEPLOY_SKIP_OCAML=1 to skip intentionally"
+    log "Rebuilding OCaml engine (dune build)..."
+    (cd ocaml && opam exec -- dune build) || fail "OCaml dune build failed — fix it before restarting (dx-kernel would run a stale binary)"
+else
+    log "OCaml project absent — skipping OCaml rebuild."
+fi
 
 # Step 2.5: Apply DB migrations (GAP-1 / DEP-5 — new code must not meet old
 # schema). `heads` (plural) for the branched migration tree, matching CI.
