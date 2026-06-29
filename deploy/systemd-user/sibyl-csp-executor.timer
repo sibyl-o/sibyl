@@ -1,0 +1,15 @@
+[Unit]
+Description=Sibyl Festina CSP executor — weekly, shortly after sibyl-festina-execute
+
+[Timer]
+# Festina executes its weekly paper allocation on Tuesdays; fire the CSP
+# overlay after it (and the options-data refresh) have settled. Persistent
+# catches a missed run after host downtime. The executor is idempotent
+# (client_order_id = run_id+ticker+expiry+strike) so a catch-up re-fire on the
+# same Festina run never double-sells.
+OnCalendar=Tue *-*-* 12:00:00 America/New_York
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

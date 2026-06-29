@@ -1,0 +1,28 @@
+[Unit]
+Description=Sibyl Festina CSP executor (weekly oneshot — sells cash-secured puts on HOLD/WATCH names)
+After=network-online.target sibyl-festina-execute.service
+Wants=network-online.target
+# Replaces the OCaml sibyl-dx-paper CSP loop (ADR-022). Reads conviction
+# directly from Postgres (festina_runs / festina_shadow_positions) — the
+# authoritative Festina allocation — instead of the race-clobbered
+# festina_conviction.json IPC. A oneshot: a CSP is a WEEKLY decision, so there
+# is no persistent 60s-poll process to hang or SIGKILL on shutdown (the OCaml
+# engine's crash/shutdown/heartbeat failure modes are gone by construction).
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+# SAFETY: ships in --dry-run (logs intended orders + greeks, places NOTHING).
+# Cutover (ADR-022): after a 1-2 cycle dry-run smoke test confirms sane orders,
+# strikes, premiums and greeks, flip this to --live and disable sibyl-dx-paper.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/run_csp_executor.py --dry-run
+TimeoutStartSec=300
+MemoryMax=1G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-csp-executor
+
+[Install]
+WantedBy=default.target
