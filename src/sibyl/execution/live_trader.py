@@ -3542,6 +3542,24 @@ class LiveTrader:
         """
         try:
             domain = getattr(signal, "domain", "") or ""
+            if not domain:
+                # The strategy leaves signal.domain empty on EXIT (TRIM/EXIT)
+                # signals and whenever the registry/prediction didn't resolve it
+                # at construction (directional.py). Resolve it from the book's
+                # process domain / the contract — mirroring the settlement path
+                # (_settle_expired runs the same fallback) — and stamp it back so
+                # record_prediction + the registry + the SettlementEvent all carry
+                # the right domain. Without this a single-domain sports book (mlb)
+                # records ZERO rows despite being in _LEDGER_DOMAINS, because the
+                # gate below drops every empty-domain signal.
+                resolved = (
+                    self._process_ledger_domain()
+                    or self._resolve_ledger_domain(signal.contract_id)
+                    or ""
+                )
+                if resolved:
+                    domain = resolved
+                    signal.domain = resolved
             if domain not in _LEDGER_DOMAINS:
                 return
             # model_id source, in priority order: the tournament id (which ALSO
