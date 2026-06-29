@@ -19,6 +19,13 @@ modes we have hit in production and found ONLY by hand-running SQL:
 * **Incomplete partitions** (crypto void/expire): a scalar-bracket event with
   some-but-not-all legs settled is a partial partition that the RPS completeness
   gate drops PERPETUALLY — a non-random exclusion that never scores.
+* **Stale-open predictions** (the other side of the unmatched-settlement gap): a
+  prediction RECORDED in ``alpha_event_ledger`` (``settled_at IS NULL``) whose
+  event has almost certainly resolved by now — its ``predicted_at`` is older than
+  the domain's conservative resolution window — but whose settlement never
+  arrived/back-filled. The row ages OPEN forever, so that prediction is NEVER
+  scored. PG-derivable directly here (``predicted_at`` + a per-domain window;
+  NOT ``time_to_resolution_hours``, which is NULL until settlement).
 * **Maturity**: a folding/low-``n`` series is not yet trustworthy (honest "not
   enough data yet", not a defect).
 * **Staleness**: a series that stopped advancing (settlement stream starved).
@@ -42,7 +49,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
 logger = logging.getLogger(__name__)
@@ -89,6 +96,36 @@ DOMAIN_STALENESS_WARN_HOURS: dict[str, int] = {
 # sync with ``ScoreboardConfig.scalar_bracket_domains`` (crypto today; weather
 # follows once its ladder geometry is stamped).
 SCALAR_BRACKET_DOMAINS: frozenset[str] = frozenset({"crypto", "weather"})
+
+# Per-domain STALE-OPEN window (HOURS). An OPEN ledger row (``settled_at IS
+# NULL``) whose ``predicted_at`` is older than its domain's window is "aged-open":
+# the event has almost certainly resolved, but no settlement ever arrived, so the
+# prediction will never be scored. Each window is a CONSERVATIVE upper bound on
+# the domain's expected resolution latency PLUS a generous grace, so a NORMAL
+# in-flight open row NEVER trips. The default covers domains not enumerated.
+DEFAULT_STALE_OPEN_THRESHOLD_HOURS = 24 * 30  # 30 days
+STALE_OPEN_THRESHOLD_HOURS: dict[str, int] = {
+    "mlb": 48,  # a game resolves same-day; 2d grace
+    "nfl": 48,  # weekly games resolve within hours of kickoff; 2d grace
+    "nhl": 48,
+    "weather": 48,  # daily/intraday settlement; 2d grace
+    "crypto": 24 * 21,  # covers the ">7d" horizon bucket + a wide grace (21d)
+    "economics": 24 * 60,  # monthly-ish FRED/Fed releases; 60d grace
+}
+
+# Stale-open WARN→FAIL escalation. A handful of aged-open rows is plausibly
+# benign (a void/no-settle that legitimately never resolves), so >0 is WARN. A
+# large ABSOLUTE count, OR a meaningful RATE relative to the domain's settled
+# count, is unambiguously a settlement-stream drop, so it escalates to FAIL.
+STALE_OPEN_FAIL_COUNT = 10
+STALE_OPEN_FAIL_FRACTION = 0.05  # 5% of the domain's settled predictions
+# The RATE rule only AUGMENTS the absolute-count rule once a series has enough
+# settled history for a proportion to be meaningful. Without this floor, 5% of a
+# tiny denominator (e.g. 0.05 × 15 = 0.75) would let a SINGLE benign void FAIL a
+# brand-new low-volume model — contradicting the honest-not-alarmist contract
+# (a single stale row must stay WARN). Below the floor, only the absolute count
+# (> STALE_OPEN_FAIL_COUNT) can escalate to FAIL.
+MIN_SETTLED_FOR_RATE = 20
 
 # Status severity ordering — the overall status is the WORST per-series status.
 _STATUS_ORDER = {"pass": 0, "info": 1, "warn": 2, "fail": 3}
@@ -151,6 +188,10 @@ class SeriesHealth:
     distinct_events: int
     reemission_ratio: float | None
     n_incomplete_events: int
+    # Stale-open: open ledger rows aged past the domain's resolution window
+    # (never-settled → never-scored) + the oldest such row's age in hours.
+    aged_open: int
+    oldest_open_age_hours: float | None
     checks: list[InvariantCheck]
     status: str
 
@@ -174,6 +215,8 @@ class SeriesHealth:
             "distinct_events": self.distinct_events,
             "reemission_ratio": self.reemission_ratio,
             "n_incomplete_events": self.n_incomplete_events,
+            "aged_open": self.aged_open,
+            "oldest_open_age_hours": self.oldest_open_age_hours,
             "checks": [c.to_dict() for c in self.checks],
             "status": self.status,
         }
@@ -276,6 +319,31 @@ _INCOMPLETE_EVENTS_SELECT = (
     ") t GROUP BY domain"
 )
 
+# Per-(model_id, model_version, domain) STALE-OPEN counts for ONE domain
+# (production rows only). ``aged_open`` is open rows whose ``predicted_at`` is
+# older than the per-domain cutoff (passed as ``%s`` so the threshold stays in
+# Python, NOT baked into SQL); ``oldest_open`` is the oldest open ``predicted_at``
+# for the age message. Run ONCE PER DOMAIN with that domain's cutoff. Uses
+# ``predicted_at`` (set at record time) NOT ``time_to_resolution_hours`` (NULL
+# until settlement). Same group key as ``_LEDGER_HEALTH_SELECT`` so it joins the
+# series row. (Param order: cutoff timestamp, then domain.)
+#
+# ``settled_at IS NULL`` is in the WHERE clause (not a per-aggregate FILTER) so
+# PG restricts to the SMALL open subset BEFORE grouping — eligible for the
+# ``(contract_id) WHERE settled_at IS NULL`` partial index — instead of scanning
+# every historical settled row for the domain on each health read. Models with
+# zero open rows simply don't return a group; the Python join defaults them to
+# ``aged_open=0`` → PASS, so the optimization is behaviour-neutral.
+_STALE_OPEN_SELECT = (
+    "SELECT model_id, model_version, domain, "
+    "COUNT(*) AS open_rows, "
+    "COUNT(*) FILTER (WHERE predicted_at < %s) AS aged_open, "
+    "MIN(predicted_at) AS oldest_open "
+    "FROM alpha_event_ledger "
+    "WHERE COALESCE(is_backtest, FALSE) = FALSE AND domain = %s AND settled_at IS NULL "
+    "GROUP BY model_id, model_version, domain"
+)
+
 
 # ── Pure invariant evaluation (DB-free, unit-testable) ──────────────────────
 
@@ -331,11 +399,16 @@ def evaluate_series_invariants(
     expected_distinct: int | None,
     cardinality_unit: str,
     n_incomplete_events: int,
+    aged_open: int = 0,
+    oldest_open_age_hours: float | None = None,
 ) -> tuple[list[InvariantCheck], float | None]:
     """Run the ADR-021 measurement invariants over one series + its per-model
     ledger counters. ``expected_distinct`` is the ledger's distinct settled-unit
     count to cross-check the series ``n`` against (distinct contracts for
     binary/IC, distinct events for RPS); ``cardinality_unit`` is its label.
+    ``aged_open`` is the count of open ledger rows whose ``predicted_at`` is older
+    than the domain's resolution window (never-settled predictions);
+    ``oldest_open_age_hours`` is the age of the oldest such row, for the message.
     Returns ``(checks, reemission_ratio)``. Pure, never raises.
     """
     checks: list[InvariantCheck] = []
@@ -494,6 +567,59 @@ def evaluate_series_invariants(
             )
         )
 
+    # (f) Stale-open — open predictions whose event has resolved but whose
+    # settlement never arrived: they age OPEN forever and are NEVER scored (the
+    # other side of the unmatched-settlement gap). aged_open==0 → PASS; >0 → WARN
+    # (some never settled — possible benign voids or a settlement-stream drop); a
+    # large count/rate → FAIL (unambiguous stream drop). Honest, not alarmist: a
+    # single stale row stays WARN (could be a benign void), never FAIL.
+    window_h = STALE_OPEN_THRESHOLD_HOURS.get(domain, DEFAULT_STALE_OPEN_THRESHOLD_HOURS)
+    window_d = window_h / 24
+    if aged_open <= 0:
+        checks.append(
+            InvariantCheck(
+                "stale_open",
+                "pass",
+                f"no open prediction has aged past the {window_d:.0f}d {domain} "
+                "resolution window — settlements arriving on time.",
+            )
+        )
+    else:
+        oldest_txt = (
+            f"oldest {oldest_open_age_hours / 24:.1f}d"
+            if oldest_open_age_hours is not None
+            else "oldest age unknown"
+        )
+        over_count = aged_open > STALE_OPEN_FAIL_COUNT
+        # RATE rule only applies once the series has a meaningful denominator —
+        # below MIN_SETTLED_FOR_RATE, a single benign void can't trip a FAIL.
+        over_rate = (
+            settled_rows >= MIN_SETTLED_FOR_RATE
+            and aged_open > STALE_OPEN_FAIL_FRACTION * settled_rows
+        )
+        if over_count or over_rate:
+            checks.append(
+                InvariantCheck(
+                    "stale_open",
+                    "fail",
+                    f"{aged_open} open prediction(s) aged past the {window_d:.0f}d {domain} "
+                    f"resolution window ({oldest_txt}) and never settled — a settlement-stream "
+                    f"drop; these predictions are permanently un-scored "
+                    f"(> {STALE_OPEN_FAIL_COUNT} rows or "
+                    f"> {STALE_OPEN_FAIL_FRACTION:.0%} of {settled_rows} settled).",
+                )
+            )
+        else:
+            checks.append(
+                InvariantCheck(
+                    "stale_open",
+                    "warn",
+                    f"{aged_open} open prediction(s) aged past the {window_d:.0f}d {domain} "
+                    f"resolution window ({oldest_txt}) and never settled — possible benign "
+                    "voids or a settlement-stream drop; these predictions are un-scored.",
+                )
+            )
+
     # Incomplete-partition note for scalar-bracket domains (void/expire
     # exclusion). INFO — a non-random exclusion to watch, surfaced not hidden.
     if domain in SCALAR_BRACKET_DOMAINS and n_incomplete_events > 0:
@@ -572,6 +698,28 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
         logger.warning("measurement_health: incomplete-events read failed: %s", exc)
         errors.append(f"incomplete-events read failed: {exc}")
 
+    # 4. Per-(model, version, domain) STALE-OPEN: open ledger rows whose event has
+    #    almost certainly resolved (predicted_at older than the domain's window)
+    #    but whose settlement never arrived — they age OPEN forever and are never
+    #    scored. ONE grouped query per domain (the cutoff is per-domain), keyed to
+    #    join the series row. Domains derive from the ledger-health rollup.
+    stale_by_key: dict[tuple[str, int, str], dict[str, Any]] = {}
+    for dom in {d for (_mid, _mver, d) in ledger_by_key}:
+        window_h = STALE_OPEN_THRESHOLD_HOURS.get(dom, DEFAULT_STALE_OPEN_THRESHOLD_HOURS)
+        cutoff = now - timedelta(hours=window_h)
+        try:
+            for row in db.fetch_all_dicts(_STALE_OPEN_SELECT, (cutoff, dom)):
+                mid, mver, rdom = (
+                    row.get("model_id"),
+                    row.get("model_version"),
+                    row.get("domain"),
+                )
+                if mid is not None and mver is not None and rdom is not None:
+                    stale_by_key[(str(mid), int(mver), str(rdom))] = row
+        except Exception as exc:  # noqa: BLE001 — degrade, never raise
+            logger.warning("measurement_health: stale-open read failed (%s): %s", dom, exc)
+            errors.append(f"stale-open read failed ({dom}): {exc}")
+
     series: list[SeriesHealth] = []
     statuses: list[str] = []
     scored_keys: set[tuple[str, int, str]] = set()
@@ -590,6 +738,9 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
             distinct_contracts = int(ledger.get("distinct_contracts") or 0)
             distinct_events = int(ledger.get("distinct_events") or 0)
             n_incomplete = incomplete_by_domain.get(dom, 0)
+            stale = stale_by_key.get(key, {})
+            aged_open = int(stale.get("aged_open") or 0)
+            oldest_open_age_hours = _staleness_hours(stale.get("oldest_open"), now)
 
             metric_value, ci_low, ci_high = _metric_for_kind(row)
             n = _n_for_kind(row)
@@ -613,6 +764,8 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
                 expected_distinct=expected_distinct,
                 cardinality_unit=cardinality_unit,
                 n_incomplete_events=n_incomplete,
+                aged_open=aged_open,
+                oldest_open_age_hours=oldest_open_age_hours,
             )
             status = _worst([c.status for c in checks])
             statuses.append(status)
@@ -641,6 +794,8 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
                     distinct_events=distinct_events,
                     reemission_ratio=reemission_ratio,
                     n_incomplete_events=n_incomplete,
+                    aged_open=aged_open,
+                    oldest_open_age_hours=oldest_open_age_hours,
                     checks=checks,
                     status=status,
                 )

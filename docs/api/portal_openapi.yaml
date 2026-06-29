@@ -4023,9 +4023,10 @@ paths:
         Makes the SILENT failure modes of the scoreboard plumbing
         (alpha_event_ledger → model_performance_series) visible: per
         (model_id, model_version, domain) latest metric + n + CI + staleness,
-        plus per-domain ledger counters (re-emission ratio, identity gaps,
-        incomplete partitions) and PASS/INFO/WARN/FAIL invariant verdicts
-        (re-emission, identity, accounting, freshness, maturity). The
+        plus per-domain ledger counters (re-emission ratio, incomplete
+        partitions, aged-open never-settled predictions) and PASS/INFO/WARN/FAIL
+        invariant verdicts (re-emission, cardinality, accounting, freshness,
+        maturity, stale_open). The
         panel-designated trust gate for the Phase-2 mandatory flip. Read-only;
         never mutates the ledger/series or a trade/risk path. Fail-soft.
       responses:

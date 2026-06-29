@@ -32,6 +32,39 @@ class _FakeDb:
             return list(self._series)
         if "n_incomplete_events" in query:
             return []
+        if "aged_open" in query:  # per-domain stale-open (params = (cutoff, domain))
+            assert params is not None
+            cutoff, domain = params
+            stale_by_key: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = {}
+            for r in self._ledger:
+                if r["domain"] != domain:
+                    continue
+                stale_by_key.setdefault(
+                    (r["model_id"], r["model_version"], r["domain"]), []
+                ).append(r)
+            stale_out: list[dict[str, Any]] = []
+            for (mid, mver, dom), rows in stale_by_key.items():
+                opened = [x for x in rows if x.get("settled_at") is None]
+                aged = [
+                    x
+                    for x in opened
+                    if x.get("predicted_at") is not None and x["predicted_at"] < cutoff
+                ]
+                oldest = min(
+                    (x["predicted_at"] for x in opened if x.get("predicted_at") is not None),
+                    default=None,
+                )
+                stale_out.append(
+                    {
+                        "model_id": mid,
+                        "model_version": mver,
+                        "domain": dom,
+                        "open_rows": len(opened),
+                        "aged_open": len(aged),
+                        "oldest_open": oldest,
+                    }
+                )
+            return stale_out
         if "FROM alpha_event_ledger" in query:
             by_key: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = {}
             for r in self._ledger:

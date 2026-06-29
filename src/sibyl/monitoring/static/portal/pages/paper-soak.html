@@ -228,8 +228,8 @@
           explainer.innerHTML = `<strong>Degraded read.</strong> ${App.escapeHtml(String(errs))}`;
         } else {
           explainer.innerHTML = "Per-(model, version, domain) scoreboard quality series + ledger invariants. " +
-            "<strong>FAIL</strong> = un-attributable settlement or broken open/settled accounting; " +
-            "<strong>WARN</strong> = ledger re-emission bloat or a stale series; " +
+            "<strong>FAIL</strong> = broken open/settled accounting, a dedup regression, or a large stale-open settlement-stream drop; " +
+            "<strong>WARN</strong> = ledger re-emission bloat, a stale series, or open predictions that never settled (aged-open); " +
             "<strong>INFO</strong> = data still maturing (not enough settled predictions yet) or incomplete partitions.";
         }
       }
@@ -242,6 +242,7 @@
         reemit: s.reemission_ratio == null ? "—" : `${Number(s.reemission_ratio).toFixed(1)}x`,
         _distinct: (s.metric_kind === "rps" ? s.distinct_events : s.distinct_contracts) ?? 0,
         _incomplete: s.n_incomplete_events,
+        _aged_open: s.aged_open == null ? 0 : s.aged_open,
         stale: s.staleness_hours == null ? "—" : `${(s.staleness_hours / 24).toFixed(1)}d`,
         _status: s.status,
         _checks: s.checks || [],
@@ -265,6 +266,8 @@
             render: r => App.escapeHtml(String(r._distinct)) },
           { key: "incomplete", label: "Incomplete",
             render: r => mhCountCell(r._incomplete, false) },
+          { key: "aged_open", label: "Aged-open",
+            render: r => mhCountCell(r._aged_open, true) },
           { key: "stale",  label: "Stale",
             render: r => App.escapeHtml(String(r.stale)) },
           { key: "status", label: "Status",
