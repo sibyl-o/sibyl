@@ -21,6 +21,25 @@
   </div>
 </div>
 
+<!-- ADR-021 #7: measurement-health invariants. The dashboard IS the trust
+     signal for the Phase-2 mandatory flip — surface the SILENT scoreboard
+     failure modes (re-emission bloat, identity gaps, incomplete partitions,
+     staleness, immaturity) so the operator can trust the quality series.
+     Observe-only; never mutates the ledger/series. -->
+<div class="grid cols-12" style="margin-top: 12px">
+  <div class="span-12">
+    <div class="widget" data-widget-id="measurement-health-board">
+      <div class="widget-header">
+        <span class="title">Measurement Health · <span id="measurement-health-status" class="badge muted">…</span></span>
+        <span class="muted">ADR-021 scoreboard invariants · alpha_event_ledger → model_performance_series · observe-only · 60s refresh</span>
+      </div>
+      <div id="measurement-health-explainer" class="muted" style="font-size: 11px; margin: 0 12px 4px; padding: 8px 12px; border-left: 2px solid #444"></div>
+      <div class="widget-body" id="measurement-health-mount"></div>
+      <div id="measurement-health-unscored" class="muted" style="font-size: 11px; margin: 4px 12px 8px"></div>
+    </div>
+  </div>
+</div>
+
 <script>
 (function () {
   const App = window.SibylPortal;
@@ -145,6 +164,132 @@
     }
   }
 
+  // ── ADR-021 #7 measurement-health invariants ──────────────────────────
+  // Map an invariant/overall status to a badge colour class. Returns a fixed
+  // constant from a closed set (never user data).
+  function mhStatusClass(s) {
+    if (s === "fail") return "bad";
+    if (s === "warn") return "warn";
+    if (s === "pass") return "good";
+    return "info"; // info / unknown
+  }
+
+  // One invariant chip: a coloured badge whose hover title is the human
+  // message. Both label + title are escaped (defense-in-depth; this string is
+  // returned to a DenseTable render callback, not assigned to innerHTML here).
+  function mhChip(label, status, title) {
+    const cls = mhStatusClass(status);
+    return `<span class="badge ${cls}" style="margin:1px" title="${App.escapeHtml(String(title || ""))}">${App.escapeHtml(String(label))}</span>`;
+  }
+
+  function mhNum(v, digits) {
+    if (v == null || isNaN(v)) return "—";
+    return Number(v).toFixed(digits == null ? 4 : digits);
+  }
+
+  function mhMetricCell(r) {
+    const kind = r.metric_kind || "—";
+    const val = mhNum(r.metric_value);
+    return `<span title="${App.escapeHtml(String(kind))}">${App.escapeHtml(String(kind))}: ${App.escapeHtml(val)}</span>`;
+  }
+
+  function mhCiCell(r) {
+    if (r.ci_low == null || r.ci_high == null) return `<span class="muted">—</span>`;
+    return `[${App.escapeHtml(mhNum(r.ci_low))}, ${App.escapeHtml(mhNum(r.ci_high))}]`;
+  }
+
+  // A counter cell that goes red when it represents a defect (identity gap > 0).
+  function mhCountCell(n, badWhenPositive) {
+    const num = n == null ? 0 : n;
+    if (badWhenPositive && num > 0) {
+      return `<span class="badge bad">${App.escapeHtml(String(num))}</span>`;
+    }
+    return App.escapeHtml(String(num));
+  }
+
+  async function loadMeasurementHealth() {
+    const root = document.getElementById("measurement-health-mount");
+    if (!root) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/measurement-health");
+      // Header status chip.
+      const statusEl = document.getElementById("measurement-health-status");
+      if (statusEl) {
+        const st = data.status || "info";
+        statusEl.textContent = st.toUpperCase();
+        statusEl.className = "badge " + mhStatusClass(st);
+      }
+      // Explainer — honest about degraded reads.
+      const explainer = document.getElementById("measurement-health-explainer");
+      if (explainer) {
+        if (data.degraded) {
+          const errs = (data.errors || []).join("; ") || "database unavailable";
+          explainer.innerHTML = `<strong>Degraded read.</strong> ${App.escapeHtml(String(errs))}`;
+        } else {
+          explainer.innerHTML = "Per-(model, version, domain) scoreboard quality series + ledger invariants. " +
+            "<strong>FAIL</strong> = un-attributable settlement or broken open/settled accounting; " +
+            "<strong>WARN</strong> = ledger re-emission bloat or a stale series; " +
+            "<strong>INFO</strong> = data still maturing (not enough settled predictions yet) or incomplete partitions.";
+        }
+      }
+      const rows = (data.series || []).map(s => ({
+        model: `${s.model_id} v${s.model_version}`,
+        domain: s.domain,
+        _metric: s,
+        n: s.n == null ? 0 : s.n,
+        _ci: s,
+        reemit: s.reemission_ratio == null ? "—" : `${Number(s.reemission_ratio).toFixed(1)}x`,
+        _identity: s.identity_gap,
+        _incomplete: s.n_incomplete_events,
+        stale: s.staleness_hours == null ? "—" : `${(s.staleness_hours / 24).toFixed(1)}d`,
+        _status: s.status,
+        _checks: s.checks || [],
+      }));
+      W.DenseTable.render(root, {
+        pageSize: 20,
+        search: false,
+        columns: [
+          { key: "model",  label: "Model",
+            render: r => App.escapeHtml(String(r.model)) },
+          { key: "domain", label: "Domain",
+            render: r => App.escapeHtml(String(r.domain)) },
+          { key: "metric", label: "Metric",
+            render: r => mhMetricCell(r._metric) },
+          { key: "ci",     label: "CI",
+            render: r => mhCiCell(r._ci) },
+          { key: "n",      label: "n", num: true },
+          { key: "reemit", label: "Re-emit",
+            render: r => App.escapeHtml(String(r.reemit)) },
+          { key: "identity", label: "Identity gap",
+            render: r => mhCountCell(r._identity, true) },
+          { key: "incomplete", label: "Incomplete",
+            render: r => mhCountCell(r._incomplete, false) },
+          { key: "stale",  label: "Stale",
+            render: r => App.escapeHtml(String(r.stale)) },
+          { key: "status", label: "Status",
+            render: r => mhChip(String(r._status).toUpperCase(), r._status, "worst invariant status") },
+          { key: "checks", label: "Invariants",
+            render: r => (r._checks || []).map(c => mhChip(c.name, c.status, c.message)).join(" ") },
+        ],
+        rows,
+      });
+      // Unscored ledger domains — settlements arriving that nothing scores.
+      const unscoredEl = document.getElementById("measurement-health-unscored");
+      if (unscoredEl) {
+        const u = data.unscored_ledger_domains || [];
+        if (u.length === 0) {
+          unscoredEl.textContent = "";
+        } else {
+          const parts = u.map(d => `<code>${App.escapeHtml(String(d.domain))}</code> (${App.escapeHtml(String(d.settled_rows))} settled / ${App.escapeHtml(String(d.distinct_contracts))} contracts)`);
+          unscoredEl.innerHTML = "<strong>Ledger domains with no quality series:</strong> " + parts.join(", ") +
+            " — settled but unscored (scored by another path, e.g. equities/festina, or the settlement→scoreboard wiring is starved).";
+        }
+      }
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">measurement-health load failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+    }
+  }
+
   function startPolling() {
     if (state.pollTimer) clearInterval(state.pollTimer);
     state.pollTimer = setInterval(() => {
@@ -154,12 +299,14 @@
         return;
       }
       loadSoak();
+      loadMeasurementHealth();
     }, 60000);
   }
 
   App.pages = App.pages || {};
   App.pages["paper-soak"] = function () {
     loadSoak();
+    loadMeasurementHealth();
     startPolling();
   };
 })();
