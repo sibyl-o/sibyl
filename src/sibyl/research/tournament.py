@@ -70,6 +70,20 @@ def _posterior_gate_enabled() -> bool:
 DEFAULT_STATE_PATH = Path("data/research/tournament_state.json")
 MAX_ACTIVE_CHALLENGERS = 10
 
+# Upper bound on the DSR / posterior-Šidák multiple-testing count
+# (``Tournament._effective_n_trials``). The #35 all-time ``cumulative_trials``
+# count grew without bound and eventually made any challenger un-promotable (a
+# ratchet); #58 corrects only for the CONCURRENT active roster instead, clamped
+# to ``[1, DSR_TRIALS_CAP]``. 500 sits well above the genuinely-independent
+# strategy count a single market regime sustains (DSR literature uses ~100-200),
+# so it almost never binds at today's scale yet keeps the hurdle finite if the
+# active cap is ever raised. Operator-reviewable (#58 / pre-#50). A richer,
+# history-aware scheme is deferred to the binding flip (#50) when settlement
+# volume can calibrate it — the per-challenger lifetime-family alternative was
+# rejected for the advisory phase (full-panel review: new-entrant loophole +
+# departed-challenger over-count + registration-proxy ambiguity).
+DSR_TRIALS_CAP = 500
+
 
 def default_state_path(domain: str) -> Path:
     """Per-domain default state file. Equities keeps its legacy path."""
@@ -259,8 +273,11 @@ class TournamentState:
     rounds: list[dict[str, Any]] = field(default_factory=list)
     last_updated: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     schema_version: int = 1
-    # Monotonic count of distinct challengers ever registered.
-    # Multiple-testing count for DSR/Šidák; never decremented on prune.
+    # Monotonic count of distinct challengers ever registered; never decremented
+    # on prune. RETAINED for reporting/history. As of #58 it NO LONGER drives the
+    # DSR/Šidák multiple-testing count (that all-time count grew unbounded → an
+    # un-promotability ratchet); ``Tournament._effective_n_trials`` now corrects
+    # for the concurrent active roster instead.
     cumulative_trials: int = 0
 
     @classmethod
@@ -473,6 +490,26 @@ class Tournament:
             if r["challenger_name"] == challenger_name
         ]
 
+    # ---- multiple-testing count (#58, supersedes the #35 ratchet) -----
+
+    def _effective_n_trials(self, concurrent: int) -> int:
+        """``n_trials`` for the DSR deflation / posterior-Šidák correction =
+        the CONCURRENT count of hypotheses being tested against the incumbent
+        right now, clamped to ``[1, DSR_TRIALS_CAP]``.
+
+        ``concurrent`` is the active-challenger count at the DSR site and the
+        leaderboard size at the Šidák site — i.e. each correction is fed the
+        number of *simultaneous* comparisons it actually models, NOT the all-time
+        ``cumulative_trials`` (#35) that ratcheted toward un-promotability.
+
+        Deliberately simple for the ADVISORY, data-starved phase (#58): it is
+        mildly LENIENT relative to the full historical testing burden, but
+        auditable and free of the failure modes a history-aware per-challenger
+        scheme introduced (full-panel review). A richer scheme is deferred to the
+        #50 binding flip, when real settlement volume can calibrate it.
+        """
+        return max(min(concurrent, DSR_TRIALS_CAP), 1)
+
     # ---- leaderboard -------------------------------------------------
 
     def compute_leaderboard(self) -> list[LeaderboardEntry]:
@@ -505,7 +542,10 @@ class Tournament:
             dsr = deflated_sharpe_ratio(
                 sample_sharpe=sample_sharpe,
                 n_observations=max(int(round(eff_n)), 2),
-                n_trials=max(self.state.cumulative_trials, n_active, 1),
+                # Concurrent active roster, capped (#58) — NOT the all-time
+                # cumulative_trials ratchet (#35) that made any challenger
+                # eventually un-promotable.
+                n_trials=self._effective_n_trials(n_active),
             )
             consecutive = self._consecutive_lead_streak(spec.name)
             eligible = self._is_promotion_eligible(
@@ -774,7 +814,10 @@ class Tournament:
                 dsr_floor=dsr_floor,
                 streak_required=streak_required,
                 ic_delta_required=ic_delta_required,
-                n_active=max(self.state.cumulative_trials, len(leaderboard)),
+                # Šidák splits over the CONCURRENT comparison set = the board
+                # size (capped), the count it actually models — NOT the all-time
+                # cumulative_trials ratchet (#35).
+                n_active=self._effective_n_trials(len(leaderboard)),
             )
             if not eligible:
                 decisions.append(
