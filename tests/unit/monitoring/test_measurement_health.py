@@ -2,9 +2,10 @@
 
 Covers the pure invariant evaluation (each PASS/INFO/WARN/FAIL status) and the
 DB-backed report against an in-memory fake ``alpha_event_ledger`` +
-``model_performance_series`` — including the two production-found silent
-defects: re-emission bloat (settled_rows >> distinct contracts → WARN) and an
-identity gap (a settled row with NULL model_id → FAIL).
+``model_performance_series`` — including the production-found silent defects:
+re-emission bloat (settled_rows >> distinct contracts → WARN) and the
+series↔ledger cardinality cross-check (series n EXCEEDS the distinct settled
+predictions → FAIL, the real #1133 score-time-dedup regression guard).
 """
 
 from __future__ import annotations
@@ -70,30 +71,30 @@ class FakeDb:
                 if n_settled > 0 and n_open > 0:
                     counts[dom] = counts.get(dom, 0) + 1
             return [{"domain": d, "n_incomplete_events": c} for d, c in counts.items()]
-        if "FROM alpha_event_ledger" in query:  # per-domain ledger health
-            by_dom: dict[str, list[dict[str, Any]]] = {}
+        if "FROM alpha_event_ledger" in query:  # per-(model,version,domain) ledger health
+            by_key: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = {}
             for r in self._ledger:
                 if r.get("is_backtest"):
                     continue
-                by_dom.setdefault(r["domain"], []).append(r)
+                by_key.setdefault((r["model_id"], r["model_version"], r["domain"]), []).append(r)
             out: list[dict[str, Any]] = []
-            for dom, rows in by_dom.items():
+            for (mid, mver, dom), rows in by_key.items():
                 settled = [x for x in rows if x.get("settled_at") is not None]
                 opened = [x for x in rows if x.get("settled_at") is None]
                 distinct = len({x["contract_id"] for x in settled})
-                identity_gap = sum(
-                    1
-                    for x in settled
-                    if x.get("model_id") is None or x.get("model_version") is None
+                distinct_events = len(
+                    {x["event_ticker"] for x in settled if x.get("event_ticker") is not None}
                 )
                 out.append(
                     {
+                        "model_id": mid,
+                        "model_version": mver,
                         "domain": dom,
                         "total_rows": len(rows),
                         "settled_rows": len(settled),
                         "open_rows": len(opened),
                         "distinct_contracts": distinct,
-                        "identity_gap": identity_gap,
+                        "distinct_events": distinct_events,
                     }
                 )
             return out
@@ -167,7 +168,8 @@ def _eval(**over: Any) -> tuple[list[InvariantCheck], float | None]:
         open_rows=5,
         total_rows=55,
         distinct_contracts=50,
-        identity_gap=0,
+        expected_distinct=50,
+        cardinality_unit="contracts",
         n_incomplete_events=0,
     )
     base.update(over)
@@ -181,7 +183,7 @@ def _status(checks: list[InvariantCheck], name: str) -> str:
 def test_all_pass_healthy_series() -> None:
     checks, ratio = _eval()
     assert ratio == 1.0
-    for name in ("reemission", "identity", "accounting", "freshness", "maturity"):
+    for name in ("reemission", "cardinality", "accounting", "freshness", "maturity"):
         assert _status(checks, name) == "pass", name
 
 
@@ -192,9 +194,26 @@ def test_reemission_warn_when_bloated() -> None:
     assert _status(checks, "reemission") == "warn"
 
 
-def test_identity_gap_fails() -> None:
-    checks, _ = _eval(identity_gap=3)
-    assert _status(checks, "identity") == "fail"
+def test_cardinality_fail_when_series_n_exceeds_distinct() -> None:
+    # series n=50 but only 10 distinct settled predictions exist → the score-time
+    # dedup (#1133) regressed (re-emissions re-counted as independent obs) → FAIL.
+    checks, _ = _eval(n=50, expected_distinct=10)
+    assert _status(checks, "cardinality") == "fail"
+
+
+def test_cardinality_pass_within_distinct() -> None:
+    # series n=50 <= 50 distinct (one obs per prediction) → PASS.
+    checks, _ = _eval(n=50, expected_distinct=50)
+    assert _status(checks, "cardinality") == "pass"
+
+
+def test_cardinality_slack_absorbs_settle_read_race() -> None:
+    # n exactly one over distinct is within the race slack → still PASS.
+    checks, _ = _eval(n=51, expected_distinct=50)
+    assert _status(checks, "cardinality") == "pass"
+    # two over trips the FAIL.
+    checks2, _ = _eval(n=52, expected_distinct=50)
+    assert _status(checks2, "cardinality") == "fail"
 
 
 def test_accounting_fail_on_mismatch() -> None:
@@ -255,8 +274,18 @@ def test_report_healthy_series_overall_pass() -> None:
             brier_ci_high=0.22,
         )
     ]
-    ledger = [_ledger_row(domain="nfl", contract_id=f"C{i}") for i in range(50)]
-    ledger += [_ledger_row(domain="nfl", contract_id=f"O{i}", settled=False) for i in range(5)]
+    # Ledger rows carry the SAME model identity as the series (in production the
+    # series (model,version) is DERIVED from the ledger rows, so they always join).
+    ledger = [
+        _ledger_row(domain="nfl", contract_id=f"C{i}", model_id="nfl_v3", model_version=3)
+        for i in range(50)
+    ]
+    ledger += [
+        _ledger_row(
+            domain="nfl", contract_id=f"O{i}", model_id="nfl_v3", model_version=3, settled=False
+        )
+        for i in range(5)
+    ]
     report = measurement_health(FakeDb(series_rows=series, ledger_rows=ledger))
     assert isinstance(report, MeasurementHealthReport)
     assert report.status == "pass"
@@ -266,7 +295,9 @@ def test_report_healthy_series_overall_pass() -> None:
     assert s.metric_value == 0.2
     assert s.n == 50
     assert s.reemission_ratio == 1.0
-    assert s.identity_gap == 0
+    assert s.distinct_events == 0  # nfl rows carry no event_ticker
+    # n (50) <= distinct_contracts (50) → cardinality PASS (dedup intact).
+    assert next(c for c in s.checks if c.name == "cardinality").status == "pass"
 
 
 def test_report_reemission_present_warn() -> None:
@@ -276,35 +307,63 @@ def test_report_reemission_present_warn() -> None:
             model_version=0,
             domain="crypto",
             metric_kind="rps",
-            n=10,
+            n=2,
             computed_at=_NOW,
-            n_events=10,
+            n_events=2,  # 2 distinct settled events (E1, E2) — matches the ledger
             rps=0.3,
             rps_ci_low=0.25,
             rps_ci_high=0.35,
         )
     ]
-    # 85 settled rows for ONE contract — the re-emission bloat class.
-    ledger = [_ledger_row(domain="crypto", contract_id="C1", event_ticker="E1") for _ in range(85)]
+    # 85 settled rows for ONE bracket contract (event E1) — the re-emission bloat
+    # class — plus event E2. All for crypto_v16b so they join the series.
+    ledger = [
+        _ledger_row(
+            domain="crypto",
+            contract_id="C1",
+            event_ticker="E1",
+            model_id="crypto_v16b",
+            model_version=0,
+        )
+        for _ in range(85)
+    ]
     # An incomplete partition: 1 settled + 1 open leg of event E2.
     ledger += [
-        _ledger_row(domain="crypto", contract_id="C2", event_ticker="E2"),
-        _ledger_row(domain="crypto", contract_id="C3", event_ticker="E2", settled=False),
+        _ledger_row(
+            domain="crypto",
+            contract_id="C2",
+            event_ticker="E2",
+            model_id="crypto_v16b",
+            model_version=0,
+        ),
+        _ledger_row(
+            domain="crypto",
+            contract_id="C3",
+            event_ticker="E2",
+            settled=False,
+            model_id="crypto_v16b",
+            model_version=0,
+        ),
     ]
     report = measurement_health(FakeDb(series_rows=series, ledger_rows=ledger))
     s = report.series[0]
     assert s.reemission_ratio is not None and s.reemission_ratio >= REEMISSION_RATIO_WARN
     assert s.metric_kind == "rps"
     assert s.metric_value == 0.3
-    assert s.n == 10  # n_events, not the 85 bracket rows
+    assert s.n == 2  # n_events, not the 86 bracket rows
     assert s.n_incomplete_events == 1
+    # n_events (2) <= distinct settled events (E1,E2 = 2) → cardinality PASS.
+    assert next(c for c in s.checks if c.name == "cardinality").status == "pass"
     reemit = next(c for c in s.checks if c.name == "reemission")
     assert reemit.status == "warn"
     # n_events=10 < trustworthy floor → maturity INFO; WARN dominates overall.
     assert report.status == "warn"
 
 
-def test_report_identity_gap_fail() -> None:
+def test_report_cardinality_fail_on_dedup_regression() -> None:
+    # The series claims n=40 for (mlb_v2, 2, mlb), but the ledger has only 10
+    # distinct settled contracts for that model — i.e. the score-time dedup (#1133)
+    # regressed and re-emissions are being counted as independent observations.
     series = [
         _series_row(
             model_id="mlb_v2",
@@ -316,13 +375,17 @@ def test_report_identity_gap_fail() -> None:
             brier=0.24,
         )
     ]
-    ledger = [_ledger_row(domain="mlb", contract_id=f"C{i}") for i in range(40)]
-    # One settled row with NULL model identity — cannot be attributed.
-    ledger.append(_ledger_row(domain="mlb", contract_id="ORPHAN", model_id=None))
+    # 10 distinct contracts, but each re-emitted 4x → 40 settled rows for (mlb_v2,2).
+    ledger = [
+        _ledger_row(domain="mlb", contract_id=f"C{i}", model_id="mlb_v2", model_version=2)
+        for i in range(10)
+        for _ in range(4)
+    ]
     report = measurement_health(FakeDb(series_rows=series, ledger_rows=ledger))
     s = report.series[0]
-    assert s.identity_gap == 1
-    assert next(c for c in s.checks if c.name == "identity").status == "fail"
+    assert s.distinct_contracts == 10
+    card = next(c for c in s.checks if c.name == "cardinality")
+    assert card.status == "fail"  # n=40 > 10 distinct → dedup regression
     assert report.status == "fail"
 
 

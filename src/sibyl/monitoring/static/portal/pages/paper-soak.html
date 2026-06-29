@@ -23,8 +23,9 @@
 
 <!-- ADR-021 #7: measurement-health invariants. The dashboard IS the trust
      signal for the Phase-2 mandatory flip — surface the SILENT scoreboard
-     failure modes (re-emission bloat, identity gaps, incomplete partitions,
-     staleness, immaturity) so the operator can trust the quality series.
+     failure modes (re-emission bloat, series↔ledger cardinality regression,
+     incomplete partitions, staleness, immaturity) so the operator can trust the
+     quality series.
      Observe-only; never mutates the ledger/series. -->
 <div class="grid cols-12" style="margin-top: 12px">
   <div class="span-12">
@@ -198,7 +199,7 @@
     return `[${App.escapeHtml(mhNum(r.ci_low))}, ${App.escapeHtml(mhNum(r.ci_high))}]`;
   }
 
-  // A counter cell that goes red when it represents a defect (identity gap > 0).
+  // A counter cell that goes red when it represents a defect (badWhenPositive).
   function mhCountCell(n, badWhenPositive) {
     const num = n == null ? 0 : n;
     if (badWhenPositive && num > 0) {
@@ -239,7 +240,7 @@
         n: s.n == null ? 0 : s.n,
         _ci: s,
         reemit: s.reemission_ratio == null ? "—" : `${Number(s.reemission_ratio).toFixed(1)}x`,
-        _identity: s.identity_gap,
+        _distinct: (s.metric_kind === "rps" ? s.distinct_events : s.distinct_contracts) ?? 0,
         _incomplete: s.n_incomplete_events,
         stale: s.staleness_hours == null ? "—" : `${(s.staleness_hours / 24).toFixed(1)}d`,
         _status: s.status,
@@ -260,8 +261,8 @@
           { key: "n",      label: "n", num: true },
           { key: "reemit", label: "Re-emit",
             render: r => App.escapeHtml(String(r.reemit)) },
-          { key: "identity", label: "Identity gap",
-            render: r => mhCountCell(r._identity, true) },
+          { key: "distinct", label: "Distinct",
+            render: r => App.escapeHtml(String(r._distinct)) },
           { key: "incomplete", label: "Incomplete",
             render: r => mhCountCell(r._incomplete, false) },
           { key: "stale",  label: "Stale",

@@ -55,6 +55,15 @@ logger = logging.getLogger(__name__)
 # the score-time dedup would show up as a series ``n`` that tracks this ratio.
 REEMISSION_RATIO_WARN = 2.0
 
+# Cardinality cross-check (the real #1133 regression guard): the series ``n`` must
+# not EXCEED the distinct settled predictions that exist in the ledger. The
+# windowed series n is a SUBSET of the all-time distinct count, so n > distinct is
+# impossible unless the score-time dedup regressed (re-emissions re-counted as
+# independent obs). A tiny slack absorbs a settle-vs-read race (a settlement
+# landing between the series compute and this read); beyond it is a real FAIL.
+# (The reverse — n far BELOW distinct — is window-confounded, so not checked here.)
+CARDINALITY_EXCESS_SLACK = 1
+
 # Minimum settled observations before a series point is treated as trustworthy.
 # Below this the maturity check is INFO ("not enough data yet"), never WARN/FAIL.
 MIN_OBSERVATIONS_TRUSTWORTHY = 30
@@ -134,13 +143,13 @@ class SeriesHealth:
     low_sample: bool | None
     computed_at: str | None  # isoformat
     staleness_hours: float | None
-    # Per-domain ledger-derived counters.
+    # Per-(model,version,domain) ledger-derived counters.
     settled_rows: int
     open_rows: int
     total_rows: int
     distinct_contracts: int
+    distinct_events: int
     reemission_ratio: float | None
-    identity_gap: int
     n_incomplete_events: int
     checks: list[InvariantCheck]
     status: str
@@ -162,8 +171,8 @@ class SeriesHealth:
             "open_rows": self.open_rows,
             "total_rows": self.total_rows,
             "distinct_contracts": self.distinct_contracts,
+            "distinct_events": self.distinct_events,
             "reemission_ratio": self.reemission_ratio,
-            "identity_gap": self.identity_gap,
             "n_incomplete_events": self.n_incomplete_events,
             "checks": [c.to_dict() for c in self.checks],
             "status": self.status,
@@ -227,22 +236,30 @@ _LATEST_SERIES_SELECT = (
     "ORDER BY model_id, model_version, domain, computed_at DESC"
 )
 
-# Per-domain ledger health (production rows only). ``identity_gap`` counts
-# SETTLED rows that cannot be attributed to a model — the unmatched-settlement
-# class (the spine columns are NOT NULL today, so this is a canary that the
-# attribution invariant holds; >0 means it broke).
+# Per-(model_id, model_version, domain) ledger health (production rows only).
+# Grouped per-model — NOT per-domain — so it joins to the per-(model,version,
+# domain) series row for the cardinality cross-check (the real #1133
+# score-time-dedup regression guard: series n must not exceed the distinct
+# settled predictions that actually exist). ``distinct_contracts`` is the
+# binary/IC unit (one obs per held contract); ``distinct_events`` is the RPS unit
+# (one obs per scalar-bracket EVENT, since many brackets share an event_ticker).
+# The identity-gap (NULL model_id/version) check was REMOVED: those columns are
+# NOT NULL by schema, so it was an always-zero placebo that read PASS forever and
+# could never detect the real unmatched-settlement class (a settlement with NO
+# open prediction row leaves NO ledger row — it lives only in daemon-memory
+# counters, surfaced in a follow-up that persists them to PG).
 _LEDGER_HEALTH_SELECT = (
-    "SELECT domain, "
+    "SELECT model_id, model_version, domain, "
     "COUNT(*) AS total_rows, "
     "COUNT(*) FILTER (WHERE settled_at IS NOT NULL) AS settled_rows, "
     "COUNT(*) FILTER (WHERE settled_at IS NULL) AS open_rows, "
     "COUNT(DISTINCT contract_id) FILTER (WHERE settled_at IS NOT NULL) "
     "  AS distinct_contracts, "
-    "COUNT(*) FILTER (WHERE settled_at IS NOT NULL "
-    "  AND (model_id IS NULL OR model_version IS NULL)) AS identity_gap "
+    "COUNT(DISTINCT event_ticker) FILTER (WHERE settled_at IS NOT NULL "
+    "  AND event_ticker IS NOT NULL) AS distinct_events "
     "FROM alpha_event_ledger "
     "WHERE COALESCE(is_backtest, FALSE) = FALSE "
-    "GROUP BY domain"
+    "GROUP BY model_id, model_version, domain"
 )
 
 # Per-domain count of INCOMPLETE partitions: events with at least one settled
@@ -311,11 +328,15 @@ def evaluate_series_invariants(
     open_rows: int,
     total_rows: int,
     distinct_contracts: int,
-    identity_gap: int,
+    expected_distinct: int | None,
+    cardinality_unit: str,
     n_incomplete_events: int,
 ) -> tuple[list[InvariantCheck], float | None]:
-    """Run the five ADR-021 measurement invariants over one series + its domain
-    ledger counters. Returns ``(checks, reemission_ratio)``. Pure, never raises.
+    """Run the ADR-021 measurement invariants over one series + its per-model
+    ledger counters. ``expected_distinct`` is the ledger's distinct settled-unit
+    count to cross-check the series ``n`` against (distinct contracts for
+    binary/IC, distinct events for RPS); ``cardinality_unit`` is its label.
+    Returns ``(checks, reemission_ratio)``. Pure, never raises.
     """
     checks: list[InvariantCheck] = []
 
@@ -355,21 +376,39 @@ def evaluate_series_invariants(
             )
         )
 
-    # (b) Identity — FAIL if any settled row cannot be attributed to a model.
-    if identity_gap > 0:
-        checks.append(
-            InvariantCheck(
-                "identity",
-                "fail",
-                f"{identity_gap} settled ledger row(s) have NULL model_id/model_version — "
-                "these settlements cannot be attributed to a quality series (the "
-                "unmatched-settlement class). Investigate the settlement → ledger "
-                "attribution path.",
+    # (b) Cardinality cross-check — the real #1133 score-time-dedup regression
+    # guard (replaces the always-zero NULL-identity placebo). The windowed series
+    # n is a SUBSET of the all-time distinct settled predictions in the ledger, so
+    # n > distinct is impossible unless the dedup regressed (re-emissions counted
+    # as independent observations again). A tiny slack absorbs a settle-vs-read
+    # race. The reverse (n far below distinct) is window-confounded → not checked.
+    if n is not None and expected_distinct is not None:
+        if n > expected_distinct + CARDINALITY_EXCESS_SLACK:
+            checks.append(
+                InvariantCheck(
+                    "cardinality",
+                    "fail",
+                    f"series n={n} EXCEEDS the {expected_distinct} distinct settled "
+                    f"{cardinality_unit} in the ledger — the score-time dedup (#1133) "
+                    "regressed; re-emissions are being scored as independent observations.",
+                )
             )
-        )
+        else:
+            checks.append(
+                InvariantCheck(
+                    "cardinality",
+                    "pass",
+                    f"series n={n} <= {expected_distinct} distinct settled "
+                    f"{cardinality_unit} (one obs per prediction; dedup intact).",
+                )
+            )
     else:
         checks.append(
-            InvariantCheck("identity", "pass", "every settled row carries a model identity.")
+            InvariantCheck(
+                "cardinality",
+                "info",
+                "no distinct-count available to cross-check series n yet.",
+            )
         )
 
     # (c) Accounting — FAIL on a broken open/settled partition or negative counts.
@@ -511,13 +550,13 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
         logger.warning("measurement_health: series read failed: %s", exc)
         errors.append(f"series read failed: {exc}")
 
-    # 2. Per-domain ledger health.
-    ledger_by_domain: dict[str, dict[str, Any]] = {}
+    # 2. Per-(model, version, domain) ledger health (keyed to join the series).
+    ledger_by_key: dict[tuple[str, int, str], dict[str, Any]] = {}
     try:
         for row in db.fetch_all_dicts(_LEDGER_HEALTH_SELECT, ()):
-            dom = row.get("domain")
-            if dom is not None:
-                ledger_by_domain[str(dom)] = row
+            mid, mver, dom = row.get("model_id"), row.get("model_version"), row.get("domain")
+            if mid is not None and mver is not None and dom is not None:
+                ledger_by_key[(str(mid), int(mver), str(dom))] = row
     except Exception as exc:  # noqa: BLE001 — degrade, never raise
         logger.warning("measurement_health: ledger-health read failed: %s", exc)
         errors.append(f"ledger-health read failed: {exc}")
@@ -535,23 +574,32 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
 
     series: list[SeriesHealth] = []
     statuses: list[str] = []
-    scored_domains: set[str] = set()
+    scored_keys: set[tuple[str, int, str]] = set()
 
     for row in series_rows:
         try:
+            mid = str(row.get("model_id") or "?")
+            mver = int(row.get("model_version") or 0)
             dom = str(row.get("domain") or "")
-            scored_domains.add(dom)
-            ledger = ledger_by_domain.get(dom, {})
+            key = (mid, mver, dom)
+            scored_keys.add(key)
+            ledger = ledger_by_key.get(key, {})
             settled_rows = int(ledger.get("settled_rows") or 0)
             open_rows = int(ledger.get("open_rows") or 0)
             total_rows = int(ledger.get("total_rows") or 0)
             distinct_contracts = int(ledger.get("distinct_contracts") or 0)
-            identity_gap = int(ledger.get("identity_gap") or 0)
+            distinct_events = int(ledger.get("distinct_events") or 0)
             n_incomplete = incomplete_by_domain.get(dom, 0)
 
             metric_value, ci_low, ci_high = _metric_for_kind(row)
             n = _n_for_kind(row)
             staleness = _staleness_hours(row.get("computed_at"), now)
+            # Cardinality unit: RPS scores one obs per EVENT (many brackets share
+            # an event_ticker), binary/IC one obs per CONTRACT.
+            if row.get("metric_kind") == "rps":
+                expected_distinct, cardinality_unit = distinct_events, "events"
+            else:
+                expected_distinct, cardinality_unit = distinct_contracts, "contracts"
 
             checks, reemission_ratio = evaluate_series_invariants(
                 domain=dom,
@@ -562,7 +610,8 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
                 open_rows=open_rows,
                 total_rows=total_rows,
                 distinct_contracts=distinct_contracts,
-                identity_gap=identity_gap,
+                expected_distinct=expected_distinct,
+                cardinality_unit=cardinality_unit,
                 n_incomplete_events=n_incomplete,
             )
             status = _worst([c.status for c in checks])
@@ -570,8 +619,8 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
             computed_at = row.get("computed_at")
             series.append(
                 SeriesHealth(
-                    model_id=str(row.get("model_id") or "?"),
-                    model_version=int(row.get("model_version") or 0),
+                    model_id=mid,
+                    model_version=mver,
                     domain=dom,
                     metric_kind=row.get("metric_kind"),
                     n=n,
@@ -589,8 +638,8 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
                     open_rows=open_rows,
                     total_rows=total_rows,
                     distinct_contracts=distinct_contracts,
+                    distinct_events=distinct_events,
                     reemission_ratio=reemission_ratio,
-                    identity_gap=identity_gap,
                     n_incomplete_events=n_incomplete,
                     checks=checks,
                     status=status,
@@ -600,20 +649,25 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
             logger.warning("measurement_health: series row eval failed: %s", exc)
             errors.append(f"series row eval failed: {exc}")
 
-    # Domains with settled ledger activity but NO series — settlements arriving
-    # that nothing is scoring (INFO; equities/futures score by other paths).
+    # Domains with settled ledger activity but NO series for ANY of their models —
+    # settlements arriving that nothing is scoring (INFO; equities/futures score by
+    # other paths and have no ledger rows). Roll the per-(model,version,domain)
+    # ledger up to the domain for this check.
+    scored_domains = {dom for (_mid, _mver, dom) in scored_keys}
+    domain_rollup: dict[str, dict[str, int]] = {}
+    for (_mid, _mver, dom), ledger in ledger_by_key.items():
+        agg = domain_rollup.setdefault(dom, {"settled_rows": 0, "distinct_contracts": 0})
+        agg["settled_rows"] += int(ledger.get("settled_rows") or 0)
+        agg["distinct_contracts"] += int(ledger.get("distinct_contracts") or 0)
     unscored: list[UnscoredDomain] = []
-    for dom, ledger in sorted(ledger_by_domain.items()):
-        if dom in scored_domains:
-            continue
-        settled_rows = int(ledger.get("settled_rows") or 0)
-        if settled_rows <= 0:
+    for dom, agg in sorted(domain_rollup.items()):
+        if dom in scored_domains or agg["settled_rows"] <= 0:
             continue
         unscored.append(
             UnscoredDomain(
                 domain=dom,
-                settled_rows=settled_rows,
-                distinct_contracts=int(ledger.get("distinct_contracts") or 0),
+                settled_rows=agg["settled_rows"],
+                distinct_contracts=agg["distinct_contracts"],
                 n_incomplete_events=incomplete_by_domain.get(dom, 0),
             )
         )

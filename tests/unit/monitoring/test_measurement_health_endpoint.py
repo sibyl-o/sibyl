@@ -33,20 +33,24 @@ class _FakeDb:
         if "n_incomplete_events" in query:
             return []
         if "FROM alpha_event_ledger" in query:
-            by_dom: dict[str, list[dict[str, Any]]] = {}
+            by_key: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = {}
             for r in self._ledger:
-                by_dom.setdefault(r["domain"], []).append(r)
+                by_key.setdefault((r["model_id"], r["model_version"], r["domain"]), []).append(r)
             out: list[dict[str, Any]] = []
-            for dom, rows in by_dom.items():
+            for (mid, mver, dom), rows in by_key.items():
                 settled = [x for x in rows if x.get("settled_at") is not None]
                 out.append(
                     {
+                        "model_id": mid,
+                        "model_version": mver,
                         "domain": dom,
                         "total_rows": len(rows),
                         "settled_rows": len(settled),
                         "open_rows": len(rows) - len(settled),
                         "distinct_contracts": len({x["contract_id"] for x in settled}),
-                        "identity_gap": 0,
+                        "distinct_events": len(
+                            {x["event_ticker"] for x in settled if x.get("event_ticker")}
+                        ),
                     }
                 )
             return out
@@ -131,7 +135,7 @@ def test_endpoint_returns_report(project_root: Path, monkeypatch: pytest.MonkeyP
     s = body["series"][0]
     assert s["domain"] == "nfl"
     assert s["metric_kind"] == "brier"
-    assert any(c["name"] == "identity" for c in s["checks"])
+    assert any(c["name"] == "cardinality" for c in s["checks"])
 
 
 def test_endpoint_fail_soft_when_db_unavailable(
