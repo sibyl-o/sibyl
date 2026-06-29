@@ -1,0 +1,61 @@
+"""ADR-021 PR-3b: invariant guard for the TWO independent fan-out gates.
+
+A domain must appear in BOTH ``live_trader._LEDGER_DOMAINS`` (which turns on
+open-row recording + provenance mint, so the settlement event carries identity)
+AND the matching ``ScoreboardConfig`` tuple (which computes + persists the series
+point). The two are independent module-level constants with no shared source, so a
+one-sided add is a SILENT no-op:
+
+  * in _LEDGER_DOMAINS only  → open rows accrue, but no series point is ever
+    computed (``rows-with-no-series``);
+  * in ScoreboardConfig only → settlements arrive with no open row to attribute,
+    counted as ``skipped_no_identity`` (``series-with-no-rows``).
+
+Neither raises. This test fails loudly the moment the two gates drift — the top
+risk the fan-out grounding flagged.
+"""
+
+from __future__ import annotations
+
+from sibyl.execution.live_trader import _LEDGER_DOMAINS
+from sibyl.monitoring.scoreboard import ScoreboardConfig
+
+
+def test_ledger_domains_and_scoreboard_routing_agree():
+    cfg = ScoreboardConfig()
+    scored = set(cfg.domains) | set(cfg.scalar_bracket_domains)
+
+    # Every domain we RECORD must also be SCORED, else open rows accrue forever
+    # with no series point (the silent rows-with-no-series failure).
+    unscored = set(_LEDGER_DOMAINS) - scored
+    assert not unscored, (
+        f"domains in _LEDGER_DOMAINS but not routed by ScoreboardConfig "
+        f"(rows-with-no-series): {sorted(unscored)}"
+    )
+
+    # And every subscriber-SCORED domain must be RECORDED, else its series can
+    # never populate (equities is excluded by design — it is persisted via the
+    # separate persist_equities_rank_ic_point path, not the settlement bus).
+    unrecorded = scored - set(_LEDGER_DOMAINS)
+    assert not unrecorded, (
+        f"domains routed by ScoreboardConfig but not in _LEDGER_DOMAINS "
+        f"(series-with-no-rows): {sorted(unrecorded)}"
+    )
+
+
+def test_binary_and_scalar_routing_are_disjoint():
+    # A domain in BOTH tuples routes scalar-only (the binary branch is
+    # unreachable for it), so a binary domain accidentally added to
+    # scalar_bracket_domains would be silently mis-scored. Keep them disjoint.
+    cfg = ScoreboardConfig()
+    overlap = set(cfg.domains) & set(cfg.scalar_bracket_domains)
+    assert not overlap, f"domain in BOTH binary + scalar routing: {sorted(overlap)}"
+
+
+def test_mlb_is_routed_binary_not_scalar():
+    # MLB games are pure binary (win/spread/total, deduped one-event-one-binary);
+    # they must score via compute_scoreboard (Brier/rank-IC), never the RPS path.
+    cfg = ScoreboardConfig()
+    assert "mlb" in cfg.domains
+    assert "mlb" not in cfg.scalar_bracket_domains
+    assert "mlb" in _LEDGER_DOMAINS

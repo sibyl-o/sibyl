@@ -123,9 +123,11 @@ _RECON_AUTOCLEAR_CLEAN_ROUNDS = 2
 _CANONICAL_SETTLEMENTS_PATH = Path("logs/trading/settlements.jsonl")
 
 # Domains whose predictions are recorded into the ADR-021 alpha_event_ledger.
-# PR-1 was NFL-only; PR-3a adds crypto (scalar-bracket / RPS scoring). Other
-# domains fan out as their ledger geometry + settlement-identity wiring lands.
-_LEDGER_DOMAINS = frozenset({"nfl", "crypto"})
+# PR-1 was NFL-only; PR-3a added crypto (scalar-bracket / RPS scoring); PR-3b
+# adds mlb (pure binary, same-day settle → Brier/rank-IC via compute_scoreboard).
+# NHL (offseason), weather (cumulative-ladder false-precision), and economics
+# (mixed binary+partition geometry) fan out later as their wiring lands.
+_LEDGER_DOMAINS = frozenset({"nfl", "crypto", "mlb"})
 
 # Module-level, reused crypto parser (stateless regex + in-memory bracket cache,
 # no I/O). The alpha-ledger geometry/horizon helpers run once per scored signal on
@@ -306,6 +308,15 @@ class LiveTraderConfig:
     # bridge so binary-domain tournament scorers can scope rows.
     tournament_variant: str = ""
     tournament_model_id: str = ""
+    # ADR-021 PR-3b: the registry's @production model_id for this book's domain.
+    # Used as the alpha_event_ledger model_id source when there is NO tournament id
+    # and the signal carries none — sports paper books (mlb/nhl) follow the registry
+    # via model_dir="@production" and have no [tournament] block, so without this
+    # _record_alpha_prediction would drop every row at `if not model_id`. Tracks
+    # sports_promotion auto-promotion (a hardcoded TOML id would go stale). Unlike
+    # tournament_model_id it is scoreboard-scoped and does NOT arm the
+    # validator-outcome/flywheel bridge.
+    production_model_id: str = ""
     # Consecutive critical reconciliation rounds before escalating to a kill
     # switch. Mirrors TraderConfig.reconciliation_escalation_threshold so the
     # [trader] TOML knob actually reaches the running trader (previously absent
@@ -3533,8 +3544,15 @@ class LiveTrader:
             domain = getattr(signal, "domain", "") or ""
             if domain not in _LEDGER_DOMAINS:
                 return
-            model_id = self._config.tournament_model_id or (
-                (signal.metadata or {}).get("model_id") if signal.metadata else None
+            # model_id source, in priority order: the tournament id (which ALSO
+            # arms the validator-outcome/flywheel bridge — crypto/nfl set it), then
+            # the @production-resolved id (scoreboard-scoped; sports paper configs
+            # use model_dir="@production" with NO [tournament] block, so this is
+            # their only source), then any id the signal itself carries.
+            model_id = (
+                self._config.tournament_model_id
+                or self._config.production_model_id
+                or ((signal.metadata or {}).get("model_id") if signal.metadata else None)
             )
             if not model_id:
                 return

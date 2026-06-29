@@ -471,6 +471,35 @@ def _resolve_model_dir(domain: str, model_dir: str) -> str:
     return prod.path
 
 
+def _resolve_production_model_id(domain: str | None, config: SibylConfig) -> str:
+    """The registry's production ``model_id`` for ``domain`` IFF its config follows
+    the registry (``model_dir`` is an ``@production`` sentinel).
+
+    ADR-021 PR-3b: binary sports paper books (mlb/nhl) set ``model_dir="@production"``
+    with NO ``[tournament]`` block, so they have no alpha-ledger ``model_id`` source
+    and ``_record_alpha_prediction`` would drop every row at ``if not model_id``.
+    This supplies one that tracks ``sports_promotion`` auto-promotion (a hardcoded
+    TOML id would go stale and would also arm the validator-outcome bridge). Returns
+    ``""`` when the domain is pinned to a filesystem path or stamps ``model_id`` on
+    its own signals (NFL) so those paths are untouched. Fail-soft: any registry
+    error → ``""`` (the ledger then drops the row with a loud warning, never crashes
+    the trade path).
+    """
+    if not domain:
+        return ""
+    try:
+        dc = config.domains.get(domain)
+        if dc is None or getattr(dc, "model_dir", "") not in _REGISTRY_MODEL_DIR_SENTINELS:
+            return ""
+        from sibyl.models.registry import ModelRegistry
+
+        prod = ModelRegistry().get_production(domain)
+        return (getattr(prod, "model_id", "") or "") if prod is not None else ""
+    except Exception:
+        logger.debug("production_model_id resolution failed for %s", domain, exc_info=True)
+        return ""
+
+
 def create_domain_plugin(
     domain: str,
     config: SibylConfig,
@@ -3106,6 +3135,9 @@ def create_live_trader(
         # scripts/tournament_runner.py for how the [tournament] block lands.
         tournament_variant=config.tournament.variant_name,
         tournament_model_id=config.tournament.model_id,
+        # ADR-021 PR-3b: @production model_id source for binary sports books that
+        # have no [tournament] block (mlb/nhl). Sentinel-gated, fail-soft.
+        production_model_id=_resolve_production_model_id(primary_domain, config),
     )
 
     # Seed paper contracts with BS-derived prices where possible

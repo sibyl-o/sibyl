@@ -46,10 +46,14 @@ def _sig(cid: str, *, domain: str = "crypto", created: datetime | None = None) -
 # ── Gate constant ───────────────────────────────────────────────────────────
 
 
-def test_ledger_domains_admits_nfl_and_crypto_only():
-    assert _LEDGER_DOMAINS == frozenset({"nfl", "crypto"})
-    assert "mlb" not in _LEDGER_DOMAINS
+def test_ledger_domains_admits_nfl_crypto_and_mlb():
+    assert _LEDGER_DOMAINS == frozenset({"nfl", "crypto", "mlb"})
+    # PR-3b adds mlb (binary, same-day settle). nhl (offseason), weather
+    # (cumulative-ladder false-precision), economics (mixed geometry) stay dark.
+    assert "mlb" in _LEDGER_DOMAINS
     assert "weather" not in _LEDGER_DOMAINS
+    assert "nhl" not in _LEDGER_DOMAINS
+    assert "economics" not in _LEDGER_DOMAINS
 
 
 # ── Geometry extraction ─────────────────────────────────────────────────────
@@ -99,12 +103,22 @@ class _FakeLedgerDb:
         return None
 
 
-def _make_trader(db: _FakeLedgerDb) -> LiveTrader:
+def _make_trader(
+    db: _FakeLedgerDb,
+    *,
+    tournament_model_id: str = "crypto_v16b",
+    production_model_id: str = "",
+    model_cache: dict[str, tuple[int, str]] | None = None,
+) -> LiveTrader:
     """A LiveTrader with only the attributes _record_alpha_prediction reads."""
     lt = LiveTrader.__new__(LiveTrader)
-    lt._config = SimpleNamespace(tournament_model_id="crypto_v16b", tournament_variant="")
+    lt._config = SimpleNamespace(
+        tournament_model_id=tournament_model_id,
+        production_model_id=production_model_id,
+        tournament_variant="",
+    )
     # Pre-seed the model-identity cache so the registry is never queried.
-    lt._alpha_model_cache = {"crypto_v16b": (1, "models/crypto_v16b")}
+    lt._alpha_model_cache = model_cache or {"crypto_v16b": (1, "models/crypto_v16b")}
     lt._cycle_signals = [{"regime": 2}]  # decision-time regime = 2 (bear)
     lt._alpha_ledger = AlphaEventLedger(db=db)
     lt._signal_registry = {}
@@ -142,5 +156,35 @@ def test_record_alpha_prediction_stamps_crypto_geometry_regime_horizon():
 def test_record_alpha_prediction_skips_non_ledger_domain():
     db = _FakeLedgerDb()
     lt = _make_trader(db)
-    lt._record_alpha_prediction(_sig("KXMLB-26-NYY", domain="mlb"))
-    assert db.rows == []  # mlb is not in _LEDGER_DOMAINS → no row
+    # economics is still dark (mixed geometry — deferred); the gate drops it.
+    lt._record_alpha_prediction(_sig("KXFEDDECISION-26MAR-H0", domain="economics"))
+    assert db.rows == []  # economics is not in _LEDGER_DOMAINS → no row
+
+
+def test_record_alpha_prediction_uses_production_model_id_for_binary_mlb():
+    # ADR-021 PR-3b: sports paper books have NO [tournament] block
+    # (tournament_model_id=""), so the @production-resolved production_model_id is
+    # the alpha-ledger model_id source. A binary (mlb) signal must record a row.
+    db = _FakeLedgerDb()
+    lt = _make_trader(
+        db,
+        tournament_model_id="",
+        production_model_id="mlb_v1",
+        model_cache={"mlb_v1": (1, "models/mlb_v1")},
+    )
+    sig = _sig("KXMLBGAME-26JUN302140LAASEA-LAA", domain="mlb")
+
+    lt._record_alpha_prediction(sig)
+
+    assert len(db.rows) == 1
+    row = db.rows[0]
+    assert row["model_id"] == "mlb_v1"
+    assert row["model_version"] == 1
+    assert row["domain"] == "mlb"
+    # Binary domain → no crypto scalar-bracket geometry stamped.
+    assert row["strike_type"] is None
+    assert row["floor_strike"] is None
+    assert row["cap_strike"] is None
+    # Provenance still mints onto the signal.
+    assert sig.metadata["prediction_id"]
+    assert sig.metadata["model_id"] == "mlb_v1"
