@@ -33,12 +33,20 @@ from sibyl.execution.csp_executor.core import (
     RiskLimits,
     decide,
 )
+from sibyl.execution.csp_executor.expectancy import (
+    CSPTrade,
+    ExpectancyReport,
+    expectancy_fitness,
+    expectancy_report,
+    realize_csp_outcome,
+    regime_bucketed,
+)
 from sibyl.execution.csp_executor.greeks import (
     PositionGreeks,
     aggregate_book_greeks,
     short_put_greeks,
 )
-from sibyl.execution.csp_executor.ledger import JsonlTradeLedger
+from sibyl.execution.csp_executor.ledger import JsonlTradeLedger, read_closed_trades
 from sibyl.execution.csp_executor.ports import (
     BookSource,
     Broker,
@@ -68,9 +76,11 @@ __all__ = [
     "BookState",
     "CSPParams",
     "ChainData",
+    "CSPTrade",
     "Conviction",
     "ConvictionSnapshot",
     "Decision",
+    "ExpectancyReport",
     "OptionQuote",
     "OrderIntent",
     "PgConvictionSource",
@@ -81,6 +91,11 @@ __all__ = [
     "aggregate_book_greeks",
     "build_conviction",
     "decide",
+    "expectancy_fitness",
+    "expectancy_report",
     "is_stale",
+    "read_closed_trades",
+    "realize_csp_outcome",
+    "regime_bucketed",
     "short_put_greeks",
 ]
