@@ -109,6 +109,7 @@ def _make_trader(
     tournament_model_id: str = "crypto_v16b",
     production_model_id: str = "",
     model_cache: dict[str, tuple[int, str]] | None = None,
+    ledger_domain: str = "",
 ) -> LiveTrader:
     """A LiveTrader with only the attributes _record_alpha_prediction reads."""
     lt = LiveTrader.__new__(LiveTrader)
@@ -116,6 +117,7 @@ def _make_trader(
         tournament_model_id=tournament_model_id,
         production_model_id=production_model_id,
         tournament_variant="",
+        ledger_domain=ledger_domain,
     )
     # Pre-seed the model-identity cache so the registry is never queried.
     lt._alpha_model_cache = model_cache or {"crypto_v16b": (1, "models/crypto_v16b")}
@@ -188,3 +190,30 @@ def test_record_alpha_prediction_uses_production_model_id_for_binary_mlb():
     # Provenance still mints onto the signal.
     assert sig.metadata["prediction_id"]
     assert sig.metadata["model_id"] == "mlb_v1"
+
+
+def test_record_alpha_prediction_resolves_empty_domain_for_single_domain_book():
+    # The strategy leaves signal.domain EMPTY on exit (TRIM/EXIT) signals and
+    # whenever the registry/prediction didn't resolve it at construction. A
+    # single-domain book must still record: the fallback resolves the domain from
+    # the process (_process_ledger_domain → config.ledger_domain) and stamps it
+    # back. Without this fix mlb recorded ZERO rows in production despite being in
+    # _LEDGER_DOMAINS (the empty-domain gate dropped every signal).
+    db = _FakeLedgerDb()
+    lt = _make_trader(
+        db,
+        tournament_model_id="",
+        production_model_id="mlb_v1",
+        model_cache={"mlb_v1": (1, "models/mlb_v1")},
+        ledger_domain="mlb",  # process-level domain for the single-domain mlb book
+    )
+    sig = _sig("KXMLBGAME-26JUN302140LAASEA-LAA", domain="")  # empty domain!
+
+    lt._record_alpha_prediction(sig)
+
+    assert len(db.rows) == 1
+    row = db.rows[0]
+    assert row["domain"] == "mlb"  # resolved from the process domain, not ""
+    assert row["model_id"] == "mlb_v1"
+    # Stamped back onto the signal so the registry + SettlementEvent carry it too.
+    assert sig.domain == "mlb"
