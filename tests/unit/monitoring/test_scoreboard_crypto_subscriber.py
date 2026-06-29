@@ -42,6 +42,7 @@ class ScalarLedgerFakeDb:
         "settled_at",
         "settle_reason",
         "time_to_resolution_hours",
+        "realized_value",  # ADR-021 #52-weather (DECISION 1)
     )
 
     def __init__(self) -> None:
@@ -81,8 +82,9 @@ class ScalarLedgerFakeDb:
         params = params or ()
         q = query.strip()
         if q.startswith("UPDATE alpha_event_ledger") and "WHERE prediction_id=%s" in q:
-            settle = dict(zip(self._SETTLE_COLS, params[:8], strict=True))
-            pid = params[8]
+            _n = len(self._SETTLE_COLS)  # settle-field count (auto-tracks SET growth)
+            settle = dict(zip(self._SETTLE_COLS, params[:_n], strict=True))
+            pid = params[_n]
             row = self.ledger.get(pid)
             if row is not None and row.get("settled_at") is None:
                 row.update(settle)

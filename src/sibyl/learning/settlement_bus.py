@@ -89,6 +89,17 @@ class SettlementEvent:
     edge_cents: int | None = None
     regime_id: str | None = None
     cost_cents: int | None = None  # venue CostModel/TCA; NULL = un-costed (gross)
+    # ADR-021 #52-weather (DECISION 1): the TRUE realized scalar the contract settled
+    # against (e.g. the actual NWS daily-high temp in degrees), carried so the weather
+    # CRPS scorer scores against the real value, not a value reconstructed from which
+    # strikes settled (the boundary derivation is NOT ladder-density invariant). The
+    # settler stamps it from the SAME observation it used to compute the YES/NO outcome,
+    # so y is consistent-by-construction with the settled step. Optional + None
+    # (trace_id precedent): every existing caller and historical PG/JSONL row
+    # deserializes unchanged. MUST be mirrored in ``replay_events`` below AND in
+    # ``pg_event_bus._serialize_settlement`` / ``_deserialize_settlement`` or it
+    # silently strips cross-process (the documented strike_type round-trip trap).
+    realized_value: float | None = None
 
 
 @dataclass(frozen=True)
@@ -476,6 +487,9 @@ class SettlementBus:
                             edge_cents=ev.get("edge_cents"),
                             regime_id=ev.get("regime_id"),
                             cost_cents=ev.get("cost_cents"),
+                            # ADR-021 #52-weather: same asdict()-serializes-all trap —
+                            # read it back or a crash-restart strips the realized value.
+                            realized_value=ev.get("realized_value"),
                         )
                     )
             # Clear the file after successful read

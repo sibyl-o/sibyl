@@ -648,6 +648,12 @@ def _serialize_settlement(event: SettlementEvent) -> dict:
         payload["regime_id"] = event.regime_id
     if event.cost_cents is not None:
         payload["cost_cents"] = event.cost_cents
+    # ADR-021 #52-weather (DECISION 1): the true realized scalar (e.g. NWS high temp).
+    # MUST round-trip cross-process or the weather CRPS scorer silently falls back to
+    # the (ladder-density-dependent) boundary on gmk (the strike_type trap). Dropped
+    # when None so non-weather events stay compact.
+    if event.realized_value is not None:
+        payload["realized_value"] = event.realized_value
     return payload
 
 
@@ -689,6 +695,8 @@ def _deserialize_settlement(payload: dict) -> SettlementEvent:
         edge_cents=payload.get("edge_cents"),
         regime_id=payload.get("regime_id"),
         cost_cents=payload.get("cost_cents"),
+        # ADR-021 #52-weather: absent in legacy/non-weather rows → None (dataclass default).
+        realized_value=payload.get("realized_value"),
     )
 
 
