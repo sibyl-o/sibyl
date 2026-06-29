@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from datetime import date
 
 from sibyl.execution.csp_executor.conviction import AllocationSource
 from sibyl.execution.csp_executor.core import (
@@ -57,6 +58,8 @@ class FestinaCSPExecutor:
         spot: SpotSource | None = None,
         settlement: SettlementParams | None = None,
         lot_source: Callable[[], list[OpenLot]] | None = None,
+        market_event_dates: frozenset[date] | None = None,
+        earnings_dates: dict[str, tuple[date, ...]] | None = None,
     ) -> None:
         self._conviction = conviction
         self._chains = chains
@@ -68,6 +71,8 @@ class FestinaCSPExecutor:
         self._sector_of = sector_of or {}
         self._iv_rank = iv_rank or {}
         self._clock = clock or SystemClock()
+        self._market_event_dates = market_event_dates or frozenset()
+        self._earnings_dates = earnings_dates or {}
         # Settlement deps (optional — the open-only path works without them).
         self._spot = spot
         self._settlement = settlement or SettlementParams()
@@ -132,6 +137,8 @@ class FestinaCSPExecutor:
             today=now.date(),
             iv_rank=self._iv_rank,
             sector_of=self._sector_of,
+            market_event_dates=self._market_event_dates,
+            earnings_dates=self._earnings_dates,
         )
 
         # Loud, NOT silent: eligible names but zero orders is the exact signature

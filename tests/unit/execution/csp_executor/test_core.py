@@ -190,3 +190,69 @@ def test_tight_spread_passes_and_tags_iv_rank_and_dte():
     # regime tags flow onto the intent → through the ledger → to the scorer
     assert d.orders[0].dte == 35
     assert d.orders[0].iv_rank == 60.0
+
+
+# ── event-calendar hard gate (Tier-1 data coupling) ──────────────────────
+# An FOMC/CPI/earnings print inside the put's tenor demands a richer IV-rank.
+FOMC = date(2026, 7, 15)  # inside TODAY(6/29)..EXPIRY(8/3)
+
+
+def test_event_in_tenor_blocks_when_iv_rank_not_rich():
+    chains = {"AAPL": _chain("AAPL", _put(-0.25, 120))}
+    d = decide(
+        [_conv()],
+        chains,
+        BookState(),
+        RiskLimits(),
+        CSPParams(),
+        today=TODAY,
+        iv_rank={"AAPL": 55.0},  # clears base 50 but below event floor 70
+        market_event_dates=frozenset({FOMC}),
+    )
+    assert d.orders == []
+    assert any("event" in r.reason for r in d.rejections)
+
+
+def test_event_in_tenor_allows_when_iv_rank_rich():
+    chains = {"AAPL": _chain("AAPL", _put(-0.25, 120))}
+    d = decide(
+        [_conv()],
+        chains,
+        BookState(),
+        RiskLimits(),
+        CSPParams(),
+        today=TODAY,
+        iv_rank={"AAPL": 75.0},  # clears the 70 event floor → richer premium paid for
+        market_event_dates=frozenset({FOMC}),
+    )
+    assert len(d.orders) == 1
+
+
+def test_earnings_in_tenor_blocks():
+    chains = {"AAPL": _chain("AAPL", _put(-0.25, 120))}
+    d = decide(
+        [_conv()],
+        chains,
+        BookState(),
+        RiskLimits(),
+        CSPParams(),
+        today=TODAY,
+        iv_rank={"AAPL": 55.0},
+        earnings_dates={"AAPL": (date(2026, 7, 20),)},
+    )
+    assert d.orders == []
+    assert any("event" in r.reason for r in d.rejections)
+
+
+def test_no_event_means_no_extra_gate():
+    chains = {"AAPL": _chain("AAPL", _put(-0.25, 120))}
+    d = decide(
+        [_conv()],
+        chains,
+        BookState(),
+        RiskLimits(),
+        CSPParams(),
+        today=TODAY,
+        iv_rank={"AAPL": 55.0},  # event dates empty → base gate only → fills
+    )
+    assert len(d.orders) == 1

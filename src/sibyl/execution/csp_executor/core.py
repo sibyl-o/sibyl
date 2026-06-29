@@ -43,6 +43,11 @@ class CSPParams:
     # fantasy. Skipped when the ask is unknown (ask_cents == 0). Loose default so
     # only egregiously illiquid contracts are dropped.
     max_spread_pct: float = 0.50
+    # Event-calendar hard gate (Tier-1 data coupling): when a scheduled FOMC / CPI /
+    # earnings print falls inside the put's tenor, demand a RICHER IV-rank than the
+    # base floor — don't sell cheap premium into known event variance. A gate, not an
+    # optimization surface, so it can't overfit. Set == iv_rank_min to disable.
+    event_iv_rank_floor: float = 70.0
     rate: float = DEFAULT_RATE
 
 
@@ -118,6 +123,20 @@ class Decision:
         return total
 
 
+def _event_in_tenor(
+    ticker: str,
+    today: date,
+    expiry: date,
+    market_event_dates: frozenset[date],
+    earnings_dates: Mapping[str, tuple[date, ...]],
+) -> bool:
+    """True if a market-wide (FOMC/CPI) or per-ticker earnings event falls strictly
+    after ``today`` and on/before ``expiry`` — i.e. inside the put's tenor."""
+    if any(today < d <= expiry for d in market_event_dates):
+        return True
+    return any(today < d <= expiry for d in earnings_dates.get(ticker, ()))
+
+
 def _select_put(chain: ChainData, params: CSPParams, today: date) -> OptionQuote | None:
     lo, hi = params.delta_band
     eligible = [
@@ -143,6 +162,8 @@ def decide(
     today: date,
     iv_rank: Mapping[str, float] | None = None,
     sector_of: Mapping[str, str] | None = None,
+    market_event_dates: frozenset[date] | None = None,
+    earnings_dates: Mapping[str, tuple[date, ...]] | None = None,
 ) -> Decision:
     """Decide which cash-secured puts to sell. Pure; no IO.
 
@@ -155,6 +176,8 @@ def decide(
     """
     iv_rank = iv_rank or {}
     sector_of = sector_of or {}
+    market_event_dates = market_event_dates or frozenset()
+    earnings_dates = earnings_dates or {}
     orders: list[OrderIntent] = []
     rejections: list[Rejection] = []
 
@@ -199,6 +222,20 @@ def decide(
                 rejections.append(
                     Rejection(
                         t, f"spread {spread_pct:.0%} > {params.max_spread_pct:.0%} (illiquid)"
+                    )
+                )
+                continue
+        if params.event_iv_rank_floor > params.iv_rank_min and _event_in_tenor(
+            t, today, put.expiry, market_event_dates, earnings_dates
+        ):
+            ivr = iv_rank.get(t)
+            if ivr is None or ivr < params.event_iv_rank_floor:
+                have = f"{ivr:.0f}" if ivr is not None else "n/a"
+                rejections.append(
+                    Rejection(
+                        t,
+                        f"event (FOMC/CPI/earnings) in tenor — need iv_rank ≥ "
+                        f"{params.event_iv_rank_floor:.0f} (have {have})",
                     )
                 )
                 continue

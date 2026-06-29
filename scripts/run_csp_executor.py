@@ -43,12 +43,14 @@ async def run(*, dry_run: bool) -> int:
         AlpacaSpotSource,
     )
     from sibyl.execution.csp_executor.conviction import PgConvictionSource, StaleConvictionError
+    from sibyl.execution.csp_executor.events import load_earnings_dates, load_market_event_dates
     from sibyl.execution.csp_executor.ledger import (
         DEFAULT_LEDGER_PATH,
         JsonlTradeLedger,
         read_open_lots,
     )
     from sibyl.execution.csp_executor.shell import FestinaCSPExecutor
+    from sibyl.ipc.bridge import DXBridge
 
     client = AlpacaClient(auth=AlpacaAuth.from_env())
     if not client.is_paper:  # belt-and-suspenders
@@ -57,6 +59,7 @@ async def run(*, dry_run: bool) -> int:
 
     sector_of = dict(_SECTOR_MAP)
     ledger = JsonlTradeLedger()
+    bridge = DXBridge()
     executor = FestinaCSPExecutor(
         conviction=PgConvictionSource(),
         chains=AlpacaChainSource(client),
@@ -66,6 +69,8 @@ async def run(*, dry_run: bool) -> int:
         sector_of=sector_of,
         spot=AlpacaSpotSource(client),
         lot_source=lambda: read_open_lots(DEFAULT_LEDGER_PATH),
+        market_event_dates=load_market_event_dates(),
+        earnings_dates=load_earnings_dates(bridge),
     )
     try:
         # Settle any expirations from prior runs FIRST (realized P&L → the
