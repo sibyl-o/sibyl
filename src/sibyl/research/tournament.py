@@ -506,8 +506,8 @@ class Tournament:
         Returns ``None`` when the challenger has no timestamped round yet (the
         caller falls back to the concurrent-roster floor).
         """
-        own_ats = [
-            r.get("round_at")
+        own_ats: list[str] = [
+            str(r["round_at"])
             for r in self.state.rounds
             if r.get("challenger_name") == challenger_name and r.get("round_at")
         ]
