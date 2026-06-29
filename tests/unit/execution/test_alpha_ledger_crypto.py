@@ -47,15 +47,15 @@ def _sig(cid: str, *, domain: str = "crypto", created: datetime | None = None) -
 # ── Gate constant ───────────────────────────────────────────────────────────
 
 
-def test_ledger_domains_admits_nfl_crypto_mlb_and_weather():
-    assert _LEDGER_DOMAINS == frozenset({"nfl", "crypto", "mlb", "weather"})
-    # PR-3b added mlb (binary, same-day settle); ADR-021 #52-weather activates weather
-    # (cumulative-ladder CRPS scoreboard). nhl (offseason), economics (mixed geometry)
-    # stay dark.
+def test_ledger_domains_admits_nfl_crypto_mlb_weather_and_economics():
+    assert _LEDGER_DOMAINS == frozenset({"nfl", "crypto", "mlb", "weather", "economics"})
+    # PR-3b added mlb (binary); ADR-021 #52-weather activates weather (CRPS); PR3 adds
+    # economics RECORD-ONLY (mixed binary+Fed-partition geometry — scoring deferred,
+    # recording starts the monthly clock). nhl (offseason) stays dark.
     assert "mlb" in _LEDGER_DOMAINS
     assert "weather" in _LEDGER_DOMAINS
+    assert "economics" in _LEDGER_DOMAINS
     assert "nhl" not in _LEDGER_DOMAINS
-    assert "economics" not in _LEDGER_DOMAINS
 
 
 # ── Geometry extraction ─────────────────────────────────────────────────────
@@ -186,9 +186,36 @@ def test_record_alpha_prediction_stamps_crypto_geometry_regime_horizon():
 def test_record_alpha_prediction_skips_non_ledger_domain():
     db = _FakeLedgerDb()
     lt = _make_trader(db)
-    # economics is still dark (mixed geometry — deferred); the gate drops it.
+    # nhl is still dark (offseason); the domain gate drops it.
+    lt._record_alpha_prediction(_sig("KXNHLGAME-26JUN29-EDM", domain="nhl"))
+    assert db.rows == []  # nhl is not in _LEDGER_DOMAINS → no row
+
+
+def test_record_alpha_prediction_records_economics_record_only():
+    # PR3 economics record-only: economics paper book has no [tournament] block, so the
+    # @production-resolved production_model_id is the model-id source. A binary-shaped
+    # row lands (no scalar-bracket geometry — economics scoring is deferred). The Fed
+    # partition contract is recorded same as a threshold strike (record-only doesn't
+    # distinguish geometry; the per-prefix scorer does, later).
+    db = _FakeLedgerDb()
+    lt = _make_trader(
+        db,
+        tournament_model_id="",
+        production_model_id="economics_bayesian_v3",
+        model_cache={"economics_bayesian_v3": (3, "models/economics_bayesian_v3")},
+        ledger_domain="economics",
+    )
     lt._record_alpha_prediction(_sig("KXFEDDECISION-26MAR-H0", domain="economics"))
-    assert db.rows == []  # economics is not in _LEDGER_DOMAINS → no row
+
+    assert len(db.rows) == 1
+    row = db.rows[0]
+    assert row["model_id"] == "economics_bayesian_v3"
+    assert row["model_version"] == 3
+    assert row["domain"] == "economics"
+    # Record-only → binary-shaped, NO scalar-bracket geometry stamped (deferred).
+    assert row["strike_type"] is None
+    assert row["floor_strike"] is None
+    assert row["cap_strike"] is None
 
 
 def test_record_alpha_prediction_uses_production_model_id_for_binary_mlb():

@@ -17,7 +17,7 @@ risk the fan-out grounding flagged.
 
 from __future__ import annotations
 
-from sibyl.execution.live_trader import _LEDGER_DOMAINS
+from sibyl.execution.live_trader import _LEDGER_DOMAINS, RECORD_ONLY_DOMAINS
 from sibyl.monitoring.scoreboard import ScoreboardConfig
 
 
@@ -27,12 +27,22 @@ def test_ledger_domains_and_scoreboard_routing_agree():
     # the scored set so a future ``crps_domains`` add stays paired with _LEDGER_DOMAINS.
     scored = set(cfg.domains) | set(cfg.scalar_bracket_domains) | set(cfg.crps_domains)
 
-    # Every domain we RECORD must also be SCORED, else open rows accrue forever
-    # with no series point (the silent rows-with-no-series failure).
-    unscored = set(_LEDGER_DOMAINS) - scored
+    # Every domain we RECORD must also be SCORED, else open rows accrue forever with no
+    # series point (the silent rows-with-no-series failure) — EXCEPT the deliberate
+    # RECORD_ONLY domains (economics: mixed binary+Fed-partition geometry whose
+    # settlement-shape router is not built yet; it records to start the monthly clock).
+    unscored = set(_LEDGER_DOMAINS) - scored - RECORD_ONLY_DOMAINS
     assert not unscored, (
-        f"domains in _LEDGER_DOMAINS but not routed by ScoreboardConfig "
-        f"(rows-with-no-series): {sorted(unscored)}"
+        f"domains in _LEDGER_DOMAINS but neither routed by ScoreboardConfig nor "
+        f"RECORD_ONLY-exempt (rows-with-no-series): {sorted(unscored)}"
+    )
+
+    # A RECORD_ONLY domain MUST be recorded (else the exemption is meaningless) and
+    # MUST NOT be scored (else it should be a normal routed domain, not record-only).
+    assert RECORD_ONLY_DOMAINS <= set(_LEDGER_DOMAINS)
+    assert not (RECORD_ONLY_DOMAINS & scored), (
+        f"RECORD_ONLY domain is also scored — route it normally instead: "
+        f"{sorted(RECORD_ONLY_DOMAINS & scored)}"
     )
 
     # And every subscriber-SCORED domain must be RECORDED, else its series can

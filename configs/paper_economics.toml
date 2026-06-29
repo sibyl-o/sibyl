@@ -39,7 +39,12 @@ log_dir = "logs/trading"
 
 [domains.economics]
 enabled = true
-model_dir = "models/economics_bayesian_v3"  # V3 distributional (improved MCMC: treedepth=14, adapt_delta=0.97)
+# ADR-021 PR3 (record-only): registry-resolved via factory._resolve_model_dir →
+# get_production("economics").path = economics_bayesian_v3 (V3 distributional, MCMC
+# treedepth=14/adapt_delta=0.97). The @production sentinel ALSO makes the alpha-ledger
+# model identity resolve (production_model_id) — an explicit path resolves to "" and
+# records ZERO rows. Mirrors the sports paper configs (#1050).
+model_dir = "@production"
 data_dir = "data/crypto"        # Shares FRED parquet with crypto pipeline
 
 [trader]
