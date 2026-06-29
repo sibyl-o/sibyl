@@ -763,6 +763,48 @@ def _earlier(a: Any, b: Any) -> bool:
         return False
 
 
+def _dedupe_earliest_per_contract(
+    rows: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Collapse paper-daemon re-emissions to ONE settled row per contract.
+
+    Every paper daemon re-emits the SAME persistent opportunity each ~30-60s scan
+    cycle, and ``AlphaEventLedger.record_prediction`` mints a FRESH ledger row each
+    time (a new ``prediction_id`` + a new ``predicted_at``; the natural key includes
+    ``predicted_at`` so it never collides). One held bet therefore leaves many
+    settled rows for ONE ``contract_id`` (observed on gmk: a crypto bracket with 85,
+    an mlb contract with 13). The binary scoreboard read counted each as an
+    independent observation, which INFLATED ``n``, faked a falsely-tight bootstrap
+    CI, and FROZE the metric: every duplicate carries the same prob+outcome, so the
+    cohort has zero prediction variance (``rank_ic`` NULL, a stuck Brier) — poisoning
+    the very measurement ADR-021 exists to make falsifiable.
+
+    Keep exactly ONE row per ``contract_id`` — the EARLIEST ``predicted_at``, the
+    decision-time forecast the position was actually opened on. Earliest (not the
+    latest pre-settlement re-score) is deterministic and restart-robust: it does not
+    drift as the daemon re-scores a still-open bet, and a 24h replay reproduces the
+    same choice. The binary metric is computed over the WHOLE
+    ``(model, version, domain, window)`` cohort (``compute_scoreboard`` never slices
+    by ``horizon_bucket``/``regime_id``), so one row per contract is exactly one
+    settled prediction per held position. A row with no ``contract_id`` (defensive —
+    real ledger rows always carry one) passes through unchanged so it can never be
+    silently merged into another. The crypto scalar path has its own equivalent
+    inside ``compute_scalar_bracket_scoreboard`` (earliest-per-bracket-per-event).
+    """
+    by_contract: dict[str, dict[str, Any]] = {}
+    passthrough: list[dict[str, Any]] = []
+    for r in rows:
+        cid = r.get("contract_id")
+        if not cid:
+            passthrough.append(r)
+            continue
+        cid = str(cid)
+        cur = by_contract.get(cid)
+        if cur is None or _earlier(r.get("predicted_at"), cur.get("predicted_at")):
+            by_contract[cid] = r
+    return [*by_contract.values(), *passthrough]
+
+
 def scalar_bracket_sidecar_record(result: ScalarBracketResult) -> dict[str, Any]:
     """Portal-parseable JSONL line for a scalar-bracket (RPS) domain.
 
@@ -816,8 +858,8 @@ def scalar_bracket_sidecar_record(result: ScalarBracketResult) -> dict[str, Any]
 
 _LEDGER_SELECT = (
     "SELECT predicted_prob, outcome, side_known, market_price_cents, edge_cents, "
-    "gross_pnl_cents, cost_cents, realized_pnl_cents, contract_id, settled_at, "
-    "horizon_bucket "
+    "gross_pnl_cents, cost_cents, realized_pnl_cents, contract_id, predicted_at, "
+    "settled_at, horizon_bucket "
     "FROM alpha_event_ledger "
     "WHERE model_id = %s AND model_version = %s AND domain = %s "
     "AND settled_at IS NOT NULL "
@@ -1166,6 +1208,13 @@ class ScoreboardSubscriber:
             _LEDGER_SELECT,
             (str(model_id), int(model_version), domain, cutoff),
         )
+        # Collapse paper-daemon re-emissions to ONE settled row per contract (the
+        # earliest/decision-time ``predicted_at``) BEFORE counting/scoring. Without
+        # this, a held bet's many re-emitted settled rows each count as an
+        # independent observation — inflating n, faking a tight CI, and freezing the
+        # metric at zero prediction variance (see ``_dedupe_earliest_per_contract``).
+        # The crypto scalar branch dedups inside ``compute_scalar_bracket_scoreboard``.
+        rows = _dedupe_earliest_per_contract(rows)
         n_settled = len(rows)
         if n_settled < self._config.min_observations:
             logger.debug(

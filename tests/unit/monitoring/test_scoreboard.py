@@ -29,6 +29,7 @@ from sibyl.markets.base import Side
 from sibyl.monitoring.scoreboard import (
     ScoreboardConfig,
     ScoreboardSubscriber,
+    _dedupe_earliest_per_contract,
     compute_scoreboard,
     sidecar_record,
 )
@@ -631,3 +632,86 @@ def test_scoreboard_write_failure_is_fail_soft(tmp_path):
     _ledger, scoreboard = _run_full_flow(db, cfg)
     # The failure was swallowed; no series point recorded as "computed".
     assert scoreboard.last_result is None or scoreboard.computed == 0
+
+
+# ── Task #54: paper-daemon re-emission dedup (measurement-correctness) ───────
+
+
+def test_dedupe_earliest_per_contract_keeps_one_row_per_contract():
+    # Three re-emissions of contract A (drifting prob) + one of B. Dedup must keep
+    # ONE row per contract — the EARLIEST predicted_at (decision-time forecast).
+    t0 = datetime(2026, 6, 1, tzinfo=UTC)
+    rows = [
+        {"contract_id": "A", "predicted_at": t0 + timedelta(hours=2), "predicted_prob": 0.5},
+        {"contract_id": "A", "predicted_at": t0, "predicted_prob": 0.8},  # earliest
+        {"contract_id": "A", "predicted_at": t0 + timedelta(hours=1), "predicted_prob": 0.3},
+        {"contract_id": "B", "predicted_at": t0 + timedelta(hours=5), "predicted_prob": 0.4},
+    ]
+    out = _dedupe_earliest_per_contract(rows)
+    by_cid = {r["contract_id"]: r for r in out}
+    assert len(out) == 2  # one per distinct contract, NOT four rows
+    assert by_cid["A"]["predicted_at"] == t0  # earliest predicted_at wins
+    assert by_cid["A"]["predicted_prob"] == 0.8  # the decision-time prob, not a re-score
+    assert by_cid["B"]["predicted_prob"] == 0.4
+
+
+def test_dedupe_passthrough_rows_without_contract_id():
+    # A row with no contract_id (defensive) passes through unchanged; two same-cid
+    # rows with a None predicted_at collapse to ONE (incumbent kept on a None tie).
+    rows = [
+        {"predicted_at": None, "predicted_prob": 0.5},  # no contract_id
+        {"predicted_at": None, "predicted_prob": 0.6},  # no contract_id
+        {"contract_id": "A", "predicted_at": None, "predicted_prob": 0.7},
+        {"contract_id": "A", "predicted_at": None, "predicted_prob": 0.9},
+    ]
+    out = _dedupe_earliest_per_contract(rows)
+    assert len(out) == 3  # 2 contract-less passthrough + 1 collapsed "A"
+    assert sum(1 for r in out if r.get("contract_id") == "A") == 1
+
+
+def test_reemission_counts_one_observation_per_contract_and_scores_earliest(tmp_path):
+    """Task #54: a held bet re-emitted every scan cycle mints a FRESH ledger row
+    each time (new prediction_id + new predicted_at; the natural key includes
+    predicted_at so it never collides). The scoreboard must count ONE observation
+    per contract — the earliest (decision-time) prediction — not one per re-emitted
+    settled row, or n inflates, the CI is falsely tight, and the metric freezes."""
+    db = LedgerScoreboardFakeDb()
+    cfg = ScoreboardConfig(bootstrap_n=100, data_root=tmp_path)
+    ledger = AlphaEventLedger(db=db)
+    scoreboard = ScoreboardSubscriber(db=db, config=cfg)
+    base = datetime.now(UTC) - timedelta(days=2)
+
+    # Contract A: three re-emissions with a DRIFTING prob; earliest (t0) is 0.8.
+    cid_a = "KXNFLGAME-26-KC"
+    for k, prob in enumerate((0.8, 0.5, 0.2)):
+        sig = _signal(cid_a, prob, 60)
+        sig.created_at = base + timedelta(minutes=k)  # predicted_at; t0 is earliest
+        ledger.record_prediction(sig, market_price_cents=60)
+        ev = _settlement(sig, outcome=True, pnl=400)
+        ledger.on_settlement(ev)  # back-fills THIS re-emission's open row
+        scoreboard.on_settlement(ev)
+
+    # Contract B: a single, distinct prediction (gives the cohort outcome variance).
+    sig_b = _signal("KXNFLGAME-26-BUF", 0.3, 40)
+    sig_b.created_at = base + timedelta(minutes=10)
+    ledger.record_prediction(sig_b, market_price_cents=40)
+    ev_b = _settlement(sig_b, outcome=False, pnl=50)
+    ledger.on_settlement(ev_b)
+    scoreboard.on_settlement(ev_b)
+
+    # FOUR settled ledger rows (3 re-emissions of A + 1 B) but only 2 distinct
+    # contracts — the exact gmk shape (many rows, few contracts).
+    settled = [r for r in db.ledger.values() if r.get("settled_at") is not None]
+    assert len(settled) == 4
+
+    res = scoreboard.last_result
+    assert res is not None
+    # ONE observation per contract — NOT one per re-emitted row.
+    assert res.signal.n == 2
+    # The EARLIEST prediction is scored: A@0.8 (outcome 1), B@0.3 (outcome 0).
+    #   Brier = ((1-0.8)^2 + (0-0.3)^2)/2 = (0.04 + 0.09)/2 = 0.065.
+    #   (Had it scored the LATEST A=0.2, Brier would be (0.64+0.09)/2 = 0.365.)
+    assert res.signal.brier == pytest.approx(0.065)
+    # rank_ic is now COMPUTABLE (two distinct obs with outcome variance) — the
+    # frozen-metric / NULL-IC symptom of counting one prediction many times is gone.
+    assert res.signal.rank_ic is not None
