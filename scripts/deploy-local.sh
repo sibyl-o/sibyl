@@ -160,8 +160,21 @@ if [ "$FULL_MODE" = "1" ]; then
                 "sibyl-copy-trader.service" "sibyl-equities-*.service")
     units=()
     for glob in "${FULL_GLOBS[@]}"; do
+        # Restart only ACTIVE units (was ``--all``). The cascade refreshes the code of
+        # RUNNING daemons; it must NOT resurrect an intentionally-stopped/dormant unit.
+        # Under ``--all`` a deprecated static unit caught by the glob (e.g.
+        # sibyl-dx-live, ADR-002) got STARTED by the cascade and then crash-looped
+        # (its ReadWritePaths sandbox dir does not exist → 226/NAMESPACE) — which also
+        # injected a ``●`` status glyph into the list.
+        #
+        # The awk additionally extracts the unit-NAME column glyph-agnostically:
+        # ``systemctl list-units`` prefixes a ``●`` on a failed unit's line even with
+        # --no-legend, shifting the name out of $1, so a bare ``awk '{print $1}'`` would
+        # capture the glyph and try to restart a bogus "●.service" (defense-in-depth for
+        # a unit that is active-but-failed at enumeration time).
         while IFS= read -r u; do [ -n "$u" ] && units+=("$u"); done \
-            < <(systemctl --user list-units --no-legend --all "$glob" 2>/dev/null | awk '{print $1}')
+            < <(systemctl --user list-units --no-legend --state=active "$glob" 2>/dev/null \
+                | awk '{for (i = 1; i <= NF; i++) if ($i ~ /\.(service|timer|socket|target)$/) {print $i; break}}')
     done
     # Dedupe.
     mapfile -t units < <(printf '%s\n' "${units[@]}" | sort -u)
