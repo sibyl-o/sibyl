@@ -118,7 +118,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/orchestration/` | Prefect/flow orchestration entrypoints (`flows.py`). |
 | `src/sibyl/tracking/` | MLflow experiment-tracking hook (`mlflow_hook.py`). |
 | `src/sibyl/compat/` | Copy-on-write guard (`cow_guard.py`) — defensive shared-state isolation. |
-| `deploy/` | 403 systemd units (222 system + 181 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
+| `deploy/` | 423 systemd units (228 system + 195 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
 
 ## Key ABCs & Hierarchies
 
