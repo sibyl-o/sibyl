@@ -64,6 +64,22 @@ def client(project_root: Path, monkeypatch: pytest.MonkeyPatch):
     )
     monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: None)
 
+    # Unit isolation: the festina/details path reaches PG through a get_db()
+    # handle that BYPASSES the _try_pg patch above — FestinaRunRepository.get_latest
+    # (module-top `from sibyl.db import get_db`) and _festina_details_pg_queries
+    # (function-local import). Left open, a populated PG in the shared CI shard
+    # leaks a latest run_id + conviction `composite` rows into the "empty when no
+    # run" assertions, the #53 pytest-randomly flake. Disable the SibylDatabase
+    # connection seam itself so EVERY PG path deterministically fail-softs to
+    # empty, independent of how get_db was imported or of test ordering.
+    from sibyl.db import SibylDatabase
+
+    def _no_pg(*_a, **_k):
+        raise RuntimeError("unit isolation: PG disabled in dashboard unit tests")
+
+    monkeypatch.setattr(SibylDatabase, "get_connection", _no_pg)
+    monkeypatch.setattr(SibylDatabase, "transaction", _no_pg)
+
     from sibyl.monitoring.auth import reload_keys
 
     reload_keys()
@@ -179,11 +195,44 @@ class TestW2T6ConvictionDistribution:
         # Source must be tagged so the operator isn't misled.
         assert "min_conviction_source" in body
 
-    def test_conviction_distribution_empty_when_no_run(self, client):
-        """Without a latest run_id the distribution is empty (no rows to bucket)."""
+    def test_conviction_distribution_empty_when_no_run(self, client, monkeypatch):
+        """Without a latest run the distribution is empty (no rows to bucket).
+
+        Force the "no latest run" path explicitly (``get_latest`` → ``None``) so
+        this asserts the no-run→empty LOGIC deterministically — independent of
+        both real PG state AND the fixture's PG isolation. (Without the mock the
+        fixture's connection-seam disable would make this pass via the fail-soft
+        path instead, which is a different contract — see the dedicated
+        ``test_pg_failure_conviction_dist_degrades_gracefully`` for that.)
+        """
+        from sibyl.trading.festina.repo import FestinaRunRepository
+
+        monkeypatch.setattr(FestinaRunRepository, "get_latest", lambda self: None)
         r = client.get("/api/portal/festina/details")
         assert r.status_code == 200, r.text
         body = r.json()
-        # No festina_meta.json written → latest is None → run_id is None →
-        # distribution query skipped → stays [].
+        # latest run is None → read_festina returns early → run_id is None →
+        # distribution query never runs → stays [].
+        assert body["latest"] is None
         assert body["conviction_distribution"] == []
+
+    def test_pg_isolation_active_in_dashboard_unit_tests(self, client):
+        """Discriminating regression guard for the #53 pytest-randomly flake.
+
+        The conviction histogram leaked because the festina/details endpoint
+        reaches PG via a ``get_db()`` handle that BYPASSES the ``_try_pg`` patch
+        (``FestinaRunRepository.get_latest`` + ``_festina_details_pg_queries``).
+        With a populated PG in the shared CI shard, ``read_festina`` resolves a
+        real ``latest_run_id`` and the ``SELECT composite ...`` query returns its
+        ~hundreds of ``festina_shadow_positions`` rows — so the "empty when no
+        run" assertion failed under unlucky orderings.
+
+        The fixture closes that backdoor by disabling the ``SibylDatabase``
+        connection seam. This test fails if that isolation is ever removed: an
+        unpatched ``get_connection`` returns a context manager rather than
+        raising on call, so ``pytest.raises`` would see no exception.
+        """
+        from sibyl.db import get_db
+
+        with pytest.raises(RuntimeError, match="unit isolation"):
+            get_db().get_connection()

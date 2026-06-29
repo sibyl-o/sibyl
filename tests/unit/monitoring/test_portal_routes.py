@@ -57,6 +57,19 @@ def client(project_root: Path, monkeypatch: pytest.MonkeyPatch):
     # the rationale (devdb01 bleed-through in unit tests).
     monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: None)
 
+    # _try_pg above is bypassed by endpoints that reach PG through a get_db()
+    # handle directly (FestinaRunRepository.get_latest, _festina_details_pg_queries,
+    # the positions/drift readers). Disable the SibylDatabase connection seam so
+    # those paths also deterministically fail-soft to empty — closing the same
+    # devdb01 bleed-through at the source, independent of import binding / ordering.
+    from sibyl.db import SibylDatabase
+
+    def _no_pg(*_a, **_k):
+        raise RuntimeError("unit isolation: PG disabled in dashboard unit tests")
+
+    monkeypatch.setattr(SibylDatabase, "get_connection", _no_pg)
+    monkeypatch.setattr(SibylDatabase, "transaction", _no_pg)
+
     # Reset auth key cache so SIBYL_AUTH_DISABLED takes effect.
     from sibyl.monitoring.auth import reload_keys
 
