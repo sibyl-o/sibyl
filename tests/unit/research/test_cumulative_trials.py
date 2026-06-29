@@ -86,7 +86,9 @@ def test_dsr_tightens_with_lifetime_trial_family(tmp_path):
     t_pair.register_challenger(ChallengerSpec(name="rival", parent_model_id="equities_v7"))
     _seed_noisy_rounds(t_pair, "live")
     _seed_noisy_rounds(t_pair, "rival")  # rival tested in the SAME window → family = 2
-    dsr_pair = next(e for e in t_pair.compute_leaderboard() if e.challenger_name == "live").deflated_sharpe
+    dsr_pair = next(
+        e for e in t_pair.compute_leaderboard() if e.challenger_name == "live"
+    ).deflated_sharpe
 
     assert dsr_solo is not None and dsr_pair is not None
     assert dsr_solo < 1.0, f"dsr_solo={dsr_solo} saturated; lower IC magnitudes"
@@ -168,9 +170,7 @@ def test_sidak_ignores_alltime_cumulative_trials_ratchet(tmp_path, monkeypatch):
 def _round(name: str, at: str):
     from sibyl.research.tournament import RoundResult
 
-    return RoundResult(
-        challenger_name=name, round_at=at, ic=0.1, n_observations=100, n_tickers=100
-    )
+    return RoundResult(challenger_name=name, round_at=at, ic=0.1, n_observations=100, n_tickers=100)
 
 
 def test_lifetime_trial_count_excludes_pre_existing_graveyard(tmp_path):
