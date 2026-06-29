@@ -23,6 +23,7 @@ from sibyl.execution.live_trader import (
     _crypto_scalar_bracket_fields,
 )
 from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+from sibyl.learning.settlement_bus import SettlementEvent
 from sibyl.markets.base import Side
 from sibyl.trading.signal import Signal
 
@@ -101,6 +102,32 @@ class _FakeLedgerDb:
 
     def execute_returning(self, query: str, params: tuple[Any, ...] | None = None):
         return None
+
+    def fetch_all_dicts(
+        self, query: str, params: tuple[Any, ...] | None = None
+    ) -> list[dict[str, Any]]:
+        params = params or ()
+        q = query.strip()
+        if q.startswith("SELECT prediction_id, model_id, model_version, regime_id"):
+            assert "FROM alpha_event_ledger" in q
+            assert "settled_at IS NULL" in q
+            (contract_id,) = params
+            open_rows = [
+                r
+                for r in self.rows
+                if r.get("contract_id") == contract_id and r.get("settled_at") is None
+            ]
+            open_rows.sort(key=lambda r: r.get("predicted_at") or "", reverse=True)
+            return [
+                {
+                    "prediction_id": r.get("prediction_id"),
+                    "model_id": r.get("model_id"),
+                    "model_version": r.get("model_version"),
+                    "regime_id": r.get("regime_id"),
+                }
+                for r in open_rows[:1]
+            ]
+        raise AssertionError(f"unexpected fetch_all_dicts query: {q}")
 
 
 def _make_trader(
@@ -217,3 +244,102 @@ def test_record_alpha_prediction_resolves_empty_domain_for_single_domain_book():
     assert row["model_id"] == "mlb_v1"
     # Stamped back onto the signal so the registry + SettlementEvent carry it too.
     assert sig.domain == "mlb"
+
+
+# ── Crash-durable settlement identity recovery (task #51) ───────────────────
+
+
+def test_recover_ledger_identity_returns_open_row_identity():
+    db = _FakeLedgerDb()
+    recorder = _make_trader(db)
+    sig = _sig("KXBTC-26JUN0508-B62000", created=datetime(2026, 6, 5, 9, 0, tzinfo=UTC))
+    recorder._record_alpha_prediction(sig)
+    assert len(db.rows) == 1
+
+    # A fresh trader (post-restart) recovers identity off the durable PG row.
+    lt = LiveTrader.__new__(LiveTrader)
+    lt._alpha_ledger = AlphaEventLedger(db=db)
+    recovered = lt._recover_ledger_identity(sig.contract_id)
+    assert recovered is not None
+    assert recovered["model_id"] == "crypto_v16b"
+    assert recovered["model_version"] == 1
+    assert recovered["regime_id"] == "2"
+    assert recovered["prediction_id"]
+
+
+def test_recover_ledger_identity_lazily_constructs_ledger():
+    # The settle path may hit recovery before any prediction was recorded this
+    # process (ungraceful restart) → _alpha_ledger is None and must be built.
+    db = _FakeLedgerDb()
+    recorder = _make_trader(db)
+    sig = _sig("KXBTC-26JUN0508-T62000", created=datetime(2026, 6, 5, 9, 0, tzinfo=UTC))
+    recorder._record_alpha_prediction(sig)
+
+    lt = LiveTrader.__new__(LiveTrader)
+    lt._alpha_ledger = None  # nothing recorded in THIS (restarted) process yet
+
+    # Patch AlphaEventLedger() (no-arg) construction to use our in-memory db.
+    import sibyl.learning.alpha_event_ledger as ael
+
+    orig = ael.AlphaEventLedger
+    try:
+        ael.AlphaEventLedger = lambda: orig(db=db)  # type: ignore[assignment,misc]
+        recovered = lt._recover_ledger_identity(sig.contract_id)
+    finally:
+        ael.AlphaEventLedger = orig  # type: ignore[misc]
+    assert lt._alpha_ledger is not None  # lazily constructed
+    assert recovered is not None
+    assert recovered["model_id"] == "crypto_v16b"
+
+
+def test_settlement_event_recovers_identity_when_registry_lost():
+    """The end-to-end crash scenario (ADR-021 task #51).
+
+    An open ledger row exists (recorded at decision time, durable in PG), but
+    the in-memory ``_signal_registry`` entry is GONE (ungraceful restart). The
+    settlement-construction merge logic must recover model identity from the
+    ledger so the constructed ``SettlementEvent`` carries model_id + version —
+    without it BOTH the ledger back-fill and the scoreboard silently drop it.
+    """
+    db = _FakeLedgerDb()
+    recorder = _make_trader(db)
+    sig = _sig("KXBTC-26JUN0508-B62000", created=datetime(2026, 6, 5, 9, 0, tzinfo=UTC))
+    recorder._record_alpha_prediction(sig)
+
+    # --- post-restart trader: registry lost ---
+    lt = LiveTrader.__new__(LiveTrader)
+    lt._alpha_ledger = AlphaEventLedger(db=db)
+    lt._signal_registry = {}  # the bug: every in-flight entry is gone
+    contract_id = sig.contract_id
+
+    sig_data = lt._signal_registry.pop(contract_id, {})  # {} — registry lost
+    _meta = sig_data.get("metadata") or {}
+    assert not _meta.get("model_version")  # bug precondition: no identity
+
+    # The fix (mirrors _settle_expired): recover + merge (in-memory wins).
+    domain = "crypto"
+    if domain in _LEDGER_DOMAINS and not _meta.get("model_version"):
+        recovered = lt._recover_ledger_identity(contract_id)
+        if recovered:
+            merged = dict(recovered)
+            merged.update({k: v for k, v in _meta.items() if v is not None})
+            _meta = merged
+
+    ev = SettlementEvent(
+        contract_id=contract_id,
+        predicted_prob=0.5,
+        outcome=True,
+        realized_pnl_cents=10,
+        side="yes",
+        domain=domain,
+        settled_at=datetime.now(UTC),
+        prediction_id=_meta.get("prediction_id"),
+        model_id=_meta.get("model_id"),
+        model_version=_meta.get("model_version"),
+        regime_id=_meta.get("regime_id"),
+    )
+    # Identity restored → the scoreboard (needs model_id AND model_version) and
+    # the ledger back-fill (needs prediction_id) can now both score this event.
+    assert ev.model_id == "crypto_v16b"
+    assert ev.model_version == 1
+    assert ev.prediction_id

@@ -3358,6 +3358,20 @@ class LiveTrader:
                     # (the publish site has no venue CostModel handle) — a NULL is
                     # the explicit "un-costed / gross" flag the join honors.
                     _meta = sig_data.get("metadata") or {}
+                    # Crash-durable identity recovery (ADR-021, task #51): an
+                    # ungraceful restart drops the in-memory _signal_registry
+                    # entry (it persists only on graceful on_stop), so _meta
+                    # lacks model_version and BOTH the ledger back-fill and the
+                    # scoreboard would silently drop this settlement. Recover the
+                    # identity persisted crash-durably to the PG ledger at
+                    # decision time, matched by contract_id. Ledger-domains only;
+                    # in-memory metadata (when present) wins over recovered.
+                    if domain in _LEDGER_DOMAINS and not _meta.get("model_version"):
+                        recovered = self._recover_ledger_identity(contract_id)
+                        if recovered:
+                            merged = dict(recovered)
+                            merged.update({k: v for k, v in _meta.items() if v is not None})
+                            _meta = merged
                     _opened_raw = sig_data.get("created_at") or sig_data.get("registered_at")
                     _opened_at: datetime | None = None
                     if isinstance(_opened_raw, str):
@@ -3527,6 +3541,30 @@ class LiveTrader:
             logger.debug("alpha ledger: registry lookup failed for %s", model_id, exc_info=True)
         self._alpha_model_cache[model_id] = (version, model_dir)
         return version, model_dir
+
+    def _recover_ledger_identity(self, contract_id: str) -> dict[str, Any] | None:
+        """Recover settlement identity from the crash-durable PG ledger (ADR-021).
+
+        The settlement→prediction join rides the in-memory ``_signal_registry``,
+        which is persisted only on graceful ``on_stop`` (NOT in the periodic
+        checkpoint). An ungraceful restart (crash / OOM / SIGKILL / watchdog)
+        loses every prediction recorded since the last graceful stop, so at
+        settlement ``_meta`` lacks ``model_version`` and both ledger back-fill +
+        scoreboard silently drop the event. The ``alpha_event_ledger`` persisted
+        the identity crash-durably to Postgres at decision time; recover it by
+        ``contract_id``. Fail-soft: never raises into the settle path.
+        """
+        try:
+            if self._alpha_ledger is None:
+                from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+                self._alpha_ledger = AlphaEventLedger()
+            return self._alpha_ledger.lookup_open_identity(contract_id)  # type: ignore[no-any-return]
+        except Exception:
+            logger.debug(
+                "alpha ledger: identity recovery failed for %s", contract_id, exc_info=True
+            )
+            return None
 
     def _record_alpha_prediction(self, signal: Any) -> None:
         """Record an open alpha_event_ledger row for a prediction (ADR-021).
