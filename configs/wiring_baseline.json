@@ -471,6 +471,10 @@
     "class": "DARK_DEFERRED",
     "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 needs execution/microstructure infra not on the live path."
   },
+  "src/sibyl/monitoring/weather_crps.py": {
+    "class": "DARK_DEFERRED",
+    "reason": "PROTOTYPE for operator review (task #52-weather, 2026-06-29): standalone CRPS-over-the-ladder weather forecast-skill metric. Intentionally NOT wired into the live scoreboard subscriber \u2014 this is a 'forever' measurement-design decision the operator must approve first (math, y-derivation choice, per-metric series keying). Wire via subscriber_integration_stub() after sign-off."
+  },
   "src/sibyl/optim/rewards/explain_downstream.py": {
     "class": "DARK_DEFERRED",
     "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 promotion-gate check blocked: the explain prompt emits prose so materialize yields n=0."
