@@ -37,6 +37,8 @@
       <div id="measurement-health-explainer" class="muted" style="font-size: 11px; margin: 0 12px 4px; padding: 8px 12px; border-left: 2px solid #444"></div>
       <div class="widget-body" id="measurement-health-mount"></div>
       <div id="measurement-health-unscored" class="muted" style="font-size: 11px; margin: 4px 12px 8px"></div>
+      <div id="measurement-health-coverage-header" class="muted" style="font-size: 11px; margin: 10px 12px 2px; padding: 8px 12px; border-left: 2px solid #444"><strong>Per-domain coverage funnel</strong> · recorded → settled → scored · surfaces a domain that records predictions but never settles (no series row, no settled rows) — the blind spot the series table above can't show. <strong>WARN</strong> = open rows aged past the resolution window (settlement starved); in-flight predictions stay INFO.</div>
+      <div class="widget-body" id="measurement-health-coverage-mount"></div>
     </div>
   </div>
 </div>
@@ -287,6 +289,45 @@
           const parts = u.map(d => `<code>${App.escapeHtml(String(d.domain))}</code> (${App.escapeHtml(String(d.settled_rows))} settled / ${App.escapeHtml(String(d.distinct_contracts))} contracts)`);
           unscoredEl.innerHTML = "<strong>Ledger domains with no quality series:</strong> " + parts.join(", ") +
             " — settled but unscored (scored by another path, e.g. equities/festina, or the settlement→scoreboard wiring is starved).";
+        }
+      }
+      // Per-domain coverage funnel — recorded → settled → scored. The one view that
+      // surfaces a domain recording-but-never-settling (e.g. crypto 547/0), which is
+      // invisible to the series table above (no series row) and to the unscored list
+      // (no settled rows).
+      const covMount = document.getElementById("measurement-health-coverage-mount");
+      if (covMount) {
+        const cov = data.coverage || [];
+        if (cov.length === 0) {
+          covMount.innerHTML = "";
+        } else {
+          const covRows = cov.map(c => ({
+            domain: c.domain,
+            recorded: c.recorded == null ? 0 : c.recorded,
+            settled: c.settled == null ? 0 : c.settled,
+            open: c.open_rows == null ? 0 : c.open_rows,
+            _aged: c.aged_open == null ? 0 : c.aged_open,
+            rate: c.recorded ? `${(Number(c.settlement_rate) * 100).toFixed(0)}%` : "—",
+            scored: c.scored ? "✓" : "—",
+            _status: c.status,
+            _note: c.note || "",
+          }));
+          W.DenseTable.render(covMount, {
+            pageSize: 20,
+            search: false,
+            columns: [
+              { key: "domain",   label: "Domain",   render: r => App.escapeHtml(String(r.domain)) },
+              { key: "recorded", label: "Recorded", num: true },
+              { key: "settled",  label: "Settled",  num: true },
+              { key: "open",     label: "Open",     num: true },
+              { key: "aged",     label: "Aged-open", render: r => mhCountCell(r._aged, true) },
+              { key: "rate",     label: "Settle%",  render: r => App.escapeHtml(String(r.rate)) },
+              { key: "scored",   label: "Scored",   render: r => App.escapeHtml(String(r.scored)) },
+              { key: "status",   label: "Status",
+                render: r => mhChip(String(r._status).toUpperCase(), r._status, r._note) },
+            ],
+            rows: covRows,
+          });
         }
       }
     } catch (err) {

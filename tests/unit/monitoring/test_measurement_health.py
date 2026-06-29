@@ -541,6 +541,67 @@ def test_report_unscored_ledger_domain_surfaced() -> None:
     assert u.settled_rows == 7
 
 
+def test_coverage_records_but_never_settles_warns_when_aged() -> None:
+    # Blind-spot fix: a domain that RECORDS but never settles has no series row AND
+    # no settled rows, so it falls through both the series loop and the unscored
+    # check. With open rows aged past the resolution window it must WARN (the crypto
+    # 547-recorded / 0-settled starvation, finally made visible).
+    old = _NOW - timedelta(days=30)
+    ledger = [
+        _ledger_row(domain="crypto", contract_id=f"KXBTC-{i}", settled=False, predicted_at=old)
+        for i in range(5)
+    ]
+    report = measurement_health(FakeDb(series_rows=[], ledger_rows=ledger))
+    cov = {c.domain: c for c in report.coverage}
+    assert "crypto" in cov  # previously invisible to the report
+    c = cov["crypto"]
+    assert (c.recorded, c.settled, c.scored) == (5, 0, False)
+    assert c.aged_open == 5 and c.status == "warn" and c.settlement_rate == 0.0
+    assert report.status == "warn"  # folds into the overall report status
+
+
+def test_coverage_in_flight_recorded_is_info_not_warn() -> None:
+    # Fresh recorded-but-unsettled predictions (no event resolved yet) must NOT
+    # false-alarm — INFO, not WARN. (crypto's Jul-01 brackets, mid-flight.)
+    ledger = [
+        _ledger_row(domain="crypto", contract_id=f"KXBTC-{i}", settled=False) for i in range(5)
+    ]
+    report = measurement_health(FakeDb(series_rows=[], ledger_rows=ledger))
+    c = {x.domain: x for x in report.coverage}["crypto"]
+    assert (c.recorded, c.settled, c.aged_open) == (5, 0, 0)
+    assert c.status == "info"
+
+
+def test_coverage_settled_but_unscored_is_info() -> None:
+    # Settled rows but no series (scored by another path / brand-new domain) → INFO,
+    # and still surfaced as an UnscoredDomain.
+    ledger = [_ledger_row(domain="equities", contract_id=f"e{i}") for i in range(4)]
+    report = measurement_health(FakeDb(series_rows=[], ledger_rows=ledger))
+    c = {x.domain: x for x in report.coverage}["equities"]
+    assert (c.settled, c.scored, c.status) == (4, False, "info")
+    assert c.settlement_rate == 1.0
+
+
+def test_coverage_scored_domain_is_pass() -> None:
+    # A domain with a series row is scored → coverage PASS, settlement_rate computed.
+    series = [
+        _series_row(
+            model_id="m",
+            model_version=1,
+            domain="mlb",
+            metric_kind="brier",
+            n=30,
+            computed_at=_NOW,
+            brier=0.2,
+        )
+    ]
+    ledger = [_ledger_row(domain="mlb", contract_id=f"g{i}", settled=True) for i in range(30)]
+    report = measurement_health(FakeDb(series_rows=series, ledger_rows=ledger))
+    c = {x.domain: x for x in report.coverage}["mlb"]
+    assert c.scored is True and c.status == "pass"
+    assert (c.recorded, c.settled, c.settlement_rate) == (30, 30, 1.0)
+
+
 def test_report_fail_soft_on_db_error() -> None:
     report = measurement_health(FakeDb(boom=True))
     assert report.degraded is True

@@ -244,13 +244,57 @@ class UnscoredDomain:
 
 
 @dataclass(frozen=True)
+class DomainCoverage:
+    """Per-domain measurement FUNNEL: recorded → settled → scored.
+
+    Closes the blind spot the series-anchored report misses. The series loop is
+    keyed on ``model_performance_series`` rows and the :class:`UnscoredDomain`
+    check needs ``settled_rows > 0``, so a domain that RECORDS predictions but
+    never settles (e.g. crypto: 547 recorded / 0 settled / 0 series) has neither a
+    series row nor settled rows and was previously invisible — the worst starvation
+    case fell through the one report meant to catch it.
+
+    ``status``: ``pass`` (scored) / ``info`` (settled rows but no series — scored by
+    another path or a brand-new domain; OR recorded-but-still-in-flight) / ``warn``
+    (recorded, 0 settled, AND open rows aged past the domain's resolution window —
+    a genuine settlement stall). The aged-open gate is what keeps a domain whose
+    predictions are merely still in-flight (no event has resolved yet) from
+    false-alarming. Observe-only.
+    """
+
+    domain: str
+    recorded: int  # total production ledger rows (settled + open)
+    settled: int
+    open_rows: int  # recorded, awaiting settlement
+    aged_open: int  # open rows past the domain's resolution window (should have settled)
+    scored: bool  # has ≥1 model_performance_series point
+    settlement_rate: float  # settled / recorded (0.0 when recorded == 0)
+    status: str  # pass | info | warn
+    note: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "domain": self.domain,
+            "recorded": self.recorded,
+            "settled": self.settled,
+            "open_rows": self.open_rows,
+            "aged_open": self.aged_open,
+            "scored": self.scored,
+            "settlement_rate": self.settlement_rate,
+            "status": self.status,
+            "note": self.note,
+        }
+
+
+@dataclass(frozen=True)
 class MeasurementHealthReport:
     """Top-level observe-only measurement-health report."""
 
-    status: str  # worst of all series + unscored-domain checks
+    status: str  # worst of all series + unscored-domain + coverage checks
     generated_at: str
     series: list[SeriesHealth] = field(default_factory=list)
     unscored_ledger_domains: list[UnscoredDomain] = field(default_factory=list)
+    coverage: list[DomainCoverage] = field(default_factory=list)
     degraded: bool = False
     errors: list[str] = field(default_factory=list)
 
@@ -260,6 +304,7 @@ class MeasurementHealthReport:
             "generated_at": self.generated_at,
             "series": [s.to_dict() for s in self.series],
             "unscored_ledger_domains": [u.to_dict() for u in self.unscored_ledger_domains],
+            "coverage": [c.to_dict() for c in self.coverage],
             "degraded": self.degraded,
             "errors": list(self.errors),
         }
@@ -811,9 +856,28 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
     scored_domains = {dom for (_mid, _mver, dom) in scored_keys}
     domain_rollup: dict[str, dict[str, int]] = {}
     for (_mid, _mver, dom), ledger in ledger_by_key.items():
-        agg = domain_rollup.setdefault(dom, {"settled_rows": 0, "distinct_contracts": 0})
+        agg = domain_rollup.setdefault(
+            dom,
+            {
+                "settled_rows": 0,
+                "distinct_contracts": 0,
+                "total_rows": 0,
+                "open_rows": 0,
+                "aged_open": 0,
+            },
+        )
         agg["settled_rows"] += int(ledger.get("settled_rows") or 0)
         agg["distinct_contracts"] += int(ledger.get("distinct_contracts") or 0)
+        agg["total_rows"] += int(ledger.get("total_rows") or 0)
+        agg["open_rows"] += int(ledger.get("open_rows") or 0)
+    # Roll aged-open up to the domain. ``stale_by_key`` is computed for EVERY ledger
+    # domain (step 4 iterates the ledger-health domains, not the scored series), so a
+    # series-less domain like crypto still contributes its aged-open count here — the
+    # signal that turns "0 settled" from in-flight (INFO) into starved (WARN).
+    for (_mid, _mver, dom), stale in stale_by_key.items():
+        if dom in domain_rollup:
+            domain_rollup[dom]["aged_open"] += int(stale.get("aged_open") or 0)
+
     unscored: list[UnscoredDomain] = []
     for dom, agg in sorted(domain_rollup.items()):
         if dom in scored_domains or agg["settled_rows"] <= 0:
@@ -828,12 +892,60 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
         )
         statuses.append("info")
 
+    # Per-domain recorded → settled → scored FUNNEL — the at-a-glance coverage view
+    # that surfaces the blind spot the two checks above miss: a domain recording
+    # predictions but never settling (no series row, no settled rows). WARN only when
+    # open rows have aged past the resolution window (a real stall); merely-in-flight
+    # predictions stay INFO so we don't false-alarm on a domain mid-cycle.
+    coverage: list[DomainCoverage] = []
+    for dom, agg in sorted(domain_rollup.items()):
+        recorded = agg["total_rows"]
+        if recorded <= 0:
+            continue
+        settled = agg["settled_rows"]
+        aged = agg["aged_open"]
+        scored = dom in scored_domains
+        rate = round(settled / recorded, 4) if recorded else 0.0
+        if scored:
+            status, note = "pass", "scored"
+        elif settled > 0:
+            status, note = (
+                "info",
+                "settled rows present but no series (scored by another path / new domain)",
+            )
+        elif aged > 0:
+            status, note = (
+                "warn",
+                f"{recorded} recorded, 0 settled, {aged} open row(s) aged past the {dom} "
+                "resolution window — settlement starved (records but never settles)",
+            )
+        else:
+            status, note = (
+                "info",
+                f"{recorded} recorded, 0 settled (in-flight; none past the resolution window yet)",
+            )
+        coverage.append(
+            DomainCoverage(
+                domain=dom,
+                recorded=recorded,
+                settled=settled,
+                open_rows=agg["open_rows"],
+                aged_open=aged,
+                scored=scored,
+                settlement_rate=rate,
+                status=status,
+                note=note,
+            )
+        )
+        statuses.append(status)
+
     overall = _worst(statuses) if statuses else ("info" if errors else "pass")
     return MeasurementHealthReport(
         status=overall,
         generated_at=generated_at,
         series=series,
         unscored_ledger_domains=unscored,
+        coverage=coverage,
         degraded=bool(errors),
         errors=errors,
     )
