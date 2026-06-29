@@ -175,9 +175,7 @@ async def test_buy_records_cost_inclusive_basis_realized_is_cash_true(tmp_path, 
     Pre-fix: entry_price = raw price → realized subtracted only the sell cost →
     realized overstated cash-true PnL by the cumulative buy-side cost."""
     bps = 50.0  # 0.5% round-trip
-    strat = EquitiesValueRebalanceStrategy(
-        _cfg(tmp_path, top_n=1, round_trip_cost_bps=bps)
-    )
+    strat = EquitiesValueRebalanceStrategy(_cfg(tmp_path, top_n=1, round_trip_cost_bps=bps))
     _patch_scores(
         monkeypatch, scores={"AAPL": 1.0}, sectors={"AAPL": "Tech"}, closes={"AAPL": 100.0}
     )
