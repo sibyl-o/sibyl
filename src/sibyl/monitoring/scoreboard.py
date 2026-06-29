@@ -54,7 +54,8 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
+from collections import OrderedDict
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1007,9 +1008,10 @@ _SCALAR_SERIES_INSERT = (
 # (event-count-bounded; pulls EVERY leg — open + settled — of the N most-recently-
 # RESOLVING weather events so the completeness gate waits for the WHOLE ladder), but
 # also pulls ``realized_value`` (the true observed NWS scalar, DECISION 1). A weather
-# event's ``event_ticker`` is the per-(city, date, metric-family) key
-# (``scalar_bracket_event_id`` via ``_default_event_ticker``), so the families never
-# blend in the inner window and the scorer's per-metric filter keeps them apart.
+# event's ``event_ticker`` is the per-(city, date, metric-family) key — stamped by
+# ``live_trader._record_alpha_prediction`` via ``scalar_bracket_event_id``
+# (``WX:METRIC:DATE:CITY``), so the families never blend in the inner window and the
+# scorer's per-metric filter keeps them apart.
 # ``compute_weather_crps_scoreboard`` parses the threshold/direction/metric from the
 # ``contract_id`` (and the aliased ``scalar_bracket_event_id``).
 _CRPS_LEDGER_SELECT = (
@@ -1173,6 +1175,43 @@ def persist_equities_rank_ic_point(
     )
 
 
+class _BoundedSet:
+    """A membership set with FIFO eviction above ``max_size`` (insertion-ordered).
+
+    The subscriber's replay dedup (``_seen``) and per-event recompute dedup
+    (``_scored_events``) are OPTIMIZATIONS — the ``model_performance_series``
+    natural-key upsert (``window_anchor``/``metric`` in the key, migrations 041/046)
+    is the real idempotency backstop. So evicting an old key at worst causes ONE
+    redundant recompute that simply upserts in place; it can never double-count a
+    series point. Bounding them keeps a long-running subscriber's memory flat instead
+    of growing one entry per settled event forever (panel review 2026-06-29).
+
+    Preserves the ``in`` / ``add`` / ``update`` surface the sets were used through.
+    """
+
+    __slots__ = ("_d", "_max")
+
+    def __init__(self, max_size: int = 100_000) -> None:
+        self._d: OrderedDict[str, None] = OrderedDict()
+        self._max = max_size
+
+    def __contains__(self, key: str) -> bool:
+        return key in self._d
+
+    def __len__(self) -> int:
+        return len(self._d)
+
+    def add(self, key: str) -> None:
+        self._d[key] = None
+        self._d.move_to_end(key)
+        while len(self._d) > self._max:
+            self._d.popitem(last=False)  # evict oldest
+
+    def update(self, keys: Iterable[str]) -> None:
+        for key in keys:
+            self.add(key)
+
+
 class ScoreboardSubscriber:
     """Settlement-bus subscriber that computes + persists the quality series.
 
@@ -1196,13 +1235,17 @@ class ScoreboardSubscriber:
         # unmatched_settlements) in the output — a biased denominator must be
         # visible (panel order). None when not wired (counters just omitted).
         self._ledger = ledger
-        self._seen: set[str] = set()  # replay dedup (contract|settled_at|prediction_id)
-        # Scalar-bracket per-event recompute dedup: an event id lands here once it
-        # has been scored COMPLETE, so a later co-settling bracket (or a replay) of
-        # the SAME event is a no-op (panel: batch-by-event, not N redundant
-        # recomputes). A still-incomplete event is NOT added, so its eventual
-        # completion still triggers exactly one scoring recompute.
-        self._scored_events: set[str] = set()
+        # Replay dedup (contract|settled_at|prediction_id). Bounded (FIFO eviction) so a
+        # long-running subscriber's memory stays flat; the series natural-key upsert is
+        # the real idempotency backstop, so an evicted key only risks a harmless
+        # redundant recompute, never a double-counted point.
+        self._seen = _BoundedSet()
+        # Per-event recompute dedup: an event id lands here once it has been scored
+        # COMPLETE, so a later co-settling leg (or a replay) of the SAME event is a
+        # no-op (panel: batch-by-event, not N redundant recomputes). A still-incomplete
+        # event is NOT added, so its eventual completion still triggers exactly one
+        # scoring recompute. Bounded for the same reason as ``_seen``.
+        self._scored_events = _BoundedSet()
         # Health counters (panel: a biased denominator must be visible).
         self.skipped_no_identity = 0  # settlements with no model_id/version to attribute
         self.skipped_backtest = 0

@@ -242,3 +242,22 @@ def test_crps_branch_inert_when_weather_not_in_crps_domains(tmp_path):
     sub = _drive(db, cfg)
     assert db.series == []
     assert sub.computed == 0
+
+
+def test_bounded_set_evicts_fifo_and_preserves_membership():
+    # The subscriber's dedup sets (_seen / _scored_events) are bounded so a long-running
+    # process stays flat in memory; the DB upsert is the real idempotency backstop, so
+    # eviction only risks a harmless redundant recompute (panel review 2026-06-29).
+    from sibyl.monitoring.scoreboard import _BoundedSet
+
+    s = _BoundedSet(max_size=3)
+    s.update(["a", "b", "c"])
+    assert "a" in s and "c" in s and len(s) == 3
+    s.add("d")  # over cap → evict the oldest ("a")
+    assert "a" not in s
+    assert all(k in s for k in ("b", "c", "d")) and len(s) == 3
+    # Re-adding an existing key refreshes recency (it must not grow or mis-evict).
+    s.add("b")  # order: c, d, b
+    s.add("e")  # evict oldest ("c"), not "b"
+    assert "c" not in s
+    assert "b" in s and "e" in s and len(s) == 3
