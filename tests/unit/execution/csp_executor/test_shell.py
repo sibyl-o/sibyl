@@ -69,9 +69,13 @@ class _Broker:
 class _Ledger:
     def __init__(self):
         self.records: list[dict] = []
+        self.closes: list = []
 
     def record_open(self, *, run_id, intent, dry_run, result):
         self.records.append({"ticker": intent.ticker, "dry_run": dry_run, "result": result})
+
+    def record_close(self, trade):
+        self.closes.append(trade)
 
 
 def _put(delta=-0.25, bid_cents=120):
@@ -174,6 +178,59 @@ async def test_stale_conviction_propagates():
     )
     with pytest.raises(StaleConvictionError):
         await ex.run_once(dry_run=False)
+
+
+class _Spot:
+    def __init__(self, by_ticker):
+        self._by = by_ticker
+
+    async def get_spot_cents(self, ticker):
+        return self._by[ticker]
+
+
+@pytest.mark.anyio
+async def test_settle_expired_records_closes():
+    from sibyl.execution.csp_executor.settlement import OpenLot
+
+    ledger = _Ledger()
+    expired = OpenLot(
+        ticker="AAPL",
+        festina_run_id=90,
+        occ_symbol="AAPL260601P00090000",
+        strike_cents=9000,
+        quantity=1,
+        premium_cents=12000,
+        expiry=date(2026, 6, 1),
+    )
+    fresh = OpenLot(
+        ticker="MSFT",
+        festina_run_id=90,
+        occ_symbol="MSFT261231P00090000",
+        strike_cents=9000,
+        quantity=1,
+        premium_cents=12000,
+        expiry=date(2026, 12, 31),
+    )
+    ex = FestinaCSPExecutor(
+        conviction=_Conviction([]),
+        chains=_Chains({}),
+        broker=_Broker(),
+        book=_Book(BookState()),
+        ledger=ledger,
+        clock=_FixedClock(),
+        spot=_Spot({"AAPL": 9500}),
+        lot_source=lambda: [expired, fresh],
+    )
+    closed = await ex.settle_expired()
+    assert len(closed) == 1 and closed[0].ticker == "AAPL"
+    assert closed[0].realized_pnl_cents == 12000  # spot 9500 ≥ strike 9000 → worthless
+    assert len(ledger.closes) == 1
+
+
+@pytest.mark.anyio
+async def test_settle_expired_noop_without_deps():
+    ex = _make(_Conviction([]), _Chains({}), _Broker(), _Book(BookState()), _Ledger())
+    assert await ex.settle_expired() == []
 
 
 def test_client_order_id_is_deterministic():

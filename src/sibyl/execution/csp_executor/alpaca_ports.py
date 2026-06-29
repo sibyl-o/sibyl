@@ -40,6 +40,7 @@ class _RawContract:
     expiration_date: str  # ISO
     strike_price: float
     bid_price: float
+    ask_price: float
     iv: float
     delta: float
 
@@ -67,6 +68,7 @@ def build_chain(underlying: str, spot_cents: int, raws: list[_RawContract]) -> C
                 bid_cents=bid_cents,
                 iv=r.iv,
                 delta=r.delta,
+                ask_cents=round(r.ask_price * 100),
             )
         )
     if not puts or spot_cents <= 0:
@@ -104,6 +106,7 @@ class AlpacaChainSource:
                     expiration_date=c.expiration_date,
                     strike_price=c.strike_price,
                     bid_price=snap.bid_price,
+                    ask_price=snap.ask_price,
                     iv=snap.implied_volatility,
                     delta=snap.delta,
                 )
@@ -149,6 +152,17 @@ class AlpacaBookSource:
             tickers.append(root)
             sectors.append(self._sector_of.get(root, "_unmapped"))
         return BookState(active_tickers=frozenset(tickers), active_sectors=tuple(sectors))
+
+
+class AlpacaSpotSource:
+    """Latest underlying mid (in cents) from Alpaca, for settling expirations."""
+
+    def __init__(self, client: object) -> None:
+        self._client = client
+
+    async def get_spot_cents(self, ticker: str) -> int:
+        quotes = await self._client.get_batch_quotes([ticker])  # type: ignore[attr-defined]
+        return _spot_cents_from_quote(quotes.get(ticker))
 
 
 class AlpacaBroker:

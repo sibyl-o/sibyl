@@ -35,13 +35,24 @@ def test_occ_is_put():
 
 
 def test_build_chain_drops_no_bid_and_empties_to_none():
-    good = _RawContract(OCC, "2026-08-03", 92.0, bid_price=1.20, iv=0.30, delta=-0.25)
-    nobid = _RawContract("AAPL260803P00080000", "2026-08-03", 80.0, 0.0, 0.30, -0.10)
+    good = _RawContract(
+        OCC, "2026-08-03", 92.0, bid_price=1.20, ask_price=1.30, iv=0.30, delta=-0.25
+    )
+    nobid = _RawContract(
+        "AAPL260803P00080000",
+        "2026-08-03",
+        80.0,
+        bid_price=0.0,
+        ask_price=0.10,
+        iv=0.30,
+        delta=-0.10,
+    )
     chain = build_chain("AAPL", 10000, [good, nobid])
     assert chain is not None
     assert len(chain.puts) == 1
     assert chain.puts[0].strike_cents == 9200
     assert chain.puts[0].bid_cents == 120
+    assert chain.puts[0].ask_cents == 130  # ask threaded through for the spread gate
     # nothing usable → None
     assert build_chain("AAPL", 10000, [nobid]) is None
     assert build_chain("AAPL", 0, [good]) is None  # no spot
@@ -52,7 +63,11 @@ class _FakeClient:
         return [SimpleNamespace(symbol=OCC, expiration_date="2026-08-03", strike_price=92.0)]
 
     async def get_options_snapshot(self, symbols):
-        return {OCC: SimpleNamespace(bid_price=1.20, implied_volatility=0.30, delta=-0.25)}
+        return {
+            OCC: SimpleNamespace(
+                bid_price=1.20, ask_price=1.30, implied_volatility=0.30, delta=-0.25
+            )
+        }
 
     async def get_batch_quotes(self, tickers):
         return {"AAPL": SimpleNamespace(bid_price=99.0, ask_price=101.0)}
@@ -71,6 +86,7 @@ async def test_chain_source_assembles_chain():
     assert chain is not None
     assert chain.spot_cents == 10000  # mid of 99/101
     assert chain.puts[0].delta == -0.25 and chain.puts[0].iv == 0.30
+    assert chain.puts[0].ask_cents == 130
 
 
 @pytest.mark.anyio

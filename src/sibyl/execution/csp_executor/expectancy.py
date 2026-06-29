@@ -45,6 +45,7 @@ class CSPTrade:
     premium_cents: int  # TOTAL premium collected = per-share bid * 100 * quantity
     outcome: str  # EXPIRED_WORTHLESS | ASSIGNED | CLOSED
     realized_pnl_cents: int  # signed; the options-leg P&L marked at settle
+    occ_symbol: str = ""  # the contract, for open↔close pairing
     opened_at: str = ""
     settled_at: str = ""
     iv_rank: float | None = None  # regime tag captured at open

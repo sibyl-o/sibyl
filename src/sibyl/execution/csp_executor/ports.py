@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 from sibyl.execution.csp_executor.core import BookState, ChainData, OrderIntent
+from sibyl.execution.csp_executor.expectancy import CSPTrade
 
 
 @dataclass(frozen=True)
@@ -61,7 +62,7 @@ class Broker(Protocol):
 
 
 class TradeLedger(Protocol):
-    """Durable record of CSP opens (provenance: which Festina run, greeks)."""
+    """Durable record of CSP opens (provenance) + settlements (realized P&L)."""
 
     def record_open(
         self,
@@ -71,6 +72,14 @@ class TradeLedger(Protocol):
         dry_run: bool,
         result: OrderResult | None,
     ) -> None: ...
+
+    def record_close(self, trade: CSPTrade) -> None: ...
+
+
+class SpotSource(Protocol):
+    """Latest underlying spot (mid) in integer cents, for settling expirations."""
+
+    async def get_spot_cents(self, ticker: str) -> int: ...
 
 
 class Clock(Protocol):

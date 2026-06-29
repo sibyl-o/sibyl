@@ -8,7 +8,11 @@ from datetime import date
 from sibyl.execution.csp_executor.core import OrderIntent
 from sibyl.execution.csp_executor.expectancy import EXPIRED_WORTHLESS, CSPTrade
 from sibyl.execution.csp_executor.greeks import PositionGreeks
-from sibyl.execution.csp_executor.ledger import JsonlTradeLedger, read_closed_trades
+from sibyl.execution.csp_executor.ledger import (
+    JsonlTradeLedger,
+    read_closed_trades,
+    read_open_lots,
+)
 from sibyl.execution.csp_executor.ports import OrderResult
 
 
@@ -95,3 +99,29 @@ def test_record_close_then_read_roundtrip(tmp_path):
 
 def test_read_closed_trades_missing_file_is_empty(tmp_path):
     assert read_closed_trades(tmp_path / "nope.jsonl") == []
+
+
+def test_read_open_lots_excludes_closed(tmp_path):
+    path = tmp_path / "csp_trades.jsonl"
+    ledger = JsonlTradeLedger(path)
+    ledger.record_open(run_id=90, intent=_intent(), dry_run=False, result=None)
+    lots = read_open_lots(path)
+    assert len(lots) == 1
+    lot = lots[0]
+    assert lot.occ_symbol == "AAPL260803P00092000"
+    assert lot.premium_cents == 12000  # est_premium_cents(12000) * quantity(1)
+    assert lot.expiry == date(2026, 8, 3)
+    # closing the SAME contract removes it from the outstanding set
+    ledger.record_close(
+        CSPTrade(
+            ticker="AAPL",
+            festina_run_id=90,
+            strike_cents=9200,
+            quantity=1,
+            premium_cents=12000,
+            outcome=EXPIRED_WORTHLESS,
+            realized_pnl_cents=12000,
+            occ_symbol="AAPL260803P00092000",
+        )
+    )
+    assert read_open_lots(path) == []

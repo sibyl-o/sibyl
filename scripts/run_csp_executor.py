@@ -40,9 +40,14 @@ async def run(*, dry_run: bool) -> int:
         AlpacaBookSource,
         AlpacaBroker,
         AlpacaChainSource,
+        AlpacaSpotSource,
     )
     from sibyl.execution.csp_executor.conviction import PgConvictionSource, StaleConvictionError
-    from sibyl.execution.csp_executor.ledger import JsonlTradeLedger
+    from sibyl.execution.csp_executor.ledger import (
+        DEFAULT_LEDGER_PATH,
+        JsonlTradeLedger,
+        read_open_lots,
+    )
     from sibyl.execution.csp_executor.shell import FestinaCSPExecutor
 
     client = AlpacaClient(auth=AlpacaAuth.from_env())
@@ -51,15 +56,23 @@ async def run(*, dry_run: bool) -> int:
         return 3
 
     sector_of = dict(_SECTOR_MAP)
+    ledger = JsonlTradeLedger()
     executor = FestinaCSPExecutor(
         conviction=PgConvictionSource(),
         chains=AlpacaChainSource(client),
         broker=AlpacaBroker(client),
         book=AlpacaBookSource(client, sector_of),
-        ledger=JsonlTradeLedger(),
+        ledger=ledger,
         sector_of=sector_of,
+        spot=AlpacaSpotSource(client),
+        lot_source=lambda: read_open_lots(DEFAULT_LEDGER_PATH),
     )
     try:
+        # Settle any expirations from prior runs FIRST (realized P&L → the
+        # expectancy scorer), then sell this week's new puts.
+        settled = await executor.settle_expired()
+        if settled:
+            logger.info("csp-executor settled %d expired CSP(s)", len(settled))
         res = await executor.run_once(dry_run=dry_run)
     except StaleConvictionError as exc:
         logger.error("stale conviction — aborting without selling: %s", exc)

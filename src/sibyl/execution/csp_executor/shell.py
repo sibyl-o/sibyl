@@ -15,6 +15,7 @@ never silently sell nothing.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 
 from sibyl.execution.csp_executor.conviction import AllocationSource
 from sibyl.execution.csp_executor.core import (
@@ -22,16 +23,19 @@ from sibyl.execution.csp_executor.core import (
     RiskLimits,
     decide,
 )
+from sibyl.execution.csp_executor.expectancy import CSPTrade
 from sibyl.execution.csp_executor.ports import (
     BookSource,
     Broker,
     ChainSource,
     Clock,
     ExecResult,
+    SpotSource,
     SystemClock,
     TradeLedger,
     client_order_id,
 )
+from sibyl.execution.csp_executor.settlement import OpenLot, SettlementParams, settle_due
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +54,9 @@ class FestinaCSPExecutor:
         sector_of: dict[str, str] | None = None,
         iv_rank: dict[str, float] | None = None,
         clock: Clock | None = None,
+        spot: SpotSource | None = None,
+        settlement: SettlementParams | None = None,
+        lot_source: Callable[[], list[OpenLot]] | None = None,
     ) -> None:
         self._conviction = conviction
         self._chains = chains
@@ -61,6 +68,45 @@ class FestinaCSPExecutor:
         self._sector_of = sector_of or {}
         self._iv_rank = iv_rank or {}
         self._clock = clock or SystemClock()
+        # Settlement deps (optional — the open-only path works without them).
+        self._spot = spot
+        self._settlement = settlement or SettlementParams()
+        self._lot_source = lot_source
+
+    async def settle_expired(self) -> list[CSPTrade]:
+        """Settle any outstanding CSP opens that have reached expiry → record_close.
+
+        Runs at the start of the weekly pass (settle, then sell). No-op when the
+        settlement deps (a spot source + a lot source) aren't wired. A lot that's
+        expired but whose spot can't be fetched is left for a later pass — never
+        settled at a fabricated price.
+        """
+        if self._lot_source is None or self._spot is None:
+            return []
+        lots = self._lot_source()
+        today = self._clock.now().date()
+        due_tickers = {lot.ticker for lot in lots if lot.expiry <= today}
+        if not due_tickers:
+            return []
+        spots: dict[str, int] = {}
+        for ticker in due_tickers:
+            try:
+                spots[ticker] = await self._spot.get_spot_cents(ticker)
+            except Exception:
+                logger.warning("csp settle: spot fetch failed for %s", ticker, exc_info=True)
+        settled_at = self._clock.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        closed, _still_open = settle_due(
+            lots, spots, today=today, settled_at=settled_at, params=self._settlement
+        )
+        for trade in closed:
+            self._ledger.record_close(trade)
+        if closed:
+            logger.info(
+                "csp settle: closed %d expired CSP(s) — realized %dc",
+                len(closed),
+                sum(t.realized_pnl_cents for t in closed),
+            )
+        return closed
 
     async def run_once(self, *, dry_run: bool) -> ExecResult:
         now = self._clock.now()

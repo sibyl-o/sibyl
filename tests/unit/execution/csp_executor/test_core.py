@@ -148,3 +148,45 @@ def test_sector_cap_blocks_third_same_sector():
     )
     assert len(d.orders) == 2  # third Tech name capped
     assert any("sector cap" in r.reason for r in d.rejections)
+
+
+def test_rejects_wide_spread_illiquid():
+    wide = OptionQuote(
+        occ_symbol="AAPL260803P00092000",
+        expiry=EXPIRY,
+        strike_cents=9200,
+        bid_cents=120,
+        iv=0.30,
+        delta=-0.25,
+        ask_cents=400,  # 120/400 → ~108% spread
+    )
+    chains = {"AAPL": ChainData(underlying="AAPL", spot_cents=10000, puts=(wide,))}
+    d = decide([_conv()], chains, BookState(), RiskLimits(), CSPParams(), today=TODAY)
+    assert d.orders == []
+    assert any("spread" in r.reason for r in d.rejections)
+
+
+def test_tight_spread_passes_and_tags_iv_rank_and_dte():
+    tight = OptionQuote(
+        occ_symbol="AAPL260803P00092000",
+        expiry=EXPIRY,
+        strike_cents=9200,
+        bid_cents=120,
+        iv=0.30,
+        delta=-0.25,
+        ask_cents=130,
+    )
+    chains = {"AAPL": ChainData(underlying="AAPL", spot_cents=10000, puts=(tight,))}
+    d = decide(
+        [_conv()],
+        chains,
+        BookState(),
+        RiskLimits(),
+        CSPParams(),
+        today=TODAY,
+        iv_rank={"AAPL": 60.0},
+    )
+    assert len(d.orders) == 1
+    # regime tags flow onto the intent → through the ledger → to the scorer
+    assert d.orders[0].dte == 35
+    assert d.orders[0].iv_rank == 60.0

@@ -46,7 +46,11 @@ from sibyl.execution.csp_executor.greeks import (
     aggregate_book_greeks,
     short_put_greeks,
 )
-from sibyl.execution.csp_executor.ledger import JsonlTradeLedger, read_closed_trades
+from sibyl.execution.csp_executor.ledger import (
+    JsonlTradeLedger,
+    read_closed_trades,
+    read_open_lots,
+)
 from sibyl.execution.csp_executor.ports import (
     BookSource,
     Broker,
@@ -54,9 +58,16 @@ from sibyl.execution.csp_executor.ports import (
     Clock,
     ExecResult,
     OrderResult,
+    SpotSource,
     SystemClock,
     TradeLedger,
     client_order_id,
+)
+from sibyl.execution.csp_executor.settlement import (
+    OpenLot,
+    SettlementParams,
+    settle_csp,
+    settle_due,
 )
 from sibyl.execution.csp_executor.shell import FestinaCSPExecutor
 
@@ -81,12 +92,15 @@ __all__ = [
     "ConvictionSnapshot",
     "Decision",
     "ExpectancyReport",
+    "OpenLot",
     "OptionQuote",
     "OrderIntent",
     "PgConvictionSource",
     "PositionGreeks",
     "Rejection",
     "RiskLimits",
+    "SettlementParams",
+    "SpotSource",
     "StaleConvictionError",
     "aggregate_book_greeks",
     "build_conviction",
@@ -95,7 +109,10 @@ __all__ = [
     "expectancy_report",
     "is_stale",
     "read_closed_trades",
+    "read_open_lots",
     "realize_csp_outcome",
     "regime_bucketed",
+    "settle_csp",
+    "settle_due",
     "short_put_greeks",
 ]

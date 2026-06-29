@@ -17,12 +17,13 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from sibyl.execution.csp_executor.core import OrderIntent
 from sibyl.execution.csp_executor.expectancy import CSPTrade
 from sibyl.execution.csp_executor.ports import OrderResult
+from sibyl.execution.csp_executor.settlement import OpenLot
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +62,8 @@ class JsonlTradeLedger:
                 "vega": intent.greeks.vega,
                 "theta": intent.greeks.theta,
             },
+            "iv_rank": intent.iv_rank,
+            "dte": intent.dte,
             "dry_run": dry_run,
             "accepted": None if result is None else result.accepted,
             "broker_order_id": "" if result is None else result.broker_order_id,
@@ -78,6 +81,7 @@ class JsonlTradeLedger:
                 "ts": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
                 "festina_run_id": trade.festina_run_id,
                 "ticker": trade.ticker,
+                "occ_symbol": trade.occ_symbol,
                 "strike_cents": trade.strike_cents,
                 "quantity": trade.quantity,
                 "premium_cents": trade.premium_cents,
@@ -129,6 +133,7 @@ def read_closed_trades(path: str | Path = DEFAULT_LEDGER_PATH) -> list[CSPTrade]
                     premium_cents=int(row["premium_cents"]),
                     outcome=row["outcome"],
                     realized_pnl_cents=int(row["realized_pnl_cents"]),
+                    occ_symbol=row.get("occ_symbol", ""),
                     opened_at=row.get("opened_at", ""),
                     settled_at=row.get("settled_at", ""),
                     iv_rank=row.get("iv_rank"),
@@ -138,3 +143,48 @@ def read_closed_trades(path: str | Path = DEFAULT_LEDGER_PATH) -> list[CSPTrade]
         except (KeyError, TypeError, ValueError):
             continue
     return trades
+
+
+def read_open_lots(path: str | Path = DEFAULT_LEDGER_PATH) -> list[OpenLot]:
+    """Outstanding (unsettled) CSP opens: ``csp_open`` rows whose ``occ_symbol`` has
+    no matching ``csp_close``. Drives the executor's settle pass. Includes dry-run
+    opens so the full open→settle→score loop can be exercised in simulation before
+    going live. Fail-soft: malformed rows are skipped."""
+    p = Path(path)
+    if not p.exists():
+        return []
+    opens: dict[str, OpenLot] = {}
+    closed_syms: set[str] = set()
+    for line in p.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        event = row.get("event")
+        if event == "csp_close":
+            sym = row.get("occ_symbol")
+            if sym:
+                closed_syms.add(sym)
+        elif event == "csp_open":
+            try:
+                qty = int(row["quantity"])
+                lot = OpenLot(
+                    ticker=row["ticker"],
+                    festina_run_id=int(row["festina_run_id"]),
+                    occ_symbol=row["occ_symbol"],
+                    strike_cents=int(row["strike_cents"]),
+                    quantity=qty,
+                    # est_premium_cents is per-contract (bid*100); total = ×quantity.
+                    premium_cents=int(row["est_premium_cents"]) * qty,
+                    expiry=date.fromisoformat(row["expiry"]),
+                    opened_at=row.get("ts", ""),
+                    iv_rank=row.get("iv_rank"),
+                    dte=row.get("dte"),
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+            opens[lot.occ_symbol] = lot  # last open per contract wins
+    return [lot for sym, lot in opens.items() if sym not in closed_syms]

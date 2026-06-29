@@ -38,6 +38,11 @@ class CSPParams:
     max_dte: int = 60
     min_bid_cents: int = 30  # per-share bid floor to enter at all
     min_premium_cents: int = 75  # per-share premium floor (OCaml parity)
+    # Paper-realism: reject a put whose bid/ask spread exceeds this fraction of the
+    # mid — a wide-spread illiquid contract makes the "fill at the bid" assumption
+    # fantasy. Skipped when the ask is unknown (ask_cents == 0). Loose default so
+    # only egregiously illiquid contracts are dropped.
+    max_spread_pct: float = 0.50
     rate: float = DEFAULT_RATE
 
 
@@ -51,14 +56,17 @@ class RiskLimits:
 class OptionQuote:
     """One put contract from the live chain (Alpaca). ``delta`` is the
     long-put delta (negative); supplied by the broker feed or computed by the
-    shell before calling ``decide``."""
+    shell before calling ``decide``. ``ask_cents`` (optional, 0 = unknown) is
+    used only for the liquidity/spread gate — the executor sells at ``bid_cents``
+    regardless (conservative paper fill, never the mid)."""
 
     occ_symbol: str
     expiry: date
     strike_cents: int
-    bid_cents: int  # per share, integer cents
+    bid_cents: int  # per share, integer cents — the sell-to-open fill price
     iv: float
     delta: float
+    ask_cents: int = 0  # per share; 0 = unknown → spread gate skipped
 
 
 @dataclass(frozen=True)
@@ -87,6 +95,8 @@ class OrderIntent:
     limit_price_cents: int  # per share
     est_premium_cents: int  # per contract = limit_price_cents * 100
     greeks: PositionGreeks
+    iv_rank: float | None = None  # regime tag at open — flows to the settled trade
+    dte: int | None = None
 
 
 @dataclass(frozen=True)
@@ -182,6 +192,16 @@ def decide(
                 Rejection(t, f"premium {put.bid_cents}c/sh < {params.min_premium_cents}c")
             )
             continue
+        if params.max_spread_pct > 0 and put.ask_cents > 0:
+            mid = (put.bid_cents + put.ask_cents) / 2.0
+            spread_pct = (put.ask_cents - put.bid_cents) / mid if mid > 0 else 1.0
+            if spread_pct > params.max_spread_pct:
+                rejections.append(
+                    Rejection(
+                        t, f"spread {spread_pct:.0%} > {params.max_spread_pct:.0%} (illiquid)"
+                    )
+                )
+                continue
         if len(orders) >= slot_budget:
             rejections.append(Rejection(t, f"max_positions reached (budget {slot_budget})"))
             continue
@@ -209,6 +229,8 @@ def decide(
                 limit_price_cents=put.bid_cents,
                 est_premium_cents=put.bid_cents * 100,
                 greeks=greeks,
+                iv_rank=iv_rank.get(t),
+                dte=(put.expiry - today).days,
             )
         )
         sector_counts[sector] = sector_counts.get(sector, 0) + 1
