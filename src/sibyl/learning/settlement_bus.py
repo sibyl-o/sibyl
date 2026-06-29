@@ -193,12 +193,15 @@ class SettlementBus:
 
     def subscribe_measurement(self, subscriber: SettlementSubscriber) -> None:
         """Register for MEASUREMENT-channel settlements (ADR-021 #52-weather): outcomes
-        of FORECAST-only contracts (predicted but never traded). Only the ledger
-        back-fill + the scoreboard subscribe here; the main-channel money / learning /
-        domain subscribers are deliberately excluded so a forecast-only outcome never
-        pollutes them. A subscriber can be on both channels (call ``subscribe`` AND
-        ``subscribe_measurement``) — it just receives forecast-only outcomes too."""
-        self._measurement_subscribers.append(subscriber)
+        of FORECAST-only contracts (predicted but never traded). This channel exists so a
+        forecast-only outcome reaches ONLY the CRPS scoreboard's recompute trigger and
+        never the main-channel money / learning / domain subscribers (which a ``pnl=0``
+        settlement on an un-traded contract would pollute). The ledger is back-filled
+        DIRECTLY by the settle sweep (``mark_settled_forecasts`` — every open row per
+        contract, failure-aware), so it does NOT subscribe here. Lock-guarded to mirror
+        ``publish_measurement`` (the publish snapshots this list under ``_lock``)."""
+        with self._lock:
+            self._measurement_subscribers.append(subscriber)
         logger.info("measurement_subscribe %s", type(subscriber).__name__)
 
     def publish(self, event: SettlementEvent) -> None:

@@ -749,3 +749,110 @@ def test_open_forecast_contracts_fail_soft_on_no_db():
 
     led = AlphaEventLedger(db=None)
     assert led.open_forecast_contracts("weather_v2", 1, "weather") == []
+
+
+def test_mark_settled_forecasts_settles_all_open_rows_for_contract():
+    # ADR-021 #52-weather: a restart resets the in-memory record-once guard, so a contract
+    # can hold MULTIPLE open rows. The direct back-fill settles EVERY open non-backtest row
+    # for the contract (not one prediction_id) — no orphans — and is idempotent.
+    from datetime import UTC, datetime
+
+    from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+    settled_at = datetime(2026, 6, 29, 18, 0, tzinfo=UTC)
+
+    class _DB:
+        def __init__(self):
+            self.rows = [
+                {"cid": "T79", "mid": "weather_v2", "mv": 1, "settled": None, "bt": False},
+                {
+                    "cid": "T79",
+                    "mid": "weather_v2",
+                    "mv": 1,
+                    "settled": None,
+                    "bt": False,
+                },  # restart dup
+                {
+                    "cid": "T83",
+                    "mid": "weather_v2",
+                    "mv": 1,
+                    "settled": None,
+                    "bt": False,
+                },  # other contract
+                {
+                    "cid": "T79",
+                    "mid": "weather_v2",
+                    "mv": 1,
+                    "settled": "done",
+                    "bt": False,
+                },  # already settled
+                {
+                    "cid": "T79",
+                    "mid": "weather_v2",
+                    "mv": 1,
+                    "settled": None,
+                    "bt": True,
+                },  # backtest
+            ]
+
+        def execute_returning(self, query, params=None):
+            q = query.strip()
+            assert q.startswith("WITH upd AS")
+            assert "settled_at IS NULL" in q and "COALESCE(is_backtest" in q
+            _outcome, _price, s_at, rv, cid, mid, mv = params
+            n = 0
+            for r in self.rows:
+                if (
+                    r["cid"] == cid
+                    and r["mid"] == mid
+                    and r["mv"] == mv
+                    and r["settled"] is None
+                    and not r["bt"]
+                ):
+                    r["settled"] = s_at
+                    r["rv"] = rv
+                    n += 1
+            return (n,)
+
+    led = AlphaEventLedger(db=_DB())
+
+    def _settle():
+        return led.mark_settled_forecasts(
+            contract_id="T79",
+            model_id="weather_v2",
+            model_version=1,
+            outcome=True,
+            realized_value=80.5,
+            settled_at=settled_at,
+        )
+
+    assert _settle() == 2  # both open non-backtest T79 rows; settled + backtest untouched
+    assert _settle() == 0  # idempotent — nothing left open
+
+
+def test_mark_settled_forecasts_fail_soft():
+    from datetime import UTC, datetime
+
+    from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+    s_at = datetime(2026, 6, 29, 18, 0, tzinfo=UTC)
+    kw = dict(
+        contract_id="T79", model_id="weather_v2", outcome=True, realized_value=1.0, settled_at=s_at
+    )
+
+    # no db → 0
+    assert AlphaEventLedger(db=None).mark_settled_forecasts(model_version=1, **kw) == 0
+
+    # model_version None → 0, and the db is never touched (no malformed UPDATE)
+    class _Boom:
+        def execute_returning(self, q, p=None):
+            raise AssertionError("must not query when model_version is None")
+
+    assert AlphaEventLedger(db=_Boom()).mark_settled_forecasts(model_version=None, **kw) == 0
+
+    # raising db → 0 (fail-soft, swallowed)
+    class _Raise:
+        def execute_returning(self, q, p=None):
+            raise RuntimeError("db down")
+
+    assert AlphaEventLedger(db=_Raise()).mark_settled_forecasts(model_version=1, **kw) == 0

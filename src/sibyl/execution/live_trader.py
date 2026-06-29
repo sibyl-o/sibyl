@@ -3461,17 +3461,19 @@ class LiveTrader:
 
     def _settle_weather_forecasts(self) -> None:
         """Settle FORECAST-only contracts (recorded pre-gate, never traded) so their CRPS
-        is scored — ADR-021 #52-weather. Decoupled from ``_settle_expired`` (positions)
-        and routed through the MEASUREMENT channel (publish_measurement), so a forecast-
-        only outcome reaches ONLY the ledger back-fill + scoreboard, never the money /
+        is scored — ADR-021 #52-weather. Decoupled from ``_settle_expired`` (positions):
+        the ledger row is back-filled DIRECTLY (``mark_settled_forecasts`` — every open
+        row per contract, failure-aware) and the MEASUREMENT channel then only triggers
+        the scoreboard recompute, so a forecast-only outcome never reaches the money /
         validator / anomaly / drift / domain-Bayesian subscribers (panel-endorsed).
 
         For a crps-forecast domain: find open forecast contracts that are NOT held
         positions (those settle via ``_settle_expired``) and not already settled, resolve
         them with the same domain settler (weather: one NWS observation resolves a whole
-        ladder; future-date contracts are skipped by the settler), and publish each
-        outcome on the measurement channel. Observe-only: pnl=0, no tracker mutation.
-        Fail-soft — never raises into the settle loop.
+        ladder; future-date contracts are skipped by the settler), back-fill the ledger,
+        and — only on a successful write — suppress the scanner + publish on the
+        measurement channel. Observe-only: pnl=0, no tracker mutation. Fail-soft — never
+        raises into the settle loop.
         """
         if self._contract_settler is None or self._settlement_bus is None:
             return
@@ -3493,6 +3495,9 @@ class LiveTrader:
             return
         if not open_rows:
             return
+        ledger = self._alpha_ledger  # non-None here (open_forecast_contracts succeeded above)
+        if ledger is None:  # mypy guard — narrowing of self._* doesn't survive the calls below
+            return
 
         held = set(self._pnl_tracker.open_position_ids)
         ident_by_cid = {str(r["contract_id"]): r for r in open_rows}
@@ -3508,6 +3513,7 @@ class LiveTrader:
             logger.warning("weather forecast settle: settler error", exc_info=True)
             return
 
+        now = datetime.now(UTC)
         n_published = 0
         for item in settlements:
             cid = str(item[0])
@@ -3516,8 +3522,28 @@ class LiveTrader:
             ident = ident_by_cid.get(cid)
             if ident is None or not ident.get("model_id"):
                 continue
-            # Mark settled so the scanner stops re-signalling a resolved market; these
-            # are past-date (the settler skips future dates) so this is correct.
+            # Back-fill the ledger DIRECTLY, settling EVERY open row for the contract — a
+            # restart resets the in-memory record-once guard, so a re-scan can mint a
+            # second open row per contract; settling only one would orphan the rest.
+            try:
+                n = ledger.mark_settled_forecasts(
+                    contract_id=cid,
+                    model_id=str(ident["model_id"]),
+                    model_version=ident.get("model_version"),
+                    outcome=favorable,
+                    realized_value=realized_value,
+                    settled_at=now,
+                )
+            except Exception:
+                logger.warning(
+                    "weather forecast settle: ledger back-fill failed for %s", cid, exc_info=True
+                )
+                continue  # leave cid open + un-suppressed; retry next cycle
+            if n <= 0:
+                continue  # already settled (idempotent) — no redundant scoreboard recompute
+            # Only NOW (durable write succeeded) suppress the scanner so it stops
+            # re-signalling a resolved market, and trigger the scoreboard recompute. These
+            # are past-date (the settler skips future dates), so suppression is correct.
             self._settled_contract_ids.add(cid)
             self._settlement_bus.publish_measurement(
                 SettlementEvent(
@@ -3527,7 +3553,7 @@ class LiveTrader:
                     realized_pnl_cents=0,  # observe-only: no position, no P&L
                     side="yes",
                     domain=domain,
-                    settled_at=datetime.now(UTC),
+                    settled_at=now,
                     prediction_id=ident.get("prediction_id"),
                     model_id=ident.get("model_id"),
                     model_version=ident.get("model_version"),
