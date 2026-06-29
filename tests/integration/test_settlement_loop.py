@@ -316,7 +316,7 @@ class TestPerDomainSettlerEmitsEvent:
     @staticmethod
     def _publish_for_settler(
         bus: SettlementBus,
-        settlements: list[tuple[str, bool]],
+        settlements: list[tuple[str, bool] | tuple[str, bool, float | None]],
         domain: str,
     ) -> int:
         from datetime import UTC as _UTC
@@ -325,7 +325,13 @@ class TestPerDomainSettlerEmitsEvent:
         from sibyl.learning.settlement_bus import SettlementEvent
 
         count = 0
-        for cid, favorable in settlements:
+        for item in settlements:
+            # Mirror LiveTrader._settle_expired: a settler yields (cid, outcome) or —
+            # for a continuous-truth domain (weather) — (cid, outcome, realized_value).
+            # Read positionally so the 3-tuple weather settler round-trips its observed
+            # scalar onto the SettlementEvent (ADR-021 #52-weather).
+            cid, favorable = item[0], item[1]
+            realized_value = item[2] if len(item) > 2 else None
             bus.publish(
                 SettlementEvent(
                     contract_id=cid,
@@ -335,6 +341,7 @@ class TestPerDomainSettlerEmitsEvent:
                     side="yes",
                     domain=domain,
                     settled_at=_dt.now(_UTC),
+                    realized_value=realized_value,
                 )
             )
             count += 1

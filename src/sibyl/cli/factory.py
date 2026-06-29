@@ -2584,8 +2584,13 @@ def _wire_optional_modules(
             trader._contract_settler = settlers[0]
         else:
 
-            def _composed_settler(position_ids: set[str]) -> list[tuple[str, bool]]:
-                out: list[tuple[str, bool]] = []
+            def _composed_settler(
+                position_ids: set[str],
+            ) -> list[tuple[str, bool] | tuple[str, bool, float | None]]:
+                # Concatenate (never unpack) so a 3-tuple weather settle (which carries
+                # the observed scalar for CRPS, ADR-021 #52-weather) flows through intact
+                # alongside the 2-tuple settles from other domains.
+                out: list[tuple[str, bool] | tuple[str, bool, float | None]] = []
                 for s in settlers:
                     out.extend(s(position_ids))
                 return out
