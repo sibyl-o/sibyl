@@ -506,27 +506,36 @@ class Tournament:
         Returns ``None`` when the challenger has no timestamped round yet (the
         caller falls back to the concurrent-roster floor).
         """
-        own_ats: list[str] = [
-            str(r["round_at"])
-            for r in self.state.rounds
-            if r.get("challenger_name") == challenger_name and r.get("round_at")
-        ]
-        if not own_ats:
+
+        def _parse(value: Any) -> datetime | None:
+            # Normalise to naive so a tournament that mixes tz-aware and naive
+            # round_at can't raise on the ``>=`` comparison below; per-round tz
+            # skew is immaterial to this coarse trial-family count.
+            try:
+                return datetime.fromisoformat(str(value)).replace(tzinfo=None)
+            except (ValueError, TypeError):
+                return None
+
+        # Fail-soft per-timestamp: one corrupt own round must NOT wipe the whole
+        # lifetime (which would drop the challenger to the floor and under-deflate
+        # its DSR). Compute ``first`` from the VALID own timestamps only.
+        own_dts: list[datetime] = []
+        for r in self.state.rounds:
+            if r.get("challenger_name") == challenger_name and r.get("round_at"):
+                dt = _parse(r["round_at"])
+                if dt is not None:
+                    own_dts.append(dt)
+        if not own_dts:
             return None
-        try:
-            first = min(datetime.fromisoformat(a) for a in own_ats)
-        except (ValueError, TypeError):
-            return None
+        first = min(own_dts)
         seen: set[str] = set()
         for r in self.state.rounds:
-            at, cn = r.get("round_at"), r.get("challenger_name")
-            if not at or not cn:
+            cn = r.get("challenger_name")
+            if not cn or not r.get("round_at"):
                 continue
-            try:
-                if datetime.fromisoformat(at) >= first:
-                    seen.add(cn)
-            except (ValueError, TypeError):
-                continue
+            dt = _parse(r["round_at"])
+            if dt is not None and dt >= first:
+                seen.add(cn)
         return len(seen) or None
 
     def _effective_n_trials(self, challenger_name: str, floor: int) -> int:

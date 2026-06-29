@@ -211,3 +211,33 @@ def test_effective_n_trials_capped(tmp_path, monkeypatch):
     t = EquityTournament(state_path=tmp_path / "s.json")
     monkeypatch.setattr(t, "_lifetime_trial_count", lambda name: 10_000)
     assert t._effective_n_trials("x", floor=1) == CUMULATIVE_TRIALS_CAP
+
+
+def test_lifetime_trial_count_fail_soft_on_one_corrupt_timestamp(tmp_path):
+    """#58 fail-soft: a single unparseable own round_at must NOT wipe the whole
+    lifetime (which would drop the challenger to the floor and under-deflate its
+    DSR) — the count is computed from the VALID own timestamps."""
+    t = EquityTournament(state_path=tmp_path / "s.json")
+    t.register_challenger(ChallengerSpec(name="a", parent_model_id="equities_v7"))
+    t.record_round(_round("a", "2026-01-01"))
+    t.record_round(_round("a", "2026-02-01"))
+    # Inject a corrupt round directly into state (record_round may type-check).
+    t.state.rounds.append(
+        {
+            "challenger_name": "a",
+            "round_at": "garbage",
+            "ic": 0.1,
+            "n_observations": 10,
+            "n_tickers": 10,
+        }
+    )
+    assert t._lifetime_trial_count("a") == 1  # valid rounds still counted
+
+
+def test_lifetime_trial_count_mixed_tz_does_not_raise(tmp_path):
+    """tz-aware and naive round_at must not raise on the >= comparison (#58)."""
+    t = EquityTournament(state_path=tmp_path / "s.json")
+    t.register_challenger(ChallengerSpec(name="a", parent_model_id="equities_v7"))
+    t.record_round(_round("a", "2026-01-01T00:00:00+00:00"))  # tz-aware
+    t.record_round(_round("a", "2026-02-01T00:00:00"))  # naive
+    assert t._lifetime_trial_count("a") == 1
