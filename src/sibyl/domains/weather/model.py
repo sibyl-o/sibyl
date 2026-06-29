@@ -654,7 +654,7 @@ class WeatherPredictionModel(PredictionModel):
             from sibyl.models.feature_schema import FeatureSchemaError
 
             try:
-                self._feature_schema.validate(features)
+                self._feature_schema.validate(features, allow_unknown=True)
             except FeatureSchemaError as exc:
                 fingerprint = str(exc)
                 if fingerprint not in self._schema_warn_seen:
