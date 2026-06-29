@@ -451,10 +451,6 @@
     "class": "DARK_DEFERRED",
     "reason": "REDUNDANT (verified 2026-06-27): paper state is already persisted via the wired JSON-checkpoint path this PG class was meant to replace; festina/repo.py is a docstring mention, not a wire."
   },
-  "src/sibyl/monitoring/scoreboard_pairs.py": {
-    "class": "DARK_DEFERRED",
-    "reason": "ADR-021 Phase-2 PR-B foundation: paired_comparison() (challenger-vs-incumbent paired read-path). Intentionally dark until PR-C wires it into promotion_gate.decide() (the AND-gate). Tested in tests/unit/monitoring/test_scoreboard_pairs.py + test_scoreboard_pairs_pg.py."
-  },
   "src/sibyl/monitoring/shap_monitor.py": {
     "class": "DARK_DEFERRED",
     "reason": "REDUNDANT (verified 2026-06-27): training-pipeline drift is covered by the wired FeaturePSIMonitor (save/load_psi across all 5 trainers/models) + PCA/AE/ADWIN in the risk gate."

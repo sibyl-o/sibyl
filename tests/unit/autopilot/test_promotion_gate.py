@@ -157,3 +157,93 @@ def test_require_inputs_rejects_when_n_observations_zero() -> None:
     result = decide(prod, cand, _cfg(), require_overfitting_inputs=True)
     assert result.promote is False
     assert "overfitting" in result.reason
+
+
+# ── ADR-021 PR-C: the AND-gate (Layer 0 ∧ Layer 1 live confirmation) ─────────
+
+
+from sibyl.autopilot.live_confirmation import (  # noqa: E402
+    FAIL_DEGRADATION,
+    PASS_NON_INFERIORITY,
+    LiveConfirmation,
+)
+
+
+def _live_conf(passed: bool) -> LiveConfirmation:
+    return LiveConfirmation(
+        domain="equities",
+        challenger_id="eq_v8",
+        challenger_version=8,
+        incumbent_id="equities_v7",
+        incumbent_version=7,
+        metric_kind="rank_ic",
+        verdict=PASS_NON_INFERIORITY if passed else FAIL_DEGRADATION,
+        stage="non_inferiority",
+        passed=passed,
+        pre_registered=True,
+        n_matched=15,
+        n_dropped_universe_mismatch=0,
+        mismatch_frac=0.0,
+        mean_delta=0.0,
+        delta_ci_low=-0.005 if passed else -0.02,
+        delta_ci_high=0.01,
+        low_sample=False,
+        min_n=12,
+        superiority_n=26,
+        reason="passed" if passed else "degrades",
+    )
+
+
+def test_live_conf_none_is_byte_identical_to_layer0() -> None:
+    """Default (no live confirmation) == the pre-PR-C Layer-0 gate."""
+    prod, cand = _winning_pair()
+    base = decide(prod, cand, _cfg())
+    withc = decide(prod, cand, _cfg(), live_confirmation=None)
+    assert base.promote == withc.promote
+    assert base.reason == withc.reason
+    assert withc.live_confirmation is None
+
+
+def test_advisory_mode_annotates_but_does_not_change_promote() -> None:
+    """A canary winner + a FAILING live verdict: advisory leaves promote True."""
+    prod, cand = _winning_pair()
+    no_live = decide(prod, cand, _cfg())
+    advisory = decide(
+        prod, cand, _cfg(), live_confirmation=_live_conf(passed=False), live_gate_mode="advisory"
+    )
+    # Layer-0 outcome UNCHANGED vs today; Layer 1 only annotates + attaches.
+    assert advisory.promote == no_live.promote is True
+    assert advisory.live_confirmation is not None
+    assert advisory.live_confirmation["passed"] is False
+    assert "advisory" in advisory.reason
+
+
+def test_mandatory_mode_can_flip_promote_to_false() -> None:
+    """A canary winner + a FAILING live verdict: mandatory blocks the promotion."""
+    prod, cand = _winning_pair()
+    mandatory = decide(
+        prod, cand, _cfg(), live_confirmation=_live_conf(passed=False), live_gate_mode="mandatory"
+    )
+    assert mandatory.promote is False
+    assert "LIVE-GATE BLOCK" in mandatory.reason
+    assert mandatory.live_confirmation is not None
+
+
+def test_mandatory_mode_promotes_when_live_passes() -> None:
+    prod, cand = _winning_pair()
+    mandatory = decide(
+        prod, cand, _cfg(), live_confirmation=_live_conf(passed=True), live_gate_mode="mandatory"
+    )
+    assert mandatory.promote is True
+    assert "live-gate PASS" in mandatory.reason
+
+
+def test_mandatory_mode_cannot_promote_a_layer0_reject() -> None:
+    """Layer 0 already rejected → a passing live verdict can never promote."""
+    prod = {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55}
+    cand = {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55}  # no wins → reject
+    result = decide(
+        prod, cand, _cfg(), live_confirmation=_live_conf(passed=True), live_gate_mode="mandatory"
+    )
+    assert result.promote is False
+    assert result.live_confirmation is not None

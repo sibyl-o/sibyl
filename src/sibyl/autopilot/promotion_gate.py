@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
+    from sibyl.autopilot.live_confirmation import LiveConfirmation
     from sibyl.autopilot.retrain_loop import AutopilotConfig
 
 
@@ -39,11 +40,16 @@ class PromotionDecision:
         reason: Short human-readable explanation suitable for audit log.
         per_metric_deltas: Relative delta per metric (candidate - prod) /
             |prod|. Missing on either side → not present in dict.
+        live_confirmation: ADR-021 PR-C Layer-1 verdict (serialized
+            :meth:`LiveConfirmation.to_dict`), attached when a live-settled
+            confirmation was supplied. ``None`` when the live gate was not run
+            (fully backwards compatible — Layer 0 only).
     """
 
     promote: bool
     reason: str
     per_metric_deltas: dict[str, float] = field(default_factory=dict)
+    live_confirmation: dict[str, Any] | None = None
 
 
 def _coerce_float(value: object) -> float | None:
@@ -79,14 +85,14 @@ def _relative_delta(prod: float, cand: float) -> float:
     return (cand - prod) / abs(prod)
 
 
-def decide(
+def _decide_backtest(
     prod_metrics: dict[str, float | int | None] | None,
     cand_metrics: dict[str, float | int | None] | None,
     config: AutopilotConfig,
     *,
     require_overfitting_inputs: bool = False,
 ) -> PromotionDecision:
-    """Apply the promotion gate.
+    """Apply the Layer-0 (backtest) promotion gate.
 
     Two-stage check:
 
@@ -187,3 +193,63 @@ def decide(
     if overfit_decision.pbo is not None or overfit_decision.dsr is not None:
         canary_msg = f"{canary_msg}; overfit gate: {overfit_decision.reason}"
     return PromotionDecision(promote=True, reason=canary_msg, per_metric_deltas=deltas)
+
+
+def decide(
+    prod_metrics: dict[str, float | int | None] | None,
+    cand_metrics: dict[str, float | int | None] | None,
+    config: AutopilotConfig,
+    *,
+    require_overfitting_inputs: bool = False,
+    live_confirmation: LiveConfirmation | None = None,
+    live_gate_mode: str = "advisory",
+) -> PromotionDecision:
+    """Apply the promotion gate — the AND-gate (Layer 0 ∧ Layer 1), ADR-021 PR-C.
+
+    * **Layer 0 (backtest)** — :func:`_decide_backtest`: candidate must beat
+      production on >= 2 canary metrics without regressing, AND clear the
+      DSR/PBO overfitting gate (fail-closed when ``require_overfitting_inputs``).
+    * **Layer 1 (live-settled)** — an optional
+      :class:`~sibyl.autopilot.live_confirmation.LiveConfirmation` (computed from
+      the paired challenger-vs-frozen-incumbent settled-outcome series). When
+      supplied it is ATTACHED to the returned decision (``live_confirmation``
+      field) and combined with Layer 0:
+
+      - ``live_gate_mode="advisory"`` (DEFAULT) — annotate only; the Layer-0
+        outcome is UNCHANGED. This is the safety default: the live gate cannot
+        wrongly promote (or block) while its thresholds calibrate on real data.
+      - ``live_gate_mode="mandatory"`` — a hard AND: a Layer-0 promotion is
+        BLOCKED unless Layer 1 passed. Layer 1 can only ever turn promote True →
+        False, never the reverse. Flipping to ``mandatory`` is an OPERATOR
+        decision after calibration.
+
+    When ``live_confirmation is None`` the result is byte-identical to the
+    pre-PR-C Layer-0 gate (full backwards compatibility).
+
+    Args:
+        prod_metrics / cand_metrics / config / require_overfitting_inputs:
+            forwarded unchanged to :func:`_decide_backtest`.
+        live_confirmation: the Layer-1 verdict, or None to skip Layer 1.
+        live_gate_mode: ``"advisory"`` (annotate only) or ``"mandatory"`` (AND).
+
+    Returns:
+        PromotionDecision with the combined decision + attached live verdict.
+    """
+    base = _decide_backtest(
+        prod_metrics,
+        cand_metrics,
+        config,
+        require_overfitting_inputs=require_overfitting_inputs,
+    )
+    if live_confirmation is None:
+        return base
+
+    # Import here to keep promotion_gate import-light + avoid any import-order risk.
+    from sibyl.autopilot.live_confirmation import live_gate_outcome
+
+    base.live_confirmation = live_confirmation.to_dict()
+    promote, annotation = live_gate_outcome(base.promote, live_confirmation, live_gate_mode)
+    base.promote = promote
+    if annotation:
+        base.reason = f"{base.reason}; {annotation}"
+    return base

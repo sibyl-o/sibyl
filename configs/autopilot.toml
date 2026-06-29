@@ -41,6 +41,34 @@ dry_run = false
 audit_path = "data/audit_trail.jsonl"
 
 # ---------------------------------------------------------------------
+# ADR-021 PR-C — Layer-1 live-settled confirmation gate (ADVISORY-FIRST)
+# ---------------------------------------------------------------------
+# The shadow->live recommendation (canary) requires BOTH the backtest gate
+# (Layer 0) AND live-settled confirmation (Layer 1: paired challenger-vs-
+# frozen-incumbent settled-outcome IC over identical rebalances).
+#
+# live_gate_mode:
+#   "advisory"  (DEFAULT, SAFE) — compute + log + attach the live verdict, but
+#               DO NOT change the promote outcome. Calibrate thresholds on real
+#               shadow data here first.
+#   "mandatory" — the live verdict is a hard AND (can turn a canary-pass into a
+#               hold). The statistical soak becomes the primary soak;
+#               min_shadow_weeks stays a wall-clock FLOOR. Flipping to
+#               "mandatory" is an OPERATOR decision AFTER calibration.
+live_gate_mode = "advisory"
+# Graduated rule (frozen into each trial's pre-registration at shadow promotion):
+#   below live_min_n matched live rebalances -> INSUFFICIENT (never a pass);
+#   [live_min_n, live_superiority_n) -> NON-INFERIORITY (delta CI low > -eps);
+#   >= live_superiority_n -> SUPERIORITY (delta CI low > +margin).
+# Units are rank-IC. live_max_mismatch_frac: drop the comparison if more than
+# this fraction of would-be pairs are non-comparable (universe mismatch).
+live_min_n = 12
+live_superiority_n = 26
+live_epsilon_degradation = 0.01
+live_margin = 0.005
+live_max_mismatch_frac = 0.5
+
+# ---------------------------------------------------------------------
 # Per-domain overrides — uncomment and tune as desired.
 # ---------------------------------------------------------------------
 
@@ -51,6 +79,16 @@ min_improvement_pct = 0.05
 min_shadow_weeks = 4
 canary_metric = "ic"
 backtest_window_days = 252
+# Equities is the ONLY live-gated domain this PR (paired_comparison() is
+# implemented for the cross-sectional ranker; other domains defer to a
+# per-prediction ledger matcher). Advisory-first — flip to "mandatory" only
+# after the per-rebalance live-IC series has soaked enough to calibrate the bar.
+live_gate_mode = "advisory"
+live_min_n = 12
+live_superiority_n = 26
+live_epsilon_degradation = 0.01
+live_margin = 0.005
+live_max_mismatch_frac = 0.5
 
 [domains.crypto]
 # Crypto retrains often pick up small alpha decay improvements; allow a
