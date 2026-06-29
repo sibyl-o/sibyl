@@ -1,16 +1,19 @@
-"""Degenerate-output detector for the OCaml dx-paper delta-hedge engine.
+"""Degenerate-output detector for the OCaml dx-paper CSP options engine.
 
-dx-paper (sibyl-dx-paper.service) writes a fresh heartbeat.json every cycle, so the
-60s dashboard heartbeat check sees it as healthy — even while it runs cycle after
-cycle placing ZERO orders (the audit found it crash-looping on failed Alpaca quotes,
-heartbeat-fresh-before-crash, signals_generated:0). process-watchdog only counts
-restarts (>3/1h) and has no concept of zero output, so a ~30-50min slow flap or a
-quietly-producing-nothing engine is invisible.
+dx-paper (sibyl-dx-paper.service) runs the CSP (cash-secured put) "wheel" strategy
+— NOT a delta hedger, despite the legacy config filename. It writes a fresh
+heartbeat.json every cycle, so the 60s dashboard heartbeat check sees it as healthy
+— even while it runs cycle after cycle placing ZERO orders (the audit found it
+crash-looping on failed Alpaca quotes, heartbeat-fresh-before-crash,
+signals_generated:0; the 2026-06-29 review found 74 cycles / 0 orders because the
+feed universe and the Festina conviction gate were disjoint sets). process-watchdog
+only counts restarts (>3/1h) and has no concept of zero output, so a ~30-50min slow
+flap or a quietly-producing-nothing engine is invisible.
 
 The checkpoint (data/dx_paper_alpaca_checkpoint.json) persists ``cycle_count`` and
-``total_orders``. A healthy delta-hedger advances both; the degenerate signature is
+``total_orders``. A healthy CSP engine advances both; the degenerate signature is
 ``cycle_count`` advancing while ``total_orders`` stays flat — the engine is alive but
-hedging nothing. This is the pure delta core; the CLI owns the sidecar + freshness.
+selling nothing. This is the pure activity core; the CLI owns the sidecar + freshness.
 """
 
 from __future__ import annotations
@@ -71,7 +74,7 @@ def assess_dx_paper(
 
     ``degenerate`` is True when ``cycle_count`` advanced but ``total_orders`` did not,
     for ``window`` consecutive checks (a single quiet check is not yet a fault — a
-    delta-hedger can legitimately have nothing to do for one interval). Bootstrap (no
+    CSP seller can legitimately have nothing to do for one interval). Bootstrap (no
     prior baseline) never alarms; the caller writes the baseline and moves on.
     """
     if prior_cycle is None or prior_orders is None:
@@ -91,7 +94,7 @@ def assess_dx_paper(
     elif degenerate:
         reason = (
             f"DEGENERATE: +{cyc_adv} cycles but 0 new orders for {consecutive} "
-            f"consecutive checks — dx-paper is hedging nothing"
+            f"consecutive checks — dx-paper is selling nothing"
         )
     else:
         reason = f"idle ({cyc_adv} cycles, 0 orders) — {consecutive}/{window} before alarm"

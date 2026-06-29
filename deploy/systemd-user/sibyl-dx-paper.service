@@ -1,5 +1,5 @@
 [Unit]
-Description=Sibyl-DX OCaml derivatives engine (paper, Alpaca options)
+Description=Sibyl-DX OCaml derivatives engine (paper, Alpaca options — CSP wheel)
 # No systemd dep on the system-scope sibyl-options-{chain,data}.service: this is
 # a user-scope unit, and a user→system Wants= can't resolve cross-manager (it
 # leaves a not-found phantom). Options chain/data are read from disk; missing
@@ -7,6 +7,12 @@ Description=Sibyl-DX OCaml derivatives engine (paper, Alpaca options)
 # (OPS #1736). If strict ordering is ever wanted, co-scope the units first.
 After=network-online.target
 Wants=network-online.target
+# Crash-loop containment: after 5 failures in 10 min, stop restarting and leave
+# the unit failed (operator must reset) instead of hammering Alpaca forever.
+# Replaces the old flat RestartSec=600 that kept the engine ~10 min dark per
+# crash while still retrying indefinitely.
+StartLimitIntervalSec=600
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -20,16 +26,30 @@ ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx
 # This ExecStartPre clears ONLY shutdown-origin halts, leaving legitimate
 # operational halts (kill-switch trips, data-quality blocks) alone.
 ExecStartPre=/home/sibyl/sibyl/scripts/clear_shutdown_halt.sh
+# NOTE: the config FILENAME is legacy — this engine runs the CSP (cash-secured
+# put) "wheel" strategy, NOT a delta hedger (strategy.name="csp"). File rename
+# to paper_alpaca_csp.toml is a deferred follow-up (touches the OCaml default +
+# ocaml/configs duplicate, needs a rebuild + coordinated deploy).
 ExecStart=/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe \
     paper-alpaca \
     -config configs/paper_alpaca_delta_hedge.toml
-TimeoutStopSec=30
+# TimeoutStopSec bumped 30→60: graceful_shutdown still makes blocking Alpaca
+# REST calls (cancel-orders + balance/position fetch), which can exceed 30s
+# under a slow API and get the process SIGKILLed ('Failed with result
+# timeout'). 60s is a stopgap until the shutdown path is made non-blocking
+# (reconcile-on-startup instead of reconcile-on-shutdown).
+TimeoutStopSec=60
 KillSignal=SIGTERM
 Restart=always
-RestartSec=600
-RestartMaxDelaySec=600
+# Exponential-ish backoff: 20s → … → 300s over 5 steps, instead of a flat
+# 600s. Transient connect blips recover in ~20s; a persistent failure backs
+# off toward 5 min. StartLimit (see [Unit]) stops the loop after 5 in 10 min.
+RestartSec=20
 RestartSteps=5
-MemoryMax=1G
+RestartMaxDelaySec=300
+# MemoryMax raised 1G→2G to match the (now redundant) memorymax drop-in and
+# give one source of truth. Observed peak is ~200M, so this is pure headroom.
+MemoryMax=2G
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-dx-paper

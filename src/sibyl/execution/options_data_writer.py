@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,32 @@ from sibyl.ipc.message import (
 logger = logging.getLogger(__name__)
 
 NAN = float("nan")
+
+
+def resolve_feed_universe(
+    holdings: list[str],
+    conviction: list[str],
+    *,
+    default: list[str],
+) -> list[str]:
+    """Resolve the options-data feed universe — it MUST cover the conviction set.
+
+    The OCaml CSP strategy builds its candidate list by intersecting the feed
+    (``options_market_data.json``) with the Festina conviction gate
+    (``festina_conviction.json``). Sourcing the feed only from current
+    *holdings* makes that intersection empty by construction: a cash-secured put
+    sells premium to ENTER a high-conviction name you do NOT yet hold, so a
+    conviction name is never present in a holdings-derived feed. That was the
+    2026-06-29 "74 cycles, 0 orders" bug — feed={EOG} (held), conviction={AAPL}
+    (target) were disjoint.
+
+    The fix is a containment guarantee: ``feed = holdings ∪ conviction``, so the
+    feed always covers the gate. ``default`` is the cold-start fallback used only
+    when both inputs are empty (no state file, no conviction IPC yet). Returns a
+    sorted, de-duplicated list with falsy tickers dropped.
+    """
+    universe = sorted({t for t in (*holdings, *conviction) if t})
+    return universe or sorted({t for t in default if t})
 
 
 class _FestinaMiss(Exception):
@@ -72,15 +99,33 @@ class OptionsDataWriter:
         self._ibkr_atm_only = ibkr_atm_only
         self._ibkr_max_expiries = ibkr_max_expiries
 
-    async def run(self, tickers: list[str]) -> None:
-        """Periodic loop: write options market data every interval."""
+    async def run(
+        self,
+        tickers: list[str],
+        *,
+        universe_provider: Callable[[], list[str]] | None = None,
+    ) -> None:
+        """Periodic loop: write options market data every interval.
+
+        ``universe_provider`` (optional) is re-evaluated each cycle so the feed
+        universe tracks a changing Festina conviction set without a service
+        restart — a conviction name added mid-week starts getting options data
+        on the next tick. When omitted, the static ``tickers`` list is used
+        (back-compat).
+        """
         self._running = True
         logger.info(
             "Options data writer started (%d tickers, %.0fs interval)", len(tickers), self._interval
         )
         while self._running:
+            cycle_tickers = tickers
+            if universe_provider is not None:
+                try:
+                    cycle_tickers = universe_provider() or tickers
+                except Exception:
+                    logger.error("universe_provider failed; using prior universe", exc_info=True)
             try:
-                await self.write_once(tickers)
+                await self.write_once(cycle_tickers)
             except Exception:
                 logger.error("Options data writer error", exc_info=True)
             await asyncio.sleep(self._interval)
