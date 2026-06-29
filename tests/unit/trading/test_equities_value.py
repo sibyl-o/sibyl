@@ -165,3 +165,33 @@ def test_factory_dispatches_when_enabled():
     strat = create_strategy("directional", cfg, registry=None)
     assert isinstance(strat, EquitiesValueRebalanceStrategy)
     assert strat.name == "equities_value_30d"
+
+
+async def test_buy_records_cost_inclusive_basis_realized_is_cash_true(tmp_path, monkeypatch):
+    """#41 follow-up: the buy-side transaction cost must enter the lot basis, so
+    realized P&L equals the NET CASH delta over a round trip (both legs' costs
+    netted) — not the buy-cost-omitting overstatement.
+
+    Pre-fix: entry_price = raw price → realized subtracted only the sell cost →
+    realized overstated cash-true PnL by the cumulative buy-side cost."""
+    bps = 50.0  # 0.5% round-trip
+    strat = EquitiesValueRebalanceStrategy(_cfg(tmp_path, top_n=1, round_trip_cost_bps=bps))
+    _patch_scores(
+        monkeypatch, scores={"AAPL": 1.0}, sectors={"AAPL": "Tech"}, closes={"AAPL": 100.0}
+    )
+    initial_cash = strat._ledger.cash
+    await strat.generate_cycle_signals()
+
+    lot = strat._ledger.holdings["AAPL"]
+    # Per-share basis is cost-inclusive (independent of the affordable count).
+    assert lot["entry_price"] == pytest.approx(100.0 * (1 + bps / 10_000.0))
+
+    # Close the round trip and assert the cash-true invariant: with the position
+    # flat, accumulated realized == the net cash change since inception.
+    strat._sell_all("AAPL", 110.0, datetime(2026, 6, 27, tzinfo=UTC))
+    assert not strat._ledger.holdings  # flat
+    expected = round((strat._ledger.cash - initial_cash) * 100)
+    assert strat._ledger.realized_cents == expected, (
+        f"realized {strat._ledger.realized_cents} != net cash delta {expected} "
+        "(buy-side cost not netted into realized)"
+    )

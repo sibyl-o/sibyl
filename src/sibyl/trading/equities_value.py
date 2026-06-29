@@ -358,17 +358,26 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
                     if delta <= 0:
                         continue
                     notional = delta * price
-                self._ledger.cash -= notional + self._cost(notional)
+                buy_cost = self._cost(notional)
+                self._ledger.cash -= notional + buy_cost
+                # Record a COST-INCLUSIVE entry basis (#41 follow-up): the buy-side
+                # transaction cost is paid from cash here, so it must enter the
+                # lot's basis — otherwise realized P&L (proceeds − sell_cost −
+                # shares·entry) omits it and OVERSTATES the cash-true PnL by the
+                # cumulative buy-side cost. Baking it into entry_price makes
+                # realized == the net cash delta (both legs' costs netted).
                 if lot:
                     # weighted-average entry; reset clock on net adds is avoided —
                     # keep original entry_date so the holding still ages out.
                     total = cur_shares + delta
-                    lot["entry_price"] = (cur_shares * lot["entry_price"] + notional) / total
+                    lot["entry_price"] = (
+                        cur_shares * lot["entry_price"] + notional + buy_cost
+                    ) / total
                     lot["shares"] = total
                 else:
                     self._ledger.holdings[ticker] = {
                         "shares": float(delta),
-                        "entry_price": float(price),
+                        "entry_price": (notional + buy_cost) / delta,
                         "entry_date": today.isoformat(),
                     }
                 buys += 1
