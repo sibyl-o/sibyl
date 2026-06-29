@@ -19,14 +19,22 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run \
     --config /etc/sibyl/paper-mlb.toml \
     --domain mlb \
     --yes
-WatchdogSec=60
+# 180s (was 60s): MLB is the heaviest paper daemon (151 ft + Statcast + 12
+# sub-extractors + a multi-thousand-entry signal registry); its startup cycle
+# can exceed a 60s watchdog under load. See the MemoryMax note below (#41).
+WatchdogSec=180
 TimeoutStopSec=30
 KillSignal=SIGTERM
 Restart=always
 RestartSec=10
 RestartMaxDelaySec=120
 RestartSteps=5
-MemoryMax=2G
+# 8G (was 2G): MLB legitimately peaks ~2G; the old 2G cap pinned the cgroup at
+# its ceiling → hard reclaim/swap stalled the asyncio loop past the watchdog →
+# SIGABRT crash-loop (#41, 2026-06-29, ~8.5h outage). Host has 64G; 8G is ~4x
+# the real footprint and still a runaway-leak backstop. (gmk also carries a
+# matching drop-in override applied during the incident.)
+MemoryMax=8G
 CPUWeight=50
 NoNewPrivileges=yes
 ProtectSystem=strict
