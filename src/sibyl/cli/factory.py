@@ -110,6 +110,9 @@ def create_settlement_subscribers(
 
         alpha_ledger = AlphaEventLedger()
         bus.subscribe(alpha_ledger)
+        # ADR-021 #52-weather: also receive FORECAST-only outcomes (measurement channel)
+        # so un-traded forecasts get their row back-filled. Same before-scoreboard order.
+        bus.subscribe_measurement(alpha_ledger)
         subscribers.append(alpha_ledger)
     except Exception:
         logger.debug("AlphaEventLedger settlement subscriber not wired", exc_info=True)
@@ -121,6 +124,10 @@ def create_settlement_subscribers(
         # counters (skipped_missing_identity / unmatched_settlements).
         scoreboard = ScoreboardSubscriber(ledger=alpha_ledger)
         bus.subscribe(scoreboard)
+        # ADR-021 #52-weather: also recompute on FORECAST-only outcomes (measurement
+        # channel), AFTER the ledger back-fill above — so the CRPS window includes the
+        # forecast rows. Excluded from the main channel's money/learning/domain fanout.
+        bus.subscribe_measurement(scoreboard)
         subscribers.append(scoreboard)
     except Exception:
         logger.debug("ScoreboardSubscriber not wired", exc_info=True)

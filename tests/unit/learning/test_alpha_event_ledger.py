@@ -689,3 +689,63 @@ def test_real_pg_natural_key_idempotent():
         assert n["n"] == 1  # ON CONFLICT DO NOTHING held
     finally:
         db.execute("DELETE FROM alpha_event_ledger WHERE contract_id = 'KXNFLTEST-IDEMPO-XYZ'")
+
+
+def test_open_forecast_contracts_earliest_per_contract():
+    # ADR-021 #52-weather: the forecast-settlement sweep needs ONE row per open contract
+    # — the EARLIEST predicted_at (the scoreboard dedups to that), even when a contract
+    # was re-scanned/re-recorded (multiple open rows).
+    from datetime import UTC, datetime
+
+    from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+    t_early = datetime(2026, 6, 29, 10, 0, tzinfo=UTC)
+    t_late = datetime(2026, 6, 29, 10, 5, tzinfo=UTC)
+
+    class _DB:
+        def fetch_all_dicts(self, query, params=None):
+            # the query targets open, non-backtest rows ordered ASC by predicted_at
+            assert "settled_at IS NULL" in query and "ORDER BY predicted_at ASC" in query
+            assert params == ("weather_v2", 1, "weather")
+            return [
+                {
+                    "contract_id": "KXHIGHNY-26JUN29-T79",
+                    "prediction_id": "p_early",
+                    "model_id": "weather_v2",
+                    "model_version": 1,
+                    "regime_id": "1",
+                    "predicted_at": t_early,
+                    "predicted_prob": 0.7,
+                },
+                {
+                    "contract_id": "KXHIGHNY-26JUN29-T79",
+                    "prediction_id": "p_late",
+                    "model_id": "weather_v2",
+                    "model_version": 1,
+                    "regime_id": "1",
+                    "predicted_at": t_late,
+                    "predicted_prob": 0.6,
+                },
+                {
+                    "contract_id": "KXHIGHNY-26JUN29-T83",
+                    "prediction_id": "p_other",
+                    "model_id": "weather_v2",
+                    "model_version": 1,
+                    "regime_id": "1",
+                    "predicted_at": t_early,
+                    "predicted_prob": 0.2,
+                },
+            ]
+
+    rows = AlphaEventLedger(db=_DB()).open_forecast_contracts("weather_v2", 1, "weather")
+    by_cid = {r["contract_id"]: r for r in rows}
+    assert len(rows) == 2  # collapsed to one per contract
+    assert by_cid["KXHIGHNY-26JUN29-T79"]["prediction_id"] == "p_early"  # earliest wins
+    assert by_cid["KXHIGHNY-26JUN29-T83"]["prediction_id"] == "p_other"
+
+
+def test_open_forecast_contracts_fail_soft_on_no_db():
+    from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+    led = AlphaEventLedger(db=None)
+    assert led.open_forecast_contracts("weather_v2", 1, "weather") == []

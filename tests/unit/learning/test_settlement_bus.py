@@ -81,6 +81,51 @@ class TestSettlementBus:
         assert bus.subscriber_count == 1
 
 
+class TestMeasurementChannel:
+    """ADR-021 #52-weather: the parallel MEASUREMENT channel. Forecast-only outcomes
+    reach ONLY ``subscribe_measurement`` subscribers (ledger back-fill + scoreboard),
+    never the main-channel money/validator/anomaly/drift/domain subscribers."""
+
+    def test_publish_measurement_reaches_only_measurement_subscribers(self):
+        bus = SettlementBus()
+        main: list[SettlementEvent] = []
+        meas: list[SettlementEvent] = []
+        bus.subscribe(_ListSubscriber(main))  # main channel only
+        bus.subscribe_measurement(_ListSubscriber(meas))  # measurement channel only
+        bus.publish_measurement(_event(domain="weather"))
+        assert len(meas) == 1  # measurement sub got the forecast outcome
+        assert main == []  # main subs are NOT polluted
+
+    def test_main_publish_does_not_reach_measurement_only_subscribers(self):
+        bus = SettlementBus()
+        main: list[SettlementEvent] = []
+        meas: list[SettlementEvent] = []
+        bus.subscribe(_ListSubscriber(main))
+        bus.subscribe_measurement(_ListSubscriber(meas))
+        bus.publish(_event())  # a real (traded) settlement
+        assert len(main) == 1
+        assert meas == []  # a measurement-only subscriber never sees real settlements
+
+    def test_subscriber_on_both_channels_gets_both(self):
+        # The ledger + scoreboard subscribe to BOTH (real settlements + forecast outcomes).
+        bus = SettlementBus()
+        got: list[SettlementEvent] = []
+        sub = _ListSubscriber(got)
+        bus.subscribe(sub)
+        bus.subscribe_measurement(sub)
+        bus.publish(_event())
+        bus.publish_measurement(_event(domain="weather"))
+        assert len(got) == 2
+
+    def test_measurement_subscriber_exception_is_isolated(self):
+        bus = SettlementBus()
+        got: list[SettlementEvent] = []
+        bus.subscribe_measurement(_ExplodingSubscriber())
+        bus.subscribe_measurement(_ListSubscriber(got))
+        bus.publish_measurement(_event(domain="weather"))  # must not raise
+        assert len(got) == 1
+
+
 class _ListSubscriber:
     """Test subscriber that appends events to a list."""
 

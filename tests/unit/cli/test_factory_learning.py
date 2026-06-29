@@ -84,6 +84,15 @@ class TestCreateSettlementSubscribers:
         # nfl: tracker + elo_trigger + bayesian_trigger(crypto) + cal_detector = 4
         assert bus.subscriber_count == len(subs)
 
+    def test_measurement_channel_wired(self):
+        # ADR-021 #52-weather: the ledger + scoreboard MUST also be on the measurement
+        # channel (forecast-only outcomes). Guards the prod-bug class where PgEventBus
+        # lacks subscribe_measurement → the factory call raises → the channel is silently
+        # unwired and the CRPS soak gets no data.
+        bus, _ = create_settlement_subscribers(["weather"])
+        local = getattr(bus, "_local_bus", bus)
+        assert len(local._measurement_subscribers) >= 2  # AlphaEventLedger + Scoreboard
+
     def test_persistence_path_set_on_bus(self):
         """May 2 audit P1.7: settlement bus retry queue must persist across
         restarts. Factory passes a per-domain-set path so the wrapped

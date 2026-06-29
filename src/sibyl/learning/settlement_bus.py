@@ -158,6 +158,14 @@ class SettlementBus:
     def __init__(self, *, persistence_path: Path | str | None = None) -> None:
         self._subscribers: list[SettlementSubscriber] = []
         self._mtm_subscribers: list[MtmSubscriber] = []
+        # ADR-021 #52-weather: parallel MEASUREMENT channel for outcomes of contracts we
+        # FORECAST but never traded (pre-gate forecast recording). Only the ledger
+        # back-fill + the scoreboard subscribe here, so a forecast-only outcome NEVER
+        # reaches the money / validator / anomaly / drift / domain-Bayesian subscribers
+        # on the main channel (panel-endorsed parallel-channel design, mirrors
+        # ``_mtm_subscribers``). Reuses ``SettlementEvent`` + ``on_settlement`` — a
+        # measurement event IS a settlement of a forecast, just a restricted audience.
+        self._measurement_subscribers: list[SettlementSubscriber] = []
         self._total_failures: int = 0
         self._total_mtm_failures: int = 0
         self._total_overflow_drops: int = 0
@@ -182,6 +190,16 @@ class SettlementBus:
         the two channels are independent."""
         self._mtm_subscribers.append(subscriber)
         logger.info("mtm_subscribe %s", type(subscriber).__name__)
+
+    def subscribe_measurement(self, subscriber: SettlementSubscriber) -> None:
+        """Register for MEASUREMENT-channel settlements (ADR-021 #52-weather): outcomes
+        of FORECAST-only contracts (predicted but never traded). Only the ledger
+        back-fill + the scoreboard subscribe here; the main-channel money / learning /
+        domain subscribers are deliberately excluded so a forecast-only outcome never
+        pollutes them. A subscriber can be on both channels (call ``subscribe`` AND
+        ``subscribe_measurement``) — it just receives forecast-only outcomes too."""
+        self._measurement_subscribers.append(subscriber)
+        logger.info("measurement_subscribe %s", type(subscriber).__name__)
 
     def publish(self, event: SettlementEvent) -> None:
         # Snapshot subscriber list and drain retry queue under lock,
@@ -263,6 +281,42 @@ class SettlementBus:
                 len(failed),
                 len(subs),
                 event.instrument_id,
+                ", ".join(failed),
+            )
+
+    def publish_measurement(self, event: SettlementEvent) -> None:
+        """Publish a FORECAST-only outcome to the MEASUREMENT channel (ADR-021
+        #52-weather). Delivered ONLY to ``subscribe_measurement`` subscribers (ledger
+        back-fill + scoreboard) — never to the main settlement subscribers, so a
+        contract we forecast but never traded does not register as a "settlement" in the
+        money / validator / anomaly / drift / domain-Bayesian subsystems.
+
+        Reuses ``on_settlement`` (a measurement event IS a settlement of a forecast).
+        Exception isolation matches ``publish``; no retry queue — the upstream sweep
+        re-emits on the next cycle for any contract still un-settled in the ledger, and
+        ``mark_settled`` is idempotent (``settled_at IS NULL`` guard)."""
+        with self._lock:
+            subs = list(self._measurement_subscribers)
+
+        logger.debug("measurement_publish %s to %d subscribers", event.contract_id, len(subs))
+
+        failed: list[str] = []
+        for sub in subs:
+            try:
+                sub.on_settlement(event)
+            except Exception:
+                failed.append(type(sub).__name__)
+                logger.exception(
+                    "Measurement subscriber %s failed on %s",
+                    type(sub).__name__,
+                    event.contract_id,
+                )
+        if failed:
+            logger.warning(
+                "measurement_delivery_failures: %d/%d subscribers failed for %s: %s",
+                len(failed),
+                len(subs),
+                event.contract_id,
                 ", ".join(failed),
             )
 

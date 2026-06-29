@@ -160,6 +160,23 @@ class PgEventBus:
         """
         self._local_bus.publish_mtm(event)
 
+    def subscribe_measurement(self, subscriber: SettlementSubscriber) -> None:
+        """Register a local MEASUREMENT-channel subscriber (ADR-021 #52-weather),
+        delegating to the wrapped bus. Local-only — the forecast-only outcomes are
+        scored by the IN-PROCESS scoreboard + back-filled by the in-process ledger
+        (which persists to PG itself), so no cross-process PG fan-out is needed."""
+        self._local_bus.subscribe_measurement(subscriber)
+
+    def publish_measurement(self, event: SettlementEvent) -> None:
+        """Publish a forecast-only outcome on the MEASUREMENT channel (delegates to the
+        wrapped bus). Drop-in parity with ``SettlementBus.publish_measurement`` so the
+        channel works whether the trader runs on ``SettlementBus`` or ``PgEventBus`` —
+        critical: without this, the factory's ``subscribe_measurement`` call would raise
+        and the channel would be silently unwired in production (PgEventBus is the gmk
+        bus). Local-only (no sibyl_events INSERT / NOTIFY): the measurement subscribers
+        are in-process and the back-fill already lands in PG."""
+        self._local_bus.publish_measurement(event)
+
     def publish(self, event: SettlementEvent) -> None:
         """Publish settlement event: local delivery + PG INSERT."""
         self._local_bus.publish(event)

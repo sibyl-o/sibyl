@@ -129,6 +129,16 @@ _CANONICAL_SETTLEMENTS_PATH = Path("logs/trading/settlements.jsonl")
 # (mixed binary+partition geometry) fan out later as their wiring lands.
 _LEDGER_DOMAINS = frozenset({"nfl", "crypto", "mlb", "weather"})
 
+# ADR-021 #52-weather (2026-06-29): forecast-skill domains whose predictions are
+# recorded for EVERY scanned contract at decision time — BEFORE the risk-approval gate
+# — so the CRPS scoreboard scores the model's full forecast distribution, not just the
+# risk-approved subset (panel-endorsed: gating on approval biases the skill metric and
+# starves a fully-capacity-capped book). Keep in sync with ScoreboardConfig.crps_domains.
+# These domains record-once per contract (in-memory dedup) and settle their un-traded
+# forecasts via the measurement channel (publish_measurement) so the ~15 other
+# settlement-bus subscribers never see a "settlement" for a contract we never traded.
+_CRPS_FORECAST_DOMAINS = frozenset({"weather"})
+
 # Module-level, reused crypto parser (stateless regex + in-memory bracket cache,
 # no I/O). The alpha-ledger geometry/horizon helpers run once per scored signal on
 # the trade path, so we construct ONE instance here rather than per call. The
@@ -467,6 +477,12 @@ class LiveTrader:
         # Returns (contract_id, favorable) pairs, or (contract_id, favorable,
         # realized_value) for weather (the 3rd = the observed scalar for CRPS scoring).
         self._contract_settler: Any = None
+        # ADR-021 #52-weather: contracts whose pre-gate forecast has already been
+        # recorded this process, so a re-scan every poll cycle does not flood the ledger
+        # (record-once per contract; the natural decision-time is the first sighting).
+        # In-memory only — a restart re-records once per contract, harmless (the scorer
+        # dedups to the earliest predicted_at).
+        self._forecast_seen: set[str] = set()
         # Contracts settled in this process (audit 2026-06-09 F#18:
         # settle→re-signal→re-fill churn). _settle_expired prunes settled ids
         # from config.contract_ids, but a contract refresher can legally
@@ -1222,6 +1238,10 @@ class LiveTrader:
         # Run in thread to avoid blocking the async event loop — settlement
         # does file I/O (JSONL writes) and bus publishing.
         await asyncio.to_thread(self._settle_expired)
+        # ADR-021 #52-weather: also settle FORECAST-only contracts (recorded pre-gate,
+        # never traded) via the measurement channel so their CRPS is scored. No-op for
+        # non-crps-forecast books. Off-thread (DB query + settler NWS fetch + publish).
+        await asyncio.to_thread(self._settle_weather_forecasts)
 
         # Pre-scan universe filter (audit 2026-06-09 F#18): drop contracts
         # that can no longer produce a valid new trade — already settled in
@@ -1522,6 +1542,12 @@ class LiveTrader:
                 except Exception:
                     logger.debug("Audit signal log failed (cycle)", exc_info=True)
 
+            # ADR-021 #52-weather: forecast-skill domains record the prediction BEFORE
+            # the risk gate (record-once per contract), so a risk-capped book is still
+            # scored on the CRPS scoreboard. Non-crps domains keep recording post-approval.
+            if self._is_crps_forecast_signal(signal):
+                self._record_alpha_prediction(signal)
+
             # Risk check (no orderbook — liquidity gate falls back to its
             # no-orderbook path, typically a permissive default for futures
             # where the orderbook abstraction doesn't fit IBKR semantics).
@@ -1795,6 +1821,12 @@ class LiveTrader:
                     _cooldown_hit,
                 )
                 continue
+
+            # ADR-021 #52-weather: forecast-skill domains record the prediction BEFORE
+            # the risk gate (record-once per contract) so a risk-capped book is still
+            # scored. Non-crps domains keep recording post-approval (below).
+            if self._is_crps_forecast_signal(signal):
+                self._record_alpha_prediction(signal)
 
             # Risk check (includes liquidity gate via order book)
             # Reuse positions fetched above to avoid TOCTOU race
@@ -3427,6 +3459,92 @@ class LiveTrader:
                         exc_info=True,
                     )
 
+    def _settle_weather_forecasts(self) -> None:
+        """Settle FORECAST-only contracts (recorded pre-gate, never traded) so their CRPS
+        is scored — ADR-021 #52-weather. Decoupled from ``_settle_expired`` (positions)
+        and routed through the MEASUREMENT channel (publish_measurement), so a forecast-
+        only outcome reaches ONLY the ledger back-fill + scoreboard, never the money /
+        validator / anomaly / drift / domain-Bayesian subscribers (panel-endorsed).
+
+        For a crps-forecast domain: find open forecast contracts that are NOT held
+        positions (those settle via ``_settle_expired``) and not already settled, resolve
+        them with the same domain settler (weather: one NWS observation resolves a whole
+        ladder; future-date contracts are skipped by the settler), and publish each
+        outcome on the measurement channel. Observe-only: pnl=0, no tracker mutation.
+        Fail-soft — never raises into the settle loop.
+        """
+        if self._contract_settler is None or self._settlement_bus is None:
+            return
+        domain = self._process_ledger_domain()
+        if domain not in _CRPS_FORECAST_DOMAINS:
+            return
+        model_id = self._config.tournament_model_id or self._config.production_model_id
+        if not model_id:
+            return
+        try:
+            if self._alpha_ledger is None:
+                from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+                self._alpha_ledger = AlphaEventLedger()
+            version, _model_dir = self._resolve_alpha_model_identity(model_id)
+            open_rows = self._alpha_ledger.open_forecast_contracts(model_id, version, domain)
+        except Exception:
+            logger.debug("weather forecast settle: open-forecast lookup failed", exc_info=True)
+            return
+        if not open_rows:
+            return
+
+        held = set(self._pnl_tracker.open_position_ids)
+        ident_by_cid = {str(r["contract_id"]): r for r in open_rows}
+        todo = {
+            cid for cid in ident_by_cid if cid not in held and cid not in self._settled_contract_ids
+        }
+        if not todo:
+            return
+
+        try:
+            settlements = self._contract_settler(todo)
+        except Exception:
+            logger.warning("weather forecast settle: settler error", exc_info=True)
+            return
+
+        n_published = 0
+        for item in settlements:
+            cid = str(item[0])
+            favorable = bool(item[1])
+            realized_value = item[2] if len(item) > 2 else None
+            ident = ident_by_cid.get(cid)
+            if ident is None or not ident.get("model_id"):
+                continue
+            # Mark settled so the scanner stops re-signalling a resolved market; these
+            # are past-date (the settler skips future dates) so this is correct.
+            self._settled_contract_ids.add(cid)
+            self._settlement_bus.publish_measurement(
+                SettlementEvent(
+                    contract_id=cid,
+                    predicted_prob=float(ident.get("predicted_prob") or 0.5),
+                    outcome=favorable,
+                    realized_pnl_cents=0,  # observe-only: no position, no P&L
+                    side="yes",
+                    domain=domain,
+                    settled_at=datetime.now(UTC),
+                    prediction_id=ident.get("prediction_id"),
+                    model_id=ident.get("model_id"),
+                    model_version=ident.get("model_version"),
+                    regime_id=ident.get("regime_id"),
+                    realized_value=realized_value,
+                )
+            )
+            n_published += 1
+        if n_published:
+            logger.info(
+                "weather forecast settle: published %d forecast-only outcome(s) on the "
+                "measurement channel (domain=%s model=%s)",
+                n_published,
+                domain,
+                model_id,
+            )
+
     def _contract_event_date(self, contract_id: str) -> str | None:
         """ISO event date parsed from a contract id, or None if unknown.
 
@@ -3576,6 +3694,22 @@ class LiveTrader:
             )
             return None
 
+    def _is_crps_forecast_signal(self, signal: Any) -> bool:
+        """True if this signal is in a forecast-skill domain that records EVERY forecast
+        pre-gate (ADR-021 #52-weather). Resolves the domain the SAME way
+        ``_record_alpha_prediction`` does — signal.domain, else the book's process
+        domain, else the contract parser — so an empty signal.domain (EXIT signals /
+        unresolved at construction) doesn't misclassify it out of the pre-gate path.
+        """
+        domain = getattr(signal, "domain", "") or ""
+        if not domain:
+            domain = (
+                self._process_ledger_domain()
+                or self._resolve_ledger_domain(getattr(signal, "contract_id", "") or "")
+                or ""
+            )
+        return domain in _CRPS_FORECAST_DOMAINS
+
     def _record_alpha_prediction(self, signal: Any) -> None:
         """Record an open alpha_event_ledger row for a prediction (ADR-021).
 
@@ -3609,6 +3743,12 @@ class LiveTrader:
                     domain = resolved
                     signal.domain = resolved
             if domain not in _LEDGER_DOMAINS:
+                return
+            # ADR-021 #52-weather: forecast-skill domains record ONCE per contract (the
+            # pre-gate call fires every scan cycle; without this the ledger floods).
+            # Checked AFTER domain resolution; the set is updated only after a successful
+            # write below, so a failed write retries next cycle.
+            if domain in _CRPS_FORECAST_DOMAINS and signal.contract_id in self._forecast_seen:
                 return
             # model_id source, in priority order: the tournament id (which ALSO
             # arms the validator-outcome/flywheel bridge — crypto/nfl set it), then
@@ -3675,6 +3815,9 @@ class LiveTrader:
                 floor_strike=floor_strike,
                 cap_strike=cap_strike,
             )
+            if domain in _CRPS_FORECAST_DOMAINS:
+                # Record-once guard: only after the row is durably written (above).
+                self._forecast_seen.add(signal.contract_id)
             # Mirror the minted provenance into the settlement-pairing registry
             # so the publish site can enrich the SettlementEvent (the join half).
             reg = self._signal_registry.get(signal.contract_id)

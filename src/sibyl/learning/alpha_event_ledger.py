@@ -81,6 +81,20 @@ _OPEN_IDENTITY_SELECT = (
     "ORDER BY predicted_at DESC LIMIT 1"
 )
 
+# ADR-021 #52-weather: all OPEN (unsettled, non-backtest) forecast rows for a
+# (model, version, domain) — the pre-gate predictions still awaiting an outcome, so the
+# forecast-settlement sweep knows which contracts to resolve. ASC by predicted_at so the
+# caller keeps the EARLIEST row per contract (matches the scoreboard's decision-time
+# dedup: settling that row marks the scored leg complete).
+_OPEN_FORECAST_SELECT = (
+    "SELECT contract_id, prediction_id, model_id, model_version, regime_id, "
+    "predicted_at, predicted_prob "
+    "FROM alpha_event_ledger "
+    "WHERE model_id = %s AND model_version = %s AND domain = %s "
+    "AND settled_at IS NULL AND COALESCE(is_backtest, FALSE) = FALSE "
+    "ORDER BY predicted_at ASC"
+)
+
 
 # ── Provenance mint ────────────────────────────────────────────────────────
 
@@ -269,6 +283,39 @@ class AlphaEventLedger:
             "model_version": row.get("model_version"),
             "regime_id": row.get("regime_id"),
         }
+
+    def open_forecast_contracts(
+        self, model_id: str, model_version: int, domain: str
+    ) -> list[dict[str, Any]]:
+        """Open (unsettled, non-backtest) forecast rows for (model, version, domain).
+
+        ADR-021 #52-weather: the pre-gate predictions still awaiting an outcome, so the
+        forecast-settlement sweep knows which contracts to resolve + publish on the
+        measurement channel. Returns ONE dict per CONTRACT — the EARLIEST open
+        ``predicted_at`` (the scoreboard dedups to that, so settling it completes the
+        scored leg) — each carrying the identity the measurement publish needs.
+        Fail-soft: empty list on no DB / error (never breaks the settle path).
+        """
+        db = self._db
+        if db is None:
+            return []
+        try:
+            rows = db.fetch_all_dicts(_OPEN_FORECAST_SELECT, (model_id, model_version, domain))
+        except Exception:
+            logger.debug(
+                "AlphaEventLedger.open_forecast_contracts failed for %s/%s/%s",
+                model_id,
+                model_version,
+                domain,
+                exc_info=True,
+            )
+            return []
+        by_contract: dict[str, dict[str, Any]] = {}
+        for r in rows:  # ASC predicted_at → first seen per contract is the earliest
+            cid = r.get("contract_id")
+            if cid is not None:
+                by_contract.setdefault(str(cid), r)
+        return list(by_contract.values())
 
     # -- Phase 1: prediction --------------------------------------------------
 
