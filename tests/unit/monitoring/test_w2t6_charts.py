@@ -195,13 +195,25 @@ class TestW2T6ConvictionDistribution:
         # Source must be tagged so the operator isn't misled.
         assert "min_conviction_source" in body
 
-    def test_conviction_distribution_empty_when_no_run(self, client):
-        """Without a latest run_id the distribution is empty (no rows to bucket)."""
+    def test_conviction_distribution_empty_when_no_run(self, client, monkeypatch):
+        """Without a latest run the distribution is empty (no rows to bucket).
+
+        Force the "no latest run" path explicitly (``get_latest`` → ``None``) so
+        this asserts the no-run→empty LOGIC deterministically — independent of
+        both real PG state AND the fixture's PG isolation. (Without the mock the
+        fixture's connection-seam disable would make this pass via the fail-soft
+        path instead, which is a different contract — see the dedicated
+        ``test_pg_failure_conviction_dist_degrades_gracefully`` for that.)
+        """
+        from sibyl.trading.festina.repo import FestinaRunRepository
+
+        monkeypatch.setattr(FestinaRunRepository, "get_latest", lambda self: None)
         r = client.get("/api/portal/festina/details")
         assert r.status_code == 200, r.text
         body = r.json()
-        # No festina_meta.json written → latest is None → run_id is None →
-        # distribution query skipped → stays [].
+        # latest run is None → read_festina returns early → run_id is None →
+        # distribution query never runs → stays [].
+        assert body["latest"] is None
         assert body["conviction_distribution"] == []
 
     def test_pg_isolation_active_in_dashboard_unit_tests(self, client):
