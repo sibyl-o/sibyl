@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Restart Sibyl user daemons that are running stale code after a `git pull`.
+# Restart Sibyl daemons (user AND system scope) running stale code after a `git pull`.
 #
 # WHY: the persistent daemons (sibyl-dispatch-listener, sibyl-dashboard, every
 # sibyl-paper-* trader, the options/spot/ibkr services, ...) import the sibyl
@@ -22,24 +22,39 @@
 # invoked (backgrounded) by the post-merge git hook installed via
 # scripts/install_post_merge_hook.sh; safe to run by hand.
 #
+# SYSTEM SCOPE (added 2026-06-27, gmk audit): the post-merge hook runs as user
+# `sibyl` and historically restarted only --user units, so SYSTEM-scope sibyl-*
+# daemons (sibyl-equities-paper, sibyl-options-*, sibyl-tournament@*,
+# sibyl-paper-vrp, ...) silently kept running pre-pull code for weeks (the audit
+# found ~10 of them 25 days / 498 commits stale). This script now also refreshes
+# system scope, BEST-EFFORT: it needs root, so it probes passwordless `sudo -n`
+# and, when that isn't available, prints the exact manual command instead of
+# hanging the detached hook on a password prompt. To automate, grant a narrow
+# NOPASSWD rule (visudo):
+#   sibyl ALL=(root) NOPASSWD: /usr/bin/systemctl restart sibyl-*, /usr/bin/systemctl daemon-reload
+#
 # Usage:
-#   restart_stale_daemons.sh [--since <sha>] [--all] [--dry-run]
+#   restart_stale_daemons.sh [--since <sha>] [--all] [--dry-run] [--no-system]
 #     --since <sha>  only act if `git diff <sha> HEAD` changed daemon code
 #                    (default: ORIG_HEAD if present). No code change ⇒ no-op.
 #     --all          ignore the diff gate; restart regardless.
 #     --dry-run      print what would restart, change nothing.
+#     --no-system    only restart user-scope units (skip the system-scope pass).
 #
 # Env: SIBYL_RESTART_STAGGER_S (default 2) — seconds between restarts.
+#      SIBYL_RESTART_SYSTEM_SCOPE (default 1) — set 0 to skip system scope.
 set -uo pipefail
 
 DRY_RUN=0
 FORCE=0
 SINCE=""
+NO_SYSTEM=0
 STAGGER="${SIBYL_RESTART_STAGGER_S:-2}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --dry-run) DRY_RUN=1 ;;
         --all | --force) FORCE=1 ;;
+        --no-system) NO_SYSTEM=1 ;;
         --since) SINCE="${2:-}"; shift ;;
         *) ;;
     esac
@@ -93,46 +108,86 @@ if ! command -v systemctl >/dev/null 2>&1 || ! systemctl --user show-environment
     exit 0
 fi
 
-# 3. Running persistent sibyl-* daemons. Oneshot units re-exec on their own
-#    (timer-driven), so they are skipped — only long-running daemons hold stale
-#    code in memory.
-mapfile -t units < <(
-    systemctl --user list-units --type=service --state=running --no-legend 2>/dev/null |
-        awk '{print $1}' | grep -E '^sibyl-.*\.service$' | sort
-)
-if [ "${#units[@]}" -eq 0 ]; then
-    log "no running sibyl daemons found"
+# Watchdog suppression: log the deploy timestamp so
+# scripts/sibyl_alert_process_watchdog.sh can subtract expected bounces
+# (±120s window) from its flap count. No-op on dry-run so an exploratory pass
+# doesn't poison real-flap detection. Called ONCE per real deploy.
+log_deploy_event() {
+    [ "$DRY_RUN" -eq 1 ] && return 0
+    : "${HOME:=/home/sibyl}"
+    local d=/home/sibyl/sibyl/data/deploy
+    # Only append if the dir is creatable (no-op off the daemon host); chain so a
+    # failed mkdir doesn't leak a redirect-open error before 2>/dev/null applies.
+    mkdir -p "$d" 2>/dev/null && date +%s >> "$d/restart-events.log" 2>/dev/null
+    return 0
+}
+
+# List running, PERSISTENT (non-oneshot) sibyl-*.service units for a scope.
+# Oneshot units re-exec on their own (timer-driven) and hold no stale code in
+# memory, so they're skipped — only long-running daemons need a restart.
+#   $@ = systemctl scope args: `--user` for user scope, nothing for system.
+list_persistent_units() {
+    local -a scope=("$@")
+    local u typ
+    local -a out=()
+    while IFS= read -r u; do
+        [ -n "$u" ] || continue
+        typ="$(systemctl "${scope[@]}" show "$u" -p Type --value 2>/dev/null)"
+        [ "$typ" = "oneshot" ] && continue
+        out+=("$u")
+    done < <(
+        systemctl "${scope[@]}" list-units --type=service --state=running --no-legend 2>/dev/null |
+            awk '{print $1}' | grep -E '^sibyl-.*\.service$' | sort
+    )
+    [ "${#out[@]}" -gt 0 ] && printf '%s\n' "${out[@]}"
+}
+
+# 3. Enumerate persistent daemons up front, in BOTH scopes.
+mapfile -t user_units < <(list_persistent_units --user)
+
+SYSTEM_SCOPE="${SIBYL_RESTART_SYSTEM_SCOPE:-1}"
+[ "$NO_SYSTEM" -eq 1 ] && SYSTEM_SCOPE=0
+sys_units=()
+[ "$SYSTEM_SCOPE" = "1" ] && mapfile -t sys_units < <(list_persistent_units)
+
+if [ "${#user_units[@]}" -eq 0 ] && [ "${#sys_units[@]}" -eq 0 ]; then
+    log "no running persistent sibyl daemons found (user or system)"
     exit 0
 fi
 
-# Watchdog suppression: log the deploy timestamp so
-# scripts/sibyl_alert_process_watchdog.sh can subtract expected bounces
-# (±120s window) from its flap count. Skip on dry-run so an exploratory
-# pass doesn't poison real-flap detection.
-if [ "$DRY_RUN" -ne 1 ]; then
-    mkdir -p /home/sibyl/sibyl/data/deploy
-    date +%s >> /home/sibyl/sibyl/data/deploy/restart-events.log
-fi
+log_deploy_event
 
 restarted=()
 skipped=()
-for u in "${units[@]}"; do
-    typ="$(systemctl --user show "$u" -p Type --value 2>/dev/null)"
-    if [ "$typ" = "oneshot" ]; then
-        skipped+=("$u(oneshot)")
-        continue
-    fi
-    if [ "$DRY_RUN" -eq 1 ]; then
-        restarted+=("$u(dry)")
-        continue
-    fi
-    if systemctl --user restart "$u" 2>/dev/null; then
-        restarted+=("$u")
-    else
-        skipped+=("$u(FAILED)")
-    fi
+
+# 4. USER scope (the original behavior — no root needed).
+for u in "${user_units[@]}"; do
+    if [ "$DRY_RUN" -eq 1 ]; then restarted+=("$u(user,dry)"); continue; fi
+    if systemctl --user restart "$u" 2>/dev/null; then restarted+=("$u(user)")
+    else skipped+=("$u(user-FAILED)"); fi
     sleep "$STAGGER"
 done
+
+# 5. SYSTEM scope (best-effort, needs root — see header). Fail-soft: if
+#    passwordless sudo isn't available in this (detached hook) context, print the
+#    exact manual command instead of blocking on a password prompt.
+if [ "${#sys_units[@]}" -gt 0 ]; then
+    if [ "$DRY_RUN" -eq 1 ]; then
+        for u in "${sys_units[@]}"; do restarted+=("$u(system,dry)"); done
+    elif sudo -n systemctl --version >/dev/null 2>&1; then
+        for u in "${sys_units[@]}"; do
+            if sudo -n systemctl restart "$u" 2>/dev/null; then restarted+=("$u(system)")
+            else skipped+=("$u(system-FAILED)"); fi
+            sleep "$STAGGER"
+        done
+    else
+        log "system-scope: ${#sys_units[@]} persistent sibyl daemon(s) need root, but passwordless sudo is unavailable here — NOT restarted."
+        log "  RUN MANUALLY:  sudo systemctl restart ${sys_units[*]}"
+        log "  then:          sudo systemctl daemon-reload"
+        log "  (or grant the NOPASSWD rule in this script's header to automate it)"
+        for u in "${sys_units[@]}"; do skipped+=("$u(system-needs-root)"); done
+    fi
+fi
 
 log "restarted ${#restarted[@]}: ${restarted[*]:-none}"
 [ "${#skipped[@]}" -gt 0 ] && log "skipped ${#skipped[@]}: ${skipped[*]}"
