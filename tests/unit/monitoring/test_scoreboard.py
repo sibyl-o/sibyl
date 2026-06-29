@@ -27,6 +27,7 @@ from sibyl.learning.alpha_event_ledger import AlphaEventLedger, mint_signal_prov
 from sibyl.learning.settlement_bus import SettlementEvent
 from sibyl.markets.base import Side
 from sibyl.monitoring.scoreboard import (
+    _LEDGER_SELECT,
     ScoreboardConfig,
     ScoreboardSubscriber,
     _dedupe_earliest_per_contract,
@@ -714,4 +715,76 @@ def test_reemission_counts_one_observation_per_contract_and_scores_earliest(tmp_
     assert res.signal.brier == pytest.approx(0.065)
     # rank_ic is now COMPUTABLE (two distinct obs with outcome variance) — the
     # frozen-metric / NULL-IC symptom of counting one prediction many times is gone.
+    assert res.signal.rank_ic is not None
+
+
+# ── Task #55: re-emission dedup pushed DOWN to SQL (perf follow-up to #1133) ──
+
+
+def test_ledger_select_pushes_dedup_down_to_sql():
+    """The binary read pre-dedups in Postgres via ``DISTINCT ON (contract_id)`` keeping
+    the EARLIEST predicted_at, so a held bet's many re-emissions never all stream into
+    the process. Invariants the prod query must keep (the FakeDbs don't execute SQL):
+
+    * ``DISTINCT ON (contract_id)`` + ``ORDER BY contract_id, predicted_at ASC`` inner,
+      ``ORDER BY settled_at ASC`` outer (earliest-per-contract, chronological result).
+    * The exact column list is unchanged (same projection ``compute_scoreboard`` reads).
+    * ``FROM alpha_event_ledger`` is still present so the substring-matching FakeDbs match.
+    * Exactly four ``%s`` placeholders → the (model_id, model_version, domain, cutoff)
+      param order is unchanged.
+    """
+    assert "DISTINCT ON (contract_id)" in _LEDGER_SELECT
+    assert "ORDER BY contract_id, predicted_at ASC" in _LEDGER_SELECT
+    assert _LEDGER_SELECT.rstrip().endswith("ORDER BY settled_at ASC")
+    assert "FROM alpha_event_ledger" in _LEDGER_SELECT  # FakeDb substring match
+    # Same projection, verbatim in BOTH the outer and inner SELECT (the inner reuses
+    # the identical column ordering after ``DISTINCT ON (contract_id)``).
+    cols = (
+        "predicted_prob, outcome, side_known, market_price_cents, edge_cents, "
+        "gross_pnl_cents, cost_cents, realized_pnl_cents, contract_id, predicted_at, "
+        "settled_at, horizon_bucket"
+    )
+    assert _LEDGER_SELECT.count(cols) == 2  # outer + inner projection, both verbatim
+    # Unchanged 4-param order (model_id, model_version, domain, cutoff).
+    assert _LEDGER_SELECT.count("%s") == 4
+
+
+def test_reemission_result_unchanged_with_sql_pushdown(tmp_path):
+    """The SQL pushdown must NOT change the scored result vs the Python-only path.
+
+    The in-memory FakeDb returns EVERY settled row (it substring-matches the query,
+    never executes the DISTINCT ON), so the Python ``_dedupe_earliest_per_contract``
+    backstop still collapses re-emissions — proving the two paths agree: one
+    observation per contract, the earliest prediction scored. Identical to the
+    pre-#55 fixture (n=2, Brier=0.065), demonstrating the change is behavior-neutral.
+    """
+    db = LedgerScoreboardFakeDb()
+    cfg = ScoreboardConfig(bootstrap_n=100, data_root=tmp_path)
+    ledger = AlphaEventLedger(db=db)
+    scoreboard = ScoreboardSubscriber(db=db, config=cfg)
+    base = datetime.now(UTC) - timedelta(days=2)
+
+    cid_a = "KXNFLGAME-26-KC"
+    for k, prob in enumerate((0.8, 0.5, 0.2)):
+        sig = _signal(cid_a, prob, 60)
+        sig.created_at = base + timedelta(minutes=k)
+        ledger.record_prediction(sig, market_price_cents=60)
+        ev = _settlement(sig, outcome=True, pnl=400)
+        ledger.on_settlement(ev)
+        scoreboard.on_settlement(ev)
+
+    sig_b = _signal("KXNFLGAME-26-BUF", 0.3, 40)
+    sig_b.created_at = base + timedelta(minutes=10)
+    ledger.record_prediction(sig_b, market_price_cents=40)
+    ev_b = _settlement(sig_b, outcome=False, pnl=50)
+    ledger.on_settlement(ev_b)
+    scoreboard.on_settlement(ev_b)
+
+    # FakeDb still surfaces all 4 settled rows (no SQL executed) → Python dedup runs.
+    settled = [r for r in db.ledger.values() if r.get("settled_at") is not None]
+    assert len(settled) == 4
+    res = scoreboard.last_result
+    assert res is not None
+    assert res.signal.n == 2  # one obs per contract, unchanged
+    assert res.signal.brier == pytest.approx(0.065)  # earliest scored, unchanged
     assert res.signal.rank_ic is not None

@@ -856,16 +856,34 @@ def scalar_bracket_sidecar_record(result: ScalarBracketResult) -> dict[str, Any]
 # ── Subscriber (DB I/O + bus glue) ─────────────────────────────────────────
 
 
+# Re-emission dedup is pushed DOWN to SQL (task #55, perf follow-up to #1133):
+# the inner ``DISTINCT ON (contract_id) ... ORDER BY contract_id, predicted_at ASC``
+# keeps the EARLIEST (decision-time) ``predicted_at`` row per contract IN POSTGRES,
+# so a held bet's many paper-daemon re-emissions (observed on gmk: a crypto bracket
+# with 85 settled rows for ONE contract) no longer all stream into the process —
+# only one row per contract is returned. The OUTER query re-imposes the
+# chronological ``settled_at`` order ``compute_scoreboard`` expects. ``NULLS LAST``
+# is implicit for ``ASC``, matching the Python ``_earlier`` rule (a real
+# predicted_at beats a NULL), so a NULL-predicted_at row only wins if ALL rows for
+# that contract are NULL. The Python ``_dedupe_earliest_per_contract`` backstop is
+# STILL run in ``_on_settlement`` (it is idempotent over already-deduped rows) so
+# the in-memory unit FakeDbs — which return every row and substring-match the query
+# instead of executing it — keep deduping; the substring ``FROM alpha_event_ledger``
+# is preserved so those fakes still match.
 _LEDGER_SELECT = (
     "SELECT predicted_prob, outcome, side_known, market_price_cents, edge_cents, "
     "gross_pnl_cents, cost_cents, realized_pnl_cents, contract_id, predicted_at, "
-    "settled_at, horizon_bucket "
+    "settled_at, horizon_bucket FROM ("
+    "SELECT DISTINCT ON (contract_id) predicted_prob, outcome, side_known, "
+    "market_price_cents, edge_cents, gross_pnl_cents, cost_cents, realized_pnl_cents, "
+    "contract_id, predicted_at, settled_at, horizon_bucket "
     "FROM alpha_event_ledger "
     "WHERE model_id = %s AND model_version = %s AND domain = %s "
     "AND settled_at IS NOT NULL "
     "AND COALESCE(is_backtest, FALSE) = FALSE "
     "AND settled_at >= %s "
-    "ORDER BY settled_at"
+    "ORDER BY contract_id, predicted_at ASC"
+    ") d ORDER BY settled_at ASC"
 )
 
 # Idempotent-on-the-settlement-set longitudinal series (ADR-021 Phase-2 entry
@@ -1214,6 +1232,13 @@ class ScoreboardSubscriber:
         # independent observation — inflating n, faking a tight CI, and freezing the
         # metric at zero prediction variance (see ``_dedupe_earliest_per_contract``).
         # The crypto scalar branch dedups inside ``compute_scalar_bracket_scoreboard``.
+        #
+        # As of task #55 the same dedup is also pushed down to SQL (the DISTINCT ON in
+        # ``_LEDGER_SELECT``), so in prod only one row per contract is fetched. This
+        # Python call is KEPT as the tested + idempotent backstop: re-deduping rows
+        # already deduped in SQL is a no-op, and the in-memory unit FakeDbs do NOT
+        # execute the SQL (they return every row and substring-match the query), so
+        # the Python path is what the unit tests exercise. Running both is correct.
         rows = _dedupe_earliest_per_contract(rows)
         n_settled = len(rows)
         if n_settled < self._config.min_observations:
