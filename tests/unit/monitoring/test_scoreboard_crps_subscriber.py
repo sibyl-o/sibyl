@@ -233,10 +233,12 @@ def test_crps_branch_persists_a_crps_series_row(tmp_path):
     assert rec["health"]["n_fallback_y"] == 0
 
 
-def test_crps_branch_inert_when_weather_not_in_crps_domains():
-    # Default config: weather is NOT routed (measurement-first inert). No series row.
+def test_crps_branch_inert_when_weather_not_in_crps_domains(tmp_path):
+    # With weather explicitly OUT of crps_domains the branch is never reached — proves
+    # routing (not some incidental gate) is what activates it. (The default now DOES
+    # route weather; see test_crps_branch_persists_a_crps_series_row.)
     db = WeatherLedgerFakeDb()
-    cfg = ScoreboardConfig(data_root=None or ScoreboardConfig().data_root)
+    cfg = ScoreboardConfig(crps_domains=(), data_root=tmp_path)
     sub = _drive(db, cfg)
     assert db.series == []
     assert sub.computed == 0

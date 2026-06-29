@@ -128,12 +128,12 @@ class ScoreboardConfig:
     # scalar) domains scored with event-level CRPS (ADR-021 #52-weather, operator-
     # approved 2026-06-29). A cumulative ladder is NEITHER a per-row binary (Brier is
     # denser-ladder biased) NOR a mutually-exclusive partition (RPS needs exactly one
-    # YES; a ladder settles MANY), so it is routed SEPARATELY here. EMPTY by default:
-    # the machinery ships INERT (measurement-first). Activating weather is a deliberate
-    # operator step — add "weather" HERE *and* to ``live_trader._LEDGER_DOMAINS`` (the
-    # gate-consistency test enforces the pair) *and* stamp the observed value on the
-    # weather settler's SettlementEvent — so weather CRPS is not silently half-wired.
-    crps_domains: tuple[str, ...] = ()
+    # YES; a ladder settles MANY), so it is routed SEPARATELY here. ACTIVATED for
+    # weather (paper soak): kept in sync with ``live_trader._LEDGER_DOMAINS`` (the
+    # gate-consistency test enforces the pair) and the weather settler stamps the
+    # observed value onto its SettlementEvent. The scoreboard is observe-only, so this
+    # is a measurement series — it never touches the order path.
+    crps_domains: tuple[str, ...] = ("weather",)
     # Rolling window for a scalar-bracket recompute, bounded by EVENT COUNT (not
     # days): crypto event density (hourly/daily partitions) is far higher than a
     # weekly NFL cadence, so a day-window would either be a huge row scan or a

@@ -1022,9 +1022,15 @@ def _festina_details_pg_queries(latest_run_id: Any) -> dict[str, Any]:
     """
     partial: dict[str, Any] = {}
     try:
-        from sibyl.db import get_db
-
-        with get_db().get_connection() as conn, conn.cursor() as cur:
+        # Honor the SAME PG-availability gate as the rest of the portal (``_try_pg``)
+        # instead of a bare ``get_db()`` — so a unit test that patches ``_try_pg`` to
+        # None (the documented isolation seam) actually keeps this block off the real
+        # DB. Without this, a settled ``latest_run_id`` derived from a polluted devdb
+        # made the conviction queries run despite the patch (test-isolation flake).
+        db = _try_pg()
+        if db is None:
+            return partial
+        with db.get_connection() as conn, conn.cursor() as cur:
             if latest_run_id is not None:
                 # Verdict distribution
                 cur.execute(

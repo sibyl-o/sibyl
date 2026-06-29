@@ -4258,7 +4258,10 @@ def _make_weather_settler():
     wind. Skipping is honest: returning the wrong outcome would
     poison the flywheel.
 
-    Returns a function: (position_ids: set[str]) -> list[tuple[str, bool]].
+    Returns a function: (position_ids: set[str]) -> list[tuple[str, bool, float | None]]
+    where the 3rd element is the true observed scalar (NWS value) for CRPS scoring
+    (ADR-021 #52-weather); the generic settler consumer reads it positionally and
+    tolerates the legacy 2-tuple from other domains.
     """
     import asyncio
     from datetime import UTC, datetime
@@ -4296,10 +4299,23 @@ def _make_weather_settler():
             return bool(obs.snowfall_in >= threshold)
         return None
 
-    def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
+    def _observed_value(ctype: str, obs) -> float | None:
+        """The true observed scalar for a metric family (CRPS realized y, ADR-021 #52).
+
+        ``obs`` is left unannotated (like ``_resolve_outcome``) so the threadpool's
+        ``object``-typed observation can read its fields without a cast.
+        """
+        return {
+            "daily_high": obs.observed_high_f,
+            "daily_low": obs.observed_low_f,
+            "precipitation": obs.precipitation_in,
+            "snowfall": obs.snowfall_in,
+        }.get(ctype)
+
+    def _settle(position_ids: set[str]) -> list[tuple[str, bool, float | None]]:
         from datetime import date
 
-        settlements: list[tuple[str, bool]] = []
+        settlements: list[tuple[str, bool, float | None]] = []
         today = datetime.now(UTC).date()
 
         # Group contracts by (city, target_date) so each (city, date)
@@ -4371,7 +4387,11 @@ def _make_weather_settler():
                 outcome = _resolve_outcome(meta.contract_type, direction, threshold, obs)
                 if outcome is None:
                     continue
-                settlements.append((cid, outcome))
+                # ADR-021 #52-weather (D1): carry the TRUE observed scalar (the same
+                # NWS value used to decide the outcome) so the CRPS scoreboard scores
+                # against reality, not a ladder-density-dependent boundary.
+                observed = _observed_value(meta.contract_type, obs)
+                settlements.append((cid, outcome, observed))
 
         return settlements
 

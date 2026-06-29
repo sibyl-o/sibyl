@@ -68,11 +68,15 @@ def test_routing_classes_are_mutually_disjoint():
     assert not (scalar & crps), f"domain in BOTH scalar + crps routing: {sorted(scalar & crps)}"
 
 
-def test_crps_domains_default_inert():
-    # Measurement-first: weather CRPS ships wired but INERT. ``crps_domains`` is empty
-    # by default; activating weather is a deliberate operator step (add it here AND to
-    # _LEDGER_DOMAINS AND stamp the settler's realized_value).
-    assert ScoreboardConfig().crps_domains == ()
+def test_weather_is_routed_crps_and_recorded():
+    # ADR-021 #52-weather ACTIVATED for paper soak: weather routes via the CRPS class
+    # AND is recorded (in _LEDGER_DOMAINS) — the two MUST stay paired (the routing-agree
+    # test above enforces it). Weather is NOT binary (Brier) nor a partition (RPS).
+    cfg = ScoreboardConfig()
+    assert "weather" in cfg.crps_domains
+    assert "weather" in _LEDGER_DOMAINS
+    assert "weather" not in cfg.domains
+    assert "weather" not in cfg.scalar_bracket_domains
 
 
 def test_mlb_is_routed_binary_not_scalar():

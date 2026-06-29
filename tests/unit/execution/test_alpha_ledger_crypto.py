@@ -47,12 +47,13 @@ def _sig(cid: str, *, domain: str = "crypto", created: datetime | None = None) -
 # ── Gate constant ───────────────────────────────────────────────────────────
 
 
-def test_ledger_domains_admits_nfl_crypto_and_mlb():
-    assert _LEDGER_DOMAINS == frozenset({"nfl", "crypto", "mlb"})
-    # PR-3b adds mlb (binary, same-day settle). nhl (offseason), weather
-    # (cumulative-ladder false-precision), economics (mixed geometry) stay dark.
+def test_ledger_domains_admits_nfl_crypto_mlb_and_weather():
+    assert _LEDGER_DOMAINS == frozenset({"nfl", "crypto", "mlb", "weather"})
+    # PR-3b added mlb (binary, same-day settle); ADR-021 #52-weather activates weather
+    # (cumulative-ladder CRPS scoreboard). nhl (offseason), economics (mixed geometry)
+    # stay dark.
     assert "mlb" in _LEDGER_DOMAINS
-    assert "weather" not in _LEDGER_DOMAINS
+    assert "weather" in _LEDGER_DOMAINS
     assert "nhl" not in _LEDGER_DOMAINS
     assert "economics" not in _LEDGER_DOMAINS
 
