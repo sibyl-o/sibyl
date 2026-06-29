@@ -122,6 +122,34 @@ class FakeDb:
             raise AssertionError("settlement-only insert should use execute()")
         raise AssertionError(f"unexpected execute_returning query: {q}")
 
+    def fetch_all_dicts(
+        self, query: str, params: tuple[Any, ...] | None = None
+    ) -> list[dict[str, Any]]:
+        params = params or ()
+        q = query.strip()
+        # The crash-durable identity recovery SELECT (lookup_open_identity).
+        if q.startswith("SELECT prediction_id, model_id, model_version, regime_id"):
+            assert "FROM alpha_event_ledger" in q
+            assert "settled_at IS NULL" in q
+            (contract_id,) = params
+            open_rows = [
+                r
+                for r in self.rows.values()
+                if r["contract_id"] == contract_id and r.get("settled_at") is None
+            ]
+            # ORDER BY predicted_at DESC LIMIT 1 (newest open row first).
+            open_rows.sort(key=lambda r: r.get("predicted_at") or "", reverse=True)
+            return [
+                {
+                    "prediction_id": r["prediction_id"],
+                    "model_id": r["model_id"],
+                    "model_version": r["model_version"],
+                    "regime_id": r.get("regime_id"),
+                }
+                for r in open_rows[:1]
+            ]
+        raise AssertionError(f"unexpected fetch_all_dicts query: {q}")
+
 
 # ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -387,6 +415,58 @@ def test_unmatched_settlement_never_inserts_even_across_restart():
     assert AlphaEventLedger(db=db).mark_settled(ev) is False
     assert AlphaEventLedger(db=db).mark_settled(ev) is False  # fresh ledger, same db
     assert len(db.rows) == 0
+
+
+# ── lookup_open_identity: crash-durable identity recovery (task #51) ────────
+
+
+def test_lookup_open_identity_returns_open_row_identity():
+    # The ungraceful-restart recovery: with the in-memory registry gone, the
+    # durable PG open row still carries the identity to recover.
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal()
+    pid = ledger.record_prediction(sig)
+
+    recovered = ledger.lookup_open_identity(sig.contract_id)
+    assert recovered is not None
+    assert recovered["prediction_id"] == pid
+    assert recovered["model_id"] == "nfl_v3"
+    assert recovered["model_version"] == 3
+    assert recovered["regime_id"] == "1"
+
+
+def test_lookup_open_identity_none_after_settled():
+    # Once the row is settled it is no longer "open" → no identity to recover
+    # (we recover only the in-flight prediction that lost its registry entry).
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal()
+    ledger.record_prediction(sig)
+    assert ledger.mark_settled(_settlement_for(sig, pnl=400)) is True
+    assert ledger.lookup_open_identity(sig.contract_id) is None
+
+
+def test_lookup_open_identity_none_when_no_row():
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    assert ledger.lookup_open_identity("KXNFLGAME-26-NOPE") is None
+
+
+def test_lookup_open_identity_fail_soft_on_db_error():
+    # Fail-soft: a DB error → None (never raises into the settle path).
+    class _RaisingDb:
+        def execute(self, query, params=None):  # pragma: no cover - unused
+            raise AssertionError
+
+        def execute_returning(self, query, params=None):  # pragma: no cover - unused
+            raise AssertionError
+
+        def fetch_all_dicts(self, query, params=None):
+            raise RuntimeError("PG down")
+
+    ledger = AlphaEventLedger(db=_RaisingDb())
+    assert ledger.lookup_open_identity("KXNFLGAME-26-KC") is None
 
 
 # ── SettlementEvent round-trip (the field-strip trap) ──────────────────────

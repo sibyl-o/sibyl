@@ -66,6 +66,21 @@ class _DbLike(Protocol):
         self, query: str, params: tuple[Any, ...] | None = ...
     ) -> tuple[Any, ...] | None: ...
 
+    def fetch_all_dicts(
+        self, query: str, params: tuple[Any, ...] | None = ...
+    ) -> list[dict[str, Any]]: ...
+
+
+# SQL for the crash-durable identity recovery (see ``lookup_open_identity``):
+# the most-recent OPEN (unsettled) ledger row for a contract. Ordered newest-
+# first so a re-opened contract recovers the live prediction, not a stale one.
+_OPEN_IDENTITY_SELECT = (
+    "SELECT prediction_id, model_id, model_version, regime_id "
+    "FROM alpha_event_ledger "
+    "WHERE contract_id = %s AND settled_at IS NULL "
+    "ORDER BY predicted_at DESC LIMIT 1"
+)
+
 
 # ── Provenance mint ────────────────────────────────────────────────────────
 
@@ -213,6 +228,47 @@ class AlphaEventLedger:
         settled_s = settled.isoformat() if settled is not None else ""
         pid = getattr(event, "prediction_id", None) or ""
         return f"{pid}|{event.contract_id}|{settled_s}"
+
+    # -- Crash-durable identity recovery --------------------------------------
+
+    def lookup_open_identity(self, contract_id: str) -> dict[str, Any] | None:
+        """Recover a prediction's model identity from the durable PG open row.
+
+        The settlement→prediction join normally rides ``LiveTrader``'s in-memory
+        ``_signal_registry`` (persisted only on graceful ``on_stop``, NOT in the
+        periodic checkpoint). After an UNGRACEFUL restart (crash / OOM / SIGKILL
+        / watchdog) every prediction recorded since the last graceful stop is
+        gone from that registry, so at settlement ``model_version`` is ``None``
+        and BOTH the ledger back-fill and the scoreboard silently drop the event.
+
+        This method recovers the identity that was persisted crash-durably to
+        Postgres at ``record_prediction`` time: the most-recent OPEN (unsettled)
+        ledger row for ``contract_id``. Returns the provenance dict
+        (``prediction_id`` / ``model_id`` / ``model_version`` / ``regime_id``) or
+        ``None`` when there is no DB, no open row, or any error (fail-soft — a DB
+        outage must never break the settle path).
+        """
+        db = self._db
+        if db is None:
+            return None
+        try:
+            rows = db.fetch_all_dicts(_OPEN_IDENTITY_SELECT, (contract_id,))
+        except Exception:
+            logger.debug(
+                "AlphaEventLedger.lookup_open_identity failed for %s",
+                contract_id,
+                exc_info=True,
+            )
+            return None
+        if not rows:
+            return None
+        row = rows[0]
+        return {
+            "prediction_id": row.get("prediction_id"),
+            "model_id": row.get("model_id"),
+            "model_version": row.get("model_version"),
+            "regime_id": row.get("regime_id"),
+        }
 
     # -- Phase 1: prediction --------------------------------------------------
 
