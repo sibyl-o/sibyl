@@ -2718,3 +2718,152 @@ class TestWeatherForecastSettlement:
         trader._contract_settler = lambda cids: called.__setitem__("n", called["n"] + 1) or []
         trader._settle_weather_forecasts()
         assert called["n"] == 0  # crypto is not a crps-forecast domain → no settler call
+
+
+class TestCryptoBracketSettlement:
+    """ADR-021 #44 crypto-void: the measurement-channel sweep that settles recorded
+    crypto scalar-bracket predictions from Kalshi's AUTHORITATIVE public result — per
+    EVENT (every bracket finalized + EXACTLY ONE yes), on the measurement channel,
+    observe-only (pnl=0, no paper-P&L)."""
+
+    @staticmethod
+    def _row(cid, prob):
+        return {
+            "contract_id": cid,
+            "prediction_id": "p_" + cid,
+            "model_id": "crypto_v16b",
+            "model_version": 1,
+            "regime_id": "1",
+            "predicted_prob": prob,
+            "event_ticker": "KXETH-26JUN2901",
+        }
+
+    def _crypto_trader(self, *, rows, resolver, has_settled_bracket=False):
+        from sibyl.learning.settlement_bus import SettlementBus
+
+        trader = _make_bare_trader("PaperMarketClient", "paper")
+        trader._settlement_bus = SettlementBus()
+        trader._config.tournament_model_id = "crypto_v16b"
+        trader._process_ledger_domain = lambda: "crypto"  # type: ignore[method-assign]
+        trader._resolve_alpha_model_identity = lambda _m: (1, None)  # type: ignore[method-assign]
+        trader._crypto_event_expired = lambda _rows: True  # type: ignore[method-assign]
+        trader._kalshi_bracket_resolver = resolver
+        settled: list = []
+
+        class _Ledger:
+            def open_forecast_contracts(self, model_id, version, domain):
+                return list(rows)
+
+            def event_has_settled_bracket(self, *, event_ticker, model_id, model_version):
+                return has_settled_bracket  # reconciliation guard (panel review)
+
+            def mark_settled_forecasts(
+                self, *, contract_id, model_id, model_version, outcome, realized_value, settled_at
+            ):
+                settled.append((contract_id, outcome))
+                return 1
+
+        trader._alpha_ledger = _Ledger()
+        captured: list = []
+        trader._settlement_bus.subscribe_measurement(
+            type("S", (), {"on_settlement": lambda self, e: captured.append(e)})()
+        )
+        return trader, captured, settled
+
+    def test_settles_partition_with_exactly_one_yes(self):
+        rows = [
+            self._row("KXETH-26JUN2901-B1590", 0.5),
+            self._row("KXETH-26JUN2901-B1600", 0.3),
+            self._row("KXETH-26JUN2901-T1610", 0.2),
+        ]
+        resolver = lambda _cids: {  # noqa: E731
+            "KXETH-26JUN2901-B1590": "no",
+            "KXETH-26JUN2901-B1600": "yes",
+            "KXETH-26JUN2901-T1610": "no",
+        }
+        trader, captured, settled = self._crypto_trader(rows=rows, resolver=resolver)
+        trader._settle_crypto_brackets()
+        # every bracket settled with ITS OWN Kalshi outcome
+        assert dict(settled) == {
+            "KXETH-26JUN2901-B1590": False,
+            "KXETH-26JUN2901-B1600": True,
+            "KXETH-26JUN2901-T1610": False,
+        }
+        by_cid = {e.contract_id: e for e in captured}
+        assert len(by_cid) == 3  # published on the MEASUREMENT channel
+        assert sum(1 for e in captured if e.outcome) == 1  # exactly one YES
+        assert all(e.domain == "crypto" and e.realized_pnl_cents == 0 for e in captured)
+        assert {c for c in by_cid} <= trader._settled_contract_ids
+
+    def test_main_channel_unpolluted(self):
+        rows = [self._row("KXETH-26JUN2901-B1590", 0.5), self._row("KXETH-26JUN2901-B1600", 0.5)]
+        resolver = lambda _c: {"KXETH-26JUN2901-B1590": "no", "KXETH-26JUN2901-B1600": "yes"}  # noqa: E731
+        trader, captured, _settled = self._crypto_trader(rows=rows, resolver=resolver)
+        main: list = []
+        trader._settlement_bus.subscribe(
+            type("M", (), {"on_settlement": lambda self, e: main.append(e)})()
+        )
+        trader._settle_crypto_brackets()
+        assert len(captured) == 2 and main == []  # measurement-only, no fanout pollution
+
+    def test_skips_event_when_any_bracket_not_finalized(self):
+        rows = [self._row("KXETH-26JUN2901-B1590", 0.5), self._row("KXETH-26JUN2901-B1600", 0.5)]
+        resolver = lambda _c: {"KXETH-26JUN2901-B1590": "no", "KXETH-26JUN2901-B1600": None}  # noqa: E731
+        trader, captured, settled = self._crypto_trader(rows=rows, resolver=resolver)
+        trader._settle_crypto_brackets()
+        assert settled == [] and captured == []  # whole event left open
+        assert not trader._settled_contract_ids
+
+    def test_skips_event_with_two_yes(self):
+        rows = [self._row("KXETH-26JUN2901-B1590", 0.5), self._row("KXETH-26JUN2901-B1600", 0.5)]
+        resolver = lambda _c: {"KXETH-26JUN2901-B1590": "yes", "KXETH-26JUN2901-B1600": "yes"}  # noqa: E731
+        trader, captured, settled = self._crypto_trader(rows=rows, resolver=resolver)
+        trader._settle_crypto_brackets()
+        assert settled == [] and captured == []  # partition integrity → skip
+
+    def test_skips_event_when_winning_bracket_unrecorded(self):
+        # The winning bracket wasn't in our recorded set → n_yes=0 → skip (GLM's flag:
+        # the RPS scorer would exclude an all-NO partition too).
+        rows = [self._row("KXETH-26JUN2901-B1590", 0.5), self._row("KXETH-26JUN2901-B1600", 0.5)]
+        resolver = lambda _c: {"KXETH-26JUN2901-B1590": "no", "KXETH-26JUN2901-B1600": "no"}  # noqa: E731
+        trader, captured, settled = self._crypto_trader(rows=rows, resolver=resolver)
+        trader._settle_crypto_brackets()
+        assert settled == [] and captured == []
+
+    def test_not_expired_event_never_hits_resolver(self):
+        rows = [self._row("KXETH-26JUN2901-B1590", 0.5), self._row("KXETH-26JUN2901-B1600", 0.5)]
+        called = {"n": 0}
+
+        def resolver(_cids):
+            called["n"] += 1
+            return {}
+
+        trader, captured, settled = self._crypto_trader(rows=rows, resolver=resolver)
+        trader._crypto_event_expired = lambda _rows: False  # type: ignore[method-assign]
+        trader._settle_crypto_brackets()
+        assert called["n"] == 0 and settled == [] and captured == []
+
+    def test_reconciliation_guard_skips_event_with_settled_bracket(self):
+        # Panel review: if ANY bracket of the event is already settled, the open-subset
+        # n_yes check is unsound — skip the whole event (never half-resolve a partition).
+        rows = [self._row("KXETH-26JUN2901-B1590", 0.5), self._row("KXETH-26JUN2901-B1600", 0.5)]
+        resolver = lambda _c: {"KXETH-26JUN2901-B1590": "no", "KXETH-26JUN2901-B1600": "yes"}  # noqa: E731
+        trader, captured, settled = self._crypto_trader(
+            rows=rows, resolver=resolver, has_settled_bracket=True
+        )
+        trader._settle_crypto_brackets()
+        assert settled == [] and captured == []  # reconciliation guard → skip
+
+    def test_noop_for_non_scalar_bracket_domain(self):
+        trader = _make_bare_trader("PaperMarketClient", "paper")
+        trader._config.tournament_model_id = "weather_v2"
+        trader._process_ledger_domain = lambda: "weather"  # type: ignore[method-assign]
+        called = {"n": 0}
+        trader._kalshi_bracket_resolver = lambda _c: called.__setitem__("n", called["n"] + 1) or {}
+        trader._settle_crypto_brackets()
+        assert called["n"] == 0  # weather is not a scalar-bracket domain → no resolve
+
+    def test_crypto_event_expired_fail_open(self):
+        trader = _make_bare_trader("PaperMarketClient", "paper")
+        assert trader._crypto_event_expired([]) is True  # no rows → fetch + let Kalshi gate
+        assert trader._crypto_event_expired([{"contract_id": "garbage"}]) is True  # unparseable
