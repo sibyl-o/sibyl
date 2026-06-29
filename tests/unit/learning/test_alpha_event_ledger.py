@@ -856,3 +856,40 @@ def test_mark_settled_forecasts_fail_soft():
             raise RuntimeError("db down")
 
     assert AlphaEventLedger(db=_Raise()).mark_settled_forecasts(model_version=1, **kw) == 0
+
+
+def test_event_has_settled_bracket_detects_and_fails_closed():
+    # ADR-021 #44 reconciliation guard: True iff the event already has a settled
+    # bracket; fail-CLOSED (True) on no-db / None-version / DB error so a verification
+    # failure never lets the sweep settle a partial partition.
+    from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+    kw = dict(event_ticker="KXETH-26JUN2901", model_id="crypto_v16b")
+
+    class _DB:
+        def __init__(self, hit):
+            self._hit = hit
+
+        def execute_returning(self, query, params=None):
+            assert query.strip().startswith("SELECT 1 FROM alpha_event_ledger")
+            assert "settled_at IS NOT NULL" in query
+            return (1,) if self._hit else None
+
+    assert (
+        AlphaEventLedger(db=_DB(hit=True)).event_has_settled_bracket(model_version=1, **kw) is True
+    )
+    assert (
+        AlphaEventLedger(db=_DB(hit=False)).event_has_settled_bracket(model_version=1, **kw)
+        is False
+    )
+    # fail-closed (True) on bad input + DB error — same guard the db-None path hits.
+    assert (
+        AlphaEventLedger(db=_DB(hit=False)).event_has_settled_bracket(model_version=None, **kw)
+        is True
+    )
+
+    class _Boom:
+        def execute_returning(self, q, p=None):
+            raise RuntimeError("db down")
+
+    assert AlphaEventLedger(db=_Boom()).event_has_settled_bracket(model_version=1, **kw) is True

@@ -37,7 +37,7 @@ import logging
 import signal as _signal
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -138,6 +138,22 @@ _LEDGER_DOMAINS = frozenset({"nfl", "crypto", "mlb", "weather"})
 # forecasts via the measurement channel (publish_measurement) so the ~15 other
 # settlement-bus subscribers never see a "settlement" for a contract we never traded.
 _CRPS_FORECAST_DOMAINS = frozenset({"weather"})
+
+# ADR-021 #44 crypto-void (2026-06-29): scalar-bracket domains whose recorded
+# predictions are settled from Kalshi's AUTHORITATIVE public result (read-only, no
+# auth) on the measurement channel — the paper position-settler can't read Kalshi
+# (no creds) so `between` brackets never settle, starving the event-level RPS
+# scoreboard. Settled per-EVENT (the partition is the unit): only when every open
+# bracket is FINALIZED and EXACTLY ONE settled YES. Keep in sync with
+# ScoreboardConfig.scalar_bracket_domains.
+_SCALAR_BRACKET_FORECAST_DOMAINS = frozenset({"crypto"})
+
+# Stop re-polling Kalshi for a scalar-bracket event that has been expired this long
+# and still isn't settled — it was voided/cancelled or its winning bracket was never
+# in our recorded set, so it can never complete. It stays open + excluded from RPS
+# (counted as incomplete in measurement-health), but we don't HTTP-poll it forever
+# (panel review: bound the resource leak).
+_CRYPTO_SETTLE_MAX_AGE_DAYS = 14
 
 # Module-level, reused crypto parser (stateless regex + in-memory bracket cache,
 # no I/O). The alpha-ledger geometry/horizon helpers run once per scored signal on
@@ -490,6 +506,10 @@ class LiveTrader:
         # settlement; the pre-scan universe filter consults this set so a
         # settled market can never be re-signaled.
         self._settled_contract_ids: set[str] = set()
+        # ADR-021 #44: optional injected crypto-bracket resolver (contract_ids ->
+        # {cid: "yes"|"no"|None}). None → the read-only public Kalshi fetcher. Injected
+        # in tests so the measurement sweep never hits the network.
+        self._kalshi_bracket_resolver: Callable[[list[str]], dict[str, str | None]] | None = None
         # futures contracts we've already warned about lacking a settle mark — keeps the
         # "no mark, position left open" warning to once per contract instead of once per
         # poll cycle (a stranded futures position is otherwise caught by the dormancy /
@@ -1242,6 +1262,11 @@ class LiveTrader:
         # never traded) via the measurement channel so their CRPS is scored. No-op for
         # non-crps-forecast books. Off-thread (DB query + settler NWS fetch + publish).
         await asyncio.to_thread(self._settle_weather_forecasts)
+        # ADR-021 #44 crypto-void: settle recorded crypto scalar-bracket predictions from
+        # Kalshi's authoritative public result (the paper unit can't read Kalshi → the
+        # 0-settled void) on the measurement channel so the event-level RPS scoreboard
+        # gets data. No-op for non-scalar-bracket books. Off-thread (DB + Kalshi GETs).
+        await asyncio.to_thread(self._settle_crypto_brackets)
 
         # Pre-scan universe filter (audit 2026-06-09 F#18): drop contracts
         # that can no longer produce a valid new trade — already settled in
@@ -3567,6 +3592,197 @@ class LiveTrader:
                 "weather forecast settle: published %d forecast-only outcome(s) on the "
                 "measurement channel (domain=%s model=%s)",
                 n_published,
+                domain,
+                model_id,
+            )
+
+    @staticmethod
+    def _crypto_event_stem(contract_id: str) -> str:
+        """Event id for a crypto bracket contract — the ticker minus the trailing
+        ``-{B,T,L}strike`` bracket suffix (``KXETH-26JUN2901-B1600`` →
+        ``KXETH-26JUN2901``). Used only as a fallback when the ledger row carries no
+        ``event_ticker``."""
+        return contract_id.rsplit("-", 1)[0] if "-" in contract_id else contract_id
+
+    def _crypto_event_expired(self, rows: list[dict[str, Any]]) -> bool:
+        """True if the event's settlement time has passed — OR can't be determined,
+        in which case we defer to Kalshi's ``finalized`` status (fetch + let the
+        result gate it). Returns False ONLY for a confidently-parsed FUTURE expiry, so
+        an in-flight partition isn't fetched from Kalshi every cycle. Fail-open."""
+        cid = str(rows[0].get("contract_id") or "") if rows else ""
+        if not cid:
+            return True
+        try:
+            meta = _CRYPTO_PARSER.parse(cid)
+            extra = getattr(meta, "extra", None) or {}
+            y, mo, d = extra.get("expiry_year"), extra.get("expiry_month"), extra.get("expiry_day")
+            if y is None or mo is None or d is None:
+                return True  # unknown expiry → let Kalshi's finalized-status be the gate
+            hh = int(extra.get("expiry_hour_utc") or 23)
+            mm = int(extra.get("expiry_minute_utc") or 59)
+            expiry = datetime(int(y), int(mo), int(d), hh, mm, tzinfo=UTC)
+            now = datetime.now(UTC)
+            if expiry < now - timedelta(days=_CRYPTO_SETTLE_MAX_AGE_DAYS):
+                return False  # too old to ever complete → stop re-polling Kalshi
+            return expiry <= now
+        except Exception:
+            return True  # parse failure → fetch + let Kalshi decide
+
+    def _settle_crypto_brackets(self) -> None:
+        """Settle recorded crypto scalar-bracket predictions from Kalshi's AUTHORITATIVE
+        public result so the event-level RPS scoreboard gets data — ADR-021 #44 crypto-void.
+
+        The paper position-settler skips ``between`` brackets when it can't read Kalshi
+        (the paper unit has no creds → the 0-settled void). This OBSERVE-ONLY sweep
+        resolves the void via a read-only PUBLIC Kalshi result fetch — NOT a spot guess
+        (a unanimous 7-provider panel review rejected spot-at-expiry: a price-vs-bracket
+        guess flips two adjacent brackets at a boundary and poisons RPS, and mixing
+        sources stratifies the bootstrap CIs). Settled on the MEASUREMENT channel only,
+        so a forecast-only outcome never reaches the money/validator/anomaly/drift
+        subscribers.
+
+        Per-EVENT joint resolution — the partition is the settlement unit, not the row:
+        an event is settled ONLY when every open bracket is FINALIZED on Kalshi and
+        EXACTLY ONE settled YES (a valid mutually-exclusive partition). Otherwise the
+        whole event is skipped + left open (the RPS scorer's completeness gate excludes
+        incomplete/multi-YES partitions anyway, so a partial settle would just sit
+        un-scored). Idempotent (``mark_settled_forecasts`` on ``settled_at IS NULL``).
+        Fail-soft — never raises into the settle loop.
+        """
+        if self._settlement_bus is None:
+            return
+        domain = self._process_ledger_domain()
+        if domain not in _SCALAR_BRACKET_FORECAST_DOMAINS:
+            return
+        model_id = self._config.tournament_model_id or self._config.production_model_id
+        if not model_id:
+            return
+        try:
+            if self._alpha_ledger is None:
+                from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+                self._alpha_ledger = AlphaEventLedger()
+            version, _model_dir = self._resolve_alpha_model_identity(model_id)
+            open_rows = self._alpha_ledger.open_forecast_contracts(model_id, version, domain)
+        except Exception:
+            logger.debug("crypto bracket settle: open-row lookup failed", exc_info=True)
+            return
+        if not open_rows:
+            return
+        ledger = self._alpha_ledger
+        if ledger is None:  # mypy guard
+            return
+
+        # Group open brackets by EVENT (the partition is the settlement unit).
+        by_event: dict[str, list[dict[str, Any]]] = {}
+        for r in open_rows:
+            cid = str(r.get("contract_id") or "")
+            if not cid or cid in self._settled_contract_ids:
+                continue
+            eid = str(r.get("event_ticker") or "") or self._crypto_event_stem(cid)
+            if eid:
+                by_event.setdefault(eid, []).append(r)
+        # Only resolve EXPIRED events — don't fetch Kalshi for in-flight partitions.
+        expired = {e: rows for e, rows in by_event.items() if self._crypto_event_expired(rows)}
+        if not expired:
+            return
+
+        from sibyl.domains.crypto.data.kalshi_public_results import fetch_kalshi_public_results
+
+        resolver = self._kalshi_bracket_resolver or fetch_kalshi_public_results
+        now = datetime.now(UTC)
+        n_events = 0
+        for eid, rows in expired.items():
+            # Reconciliation guard (panel review): only resolve an ALL-OPEN partition.
+            # If any bracket of this event is already settled — by another path or by a
+            # prior partial settle of this sweep — the open-subset n_yes check below is
+            # unsound, so skip the whole event (it stays as-is; never half-resolved).
+            ev_ticker = str(rows[0].get("event_ticker") or "")
+            if ev_ticker and ledger.event_has_settled_bracket(
+                event_ticker=ev_ticker,
+                model_id=str(rows[0].get("model_id") or ""),
+                model_version=rows[0].get("model_version"),
+            ):
+                continue
+            cids = [str(r["contract_id"]) for r in rows]
+            try:
+                results = resolver(cids)
+            except Exception:
+                logger.warning("crypto bracket settle: resolver error for %s", eid, exc_info=True)
+                continue
+            outcomes = {cid: results.get(cid) for cid in cids}
+            # Joint completeness: EVERY open bracket finalized + EXACTLY ONE yes.
+            if any(o is None for o in outcomes.values()):
+                continue  # not all finalized — partial; the scorer would exclude it anyway
+            n_yes = sum(1 for o in outcomes.values() if o == "yes")
+            if n_yes != 1:
+                logger.warning(
+                    "crypto bracket settle: event %s has %d YES across %d finalized "
+                    "bracket(s) (expected exactly 1) — skipping to protect partition "
+                    "integrity",
+                    eid,
+                    n_yes,
+                    len(cids),
+                )
+                continue
+            settled_any = False
+            for r in rows:
+                cid = str(r["contract_id"])
+                if not r.get("model_id"):
+                    continue
+                favorable = outcomes[cid] == "yes"
+                try:
+                    n = ledger.mark_settled_forecasts(
+                        contract_id=cid,
+                        model_id=str(r["model_id"]),
+                        model_version=r.get("model_version"),
+                        outcome=favorable,
+                        realized_value=None,  # RPS scores the partition outcome, not a scalar
+                        settled_at=now,
+                    )
+                except Exception:
+                    logger.warning(
+                        "crypto bracket settle: back-fill failed for %s", cid, exc_info=True
+                    )
+                    continue
+                if n <= 0:
+                    continue
+                # Ledger is the source of truth + the scoreboard recomputes the FULL
+                # window from it on ANY published event, so a single publish failure
+                # doesn't lose this bracket (a sibling's publish re-includes it) — but
+                # isolate it so one bus error can't abort the rest of the partition.
+                self._settled_contract_ids.add(cid)
+                settled_any = True
+                try:
+                    self._settlement_bus.publish_measurement(
+                        SettlementEvent(
+                            contract_id=cid,
+                            predicted_prob=float(r.get("predicted_prob") or 0.0),
+                            outcome=favorable,
+                            realized_pnl_cents=0,  # observe-only: no position, no P&L
+                            side="yes",
+                            domain=domain,
+                            settled_at=now,
+                            prediction_id=r.get("prediction_id"),
+                            model_id=r.get("model_id"),
+                            model_version=r.get("model_version"),
+                            regime_id=r.get("regime_id"),
+                        )
+                    )
+                except Exception:
+                    logger.error(
+                        "crypto bracket settle: measurement publish failed for %s "
+                        "(ledger settled; scoreboard recomputes on the next event)",
+                        cid,
+                        exc_info=True,
+                    )
+            if settled_any:
+                n_events += 1
+        if n_events:
+            logger.info(
+                "crypto bracket settle: settled %d event partition(s) from Kalshi public "
+                "results (domain=%s model=%s)",
+                n_events,
                 domain,
                 model_id,
             )

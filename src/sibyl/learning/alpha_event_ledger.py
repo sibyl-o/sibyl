@@ -88,7 +88,7 @@ _OPEN_IDENTITY_SELECT = (
 # dedup: settling that row marks the scored leg complete).
 _OPEN_FORECAST_SELECT = (
     "SELECT contract_id, prediction_id, model_id, model_version, regime_id, "
-    "predicted_at, predicted_prob "
+    "predicted_at, predicted_prob, event_ticker "
     "FROM alpha_event_ledger "
     "WHERE model_id = %s AND model_version = %s AND domain = %s "
     "AND settled_at IS NULL AND COALESCE(is_backtest, FALSE) = FALSE "
@@ -375,6 +375,41 @@ class AlphaEventLedger:
             )
             return 0
         return int(row[0]) if row else 0
+
+    def event_has_settled_bracket(
+        self, *, event_ticker: str, model_id: str, model_version: int | None
+    ) -> bool:
+        """Does this scalar-bracket EVENT already have ANY settled bracket?
+
+        ADR-021 #44 reconciliation guard (panel review): the crypto sweep computes
+        the partition's exactly-one-YES check over OPEN rows only. If some brackets of
+        the event were already settled (by another path, or by a prior partial settle
+        of this sweep after a transient failure), that open-subset check is meaningless
+        — it can validate a partial partition or stall. So the sweep refuses any event
+        that already has a settled bracket; only an all-open partition is resolved
+        jointly. Fail-CLOSED: on a missing key / DB error this returns ``True`` ("treat
+        as touched, do not settle") so a verification failure never settles a partial
+        partition.
+        """
+        db = self._db
+        if db is None or not event_ticker or model_version is None:
+            return True  # can't verify the partition is clean → do not settle
+        try:
+            row = db.execute_returning(
+                "SELECT 1 FROM alpha_event_ledger "
+                "WHERE event_ticker = %s AND model_id = %s AND model_version = %s "
+                "AND settled_at IS NOT NULL AND COALESCE(is_backtest, FALSE) = FALSE "
+                "LIMIT 1",
+                (str(event_ticker), str(model_id), int(model_version)),
+            )
+        except Exception:
+            logger.warning(
+                "AlphaEventLedger.event_has_settled_bracket failed for %s",
+                event_ticker,
+                exc_info=True,
+            )
+            return True  # fail-closed
+        return row is not None
 
     # -- Phase 1: prediction --------------------------------------------------
 
