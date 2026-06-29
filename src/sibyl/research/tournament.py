@@ -70,6 +70,18 @@ def _posterior_gate_enabled() -> bool:
 DEFAULT_STATE_PATH = Path("data/research/tournament_state.json")
 MAX_ACTIVE_CHALLENGERS = 10
 
+# Backstop cap on the per-challenger multiple-testing count fed to the DSR /
+# Šidák correction (see ``Tournament._effective_n_trials``). The all-time
+# ``cumulative_trials`` ratchet (#35) grew without bound and eventually made any
+# challenger un-promotable; #58 replaces it with a per-challenger *lifetime*
+# trial family (the distinct challengers tested on/after a challenger's first
+# round). That family is self-bounding in practice, but a pathologically
+# long-lived challenger could still accumulate a very large family, so we cap it.
+# 500 is well above the number of genuinely-independent strategies a single
+# market regime sustains (DSR literature uses ~100-200), so it almost never binds
+# yet keeps the hurdle finite. Operator-reviewable (#58 / pre-#50).
+CUMULATIVE_TRIALS_CAP = 500
+
 
 def default_state_path(domain: str) -> Path:
     """Per-domain default state file. Equities keeps its legacy path."""
@@ -259,8 +271,11 @@ class TournamentState:
     rounds: list[dict[str, Any]] = field(default_factory=list)
     last_updated: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     schema_version: int = 1
-    # Monotonic count of distinct challengers ever registered.
-    # Multiple-testing count for DSR/Šidák; never decremented on prune.
+    # Monotonic count of distinct challengers ever registered; never decremented
+    # on prune. RETAINED for reporting/history. As of #58 it NO LONGER drives the
+    # DSR/Šidák multiple-testing count (that grew unbounded → un-promotability
+    # ratchet); ``Tournament._effective_n_trials`` now uses a per-challenger
+    # lifetime trial family instead.
     cumulative_trials: int = 0
 
     @classmethod
@@ -473,6 +488,66 @@ class Tournament:
             if r["challenger_name"] == challenger_name
         ]
 
+    # ---- multiple-testing count (#58, supersedes the #35 ratchet) -----
+
+    def _lifetime_trial_count(self, challenger_name: str) -> int | None:
+        """Distinct challengers that ran a round ON OR AFTER ``challenger_name``'s
+        FIRST round — the family of hypotheses under test during *this*
+        challenger's evaluation lifetime.
+
+        This is the statistically-defensible multiple-testing family for a given
+        challenger: it must not be charged for the all-time graveyard of models
+        tested *before it existed* (the #35 monotonic ``cumulative_trials``
+        ratchet, which eventually made any challenger un-promotable), nor merely
+        for the current-snapshot active roster (too lenient — it ignores rivals
+        that came and went while this one was proving itself). A challenger's
+        first round is its proxy registration time (specs carry no timestamp).
+
+        Returns ``None`` when the challenger has no timestamped round yet (the
+        caller falls back to the concurrent-roster floor).
+        """
+        own_ats = [
+            r.get("round_at")
+            for r in self.state.rounds
+            if r.get("challenger_name") == challenger_name and r.get("round_at")
+        ]
+        if not own_ats:
+            return None
+        try:
+            first = min(datetime.fromisoformat(a) for a in own_ats)
+        except (ValueError, TypeError):
+            return None
+        seen: set[str] = set()
+        for r in self.state.rounds:
+            at, cn = r.get("round_at"), r.get("challenger_name")
+            if not at or not cn:
+                continue
+            try:
+                if datetime.fromisoformat(at) >= first:
+                    seen.add(cn)
+            except (ValueError, TypeError):
+                continue
+        return len(seen) or None
+
+    def _effective_n_trials(self, challenger_name: str, floor: int) -> int:
+        """Multiple-testing count for one challenger's DSR / Šidák correction.
+
+        ``= clamp(lifetime_trial_count, floor, CUMULATIVE_TRIALS_CAP)`` — the
+        per-challenger lifetime family (:meth:`_lifetime_trial_count`), floored at
+        ``floor`` (the concurrent roster, so it is never *looser* than correcting
+        for the models on the board right now) and capped at
+        :data:`CUMULATIVE_TRIALS_CAP` (backstop against a pathologically
+        long-lived challenger). Self-balancing: a long-lived challenger sees a
+        larger family but also accumulates more ``n_observations``, so the DSR
+        stays calibrated rather than ratcheting toward un-promotability.
+
+        Panel-designed (#58, gemini+deepseek converged). Supersedes the raw
+        all-time ``cumulative_trials`` previously fed here (#35).
+        """
+        lifetime = self._lifetime_trial_count(challenger_name)
+        base = lifetime if lifetime is not None else floor
+        return max(min(base, CUMULATIVE_TRIALS_CAP), floor, 1)
+
     # ---- leaderboard -------------------------------------------------
 
     def compute_leaderboard(self) -> list[LeaderboardEntry]:
@@ -505,7 +580,10 @@ class Tournament:
             dsr = deflated_sharpe_ratio(
                 sample_sharpe=sample_sharpe,
                 n_observations=max(int(round(eff_n)), 2),
-                n_trials=max(self.state.cumulative_trials, n_active, 1),
+                # Per-challenger lifetime trial family (#58), floored at the
+                # active roster — NOT the all-time cumulative_trials ratchet (#35)
+                # that eventually made any challenger un-promotable.
+                n_trials=self._effective_n_trials(spec.name, n_active),
             )
             consecutive = self._consecutive_lead_streak(spec.name)
             eligible = self._is_promotion_eligible(
@@ -774,7 +852,10 @@ class Tournament:
                 dsr_floor=dsr_floor,
                 streak_required=streak_required,
                 ic_delta_required=ic_delta_required,
-                n_active=max(self.state.cumulative_trials, len(leaderboard)),
+                # Per-challenger lifetime trial family for the ADR-016 posterior
+                # Šidák split (#58), floored at the board size — NOT the all-time
+                # cumulative_trials ratchet (#35).
+                n_active=self._effective_n_trials(entry.challenger_name, len(leaderboard)),
             )
             if not eligible:
                 decisions.append(

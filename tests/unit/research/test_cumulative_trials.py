@@ -29,18 +29,16 @@ def test_legacy_state_defaults_zero(tmp_path):
     assert st.cumulative_trials == 0
 
 
-def test_dsr_uses_cumulative_trials_not_just_active(tmp_path):
+def _seed_noisy_rounds(t, name: str) -> None:
+    """6 rounds whose IC series gives a sample Sharpe < 1 so the DSR doesn't
+    saturate at 1.0 (otherwise a test can't detect the n_trials delta)."""
     from sibyl.research.tournament import RoundResult
 
-    t = EquityTournament(state_path=tmp_path / "s.json")
-    t.register_challenger(ChallengerSpec(name="live", parent_model_id="equities_v7"))
-    # Noisy IC series — chosen so DSR doesn't saturate at 1.0.
-    # Mean IC ~0.083, std ~0.23 → IR ~0.36 → sample SR ~0.36 — comfortably < 1.
-    ics = [0.30, -0.20, 0.35, -0.25, 0.15, -0.05]
+    ics = [0.30, -0.20, 0.35, -0.25, 0.15, -0.05]  # mean ~0.083, IR ~0.36
     for i in range(6):
         t.record_round(
             RoundResult(
-                challenger_name="live",
+                challenger_name=name,
                 round_at=f"2026-0{i + 1}-01",
                 ic=ics[i],
                 n_observations=100,
@@ -48,29 +46,63 @@ def test_dsr_uses_cumulative_trials_not_just_active(tmp_path):
                 label_horizon_days=None,
             )
         )
-    # Large cumulative_trials → stricter DSR (lower penalty floor)
+
+
+def test_dsr_ignores_alltime_cumulative_trials_ratchet(tmp_path):
+    """#58: a large all-time ``cumulative_trials`` (the #35 monotonic ratchet)
+    must NOT tighten the DSR — the multiple-testing count now comes from the
+    challenger's *lifetime* trial family, not the all-time graveyard. With a
+    single challenger that family is 1, so the DSR is identical whether
+    ``cumulative_trials`` is 1 or 200 (pre-#58 the latter deflated it)."""
+    t = EquityTournament(state_path=tmp_path / "s.json")
+    t.register_challenger(ChallengerSpec(name="live", parent_model_id="equities_v7"))
+    _seed_noisy_rounds(t, "live")
+
     t.state.cumulative_trials = 200
-    dsr_many = t.compute_leaderboard()[0].deflated_sharpe
-    # Small cumulative_trials → lenient DSR (higher)
+    dsr_ratchet = t.compute_leaderboard()[0].deflated_sharpe
     t.state.cumulative_trials = 1
-    dsr_few = t.compute_leaderboard()[0].deflated_sharpe
-    assert dsr_many is not None and dsr_few is not None
-    # Verify neither is saturated at 1.0 (otherwise the test can't detect the delta)
-    assert dsr_few < 1.0, f"dsr_few={dsr_few} saturated; lower IC magnitudes"
-    assert dsr_many < dsr_few, (
-        f"expected dsr_many({dsr_many:.4f}) < dsr_few({dsr_few:.4f}): "
-        "more cumulative trials => stricter (lower) DSR"
+    dsr_clean = t.compute_leaderboard()[0].deflated_sharpe
+
+    assert dsr_ratchet is not None and dsr_clean is not None
+    assert dsr_clean < 1.0, f"dsr_clean={dsr_clean} saturated; lower IC magnitudes"
+    assert dsr_ratchet == dsr_clean, (
+        f"all-time cumulative_trials still affects DSR (ratchet not broken): "
+        f"{dsr_ratchet:.6f} vs {dsr_clean:.6f}"
     )
 
 
-def test_sidak_uses_cumulative_trials_not_just_active(tmp_path, monkeypatch):
-    """auto_promote_eligible passes max(cumulative_trials, len(leaderboard)) to is_auto_promotable.
+def test_dsr_tightens_with_lifetime_trial_family(tmp_path):
+    """#58: the DSR still corrects for genuine multiple testing — a rival that
+    was under test DURING the challenger's lifetime enlarges the family (1 → 2)
+    and deflates the DSR. This preserves #35's core insight (correct for more
+    than the current snapshot) while dropping the unbounded ratchet."""
+    t_solo = EquityTournament(state_path=tmp_path / "solo.json")
+    t_solo.register_challenger(ChallengerSpec(name="live", parent_model_id="equities_v7"))
+    _seed_noisy_rounds(t_solo, "live")
+    dsr_solo = t_solo.compute_leaderboard()[0].deflated_sharpe  # family = 1
 
-    When cumulative_trials is large and the ADR-016 posterior gate is on, the
-    Šidák per-comparison confidence threshold tightens — so the n_active value
-    flowing into _posterior_floor must come from max(cumulative, active), not
-    len(leaderboard) alone.  We verify this by intercepting the n_active argument
-    inside _posterior_floor.
+    t_pair = EquityTournament(state_path=tmp_path / "pair.json")
+    t_pair.register_challenger(ChallengerSpec(name="live", parent_model_id="equities_v7"))
+    t_pair.register_challenger(ChallengerSpec(name="rival", parent_model_id="equities_v7"))
+    _seed_noisy_rounds(t_pair, "live")
+    _seed_noisy_rounds(t_pair, "rival")  # rival tested in the SAME window → family = 2
+    dsr_pair = next(e for e in t_pair.compute_leaderboard() if e.challenger_name == "live").deflated_sharpe
+
+    assert dsr_solo is not None and dsr_pair is not None
+    assert dsr_solo < 1.0, f"dsr_solo={dsr_solo} saturated; lower IC magnitudes"
+    assert dsr_pair < dsr_solo, (
+        f"a concurrent rival should tighten the DSR via the lifetime family: "
+        f"pair={dsr_pair:.4f} not < solo={dsr_solo:.4f}"
+    )
+
+
+def test_sidak_ignores_alltime_cumulative_trials_ratchet(tmp_path, monkeypatch):
+    """#58: auto_promote_eligible now passes the per-challenger LIFETIME trial
+    family (floored at the board size, capped) to is_auto_promotable — NOT the
+    all-time ``cumulative_trials`` ratchet (#35). So with a single challenger and
+    a huge ``cumulative_trials``, the Šidák split count reaching
+    ``posterior_confidence`` is the small lifetime family (1), not 500 — the
+    posterior gate no longer ratchets toward un-promotability.
     """
     from sibyl.research import tournament_posteriors as _tp
     from sibyl.research.tournament import RoundResult
@@ -116,15 +148,66 @@ def test_sidak_uses_cumulative_trials_not_just_active(tmp_path, monkeypatch):
         def promote(self, model_id, to_status):
             pass
 
-    # Case 1: cumulative_trials=500 > len(leaderboard)=1 → expect n_active=500
+    # A huge all-time cumulative_trials must NOT leak into the Šidák count: the
+    # solo challenger's lifetime family is 1 (only itself ran in its window), so
+    # posterior_confidence must receive 1, not 500.
     captured["n_active"].clear()
     t.state.cumulative_trials = 500
     t.auto_promote_eligible(leaderboard, _DummyRegistry())
-    # Before the fix: auto_promote_eligible passes n_active=len(leaderboard)=1,
-    # so posterior_confidence receives 1, not 500.
     n_active_seen = captured["n_active"]
     assert n_active_seen, "posterior_confidence was never called — posterior gate not firing?"
-    assert all(v == 500 for v in n_active_seen), (
-        f"expected n_active=500 (from cumulative_trials), got {n_active_seen}; "
-        "auto_promote_eligible is not passing max(cumulative_trials, len(leaderboard))"
+    assert all(v == 1 for v in n_active_seen), (
+        f"expected n_active=1 (solo lifetime family), got {n_active_seen}; "
+        "the all-time cumulative_trials ratchet is still leaking into the Šidák count"
     )
+
+
+# ── #58: per-challenger lifetime trial family (supersedes the ratchet) ──
+
+
+def _round(name: str, at: str):
+    from sibyl.research.tournament import RoundResult
+
+    return RoundResult(
+        challenger_name=name, round_at=at, ic=0.1, n_observations=100, n_tickers=100
+    )
+
+
+def test_lifetime_trial_count_excludes_pre_existing_graveyard(tmp_path):
+    """A challenger is NOT charged for models tested before it existed — the
+    family is the distinct challengers with a round ON/AFTER its first round."""
+    t = EquityTournament(state_path=tmp_path / "s.json")
+    for n in ("old", "new", "rival"):
+        t.register_challenger(ChallengerSpec(name=n, parent_model_id="equities_v7"))
+    # "old" ran only in Jan; "new" + "rival" run together from June.
+    t.record_round(_round("old", "2026-01-01"))
+    t.record_round(_round("new", "2026-06-01"))
+    t.record_round(_round("rival", "2026-06-01"))
+    # new's window starts 2026-06-01 → only {new, rival} qualify; "old" excluded.
+    assert t._lifetime_trial_count("new") == 2
+    # old's window starts 2026-01-01 → everyone ran on/after that → 3.
+    assert t._lifetime_trial_count("old") == 3
+
+
+def test_lifetime_trial_count_none_without_rounds(tmp_path):
+    t = EquityTournament(state_path=tmp_path / "s.json")
+    t.register_challenger(ChallengerSpec(name="cold", parent_model_id="equities_v7"))
+    assert t._lifetime_trial_count("cold") is None
+
+
+def test_effective_n_trials_floors_at_concurrent_roster(tmp_path, monkeypatch):
+    """Never looser than correcting for the board right now: result >= floor."""
+    t = EquityTournament(state_path=tmp_path / "s.json")
+    monkeypatch.setattr(t, "_lifetime_trial_count", lambda name: 2)
+    assert t._effective_n_trials("x", floor=5) == 5  # floor wins
+    monkeypatch.setattr(t, "_lifetime_trial_count", lambda name: None)
+    assert t._effective_n_trials("x", floor=4) == 4  # None → floor
+
+
+def test_effective_n_trials_capped(tmp_path, monkeypatch):
+    """A pathologically long-lived challenger's family is capped (backstop)."""
+    from sibyl.research.tournament import CUMULATIVE_TRIALS_CAP
+
+    t = EquityTournament(state_path=tmp_path / "s.json")
+    monkeypatch.setattr(t, "_lifetime_trial_count", lambda name: 10_000)
+    assert t._effective_n_trials("x", floor=1) == CUMULATIVE_TRIALS_CAP
