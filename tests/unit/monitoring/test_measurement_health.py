@@ -10,12 +10,13 @@ predictions → FAIL, the real #1133 score-time-dedup regression guard).
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sibyl.monitoring.measurement_health import (
     MIN_OBSERVATIONS_TRUSTWORTHY,
     REEMISSION_RATIO_WARN,
+    STALE_OPEN_FAIL_COUNT,
     InvariantCheck,
     MeasurementHealthReport,
     evaluate_series_invariants,
@@ -71,6 +72,39 @@ class FakeDb:
                 if n_settled > 0 and n_open > 0:
                     counts[dom] = counts.get(dom, 0) + 1
             return [{"domain": d, "n_incomplete_events": c} for d, c in counts.items()]
+        if "aged_open" in query:  # per-domain stale-open (params = (cutoff, domain))
+            assert params is not None
+            cutoff, domain = params
+            stale_by_key: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = {}
+            for r in self._ledger:
+                if r.get("is_backtest") or r["domain"] != domain:
+                    continue
+                stale_by_key.setdefault(
+                    (r["model_id"], r["model_version"], r["domain"]), []
+                ).append(r)
+            stale_out: list[dict[str, Any]] = []
+            for (mid, mver, dom), rows in stale_by_key.items():
+                opened = [x for x in rows if x.get("settled_at") is None]
+                aged = [
+                    x
+                    for x in opened
+                    if x.get("predicted_at") is not None and x["predicted_at"] < cutoff
+                ]
+                oldest = min(
+                    (x["predicted_at"] for x in opened if x.get("predicted_at") is not None),
+                    default=None,
+                )
+                stale_out.append(
+                    {
+                        "model_id": mid,
+                        "model_version": mver,
+                        "domain": dom,
+                        "open_rows": len(opened),
+                        "aged_open": len(aged),
+                        "oldest_open": oldest,
+                    }
+                )
+            return stale_out
         if "FROM alpha_event_ledger" in query:  # per-(model,version,domain) ledger health
             by_key: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = {}
             for r in self._ledger:
@@ -143,6 +177,7 @@ def _ledger_row(
     model_version: int | None = 1,
     settled: bool = True,
     event_ticker: str | None = None,
+    predicted_at: datetime | None = None,
 ) -> dict[str, Any]:
     return {
         "domain": domain,
@@ -151,6 +186,9 @@ def _ledger_row(
         "model_version": model_version,
         "settled_at": _NOW if settled else None,
         "event_ticker": event_ticker,
+        # predicted_at defaults to NOW (a fresh in-flight row); pass an OLD value
+        # to model a stale-open prediction that never settled.
+        "predicted_at": predicted_at if predicted_at is not None else _NOW,
         "is_backtest": False,
     }
 
@@ -171,6 +209,8 @@ def _eval(**over: Any) -> tuple[list[InvariantCheck], float | None]:
         expected_distinct=50,
         cardinality_unit="contracts",
         n_incomplete_events=0,
+        aged_open=0,
+        oldest_open_age_hours=None,
     )
     base.update(over)
     return evaluate_series_invariants(**base)
@@ -255,6 +295,29 @@ def test_incomplete_partition_info_for_scalar_domain() -> None:
 def test_incomplete_partition_not_emitted_for_binary_domain() -> None:
     checks, _ = _eval(domain="nfl", n_incomplete_events=4)
     assert all(c.name != "incomplete_partitions" for c in checks)
+
+
+def test_stale_open_pass_when_none_aged() -> None:
+    checks, _ = _eval(aged_open=0)
+    assert _status(checks, "stale_open") == "pass"
+
+
+def test_stale_open_warn_when_a_few_aged() -> None:
+    # A small count → WARN (possible benign voids), never FAIL on a single row.
+    checks, _ = _eval(aged_open=1, oldest_open_age_hours=24 * 9, settled_rows=200)
+    assert _status(checks, "stale_open") == "warn"
+
+
+def test_stale_open_fail_when_large_absolute_count() -> None:
+    # > STALE_OPEN_FAIL_COUNT aged-open rows → FAIL (settlement-stream drop).
+    checks, _ = _eval(aged_open=STALE_OPEN_FAIL_COUNT + 1, settled_rows=10_000)
+    assert _status(checks, "stale_open") == "fail"
+
+
+def test_stale_open_fail_when_high_rate() -> None:
+    # Below the absolute count but > 5% of the domain's settled count → FAIL.
+    checks, _ = _eval(aged_open=5, settled_rows=20)  # 25% > 5%
+    assert _status(checks, "stale_open") == "fail"
 
 
 # ── DB-backed report ─────────────────────────────────────────────────────────
@@ -387,6 +450,74 @@ def test_report_cardinality_fail_on_dedup_regression() -> None:
     card = next(c for c in s.checks if c.name == "cardinality")
     assert card.status == "fail"  # n=40 > 10 distinct → dedup regression
     assert report.status == "fail"
+
+
+def test_report_stale_open_per_domain_threshold() -> None:
+    # Proves the per-domain window: a 10-day-old OPEN row is in-flight for crypto
+    # (21d window → PASS) but aged for mlb (48h window → WARN). Same ledger age,
+    # different verdict — the per-domain threshold is what distinguishes them.
+    ten_days_ago = _NOW - timedelta(days=10)
+    series = [
+        _series_row(
+            model_id="crypto_v16b",
+            model_version=0,
+            domain="crypto",
+            metric_kind="brier",
+            n=50,
+            computed_at=_NOW,
+            brier=0.2,
+        ),
+        _series_row(
+            model_id="mlb_v2",
+            model_version=2,
+            domain="mlb",
+            metric_kind="brier",
+            n=50,
+            computed_at=_NOW,
+            brier=0.2,
+        ),
+    ]
+    ledger: list[dict[str, Any]] = []
+    for i in range(50):  # fresh settled rows in both domains
+        ledger.append(
+            _ledger_row(
+                domain="crypto", contract_id=f"CC{i}", model_id="crypto_v16b", model_version=0
+            )
+        )
+        ledger.append(
+            _ledger_row(domain="mlb", contract_id=f"MC{i}", model_id="mlb_v2", model_version=2)
+        )
+    # One OPEN row per domain, predicted 10 days ago and never settled.
+    ledger.append(
+        _ledger_row(
+            domain="crypto",
+            contract_id="CO",
+            model_id="crypto_v16b",
+            model_version=0,
+            settled=False,
+            predicted_at=ten_days_ago,
+        )
+    )
+    ledger.append(
+        _ledger_row(
+            domain="mlb",
+            contract_id="MO",
+            model_id="mlb_v2",
+            model_version=2,
+            settled=False,
+            predicted_at=ten_days_ago,
+        )
+    )
+    report = measurement_health(FakeDb(series_rows=series, ledger_rows=ledger))
+    by_dom = {s.domain: s for s in report.series}
+    crypto, mlb = by_dom["crypto"], by_dom["mlb"]
+    # crypto 21d window: a 10d-old open row is still in-flight → PASS, aged_open 0.
+    assert crypto.aged_open == 0
+    assert next(c for c in crypto.checks if c.name == "stale_open").status == "pass"
+    # mlb 48h window: a 10d-old open row is aged → WARN, aged_open 1 (oldest ~10d).
+    assert mlb.aged_open == 1
+    assert mlb.oldest_open_age_hours is not None and mlb.oldest_open_age_hours > 24 * 9
+    assert next(c for c in mlb.checks if c.name == "stale_open").status == "warn"
 
 
 def test_report_unscored_ledger_domain_surfaced() -> None:
