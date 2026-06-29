@@ -150,6 +150,7 @@ def _signal(
     side: Side = Side.YES,
     model_id: str = "nfl_v3",
     model_version: int = 3,
+    domain: str = "nfl",
 ) -> Signal:
     sig = Signal(
         contract_id=cid,
@@ -160,7 +161,7 @@ def _signal(
         model_prob=prob,
         confidence=0.8,
         strategy="directional",
-        domain="nfl",
+        domain=domain,
         metadata={},
     )
     mint_signal_provenance(sig, model_id=model_id, model_version=model_version, regime_id="1")
@@ -177,7 +178,7 @@ def _settlement(
         outcome=outcome,
         realized_pnl_cents=pnl,
         side=sig.side.value,
-        domain="nfl",
+        domain=sig.domain,
         settled_at=datetime.now(UTC),
         prediction_id=m.get("prediction_id"),
         model_id=m.get("model_id"),
@@ -520,25 +521,63 @@ def test_scoreboard_skips_unattributable_settlement(tmp_path):
     assert scoreboard.computed == 0
 
 
-def test_scoreboard_ignores_non_nfl_domain_in_pr2(tmp_path):
+def test_scoreboard_ignores_unconfigured_domain(tmp_path):
+    # nhl is in neither domains nor scalar_bracket_domains (offseason, deferred) →
+    # the subscriber must ignore its settlements (no row, no double-write).
     db = LedgerScoreboardFakeDb()
-    cfg = ScoreboardConfig(bootstrap_n=50, data_root=tmp_path)  # domains=("nfl",)
+    cfg = ScoreboardConfig(bootstrap_n=50, data_root=tmp_path)  # domains=("nfl","mlb")
     scoreboard = ScoreboardSubscriber(db=db, config=cfg)
     ev = SettlementEvent(
-        contract_id="MLB-26-NYY",
+        contract_id="KXNHLGAME-26-NYR",
         predicted_prob=0.7,
         outcome=True,
         realized_pnl_cents=400,
         side="yes",
-        domain="mlb",
+        domain="nhl",
         settled_at=datetime.now(UTC),
-        model_id="mlb_v1",
+        model_id="nhl_v1",
         model_version=1,
     )
     scoreboard.on_settlement(ev)
     assert scoreboard.computed == 0
     # No equities double-write either: nothing is written for non-configured domains.
     assert db.series == []
+
+
+def test_end_to_end_mlb_binary_flow_writes_brier_sidecar(tmp_path):
+    """ADR-021 PR-3b: an mlb (binary) settlement routes through the binary
+    compute_scoreboard (Brier / rank-IC), NOT the scalar RPS path, and writes the
+    ``data/mlb/rolling_ic.jsonl`` sidecar — same hand-checked fixture as NFL."""
+    db = LedgerScoreboardFakeDb()
+    cfg = ScoreboardConfig(bootstrap_n=200, data_root=tmp_path)  # domains=("nfl","mlb")
+    ledger = AlphaEventLedger(db=db)
+    scoreboard = ScoreboardSubscriber(db=db, config=cfg)
+    # probs [.7,.6,.4,.3], outcomes [Y,Y,N,N] → Brier 0.125, hit-rate 1.0 (as NFL).
+    fixture = [
+        ("KXMLBGAME-26JUN302140LAASEA-LAA", 0.7, 60, True, 400),
+        ("KXMLBGAME-26JUN302040MIACOL-COL", 0.6, 55, True, 300),
+        ("KXMLBGAME-26JUL011940TBKC-KC", 0.4, 45, False, 100),
+        ("KXMLBGAME-26JUL011235CWSBAL-BAL", 0.3, 40, False, 50),
+    ]
+    for cid, prob, market, outcome, pnl in fixture:
+        sig = _signal(cid, prob, market, domain="mlb", model_id="mlb_v1", model_version=1)
+        ledger.record_prediction(sig, market_price_cents=market)
+        ev = _settlement(sig, outcome=outcome, pnl=pnl)
+        ledger.on_settlement(ev)
+        scoreboard.on_settlement(ev)
+
+    assert scoreboard.computed >= 1
+    assert len(db.series) >= 1
+    # Binary route: the persisted series row is Brier-scored, never rps.
+    assert db.series[-1].get("metric_kind") in (None, "brier")
+    assert db.series[-1].get("rps") in (None, "")
+    # Sidecar at the mlb path the portal globs, with the hand-checked Brier.
+    sidecar = tmp_path / "mlb" / "rolling_ic.jsonl"
+    assert sidecar.is_file()
+    last = json.loads(sidecar.read_text().splitlines()[-1])
+    assert last["n_observations"] == 4
+    assert last["brier"] == pytest.approx(0.125)
+    assert last["rank_ic"] is not None
 
 
 def test_scoreboard_surfaces_ledger_health_counters(tmp_path):
