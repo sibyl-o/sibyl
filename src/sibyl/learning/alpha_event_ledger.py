@@ -489,6 +489,11 @@ class AlphaEventLedger:
                 ttr_hours = None
 
         cost_val = int(cost) if cost is not None else None
+        # ADR-021 #52-weather (DECISION 1): persist the true realized scalar when the
+        # event carries it (weather stamps the observed NWS value); NULL for every
+        # other domain. Read back by the CRPS ledger SELECT; the scorer prefers it over
+        # the ladder-density-dependent boundary derivation.
+        realized_value = getattr(event, "realized_value", None)
         settle_fields = (
             outcome,
             settled_price,
@@ -498,6 +503,7 @@ class AlphaEventLedger:
             settled_at,
             settle_reason or getattr(event, "settle_reason", None),
             ttr_hours,
+            realized_value,
         )
 
         prediction_id = getattr(event, "prediction_id", None)
@@ -508,7 +514,7 @@ class AlphaEventLedger:
                 "UPDATE alpha_event_ledger SET "
                 "outcome=%s, settled_price_cents=%s, gross_pnl_cents=%s, "
                 "cost_cents=%s, realized_pnl_cents=%s, settled_at=%s, "
-                "settle_reason=%s, time_to_resolution_hours=%s "
+                "settle_reason=%s, time_to_resolution_hours=%s, realized_value=%s "
                 "WHERE prediction_id=%s AND settled_at IS NULL "
                 "RETURNING prediction_id",
                 (*settle_fields, prediction_id),
@@ -524,7 +530,7 @@ class AlphaEventLedger:
                 "UPDATE alpha_event_ledger SET "
                 "outcome=%s, settled_price_cents=%s, gross_pnl_cents=%s, "
                 "cost_cents=%s, realized_pnl_cents=%s, settled_at=%s, "
-                "settle_reason=%s, time_to_resolution_hours=%s "
+                "settle_reason=%s, time_to_resolution_hours=%s, realized_value=%s "
                 "WHERE model_id=%s AND model_version=%s AND contract_id=%s "
                 "AND predicted_at=%s AND settled_at IS NULL "
                 "RETURNING prediction_id",

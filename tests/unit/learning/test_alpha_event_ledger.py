@@ -49,6 +49,7 @@ class FakeDb:
         "settled_at",
         "settle_reason",
         "time_to_resolution_hours",
+        "realized_value",  # ADR-021 #52-weather (DECISION 1)
     )
 
     def __init__(self) -> None:
@@ -89,16 +90,19 @@ class FakeDb:
         params = params or ()
         q = query.strip()
         if q.startswith("UPDATE alpha_event_ledger"):
-            settle = dict(zip(self._SETTLE_COLS, params[:8], strict=True))
+            # Index relative to the settle-field count so a future SET-clause field
+            # (e.g. ADR-021 realized_value) shifts the WHERE params automatically.
+            _n = len(self._SETTLE_COLS)
+            settle = dict(zip(self._SETTLE_COLS, params[:_n], strict=True))
             if "WHERE prediction_id=%s" in q:
-                pid = params[8]
+                pid = params[_n]
                 row = self.rows.get(pid)
                 if row is not None and row.get("settled_at") is None:
                     row.update(settle)
                     return (pid,)
                 return None
             if "WHERE model_id=%s" in q:
-                model_id, model_version, contract_id, predicted_at = params[8:12]
+                model_id, model_version, contract_id, predicted_at = params[_n : _n + 4]
                 for row in self.rows.values():
                     if (
                         row.get("settled_at") is None
@@ -354,6 +358,28 @@ def test_mark_settled_gross_vs_net_subtracts_known_cost():
     assert row["realized_pnl_cents"] == 363  # net = gross - cost
 
 
+def test_mark_settled_stamps_realized_value():
+    # ADR-021 #52-weather (DECISION 1): an event carrying the true observed value
+    # persists it onto the ledger row (read by the CRPS scorer); None for callers
+    # that don't supply it.
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal()
+    pid = ledger.record_prediction(sig)
+    ev = _settlement_for(sig, pnl=400)
+    object.__setattr__(ev, "realized_value", 80.5)  # frozen dataclass
+    assert ledger.mark_settled(ev) is True
+    assert db.rows[pid]["realized_value"] == 80.5
+
+    # A settlement without it leaves the column NULL (every non-weather domain).
+    db2 = FakeDb()
+    ledger2 = AlphaEventLedger(db=db2)
+    sig2 = _stamped_signal()
+    pid2 = ledger2.record_prediction(sig2)
+    assert ledger2.mark_settled(_settlement_for(sig2, pnl=400)) is True
+    assert db2.rows[pid2]["realized_value"] is None
+
+
 def test_mark_settled_dedup_replayed_duplicate():
     db = FakeDb()
     ledger = AlphaEventLedger(db=db)
@@ -501,6 +527,7 @@ def test_settlement_event_pg_roundtrip_preserves_all_provenance():
         edge_cents=8,
         regime_id="2",
         cost_cents=37,
+        realized_value=81.4,
     )
     out = _deserialize_settlement(_serialize_settlement(ev))
     for f in (
@@ -513,6 +540,7 @@ def test_settlement_event_pg_roundtrip_preserves_all_provenance():
         "cost_cents",
         "strike_type",
         "trace_id",
+        "realized_value",  # ADR-021 #52-weather (DECISION 1) — same round-trip trap
     ):
         assert getattr(out, f) == getattr(ev, f), f"field {f} stripped in PG round-trip"
     assert out.opened_at == opened  # datetime survives isoformat round-trip
@@ -545,6 +573,7 @@ def test_settlement_event_jsonl_replay_preserves_provenance(tmp_path):
         edge_cents=8,
         regime_id="2",
         cost_cents=37,
+        realized_value=81.4,
     )
     bus.publish(ev)  # subscriber raises → event persisted to JSONL
     assert path.exists()
@@ -560,6 +589,7 @@ def test_settlement_event_jsonl_replay_preserves_provenance(tmp_path):
     assert r.edge_cents == 8
     assert r.regime_id == "2"
     assert r.cost_cents == 37
+    assert r.realized_value == 81.4  # ADR-021 #52-weather — survives the asdict replay
 
 
 # ── Real-PG integration (devdb) ────────────────────────────────────────────

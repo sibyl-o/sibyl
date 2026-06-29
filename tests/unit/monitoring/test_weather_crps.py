@@ -487,3 +487,68 @@ def test_sidecar_record_shape():
 def test_subscriber_integration_is_a_deferred_stub():
     with pytest.raises(NotImplementedError, match="operator review"):
         subscriber_integration_stub()
+
+
+# ── DECISION 2: bottom-sentinel physical floor + visibility counters ─────────
+
+
+def test_bottom_sentinel_clamps_to_physical_floor():
+    # Snow ladder [1, 3, 5]: raw sentinel = 1 − (3−1) = −1 (physically impossible inches).
+    t = np.array([1.0, 3.0, 5.0])
+    assert bottom_sentinel(t) == pytest.approx(-1.0)  # unclamped (legacy behaviour)
+    assert bottom_sentinel(t, floor=0.0) == pytest.approx(0.0)  # clamped UP to the floor
+    # Temperature is unbounded below — floor=None leaves the sentinel negative-capable.
+    assert bottom_sentinel(np.array([70.0, 75.0]), floor=None) == pytest.approx(65.0)
+
+
+def test_derive_realized_value_respects_floor():
+    t = np.array([1.0, 3.0, 5.0])
+    # All-NO → y = the FLOORED sentinel (0.0), not the raw −1.0.
+    assert derive_realized_value(t, [False, False, False], floor=0.0) == pytest.approx(0.0)
+
+
+def test_floor_keeps_perfect_below_ladder_zero_for_bounded_metric():
+    # A forecast that (correctly) puts all mass below a bounded ladder still scores 0
+    # when y and the sentinel use the SAME floor (the consistency invariant).
+    t = [1.0, 3.0, 5.0]
+    y = bottom_sentinel(np.asarray(t), floor=0.0)
+    assert y == pytest.approx(0.0)
+    assert weather_crps(t, [0.0, 0.0, 0.0], y, floor=0.0) == pytest.approx(0.0, abs=1e-12)
+
+
+def test_exact_on_interior_strike_scores_zero():
+    # Realized lands EXACTLY on an interior strike; a step forecast that nails it (all
+    # mass at 80 via P≥80=1, P≥81=0) scores exactly 0 (left-endpoint tie-break).
+    t = [78.0, 79.0, 80.0, 81.0]
+    assert weather_crps(t, [1.0, 1.0, 1.0, 0.0], 80.0) == pytest.approx(0.0, abs=1e-12)
+
+
+def test_scoreboard_counts_explicit_vs_fallback_y():
+    # One event carries an explicit realized_value (DECISION 1, width-invariant), the
+    # other falls back to the boundary; the mix is surfaced so heavy fallback reliance
+    # (a conditional-bias risk) is measurable.
+    explicit = _high_event("NY", "26JUN28", (1.0, 1.0, 0.0), (True, True, False))
+    for row in explicit:
+        row["realized_value"] = 81.4
+    fallback = _high_event("NY", "26JUN29", (0.95, 0.6, 0.05), (True, True, False))
+    r = compute_weather_crps_scoreboard(
+        explicit + fallback, model_id="m", model_version=1, domain="weather", metric="daily_high"
+    )
+    assert r.n_events == 2
+    assert r.health["n_explicit_y"] == 1
+    assert r.health["n_fallback_y"] == 1
+
+
+def test_scoreboard_counts_below_ladder_and_subthreshold_mass():
+    # Realized 60 is below the lowest strike (75) and the forecast leaves real mass
+    # below it (p1=0.7 ⇒ 0.3 sub-threshold). Both sentinel-influence flags fire.
+    rows = _high_event("NY", "26JUN28", (0.7, 0.4, 0.1), (False, False, False))
+    for row in rows:
+        row["realized_value"] = 60.0
+    r = compute_weather_crps_scoreboard(
+        rows, model_id="m", model_version=1, domain="weather", metric="daily_high"
+    )
+    assert r.n_events == 1
+    assert r.health["n_y_below_ladder"] == 1
+    assert r.health["n_sub_threshold_mass_events"] == 1
+    assert r.health["sentinel_floor"] is None  # daily_high has no physical floor

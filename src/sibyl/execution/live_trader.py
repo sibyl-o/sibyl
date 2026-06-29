@@ -127,7 +127,7 @@ _CANONICAL_SETTLEMENTS_PATH = Path("logs/trading/settlements.jsonl")
 # adds mlb (pure binary, same-day settle → Brier/rank-IC via compute_scoreboard).
 # NHL (offseason), weather (cumulative-ladder false-precision), and economics
 # (mixed binary+partition geometry) fan out later as their wiring lands.
-_LEDGER_DOMAINS = frozenset({"nfl", "crypto", "mlb"})
+_LEDGER_DOMAINS = frozenset({"nfl", "crypto", "mlb", "weather"})
 
 # Module-level, reused crypto parser (stateless regex + in-memory bracket cache,
 # no I/O). The alpha-ledger geometry/horizon helpers run once per scored signal on
@@ -463,9 +463,10 @@ class LiveTrader:
         # Hot-reload: SibylConfig + config file path (set by factory)
         self._sibyl_config: SibylConfig | None = None  # For hot-reload
         self._config_path: str | None = None  # Path to TOML config file
-        # Optional (set[str]) -> list[tuple[str, bool]] callback for settling
-        # expired contracts.  Returns (contract_id, favorable) pairs.
-        self._contract_settler: Any = None  # (set[str]) -> list[tuple[str, bool]]
+        # Optional (set[str]) -> settlements callback for settling expired contracts.
+        # Returns (contract_id, favorable) pairs, or (contract_id, favorable,
+        # realized_value) for weather (the 3rd = the observed scalar for CRPS scoring).
+        self._contract_settler: Any = None
         # Contracts settled in this process (audit 2026-06-09 F#18:
         # settle→re-signal→re-fill churn). _settle_expired prunes settled ids
         # from config.contract_ids, but a contract refresher can legally
@@ -3063,7 +3064,15 @@ class LiveTrader:
             logger.warning("Contract settler error", exc_info=True)
             return
 
-        for contract_id, favorable in settlements:
+        for _settlement_item in settlements:
+            # Settlers yield ``(contract_id, outcome)`` or — for a domain that resolves
+            # against a continuous truth (weather) — ``(contract_id, outcome,
+            # realized_value)``. The optional 3rd element is the true observed scalar
+            # (e.g. the NWS daily-high temp) threaded onto the SettlementEvent so the
+            # CRPS scoreboard scores against the real value (ADR-021 #52-weather D1),
+            # not a ladder-density-dependent boundary reconstruction.
+            contract_id, favorable = _settlement_item[0], _settlement_item[1]
+            realized_value = _settlement_item[2] if len(_settlement_item) > 2 else None
             # Futures settle to a PRICE, not a binary 0/100¢ payout. record_settlement
             # deliberately rejects BUY/SELL, so the binary settle path below would leave
             # the tracker position open (drift at expiry) while the client drops it at a
@@ -3398,6 +3407,7 @@ class LiveTrader:
                             edge_cents=sig_data.get("edge_cents"),
                             regime_id=_meta.get("regime_id"),
                             cost_cents=None,
+                            realized_value=realized_value,
                         )
                     )
 
@@ -3644,6 +3654,17 @@ class LiveTrader:
                     signal
                 )
                 horizon_bucket = _crypto_horizon_bucket(signal)
+            elif domain == "weather":
+                # ADR-021 #52-weather: stamp the cumulative-ladder family key so all
+                # legs of one (city, date, metric) event share an event_ticker — the
+                # grouping the CRPS scoreboard relies on. ``scalar_bracket_event_id``
+                # (WX:METRIC:DATE:CITY) is robust to negative-temp strikes and the FX-
+                # prefix that a naive trailing-split would mangle. Threshold/direction/
+                # metric are parsed from the contract_id by the scorer, so no extra
+                # geometry stamp is needed (strike_type/floor/cap stay None).
+                from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+
+                event_ticker = scalar_bracket_event_id(signal.contract_id)
 
             self._alpha_ledger.record_prediction(
                 signal,

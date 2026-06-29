@@ -54,7 +54,8 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
+from collections import OrderedDict
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -82,6 +83,7 @@ from sibyl.monitoring.scoreboard_metrics import (
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from sibyl.learning.settlement_bus import SettlementEvent
+    from sibyl.monitoring.weather_crps import WeatherCrpsResult
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +125,16 @@ class ScoreboardConfig:
     # event-level RPS (ADR-021 PR-3a). Crypto first; weather follows once its
     # ladder geometry is stamped onto the ledger.
     scalar_bracket_domains: tuple[str, ...] = ("crypto",)
+    # CRPS-over-the-ladder (CUMULATIVE threshold ladder = a discretized CDF of one
+    # scalar) domains scored with event-level CRPS (ADR-021 #52-weather, operator-
+    # approved 2026-06-29). A cumulative ladder is NEITHER a per-row binary (Brier is
+    # denser-ladder biased) NOR a mutually-exclusive partition (RPS needs exactly one
+    # YES; a ladder settles MANY), so it is routed SEPARATELY here. ACTIVATED for
+    # weather (paper soak): kept in sync with ``live_trader._LEDGER_DOMAINS`` (the
+    # gate-consistency test enforces the pair) and the weather settler stamps the
+    # observed value onto its SettlementEvent. The scoreboard is observe-only, so this
+    # is a measurement series — it never touches the order path.
+    crps_domains: tuple[str, ...] = ("weather",)
     # Rolling window for a scalar-bracket recompute, bounded by EVENT COUNT (not
     # days): crypto event density (hourly/daily partitions) is far higher than a
     # weekly NFL cadence, so a day-window would either be a huge row scan or a
@@ -992,6 +1004,61 @@ _SCALAR_SERIES_INSERT = (
     "computed_at = EXCLUDED.computed_at"
 )
 
+# Weather-CRPS cohort read (ADR-021 #52-weather). Mirrors ``_SCALAR_LEDGER_SELECT``
+# (event-count-bounded; pulls EVERY leg — open + settled — of the N most-recently-
+# RESOLVING weather events so the completeness gate waits for the WHOLE ladder), but
+# also pulls ``realized_value`` (the true observed NWS scalar, DECISION 1). A weather
+# event's ``event_ticker`` is the per-(city, date, metric-family) key — stamped by
+# ``live_trader._record_alpha_prediction`` via ``scalar_bracket_event_id``
+# (``WX:METRIC:DATE:CITY``), so the families never blend in the inner window and the
+# scorer's per-metric filter keeps them apart.
+# ``compute_weather_crps_scoreboard`` parses the threshold/direction/metric from the
+# ``contract_id`` (and the aliased ``scalar_bracket_event_id``).
+_CRPS_LEDGER_SELECT = (
+    "SELECT predicted_prob, outcome, contract_id, predicted_at, settled_at, "
+    "horizon_bucket, realized_value, event_ticker AS scalar_bracket_event_id "
+    "FROM alpha_event_ledger "
+    "WHERE model_id = %s AND model_version = %s AND domain = %s "
+    "AND COALESCE(is_backtest, FALSE) = FALSE "
+    "AND event_ticker IN ("
+    "  SELECT event_ticker FROM alpha_event_ledger "
+    "  WHERE model_id = %s AND model_version = %s AND domain = %s "
+    "  AND settled_at IS NOT NULL AND COALESCE(is_backtest, FALSE) = FALSE "
+    "  AND event_ticker IS NOT NULL "
+    "  GROUP BY event_ticker ORDER BY max(settled_at) DESC LIMIT %s"
+    ") "
+    "ORDER BY settled_at NULLS LAST"
+)
+
+# Weather-CRPS series row. Same idempotent-on-the-settlement-set longitudinal contract
+# as ``_SERIES_INSERT`` (``window_anchor`` in the natural key, migration 041), now with
+# ``metric`` ALSO in the natural key (migration 046) so the per-metric families
+# (daily_high degrees, snowfall inches) never collide. Populates the migration-046
+# ``crps``/``crps_ci_*`` columns; carries the per-leg Brier/ECE as a calibration
+# DIAGNOSTIC in the existing brier/calibration_mae columns (never the headline — it is
+# denser-ladder biased); ``rank_ic`` stays NULL (a CDF forecast has no single IC);
+# ``metric_kind='crps'``. Like the scalar branch, the per-event dedup is in-memory so
+# the DB-level upsert is what makes a restart-replay safe.
+_CRPS_SERIES_INSERT = (
+    "INSERT INTO model_performance_series ("
+    "model_id, model_version, domain, horizon_bucket, window_days, regime_id, metric, "
+    "n_observations, rank_ic, brier, calibration_mae, metric_kind, "
+    "crps, crps_ci_low, crps_ci_high, n_events, "
+    "low_sample, window_anchor, computed_at"
+    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+    "ON CONFLICT ON CONSTRAINT model_performance_series_natural_key DO UPDATE SET "
+    "n_observations = EXCLUDED.n_observations, "
+    "rank_ic = EXCLUDED.rank_ic, "
+    "brier = EXCLUDED.brier, "
+    "calibration_mae = EXCLUDED.calibration_mae, "
+    "crps = EXCLUDED.crps, "
+    "crps_ci_low = EXCLUDED.crps_ci_low, "
+    "crps_ci_high = EXCLUDED.crps_ci_high, "
+    "n_events = EXCLUDED.n_events, "
+    "low_sample = EXCLUDED.low_sample, "
+    "computed_at = EXCLUDED.computed_at"
+)
+
 # Equities cross-sectional rank-IC row (ADR-021 Phase-2 PR-A). ONE row per
 # (model, version, weekly rebalance): ``metric_kind='rank_ic'``, ``rank_ic`` = the
 # composite's cross-sectional IC vs T+horizon realized excess returns, and
@@ -1108,6 +1175,43 @@ def persist_equities_rank_ic_point(
     )
 
 
+class _BoundedSet:
+    """A membership set with FIFO eviction above ``max_size`` (insertion-ordered).
+
+    The subscriber's replay dedup (``_seen``) and per-event recompute dedup
+    (``_scored_events``) are OPTIMIZATIONS — the ``model_performance_series``
+    natural-key upsert (``window_anchor``/``metric`` in the key, migrations 041/046)
+    is the real idempotency backstop. So evicting an old key at worst causes ONE
+    redundant recompute that simply upserts in place; it can never double-count a
+    series point. Bounding them keeps a long-running subscriber's memory flat instead
+    of growing one entry per settled event forever (panel review 2026-06-29).
+
+    Preserves the ``in`` / ``add`` / ``update`` surface the sets were used through.
+    """
+
+    __slots__ = ("_d", "_max")
+
+    def __init__(self, max_size: int = 100_000) -> None:
+        self._d: OrderedDict[str, None] = OrderedDict()
+        self._max = max_size
+
+    def __contains__(self, key: str) -> bool:
+        return key in self._d
+
+    def __len__(self) -> int:
+        return len(self._d)
+
+    def add(self, key: str) -> None:
+        self._d[key] = None
+        self._d.move_to_end(key)
+        while len(self._d) > self._max:
+            self._d.popitem(last=False)  # evict oldest
+
+    def update(self, keys: Iterable[str]) -> None:
+        for key in keys:
+            self.add(key)
+
+
 class ScoreboardSubscriber:
     """Settlement-bus subscriber that computes + persists the quality series.
 
@@ -1131,13 +1235,17 @@ class ScoreboardSubscriber:
         # unmatched_settlements) in the output — a biased denominator must be
         # visible (panel order). None when not wired (counters just omitted).
         self._ledger = ledger
-        self._seen: set[str] = set()  # replay dedup (contract|settled_at|prediction_id)
-        # Scalar-bracket per-event recompute dedup: an event id lands here once it
-        # has been scored COMPLETE, so a later co-settling bracket (or a replay) of
-        # the SAME event is a no-op (panel: batch-by-event, not N redundant
-        # recomputes). A still-incomplete event is NOT added, so its eventual
-        # completion still triggers exactly one scoring recompute.
-        self._scored_events: set[str] = set()
+        # Replay dedup (contract|settled_at|prediction_id). Bounded (FIFO eviction) so a
+        # long-running subscriber's memory stays flat; the series natural-key upsert is
+        # the real idempotency backstop, so an evicted key only risks a harmless
+        # redundant recompute, never a double-counted point.
+        self._seen = _BoundedSet()
+        # Per-event recompute dedup: an event id lands here once it has been scored
+        # COMPLETE, so a later co-settling leg (or a replay) of the SAME event is a
+        # no-op (panel: batch-by-event, not N redundant recomputes). A still-incomplete
+        # event is NOT added, so its eventual completion still triggers exactly one
+        # scoring recompute. Bounded for the same reason as ``_seen``.
+        self._scored_events = _BoundedSet()
         # Health counters (panel: a biased denominator must be visible).
         self.skipped_no_identity = 0  # settlements with no model_id/version to attribute
         self.skipped_backtest = 0
@@ -1181,8 +1289,9 @@ class ScoreboardSubscriber:
     def _on_settlement(self, event: SettlementEvent) -> None:
         domain = getattr(event, "domain", "") or ""
         is_scalar = domain in self._config.scalar_bracket_domains
-        if not is_scalar and domain not in self._config.domains:
-            return  # PR-2: NFL binary; crypto scalar-bracket routed below (PR-3a).
+        is_crps = domain in self._config.crps_domains
+        if not is_scalar and not is_crps and domain not in self._config.domains:
+            return  # binary (NFL/MLB); scalar-bracket (crypto) + CRPS (weather) routed below.
 
         # Backtest pollution gate. walk_forward_live publishes to its OWN
         # SettlementBus (not this factory hub), so production never sees backtest
@@ -1215,6 +1324,10 @@ class ScoreboardSubscriber:
 
         db = self._db
         if db is None:
+            return
+
+        if is_crps:
+            self._on_settlement_crps(event, db, domain, str(model_id), int(model_version))
             return
 
         if is_scalar:
@@ -1507,6 +1620,168 @@ class ScoreboardSubscriber:
                     rps_hi,
                     result.top1_hit_rate,
                     result.top1_baseline,
+                    result.n_events,
+                    low_sample,
+                    result.window_anchor,
+                    result.computed_at,
+                )
+            ),
+        )
+
+    # ── Weather CRPS-over-the-ladder branch (ADR-021 #52-weather) ───────────
+
+    def _on_settlement_crps(
+        self,
+        event: SettlementEvent,
+        db: _DbLike,
+        domain: str,
+        model_id: str,
+        model_version: int,
+    ) -> None:
+        """Compute + persist an event-level CRPS series point for a weather (cumulative
+        threshold-ladder) settlement. Reached only after the shared gates (backtest,
+        replay dedup, identity, db). Fail-soft via the ``on_settlement`` wrapper.
+
+        Event-driven + per-metric (mirrors ``_on_settlement_scalar``): a weather contract
+        belongs to ONE metric family (its ``contract_type``), and its ``event_ticker`` is
+        the per-(city, date, family) key, so each settling leg recomputes ONLY that
+        family's series (degrees and inches never share a point). We dedup on the settling
+        event's id (already-scored ⇒ skip) and write a point only when the settling event
+        is itself newly complete — a still-partial settlement riding ``n_events`` from
+        OTHER complete events must not write a premature/redundant point.
+        """
+        from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+        from sibyl.domains.weather.parser import WeatherContractParser
+        from sibyl.monitoring.weather_crps import (
+            compute_weather_crps_scoreboard,
+            weather_crps_sidecar_record,
+        )
+
+        cid = getattr(event, "contract_id", "") or ""
+        try:
+            meta = WeatherContractParser().parse(cid)
+            eid = scalar_bracket_event_id(cid)
+        except Exception:  # pragma: no cover - parser/classifier guard
+            meta, eid = None, None
+        metric = meta.contract_type if meta is not None else None
+        if metric is None or eid is None:
+            # Not a recognised weather ladder leg (e.g. a wind contract we don't score).
+            return
+        if eid in self._scored_events:
+            logger.debug("scoreboard crps: event %s already scored — skip recompute", eid)
+            return
+
+        rows = db.fetch_all_dicts(
+            _CRPS_LEDGER_SELECT,
+            (
+                model_id,
+                model_version,
+                domain,
+                model_id,
+                model_version,
+                domain,
+                int(self._config.scalar_window_events),
+            ),
+        )
+        if not rows:
+            return
+
+        result = compute_weather_crps_scoreboard(
+            rows,
+            model_id=model_id,
+            model_version=model_version,
+            domain=domain,
+            metric=metric,
+            window_days=self._config.window_days,
+            bootstrap_n=self._config.bootstrap_n,
+            bootstrap_seed=self._config.bootstrap_seed,
+            confidence=self._config.confidence,
+            n_bins=self._config.n_bins,
+        )
+        if result.n_events < self._config.min_observations:
+            return  # no complete coherent ladder for this family yet.
+
+        scored = {str(s) for s in (result.health.get("scored_event_ids") or ())}
+        if eid not in scored:
+            # n_events>0 was driven by OTHER (already-complete) events, not this
+            # settlement — don't write a redundant point or mark this event done.
+            return
+
+        result.health["scoreboard_skipped_no_identity"] = self.skipped_no_identity
+        result.health["scoreboard_skipped_backtest"] = self.skipped_backtest
+        if self._ledger is not None:
+            result.health["ledger_skipped_missing_identity"] = getattr(
+                self._ledger, "skipped_missing_identity", None
+            )
+            result.health["ledger_unmatched_settlements"] = getattr(
+                self._ledger, "unmatched_settlements", None
+            )
+
+        self._persist_crps_series(db, result)
+        self._append_sidecar(result.domain, weather_crps_sidecar_record(result))
+        self._scored_events.update(scored)
+        self.computed += 1
+        n_fallback = int(result.health.get("n_fallback_y") or 0)
+        n_incomplete = int(result.health.get("n_incomplete_events") or 0)
+        logger.info(
+            "scoreboard %s v%s domain=%s metric=%s: CRPS n_events=%d crps=%s (%s) "
+            "fallback_y=%d brier_diag=%s n_incomplete=%d",
+            model_id,
+            model_version,
+            domain,
+            metric,
+            result.n_events,
+            _fmt(result.crps),
+            result.units,
+            n_fallback,
+            _fmt(result.brier),
+            n_incomplete,
+        )
+        if n_incomplete > 0:
+            # Non-random exclusion visibility (panel review, mirrors the scalar branch):
+            # an event with a never-settling leg is dropped from CRPS perpetually.
+            logger.warning(
+                "scoreboard %s v%s domain=%s metric=%s: %d weather event(s) EXCLUDED "
+                "from CRPS this window as incomplete (a never-settled leg keeps its "
+                "event perpetually excluded). n_events scored=%d",
+                model_id,
+                model_version,
+                domain,
+                metric,
+                n_incomplete,
+                result.n_events,
+            )
+
+    def _persist_crps_series(self, db: _DbLike, result: WeatherCrpsResult) -> None:
+        """Persist a CRPS series row (migration-046 ``crps`` columns). ``n_observations``
+        := n_events (the CRPS denominator); ``rank_ic`` NULL (a CDF forecast has no single
+        IC); brier/calibration_mae carry the per-leg DIAGNOSTIC; ``metric`` discriminates
+        the family in the natural key. Small-sample guard on n_events; every value
+        coerced via ``_py`` so a numpy scalar never reaches the psycopg2 driver."""
+        crps_lo, crps_hi, low_sample = guard_small_sample(
+            result.n_events, result.crps_ci_low, result.crps_ci_high, self._config.small_sample
+        )
+        result.health["low_sample"] = low_sample
+        db.execute(
+            _CRPS_SERIES_INSERT,
+            tuple(
+                _py(v)
+                for v in (
+                    result.model_id,
+                    result.model_version,
+                    result.domain,
+                    result.horizon_bucket,
+                    result.window_days,
+                    None,  # regime_id — aggregate across regimes (per-regime: future)
+                    result.metric,  # per-metric natural-key discriminator (migration 046)
+                    result.n_events,  # n_observations := events (the CRPS denominator)
+                    None,  # rank_ic — degenerate for a CDF forecast
+                    result.brier,  # per-leg DIAGNOSTIC, not the headline
+                    result.ece,  # calibration_mae := per-leg ECE diagnostic
+                    result.metric_kind,  # 'crps'
+                    result.crps,
+                    crps_lo,
+                    crps_hi,
                     result.n_events,
                     low_sample,
                     result.window_anchor,

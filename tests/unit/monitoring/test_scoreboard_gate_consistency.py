@@ -23,7 +23,9 @@ from sibyl.monitoring.scoreboard import ScoreboardConfig
 
 def test_ledger_domains_and_scoreboard_routing_agree():
     cfg = ScoreboardConfig()
-    scored = set(cfg.domains) | set(cfg.scalar_bracket_domains)
+    # CRPS (weather) is the third routing class (ADR-021 #52-weather); it must be in
+    # the scored set so a future ``crps_domains`` add stays paired with _LEDGER_DOMAINS.
+    scored = set(cfg.domains) | set(cfg.scalar_bracket_domains) | set(cfg.crps_domains)
 
     # Every domain we RECORD must also be SCORED, else open rows accrue forever
     # with no series point (the silent rows-with-no-series failure).
@@ -50,6 +52,31 @@ def test_binary_and_scalar_routing_are_disjoint():
     cfg = ScoreboardConfig()
     overlap = set(cfg.domains) & set(cfg.scalar_bracket_domains)
     assert not overlap, f"domain in BOTH binary + scalar routing: {sorted(overlap)}"
+
+
+def test_routing_classes_are_mutually_disjoint():
+    # The three routing classes (binary / scalar-bracket / CRPS) dispatch in a
+    # cascade; a domain in two tuples routes by whichever branch wins first, silently
+    # mis-scoring it. All three must be pairwise disjoint.
+    cfg = ScoreboardConfig()
+    binary, scalar, crps = (
+        set(cfg.domains),
+        set(cfg.scalar_bracket_domains),
+        set(cfg.crps_domains),
+    )
+    assert not (binary & crps), f"domain in BOTH binary + crps routing: {sorted(binary & crps)}"
+    assert not (scalar & crps), f"domain in BOTH scalar + crps routing: {sorted(scalar & crps)}"
+
+
+def test_weather_is_routed_crps_and_recorded():
+    # ADR-021 #52-weather ACTIVATED for paper soak: weather routes via the CRPS class
+    # AND is recorded (in _LEDGER_DOMAINS) — the two MUST stay paired (the routing-agree
+    # test above enforces it). Weather is NOT binary (Brier) nor a partition (RPS).
+    cfg = ScoreboardConfig()
+    assert "weather" in cfg.crps_domains
+    assert "weather" in _LEDGER_DOMAINS
+    assert "weather" not in cfg.domains
+    assert "weather" not in cfg.scalar_bracket_domains
 
 
 def test_mlb_is_routed_binary_not_scalar():

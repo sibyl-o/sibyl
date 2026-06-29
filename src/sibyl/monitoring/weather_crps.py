@@ -77,13 +77,17 @@ DESIGN CHOICES (documented for the operator — see also the PR body open questi
   with more contracts does not change the CRPS. A midpoint placement is smoother
   vs. a continuous truth but loses the exact perfect-forecast-zero and the exact
   redundancy invariance, so it is rejected.
-* **Bottom sentinel.** The sub-threshold mass ``1 − p_1`` needs a finite location
-  below ``t_1`` (clamping it to ``t_1`` would discard ``p_1``'s information). We
-  place it at ``s = t_1 − (t_2 − t_1)`` (one gap below the lowest threshold). For
-  a well-formed ladder that spans the plausible range, ``p_1 ≈ 1`` so this mass is
-  ≈ 0 and the sentinel is inert; it only bites for forecasts that leave real mass
-  below the lowest offered strike. This is the one non-canonical element — flagged
-  as an operator open question.
+* **Bottom sentinel (DECISION 2, operator-approved 2026-06-29).** The sub-threshold
+  mass ``1 − p_1`` needs a finite location below ``t_1`` (clamping it to ``t_1`` would
+  discard ``p_1``'s information). We place it at ``s = t_1 − (t_2 − t_1)`` (one gap
+  below the lowest threshold), **clamped up to a per-metric physical floor** so a
+  bounded metric (snow/precip/wind, ``≥ 0``) never extrapolates to a physically-
+  impossible negative sentinel (temperature is unbounded below ⇒ no clamp). We do NOT
+  require ``p_1 = 1`` (that would silently DROP legitimate events — an exclusion
+  hazard); instead the sentinel is kept and its influence is made MEASURABLE via the
+  ``n_sub_threshold_mass_events`` / ``n_y_below_ladder`` health counters. For a
+  well-formed ladder ``p_1 ≈ 1`` so the sentinel is inert; it only bites for forecasts
+  that leave real mass below the lowest offered strike.
 * **Per metric, never blended.** Temperature CRPS (degrees) and rain/snow CRPS
   (inches) live on different scales; a single blended weather score is
   meaningless. ``compute_weather_crps_scoreboard`` scores ONE metric family
@@ -135,21 +139,31 @@ __all__ = [
 _MONOTONE_TOL = 1e-6
 
 
-def bottom_sentinel(thresholds: np.ndarray) -> float:
+def bottom_sentinel(thresholds: np.ndarray, *, floor: float | None = None) -> float:
     """Location for the sub-threshold mass ``1 − p_1`` — one gap below ``t_1``.
 
-    ``s = t_1 − (t_2 − t_1)``. Kept in one place so the metric's atom location and
-    the all-NO realized-value derivation use the IDENTICAL sentinel (else a
-    perfect "below the ladder" forecast would not score 0).
+    ``s = t_1 − (t_2 − t_1)``, clamped UP to ``floor`` when given (DECISION 2, panel
+    refinement): a bounded metric (snowfall / precipitation / wind, ``≥ 0``) must not
+    place its sub-threshold atom at a physically-impossible negative value — e.g. a
+    snowfall ladder ``[0.1, 1.0]`` would otherwise extrapolate the sentinel to
+    ``−0.8 in``. Temperature has no physical floor (``floor=None`` ⇒ unclamped). Kept
+    in ONE place so the metric's atom location and the all-NO realized-value derivation
+    use the IDENTICAL sentinel (with the SAME floor) — else a perfect "below the
+    ladder" forecast would not score 0.
     """
     t = np.asarray(thresholds, dtype=float)
-    return float(t[0] - (t[1] - t[0]))
+    s = float(t[0] - (t[1] - t[0]))
+    if floor is not None and s < floor:
+        return float(floor)
+    return s
 
 
 def weather_crps(
     thresholds: Any,
     exceedance_probs: Any,
     realized_value: float,
+    *,
+    floor: float | None = None,
 ) -> float:
     """Discrete-distribution (energy-form) CRPS for one weather-ladder forecast.
 
@@ -159,7 +173,9 @@ def weather_crps(
     masses the exceedances imply). ``realized_value`` — the realized scalar ``y``
     (e.g. the actual daily high temperature), used *literally* in ``|a_k − y|``;
     it is NOT snapped to the ladder, which is what makes the score invariant to
-    ladder density (see the module docstring).
+    ladder density (see the module docstring). ``floor`` bounds the bottom sentinel
+    for physically-bounded metrics (DECISION 2) — pass the SAME floor the caller used
+    when deriving ``y`` so the all-below-ladder perfect forecast still scores 0.
 
     Returns the CRPS in the units of ``thresholds`` (degrees for temperature),
     **lower is better**, ``≥ 0`` for a coherent (monotone) forecast and ``0`` iff
@@ -182,7 +198,7 @@ def weather_crps(
     # Reconstruct masses. p padded with p_{M+1}=0 (top tail). Interior/top masses
     # m_i = p_i - p_{i+1} sit at the thresholds t_i. The sub-threshold mass
     # m_0 = 1 - p_1 sits at the bottom sentinel s.
-    s = bottom_sentinel(t)
+    s = bottom_sentinel(t, floor=floor)
     p_ext = np.concatenate([p, [0.0]])
     m_interior = p_ext[:-1] - p_ext[1:]  # length M, mass at each t_i
     m_bottom = 1.0 - p[0]
@@ -283,6 +299,8 @@ def is_coherent_exceedance(
 def derive_realized_value(
     thresholds: np.ndarray,
     exceedance_outcomes: list[bool],
+    *,
+    floor: float | None = None,
 ) -> float | None:
     """Derive the realized scalar ``y`` from the settled exceedance step.
 
@@ -307,7 +325,7 @@ def derive_realized_value(
     if outs != expected:
         return None
     if n_yes == 0:
-        return bottom_sentinel(t)
+        return bottom_sentinel(t, floor=floor)
     return float(t[n_yes - 1])  # highest-YES threshold (the lower boundary)
 
 
@@ -372,6 +390,24 @@ _METRIC_UNITS: dict[str, str] = {
     "precipitation": "inches",
     "wind_speed": "mph",
 }
+
+# Physical floor per metric family for the bottom-sentinel clamp (DECISION 2, panel
+# refinement). A bounded metric (inches / mph, ``≥ 0``) must not extrapolate its
+# sub-threshold sentinel to a physically-impossible negative value; temperature is
+# unbounded below (``None`` ⇒ no clamp). ``.get(metric)`` returns None for unknown
+# families, which is the safe (unclamped) default.
+_METRIC_FLOOR: dict[str, float | None] = {
+    "daily_high": None,
+    "daily_low": None,
+    "snowfall": 0.0,
+    "precipitation": 0.0,
+    "wind_speed": 0.0,
+}
+
+# Forecast mass below the lowest strike (``1 − p_1``) above this is "material" — the
+# event is counted in ``n_sub_threshold_mass_events`` so the sentinel's influence on
+# the score is measurable (DECISION 2: keep the sentinel, but make it visible).
+_SUBTHRESHOLD_MASS_EPS = 1e-3
 
 
 def _earlier(a: Any, b: Any) -> bool:
@@ -485,6 +521,11 @@ def compute_weather_crps_scoreboard(
         eid = str(parsed["scalar_bracket_event_id"])
         events.setdefault(eid, []).append(parsed)
 
+    # Physical floor for the bottom sentinel (DECISION 2): one lookup per call (metric
+    # is fixed), passed identically to the y-derivation and the score so the
+    # all-below-ladder perfect forecast still scores 0.
+    floor = _METRIC_FLOOR.get(metric)
+
     per_event_crps: list[float] = []
     diag_prob: list[float] = []  # per-leg exceedance P, for the Brier/ECE diagnostic
     diag_out: list[float] = []
@@ -492,6 +533,13 @@ def compute_weather_crps_scoreboard(
     n_incoherent = 0
     n_incomplete = 0
     n_legs_scored = 0
+    # DECISION-1/2 visibility counters (a biased/sentinel-leaning denominator must be
+    # measurable): explicit-vs-fallback y mix, realized-below-ladder events (sentinel
+    # bites the realized side), and material sub-threshold forecast mass.
+    n_explicit_y = 0
+    n_fallback_y = 0
+    n_y_below_ladder = 0
+    n_sub_threshold_mass_events = 0
 
     for eid, erows in events.items():
         # (3) dedup to decision-time: one row per contract, earliest predicted_at.
@@ -522,20 +570,33 @@ def compute_weather_crps_scoreboard(
             n_incoherent += 1
             continue
 
-        # (6) realized value: explicit if present (more precise), else boundary.
+        # (6) realized value: explicit (the true observed scalar — DECISION 1,
+        # width-invariant) if present, else the ladder-density-dependent boundary
+        # fallback. The explicit/fallback mix is counted so heavy fallback reliance
+        # (a conditional bias risk) is visible.
         explicit_y = next(
             (r.get("realized_value") for r in erows if r.get("realized_value") is not None),
             None,
         )
         if explicit_y is not None:
             y: float | None = float(explicit_y)
+            n_explicit_y += 1
         else:
-            y = derive_realized_value(thresholds, [bool(o) for o in outcomes])
+            y = derive_realized_value(thresholds, [bool(o) for o in outcomes], floor=floor)
+            if y is not None:
+                n_fallback_y += 1
         if y is None:
             n_incoherent += 1  # non-monotone settled step — cannot locate y
             continue
 
-        crps = weather_crps(thresholds, probs, y)
+        # Sentinel-influence visibility (DECISION 2): realized below the lowest strike
+        # (the sentinel region is load-bearing) and material sub-threshold forecast mass.
+        if y < float(thresholds[0]):
+            n_y_below_ladder += 1
+        if (1.0 - float(probs[0])) > _SUBTHRESHOLD_MASS_EPS:
+            n_sub_threshold_mass_events += 1
+
+        crps = weather_crps(thresholds, probs, y, floor=floor)
         per_event_crps.append(crps)
         scored_eids.append(eid)
         n_legs_scored += len(unified)
@@ -572,6 +633,14 @@ def compute_weather_crps_scoreboard(
         "window_days": window_days,
         "metric": metric,
         "units": units,
+        # DECISION-1/2 visibility: explicit-vs-fallback y mix (heavy fallback ⇒
+        # conditional-bias risk), realized-below-ladder events + material sub-threshold
+        # mass (the sentinel's influence on the score).
+        "n_explicit_y": n_explicit_y,
+        "n_fallback_y": n_fallback_y,
+        "n_y_below_ladder": n_y_below_ladder,
+        "n_sub_threshold_mass_events": n_sub_threshold_mass_events,
+        "sentinel_floor": floor,
         # Per-leg Brier is denser-ladder biased; it is a calibration diagnostic
         # here, never the headline (which is event-level CRPS).
         "brier_is_diagnostic_only": True,

@@ -53,6 +53,7 @@ class LedgerScoreboardFakeDb:
         "settled_at",
         "settle_reason",
         "time_to_resolution_hours",
+        "realized_value",  # ADR-021 #52-weather (DECISION 1)
     )
 
     def __init__(self) -> None:
@@ -94,16 +95,19 @@ class LedgerScoreboardFakeDb:
         params = params or ()
         q = query.strip()
         if q.startswith("UPDATE alpha_event_ledger"):
-            settle = dict(zip(self._SETTLE_COLS, params[:8], strict=True))
+            # Index relative to the settle-field count so a future SET-clause field
+            # (e.g. ADR-021 realized_value) shifts the WHERE params automatically.
+            _n = len(self._SETTLE_COLS)
+            settle = dict(zip(self._SETTLE_COLS, params[:_n], strict=True))
             if "WHERE prediction_id=%s" in q:
-                pid = params[8]
+                pid = params[_n]
                 row = self.ledger.get(pid)
                 if row is not None and row.get("settled_at") is None:
                     row.update(settle)
                     return (pid,)
                 return None
             if "WHERE model_id=%s" in q:
-                model_id, model_version, contract_id, predicted_at = params[8:12]
+                model_id, model_version, contract_id, predicted_at = params[_n : _n + 4]
                 for row in self.ledger.values():
                     if (
                         row.get("settled_at") is None

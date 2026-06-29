@@ -47,3 +47,10 @@ contract_refresh_interval_seconds = 3600.0
 checkpoint_path = "data/paper_state_weather_v2.json"
 allocation_path = "data/allocation.json"
 empty_cycle_warn_threshold = 10
+
+[tournament]
+# ADR-021 #52-weather: attribute this production paper trader's settled outcomes to
+# the weather_v2 baseline so the CRPS scoreboard records a per-(model, version)
+# quality series (and arms the validator-outcome bridge). model_dir above stays the
+# explicit pin; this only supplies the ledger attribution id.
+model_id = "weather_v2"

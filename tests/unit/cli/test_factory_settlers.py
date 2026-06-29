@@ -150,7 +150,8 @@ class TestWeatherSettler:
         self._patch_fetch(monkeypatch, {("NYC", iso): obs})
 
         settle = factory_mod._make_weather_settler()
-        assert settle({cid}) == [(cid, True)]
+        # ADR-021 #52-weather: settler now carries the observed scalar (NWS high=82.0).
+        assert settle({cid}) == [(cid, True, 82.0)]
 
     def test_daily_low_below_threshold_compact_b(self, monkeypatch):
         from sibyl.domains.weather.data.nws_fetcher import ObservationData
@@ -167,8 +168,9 @@ class TestWeatherSettler:
         )
         self._patch_fetch(monkeypatch, {("DEN", iso): obs})
         settle = factory_mod._make_weather_settler()
-        # observed_low (35) < threshold (38.5) AND direction="B" → favorable=True
-        assert settle({cid}) == [(cid, True)]
+        # observed_low (35) < threshold (38.5) AND direction="B" → favorable=True;
+        # the observed scalar (35.0) rides along as the 3rd element (CRPS realized y).
+        assert settle({cid}) == [(cid, True, 35.0)]
 
     def test_skips_future_target_date(self, monkeypatch):
         """target_date >= today → settler must not even fetch."""
