@@ -13,8 +13,10 @@ from sibyl.autopilot.retrain_loop import (
     AutopilotConfig,
     _append_audit,
     _backtest_metrics_from_result,
+    _cumulative_trials_for_domain,
     _run_equities_walk_forward,
     _shadow_age_weeks,
+    _tighten_n_trials_with_cumulative,
     canary_check,
     run_once,
 )
@@ -1480,3 +1482,181 @@ def test_default_domain_still_trains(
         backtest_runner=lambda *a, **k: next(bt_vals),
     )
     assert train_called["n"] == 1  # trained its own candidate
+
+
+# ---------------------------------------------------------------------------
+# Task #35: cumulative_trials → DSR/PBO n_trials (multiple-testing honesty)
+# ---------------------------------------------------------------------------
+
+
+def _write_tournament_state(path: Path, cumulative_trials: int) -> None:
+    """Write a minimal TournamentState JSON with the given cumulative count."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "challengers": {},
+                "rounds": [],
+                "schema_version": 1,
+                "cumulative_trials": cumulative_trials,
+            }
+        )
+    )
+
+
+def test_cumulative_trials_for_domain_reads_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lookup reads cumulative_trials straight from the tournament JSON."""
+    import sibyl.research.tournament as trn
+
+    state_file = tmp_path / "tournament_state_crypto.json"
+    _write_tournament_state(state_file, 37)
+    monkeypatch.setattr(trn, "default_state_path", lambda domain: state_file)
+    assert _cumulative_trials_for_domain("crypto") == 37
+
+
+def test_cumulative_trials_for_domain_missing_file_returns_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No state file (count defaults to 0) → None (so the caller keeps the default)."""
+    import sibyl.research.tournament as trn
+
+    monkeypatch.setattr(trn, "default_state_path", lambda domain: tmp_path / "absent.json")
+    assert _cumulative_trials_for_domain("crypto") is None
+
+
+def test_cumulative_trials_for_domain_failsoft_on_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A raising lookup is swallowed and returns None — the gate must never crash."""
+    import sibyl.research.tournament as trn
+
+    def _boom(_domain: str) -> Path:
+        raise RuntimeError("state path blew up")
+
+    monkeypatch.setattr(trn, "default_state_path", _boom)
+    assert _cumulative_trials_for_domain("equities") is None
+
+
+def test_tighten_n_trials_raises_to_cumulative(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When cumulative > per-gate floor, n_trials is raised (a tightening)."""
+    import sibyl.autopilot.retrain_loop as rl
+
+    monkeypatch.setattr(rl, "_cumulative_trials_for_domain", lambda _d: 200)
+    out = _tighten_n_trials_with_cumulative(
+        "equities", {"sharpe": 1.0, "n_observations": 252.0, "n_trials": 1.0}
+    )
+    assert out["n_trials"] == 200.0
+    # Other inputs are preserved unchanged.
+    assert out["sharpe"] == 1.0 and out["n_observations"] == 252.0
+
+
+def test_tighten_n_trials_never_lowers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """cumulative < existing n_trials → keep existing (max(), never a loosening)."""
+    import sibyl.autopilot.retrain_loop as rl
+
+    monkeypatch.setattr(rl, "_cumulative_trials_for_domain", lambda _d: 3)
+    out = _tighten_n_trials_with_cumulative("equities", {"n_trials": 50.0})
+    assert out["n_trials"] == 50.0
+
+
+def test_tighten_n_trials_noop_without_dsr_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A domain that emits no n_trials (sports) is left untouched."""
+    import sibyl.autopilot.retrain_loop as rl
+
+    monkeypatch.setattr(rl, "_cumulative_trials_for_domain", lambda _d: 500)
+    metrics = {"ic": 0.1, "hit_rate": 0.6}
+    out = _tighten_n_trials_with_cumulative("nfl", metrics)
+    assert "n_trials" not in out
+    assert out is metrics  # returned unchanged (same object)
+
+
+def test_tighten_n_trials_failsoft_keeps_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No tournament state (lookup None) → the per-gate default is preserved."""
+    import sibyl.autopilot.retrain_loop as rl
+
+    monkeypatch.setattr(rl, "_cumulative_trials_for_domain", lambda _d: None)
+    out = _tighten_n_trials_with_cumulative("crypto", {"n_trials": 1.0})
+    assert out["n_trials"] == 1.0
+
+
+def _borderline_bt_iter():
+    """prod/cand metrics where the candidate clears the canary gate (ic + hit
+    wins, sharpe tie) and has a strong-at-n_trials=1 Sharpe that the DSR
+    deflation can flip to a rejection once n_trials inflates."""
+    return iter(
+        [
+            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55, "n_observations": 180, "n_trials": 1},
+            {"ic": 0.12, "sharpe": 1.0, "hit_rate": 0.60, "n_observations": 180, "n_trials": 1},
+        ]
+    )
+
+
+def test_run_once_promotes_borderline_when_few_trials(
+    tmp_registry: ModelRegistry,
+    audit_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Baseline: with no cumulative trials (n_trials stays 1) the candidate
+    clears the DSR gate and is promoted. Pairs with the rejection test below."""
+    import sibyl.autopilot.retrain_loop as rl
+
+    tmp_registry.register(
+        _entry("crypto_v1", "crypto", 1, tmp_path / "crypto_v1", status="production")
+    )
+
+    def fake_runner(cmd, **kwargs):  # noqa: ANN001
+        tmp_registry.register(_entry("crypto_v2", "crypto", 2, tmp_path / "crypto_v2"))
+        return _make_completed(returncode=0, stdout="crypto_v2 ok")
+
+    # Fail-soft: no tournament state → n_trials stays at the per-gate floor of 1.
+    monkeypatch.setattr(rl, "_cumulative_trials_for_domain", lambda _d: None)
+    bt_vals = _borderline_bt_iter()
+    outcome = run_once(
+        "crypto",
+        AutopilotConfig(audit_path=str(audit_path)),
+        tmp_registry,
+        train_runner=fake_runner,
+        backtest_runner=lambda *a, **k: next(bt_vals),
+    )
+    assert outcome.decision == "promoted_to_shadow"
+    assert outcome.cand_metrics["n_trials"] == 1.0
+
+
+def test_run_once_rejects_borderline_when_many_cumulative_trials(
+    tmp_registry: ModelRegistry,
+    audit_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The SAME borderline candidate that promotes at n_trials=1 is REJECTED
+    once the tournament's cumulative_trials inflates the DSR deflation — the
+    multiple-testing tightening biting (Task #35)."""
+    import sibyl.autopilot.retrain_loop as rl
+
+    tmp_registry.register(
+        _entry("crypto_v1", "crypto", 1, tmp_path / "crypto_v1", status="production")
+    )
+
+    def fake_runner(cmd, **kwargs):  # noqa: ANN001
+        tmp_registry.register(_entry("crypto_v2", "crypto", 2, tmp_path / "crypto_v2"))
+        return _make_completed(returncode=0, stdout="crypto_v2 ok")
+
+    # 500 challengers tested for the domain → a far higher DSR bar to clear.
+    monkeypatch.setattr(rl, "_cumulative_trials_for_domain", lambda _d: 500)
+    bt_vals = _borderline_bt_iter()
+    outcome = run_once(
+        "crypto",
+        AutopilotConfig(audit_path=str(audit_path)),
+        tmp_registry,
+        train_runner=fake_runner,
+        backtest_runner=lambda *a, **k: next(bt_vals),
+    )
+    assert outcome.decision == "rejected"
+    assert "overfitting" in outcome.reason.lower()
+    # The audit log records the tightened n_trials the gate actually used.
+    assert outcome.cand_metrics["n_trials"] == 500.0
+    # And the candidate was deprecated, not left dangling.
+    assert tmp_registry.get_shadow_production("crypto") is None
