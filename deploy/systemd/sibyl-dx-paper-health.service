@@ -2,9 +2,10 @@
 Description=Sibyl dx-paper degenerate-output alert (engine runs cycles but places no orders)
 After=network-online.target
 Wants=network-online.target
-# The OCaml dx-paper delta-hedge engine writes a fresh heartbeat every cycle, so the
-# 60s dashboard heartbeat check sees it as healthy even while it hedges nothing (the
-# audit found it crash-looping on failed Alpaca quotes, signals_generated:0).
+# The OCaml dx-paper CSP options engine (legacy config filename says "delta_hedge",
+# but strategy.name="csp") writes a fresh heartbeat every cycle, so the 60s dashboard
+# heartbeat check sees it as healthy even while it sells nothing (the audit found it
+# crash-looping on failed Alpaca quotes, signals_generated:0).
 # process-watchdog only counts restarts (>3/1h) and has no concept of zero output.
 # `monitor dx-paper-health` reads the checkpoint's cycle_count vs total_orders and
 # webhooks when cycles advance while orders stay flat (or the checkpoint goes stale).
