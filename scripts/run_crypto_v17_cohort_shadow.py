@@ -99,18 +99,28 @@ def _build_daemon(config_path: Path, data_dir: Path):
     # must see real scalar-bracket markets, not synthetic single-threshold
     # tickers). When use_live_scan is off, or the client can't be created
     # (missing creds offline), the daemon falls back to the synthetic path.
-    scan_client = None
+    client_factory = None
     if config.use_live_scan:
         try:
             from sibyl.exchanges.kalshi.auth import KalshiAuth
             from sibyl.exchanges.kalshi.client import KalshiClient
 
-            scan_client = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
+            # Validate creds at startup (raises if missing), but hand the daemon a
+            # FACTORY: it builds a FRESH client per cycle and the scan wrapper
+            # closes it in-loop. A single persistent client would leak its httpx
+            # HTTP/2 pool across asyncio.run loops → "Event loop is closed".
+            KalshiAuth.from_env()
+
+            def _make_scan_client() -> KalshiClient:
+                return KalshiClient(auth=KalshiAuth.from_env(), demo=False)
+
+            client_factory = _make_scan_client
             logger.info(
                 "v17 cohort: live Kalshi bracket scan ENABLED (cap_between=%d)",
                 config.cap_between,
             )
         except Exception:  # noqa: BLE001
+            client_factory = None
             logger.warning(
                 "v17 cohort: could not create Kalshi scan client; "
                 "falling back to synthetic contract generation",
@@ -178,7 +188,7 @@ def _build_daemon(config_path: Path, data_dir: Path):
         # dict has the same NaN holes as the substrate-only Phase 3b
         # daemon.
         data_store=store,
-        scan_client=scan_client,
+        client_factory=client_factory,
     )
     return daemon, config
 

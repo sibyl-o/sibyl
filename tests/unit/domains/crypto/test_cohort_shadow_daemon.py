@@ -176,7 +176,7 @@ def _build_daemon(
     predictors=None,
     spots: dict[str, float] | None = None,
     feature_names: list[str] | None = None,
-    scan_client=None,
+    client_factory=None,
     use_live_scan: bool = False,
     cap_between: int = 8,
 ) -> CohortShadowDaemon:
@@ -192,7 +192,7 @@ def _build_daemon(
         extractor=_fake_extractor(feature_names),
         parser=_fake_parser(),
         predictors=predictors,
-        scan_client=scan_client,
+        client_factory=client_factory,
     )
 
 
@@ -359,7 +359,7 @@ class TestListMarkets:
     def test_live_scan_used_when_enabled(self, tmp_path, decisions_path, monkeypatch):
         scan_client = MagicMock()
         daemon = _build_daemon(
-            tmp_path, decisions_path, scan_client=scan_client, use_live_scan=True
+            tmp_path, decisions_path, client_factory=lambda: scan_client, use_live_scan=True
         )
         markets = [_market("KXBTC-26JUN0213-B95000", strike_type="between", floor=94000, cap=95999)]
         called = {}
@@ -374,12 +374,12 @@ class TestListMarkets:
         )
         out = daemon._list_markets({"BTC": 95000.0})
         assert out == markets
-        assert called["client"] is scan_client
+        assert called["client"] is scan_client  # the factory-built client is scanned
         assert daemon._last_markets == markets  # cached
 
     def test_scan_failure_falls_back_to_cache(self, tmp_path, decisions_path, monkeypatch):
         daemon = _build_daemon(
-            tmp_path, decisions_path, scan_client=MagicMock(), use_live_scan=True
+            tmp_path, decisions_path, client_factory=lambda: MagicMock(), use_live_scan=True
         )
         cached = [_market("KXETH-26JUN0213-B3000", strike_type="between", floor=2900, cap=3099)]
         daemon._last_markets = cached
@@ -395,7 +395,7 @@ class TestListMarkets:
 
     def test_empty_scan_falls_back_to_cache(self, tmp_path, decisions_path, monkeypatch):
         daemon = _build_daemon(
-            tmp_path, decisions_path, scan_client=MagicMock(), use_live_scan=True
+            tmp_path, decisions_path, client_factory=lambda: MagicMock(), use_live_scan=True
         )
         cached = [_market("KXETH-26JUN0213-B3000", strike_type="between", floor=2900, cap=3099)]
         daemon._last_markets = cached
@@ -413,6 +413,35 @@ class TestListMarkets:
         assert all("ticker" in m for m in out)
         # synthetic markets carry no geometry
         assert all(m.get("strike_type") is None for m in out)
+
+    def test_live_scan_builds_fresh_client_each_cycle(self, tmp_path, decisions_path, monkeypatch):
+        # The daemon must build a FRESH client per cycle via client_factory (never
+        # reuse a persistent one), so the sync wrapper can close it in-loop — the
+        # asyncio "Event loop is closed" fix (2652 tracebacks/day on gmk).
+        built: list = []
+
+        def factory():
+            c = MagicMock()
+            built.append(c)
+            return c
+
+        daemon = _build_daemon(tmp_path, decisions_path, client_factory=factory, use_live_scan=True)
+        seen: list = []
+
+        def fake_scan_sync(client, assets, spot, *, cap_between, status="open"):
+            seen.append(client)
+            return [
+                _market("KXBTC-26JUN0213-B95000", strike_type="between", floor=94000, cap=95999)
+            ]
+
+        monkeypatch.setattr(
+            "sibyl.domains.crypto.bracket_scan.scan_crypto_bracket_markets_sync", fake_scan_sync
+        )
+        daemon._list_markets({"BTC": 95000.0})
+        daemon._list_markets({"BTC": 95000.0})
+        assert len(built) == 2  # a fresh client built each cycle
+        assert seen == built  # the freshly-built client is the one scanned
+        assert seen[0] is not seen[1]  # never reused across cycles
 
 
 # ── failure isolation ──────────────────────────────────────────────
