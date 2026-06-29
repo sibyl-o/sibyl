@@ -792,3 +792,109 @@ def test_reemission_result_unchanged_with_sql_pushdown(tmp_path):
     assert res.signal.n == 2  # one obs per contract, unchanged
     assert res.signal.brier == pytest.approx(0.065)  # earliest scored, unchanged
     assert res.signal.rank_ic is not None
+
+
+# ── Backfill: rescore frozen pre-#1133 binary series (mlb cardinality heal) ───
+
+
+class _RescoreFakeDb(LedgerScoreboardFakeDb):
+    """Adds the distinct-binary-keys SELECT (1-param) the rescore driver issues."""
+
+    def fetch_all_dicts(self, query, params=None):
+        if query.strip().startswith("SELECT DISTINCT model_id, model_version, domain"):
+            (domains,) = params or (None,)
+            seen: set = set()
+            out: list = []
+            for row in self.ledger.values():
+                if row.get("settled_at") is None or bool(row.get("is_backtest")):
+                    continue
+                if row.get("domain") not in domains:
+                    continue
+                k = (row["model_id"], row["model_version"], row["domain"])
+                if k in seen:
+                    continue
+                seen.add(k)
+                out.append(
+                    {
+                        "model_id": row["model_id"],
+                        "model_version": row["model_version"],
+                        "domain": row["domain"],
+                    }
+                )
+            return out
+        return super().fetch_all_dicts(query, params)
+
+
+def _reemitted_settled_rows(db, *, cid, model_id, model_version, domain, n):
+    """n re-emitted SETTLED rows for ONE contract: same contract_id, distinct
+    prediction_id/predicted_at (the paper-daemon re-emission shape)."""
+    from datetime import UTC, datetime, timedelta
+
+    settled_at = datetime(2026, 6, 28, 23, 0, tzinfo=UTC)
+    for i in range(n):
+        db.ledger[f"{cid}-p{i}"] = {
+            "prediction_id": f"{cid}-p{i}",
+            "model_id": model_id,
+            "model_version": model_version,
+            "domain": domain,
+            "contract_id": cid,
+            "predicted_prob": 0.7,
+            "outcome": True,
+            "side_known": True,
+            "market_price_cents": 60,
+            "edge_cents": 10,
+            "gross_pnl_cents": 400,
+            "cost_cents": 0,
+            "realized_pnl_cents": 400,
+            "predicted_at": settled_at - timedelta(minutes=n - i),  # distinct, ascending
+            "settled_at": settled_at,
+            "horizon_bucket": "1-4h",
+            "is_backtest": False,
+        }
+
+
+def test_rescore_binary_series_heals_reemission_inflated_point(tmp_path):
+    # The bug: one mlb contract re-emitted 12×, scored to n=12 BEFORE the #1133 dedup,
+    # then frozen (no new settlement re-triggers the now-deduping compute). The
+    # backfill re-scores from the deduped ledger → n=1 (matches distinct_contracts).
+    db = _RescoreFakeDb()
+    _reemitted_settled_rows(
+        db, cid="KXMLBGAME-26JUN28-LAA", model_id="mlb_v1", model_version=1, domain="mlb", n=12
+    )
+    cfg = ScoreboardConfig(bootstrap_n=50, data_root=tmp_path)
+    sub = ScoreboardSubscriber(db=db, config=cfg)
+
+    result = sub.rescore_binary_series()
+
+    assert result == {"keys": 1, "rescored": 1}
+    assert db.series, "a series point was upserted"
+    assert db.series[-1]["n_observations"] == 1  # deduped — NOT the 12 re-emissions
+
+
+def test_rescore_binary_series_empty_db_is_noop(tmp_path):
+    db = _RescoreFakeDb()
+    sub = ScoreboardSubscriber(db=db, config=ScoreboardConfig(data_root=tmp_path))
+    assert sub.rescore_binary_series() == {"keys": 0, "rescored": 0}
+    assert db.series == []
+
+
+def test_rescore_binary_series_skips_scalar_and_crps_domains(tmp_path):
+    # The binary backfill must NOT touch crypto (scalar) / weather (crps) keys — those
+    # are scored by their own compute and self-heal on their own settlements.
+    db = _RescoreFakeDb()
+    _reemitted_settled_rows(
+        db, cid="KXMLBGAME-26JUN28-LAA", model_id="mlb_v1", model_version=1, domain="mlb", n=3
+    )
+    _reemitted_settled_rows(
+        db,
+        cid="KXBTC-26JUN2901-B1600",
+        model_id="crypto_v16b",
+        model_version=0,
+        domain="crypto",
+        n=3,
+    )
+    sub = ScoreboardSubscriber(db=db, config=ScoreboardConfig(bootstrap_n=50, data_root=tmp_path))
+
+    result = sub.rescore_binary_series()  # cfg.domains = ("nfl", "mlb") only
+
+    assert result["keys"] == 1  # only the mlb (binary) key, crypto excluded

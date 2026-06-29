@@ -898,6 +898,15 @@ _LEDGER_SELECT = (
     ") d ORDER BY settled_at ASC"
 )
 
+# Distinct binary (model, version, domain) keys with ANY settled row — drives the
+# on-demand backfill (``rescore_binary_series``) so a frozen pre-dedup series is
+# re-scored even though no new settlement re-triggers ``_on_settlement``.
+_DISTINCT_BINARY_KEYS_SELECT = (
+    "SELECT DISTINCT model_id, model_version, domain FROM alpha_event_ledger "
+    "WHERE domain = ANY(%s) AND settled_at IS NOT NULL "
+    "AND COALESCE(is_backtest, FALSE) = FALSE"
+)
+
 # Idempotent-on-the-settlement-set longitudinal series (ADR-021 Phase-2 entry
 # criterion, migration 041): the natural key carries ``window_anchor`` (= MAX
 # settled_at of the scored window) IN PLACE OF ``computed_at``. A genuinely-new
@@ -1334,10 +1343,22 @@ class ScoreboardSubscriber:
             self._on_settlement_scalar(event, db, domain, str(model_id), int(model_version))
             return
 
+        # Binary (NFL/MLB) recompute — shared with the on-demand rescore so the two
+        # paths can never diverge (the #1133 dedup must apply identically to both).
+        self._recompute_binary(db, domain, str(model_id), int(model_version))
+
+    def _recompute_binary(
+        self, db: _DbLike, domain: str, model_id: str, model_version: int
+    ) -> bool:
+        """Recompute + upsert the BINARY (Brier/IC) series point for ONE key from the
+        CURRENT (deduped) ledger window. Shared by ``_on_settlement`` (per settlement)
+        and ``rescore_binary_series`` (on-demand backfill). Idempotent: ``window_anchor``
+        (= MAX settled_at) is deterministic + dedup-invariant, so the ON CONFLICT upsert
+        rewrites the same row in place. Returns True iff a point was persisted."""
         cutoff = datetime.now(UTC) - timedelta(days=self._config.window_days)
         rows = db.fetch_all_dicts(
             _LEDGER_SELECT,
-            (str(model_id), int(model_version), domain, cutoff),
+            (model_id, model_version, domain, cutoff),
         )
         # Collapse paper-daemon re-emissions to ONE settled row per contract (the
         # earliest/decision-time ``predicted_at``) BEFORE counting/scoring. Without
@@ -1362,12 +1383,12 @@ class ScoreboardSubscriber:
                 model_version,
                 self._config.min_observations,
             )
-            return
+            return False
 
         result = compute_scoreboard(
             rows,
-            model_id=str(model_id),
-            model_version=int(model_version),
+            model_id=model_id,
+            model_version=model_version,
             domain=domain,
             config=self._config,
             metric_kind="brier",  # NFL is binary
@@ -1405,6 +1426,52 @@ class ScoreboardSubscriber:
             _fmt(result.executed.realized_return_net),
             result.health.get("realized_return_is_gross"),
         )
+        return True
+
+    def rescore_binary_series(self, db: _DbLike | None = None) -> dict[str, int]:
+        """One-shot BACKFILL: recompute every binary ``(model, version, domain)`` series
+        from the CURRENT (deduped) ledger, decoupled from new settlements.
+
+        Heals a stale pre-#1133 point that froze at the wrong ``n``: a low-velocity
+        series (e.g. a single settled mlb contract that the paper daemon re-emitted
+        12×, scored before the #1133/#55 contract-id dedup existed) gets NO further
+        settlement to re-trigger the now-deduping compute, so the inflated point
+        survives — the #1133 commit's "corrects existing PG data" step was never wired
+        to a backfill. This is that backfill. Idempotent (``window_anchor`` upsert),
+        observe-only, fail-soft. nfl + mlb are both healed (crypto scalar self-heals via
+        its high settlement velocity; weather-CRPS is recomputed on its daily settle).
+        Returns ``{"keys": N, "rescored": M}``."""
+        db = db if db is not None else self._db
+        if db is None:
+            return {"keys": 0, "rescored": 0}
+        binary_domains = list(self._config.domains)
+        if not binary_domains:
+            return {"keys": 0, "rescored": 0}
+        try:
+            keys = db.fetch_all_dicts(_DISTINCT_BINARY_KEYS_SELECT, (binary_domains,))
+        except Exception:
+            logger.warning("rescore_binary_series: key lookup failed", exc_info=True)
+            return {"keys": 0, "rescored": 0}
+        n_keys = 0
+        n_rescored = 0
+        for k in keys:
+            mid, mver, dom = k.get("model_id"), k.get("model_version"), k.get("domain")
+            if not mid or mver is None or not dom:
+                continue
+            n_keys += 1
+            try:
+                if self._recompute_binary(db, str(dom), str(mid), int(mver)):
+                    n_rescored += 1
+            except Exception:
+                logger.warning(
+                    "rescore_binary_series: recompute failed for %s/%s/%s",
+                    mid,
+                    mver,
+                    dom,
+                    exc_info=True,
+                )
+        logger.info("rescore_binary_series: %d binary key(s), %d rescored", n_keys, n_rescored)
+        return {"keys": n_keys, "rescored": n_rescored}
 
     def _persist_series(self, db: _DbLike, result: ScoreboardResult) -> None:
         s = result.signal
