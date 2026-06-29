@@ -1,0 +1,730 @@
+"""Layer-1 live-settled promotion confirmation (ADR-021 Phase-2 PR-C).
+
+THE PAYOFF OF THE MEASUREMENT-FIRST REBUILD
+-------------------------------------------
+Phase-1 built the scoreboard (``alpha_event_ledger`` + ``model_performance_series``);
+PR-A folded equities into it; PR-B built the *paired* challenger-vs-incumbent read
+(:mod:`sibyl.monitoring.scoreboard_pairs`). This module is where that measurement
+finally **enters the promotion verdict**: a shadow→live recommendation stops being
+decided on backtests alone (Layer 0 — :func:`sibyl.autopilot.promotion_gate.decide`)
+and starts requiring **live-settled confirmation** (Layer 1, here). The two are an
+AND-gate: ``promote = Layer0 ∧ Layer1``.
+
+ADVISORY-FIRST (safety)
+-----------------------
+Layer 1 ships ``advisory`` by default: it COMPUTES + LOGS + ATTACHES its verdict to
+the promotion decision but does NOT change the promote/no-promote outcome. Only when
+an operator flips ``live_gate_mode = "mandatory"`` (after calibrating the thresholds
+on real shadow data) does Layer 1 become a hard AND that can flip ``promote → False``.
+It can never *cause* a promotion — at worst (advisory) it annotates, at best
+(mandatory) it blocks one Layer 0 would have allowed. The human ``/promote_from_shadow``
+sign-off is unchanged; this gate informs it, never replaces it.
+
+THE GRADUATED DECISION RULE (non-inferiority → superiority)
+-----------------------------------------------------------
+Reading a :class:`~sibyl.monitoring.scoreboard_pairs.PairedComparison` (sign-normalized
+so ``mean_delta > 0`` ⇒ challenger better):
+
+* **INSUFFICIENT** — ``n_matched < min_n`` OR ``low_sample`` OR no pre-registration.
+  Never a pass; the gate refuses to act on too-thin live evidence (→ HOLD upstream).
+* **FAIL (universe mismatch)** — too many would-be pairs were dropped for
+  non-comparable universes (``n_dropped/(n_matched+n_dropped) > max_mismatch_frac``):
+  the comparison itself can't be trusted.
+* **NON-INFERIORITY** (early, ``min_n <= n < superiority_n``) — pass if the delta CI
+  excludes meaningful DEGRADATION (``delta_ci_low > -epsilon_degradation``). "Not
+  worse on live data" graduates a fresh shadow.
+* **SUPERIORITY** (mature, ``n >= superiority_n``) — pass only if the delta clears the
+  incumbent by a margin (``delta_ci_low > +margin``). The bar rises with evidence.
+
+PRE-REGISTRATION (anti hypothesis-shopping)
+-------------------------------------------
+When a challenger earns the ``shadow_production`` label its trial is PRE-REGISTERED
+(:func:`pre_register_trial`): ``(model_id, version, domain, metric_kind, min_n,
+superiority_n + the rule thresholds, the FROZEN incumbent model_id+version,
+registered_at)``. ``live_confirmation`` reads the pre-registered incumbent + metric +
+thresholds — so the comparison window/metric/bar can't be cherry-picked after seeing
+data, and the incumbent is FROZEN at registration (not re-resolved to whatever
+``get_production`` happens to be later). The natural-key ``ON CONFLICT DO NOTHING``
+means the FIRST registration wins: re-running cannot move the goalposts. A challenger
+with no pre-registration is INSUFFICIENT (an unregistered trial cannot be confirmed).
+
+ALPHA SPENDING (repeated looks)
+-------------------------------
+The gate is re-evaluated as live data accumulates — repeated looks at the same
+hypothesis inflate false-positives. The simple, documented guard here is the
+SUPERIORITY threshold rising with ``n`` (a fixed bar at every look is the gameable
+case) plus evaluating only at the domain's settlement EPOCH (the canary cadence),
+not continuously. A full O'Brien-Fleming / alpha-spending boundary is a deliberate
+follow-up (TODO below) — kept simple + documented here, not over-built.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from sibyl.monitoring.scoreboard_pairs import (
+    PairedComparison,
+    PairedComparisonConfig,
+    paired_comparison,
+)
+
+logger = logging.getLogger(__name__)
+
+# ── Verdict vocabulary ──────────────────────────────────────────────────────
+# Stable string constants (serialized into the audit trail / portal). ``passed``
+# is True only for the two PASS_* verdicts; everything else holds/blocks.
+INSUFFICIENT = "insufficient"
+NO_PRE_REGISTRATION = "insufficient_no_pre_registration"
+DEFERRED_DOMAIN = "insufficient_deferred_domain"
+FAIL_UNIVERSE_MISMATCH = "fail_universe_mismatch"
+PASS_NON_INFERIORITY = "pass_non_inferiority"
+FAIL_DEGRADATION = "fail_degradation"
+PASS_SUPERIORITY = "pass_superiority"
+FAIL_SUPERIORITY = "fail_superiority"
+
+_PASSING_VERDICTS = frozenset({PASS_NON_INFERIORITY, PASS_SUPERIORITY})
+
+# Domains whose paired_comparison() read-path is implemented (PR-B = equities only).
+# Other domains defer to a per-prediction ledger matcher (NotImplementedError), so
+# the live gate reports INSUFFICIENT (deferred) for them rather than crashing.
+LIVE_GATE_DOMAINS: frozenset[str] = frozenset({"equities"})
+
+# The metric the paired comparison + pre-registration key on, per domain.
+_METRIC_KIND: dict[str, str] = {"equities": "rank_ic"}
+
+
+def metric_kind_for_domain(domain: str) -> str:
+    """The scoreboard metric_kind the live gate compares for ``domain``."""
+    return _METRIC_KIND.get((domain or "").lower(), "rank_ic")
+
+
+@dataclass(frozen=True)
+class LiveGateConfig:
+    """Named thresholds for the Layer-1 graduated decision rule (documented defaults).
+
+    All knobs are per-domain config (panel order: thresholds are documented, not
+    buried). The decision thresholds (``min_n`` … ``max_mismatch_frac``) are FROZEN
+    into the pre-registration at shadow-promotion time, so a later config edit can't
+    retroactively change a trial's bar; the measurement knobs (``bootstrap_n`` …
+    ``max_ci_halfwidth``) drive the delta-CI computation and are read live.
+
+    Defaults (equities, weekly rebalances):
+
+    * ``min_n = 12`` — ~a quarter of weekly rebalances before any live verdict is
+      decisive (below it → INSUFFICIENT, never a pass).
+    * ``superiority_n = 26`` — ~half a year of rebalances; at/above it the bar rises
+      from "not worse" to "beats by a margin".
+    * ``epsilon_degradation = 0.01`` — non-inferiority tolerance, in rank-IC units:
+      the challenger may not have a delta CI dipping below −0.01 IC.
+    * ``margin = 0.005`` — superiority bar, in rank-IC units: the delta CI low must
+      clear +0.005 IC to graduate a mature challenger.
+    * ``max_mismatch_frac = 0.5`` — if >50% of would-be pairs are dropped for
+      universe mismatch the comparison is untrustworthy → FAIL.
+    * ``max_ci_halfwidth = None`` — optional delta-CI width ceiling (flags
+      ``low_sample`` even above the count floor); ``None`` = count floor only.
+    """
+
+    min_n: int = 12
+    superiority_n: int = 26
+    epsilon_degradation: float = 0.01
+    margin: float = 0.005
+    max_mismatch_frac: float = 0.5
+    # Measurement knobs (the paired-comparison delta-CI bootstrap).
+    bootstrap_n: int = PairedComparisonConfig.bootstrap_n
+    bootstrap_seed: int = PairedComparisonConfig.bootstrap_seed
+    confidence: float = PairedComparisonConfig.confidence
+    max_ci_halfwidth: float | None = None
+
+    def paired_config(self) -> PairedComparisonConfig:
+        """Build the :class:`PairedComparisonConfig` for the delta-CI bootstrap."""
+        return PairedComparisonConfig(
+            bootstrap_n=self.bootstrap_n,
+            bootstrap_seed=self.bootstrap_seed,
+            confidence=self.confidence,
+            max_ci_halfwidth=self.max_ci_halfwidth,
+        )
+
+
+@dataclass(frozen=True)
+class LiveConfirmation:
+    """Layer-1 verdict on one challenger-vs-frozen-incumbent live comparison.
+
+    ``passed`` is True only on a PASS_* verdict; the AND-gate (advisory/mandatory)
+    reads it via :func:`live_gate_outcome`. ``pre_registered`` is False when the
+    challenger had no pre-registration (→ INSUFFICIENT). All fields serialize into
+    the audit trail via :meth:`to_dict`.
+    """
+
+    domain: str
+    challenger_id: str
+    challenger_version: int
+    incumbent_id: str | None
+    incumbent_version: int | None
+    metric_kind: str
+    verdict: str
+    stage: str  # "non_inferiority" | "superiority" | "insufficient" | "mismatch" | …
+    passed: bool
+    pre_registered: bool
+    n_matched: int
+    n_dropped_universe_mismatch: int
+    mismatch_frac: float
+    mean_delta: float | None
+    delta_ci_low: float | None
+    delta_ci_high: float | None
+    low_sample: bool
+    min_n: int
+    superiority_n: int
+    reason: str
+    paired: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "domain": self.domain,
+            "challenger_id": self.challenger_id,
+            "challenger_version": self.challenger_version,
+            "incumbent_id": self.incumbent_id,
+            "incumbent_version": self.incumbent_version,
+            "metric_kind": self.metric_kind,
+            "verdict": self.verdict,
+            "stage": self.stage,
+            "passed": self.passed,
+            "pre_registered": self.pre_registered,
+            "n_matched": self.n_matched,
+            "n_dropped_universe_mismatch": self.n_dropped_universe_mismatch,
+            "mismatch_frac": self.mismatch_frac,
+            "mean_delta": self.mean_delta,
+            "delta_ci_low": self.delta_ci_low,
+            "delta_ci_high": self.delta_ci_high,
+            "low_sample": self.low_sample,
+            "min_n": self.min_n,
+            "superiority_n": self.superiority_n,
+            "reason": self.reason,
+            "paired": dict(self.paired),
+        }
+
+
+@dataclass(frozen=True)
+class PreRegistration:
+    """A pre-registered promotion trial (the anti hypothesis-shopping record).
+
+    Frozen at shadow-promotion time. ``incumbent_id`` / ``incumbent_version`` are the
+    FROZEN baseline the live gate must compare against (never a re-resolved current
+    production). The rule thresholds are frozen too so the bar can't be edited mid-trial.
+    """
+
+    model_id: str
+    model_version: int
+    domain: str
+    metric_kind: str
+    min_n: int
+    superiority_n: int
+    epsilon_degradation: float
+    margin: float
+    max_mismatch_frac: float
+    incumbent_id: str
+    incumbent_version: int
+    registered_at: str | None = None
+
+    def gate_config(self, base: LiveGateConfig | None = None) -> LiveGateConfig:
+        """Build a :class:`LiveGateConfig` from the FROZEN thresholds.
+
+        Decision thresholds come from the (frozen) pre-registration; the measurement
+        knobs (bootstrap / CI width) come from ``base`` (current config) because they
+        describe how the CI is *computed*, not the trial's bar.
+        """
+        b = base or LiveGateConfig()
+        return LiveGateConfig(
+            min_n=self.min_n,
+            superiority_n=self.superiority_n,
+            epsilon_degradation=self.epsilon_degradation,
+            margin=self.margin,
+            max_mismatch_frac=self.max_mismatch_frac,
+            bootstrap_n=b.bootstrap_n,
+            bootstrap_seed=b.bootstrap_seed,
+            confidence=b.confidence,
+            max_ci_halfwidth=b.max_ci_halfwidth,
+        )
+
+
+class _DbLike(Protocol):
+    """The slice of ``SibylDatabase`` the live gate needs (lets tests inject a fake)."""
+
+    def fetch_one_dict(
+        self, query: str, params: tuple[Any, ...] | None = ...
+    ) -> dict[str, Any] | None: ...
+
+    def fetch_all_dicts(
+        self, query: str, params: tuple[Any, ...] | None = ...
+    ) -> list[dict[str, Any]]: ...
+
+    def execute_returning(
+        self, query: str, params: tuple[Any, ...] | dict[str, Any] | None = ...
+    ) -> tuple[Any, ...] | None: ...
+
+
+# ── Pre-registration store (migration 044: promotion_trial_registry) ────────
+
+_PREREG_INSERT = """
+    INSERT INTO promotion_trial_registry (
+        model_id, model_version, domain, metric_kind, min_n, superiority_n,
+        epsilon_degradation, margin, max_mismatch_frac, incumbent_id, incumbent_version
+    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+    ON CONFLICT (model_id, model_version, domain, metric_kind) DO NOTHING
+    RETURNING trial_id
+"""
+
+_PREREG_SELECT = """
+    SELECT model_id, model_version, domain, metric_kind, min_n, superiority_n,
+           epsilon_degradation, margin, max_mismatch_frac, incumbent_id,
+           incumbent_version, registered_at
+    FROM promotion_trial_registry
+    WHERE domain = %s AND model_id = %s AND model_version = %s
+    ORDER BY registered_at ASC
+    LIMIT 1
+"""
+
+
+def pre_register_trial(
+    db: _DbLike,
+    *,
+    model_id: str,
+    model_version: int,
+    domain: str,
+    incumbent_id: str,
+    incumbent_version: int,
+    config: LiveGateConfig,
+    metric_kind: str | None = None,
+) -> bool:
+    """Pre-register a promotion trial (idempotent; first registration wins).
+
+    Returns True when a NEW pre-registration row was created, False when one already
+    existed (``ON CONFLICT DO NOTHING`` — the frozen incumbent/metric/thresholds are
+    kept, so re-running the autopilot cannot move the goalposts). The incumbent passed
+    here is FROZEN into the record and is what the live gate later compares against.
+    """
+    mk = metric_kind or metric_kind_for_domain(domain)
+    row = db.execute_returning(
+        _PREREG_INSERT,
+        (
+            model_id,
+            int(model_version),
+            domain,
+            mk,
+            int(config.min_n),
+            int(config.superiority_n),
+            float(config.epsilon_degradation),
+            float(config.margin),
+            float(config.max_mismatch_frac),
+            incumbent_id,
+            int(incumbent_version),
+        ),
+    )
+    created = row is not None
+    logger.info(
+        "live-gate pre-registration %s: challenger=%s v%s domain=%s metric=%s "
+        "incumbent=%s v%s min_n=%d superiority_n=%d",
+        "CREATED" if created else "already exists (frozen trial kept)",
+        model_id,
+        model_version,
+        domain,
+        mk,
+        incumbent_id,
+        incumbent_version,
+        config.min_n,
+        config.superiority_n,
+    )
+    return created
+
+
+def read_pre_registration(
+    db: _DbLike,
+    *,
+    domain: str,
+    model_id: str,
+    model_version: int,
+) -> PreRegistration | None:
+    """Read the (earliest = frozen) pre-registration for a challenger, or None."""
+    row = db.fetch_one_dict(_PREREG_SELECT, (domain, model_id, int(model_version)))
+    if not row:
+        return None
+    return PreRegistration(
+        model_id=row["model_id"],
+        model_version=int(row["model_version"]),
+        domain=row["domain"],
+        metric_kind=row["metric_kind"],
+        min_n=int(row["min_n"]),
+        superiority_n=int(row["superiority_n"]),
+        epsilon_degradation=float(row["epsilon_degradation"]),
+        margin=float(row["margin"]),
+        max_mismatch_frac=float(row["max_mismatch_frac"]),
+        incumbent_id=row["incumbent_id"],
+        incumbent_version=int(row["incumbent_version"]),
+        registered_at=str(row["registered_at"]) if row.get("registered_at") else None,
+    )
+
+
+# ── The decision rule (pure: PairedComparison → LiveConfirmation) ───────────
+
+
+def _insufficient(
+    *,
+    domain: str,
+    challenger_id: str,
+    challenger_version: int,
+    incumbent_id: str | None,
+    incumbent_version: int | None,
+    metric_kind: str,
+    config: LiveGateConfig,
+    verdict: str,
+    reason: str,
+    pre_registered: bool,
+    paired: dict[str, Any] | None = None,
+    n_matched: int = 0,
+    n_dropped: int = 0,
+    mean_delta: float | None = None,
+    delta_ci_low: float | None = None,
+    delta_ci_high: float | None = None,
+    low_sample: bool = True,
+) -> LiveConfirmation:
+    total = n_matched + n_dropped
+    return LiveConfirmation(
+        domain=domain,
+        challenger_id=challenger_id,
+        challenger_version=challenger_version,
+        incumbent_id=incumbent_id,
+        incumbent_version=incumbent_version,
+        metric_kind=metric_kind,
+        verdict=verdict,
+        stage="insufficient",
+        passed=False,
+        pre_registered=pre_registered,
+        n_matched=n_matched,
+        n_dropped_universe_mismatch=n_dropped,
+        mismatch_frac=(n_dropped / total) if total > 0 else 0.0,
+        mean_delta=mean_delta,
+        delta_ci_low=delta_ci_low,
+        delta_ci_high=delta_ci_high,
+        low_sample=low_sample,
+        min_n=config.min_n,
+        superiority_n=config.superiority_n,
+        reason=reason,
+        paired=paired or {},
+    )
+
+
+def decide_live_confirmation(
+    pc: PairedComparison,
+    config: LiveGateConfig,
+    *,
+    pre_registered: bool = True,
+) -> LiveConfirmation:
+    """Apply the graduated non-inferiority→superiority rule to a paired comparison.
+
+    Pure (no DB). The single source of truth for the Layer-1 verdict — exercised
+    directly by the unit tests and by :func:`live_confirmation` on real reads.
+    """
+    n = pc.n_matched
+    n_dropped = pc.n_dropped_universe_mismatch
+    total = n + n_dropped
+    mismatch_frac = (n_dropped / total) if total > 0 else 0.0
+    common = {
+        "domain": pc.domain,
+        "challenger_id": pc.challenger_id,
+        "challenger_version": pc.challenger_version,
+        "incumbent_id": pc.incumbent_id,
+        "incumbent_version": pc.incumbent_version,
+        "metric_kind": pc.metric_kind,
+        "config": config,
+    }
+
+    # 1. INSUFFICIENT — too little live evidence (count floor, small-sample flag, or
+    #    a degenerate/absent delta CI). Never a pass.
+    if not pc.sufficient or pc.low_sample or n < config.min_n:
+        return _insufficient(
+            **common,  # type: ignore[arg-type]
+            verdict=INSUFFICIENT,
+            reason=(
+                f"INSUFFICIENT live evidence: n_matched={n} (min_n={config.min_n}), "
+                f"low_sample={pc.low_sample}, sufficient={pc.sufficient}"
+            ),
+            pre_registered=pre_registered,
+            paired=pc.to_dict(),
+            n_matched=n,
+            n_dropped=n_dropped,
+            mean_delta=pc.mean_delta,
+            delta_ci_low=pc.delta_ci_low,
+            delta_ci_high=pc.delta_ci_high,
+            low_sample=pc.low_sample,
+        )
+
+    # 2. FAIL — too many non-comparable rebalances: the comparison can't be trusted.
+    if mismatch_frac > config.max_mismatch_frac:
+        return LiveConfirmation(
+            domain=pc.domain,
+            challenger_id=pc.challenger_id,
+            challenger_version=pc.challenger_version,
+            incumbent_id=pc.incumbent_id,
+            incumbent_version=pc.incumbent_version,
+            metric_kind=pc.metric_kind,
+            verdict=FAIL_UNIVERSE_MISMATCH,
+            stage="mismatch",
+            passed=False,
+            pre_registered=pre_registered,
+            n_matched=n,
+            n_dropped_universe_mismatch=n_dropped,
+            mismatch_frac=mismatch_frac,
+            mean_delta=pc.mean_delta,
+            delta_ci_low=pc.delta_ci_low,
+            delta_ci_high=pc.delta_ci_high,
+            low_sample=pc.low_sample,
+            min_n=config.min_n,
+            superiority_n=config.superiority_n,
+            reason=(
+                f"FAIL: {n_dropped}/{total} ({mismatch_frac:.0%}) rebalances "
+                f"non-comparable (universe mismatch) > max {config.max_mismatch_frac:.0%}"
+            ),
+            paired=pc.to_dict(),
+        )
+
+    ci_low = pc.delta_ci_low
+    if ci_low is None or pc.mean_delta is None:
+        # Cleared the count floor but the CI is undefined (degenerate resample) —
+        # treat as INSUFFICIENT, never a pass.
+        return _insufficient(
+            **common,  # type: ignore[arg-type]
+            verdict=INSUFFICIENT,
+            reason=f"INSUFFICIENT: delta CI undefined at n_matched={n}",
+            pre_registered=pre_registered,
+            paired=pc.to_dict(),
+            n_matched=n,
+            n_dropped=n_dropped,
+            mean_delta=pc.mean_delta,
+            delta_ci_low=pc.delta_ci_low,
+            delta_ci_high=pc.delta_ci_high,
+            low_sample=pc.low_sample,
+        )
+
+    # 3. Graduated bar: superiority once mature, non-inferiority while early.
+    if n >= config.superiority_n:
+        passed = ci_low > config.margin
+        verdict = PASS_SUPERIORITY if passed else FAIL_SUPERIORITY
+        stage = "superiority"
+        if passed:
+            reason = (
+                f"PASS (superiority): delta_ci_low={ci_low:+.4f} > margin "
+                f"{config.margin:+.4f} over n={n} live rebalances"
+            )
+        else:
+            reason = (
+                f"FAIL (superiority): delta_ci_low={ci_low:+.4f} <= margin "
+                f"{config.margin:+.4f} (n={n} >= superiority_n={config.superiority_n})"
+            )
+    else:
+        passed = ci_low > -config.epsilon_degradation
+        verdict = PASS_NON_INFERIORITY if passed else FAIL_DEGRADATION
+        stage = "non_inferiority"
+        if passed:
+            reason = (
+                f"PASS (non-inferiority): delta_ci_low={ci_low:+.4f} > "
+                f"-epsilon {-config.epsilon_degradation:+.4f} over n={n} live "
+                f"rebalances (superiority bar applies at n>={config.superiority_n})"
+            )
+        else:
+            reason = (
+                f"FAIL (non-inferiority): delta_ci_low={ci_low:+.4f} <= "
+                f"-epsilon {-config.epsilon_degradation:+.4f}; challenger meaningfully degrades"
+            )
+
+    return LiveConfirmation(
+        domain=pc.domain,
+        challenger_id=pc.challenger_id,
+        challenger_version=pc.challenger_version,
+        incumbent_id=pc.incumbent_id,
+        incumbent_version=pc.incumbent_version,
+        metric_kind=pc.metric_kind,
+        verdict=verdict,
+        stage=stage,
+        passed=passed,
+        pre_registered=pre_registered,
+        n_matched=n,
+        n_dropped_universe_mismatch=n_dropped,
+        mismatch_frac=mismatch_frac,
+        mean_delta=pc.mean_delta,
+        delta_ci_low=ci_low,
+        delta_ci_high=pc.delta_ci_high,
+        low_sample=pc.low_sample,
+        min_n=config.min_n,
+        superiority_n=config.superiority_n,
+        reason=reason,
+        paired=pc.to_dict(),
+    )
+
+
+# ── The DB entry point: pre-reg → paired_comparison → graduated rule ────────
+
+
+def live_confirmation(
+    db: _DbLike,
+    *,
+    domain: str,
+    challenger_id: str,
+    challenger_version: int,
+    config: LiveGateConfig | None = None,
+) -> LiveConfirmation:
+    """Layer-1 live-settled confirmation for a shadow→live recommendation.
+
+    Reads the challenger's FROZEN pre-registration (incumbent + metric + thresholds),
+    runs the paired challenger-vs-incumbent comparison over identical live-settled
+    units, and applies the graduated decision rule. Never resolves the incumbent from
+    the current registry — the frozen pre-registered incumbent is the baseline.
+
+    Returns INSUFFICIENT (never a pass) when: there is no pre-registration, the domain's
+    paired read is deferred (non-equities this PR), or the live sample is too thin.
+    """
+    base = config or LiveGateConfig()
+    d = (domain or "").lower()
+    metric_kind = metric_kind_for_domain(d)
+
+    prereg = read_pre_registration(
+        db, domain=d, model_id=challenger_id, model_version=challenger_version
+    )
+    if prereg is None:
+        logger.info(
+            "live-gate INSUFFICIENT: challenger=%s v%s domain=%s has no pre-registration "
+            "(an unregistered trial cannot be confirmed)",
+            challenger_id,
+            challenger_version,
+            d,
+        )
+        return _insufficient(
+            domain=d,
+            challenger_id=challenger_id,
+            challenger_version=challenger_version,
+            incumbent_id=None,
+            incumbent_version=None,
+            metric_kind=metric_kind,
+            config=base,
+            verdict=NO_PRE_REGISTRATION,
+            reason=(
+                f"INSUFFICIENT: no pre-registration for challenger {challenger_id} "
+                f"v{challenger_version} ({d}); cannot confirm an unregistered trial"
+            ),
+            pre_registered=False,
+        )
+
+    gate_cfg = prereg.gate_config(base)
+
+    if d not in LIVE_GATE_DOMAINS:
+        # Paired read deferred for this domain (per-prediction ledger matcher TODO).
+        return _insufficient(
+            domain=d,
+            challenger_id=challenger_id,
+            challenger_version=challenger_version,
+            incumbent_id=prereg.incumbent_id,
+            incumbent_version=prereg.incumbent_version,
+            metric_kind=prereg.metric_kind,
+            config=gate_cfg,
+            verdict=DEFERRED_DOMAIN,
+            reason=(
+                f"INSUFFICIENT: paired live comparison for domain {d!r} is deferred "
+                "(only equities is implemented in ADR-021 PR-B)"
+            ),
+            pre_registered=True,
+        )
+
+    try:
+        pc = paired_comparison(
+            db,
+            domain=d,
+            challenger_id=challenger_id,
+            challenger_version=challenger_version,
+            incumbent_id=prereg.incumbent_id,
+            incumbent_version=prereg.incumbent_version,
+            min_n=gate_cfg.min_n,
+            config=gate_cfg.paired_config(),
+        )
+    except NotImplementedError:
+        return _insufficient(
+            domain=d,
+            challenger_id=challenger_id,
+            challenger_version=challenger_version,
+            incumbent_id=prereg.incumbent_id,
+            incumbent_version=prereg.incumbent_version,
+            metric_kind=prereg.metric_kind,
+            config=gate_cfg,
+            verdict=DEFERRED_DOMAIN,
+            reason=f"INSUFFICIENT: paired live comparison for domain {d!r} is deferred",
+            pre_registered=True,
+        )
+
+    lc = decide_live_confirmation(pc, gate_cfg, pre_registered=True)
+    logger.info(
+        "live-gate verdict: challenger=%s v%s vs frozen incumbent=%s v%s domain=%s "
+        "verdict=%s passed=%s n_matched=%d reason=%s",
+        challenger_id,
+        challenger_version,
+        prereg.incumbent_id,
+        prereg.incumbent_version,
+        d,
+        lc.verdict,
+        lc.passed,
+        lc.n_matched,
+        lc.reason,
+    )
+    return lc
+
+
+# ── The AND-gate combinator (one source of truth for advisory vs mandatory) ─
+
+
+def live_gate_outcome(
+    base_promote: bool,
+    lc: LiveConfirmation | None,
+    mode: str,
+) -> tuple[bool, str]:
+    """Combine a Layer-0 promote decision with the Layer-1 verdict.
+
+    Returns ``(promote, annotation)``:
+
+    * ``advisory`` (default) — NEVER changes ``base_promote``; the annotation records
+      the (non-binding) verdict so it can be logged + surfaced while thresholds
+      calibrate on real shadow data.
+    * ``mandatory`` — a hard AND: a Layer-0 promotion is BLOCKED unless Layer 1 passed.
+      It can only ever turn a True into a False (it can never cause a promotion).
+
+    ``lc is None`` (no live gate available — e.g. JSON registry, deferred domain
+    before pre-reg) leaves ``base_promote`` untouched with no annotation.
+    """
+    if lc is None:
+        return base_promote, ""
+    if mode == "mandatory":
+        if base_promote and not lc.passed:
+            return False, f"LIVE-GATE BLOCK (mandatory): {lc.reason}"
+        if base_promote:
+            return True, f"live-gate PASS (mandatory): {lc.reason}"
+        return base_promote, f"live-gate moot (Layer 0 rejected): {lc.reason}"
+    return base_promote, f"live-gate (advisory, non-binding): {lc.reason}"
+
+
+__all__ = [
+    "DEFERRED_DOMAIN",
+    "FAIL_DEGRADATION",
+    "FAIL_SUPERIORITY",
+    "FAIL_UNIVERSE_MISMATCH",
+    "INSUFFICIENT",
+    "LIVE_GATE_DOMAINS",
+    "NO_PRE_REGISTRATION",
+    "PASS_NON_INFERIORITY",
+    "PASS_SUPERIORITY",
+    "LiveConfirmation",
+    "LiveGateConfig",
+    "PreRegistration",
+    "decide_live_confirmation",
+    "live_confirmation",
+    "live_gate_outcome",
+    "metric_kind_for_domain",
+    "pre_register_trial",
+    "read_pre_registration",
+]

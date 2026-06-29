@@ -171,6 +171,9 @@ _CRYPTO_DSR_N_TRIALS = 1
 _DSR_FAILCLOSED_DOMAINS: frozenset[str] = frozenset({"equities", "crypto"})
 
 
+_VALID_LIVE_GATE_MODES: tuple[str, ...] = ("advisory", "mandatory")
+
+
 @dataclass
 class _DomainConfig:
     min_improvement_pct: float = 0.05
@@ -184,6 +187,20 @@ class _DomainConfig:
     # models 3-4x/day with zero consumers — flywheel audit #5). Off by default
     # so every other domain keeps training-its-own-candidate behaviour.
     evaluate_newest: bool = False
+    # ── ADR-021 PR-C: Layer-1 live-settled confirmation gate ─────────────────
+    # ``advisory`` (default): the live gate computes + logs + attaches its verdict
+    # but NEVER changes the promote outcome (min_shadow_weeks + canary metric still
+    # govern). ``mandatory``: the live gate is a hard AND on top of the canary flow
+    # (and the statistical soak becomes the primary soak; min_shadow_weeks stays a
+    # FLOOR). Flip to mandatory only after calibrating thresholds on real shadow data.
+    live_gate_mode: str = "advisory"
+    # Graduated-rule thresholds (frozen into the pre-registration at shadow promotion).
+    # See sibyl.autopilot.live_confirmation.LiveGateConfig for the documented defaults.
+    live_min_n: int = 12
+    live_superiority_n: int = 26
+    live_epsilon_degradation: float = 0.01
+    live_margin: float = 0.005
+    live_max_mismatch_frac: float = 0.5
 
     def __post_init__(self) -> None:
         if self.canary_metric not in _VALID_CANARY_METRICS:
@@ -197,6 +214,12 @@ class _DomainConfig:
             raise ValueError(msg)
         if self.min_shadow_weeks <= 0:
             msg = f"min_shadow_weeks must be > 0, got {self.min_shadow_weeks}"
+            raise ValueError(msg)
+        if self.live_gate_mode not in _VALID_LIVE_GATE_MODES:
+            msg = (
+                f"live_gate_mode={self.live_gate_mode!r} invalid; "
+                f"must be one of {_VALID_LIVE_GATE_MODES}"
+            )
             raise ValueError(msg)
 
 
@@ -216,6 +239,13 @@ class AutopilotConfig:
     backtest_window_days: int = 180
     dry_run: bool = False
     audit_path: str = _DEFAULT_AUDIT_PATH
+    # ── ADR-021 PR-C: Layer-1 live-gate defaults (per-domain overridable) ────
+    live_gate_mode: str = "advisory"
+    live_min_n: int = 12
+    live_superiority_n: int = 26
+    live_epsilon_degradation: float = 0.01
+    live_margin: float = 0.005
+    live_max_mismatch_frac: float = 0.5
     domains: dict[str, _DomainConfig] = field(default_factory=dict)
 
     @classmethod
@@ -251,6 +281,16 @@ class AutopilotConfig:
         )
         cfg.dry_run = bool(defaults.get("dry_run", cfg.dry_run))
         cfg.audit_path = str(defaults.get("audit_path", cfg.audit_path))
+        cfg.live_gate_mode = str(defaults.get("live_gate_mode", cfg.live_gate_mode))
+        cfg.live_min_n = int(defaults.get("live_min_n", cfg.live_min_n))
+        cfg.live_superiority_n = int(defaults.get("live_superiority_n", cfg.live_superiority_n))
+        cfg.live_epsilon_degradation = float(
+            defaults.get("live_epsilon_degradation", cfg.live_epsilon_degradation)
+        )
+        cfg.live_margin = float(defaults.get("live_margin", cfg.live_margin))
+        cfg.live_max_mismatch_frac = float(
+            defaults.get("live_max_mismatch_frac", cfg.live_max_mismatch_frac)
+        )
 
         per_domain = raw.get("domains", {})
         for dname, overrides in per_domain.items():
@@ -270,6 +310,16 @@ class AutopilotConfig:
                     overrides.get("backtest_window_days", cfg.backtest_window_days)
                 ),
                 evaluate_newest=bool(overrides.get("evaluate_newest", False)),
+                live_gate_mode=str(overrides.get("live_gate_mode", cfg.live_gate_mode)),
+                live_min_n=int(overrides.get("live_min_n", cfg.live_min_n)),
+                live_superiority_n=int(overrides.get("live_superiority_n", cfg.live_superiority_n)),
+                live_epsilon_degradation=float(
+                    overrides.get("live_epsilon_degradation", cfg.live_epsilon_degradation)
+                ),
+                live_margin=float(overrides.get("live_margin", cfg.live_margin)),
+                live_max_mismatch_frac=float(
+                    overrides.get("live_max_mismatch_frac", cfg.live_max_mismatch_frac)
+                ),
             )
         return cfg
 
@@ -283,6 +333,12 @@ class AutopilotConfig:
             canary_metric=self.canary_metric,
             retrain_cadence_days=self.retrain_cadence_days,
             backtest_window_days=self.backtest_window_days,
+            live_gate_mode=self.live_gate_mode,
+            live_min_n=self.live_min_n,
+            live_superiority_n=self.live_superiority_n,
+            live_epsilon_degradation=self.live_epsilon_degradation,
+            live_margin=self.live_margin,
+            live_max_mismatch_frac=self.live_max_mismatch_frac,
         )
 
 
@@ -797,6 +853,132 @@ def _run_walk_forward(
 
 
 # ---------------------------------------------------------------------------
+# Live-settled confirmation gate (ADR-021 PR-C, Layer 1) — fail-soft helpers
+# ---------------------------------------------------------------------------
+
+
+def _resolve_registry_db(registry: ModelRegistry, db: Any) -> Any:
+    """Resolve a DB handle for the live gate WITHOUT ever connecting in tests.
+
+    Returns the explicit ``db`` when given; otherwise the registry's PG handle
+    ONLY when the registry is PG-backed (a JSON-backed registry returns None so a
+    test never triggers a real ``get_db()`` connection). Any error → None
+    (fail-soft: the live gate is skipped, never crashes the loop).
+    """
+    if db is not None:
+        return db
+    try:
+        if getattr(registry, "_backend", None) == "pg":
+            return registry._get_db()
+    except Exception:  # noqa: BLE001 — fail-soft: no live gate rather than a crash
+        logger.debug("live-gate: could not resolve registry DB; skipping", exc_info=True)
+    return None
+
+
+def _live_gate_config(domain_cfg: _DomainConfig) -> Any:
+    """Build a ``LiveGateConfig`` from the per-domain autopilot config."""
+    from sibyl.autopilot.live_confirmation import LiveGateConfig
+
+    return LiveGateConfig(
+        min_n=domain_cfg.live_min_n,
+        superiority_n=domain_cfg.live_superiority_n,
+        epsilon_degradation=domain_cfg.live_epsilon_degradation,
+        margin=domain_cfg.live_margin,
+        max_mismatch_frac=domain_cfg.live_max_mismatch_frac,
+    )
+
+
+def _pre_register_shadow_trial(
+    registry: ModelRegistry,
+    db: Any,
+    domain: str,
+    cand_entry: ModelEntry,
+    prod_entry: ModelEntry,
+    domain_cfg: _DomainConfig,
+) -> None:
+    """Pre-register a live-gate trial when a challenger earns shadow_production.
+
+    Freezes the incumbent (= current production) + metric + thresholds so the later
+    live confirmation cannot cherry-pick its baseline or window (anti hypothesis-
+    shopping). Fail-soft: only equities is live-gated this PR, and any DB error is
+    swallowed (a missing pre-registration just makes the gate INSUFFICIENT, never a
+    wrong promotion).
+    """
+    from sibyl.autopilot.live_confirmation import LIVE_GATE_DOMAINS, pre_register_trial
+
+    if domain not in LIVE_GATE_DOMAINS:
+        return
+    resolved = _resolve_registry_db(registry, db)
+    if resolved is None:
+        logger.debug(
+            "live-gate: no DB to pre-register %s shadow trial for %s; skipping",
+            domain,
+            cand_entry.model_id,
+        )
+        return
+    try:
+        pre_register_trial(
+            resolved,
+            model_id=cand_entry.model_id,
+            model_version=int(cand_entry.version),
+            domain=domain,
+            incumbent_id=prod_entry.model_id,
+            incumbent_version=int(prod_entry.version),
+            config=_live_gate_config(domain_cfg),
+        )
+    except Exception:  # noqa: BLE001 — pre-registration is never load-bearing
+        logger.warning(
+            "live-gate: failed to pre-register shadow trial for %s/%s; continuing",
+            domain,
+            cand_entry.model_id,
+            exc_info=True,
+        )
+
+
+def _compute_live_confirmation(
+    registry: ModelRegistry,
+    db: Any,
+    domain: str,
+    shadow_entry: ModelEntry,
+    domain_cfg: _DomainConfig,
+    live_confirmation_fn: Any | None,
+) -> Any:
+    """Compute the Layer-1 live confirmation for a shadow model, or None.
+
+    ``live_confirmation_fn`` is injectable for tests (defaults to the real
+    :func:`sibyl.autopilot.live_confirmation.live_confirmation`). Returns a
+    ``LiveConfirmation`` or None (no DB / non-live-gated domain / any error —
+    fail-soft so the canary loop never crashes on the live gate).
+    """
+    from sibyl.autopilot.live_confirmation import LIVE_GATE_DOMAINS
+
+    if domain not in LIVE_GATE_DOMAINS:
+        return None
+    if live_confirmation_fn is None:
+        resolved = _resolve_registry_db(registry, db)
+        if resolved is None:
+            return None
+        from sibyl.autopilot.live_confirmation import live_confirmation as _lcfn
+
+        live_confirmation_fn = lambda **kw: _lcfn(resolved, **kw)  # noqa: E731
+    try:
+        return live_confirmation_fn(
+            domain=domain,
+            challenger_id=shadow_entry.model_id,
+            challenger_version=int(shadow_entry.version),
+            config=_live_gate_config(domain_cfg),
+        )
+    except Exception:  # noqa: BLE001 — the live gate is advisory-first; never crash
+        logger.warning(
+            "live-gate: live confirmation failed for %s/%s; continuing",
+            domain,
+            shadow_entry.model_id,
+            exc_info=True,
+        )
+        return None
+
+
+# ---------------------------------------------------------------------------
 # Public API: run_once
 # ---------------------------------------------------------------------------
 
@@ -811,6 +993,7 @@ def run_once(
     audit_path: str | Path | None = None,
     timeout_seconds: int = 21_600,
     now: datetime | None = None,
+    db: Any = None,
 ) -> RetrainOutcome:
     """Train a candidate, evaluate, and (maybe) promote to shadow.
 
@@ -994,6 +1177,11 @@ def run_once(
         outcome.decision = "promoted_to_shadow"
         if not config.dry_run:
             registry.promote(cand_id, "shadow_production")
+            # ADR-021 PR-C: pre-register the live-gate trial the moment the
+            # challenger earns shadow_production — freezing the incumbent (=
+            # prod_entry) + metric + thresholds so the later live confirmation
+            # can't cherry-pick its baseline (anti hypothesis-shopping). Fail-soft.
+            _pre_register_shadow_trial(registry, db, domain, cand_entry, prod_entry, domain_cfg)
     else:
         outcome.decision = "rejected"
         if not config.dry_run:
@@ -1120,8 +1308,24 @@ def canary_check(
     audit_path: str | Path | None = None,
     now: datetime | None = None,
     metric_lookup: Any | None = None,
+    db: Any = None,
+    live_confirmation_fn: Any | None = None,
 ) -> dict[str, Any]:
-    """Decide whether a shadow_production model should graduate.
+    """Decide whether a shadow_production model should graduate (shadow → live).
+
+    This is the shadow→live recommendation point. ADR-021 PR-C adds the Layer-1
+    live-settled confirmation AND-gate on top of the existing canary flow:
+
+    * ``min_shadow_weeks`` is a wall-clock FLOOR in BOTH modes (no live-eligibility
+      before it).
+    * In ``advisory`` mode (default) the live verdict is computed, logged, and
+      attached to the result, but the promote/hold outcome is UNCHANGED (the canary
+      metric comparison still governs).
+    * In ``mandatory`` mode the live verdict is a hard AND: the statistical soak
+      becomes the primary soak — a candidate that beats the canary metric is still
+      held unless Layer 1 passes (enough live-settled rebalances clearing the bar).
+
+    The human ``/promote_from_shadow`` sign-off is unchanged — this gate informs it.
 
     Args:
         domain: which domain to evaluate.
@@ -1131,10 +1335,15 @@ def canary_check(
         now: clock override.
         metric_lookup: injectable callable
             ``(domain, model_id, metric_name) -> float | None``.
+        db: explicit DB handle for the live gate (else resolved from a PG-backed
+            registry; a JSON-backed registry skips the live gate).
+        live_confirmation_fn: injectable Layer-1 callable for tests
+            ``(*, domain, challenger_id, challenger_version, config) -> LiveConfirmation``.
 
     Returns:
         Dict with keys ``decision`` (one of "promoted", "hold", "no_shadow"),
-        ``shadow_id``, ``shadow_age_weeks``, ``reason``.
+        ``shadow_id``, ``shadow_age_weeks``, ``reason``, and (when the live gate
+        ran) ``live_confirmation`` + ``live_gate_mode``.
     """
     if domain not in _VALID_DOMAINS:
         msg = f"Unknown domain '{domain}'"
@@ -1160,6 +1369,9 @@ def canary_check(
     age_weeks = _shadow_age_weeks(shadow, now)
     prod = registry.get_production(domain)
 
+    # min_shadow_weeks is a wall-clock FLOOR in BOTH modes (ADR-021 PR-C): no
+    # live-eligibility before it, even if the statistical soak (mandatory mode)
+    # would otherwise be satisfied early.
     if age_weeks < domain_cfg.min_shadow_weeks:
         result = {
             "decision": "hold",
@@ -1170,7 +1382,7 @@ def canary_check(
             "min_required_weeks": domain_cfg.min_shadow_weeks,
             "reason": (
                 f"Shadow {shadow.model_id} only {age_weeks:.1f}wk old, "
-                f"need >= {domain_cfg.min_shadow_weeks}wk"
+                f"need >= {domain_cfg.min_shadow_weeks}wk (soak floor)"
             ),
         }
         _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
@@ -1214,39 +1426,47 @@ def canary_check(
         _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
         return result
 
-    if shadow_metric > prod_metric:
-        if not config.dry_run:
-            registry.promote(shadow.model_id, "production")
-        result = {
-            "decision": "promoted",
-            "domain": domain,
-            "shadow_id": shadow.model_id,
-            "production_id": prod.model_id,
-            "shadow_age_weeks": round(age_weeks, 3),
-            "shadow_metric": float(shadow_metric),
-            "prod_metric": float(prod_metric),
-            "canary_metric": canary,
-            "reason": (
-                f"Shadow {shadow.model_id} beats production on {canary} "
-                f"({shadow_metric:.4f} > {prod_metric:.4f}) after "
-                f"{age_weeks:.1f}wk soak"
-            ),
-        }
+    # ── Layer 0: the canary metric comparison (existing behaviour) ──────────
+    canary_beats = shadow_metric > prod_metric
+    if canary_beats:
+        base_reason = (
+            f"Shadow {shadow.model_id} beats production on {canary} "
+            f"({shadow_metric:.4f} > {prod_metric:.4f}) after {age_weeks:.1f}wk soak"
+        )
     else:
-        result = {
-            "decision": "hold",
-            "domain": domain,
-            "shadow_id": shadow.model_id,
-            "production_id": prod.model_id,
-            "shadow_age_weeks": round(age_weeks, 3),
-            "shadow_metric": float(shadow_metric),
-            "prod_metric": float(prod_metric),
-            "canary_metric": canary,
-            "reason": (
-                f"Shadow {shadow.model_id} does not beat production on {canary} "
-                f"({shadow_metric:.4f} <= {prod_metric:.4f})"
-            ),
-        }
+        base_reason = (
+            f"Shadow {shadow.model_id} does not beat production on {canary} "
+            f"({shadow_metric:.4f} <= {prod_metric:.4f})"
+        )
+
+    # ── Layer 1: live-settled confirmation AND-gate (ADR-021 PR-C) ──────────
+    # Advisory (default): annotate only. Mandatory: a hard AND that can turn a
+    # canary-pass into a hold (the statistical soak as primary soak).
+    live_conf = _compute_live_confirmation(
+        registry, db, domain, shadow, domain_cfg, live_confirmation_fn
+    )
+    from sibyl.autopilot.live_confirmation import live_gate_outcome
+
+    promote, annotation = live_gate_outcome(canary_beats, live_conf, domain_cfg.live_gate_mode)
+    reason = f"{base_reason}; {annotation}" if annotation else base_reason
+
+    if promote and not config.dry_run:
+        registry.promote(shadow.model_id, "production")
+
+    result = {
+        "decision": "promoted" if promote else "hold",
+        "domain": domain,
+        "shadow_id": shadow.model_id,
+        "production_id": prod.model_id,
+        "shadow_age_weeks": round(age_weeks, 3),
+        "shadow_metric": float(shadow_metric),
+        "prod_metric": float(prod_metric),
+        "canary_metric": canary,
+        "reason": reason,
+    }
+    if live_conf is not None:
+        result["live_confirmation"] = live_conf.to_dict()
+        result["live_gate_mode"] = domain_cfg.live_gate_mode
     _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
     return result
 

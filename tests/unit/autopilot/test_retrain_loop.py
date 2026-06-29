@@ -682,6 +682,224 @@ def test_shadow_age_weeks_handles_missing_timestamp() -> None:
     assert _shadow_age_weeks(e, datetime.now(UTC)) == 0.0
 
 
+# ---------------------------------------------------------------------------
+# ADR-021 PR-C: Layer-1 live-settled confirmation in canary + pre-registration
+# ---------------------------------------------------------------------------
+
+
+def _fake_live_conf(passed: bool, reason: str = "x"):  # noqa: ANN202
+    from sibyl.autopilot.live_confirmation import (
+        FAIL_DEGRADATION,
+        PASS_NON_INFERIORITY,
+        LiveConfirmation,
+    )
+
+    return LiveConfirmation(
+        domain="equities",
+        challenger_id="eq_v8c",
+        challenger_version=8,
+        incumbent_id="eq_v7",
+        incumbent_version=7,
+        metric_kind="rank_ic",
+        verdict=PASS_NON_INFERIORITY if passed else FAIL_DEGRADATION,
+        stage="non_inferiority",
+        passed=passed,
+        pre_registered=True,
+        n_matched=15,
+        n_dropped_universe_mismatch=0,
+        mismatch_frac=0.0,
+        mean_delta=0.0,
+        delta_ci_low=-0.005 if passed else -0.02,
+        delta_ci_high=0.01,
+        low_sample=False,
+        min_n=12,
+        superiority_n=26,
+        reason=reason,
+    )
+
+
+def _soaked_shadow_registry(tmp_registry: ModelRegistry, tmp_path: Path) -> None:
+    old_ts = (datetime.now(UTC) - timedelta(days=8 * 7)).isoformat()
+    tmp_registry.register(_entry("eq_v7", "equities", 7, tmp_path / "eq_v7", status="production"))
+    tmp_registry.register(
+        _entry(
+            "eq_v8c",
+            "equities",
+            8,
+            tmp_path / "eq_v8c",
+            status="shadow_production",
+            registered_at=old_ts,
+        )
+    )
+
+
+def test_canary_advisory_annotates_but_keeps_canary_promote(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """Advisory (default): a FAILING live verdict does NOT block a canary winner."""
+    _soaked_shadow_registry(tmp_registry, tmp_path)
+    cfg = AutopilotConfig(min_shadow_weeks=4, canary_metric="ic", audit_path=str(audit_path))
+
+    def lookup(domain, model_id, metric):  # noqa: ANN001
+        return 0.12 if model_id == "eq_v8c" else 0.1  # shadow beats prod
+
+    result = canary_check(
+        "equities",
+        cfg,
+        tmp_registry,
+        metric_lookup=lookup,
+        live_confirmation_fn=lambda **kw: _fake_live_conf(passed=False),
+    )
+    assert result["decision"] == "promoted"  # advisory cannot block
+    assert result["live_gate_mode"] == "advisory"
+    assert result["live_confirmation"]["passed"] is False
+    assert "advisory" in result["reason"]
+    assert tmp_registry.get_production("equities").model_id == "eq_v8c"
+
+
+def test_canary_mandatory_blocks_canary_winner_on_failing_live(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """Mandatory: a FAILING live verdict turns a canary-pass into a hold."""
+    _soaked_shadow_registry(tmp_registry, tmp_path)
+    cfg = AutopilotConfig(
+        min_shadow_weeks=4,
+        canary_metric="ic",
+        audit_path=str(audit_path),
+        live_gate_mode="mandatory",
+    )
+
+    def lookup(domain, model_id, metric):  # noqa: ANN001
+        return 0.12 if model_id == "eq_v8c" else 0.1  # shadow beats prod
+
+    result = canary_check(
+        "equities",
+        cfg,
+        tmp_registry,
+        metric_lookup=lookup,
+        live_confirmation_fn=lambda **kw: _fake_live_conf(passed=False),
+    )
+    assert result["decision"] == "hold"
+    assert "LIVE-GATE BLOCK" in result["reason"]
+    # NOT promoted — production unchanged.
+    assert tmp_registry.get_production("equities").model_id == "eq_v7"
+
+
+def test_canary_mandatory_promotes_when_live_passes(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    _soaked_shadow_registry(tmp_registry, tmp_path)
+    cfg = AutopilotConfig(
+        min_shadow_weeks=4,
+        canary_metric="ic",
+        audit_path=str(audit_path),
+        live_gate_mode="mandatory",
+    )
+
+    def lookup(domain, model_id, metric):  # noqa: ANN001
+        return 0.12 if model_id == "eq_v8c" else 0.1
+
+    result = canary_check(
+        "equities",
+        cfg,
+        tmp_registry,
+        metric_lookup=lookup,
+        live_confirmation_fn=lambda **kw: _fake_live_conf(passed=True),
+    )
+    assert result["decision"] == "promoted"
+    assert tmp_registry.get_production("equities").model_id == "eq_v8c"
+
+
+class _CaptureDb:
+    """Captures the pre-registration INSERT the autopilot fires on shadow promote."""
+
+    def __init__(self) -> None:
+        self.inserts: list[tuple] = []
+
+    def execute_returning(self, query, params=None):  # noqa: ANN001
+        self.inserts.append(params)
+        return (len(self.inserts),)
+
+
+def test_run_once_equities_pre_registers_trial_on_shadow_promotion(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """Promoting an equities candidate to shadow writes a pre-registration with the
+    FROZEN incumbent (= current production)."""
+    tmp_registry.register(
+        _entry("equities_v7", "equities", 7, tmp_path / "equities_v7", status="production")
+    )
+
+    def fake_runner(cmd, **kwargs):  # noqa: ANN001
+        tmp_registry.register(_entry("equities_v8", "equities", 8, tmp_path / "equities_v8"))
+        return _make_completed(returncode=0, stdout="equities_v8 trained")
+
+    bt_vals = iter(
+        [
+            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55, "n_observations": 252, "n_trials": 1},
+            {"ic": 0.12, "sharpe": 1.10, "hit_rate": 0.60, "n_observations": 252, "n_trials": 1},
+        ]
+    )
+    db = _CaptureDb()
+    cfg = AutopilotConfig(audit_path=str(audit_path))
+    outcome = run_once(
+        "equities",
+        cfg,
+        tmp_registry,
+        train_runner=fake_runner,
+        backtest_runner=lambda *a, **k: next(bt_vals),
+        db=db,
+    )
+    assert outcome.decision == "promoted_to_shadow"
+    assert len(db.inserts) == 1
+    params = db.inserts[0]
+    # (model_id, version, domain, metric_kind, min_n, sup_n, eps, margin, mmf, inc_id, inc_v)
+    assert params[0] == "equities_v8"
+    assert params[2] == "equities"
+    assert params[3] == "rank_ic"
+    assert params[9] == "equities_v7"  # frozen incumbent
+    assert params[10] == 7
+
+
+def test_run_once_crypto_does_not_pre_register(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """Non-live-gated domains (crypto) never pre-register a live trial."""
+    tmp_registry.register(
+        _entry("crypto_v1", "crypto", 1, tmp_path / "crypto_v1", status="production")
+    )
+
+    def fake_runner(cmd, **kwargs):  # noqa: ANN001
+        tmp_registry.register(_entry("crypto_v2", "crypto", 2, tmp_path / "crypto_v2"))
+        return _make_completed(returncode=0, stdout="crypto_v2 trained")
+
+    bt_vals = iter(
+        [
+            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55, "n_observations": 180, "n_trials": 1},
+            {"ic": 0.12, "sharpe": 1.10, "hit_rate": 0.60, "n_observations": 180, "n_trials": 1},
+        ]
+    )
+    db = _CaptureDb()
+    cfg = AutopilotConfig(audit_path=str(audit_path))
+    outcome = run_once(
+        "crypto",
+        cfg,
+        tmp_registry,
+        train_runner=fake_runner,
+        backtest_runner=lambda *a, **k: next(bt_vals),
+        db=db,
+    )
+    assert outcome.decision == "promoted_to_shadow"
+    assert db.inserts == []
+
+
+def test_invalid_live_gate_mode_raises() -> None:
+    import pytest as _pytest
+
+    with _pytest.raises(ValueError):
+        AutopilotConfig(live_gate_mode="bogus").for_domain("equities")
+
+
 def test_autopilot_config_invalid_canary_metric_raises() -> None:
     with pytest.raises(ValueError):
         AutopilotConfig(canary_metric="winrate").for_domain("crypto")
