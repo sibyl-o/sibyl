@@ -136,12 +136,15 @@ _VALID_DOMAINS: tuple[str, ...] = (
 _VALID_CANARY_METRICS: tuple[str, ...] = ("ic", "sharpe", "hit_rate")
 _DEFAULT_AUDIT_PATH = "data/audit_trail.jsonl"
 
-# ADR-021 P0c (DSR fail-closed). Number of trials the equities winner is
-# selected from at autopilot gate time: 1, because run_once evaluates a
-# single candidate head-to-head against production (no hyperparameter
-# sweep happens here). With n_trials == 1 the DSR reduces to the
-# Probabilistic Sharpe Ratio and PBO stays informational; both correctly
-# gate harder once a multi-candidate sweep raises this.
+# ADR-021 P0c (DSR fail-closed). Per-gate FLOOR for the number of trials the
+# equities winner is selected from: 1, because run_once evaluates a single
+# candidate head-to-head against production (no hyperparameter sweep happens
+# at THIS gate). With n_trials == 1 the DSR reduces to the Probabilistic
+# Sharpe Ratio and PBO stays informational. This is ONLY the floor — Task #35
+# threads the research tournament's monotonic ``cumulative_trials`` over the
+# top at the gate call site (``_tighten_n_trials_with_cumulative``) so the
+# multiple-testing deflation honestly reflects every challenger ever evaluated
+# for the domain (a pure tightening, never a loosening).
 _EQUITIES_DSR_N_TRIALS = 1
 
 # ADR-021 P0c follow-up (crypto under the DSR gate). The crypto generic
@@ -152,12 +155,15 @@ _EQUITIES_DSR_N_TRIALS = 1
 # on-freshness model flood (3-4 experimental models/day, evaluate_newest
 # picks the newest) is a SEQUENTIAL, over-time multiple-testing exposure,
 # NOT a pick-best-of-N at a single gate; each gate genuinely tests one
-# candidate. Correcting for the sequential exposure would need the
-# research tournament's cumulative_trials mechanism and is out of scope
-# for this per-gate DSR. With n_trials == 1 the DSR reduces to the
-# Probabilistic Sharpe Ratio (deflate the Sharpe by its observation
-# count) — exactly the validation the audit asked for: a Sharpe that
-# cannot clear PSR >= dsr_threshold is no longer rubber-stamped.
+# candidate. Task #35 now corrects for that sequential exposure: the
+# research tournament's monotonic ``cumulative_trials`` is threaded over
+# this per-gate floor at the gate call site
+# (``_tighten_n_trials_with_cumulative``), so n_trials reflects every
+# challenger ever evaluated for the domain (previously this was deemed
+# out of scope). With n_trials == 1 (no cumulative count available) the
+# DSR still reduces to the Probabilistic Sharpe Ratio (deflate the Sharpe
+# by its observation count) — a Sharpe that cannot clear PSR >=
+# dsr_threshold is no longer rubber-stamped.
 _CRYPTO_DSR_N_TRIALS = 1
 
 # Domains whose walk-forward emits DSR inputs (sharpe + n_observations +
@@ -979,6 +985,90 @@ def _compute_live_confirmation(
 
 
 # ---------------------------------------------------------------------------
+# Multiple-testing honesty: cumulative-trials → DSR/PBO n_trials (Task #35)
+# ---------------------------------------------------------------------------
+
+
+def _cumulative_trials_for_domain(domain: str) -> int | None:
+    """Best-effort read of the research tournament's cumulative trial count.
+
+    ``TournamentState.cumulative_trials`` is the monotonic count of distinct
+    challengers ever registered for ``domain`` (never decremented on prune) —
+    i.e. the multiple-testing exposure the eventual winner was implicitly
+    selected from. Read straight from the tournament's JSON state via the same
+    ``default_state_path(domain)`` the tournament itself uses; this is a pure
+    file read with no DB/registry dependency.
+
+    Returns ``None`` when the count is unavailable (no state file yet,
+    unreadable, or <= 0) so the caller falls back to the per-gate default.
+    NEVER raises — this sits in front of the promotion gate and must never
+    crash it, and must never silently substitute 0 (which would *weaken* the
+    deflation).
+    """
+    try:
+        from sibyl.research.tournament import TournamentState, default_state_path
+
+        state = TournamentState.load(default_state_path(domain))
+        n = int(state.cumulative_trials)
+        return n if n > 0 else None
+    except Exception:  # noqa: BLE001 — fail-soft: a lookup miss must not crash the gate
+        logger.debug("cumulative_trials lookup failed for %s; using per-gate default", domain)
+        return None
+
+
+def _tighten_n_trials_with_cumulative(
+    domain: str, cand_metrics: dict[str, float]
+) -> dict[str, float]:
+    """Raise the candidate's DSR/PBO ``n_trials`` to the tournament's cumulative count.
+
+    The walk-forward emits ``n_trials = 1`` (a single head-to-head candidate at
+    THIS gate), but selection bias is *cumulative*: every challenger ever
+    evaluated for the domain is a trial the surviving candidate was implicitly
+    picked from. Threading the tournament's monotonic ``cumulative_trials`` in
+    makes the overfitting gate MONOTONICALLY STRICTER as more challengers
+    accrue (the "slower to action, higher conviction" direction):
+
+      * higher ``n_trials`` raises the DSR benchmark Sharpe (``sr_zero``), which
+        LOWERS the deflated value — harder to clear ``dsr_threshold``; and
+      * it promotes PBO from informational to a *hard* gate (PBO only bites at
+        ``n_trials > 1``).
+
+    Strictly a TIGHTENING: the result is ``max(cumulative, existing, 1)``, so it
+    can only raise ``n_trials``, never lower it (floored at 1 — never 0). Only
+    domains that already emit a DSR ``n_trials`` (equities/crypto — the
+    DSR-gated domains) are touched; sports/economics/weather carry no Sharpe and
+    are returned unchanged. Fail-soft: when the tournament state is unavailable,
+    the per-gate default is preserved (see :func:`_cumulative_trials_for_domain`).
+
+    Returns a NEW dict when it tightens (so the caller's audit log records the
+    n_trials the gate actually used); otherwise returns ``cand_metrics`` as-is.
+    """
+    existing_raw = cand_metrics.get("n_trials")
+    if existing_raw is None:
+        # Domain emits no DSR inputs (no Sharpe) — nothing to deflate.
+        return cand_metrics
+    existing = int(existing_raw)
+    cumulative = _cumulative_trials_for_domain(domain)
+    if cumulative is None:
+        # Fail-soft: no tournament state → keep the honest per-gate floor.
+        return cand_metrics
+    tightened = max(cumulative, existing, 1)
+    if tightened == existing:
+        return cand_metrics
+    updated = dict(cand_metrics)
+    updated["n_trials"] = float(tightened)
+    logger.info(
+        "autopilot[%s]: DSR/PBO n_trials %d -> %d (tournament cumulative_trials=%d) "
+        "— multiple-testing deflation tightened (Task #35)",
+        domain,
+        existing,
+        tightened,
+        cumulative,
+    )
+    return updated
+
+
+# ---------------------------------------------------------------------------
 # Public API: run_once
 # ---------------------------------------------------------------------------
 
@@ -1157,6 +1247,17 @@ def run_once(
         )
         _log_mlflow(outcome, cand_entry, prod_entry)
         return outcome
+
+    # ── Multiple-testing honesty (Task #35): tighten the candidate's DSR/PBO
+    # n_trials to the research tournament's cumulative trial count for this
+    # domain. The walk-forward emits n_trials=1 (one head-to-head candidate at
+    # THIS gate), but selection bias is cumulative — every challenger ever
+    # tested is a trial the survivor was implicitly picked from. This makes the
+    # overfitting gate strictly STRICTER as more challengers accrue (never a
+    # loosening; max(cumulative, existing, 1)), and is fail-soft when the
+    # tournament state is unavailable. Done BEFORE recording outcome.cand_metrics
+    # so the audit log reflects the n_trials the gate actually used.
+    cand_metrics = _tighten_n_trials_with_cumulative(domain, cand_metrics)
 
     outcome.prod_metrics = prod_metrics
     outcome.cand_metrics = cand_metrics
