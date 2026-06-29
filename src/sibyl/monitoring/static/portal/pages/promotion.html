@@ -1,0 +1,360 @@
+<div class="page-title">
+  Promotion Verdict
+  <span class="muted" style="font-size: 11px">
+    informed /promote_from_shadow sign-off · backtest + live · display-only
+  </span>
+</div>
+
+<!-- Display-only banner: this page never promotes. -->
+<div class="widget" style="margin-bottom: 8px; border-left: 3px solid var(--accent, #d8a657)">
+  <div class="widget-body" style="font-size: 12px; line-height: 1.5">
+    <strong>Display-only.</strong> This is the combined backtest + live-settled
+    picture for each shadow-production challenger so the operator can sign off
+    <em>informed</em>, not by rubber stamp. Nothing here promotes — the human still
+    runs <code>sibyl model promote-from-shadow &lt;domain&gt;</code>. Promoting against a
+    non-passing live verdict requires <code>--justification</code> and is recorded
+    immutably below.
+  </div>
+</div>
+
+<!-- Familywise-error heads-up + status. -->
+<div class="grid cols-12" id="promo-strip" style="margin-bottom: 8px; gap: 8px">
+  <div class="span-3" data-stat="promo-candidates"></div>
+  <div class="span-3" data-stat="promo-ready"></div>
+  <div class="span-3" data-stat="promo-blocked"></div>
+  <div class="span-3" data-stat="promo-familywise"></div>
+</div>
+
+<div id="promo-familywise-note" class="muted" style="font-size: 11px; margin-bottom: 8px"></div>
+<div id="promo-errors" style="margin-bottom: 8px"></div>
+
+<!-- Per-challenger verdict cards. -->
+<div class="grid cols-12">
+  <div class="span-12">
+    <div class="widget" data-widget-id="promo-candidates-w">
+      <div class="widget-header">
+        <span class="title">Shadow challengers · verdict</span>
+        <span class="muted" id="promo-candidates-summary"></span>
+      </div>
+      <div class="widget-body">
+        <div id="promo-candidates-mount"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Public challenger ledger: every pre-registered trial + outcome. -->
+<div class="grid cols-12" style="margin-top: 8px">
+  <div class="span-12">
+    <div class="widget" data-widget-id="promo-ledger-w">
+      <div class="widget-header">
+        <span class="title">Challenger ledger · every trial</span>
+        <span class="muted">pre-registered trials + outcome — nothing silently shopped</span>
+      </div>
+      <div class="widget-body">
+        <div id="promo-ledger-mount"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Operator-override audit log. -->
+<div class="grid cols-12" style="margin-top: 8px">
+  <div class="span-12">
+    <div class="widget" data-widget-id="promo-overrides-w">
+      <div class="widget-header">
+        <span class="title">Operator-override audit</span>
+        <span class="muted">immutable — promotes against a non-passing live verdict</span>
+      </div>
+      <div class="widget-body">
+        <div id="promo-overrides-mount"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const App = window.SibylPortal;
+  const W = window.SibylWidgets || {};
+  const state = { pollTimer: null };
+
+  function headlineClass(h) {
+    if (h === "ADVISE-READY") return "pos";
+    if (h === "BLOCK") return "neg";
+    return "warn"; // ADVISE-HOLD
+  }
+
+  function fmtNum(v, digits) {
+    if (v == null || !isFinite(v)) return "—";
+    return Number(v).toFixed(digits == null ? 4 : digits);
+  }
+
+  function fmtPct(v) {
+    if (v == null || !isFinite(v)) return "—";
+    return `${(Number(v) * 100).toFixed(1)}%`;
+  }
+
+  function fmtSignedPct(v) {
+    if (v == null || !isFinite(v)) return "—";
+    const p = Number(v) * 100;
+    return `${p >= 0 ? "+" : ""}${p.toFixed(1)}%`;
+  }
+
+  // ─────────── stat strip ───────────
+  function renderStrip(data) {
+    const strip = document.getElementById("promo-strip");
+    if (!strip) return;
+    const cands = data.candidates || [];
+    const ready = cands.filter(c => c.headline === "ADVISE-READY").length;
+    const blocked = cands.filter(c => c.headline === "BLOCK").length;
+    const fw = data.familywise || {};
+    W.StatCard.render(strip.querySelector("[data-stat=promo-candidates]"), {
+      title: "SHADOW CHALLENGERS",
+      value: String(cands.length),
+      delta: "awaiting sign-off",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=promo-ready]"), {
+      title: "ADVISE-READY",
+      value: String(ready),
+      delta: "live gate passed",
+      valueClass: ready > 0 ? "pos" : "",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=promo-blocked]"), {
+      title: "BLOCK",
+      value: String(blocked),
+      delta: "live/backtest blocks",
+      valueClass: blocked > 0 ? "neg" : "",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=promo-familywise]"), {
+      title: "EXPECTED BY CHANCE",
+      value: fw.expected_false_passes == null ? "—" : fmtNum(fw.expected_false_passes, 2),
+      delta: `${fw.n_challengers ?? 0} live · c=${fw.confidence != null ? fw.confidence.toFixed(2) : "—"}`,
+      valueClass: (fw.expected_false_passes || 0) >= 1 ? "warn" : "",
+    });
+    const note = document.getElementById("promo-familywise-note");
+    if (note) note.textContent = fw.note || "";
+  }
+
+  function renderErrors(data) {
+    const root = document.getElementById("promo-errors");
+    if (!root) return;
+    root.innerHTML = "";
+    if (!data.error) return;
+    const box = document.createElement("div");
+    box.className = "page-error";
+    box.style.fontSize = "11px";
+    box.textContent = `partial data — ${data.error}`;
+    root.appendChild(box);
+  }
+
+  // ─────────── candidate cards ───────────
+  function renderCandidates(cands) {
+    const root = document.getElementById("promo-candidates-mount");
+    if (!root) return;
+    root.innerHTML = "";
+    const sum = document.getElementById("promo-candidates-summary");
+    if (!cands || cands.length === 0) {
+      App.renderEmpty(root, "No shadow-production challengers right now.");
+      if (sum) sum.textContent = "";
+      return;
+    }
+    if (sum) sum.textContent = `${cands.length} challenger(s)`;
+    cands.forEach(c => root.appendChild(candidateCard(c)));
+  }
+
+  function kv(label, valueNode) {
+    const wrap = document.createElement("div");
+    wrap.style.cssText = "display:flex;flex-direction:column;gap:1px";
+    const l = document.createElement("div");
+    l.className = "muted";
+    l.style.fontSize = "10px";
+    l.textContent = label;
+    wrap.appendChild(l);
+    if (typeof valueNode === "string") {
+      const v = document.createElement("div");
+      v.style.cssText = "font-variant-numeric:tabular-nums;font-size:12px";
+      v.textContent = valueNode;
+      wrap.appendChild(v);
+    } else {
+      wrap.appendChild(valueNode);
+    }
+    return wrap;
+  }
+
+  function badge(text, cls) {
+    const b = document.createElement("span");
+    b.className = `badge ${cls || ""}`;
+    b.textContent = text;
+    return b;
+  }
+
+  function candidateCard(c) {
+    const card = document.createElement("div");
+    card.className = "widget";
+    card.style.cssText = "margin-bottom:8px;border-left:3px solid var(--bg-2,#333)";
+
+    // header: ticker/model + headline badge
+    const head = document.createElement("div");
+    head.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px";
+    const title = document.createElement("strong");
+    title.textContent = `${c.model_id} v${c.model_version} · ${c.domain}`;
+    head.appendChild(title);
+    head.appendChild(badge(c.headline || "—", headlineClass(c.headline)));
+    if (c.is_override) head.appendChild(badge("OVERRIDE IF PROMOTED", "warn"));
+    card.appendChild(head);
+
+    // why
+    const why = document.createElement("div");
+    why.className = "muted";
+    why.style.cssText = "font-size:11px;margin-bottom:8px;line-height:1.4";
+    why.textContent = c.why || "";
+    card.appendChild(why);
+
+    const live = c.live || {};
+    const bt = c.backtest || {};
+    const ft = c.frozen_thresholds || {};
+
+    const grid = document.createElement("div");
+    grid.style.cssText = "display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px";
+
+    // ── live layer ──
+    grid.appendChild(kv("LIVE VERDICT", live.verdict || (live.error ? "error" : "—")));
+    const md = document.createElement("div");
+    md.style.cssText = "font-variant-numeric:tabular-nums;font-size:12px";
+    if (live.mean_delta != null) {
+      const ciLo = fmtNum(live.delta_ci_low);
+      const ciHi = fmtNum(live.delta_ci_high);
+      md.textContent = `${fmtNum(live.mean_delta)} [${ciLo}, ${ciHi}]`;
+    } else {
+      md.textContent = "—";
+    }
+    grid.appendChild(kv("PAIRED Δ [CI]", md));
+    grid.appendChild(kv("n MATCHED", String(live.n_matched != null ? live.n_matched : "—")));
+    grid.appendChild(kv("UNIVERSE DROPPED", live.n_dropped_universe_mismatch != null
+      ? `${live.n_dropped_universe_mismatch} (${fmtPct(live.mismatch_frac)})` : "—"));
+    grid.appendChild(kv("LOW SAMPLE", live.low_sample == null ? "—" : (live.low_sample ? "yes" : "no")));
+    grid.appendChild(kv("FROZEN INCUMBENT", live.incumbent_id
+      ? `${live.incumbent_id} v${live.incumbent_version != null ? live.incumbent_version : "?"}`
+      : (c.incumbent_id || "—")));
+
+    // ── backtest layer ──
+    const deltas = bt.canary_deltas || {};
+    const dParts = Object.keys(deltas).map(k => `${k} ${fmtSignedPct(deltas[k])}`);
+    grid.appendChild(kv("CANARY Δ", dParts.length ? dParts.join(" · ") : "—"));
+    grid.appendChild(kv("DSR", fmtNum(bt.dsr, 3)));
+    grid.appendChild(kv("PBO", fmtNum(bt.pbo, 3)));
+    grid.appendChild(kv("OVERFIT GATE", bt.overfit_pass == null ? "—" : (bt.overfit_pass ? "pass" : "FAIL")));
+
+    // ── frozen thresholds ──
+    grid.appendChild(kv("THRESHOLDS", `min_n=${ft.min_n != null ? ft.min_n : "—"} · sup_n=${ft.superiority_n != null ? ft.superiority_n : "—"}`));
+    grid.appendChild(kv("BARS", `ε=${fmtNum(ft.epsilon_degradation, 3)} · margin=${fmtNum(ft.margin, 3)}`));
+    grid.appendChild(kv("PRE-REGISTERED", live.pre_registered == null ? "—" : (live.pre_registered ? "yes" : "no")));
+
+    card.appendChild(grid);
+    return card;
+  }
+
+  // ─────────── ledger table ───────────
+  function outcomeClass(o) {
+    if (o === "promoted") return "pos";
+    if (o === "archived") return "muted";
+    if (o === "held") return "warn";
+    return "neg"; // unknown
+  }
+
+  function renderLedger(rows) {
+    const root = document.getElementById("promo-ledger-mount");
+    if (!root) return;
+    if (!rows || rows.length === 0) {
+      App.renderEmpty(root, "No pre-registered trials yet.");
+      return;
+    }
+    W.DenseTable.render(root, {
+      pageSize: 25,
+      search: true,
+      columns: [
+        { key: "model_id", label: "Challenger",
+          render: r => `<strong>${App.escapeHtml(String(r.model_id))}</strong> v${App.escapeHtml(String(r.model_version))}` },
+        { key: "domain", label: "Domain",
+          render: r => App.escapeHtml(String(r.domain)) },
+        { key: "outcome", label: "Outcome",
+          render: r => `<span class="badge ${outcomeClass(r.outcome)}">${App.escapeHtml(String(r.outcome || "—"))}</span>` },
+        { key: "current_status", label: "Status",
+          render: r => App.escapeHtml(String(r.current_status || "—")) },
+        { key: "incumbent_id", label: "Frozen incumbent",
+          render: r => r.incumbent_id ? `${App.escapeHtml(String(r.incumbent_id))} v${App.escapeHtml(String(r.incumbent_version))}` : "—" },
+        { key: "metric_kind", label: "Metric",
+          render: r => App.escapeHtml(String(r.metric_kind || "—")) },
+        { key: "registered_at", label: "Registered",
+          render: r => App.escapeHtml(String(r.registered_at || "—").slice(0, 19).replace("T", " ")) },
+      ],
+      rows,
+    });
+  }
+
+  // ─────────── override audit table ───────────
+  function renderOverrides(rows) {
+    const root = document.getElementById("promo-overrides-mount");
+    if (!root) return;
+    if (!rows || rows.length === 0) {
+      App.renderEmpty(root, "No operator overrides recorded.");
+      return;
+    }
+    W.DenseTable.render(root, {
+      pageSize: 25,
+      search: true,
+      columns: [
+        { key: "overridden_at", label: "When",
+          render: r => App.escapeHtml(String(r.overridden_at || "—").slice(0, 19).replace("T", " ")) },
+        { key: "model_id", label: "Challenger",
+          render: r => `<strong>${App.escapeHtml(String(r.model_id))}</strong> v${App.escapeHtml(String(r.model_version))}` },
+        { key: "domain", label: "Domain",
+          render: r => App.escapeHtml(String(r.domain)) },
+        { key: "live_verdict", label: "Live verdict",
+          render: r => `<span class="badge neg">${App.escapeHtml(String(r.live_verdict || "—"))}</span>` },
+        { key: "operator", label: "Operator",
+          render: r => App.escapeHtml(String(r.operator || "—")) },
+        { key: "justification", label: "Justification",
+          render: r => App.escapeHtml(String(r.justification || "—")) },
+      ],
+      rows,
+    });
+  }
+
+  // ─────────── loader ───────────
+  async function load() {
+    const mount = document.getElementById("promo-candidates-mount");
+    if (mount && !mount.firstChild) App.renderLoading(mount, "loading promotion verdicts…");
+    try {
+      const data = await App.fetchJSON("/api/portal/promotion-candidates");
+      renderStrip(data);
+      renderErrors(data);
+      renderCandidates(data.candidates || []);
+      renderLedger(data.ledger || []);
+      renderOverrides(data.overrides || []);
+    } catch (err) {
+      const root = document.getElementById("promo-candidates-mount");
+      if (root) App.renderError(root, "/api/portal/promotion-candidates load failed: " + String(err && err.message || err));
+    }
+  }
+
+  function startPolling() {
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    state.pollTimer = setInterval(() => {
+      if (!document.getElementById("promo-candidates-mount")) {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
+        return;
+      }
+      load();
+    }, 60000);
+  }
+
+  App.pages = App.pages || {};
+  App.pages.promotion = function () {
+    load();
+    startPolling();
+  };
+})();
+</script>

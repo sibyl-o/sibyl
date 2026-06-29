@@ -112,6 +112,11 @@ PAGES = {
     # Paper-soak board — ADR-004 promotion gate progress. Pre-existed
     # without a PAGES entry, surfaced by 2026-05-21 audit.
     "paper-soak": "paper-soak.html",
+    # Promotion verdict surface — ADR-021 PR-D. The operator decision surface for
+    # /promote_from_shadow: per shadow challenger the combined backtest+live picture
+    # + headline (BLOCK/ADVISE-HOLD/ADVISE-READY), the public challenger ledger, the
+    # operator-override audit log, and the familywise-error heads-up. Display-only.
+    "promotion": "promotion.html",
     # Unified paper-trading dashboard (2026-05-21 audit, Phase 2).
     # Aggregates per-book NAV / P&L / positions / soak verdict /
     # tournament leaderboard / validator progress / activity tape so
@@ -3607,6 +3612,31 @@ def _read_recommendations(status: str | None = None, limit: int = 50) -> dict[st
         return {"count": 0, "recommendations": [], "error": _safe_error(exc)}
 
 
+def _read_promotion_candidates() -> dict[str, Any]:
+    """Assemble the /api/portal/promotion-candidates payload (ADR-021 PR-D).
+
+    The operator promotion-verdict surface: per shadow-production challenger the
+    combined backtest (canary deltas + DSR/PBO) + live (PR-C verdict, paired delta +
+    CI, n_matched, mismatch, frozen incumbent + thresholds) picture + a headline
+    (BLOCK / ADVISE-HOLD / ADVISE-READY), plus the public challenger ledger, the
+    immutable operator-override audit log, and the advisory familywise-error
+    heads-up. Read-only — this never promotes (the human runs /promote_from_shadow).
+    """
+    try:
+        from sibyl.autopilot.promotion_candidates import promotion_candidates
+
+        return promotion_candidates()
+    except Exception as exc:  # noqa: BLE001 — soft-fail to a structured empty payload
+        logger.exception("portal promotion-candidates failed")
+        return {
+            "candidates": [],
+            "ledger": [],
+            "overrides": [],
+            "familywise": {},
+            "error": _safe_error(exc),
+        }
+
+
 def _collect_active_halts(reader: DashboardDataReader) -> dict[str, Any]:
     """Assemble the ``/api/portal/halts/active`` payload — ``{halts, count}``.
 
@@ -5102,6 +5132,20 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     ) -> dict[str, Any]:
         """Surface the rec queue as JSON for the Live page table."""
         return _read_recommendations(status=status, limit=limit)
+
+    @router.get("/api/portal/promotion-candidates")
+    async def api_portal_promotion_candidates(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Operator promotion-verdict surface (ADR-021 PR-D) — read-only.
+
+        Per shadow-production challenger: the combined backtest+live picture +
+        headline verdict (BLOCK / ADVISE-HOLD / ADVISE-READY) the operator needs
+        before /promote_from_shadow, plus the public challenger ledger, the
+        operator-override audit log, and the advisory familywise-error heads-up.
+        Offloaded to a thread — it does several blocking DB reads.
+        """
+        return await asyncio.to_thread(_read_promotion_candidates)
 
     # -- Workspaces (Launchpad-lite) ----------------------------------------
 

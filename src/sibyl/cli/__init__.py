@@ -2352,6 +2352,14 @@ def model_promote_from_shadow(
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Show what would be approved without recording it"
     ),
+    justification: str = typer.Option(
+        None,
+        "--justification",
+        help=(
+            "Required when promoting against a non-passing live verdict (ADR-021 "
+            "PR-D); recorded immutably in operator_override_audit"
+        ),
+    ),
 ) -> None:
     """Operator shadow→live sign-off (ADR-004 §7): records a PROMOTION_APPROVAL."""
     from sibyl.cli.models_cli import model_promote_from_shadow_impl
@@ -2362,6 +2370,7 @@ def model_promote_from_shadow(
         force=force,
         promote_registry=promote_registry,
         dry_run=dry_run,
+        justification=justification,
     )
 
 
