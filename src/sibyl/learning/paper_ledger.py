@@ -82,10 +82,15 @@ class LedgerEvent:
 def idempotency_key(
     event_type: str,
     contract_id: str,
-    occurred_at: datetime,
+    occurred_at: datetime | str,
     discriminator: str = "",
 ) -> str:
     """Stable per-event identity = ``type|cid|occurred_at_iso|discriminator``.
+
+    ``occurred_at`` accepts a ``datetime`` (isoformatted) OR a pre-formatted
+    ``str`` — the latter lets a caller choose a coarser dedup granularity than
+    the raw wall-clock (e.g. the equities residual book keys on the cycle DATE so
+    overlapping same-day cycle invocations dedup; see #41).
 
     ``discriminator`` is the order_id for fills and the settle_id (or empty)
     for settlements — it disambiguates two events that share a contract +
