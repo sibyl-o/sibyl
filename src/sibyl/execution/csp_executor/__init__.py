@@ -1,0 +1,62 @@
+"""Festina CSP executor — thin in-process Python cash-secured-put seller.
+
+Replaces the OCaml ``sibyl-dx-paper`` CSP loop (ADR-021 dx-paper review). Reads
+conviction directly from Postgres (the authoritative Festina allocation, not
+the race-clobbered IPC JSON), computes real signed Black-Scholes greeks, runs
+risk gates, and sells cash-secured puts — with a first-class rejection for
+every name it skips. v1 is a CSP SELLER ONLY (no wheel / roll / assignment).
+
+PR-1 (this package) is the testable heart: conviction read-model + pure
+decision core + real greeks. The impure shell (Alpaca IO, order placement,
+ledger, lifecycle) lands in PR-2.
+"""
+
+from __future__ import annotations
+
+from sibyl.execution.csp_executor.conviction import (
+    AllocationSource,
+    Conviction,
+    ConvictionSnapshot,
+    PgConvictionSource,
+    StaleConvictionError,
+    build_conviction,
+    is_stale,
+)
+from sibyl.execution.csp_executor.core import (
+    BookState,
+    ChainData,
+    CSPParams,
+    Decision,
+    OptionQuote,
+    OrderIntent,
+    Rejection,
+    RiskLimits,
+    decide,
+)
+from sibyl.execution.csp_executor.greeks import (
+    PositionGreeks,
+    aggregate_book_greeks,
+    short_put_greeks,
+)
+
+__all__ = [
+    "AllocationSource",
+    "BookState",
+    "CSPParams",
+    "ChainData",
+    "Conviction",
+    "ConvictionSnapshot",
+    "Decision",
+    "OptionQuote",
+    "OrderIntent",
+    "PgConvictionSource",
+    "PositionGreeks",
+    "Rejection",
+    "RiskLimits",
+    "StaleConvictionError",
+    "aggregate_book_greeks",
+    "build_conviction",
+    "decide",
+    "is_stale",
+    "short_put_greeks",
+]
