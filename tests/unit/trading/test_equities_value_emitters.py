@@ -109,3 +109,30 @@ def test_realized_survives_ledger_roundtrip(tmp_path, monkeypatch):
     # Reload: realized_cents persists so emissions resume from the right baseline.
     s2 = _strat(tmp_path, 90)
     assert s2._ledger.realized_cents == realized
+
+
+def test_adjustment_idempotency_key_is_date_granular(tmp_path, monkeypatch):
+    """#41 regression: two overlapping same-day cycle invocations (µs-apart
+    ``occurred``, the concurrent-process signature from the forensic) must
+    produce the SAME idempotency key so ``ON CONFLICT DO NOTHING`` dedups —
+    while a different DAY must NOT collide (no over-dedup of a later close).
+
+    Pre-fix the key embedded the µs ``occurred`` → unique per invocation → a
+    restart-overlap double-wrote each close (the +3326c equities_252d drift)."""
+    monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
+    captured = _capture(monkeypatch)
+    s = _strat(tmp_path, 252)
+
+    t1 = datetime(2026, 6, 27, 17, 39, 0, 100, tzinfo=UTC)
+    t2 = datetime(2026, 6, 27, 17, 39, 0, 130, tzinfo=UTC)  # +30µs (two processes)
+    s._emit_realized("V", 2336, t1)
+    s._emit_realized("V", 2336, t2)
+    assert len(captured) == 2
+    assert captured[0].idempotency_key == captured[1].idempotency_key, (
+        "same-day µs-apart emissions must share a key so ON CONFLICT dedups"
+    )
+    assert captured[0].idempotency_key == "adjustment|V|2026-06-27|"
+
+    # A genuinely different day must NOT collide with the prior close.
+    s._emit_realized("V", 500, datetime(2026, 6, 28, 9, 0, tzinfo=UTC))
+    assert captured[2].idempotency_key != captured[0].idempotency_key

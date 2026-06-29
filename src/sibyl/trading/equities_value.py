@@ -168,9 +168,19 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
     def _emit_realized(self, ticker: str, realized_cents: int, occurred: datetime) -> None:
         """Append a residual 'adjustment' event for a closed/trimmed lot's
         realized P&L. Shadow-only (gated on SIBYL_PAPER_LEDGER_SHADOW=1) and
-        fail-soft — the shadow leg must never break the rebalance. Idempotency
-        keys on (ticker, cycle timestamp): a ticker closes at most once per
-        cycle, so re-running a cycle is a no-op."""
+        fail-soft — the shadow leg must never break the rebalance.
+
+        Idempotency keys on (ticker, cycle DATE) — NOT the microsecond
+        ``occurred`` wall-clock. This book rebalances daily and a ticker closes
+        at most once per cycle, so the date is the stable per-close identity. The
+        ``occurred`` timestamp is still recorded on the event; only the dedup key
+        is date-granular. Keying on the µs ``occurred`` (the prior bug, #41) gave
+        a UNIQUE key per cycle *invocation*, so two processes running the same
+        daily cycle concurrently across a staggered restart wrote each close
+        twice with distinct keys — ``ON CONFLICT (…, idempotency_key) DO NOTHING``
+        never collided → permanent duplicate adjustment rows (+3326c drift in the
+        equities_252d book). Date-granularity makes a re-fired or overlapping
+        same-day cycle collide and dedup as intended."""
         import os
 
         if os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") != "1":
@@ -189,7 +199,11 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
                     price_cents=0,
                     realized_pnl_cents=realized_cents,
                     occurred_at=occurred,
-                    idempotency_key=idempotency_key("adjustment", ticker, occurred),
+                    # Date-granular dedup key (#41): stable across the µs-apart
+                    # `occurred` of two overlapping same-day cycle invocations.
+                    idempotency_key=idempotency_key(
+                        "adjustment", ticker, occurred.date().isoformat()
+                    ),
                 )
             )
         except Exception:  # pragma: no cover — shadow path must never break trading
