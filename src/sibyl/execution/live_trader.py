@@ -125,9 +125,21 @@ _CANONICAL_SETTLEMENTS_PATH = Path("logs/trading/settlements.jsonl")
 # Domains whose predictions are recorded into the ADR-021 alpha_event_ledger.
 # PR-1 was NFL-only; PR-3a added crypto (scalar-bracket / RPS scoring); PR-3b
 # adds mlb (pure binary, same-day settle → Brier/rank-IC via compute_scoreboard).
-# NHL (offseason), weather (cumulative-ladder false-precision), and economics
-# (mixed binary+partition geometry) fan out later as their wiring lands.
-_LEDGER_DOMAINS = frozenset({"nfl", "crypto", "mlb", "weather"})
+# weather (#1146) records pre-gate (CRPS). economics (PR3) records POST-gate but
+# is RECORD-ONLY (see RECORD_ONLY_DOMAINS). NHL fans out later (offseason).
+_LEDGER_DOMAINS = frozenset({"nfl", "crypto", "mlb", "weather", "economics"})
+
+# Recorded-but-deliberately-NOT-yet-scored domains. economics has MIXED geometry —
+# binary threshold strikes (KXCPI/GDP/PAYROLLS…, independent above/below) PLUS Fed
+# partitions (KXFEDDECISION, exactly-one-of hold/cut/hike) — so the scoreboard needs
+# a per-prefix settlement-shape router that isn't built yet (do NOT RPS-group the
+# independent strikes, do NOT binary-score the partition). Recording now starts the
+# monthly-cadence clock (CPI/payrolls monthly, GDP quarterly, FOMC ~8×/yr) so a
+# meaningful longitudinal series exists once the scorer lands. The gate-consistency
+# invariant (test_scoreboard_gate_consistency) exempts these from its "every recorded
+# domain is routed by ScoreboardConfig" rule. Rows land binary-shaped (no
+# event_ticker/strike geometry) — harmless while scoring is deferred.
+RECORD_ONLY_DOMAINS = frozenset({"economics"})
 
 # ADR-021 #52-weather (2026-06-29): forecast-skill domains whose predictions are
 # recorded for EVERY scanned contract at decision time — BEFORE the risk-approval gate
