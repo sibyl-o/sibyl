@@ -4015,6 +4015,26 @@ paths:
             application/json:
               schema: { type: object, additionalProperties: true }
 
+  /api/portal/measurement-health:
+    get:
+      tags: [portal]
+      summary: ADR-021 measurement-health invariants (observe-only)
+      description: |
+        Makes the SILENT failure modes of the scoreboard plumbing
+        (alpha_event_ledger → model_performance_series) visible: per
+        (model_id, model_version, domain) latest metric + n + CI + staleness,
+        plus per-domain ledger counters (re-emission ratio, identity gaps,
+        incomplete partitions) and PASS/INFO/WARN/FAIL invariant verdicts
+        (re-emission, identity, accounting, freshness, maturity). The
+        panel-designated trust gate for the Phase-2 mandatory flip. Read-only;
+        never mutates the ledger/series or a trade/risk path. Fail-soft.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
   /api/portal/listener-health:
     get:
       tags: [portal]

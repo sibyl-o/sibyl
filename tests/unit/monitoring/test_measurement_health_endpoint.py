@@ -1,0 +1,150 @@
+"""Endpoint test for ``/api/portal/measurement-health`` (read-only, fail-soft).
+
+Mirrors the TestClient pattern in ``test_portal_routes.py``. Monkeypatches the
+module's ``_get_db`` so the route exercises the real ``measurement_health``
+report against an in-memory fake ledger/series — no real DB needed.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+_NOW = datetime.now(UTC)
+
+
+class _FakeDb:
+    """Minimal in-memory ledger+series fake (computes the three aggregate reads)."""
+
+    def __init__(
+        self, series_rows: list[dict[str, Any]], ledger_rows: list[dict[str, Any]]
+    ) -> None:
+        self._series = series_rows
+        self._ledger = ledger_rows
+
+    def fetch_all_dicts(
+        self, query: str, params: tuple[Any, ...] | None = None
+    ) -> list[dict[str, Any]]:
+        if "FROM model_performance_series" in query:
+            return list(self._series)
+        if "n_incomplete_events" in query:
+            return []
+        if "FROM alpha_event_ledger" in query:
+            by_key: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = {}
+            for r in self._ledger:
+                by_key.setdefault((r["model_id"], r["model_version"], r["domain"]), []).append(r)
+            out: list[dict[str, Any]] = []
+            for (mid, mver, dom), rows in by_key.items():
+                settled = [x for x in rows if x.get("settled_at") is not None]
+                out.append(
+                    {
+                        "model_id": mid,
+                        "model_version": mver,
+                        "domain": dom,
+                        "total_rows": len(rows),
+                        "settled_rows": len(settled),
+                        "open_rows": len(rows) - len(settled),
+                        "distinct_contracts": len({x["contract_id"] for x in settled}),
+                        "distinct_events": len(
+                            {x["event_ticker"] for x in settled if x.get("event_ticker")}
+                        ),
+                    }
+                )
+            return out
+        raise AssertionError(query)
+
+
+@pytest.fixture()
+def project_root(tmp_path: Path) -> Path:
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "kill_switches").mkdir()
+    (tmp_path / "models").mkdir()
+    (tmp_path / "research" / "categories").mkdir(parents=True)
+    return tmp_path
+
+
+def _make_client(project_root: Path, monkeypatch: pytest.MonkeyPatch):
+    try:
+        from fastapi.testclient import TestClient
+    except ImportError:
+        pytest.skip("fastapi not installed")
+
+    monkeypatch.setenv("SIBYL_DASHBOARD_AUTH", "off")
+    monkeypatch.setenv("SIBYL_AUTH_DISABLED", "1")
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(project_root / "data"))
+    monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: None)
+
+    from sibyl.monitoring.auth import reload_keys
+
+    reload_keys()
+
+    from sibyl.monitoring.ops_dashboard import create_app
+
+    return TestClient(create_app(project_root))
+
+
+def _series_row() -> dict[str, Any]:
+    return {
+        "model_id": "nfl_v3",
+        "model_version": 3,
+        "domain": "nfl",
+        "metric_kind": "brier",
+        "n_observations": 50,
+        "n_events": None,
+        "rank_ic": None,
+        "brier": 0.2,
+        "rps": None,
+        "rank_ic_ci_low": None,
+        "rank_ic_ci_high": None,
+        "brier_ci_low": 0.18,
+        "brier_ci_high": 0.22,
+        "rps_ci_low": None,
+        "rps_ci_high": None,
+        "low_sample": False,
+        "computed_at": _NOW,
+    }
+
+
+def test_endpoint_returns_report(project_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ledger = [
+        {
+            "domain": "nfl",
+            "contract_id": f"C{i}",
+            "model_id": "nfl_v3",
+            "model_version": 3,
+            "settled_at": _NOW,
+            "event_ticker": None,
+            "is_backtest": False,
+        }
+        for i in range(50)
+    ]
+    monkeypatch.setattr(
+        "sibyl.monitoring.measurement_health._get_db",
+        lambda: _FakeDb([_series_row()], ledger),
+    )
+    client = _make_client(project_root, monkeypatch)
+    r = client.get("/api/portal/measurement-health")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "pass"
+    assert body["degraded"] is False
+    assert len(body["series"]) == 1
+    s = body["series"][0]
+    assert s["domain"] == "nfl"
+    assert s["metric_kind"] == "brier"
+    assert any(c["name"] == "cardinality" for c in s["checks"])
+
+
+def test_endpoint_fail_soft_when_db_unavailable(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sibyl.monitoring.measurement_health._get_db", lambda: None)
+    client = _make_client(project_root, monkeypatch)
+    r = client.get("/api/portal/measurement-health")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["degraded"] is True
+    assert body["series"] == []

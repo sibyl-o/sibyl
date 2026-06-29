@@ -5561,6 +5561,30 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             total_1h = 0
         return {"domains": domains, "total_1h": total_1h}
 
+    @router.get("/api/portal/measurement-health")
+    async def api_portal_measurement_health(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """ADR-021 measurement-health invariants (observe-only, read-only).
+
+        Surfaces the SILENT failure modes of the scoreboard plumbing
+        (``alpha_event_ledger`` → ``model_performance_series``) so the operator
+        — and the eventual #50 calibration — can trust the quality series: per
+        ``(model_id, model_version, domain)`` latest metric + n + CI + staleness,
+        plus per-domain ledger counters (re-emission ratio, identity gaps,
+        incomplete partitions) and PASS/INFO/WARN/FAIL invariant verdicts.
+
+        Display-only — never mutates the ledger/series and never touches a
+        trade/risk path. Fail-soft: a DB/query error degrades to ``{error}``.
+        """
+        from sibyl.monitoring.measurement_health import measurement_health
+
+        try:
+            return measurement_health().to_dict()
+        except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
+            logger.warning("measurement-health report failed: %s", exc)
+            return {"error": _safe_error(exc), "status": "info", "series": []}
+
     # -- Failed sibyl-* systemd units (audit R-P2-3) ------------------------
 
     @router.get("/api/portal/units/failed")
