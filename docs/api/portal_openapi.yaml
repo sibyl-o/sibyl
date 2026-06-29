@@ -3320,6 +3320,31 @@ paths:
                   error:
                     type: string
 
+  /api/portal/promotion-candidates:
+    get:
+      tags: [trading]
+      summary: Operator promotion-verdict surface (ADR-021 PR-D)
+      description: |
+        The informed /promote_from_shadow decision surface. Per shadow-production
+        challenger it returns the COMBINED picture: the BACKTEST layer (canary
+        metric deltas + DSR/PBO from the overfitting gate) and the LIVE layer
+        (the PR-C live-settled verdict — INSUFFICIENT / NON_INFERIORITY /
+        SUPERIORITY / FAIL — with the paired mean_delta + CI, n_matched,
+        n_dropped_universe_mismatch + mismatch fraction, low_sample, the FROZEN
+        incumbent + registered_at, and the frozen thresholds), plus a HEADLINE
+        verdict (BLOCK / ADVISE-HOLD / ADVISE-READY) + the binding WHY. Also
+        returns the public challenger ledger (every pre-registered trial +
+        outcome), the immutable operator-override audit log, and an advisory
+        familywise-error heads-up (≈N·(1−c) candidates expected to pass by
+        chance). Read-only — it never promotes; the human runs
+        /promote_from_shadow.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
   /api/portal/grafana-embeds:
     get:
       tags: [observability]

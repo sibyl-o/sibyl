@@ -2,11 +2,51 @@
 
 from __future__ import annotations
 
+import logging
+from typing import TYPE_CHECKING
+
 import typer
 from rich.console import Console
 from rich.table import Table
 
+if TYPE_CHECKING:
+    from sibyl.autopilot.live_confirmation import LiveConfirmation
+
 console = Console()
+logger = logging.getLogger(__name__)
+
+
+def _consult_live_verdict(
+    domain: str, model_id: str | None, shadow: object | None
+) -> LiveConfirmation | None:
+    """Best-effort Layer-1 live verdict for the domain's shadow challenger.
+
+    Restricted to domains the live gate actually MEASURES
+    (:data:`~sibyl.autopilot.live_confirmation.LIVE_GATE_DOMAINS` — equities today;
+    expands as PR-B's per-domain matchers ship). For deferred domains there is no
+    live verdict to override, so we return ``None`` and the existing soak-gate +
+    ``--force`` governs unchanged. Fail-soft: any error (no DB, JSON backend) →
+    ``None`` (no override enforced, behaviour byte-identical to pre-PR-D).
+    """
+    from sibyl.autopilot.live_confirmation import LIVE_GATE_DOMAINS
+
+    if (domain or "").lower() not in LIVE_GATE_DOMAINS:
+        return None
+    if not model_id or shadow is None:
+        return None
+    try:
+        from sibyl.autopilot.live_confirmation import live_confirmation
+        from sibyl.db import get_db
+
+        return live_confirmation(
+            get_db(),
+            domain=domain,
+            challenger_id=model_id,
+            challenger_version=int(getattr(shadow, "version", 0) or 0),
+        )
+    except Exception as exc:  # noqa: BLE001 — best-effort; live gate is advisory here
+        logger.debug("live-verdict consult failed (best-effort): %s", exc)
+        return None
 
 
 def model_list_impl(domain: str | None, status: str | None) -> None:
@@ -242,6 +282,7 @@ def model_promote_from_shadow_impl(
     force: bool = False,
     promote_registry: bool = False,
     dry_run: bool = False,
+    justification: str | None = None,
 ) -> None:
     """Operator shadow→live sign-off for a domain (ADR-004 §7 / ADR-005).
 
@@ -253,6 +294,16 @@ def model_promote_from_shadow_impl(
     READY_FOR_APPROVAL, so the operator can't approve a domain still behind
     on the clock / settlement-count / reconciliation gates. ``--force``
     overrides (logged in the approval payload).
+
+    ADR-021 PR-D — informed sign-off + override audit: for domains the live gate
+    MEASURES (equities today), this consults the Layer-1 live-settled verdict
+    (:func:`~sibyl.autopilot.live_confirmation.live_confirmation`). If that verdict
+    is non-passing (the gate said BLOCK or INSUFFICIENT) and the operator promotes
+    anyway, a ``--justification`` is REQUIRED — without one the promotion is refused —
+    and an immutable row is written to ``operator_override_audit`` (migration 045)
+    so a challenger can never be silently shopped past a failing measurement. The
+    live verdict is fail-soft: no DB / deferred domain → no override enforced
+    (behaviour byte-identical to pre-PR-D).
 
     ``--promote-registry`` additionally flips the domain's shadow_production
     model to ``production`` in the registry; off by default because the
@@ -288,6 +339,18 @@ def model_promote_from_shadow_impl(
         for b in report.blockers:
             console.print(f"  [yellow]· {b}[/]")
 
+    # ADR-021 PR-D — consult the Layer-1 live-settled verdict so the sign-off is
+    # informed, not ceremonial. Measurable only for live-gate domains (equities);
+    # None for deferred domains / no DB (no override enforced).
+    live_lc = _consult_live_verdict(domain, resolved_model_id, shadow)
+    override_against_live = live_lc is not None and not live_lc.passed
+    if live_lc is not None:
+        live_style = "green" if live_lc.passed else "yellow"
+        console.print(
+            f"[bold]{domain}[/] live verdict: [{live_style}]{live_lc.verdict}[/] "
+            f"(n_matched={live_lc.n_matched}, passed={live_lc.passed}) — {live_lc.reason}"
+        )
+
     if verdict == "LIVE":
         console.print(f"[green]{domain} is already live-routed; nothing to do.[/]")
         return
@@ -301,10 +364,20 @@ def model_promote_from_shadow_impl(
         raise typer.Exit(1)
 
     if dry_run:
+        override_note = ""
+        if override_against_live:
+            assert live_lc is not None
+            has_just = bool((justification or "").strip())
+            override_note = f", OVERRIDE live verdict {live_lc.verdict} " + (
+                "(justification provided)"
+                if has_just
+                else "(WOULD REFUSE: --justification required)"
+            )
         console.print(
             f"[dim]dry-run: would record PROMOTION_APPROVAL for {domain} "
             f"(model_id={resolved_model_id}, forced={force and not approvable})"
             + (", promote-registry shadow→production" if promote_registry else "")
+            + override_note
             + "[/]"
         )
         return
@@ -319,6 +392,47 @@ def model_promote_from_shadow_impl(
         "reconciliation_status": report.reconciliation_status,
         "forced": bool(force and not approvable),
     }
+
+    # ADR-021 PR-D — promoting against a non-passing measurable live verdict is an
+    # override: it REQUIRES a justification and is recorded immutably (fail-closed —
+    # if the audit row can't be written, the promotion is refused).
+    if override_against_live:
+        assert live_lc is not None
+        just = (justification or "").strip()
+        if not just:
+            console.print(
+                f"[red]Refusing: promoting {domain} against a non-passing live verdict "
+                f"({live_lc.verdict}) requires --justification. The override is recorded "
+                f"immutably in operator_override_audit.[/]"
+            )
+            raise typer.Exit(1)
+        try:
+            from sibyl.autopilot.promotion_candidates import record_operator_override
+            from sibyl.db import get_db
+
+            override_id = record_operator_override(
+                get_db(),
+                model_id=resolved_model_id or (shadow.model_id if shadow else ""),
+                model_version=int(getattr(shadow, "version", 0) or 0),
+                domain=domain,
+                live_verdict=live_lc.verdict,
+                live_reason=live_lc.reason,
+                justification=just,
+            )
+        except Exception as exc:  # noqa: BLE001 — the audit is mandatory; fail closed
+            console.print(
+                f"[red]Failed to record operator-override audit; refusing to promote: {exc}[/]"
+            )
+            raise typer.Exit(1) from exc
+        console.print(
+            f"[yellow]⚠ override recorded[/] (operator_override_audit #{override_id}): {just}"
+        )
+        payload_extra["live_verdict_at_approval"] = live_lc.verdict
+        payload_extra["override_against_live_verdict"] = True
+        payload_extra["override_audit_id"] = override_id
+    elif live_lc is not None:
+        payload_extra["live_verdict_at_approval"] = live_lc.verdict
+
     try:
         action_id = ChatActions().record_promotion_approval(
             domain,
