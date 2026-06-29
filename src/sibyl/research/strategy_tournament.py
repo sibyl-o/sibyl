@@ -30,6 +30,7 @@ import statistics
 from collections.abc import Sequence
 from pathlib import Path
 
+from sibyl.execution.csp_executor.expectancy import ExpectancyReport, expectancy_fitness
 from sibyl.research.tournament import (
     MAX_ACTIVE_CHALLENGERS,
     RoundResult,
@@ -174,6 +175,45 @@ def score_round_for_hedger(
         notes=(
             f"CVaR-reduction vs analytical baseline: {baseline_cvar_cents}c → {hedged_cvar_cents}c"
         ),
+    )
+
+
+def score_round_for_option_expectancy(
+    *,
+    challenger_name: str,
+    as_of: str,
+    report: ExpectancyReport,
+    n_trials: int = 1,
+    domain: str = "options",
+    cohort_label: str = "",
+) -> RoundResult:
+    """Score one round of an EVENT-DRIVEN option strategy (CSP / iron condor /
+    earnings straddle) by **per-trade realized expectancy**, NOT daily Sharpe.
+
+    Lumpy, negative-skew premium P&L breaks the iid/normal assumptions PSR rests
+    on (it looks great until a gap-down). So ``ic`` carries
+    ``expectancy_fitness`` ∈ [0,1] (0.5 = breakeven profit-factor), keeping the
+    leaderboard/promotion gate identical to the PSR and Brier-skill domains. The
+    TAIL (CVaR₅ magnitude) rides in ``pred_std`` as the degeneracy guard — a
+    high-profit-factor book with a catastrophic single-trade tail must be
+    vetoable independently, not averaged into one rosy number. ``ic`` is ``None``
+    below the min-trades floor (the estimate is noise — never promote on it).
+    """
+    fitness = expectancy_fitness(report, n_trials=n_trials)
+    return RoundResult(
+        challenger_name=challenger_name,
+        round_at=as_of,
+        ic=fitness,
+        n_observations=report.n_trades,
+        n_tickers=1,
+        cohort_label=cohort_label,
+        notes=(
+            f"per-trade expectancy ({domain}): PF={report.profit_factor:.2f} "
+            f"winrate={report.win_rate:.2f} E={report.expectancy_cents:.0f}c "
+            f"CVaR5={report.cvar5_cents:.0f}c RoP={report.return_on_premium:.2f} "
+            f"(n={report.n_trades}, n_trials={max(n_trials, 1)})"
+        ),
+        pred_std=abs(report.cvar5_cents),
     )
 
 
