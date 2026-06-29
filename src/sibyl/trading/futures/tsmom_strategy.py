@@ -35,6 +35,7 @@ from typing import Any
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.markets.continuous_series import ContinuousPoint, annualized_return
 from sibyl.markets.futures_registry import FuturesContractRegistry
+from sibyl.trading.futures.macro_regime_overlay import RegimeMultiplierParams
 from sibyl.trading.signal import Signal
 from sibyl.trading.strategy import StrategyConfig, TradingStrategy
 from sibyl.trading.volatility_tracker import VolatilityTracker
@@ -121,6 +122,8 @@ class TSMOMStrategy(TradingStrategy):
         registry: FuturesContractRegistry | None = None,
         series_fetcher: ContinuousSeriesFetcher | None = None,
         vol_tracker: VolatilityTracker | None = None,
+        macro_provider: object | None = None,
+        regime_params: RegimeMultiplierParams | None = None,
     ) -> None:
         super().__init__(config or TSMOMConfig())
         self._tsmom_config: TSMOMConfig = self.config  # type: ignore[assignment]
@@ -130,6 +133,36 @@ class TSMOMStrategy(TradingStrategy):
         self._states: dict[str, FamilyState] = {
             root: FamilyState(root=root) for root in self._tsmom_config.enabled_roots
         }
+        # Macro-regime exposure multiplier ∈ (0,1] — scales gross exposure DOWN in
+        # stressed regimes (high VIX / inverted curve). NEVER touches direction.
+        # Refreshed per-cycle from macro_provider (if injected); 1.0 = no overlay.
+        self._macro_provider = macro_provider
+        self._regime_params = regime_params
+        self._macro_exposure_multiplier: float = 1.0
+
+    def set_macro_exposure_multiplier(self, multiplier: float) -> None:
+        """Apply a risk-OFF exposure scalar (clamped to (0,1]). A value > 1 would
+        be leverage-ON via macro — refused, since this overlay only de-risks."""
+        self._macro_exposure_multiplier = max(0.0, min(1.0, float(multiplier)))
+
+    def refresh_macro_regime(self, as_of: object | None = None) -> float:
+        """Recompute the exposure multiplier from the live macro regime (VIX +
+        curve). No-op (stays 1.0) when no provider is injected. Fail-soft: a bad
+        macro read leaves the prior multiplier untouched."""
+        if self._macro_provider is None:
+            return self._macro_exposure_multiplier
+        from datetime import date
+
+        from sibyl.trading.futures.macro_regime_overlay import (
+            load_macro_regime,
+            macro_regime_multiplier,
+        )
+
+        vix, curve_bps = load_macro_regime(self._macro_provider, as_of or date.today())
+        self.set_macro_exposure_multiplier(
+            macro_regime_multiplier(vix, curve_bps, self._regime_params)
+        )
+        return self._macro_exposure_multiplier
 
     @property
     def name(self) -> str:
@@ -169,6 +202,8 @@ class TSMOMStrategy(TradingStrategy):
         Delegates to generate_signals() which holds the TSMOM rebalance
         logic (rolling annualized return + vol targeting).
         """
+        # Refresh the macro-regime exposure scalar before sizing this cycle.
+        self.refresh_macro_regime()
         return self.generate_signals(
             positions=list(positions or []),
             equity_cents=equity_cents,
@@ -338,7 +373,8 @@ class TSMOMStrategy(TradingStrategy):
             return 0
 
         leverage = self._vol_target_leverage()
-        target_notional = int(equity_cents * leverage)
+        # Macro-regime overlay scales gross exposure (never direction).
+        target_notional = int(equity_cents * leverage * self._macro_exposure_multiplier)
         contracts = target_notional // notional_per_contract_cents
         contracts = max(0, min(contracts, self._tsmom_config.max_contracts_per_family))
         return direction * int(contracts)

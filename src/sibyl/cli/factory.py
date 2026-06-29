@@ -1168,10 +1168,16 @@ def create_strategy(
             # unit start cleanly before the data pipeline is online.
             series_fetcher = None
 
+        # Macro-regime exposure overlay (ADR-015 4a): scales TSMOM gross exposure
+        # down in high-VIX / inverted-curve regimes (never direction). Fail-soft —
+        # a missing macro parquet leaves the multiplier at 1.0.
+        from sibyl.domains.shared.macro_provider import MacroDataProvider
+
         return TSMOMStrategy(
             config=tsmom_cfg,
             registry=FuturesContractRegistry(),
             series_fetcher=series_fetcher,
+            macro_provider=MacroDataProvider(),
         )
 
     if name in (
