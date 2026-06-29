@@ -317,3 +317,67 @@ def test_crypto_not_in_binary_domains_no_double_write(tmp_path):
     cfg = ScoreboardConfig()
     assert "crypto" not in cfg.domains
     assert "crypto" in cfg.scalar_bracket_domains
+
+
+def test_crypto_same_bracket_reemissions_collapse_to_one_per_bracket(tmp_path):
+    """Task #54 (scalar path): the scanner re-emits each bracket of a still-open
+    event every scan cycle, minting a fresh ledger row each time (gmk observed 85
+    rows for ONE bracket). compute_scalar_bracket_scoreboard already dedups to ONE
+    row per (event, bracket) — the earliest predicted_at — before computing RPS;
+    this locks that in so n_brackets reflects the partition width, not the
+    re-emission count, and the scored probs are the decision-time ones."""
+    from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+
+    db = ScalarLedgerFakeDb()
+    cfg = ScoreboardConfig(bootstrap_n=100, data_root=tmp_path)
+    ledger = AlphaEventLedger(db=db)
+    scoreboard = ScoreboardSubscriber(db=db, config=cfg)
+    base = datetime.now(UTC) - timedelta(days=1)
+    ticker = "KXBTC-26JUN0508"
+
+    # Earliest (decision-time) probs are the canonical [.2,.5,.3] fixture → RPS
+    # 0.065 (realized = the `between` bracket). Each bracket is re-emitted THREE
+    # times with a DRIFTING prob and a later predicted_at; only the earliest cycle
+    # (cycle 0, base+0min) must survive dedup.
+    earliest = {"less": 0.2, "between": 0.5, "greater": 0.3}
+    drift = (0.0, 0.3, -0.1)  # cycle 0 = decision-time; 1,2 = later re-scores
+    brackets = [
+        ("B100", "less", None, 100.0, False),
+        ("B110", "between", 100.0, 110.0, True),
+        ("T110", "greater", 110.0, None, False),
+    ]
+    settlements: list[tuple[datetime, SettlementEvent]] = []
+    for suffix, st, floor, cap, outcome in brackets:
+        cid = f"{ticker}-{suffix}"
+        for cycle, d in enumerate(drift):
+            prob = min(max(earliest[st] + d, 0.01), 0.99)
+            sig = _signal(cid, prob)
+            sig.created_at = base + timedelta(minutes=cycle)  # cycle 0 is earliest
+            ledger.record_prediction(
+                sig,
+                market_price_cents=sig.price_cents,
+                event_ticker=scalar_bracket_event_id(cid),
+                horizon_bucket="1-4h",
+                strike_type=st,
+                floor_strike=floor,
+                cap_strike=cap,
+            )
+            settlements.append(
+                (sig.created_at, _settlement(sig, outcome=outcome, st=st, floor=floor, cap=cap))
+            )
+
+    # Settle every re-emission, earliest-first (9 settled rows for 3 brackets).
+    for _ts, ev in sorted(settlements, key=lambda x: x[0]):
+        ledger.on_settlement(ev)
+        scoreboard.on_settlement(ev)
+
+    settled = [r for r in db.ledger.values() if r.get("settled_at") is not None]
+    assert len(settled) == 9  # 3 brackets x 3 re-emissions, ALL settled
+
+    res = scoreboard.last_scalar_result
+    assert res is not None
+    assert res.n_events == 1
+    assert res.n_brackets == 3  # collapsed from 9 settled rows — one per bracket
+    assert res.health["n_brackets_scored"] == 3
+    # Scored on the EARLIEST probs ([.2,.5,.3], realized=between) → RPS 0.065.
+    assert res.rps == pytest.approx(0.065)
