@@ -81,6 +81,20 @@ _OPEN_IDENTITY_SELECT = (
     "ORDER BY predicted_at DESC LIMIT 1"
 )
 
+# ADR-021 #52-weather: all OPEN (unsettled, non-backtest) forecast rows for a
+# (model, version, domain) — the pre-gate predictions still awaiting an outcome, so the
+# forecast-settlement sweep knows which contracts to resolve. ASC by predicted_at so the
+# caller keeps the EARLIEST row per contract (matches the scoreboard's decision-time
+# dedup: settling that row marks the scored leg complete).
+_OPEN_FORECAST_SELECT = (
+    "SELECT contract_id, prediction_id, model_id, model_version, regime_id, "
+    "predicted_at, predicted_prob "
+    "FROM alpha_event_ledger "
+    "WHERE model_id = %s AND model_version = %s AND domain = %s "
+    "AND settled_at IS NULL AND COALESCE(is_backtest, FALSE) = FALSE "
+    "ORDER BY predicted_at ASC"
+)
+
 
 # ── Provenance mint ────────────────────────────────────────────────────────
 
@@ -269,6 +283,98 @@ class AlphaEventLedger:
             "model_version": row.get("model_version"),
             "regime_id": row.get("regime_id"),
         }
+
+    def open_forecast_contracts(
+        self, model_id: str, model_version: int, domain: str
+    ) -> list[dict[str, Any]]:
+        """Open (unsettled, non-backtest) forecast rows for (model, version, domain).
+
+        ADR-021 #52-weather: the pre-gate predictions still awaiting an outcome, so the
+        forecast-settlement sweep knows which contracts to resolve. Returns ONE dict per
+        CONTRACT — the EARLIEST open ``predicted_at``, carrying the identity the
+        measurement publish needs. (The back-fill itself —
+        :meth:`mark_settled_forecasts` — settles EVERY open row for the contract, so this
+        dedup is only to pick a single identity per contract, not to choose which row to
+        settle.) Fail-soft: empty list on no DB / error (never breaks the settle path).
+        """
+        db = self._db
+        if db is None:
+            return []
+        try:
+            rows = db.fetch_all_dicts(_OPEN_FORECAST_SELECT, (model_id, model_version, domain))
+        except Exception:
+            logger.debug(
+                "AlphaEventLedger.open_forecast_contracts failed for %s/%s/%s",
+                model_id,
+                model_version,
+                domain,
+                exc_info=True,
+            )
+            return []
+        by_contract: dict[str, dict[str, Any]] = {}
+        for r in rows:  # ASC predicted_at → first seen per contract is the earliest
+            cid = r.get("contract_id")
+            if cid is not None:
+                by_contract.setdefault(str(cid), r)
+        return list(by_contract.values())
+
+    def mark_settled_forecasts(
+        self,
+        *,
+        contract_id: str,
+        model_id: str,
+        model_version: int | None,
+        outcome: bool,
+        realized_value: float | None,
+        settled_at: datetime,
+    ) -> int:
+        """Back-fill EVERY open forecast row for one contract — ADR-021 #52-weather.
+
+        Forecast-only settlement (no position ⇒ pnl=0): the settle sweep calls this
+        DIRECTLY so the ledger is the source of truth and the write is failure-aware
+        (the caller only suppresses the scanner + triggers the scoreboard on a ``>0``
+        return). Settles ALL open rows for the contract, not a single ``prediction_id``:
+        a process restart resets the in-memory record-once guard, so a re-scan can mint a
+        second open row per contract — back-filling only one would orphan the rest and
+        bloat the ledger. Idempotent via ``settled_at IS NULL`` (a re-run settles 0).
+        Returns the number of rows settled; 0 on no DB / nothing-open / error (fail-soft).
+        """
+        db = self._db
+        if db is None or model_version is None:
+            return 0
+        outcome_b = bool(outcome)
+        settled_price = 100 if outcome_b else 0
+        try:
+            # CTE so a multi-row ``UPDATE ... RETURNING`` collapses to a single count row
+            # (``execute_returning`` is fetchone). settle_reason='forecast' marks the
+            # observe-only provenance; pnl/gross/cost are zeroed (never traded).
+            row = db.execute_returning(
+                "WITH upd AS ("
+                "UPDATE alpha_event_ledger SET "
+                "outcome=%s, settled_price_cents=%s, gross_pnl_cents=0, "
+                "cost_cents=NULL, realized_pnl_cents=0, settled_at=%s, "
+                "settle_reason='forecast', realized_value=%s "
+                "WHERE contract_id=%s AND model_id=%s AND model_version=%s "
+                "AND settled_at IS NULL AND COALESCE(is_backtest, FALSE)=FALSE "
+                "RETURNING 1) SELECT count(*) FROM upd",
+                (
+                    outcome_b,
+                    settled_price,
+                    settled_at,
+                    realized_value,
+                    str(contract_id),
+                    str(model_id),
+                    int(model_version),
+                ),
+            )
+        except Exception:
+            logger.warning(
+                "AlphaEventLedger.mark_settled_forecasts failed for %s",
+                contract_id,
+                exc_info=True,
+            )
+            return 0
+        return int(row[0]) if row else 0
 
     # -- Phase 1: prediction --------------------------------------------------
 

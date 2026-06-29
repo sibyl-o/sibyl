@@ -2577,3 +2577,144 @@ def test_append_jsonl_locked_failsoft_writes_when_flock_unavailable(tmp_path, mo
     path = tmp_path / "nested" / "settlements.jsonl"
     lt._append_jsonl_locked(path, _json.dumps({"k": "v"}) + "\n")
     assert _json.loads(path.read_text().strip()) == {"k": "v"}
+
+
+class TestWeatherForecastSettlement:
+    """ADR-021 #52-weather: the forecast-only settlement sweep (_settle_weather_forecasts)
+    resolves un-traded weather forecasts and publishes them on the MEASUREMENT channel —
+    held positions are excluded (they settle via _settle_expired), identity comes from
+    the ledger, and pnl is 0 (observe-only)."""
+
+    def test_publishes_forecast_only_on_measurement_channel(self):
+        from sibyl.learning.settlement_bus import SettlementBus
+
+        trader = _make_bare_trader("PaperMarketClient", "paper")
+        trader._settlement_bus = SettlementBus()  # bare trader has none injected
+        trader._config.tournament_model_id = "weather_v2"
+        trader._process_ledger_domain = lambda: "weather"  # type: ignore[method-assign]
+        trader._resolve_alpha_model_identity = lambda _mid: (1, None)  # type: ignore[method-assign]
+
+        held = "KXHIGHNY-26JUN29-T75"  # HELD → settles via _settle_expired, NOT here
+        fc1 = "KXHIGHNY-26JUN29-T79"  # forecast-only
+        fc2 = "KXHIGHNY-26JUN29-T83"  # forecast-only
+
+        def _ident(cid, prob):
+            return {
+                "contract_id": cid,
+                "prediction_id": "p_" + cid[-3:],
+                "model_id": "weather_v2",
+                "model_version": 1,
+                "regime_id": "1",
+                "predicted_prob": prob,
+            }
+
+        class _Ledger:
+            def __init__(self):
+                self.settled: list = []
+
+            def open_forecast_contracts(self, model_id, version, domain):
+                assert (model_id, version, domain) == ("weather_v2", 1, "weather")
+                return [_ident(held, 0.9), _ident(fc1, 0.6), _ident(fc2, 0.1)]
+
+            def mark_settled_forecasts(
+                self, *, contract_id, model_id, model_version, outcome, realized_value, settled_at
+            ):
+                self.settled.append((contract_id, model_id, model_version, outcome, realized_value))
+                return 1  # one open row settled
+
+        ledger = _Ledger()
+        trader._alpha_ledger = ledger
+        # settler returns 3-tuples (cid, outcome, observed_value); resolves T79 YES.
+        trader._contract_settler = lambda cids: [(c, c.endswith("T79"), 80.5) for c in sorted(cids)]
+        trader._pnl_tracker.open_position_ids = {held}
+
+        captured: list = []
+        spy = type("S", (), {"on_settlement": lambda self, e: captured.append(e)})()
+        trader._settlement_bus.subscribe_measurement(spy)
+        # A MAIN-channel spy must NOT see any forecast-only outcome (no pollution).
+        main: list = []
+        trader._settlement_bus.subscribe(
+            type("M", (), {"on_settlement": lambda self, e: main.append(e)})()
+        )
+
+        trader._settle_weather_forecasts()
+
+        # The ledger was back-filled DIRECTLY (held excluded), not via the bus.
+        assert {s[0] for s in ledger.settled} == {fc1, fc2}
+        assert all(s[1] == "weather_v2" and s[2] == 1 for s in ledger.settled)
+
+        by_cid = {e.contract_id: e for e in captured}
+        assert set(by_cid) == {fc1, fc2}  # held excluded; both forecast-only published
+        assert main == []  # the main channel saw nothing (no fanout pollution)
+        assert by_cid[fc1].outcome is True and by_cid[fc1].realized_value == 80.5
+        assert by_cid[fc1].model_id == "weather_v2" and by_cid[fc1].prediction_id == "p_T79"
+        assert by_cid[fc1].realized_pnl_cents == 0  # observe-only
+        assert {fc1, fc2} <= trader._settled_contract_ids
+
+    def _make_weather_trader(self, settled_return, *, raises=False):
+        """A bare weather trader whose ledger back-fill returns ``settled_return`` rows
+        (or raises). Returns (trader, captured-measurement-events list)."""
+        from sibyl.learning.settlement_bus import SettlementBus
+
+        trader = _make_bare_trader("PaperMarketClient", "paper")
+        trader._settlement_bus = SettlementBus()
+        trader._config.tournament_model_id = "weather_v2"
+        trader._process_ledger_domain = lambda: "weather"  # type: ignore[method-assign]
+        trader._resolve_alpha_model_identity = lambda _mid: (1, None)  # type: ignore[method-assign]
+        cid = "KXHIGHNY-26JUN29-T79"
+
+        def _mark(*, contract_id, model_id, model_version, outcome, realized_value, settled_at):
+            if raises:
+                raise RuntimeError("transient db blip")
+            return settled_return
+
+        trader._alpha_ledger = type(
+            "_L",
+            (),
+            {
+                "open_forecast_contracts": lambda self, m, v, d: [
+                    {
+                        "contract_id": cid,
+                        "prediction_id": "p1",
+                        "model_id": "weather_v2",
+                        "model_version": 1,
+                        "regime_id": "1",
+                        "predicted_prob": 0.6,
+                    }
+                ],
+                "mark_settled_forecasts": staticmethod(_mark),
+            },
+        )()
+        trader._contract_settler = lambda cids: [(c, True, 80.5) for c in cids]
+        trader._pnl_tracker.open_position_ids = set()
+        captured: list = []
+        trader._settlement_bus.subscribe_measurement(
+            type("S", (), {"on_settlement": lambda self, e: captured.append(e)})()
+        )
+        return trader, captured, cid
+
+    def test_skips_publish_when_back_fill_returns_zero(self):
+        # Idempotent re-run: the contract is already settled (no rows updated). The sweep
+        # must NOT re-publish (redundant scoreboard recompute) nor re-mark _settled.
+        trader, captured, cid = self._make_weather_trader(0)
+        trader._settle_weather_forecasts()
+        assert captured == []
+        assert cid not in trader._settled_contract_ids
+
+    def test_back_fill_failure_leaves_contract_open(self):
+        # A transient ledger failure must NOT mark the contract settled — the silent-loss
+        # bug the panel flagged: marking _settled before a durable write would orphan the
+        # forecast until restart. It stays open + un-suppressed for the next cycle.
+        trader, captured, cid = self._make_weather_trader(0, raises=True)
+        trader._settle_weather_forecasts()
+        assert captured == []
+        assert cid not in trader._settled_contract_ids
+
+    def test_noop_for_non_crps_domain(self):
+        trader = _make_bare_trader("PaperMarketClient", "paper")
+        trader._config.tournament_model_id = "crypto_v16b"
+        trader._process_ledger_domain = lambda: "crypto"  # type: ignore[method-assign]
+        called = {"n": 0}
+        trader._contract_settler = lambda cids: called.__setitem__("n", called["n"] + 1) or []
+        trader._settle_weather_forecasts()
+        assert called["n"] == 0  # crypto is not a crps-forecast domain → no settler call
