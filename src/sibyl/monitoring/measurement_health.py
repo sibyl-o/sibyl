@@ -119,6 +119,13 @@ STALE_OPEN_THRESHOLD_HOURS: dict[str, int] = {
 # count, is unambiguously a settlement-stream drop, so it escalates to FAIL.
 STALE_OPEN_FAIL_COUNT = 10
 STALE_OPEN_FAIL_FRACTION = 0.05  # 5% of the domain's settled predictions
+# The RATE rule only AUGMENTS the absolute-count rule once a series has enough
+# settled history for a proportion to be meaningful. Without this floor, 5% of a
+# tiny denominator (e.g. 0.05 × 15 = 0.75) would let a SINGLE benign void FAIL a
+# brand-new low-volume model — contradicting the honest-not-alarmist contract
+# (a single stale row must stay WARN). Below the floor, only the absolute count
+# (> STALE_OPEN_FAIL_COUNT) can escalate to FAIL.
+MIN_SETTLED_FOR_RATE = 20
 
 # Status severity ordering — the overall status is the WORST per-series status.
 _STATUS_ORDER = {"pass": 0, "info": 1, "warn": 2, "fail": 3}
@@ -320,13 +327,20 @@ _INCOMPLETE_EVENTS_SELECT = (
 # ``predicted_at`` (set at record time) NOT ``time_to_resolution_hours`` (NULL
 # until settlement). Same group key as ``_LEDGER_HEALTH_SELECT`` so it joins the
 # series row. (Param order: cutoff timestamp, then domain.)
+#
+# ``settled_at IS NULL`` is in the WHERE clause (not a per-aggregate FILTER) so
+# PG restricts to the SMALL open subset BEFORE grouping — eligible for the
+# ``(contract_id) WHERE settled_at IS NULL`` partial index — instead of scanning
+# every historical settled row for the domain on each health read. Models with
+# zero open rows simply don't return a group; the Python join defaults them to
+# ``aged_open=0`` → PASS, so the optimization is behaviour-neutral.
 _STALE_OPEN_SELECT = (
     "SELECT model_id, model_version, domain, "
-    "COUNT(*) FILTER (WHERE settled_at IS NULL) AS open_rows, "
-    "COUNT(*) FILTER (WHERE settled_at IS NULL AND predicted_at < %s) AS aged_open, "
-    "MIN(predicted_at) FILTER (WHERE settled_at IS NULL) AS oldest_open "
+    "COUNT(*) AS open_rows, "
+    "COUNT(*) FILTER (WHERE predicted_at < %s) AS aged_open, "
+    "MIN(predicted_at) AS oldest_open "
     "FROM alpha_event_ledger "
-    "WHERE COALESCE(is_backtest, FALSE) = FALSE AND domain = %s "
+    "WHERE COALESCE(is_backtest, FALSE) = FALSE AND domain = %s AND settled_at IS NULL "
     "GROUP BY model_id, model_version, domain"
 )
 
@@ -577,7 +591,12 @@ def evaluate_series_invariants(
             else "oldest age unknown"
         )
         over_count = aged_open > STALE_OPEN_FAIL_COUNT
-        over_rate = settled_rows > 0 and aged_open > STALE_OPEN_FAIL_FRACTION * settled_rows
+        # RATE rule only applies once the series has a meaningful denominator —
+        # below MIN_SETTLED_FOR_RATE, a single benign void can't trip a FAIL.
+        over_rate = (
+            settled_rows >= MIN_SETTLED_FOR_RATE
+            and aged_open > STALE_OPEN_FAIL_FRACTION * settled_rows
+        )
         if over_count or over_rate:
             checks.append(
                 InvariantCheck(

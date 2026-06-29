@@ -15,6 +15,7 @@ from typing import Any
 
 from sibyl.monitoring.measurement_health import (
     MIN_OBSERVATIONS_TRUSTWORTHY,
+    MIN_SETTLED_FOR_RATE,
     REEMISSION_RATIO_WARN,
     STALE_OPEN_FAIL_COUNT,
     InvariantCheck,
@@ -316,8 +317,18 @@ def test_stale_open_fail_when_large_absolute_count() -> None:
 
 def test_stale_open_fail_when_high_rate() -> None:
     # Below the absolute count but > 5% of the domain's settled count → FAIL.
-    checks, _ = _eval(aged_open=5, settled_rows=20)  # 25% > 5%
+    # settled_rows == MIN_SETTLED_FOR_RATE so the RATE rule is in force.
+    checks, _ = _eval(aged_open=5, settled_rows=MIN_SETTLED_FOR_RATE)  # 25% > 5%
     assert _status(checks, "stale_open") == "fail"
+
+
+def test_stale_open_rate_floored_for_tiny_denominator() -> None:
+    # The honest-not-alarmist contract: on a brand-new low-volume series the RATE
+    # rule is SUPPRESSED below MIN_SETTLED_FOR_RATE, so a benign void can't FAIL.
+    # 2 aged-open vs 15 settled is 13% (> 5%), but 15 < the floor → WARN, not FAIL
+    # (only the absolute > STALE_OPEN_FAIL_COUNT rule can escalate this series).
+    checks, _ = _eval(aged_open=2, settled_rows=MIN_SETTLED_FOR_RATE - 5)
+    assert _status(checks, "stale_open") == "warn"
 
 
 # ── DB-backed report ─────────────────────────────────────────────────────────
