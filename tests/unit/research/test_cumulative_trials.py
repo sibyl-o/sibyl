@@ -1,4 +1,8 @@
-"""Monotonic cumulative-trials counter (selection-bias multiple-testing count)."""
+"""Tournament multiple-testing count.
+
+``cumulative_trials`` is retained as a monotonic registration tally (reporting),
+but as of #58 the DSR / Šidák ``n_trials`` is the CAPPED CONCURRENT active count,
+not the all-time cumulative (which ratcheted toward un-promotability)."""
 
 from __future__ import annotations
 
@@ -29,18 +33,16 @@ def test_legacy_state_defaults_zero(tmp_path):
     assert st.cumulative_trials == 0
 
 
-def test_dsr_uses_cumulative_trials_not_just_active(tmp_path):
+def _seed_noisy_rounds(t, name: str) -> None:
+    """6 rounds whose IC series gives a sample Sharpe < 1 so the DSR doesn't
+    saturate at 1.0 (else the test can't detect the n_trials delta)."""
     from sibyl.research.tournament import RoundResult
 
-    t = EquityTournament(state_path=tmp_path / "s.json")
-    t.register_challenger(ChallengerSpec(name="live", parent_model_id="equities_v7"))
-    # Noisy IC series — chosen so DSR doesn't saturate at 1.0.
-    # Mean IC ~0.083, std ~0.23 → IR ~0.36 → sample SR ~0.36 — comfortably < 1.
-    ics = [0.30, -0.20, 0.35, -0.25, 0.15, -0.05]
+    ics = [0.30, -0.20, 0.35, -0.25, 0.15, -0.05]  # mean ~0.083, IR ~0.36
     for i in range(6):
         t.record_round(
             RoundResult(
-                challenger_name="live",
+                challenger_name=name,
                 round_at=f"2026-0{i + 1}-01",
                 ic=ics[i],
                 n_observations=100,
@@ -48,29 +50,61 @@ def test_dsr_uses_cumulative_trials_not_just_active(tmp_path):
                 label_horizon_days=None,
             )
         )
-    # Large cumulative_trials → stricter DSR (lower penalty floor)
+
+
+def test_dsr_ignores_cumulative_trials_ratchet(tmp_path):
+    """#58: a large all-time ``cumulative_trials`` no longer tightens the DSR —
+    n_trials is the concurrent active count. With one active challenger that
+    count is 1, so the DSR is identical whether cumulative_trials is 1 or 200
+    (pre-#58 the latter deflated it)."""
+    t = EquityTournament(state_path=tmp_path / "s.json")
+    t.register_challenger(ChallengerSpec(name="live", parent_model_id="equities_v7"))
+    _seed_noisy_rounds(t, "live")
+
     t.state.cumulative_trials = 200
-    dsr_many = t.compute_leaderboard()[0].deflated_sharpe
-    # Small cumulative_trials → lenient DSR (higher)
+    dsr_ratchet = t.compute_leaderboard()[0].deflated_sharpe
     t.state.cumulative_trials = 1
-    dsr_few = t.compute_leaderboard()[0].deflated_sharpe
-    assert dsr_many is not None and dsr_few is not None
-    # Verify neither is saturated at 1.0 (otherwise the test can't detect the delta)
-    assert dsr_few < 1.0, f"dsr_few={dsr_few} saturated; lower IC magnitudes"
-    assert dsr_many < dsr_few, (
-        f"expected dsr_many({dsr_many:.4f}) < dsr_few({dsr_few:.4f}): "
-        "more cumulative trials => stricter (lower) DSR"
+    dsr_clean = t.compute_leaderboard()[0].deflated_sharpe
+
+    assert dsr_ratchet is not None and dsr_clean is not None
+    assert dsr_clean < 1.0, f"dsr_clean={dsr_clean} saturated; lower IC magnitudes"
+    assert dsr_ratchet == dsr_clean, (
+        f"cumulative_trials still affects DSR (ratchet not broken): "
+        f"{dsr_ratchet:.6f} vs {dsr_clean:.6f}"
     )
 
 
-def test_sidak_uses_cumulative_trials_not_just_active(tmp_path, monkeypatch):
-    """auto_promote_eligible passes max(cumulative_trials, len(leaderboard)) to is_auto_promotable.
+def test_dsr_tightens_with_active_roster(tmp_path):
+    """#58: the DSR still corrects for genuine multiple testing — a second
+    ACTIVE challenger raises n_active (1 → 2) and deflates the DSR. The
+    correction tracks the concurrent roster, just not the all-time history."""
+    t = EquityTournament(state_path=tmp_path / "s.json")
+    t.register_challenger(ChallengerSpec(name="live", parent_model_id="equities_v7"))
+    _seed_noisy_rounds(t, "live")
+    dsr_solo = next(
+        e for e in t.compute_leaderboard() if e.challenger_name == "live"
+    ).deflated_sharpe
 
-    When cumulative_trials is large and the ADR-016 posterior gate is on, the
-    Šidák per-comparison confidence threshold tightens — so the n_active value
-    flowing into _posterior_floor must come from max(cumulative, active), not
-    len(leaderboard) alone.  We verify this by intercepting the n_active argument
-    inside _posterior_floor.
+    t.register_challenger(ChallengerSpec(name="rival", parent_model_id="equities_v7"))
+    _seed_noisy_rounds(t, "rival")  # n_active is now 2
+    dsr_pair = next(
+        e for e in t.compute_leaderboard() if e.challenger_name == "live"
+    ).deflated_sharpe
+
+    assert dsr_solo is not None and dsr_pair is not None
+    assert dsr_solo < 1.0, f"dsr_solo={dsr_solo} saturated; lower IC magnitudes"
+    assert dsr_pair < dsr_solo, (
+        f"a second active challenger should tighten the DSR: "
+        f"pair={dsr_pair:.4f} not < solo={dsr_solo:.4f}"
+    )
+
+
+def test_sidak_uses_capped_board_size_not_cumulative(tmp_path, monkeypatch):
+    """#58: auto_promote_eligible now feeds the ADR-016 posterior Šidák split the
+    CAPPED CONCURRENT board size (the comparisons it actually models), NOT the
+    all-time ``cumulative_trials`` ratchet (#35). So with one leaderboard entry
+    and a huge cumulative_trials, posterior_confidence receives n_active=1, not
+    500. We verify by intercepting the n_active argument into _posterior_floor.
     """
     from sibyl.research import tournament_posteriors as _tp
     from sibyl.research.tournament import RoundResult
@@ -116,15 +150,25 @@ def test_sidak_uses_cumulative_trials_not_just_active(tmp_path, monkeypatch):
         def promote(self, model_id, to_status):
             pass
 
-    # Case 1: cumulative_trials=500 > len(leaderboard)=1 → expect n_active=500
+    # A huge cumulative_trials must NOT leak into the Šidák count: the capped
+    # board size is 1, so posterior_confidence must receive 1, not 500.
     captured["n_active"].clear()
     t.state.cumulative_trials = 500
     t.auto_promote_eligible(leaderboard, _DummyRegistry())
-    # Before the fix: auto_promote_eligible passes n_active=len(leaderboard)=1,
-    # so posterior_confidence receives 1, not 500.
     n_active_seen = captured["n_active"]
     assert n_active_seen, "posterior_confidence was never called — posterior gate not firing?"
-    assert all(v == 500 for v in n_active_seen), (
-        f"expected n_active=500 (from cumulative_trials), got {n_active_seen}; "
-        "auto_promote_eligible is not passing max(cumulative_trials, len(leaderboard))"
+    assert all(v == 1 for v in n_active_seen), (
+        f"expected n_active=1 (capped board size), got {n_active_seen}; "
+        "cumulative_trials is still leaking into the Šidák count"
     )
+
+
+def test_effective_n_trials_clamps_to_1_and_cap(tmp_path):
+    """#58: n_trials = clamp(concurrent, 1, DSR_TRIALS_CAP)."""
+    from sibyl.research.tournament import DSR_TRIALS_CAP
+
+    t = EquityTournament(state_path=tmp_path / "s.json")
+    assert t._effective_n_trials(0) == 1  # floor (no-correction degenerate)
+    assert t._effective_n_trials(1) == 1
+    assert t._effective_n_trials(7) == 7  # pass-through at realistic scale
+    assert t._effective_n_trials(10_000) == DSR_TRIALS_CAP  # hard cap, no floor override
