@@ -160,6 +160,23 @@ _CRPS_FORECAST_DOMAINS = frozenset({"weather"})
 # ScoreboardConfig.scalar_bracket_domains.
 _SCALAR_BRACKET_FORECAST_DOMAINS = frozenset({"crypto"})
 
+# ADR-021 signal-settlement reconciler (2026-06-30): domains whose UNFILLED signal
+# predictions (recorded WATCH/HOLD names never traded) are settled OFF the trade path
+# via the factory-injected `_contract_settler` — which for these domains resolves any
+# contract by id against authoritative ground truth (NWS observation / final game
+# score), POSITION-INDEPENDENTLY. The keystone bug (flywheel audit): `_settle_expired`
+# settles only FILLED positions, so the scoreboard measured the EXECUTED subset, never
+# the SIGNAL (its whole purpose). This generalizes the weather forecast-settle sweep to
+# every settler-resolvable domain — the `_contract_settler` IS the per-domain result
+# provider; crypto is the one exception (its book can't read Kalshi auth, so it settles
+# via the public-result path in `_settle_crypto_brackets`). Settled on the MEASUREMENT
+# channel (pnl=0) so an un-traded outcome never reaches the money/validator/drift subs.
+# CONTRACT (panel review): each domain's `_contract_settler` MUST be a PURE READER (no
+# P&L / lock / state mutation) — the sweep calls it with UNFILLED contract-ids off the
+# trade path, so any side effect would corrupt state for predictions we never traded.
+# (weather = NWS read, mlb/nfl/nhl = final-score DB read — all pure today.)
+_RESULT_RESOLVABLE_DOMAINS = frozenset({"weather", "mlb", "nfl", "nhl"})
+
 # Stop re-polling Kalshi for a scalar-bracket event that has been expired this long
 # and still isn't settled — it was voided/cancelled or its winning bracket was never
 # in our recorded set, so it can never complete. It stays open + excluded from RPS
@@ -1270,10 +1287,12 @@ class LiveTrader:
         # Run in thread to avoid blocking the async event loop — settlement
         # does file I/O (JSONL writes) and bus publishing.
         await asyncio.to_thread(self._settle_expired)
-        # ADR-021 #52-weather: also settle FORECAST-only contracts (recorded pre-gate,
-        # never traded) via the measurement channel so their CRPS is scored. No-op for
-        # non-crps-forecast books. Off-thread (DB query + settler NWS fetch + publish).
-        await asyncio.to_thread(self._settle_weather_forecasts)
+        # ADR-021 signal-settlement reconciler: also settle UNFILLED signal predictions
+        # (recorded but never traded) via the measurement channel so the scoreboard
+        # measures the SIGNAL, not just the executed subset — generalized across every
+        # settler-resolvable domain (weather/mlb/nfl/nhl). No-op for other books. Off-
+        # thread (DB query + settler NWS/score fetch + publish).
+        await asyncio.to_thread(self._settle_signal_forecasts)
         # ADR-021 #44 crypto-void: settle recorded crypto scalar-bracket predictions from
         # Kalshi's authoritative public result (the paper unit can't read Kalshi → the
         # 0-settled void) on the measurement channel so the event-level RPS scoreboard
@@ -3496,26 +3515,30 @@ class LiveTrader:
                         exc_info=True,
                     )
 
-    def _settle_weather_forecasts(self) -> None:
-        """Settle FORECAST-only contracts (recorded pre-gate, never traded) so their CRPS
-        is scored — ADR-021 #52-weather. Decoupled from ``_settle_expired`` (positions):
-        the ledger row is back-filled DIRECTLY (``mark_settled_forecasts`` — every open
-        row per contract, failure-aware) and the MEASUREMENT channel then only triggers
-        the scoreboard recompute, so a forecast-only outcome never reaches the money /
-        validator / anomaly / drift / domain-Bayesian subscribers (panel-endorsed).
+    def _settle_signal_forecasts(self) -> None:
+        """Settle UNFILLED signal predictions (recorded WATCH/HOLD names never traded) so
+        the scoreboard measures the SIGNAL, not just the EXECUTED subset — ADR-021
+        signal-settlement reconciler (the flywheel-audit keystone: ``_settle_expired``
+        settles only FILLED positions, orphaning every un-traded prediction forever).
 
-        For a crps-forecast domain: find open forecast contracts that are NOT held
-        positions (those settle via ``_settle_expired``) and not already settled, resolve
-        them with the same domain settler (weather: one NWS observation resolves a whole
-        ladder; future-date contracts are skipped by the settler), back-fill the ledger,
-        and — only on a successful write — suppress the scanner + publish on the
-        measurement channel. Observe-only: pnl=0, no tracker mutation. Fail-soft — never
-        raises into the settle loop.
+        Generalizes the weather forecast-settle to every ``_RESULT_RESOLVABLE_DOMAINS``
+        domain (weather/mlb/nfl/nhl): the factory-injected ``_contract_settler`` is the
+        per-domain result provider — it resolves any contract by id against authoritative
+        ground truth (NWS observation / final game score), position-independently. Find
+        open contracts that are NOT held positions (those settle via ``_settle_expired``)
+        and not already settled, resolve them, back-fill the ledger DIRECTLY
+        (``mark_settled_forecasts`` — every open row per contract, idempotent,
+        failure-aware), and — only on a successful write — suppress the scanner + publish
+        on the MEASUREMENT channel (so the outcome reaches ONLY the ledger + scoreboard,
+        never the money / validator / anomaly / drift / domain-Bayesian subscribers).
+        Observe-only: pnl=0, no tracker mutation. Fail-soft — never raises into the settle
+        loop. (Crypto settles via its own Kalshi-public path — ``_settle_crypto_brackets``
+        — because the crypto paper book can't read Kalshi auth.)
         """
         if self._contract_settler is None or self._settlement_bus is None:
             return
         domain = self._process_ledger_domain()
-        if domain not in _CRPS_FORECAST_DOMAINS:
+        if domain not in _RESULT_RESOLVABLE_DOMAINS:
             return
         model_id = self._config.tournament_model_id or self._config.production_model_id
         if not model_id:
@@ -3528,7 +3551,7 @@ class LiveTrader:
             version, _model_dir = self._resolve_alpha_model_identity(model_id)
             open_rows = self._alpha_ledger.open_forecast_contracts(model_id, version, domain)
         except Exception:
-            logger.debug("weather forecast settle: open-forecast lookup failed", exc_info=True)
+            logger.debug("signal settle: open-forecast lookup failed", exc_info=True)
             return
         if not open_rows:
             return
@@ -3547,7 +3570,7 @@ class LiveTrader:
         try:
             settlements = self._contract_settler(todo)
         except Exception:
-            logger.warning("weather forecast settle: settler error", exc_info=True)
+            logger.warning("signal settle: settler error", exc_info=True)
             return
 
         now = datetime.now(UTC)
@@ -3572,9 +3595,7 @@ class LiveTrader:
                     settled_at=now,
                 )
             except Exception:
-                logger.warning(
-                    "weather forecast settle: ledger back-fill failed for %s", cid, exc_info=True
-                )
+                logger.warning("signal settle: ledger back-fill failed for %s", cid, exc_info=True)
                 continue  # leave cid open + un-suppressed; retry next cycle
             if n <= 0:
                 continue  # already settled (idempotent) — no redundant scoreboard recompute
@@ -3601,7 +3622,7 @@ class LiveTrader:
             n_published += 1
         if n_published:
             logger.info(
-                "weather forecast settle: published %d forecast-only outcome(s) on the "
+                "signal settle: published %d un-traded signal outcome(s) on the "
                 "measurement channel (domain=%s model=%s)",
                 n_published,
                 domain,
