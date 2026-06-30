@@ -759,6 +759,36 @@ def test_canary_advisory_annotates_but_keeps_canary_promote(
     assert tmp_registry.get_production("equities").model_id == "eq_v8c"
 
 
+def test_canary_mandatory_fails_closed_when_live_confirmation_unavailable(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """Fail-closed (ADR-021 #20): under mandatory, an equities canary-pass whose live
+    confirmation could NOT be computed (None = _compute_live_confirmation's fail-soft
+    error path) must HOLD — never fall through to a backtest promote. Otherwise binding
+    the gate is silently defeated by any transient DB/compute error."""
+    _soaked_shadow_registry(tmp_registry, tmp_path)
+    cfg = AutopilotConfig(
+        min_shadow_weeks=4,
+        canary_metric="ic",
+        audit_path=str(audit_path),
+        live_gate_mode="mandatory",
+    )
+
+    def lookup(domain, model_id, metric):  # noqa: ANN001
+        return 0.12 if model_id == "eq_v8c" else 0.1  # shadow beats prod → canary pass
+
+    result = canary_check(
+        "equities",
+        cfg,
+        tmp_registry,
+        metric_lookup=lookup,
+        live_confirmation_fn=lambda **kw: None,  # confirmation UNAVAILABLE (error path)
+    )
+    assert result["decision"] == "hold"  # fail-closed, NOT promoted
+    assert "fail-closed" in result["reason"].lower() or "BLOCK" in result["reason"]
+    assert tmp_registry.get_production("equities").model_id == "eq_v7"  # unchanged
+
+
 def test_canary_mandatory_blocks_canary_winner_on_failing_live(
     tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
 ) -> None:
@@ -858,7 +888,9 @@ def test_run_once_equities_pre_registers_trial_on_shadow_promotion(
     # (model_id, version, domain, metric_kind, min_n, sup_n, eps, margin, mmf, inc_id, inc_v)
     assert params[0] == "equities_v8"
     assert params[2] == "equities"
-    assert params[3] == "rank_ic"
+    # The prereg keys on the COMPOSITE metric_kind (ADR-021 #20) — it MUST match the
+    # persist + paired-read key or a challenger/incumbent silently fail to join.
+    assert params[3] == "composite_rank_ic"
     assert params[9] == "equities_v7"  # frozen incumbent
     assert params[10] == 7
 

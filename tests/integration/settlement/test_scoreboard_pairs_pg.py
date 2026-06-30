@@ -17,7 +17,12 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from sibyl.monitoring.scoreboard import persist_equities_rank_ic_point
+from sibyl.monitoring.scoreboard_metrics import EQUITIES_GATE_HORIZON_BUCKET
 from sibyl.monitoring.scoreboard_pairs import paired_comparison
+
+# ADR-021 #22: the gate reads ONLY the production horizon, so the fixture must persist
+# at that horizon (a 252d/proxy row would now be filtered out → n_matched 0).
+_GATE_WINDOW_DAYS = int(EQUITIES_GATE_HORIZON_BUCKET.rstrip("d"))
 
 pytestmark = [pytest.mark.integration, pytest.mark.db]
 
@@ -77,8 +82,8 @@ def test_paired_comparison_enforces_universe_and_low_sample(db):
                     rank_ic=ic,
                     n_observations=480,
                     window_anchor=anchor,
-                    horizon_bucket="252d",
-                    window_days=252,
+                    horizon_bucket=EQUITIES_GATE_HORIZON_BUCKET,
+                    window_days=_GATE_WINDOW_DAYS,
                     universe_hash=uh,
                     min_n_for_ci=30,
                 )

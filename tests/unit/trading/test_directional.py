@@ -232,6 +232,14 @@ class TestDirectionalStrategy:
         )
         assert len(signals) == 1
         assert signals[0].side == Side.NO
+        # ADR-021 #24: model_prob is the TRADED (NO) side bet-confidence (the flipped
+        # 1 - forecast, correct for sizing), but forecast_prob is the calibrated P(YES)
+        # the measurement ledger records — for a NO bet it is exactly 1 - model_prob and
+        # below 0.5 (the contract was overpriced vs the model's YES-forecast).
+        assert signals[0].metadata["forecast_prob"] == pytest.approx(
+            1.0 - signals[0].model_prob, abs=1e-6
+        )
+        assert signals[0].metadata["forecast_prob"] < 0.5
 
     async def test_unknown_contract_ignored(self, strategy):
         """Unknown contract ID produces no signal."""

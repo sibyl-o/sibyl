@@ -272,6 +272,30 @@ def test_record_prediction_writes_open_row():
     assert row["is_backtest"] is False
 
 
+def test_record_prediction_records_forecast_prob_not_traded_side():
+    # ADR-021 #24: the ledger records the calibrated P(YES) FORECAST stamped as
+    # forecast_prob, NOT signal.model_prob — which after directional.py's NO-side flip
+    # is the TRADED-side bet-confidence (1 - forecast). Recording the flipped value is
+    # why a crypto partition's recorded Σp ran 4.5–21 (not ~1) and the mlb binary Brier
+    # froze on clustered >0.5 confidences.
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    # A NO bet: model_prob = 0.70 (P chosen NO side wins), calibrated forecast = 0.30.
+    sig = _stamped_signal(model_prob=0.70, metadata={"forecast_prob": 0.30})
+    pid = ledger.record_prediction(sig, market_price_cents=46)
+    assert db.rows[pid]["predicted_prob"] == pytest.approx(0.30)  # forecast, not 0.70
+
+
+def test_record_prediction_falls_back_to_model_prob_without_forecast():
+    # Signal paths that never flip already carry the forecast AS model_prob, and older
+    # rows have no forecast_prob — fall back to model_prob (back-compat, no double-flip).
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal(model_prob=0.62)  # no forecast_prob in metadata
+    pid = ledger.record_prediction(sig, market_price_cents=46)
+    assert db.rows[pid]["predicted_prob"] == pytest.approx(0.62)
+
+
 def test_record_prediction_skips_without_model_identity():
     db = FakeDb()
     ledger = AlphaEventLedger(db=db)

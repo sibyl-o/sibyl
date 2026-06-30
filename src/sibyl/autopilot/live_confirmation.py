@@ -64,6 +64,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from sibyl.monitoring.scoreboard_metrics import EQUITIES_COMPOSITE_METRIC_KIND
 from sibyl.monitoring.scoreboard_pairs import (
     PairedComparison,
     PairedComparisonConfig,
@@ -91,8 +92,11 @@ _PASSING_VERDICTS = frozenset({PASS_NON_INFERIORITY, PASS_SUPERIORITY})
 # the live gate reports INSUFFICIENT (deferred) for them rather than crashing.
 LIVE_GATE_DOMAINS: frozenset[str] = frozenset({"equities"})
 
-# The metric the paired comparison + pre-registration key on, per domain.
-_METRIC_KIND: dict[str, str] = {"equities": "rank_ic"}
+# The metric the paired comparison + pre-registration key on, per domain. Equities
+# is the composite rank-IC (EQUITIES_COMPOSITE_METRIC_KIND) — the persist
+# (scoreboard.persist_equities_rank_ic_point), the paired read (scoreboard_pairs),
+# and this prereg key MUST agree or a challenger/incumbent silently fail to join.
+_METRIC_KIND: dict[str, str] = {"equities": EQUITIES_COMPOSITE_METRIC_KIND}
 
 
 def metric_kind_for_domain(domain: str) -> str:

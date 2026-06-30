@@ -1,7 +1,8 @@
 """Real-PG end-to-end for the ADR-021 PR-A equities rank-IC writer.
 
 Exercises ``persist_equities_rank_ic_point`` against real PostgreSQL: the row
-lands with ``metric_kind='rank_ic'``, the universe_hash + per-rebalance NULL CI,
+lands with ``metric_kind='composite_rank_ic'`` (the composite blend's IC, #20), the
+universe_hash + per-rebalance NULL CI,
 and — the load-bearing part — the migration-041 ``window_anchor`` natural key
 (``NULLS NOT DISTINCT`` on the NULL regime_id) makes a re-persist of the SAME
 rebalance UPSERT in place (no duplicate longitudinal point), while a DIFFERENT
@@ -19,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from sibyl.monitoring.scoreboard import persist_equities_rank_ic_point
+from sibyl.monitoring.scoreboard_metrics import EQUITIES_COMPOSITE_METRIC_KIND
 
 pytestmark = [pytest.mark.integration, pytest.mark.db]
 
@@ -87,7 +89,9 @@ def test_equities_rank_ic_point_and_idempotent_upsert(db):
             (_MODEL_ID,),
         )
         assert row is not None
-        assert row["metric_kind"] == "rank_ic"
+        # ADR-021 #20: the composite metric_kind (the 7-source blend's IC), not the
+        # generic 'rank_ic' — the QUANTITY is honest while model_id stays the comparison key.
+        assert row["metric_kind"] == EQUITIES_COMPOSITE_METRIC_KIND
         assert row["domain"] == "equities"
         assert row["n_observations"] == 482
         assert row["rank_ic"] == pytest.approx(0.131)

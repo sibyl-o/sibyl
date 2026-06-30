@@ -287,14 +287,49 @@ class DomainCoverage:
 
 
 @dataclass(frozen=True)
+class BracketCoherence:
+    """Per-domain scalar-bracket EMISSION coherence (ADR-021 #21, observe-only).
+
+    For a scalar-bracket domain (e.g. crypto), the brackets of ONE event are a
+    mutually-exclusive PARTITION — their recorded ``predicted_prob`` must sum to ~1
+    (EXACTLY ONE settles YES). When the per-bracket probabilities sum far from 1 the
+    recorded values are NOT calibrated YES-forecasts (e.g. direction-adjusted
+    bet-confidence is recorded instead), so the event-level RPS scoreboard is
+    computed on incoherent inputs and is untrustworthy. This is a READ-ONLY tripwire
+    that SURFACES the defect — it does not (and cannot) repair the recorded rows; the
+    repair is a record-path fix that emits a coherent sum-to-1 ladder.
+    """
+
+    domain: str
+    n_partition_events: int  # events with >=2 recorded brackets (a partition)
+    n_incoherent: int  # of those, how many have sum_p outside [low, high]
+    worst_sum_p: float | None  # the most extreme Σp observed (e.g. 21.2)
+    mean_sum_p: float | None
+    status: str  # pass | info | warn | fail
+    note: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "domain": self.domain,
+            "n_partition_events": self.n_partition_events,
+            "n_incoherent": self.n_incoherent,
+            "worst_sum_p": self.worst_sum_p,
+            "mean_sum_p": self.mean_sum_p,
+            "status": self.status,
+            "note": self.note,
+        }
+
+
+@dataclass(frozen=True)
 class MeasurementHealthReport:
     """Top-level observe-only measurement-health report."""
 
-    status: str  # worst of all series + unscored-domain + coverage checks
+    status: str  # worst of all series + unscored-domain + coverage + coherence checks
     generated_at: str
     series: list[SeriesHealth] = field(default_factory=list)
     unscored_ledger_domains: list[UnscoredDomain] = field(default_factory=list)
     coverage: list[DomainCoverage] = field(default_factory=list)
+    bracket_coherence: list[BracketCoherence] = field(default_factory=list)
     degraded: bool = False
     errors: list[str] = field(default_factory=list)
 
@@ -305,6 +340,7 @@ class MeasurementHealthReport:
             "series": [s.to_dict() for s in self.series],
             "unscored_ledger_domains": [u.to_dict() for u in self.unscored_ledger_domains],
             "coverage": [c.to_dict() for c in self.coverage],
+            "bracket_coherence": [b.to_dict() for b in self.bracket_coherence],
             "degraded": self.degraded,
             "errors": list(self.errors),
         }
@@ -363,6 +399,83 @@ _INCOMPLETE_EVENTS_SELECT = (
     "     AND COUNT(*) FILTER (WHERE settled_at IS NULL) > 0 "
     ") t GROUP BY domain"
 )
+
+# Scalar-bracket EMISSION coherence (ADR-021 #21). Domains whose per-event brackets
+# form a mutually-exclusive PARTITION (Σ predicted_prob ≈ 1). Crypto today; weather
+# scalar contracts could join. Outside this set the Σp≈1 invariant does NOT hold
+# (binary domains: one deduped row per event; continuous: no partition), so they are
+# not coherence-checked.
+_BRACKET_PARTITION_DOMAINS: frozenset[str] = frozenset({"crypto"})
+# An event's recorded bracket probabilities are COHERENT when their sum is within
+# [low, high] of 1. band_probabilities allows ~1 ± isotonic slack, so the band is
+# generous; the live defect (Σp up to ~21) blows past it by an order of magnitude.
+_COHERENT_SUM_LOW = 0.80
+_COHERENT_SUM_HIGH = 1.25
+
+# Per (domain, event) recorded-probability SUM over the brackets of one event, for
+# events with >=2 recorded brackets (a partition). Read-only; the Python side
+# aggregates per-domain + assigns status (so the tolerance stays out of SQL and the
+# check is unit-testable with a fake row list).
+_BRACKET_COHERENCE_SELECT = (
+    "SELECT domain, event_ticker, SUM(predicted_prob) AS sum_p, COUNT(*) AS n_legs "
+    "FROM alpha_event_ledger "
+    "WHERE COALESCE(is_backtest, FALSE) = FALSE AND event_ticker IS NOT NULL "
+    "AND predicted_prob IS NOT NULL "
+    "GROUP BY domain, event_ticker HAVING COUNT(*) >= 2"
+)
+
+
+def _build_bracket_coherence(rows: list[dict[str, Any]]) -> list[BracketCoherence]:
+    """Aggregate per-event Σp rows into per-domain coherence verdicts (pure).
+
+    Only ``_BRACKET_PARTITION_DOMAINS`` are judged. Status:
+    ``info`` no partition events · ``pass`` all coherent · ``warn`` some incoherent ·
+    ``fail`` systemic (a majority incoherent) — the live crypto defect lands here, a
+    loud honest signal that its RPS series is computed on non-partition inputs.
+    """
+    by_domain: dict[str, list[float]] = {}
+    for r in rows:
+        dom = str(r.get("domain") or "").lower()
+        if dom not in _BRACKET_PARTITION_DOMAINS:
+            continue
+        sp = r.get("sum_p")
+        if sp is None:
+            continue
+        by_domain.setdefault(dom, []).append(float(sp))
+
+    out: list[BracketCoherence] = []
+    for dom in sorted(_BRACKET_PARTITION_DOMAINS):
+        sums = by_domain.get(dom, [])
+        n = len(sums)
+        if n == 0:
+            # No partition events recorded → no incoherence to report. PASS (not info)
+            # so an absent crypto stream never degrades an otherwise-healthy rollup.
+            out.append(
+                BracketCoherence(dom, 0, 0, None, None, "pass", "no partition events recorded")
+            )
+            continue
+        incoherent = [s for s in sums if s < _COHERENT_SUM_LOW or s > _COHERENT_SUM_HIGH]
+        n_inc = len(incoherent)
+        worst = max(sums, key=lambda s: abs(s - 1.0))
+        mean_sp = sum(sums) / n
+        if n_inc == 0:
+            status = "pass"
+            note = f"{n} partition events, all Σp∈[{_COHERENT_SUM_LOW},{_COHERENT_SUM_HIGH}]"
+        else:
+            frac = n_inc / n
+            status = "fail" if frac > 0.5 else "warn"
+            note = (
+                f"{n_inc}/{n} events INCOHERENT: recorded bracket probs Σp∉"
+                f"[{_COHERENT_SUM_LOW},{_COHERENT_SUM_HIGH}] (worst Σp={worst:.2f}, "
+                f"mean={mean_sp:.2f}) — a partition must sum to ~1; these are not "
+                f"calibrated YES-forecasts, so the {dom} event-RPS is untrustworthy "
+                f"until the record-path emits a coherent ladder"
+            )
+        out.append(
+            BracketCoherence(dom, n, n_inc, round(worst, 3), round(mean_sp, 3), status, note)
+        )
+    return out
+
 
 # Per-(model_id, model_version, domain) STALE-OPEN counts for ONE domain
 # (production rows only). ``aged_open`` is open rows whose ``predicted_at`` is
@@ -939,6 +1052,18 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
         )
         statuses.append(status)
 
+    # Scalar-bracket emission coherence (ADR-021 #21, observe-only). A crypto event's
+    # recorded bracket probs must sum to ~1 (a mutually-exclusive partition); the live
+    # defect (Σp up to ~21) makes the event-level RPS untrustworthy. Read-only — this
+    # SURFACES the defect; it does not repair the rows (that is a record-path fix).
+    coherence: list[BracketCoherence] = []
+    try:
+        coherence = _build_bracket_coherence(db.fetch_all_dicts(_BRACKET_COHERENCE_SELECT, ()))
+    except Exception as exc:  # noqa: BLE001 — degrade, never raise
+        logger.warning("measurement_health: bracket-coherence read failed: %s", exc)
+        errors.append(f"bracket-coherence read failed: {exc}")
+    statuses.extend(c.status for c in coherence)
+
     overall = _worst(statuses) if statuses else ("info" if errors else "pass")
     return MeasurementHealthReport(
         status=overall,
@@ -946,6 +1071,7 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
         series=series,
         unscored_ledger_domains=unscored,
         coverage=coverage,
+        bracket_coherence=coherence,
         degraded=bool(errors),
         errors=errors,
     )

@@ -63,6 +63,8 @@ from sibyl.monitoring.scoreboard_metrics import (
     DEFAULT_BOOTSTRAP_SEED,
     DEFAULT_CONFIDENCE,
     DEFAULT_MIN_N_FOR_CI,
+    EQUITIES_COMPOSITE_METRIC_KIND,
+    EQUITIES_GATE_HORIZON_BUCKET,
     bootstrap_mean_ci,
 )
 
@@ -175,12 +177,19 @@ class PairedComparison:
 # (checked after the join so a mismatch can be COUNTED, not silently un-joined).
 _EQUITIES_MATCH_KEY = ("window_anchor", "horizon_bucket", "window_days")
 
+# metric_kind + horizon_bucket are bound as parameters (the EQUITIES_COMPOSITE_METRIC_KIND
+# + EQUITIES_GATE_HORIZON_BUCKET constants) so the read can NEVER drift from the
+# persist/prereg key — that drift is exactly how a challenger and the incumbent would
+# silently fail to join. The horizon_bucket filter (#22) constrains the comparison to
+# the PRODUCTION horizon; the 21d/63d proxy series (#1159) are diagnostic-only and must
+# NOT be pooled into the gate's delta set (different forward horizons are different
+# quantities).
 _EQUITIES_ROWS_SELECT = (
     "SELECT window_anchor, horizon_bucket, window_days, universe_hash, rank_ic, "
     "n_observations, low_sample "
     "FROM model_performance_series "
     "WHERE model_id = %s AND model_version = %s AND domain = 'equities' "
-    "AND metric_kind = 'rank_ic' AND rank_ic IS NOT NULL "
+    "AND metric_kind = %s AND horizon_bucket = %s AND rank_ic IS NOT NULL "
     "ORDER BY window_anchor"
 )
 
@@ -264,7 +273,7 @@ def _equities_paired_comparison(
     (challenger − incumbent, IC is higher-better), and bootstraps the mean delta CI
     over the MATCHED REBALANCES.
     """
-    metric_kind = "rank_ic"
+    metric_kind = EQUITIES_COMPOSITE_METRIC_KIND
     higher_is_better = True
 
     # Index the incumbent rows by rebalance identity. The migration-041 natural key
@@ -428,11 +437,41 @@ def paired_comparison(
 
     if d == "equities":
         challenger_rows = db.fetch_all_dicts(
-            _EQUITIES_ROWS_SELECT, (challenger_id, int(challenger_version))
+            _EQUITIES_ROWS_SELECT,
+            (
+                challenger_id,
+                int(challenger_version),
+                EQUITIES_COMPOSITE_METRIC_KIND,
+                EQUITIES_GATE_HORIZON_BUCKET,
+            ),
         )
         incumbent_rows = db.fetch_all_dicts(
-            _EQUITIES_ROWS_SELECT, (incumbent_id, int(incumbent_version))
+            _EQUITIES_ROWS_SELECT,
+            (
+                incumbent_id,
+                int(incumbent_version),
+                EQUITIES_COMPOSITE_METRIC_KIND,
+                EQUITIES_GATE_HORIZON_BUCKET,
+            ),
         )
+        # Panel review (#22): the gate horizon is a constant. If the production backtest
+        # horizon ever drifts from EQUITIES_GATE_HORIZON_BUCKET, BOTH reads return zero
+        # rows and the gate fails-closed to INSUFFICIENT FOREVER — fail-safe but silent,
+        # a debugging goose-chase. Make the drift LOUD: zero rows for an incumbent that
+        # should have a soaked series almost certainly means the horizon constant is
+        # stale, not that the model never scored.
+        if not incumbent_rows and not challenger_rows:
+            logger.warning(
+                "equities paired comparison: ZERO rows at horizon_bucket=%r for both "
+                "challenger %s v%s and incumbent %s v%s — the production backtest horizon "
+                "may have drifted from EQUITIES_GATE_HORIZON_BUCKET (update the constant). "
+                "Gate will report INSUFFICIENT.",
+                EQUITIES_GATE_HORIZON_BUCKET,
+                challenger_id,
+                challenger_version,
+                incumbent_id,
+                incumbent_version,
+            )
         return _equities_paired_comparison(
             challenger_rows,
             incumbent_rows,

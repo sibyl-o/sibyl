@@ -20,6 +20,7 @@ from sibyl.monitoring.measurement_health import (
     STALE_OPEN_FAIL_COUNT,
     InvariantCheck,
     MeasurementHealthReport,
+    _build_bracket_coherence,
     evaluate_series_invariants,
     measurement_health,
 )
@@ -617,3 +618,53 @@ def test_report_degraded_when_no_db(monkeypatch) -> None:
     assert report.degraded is True
     assert report.status == "info"
     assert report.series == []
+
+
+# ── ADR-021 #21: scalar-bracket emission coherence (Σp≈1 tripwire) ───────────
+
+
+def _coh_rows(domain: str, sums: list[float]) -> list[dict]:
+    """One per-event Σp row per entry (n_legs>=2 already implied by the SELECT)."""
+    return [
+        {"domain": domain, "event_ticker": f"{domain}-EV{i}", "sum_p": s, "n_legs": 6}
+        for i, s in enumerate(sums)
+    ]
+
+
+def test_bracket_coherence_pass_when_partitions_sum_to_one() -> None:
+    out = _build_bracket_coherence(_coh_rows("crypto", [0.99, 1.02, 0.97]))
+    crypto = next(c for c in out if c.domain == "crypto")
+    assert crypto.status == "pass"
+    assert crypto.n_partition_events == 3 and crypto.n_incoherent == 0
+
+
+def test_bracket_coherence_fail_on_systemic_incoherence() -> None:
+    # The live defect: every event's recorded probs sum far above 1 (Σp up to ~21).
+    out = _build_bracket_coherence(_coh_rows("crypto", [4.7, 21.2, 8.9, 12.0, 5.9]))
+    crypto = next(c for c in out if c.domain == "crypto")
+    assert crypto.status == "fail"  # >50% incoherent → systemic
+    assert crypto.n_incoherent == 5
+    assert crypto.worst_sum_p == 21.2
+    assert "untrustworthy" in crypto.note
+
+
+def test_bracket_coherence_warn_when_minority_incoherent() -> None:
+    out = _build_bracket_coherence(_coh_rows("crypto", [1.0, 0.98, 1.01, 0.99, 3.4]))
+    crypto = next(c for c in out if c.domain == "crypto")
+    assert crypto.status == "warn"  # 1/5 incoherent → not yet systemic
+    assert crypto.n_incoherent == 1
+
+
+def test_bracket_coherence_pass_when_no_partition_events() -> None:
+    # No crypto stream → no incoherence → PASS (must not degrade an otherwise-healthy
+    # rollup to info just because crypto recorded nothing).
+    out = _build_bracket_coherence([])
+    crypto = next(c for c in out if c.domain == "crypto")
+    assert crypto.status == "pass" and crypto.n_partition_events == 0
+
+
+def test_bracket_coherence_ignores_non_partition_domains() -> None:
+    # nfl is binary (not a scalar-bracket partition) — never coherence-judged, even
+    # with rows that would look incoherent.
+    out = _build_bracket_coherence(_coh_rows("nfl", [1.9, 1.9]))
+    assert all(c.domain != "nfl" for c in out)
