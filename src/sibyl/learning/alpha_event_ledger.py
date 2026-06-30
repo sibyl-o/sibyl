@@ -511,7 +511,11 @@ class AlphaEventLedger:
             meta.get("regime_id"),
             contract_id,
             event_ticker,
-            float(signal.model_prob),
+            # ADR-021 #24: record the calibrated P(YES) FORECAST, not signal.model_prob
+            # (which is the TRADED-side bet-confidence after directional.py's NO-side
+            # flip — correct for sizing, wrong for scoring). forecast_prob is stamped at
+            # mint time; fall back to model_prob for signal paths that don't flip / older rows.
+            float(meta.get("forecast_prob", signal.model_prob)),
             predicted_rank,
             int(market_price_cents) if market_price_cents is not None else None,
             int(signal.edge_cents) if getattr(signal, "edge_cents", None) is not None else None,

@@ -941,6 +941,14 @@ class DirectionalStrategy(TradingStrategy):
             )
             min_edge = regime_min_edge
 
+        # ADR-021 #24: snapshot the calibrated P(YES) forecast BEFORE the NO-side flip
+        # below (``model_prob = 1 - model_prob``). The flip makes model_prob the
+        # TRADED-side bet-confidence — correct for Kelly sizing, but the measurement
+        # ledger must record the calibrated FORECAST. Recording the flipped value is why
+        # a crypto partition's recorded Σp ran 4.5–21 (not ~1) and the mlb binary Brier
+        # froze on clustered >0.5 confidences. Stamped onto the signal as forecast_prob.
+        forecast_prob = model_prob
+
         if candidate_side == Side.YES and edge_cents >= min_edge:
             side = Side.YES
             price_cents = market_price_cents
@@ -1268,6 +1276,11 @@ class DirectionalStrategy(TradingStrategy):
             signal_metadata.update(event_meta)
         if sentiment_meta:
             signal_metadata.update(sentiment_meta)
+        # ADR-021 #24: the calibrated P(YES) FORECAST (pre-flip) for the measurement
+        # ledger — distinct from model_prob (the traded-side prob used for sizing). The
+        # alpha_event_ledger records this so scored forecasts are calibrated probabilities
+        # (a partition sums to ~1; binary Brier reflects real prediction variance).
+        signal_metadata["forecast_prob"] = float(forecast_prob)
         signal = Signal(
             contract_id=contract_id,
             side=side,
