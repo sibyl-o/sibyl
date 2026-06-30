@@ -1546,9 +1546,26 @@ def canary_check(
     live_conf = _compute_live_confirmation(
         registry, db, domain, shadow, domain_cfg, live_confirmation_fn
     )
-    from sibyl.autopilot.live_confirmation import live_gate_outcome
+    from sibyl.autopilot.live_confirmation import LIVE_GATE_DOMAINS, live_gate_outcome
 
     promote, annotation = live_gate_outcome(canary_beats, live_conf, domain_cfg.live_gate_mode)
+    # Fail-CLOSED under mandatory. ``_compute_live_confirmation`` returns None on a
+    # fail-soft error (DB blip / exception in the live-gate computation), and
+    # ``live_gate_outcome`` treats lc=None as a NO-OP — correct for advisory and for
+    # non-live-gated domains, but under *mandatory* a live-gate domain whose
+    # confirmation could not be computed must HOLD, never fall through to a backtest
+    # promote. Otherwise any transient error silently defeats the bound gate.
+    if (
+        promote
+        and domain_cfg.live_gate_mode == "mandatory"
+        and (domain or "").lower() in LIVE_GATE_DOMAINS
+        and live_conf is None
+    ):
+        promote = False
+        annotation = (
+            "LIVE-GATE BLOCK (mandatory): live confirmation could not be computed "
+            "(fail-closed — no promote without a live verdict)"
+        )
     reason = f"{base_reason}; {annotation}" if annotation else base_reason
 
     if promote and not config.dry_run:

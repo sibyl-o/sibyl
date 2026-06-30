@@ -41,14 +41,41 @@ depends_on: tuple[str, ...] | None = None
 
 
 def upgrade() -> None:
+    # (1) The series rows. metric_kind is NOT in this table's natural key, so each key
+    # already holds exactly one row (a rank_ic and a composite_rank_ic row for the same
+    # key cannot both exist) — the relabel can never create a duplicate.
     op.execute(
         "UPDATE model_performance_series "
         "SET metric_kind = 'composite_rank_ic' "
         "WHERE domain = 'equities' AND metric_kind = 'rank_ic'"
     )
+    # (2) The live-gate pre-registrations (promotion_trial_registry, migration 044) —
+    # keep the frozen prereg key consistent with the new series/comparison metric_kind
+    # so a re-registration can't mint a duplicate trial under the new kind. metric_kind
+    # IS in THIS table's unique key (model_id, model_version, domain, metric_kind), so
+    # the NOT EXISTS guard makes the relabel collision-proof + idempotent regardless of
+    # code/migration deploy order.
+    op.execute(
+        "UPDATE promotion_trial_registry t "
+        "SET metric_kind = 'composite_rank_ic' "
+        "WHERE t.domain = 'equities' AND t.metric_kind = 'rank_ic' "
+        "AND NOT EXISTS ("
+        "  SELECT 1 FROM promotion_trial_registry t2 "
+        "  WHERE t2.model_id = t.model_id AND t2.model_version = t.model_version "
+        "  AND t2.domain = t.domain AND t2.metric_kind = 'composite_rank_ic')"
+    )
 
 
 def downgrade() -> None:
+    op.execute(
+        "UPDATE promotion_trial_registry t "
+        "SET metric_kind = 'rank_ic' "
+        "WHERE t.domain = 'equities' AND t.metric_kind = 'composite_rank_ic' "
+        "AND NOT EXISTS ("
+        "  SELECT 1 FROM promotion_trial_registry t2 "
+        "  WHERE t2.model_id = t.model_id AND t2.model_version = t.model_version "
+        "  AND t2.domain = t.domain AND t2.metric_kind = 'rank_ic')"
+    )
     op.execute(
         "UPDATE model_performance_series "
         "SET metric_kind = 'rank_ic' "
