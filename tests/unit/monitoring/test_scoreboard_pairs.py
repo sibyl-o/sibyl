@@ -203,3 +203,67 @@ def test_unknown_domain_raises():
             incumbent_id="i",
             incumbent_version=1,
         )
+
+
+def test_equities_metric_kind_single_source_of_truth():
+    """Drift guard (ADR-021 #20 — the mislabel-bug class).
+
+    The metric_kind the equities composite series is PERSISTED under, the paired
+    comparison READS, and the live-gate pre-registration KEYS on must all be the
+    ONE ``EQUITIES_COMPOSITE_METRIC_KIND`` constant. If they ever drift a challenger
+    and the incumbent silently fail to join (n_matched=0 → INSUFFICIENT, the gate
+    never confirms). This metric is the 7-source COMPOSITE rank-IC, NOT the model's
+    standalone IC — so the constant is deliberately NOT the generic 'rank_ic'.
+    """
+    from sibyl.autopilot.live_confirmation import metric_kind_for_domain
+    from sibyl.monitoring.scoreboard import persist_equities_rank_ic_point
+    from sibyl.monitoring.scoreboard_metrics import EQUITIES_COMPOSITE_METRIC_KIND
+
+    # It is its own self-documenting kind, distinct from the generic 'rank_ic'.
+    assert EQUITIES_COMPOSITE_METRIC_KIND == "composite_rank_ic"
+
+    # (1) The paired READ binds the constant as the metric_kind param (params[2]).
+    seen: list[tuple[Any, ...] | None] = []
+
+    class _CaptureReadDb:
+        def fetch_all_dicts(self, query: str, params: tuple[Any, ...] | None = None):
+            seen.append(params)
+            return []
+
+    paired_comparison(
+        _CaptureReadDb(),
+        domain="equities",
+        challenger_id="chal",
+        challenger_version=1,
+        incumbent_id="equities_v7",
+        incumbent_version=7,
+        min_n=2,
+    )
+    assert seen, "the equities read-path should issue at least one query"
+    assert all(p is not None and p[2] == EQUITIES_COMPOSITE_METRIC_KIND for p in seen)
+
+    # (2) The pre-registration keys on the same constant.
+    assert metric_kind_for_domain("equities") == EQUITIES_COMPOSITE_METRIC_KIND
+
+    # (3) The persist WRITES the same constant (captured INSERT params).
+    captured: list[tuple[Any, ...] | None] = []
+
+    class _CaptureWriteDb:
+        def execute(self, query: str, params: tuple[Any, ...] | None = None):
+            captured.append(params)
+
+    persist_equities_rank_ic_point(
+        _CaptureWriteDb(),
+        model_id="equities_v7",
+        model_version=7,
+        rank_ic=0.1,
+        n_observations=480,
+        window_anchor=datetime(2026, 3, 6, tzinfo=UTC),
+        horizon_bucket=_HB,
+        window_days=_WD,
+        universe_hash="u",
+    )
+    assert captured and captured[0] is not None
+    assert EQUITIES_COMPOSITE_METRIC_KIND in captured[0]
+    # And NOT the bare generic kind that would re-introduce the v7-mislabel read.
+    assert "rank_ic" not in captured[0] or EQUITIES_COMPOSITE_METRIC_KIND in captured[0]

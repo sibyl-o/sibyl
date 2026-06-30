@@ -45,7 +45,7 @@ def _pc(
 ) -> PairedComparison:
     return PairedComparison(
         domain="equities",
-        metric_kind="rank_ic",
+        metric_kind="composite_rank_ic",
         higher_is_better=True,
         challenger_id="chal",
         challenger_version=1,
@@ -145,7 +145,7 @@ def _lc(passed: bool, reason: str = "x") -> LiveConfirmation:
         challenger_version=1,
         incumbent_id="equities_v7",
         incumbent_version=7,
-        metric_kind="rank_ic",
+        metric_kind="composite_rank_ic",
         verdict=PASS_NON_INFERIORITY if passed else FAIL_DEGRADATION,
         stage="non_inferiority",
         passed=passed,

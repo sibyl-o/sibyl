@@ -858,7 +858,9 @@ def test_run_once_equities_pre_registers_trial_on_shadow_promotion(
     # (model_id, version, domain, metric_kind, min_n, sup_n, eps, margin, mmf, inc_id, inc_v)
     assert params[0] == "equities_v8"
     assert params[2] == "equities"
-    assert params[3] == "rank_ic"
+    # The prereg keys on the COMPOSITE metric_kind (ADR-021 #20) — it MUST match the
+    # persist + paired-read key or a challenger/incumbent silently fail to join.
+    assert params[3] == "composite_rank_ic"
     assert params[9] == "equities_v7"  # frozen incumbent
     assert params[10] == 7
 

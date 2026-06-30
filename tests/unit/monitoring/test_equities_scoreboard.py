@@ -1,8 +1,9 @@
 """Unit tests for the ADR-021 PR-A equities rank-IC writer (Option A).
 
 Equities is folded into the unified ``model_performance_series`` as ONE
-``metric_kind='rank_ic'`` row per (model, version, weekly rebalance): the
-composite's cross-sectional IC vs realized forward returns, n=names within a row,
+``metric_kind='composite_rank_ic'`` row per (model, version, weekly rebalance): the
+COMPOSITE's cross-sectional IC vs realized forward returns (the 7-source blend, NOT
+the model's standalone IC — ADR-021 #20), n=names within a row,
 n=rebalances over the series. These tests pin the row shape + the longitudinal
 idempotency (re-persist upserts on the window_anchor natural key, no duplicate),
 DB-free via a fake that records + simulates the ON CONFLICT upsert.
@@ -17,6 +18,7 @@ from sibyl.monitoring.scoreboard import (
     _EQUITIES_SERIES_INSERT,
     persist_equities_rank_ic_point,
 )
+from sibyl.monitoring.scoreboard_metrics import EQUITIES_COMPOSITE_METRIC_KIND
 
 # Column order of _EQUITIES_SERIES_INSERT (mirrors the writer); used to map a
 # params tuple to a dict and to extract the natural key for the upsert sim.
@@ -82,7 +84,9 @@ def test_writes_rank_ic_row_with_expected_shape():
     )
     assert len(db.mps_rows) == 1
     row = next(iter(db.mps_rows.values()))
-    assert row["metric_kind"] == "rank_ic"
+    # The COMPOSITE rank-IC kind (ADR-021 #20) — self-documenting that this is the
+    # 7-source blend's IC, NOT model_id's standalone IC; distinct from generic 'rank_ic'.
+    assert row["metric_kind"] == EQUITIES_COMPOSITE_METRIC_KIND
     assert row["domain"] == "equities"
     assert row["rank_ic"] == 0.137
     # n_observations = number of names in the scored universe (Option A).

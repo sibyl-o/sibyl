@@ -68,6 +68,7 @@ from sibyl.monitoring.scoreboard_metrics import (
     DEFAULT_BOOTSTRAP_SEED,
     DEFAULT_CONFIDENCE,
     DEFAULT_MIN_N_FOR_CI,
+    EQUITIES_COMPOSITE_METRIC_KIND,
     SmallSampleConfig,
     bootstrap_brier_ci,
     bootstrap_mean_ci,
@@ -1069,8 +1070,10 @@ _CRPS_SERIES_INSERT = (
 )
 
 # Equities cross-sectional rank-IC row (ADR-021 Phase-2 PR-A). ONE row per
-# (model, version, weekly rebalance): ``metric_kind='rank_ic'``, ``rank_ic`` = the
-# composite's cross-sectional IC vs T+horizon realized excess returns, and
+# (model, version, weekly rebalance): ``metric_kind=EQUITIES_COMPOSITE_METRIC_KIND``
+# ('composite_rank_ic'), ``rank_ic`` = the COMPOSITE's cross-sectional IC vs
+# T+horizon realized excess returns (the 7-source blend with this model_id in the
+# equity slot — NOT this model_id's standalone IC), and
 # ``n_observations`` = the number of names in the scored universe (Option A —
 # n=rebalances over the series, n=names within a row; NO per-name ledger rows).
 #
@@ -1088,10 +1091,11 @@ _CRPS_SERIES_INSERT = (
 # independent — they share the market/sector factor). The honest CI is the
 # aggregate over REBALANCES, which is the Phase-2 gate's job (PR-C), not this row's.
 #
-# ``metric_kind='rank_ic'`` is shared with the NFL binary scoreboard's rank_ic
-# COLUMN (whose ``metric_kind`` is 'brier'), so DOMAIN is the discriminator and the
-# gate is per-domain. CROSS-DOMAIN METRIC ARITHMETIC IS FORBIDDEN — an equities IC
-# and an NFL IC are not the same quantity and must never be averaged/compared.
+# The equities ``metric_kind`` is the self-documenting 'composite_rank_ic'
+# (EQUITIES_COMPOSITE_METRIC_KIND), distinct from the generic 'rank_ic' the NFL
+# binary scoreboard uses for its rank_ic COLUMN. DOMAIN is still a discriminator and
+# the gate is per-domain. CROSS-DOMAIN METRIC ARITHMETIC IS FORBIDDEN — an equities
+# composite IC and an NFL IC are not the same quantity and must never be averaged.
 _EQUITIES_SERIES_INSERT = (
     "INSERT INTO model_performance_series ("
     "model_id, model_version, domain, horizon_bucket, window_days, regime_id, "
@@ -1174,7 +1178,9 @@ def persist_equities_rank_ic_point(
                 None,  # rank_ic_ci_low — NULL per-rebalance (see module/SQL comment)
                 None,  # rank_ic_ci_high — NULL per-rebalance (across-rebalance CI is PR-C)
                 hit_rate,
-                "rank_ic",  # domain-discriminated; cross-domain metric arithmetic forbidden
+                # COMPOSITE rank-IC (7-source blend), NOT model_id's standalone IC —
+                # see EQUITIES_COMPOSITE_METRIC_KIND. Persist/paired-read/prereg share it.
+                EQUITIES_COMPOSITE_METRIC_KIND,
                 universe_hash,
                 low_sample,  # thin-universe flag (PR-B); gate drops these from the pair
                 window_anchor,

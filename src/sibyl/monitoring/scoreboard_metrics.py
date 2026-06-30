@@ -49,6 +49,7 @@ __all__ = [
     "DEFAULT_BOOTSTRAP_SEED",
     "DEFAULT_CONFIDENCE",
     "DEFAULT_MIN_N_FOR_CI",
+    "EQUITIES_COMPOSITE_METRIC_KIND",
 ]
 
 # Historical NFL defaults (calibration_benchmark.BenchmarkConfig) — preserved so
@@ -61,6 +62,20 @@ DEFAULT_CONFIDENCE = 0.95
 # (ADR-021 Phase-2 PR-B small-sample guard). 30 is the conventional small-sample
 # floor; per-domain overridable via SmallSampleConfig.
 DEFAULT_MIN_N_FOR_CI = 30
+
+# ADR-021 measurement-ruler fix — the metric_kind under which the equities FESTINA
+# COMPOSITE cross-sectional rank-IC is persisted. It is the IC of the 7-source
+# conviction COMPOSITE (with whichever model_id occupies the equity-signal slot),
+# NOT that model_id's STANDALONE predictive IC. So a row keyed
+# (model_id=equities_v7, metric_kind=composite_rank_ic) must NOT be read as v7's
+# raw 252d Rank IC — the model_id stays the per-source comparison key (incumbent
+# vs challenger), this metric_kind makes the QUANTITY honest. The persist, the
+# Phase-2 paired read (scoreboard_pairs), and the live-gate pre-registration
+# (live_confirmation._METRIC_KIND) MUST all key on this ONE constant or a
+# challenger and the incumbent silently fail to join. Distinct from the generic
+# 'rank_ic' that NFL's binary scoreboard shares (DOMAIN already discriminates those,
+# but a self-documenting kind is what stops the "v7 IC is negative" misread).
+EQUITIES_COMPOSITE_METRIC_KIND = "composite_rank_ic"
 
 
 @dataclass(frozen=True)

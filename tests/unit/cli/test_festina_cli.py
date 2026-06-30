@@ -261,7 +261,9 @@ class TestBacktestCompositeDualWrite:
         assert params[6] == 480  # n_observations = names in universe
         assert params[7] == 0.13  # rank_ic
         assert params[8] is None and params[9] is None  # per-row CI NULL
-        assert params[11] == "rank_ic"  # metric_kind
+        assert (
+            params[11] == "composite_rank_ic"
+        )  # metric_kind (ADR-021 #20: COMPOSITE, not v7-standalone)
         assert params[12] is not None  # universe_hash set
         assert params[13] is False  # low_sample — 480 names >= the default min_n
         assert params[14] == datetime(2026, 3, 6, tzinfo=UTC)  # window_anchor = rebalance date

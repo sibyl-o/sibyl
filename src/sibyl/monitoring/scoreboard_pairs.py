@@ -63,6 +63,7 @@ from sibyl.monitoring.scoreboard_metrics import (
     DEFAULT_BOOTSTRAP_SEED,
     DEFAULT_CONFIDENCE,
     DEFAULT_MIN_N_FOR_CI,
+    EQUITIES_COMPOSITE_METRIC_KIND,
     bootstrap_mean_ci,
 )
 
@@ -175,12 +176,15 @@ class PairedComparison:
 # (checked after the join so a mismatch can be COUNTED, not silently un-joined).
 _EQUITIES_MATCH_KEY = ("window_anchor", "horizon_bucket", "window_days")
 
+# metric_kind is bound as a parameter (the EQUITIES_COMPOSITE_METRIC_KIND constant)
+# so the read can NEVER drift from the persist/prereg key — that drift is exactly
+# how a challenger and the incumbent would silently fail to join.
 _EQUITIES_ROWS_SELECT = (
     "SELECT window_anchor, horizon_bucket, window_days, universe_hash, rank_ic, "
     "n_observations, low_sample "
     "FROM model_performance_series "
     "WHERE model_id = %s AND model_version = %s AND domain = 'equities' "
-    "AND metric_kind = 'rank_ic' AND rank_ic IS NOT NULL "
+    "AND metric_kind = %s AND rank_ic IS NOT NULL "
     "ORDER BY window_anchor"
 )
 
@@ -264,7 +268,7 @@ def _equities_paired_comparison(
     (challenger − incumbent, IC is higher-better), and bootstraps the mean delta CI
     over the MATCHED REBALANCES.
     """
-    metric_kind = "rank_ic"
+    metric_kind = EQUITIES_COMPOSITE_METRIC_KIND
     higher_is_better = True
 
     # Index the incumbent rows by rebalance identity. The migration-041 natural key
@@ -428,10 +432,12 @@ def paired_comparison(
 
     if d == "equities":
         challenger_rows = db.fetch_all_dicts(
-            _EQUITIES_ROWS_SELECT, (challenger_id, int(challenger_version))
+            _EQUITIES_ROWS_SELECT,
+            (challenger_id, int(challenger_version), EQUITIES_COMPOSITE_METRIC_KIND),
         )
         incumbent_rows = db.fetch_all_dicts(
-            _EQUITIES_ROWS_SELECT, (incumbent_id, int(incumbent_version))
+            _EQUITIES_ROWS_SELECT,
+            (incumbent_id, int(incumbent_version), EQUITIES_COMPOSITE_METRIC_KIND),
         )
         return _equities_paired_comparison(
             challenger_rows,

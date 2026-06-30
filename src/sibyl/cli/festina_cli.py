@@ -503,7 +503,8 @@ def backtest_composite(
             )
             console.print(
                 f"[green]Folded {n_series} rebalance(s) into model_performance_series "
-                f"as {resolved_id} v{resolved_version} (metric_kind=rank_ic)[/]"
+                f"as {resolved_id} v{resolved_version} (metric_kind=composite_rank_ic — "
+                f"the 7-source COMPOSITE IC, not {resolved_id}'s standalone IC)[/]"
             )
             # ADR-021 short-horizon PROXY: also persist 21d/63d IC series so v7 is
             # measurable in weeks (the 90d production horizon needs ~a quarter to mature).
