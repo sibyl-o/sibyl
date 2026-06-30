@@ -55,7 +55,14 @@ audit_path = "data/audit_trail.jsonl"
 #               hold). The statistical soak becomes the primary soak;
 #               min_shadow_weeks stays a wall-clock FLOOR. Flipping to
 #               "mandatory" is an OPERATOR decision AFTER calibration.
-live_gate_mode = "advisory"
+# 2026-06-30 governance reset (ADR-021): BOUND to "mandatory". The live gate is a
+# one-way ratchet — live_gate_outcome can only turn a backtest-pass into a HOLD,
+# never cause a promotion — so binding pre-calibration is fail-safe: a deserving
+# challenger waits for an operator instead of auto-promoting on a backtest
+# rubber-stamp. Deliberate posture: re-promote nothing to live until a live-settled
+# paired comparison passes at statistical power. Affects only LIVE_GATE_DOMAINS
+# (={equities}); for every other domain live_confirmation is None → exact no-op.
+live_gate_mode = "mandatory"
 # Graduated rule (frozen into each trial's pre-registration at shadow promotion):
 #   below live_min_n matched live rebalances -> INSUFFICIENT (never a pass);
 #   [live_min_n, live_superiority_n) -> NON-INFERIORITY (delta CI low > -eps);
@@ -83,7 +90,8 @@ backtest_window_days = 252
 # implemented for the cross-sectional ranker; other domains defer to a
 # per-prediction ledger matcher). Advisory-first — flip to "mandatory" only
 # after the per-rebalance live-IC series has soaked enough to calibrate the bar.
-live_gate_mode = "advisory"
+# 2026-06-30: BOUND to "mandatory" (ADR-021 governance reset) — see global note above.
+live_gate_mode = "mandatory"
 live_min_n = 12
 live_superiority_n = 26
 live_epsilon_degradation = 0.01
