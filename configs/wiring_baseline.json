@@ -323,6 +323,10 @@
     "class": "DARK_DEFERRED",
     "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 needs execution/microstructure infra not on the live path."
   },
+  "src/sibyl/execution/csp_executor/alpaca_ports.py": {
+    "class": "DARK_DEFERRED",
+    "reason": "SUPERSEDED 2026-06-30: the CSP executor's data source moved from Alpaca to Public.com (public_ports.py) because the Alpaca PAPER account lacks an OPRA options-data subscription (get_options_snapshot returned bid=0/iv=0 for every contract). Kept tested + on-disk as a reference and a potential live-Alpaca broker fallback; not on the active run path."
+  },
   "src/sibyl/execution/fragmentation_tracker.py": {
     "class": "DARK_DEFERRED",
     "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 needs execution/microstructure infra not on the live path."
@@ -459,10 +463,6 @@
     "class": "DARK_DEFERRED",
     "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 genuine but needs PnL-history persistence (its in-mem buffer is empty per run)."
   },
-  "src/sibyl/monitoring/tca.py": {
-    "class": "DARK_DEFERRED",
-    "reason": "REDUNDANT (verified 2026-06-27): PostTradeTCA is not instantiated in the executor; the production festina path is net-of-cost-tracked by #1019."
-  },
   "src/sibyl/monitoring/transaction_cost.py": {
     "class": "DARK_DEFERRED",
     "reason": "REDUNDANT (verified 2026-06-27): primary-path TCA is the wired festina net-of-cost TCA (#1019, FestinaFillCostRepository); the generic 3-way analyzer has no consumer."
@@ -470,10 +470,6 @@
   "src/sibyl/monitoring/vrp_pnl_decomp.py": {
     "class": "DARK_DEFERRED",
     "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 needs execution/microstructure infra not on the live path."
-  },
-  "src/sibyl/monitoring/weather_crps.py": {
-    "class": "DARK_DEFERRED",
-    "reason": "PROTOTYPE for operator review (task #52-weather, 2026-06-29): standalone CRPS-over-the-ladder weather forecast-skill metric. Intentionally NOT wired into the live scoreboard subscriber \u2014 this is a 'forever' measurement-design decision the operator must approve first (math, y-derivation choice, per-metric series keying). Wire via subscriber_integration_stub() after sign-off."
   },
   "src/sibyl/optim/rewards/explain_downstream.py": {
     "class": "DARK_DEFERRED",

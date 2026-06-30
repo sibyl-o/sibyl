@@ -3,18 +3,21 @@
 
 Replaces the OCaml ``sibyl-dx-paper`` CSP loop. Reads conviction directly from
 Postgres (the authoritative Festina allocation, not the race-clobbered IPC
-JSON), fetches Alpaca put chains, computes real signed greeks, and sells
-cash-secured puts on Festina HOLD/WATCH names — once per run, triggered after
-the weekly ``sibyl-festina-execute``.
+JSON), fetches real put chains + inline greeks from **Public.com** (the Alpaca
+paper feed lacked an OPRA subscription → bid=0/iv=0), and records cash-secured
+puts on Festina HOLD/WATCH names — once per run, after ``sibyl-festina-execute``.
 
 A oneshot, NOT a persistent poll loop: a CSP is a weekly decision, so there is
 no long-running process to hang or SIGKILL on shutdown.
 
-    sibyl-paper safety: forces ALPACA_PAPER=true before reading creds.
+Simulation: with the broker-independent sim wiring (LedgerBookSource + NoopBroker)
+it records intended opens to the ledger and settles them at expiry against real
+Public spot — producing real closed-trade data with zero live money. Live
+placement (a real PublicBroker) is a separate, deliberate step.
 
 Usage:
-    python scripts/run_csp_executor.py --dry-run   # log intended orders only
-    python scripts/run_csp_executor.py --live      # place orders
+    python scripts/run_csp_executor.py --dry-run   # simulate (default)
+    python scripts/run_csp_executor.py --live      # (live placement not yet wired)
 """
 
 from __future__ import annotations
@@ -22,7 +25,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
-import os
 import sys
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -30,18 +32,9 @@ logger = logging.getLogger("csp-executor")
 
 
 async def run(*, dry_run: bool) -> int:
-    # Force paper before reading creds — this surface must never touch live.
-    os.environ["ALPACA_PAPER"] = "true"
-
     from sibyl.domains.equities.data.universe import _SECTOR_MAP
-    from sibyl.exchanges.alpaca.auth import AlpacaAuth
-    from sibyl.exchanges.alpaca.client import AlpacaClient
-    from sibyl.execution.csp_executor.alpaca_ports import (
-        AlpacaBookSource,
-        AlpacaBroker,
-        AlpacaChainSource,
-        AlpacaSpotSource,
-    )
+    from sibyl.exchanges.public.auth import PublicAuth
+    from sibyl.exchanges.public.client import PublicClient
     from sibyl.execution.csp_executor.conviction import PgConvictionSource, StaleConvictionError
     from sibyl.execution.csp_executor.events import load_earnings_dates, load_market_event_dates
     from sibyl.execution.csp_executor.ledger import (
@@ -49,32 +42,43 @@ async def run(*, dry_run: bool) -> int:
         JsonlTradeLedger,
         read_open_lots,
     )
+    from sibyl.execution.csp_executor.public_ports import PublicChainSource, PublicSpotSource
     from sibyl.execution.csp_executor.shell import FestinaCSPExecutor
+    from sibyl.execution.csp_executor.sim_ports import LedgerBookSource, NoopBroker
     from sibyl.ipc.bridge import DXBridge
 
-    client = AlpacaClient(auth=AlpacaAuth.from_env())
-    if not client.is_paper:  # belt-and-suspenders
-        logger.error("refusing to run CSP executor against a LIVE Alpaca endpoint")
-        return 3
+    # Live placement via a real broker is not wired yet (NoopBroker guards it).
+    # Don't silently no-op a --live request — run the simulation and say so.
+    if not dry_run:
+        logger.warning(
+            "live placement is not wired (Public broker pending) — running --dry-run simulation"
+        )
+        dry_run = True
 
+    # Public.com is the data source: real option chains + inline greeks at $0
+    # (the Alpaca paper feed lacked an OPRA subscription → bid=0/iv=0). The book
+    # comes from the LEDGER's open lots and the broker is a NoopBroker, so the
+    # simulation is fully broker-independent: real data in → sim opens → settle at
+    # expiry vs real spot → real closed-trade data for the scorer/optimizer.
+    client = PublicClient(auth=PublicAuth.from_env())
     sector_of = dict(_SECTOR_MAP)
     ledger = JsonlTradeLedger()
     bridge = DXBridge()
     executor = FestinaCSPExecutor(
         conviction=PgConvictionSource(),
-        chains=AlpacaChainSource(client),
-        broker=AlpacaBroker(client),
-        book=AlpacaBookSource(client, sector_of),
+        chains=PublicChainSource(client),
+        broker=NoopBroker(),
+        book=LedgerBookSource(lambda: read_open_lots(DEFAULT_LEDGER_PATH), sector_of),
         ledger=ledger,
         sector_of=sector_of,
-        spot=AlpacaSpotSource(client),
+        spot=PublicSpotSource(client),
         lot_source=lambda: read_open_lots(DEFAULT_LEDGER_PATH),
         market_event_dates=load_market_event_dates(),
         earnings_dates=load_earnings_dates(bridge),
     )
     try:
-        # Settle any expirations from prior runs FIRST (realized P&L → the
-        # expectancy scorer), then sell this week's new puts.
+        # Settle expirations from prior runs FIRST (realized P&L → the expectancy
+        # scorer), then record this week's new (simulated) opens.
         settled = await executor.settle_expired()
         if settled:
             logger.info("csp-executor settled %d expired CSP(s)", len(settled))
@@ -83,7 +87,12 @@ async def run(*, dry_run: bool) -> int:
         logger.error("stale conviction — aborting without selling: %s", exc)
         return 2
     finally:
-        await client.close()
+        close = getattr(client, "close", None)
+        if close is not None:
+            try:
+                await close()
+            except Exception:  # noqa: BLE001 — best-effort cleanup
+                logger.debug("public client close failed", exc_info=True)
 
     logger.info(
         "csp-executor done: run_id=%d dry_run=%s eligible=%d orders=%d placed=%d degenerate=%s",
