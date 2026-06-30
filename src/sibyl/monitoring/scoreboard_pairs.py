@@ -454,6 +454,24 @@ def paired_comparison(
                 EQUITIES_GATE_HORIZON_BUCKET,
             ),
         )
+        # Panel review (#22): the gate horizon is a constant. If the production backtest
+        # horizon ever drifts from EQUITIES_GATE_HORIZON_BUCKET, BOTH reads return zero
+        # rows and the gate fails-closed to INSUFFICIENT FOREVER — fail-safe but silent,
+        # a debugging goose-chase. Make the drift LOUD: zero rows for an incumbent that
+        # should have a soaked series almost certainly means the horizon constant is
+        # stale, not that the model never scored.
+        if not incumbent_rows and not challenger_rows:
+            logger.warning(
+                "equities paired comparison: ZERO rows at horizon_bucket=%r for both "
+                "challenger %s v%s and incumbent %s v%s — the production backtest horizon "
+                "may have drifted from EQUITIES_GATE_HORIZON_BUCKET (update the constant). "
+                "Gate will report INSUFFICIENT.",
+                EQUITIES_GATE_HORIZON_BUCKET,
+                challenger_id,
+                challenger_version,
+                incumbent_id,
+                incumbent_version,
+            )
         return _equities_paired_comparison(
             challenger_rows,
             incumbent_rows,
