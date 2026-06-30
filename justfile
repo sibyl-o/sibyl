@@ -86,6 +86,29 @@ fix:
 llms:
     uv run python scripts/build_llms_txt.py
 
+# Repo hygiene sweep (DRY-RUN): show merged worktrees, dead branches, leaked
+# subagent worktrees, and doc-stat drift that the sweep would clean. The
+# "stays pristine" automation — wire scripts/com.sibyl.hygiene.plist to run
+# `hygiene-apply` weekly. Safe: delegates to live-session-aware GC tools.
+hygiene:
+    @./scripts/hygiene-sweep.sh
+
+# Repo hygiene sweep (APPLY): actually prune. See `just hygiene` first.
+hygiene-apply:
+    @./scripts/hygiene-sweep.sh --apply
+
+# Show whether CLAUDE.md + README.md Stats lines drift from the live repo
+# (file/LOC/unit/migration counts). Exit 1 on drift or a missing stat anchor.
+stats:
+    uv run python scripts/sync_stats.py --check
+
+# Regenerate the CLAUDE.md + README.md Stats lines from the live repo. The
+# canonical fix for stat drift — one deterministic command instead of hand
+# edits (see "Documentation Sync" in CLAUDE.md). Run on /sync + the weekly
+# hygiene sweep.
+stats-fix:
+    uv run python scripts/sync_stats.py --apply
+
 # Local mirror of CI gates — run before `git push` to catch reds in ~2 min
 # instead of waiting ~25 min for ci.yml + test.yml. Composes `check` (ruff)
 # with mypy/pytest scoped to the branch's diff vs origin/main, plus the

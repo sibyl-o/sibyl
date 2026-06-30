@@ -1,42 +1,43 @@
 #!/usr/bin/env python3
-"""Sync CLAUDE.md's Stats section with reality (Phase B #12, audit T2).
+"""Sync the Stats lines in CLAUDE.md + README.md with the live repo state.
 
-The 2026-05-15 pipeline audit's T2 finding documented stat drift between
-``CLAUDE.md`` and the actual repo state (93 vs 98 registry entries when
-the audit was written; 934 vs 941 Python files now). PR #101 fixed the
-one-shot drift; this script makes it self-healing.
+The 2026-05-15 pipeline audit's T2 finding documented stat drift between the
+docs and the actual repo state; that drift recurred (2026-06-30: 407 vs 423
+units, 1080 vs 1123 py files, 37 vs 46 migrations — hand-fixed twice in one
+session). This script makes the numbers *generated*, and `--check` makes the
+drift a CI/pre-push failure instead of a /sync reminder nobody runs.
 
 Usage::
 
     uv run python scripts/sync_stats.py          # dry-run: print diff, exit 0
-    uv run python scripts/sync_stats.py --check  # exit 1 if drift detected (CI/hook)
-    uv run python scripts/sync_stats.py --apply  # rewrite CLAUDE.md in place
+    uv run python scripts/sync_stats.py --check  # exit 1 if drift OR a stat
+                                                 #   anchor is missing (CI/hook)
+    uv run python scripts/sync_stats.py --apply  # rewrite the docs in place
     uv run python scripts/sync_stats.py --json   # machine-readable stats dump
 
-The set of tracked stats is intentionally narrow — only fields with
-well-defined sources of truth that don't need pytest collection or
-network access:
+Tracked stats — only fields with a well-defined source of truth that needs
+no pytest collection or network:
 
-  * Python source file count under ``src/``
-  * OCaml lib+test ``.ml`` count under ``ocaml/``
-  * systemd unit counts (system + user scope)
+  * Python source file count + total LOC under ``src/``
+  * OCaml ``.ml`` count under ``ocaml/lib`` + ``ocaml/test`` (with lib/test split)
+  * systemd unit counts (system + user scope) and their total
   * alembic migration count
-  * model registry shape (total + per-status)
-  * research registry item count
 
-Test-suite counts are deliberately excluded — they require pytest
-collection (slow + flaky) and the line shape varies across CLAUDE.md
-revisions. Operator can update those by hand on /sync.
+Deliberately NOT tracked: test-suite counts (need pytest collection — slow +
+flaky), R/SQL/Stan counts (near-static; left literal in the doc patterns), and
+the model registry (``models/registry.json`` is gitignored + absent under the
+PG backend per ADR-011, so it can't be a reliable gate input).
 
-Stop-hook integration::
-
-    {"hooks": {"Stop": [{"hooks": [{"type": "command",
-      "command": "uv run python scripts/sync_stats.py --check"}]}]}}
+``--check`` fails on TWO conditions, so a doc reformat can't silently disable
+the gate:
+  1. NUMERIC drift — a tracked number in the doc != the computed value.
+  2. MISSING ANCHOR — an expected stat line is no longer present in the
+     doc's known format (the failure mode that left the OLD patterns dormant).
 
 Exit codes:
-  0 — no drift (or dry-run completed)
-  1 — drift detected (--check mode only)
-  2 — usage error / unreadable CLAUDE.md
+  0 — no drift (or dry-run / --json completed)
+  1 — drift detected or a stat anchor missing (--check mode only)
+  2 — usage error / unreadable target doc
 """
 
 from __future__ import annotations
@@ -46,7 +47,6 @@ import difflib
 import json
 import re
 import sys
-from collections import Counter
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -56,19 +56,34 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def count_python_files() -> int:
-    """Python files under src/ (excludes __pycache__, tests/, scripts/)."""
+    """Python files under src/ (excludes __pycache__)."""
     return sum(1 for p in (REPO_ROOT / "src").rglob("*.py") if "__pycache__" not in p.parts)
 
 
-def count_ocaml_files() -> int:
-    """OCaml .ml files under ocaml/lib/ + ocaml/test/."""
+def count_src_loc() -> int:
+    """Total physical lines across all src/ Python files."""
+    total = 0
+    for p in (REPO_ROOT / "src").rglob("*.py"):
+        if "__pycache__" in p.parts:
+            continue
+        try:
+            with p.open("rb") as fh:
+                total += sum(1 for _ in fh)
+        except OSError:
+            continue
+    return total
+
+
+def count_ocaml_files() -> dict[str, int]:
+    """OCaml .ml files: {lib, test, total} under ocaml/lib + ocaml/test."""
     ocaml = REPO_ROOT / "ocaml"
-    n = 0
+    out = {"lib": 0, "test": 0}
     for sub in ("lib", "test"):
         d = ocaml / sub
         if d.is_dir():
-            n += sum(1 for _ in d.rglob("*.ml"))
-    return n
+            out[sub] = sum(1 for _ in d.rglob("*.ml"))
+    out["total"] = out["lib"] + out["test"]
+    return out
 
 
 def count_systemd_units(scope: str) -> int:
@@ -87,213 +102,151 @@ def count_alembic_migrations() -> int:
     return sum(1 for p in d.glob("*.py") if not p.name.startswith("__"))
 
 
-def model_registry_shape() -> dict[str, int]:
-    """Return {total, production, shadow_production, candidate, experimental, deprecated}."""
-    path = REPO_ROOT / "models" / "registry.json"
-    if not path.is_file():
-        return {"total": 0}
-    data = json.loads(path.read_text())
-    counts: Counter[str] = Counter(v.get("status", "unknown") for v in data.values())
-    out = {"total": len(data)}
-    for k in (
-        "production",
-        "shadow_production",
-        "candidate",
-        "experimental",
-        "deprecated",
-    ):
-        out[k] = counts.get(k, 0)
-    return out
-
-
-def research_registry_count() -> int:
-    """Sum item counts across research/categories/*.json."""
-    cat_dir = REPO_ROOT / "research" / "categories"
-    if not cat_dir.is_dir():
-        return 0
-    n = 0
-    for p in cat_dir.glob("*.json"):
-        try:
-            data = json.loads(p.read_text())
-            n += len(data) if isinstance(data, dict) else 0
-        except (OSError, json.JSONDecodeError):
-            continue
-    return n
-
-
-def compute_stats() -> dict[str, object]:
-    """Compute the canonical stats dict."""
+def compute_stats() -> dict[str, int]:
+    """Compute the canonical stats dict (all integers)."""
+    ocaml = count_ocaml_files()
+    system = count_systemd_units("system")
+    user = count_systemd_units("user")
     return {
         "python_src_files": count_python_files(),
-        "ocaml_files": count_ocaml_files(),
-        "systemd_system_units": count_systemd_units("system"),
-        "systemd_user_units": count_systemd_units("user"),
+        "src_loc": count_src_loc(),
+        "src_loc_k": round(count_src_loc() / 1000),
+        "ocaml_lib": ocaml["lib"],
+        "ocaml_test": ocaml["test"],
+        "ocaml_files": ocaml["total"],
+        "systemd_system_units": system,
+        "systemd_user_units": user,
+        "systemd_total": system + user,
         "alembic_migrations": count_alembic_migrations(),
-        "model_registry": model_registry_shape(),
-        "research_items": research_registry_count(),
     }
 
 
-# ── CLAUDE.md surgery ───────────────────────────────────────────────
-
-# Each entry: (regex pattern, lambda(stats) -> replacement string).
-# The regex must capture-only what changes; the lambda produces the
-# canonical replacement. Patterns are intentionally narrow to avoid
-# matching unrelated occurrences elsewhere in the doc.
-
-_PATTERNS: list[tuple[str, str]] = [
-    # "Use Serena's symbolic tools ... for navigating the 934-file codebase ..."
-    (
-        r"(navigating the )\d+(-file codebase)",
-        "PY_FILES",
-    ),
-    # "- 934 Python source files + 39 R + 7 SQL + 6 Stan + 199 OCaml (lib+test)
-    #  + 292 deploy units (215 in `deploy/systemd/` + 77 in `deploy/systemd-user/`),
-    #  ..., 19 alembic migrations"
-    (
-        r"(- )\d+( Python source files)",
-        "PY_FILES",
-    ),
-    (
-        r"(\+ )\d+( OCaml \(lib\+test\))",
-        "OCAML_FILES",
-    ),
-    (
-        r"(\+ )\d+( deploy units \()\d+( in `deploy/systemd/` \+ )"
-        r"\d+( in `deploy/systemd-user/`\))",
-        "DEPLOY_UNITS",
-    ),
-    (
-        r"(, )\d+( alembic migrations)",
-        "MIGRATIONS",
-    ),
-    # "98 total registry: 6 prod / 1 shadow / 4 candidate / 37 experimental / 50 deprecated"
-    (
-        r"\d+( total registry: )\d+( prod / )\d+( shadow / )\d+"
-        r"( candidate / )\d+( experimental / )\d+( deprecated)",
-        "REGISTRY",
-    ),
-    # "Research registry: 407 items across 22 categories"
-    (
-        r"(Research registry: )\d+( items)",
-        "RESEARCH",
-    ),
-    # "Production infra (gmk): 290 deploy units in repo (215 system-scope + 75 user-scope)"
-    (
-        r"(\(gmk\): )\d+( deploy units in repo \()\d+( system-scope \+ )\d+( user-scope\))",
-        "DEPLOY_REPO",
-    ),
-]
+# ── Doc surgery ─────────────────────────────────────────────────────
+#
+# A "rule" is (compiled regex, repl_fn). The regex must match exactly the
+# stat-bearing substring in the doc's CURRENT format; repl_fn(match, stats)
+# returns the canonical replacement. Each rule is applied to ONE named doc
+# (CLAUDE.md uses "N system", README uses "N system-scope" — never cross them).
+#
+# A rule that matches ZERO times in --check is a FAILURE ("anchor missing"):
+# that is how a silent doc-reformat — the bug that left the prior patterns
+# dormant against the live CLAUDE.md — surfaces loudly instead of passing.
 
 
-def _apply_replacement(text: str, key: str, stats: dict[str, object]) -> str:
-    """Run the keyed substitution against `text`."""
-    if key == "PY_FILES":
-        # Matches both "navigating the N-file" and "- N Python source files"
-        text = re.sub(
-            r"(navigating the )\d+(-file codebase)",
-            lambda m: f"{m.group(1)}{stats['python_src_files']}{m.group(2)}",
-            text,
-        )
-        text = re.sub(
-            r"(- )\d+( Python source files)",
-            lambda m: f"{m.group(1)}{stats['python_src_files']}{m.group(2)}",
-            text,
-        )
-    elif key == "OCAML_FILES":
-        text = re.sub(
-            r"(\+ )\d+( OCaml \(lib\+test\))",
-            lambda m: f"{m.group(1)}{stats['ocaml_files']}{m.group(2)}",
-            text,
-        )
-    elif key == "DEPLOY_UNITS":
-        total = stats["systemd_system_units"] + stats["systemd_user_units"]
-        text = re.sub(
-            r"(\+ )\d+( deploy units \()\d+( in `deploy/systemd/` \+ )"
-            r"\d+( in `deploy/systemd-user/`\))",
-            lambda m: (
-                f"{m.group(1)}{total}{m.group(2)}"
-                f"{stats['systemd_system_units']}{m.group(3)}"
-                f"{stats['systemd_user_units']}{m.group(4)}"
+def _rules_for(rel_path: str) -> list[tuple[re.Pattern[str], object]]:
+    if rel_path == "CLAUDE.md":
+        return [
+            # Module-map row:  | `deploy/` | 423 systemd units (228 system + 195 user), ...
+            (
+                re.compile(r"\d+ systemd units \(\d+ system \+ \d+ user\)"),
+                lambda m, s: (
+                    f"{s['systemd_total']} systemd units "
+                    f"({s['systemd_system_units']} system + {s['systemd_user_units']} user)"
+                ),
             ),
-            text,
-        )
-    elif key == "DEPLOY_REPO":
-        total = stats["systemd_system_units"] + stats["systemd_user_units"]
-        text = re.sub(
-            r"(\(gmk\): )\d+( deploy units in repo \()\d+( system-scope \+ )\d+( user-scope\))",
-            lambda m: (
-                f"{m.group(1)}{total}{m.group(2)}"
-                f"{stats['systemd_system_units']}{m.group(3)}"
-                f"{stats['systemd_user_units']}{m.group(4)}"
+            # Stats bullet:  ~1123 Python src + 43 R + 7 SQL + 6 Stan + 235 OCaml
+            #                + 423 deploy units, ~374K LOC src, 46 alembic migrations
+            (
+                re.compile(
+                    r"~\d+ Python src \+ (\d+) R \+ (\d+) SQL \+ (\d+) Stan \+ "
+                    r"\d+ OCaml \+ \d+ deploy units, ~\d+K LOC src, \d+ alembic migrations"
+                ),
+                lambda m, s: (
+                    f"~{s['python_src_files']} Python src + {m.group(1)} R + {m.group(2)} SQL "
+                    f"+ {m.group(3)} Stan + {s['ocaml_files']} OCaml + {s['systemd_total']} "
+                    f"deploy units, ~{s['src_loc_k']}K LOC src, "
+                    f"{s['alembic_migrations']} alembic migrations"
+                ),
             ),
-            text,
-        )
-    elif key == "MIGRATIONS":
-        text = re.sub(
-            r"(, )\d+( alembic migrations)",
-            lambda m: f"{m.group(1)}{stats['alembic_migrations']}{m.group(2)}",
-            text,
-        )
-    elif key == "REGISTRY":
-        reg = stats["model_registry"]
-        text = re.sub(
-            r"\d+( total registry: )\d+( prod / )\d+( shadow / )\d+"
-            r"( candidate / )\d+( experimental / )\d+( deprecated)",
-            lambda m: (
-                f"{reg['total']}{m.group(1)}{reg['production']}{m.group(2)}"
-                f"{reg['shadow_production']}{m.group(3)}{reg['candidate']}{m.group(4)}"
-                f"{reg['experimental']}{m.group(5)}{reg['deprecated']}{m.group(6)}"
+        ]
+    if rel_path == "README.md":
+        return [
+            # Deployment prose:  423 systemd units (228 system-scope + 195 user-scope) manage
+            (
+                re.compile(r"\d+ systemd units \(\d+ system-scope \+ \d+ user-scope\) manage"),
+                lambda m, s: (
+                    f"{s['systemd_total']} systemd units "
+                    f"({s['systemd_system_units']} system-scope + "
+                    f"{s['systemd_user_units']} user-scope) manage"
+                ),
             ),
-            text,
-        )
-    elif key == "RESEARCH":
-        text = re.sub(
-            r"(Research registry: )\d+( items)",
-            lambda m: f"{m.group(1)}{stats['research_items']}{m.group(2)}",
-            text,
-        )
-    return text
+            # Stats table:  | Python source | ~1123 files, ~374K LOC |
+            (
+                re.compile(r"\| Python source \| ~\d+ files, ~\d+K LOC \|"),
+                lambda m, s: (
+                    f"| Python source | ~{s['python_src_files']} files, ~{s['src_loc_k']}K LOC |"
+                ),
+            ),
+            # Stats table:  | OCaml source | 235 files (124 lib + 111 test, ~24K + ~25K LOC) |
+            (
+                re.compile(r"(\| OCaml source \| )\d+( files \()\d+( lib \+ )\d+( test, [^)]*\) \|)"),
+                lambda m, s: (
+                    f"{m.group(1)}{s['ocaml_files']}{m.group(2)}{s['ocaml_lib']}"
+                    f"{m.group(3)}{s['ocaml_test']}{m.group(4)}"
+                ),
+            ),
+            # Stats table:  | Alembic migrations | 46 |
+            (
+                re.compile(r"\| Alembic migrations \| \d+ \|"),
+                lambda m, s: f"| Alembic migrations | {s['alembic_migrations']} |",
+            ),
+            # Stats table:  | Systemd units | 423 (228 system-scope + 195 user-scope after ...) |
+            (
+                re.compile(
+                    r"(\| Systemd units \| )\d+( \()\d+( system-scope \+ )\d+( user-scope[^)]*\) \|)"
+                ),
+                lambda m, s: (
+                    f"{m.group(1)}{s['systemd_total']}{m.group(2)}{s['systemd_system_units']}"
+                    f"{m.group(3)}{s['systemd_user_units']}{m.group(4)}"
+                ),
+            ),
+        ]
+    raise ValueError(f"no stat rules for {rel_path}")
 
 
-def rewrite_claude_md(original: str, stats: dict[str, object]) -> str:
-    """Return a CLAUDE.md string with all known stat lines updated."""
+def rewrite_doc(rel_path: str, original: str, stats: dict[str, int]) -> tuple[str, list[str]]:
+    """Apply all rules for `rel_path`. Returns (updated_text, missing_anchors)."""
     out = original
-    for _pattern, key in _PATTERNS:
-        out = _apply_replacement(out, key, stats)
-    return out
+    missing: list[str] = []
+    for pattern, repl in _rules_for(rel_path):
+        out, n = pattern.subn(lambda m: repl(m, stats), out)
+        if n == 0:
+            missing.append(pattern.pattern)
+    return out, missing
+
+
+TARGETS = ("CLAUDE.md", "README.md")
 
 
 # ── CLI ─────────────────────────────────────────────────────────────
 
 
-def _diff(original: str, updated: str) -> str:
-    """Unified diff of CLAUDE.md before/after."""
+def _diff(rel_path: str, original: str, updated: str) -> str:
     return "".join(
         difflib.unified_diff(
             original.splitlines(keepends=True),
             updated.splitlines(keepends=True),
-            fromfile="CLAUDE.md (current)",
-            tofile="CLAUDE.md (synced)",
-            n=2,
+            fromfile=f"{rel_path} (current)",
+            tofile=f"{rel_path} (synced)",
+            n=1,
         )
     )
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Sync CLAUDE.md Stats section with the live repo state.",
+        description="Sync CLAUDE.md + README.md Stats with the live repo state.",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--check",
         action="store_true",
-        help="exit 1 if drift detected, 0 otherwise. Hook-friendly.",
+        help="exit 1 if drift detected or a stat anchor is missing. Hook/CI-friendly.",
     )
     mode.add_argument(
         "--apply",
         action="store_true",
-        help="rewrite CLAUDE.md in place with current stats.",
+        help="rewrite the target docs in place with current stats.",
     )
     mode.add_argument(
         "--json",
@@ -306,44 +259,57 @@ def main() -> None:
     stats = compute_stats()
 
     if args.emit_json:
-        print(json.dumps(stats, indent=2, default=str))
+        print(json.dumps(stats, indent=2))
         sys.exit(0)
 
-    claude_md = REPO_ROOT / "CLAUDE.md"
-    if not claude_md.is_file():
-        print("ERROR: CLAUDE.md not found", file=sys.stderr)
-        sys.exit(2)
+    drift = False
+    anchor_missing = False
+    for rel in TARGETS:
+        path = REPO_ROOT / rel
+        if not path.is_file():
+            print(f"ERROR: {rel} not found", file=sys.stderr)
+            sys.exit(2)
+        original = path.read_text()
+        updated, missing = rewrite_doc(rel, original, stats)
 
-    original = claude_md.read_text()
-    updated = rewrite_claude_md(original, stats)
-    has_drift = original != updated
-
-    if args.check:
-        if has_drift:
+        if missing:
+            anchor_missing = True
             print(
-                "CLAUDE.md Stats drift detected — run "
-                "`uv run python scripts/sync_stats.py --apply` to fix.",
+                f"{rel}: {len(missing)} stat anchor(s) NOT FOUND — the doc format "
+                f"changed; update the rules in scripts/sync_stats.py:",
                 file=sys.stderr,
             )
-            print(_diff(original, updated), file=sys.stderr)
+            for pat in missing:
+                print(f"    missing: {pat}", file=sys.stderr)
+
+        if original != updated:
+            drift = True
+            if args.apply:
+                path.write_text(updated)
+                print(f"{rel}: Stats updated.")
+                print(_diff(rel, original, updated))
+            else:
+                print(f"{rel}: Stats drift detected.", file=sys.stderr)
+                print(_diff(rel, original, updated), file=sys.stderr)
+        elif args.apply:
+            print(f"{rel}: Stats already in sync.")
+
+    if args.check:
+        if drift or anchor_missing:
+            print(
+                "\nStats drift/anchor failure — run "
+                "`uv run python scripts/sync_stats.py --apply` (then fix any "
+                "missing-anchor rules by hand).",
+                file=sys.stderr,
+            )
             sys.exit(1)
         sys.exit(0)
 
-    if args.apply:
-        if has_drift:
-            claude_md.write_text(updated)
-            print("CLAUDE.md Stats section updated.")
-            print(_diff(original, updated))
-        else:
-            print("CLAUDE.md Stats section already in sync.")
-        sys.exit(0)
-
-    # Default: dry-run diff.
-    if has_drift:
-        print("Drift detected (dry-run, no changes written):")
-        print(_diff(original, updated))
-    else:
-        print("CLAUDE.md Stats section already in sync.")
+    if not args.apply and not args.check:
+        # bare invocation = dry-run summary
+        if not drift and not anchor_missing:
+            print("CLAUDE.md + README.md Stats already in sync.")
+    sys.exit(0)
 
 
 if __name__ == "__main__":

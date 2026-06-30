@@ -118,7 +118,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/orchestration/` | Prefect/flow orchestration entrypoints (`flows.py`). |
 | `src/sibyl/tracking/` | MLflow experiment-tracking hook (`mlflow_hook.py`). |
 | `src/sibyl/compat/` | Copy-on-write guard (`cow_guard.py`) — defensive shared-state isolation. |
-| `deploy/` | 423 systemd units (228 system + 195 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
+| `deploy/` | 425 systemd units (228 system + 197 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
 
 ## Key ABCs & Hierarchies
 
@@ -263,7 +263,7 @@ NFL ingestion via nflreadr R scripts (`ingest_{pbp,current_season,tracking,injur
 
 > Counts drift fast — treat as a snapshot. Audit history, production-hardening enumeration, and infra growth detail live in `docs/SESSION_LOG.md`; load-bearing hardening internals in `docs/KEY_CLASSES.md`.
 
-- ~1123 Python src + 43 R + 7 SQL + 6 Stan + 235 OCaml + 423 deploy units, ~374K LOC src, 46 alembic migrations (incl. 039 `alpha_event_ledger`/`model_performance_series` + 040 scoreboard RPS columns + 046 `weather_crps_scoreboard` — the ADR-021 measurement scoreboard)
+- ~1135 Python src + 43 R + 7 SQL + 6 Stan + 235 OCaml + 425 deploy units, ~376K LOC src, 46 alembic migrations (incl. 039 `alpha_event_ledger`/`model_performance_series` + 040 scoreboard RPS columns + 046 `weather_crps_scoreboard` — the ADR-021 measurement scoreboard)
 - ~24K unit (collected) + 722 integration tests, CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR/ForecastEx, Public.com (primary, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
@@ -328,6 +328,7 @@ Full rationale, guard internals, escape-var detail, recovery patterns: **`docs/p
 ## Documentation Sync
 
 When making code changes, keep these in sync:
+- **Stats lines are GENERATED — don't hand-edit them.** The numeric Stats in `CLAUDE.md` (the module-map `deploy/` row + the `~N Python src …` bullet) and `README.md` (Stats table + Deployment line) are regenerated from the live repo by `just stats-fix` (`scripts/sync_stats.py --apply`). Run it on `/sync` + the weekly hygiene sweep; `just stats` (`--check`) reports drift and fails on a missing stat anchor (a doc reformat that orphans a rule — guarded by `tests/unit/scripts/test_sync_stats.py`).
 - `MEMORY.md` "Active Context" section — update EVERY session end (what was done, commit, next steps)
 - This `CLAUDE.md` — module map, key ABCs, exchange auth, dependencies, stats
 - `docs/KEY_CLASSES.md` — full class catalog with descriptions

@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Weekly repo-hygiene sweep (macOS launchd) — the "stays pristine" timer.
+
+  Runs `scripts/hygiene-sweep.sh --apply` every Sunday 09:00: prunes stale
+  remote-tracking refs, removes merged-PR worktrees + dead local branches,
+  reaps leaked subagent worktrees, and WARNS (advisory, never commits) if the
+  CLAUDE.md/README.md stats drift. Worktrees live on the dev Mac, so this is a
+  launchd job here, not a gmk systemd timer.
+
+  This is a TEMPLATE — it is NOT auto-loaded. Install once:
+
+      cp scripts/com.sibyl.hygiene.plist ~/Library/LaunchAgents/
+      launchctl load ~/Library/LaunchAgents/com.sibyl.hygiene.plist
+
+  Edit the absolute paths below if your checkout is not /Users/dro/rice/sibyl.
+  Inspect a run:   tail -f /tmp/sibyl-hygiene.log
+  Run on demand:   launchctl start com.sibyl.hygiene
+  Uninstall:       launchctl unload ~/Library/LaunchAgents/com.sibyl.hygiene.plist
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.sibyl.hygiene</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/Users/dro/rice/sibyl/scripts/hygiene-sweep.sh</string>
+        <string>--apply</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/Users/dro/rice/sibyl</string>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Weekday</key>
+        <integer>0</integer>
+        <key>Hour</key>
+        <integer>9</integer>
+        <key>Minute</key>
+        <integer>0</integer>
+    </dict>
+    <key>RunAtLoad</key>
+    <false/>
+    <key>StandardOutPath</key>
+    <string>/tmp/sibyl-hygiene.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/sibyl-hygiene.log</string>
+</dict>
+</plist>
