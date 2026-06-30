@@ -429,6 +429,12 @@ def create_market_client(config: SibylConfig, exchange: str, paper: bool) -> Mar
         ibkr_auth = IBKRAuth.from_env()
         return IBKRClient(auth=ibkr_auth)
 
+    if exchange == "ironbeam":
+        from sibyl.exchanges.ironbeam.auth import IronbeamAuth
+        from sibyl.exchanges.ironbeam.client import IronbeamClient
+
+        return IronbeamClient(auth=IronbeamAuth.from_env())
+
     if exchange == "public":
         from sibyl.exchanges.public.auth import PublicAuth
         from sibyl.exchanges.public.client import PublicClient
@@ -437,7 +443,8 @@ def create_market_client(config: SibylConfig, exchange: str, paper: bool) -> Mar
         return PublicClient(auth=public_auth)
 
     raise ValueError(
-        f"Unknown exchange: {exchange!r}. Valid: kalshi, polymarket, alpaca, kraken, ibkr, public"
+        f"Unknown exchange: {exchange!r}. "
+        "Valid: kalshi, polymarket, alpaca, kraken, ibkr, ironbeam, public"
     )
 
 
@@ -2984,6 +2991,7 @@ def create_live_trader(
     from sibyl.execution.trade_executor import (
         ALPACA_COSTS,
         IBKR_EQUITY_COSTS,
+        IBKR_FUTURES_COSTS,
         KALSHI_COSTS,
         KRAKEN_COSTS,
         POLYMARKET_COSTS,
@@ -2997,6 +3005,9 @@ def create_live_trader(
         "alpaca": ALPACA_COSTS,
         "kraken": KRAKEN_COSTS,
         "ibkr": IBKR_EQUITY_COSTS,
+        # Ironbeam is a daemon-free drop-in for IBKR on the same CME micros →
+        # the futures commission model, not the equity one.
+        "ironbeam": IBKR_FUTURES_COSTS,
     }
 
     # Paper mode: lightweight cost model using configured slippage.
