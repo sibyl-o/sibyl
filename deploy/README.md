@@ -1,11 +1,11 @@
 # Deploy
 
-Production deployment infrastructure for Sibyl. 3 bootstrap strategies, 403 systemd units (222 system-scope under `deploy/systemd/` + 181 user-scope under `deploy/systemd-user/`, including the previously gmk-only `ibgateway.service` checked in after the 2026-06-09 audit). User-scope is the active growth lane — newly added per-domain ingest timers, allocate timer (PR #84 follow-up), zombie-check timer (PM #13), paper-trader unit guards (PM #14), Festina stack, fill reconciler, freshness alerter, IBKR Gateway + connectivity probe, file-ownership drift sweep. All user-scope units installed via `scripts/sync_user_units.sh` after `git pull`. PostgreSQL tuning + git-based deploy pipeline with atomic symlink swaps + rollback. `deploy.conf` references only `--extra prod` (single source of truth in `pyproject.toml`); validate with `scripts/check-deploy-extras.sh`.
+Production deployment infrastructure for Sibyl. 3 bootstrap strategies, 423 systemd units (228 system-scope under `deploy/systemd/` + 195 user-scope under `deploy/systemd-user/`, including the previously gmk-only `ibgateway.service` checked in after the 2026-06-09 audit). User-scope is the active growth lane — newly added per-domain ingest timers, allocate timer (PR #84 follow-up), zombie-check timer (PM #13), paper-trader unit guards (PM #14), Festina stack, fill reconciler, freshness alerter, IBKR Gateway + connectivity probe, file-ownership drift sweep. All user-scope units installed via `scripts/sync_user_units.sh` after `git pull`. PostgreSQL tuning + git-based deploy pipeline with atomic symlink swaps + rollback. `deploy.conf` references only `--extra prod` (single source of truth in `pyproject.toml`); validate with `scripts/check-deploy-extras.sh`.
 
 ## Actual deploy path (gmk) — START HERE
 
 > Audit 2026-05-29 (DEP-1): the `/opt/sibyl` push-deploy pipeline diagrammed
-> below is **NOT what runs in production**. Every one of the ~227 systemd
+> below is **NOT what runs in production**. Every one of the ~228 systemd
 > units uses `WorkingDirectory=/home/sibyl/sibyl` + `ExecStart=/home/sibyl/
 > sibyl/.venv/bin/...`; nothing reads `/opt/sibyl/current`. The legacy
 > pipeline is kept (with its logic bugs fixed) but is dormant.
