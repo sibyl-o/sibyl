@@ -50,6 +50,7 @@ __all__ = [
     "DEFAULT_CONFIDENCE",
     "DEFAULT_MIN_N_FOR_CI",
     "EQUITIES_COMPOSITE_METRIC_KIND",
+    "EQUITIES_GATE_HORIZON_BUCKET",
 ]
 
 # Historical NFL defaults (calibration_benchmark.BenchmarkConfig) — preserved so
@@ -76,6 +77,16 @@ DEFAULT_MIN_N_FOR_CI = 30
 # 'rank_ic' that NFL's binary scoreboard shares (DOMAIN already discriminates those,
 # but a self-documenting kind is what stops the "v7 IC is negative" misread).
 EQUITIES_COMPOSITE_METRIC_KIND = "composite_rank_ic"
+
+# ADR-021 #22 (horizon-aware scoring) — the horizon_bucket the equities live gate
+# COMPARES at. The festina composite IC backtest writes the production horizon
+# (default 90d) PLUS shorter 21d/63d PROXY series (#1159) so the model is visible in
+# weeks instead of a quarter. Those proxies are DIAGNOSTIC-ONLY: the paired
+# challenger-vs-incumbent comparison must read EXACTLY this one horizon or it pools
+# 90d + 63d + 21d deltas into a single verdict (different quantities averaged). If the
+# production backtest horizon ever changes, update this constant (single source of
+# truth for the gate horizon).
+EQUITIES_GATE_HORIZON_BUCKET = "90d"
 
 
 @dataclass(frozen=True)

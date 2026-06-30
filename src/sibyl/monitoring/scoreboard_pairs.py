@@ -64,6 +64,7 @@ from sibyl.monitoring.scoreboard_metrics import (
     DEFAULT_CONFIDENCE,
     DEFAULT_MIN_N_FOR_CI,
     EQUITIES_COMPOSITE_METRIC_KIND,
+    EQUITIES_GATE_HORIZON_BUCKET,
     bootstrap_mean_ci,
 )
 
@@ -176,15 +177,19 @@ class PairedComparison:
 # (checked after the join so a mismatch can be COUNTED, not silently un-joined).
 _EQUITIES_MATCH_KEY = ("window_anchor", "horizon_bucket", "window_days")
 
-# metric_kind is bound as a parameter (the EQUITIES_COMPOSITE_METRIC_KIND constant)
-# so the read can NEVER drift from the persist/prereg key — that drift is exactly
-# how a challenger and the incumbent would silently fail to join.
+# metric_kind + horizon_bucket are bound as parameters (the EQUITIES_COMPOSITE_METRIC_KIND
+# + EQUITIES_GATE_HORIZON_BUCKET constants) so the read can NEVER drift from the
+# persist/prereg key — that drift is exactly how a challenger and the incumbent would
+# silently fail to join. The horizon_bucket filter (#22) constrains the comparison to
+# the PRODUCTION horizon; the 21d/63d proxy series (#1159) are diagnostic-only and must
+# NOT be pooled into the gate's delta set (different forward horizons are different
+# quantities).
 _EQUITIES_ROWS_SELECT = (
     "SELECT window_anchor, horizon_bucket, window_days, universe_hash, rank_ic, "
     "n_observations, low_sample "
     "FROM model_performance_series "
     "WHERE model_id = %s AND model_version = %s AND domain = 'equities' "
-    "AND metric_kind = %s AND rank_ic IS NOT NULL "
+    "AND metric_kind = %s AND horizon_bucket = %s AND rank_ic IS NOT NULL "
     "ORDER BY window_anchor"
 )
 
@@ -433,11 +438,21 @@ def paired_comparison(
     if d == "equities":
         challenger_rows = db.fetch_all_dicts(
             _EQUITIES_ROWS_SELECT,
-            (challenger_id, int(challenger_version), EQUITIES_COMPOSITE_METRIC_KIND),
+            (
+                challenger_id,
+                int(challenger_version),
+                EQUITIES_COMPOSITE_METRIC_KIND,
+                EQUITIES_GATE_HORIZON_BUCKET,
+            ),
         )
         incumbent_rows = db.fetch_all_dicts(
             _EQUITIES_ROWS_SELECT,
-            (incumbent_id, int(incumbent_version), EQUITIES_COMPOSITE_METRIC_KIND),
+            (
+                incumbent_id,
+                int(incumbent_version),
+                EQUITIES_COMPOSITE_METRIC_KIND,
+                EQUITIES_GATE_HORIZON_BUCKET,
+            ),
         )
         return _equities_paired_comparison(
             challenger_rows,

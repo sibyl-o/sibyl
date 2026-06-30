@@ -241,6 +241,10 @@ def test_equities_metric_kind_single_source_of_truth():
     )
     assert seen, "the equities read-path should issue at least one query"
     assert all(p is not None and p[2] == EQUITIES_COMPOSITE_METRIC_KIND for p in seen)
+    # #22: the read is also constrained to the PRODUCTION horizon (proxies excluded).
+    from sibyl.monitoring.scoreboard_metrics import EQUITIES_GATE_HORIZON_BUCKET
+
+    assert all(p[3] == EQUITIES_GATE_HORIZON_BUCKET for p in seen)
 
     # (2) The pre-registration keys on the same constant.
     assert metric_kind_for_domain("equities") == EQUITIES_COMPOSITE_METRIC_KIND
@@ -267,3 +271,55 @@ def test_equities_metric_kind_single_source_of_truth():
     assert EQUITIES_COMPOSITE_METRIC_KIND in captured[0]
     # And NOT the bare generic kind that would re-introduce the v7-mislabel read.
     assert "rank_ic" not in captured[0] or EQUITIES_COMPOSITE_METRIC_KIND in captured[0]
+
+
+def test_equities_paired_excludes_proxy_horizons():
+    """ADR-021 #22: the gate reads ONLY the production horizon. The 21d/63d proxy
+    series (#1159, diagnostic-only) must NOT be pooled into the comparison — different
+    forward horizons are different quantities. A horizon-aware fake (respecting the
+    bound horizon_bucket param, like the real SQL) proves the proxy rows are excluded.
+    """
+    from sibyl.monitoring.scoreboard_metrics import EQUITIES_GATE_HORIZON_BUCKET
+
+    class _HorizonAwareDb:
+        def __init__(self, rows_by_model: dict[str, list[dict[str, Any]]]) -> None:
+            self.rows_by_model = rows_by_model
+
+        def fetch_all_dicts(self, query: str, params: tuple[Any, ...] | None = None):
+            assert params is not None
+            mid, horizon = params[0], params[3]
+            return [r for r in self.rows_by_model.get(mid, []) if r["horizon_bucket"] == horizon]
+
+    def _hrow(anchor, ic, hb, wd):  # noqa: ANN001, ANN202
+        return {
+            "window_anchor": anchor,
+            "horizon_bucket": hb,
+            "window_days": wd,
+            "universe_hash": "u",
+            "rank_ic": ic,
+            "n_observations": 480,
+            "low_sample": False,
+        }
+
+    anchors = [datetime(2026, 3, 6, tzinfo=UTC) + timedelta(days=7 * i) for i in range(3)]
+    pb = EQUITIES_GATE_HORIZON_BUCKET
+    # Each model has a PRODUCTION row AND a 21d PROXY row at the same anchor. The proxy
+    # ICs are wildly different (would flip the verdict if pooled).
+    chal = [_hrow(a, 0.15, pb, 90) for a in anchors] + [_hrow(a, -0.90, "21d", 21) for a in anchors]
+    inc = [_hrow(a, 0.10, pb, 90) for a in anchors] + [_hrow(a, 0.90, "21d", 21) for a in anchors]
+    db = _HorizonAwareDb({"chal": chal, "equities_v7": inc})
+
+    res = paired_comparison(
+        db,
+        domain="equities",
+        challenger_id="chal",
+        challenger_version=1,
+        incumbent_id="equities_v7",
+        incumbent_version=7,
+        min_n=2,
+        config=PairedComparisonConfig(bootstrap_n=200),
+    )
+    # Only the 3 production rows pair; mean delta = +0.05. The proxy's -0.90/0.90 (delta
+    # -1.80) is excluded — if it leaked in, the mean would crater negative.
+    assert res.n_matched == 3
+    assert res.mean_delta == pytest.approx(0.05)
