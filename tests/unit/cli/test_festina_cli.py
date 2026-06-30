@@ -2568,3 +2568,66 @@ class TestBacktestGammaCommand:
             result = runner.invoke(festina_app, ["backtest-gamma"])
         assert result.exit_code == 0, result.output
         assert "No festina_runs rows in window" in result.output
+
+
+# ── ADR-021 equities short-horizon PROXY series (#14) ────────────────────────
+
+
+def test_persist_equities_proxy_series_only_shorter_than_production(monkeypatch):
+    import sibyl.backtesting.festina_ic_backtest as fic
+    import sibyl.cli.festina_cli as fc
+
+    persisted: list[int] = []
+    monkeypatch.setattr(
+        fic, "composite_rank_ic", lambda runs, store, *, horizon_days, **kw: [("row", horizon_days)]
+    )
+
+    def _fake_persist(rows, *, model_id, model_version, horizon_days, db):
+        persisted.append(horizon_days)
+        return len(rows)
+
+    monkeypatch.setattr(fc, "_persist_equities_series", _fake_persist)
+    kw = dict(
+        model_id="equities_v7", model_version=7, benchmark="SPY", max_slippage_days=2, db=None
+    )
+
+    # production 90d → both 21d + 63d proxies fire (both mature sooner)
+    out = fc._persist_equities_proxy_series([], None, production_horizon_days=90, **kw)
+    assert out == {21: 1, 63: 1}
+    assert sorted(persisted) == [21, 63]
+
+    # production 63d → only 21d fires (63 >= 63 is not "sooner")
+    persisted.clear()
+    out = fc._persist_equities_proxy_series([], None, production_horizon_days=63, **kw)
+    assert out == {21: 1} and persisted == [21]
+
+    # production 21d → nothing (no proxy matures sooner)
+    persisted.clear()
+    out = fc._persist_equities_proxy_series([], None, production_horizon_days=21, **kw)
+    assert out == {} and persisted == []
+
+
+def test_persist_equities_proxy_series_fail_soft_per_horizon(monkeypatch):
+    import sibyl.backtesting.festina_ic_backtest as fic
+    import sibyl.cli.festina_cli as fc
+
+    def _boom_on_21(runs, store, *, horizon_days, **kw):
+        if horizon_days == 21:
+            raise RuntimeError("price-store gap")
+        return [("row", horizon_days)]
+
+    monkeypatch.setattr(fic, "composite_rank_ic", _boom_on_21)
+    monkeypatch.setattr(fc, "_persist_equities_series", lambda rows, **kw: len(rows))
+
+    # 21d fails → swallowed; 63d still persists (fail-soft per horizon)
+    out = fc._persist_equities_proxy_series(
+        [],
+        None,
+        model_id="m",
+        model_version=1,
+        production_horizon_days=90,
+        benchmark="SPY",
+        max_slippage_days=2,
+        db=None,
+    )
+    assert out == {63: 1}

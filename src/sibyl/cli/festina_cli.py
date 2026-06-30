@@ -19,7 +19,7 @@ import logging
 import os
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import typer
 from rich.console import Console
@@ -408,6 +408,9 @@ def backtest_composite(
         console.print("[yellow]No festina_runs rows in window[/]")
         raise typer.Exit(code=1)
 
+    # Materialize so the short-horizon PROXY re-evaluation below can re-iterate the same
+    # rebalances (composite_rank_ic consumes its `runs` argument).
+    runs = list(runs)
     store = EquityDataStore(data_dir=data_dir)
     rows = list(
         composite_rank_ic(
@@ -502,6 +505,23 @@ def backtest_composite(
                 f"[green]Folded {n_series} rebalance(s) into model_performance_series "
                 f"as {resolved_id} v{resolved_version} (metric_kind=rank_ic)[/]"
             )
+            # ADR-021 short-horizon PROXY: also persist 21d/63d IC series so v7 is
+            # measurable in weeks (the 90d production horizon needs ~a quarter to mature).
+            proxy_written = _persist_equities_proxy_series(
+                runs,
+                store,
+                model_id=resolved_id,
+                model_version=resolved_version,
+                production_horizon_days=horizon_days,
+                benchmark=benchmark,
+                max_slippage_days=max_slippage_days,
+                db=repo.db,
+            )
+            for proxy_h, n_proxy in sorted(proxy_written.items()):
+                console.print(
+                    f"[green]Folded {n_proxy} rebalance(s) at the {proxy_h}d PROXY horizon "
+                    f"into model_performance_series[/]"
+                )
         except Exception as exc:  # noqa: BLE001 — CLI boundary, fail-soft (see above)
             console.print(
                 f"[yellow]model_performance_series dual-write skipped (festina_composite_stats "
@@ -614,6 +634,65 @@ def _persist_equities_series(
             hit_rate=r.hit_rate,
         )
         written += 1
+    return written
+
+
+# ADR-021 equities short-horizon PROXY (2026-06-30): the production forward horizon (90d
+# default) needs ~a quarter of forward returns before a rebalance scores, so the canonical
+# equities model (v7, the most important production model) is INVISIBLE to the scoreboard
+# for ~a quarter ("measuring everything except your best model"). Persist these shorter
+# horizons ALONGSIDE production so v7 is measurable in WEEKS. Interim visibility ONLY — the
+# production horizon stays the arbiter, and the natural key (incl. horizon_bucket) keeps
+# each a distinct series. Only horizons strictly SHORTER than production add early
+# visibility (a proxy that matures no sooner than production is pointless).
+_EQUITIES_PROXY_HORIZONS: tuple[int, ...] = (21, 63)
+
+
+def _persist_equities_proxy_series(
+    runs: list,
+    store: Any,
+    *,
+    model_id: str,
+    model_version: int,
+    production_horizon_days: int,
+    benchmark: str,
+    max_slippage_days: int,
+    db: Any,
+) -> dict[int, int]:
+    """Compute + persist the short-horizon PROXY rank-IC series for the same rebalances.
+
+    Re-evaluates the SAME stored composite scores at a shorter forward-return horizon
+    (cheap — a price lookup, no re-scoring); each proxy is a distinct
+    ``model_performance_series`` row (the natural key includes ``horizon_bucket`` /
+    ``window_days``) so it never overwrites the production point. A proxy matures sooner
+    than production, so v7 gets a longitudinal series in weeks instead of a quarter.
+    Returns ``{horizon_days: n_rebalances_written}``. Fail-soft per horizon.
+    """
+    from sibyl.backtesting.festina_ic_backtest import composite_rank_ic
+
+    written: dict[int, int] = {}
+    for proxy_h in _EQUITIES_PROXY_HORIZONS:
+        if proxy_h >= production_horizon_days:
+            continue  # a proxy only helps if it matures SOONER than production
+        try:
+            proxy_rows = list(
+                composite_rank_ic(
+                    runs,
+                    store,
+                    horizon_days=proxy_h,
+                    benchmark=benchmark,
+                    max_slippage_days=max_slippage_days,
+                )
+            )
+            written[proxy_h] = _persist_equities_series(
+                proxy_rows,
+                model_id=model_id,
+                model_version=model_version,
+                horizon_days=proxy_h,
+                db=db,
+            )
+        except Exception:
+            logger.warning("equities proxy series (%dd) failed", proxy_h, exc_info=True)
     return written
 
 
