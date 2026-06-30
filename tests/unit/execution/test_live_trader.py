@@ -2580,10 +2580,11 @@ def test_append_jsonl_locked_failsoft_writes_when_flock_unavailable(tmp_path, mo
 
 
 class TestWeatherForecastSettlement:
-    """ADR-021 #52-weather: the forecast-only settlement sweep (_settle_weather_forecasts)
-    resolves un-traded weather forecasts and publishes them on the MEASUREMENT channel —
-    held positions are excluded (they settle via _settle_expired), identity comes from
-    the ledger, and pnl is 0 (observe-only)."""
+    """ADR-021 signal-settlement reconciler: the sweep (_settle_signal_forecasts)
+    resolves un-traded SIGNAL predictions across settler-resolvable domains (weather,
+    mlb, nfl, nhl) and publishes them on the MEASUREMENT channel — held positions are
+    excluded (they settle via _settle_expired), the factory-injected _contract_settler
+    resolves by contract-id, identity comes from the ledger, pnl is 0 (observe-only)."""
 
     def test_publishes_forecast_only_on_measurement_channel(self):
         from sibyl.learning.settlement_bus import SettlementBus
@@ -2637,7 +2638,7 @@ class TestWeatherForecastSettlement:
             type("M", (), {"on_settlement": lambda self, e: main.append(e)})()
         )
 
-        trader._settle_weather_forecasts()
+        trader._settle_signal_forecasts()
 
         # The ledger was back-filled DIRECTLY (held excluded), not via the bus.
         assert {s[0] for s in ledger.settled} == {fc1, fc2}
@@ -2697,7 +2698,7 @@ class TestWeatherForecastSettlement:
         # Idempotent re-run: the contract is already settled (no rows updated). The sweep
         # must NOT re-publish (redundant scoreboard recompute) nor re-mark _settled.
         trader, captured, cid = self._make_weather_trader(0)
-        trader._settle_weather_forecasts()
+        trader._settle_signal_forecasts()
         assert captured == []
         assert cid not in trader._settled_contract_ids
 
@@ -2706,18 +2707,85 @@ class TestWeatherForecastSettlement:
         # bug the panel flagged: marking _settled before a durable write would orphan the
         # forecast until restart. It stays open + un-suppressed for the next cycle.
         trader, captured, cid = self._make_weather_trader(0, raises=True)
-        trader._settle_weather_forecasts()
+        trader._settle_signal_forecasts()
         assert captured == []
         assert cid not in trader._settled_contract_ids
 
-    def test_noop_for_non_crps_domain(self):
+    def test_noop_for_non_resolvable_domain(self):
+        # crypto settles via its OWN Kalshi-public path (_settle_crypto_brackets), so the
+        # general settler-resolvable sweep must skip it (and economics is record-only).
+        for dom, model in (("crypto", "crypto_v16b"), ("economics", "economics_bayesian_v3")):
+            trader = _make_bare_trader("PaperMarketClient", "paper")
+            trader._config.tournament_model_id = model
+            trader._process_ledger_domain = lambda d=dom: d  # type: ignore[method-assign]
+            called = {"n": 0}
+            trader._contract_settler = lambda cids: called.__setitem__("n", called["n"] + 1) or []
+            trader._settle_signal_forecasts()
+            assert called["n"] == 0  # not in _RESULT_RESOLVABLE_DOMAINS → no settler call
+
+    def test_settles_mlb_unfilled_signals_binary(self):
+        # ADR-021 reconciler keystone: mlb's UNFILLED signal predictions (recorded but
+        # never traded) settle via the mlb settler (binary 2-tuple, no realized_value) on
+        # the measurement channel → the scoreboard measures the SIGNAL, not just fills.
+        from sibyl.learning.settlement_bus import SettlementBus
+
         trader = _make_bare_trader("PaperMarketClient", "paper")
-        trader._config.tournament_model_id = "crypto_v16b"
-        trader._process_ledger_domain = lambda: "crypto"  # type: ignore[method-assign]
-        called = {"n": 0}
-        trader._contract_settler = lambda cids: called.__setitem__("n", called["n"] + 1) or []
-        trader._settle_weather_forecasts()
-        assert called["n"] == 0  # crypto is not a crps-forecast domain → no settler call
+        trader._settlement_bus = SettlementBus()
+        trader._config.tournament_model_id = "mlb_v1"
+        trader._process_ledger_domain = lambda: "mlb"  # type: ignore[method-assign]
+        trader._resolve_alpha_model_identity = lambda _mid: (1, None)  # type: ignore[method-assign]
+
+        held = "KXMLBGAME-26JUN30-LAA"  # HELD → settles via _settle_expired
+        s1 = "KXMLBGAME-26JUN30-SEA"  # unfilled signal
+        s2 = "KXMLBGAME-26JUN30-COL"  # unfilled signal
+
+        def _ident(cid, prob):
+            return {
+                "contract_id": cid,
+                "prediction_id": "p_" + cid[-3:],
+                "model_id": "mlb_v1",
+                "model_version": 1,
+                "regime_id": "1",
+                "predicted_prob": prob,
+            }
+
+        settled: list = []
+
+        class _Ledger:
+            def open_forecast_contracts(self, model_id, version, domain):
+                assert (model_id, version, domain) == ("mlb_v1", 1, "mlb")
+                return [_ident(held, 0.7), _ident(s1, 0.6), _ident(s2, 0.4)]
+
+            def mark_settled_forecasts(
+                self, *, contract_id, model_id, model_version, outcome, realized_value, settled_at
+            ):
+                settled.append((contract_id, outcome, realized_value))
+                return 1
+
+        trader._alpha_ledger = _Ledger()
+        # mlb settler returns BINARY 2-tuples (cid, team_won); SEA wins, COL loses.
+        trader._contract_settler = lambda cids: [(c, c.endswith("SEA")) for c in sorted(cids)]
+        trader._pnl_tracker.open_position_ids = {held}
+
+        captured: list = []
+        trader._settlement_bus.subscribe_measurement(
+            type("S", (), {"on_settlement": lambda self, e: captured.append(e)})()
+        )
+        main: list = []
+        trader._settlement_bus.subscribe(
+            type("M", (), {"on_settlement": lambda self, e: main.append(e)})()
+        )
+
+        trader._settle_signal_forecasts()
+
+        by_cid = {e.contract_id: e for e in captured}
+        assert set(by_cid) == {s1, s2}  # held excluded; both unfilled signals published
+        assert main == []  # measurement-only, no main-channel pollution
+        assert by_cid[s1].outcome is True and by_cid[s2].outcome is False
+        # binary → realized_value None (no CRPS scalar), pnl 0 (observe-only)
+        assert by_cid[s1].realized_value is None and by_cid[s1].realized_pnl_cents == 0
+        assert {s1, s2} <= trader._settled_contract_ids
+        assert all(rv is None for _, _, rv in settled)  # binary back-fill, no scalar y
 
 
 class TestCryptoBracketSettlement:
