@@ -327,6 +327,10 @@
     "class": "DARK_DEFERRED",
     "reason": "SUPERSEDED 2026-06-30: the CSP executor's data source moved from Alpaca to Public.com (public_ports.py) because the Alpaca PAPER account lacks an OPRA options-data subscription (get_options_snapshot returned bid=0/iv=0 for every contract). Kept tested + on-disk as a reference and a potential live-Alpaca broker fallback; not on the active run path."
   },
+  "src/sibyl/execution/csp_executor/param_optimizer.py": {
+    "class": "DARK_DEFERRED",
+    "reason": "Move 4b (derivatives-flywheel roadmap, 2026-06-29): Bayesian promote-gate over CSP/strategy param configs. Substrate built AHEAD of data — no consumer yet because there are NO closed CSP trades to optimize over (Alpaca paper lacks an OPRA options feed, so the executor places nothing). Wires into a live path once a config bake-off feeds the trade ledger with multiple configs. Tested on synthetic ledgers."
+  },
   "src/sibyl/execution/fragmentation_tracker.py": {
     "class": "DARK_DEFERRED",
     "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 needs execution/microstructure infra not on the live path."
