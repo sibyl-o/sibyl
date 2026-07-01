@@ -230,7 +230,9 @@ def test_model_without_trained_at_is_skipped_failclosed():
     assert summary.skipped_no_cutoff == 1
 
 
-def test_score_error_is_failsoft_per_point():
+def test_score_error_is_failsoft_and_SURFACED():
+    """A scoring error drops the point without raising — and is COUNTED, so a run that
+    scores nothing because of a systemic fault is visible, not a benign 'wrote 0'."""
     reg = _registry(production=_model("equities_v7"), shadow=_model("equities_v8"))
 
     def _boom(**k):
@@ -245,9 +247,31 @@ def test_score_error_is_failsoft_per_point():
         _score_fn=_boom,
         _persist_fn=lambda *a, **k: None,
     )
-    # a scoring error drops the point, never raises
     assert summary.total_written == 0
-    assert summary.reason == "ok"
+    assert summary.skipped_score_error == 2  # 2 models × 1 rebalance, all threw — COUNTED
+    assert summary.to_dict()["skipped_score_error"] == 2
+
+
+def test_persist_error_is_failsoft_and_SURFACED():
+    """The exact deploy failure: scoring works but every persist throws (bad DB creds).
+    Must not raise, must write 0, and must COUNT the persist failures (not report ok/silent)."""
+    reg = _registry(production=_model("equities_v7"), shadow=_model("equities_v8"))
+
+    def _persist_boom(*a, **k):
+        raise RuntimeError("no password supplied")
+
+    summary = sil.record_shadow_ic_series(
+        db=object(),
+        registry=reg,
+        as_of_end="2026-07-01",
+        horizons=(63,),
+        max_points_per_horizon=1,
+        _score_fn=lambda **k: SimpleNamespace(ic=0.1, n_observations=400, universe_hash="h"),
+        _persist_fn=_persist_boom,
+    )
+    assert summary.total_written == 0
+    assert summary.skipped_persist_error == 2  # both persists threw — surfaced
+    assert summary.skipped_score_error == 0  # scoring was fine
 
 
 def test_non_equities_domain_is_noop():

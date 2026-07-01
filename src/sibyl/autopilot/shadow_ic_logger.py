@@ -96,6 +96,11 @@ class ShadowICLogSummary:
     points_written: dict[str, dict[str, int]] = field(default_factory=dict)
     skipped_no_ic: int = 0
     skipped_no_cutoff: int = 0
+    # Errors that fail-soft dropped a point. Surfaced (not just logged) so a run that
+    # scores/persists NOTHING because of a systemic fault (wrong cwd, missing DB creds)
+    # is VISIBLE as an error, not a benign "wrote 0, reason=ok".
+    skipped_score_error: int = 0
+    skipped_persist_error: int = 0
     reason: str = ""
 
     @property
@@ -110,6 +115,8 @@ class ShadowICLogSummary:
             "total_written": self.total_written,
             "skipped_no_ic": self.skipped_no_ic,
             "skipped_no_cutoff": self.skipped_no_cutoff,
+            "skipped_score_error": self.skipped_score_error,
+            "skipped_persist_error": self.skipped_persist_error,
             "reason": self.reason,
         }
 
@@ -160,6 +167,8 @@ def record_shadow_ic_series(
     points: dict[str, dict[str, int]] = {}
     skipped_no_ic = 0
     skipped_no_cutoff = 0
+    skipped_score_error = 0
+    skipped_persist_error = 0
 
     for model in (production, shadow):
         if model is None:
@@ -193,6 +202,7 @@ def record_shadow_ic_series(
                         data_dir=data_dir,
                     )
                 except Exception as exc:  # noqa: BLE001 — one bad rebalance ≠ abort run
+                    skipped_score_error += 1
                     logger.warning(
                         "shadow-ic: score %s @%s h=%d failed: %s", model_id, as_of, horizon, exc
                     )
@@ -217,6 +227,7 @@ def record_shadow_ic_series(
                     )
                     written += 1
                 except Exception as exc:  # noqa: BLE001 — persist fail-soft (mirror scoreboard)
+                    skipped_persist_error += 1
                     logger.warning(
                         "shadow-ic: persist %s @%s h=%d failed: %s", model_id, as_of, horizon, exc
                     )
@@ -231,13 +242,22 @@ def record_shadow_ic_series(
         points_written=points,
         skipped_no_ic=skipped_no_ic,
         skipped_no_cutoff=skipped_no_cutoff,
+        skipped_score_error=skipped_score_error,
+        skipped_persist_error=skipped_persist_error,
         reason="ok",
     )
-    logger.info(
-        "shadow-ic: prod=%s shadow=%s wrote %d points (skipped_no_ic=%d)",
+    log = (
+        logger.warning
+        if (summary.total_written == 0 and (skipped_score_error or skipped_persist_error))
+        else logger.info
+    )
+    log(
+        "shadow-ic: prod=%s shadow=%s wrote=%d no_ic=%d score_err=%d persist_err=%d",
         prod_id,
         shadow_id,
         summary.total_written,
         skipped_no_ic,
+        skipped_score_error,
+        skipped_persist_error,
     )
     return summary
