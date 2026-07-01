@@ -29,8 +29,10 @@ class _StubDB:
     def __init__(self, row=None, *, raise_exc: Exception | None = None) -> None:
         self._row = row
         self._raise = raise_exc
+        self.calls: list[tuple[str, tuple]] = []
 
     def fetch_one(self, sql, params):  # noqa: D401 — match db.SibylDatabase
+        self.calls.append((sql, params))
         if self._raise is not None:
             raise self._raise
         return self._row
@@ -79,35 +81,88 @@ class TestMLBSettler:
 
 
 # ---------------------------------------------------------------------
-# NFL settler — queries `games` (unprefixed) for win-pool contracts
+# NFL settler — queries `games` (unprefixed, R-ingest-maintained) for
+# KXNFLGAME moneyline contracts; keys by ET kickoff date
 # ---------------------------------------------------------------------
 
 
 class TestNFLSettler:
-    # The NFL settler is intentionally a no-op until NFLContractParser
-    # surfaces kickoff metadata — KXNFL-{YY}-WIN-{TEAM} on its own can't
-    # be settled deterministically against `games`. These tests pin that
-    # contract so a future re-enable can't be done without updating them.
+    def test_settles_completed_game_away_winner(self):
+        # KXNFLGAME-26SEP08KCBAL-KC → KC away, BAL home, betting on KC.
+        # Score BAL 17 - KC 24 → away won → favorable=True.
+        db = _StubDB(row=(17, 24))
+        settle = factory_mod._make_nfl_settler(db=db)
+        cid = "KXNFLGAME-26SEP08KCBAL-KC"
+        assert settle({cid}) == [(cid, True)]
 
-    def test_returns_empty_for_win_contract(self):
-        settle = factory_mod._make_nfl_settler()
-        assert settle({"KXNFL-26-WIN-KC"}) == []
+    def test_settles_completed_game_home_winner_picked_away(self):
+        # Same game, still betting on KC (away). Score 27-10 → home won,
+        # favorable=False.
+        db = _StubDB(row=(27, 10))
+        settle = factory_mod._make_nfl_settler(db=db)
+        cid = "KXNFLGAME-26SEP08KCBAL-KC"
+        assert settle({cid}) == [(cid, False)]
 
-    def test_returns_empty_for_futures_contract(self):
-        settle = factory_mod._make_nfl_settler()
-        assert settle({"KXSB-26-KC"}) == []
+    def test_skips_null_scores(self):
+        # No status column in `games` — NULL scores mean not final yet.
+        db = _StubDB(row=(None, None))
+        settle = factory_mod._make_nfl_settler(db=db)
+        assert settle({"KXNFLGAME-26SEP08KCBAL-KC"}) == []
 
-    def test_returns_empty_for_empty_input(self):
-        settle = factory_mod._make_nfl_settler()
-        assert settle(set()) == []
+    def test_skips_tied_game(self):
+        # NFL regular-season ties are real (post-OT). No mechanical
+        # winner → leave unsettled until Kalshi tie rules are confirmed.
+        db = _StubDB(row=(20, 20))
+        settle = factory_mod._make_nfl_settler(db=db)
+        assert settle({"KXNFLGAME-26SEP08KCBAL-KC"}) == []
 
-    def test_db_argument_is_accepted_but_unused(self):
-        # Signature parity with NHL/MLB settlers — db is reserved for the
-        # date-keyed lookup the re-enable will need. A failing db proves
-        # the settler never queries: it would raise if it did.
+    def test_skips_legacy_win_contract_without_date(self):
+        # KXNFL-26-WIN-KC parses (contract_type="win") but has no kickoff
+        # date — a raising db proves the settler never queries for it.
         db = _StubDB(raise_exc=RuntimeError("db must not be touched"))
         settle = factory_mod._make_nfl_settler(db=db)
         assert settle({"KXNFL-26-WIN-KC"}) == []
+
+    def test_skips_futures_contract(self):
+        db = _StubDB(raise_exc=RuntimeError("db must not be touched"))
+        settle = factory_mod._make_nfl_settler(db=db)
+        assert settle({"KXSB-26-KC"}) == []
+
+    def test_lar_maps_to_la_in_query_and_comparison(self):
+        # Kalshi LAR → nflreadr LA. KXNFLGAME-26SEP13SEALAR-LAR → SEA away,
+        # LAR home, betting on LAR. The query must carry the mapped home
+        # code AND the team-won comparison must use the same mapping —
+        # otherwise team_db ("LA") never equals home_db and the contract
+        # silently mis-settles as a loss.
+        db = _StubDB(row=(31, 13))
+        settle = factory_mod._make_nfl_settler(db=db)
+        cid = "KXNFLGAME-26SEP13SEALAR-LAR"
+        assert settle({cid}) == [(cid, True)]
+        (_sql, params) = db.calls[0]
+        assert params == ("2026-09-13", "LA", "SEA")
+
+    def test_query_keys_kickoff_as_et_date(self):
+        # kickoff is timestamptz; late Sunday/Monday games land on the
+        # next UTC day, so the query must cast in America/New_York.
+        db = _StubDB(row=(17, 24))
+        settle = factory_mod._make_nfl_settler(db=db)
+        settle({"KXNFLGAME-26SEP08KCBAL-KC"})
+        (sql, params) = db.calls[0]
+        assert "AT TIME ZONE 'America/New_York'" in sql
+        assert params == ("2026-09-08", "BAL", "KC")
+
+    def test_db_exception_is_logged_and_skipped(self, caplog):
+        db = _StubDB(raise_exc=RuntimeError("connection lost"))
+        settle = factory_mod._make_nfl_settler(db=db)
+        with caplog.at_level("WARNING"):
+            result = settle({"KXNFLGAME-26SEP08KCBAL-KC"})
+        assert result == []
+        assert any("nfl_settler query failed" in r.message for r in caplog.records)
+
+    def test_returns_empty_for_empty_input(self):
+        db = _StubDB(row=(17, 24))
+        settle = factory_mod._make_nfl_settler(db=db)
+        assert settle(set()) == []
 
 
 # ---------------------------------------------------------------------
