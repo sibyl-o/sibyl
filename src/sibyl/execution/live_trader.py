@@ -178,8 +178,14 @@ _SCALAR_BRACKET_FORECAST_DOMAINS = frozenset({"crypto"})
 # CONTRACT (panel review): each domain's `_contract_settler` MUST be a PURE READER (no
 # P&L / lock / state mutation) — the sweep calls it with UNFILLED contract-ids off the
 # trade path, so any side effect would corrupt state for predictions we never traded.
-# (weather = NWS read, mlb/nfl/nhl = final-score DB read — all pure today.)
-_RESULT_RESOLVABLE_DOMAINS = frozenset({"weather", "mlb", "nfl", "nhl"})
+# (weather = NWS read, mlb/nfl/nhl = final-score DB read, economics = FRED-parquet read —
+# all pure today.) economics (2026-07-01 cross-domain fan-out) settles here to DRAIN its
+# 3.7k orphaned recordings against ground truth (`_make_economics_settler`: CPI/payrolls/
+# GDP threshold strikes + the Fed 5-way partition via DFF, guarded on FOMC-meeting+2d and
+# FRED-data availability). It stays RECORD_ONLY (unscored) — settling banks the resolved
+# data + clears the `stale_open` starvation FAIL; scoring waits on the mixed-geometry
+# per-contract shape router (see RECORD_ONLY_DOMAINS). Settle ≠ score (measurement-first).
+_RESULT_RESOLVABLE_DOMAINS = frozenset({"weather", "mlb", "nfl", "nhl", "economics"})
 
 # Stop re-polling Kalshi for a scalar-bracket event that has been expired this long
 # and still isn't settled — it was voided/cancelled or its winning bracket was never

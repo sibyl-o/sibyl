@@ -2713,8 +2713,10 @@ class TestWeatherForecastSettlement:
 
     def test_noop_for_non_resolvable_domain(self):
         # crypto settles via its OWN Kalshi-public path (_settle_crypto_brackets), so the
-        # general settler-resolvable sweep must skip it (and economics is record-only).
-        for dom, model in (("crypto", "crypto_v16b"), ("economics", "economics_bayesian_v3")):
+        # general settler-resolvable sweep must skip it. (economics WAS also skipped until
+        # 2026-07-01, when it joined _RESULT_RESOLVABLE_DOMAINS to drain its orphans — it
+        # settles via the general sweep now, see test_settles_economics_unfilled below.)
+        for dom, model in (("crypto", "crypto_v16b"),):
             trader = _make_bare_trader("PaperMarketClient", "paper")
             trader._config.tournament_model_id = model
             trader._process_ledger_domain = lambda d=dom: d  # type: ignore[method-assign]
@@ -2722,6 +2724,45 @@ class TestWeatherForecastSettlement:
             trader._contract_settler = lambda cids: called.__setitem__("n", called["n"] + 1) or []
             trader._settle_signal_forecasts()
             assert called["n"] == 0  # not in _RESULT_RESOLVABLE_DOMAINS → no settler call
+
+    def test_settles_economics_unfilled(self):
+        # economics joined _RESULT_RESOLVABLE_DOMAINS (2026-07-01) so its UNFILLED orphaned
+        # forecasts drain via the general sweep (the FRED-backed _make_economics_settler),
+        # exactly like mlb/nhl — the settler IS invoked + resolutions mark_settled.
+        from sibyl.learning.settlement_bus import SettlementBus
+
+        trader = _make_bare_trader("PaperMarketClient", "paper")
+        trader._settlement_bus = SettlementBus()
+        trader._config.tournament_model_id = "economics_bayesian_v3"
+        trader._process_ledger_domain = lambda: "economics"  # type: ignore[method-assign]
+        trader._resolve_alpha_model_identity = lambda _mid: (3, None)  # type: ignore[method-assign]
+
+        cid = "KXFEDDECISION-26MAR-H0"  # an unfilled Fed-partition forecast
+        settled: list = []
+
+        class _Ledger:
+            def open_forecast_contracts(self, model_id, version, domain):
+                assert domain == "economics"  # reconciler reached economics (was skipped before)
+                return [
+                    {
+                        "contract_id": cid,
+                        "prediction_id": "p1",
+                        "model_id": "economics_bayesian_v3",
+                        "model_version": 3,
+                        "regime_id": "1",
+                        "predicted_prob": 0.55,
+                    }
+                ]
+
+            def mark_settled_forecasts(self, *, contract_id, outcome, **k):
+                settled.append((contract_id, outcome))
+                return 1
+
+        trader._alpha_ledger = _Ledger()
+        # pure-reader settler resolves the contract (Fed hold → favorable for the H0 strike)
+        trader._contract_settler = lambda cids: [(cid, True)] if cid in cids else []
+        trader._settle_signal_forecasts()
+        assert settled == [(cid, True)]  # economics orphan drained via the general sweep
 
     def test_settles_mlb_unfilled_signals_binary(self):
         # ADR-021 reconciler keystone: mlb's UNFILLED signal predictions (recorded but
