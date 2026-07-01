@@ -155,6 +155,14 @@ RECORD_ONLY_DOMAINS = frozenset({"economics"})
 # settlement-bus subscribers never see a "settlement" for a contract we never traded.
 _CRPS_FORECAST_DOMAINS = frozenset({"weather"})
 
+# Domains whose ledger recording is ONCE-forever per contract (in-memory dedup, same
+# `_forecast_seen` set as the CRPS pre-gate path). economics joins the CRPS domains
+# here: its contracts resolve on monthly/quarterly prints but the book re-scores them
+# every 60s poll cycle, and the ledger natural key includes `predicted_at`, so without
+# this guard each contract wrote ~230 duplicate rows/day (ADR-021 wants ONE decision-
+# time row per contract; the prediction doesn't change until the print lands).
+_RECORD_ONCE_DOMAINS = _CRPS_FORECAST_DOMAINS | frozenset({"economics"})
+
 # ADR-021 #44 crypto-void (2026-06-29): scalar-bracket domains whose recorded
 # predictions are settled from Kalshi's AUTHORITATIVE public result (read-only, no
 # auth) on the measurement channel — the paper position-settler can't read Kalshi
@@ -4101,11 +4109,11 @@ class LiveTrader:
                     signal.domain = resolved
             if domain not in _LEDGER_DOMAINS:
                 return
-            # ADR-021 #52-weather: forecast-skill domains record ONCE per contract (the
-            # pre-gate call fires every scan cycle; without this the ledger floods).
-            # Checked AFTER domain resolution; the set is updated only after a successful
-            # write below, so a failed write retries next cycle.
-            if domain in _CRPS_FORECAST_DOMAINS and signal.contract_id in self._forecast_seen:
+            # ADR-021 #52-weather: forecast-skill + monthly-print domains record ONCE
+            # per contract (the call fires every scan cycle; without this the ledger
+            # floods). Checked AFTER domain resolution; the set is updated only after a
+            # successful write below, so a failed write retries next cycle.
+            if domain in _RECORD_ONCE_DOMAINS and signal.contract_id in self._forecast_seen:
                 return
             # model_id source, in priority order: the tournament id (which ALSO
             # arms the validator-outcome/flywheel bridge — crypto/nfl set it), then
@@ -4172,7 +4180,7 @@ class LiveTrader:
                 floor_strike=floor_strike,
                 cap_strike=cap_strike,
             )
-            if domain in _CRPS_FORECAST_DOMAINS:
+            if domain in _RECORD_ONCE_DOMAINS:
                 # Record-once guard: only after the row is durably written (above).
                 self._forecast_seen.add(signal.contract_id)
             # Mirror the minted provenance into the settlement-pairing registry

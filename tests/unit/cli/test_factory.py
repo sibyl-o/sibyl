@@ -499,6 +499,69 @@ class TestContractRefresherWiring:
         assert refresher() == ["KXMLBGAME-26JUN11SFGSD-SFG"]
         mock_async.assert_awaited()
 
+    def test_economics_generation_gated_on_auto_generate_contracts(self):
+        """The economics branch must respect tc.auto_generate_contracts like every
+        other domain — pre-fix it appended strike-less event-level ids (unsettleable
+        ledger orphans) unconditionally, on top of the curated config universe."""
+        curated = ["KXFEDDECISION-26MAR-H0", "KXCPI-26MAR-T3.3"]
+        cfg = SibylConfig(
+            risk=RiskConfig(bankroll_cents=50_000),
+            domains={"economics": DomainConfig(enabled=True)},
+            trader=TraderConfig(
+                mode="paper",
+                contract_ids=list(curated),
+                auto_generate_contracts=False,
+            ),
+        )
+        contract_ids, _ = _auto_generate_contracts(
+            ["economics"], cfg, MagicMock(spec=[]), None, list(curated), True
+        )
+        assert contract_ids == curated  # gate off + curated list → nothing appended
+
+    def test_economics_generation_runs_when_enabled(self, monkeypatch):
+        # The real generator returns [] until strike-ful generation exists (ADR-021:
+        # no unsettleable event-ticker fictions) — patch a sentinel so this test pins
+        # the GATING (enabled → generator output appended), not the generator output.
+        monkeypatch.setattr(
+            "sibyl.domains.economics.contract_generator.generate_paper_contracts",
+            lambda as_of=None: ["KXRATECUTCOUNT-26DEC31-T3"],
+        )
+        cfg = SibylConfig(
+            risk=RiskConfig(bankroll_cents=50_000),
+            domains={"economics": DomainConfig(enabled=True)},
+            trader=TraderConfig(
+                mode="paper",
+                contract_ids=["KXFEDDECISION-26MAR-H0"],
+                auto_generate_contracts=True,
+            ),
+        )
+        contract_ids, _ = _auto_generate_contracts(
+            ["economics"], cfg, MagicMock(spec=[]), None, ["KXFEDDECISION-26MAR-H0"], True
+        )
+        assert "KXFEDDECISION-26MAR-H0" in contract_ids
+        assert "KXRATECUTCOUNT-26DEC31-T3" in contract_ids
+
+    def test_economics_generation_bootstraps_empty_universe(self, monkeypatch):
+        """Same `auto_gen or not contract_ids` fallback as the other domains: an
+        empty universe still bootstraps even with the gate off."""
+        monkeypatch.setattr(
+            "sibyl.domains.economics.contract_generator.generate_paper_contracts",
+            lambda as_of=None: ["KXRATECUTCOUNT-26DEC31-T3"],
+        )
+        cfg = SibylConfig(
+            risk=RiskConfig(bankroll_cents=50_000),
+            domains={"economics": DomainConfig(enabled=True)},
+            trader=TraderConfig(
+                mode="paper",
+                contract_ids=[],
+                auto_generate_contracts=False,
+            ),
+        )
+        contract_ids, _ = _auto_generate_contracts(
+            ["economics"], cfg, MagicMock(spec=[]), None, [], True
+        )
+        assert "KXRATECUTCOUNT-26DEC31-T3" in contract_ids
+
     def test_refresh_interval_without_refresher_warns(self, caplog):
         """Configured-but-unwired refresh interval must log a WARNING."""
         cfg = _cfg(

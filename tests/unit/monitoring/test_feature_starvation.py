@@ -77,6 +77,52 @@ def test_flags_sports_honest_stub_with_conformal_payload() -> None:
     assert isinstance(v, StarvationVerdict)
 
 
+def test_flags_all_nan_features_despite_recalibrated_prob() -> None:
+    """Economics starved shape: FRED empty → all-NaN features, but the in-model
+    recalibration (calibration_tracker / LaSCal) moves the 0.5 base to the EMA
+    market prior (~0.36) with nonzero heuristic confidence — the neutral-stub
+    gates never fire. The all-NaN path must flag it regardless of prob/conf."""
+    result = {
+        "probability": 0.360,
+        "confidence": 0.28,
+        "features": {f"f{i}": _NAN for i in range(65)},
+        "indicator": "PAYROLLS",
+        "model_type": "rule_based+bayesian",
+        "bayesian_prob": 0.36,
+    }
+    v = classify_prediction(result, 0.360, 0.28)
+    assert v is not None
+    assert v.features is not None
+    assert v.reason == "rule_based+bayesian"
+
+
+def test_all_nan_features_counts_none_as_missing() -> None:
+    result = {
+        "probability": 0.42,
+        "confidence": 0.16,
+        "features": {"a": None, "b": _NAN},
+    }
+    assert classify_prediction(result, 0.42, 0.16) is not None
+
+
+def test_does_not_flag_empty_feature_dict_with_confident_prob() -> None:
+    """The all-NaN path requires a NON-empty dict — an empty dict on a confident
+    result stays on the stub-shape path (which the prob gate rejects here)."""
+    result = {"probability": 0.62, "confidence": 0.24, "features": {}}
+    assert classify_prediction(result, 0.62, 0.24) is None
+
+
+def test_does_not_flag_one_present_feature_with_confident_prob() -> None:
+    """A single present value breaks the ALL-NaN condition — a confident
+    prediction on partial features is not flagged by the new path."""
+    result = {
+        "probability": 0.62,
+        "confidence": 0.24,
+        "features": {**{f"f{i}": _NAN for i in range(10)}, "vix": 18.4},
+    }
+    assert classify_prediction(result, 0.62, 0.24) is None
+
+
 # --- classify_prediction: does NOT flag (false-positive guards) -------------
 
 

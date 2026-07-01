@@ -53,8 +53,13 @@ poll_interval_seconds = 60.0    # 1 min poll — macro contracts don't need sub-
 checkpoint_path = "data/paper_economics_state.json"
 allocation_path = "data/allocation.json"
 empty_cycle_warn_threshold = 20
-auto_discover_contracts = false   # DISABLED: was pulling extreme-threshold contracts (T40000, T80000)
-                                  # that the model can't evaluate meaningfully. Use curated list below.
+auto_generate_contracts = false   # DISABLED: keep the curated list below. (Renamed from the
+                                  # inert `auto_discover_contracts` — not a schema field, so it
+                                  # gated nothing; the real TraderConfig field is
+                                  # auto_generate_contracts, which the economics generator branch
+                                  # in cli/factory now respects. Auto-discovery was pulling
+                                  # extreme-threshold contracts (T40000, T80000) the model can't
+                                  # evaluate meaningfully.)
 contract_refresh_interval_seconds = 3600.0  # Re-scan every hour
 
 # Economics contract IDs — typical Kalshi macro contracts
@@ -85,8 +90,8 @@ contract_ids = [
     # Payrolls bracket
     "KXPAYROLLS-26MAR-T150",
     "KXPAYROLLS-26APR-T200",
-    # Non-bracket (fallback to rule-based)
-    "KXCPI-26MAR",
-    "KXGDP-26Q1",
-    "KXPAYROLLS-26MAR",
+    # NOTE (ADR-021): strike-less KXCPI-26MAR / KXGDP-26Q1 / KXPAYROLLS-26MAR were
+    # removed — they are event-level ids, not real Kalshi market tickers; the parser
+    # gives them threshold=None so the settler can never resolve them (every recorded
+    # prediction was an unsettleable ledger orphan).
 ]
