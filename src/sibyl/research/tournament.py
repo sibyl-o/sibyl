@@ -19,6 +19,7 @@ that touches LiveTrader).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -155,6 +156,13 @@ class RoundResult:
     # rounds/domains that don't set it (-> leaderboard falls back to the raw
     # valid-round count, which still fixes the ticker-count bug).
     label_horizon_days: int | None = None
+    # sha256 (truncated) of the SORTED set of tickers that actually entered this
+    # round's IC — the cohort the scorer materialized, NOT the input universe. Two
+    # models scored at the same rebalance produce the SAME hash iff they scored the
+    # identical cohort, which is exactly the pairing key the live-confirmation gate
+    # (scoreboard_pairs.paired_comparison) requires: identical units or drop. None
+    # when no cohort was scored (ic is None).
+    universe_hash: str | None = None
 
 
 @dataclass
@@ -1637,6 +1645,15 @@ def score_round_for_challenger(
         )
 
     n = len(rows)
+    # Hash the cohort that ACTUALLY entered the IC (not the input universe): the
+    # live-confirmation gate pairs a challenger and the incumbent only when their
+    # universe_hash is equal, so this must reflect the materialized name set. Two
+    # models scored at the same rebalance match iff they scored the identical cohort.
+    scored_universe_hash = (
+        hashlib.sha256(",".join(sorted(str(r["ticker"]) for r in rows)).encode()).hexdigest()[:32]
+        if rows
+        else None
+    )
     ic_raw: float | None = None
     if n < 2:
         ic = None
@@ -1691,6 +1708,7 @@ def score_round_for_challenger(
         cohort_label=cohort_label,
         notes=notes,
         label_horizon_days=horizon_days,
+        universe_hash=scored_universe_hash,
     )
 
 

@@ -82,25 +82,13 @@ def test_no_shadow_is_a_clean_noop():
         as_of_end="2026-07-01",
         _score_fn=lambda **k: calls.append(k),
         _persist_fn=lambda *a, **k: calls.append(k),
-        _universe_hash_fn=lambda: "uhash",
     )
     assert summary.reason == "no_shadow_model"
     assert summary.total_written == 0
     assert calls == []  # never scored anything
 
 
-def test_both_models_scored_and_persisted_with_shared_universe_hash():
-    reg = _registry(
-        production=_model("equities_v7", version=7),
-        shadow=_model("equities_v8", version=8),
-    )
-    persisted: list = []
-
-    def _score(*, challenger_name, model_dir, as_of, horizon_days, data_dir):
-        return SimpleNamespace(
-            ic=0.10 if challenger_name == "equities_v8" else 0.08, n_observations=430
-        )
-
+def _persist_collect(persisted):
     def _persist(
         db,
         *,
@@ -116,24 +104,88 @@ def test_both_models_scored_and_persisted_with_shared_universe_hash():
     ):
         persisted.append((model_id, model_version, horizon_bucket, rank_ic, universe_hash))
 
+    return _persist
+
+
+def test_identical_cohorts_persist_the_same_hash_gate_pairable():
+    """The meta-feature shadow case: both models score the identical cohort → the scorer
+    returns the SAME universe_hash → the gate can pair them at each rebalance."""
+    reg = _registry(
+        production=_model("equities_v7", version=7),
+        shadow=_model("equities_v8", version=8),
+    )
+    persisted: list = []
+
+    def _score(*, challenger_name, model_dir, as_of, horizon_days, data_dir):
+        # identical cohort → identical hash (what a meta-feature shadow really produces)
+        return SimpleNamespace(
+            ic=0.10 if challenger_name == "equities_v8" else 0.08,
+            n_observations=430,
+            universe_hash="COHORT_A",
+        )
+
     summary = sil.record_shadow_ic_series(
         db=object(),
         registry=reg,
         as_of_end="2026-07-01",
-        horizons=(63,),  # one horizon for a compact assertion
+        horizons=(63,),
         max_points_per_horizon=2,
         _score_fn=_score,
-        _persist_fn=_persist,
-        _universe_hash_fn=lambda: "UHASH",
+        _persist_fn=_persist_collect(persisted),
     )
-    # BOTH models persisted, 2 points each (max_points), all with the SAME universe_hash
-    prod_rows = [p for p in persisted if p[0] == "equities_v7"]
-    shadow_rows = [p for p in persisted if p[0] == "equities_v8"]
-    assert len(prod_rows) == 2
-    assert len(shadow_rows) == 2
-    assert all(p[4] == "UHASH" for p in persisted)  # shared hash → gate-pairable
-    assert summary.points_written == {"equities_v7": {"63d": 2}, "equities_v8": {"63d": 2}}
+    assert len([p for p in persisted if p[0] == "equities_v7"]) == 2
+    assert len([p for p in persisted if p[0] == "equities_v8"]) == 2
+    assert all(p[4] == "COHORT_A" for p in persisted)  # same cohort hash → gate-pairable
     assert summary.total_written == 4
+
+
+def test_divergent_cohorts_persist_distinct_hashes_gate_drops():
+    """A future shadow whose extra feature drops different names scores a DIFFERENT cohort
+    → a different universe_hash → the gate drops the rebalance instead of comparing
+    mismatched universes. The logger persists each model's own honest hash."""
+    reg = _registry(
+        production=_model("equities_v7", version=7),
+        shadow=_model("equities_v9_divergent", version=9),
+    )
+    persisted: list = []
+
+    def _score(*, challenger_name, model_dir, as_of, horizon_days, data_dir):
+        h = "COHORT_INCUMBENT" if challenger_name == "equities_v7" else "COHORT_SHADOW"
+        return SimpleNamespace(ic=0.09, n_observations=420, universe_hash=h)
+
+    sil.record_shadow_ic_series(
+        db=object(),
+        registry=reg,
+        as_of_end="2026-07-01",
+        horizons=(63,),
+        max_points_per_horizon=1,
+        _score_fn=_score,
+        _persist_fn=_persist_collect(persisted),
+    )
+    prod_hash = {p[4] for p in persisted if p[0] == "equities_v7"}
+    shadow_hash = {p[4] for p in persisted if p[0] == "equities_v9_divergent"}
+    assert prod_hash == {"COHORT_INCUMBENT"}
+    assert shadow_hash == {"COHORT_SHADOW"}
+    assert prod_hash.isdisjoint(shadow_hash)  # distinct hashes → the gate won't pair them
+
+
+def test_missing_cohort_hash_is_skipped():
+    """A None ic OR a legacy scorer that emits no universe_hash yields nothing
+    gate-pairable → skipped (never persisted with a bogus/None key)."""
+    reg = _registry(production=_model("equities_v7"), shadow=_model("equities_v8"))
+    persisted: list = []
+    summary = sil.record_shadow_ic_series(
+        db=object(),
+        registry=reg,
+        as_of_end="2026-07-01",
+        horizons=(63,),
+        max_points_per_horizon=1,
+        _score_fn=lambda **k: SimpleNamespace(ic=0.1, n_observations=5, universe_hash=None),
+        _persist_fn=_persist_collect(persisted),
+    )
+    assert persisted == []
+    assert summary.total_written == 0
+    assert summary.skipped_no_ic == 2  # 2 models × 1 rebalance, no hash
 
 
 def test_none_ic_rebalances_skipped_not_persisted():
@@ -145,9 +197,10 @@ def test_none_ic_rebalances_skipped_not_persisted():
         as_of_end="2026-07-01",
         horizons=(63,),
         max_points_per_horizon=2,
-        _score_fn=lambda **k: SimpleNamespace(ic=None, n_observations=1),  # degenerate cohort
+        _score_fn=lambda **k: SimpleNamespace(
+            ic=None, n_observations=1, universe_hash=None
+        ),  # degenerate cohort
         _persist_fn=lambda *a, **k: persisted.append(k),
-        _universe_hash_fn=lambda: "u",
     )
     assert persisted == []
     assert summary.total_written == 0
@@ -168,10 +221,10 @@ def test_model_without_trained_at_is_skipped_failclosed():
         horizons=(63,),
         max_points_per_horizon=1,
         _score_fn=lambda **k: (
-            scored.append(k["challenger_name"]) or SimpleNamespace(ic=0.1, n_observations=5)
+            scored.append(k["challenger_name"])
+            or SimpleNamespace(ic=0.1, n_observations=5, universe_hash="h")
         ),
         _persist_fn=lambda *a, **k: None,
-        _universe_hash_fn=lambda: "u",
     )
     assert "equities_v8h" not in scored  # never scored the cutoff-less model
     assert summary.skipped_no_cutoff == 1
@@ -191,7 +244,6 @@ def test_score_error_is_failsoft_per_point():
         max_points_per_horizon=1,
         _score_fn=_boom,
         _persist_fn=lambda *a, **k: None,
-        _universe_hash_fn=lambda: "u",
     )
     # a scoring error drops the point, never raises
     assert summary.total_written == 0
