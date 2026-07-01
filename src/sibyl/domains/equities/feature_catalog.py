@@ -49,6 +49,40 @@ def under_used_features(parent_model_dir: str = _DEFAULT_PARENT) -> list[str]:
     return sorted(f for f in _extractor_names() if f not in parent)
 
 
+def non_computable_additions(
+    additions: list[str], parent_model_dir: str = _DEFAULT_PARENT
+) -> list[str]:
+    """The subset of ``additions`` that are NOT in the computable catalog.
+
+    Empty ⇒ every addition is materializable. Order-preserving (dedup-free) so the
+    caller can name exactly what the spec asked for.
+    """
+    catalog = equities_feature_catalog(parent_model_dir)
+    return [a for a in additions if a not in catalog]
+
+
+def assert_computable_additions(
+    additions: list[str], parent_model_dir: str = _DEFAULT_PARENT
+) -> None:
+    """Raise if any ``feature_addition`` is not a computable catalog column (E1).
+
+    The synthesizer grounds challengers in :func:`equities_feature_catalog`, so a
+    non-catalog addition reaching materialization is a bug — synthesizer drift, a
+    manual/legacy-spec typo, or a catalog change that invalidated a formerly-valid
+    name. Enforcing here (≈0.16s catalog lookup, before the ~10-minute train) fails
+    FAST and names the offender, instead of the trainer silently dropping the fiction
+    so the challenger scores as a degenerate parent-clone discovered only post-train.
+    No-op for an empty list (a subset/formula challenger has no additions to check).
+    """
+    unknown = non_computable_additions(additions, parent_model_dir)
+    if unknown:
+        raise ValueError(
+            f"non-computable feature_additions (not in the equities catalog): {unknown}. "
+            "Additions must be extractor columns or parent-trained names; see "
+            "under_used_features() for the eligible set."
+        )
+
+
 def equities_formula_vocabulary(parent_model_dir: str = _DEFAULT_PARENT) -> set[str]:
     """Columns a pointwise formula feature (approach C-A) may reference.
 
