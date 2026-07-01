@@ -174,7 +174,9 @@ def shadow_ic_log_cmd(
     from sibyl.models.registry import ModelRegistry
 
     registry = ModelRegistry()
-    db = SibylDatabase()
+    # from_env() reads DB_PASSWORD from the environment/.env; the bare constructor
+    # defaults to an empty password and fails on any password-required deploy (gmk).
+    db = SibylDatabase.from_env()
     summary = record_shadow_ic_series(
         db,
         registry,
@@ -184,10 +186,13 @@ def shadow_ic_log_cmd(
         max_points_per_horizon=max_points,
     )
     d = summary.to_dict()
+    errs = d["skipped_score_error"] + d["skipped_persist_error"]
+    style = "red" if (d["total_written"] == 0 and errs) else "green"
     console.print(
         f"[bold]shadow-ic-log[/] prod={d['production_id']} shadow={d['shadow_id']} "
-        f"→ wrote [green]{d['total_written']}[/] points "
-        f"(skipped_no_ic={d['skipped_no_ic']}, reason={d['reason']})"
+        f"→ wrote [{style}]{d['total_written']}[/] points "
+        f"(skipped_no_ic={d['skipped_no_ic']}, score_err={d['skipped_score_error']}, "
+        f"persist_err={d['skipped_persist_error']}, reason={d['reason']})"
     )
     for model_id, by_h in d["points_written"].items():
         console.print(f"  {model_id}: {by_h}")
