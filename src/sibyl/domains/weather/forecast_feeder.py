@@ -78,6 +78,27 @@ class WeatherForecastFeeder:
         for date, city_shifts in shifts_by_date.items():
             self._dispatch(strategies, "update_shifts", city_shifts, date)
 
+    async def warm_if_missing(self, norm_city: str, date: str) -> bool:
+        """Cold-start warm-up: targeted single-city refresh when a (city, date)
+        forecast is absent from the service cache.
+
+        The per-cycle ``feed()`` refresh only covers cities observed in a
+        PREVIOUS cycle, so the first cycle after every restart scored against a
+        cold cache — every weather prediction stubbed ``no_forecast_data`` and
+        the feature-starvation tripwire fired (live-diagnosed 2026-07-01). A
+        full default refresh here would blast all ``CITY_COORDS`` (~14 cities ×
+        7 days × 4 fetchers); the targeted form stays scoped to the book's real
+        universe. Returns True when a refresh was attempted (hit or not), False
+        when the cache was already warm. Best-effort: never raises.
+        """
+        if self._svc.get_forecast(norm_city, date) is not None:
+            return False
+        try:
+            await self._svc.refresh([norm_city])
+        except Exception:  # noqa: BLE001 — warm-up is best-effort; never wedge scoring
+            logger.exception("weather cold-start warm-up failed for %s", norm_city)
+        return True
+
     @staticmethod
     def _dispatch(strategies: list[Any], method: str, *args: Any) -> None:
         for s in strategies:

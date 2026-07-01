@@ -4,8 +4,14 @@ The same wrapper serves both books: the directional strategy (which only reads
 plugin context -> needs the refresh) and the ensemble (whose 5 children also
 need side-channels). Children are discovered by unwrapping `.strategies` when
 present (a SignalEnsembleStrategy), else `[child]`. The refresh city/date set
-is accumulated from observed on_market_data contracts (cold start: empty ->
-feeder no-ops the refresh safely).
+is accumulated from observed on_market_data contracts.
+
+Cold start: the observed set is empty on the first cycle after every restart,
+so ``on_cycle_start``'s feed refreshes nothing and scoring would run against a
+cold cache — every prediction stubbed ``no_forecast_data`` for exactly one
+cycle (live-diagnosed 2026-07-01). ``on_market_data`` therefore lazily warms
+each newly-observed city (``feeder.warm_if_missing``) before delegating to the
+child, at most once per city per cycle.
 """
 
 from __future__ import annotations
@@ -27,6 +33,9 @@ class WeatherStrategyWrapper(TradingStrategy):
         self._registry = registry
         # cid -> (raw_city, norm_city, date, type)
         self._observed: dict[str, tuple[str, str, str, str]] = {}
+        # cities already cold-start-warmed THIS cycle (reset each on_cycle_start)
+        # — bounds a down forecast API to one targeted attempt per city per cycle.
+        self._warm_attempted: set[str] = set()
 
     @property
     def name(self) -> str:
@@ -68,6 +77,7 @@ class WeatherStrategyWrapper(TradingStrategy):
         contracts = list(self._observed.values())  # [(raw, norm, date, type), ...]
         # Cities set uses CITY_COORDS keys for the service refresh call.
         cities = {norm for (_raw, norm, _d, _t) in contracts}
+        self._warm_attempted.clear()
         try:
             await self._feeder.feed(self._children(), cities, contracts)
         except Exception:  # noqa: BLE001 — feeder must never wedge the cycle
@@ -82,6 +92,21 @@ class WeatherStrategyWrapper(TradingStrategy):
         positions: Any | None = None,
     ) -> list[Any]:
         self._observe(contract_id)
+        # Cold-start warm-up (see module docstring): the cycle-start feed only
+        # refreshes PREVIOUSLY-observed cities, so a just-observed city's
+        # forecasts may be absent — warm it before the child scores, else the
+        # whole first cycle stubs no_forecast_data.
+        tup = self._observed.get(contract_id)
+        if tup is not None:
+            _raw, norm, date, _t = tup
+            if norm not in self._warm_attempted:
+                self._warm_attempted.add(norm)
+                try:
+                    warmed = await self._feeder.warm_if_missing(norm, date)
+                    if warmed:
+                        logger.info("weather cold-start warm-up: refreshed %s", norm)
+                except Exception:  # noqa: BLE001 — warm-up must never wedge scoring
+                    logger.exception("weather cold-start warm-up failed for %s", norm)
         return await self._child.on_market_data(contract_id, market_data, orderbook, positions)
 
     async def generate_cycle_signals(

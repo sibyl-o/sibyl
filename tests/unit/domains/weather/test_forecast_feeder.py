@@ -145,3 +145,41 @@ async def test_feed_shift_deltas_keyed_by_raw_city():
     assert any("NY" in s for s, _d in child.shifts), (
         "update_shifts dict should be keyed by raw city 'NY', not 'NYC'"
     )
+
+
+@pytest.mark.asyncio
+async def test_warm_if_missing_refreshes_absent_city():
+    # Cold-start warm-up (2026-07-01): a (city, date) with no cached forecast
+    # triggers a TARGETED single-city refresh — never the full CITY_COORDS blast.
+    from sibyl.domains.weather.forecast_feeder import WeatherForecastFeeder
+
+    svc = _Svc()  # has NYC/CHI for 2026-06-10 only
+    feeder = WeatherForecastFeeder(svc)
+    warmed = await feeder.warm_if_missing("DEN", "2026-06-10")
+    assert warmed is True
+    assert svc.refresh_calls == [["DEN"]]
+
+
+@pytest.mark.asyncio
+async def test_warm_if_missing_noop_when_cache_warm():
+    from sibyl.domains.weather.forecast_feeder import WeatherForecastFeeder
+
+    svc = _Svc()
+    feeder = WeatherForecastFeeder(svc)
+    warmed = await feeder.warm_if_missing("NYC", "2026-06-10")
+    assert warmed is False
+    assert svc.refresh_calls == []
+
+
+@pytest.mark.asyncio
+async def test_warm_if_missing_swallows_refresh_failure():
+    # Best-effort: a down forecast API must never wedge the scoring path.
+    from sibyl.domains.weather.forecast_feeder import WeatherForecastFeeder
+
+    class _BoomSvc(_Svc):
+        async def refresh(self, cities=None):
+            raise RuntimeError("api down")
+
+    feeder = WeatherForecastFeeder(_BoomSvc())
+    warmed = await feeder.warm_if_missing("DEN", "2026-06-10")
+    assert warmed is True  # attempted (miss), failure swallowed
