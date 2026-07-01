@@ -11,8 +11,12 @@ import json
 import math
 
 from sibyl.trading.futures_efficacy import (
+    MARK_FROZEN,
+    MARK_PARQUET_SETTLE,
     append_daily_equity,
     futures_psr_passes,
+    latest_equity_date,
+    persist_futures_psr_point,
     write_futures_returns,
 )
 
@@ -39,6 +43,17 @@ def _write_paper_futures_state(path, equities: list[int]) -> None:
     path.write_text(json.dumps({"pnl_history": history}))
 
 
+def _write_settle_parquet(parquet_dir, last_date: str = "2026-01-31", root: str = "ES") -> None:
+    """Continuous-settle parquet covering dates ≤ ``last_date`` — the mark-
+    provenance source ``append_daily_equity`` compares each new row against."""
+    import pandas as pd
+
+    parquet_dir.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        {"observation_date": ["2026-01-01", last_date], "adjusted_settle_cents": [500000, 501000]}
+    ).to_parquet(parquet_dir / f"{root}_continuous.parquet")
+
+
 class TestWriteFuturesReturns:
     def test_write_returns_from_checkpoint(self, tmp_path) -> None:
         """A rising/falling pnl_history → futures_returns.json json array of
@@ -51,8 +66,13 @@ class TestWriteFuturesReturns:
         equities = [1_000_000, 1_010_000, 1_020_100, 1_010_000, 1_030_000]
         _write_paper_futures_state(ckpt, equities)
 
+        _write_settle_parquet(tmp_path / "pq")
+
         n = write_futures_returns(
-            checkpoint_path=str(ckpt), out_path=str(out), ledger_path=str(ledger)
+            checkpoint_path=str(ckpt),
+            out_path=str(out),
+            ledger_path=str(ledger),
+            parquet_dir=str(tmp_path / "pq"),
         )
 
         assert n == len(equities) - 1
@@ -71,6 +91,7 @@ class TestWriteFuturesReturns:
             checkpoint_path=str(tmp_path / "does_not_exist.json"),
             out_path=str(out),
             ledger_path=str(tmp_path / "futures_daily_equity.jsonl"),
+            parquet_dir=str(tmp_path / "pq"),
         )
         assert n == 0
         assert json.loads(out.read_text()) == []
@@ -80,10 +101,12 @@ class TestWriteFuturesReturns:
         ckpt = tmp_path / "paper_futures_state.json"
         out = tmp_path / "futures_returns.json"
         _write_paper_futures_state(ckpt, [1_000_000])
+        _write_settle_parquet(tmp_path / "pq")
         n = write_futures_returns(
             checkpoint_path=str(ckpt),
             out_path=str(out),
             ledger_path=str(tmp_path / "futures_daily_equity.jsonl"),
+            parquet_dir=str(tmp_path / "pq"),
         )
         assert n == 0
         assert json.loads(out.read_text()) == []
@@ -97,15 +120,25 @@ class TestWriteFuturesReturns:
         out = tmp_path / "futures_returns.json"
         ledger = tmp_path / "futures_daily_equity.jsonl"
 
+        _write_settle_parquet(tmp_path / "pq")
+
         # First book: 3 distinct calendar dates.
         _write_paper_futures_state(ckpt, [1_000_000, 1_010_000, 1_020_000])
-        write_futures_returns(checkpoint_path=str(ckpt), out_path=str(out), ledger_path=str(ledger))
+        write_futures_returns(
+            checkpoint_path=str(ckpt),
+            out_path=str(out),
+            ledger_path=str(ledger),
+            parquet_dir=str(tmp_path / "pq"),
+        )
 
         # Book reset: pnl_history now holds ONLY a single later date.
         reset_history = [{"ts": "2026-01-04T00:00:00Z", "equity_cents": 1_030_000}]
         ckpt.write_text(json.dumps({"pnl_history": reset_history}))
         n = write_futures_returns(
-            checkpoint_path=str(ckpt), out_path=str(out), ledger_path=str(ledger)
+            checkpoint_path=str(ckpt),
+            out_path=str(out),
+            ledger_path=str(ledger),
+            parquet_dir=str(tmp_path / "pq"),
         )
 
         # Ledger retained the original 3 dates + the new 1 = 4 → 3 returns.
@@ -125,8 +158,12 @@ class TestWriteFuturesReturns:
         # Day 2 equity is 0 → the (day2-day1)/day1 return is valid (0->... no:
         # prev=1_000_000 ok), but the day3 return uses prev=0 → must skip.
         _write_paper_futures_state(ckpt, [1_000_000, 0, 1_020_000])
+        _write_settle_parquet(tmp_path / "pq")
         n = write_futures_returns(
-            checkpoint_path=str(ckpt), out_path=str(out), ledger_path=str(ledger)
+            checkpoint_path=str(ckpt),
+            out_path=str(out),
+            ledger_path=str(ledger),
+            parquet_dir=str(tmp_path / "pq"),
         )
         written = json.loads(out.read_text())
         # day1->day2 return = -1.0 (prev=1_000_000 > 0); day2->day3 skipped
@@ -149,15 +186,18 @@ class TestAppendDailyEquity:
             {"ts": "2026-01-03T12:00:00Z", "equity_cents": 1_020_000},  # last of 1/3
         ]
         ckpt.write_text(json.dumps({"pnl_history": history}))
+        _write_settle_parquet(tmp_path / "pq")
 
-        appended = append_daily_equity(checkpoint_path=str(ckpt), ledger_path=str(ledger))
+        appended = append_daily_equity(
+            checkpoint_path=str(ckpt), ledger_path=str(ledger), parquet_dir=str(tmp_path / "pq")
+        )
 
         assert appended == 3
         rows = [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
         assert rows == [
-            {"date": "2026-01-01", "equity_cents": 1_005_000},
-            {"date": "2026-01-02", "equity_cents": 1_012_000},
-            {"date": "2026-01-03", "equity_cents": 1_020_000},
+            {"date": "2026-01-01", "equity_cents": 1_005_000, "mark_source": MARK_PARQUET_SETTLE},
+            {"date": "2026-01-02", "equity_cents": 1_012_000, "mark_source": MARK_PARQUET_SETTLE},
+            {"date": "2026-01-03", "equity_cents": 1_020_000, "mark_source": MARK_PARQUET_SETTLE},
         ]
 
     def test_dedup_same_checkpoint_appends_zero(self, tmp_path) -> None:
@@ -165,9 +205,15 @@ class TestAppendDailyEquity:
         ckpt = tmp_path / "paper_futures_state.json"
         ledger = tmp_path / "futures_daily_equity.jsonl"
         _write_paper_futures_state(ckpt, [1_000_000, 1_010_000, 1_020_000])
+        _write_settle_parquet(tmp_path / "pq")
 
-        first = append_daily_equity(checkpoint_path=str(ckpt), ledger_path=str(ledger))
-        second = append_daily_equity(checkpoint_path=str(ckpt), ledger_path=str(ledger))
+        kw = {
+            "checkpoint_path": str(ckpt),
+            "ledger_path": str(ledger),
+            "parquet_dir": str(tmp_path / "pq"),
+        }
+        first = append_daily_equity(**kw)
+        second = append_daily_equity(**kw)
 
         assert first == 3
         assert second == 0
@@ -180,13 +226,19 @@ class TestAppendDailyEquity:
         ckpt = tmp_path / "paper_futures_state.json"
         ledger = tmp_path / "futures_daily_equity.jsonl"
         _write_paper_futures_state(ckpt, [1_000_000, 1_010_000, 1_020_000])
-        assert append_daily_equity(checkpoint_path=str(ckpt), ledger_path=str(ledger)) == 3
+        _write_settle_parquet(tmp_path / "pq")
+        kw = {
+            "checkpoint_path": str(ckpt),
+            "ledger_path": str(ledger),
+            "parquet_dir": str(tmp_path / "pq"),
+        }
+        assert append_daily_equity(**kw) == 3
 
         # Reset: only one new, later date survives in the book.
         ckpt.write_text(
             json.dumps({"pnl_history": [{"ts": "2026-01-04T00:00:00Z", "equity_cents": 1_030_000}]})
         )
-        appended = append_daily_equity(checkpoint_path=str(ckpt), ledger_path=str(ledger))
+        appended = append_daily_equity(**kw)
 
         assert appended == 1
         rows = [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
@@ -250,3 +302,186 @@ class TestFuturesPsrPasses:
         assert passes is False
         assert psr is None
         assert n == 0
+
+
+class TestMarkProvenance:
+    def test_no_parquet_stamps_frozen(self, tmp_path) -> None:
+        """No continuous parquet at all (the frozen-book failure mode) → every
+        new daily row is stamped mark_source='frozen'."""
+        ckpt = tmp_path / "paper_futures_state.json"
+        ledger = tmp_path / "futures_daily_equity.jsonl"
+        _write_paper_futures_state(ckpt, [1_000_000, 1_010_000])
+        append_daily_equity(
+            checkpoint_path=str(ckpt),
+            ledger_path=str(ledger),
+            parquet_dir=str(tmp_path / "no_such_dir"),
+        )
+        rows = [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
+        assert [r["mark_source"] for r in rows] == [MARK_FROZEN, MARK_FROZEN]
+
+    def test_stale_parquet_stamps_frozen_beyond_coverage(self, tmp_path) -> None:
+        """Days beyond the parquet's max observation_date are frozen; covered
+        days are parquet_settle."""
+        ckpt = tmp_path / "paper_futures_state.json"
+        ledger = tmp_path / "futures_daily_equity.jsonl"
+        _write_paper_futures_state(ckpt, [1_000_000, 1_010_000, 1_020_000])  # 1/1..1/3
+        _write_settle_parquet(tmp_path / "pq", last_date="2026-01-02")
+        append_daily_equity(
+            checkpoint_path=str(ckpt), ledger_path=str(ledger), parquet_dir=str(tmp_path / "pq")
+        )
+        rows = [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
+        assert [r["mark_source"] for r in rows] == [
+            MARK_PARQUET_SETTLE,
+            MARK_PARQUET_SETTLE,
+            MARK_FROZEN,
+        ]
+
+    def test_frozen_day_yields_no_return_point(self, tmp_path) -> None:
+        """THE ADR-021 assertion: a frozen-mark day is DROPPED — no flat 0.0
+        return point. 1/1 and 1/2 are parquet-covered, 1/3 is frozen (equity
+        flat at the stale mark) → exactly ONE return (1/1→1/2), not two."""
+        ckpt = tmp_path / "paper_futures_state.json"
+        out = tmp_path / "futures_returns.json"
+        ledger = tmp_path / "futures_daily_equity.jsonl"
+        _write_paper_futures_state(ckpt, [1_000_000, 1_010_000, 1_010_000])  # 1/3 flat
+        _write_settle_parquet(tmp_path / "pq", last_date="2026-01-02")
+        n = write_futures_returns(
+            checkpoint_path=str(ckpt),
+            out_path=str(out),
+            ledger_path=str(ledger),
+            parquet_dir=str(tmp_path / "pq"),
+        )
+        assert n == 1
+        written = json.loads(out.read_text())
+        assert math.isclose(written[0], 0.01, rel_tol=1e-9)
+        assert 0.0 not in written  # the frozen day never becomes a fake-zero point
+
+    def test_legacy_rows_without_mark_source_are_kept(self, tmp_path) -> None:
+        """Pre-provenance ledger rows (no mark_source) are NOT dropped — unknown
+        provenance is not evidence of a frozen mark (forward-only change)."""
+        out = tmp_path / "futures_returns.json"
+        ledger = tmp_path / "futures_daily_equity.jsonl"
+        ledger.write_text(
+            json.dumps({"date": "2026-01-01", "equity_cents": 1_000_000})
+            + "\n"
+            + json.dumps({"date": "2026-01-02", "equity_cents": 1_010_000})
+            + "\n"
+        )
+        n = write_futures_returns(
+            checkpoint_path=str(tmp_path / "nope.json"),
+            out_path=str(out),
+            ledger_path=str(ledger),
+            parquet_dir=str(tmp_path / "pq"),
+        )
+        assert n == 1
+
+    def test_rewrite_preserves_existing_mark_source(self, tmp_path) -> None:
+        """Absorbing a later day rewrites the ledger file but must preserve the
+        earlier rows' mark_source verbatim."""
+        ckpt = tmp_path / "paper_futures_state.json"
+        ledger = tmp_path / "futures_daily_equity.jsonl"
+        ledger.write_text(
+            json.dumps(
+                {"date": "2026-01-01", "equity_cents": 1_000_000, "mark_source": MARK_FROZEN}
+            )
+            + "\n"
+        )
+        ckpt.write_text(
+            json.dumps({"pnl_history": [{"ts": "2026-01-02T00:00:00Z", "equity_cents": 1_010_000}]})
+        )
+        _write_settle_parquet(tmp_path / "pq")
+        append_daily_equity(
+            checkpoint_path=str(ckpt), ledger_path=str(ledger), parquet_dir=str(tmp_path / "pq")
+        )
+        rows = [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
+        assert rows[0]["mark_source"] == MARK_FROZEN
+        assert rows[1]["mark_source"] == MARK_PARQUET_SETTLE
+
+
+class _FakeDb:
+    """Captures execute() calls — the scoreboard _DbLike slice the writer needs."""
+
+    def __init__(self) -> None:
+        self.executed: list[tuple[str, tuple]] = []
+
+    def execute(self, query: str, params=None) -> None:
+        self.executed.append((query, params))
+
+    def fetch_all_dicts(self, query: str, params=None) -> list[dict]:
+        return []
+
+
+class TestPersistFuturesPsrPoint:
+    def _ledger(self, tmp_path, n: int = 40) -> str:
+        from datetime import date, timedelta
+
+        ledger = tmp_path / "futures_daily_equity.jsonl"
+        lines = [
+            json.dumps(
+                {
+                    "date": (date(2026, 2, 1) + timedelta(days=i)).isoformat(),
+                    "equity_cents": 1_000_000 + i * 1_000,
+                }
+            )
+            for i in range(n)
+        ]
+        ledger.write_text("\n".join(lines) + "\n")
+        return str(ledger)
+
+    def test_persists_point_with_sim_suffix(self, tmp_path, monkeypatch) -> None:
+        """A ≥floor series persists one row; model_id carries ':sim' (paper
+        fills) and the sidecar lands in data/futures/rolling_ic.jsonl."""
+        from sibyl.monitoring import scoreboard as sb
+
+        # data_root's default_factory reads sb._REPO_ROOT at call time.
+        monkeypatch.setattr(sb, "_REPO_ROOT", tmp_path)
+        returns = tmp_path / "futures_returns.json"
+        returns.write_text(json.dumps(_edge_series(0.004, 0.004, n=39)))
+        db = _FakeDb()
+        point = persist_futures_psr_point(
+            min_returns=30,
+            returns_path=str(returns),
+            ledger_path=self._ledger(tmp_path, n=40),
+            db=db,
+        )
+        assert point is not None
+        assert point["model_id"] == "futures_paper_book:sim"
+        assert point["metric_kind"] == "psr"
+        assert point["psr"] is not None and point["psr"] > 0.9
+        assert len(db.executed) == 1
+        sidecar = tmp_path / "data" / "futures" / "rolling_ic.jsonl"
+        rec = json.loads(sidecar.read_text().splitlines()[-1])
+        assert rec["rank_ic"] is None  # a PSR is never mislabelled as an IC
+        assert rec["psr"] == point["psr"]
+
+    def test_below_floor_refused(self, tmp_path) -> None:
+        """n below the futures_psr_passes floor → None, nothing written."""
+        returns = tmp_path / "futures_returns.json"
+        returns.write_text(json.dumps(_edge_series(0.004, 0.004, n=10)))
+        db = _FakeDb()
+        point = persist_futures_psr_point(
+            min_returns=30,
+            returns_path=str(returns),
+            ledger_path=self._ledger(tmp_path, n=11),
+            db=db,
+        )
+        assert point is None
+        assert db.executed == []
+
+    def test_no_anchor_refused(self, tmp_path) -> None:
+        """No daily-equity ledger → no window_anchor → None, nothing written."""
+        returns = tmp_path / "futures_returns.json"
+        returns.write_text(json.dumps(_edge_series(0.004, 0.004, n=40)))
+        db = _FakeDb()
+        point = persist_futures_psr_point(
+            min_returns=30,
+            returns_path=str(returns),
+            ledger_path=str(tmp_path / "missing.jsonl"),
+            db=db,
+        )
+        assert point is None
+        assert db.executed == []
+
+    def test_latest_equity_date(self, tmp_path) -> None:
+        assert latest_equity_date(str(tmp_path / "missing.jsonl")) is None
+        assert latest_equity_date(self._ledger(tmp_path, n=3)) == "2026-02-03"

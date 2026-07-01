@@ -64,6 +64,10 @@ class JsonlTradeLedger:
             },
             "iv_rank": intent.iv_rank,
             "dte": intent.dte,
+            # Config identity (forward-only): the CSPParams config that produced
+            # this open. Legacy rows lack these keys → readers default to ""/1.
+            "config_id": intent.config_id,
+            "params_version": intent.params_version,
             "dry_run": dry_run,
             "accepted": None if result is None else result.accepted,
             "broker_order_id": "" if result is None else result.broker_order_id,
@@ -91,6 +95,8 @@ class JsonlTradeLedger:
                 "settled_at": trade.settled_at,
                 "iv_rank": trade.iv_rank,
                 "dte": trade.dte,
+                "config_id": trade.config_id,
+                "params_version": trade.params_version,
             }
         )
 
@@ -138,6 +144,8 @@ def read_closed_trades(path: str | Path = DEFAULT_LEDGER_PATH) -> list[CSPTrade]
                     settled_at=row.get("settled_at", ""),
                     iv_rank=row.get("iv_rank"),
                     dte=row.get("dte"),
+                    config_id=str(row.get("config_id", "") or ""),
+                    params_version=int(row.get("params_version", 1) or 1),
                 )
             )
         except (KeyError, TypeError, ValueError):
@@ -183,6 +191,8 @@ def read_open_lots(path: str | Path = DEFAULT_LEDGER_PATH) -> list[OpenLot]:
                     opened_at=row.get("ts", ""),
                     iv_rank=row.get("iv_rank"),
                     dte=row.get("dte"),
+                    config_id=str(row.get("config_id", "") or ""),
+                    params_version=int(row.get("params_version", 1) or 1),
                 )
             except (KeyError, TypeError, ValueError):
                 continue

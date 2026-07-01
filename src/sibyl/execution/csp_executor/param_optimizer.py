@@ -8,13 +8,15 @@ promote to shadow? Analytic Normal (CLT) posteriors over the mean outcome;
 promote-DECISION half of a bandit — exactly the panel's "promote when
 P(new > current) > ~0.85 + a sample floor". Online Thompson allocation (which
 config to *try* next) is a separate concern, deferred: it needs a live config
-bake-off feeding the ledger, which needs the executor to run several configs and
-tag each trade with its config_id.
+bake-off feeding the ledger — the executor now tags every trade with its
+(config_id, params_version) (``core.csp_config_id``), so the bake-off just needs
+the executor scheduled under more than one config.
 
-⚠️ NO real CSP data exists yet — the Alpaca paper account lacks an OPRA options
-feed, so the executor places nothing and the ledger is empty. This is substrate
-built AHEAD of data (like the Move-1 scorer), tested on synthetic ledgers, ready
-to consume real outcomes the moment a config bake-off produces them.
+Data: the weekly executor (``scripts/run_csp_executor.py``) records sim opens
+against REAL Public.com chains and settles them at expiry against real spot
+(NoopBroker — zero live money), so ``csp_trades.jsonl`` accrues honest
+closed-trade outcomes per config. (The old "Alpaca lacks OPRA → ledger empty"
+blocker is retired.)
 
 Money is integer cents. Promotion is to SHADOW only — live still needs operator
 sign-off (ADR-005).

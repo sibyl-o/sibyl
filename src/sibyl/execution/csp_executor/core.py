@@ -16,8 +16,9 @@ Money is integer cents. No floats on the money path.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import date
 
 from sibyl.execution.csp_executor.conviction import Conviction
@@ -28,7 +29,13 @@ DEFAULT_RATE = 0.04
 
 @dataclass(frozen=True)
 class CSPParams:
-    """Strategy gates — mirror the OCaml csp_strategy defaults."""
+    """Strategy gates — mirror the OCaml csp_strategy defaults.
+
+    ``params_version`` is the operator-bumped integer config label (NOT part of
+    the ``csp_config_id`` hash — the hash is the automatic identity; the version
+    is the human one). Together they key the per-config measurement series
+    (``config_id``, ``params_version``) stamped onto every ledger row.
+    """
 
     conviction_min: float = 0.60
     iv_rank_min: float = 50.0
@@ -49,6 +56,25 @@ class CSPParams:
     # optimization surface, so it can't overfit. Set == iv_rank_min to disable.
     event_iv_rank_floor: float = 70.0
     rate: float = DEFAULT_RATE
+    params_version: int = 1
+
+
+def csp_config_id(params: CSPParams) -> str:
+    """Stable short identity for a CSP parameter config: ``csp-<8 hex>``.
+
+    Hashes every field EXCEPT ``params_version`` (the version labels a config
+    lineage; the hash identifies the exact gate values), so bumping the version
+    without changing a gate keeps the same config_id, and any gate change —
+    including a future field addition — produces a new one. Groups the trade
+    ledger / measurement series per (config_id, params_version).
+    """
+    parts = [
+        f"{f.name}={getattr(params, f.name)!r}"
+        for f in fields(params)
+        if f.name != "params_version"
+    ]
+    digest = hashlib.sha256("|".join(parts).encode()).hexdigest()[:8]
+    return f"csp-{digest}"
 
 
 @dataclass(frozen=True)
@@ -102,6 +128,10 @@ class OrderIntent:
     greeks: PositionGreeks
     iv_rank: float | None = None  # regime tag at open — flows to the settled trade
     dte: int | None = None
+    # Config identity — stamped by ``decide`` from its params so every downstream
+    # ledger row is groupable per (config_id, params_version). "" = unstamped/legacy.
+    config_id: str = ""
+    params_version: int = 1
 
 
 @dataclass(frozen=True)
@@ -180,6 +210,7 @@ def decide(
     earnings_dates = earnings_dates or {}
     orders: list[OrderIntent] = []
     rejections: list[Rejection] = []
+    cfg_id = csp_config_id(params)  # one config per decide pass — hash once
 
     # Seed sector counts from the existing book so the cap spans cycles.
     sector_counts: dict[str, int] = {}
@@ -268,6 +299,8 @@ def decide(
                 greeks=greeks,
                 iv_rank=iv_rank.get(t),
                 dte=(put.expiry - today).days,
+                config_id=cfg_id,
+                params_version=params.params_version,
             )
         )
         sector_counts[sector] = sector_counts.get(sector, 0) + 1
