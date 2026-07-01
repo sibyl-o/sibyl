@@ -154,6 +154,7 @@ def _make_trader(
     lt._cycle_signals = [{"regime": 2}]  # decision-time regime = 2 (bear)
     lt._alpha_ledger = AlphaEventLedger(db=db)
     lt._signal_registry = {}
+    lt._forecast_seen = set()  # record-once dedup for _RECORD_ONCE_DOMAINS
     return lt
 
 
@@ -220,6 +221,59 @@ def test_record_alpha_prediction_records_economics_record_only():
     assert row["strike_type"] is None
     assert row["floor_strike"] is None
     assert row["cap_strike"] is None
+
+
+def test_record_alpha_prediction_economics_records_once_per_contract():
+    # _RECORD_ONCE_DOMAINS: economics re-scores the same monthly-print contracts
+    # every 60s cycle and the ledger natural key includes predicted_at, so without
+    # the once-forever guard each contract wrote ~230 duplicate rows/day.
+    db = _FakeLedgerDb()
+    lt = _make_trader(
+        db,
+        tournament_model_id="",
+        production_model_id="economics_bayesian_v3",
+        model_cache={"economics_bayesian_v3": (3, "models/economics_bayesian_v3")},
+        ledger_domain="economics",
+    )
+    lt._record_alpha_prediction(_sig("KXCPI-26MAR-T3.3", domain="economics"))
+    lt._record_alpha_prediction(_sig("KXCPI-26MAR-T3.3", domain="economics"))  # next cycle
+
+    assert len(db.rows) == 1  # second cycle deduped
+    # A DIFFERENT contract still records.
+    lt._record_alpha_prediction(_sig("KXGDP-26Q1-T2.0", domain="economics"))
+    assert len(db.rows) == 2
+
+
+def test_record_alpha_prediction_weather_still_records_once():
+    # Weather (CRPS pre-gate) behavior is unchanged by the _RECORD_ONCE_DOMAINS
+    # widening — still once-forever per contract.
+    db = _FakeLedgerDb()
+    lt = _make_trader(
+        db,
+        tournament_model_id="",
+        production_model_id="weather_v2",
+        model_cache={"weather_v2": (2, "models/weather_v2")},
+        ledger_domain="weather",
+    )
+    lt._record_alpha_prediction(_sig("KXHIGHNY-26JUN10-B74.5", domain="weather"))
+    lt._record_alpha_prediction(_sig("KXHIGHNY-26JUN10-B74.5", domain="weather"))
+    assert len(db.rows) == 1
+
+
+def test_record_alpha_prediction_mlb_still_records_per_cycle():
+    # mlb is NOT in _RECORD_ONCE_DOMAINS — per-cycle recording is unchanged.
+    db = _FakeLedgerDb()
+    lt = _make_trader(
+        db,
+        tournament_model_id="",
+        production_model_id="mlb_v1",
+        model_cache={"mlb_v1": (1, "models/mlb_v1")},
+        ledger_domain="mlb",
+    )
+    cid = "KXMLBGAME-26JUN302140LAASEA-LAA"
+    lt._record_alpha_prediction(_sig(cid, domain="mlb"))
+    lt._record_alpha_prediction(_sig(cid, domain="mlb"))
+    assert len(db.rows) == 2
 
 
 def test_record_alpha_prediction_uses_production_model_id_for_binary_mlb():

@@ -1820,19 +1820,24 @@ def _auto_generate_contracts(
 
             refreshers.append(_make_refresher(crypto_price_service))
 
-    # Auto-generate economics contracts if enabled
+    # Auto-generate economics contracts if enabled. Gated on
+    # tc.auto_generate_contracts like every other domain — pre-fix this branch
+    # appended unconditionally, flooding the curated paper_economics universe
+    # with strike-less event-level ids the settler can never resolve.
     if paper and "economics" in domain_names:
-        from sibyl.domains.economics.contract_generator import (
-            generate_paper_contracts as generate_econ_contracts,
-        )
-
-        econ_contracts = generate_econ_contracts()
-        if econ_contracts:
-            contract_ids = contract_ids + econ_contracts
-            logger.info(
-                "Auto-generated %d economics paper contracts",
-                len(econ_contracts),
+        auto_gen = tc.auto_generate_contracts
+        if auto_gen or not contract_ids:
+            from sibyl.domains.economics.contract_generator import (
+                generate_paper_contracts as generate_econ_contracts,
             )
+
+            econ_contracts = generate_econ_contracts()
+            if econ_contracts:
+                contract_ids = contract_ids + econ_contracts
+                logger.info(
+                    "Auto-generated %d economics paper contracts",
+                    len(econ_contracts),
+                )
 
     # Weather contracts: use real Kalshi contracts only (no synthetic)
     # Synthetic ForecastEx contracts disabled — they don't exist on Kalshi
