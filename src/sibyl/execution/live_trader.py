@@ -126,8 +126,12 @@ _CANONICAL_SETTLEMENTS_PATH = Path("logs/trading/settlements.jsonl")
 # PR-1 was NFL-only; PR-3a added crypto (scalar-bracket / RPS scoring); PR-3b
 # adds mlb (pure binary, same-day settle → Brier/rank-IC via compute_scoreboard).
 # weather (#1146) records pre-gate (CRPS). economics (PR3) records POST-gate but
-# is RECORD-ONLY (see RECORD_ONLY_DOMAINS). NHL fans out later (offseason).
-_LEDGER_DOMAINS = frozenset({"nfl", "crypto", "mlb", "weather", "economics"})
+# is RECORD-ONLY (see RECORD_ONLY_DOMAINS). nhl (2026-07-01 cross-domain fan-out) is
+# pure binary like mlb — its settler (`_make_nhl_settler`) + `_RESULT_RESOLVABLE_DOMAINS`
+# membership were already wired; it was starved SOLELY by absence here + from
+# `ScoreboardConfig.domains`. Both added together (pair-locked). Off-season now, so rows
+# accrue when the NHL season opens — the STRUCTURAL fix, not a live number today.
+_LEDGER_DOMAINS = frozenset({"nfl", "crypto", "mlb", "weather", "economics", "nhl"})
 
 # Recorded-but-deliberately-NOT-yet-scored domains. economics has MIXED geometry —
 # binary threshold strikes (KXCPI/GDP/PAYROLLS…, independent above/below) PLUS Fed
@@ -174,8 +178,14 @@ _SCALAR_BRACKET_FORECAST_DOMAINS = frozenset({"crypto"})
 # CONTRACT (panel review): each domain's `_contract_settler` MUST be a PURE READER (no
 # P&L / lock / state mutation) — the sweep calls it with UNFILLED contract-ids off the
 # trade path, so any side effect would corrupt state for predictions we never traded.
-# (weather = NWS read, mlb/nfl/nhl = final-score DB read — all pure today.)
-_RESULT_RESOLVABLE_DOMAINS = frozenset({"weather", "mlb", "nfl", "nhl"})
+# (weather = NWS read, mlb/nfl/nhl = final-score DB read, economics = FRED-parquet read —
+# all pure today.) economics (2026-07-01 cross-domain fan-out) settles here to DRAIN its
+# 3.7k orphaned recordings against ground truth (`_make_economics_settler`: CPI/payrolls/
+# GDP threshold strikes + the Fed 5-way partition via DFF, guarded on FOMC-meeting+2d and
+# FRED-data availability). It stays RECORD_ONLY (unscored) — settling banks the resolved
+# data + clears the `stale_open` starvation FAIL; scoring waits on the mixed-geometry
+# per-contract shape router (see RECORD_ONLY_DOMAINS). Settle ≠ score (measurement-first).
+_RESULT_RESOLVABLE_DOMAINS = frozenset({"weather", "mlb", "nfl", "nhl", "economics"})
 
 # Stop re-polling Kalshi for a scalar-bracket event that has been expired this long
 # and still isn't settled — it was voided/cancelled or its winning bracket was never
