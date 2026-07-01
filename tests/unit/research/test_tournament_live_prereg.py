@@ -84,9 +84,7 @@ def _registry() -> FakeRegistry:
             "crypto_tft_v17": SimpleNamespace(
                 model_id="crypto_tft_v17", version=3, status="experimental"
             ),
-            "crypto_v16b": SimpleNamespace(
-                model_id="crypto_v16b", version=16, status="production"
-            ),
+            "crypto_v16b": SimpleNamespace(model_id="crypto_v16b", version=16, status="production"),
         }
     )
 
@@ -100,9 +98,7 @@ def test_crypto_shadow_flip_pre_registers_live_trial(crypto_tournament) -> None:
     )
 
     assert decisions[0].promoted is True
-    assert ("crypto_tft_v17", "shadow_production") in [
-        (m, s) for m, s in registry.promoted
-    ]
+    assert ("crypto_tft_v17", "shadow_production") in [(m, s) for m, s in registry.promoted]
     assert len(db.rows) == 1
     params = db.rows[0]
     # (model_id, version, domain, metric_kind, ..., incumbent_id, incumbent_version)
@@ -135,9 +131,7 @@ def test_incumbent_falls_back_to_crypto_v16b_when_spec_has_no_parent(tmp_path) -
             "crypto_mamba_v17": SimpleNamespace(
                 model_id="crypto_mamba_v17", version=1, status="experimental"
             ),
-            "crypto_v16b": SimpleNamespace(
-                model_id="crypto_v16b", version=16, status="production"
-            ),
+            "crypto_v16b": SimpleNamespace(model_id="crypto_v16b", version=16, status="production"),
         }
     )
     db = FakePreregDb()

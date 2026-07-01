@@ -381,9 +381,7 @@ def _crypto_prereg(db: FakeDb, cfg: LiveGateConfig) -> None:
         config=cfg,
     )
     assert created is True
-    prereg = read_pre_registration(
-        db, domain="crypto", model_id="crypto_tft_v17", model_version=1
-    )
+    prereg = read_pre_registration(db, domain="crypto", model_id="crypto_tft_v17", model_version=1)
     assert prereg is not None
     assert prereg.metric_kind == "brier"  # the entry-gate quantity, frozen into the trial
 
