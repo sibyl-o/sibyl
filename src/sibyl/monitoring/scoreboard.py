@@ -113,15 +113,15 @@ class ScoreboardConfig:
     # season + offseason, and matches the portal /api/portal/rolling-ic default.
     window_days: int = 365
     # Binary domains the scoreboard is live for (Brier / rank-IC scoring). PR-2 =
-    # NFL only; PR-3b adds mlb (pure binary games, deduped one-event-one-binary).
-    # Scalar-bracket (crypto) domains are routed SEPARATELY
-    # (``scalar_bracket_domains``) because their authoritative score is event-level
-    # RPS, not per-row Brier — keep them OUT of this tuple. Weather is a future
-    # binary add (cumulative-ladder collapse first); economics needs per-settlement
-    # shape routing (mixed binary + Fed partitions). This tuple MUST stay in sync
-    # with live_trader._LEDGER_DOMAINS for binary domains (see the gate-consistency
-    # test) — a one-sided add silently produces rows-with-no-series.
-    domains: tuple[str, ...] = ("nfl", "mlb")
+    # NFL only; PR-3b adds mlb (pure binary games, deduped one-event-one-binary);
+    # nhl (2026-07-01) is the same pure-binary moneyline shape as mlb. Scalar-bracket
+    # (crypto) domains are routed SEPARATELY (``scalar_bracket_domains``) because their
+    # authoritative score is event-level RPS, not per-row Brier — keep them OUT of this
+    # tuple. Weather is CRPS (``crps_domains``); economics needs per-settlement shape
+    # routing (mixed binary + Fed partitions) so it stays RECORD_ONLY for now. This tuple
+    # MUST stay in sync with live_trader._LEDGER_DOMAINS for binary domains (see the
+    # gate-consistency test) — a one-sided add silently produces rows-with-no-series.
+    domains: tuple[str, ...] = ("nfl", "mlb", "nhl")
     # Scalar-bracket (mutually-exclusive ORDERED partition) domains scored with
     # event-level RPS (ADR-021 PR-3a). Crypto first; weather follows once its
     # ladder geometry is stamped onto the ledger.

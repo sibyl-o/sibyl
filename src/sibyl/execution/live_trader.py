@@ -126,8 +126,12 @@ _CANONICAL_SETTLEMENTS_PATH = Path("logs/trading/settlements.jsonl")
 # PR-1 was NFL-only; PR-3a added crypto (scalar-bracket / RPS scoring); PR-3b
 # adds mlb (pure binary, same-day settle → Brier/rank-IC via compute_scoreboard).
 # weather (#1146) records pre-gate (CRPS). economics (PR3) records POST-gate but
-# is RECORD-ONLY (see RECORD_ONLY_DOMAINS). NHL fans out later (offseason).
-_LEDGER_DOMAINS = frozenset({"nfl", "crypto", "mlb", "weather", "economics"})
+# is RECORD-ONLY (see RECORD_ONLY_DOMAINS). nhl (2026-07-01 cross-domain fan-out) is
+# pure binary like mlb — its settler (`_make_nhl_settler`) + `_RESULT_RESOLVABLE_DOMAINS`
+# membership were already wired; it was starved SOLELY by absence here + from
+# `ScoreboardConfig.domains`. Both added together (pair-locked). Off-season now, so rows
+# accrue when the NHL season opens — the STRUCTURAL fix, not a live number today.
+_LEDGER_DOMAINS = frozenset({"nfl", "crypto", "mlb", "weather", "economics", "nhl"})
 
 # Recorded-but-deliberately-NOT-yet-scored domains. economics has MIXED geometry —
 # binary threshold strikes (KXCPI/GDP/PAYROLLS…, independent above/below) PLUS Fed

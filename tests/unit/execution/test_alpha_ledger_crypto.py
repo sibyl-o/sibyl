@@ -47,15 +47,17 @@ def _sig(cid: str, *, domain: str = "crypto", created: datetime | None = None) -
 # ── Gate constant ───────────────────────────────────────────────────────────
 
 
-def test_ledger_domains_admits_nfl_crypto_mlb_weather_and_economics():
-    assert _LEDGER_DOMAINS == frozenset({"nfl", "crypto", "mlb", "weather", "economics"})
+def test_ledger_domains_admits_nfl_crypto_mlb_weather_economics_and_nhl():
+    assert _LEDGER_DOMAINS == frozenset({"nfl", "crypto", "mlb", "weather", "economics", "nhl"})
     # PR-3b added mlb (binary); ADR-021 #52-weather activates weather (CRPS); PR3 adds
     # economics RECORD-ONLY (mixed binary+Fed-partition geometry — scoring deferred,
-    # recording starts the monthly clock). nhl (offseason) stays dark.
+    # recording starts the monthly clock). 2026-07-01 fans out nhl (pure binary like mlb;
+    # settler + _RESULT_RESOLVABLE_DOMAINS already wired) — off-season so rows accrue at
+    # season open, the STRUCTURAL fix.
     assert "mlb" in _LEDGER_DOMAINS
     assert "weather" in _LEDGER_DOMAINS
     assert "economics" in _LEDGER_DOMAINS
-    assert "nhl" not in _LEDGER_DOMAINS
+    assert "nhl" in _LEDGER_DOMAINS
 
 
 # ── Geometry extraction ─────────────────────────────────────────────────────
@@ -186,9 +188,11 @@ def test_record_alpha_prediction_stamps_crypto_geometry_regime_horizon():
 def test_record_alpha_prediction_skips_non_ledger_domain():
     db = _FakeLedgerDb()
     lt = _make_trader(db)
-    # nhl is still dark (offseason); the domain gate drops it.
-    lt._record_alpha_prediction(_sig("KXNHLGAME-26JUN29-EDM", domain="nhl"))
-    assert db.rows == []  # nhl is not in _LEDGER_DOMAINS → no row
+    # equities is deliberately NOT in _LEDGER_DOMAINS — it measures via the separate
+    # persist_equities_rank_ic_point / festina path, not the settlement-bus ledger. The
+    # domain gate drops it. (nhl WAS the example here until it fanned out 2026-07-01.)
+    lt._record_alpha_prediction(_sig("EQ-AAPL", domain="equities"))
+    assert db.rows == []  # equities is not in _LEDGER_DOMAINS → no row
 
 
 def test_record_alpha_prediction_records_economics_record_only():
