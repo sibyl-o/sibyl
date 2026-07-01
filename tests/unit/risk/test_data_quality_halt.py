@@ -195,11 +195,13 @@ def test_set_and_clear_halt_publish_audit_events(monkeypatch):
     import sibyl.learning.pg_event_bus as bus_mod
 
     monkeypatch.setattr(bus_mod, "get_pg_event_bus", lambda: _Bus())
-    assert H.set_halt("equities", reason="bad feed") is True  # newly halted → publishes
-    assert H.set_halt("equities", reason="bad feed") is False  # refresh → does NOT re-publish
+    assert H.set_halt("equities", reason="bad feed") is True  # transition → halt_started
+    # A refresh MUST also republish: it advances expires_at, and the promotion veto
+    # ORs the per-event spans to reconstruct a long halt's true active window.
+    assert H.set_halt("equities", reason="bad feed") is False  # refresh → halt_started again
     assert H.clear_halt("equities") is True  # publishes halt_cleared
     kinds = [p["event_type"] for p in published]
-    assert kinds == ["halt_started", "halt_cleared"]
+    assert kinds == ["halt_started", "halt_started", "halt_cleared"]
     assert published[0]["domain"] == "equities" and "expires_at" in published[0]["extra"]
 
 
@@ -214,3 +216,16 @@ def test_publish_failure_never_breaks_halt(monkeypatch):
     assert H.set_halt("crypto", reason="x") is True
     assert H.is_halted("crypto") is True
     assert H.clear_halt("crypto") is True
+
+
+def test_was_halted_during_detects_refreshed_long_halt():
+    """A long halt kept alive by refreshes publishes multiple halt_started events;
+    the reader ORs their spans, so a window on a LATER day is still caught even
+    though the FIRST event's single TTL span would not reach it (the false-negative
+    the promotion veto must not have)."""
+    start, end = _dt("2026-06-12T00:00:00"), _dt("2026-06-12T12:00:00")
+    rows = [
+        _halt_row("2026-06-10T00:00:00", "2026-06-10T06:00:00"),  # day-1: stale 6h span, no overlap
+        _halt_row("2026-06-12T02:00:00", "2026-06-12T08:00:00"),  # a refresh that DOES overlap
+    ]
+    assert H.was_halted_during(_FakeEventDb(rows), domain="equities", start=start, end=end) is True

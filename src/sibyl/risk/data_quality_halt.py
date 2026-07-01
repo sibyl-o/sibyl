@@ -85,20 +85,25 @@ def set_halt(
         logger.warning(
             "data_quality halt SET domain=%s env=%s reason=%s ttl_s=%s", domain, env, reason, ttl_s
         )
-        # Record the halt START in the queryable audit trail (sibyl_events) so the
-        # promotion gate can later refuse to confirm a challenger whose live-settled
-        # window overlapped a halt. Only on the transition into halted (not on every
-        # refresh) to keep the trail sparse. Best-effort — never block the halt.
-        _publish_halt_event(
-            domain,
-            env,
-            "halt_started",
-            {
-                "reason": reason,
-                "halted_at": payload["halted_at"],
-                "expires_at": payload["expires_at"],
-            },
-        )
+    # Record the halt in the queryable audit trail (sibyl_events) on EVERY set — the
+    # transition AND every refresh — so the promotion gate sees the halt's FULL active
+    # span. set_halt is designed to be re-called to keep a halt alive (each refresh
+    # advances halted_at/expires_at), so publishing only once would record a single
+    # stale TTL-length span; a challenger scored on a LATER day of a long, repeatedly
+    # refreshed halt would then overlap the real span but not the recorded one and
+    # slip the veto (worst exactly when the halt is longest). Each event carries its
+    # own [halted_at, expires_at]; ``was_halted_during`` ORs across them, so the union
+    # of the refresh intervals reconstructs the true span. Best-effort — never blocks.
+    _publish_halt_event(
+        domain,
+        env,
+        "halt_started",
+        {
+            "reason": reason,
+            "halted_at": payload["halted_at"],
+            "expires_at": payload["expires_at"],
+        },
+    )
     return not already
 
 
@@ -181,14 +186,27 @@ def active_halts() -> list[dict]:
 # FORWARD-ONLY history: halts that toggled before this shipped are not visible.
 
 _DATA_QUALITY_CHANNEL = "data_quality"
+# Query-scan floor for was_halted_during: a halt whose active span reaches into the
+# eval window must have STARTED within this far before it. Sized WELL above any
+# real halt duration (DEFAULT_TTL_S = 6h; there is no caller passing a multi-day
+# ttl_s) so the bound is a performance guard, never a source of missed halts. If a
+# genuinely long custom TTL is ever introduced, widen this rather than let it clip.
+_HALT_LOOKBACK = timedelta(days=7)
 
 
 def _publish_halt_event(domain: str, env: str, event_type: str, extra: dict[str, Any]) -> None:
     """Best-effort publish of a halt toggle to ``sibyl_events``.
 
     Lazy-imports the PG event bus so this module stays importable (and the
-    file-based halt keeps working) without a database. Any failure is swallowed —
-    the audit trail is a side-channel; it must never block or fail the halt itself.
+    file-based halt keeps working) without a database. The failure is swallowed —
+    the audit trail is a side-channel; it must never block or fail the halt itself
+    — but logged at WARNING, not debug: the routine "PG is down" case does NOT reach
+    here (``_persist_event`` returns None + logs its own warning), so anything that
+    lands in this except is genuinely unexpected (a signature/import bug), and a
+    SYSTEMATIC failure here silently makes the promotion veto inert (no halt_started
+    rows ever land ⇒ was_halted_during always False). This fires per set_halt (incl.
+    refreshes), so a persistent bug logs at the halt's refresh cadence — an
+    acceptable, self-limiting signal that the taint trail is broken.
     """
     try:
         from sibyl.learning.pg_event_bus import get_pg_event_bus
@@ -199,7 +217,11 @@ def _publish_halt_event(domain: str, env: str, event_type: str, extra: dict[str,
                 domain=domain, env=env, event_type=event_type, extra=extra
             )
     except Exception:  # noqa: BLE001 — never let the audit side-channel break a halt
-        logger.debug("data_quality_halt: audit publish failed (non-fatal)", exc_info=True)
+        logger.warning(
+            "data_quality_halt: audit publish failed (non-fatal, but the promotion "
+            "halt-taint veto depends on this trail)",
+            exc_info=True,
+        )
 
 
 def _to_utc(value: Any) -> datetime | None:
@@ -242,10 +264,15 @@ def was_halted_during(
     — an empty trail returns False (no evidence of a halt), matching ``is_halted``'s
     fail-OPEN stance. Any query error also returns False (fail-open); the caller
     treats "no known halt" as "window is trustworthy".
+
+    Best-effort by construction: during a persistent PG outage the halt trail is not
+    written (``_persist_event`` degrades silently) AND this read fail-opens — so the
+    taint veto is quietly disabled until PG recovers. That double-fail-open is the
+    deliberate "never wedge the promotion loop on infra" tradeoff, not a bug.
     """
     if start is None or end is None or db is None:
         return False
-    lo = start - timedelta(days=1)  # a halt can't still be active >1d before the window (TTL << 1d)
+    lo = start - _HALT_LOOKBACK  # scan floor >> any real halt duration (see _HALT_LOOKBACK)
     try:
         rows = db.fetch_all_dicts(
             "SELECT payload, created_at FROM sibyl_events "
@@ -258,10 +285,17 @@ def was_halted_during(
         return False
     for r in rows or []:
         payload = r.get("payload") or {}
-        if isinstance(payload, str):
+        if isinstance(payload, str):  # defensive: JSONB normally arrives as a dict
             try:
                 payload = json.loads(payload)
             except (ValueError, TypeError):
+                # A real halt row we can't parse would be silently treated as
+                # non-overlapping (a missed veto) — surface it rather than hide it.
+                logger.warning(
+                    "was_halted_during: unparseable halt_started payload (treating as "
+                    "no-overlap); domain=%s",
+                    domain,
+                )
                 payload = {}
         if _halt_started_overlaps(payload, r.get("created_at"), start, end):
             return True
