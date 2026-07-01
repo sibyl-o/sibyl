@@ -83,6 +83,16 @@ class FakeDb:
             return
         raise AssertionError(f"unexpected execute query: {query}")
 
+    @staticmethod
+    def _row_open_for(q: str, row: dict[str, Any]) -> bool:
+        """Mirror the ledger's open_clause: an open row always matches; a row the
+        forecast sweep settled (settle_reason='forecast') matches ONLY when the query
+        carries the upgrade variant (non-forecast settles upgrade, forecast never
+        overwrites — the panel's cross-book-race landmine, re-key 2026-07-01)."""
+        if row.get("settled_at") is None:
+            return True
+        return "OR settle_reason = 'forecast'" in q and row.get("settle_reason") == "forecast"
+
     def execute_returning(
         self, query: str, params: tuple[Any, ...] | None = None
     ) -> tuple[Any, ...] | None:
@@ -97,7 +107,7 @@ class FakeDb:
             if "WHERE prediction_id=%s" in q:
                 pid = params[_n]
                 row = self.rows.get(pid)
-                if row is not None and row.get("settled_at") is None:
+                if row is not None and self._row_open_for(q, row):
                     row.update(settle)
                     return (pid,)
                 return None
@@ -105,7 +115,7 @@ class FakeDb:
                 model_id, model_version, contract_id, predicted_at = params[_n : _n + 4]
                 for row in self.rows.values():
                     if (
-                        row.get("settled_at") is None
+                        self._row_open_for(q, row)
                         and row["model_id"] == model_id
                         and row["model_version"] == model_version
                         and row["contract_id"] == contract_id
@@ -773,6 +783,99 @@ def test_open_forecast_contracts_fail_soft_on_no_db():
 
     led = AlphaEventLedger(db=None)
     assert led.open_forecast_contracts("weather_v2", 1, "weather") == []
+
+
+def test_open_forecast_rows_for_domain_dedups_per_identity():
+    # The ledger-driven sweep source (panel-approved re-key, 2026-07-01): ALL models'
+    # open rows for a domain, ONE per (contract, model, version) — earliest
+    # predicted_at wins — and the SQL itself excludes empty identity (unattributable
+    # measurement noise) and bounds a backlog spike (LIMIT).
+    from datetime import UTC, datetime
+
+    from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+    t_early = datetime(2026, 6, 29, 10, 0, tzinfo=UTC)
+    t_late = datetime(2026, 6, 29, 10, 5, tzinfo=UTC)
+
+    def _row(cid, model, version, pid, t):
+        return {
+            "contract_id": cid,
+            "prediction_id": pid,
+            "model_id": model,
+            "model_version": version,
+            "regime_id": "1",
+            "predicted_at": t,
+            "predicted_prob": 0.5,
+        }
+
+    class _DB:
+        def fetch_all_dicts(self, query, params=None):
+            assert "WHERE domain = %s" in query
+            assert "settled_at IS NULL" in query
+            assert "model_id <> ''" in query and "model_version IS NOT NULL" in query
+            assert "ORDER BY predicted_at ASC" in query and "LIMIT %s" in query
+            assert params == ("weather", 500)
+            return [
+                # same (contract, model, version) twice → earliest wins
+                _row("KXHIGHDEN-26JUN30-T89", "weather_v2", 2, "p_early", t_early),
+                _row("KXHIGHDEN-26JUN30-T89", "weather_v2", 2, "p_late", t_late),
+                # same contract, DIFFERENT model → its own entry (cohort identity)
+                _row("KXHIGHDEN-26JUN30-T89", "weather_v3_challenger", 3, "p_ch", t_early),
+            ]
+
+    rows = AlphaEventLedger(db=_DB()).open_forecast_rows_for_domain("weather")
+    by_key = {(r["model_id"], r["model_version"]): r for r in rows}
+    assert len(rows) == 2  # collapsed per (contract, model, version)
+    assert by_key[("weather_v2", 2)]["prediction_id"] == "p_early"  # earliest wins
+    assert by_key[("weather_v3_challenger", 3)]["prediction_id"] == "p_ch"
+
+
+def test_open_forecast_rows_for_domain_fail_soft_on_no_db():
+    from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+    led = AlphaEventLedger(db=None)
+    assert led.open_forecast_rows_for_domain("weather") == []
+
+
+def test_position_settle_upgrades_forecast_settled_row():
+    # Panel landmine (re-key review, 2026-07-01): the domain-scoped forecast sweep can
+    # settle a contract another book holds as a POSITION (observe-only: pnl=0,
+    # settle_reason='forecast') before that book's position settle lands. The position
+    # settle must UPGRADE the row with real executed PnL — never be blocked by
+    # first-writer-wins — while forecast-flavored events never overwrite anything.
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _make_signal(metadata={})
+    mint_signal_provenance(sig, model_id="nfl_v3", model_version=3)
+    ledger.record_prediction(sig)
+    pid = sig.metadata["prediction_id"]
+
+    def _event(pnl, hour):
+        return SettlementEvent(
+            contract_id=sig.contract_id,
+            predicted_prob=0.62,
+            outcome=True,
+            realized_pnl_cents=pnl,
+            side=Side.YES,
+            domain="nfl",
+            settled_at=datetime(2026, 6, 30, hour, 0, tzinfo=UTC),
+            prediction_id=pid,
+        )
+
+    # 1) The forecast sweep settles first (observe-only).
+    assert ledger.mark_settled(_event(0, 18), settle_reason="forecast") is True
+    assert db.rows[pid]["settle_reason"] == "forecast"
+    assert db.rows[pid]["realized_pnl_cents"] == 0
+
+    # 2) The position settle UPGRADES the forecast-settled row with real PnL.
+    assert ledger.mark_settled(_event(4400, 19), settle_reason="expiry") is True
+    assert db.rows[pid]["settle_reason"] == "expiry"
+    assert db.rows[pid]["realized_pnl_cents"] == 4400
+
+    # 3) A later forecast-flavored event never re-touches the settled row.
+    assert ledger.mark_settled(_event(0, 20), settle_reason="forecast") is False
+    assert db.rows[pid]["settle_reason"] == "expiry"
+    assert db.rows[pid]["realized_pnl_cents"] == 4400
 
 
 def test_mark_settled_forecasts_settles_all_open_rows_for_contract():
