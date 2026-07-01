@@ -109,10 +109,15 @@ class TestBuildConfig:
 
 class TestTrainWrapper:
     def test_builds_config_and_runs_trainer(self, tmp_path):
+        from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
+
+        # E1: additions must be REAL catalog columns (extractor names), not fictions.
+        real_additions = list(EquitiesFeatureExtractor().feature_names())[:2]
         parent = _parent_12(tmp_path)
         spec = MagicMock()
         spec.name = "hyp-1-new-factor"
-        spec.feature_additions = ["new_a", "new_b"]
+        spec.feature_additions = real_additions
+        spec.formula_features = []
         fake_trainer = MagicMock()
         fake_trainer.train.return_value = {"rank_ic": 0.14}
         with patch(
@@ -134,5 +139,22 @@ class TestTrainWrapper:
         parent = _parent_12(tmp_path)
         spec = MagicMock()
         spec.feature_additions = []
+        spec.formula_features = []
         with pytest.raises(ValueError, match="only for challengers with feature_additions"):
             train_challenger_model(spec=spec, parent_model_dir=parent, output_dir=tmp_path / "out")
+
+    def test_rejects_non_computable_addition_before_training(self, tmp_path):
+        """E1: a fiction addition is rejected pre-train (the trainer is NEVER reached),
+        so a bogus feature can't burn a ~10-min train and score as a degenerate clone."""
+        parent = _parent_12(tmp_path)
+        spec = MagicMock()
+        spec.name = "hyp-bogus"
+        spec.feature_additions = ["totally_made_up_feature_xyz"]
+        spec.formula_features = []
+        with (
+            patch("sibyl.domains.equities.trainer.EquitiesModelTrainer") as TrainerCls,
+            pytest.raises(ValueError, match="non-computable feature_additions"),
+        ):
+            train_challenger_model(spec=spec, parent_model_dir=parent, output_dir=tmp_path / "out")
+        TrainerCls.assert_not_called()  # failed BEFORE any training
+        assert not (tmp_path / "out" / "feature_allowlist.txt").exists()  # no artifacts written
