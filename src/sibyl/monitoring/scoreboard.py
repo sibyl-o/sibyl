@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections import OrderedDict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -1188,6 +1189,221 @@ def persist_equities_rank_ic_point(
             )
         ),
     )
+
+
+# ── Strategy-PnL series (futures/commodity PSR + options expectancy, ADR-015/021) ──
+
+# metric_kind values a strategy row may carry. 'psr' = Probabilistic Sharpe over a
+# daily-return series (futures/commodity TSMOM sleeves); 'expectancy' = per-trade
+# realized expectancy for event-driven option strategies (CSP — daily Sharpe LIES on
+# lumpy negative-skew premium P&L, see execution/csp_executor/expectancy.py);
+# 'cvar_reduction' = a hedger's tail-risk reduction vs its analytical baseline
+# (score_round_for_hedger). Disjoint by construction from the forecast kinds
+# (brier/rps/crps/composite_rank_ic) — CROSS-FAMILY METRIC ARITHMETIC IS FORBIDDEN.
+STRATEGY_METRIC_KINDS = ("psr", "expectancy", "cvar_reduction")
+STRATEGY_DOMAINS = ("futures", "commodity", "options")
+
+# The row shape has no execution-provenance column, so a simulated stream (paper
+# futures fills; the CSP NoopBroker sim) is discriminated IN the model_id itself:
+# ``persist_strategy_series_point(sim=True)`` suffixes ':sim'. The measurement is an
+# honest measurement OF A SIM — marked, never hidden, and never joinable with a live
+# stream of the same strategy name (different model_id ⇒ different series).
+STRATEGY_SIM_SUFFIX = ":sim"
+
+# Strategy series row (migration-048 columns). Same idempotent-on-the-window-anchor
+# longitudinal contract as ``_SERIES_INSERT`` (migration 041): ``window_anchor`` =
+# the LAST return/settle date the point reflects, so a genuinely-new
+# return/settlement advances it (a new point) while a replay/re-run over the same
+# series reproduces it (an in-place upsert). ``metric`` (migration 046) carries the
+# metric_kind so two strategy metric families for the same (model, window, anchor)
+# never collide in the natural key. Forecast columns (rank_ic/brier/…) stay NULL —
+# a PSR is not an IC and must never be read as one.
+_STRATEGY_SERIES_INSERT = (
+    "INSERT INTO model_performance_series ("
+    "model_id, model_version, domain, horizon_bucket, window_days, regime_id, metric, "
+    "n_observations, metric_kind, psr, psr_ci_low, psr_ci_high, dsr, "
+    "expectancy_cents, profit_factor, cvar5_cents, cvar_reduction, "
+    "low_sample, window_anchor, computed_at"
+    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+    "ON CONFLICT ON CONSTRAINT model_performance_series_natural_key DO UPDATE SET "
+    "n_observations = EXCLUDED.n_observations, "
+    "psr = EXCLUDED.psr, "
+    "psr_ci_low = EXCLUDED.psr_ci_low, "
+    "psr_ci_high = EXCLUDED.psr_ci_high, "
+    "dsr = EXCLUDED.dsr, "
+    "expectancy_cents = EXCLUDED.expectancy_cents, "
+    "profit_factor = EXCLUDED.profit_factor, "
+    "cvar5_cents = EXCLUDED.cvar5_cents, "
+    "cvar_reduction = EXCLUDED.cvar_reduction, "
+    "low_sample = EXCLUDED.low_sample, "
+    "computed_at = EXCLUDED.computed_at"
+)
+
+# The headline column each strategy metric_kind must supply — a point whose own
+# headline is NULL is a fake-zero series point and is refused (ADR-021).
+_STRATEGY_HEADLINE_FIELD = {
+    "psr": "psr",
+    "expectancy": "expectancy_cents",
+    "cvar_reduction": "cvar_reduction",
+}
+
+
+def persist_strategy_series_point(
+    db: _DbLike,
+    *,
+    model_id: str,
+    model_version: int,
+    domain: str,
+    metric_kind: str,
+    n_observations: int,
+    min_observations: int,
+    window_anchor: datetime,
+    window_days: int,
+    sim: bool,
+    psr: float | None = None,
+    psr_ci_low: float | None = None,
+    psr_ci_high: float | None = None,
+    dsr: float | None = None,
+    expectancy_cents: float | None = None,
+    profit_factor: float | None = None,
+    cvar5_cents: float | None = None,
+    cvar_reduction: float | None = None,
+    low_sample: bool = False,
+    horizon_bucket: str = "all",
+    computed_at: datetime | None = None,
+    data_root: Path | None = None,
+) -> dict[str, Any] | None:
+    """Write ONE per-(strategy, params_version) quality point (migration 048).
+
+    The strategy-flywheel complement of :func:`persist_equities_rank_ic_point`:
+    ``model_id`` = the strategy/config name (``config_id`` for a CSP config),
+    ``model_version`` = the integer params_version. ``window_anchor`` MUST be the
+    LAST return/settle date the point reflects (NOT the compute wall-clock) so a
+    re-run over the same series upserts in place while genuine new data advances
+    the longitudinal series.
+
+    HONESTY GATES (ADR-021 — fail closed, return None + DEBUG log; a refused
+    point is a MISSING point, never a fabricated one):
+
+    * empty series (``n_observations <= 0``) — nothing was measured;
+    * ``n_observations < min_observations`` — below the caller's canonical floor
+      (reuse the ``futures_psr_passes`` / ``MIN_TRADES_FOR_FITNESS`` thresholds,
+      do not invent new ones);
+    * the metric_kind's own headline value is None — a NULL-headline row is a
+      fake-zero series point.
+
+    ``sim=True`` suffixes ``model_id`` with :data:`STRATEGY_SIM_SUFFIX` (the row
+    shape has no provenance column — the identity IS the discriminator). When
+    ``data_root`` is given, the headline is also mirrored to
+    ``data/<domain>/rolling_ic.jsonl`` in the scalar-sidecar shape (``rank_ic``
+    explicitly None — a PSR/expectancy is NOT an IC; the metric travels under its
+    own key). Returns the sidecar-shaped record on success.
+    """
+    if metric_kind not in STRATEGY_METRIC_KINDS:
+        raise ValueError(f"metric_kind {metric_kind!r} not in {STRATEGY_METRIC_KINDS}")
+    if domain not in STRATEGY_DOMAINS:
+        raise ValueError(f"domain {domain!r} not in {STRATEGY_DOMAINS}")
+    if n_observations <= 0:
+        logger.debug(
+            "persist_strategy_series_point: empty series for %s v%s (%s/%s) — refused",
+            model_id,
+            model_version,
+            domain,
+            metric_kind,
+        )
+        return None
+    if n_observations < min_observations:
+        logger.debug(
+            "persist_strategy_series_point: n=%d < floor %d for %s v%s (%s/%s) — refused",
+            n_observations,
+            min_observations,
+            model_id,
+            model_version,
+            domain,
+            metric_kind,
+        )
+        return None
+    values = {
+        "psr": psr,
+        "psr_ci_low": psr_ci_low,
+        "psr_ci_high": psr_ci_high,
+        "dsr": dsr,
+        "expectancy_cents": expectancy_cents,
+        "profit_factor": profit_factor,
+        "cvar5_cents": cvar5_cents,
+        "cvar_reduction": cvar_reduction,
+    }
+    headline = _STRATEGY_HEADLINE_FIELD[metric_kind]
+    if values[headline] is None:
+        logger.debug(
+            "persist_strategy_series_point: %s is None for %s v%s (%s/%s) — refused",
+            headline,
+            model_id,
+            model_version,
+            domain,
+            metric_kind,
+        )
+        return None
+
+    if sim and not model_id.endswith(STRATEGY_SIM_SUFFIX):
+        model_id = model_id + STRATEGY_SIM_SUFFIX
+    computed_at = computed_at or datetime.now(UTC)
+    db.execute(
+        _STRATEGY_SERIES_INSERT,
+        tuple(
+            _py(v)
+            for v in (
+                model_id,
+                model_version,
+                domain,
+                horizon_bucket,
+                window_days,
+                None,  # regime_id — aggregate across regimes (per-regime: future)
+                metric_kind,  # metric natural-key discriminator (migration 046)
+                n_observations,
+                metric_kind,
+                values["psr"],
+                values["psr_ci_low"],
+                values["psr_ci_high"],
+                values["dsr"],
+                values["expectancy_cents"],
+                values["profit_factor"],
+                values["cvar5_cents"],
+                values["cvar_reduction"],
+                low_sample,
+                window_anchor,
+                computed_at,
+            )
+        ),
+    )
+
+    record: dict[str, Any] = {
+        "computed_at": computed_at.isoformat(),
+        "metric_kind": metric_kind,
+        # The metric under its OWN name; rank_ic explicitly None (never mislabel a
+        # PSR/expectancy as an IC — the scalar-RPS sidecar precedent).
+        "rank_ic": None,
+        headline: _py(values[headline]),
+        "n_observations": n_observations,
+        "low_sample": low_sample,
+        "sim": sim,
+        "model_id": model_id,
+        "model_version": model_version,
+    }
+    for k, v in values.items():
+        if v is not None and k != headline:
+            fv = _py(v)
+            # An infinite profit_factor (no losing trades yet) is kept in the PG row
+            # but dropped from the JSONL mirror — 'Infinity' is not strict JSON.
+            if isinstance(fv, float) and not math.isfinite(fv):
+                continue
+            record[k] = fv
+    if data_root is not None:
+        path = Path(data_root) / domain / "rolling_ic.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
+    return record
 
 
 class _BoundedSet:

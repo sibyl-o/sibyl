@@ -50,6 +50,11 @@ class CSPTrade:
     settled_at: str = ""
     iv_rank: float | None = None  # regime tag captured at open
     dte: int | None = None
+    # Config identity (forward-only — legacy ledger rows carry ""/1): which
+    # CSPParams config produced this trade, so expectancy is scorable per
+    # (config_id, params_version) rather than pooled across configs.
+    config_id: str = ""
+    params_version: int = 1
 
 
 def realize_csp_outcome(
@@ -118,6 +123,19 @@ def expectancy_report(trades: Sequence[CSPTrade]) -> ExpectancyReport:
         total_pnl_cents=total_pnl,
         return_on_premium=(total_pnl / total_premium) if total_premium > 0 else 0.0,
     )
+
+
+def group_by_config(
+    trades: Sequence[CSPTrade],
+) -> dict[tuple[str, int], list[CSPTrade]]:
+    """Group closed trades per (config_id, params_version) — the per-config
+    measurement key. Legacy (pre-stamping) trades group under ``("", 1)``; the
+    caller decides whether to score them (the series writer skips identity-less
+    groups, mirroring the scoreboard's skipped_no_identity convention)."""
+    groups: dict[tuple[str, int], list[CSPTrade]] = {}
+    for t in trades:
+        groups.setdefault((t.config_id, t.params_version), []).append(t)
+    return groups
 
 
 def regime_bucketed(

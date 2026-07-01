@@ -59,6 +59,10 @@ class OpenLot:
     opened_at: str = ""
     iv_rank: float | None = None
     dte: int | None = None
+    # Config identity from the csp_open row (""/1 for legacy unstamped rows) —
+    # threaded through settle_csp so the closed trade stays per-config groupable.
+    config_id: str = ""
+    params_version: int = 1
 
 
 def settle_csp(
@@ -90,6 +94,8 @@ def settle_csp(
         settled_at=settled_at,
         iv_rank=lot.iv_rank,
         dte=lot.dte,
+        config_id=lot.config_id,
+        params_version=lot.params_version,
     )
 
 

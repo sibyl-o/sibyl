@@ -82,6 +82,15 @@ async def run(*, dry_run: bool) -> int:
         settled = await executor.settle_expired()
         if settled:
             logger.info("csp-executor settled %d expired CSP(s)", len(settled))
+            # ADR-015/021: refresh the per-(config_id, params_version) expectancy
+            # series (+ data/options/rolling_ic.jsonl mirror). sim=True — the
+            # NoopBroker stream is an honest measurement OF A SIM, marked ':sim'.
+            # Fail-soft inside; a measurement failure never aborts the run.
+            from sibyl.execution.csp_executor.measurement import persist_csp_expectancy_points
+
+            points = persist_csp_expectancy_points(sim=True)
+            if points:
+                logger.info("csp-executor persisted %d expectancy series point(s)", len(points))
         res = await executor.run_once(dry_run=dry_run)
     except StaleConvictionError as exc:
         logger.error("stale conviction — aborting without selling: %s", exc)

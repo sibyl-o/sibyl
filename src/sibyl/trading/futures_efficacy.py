@@ -42,8 +42,9 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from sibyl.research.strategy_tournament import (
     _load_returns,
@@ -55,6 +56,16 @@ logger = logging.getLogger(__name__)
 DEFAULT_CHECKPOINT_PATH = "data/paper_futures_state.json"
 DEFAULT_RETURNS_PATH = "data/futures_returns.json"
 DEFAULT_LEDGER_PATH = "data/futures_daily_equity.jsonl"
+DEFAULT_PARQUET_DIR = "data/futures"
+
+# Mark-provenance labels on a daily-equity row. 'parquet_settle' = the paper
+# book could mark that day against a real adjusted settle (the continuous
+# parquet covered the date); 'frozen' = it could not (parquet missing / stale /
+# non-trading day) — the day's equity is a stale-mark artifact, not a real
+# observation, and MUST NOT become a 0.0 return (the ADR-021 fake-zero-vol
+# anti-pattern: flat fake points deflate measured vol and inflate the PSR).
+MARK_PARQUET_SETTLE = "parquet_settle"
+MARK_FROZEN = "frozen"
 
 
 def _parse_iso_date(ts: str) -> str:
@@ -67,19 +78,63 @@ def _parse_iso_date(ts: str) -> str:
     return datetime.fromisoformat(ts.replace("Z", "+00:00")).date().isoformat()
 
 
+def _latest_parquet_settle_date(parquet_dir: str | Path) -> str | None:
+    """MAX ``observation_date`` across ``<parquet_dir>/*_continuous.parquet``.
+
+    The freshest real settle the FuturesPriceFeed could have marked against.
+    Files are written ascending by ``build_futures_continuous_parquet``, but we
+    take the column max rather than trust ordering. Fail-soft: no dir / no
+    files / unreadable → None (provenance then resolves to 'frozen' — the same
+    fail-closed direction as the PSR gate).
+    """
+    latest: str | None = None
+    try:
+        pdir = Path(parquet_dir)
+        if not pdir.is_dir():
+            return None
+        import pandas as pd
+
+        for path in pdir.glob("*_continuous.parquet"):
+            try:
+                df = pd.read_parquet(path, columns=["observation_date"])
+            except Exception:  # noqa: BLE001 — one bad file must not blind the rest
+                logger.warning("could not read observation_date from %s", path, exc_info=True)
+                continue
+            if df.empty:
+                continue
+            d = str(df["observation_date"].max())[:10]
+            if latest is None or d > latest:
+                latest = d
+    except Exception:  # noqa: BLE001 — fail-soft, provenance degrades to 'frozen'
+        logger.warning("_latest_parquet_settle_date failed for %s", parquet_dir, exc_info=True)
+        return None
+    return latest
+
+
 def append_daily_equity(
     checkpoint_path: str = DEFAULT_CHECKPOINT_PATH,
     ledger_path: str = DEFAULT_LEDGER_PATH,
+    parquet_dir: str = DEFAULT_PARQUET_DIR,
 ) -> int:
     """Absorb the book's ``pnl_history`` into a durable daily-equity ledger.
 
     Reads the paper futures checkpoint's intraday ``pnl_history`` (one entry
     per poll cycle), resamples to DAILY = the LAST ``equity_cents`` per
     calendar date, and appends to ``ledger_path`` — a jsonl file with one
-    ``{"date": "YYYY-MM-DD", "equity_cents": N}`` row per day, kept sorted by
-    date ascending. Only dates NOT already in the ledger are appended (dedup by
-    date), so the ledger is the durable store: a book reset / contract-roll
-    wipes ``pnl_history`` but every previously-recorded date survives here.
+    ``{"date": "YYYY-MM-DD", "equity_cents": N, "mark_source": ...}`` row per
+    day, kept sorted by date ascending. Only dates NOT already in the ledger
+    are appended (dedup by date), so the ledger is the durable store: a book
+    reset / contract-roll wipes ``pnl_history`` but every previously-recorded
+    date survives here (existing rows are preserved verbatim, including their
+    original ``mark_source``; legacy rows without one stay without one).
+
+    Mark provenance: each NEW row is stamped ``mark_source='parquet_settle'``
+    when the continuous-settle parquet covers the row's date (the paper book
+    could mark against a real settle) or ``'frozen'`` when it does not (parquet
+    missing/stale — the 50¢-seed/frozen-book failure mode — or a non-trading
+    day). Best-effort at absorb time: a day absorbed long after the fact is
+    compared against the CURRENT parquet, which may have healed since — the
+    targeted failure (parquet missing NOW freezing today's marks) is caught.
 
     Fail-soft: a missing checkpoint, an unreadable/unparseable file, or any IO
     error returns 0 and never raises — a ledger-update failure must not break
@@ -112,8 +167,9 @@ def append_daily_equity(
         if not daily:
             return 0
 
-        # Read the existing ledger; dedup by date.
-        existing: dict[str, int] = {}
+        # Read the existing ledger; dedup by date. Whole rows are kept so a
+        # rewrite never strips an existing row's mark_source.
+        existing: dict[str, dict] = {}
         ledger = Path(ledger_path)
         if ledger.exists():
             for line in ledger.read_text().splitlines():
@@ -125,7 +181,7 @@ def append_daily_equity(
                     d = row.get("date")
                     e = row.get("equity_cents")
                     if d is not None and e is not None:
-                        existing[str(d)] = int(e)
+                        existing[str(d)] = {**row, "date": str(d), "equity_cents": int(e)}
                 except (ValueError, TypeError):
                     continue
 
@@ -133,12 +189,21 @@ def append_daily_equity(
         if not new_dates:
             return 0
 
+        # Provenance for the NEW rows: a date the parquet doesn't (yet) cover
+        # could only have been marked at a stale/frozen price.
+        latest_settle = _latest_parquet_settle_date(parquet_dir)
+        for d in new_dates:
+            source = (
+                MARK_PARQUET_SETTLE
+                if latest_settle is not None and d <= latest_settle
+                else MARK_FROZEN
+            )
+            existing[d] = {"date": d, "equity_cents": daily[d], "mark_source": source}
+
         # Merge + rewrite sorted by date ascending (the file is small, and a
         # full rewrite keeps it canonically sorted regardless of input order).
-        for d in new_dates:
-            existing[d] = daily[d]
         ledger.parent.mkdir(parents=True, exist_ok=True)
-        lines = [json.dumps({"date": d, "equity_cents": existing[d]}) for d in sorted(existing)]
+        lines = [json.dumps(existing[d]) for d in sorted(existing)]
         ledger.write_text("\n".join(lines) + "\n")
         return len(new_dates)
     except Exception:  # noqa: BLE001 — fail-soft, never break the allocation run
@@ -155,6 +220,7 @@ def write_futures_returns(
     checkpoint_path: str = DEFAULT_CHECKPOINT_PATH,
     out_path: str = DEFAULT_RETURNS_PATH,
     ledger_path: str = DEFAULT_LEDGER_PATH,
+    parquet_dir: str = DEFAULT_PARQUET_DIR,
 ) -> int:
     """Derive + persist the paper futures book's daily fractional returns.
 
@@ -168,21 +234,32 @@ def write_futures_returns(
        written as a json array of floats to ``out_path``, the path the
        ``FuturesTournament`` PSR scorer and :func:`futures_psr_passes` read.
 
-    Fail-soft: a missing checkpoint, an unreadable ledger, or <2 ledger points
-    writes ``[]`` and returns 0. Never raises — a returns-derivation failure
-    must not break the allocation run; the downstream gate then fails closed on
-    the empty file.
+    Frozen-mark days are DROPPED, not zeroed (ADR-021): a day whose equity is a
+    stale-mark artifact (``mark_source='frozen'``) carries no information — the
+    old behavior emitted it as a flat 0.0 return, deflating measured vol and
+    inflating the PSR the efficacy gate reads. The frozen day is excluded from
+    the equity series entirely, so its neighbors form ONE multi-day return
+    (honest: a return over a longer holding period) and a frozen day yields NO
+    return point. Legacy rows without a ``mark_source`` are kept — unknown
+    provenance is not evidence of a frozen mark, and dropping the accumulated
+    soak retroactively would clamp futures for a plumbing reason.
+
+    Fail-soft: a missing checkpoint, an unreadable ledger, or <2 usable ledger
+    points writes ``[]`` and returns 0. Never raises — a returns-derivation
+    failure must not break the allocation run; the downstream gate then fails
+    closed on the empty file.
 
     Returns:
         Number of daily returns written.
     """
     # Step 1: fold the latest book history into the durable ledger.
-    append_daily_equity(checkpoint_path, ledger_path)
+    append_daily_equity(checkpoint_path, ledger_path, parquet_dir)
 
     # Step 2: derive returns from the durable ledger.
     returns: list[float] = []
     try:
         equities: list[int] = []
+        n_frozen = 0
         ledger = Path(ledger_path)
         if ledger.exists():
             rows = []
@@ -192,12 +269,22 @@ def write_futures_returns(
                     continue
                 try:
                     row = json.loads(line)
-                    if row.get("date") is not None and row.get("equity_cents") is not None:
-                        rows.append((str(row["date"]), int(row["equity_cents"])))
+                    if row.get("date") is None or row.get("equity_cents") is None:
+                        continue
+                    if row.get("mark_source") == MARK_FROZEN:
+                        n_frozen += 1  # stale-mark artifact — no return point
+                        continue
+                    rows.append((str(row["date"]), int(row["equity_cents"])))
                 except (ValueError, TypeError):
                     continue
             rows.sort(key=lambda r: r[0])
             equities = [e for _, e in rows]
+        if n_frozen:
+            logger.info(
+                "write_futures_returns: %d frozen-mark day(s) dropped from %s",
+                n_frozen,
+                ledger_path,
+            )
 
         for i in range(1, len(equities)):
             prev = equities[i - 1]
@@ -274,3 +361,86 @@ def futures_psr_passes(
             exc_info=True,
         )
         return (False, None, 0)
+
+
+def latest_equity_date(ledger_path: str = DEFAULT_LEDGER_PATH) -> str | None:
+    """MAX ``date`` in the daily-equity ledger — the last day the return series
+    reflects, i.e. the ``window_anchor`` for the strategy series point. Fail-soft:
+    missing/unreadable ledger → None (the caller then skips persisting)."""
+    latest: str | None = None
+    try:
+        ledger = Path(ledger_path)
+        if not ledger.exists():
+            return None
+        for line in ledger.read_text().splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                d = json.loads(line).get("date")
+            except (ValueError, TypeError):
+                continue
+            if d is not None and (latest is None or str(d) > latest):
+                latest = str(d)
+    except Exception:  # noqa: BLE001 — fail-soft
+        logger.warning("latest_equity_date: could not read %s", ledger_path, exc_info=True)
+        return None
+    return latest
+
+
+def persist_futures_psr_point(
+    *,
+    min_returns: int,
+    returns_path: str = DEFAULT_RETURNS_PATH,
+    ledger_path: str = DEFAULT_LEDGER_PATH,
+    model_id: str = "futures_paper_book",
+    model_version: int = 1,
+    domain: str = "futures",
+    n_trials: int = 1,
+    db: Any = None,
+) -> dict | None:
+    """Persist ONE per-strategy PSR point to ``model_performance_series`` +
+    mirror the headline to ``data/futures/rolling_ic.jsonl`` (ADR-015/021).
+
+    Called from the allocate path right after :func:`write_futures_returns`, so
+    the point reflects exactly the series the efficacy gate reads. ``sim=True``
+    always — these are PAPER-book fills (real parquet marks, simulated
+    execution), so the series identity carries the ':sim' discriminator.
+    ``min_returns`` MUST be the same floor ``futures_psr_passes`` uses
+    (``OrchestratorConfig.futures_min_returns``) — the writer refuses below it.
+    ``window_anchor`` = the ledger's last equity date; a re-run over the same
+    series upserts in place. Fail-soft: any error → None + warning (observe-only,
+    never breaks the allocation run).
+    """
+    try:
+        from sibyl.monitoring.scoreboard import ScoreboardConfig, persist_strategy_series_point
+
+        rets = _load_returns(returns_path)
+        anchor_date = latest_equity_date(ledger_path)
+        if anchor_date is None:
+            logger.debug("persist_futures_psr_point: no equity dates — no anchor, no point")
+            return None
+        psr = probabilistic_sharpe_ratio(rets, n_trials=n_trials) if len(rets) >= 2 else None
+        if db is None:
+            from sibyl.db import get_db
+
+            db = get_db()
+        return persist_strategy_series_point(
+            db,
+            model_id=model_id,
+            model_version=model_version,
+            domain=domain,
+            metric_kind="psr",
+            n_observations=len(rets),
+            min_observations=min_returns,
+            window_anchor=datetime.fromisoformat(anchor_date).replace(tzinfo=UTC),
+            window_days=len(rets),  # one return per (non-frozen) day — the series span
+            sim=True,  # paper-book execution; marks are real, fills are simulated
+            psr=psr,
+            # n_trials=1 here ⇒ DSR ≡ PSR; a duplicated number is not a second metric.
+            dsr=None,
+            data_root=ScoreboardConfig().data_root,
+        )
+    except Exception:  # noqa: BLE001 — observe-only, never break the allocation run
+        logger.warning("persist_futures_psr_point: failed (non-fatal)", exc_info=True)
+        return None
