@@ -213,10 +213,13 @@ def test_unmaterializable_additions_fall_back_to_parent(tmp_path, monkeypatch):
         },
         as_of="2026-06-16",
     )
-    # slice-3 guard: scored the PARENT, not the parent-clone variant
-    assert seen["model_dir"].endswith("models/equities_v7")
-    # and the fallback is observable in the round, not just the logs
-    assert "materializable" in result.notes
+    # E2 clone-guard: an addition that doesn't materialize + no feature_subset is a
+    # byte-identical clone — KILLED (ic=None), NEVER scored as the parent baseline (the
+    # scorer is not reached, so `seen` stays empty).
+    assert result.ic is None
+    assert result.n_observations == 0
+    assert "non_distinct_clone" in result.notes
+    assert seen == {}
 
 
 def test_train_failure_is_failsoft(tmp_path, monkeypatch):
@@ -244,7 +247,8 @@ def test_train_failure_is_failsoft(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr(treg, "score_round_for_challenger", _fake_score, raising=True)
-    # must NOT raise; falls back to the parent baseline
+    # must NOT raise (fail-soft). E2: a train FAILURE yields no distinct variant, so
+    # with no feature_subset it is a clone → KILLED (ic=None), not the parent baseline.
     result = treg._equities_scorer(
         {
             "challenger_name": "add-cand",
@@ -253,8 +257,9 @@ def test_train_failure_is_failsoft(tmp_path, monkeypatch):
         },
         as_of="2026-06-16",
     )
-    assert seen["model_dir"].endswith("models/equities_v7")
-    assert "failed" in result.notes
+    assert result.ic is None  # killed, fail-soft (no raise)
+    assert "non_distinct_clone" in result.notes
+    assert seen == {}  # scorer never reached
 
 
 def test_crashed_training_does_not_poison_cache(tmp_path, monkeypatch):
@@ -348,3 +353,86 @@ def test_formula_features_train_and_score_variant(tmp_path, monkeypatch):
     assert trained_spec["formula_features"] == [formula]  # spec carried the formula to the trainer
     assert seen["model_dir"].endswith("models/fcand")  # scored the trained variant
     assert seen["formula_features"] == [formula]  # SAME formula computed at score (train==score)
+
+
+def test_nonmaterializable_addition_is_killed_not_scored_as_parent(tmp_path, monkeypatch):
+    """E2 clone-guard (flywheel closure): a challenger whose feature_additions DO NOT
+    materialize and which has NO feature_subset is byte-identical to the parent. It
+    must return ic=None (KILLED) — never the parent's IC — else the tournament cannot
+    tell it from the baseline (the degeneracy where every challenger scored -0.1369)."""
+    import sibyl.research.tournament_registry as treg
+
+    _write_features(tmp_path / "models" / "equities_v7", ["a", "b", "c"])
+    monkeypatch.chdir(tmp_path)
+
+    def _fake_train(*, spec, parent_model_dir, output_dir, **k):
+        # trainer could NOT compute the fictional addition → variant == parent features
+        _write_features(Path(output_dir), ["a", "b", "c"])
+        return {"rank_ic": 0.16}
+
+    monkeypatch.setattr(treg, "train_challenger_model", _fake_train, raising=True)
+
+    scored = {"called": False}
+
+    def _boom_score(**k):
+        scored["called"] = True
+        raise AssertionError("must NOT score the parent baseline as a challenger")
+
+    monkeypatch.setattr(treg, "score_round_for_challenger", _boom_score, raising=True)
+
+    res = treg._equities_scorer(
+        {
+            "challenger_name": "fiction-cand",
+            "parent_model_id": "equities_v7",
+            "feature_additions": ["earnings_drift_5d"],  # not in the extractor catalog
+            "horizon_days": 252,
+        },
+        as_of="2026-06-16",
+    )
+    assert res.ic is None  # KILLED, not the parent baseline
+    assert res.n_observations == 0
+    assert "non_distinct_clone" in res.notes
+    assert scored["called"] is False  # never reached the scorer
+
+
+def test_nonmaterializable_addition_with_subset_is_still_scored(tmp_path, monkeypatch):
+    """A challenger carrying a feature_subset IS a distinct (restricted) model even if
+    its additions don't materialize — the clone-guard must NOT kill it."""
+    import sibyl.research.tournament_registry as treg
+
+    _write_features(tmp_path / "models" / "equities_v7", ["a", "b", "c"])
+    monkeypatch.chdir(tmp_path)
+
+    def _fake_train(*, spec, parent_model_dir, output_dir, **k):
+        _write_features(Path(output_dir), ["a", "b", "c"])  # addition not materialized
+        return {"rank_ic": 0.1}
+
+    monkeypatch.setattr(treg, "train_challenger_model", _fake_train, raising=True)
+    seen: dict = {}
+
+    def _fake_score(**k):
+        seen.update(k)
+        from sibyl.research.tournament import RoundResult
+
+        return RoundResult(
+            challenger_name=k["challenger_name"],
+            round_at=k["as_of"],
+            ic=0.05,
+            n_observations=8,
+            n_tickers=8,
+        )
+
+    monkeypatch.setattr(treg, "score_round_for_challenger", _fake_score, raising=True)
+
+    res = treg._equities_scorer(
+        {
+            "challenger_name": "subset-cand",
+            "parent_model_id": "equities_v7",
+            "feature_additions": ["earnings_drift_5d"],
+            "feature_subset": ["a", "b"],
+            "horizon_days": 252,
+        },
+        as_of="2026-06-16",
+    )
+    assert res.ic == 0.05  # scored (distinct via subset), NOT killed
+    assert seen["feature_subset"] == ["a", "b"]

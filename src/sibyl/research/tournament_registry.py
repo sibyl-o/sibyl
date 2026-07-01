@@ -137,6 +137,7 @@ def _equities_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
     formula_names = [str(f["name"]) for f in formula_features]
     fallback_note = ""
     score_formulas: list[dict[str, str]] | None = None
+    scored_variant = False  # True once a DISTINCT trained variant is what we score
     if feature_additions or formula_features:
         import json
         import shutil
@@ -174,6 +175,7 @@ def _equities_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
             if materialized:
                 model_dir = str(variant_dir)  # score the trained variant
                 feature_subset = None
+                scored_variant = True  # a genuinely distinct model
                 # Compute the SAME formulas at score time (train==score invariant).
                 score_formulas = formula_features or None
             else:
@@ -192,6 +194,34 @@ def _equities_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
                 challenger_name,
                 exc_info=True,
             )
+    # E2 clone-guard (ADR-021 flywheel closure): a challenger that CLAIMED
+    # feature_additions/formulas but materialized NONE, and carries no feature_subset
+    # to distinguish it, is BYTE-IDENTICAL to the parent. Scoring it would attribute
+    # the PARENT's IC to a "challenger" that is not a distinct model — the exact
+    # degeneracy that made every equities challenger score the identical parent IC
+    # (ic=-0.1369) so the tournament could never pick a winner. REFUSE: return a
+    # KILLED round (ic=None, n_obs=0) so a clone never pollutes the leaderboard. A
+    # challenger with only a feature_subset (no additions) IS distinct and is scored.
+    claimed_features = bool(feature_additions or formula_features)
+    if claimed_features and not scored_variant and not feature_subset:
+        logger.warning(
+            "challenger %s: KILLED as NON-DISTINCT CLONE (%s) — refusing to score the "
+            "parent baseline as a challenger (E2 clone-guard)",
+            challenger_name,
+            fallback_note or "additions/formulas did not materialize",
+        )
+        return RoundResult(
+            challenger_name=challenger_name,
+            round_at=as_of,
+            ic=None,
+            n_observations=0,
+            n_tickers=0,
+            cohort_label=str(payload.get("cohort_label") or ""),
+            notes=(
+                "non_distinct_clone (E2 clone-guard): "
+                f"{fallback_note or 'additions/formulas did not materialize'}"
+            ),
+        )
     result = score_round_for_challenger(
         challenger_name=challenger_name,
         model_dir=model_dir,
