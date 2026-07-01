@@ -870,20 +870,30 @@ class Tournament:
         on fold-embargoed Δ-IC (``backtest_gate.py``)?
 
         The cheap ``is_auto_promotable`` point gate (stage 1) can pass a challenger
-        whose measured IC is a lucky single-fold reading. This runs the challenger
-        over overlapping embargoed folds and requires the Δ-IC-vs-incumbent lower
-        bound to clear the margin. Equities-only — the fold gate uses the equities
-        trainer/scorer, so other domains fail-OPEN here (they run their own gates).
-        Fail-CLOSED on any gate error (a gate that can't run must not wave a
-        challenger through).
+        whose measured metric is a lucky single-fold reading. This runs the challenger
+        over overlapping folds and requires the Δ-vs-incumbent lower bound to clear the
+        margin. Per-ontology dispatch — **equities** trains an E0-embargoed variant per
+        fold and scores rank-IC (``gate_eval``); **crypto** scores the pre-logged
+        validator_outcomes Brier-skill per model (``binary_gate``, leakage-safe by
+        construction). Every other domain fails-OPEN (no gate yet — they run their own).
+        Fail-CLOSED on any gate error (a gate that can't run must not wave a challenger
+        through). Both report types share ``.promote_to_shadow`` + ``.verdict.reason``.
         """
-        if self.domain != "equities":
-            return True, "backtest_gate:skipped_non_equities"
+        today = datetime.now(UTC).date().isoformat()
         try:
-            from sibyl.research.gate_eval import evaluate_challenger_gate
+            if self.domain == "equities":
+                from sibyl.research.gate_eval import evaluate_challenger_gate
 
-            gate_fn = _gate_fn or evaluate_challenger_gate
-            report = gate_fn(spec, as_of_end=datetime.now(UTC).date().isoformat())
+                gate_fn = _gate_fn or evaluate_challenger_gate
+                report = gate_fn(spec, as_of_end=today)
+            elif self.domain == "crypto":
+                from sibyl.research.binary_gate import evaluate_binary_challenger_gate
+
+                gate_fn = _gate_fn or evaluate_binary_challenger_gate
+                incumbent = spec.parent_model_id or "crypto_v16b"
+                report = gate_fn(spec.name, incumbent, as_of_end=today, domain="crypto")
+            else:
+                return True, "backtest_gate:skipped_ungated_domain"
         except Exception as exc:  # noqa: BLE001 — fail-closed: gate error ⇒ hold
             logger.warning("backtest gate errored for %s — holding: %s", spec.name, exc)
             return False, f"backtest_gate_error:{exc}"
@@ -908,6 +918,14 @@ class Tournament:
                     return True, "artifact_already_registered"
             except Exception:  # noqa: BLE001 — infra hiccup: let register/backstop handle
                 logger.debug("registry.get(%s) errored; attempting register", model_id)
+        # The full-data retrain path (_train_and_register_full_data) is equities-specific
+        # (it trains a LightGBM cross-sectional variant). A non-equities challenger
+        # (crypto/etc.) is a real LOGGED model that must ALREADY be registered — refuse to
+        # fabricate an equities artifact for it. Fail-CLOSED (never promotes unregistered).
+        if self.domain != "equities" and _register_fn is None:
+            return False, (
+                f"no_registered_artifact:{model_id} — non-equities needs prior registration"
+            )
         try:
             register_fn = _register_fn or _train_and_register_full_data
             register_fn(spec, model_id, registry)

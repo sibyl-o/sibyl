@@ -683,21 +683,57 @@ class TestBacktestEntryGate:
         assert "register_error" in decisions[0].reason
         registry.promote.assert_not_called()
 
-    def test_non_equities_domain_skips_backtest_gate(self, tmp_path):
-        """The fold gate is equities-specific; other domains fail-OPEN (they run
-        their own gates) so backtest_gate=True doesn't wedge them."""
+    def test_crypto_domain_uses_the_binary_gate(self, tmp_path):
+        """crypto is gated too (2026-07-01) — it runs the binary Δ-Brier-skill gate over
+        pre-logged validator_outcomes. An already-registered crypto challenger that clears
+        the gate promotes (no equities-style full-data retrain — it's a real logged model)."""
         from sibyl.research.tournament import ChallengerSpec, Tournament
 
         t = Tournament(domain="crypto", state_path=tmp_path / "c.json", baseline_ic=0.55)
         t.register_challenger(ChallengerSpec(name="cwin", parent_model_id="crypto_v16b"))
         registry = MagicMock()
-        registry.get.return_value = MagicMock(status="experimental")
-        gate_fn = MagicMock()  # must NOT be called for a non-equities domain
+        registry.get.return_value = MagicMock(status="experimental")  # already registered
+        gate_fn = MagicMock(return_value=_gate_report(passes=True))
 
         # IC must clear the crypto baseline (0.55 + 0.02) to reach the entry gate.
         decisions = t.auto_promote_eligible(
             [_entry(name="cwin", mean_ic=0.60)], registry, backtest_gate=True, _gate_fn=gate_fn
         )
 
+        gate_fn.assert_called_once()  # the binary gate IS run for crypto now
+        assert decisions[0].promoted is True
+
+    def test_crypto_unregistered_challenger_fails_closed_no_retrain(self, tmp_path):
+        """A crypto challenger with no registered artifact must NOT trigger the
+        equities full-data retrain — it fails-closed (crypto models are pre-logged)."""
+        from sibyl.research.tournament import ChallengerSpec, Tournament
+
+        t = Tournament(domain="crypto", state_path=tmp_path / "c.json", baseline_ic=0.55)
+        t.register_challenger(ChallengerSpec(name="cnew", parent_model_id="crypto_v16b"))
+        registry = MagicMock()
+        registry.get.return_value = None  # NOT registered
+        decisions = t.auto_promote_eligible(
+            [_entry(name="cnew", mean_ic=0.60)],
+            registry,
+            backtest_gate=True,
+            _gate_fn=MagicMock(return_value=_gate_report(passes=True)),
+        )
+        assert decisions[0].promoted is False
+        assert "non-equities needs prior registration" in decisions[0].reason
+        registry.promote.assert_not_called()
+
+    def test_ungated_domain_fails_open(self, tmp_path):
+        """A domain with no backtest gate (e.g. mlb) fails-OPEN — the gate skips and it
+        promotes on the cheap point metric (they have their own gating)."""
+        from sibyl.research.tournament import ChallengerSpec, Tournament
+
+        t = Tournament(domain="mlb", state_path=tmp_path / "m.json", baseline_ic=0.55)
+        t.register_challenger(ChallengerSpec(name="mwin", parent_model_id="mlb_v1"))
+        registry = MagicMock()
+        registry.get.return_value = MagicMock(status="experimental")
+        gate_fn = MagicMock()  # must NOT be called for an ungated domain
+        decisions = t.auto_promote_eligible(
+            [_entry(name="mwin", mean_ic=0.60)], registry, backtest_gate=True, _gate_fn=gate_fn
+        )
         gate_fn.assert_not_called()
         assert decisions[0].promoted is True
