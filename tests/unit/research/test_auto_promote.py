@@ -553,3 +553,151 @@ class TestTestModeTelemetrySuppression:
         assert decisions[0].promoted is True
         lessons.assert_called_once()
         actions.assert_called_once()
+
+
+# ── ADR-021 two-stage ENTRY gate (backtest confirm + T3 registration) ──
+
+
+def _gate_report(*, passes: bool, reason: str = "test-verdict"):
+    """A stand-in for gate_eval.ChallengerGateReport with just the fields the
+    promotion path reads (`.promote_to_shadow`, `.verdict.reason`)."""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        promote_to_shadow=passes,
+        verdict=SimpleNamespace(reason=reason),
+    )
+
+
+class TestBacktestEntryGate:
+    """`backtest_gate=True` inserts the fold-embargoed Δ-IC confirmation (stage 2)
+    + T3 full-data registration between the cheap point gate and registry.promote.
+    Default (`backtest_gate=False`) must preserve today's behaviour exactly."""
+
+    def _register(self, tournament, name):
+        from sibyl.research.tournament import ChallengerSpec
+
+        tournament.register_challenger(ChallengerSpec(name=name, parent_model_id="equities_v7"))
+
+    def test_default_off_never_calls_gate_or_register(self, tournament):
+        """Opt-in: with backtest_gate unset, the heavy seams are NEVER touched —
+        every legacy caller keeps today's behaviour."""
+        self._register(tournament, "leg")
+        registry = MagicMock()
+        gate_fn = MagicMock()
+        register_fn = MagicMock()
+
+        tournament.auto_promote_eligible(
+            [_entry(name="leg")], registry, _gate_fn=gate_fn, _register_fn=register_fn
+        )
+
+        gate_fn.assert_not_called()
+        register_fn.assert_not_called()
+
+    def test_gate_confirms_and_artifact_registered_promotes(self, tournament):
+        self._register(tournament, "winner")
+        registry = MagicMock()
+        registry.get.return_value = MagicMock(status="experimental")  # already registered
+        gate_fn = MagicMock(return_value=_gate_report(passes=True))
+
+        decisions = tournament.auto_promote_eligible(
+            [_entry(name="winner")], registry, backtest_gate=True, _gate_fn=gate_fn
+        )
+
+        assert decisions[0].promoted is True
+        gate_fn.assert_called_once()
+        registry.promote.assert_called_once_with("winner", to_status="shadow_production")
+
+    def test_gate_holds_a_non_generalizing_winner(self, tournament):
+        """Passes the cheap IC gate but the Δ-IC lower bound doesn't clear margin —
+        held, not promoted."""
+        self._register(tournament, "lucky")
+        registry = MagicMock()
+        registry.get.return_value = MagicMock(status="experimental")
+        gate_fn = MagicMock(return_value=_gate_report(passes=False, reason="hold: ci_low 0.001"))
+
+        decisions = tournament.auto_promote_eligible(
+            [_entry(name="lucky")], registry, backtest_gate=True, _gate_fn=gate_fn
+        )
+
+        assert decisions[0].promoted is False
+        assert "backtest_gate_hold" in decisions[0].reason
+        registry.promote.assert_not_called()
+
+    def test_gate_error_fails_closed(self, tournament):
+        self._register(tournament, "boom")
+        registry = MagicMock()
+        registry.get.return_value = MagicMock(status="experimental")
+        gate_fn = MagicMock(side_effect=RuntimeError("fold train exploded"))
+
+        decisions = tournament.auto_promote_eligible(
+            [_entry(name="boom")], registry, backtest_gate=True, _gate_fn=gate_fn
+        )
+
+        assert decisions[0].promoted is False
+        assert "backtest_gate_error" in decisions[0].reason
+        registry.promote.assert_not_called()
+
+    def test_unregistered_winner_triggers_full_data_registration(self, tournament):
+        """T3: a gate-confirmed winner with NO registered artifact gets one — the
+        register seam is called and, once it registers, promotion proceeds (instead
+        of the legacy no_registered_artifact HARD FAIL)."""
+        self._register(tournament, "fresh")
+        registry = MagicMock()
+        registry.get.return_value = None  # no artifact yet
+
+        def _register_fn(spec_obj, model_id, reg):
+            # a real registry.register makes get() non-None — mirror that
+            reg.get.return_value = MagicMock(status="experimental")
+
+        register_fn = MagicMock(side_effect=_register_fn)
+
+        decisions = tournament.auto_promote_eligible(
+            [_entry(name="fresh")],
+            registry,
+            backtest_gate=True,
+            _gate_fn=MagicMock(return_value=_gate_report(passes=True)),
+            _register_fn=register_fn,
+        )
+
+        register_fn.assert_called_once()
+        assert register_fn.call_args.args[1] == "fresh"  # model_id = challenger name
+        assert decisions[0].promoted is True
+        registry.promote.assert_called_once_with("fresh", to_status="shadow_production")
+
+    def test_registration_failure_fails_closed(self, tournament):
+        self._register(tournament, "regfail")
+        registry = MagicMock()
+        registry.get.return_value = None
+        register_fn = MagicMock(side_effect=RuntimeError("disk full"))
+
+        decisions = tournament.auto_promote_eligible(
+            [_entry(name="regfail")],
+            registry,
+            backtest_gate=True,
+            _gate_fn=MagicMock(return_value=_gate_report(passes=True)),
+            _register_fn=register_fn,
+        )
+
+        assert decisions[0].promoted is False
+        assert "register_error" in decisions[0].reason
+        registry.promote.assert_not_called()
+
+    def test_non_equities_domain_skips_backtest_gate(self, tmp_path):
+        """The fold gate is equities-specific; other domains fail-OPEN (they run
+        their own gates) so backtest_gate=True doesn't wedge them."""
+        from sibyl.research.tournament import ChallengerSpec, Tournament
+
+        t = Tournament(domain="crypto", state_path=tmp_path / "c.json", baseline_ic=0.55)
+        t.register_challenger(ChallengerSpec(name="cwin", parent_model_id="crypto_v16b"))
+        registry = MagicMock()
+        registry.get.return_value = MagicMock(status="experimental")
+        gate_fn = MagicMock()  # must NOT be called for a non-equities domain
+
+        # IC must clear the crypto baseline (0.55 + 0.02) to reach the entry gate.
+        decisions = t.auto_promote_eligible(
+            [_entry(name="cwin", mean_ic=0.60)], registry, backtest_gate=True, _gate_fn=gate_fn
+        )
+
+        gate_fn.assert_not_called()
+        assert decisions[0].promoted is True
