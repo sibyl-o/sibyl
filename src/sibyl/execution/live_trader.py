@@ -554,6 +554,10 @@ class LiveTrader:
         # poll cycle (a stranded futures position is otherwise caught by the dormancy /
         # reconciliation monitors). Cleared when the position finally closes.
         self._futures_settle_unmarked: set[str] = set()
+        # Forecast-sweep skip accounting (ledger re-key, 2026-07-01): the starvation
+        # bugs this observability replaces were invisible because every early return
+        # was silent. First skip per reason logs at INFO, repeats at DEBUG.
+        self._signal_settle_skips: dict[str, int] = {}
         # contract_id -> ISO event date parsed from the domain registry
         # (None = unparseable; kept fail-open). The date encoded in a ticker
         # never changes, so entries are cached for the process lifetime.
@@ -3525,62 +3529,125 @@ class LiveTrader:
                         exc_info=True,
                     )
 
+    def _forecast_settle_domains(self) -> set[str]:
+        """Domains this book's forecast sweep covers — the ledger re-key's domain leg.
+
+        The explicit process ledger domain when resolvable; else the book's REGISTERED
+        domain plugins (the actual topology). Config-artifact parsing proved fragile:
+        weather's nonconforming checkpoint stem (``paper_state_weather_v2.json``) and
+        nfl's missing ``checkpoint_path`` both made ``_process_ledger_domain`` return
+        None → the sweep silently starved every cycle while recording (which has a
+        per-contract fallback) kept minting rows. Intersected with
+        ``_RESULT_RESOLVABLE_DOMAINS`` — an explicitly non-resolvable book (crypto,
+        which settles via its own Kalshi-public path) sweeps nothing, never "falls
+        through" to other domains.
+        """
+        explicit = self._process_ledger_domain()
+        if explicit:
+            return {explicit} & _RESULT_RESOLVABLE_DOMAINS
+        registry = self._domain_registry
+        plugins = getattr(registry, "_plugins", None) if registry is not None else None
+        if isinstance(plugins, dict):
+            return {str(d) for d in plugins} & _RESULT_RESOLVABLE_DOMAINS
+        return set()
+
+    def _note_signal_settle_skip(self, reason: str) -> None:
+        """Count + surface a sweep skip — the starvation bugs this replaces were
+        invisible precisely because every early return was silent (or DEBUG). First
+        occurrence per reason logs at INFO; repeats at DEBUG (a live-mode book skips
+        every cycle by design — no settler — and must not spam)."""
+        n = self._signal_settle_skips.get(reason, 0) + 1
+        self._signal_settle_skips[reason] = n
+        if n == 1:
+            logger.info("signal settle: skipped (reason=%s)", reason)
+        else:
+            logger.debug("signal settle: skipped (reason=%s, n=%d)", reason, n)
+
     def _settle_signal_forecasts(self) -> None:
         """Settle UNFILLED signal predictions (recorded WATCH/HOLD names never traded) so
         the scoreboard measures the SIGNAL, not just the EXECUTED subset — ADR-021
         signal-settlement reconciler (the flywheel-audit keystone: ``_settle_expired``
         settles only FILLED positions, orphaning every un-traded prediction forever).
 
-        Generalizes the weather forecast-settle to every ``_RESULT_RESOLVABLE_DOMAINS``
-        domain (weather/mlb/nfl/nhl): the factory-injected ``_contract_settler`` is the
-        per-domain result provider — it resolves any contract by id against authoritative
-        ground truth (NWS observation / final game score), position-independently. Find
-        open contracts that are NOT held positions (those settle via ``_settle_expired``)
-        and not already settled, resolve them, back-fill the ledger DIRECTLY
-        (``mark_settled_forecasts`` — every open row per contract, idempotent,
-        failure-aware), and — only on a successful write — suppress the scanner + publish
-        on the MEASUREMENT channel (so the outcome reaches ONLY the ledger + scoreboard,
-        never the money / validator / anomaly / drift / domain-Bayesian subscribers).
-        Observe-only: pnl=0, no tracker mutation. Fail-soft — never raises into the settle
-        loop. (Crypto settles via its own Kalshi-public path — ``_settle_crypto_brackets``
-        — because the crypto paper book can't read Kalshi auth.)
+        LEDGER-DRIVEN (panel-approved re-key, 2026-07-01): both identities the sweep
+        needs come from the ledger itself, not config — the domain leg falls back to
+        the book's registered plugins (``_forecast_settle_domains``), and each open row
+        settles under its OWN carried ``(model_id, model_version)``
+        (``open_forecast_rows_for_domain``). The prior config-derived resolution
+        silently starved weather (nonconforming checkpoint stem), nfl (no
+        checkpoint_path) and nhl (filesystem-pinned model_dir → empty model_id) while
+        mlb — the one conforming book — measured, and could never cover
+        challenger/cohort books' rows.
+
+        Per domain: the factory-injected ``_contract_settler`` resolves contracts
+        against authoritative ground truth (NWS observation / final game score / FRED),
+        position-independently. Contracts held by THIS book are excluded (they settle
+        via ``_settle_expired`` with real PnL); the ``_settled_contract_ids``
+        scanner-suppression set deliberately does NOT gate the sweep — rows the
+        position back-fill missed (crash orphans) must heal here, and
+        ``mark_settled_forecasts`` is idempotent so re-sweeps are free. A row another
+        book position-settles later upgrades cleanly (``_mark_settled``'s
+        forecast-upgrade clause). Successful writes suppress the scanner + publish on
+        the MEASUREMENT channel only (never money/validator/anomaly/drift
+        subscribers). Observe-only: pnl=0, no tracker mutation. Fail-soft. Multiple
+        books sweeping one domain race benignly (first writer wins, n=0 for the rest);
+        at ≥3 cohort books per domain, extract to a standalone per-domain settlement
+        worker instead of adding advisory locks here. (Crypto settles via its own
+        Kalshi-public path — ``_settle_crypto_brackets``.)
         """
         if self._contract_settler is None or self._settlement_bus is None:
+            self._note_signal_settle_skip("no_settler_or_bus")
             return
-        domain = self._process_ledger_domain()
-        if domain not in _RESULT_RESOLVABLE_DOMAINS:
-            return
-        model_id = self._config.tournament_model_id or self._config.production_model_id
-        if not model_id:
+        domains = self._forecast_settle_domains()
+        if not domains:
+            self._note_signal_settle_skip("no_resolvable_domain")
             return
         try:
             if self._alpha_ledger is None:
                 from sibyl.learning.alpha_event_ledger import AlphaEventLedger
 
                 self._alpha_ledger = AlphaEventLedger()
-            version, _model_dir = self._resolve_alpha_model_identity(model_id)
-            open_rows = self._alpha_ledger.open_forecast_contracts(model_id, version, domain)
         except Exception:
-            logger.debug("signal settle: open-forecast lookup failed", exc_info=True)
+            logger.debug("signal settle: ledger init failed", exc_info=True)
+            return
+        ledger = self._alpha_ledger
+        if ledger is None:  # mypy guard
+            return
+        for domain in sorted(domains):
+            try:
+                self._sweep_forecast_domain(domain, ledger)
+            except Exception:
+                logger.warning("signal settle: sweep failed (domain=%s)", domain, exc_info=True)
+
+    def _sweep_forecast_domain(self, domain: str, ledger: Any) -> None:
+        """One domain's forecast-settle pass — see ``_settle_signal_forecasts``."""
+        bus = self._settlement_bus
+        if bus is None:  # caller-gated; re-narrowed here for mypy (union-attr)
+            return
+        try:
+            open_rows = ledger.open_forecast_rows_for_domain(domain)
+        except Exception:
+            logger.debug(
+                "signal settle: open-forecast lookup failed (domain=%s)", domain, exc_info=True
+            )
             return
         if not open_rows:
             return
-        ledger = self._alpha_ledger  # non-None here (open_forecast_contracts succeeded above)
-        if ledger is None:  # mypy guard — narrowing of self._* doesn't survive the calls below
-            return
 
         held = set(self._pnl_tracker.open_position_ids)
-        ident_by_cid = {str(r["contract_id"]): r for r in open_rows}
-        todo = {
-            cid for cid in ident_by_cid if cid not in held and cid not in self._settled_contract_ids
-        }
-        if not todo:
+        idents_by_cid: dict[str, list[dict[str, Any]]] = {}
+        for r in open_rows:
+            cid = str(r["contract_id"])
+            if cid in held:
+                continue  # this book's positions settle via _settle_expired w/ real PnL
+            idents_by_cid.setdefault(cid, []).append(r)
+        if not idents_by_cid:
             return
 
         try:
-            settlements = self._contract_settler(todo)
+            settlements = self._contract_settler(set(idents_by_cid))  # type: ignore[misc]
         except Exception:
-            logger.warning("signal settle: settler error", exc_info=True)
+            logger.warning("signal settle: settler error (domain=%s)", domain, exc_info=True)
             return
 
         now = datetime.now(UTC)
@@ -3589,54 +3656,59 @@ class LiveTrader:
             cid = str(item[0])
             favorable = bool(item[1])
             realized_value = item[2] if len(item) > 2 else None
-            ident = ident_by_cid.get(cid)
-            if ident is None or not ident.get("model_id"):
-                continue
-            # Back-fill the ledger DIRECTLY, settling EVERY open row for the contract — a
-            # restart resets the in-memory record-once guard, so a re-scan can mint a
-            # second open row per contract; settling only one would orphan the rest.
-            try:
-                n = ledger.mark_settled_forecasts(
-                    contract_id=cid,
-                    model_id=str(ident["model_id"]),
-                    model_version=ident.get("model_version"),
-                    outcome=favorable,
-                    realized_value=realized_value,
-                    settled_at=now,
+            # Settle + publish PER LEDGER IDENTITY — one contract can hold open rows
+            # from several (model, version) cohorts; each is its own scoreboard series.
+            for ident in idents_by_cid.get(cid, []):
+                if not ident.get("model_id"):
+                    continue
+                # Back-fill the ledger DIRECTLY, settling EVERY open row for the
+                # (contract, identity) — a restart resets the in-memory record-once
+                # guard, so a re-scan can mint a second open row per contract;
+                # settling only one would orphan the rest.
+                try:
+                    n = ledger.mark_settled_forecasts(
+                        contract_id=cid,
+                        model_id=str(ident["model_id"]),
+                        model_version=ident.get("model_version"),
+                        outcome=favorable,
+                        realized_value=realized_value,
+                        settled_at=now,
+                    )
+                except Exception:
+                    logger.warning(
+                        "signal settle: ledger back-fill failed for %s", cid, exc_info=True
+                    )
+                    continue  # leave rows open + un-suppressed; retry next cycle
+                if n <= 0:
+                    continue  # already settled (idempotent) — no redundant recompute
+                # Only NOW (durable write succeeded) suppress the scanner so it stops
+                # re-signalling a resolved market, and trigger the scoreboard
+                # recompute. These are past-date (the settler skips future dates), so
+                # suppression is correct.
+                self._settled_contract_ids.add(cid)
+                bus.publish_measurement(
+                    SettlementEvent(
+                        contract_id=cid,
+                        predicted_prob=float(ident.get("predicted_prob") or 0.5),
+                        outcome=favorable,
+                        realized_pnl_cents=0,  # observe-only: no position, no P&L
+                        side="yes",
+                        domain=domain,
+                        settled_at=now,
+                        prediction_id=ident.get("prediction_id"),
+                        model_id=ident.get("model_id"),
+                        model_version=ident.get("model_version"),
+                        regime_id=ident.get("regime_id"),
+                        realized_value=realized_value,
+                    )
                 )
-            except Exception:
-                logger.warning("signal settle: ledger back-fill failed for %s", cid, exc_info=True)
-                continue  # leave cid open + un-suppressed; retry next cycle
-            if n <= 0:
-                continue  # already settled (idempotent) — no redundant scoreboard recompute
-            # Only NOW (durable write succeeded) suppress the scanner so it stops
-            # re-signalling a resolved market, and trigger the scoreboard recompute. These
-            # are past-date (the settler skips future dates), so suppression is correct.
-            self._settled_contract_ids.add(cid)
-            self._settlement_bus.publish_measurement(
-                SettlementEvent(
-                    contract_id=cid,
-                    predicted_prob=float(ident.get("predicted_prob") or 0.5),
-                    outcome=favorable,
-                    realized_pnl_cents=0,  # observe-only: no position, no P&L
-                    side="yes",
-                    domain=domain,
-                    settled_at=now,
-                    prediction_id=ident.get("prediction_id"),
-                    model_id=ident.get("model_id"),
-                    model_version=ident.get("model_version"),
-                    regime_id=ident.get("regime_id"),
-                    realized_value=realized_value,
-                )
-            )
-            n_published += 1
+                n_published += 1
         if n_published:
             logger.info(
                 "signal settle: published %d un-traded signal outcome(s) on the "
-                "measurement channel (domain=%s model=%s)",
+                "measurement channel (domain=%s)",
                 n_published,
                 domain,
-                model_id,
             )
 
     @staticmethod
