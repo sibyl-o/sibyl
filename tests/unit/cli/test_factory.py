@@ -518,7 +518,14 @@ class TestContractRefresherWiring:
         )
         assert contract_ids == curated  # gate off + curated list → nothing appended
 
-    def test_economics_generation_runs_when_enabled(self):
+    def test_economics_generation_runs_when_enabled(self, monkeypatch):
+        # The real generator returns [] until strike-ful generation exists (ADR-021:
+        # no unsettleable event-ticker fictions) — patch a sentinel so this test pins
+        # the GATING (enabled → generator output appended), not the generator output.
+        monkeypatch.setattr(
+            "sibyl.domains.economics.contract_generator.generate_paper_contracts",
+            lambda as_of=None: ["KXRATECUTCOUNT-26DEC31-T3"],
+        )
         cfg = SibylConfig(
             risk=RiskConfig(bankroll_cents=50_000),
             domains={"economics": DomainConfig(enabled=True)},
@@ -532,11 +539,15 @@ class TestContractRefresherWiring:
             ["economics"], cfg, MagicMock(spec=[]), None, ["KXFEDDECISION-26MAR-H0"], True
         )
         assert "KXFEDDECISION-26MAR-H0" in contract_ids
-        assert any(c.startswith("KXRATECUTCOUNT-") for c in contract_ids)
+        assert "KXRATECUTCOUNT-26DEC31-T3" in contract_ids
 
-    def test_economics_generation_bootstraps_empty_universe(self):
+    def test_economics_generation_bootstraps_empty_universe(self, monkeypatch):
         """Same `auto_gen or not contract_ids` fallback as the other domains: an
         empty universe still bootstraps even with the gate off."""
+        monkeypatch.setattr(
+            "sibyl.domains.economics.contract_generator.generate_paper_contracts",
+            lambda as_of=None: ["KXRATECUTCOUNT-26DEC31-T3"],
+        )
         cfg = SibylConfig(
             risk=RiskConfig(bankroll_cents=50_000),
             domains={"economics": DomainConfig(enabled=True)},
@@ -549,7 +560,7 @@ class TestContractRefresherWiring:
         contract_ids, _ = _auto_generate_contracts(
             ["economics"], cfg, MagicMock(spec=[]), None, [], True
         )
-        assert any(c.startswith("KXRATECUTCOUNT-") for c in contract_ids)
+        assert "KXRATECUTCOUNT-26DEC31-T3" in contract_ids
 
     def test_refresh_interval_without_refresher_warns(self, caplog):
         """Configured-but-unwired refresh interval must log a WARNING."""
