@@ -479,9 +479,9 @@
     "class": "DARK_DEFERRED",
     "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 promotion-gate check blocked: the explain prompt emits prose so materialize yields n=0."
   },
-  "src/sibyl/research/backtest_gate.py": {
+  "src/sibyl/research/gate_eval.py": {
     "class": "DARK_DEFERRED",
-    "reason": "ADR-021 flywheel gate: statistical CORE (effective-sample Δ-IC lower bound + overlapping-fold accounting + BH-FDR), unit-tested standalone. Its caller evaluate_fold() (the slow train-per-fold orchestration that produces the Δ-IC series + scores the frozen incumbent on the same fold) + the auto_promote wiring land in the next flywheel PR; intentionally staged so the correctness-critical statistics are reviewed in isolation first."
+    "reason": "STAGED (2026-07-01, ADR-021 flywheel gate): fold-training orchestration that produces the Δ-IC series backtest_gate.py scores (E0-embargoed fold train + challenger-vs-frozen-incumbent). Wired by auto_promote_eligible in the next commit; unit-tested via injected train/score seams (test_gate_eval.py), real-data path is an integration test."
   },
   "src/sibyl/research/photo_intake.py": {
     "class": "WIRED_FP",
