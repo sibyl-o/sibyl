@@ -23,10 +23,15 @@
 
 ignores:
   - path: tests/integration/execution/test_copy_trade_e2e.py
-    ttl: 2026-06-30
+    ttl: 2026-08-31
     reason: >
       F13 (2026-05-21): under full CI surface 7 additional tests hit
       "RuntimeError: There is no current event loop in thread 'MainThread'"
       — pytest-asyncio + xdist scope problem. Tracked as F13 in TODOS.md.
       First fix attempt: serial-only pass with -n 0. If that doesn't
       resolve, fixture scope rewrite is needed.
+      TTL bumped 2026-07-01 (prev 2026-06-30, expired -> CI red on every PR):
+      still unblockable — F13 only PARTIALLY addressed (6 of the 15 tests now
+      carry @pytest.mark.xfail(strict=False); the remaining 9 would fail under
+      xdist), so the file-level deselect stays until the serial-lane /
+      event-loop fixture rewrite lands. Do NOT delete this entry before then.
