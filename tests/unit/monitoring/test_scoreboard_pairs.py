@@ -1,21 +1,29 @@
 """Paired challenger-vs-incumbent read-path (ADR-021 Phase-2 PR-B).
 
-Equities is fully implemented: two models are paired per WEEKLY REBALANCE, matched
-on (window_anchor, horizon_bucket, window_days), with ``universe_hash`` equality
-ENFORCED (mismatched / NULL-on-either-side rebalances dropped + counted). These
-tests pin n_matched, the sign-normalized mean delta, the bootstrap-over-rebalances
-CI, the universe-mismatch drop count, the frozen-incumbent (matched-window) read,
-the INSUFFICIENT path, and the binary/crypto deferral.
+Equities: two models are paired per WEEKLY REBALANCE, matched on (window_anchor,
+horizon_bucket, window_days), with ``universe_hash`` equality ENFORCED
+(mismatched / NULL-on-either-side rebalances dropped + counted). These tests pin
+n_matched, the sign-normalized mean delta, the bootstrap-over-rebalances CI, the
+universe-mismatch drop count, the frozen-incumbent (matched-window) read, the
+INSUFFICIENT path, and the binary-sports/weather deferral.
+
+Crypto: two models are paired per SETTLED CONTRACT both scored in
+``validator_outcomes.jsonl``; the metric is the per-contract Brier
+(lower-is-better → delta = incumbent − challenger, positive = challenger better —
+the same sign as the #1174 entry gate's Δ Brier-skill).
 """
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from sibyl.monitoring.scoreboard_pairs import (
+    CRYPTO_METRIC_KIND,
     PairedComparison,
     PairedComparisonConfig,
     paired_comparison,
@@ -178,9 +186,9 @@ def test_equities_paired_width_ceiling_flags_low_sample():
     assert res.low_sample is True  # CI far wider than 0.05 half-width
 
 
-def test_binary_and_crypto_are_deferred():
+def test_binary_sports_and_weather_are_deferred():
     db = FakePairDb({})
-    for domain in ("nfl", "mlb", "crypto", "weather"):
+    for domain in ("nfl", "mlb", "weather"):
         with pytest.raises(NotImplementedError):
             paired_comparison(
                 db,
@@ -203,6 +211,166 @@ def test_unknown_domain_raises():
             incumbent_id="i",
             incumbent_version=1,
         )
+
+
+# ── Crypto: per-contract Brier pairing over validator_outcomes.jsonl ─────────
+
+
+def _vo_row(
+    cid: str,
+    model_id: str,
+    prob: float,
+    outcome: bool,
+    *,
+    domain: str = "crypto",
+) -> dict[str, Any]:
+    return {
+        "contract_id": cid,
+        "model_id": model_id,
+        "domain": domain,
+        "signal_predicted_prob": prob,
+        "actual_outcome_yes": outcome,
+        "settled_at": "2026-06-20T00:00:00+00:00",
+        "decision": "approve",
+    }
+
+
+def _write_outcomes(tmp_path: Path, rows: list[dict[str, Any]]) -> str:
+    p = tmp_path / "validator_outcomes.jsonl"
+    p.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return str(p)
+
+
+def _crypto_pair(path: str, *, min_n: int = 2) -> PairedComparison:
+    return paired_comparison(
+        object(),  # type: ignore[arg-type] — the crypto branch never touches the db
+        domain="crypto",
+        challenger_id="chal_v17",
+        challenger_version=2,
+        incumbent_id="crypto_v16b",
+        incumbent_version=16,
+        min_n=min_n,
+        config=PairedComparisonConfig(bootstrap_n=200),
+        outcomes_path=path,
+    )
+
+
+def test_crypto_paired_challenger_better(tmp_path: Path):
+    rows = [
+        # y=1: chal 0.8 (brier .04) vs inc 0.6 (brier .16) → delta +0.12
+        _vo_row("KXBTC-A", "chal_v17", 0.8, True),
+        _vo_row("KXBTC-A", "crypto_v16b", 0.6, True),
+        # y=0: chal 0.2 (brier .04) vs inc 0.4 (brier .16) → delta +0.12
+        _vo_row("KXBTC-B", "chal_v17", 0.2, False),
+        _vo_row("KXBTC-B", "crypto_v16b", 0.4, False),
+        # y=1: chal 0.7 (brier .09) vs inc 0.5 (brier .25) → delta +0.16
+        _vo_row("KXBTC-C", "chal_v17", 0.7, True),
+        _vo_row("KXBTC-C", "crypto_v16b", 0.5, True),
+    ]
+    res = _crypto_pair(_write_outcomes(tmp_path, rows), min_n=3)
+    assert res.domain == "crypto"
+    assert res.metric_kind == CRYPTO_METRIC_KIND == "brier"
+    assert res.higher_is_better is False  # brier — the DELTA is already sign-normalized
+    assert res.match_key == ("contract_id",)
+    assert res.sufficient is True
+    assert res.n_matched == 3
+    assert res.n_dropped_universe_mismatch == 0
+    assert res.mean_delta == pytest.approx((0.12 + 0.12 + 0.16) / 3)
+    assert res.delta_ci_low is not None and res.delta_ci_high is not None
+    assert res.delta_ci_low <= res.mean_delta <= res.delta_ci_high
+
+
+def test_crypto_paired_challenger_worse(tmp_path: Path):
+    rows = [
+        _vo_row("KXBTC-A", "chal_v17", 0.5, True),  # brier .25
+        _vo_row("KXBTC-A", "crypto_v16b", 0.9, True),  # brier .01 → delta -0.24
+        _vo_row("KXBTC-B", "chal_v17", 0.6, False),  # brier .36
+        _vo_row("KXBTC-B", "crypto_v16b", 0.1, False),  # brier .01 → delta -0.35
+    ]
+    res = _crypto_pair(_write_outcomes(tmp_path, rows), min_n=2)
+    assert res.sufficient is True
+    assert res.n_matched == 2
+    assert res.mean_delta == pytest.approx((-0.24 + -0.35) / 2)
+    assert res.mean_delta < 0  # positive would mean challenger better
+
+
+def test_crypto_paired_insufficient_below_min_n(tmp_path: Path):
+    rows = [
+        _vo_row("KXBTC-A", "chal_v17", 0.8, True),
+        _vo_row("KXBTC-A", "crypto_v16b", 0.6, True),
+    ]
+    res = _crypto_pair(_write_outcomes(tmp_path, rows), min_n=3)
+    assert res.sufficient is False
+    assert res.low_sample is True
+    assert res.n_matched == 1
+    # Descriptive mean still reported; the gate must refuse to act on it.
+    assert res.mean_delta == pytest.approx(0.12)
+    assert res.verdict_inputs["reason"] == "insufficient_matched_units"
+
+
+def test_crypto_paired_only_settled_shared_contracts_pair(tmp_path: Path):
+    rows = [
+        # Paired.
+        _vo_row("KXBTC-A", "chal_v17", 0.8, True),
+        _vo_row("KXBTC-A", "crypto_v16b", 0.6, True),
+        # Incumbent-only contract → no pair, no drop count.
+        _vo_row("KXBTC-B", "crypto_v16b", 0.9, True),
+        # Challenger-only contract → no pair, no drop count.
+        _vo_row("KXBTC-C", "chal_v17", 0.7, False),
+        # A third model's rows never leak into the pairing.
+        _vo_row("KXBTC-A", "other_model", 0.99, True),
+        # Non-crypto rows are excluded even when the model_id matches.
+        _vo_row("NFLGAME-X", "chal_v17", 0.9, True, domain="nfl"),
+        _vo_row("NFLGAME-X", "crypto_v16b", 0.1, True, domain="nfl"),
+    ]
+    res = _crypto_pair(_write_outcomes(tmp_path, rows), min_n=1)
+    assert res.n_matched == 1
+    assert res.n_dropped_universe_mismatch == 0
+    assert res.mean_delta == pytest.approx(0.12)
+
+
+def test_crypto_paired_outcome_disagreement_dropped_and_counted(tmp_path: Path):
+    # Two rows disagreeing on how one contract settled cannot be paired honestly.
+    rows = [
+        _vo_row("KXBTC-A", "chal_v17", 0.8, True),
+        _vo_row("KXBTC-A", "crypto_v16b", 0.6, False),  # conflicting settled outcome
+        _vo_row("KXBTC-B", "chal_v17", 0.8, True),
+        _vo_row("KXBTC-B", "crypto_v16b", 0.6, True),
+    ]
+    res = _crypto_pair(_write_outcomes(tmp_path, rows), min_n=1)
+    assert res.n_matched == 1
+    assert res.n_dropped_universe_mismatch == 1
+
+
+def test_crypto_paired_duplicate_rows_last_write_wins(tmp_path: Path):
+    # Chronologically-appended re-decisions collapse to the most recent row
+    # (the cohort_prediction_correlation rule).
+    rows = [
+        _vo_row("KXBTC-A", "chal_v17", 0.1, True),  # stale — must be superseded
+        _vo_row("KXBTC-A", "chal_v17", 0.8, True),
+        _vo_row("KXBTC-A", "crypto_v16b", 0.6, True),
+    ]
+    res = _crypto_pair(_write_outcomes(tmp_path, rows), min_n=1)
+    assert res.n_matched == 1
+    # delta from the LATEST challenger row: .16 − .04 = +0.12 (not .16 − .81).
+    assert res.mean_delta == pytest.approx(0.12)
+
+
+def test_crypto_paired_missing_ledger_is_insufficient(tmp_path: Path):
+    res = _crypto_pair(str(tmp_path / "nope.jsonl"), min_n=1)
+    assert res.sufficient is False
+    assert res.n_matched == 0
+
+
+def test_crypto_metric_kind_single_source_of_truth():
+    """Drift guard (the #20 mislabel-bug class, crypto edition): the paired read,
+    the live-gate pre-registration key, and the delta orientation must all agree
+    on the ONE CRYPTO_METRIC_KIND constant — Brier, lower-is-better."""
+    from sibyl.autopilot.live_confirmation import metric_kind_for_domain
+    from sibyl.monitoring.scoreboard_pairs import _higher_is_better
+
+    assert metric_kind_for_domain("crypto") == CRYPTO_METRIC_KIND
+    assert _higher_is_better(CRYPTO_METRIC_KIND) is False
 
 
 def test_equities_metric_kind_single_source_of_truth():

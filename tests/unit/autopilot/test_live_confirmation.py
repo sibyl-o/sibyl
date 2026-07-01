@@ -8,6 +8,8 @@ used), and the advisory-vs-mandatory AND-gate combinator.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 from sibyl.autopilot.live_confirmation import (
@@ -328,16 +330,122 @@ def test_live_confirmation_deferred_domain_is_insufficient() -> None:
     cfg = LiveGateConfig(min_n=3, superiority_n=10)
     pre_register_trial(
         db,
-        model_id="crypto_v2",
-        model_version=2,
-        domain="crypto",
-        incumbent_id="crypto_v1",
-        incumbent_version=1,
+        model_id="weather_v3",
+        model_version=3,
+        domain="weather",
+        incumbent_id="weather_v2",
+        incumbent_version=2,
         config=cfg,
         metric_kind="rps",
     )
     lc = live_confirmation(
-        db, domain="crypto", challenger_id="crypto_v2", challenger_version=2, config=cfg
+        db, domain="weather", challenger_id="weather_v3", challenger_version=3, config=cfg
     )
     assert lc.verdict == DEFERRED_DOMAIN
+    assert lc.passed is False
+
+
+# ── Crypto: live gate over the validator-outcomes contract pairing ───────────
+
+
+def _crypto_outcomes_file(
+    tmp_path: Path, n_contracts: int, *, chal_prob: float = 0.8, inc_prob: float = 0.6
+) -> str:
+    """n settled contracts BOTH models scored (challenger closer to the outcome)."""
+    rows = []
+    for i in range(n_contracts):
+        for model_id, prob in (("crypto_tft_v17", chal_prob), ("crypto_v16b", inc_prob)):
+            rows.append(
+                {
+                    "contract_id": f"KXBTC-C{i}",
+                    "model_id": model_id,
+                    "domain": "crypto",
+                    "signal_predicted_prob": prob,
+                    "actual_outcome_yes": True,
+                    "settled_at": "2026-06-20T00:00:00+00:00",
+                }
+            )
+    p = tmp_path / "validator_outcomes.jsonl"
+    p.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return str(p)
+
+
+def _crypto_prereg(db: FakeDb, cfg: LiveGateConfig) -> None:
+    created = pre_register_trial(
+        db,
+        model_id="crypto_tft_v17",
+        model_version=1,
+        domain="crypto",
+        incumbent_id="crypto_v16b",
+        incumbent_version=16,
+        config=cfg,
+    )
+    assert created is True
+    prereg = read_pre_registration(db, domain="crypto", model_id="crypto_tft_v17", model_version=1)
+    assert prereg is not None
+    assert prereg.metric_kind == "brier"  # the entry-gate quantity, frozen into the trial
+
+
+def test_crypto_below_min_n_holds_mandatory_passes_through_advisory(tmp_path: Path) -> None:
+    # EVENT-unit floor: 5 matched settled contracts < min_n=50 → INSUFFICIENT.
+    db = FakeDb()
+    cfg = LiveGateConfig(min_n=50, superiority_n=150, epsilon_degradation=0.02, margin=0.01)
+    _crypto_prereg(db, cfg)
+    path = _crypto_outcomes_file(tmp_path, 5)
+
+    lc = live_confirmation(
+        db,
+        domain="crypto",
+        challenger_id="crypto_tft_v17",
+        challenger_version=1,
+        config=cfg,
+        outcomes_path=path,
+    )
+    assert lc.verdict == INSUFFICIENT
+    assert lc.passed is False
+    assert lc.n_matched == 5
+    assert lc.metric_kind == "brier"
+    assert lc.incumbent_id == "crypto_v16b"  # the FROZEN pre-registered incumbent
+
+    # Mandatory: the thin live sample HOLDS a Layer-0 promote. Advisory: annotates only.
+    promote, annotation = live_gate_outcome(True, lc, "mandatory")
+    assert promote is False
+    assert "BLOCK" in annotation
+    promote, annotation = live_gate_outcome(True, lc, "advisory")
+    assert promote is True
+    assert "advisory" in annotation
+
+
+def test_crypto_non_inferiority_pass_with_enough_contracts(tmp_path: Path) -> None:
+    db = FakeDb()
+    cfg = LiveGateConfig(min_n=10, superiority_n=100, epsilon_degradation=0.02, margin=0.01)
+    _crypto_prereg(db, cfg)
+    # 20 matched contracts, challenger uniformly better (+0.12 Brier delta each).
+    path = _crypto_outcomes_file(tmp_path, 20)
+
+    lc = live_confirmation(
+        db,
+        domain="crypto",
+        challenger_id="crypto_tft_v17",
+        challenger_version=1,
+        config=cfg,
+        outcomes_path=path,
+    )
+    assert lc.pre_registered is True
+    assert lc.n_matched == 20
+    assert lc.verdict == PASS_NON_INFERIORITY
+    assert lc.passed is True
+
+
+def test_crypto_no_pre_registration_is_insufficient(tmp_path: Path) -> None:
+    db = FakeDb()  # nothing registered — an unregistered trial cannot be confirmed
+    path = _crypto_outcomes_file(tmp_path, 60)
+    lc = live_confirmation(
+        db,
+        domain="crypto",
+        challenger_id="crypto_tft_v17",
+        challenger_version=1,
+        outcomes_path=path,
+    )
+    assert lc.verdict == NO_PRE_REGISTRATION
     assert lc.passed is False

@@ -895,10 +895,11 @@ def test_run_once_equities_pre_registers_trial_on_shadow_promotion(
     assert params[10] == 7
 
 
-def test_run_once_crypto_does_not_pre_register(
+def test_run_once_crypto_pre_registers_live_trial(
     tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
 ) -> None:
-    """Non-live-gated domains (crypto) never pre-register a live trial."""
+    """Crypto is live-gated (ADR-021 parity): its retrain-loop shadow flip freezes a
+    trial too — keyed on the Brier metric, incumbent = current production."""
     tmp_registry.register(
         _entry("crypto_v1", "crypto", 1, tmp_path / "crypto_v1", status="production")
     )
@@ -924,7 +925,13 @@ def test_run_once_crypto_does_not_pre_register(
         db=db,
     )
     assert outcome.decision == "promoted_to_shadow"
-    assert db.inserts == []
+    assert len(db.inserts) == 1
+    params = db.inserts[0]
+    assert params[0] == "crypto_v2"
+    assert params[2] == "crypto"
+    assert params[3] == "brier"  # the entry-gate quantity (#1174), never a drifted kind
+    assert params[9] == "crypto_v1"  # frozen incumbent = current production
+    assert params[10] == 1
 
 
 def test_invalid_live_gate_mode_raises() -> None:

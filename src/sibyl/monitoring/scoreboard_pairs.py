@@ -32,12 +32,23 @@ PER-DOMAIN (the panel's Phase-2 kickoff marching order):
   AT THE MATCHED rebalance (``window_anchor``) — never a trailing or cherry-picked
   incumbent window.
 
-* **binary / scalar-bracket (crypto) — DEFERRED to a follow-up.** Their natural
-  unit is per-PREDICTION (``contract_id`` + ``settled_at`` for binary;
-  ``scalar_bracket_event_id`` for crypto), read from ``alpha_event_ledger`` rather
+* **crypto (implemented — live-gate parity with the #1174 entry gate):** the unit
+  is a settled CONTRACT both models scored, read from ``validator_outcomes.jsonl``
+  — the SAME per-challenger live-settled evidence the crypto backtest ENTRY gate
+  (:mod:`sibyl.research.binary_gate`) scores, so entry and live confirmation
+  measure one quantity. The metric is the per-contract Brier (lower-is-better →
+  delta = incumbent − challenger, identical in sign to the entry gate's
+  Δ Brier-skill). Ledger rows carry ``model_id`` only (no version), so the pairing
+  keys on model_id; the versions pass through as trial provenance. Two rows
+  claiming DIFFERENT settled outcomes for one contract are non-comparable →
+  dropped + counted (the crypto analog of the universe-mismatch drop).
+
+* **binary sports / weather — DEFERRED to a follow-up.** Their natural unit is
+  per-PREDICTION (``contract_id`` + ``settled_at`` for binary sports;
+  ``scalar_bracket_event_id`` for weather), read from ``alpha_event_ledger`` rather
   than the rolled-up series. The abstraction (the same ``PairedComparison`` shape +
   a per-domain matcher) is defined here so they plug in cleanly, but the matchers
-  raise ``NotImplementedError`` with a TODO — they are NOT built this PR.
+  raise ``NotImplementedError`` with a TODO — they are NOT built yet.
 
 SIGN CONVENTION
 ---------------
@@ -72,8 +83,7 @@ logger = logging.getLogger(__name__)
 
 # Higher-is-better orientation per metric_kind. The DELTA is sign-normalized to this
 # so a positive mean_delta always means "challenger better". LOWER-is-better metrics
-# (Brier/RPS/log-loss) flip the subtraction. Unknown kinds default to higher-better
-# (rank IC family) — the equities path is the only one wired this PR.
+# (Brier/RPS/log-loss) flip the subtraction (equities = rank-IC, crypto = Brier).
 _HIGHER_IS_BETTER: dict[str, bool] = {
     "rank_ic": True,
     "ic": True,
@@ -197,6 +207,15 @@ _EQUITIES_ROWS_SELECT = (
 def _rebalance_key(row: dict[str, Any]) -> tuple[Any, Any, Any]:
     """The rebalance identity a challenger and incumbent are paired on."""
     return (row.get("window_anchor"), row.get("horizon_bucket"), row.get("window_days"))
+
+
+# Crypto: the unit is a settled contract both models scored in
+# validator_outcomes.jsonl. The metric_kind matches the persist/prereg key the same
+# way EQUITIES_COMPOSITE_METRIC_KIND does — the entry gate (binary_gate) scores
+# 1 − brier, so the paired Brier delta (incumbent − challenger) is the SAME quantity
+# with the same sign convention (positive = challenger better).
+CRYPTO_METRIC_KIND = "brier"
+_CRYPTO_MATCH_KEY = ("contract_id",)
 
 
 def _insufficient(
@@ -400,6 +419,162 @@ def _equities_paired_comparison(
     )
 
 
+def _crypto_paired_comparison(
+    outcome_rows: Sequence[dict[str, Any]],
+    *,
+    challenger_id: str,
+    challenger_version: int,
+    incumbent_id: str,
+    incumbent_version: int,
+    min_n: int,
+    config: PairedComparisonConfig,
+) -> PairedComparison:
+    """Pure crypto paired comparison over validator-outcome rows (file read in caller).
+
+    Pairs challenger ↔ incumbent per SETTLED ``contract_id`` both models scored,
+    takes the per-contract Brier delta sign-normalized to positive-=-challenger-better
+    (Brier is lower-better → delta = incumbent − challenger, exactly the entry gate's
+    Δ Brier-skill), and bootstraps the mean delta CI over the MATCHED CONTRACTS.
+
+    Ledger rows carry ``model_id`` only — the versions are trial provenance, never a
+    filter. Duplicate ``(model_id, contract_id)`` rows collapse last-write-wins (rows
+    are chronological appends, same rule as ``cohort_prediction_correlation``). Rows
+    recording DIFFERENT settled outcomes for one contract are non-comparable →
+    dropped + counted (the crypto analog of the universe-mismatch drop).
+    """
+    metric_kind = CRYPTO_METRIC_KIND
+    higher_is_better = False
+
+    # Latest (prob, outcome) per contract, per model. Only SETTLED rows with a
+    # numeric predicted prob participate (bool excluded — int subclass coercion).
+    by_model: dict[str, dict[str, tuple[float, bool]]] = {
+        challenger_id: {},
+        incumbent_id: {},
+    }
+    for row in outcome_rows:
+        if (row.get("domain") or "") != "crypto":
+            continue
+        m = row.get("model_id")
+        if m not in by_model:
+            continue
+        cid = row.get("contract_id")
+        prob = row.get("signal_predicted_prob")
+        outcome = row.get("actual_outcome_yes")
+        if not cid or isinstance(prob, bool) or not isinstance(prob, int | float):
+            continue
+        if outcome is None:
+            continue
+        by_model[str(m)][str(cid)] = (float(prob), bool(outcome))
+
+    deltas: list[float] = []
+    n_dropped = 0
+    chal_map = by_model[challenger_id]
+    inc_map = by_model[incumbent_id]
+    for cid in sorted(chal_map.keys() & inc_map.keys()):
+        c_prob, c_outcome = chal_map[cid]
+        i_prob, i_outcome = inc_map[cid]
+        # SAME-OUTCOME ENFORCEMENT: two rows disagreeing on how one contract
+        # settled cannot be paired honestly — drop + COUNT, never silently pick.
+        if c_outcome != i_outcome:
+            n_dropped += 1
+            continue
+        y = 1.0 if c_outcome else 0.0
+        # Brier is lower-is-better → incumbent − challenger (positive = challenger up).
+        deltas.append((i_prob - y) ** 2 - (c_prob - y) ** 2)
+
+    n_matched = len(deltas)
+    if n_matched < min_n:
+        mean_delta = float(np.mean(deltas)) if deltas else None
+        logger.info(
+            "paired_comparison crypto INSUFFICIENT: challenger=%s v%s incumbent=%s v%s "
+            "n_matched=%d (<%d) dropped_outcome_mismatch=%d",
+            challenger_id,
+            challenger_version,
+            incumbent_id,
+            incumbent_version,
+            n_matched,
+            min_n,
+            n_dropped,
+        )
+        return _insufficient(
+            domain="crypto",
+            metric_kind=metric_kind,
+            higher_is_better=higher_is_better,
+            challenger_id=challenger_id,
+            challenger_version=challenger_version,
+            incumbent_id=incumbent_id,
+            incumbent_version=incumbent_version,
+            match_key=_CRYPTO_MATCH_KEY,
+            n_matched=n_matched,
+            n_dropped=n_dropped,
+            min_n=min_n,
+            mean_delta=mean_delta,
+        )
+
+    arr = np.asarray(deltas, dtype=float)
+    mean_delta = float(np.mean(arr))
+    # Bootstrap the mean delta by resampling the MATCHED CONTRACTS: across-contract
+    # variability is the honest uncertainty of the relative edge.
+    ci_low, ci_high = bootstrap_mean_ci(
+        arr,
+        bootstrap_n=config.bootstrap_n,
+        seed=config.bootstrap_seed,
+        confidence=config.confidence,
+    )
+    low_sample = False
+    if (
+        config.max_ci_halfwidth is not None
+        and ci_low is not None
+        and ci_high is not None
+        and (ci_high - ci_low) / 2.0 > config.max_ci_halfwidth
+    ):
+        low_sample = True
+
+    verdict_inputs = {
+        "n_matched": n_matched,
+        "n_dropped_universe_mismatch": n_dropped,
+        "mean_delta": mean_delta,
+        "delta_ci_low": ci_low,
+        "delta_ci_high": ci_high,
+        "low_sample": low_sample,
+        "sufficient": True,
+        "min_n": min_n,
+    }
+    logger.info(
+        "paired_comparison crypto: challenger=%s v%s incumbent=%s v%s n_matched=%d "
+        "dropped_outcome_mismatch=%d mean_delta=%.5f ci=[%s, %s] low_sample=%s",
+        challenger_id,
+        challenger_version,
+        incumbent_id,
+        incumbent_version,
+        n_matched,
+        n_dropped,
+        mean_delta,
+        f"{ci_low:.5f}" if ci_low is not None else "n/a",
+        f"{ci_high:.5f}" if ci_high is not None else "n/a",
+        low_sample,
+    )
+    return PairedComparison(
+        domain="crypto",
+        metric_kind=metric_kind,
+        higher_is_better=higher_is_better,
+        challenger_id=challenger_id,
+        challenger_version=challenger_version,
+        incumbent_id=incumbent_id,
+        incumbent_version=incumbent_version,
+        match_key=_CRYPTO_MATCH_KEY,
+        n_matched=n_matched,
+        n_dropped_universe_mismatch=n_dropped,
+        mean_delta=mean_delta,
+        delta_ci_low=ci_low,
+        delta_ci_high=ci_high,
+        low_sample=low_sample,
+        sufficient=True,
+        min_n=min_n,
+        verdict_inputs=verdict_inputs,
+    )
+
+
 def paired_comparison(
     db: _DbLike,
     *,
@@ -410,6 +585,7 @@ def paired_comparison(
     incumbent_version: int,
     min_n: int = DEFAULT_MIN_N_FOR_CI,
     config: PairedComparisonConfig | None = None,
+    outcomes_path: str | None = None,
 ) -> PairedComparison:
     """Paired challenger-vs-incumbent comparison on IDENTICAL units (per domain).
 
@@ -417,19 +593,25 @@ def paired_comparison(
     per-domain natural key, takes the sign-normalized per-unit delta (positive =
     challenger better), and bootstraps the mean-delta CI over the MATCHED UNITS.
 
-    ``EQUITIES`` is fully implemented: the unit is a weekly rebalance, matched on
+    ``EQUITIES``: the unit is a weekly rebalance, matched on
     ``(window_anchor, horizon_bucket, window_days)`` with ``universe_hash`` equality
     ENFORCED (mismatched / NULL-on-either-side rebalances dropped + counted in
     ``n_dropped_universe_mismatch``). ``n_matched < min_n`` → a clearly-flagged
     INSUFFICIENT result (``sufficient=False``).
 
-    ``binary`` / ``crypto`` (scalar-bracket) are DEFERRED: per-prediction pairing off
-    ``alpha_event_ledger`` (match_key = contract_id+settled_at for binary,
-    scalar_bracket_event_id for crypto). The abstraction is in place; the matchers
-    raise ``NotImplementedError`` — NOT built this PR.
+    ``CRYPTO``: the unit is a settled contract both models scored in
+    ``validator_outcomes.jsonl`` (``outcomes_path`` overrides the ledger default —
+    the ``db`` handle is unused on this branch); the metric is the per-contract
+    Brier delta (lower-better → incumbent − challenger). Outcome-disagreeing pairs
+    are dropped + counted in the same ``n_dropped_universe_mismatch`` field.
+
+    ``binary`` sports / ``weather`` are DEFERRED: per-prediction pairing off
+    ``alpha_event_ledger`` (match_key = contract_id+settled_at for binary sports,
+    scalar_bracket_event_id for weather). The abstraction is in place; the matchers
+    raise ``NotImplementedError``.
 
     The INCUMBENT identity is supplied by the CALLER (the PR-C gate resolves it —
-    typically ``ModelRegistry.get_production(domain)``); this function is identity-
+    typically the FROZEN pre-registered incumbent); this function is identity-
     agnostic and never picks the incumbent itself.
     """
     config = config or PairedComparisonConfig()
@@ -483,6 +665,27 @@ def paired_comparison(
             config=config,
         )
 
+    if d == "crypto":
+        # The crypto ledger is the validator-outcomes JSONL, not the rolled-up
+        # series (its model_performance_series RPS rows carry only the production
+        # identity — no challenger rows to pair). Reuse the ledger's canonical
+        # reader; never a second hand-rolled parser.
+        from sibyl.trading.validator_outcome_ledger import (
+            DEFAULT_OUTCOMES_PATH,
+            load_outcomes,
+        )
+
+        rows = load_outcomes(outcomes_path or DEFAULT_OUTCOMES_PATH)
+        return _crypto_paired_comparison(
+            rows,
+            challenger_id=challenger_id,
+            challenger_version=int(challenger_version),
+            incumbent_id=incumbent_id,
+            incumbent_version=int(incumbent_version),
+            min_n=min_n,
+            config=config,
+        )
+
     if d in ("nfl", "mlb", "nhl", "economics", "weather_binary"):
         # DEFERRED (follow-up): per-prediction pairing from alpha_event_ledger on
         # match_key = (contract_id, settled_at) — the rolled-up brier series row is
@@ -490,18 +693,16 @@ def paired_comparison(
         # challenger. Abstraction (PairedComparison + this dispatch) is ready.
         raise NotImplementedError(
             f"paired_comparison for binary domain {domain!r} is deferred to a "
-            "follow-up (per-prediction ledger pairing on contract_id+settled_at). "
-            "Only equities is implemented in ADR-021 PR-B."
+            "follow-up (per-prediction ledger pairing on contract_id+settled_at)."
         )
 
-    if d in ("crypto", "weather"):
+    if d == "weather":
         # DEFERRED (follow-up): per-event pairing from alpha_event_ledger on
         # match_key = scalar_bracket_event_id, RPS delta (lower-is-better → delta =
-        # incumbent − challenger). Abstraction ready; matcher NOT built this PR.
+        # incumbent − challenger). Abstraction ready; matcher NOT built yet.
         raise NotImplementedError(
             f"paired_comparison for scalar-bracket domain {domain!r} is deferred to "
-            "a follow-up (per-event ledger pairing on scalar_bracket_event_id). "
-            "Only equities is implemented in ADR-021 PR-B."
+            "a follow-up (per-event ledger pairing on scalar_bracket_event_id)."
         )
 
     raise ValueError(f"paired_comparison: unknown domain {domain!r}")
