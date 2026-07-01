@@ -102,3 +102,115 @@ def test_reader_blocks_only_scoped_domain_when_enforced():
 def test_reader_default_config_is_false():
     assert RiskManagerConfig().enforce_data_quality_halt is False
     assert RiskManagerConfig().data_quality_env == "paper"
+
+
+# --- queryable halt-period audit trail (promotion-gate hardening) -----------
+
+from datetime import UTC, datetime  # noqa: E402
+
+
+def _dt(s: str) -> datetime:
+    return (
+        datetime.fromisoformat(s).replace(tzinfo=UTC) if "+" not in s else datetime.fromisoformat(s)
+    )
+
+
+class _FakeEventDb:
+    """Fake DB serving the sibyl_events halt query for was_halted_during."""
+
+    def __init__(self, rows: list[dict] | None = None, *, raise_on_query: bool = False) -> None:
+        self._rows = rows or []
+        self._raise = raise_on_query
+        self.last_params: tuple | None = None
+
+    def fetch_all_dicts(self, query: str, params: tuple | None = None) -> list[dict]:
+        if self._raise:
+            raise RuntimeError("pg down")
+        self.last_params = params
+        return list(self._rows)
+
+
+def _halt_row(halted_at: str, expires_at: str) -> dict:
+    return {
+        "payload": {"halted_at": halted_at, "expires_at": expires_at},
+        "created_at": _dt(halted_at),
+    }
+
+
+def test_to_utc_coerces_str_and_naive_and_none():
+    assert H._to_utc(None) is None
+    assert H._to_utc("not-a-date") is None
+    aware = H._to_utc("2026-06-01T00:00:00+00:00")
+    assert aware is not None and aware.tzinfo is not None
+    naive = H._to_utc("2026-06-01T00:00:00")  # naive → assumed UTC
+    assert naive is not None and naive.tzinfo == UTC
+
+
+def test_halt_started_overlaps_boundaries():
+    start, end = _dt("2026-06-10T00:00:00"), _dt("2026-06-20T00:00:00")
+    # halt fully inside the window → overlap
+    assert H._halt_started_overlaps(
+        {"halted_at": "2026-06-15T00:00:00", "expires_at": "2026-06-15T06:00:00"}, None, start, end
+    )
+    # halt ends before the window starts → no overlap
+    assert not H._halt_started_overlaps(
+        {"halted_at": "2026-06-01T00:00:00", "expires_at": "2026-06-01T06:00:00"}, None, start, end
+    )
+    # halt straddles the window start → overlap
+    assert H._halt_started_overlaps(
+        {"halted_at": "2026-06-09T22:00:00", "expires_at": "2026-06-10T04:00:00"}, None, start, end
+    )
+    # missing expires_at → cannot judge → no overlap (not a crash)
+    assert not H._halt_started_overlaps({"halted_at": "2026-06-15T00:00:00"}, None, start, end)
+
+
+def test_was_halted_during_true_false_and_failopen():
+    start, end = _dt("2026-06-10T00:00:00"), _dt("2026-06-20T00:00:00")
+    # a halt inside the window
+    db_hit = _FakeEventDb([_halt_row("2026-06-15T00:00:00", "2026-06-15T06:00:00")])
+    assert H.was_halted_during(db_hit, domain="equities", start=start, end=end) is True
+    # a halt well outside → no overlap
+    db_miss = _FakeEventDb([_halt_row("2026-05-01T00:00:00", "2026-05-01T06:00:00")])
+    assert H.was_halted_during(db_miss, domain="equities", start=start, end=end) is False
+    # empty trail → fail-open False
+    assert H.was_halted_during(_FakeEventDb([]), domain="equities", start=start, end=end) is False
+    # query error → fail-open False
+    assert (
+        H.was_halted_during(
+            _FakeEventDb(raise_on_query=True), domain="equities", start=start, end=end
+        )
+        is False
+    )
+    # None db / None bounds → False
+    assert H.was_halted_during(None, domain="equities", start=start, end=end) is False
+
+
+def test_set_and_clear_halt_publish_audit_events(monkeypatch):
+    published: list[dict] = []
+
+    class _Bus:
+        def publish_data_quality_halt(self, **kw):
+            published.append(kw)
+
+    import sibyl.learning.pg_event_bus as bus_mod
+
+    monkeypatch.setattr(bus_mod, "get_pg_event_bus", lambda: _Bus())
+    assert H.set_halt("equities", reason="bad feed") is True  # newly halted → publishes
+    assert H.set_halt("equities", reason="bad feed") is False  # refresh → does NOT re-publish
+    assert H.clear_halt("equities") is True  # publishes halt_cleared
+    kinds = [p["event_type"] for p in published]
+    assert kinds == ["halt_started", "halt_cleared"]
+    assert published[0]["domain"] == "equities" and "expires_at" in published[0]["extra"]
+
+
+def test_publish_failure_never_breaks_halt(monkeypatch):
+    import sibyl.learning.pg_event_bus as bus_mod
+
+    def _boom():
+        raise RuntimeError("bus construction failed")
+
+    monkeypatch.setattr(bus_mod, "get_pg_event_bus", _boom)
+    # A failing audit side-channel must not stop the halt from being set/cleared.
+    assert H.set_halt("crypto", reason="x") is True
+    assert H.is_halted("crypto") is True
+    assert H.clear_halt("crypto") is True

@@ -16,6 +16,7 @@ from sibyl.autopilot.live_confirmation import (
     FAIL_SUPERIORITY,
     FAIL_UNIVERSE_MISMATCH,
     INSUFFICIENT,
+    INSUFFICIENT_DATA_QUALITY_HALT,
     NO_PRE_REGISTRATION,
     PASS_NON_INFERIORITY,
     PASS_SUPERIORITY,
@@ -341,3 +342,107 @@ def test_live_confirmation_deferred_domain_is_insufficient() -> None:
     )
     assert lc.verdict == DEFERRED_DOMAIN
     assert lc.passed is False
+
+
+# ── Data-quality-halt taint veto (promotion-gate hardening) ─────────────────
+
+from datetime import UTC, datetime  # noqa: E402
+
+import sibyl.autopilot.live_confirmation as lc_mod  # noqa: E402
+
+
+def _prereg_passing_challenger(db: FakeDb) -> LiveGateConfig:
+    """Register + seed a challenger that WOULD pass non-inferiority (0.15 vs 0.10)."""
+    cfg = LiveGateConfig(min_n=3, superiority_n=10, epsilon_degradation=0.01, margin=0.005)
+    pre_register_trial(
+        db,
+        model_id="eq_v8",
+        model_version=8,
+        domain="equities",
+        incumbent_id="equities_v7",
+        incumbent_version=7,
+        config=cfg,
+    )
+    anchors = ["2026-03-06", "2026-03-13", "2026-03-20", "2026-03-27"]
+    db.series["eq_v8"] = [_series_row(a, 0.15, f"u{i}") for i, a in enumerate(anchors)]
+    db.series["equities_v7"] = [_series_row(a, 0.10, f"u{i}") for i, a in enumerate(anchors)]
+    return cfg
+
+
+def test_live_confirmation_vetoes_when_window_overlaps_halt(monkeypatch):
+    db = FakeDb()
+    cfg = _prereg_passing_challenger(db)
+    # Force a resolved window + an overlapping halt (the substrate is unit-tested
+    # separately; here we assert the VETO WIRING short-circuits a would-be pass).
+    monkeypatch.setattr(
+        lc_mod,
+        "_live_settled_window",
+        lambda *a, **k: (datetime(2026, 3, 6, tzinfo=UTC), datetime(2026, 3, 27, tzinfo=UTC)),
+    )
+    monkeypatch.setattr(lc_mod, "was_halted_during", lambda *a, **k: True)
+    lc = live_confirmation(
+        db, domain="equities", challenger_id="eq_v8", challenger_version=8, config=cfg
+    )
+    assert lc.verdict == INSUFFICIENT_DATA_QUALITY_HALT
+    assert lc.passed is False  # a halt-tainted window is NEVER a pass
+    assert lc.pre_registered is True
+    assert "data-quality halt" in lc.reason
+
+
+def test_live_confirmation_passes_when_no_halt_overlap(monkeypatch):
+    db = FakeDb()
+    cfg = _prereg_passing_challenger(db)
+    monkeypatch.setattr(
+        lc_mod,
+        "_live_settled_window",
+        lambda *a, **k: (datetime(2026, 3, 6, tzinfo=UTC), datetime(2026, 3, 27, tzinfo=UTC)),
+    )
+    monkeypatch.setattr(lc_mod, "was_halted_during", lambda *a, **k: False)  # clean window
+    lc = live_confirmation(
+        db, domain="equities", challenger_id="eq_v8", challenger_version=8, config=cfg
+    )
+    assert lc.verdict == PASS_NON_INFERIORITY  # veto absent → normal graduated verdict
+    assert lc.passed is True
+
+
+def test_live_confirmation_skips_veto_when_no_window(monkeypatch):
+    db = FakeDb()
+    cfg = _prereg_passing_challenger(db)
+    monkeypatch.setattr(lc_mod, "_live_settled_window", lambda *a, **k: None)  # no scored window
+    # was_halted_during must not even be consulted when there is no window.
+    monkeypatch.setattr(
+        lc_mod,
+        "was_halted_during",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not query halts")),
+    )
+    lc = live_confirmation(
+        db, domain="equities", challenger_id="eq_v8", challenger_version=8, config=cfg
+    )
+    assert lc.passed is True
+
+
+def test_live_settled_window_aggregates_min_max():
+    class _AggDb:
+        def fetch_all_dicts(self, query, params=None):
+            assert "MIN(window_anchor)" in query and "MAX(window_anchor)" in query
+            return [
+                {"lo": datetime(2026, 3, 6, tzinfo=UTC), "hi": datetime(2026, 3, 27, tzinfo=UTC)}
+            ]
+
+    win = lc_mod._live_settled_window(
+        _AggDb(), challenger_id="eq_v8", challenger_version=8, metric_kind="composite_rank_ic"
+    )
+    assert win == (datetime(2026, 3, 6, tzinfo=UTC), datetime(2026, 3, 27, tzinfo=UTC))
+
+
+def test_live_settled_window_none_on_empty_or_null():
+    class _EmptyDb:
+        def fetch_all_dicts(self, query, params=None):
+            return [{"lo": None, "hi": None}]
+
+    assert (
+        lc_mod._live_settled_window(
+            _EmptyDb(), challenger_id="x", challenger_version=1, metric_kind="composite_rank_ic"
+        )
+        is None
+    )

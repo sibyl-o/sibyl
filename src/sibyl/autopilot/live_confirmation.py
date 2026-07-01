@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Protocol
 
 from sibyl.monitoring.scoreboard_metrics import EQUITIES_COMPOSITE_METRIC_KIND
@@ -70,8 +71,14 @@ from sibyl.monitoring.scoreboard_pairs import (
     PairedComparisonConfig,
     paired_comparison,
 )
+from sibyl.risk.data_quality_halt import was_halted_during
 
 logger = logging.getLogger(__name__)
+
+# The env the live-settled measurement runs in — the paper shadow soak. The
+# data-quality-halt taint check queries halts recorded in THIS env (halts are
+# per-(domain, env); ``model_performance_series`` is the paper soak's series).
+_LIVE_MEASUREMENT_ENV = "paper"
 
 # ── Verdict vocabulary ──────────────────────────────────────────────────────
 # Stable string constants (serialized into the audit trail / portal). ``passed``
@@ -79,6 +86,11 @@ logger = logging.getLogger(__name__)
 INSUFFICIENT = "insufficient"
 NO_PRE_REGISTRATION = "insufficient_no_pre_registration"
 DEFERRED_DOMAIN = "insufficient_deferred_domain"
+# The live-settled evaluation window overlapped a data-quality halt → the evidence
+# is tainted (the model was scored on known-degraded data). Never a pass; treated as
+# INSUFFICIENT (defer, don't confirm) rather than a hard FAIL — a halt is not the
+# challenger's fault, so the trial waits for a clean window instead of being punished.
+INSUFFICIENT_DATA_QUALITY_HALT = "insufficient_data_quality_halt"
 FAIL_UNIVERSE_MISMATCH = "fail_universe_mismatch"
 PASS_NON_INFERIORITY = "pass_non_inferiority"
 FAIL_DEGRADATION = "fail_degradation"
@@ -569,6 +581,36 @@ def decide_live_confirmation(
 # ── The DB entry point: pre-reg → paired_comparison → graduated rule ────────
 
 
+def _live_settled_window(
+    db: _DbLike, *, challenger_id: str, challenger_version: int, metric_kind: str
+) -> tuple[datetime, datetime] | None:
+    """The ``[earliest, latest]`` window_anchor the challenger was scored on (equities).
+
+    The span of the challenger's ``model_performance_series`` rows — the period the
+    live-settled evidence covers, used to check data-quality-halt overlap. Returns
+    None when the challenger has no scored windows (nothing to taint). Fail-open
+    (None) on any query error. Uses the challenger's full scored span (a superset of
+    the matched rebalances) — deliberately conservative for a safety veto.
+    """
+    try:
+        rows = db.fetch_all_dicts(
+            "SELECT MIN(window_anchor) AS lo, MAX(window_anchor) AS hi "
+            "FROM model_performance_series "
+            "WHERE model_id = %s AND model_version = %s AND domain = 'equities' "
+            "AND metric_kind = %s AND window_anchor IS NOT NULL",
+            (challenger_id, int(challenger_version), metric_kind),
+        )
+    except Exception:  # noqa: BLE001 — a degraded read must not break the gate
+        logger.warning("_live_settled_window: query failed (fail-open)", exc_info=True)
+        return None
+    if not rows:
+        return None
+    lo, hi = rows[0].get("lo"), rows[0].get("hi")
+    if not isinstance(lo, datetime) or not isinstance(hi, datetime):
+        return None
+    return lo, hi
+
+
 def live_confirmation(
     db: _DbLike,
     *,
@@ -663,6 +705,48 @@ def live_confirmation(
             pre_registered=True,
         )
 
+    # DATA-QUALITY-HALT TAINT: the live-settled leg only means something if the
+    # window it scored on was TRUSTWORTHY. If a data-quality halt was active during
+    # that window, the model was measured on known-degraded data — a self-consistent
+    # backtest can then pass a gate it shouldn't (the poisoning vector the panel
+    # flagged). Refuse to confirm on tainted evidence (never a pass), regardless of
+    # what the delta says. Forward-only (only halts recorded after this shipped are
+    # visible) + fail-open (no halt history ⇒ trust the window).
+    window = _live_settled_window(
+        db,
+        challenger_id=challenger_id,
+        challenger_version=challenger_version,
+        metric_kind=metric_kind_for_domain(d),
+    )
+    if window is not None and was_halted_during(
+        db, domain=d, start=window[0], end=window[1], env=_LIVE_MEASUREMENT_ENV
+    ):
+        logger.warning(
+            "live-gate INSUFFICIENT (data-quality halt): challenger=%s v%s domain=%s "
+            "live-settled window %s..%s overlaps a data-quality halt — evidence untrusted",
+            challenger_id,
+            challenger_version,
+            d,
+            window[0],
+            window[1],
+        )
+        return _insufficient(
+            domain=d,
+            challenger_id=challenger_id,
+            challenger_version=challenger_version,
+            incumbent_id=prereg.incumbent_id,
+            incumbent_version=prereg.incumbent_version,
+            metric_kind=prereg.metric_kind,
+            config=gate_cfg,
+            verdict=INSUFFICIENT_DATA_QUALITY_HALT,
+            reason=(
+                f"INSUFFICIENT: live-settled window {window[0]:%Y-%m-%d}..{window[1]:%Y-%m-%d} "
+                f"overlaps a data-quality halt ({d}); live evidence is untrusted"
+            ),
+            pre_registered=True,
+            n_matched=pc.n_matched,
+        )
+
     lc = decide_live_confirmation(pc, gate_cfg, pre_registered=True)
     logger.info(
         "live-gate verdict: challenger=%s v%s vs frozen incumbent=%s v%s domain=%s "
@@ -718,6 +802,7 @@ __all__ = [
     "FAIL_SUPERIORITY",
     "FAIL_UNIVERSE_MISMATCH",
     "INSUFFICIENT",
+    "INSUFFICIENT_DATA_QUALITY_HALT",
     "LIVE_GATE_DOMAINS",
     "NO_PRE_REGISTRATION",
     "PASS_NON_INFERIORITY",

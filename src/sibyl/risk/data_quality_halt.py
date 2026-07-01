@@ -26,6 +26,7 @@ import os
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,20 @@ def set_halt(
         logger.warning(
             "data_quality halt SET domain=%s env=%s reason=%s ttl_s=%s", domain, env, reason, ttl_s
         )
+        # Record the halt START in the queryable audit trail (sibyl_events) so the
+        # promotion gate can later refuse to confirm a challenger whose live-settled
+        # window overlapped a halt. Only on the transition into halted (not on every
+        # refresh) to keep the trail sparse. Best-effort — never block the halt.
+        _publish_halt_event(
+            domain,
+            env,
+            "halt_started",
+            {
+                "reason": reason,
+                "halted_at": payload["halted_at"],
+                "expires_at": payload["expires_at"],
+            },
+        )
     return not already
 
 
@@ -94,6 +109,9 @@ def clear_halt(domain: str, *, env: str = "paper") -> bool:
         try:
             path.unlink()
             logger.info("data_quality halt CLEARED domain=%s env=%s", domain, env)
+            _publish_halt_event(
+                domain, env, "halt_cleared", {"cleared_at": datetime.now(UTC).isoformat()}
+            )
             return True
         except OSError:
             logger.warning("data_quality_halt: failed to clear %s", path, exc_info=True)
@@ -151,3 +169,100 @@ def active_halts() -> list[dict]:
         except (OSError, ValueError, KeyError):
             continue
     return out
+
+
+# ── Queryable halt-period audit trail (for the promotion gate) ───────────────
+#
+# The file-based halt above records only CURRENT state — clear_halt() deletes the
+# file, so once cleared a halt period is unrecoverable. To let the Phase-2
+# promotion gate refuse to confirm a challenger whose live-settled window overlapped
+# a data-quality halt, set_halt()/clear_halt() also publish halt_started/halt_cleared
+# events to the ``sibyl_events`` audit trail (channel="data_quality"). This is a
+# FORWARD-ONLY history: halts that toggled before this shipped are not visible.
+
+_DATA_QUALITY_CHANNEL = "data_quality"
+
+
+def _publish_halt_event(domain: str, env: str, event_type: str, extra: dict[str, Any]) -> None:
+    """Best-effort publish of a halt toggle to ``sibyl_events``.
+
+    Lazy-imports the PG event bus so this module stays importable (and the
+    file-based halt keeps working) without a database. Any failure is swallowed —
+    the audit trail is a side-channel; it must never block or fail the halt itself.
+    """
+    try:
+        from sibyl.learning.pg_event_bus import get_pg_event_bus
+
+        bus = get_pg_event_bus()
+        if bus is not None:
+            bus.publish_data_quality_halt(
+                domain=domain, env=env, event_type=event_type, extra=extra
+            )
+    except Exception:  # noqa: BLE001 — never let the audit side-channel break a halt
+        logger.debug("data_quality_halt: audit publish failed (non-fatal)", exc_info=True)
+
+
+def _to_utc(value: Any) -> datetime | None:
+    """Coerce a datetime or ISO-8601 string to a tz-aware UTC datetime (or None)."""
+    if value is None:
+        return None
+    dt = value if isinstance(value, datetime) else None
+    if dt is None:
+        try:
+            dt = datetime.fromisoformat(str(value))
+        except (ValueError, TypeError):
+            return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+
+
+def _halt_started_overlaps(
+    payload: dict[str, Any], created_at: Any, start: datetime, end: datetime
+) -> bool:
+    """True iff a halt_started event's active span overlaps ``[start, end]``.
+
+    The span is ``[halted_at, expires_at]`` (falling back to the row's ``created_at``
+    for the start). Using ``expires_at`` as the span end is deliberately CONSERVATIVE
+    — a halt cleared early still counts as having tainted the window, which is the
+    safe direction for a promotion gate.
+    """
+    h_start = _to_utc(payload.get("halted_at")) or _to_utc(created_at)
+    h_end = _to_utc(payload.get("expires_at"))
+    if h_start is None or h_end is None:
+        return False
+    return h_start <= end and h_end >= start
+
+
+def was_halted_during(
+    db: Any, *, domain: str, start: datetime, end: datetime, env: str = "paper"
+) -> bool:
+    """True iff a data-quality halt for ``domain``/``env`` overlapped ``[start, end]``.
+
+    Reads the ``sibyl_events`` audit trail (channel="data_quality", halt_started
+    events). FORWARD-ONLY: only halts recorded after this feature shipped are visible
+    — an empty trail returns False (no evidence of a halt), matching ``is_halted``'s
+    fail-OPEN stance. Any query error also returns False (fail-open); the caller
+    treats "no known halt" as "window is trustworthy".
+    """
+    if start is None or end is None or db is None:
+        return False
+    lo = start - timedelta(days=1)  # a halt can't still be active >1d before the window (TTL << 1d)
+    try:
+        rows = db.fetch_all_dicts(
+            "SELECT payload, created_at FROM sibyl_events "
+            "WHERE channel = %s AND event_type = 'halt_started' AND domain = %s "
+            "AND payload->>'env' = %s AND created_at >= %s AND created_at <= %s",
+            (_DATA_QUALITY_CHANNEL, domain, env, lo, end),
+        )
+    except Exception:  # noqa: BLE001 — a degraded PG must not block a promotion decision
+        logger.warning("was_halted_during: sibyl_events query failed (fail-open)", exc_info=True)
+        return False
+    for r in rows or []:
+        payload = r.get("payload") or {}
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except (ValueError, TypeError):
+                payload = {}
+        if _halt_started_overlaps(payload, r.get("created_at"), start, end):
+            return True
+    return False

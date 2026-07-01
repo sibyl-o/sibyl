@@ -310,6 +310,29 @@ class PgEventBus:
         """
         self._persist_event("anomaly", anomaly_type, domain, payload)
 
+    def publish_data_quality_halt(
+        self,
+        *,
+        domain: str,
+        env: str,
+        event_type: str,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        """Persist a data-quality halt toggle to ``sibyl_events``.
+
+        ``event_type`` is ``halt_started`` or ``halt_cleared``. The file-based halt
+        (``sibyl.risk.data_quality_halt``) records only current state; publishing
+        toggles here gives the Phase-2 promotion gate a QUERYABLE halt-period history,
+        so it can refuse to confirm a challenger whose live-settled evaluation window
+        overlapped a halt (degraded-data evidence taints the comparison).
+
+        Subscribers + replayers see these on ``channel="data_quality"``. The ``env``
+        (paper/live) rides in the payload since ``sibyl_events`` is keyed on domain,
+        not env. Best-effort: any DB write failure is swallowed by ``_persist_event``.
+        """
+        payload: dict[str, Any] = {"env": env, **(extra or {})}
+        self._persist_event("data_quality", event_type, domain, payload)
+
     # ── Cross-domain cache ────────────────────────────────────────
 
     def get_cached_signal(
