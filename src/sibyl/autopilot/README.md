@@ -59,6 +59,27 @@ pass.
                                        (/promote_from_shadow, ADR-005 §4)
 ```
 
+## Layer 1 — live-settled confirmation gate + A5 shadow-IC logger (ADR-021, equities)
+
+`canary_check` above is Layer 0 (a metric compare). The shadow→production decision is
+an AND of two layers: `promote = Layer0 ∧ live_confirmation(...)`.
+
+- **`live_confirmation.py`** (the Layer-1 gate) reads a FROZEN pre-registration
+  (`pre_register_trial` → `promotion_trial_registry`, anti-hypothesis-shopping) + the
+  paired live-settled comparison (`scoreboard_pairs.paired_comparison` over
+  `model_performance_series`, `universe_hash`-matched), and applies a graduated rule:
+  INSUFFICIENT (`n_matched < min_n=12`) → NON_INFERIORITY (early) → SUPERIORITY (mature).
+  `LIVE_GATE_DOMAINS = {equities}` (others DEFERRED_DOMAIN); `live_gate_outcome` combines
+  with Layer 0 as `advisory` (annotate) or `mandatory` (a hard AND — can only turn a
+  promotion True→False, never cause one).
+- **`shadow_ic_logger.py` (A5)** is what FEEDS that gate. The gate was built but starved —
+  nothing scored the shadow *model* on live data. `record_shadow_ic_series` scores the
+  production + current `shadow_production` model at each settle-able **OOS** rebalance
+  (`as_of > trained_at`, E0-safe) and persists a `composite_rank_ic` point per model per
+  horizon (63d canary + 252d authoritative) keyed by the scorer's cohort `universe_hash`.
+  Run by `sibyl autopilot shadow-ic-log` + the weekly `sibyl-autopilot-shadow-ic-log.timer`.
+  The series accrues with TIME (a 252d point can't exist for a model younger than 252d).
+
 Every decision (promote / reject / hold / train_failed) is appended to the
 append-only audit trail at `data/audit_trail.jsonl` and mirrored to MLflow when
 available (the MLflow hook is fire-and-forget — tracking failure never blocks a
