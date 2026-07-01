@@ -61,7 +61,8 @@ audit_path = "data/audit_trail.jsonl"
 # challenger waits for an operator instead of auto-promoting on a backtest
 # rubber-stamp. Deliberate posture: re-promote nothing to live until a live-settled
 # paired comparison passes at statistical power. Affects only LIVE_GATE_DOMAINS
-# (={equities}); for every other domain live_confirmation is None → exact no-op.
+# (={equities, crypto} — crypto overrides to "advisory" below while its Brier-unit
+# thresholds soak); for every other domain live_confirmation is None → exact no-op.
 live_gate_mode = "mandatory"
 # Graduated rule (frozen into each trial's pre-registration at shadow promotion):
 #   below live_min_n matched live rebalances -> INSUFFICIENT (never a pass);
@@ -112,6 +113,23 @@ backtest_window_days = 180
 # the autopilot-retrain exit-127 was fixed (#857); takes effect on the next
 # weekly fire. Cheaper + safer than a full retrain (skips training entirely).
 evaluate_newest = true
+# ADR-021 crypto live gate — two-stage promotion parity with equities. The paired
+# unit is a settled CONTRACT both models scored in validator_outcomes.jsonl (the
+# same per-challenger evidence the #1174 backtest ENTRY gate scores); the paired
+# metric is per-contract Brier (delta = incumbent - challenger, positive =
+# challenger better). Counts are in EVENT units — crypto settles dozens of
+# contracts/day vs equities' weekly rebalances, hence the higher floors.
+# epsilon/margin are in BRIER units: conservative placeholders pending
+# advisory-soak calibration on real paired data (do NOT treat as calibrated).
+# "advisory" is the documented calibration posture (compute + log + annotate,
+# never flips the outcome); flipping to "mandatory" is an operator decision
+# AFTER the soak.
+live_gate_mode = "advisory"
+live_min_n = 50
+live_superiority_n = 150
+live_epsilon_degradation = 0.02
+live_margin = 0.01
+live_max_mismatch_frac = 0.5
 
 [domains.economics]
 # Bayesian retrains — Brier score moves slower; canary is hit_rate.

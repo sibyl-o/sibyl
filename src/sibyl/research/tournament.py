@@ -934,6 +934,72 @@ class Tournament:
             return False, f"register_error:{exc}"
         return True, "artifact_registered"
 
+    def _pre_register_live_trial(
+        self, model_id: str, spec: dict[str, Any], registry: Any, *, _db: Any = None
+    ) -> None:
+        """Pre-register the ADR-021 live-gate trial at the shadow_production flip.
+
+        Crypto only: equities challengers earn shadow via the retrain loop, which
+        pre-registers there (``retrain_loop._pre_register_shadow_trial``); crypto's
+        flip happens HERE (tournament auto-promote), so the trial must be frozen
+        here or the live gate stays NO_PRE_REGISTRATION forever. The FROZEN
+        incumbent is ``spec.parent_model_id`` (the baseline the entry gate compared
+        against) or the production fallback ``crypto_v16b`` — matching
+        ``_backtest_gate_confirms``. Fail-soft end to end: a registration failure
+        must NEVER block the flip (a missing pre-registration only makes the live
+        gate INSUFFICIENT, never a wrong promotion).
+        """
+        if self.domain != "crypto":
+            return
+        # Test fixtures (SIBYL_TEST_MODE=1) must never reach a real PG registry DB;
+        # tests exercise this path by injecting ``_db`` explicitly.
+        if _db is None and os.environ.get("SIBYL_TEST_MODE") == "1":
+            return
+        try:
+            from sibyl.autopilot.live_confirmation import pre_register_trial
+            from sibyl.autopilot.retrain_loop import (
+                AutopilotConfig,
+                _live_gate_config,
+                _resolve_registry_db,
+            )
+
+            db = _resolve_registry_db(registry, _db)
+            if db is None:
+                logger.warning(
+                    "live-gate: no DB to pre-register crypto shadow trial for %s; "
+                    "the live gate will report no_pre_registration",
+                    model_id,
+                )
+                return
+            incumbent_id = spec.get("parent_model_id") or "crypto_v16b"
+            # validator_outcomes pairing keys on model_id only (rows carry no
+            # version) — the versions here are trial provenance, never a filter.
+            incumbent_version = 1
+            challenger_version = 1
+            if hasattr(registry, "get"):
+                inc_entry = registry.get(incumbent_id)
+                if inc_entry is not None:
+                    incumbent_version = int(getattr(inc_entry, "version", 1) or 1)
+                ch_entry = registry.get(model_id)
+                if ch_entry is not None:
+                    challenger_version = int(getattr(ch_entry, "version", 1) or 1)
+            domain_cfg = AutopilotConfig.load("configs/autopilot.toml").for_domain(self.domain)
+            pre_register_trial(
+                db,
+                model_id=model_id,
+                model_version=challenger_version,
+                domain=self.domain,
+                incumbent_id=incumbent_id,
+                incumbent_version=incumbent_version,
+                config=_live_gate_config(domain_cfg),
+            )
+        except Exception:  # noqa: BLE001 — pre-registration is never load-bearing
+            logger.warning(
+                "live-gate: failed to pre-register crypto shadow trial for %s; continuing",
+                model_id,
+                exc_info=True,
+            )
+
     def auto_promote_eligible(
         self,
         leaderboard: list[LeaderboardEntry],
@@ -945,6 +1011,7 @@ class Tournament:
         backtest_gate: bool = False,
         _gate_fn: Any = None,
         _register_fn: Any = None,
+        _prereg_db: Any = None,
     ) -> list[AutoPromoteDecision]:
         """Promote each leaderboard entry that meets the strict gates.
 
@@ -960,7 +1027,7 @@ class Tournament:
         fold-embargoed Δ-IC, and T3 trains + registers a full-data artifact so a
         genuinely-unregistered winner ships instead of hard-failing. Default OFF ⇒
         every legacy caller keeps today's behaviour exactly. ``_gate_fn`` /
-        ``_register_fn`` are test seams.
+        ``_register_fn`` / ``_prereg_db`` are test seams.
         """
         decisions: list[AutoPromoteDecision] = []
         for entry in leaderboard:
@@ -1174,6 +1241,11 @@ class Tournament:
                     model_id,
                     reason,
                 )
+                # ADR-021: freeze the live-gate trial (incumbent + metric +
+                # thresholds) the moment the challenger earns shadow_production —
+                # crypto's flip happens here, not in the retrain loop. Fail-soft:
+                # never blocks the flip.
+                self._pre_register_live_trial(model_id, spec, registry, _db=_prereg_db)
                 # Best-effort lesson row — Mac sessions can query
                 # "auto-promotions this week" via sibyl_lessons(kind=
                 # 'auto_promotion'). Never blocks the promotion path.
