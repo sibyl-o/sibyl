@@ -1,0 +1,31 @@
+[Unit]
+Description=Sibyl autopilot shadow live-IC logger (ADR-021 A5 — feeds the shadow->production gate)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Run as sibyl so `bash -lc` finds uv at ~/.local/bin/uv (not in root's PATH).
+User=sibyl
+Group=sibyl
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Scores the production + shadow_production equities models at each settle-able,
+# out-of-sample rebalance and persists rank-IC points into model_performance_series
+# (63d canary + 252d authoritative). Without this the live-confirmation gate is starved
+# (no shadow series -> INSUFFICIENT forever). --max-points bounds the per-run backfill so
+# a fresh deploy doesn't score the whole history in one tick; the upsert is idempotent, so
+# the forward series fills in over subsequent weekly runs.
+ExecStart=/usr/bin/env bash -lc 'uv run sibyl autopilot shadow-ic-log --domain equities --max-points 26'
+
+# Scoring is per-rebalance model inference (no training). 26 points x 2 models x 2
+# horizons is comfortably under an hour.
+TimeoutStartSec=3600
+Nice=10
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-autopilot-shadow-ic-log
+
+[Install]
+WantedBy=default.target

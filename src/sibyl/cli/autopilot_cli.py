@@ -151,6 +151,48 @@ def canary_cmd(
     console.print(table)
 
 
+@autopilot_app.command("shadow-ic-log")
+def shadow_ic_log_cmd(
+    domain: str = typer.Option("equities", "--domain", "-d", help="Domain (equities only)"),
+    as_of: str | None = typer.Option(
+        None, "--as-of", help="ISO end date for the settle window (default: today UTC)"
+    ),
+    max_points: int | None = typer.Option(
+        None, "--max-points", help="Cap rebalances scored per horizon (default: full OOS window)"
+    ),
+    data_dir: str = typer.Option("data/equities", "--data", help="EquityDataStore base directory"),
+) -> None:
+    """Accrue live-settled rank-IC points for the production + shadow models (ADR-021 A5).
+
+    Scores BOTH the production and current shadow_production model at each settle-able,
+    out-of-sample rebalance and persists one model_performance_series rank-IC point per
+    model per horizon — feeding the shadow→production live-confirmation gate, which is
+    otherwise starved (no shadow series → INSUFFICIENT forever). Idempotent; run weekly.
+    """
+    from sibyl.autopilot.shadow_ic_logger import record_shadow_ic_series
+    from sibyl.db import SibylDatabase
+    from sibyl.models.registry import ModelRegistry
+
+    registry = ModelRegistry()
+    db = SibylDatabase()
+    summary = record_shadow_ic_series(
+        db,
+        registry,
+        domain=domain,
+        as_of_end=as_of,
+        data_dir=data_dir,
+        max_points_per_horizon=max_points,
+    )
+    d = summary.to_dict()
+    console.print(
+        f"[bold]shadow-ic-log[/] prod={d['production_id']} shadow={d['shadow_id']} "
+        f"→ wrote [green]{d['total_written']}[/] points "
+        f"(skipped_no_ic={d['skipped_no_ic']}, reason={d['reason']})"
+    )
+    for model_id, by_h in d["points_written"].items():
+        console.print(f"  {model_id}: {by_h}")
+
+
 def _format_metric(entry: ModelEntry | None, key: str) -> str:
     if entry is None:
         return "-"

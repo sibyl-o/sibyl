@@ -25,7 +25,7 @@ import math
 import os
 import statistics
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -300,6 +300,69 @@ class TournamentState:
         tmp = path.with_suffix(path.suffix + ".tmp")
         tmp.write_text(json.dumps(asdict(self), indent=2, default=str))
         tmp.rename(path)
+
+
+# ---------------------------------------------------------------------
+# ADR-021 two-stage entry gate — challenger artifact registration (T3)
+# ---------------------------------------------------------------------
+
+
+def _challenger_spec_from_dict(stored: dict[str, Any]) -> ChallengerSpec:
+    """Rebuild a :class:`ChallengerSpec` from its persisted dict.
+
+    ``register_challenger`` stores ``asdict(spec) | {"active": True}``, so drop
+    any key that isn't a spec field (e.g. ``active``) before reconstructing.
+    """
+    names = {f.name for f in fields(ChallengerSpec)}
+    return ChallengerSpec(**{k: v for k, v in stored.items() if k in names})
+
+
+def _train_and_register_full_data(spec: ChallengerSpec, model_id: str, registry: Any) -> None:
+    """Train the SHIPPED challenger artifact on ALL available history and register it.
+
+    T3 (ADR-021 flywheel transmission): a gate-confirmed winner must have a
+    registered ModelEntry before ``registry.promote`` has anything to flip to
+    shadow. The artifact trained here is FULL-DATA (``data_end_date=None``) — the
+    fold variants under ``models/_gate/`` are deliberately embargoed and must
+    NEVER be the shipped model. Writes ``models/<model_id>/`` then registers an
+    ``experimental`` entry keyed by the challenger's own ``model_id`` (never the
+    parent). Raises on any failure so the caller fails CLOSED (never promotes an
+    unregistered artifact).
+    """
+    from sibyl.domains.equities.challenger_trainer import train_challenger_model
+    from sibyl.models.registry import ModelEntry
+
+    output_dir = Path("models") / model_id
+    train_challenger_model(
+        spec=spec,
+        parent_model_dir="models/equities_v7",
+        output_dir=str(output_dir),
+        data_dir="data/equities",
+        data_end_date=None,  # FULL history — the shipped artifact, NOT a fold variant
+    )
+    features: list[str] = []
+    feature_path = output_dir / "feature_names.json"
+    if feature_path.exists():
+        features = json.loads(feature_path.read_text())
+    now = datetime.now(UTC).isoformat()
+    registry.register(
+        ModelEntry(
+            model_id=model_id,
+            domain="equities",
+            version=1,
+            path=str(output_dir),
+            status="experimental",
+            trained_at=now,
+            registered_at=now,
+            n_features=len(features),
+            features=features,
+            description=(
+                f"flywheel challenger {model_id} — full-data retrain, "
+                "backtest-gate-confirmed (ADR-021 T3)"
+            ),
+            parent_version=(spec.parent_model_id or None),
+        )
+    )
 
 
 # ---------------------------------------------------------------------
@@ -790,6 +853,61 @@ class Tournament:
             logger.debug("posterior floor errored; deferring to point check", exc_info=True)
             return True, float("nan"), "posterior_error:defer_to_point_check"
 
+    # ---- ADR-021 two-stage entry gate (stage 2 + T3 registration) ----
+
+    def _backtest_gate_confirms(
+        self, spec: ChallengerSpec, *, _gate_fn: Any = None
+    ) -> tuple[bool, str]:
+        """Stage-2 confirmatory gate: does the challenger beat the FROZEN incumbent
+        on fold-embargoed Δ-IC (``backtest_gate.py``)?
+
+        The cheap ``is_auto_promotable`` point gate (stage 1) can pass a challenger
+        whose measured IC is a lucky single-fold reading. This runs the challenger
+        over overlapping embargoed folds and requires the Δ-IC-vs-incumbent lower
+        bound to clear the margin. Equities-only — the fold gate uses the equities
+        trainer/scorer, so other domains fail-OPEN here (they run their own gates).
+        Fail-CLOSED on any gate error (a gate that can't run must not wave a
+        challenger through).
+        """
+        if self.domain != "equities":
+            return True, "backtest_gate:skipped_non_equities"
+        try:
+            from sibyl.research.gate_eval import evaluate_challenger_gate
+
+            gate_fn = _gate_fn or evaluate_challenger_gate
+            report = gate_fn(spec, as_of_end=datetime.now(UTC).date().isoformat())
+        except Exception as exc:  # noqa: BLE001 — fail-closed: gate error ⇒ hold
+            logger.warning("backtest gate errored for %s — holding: %s", spec.name, exc)
+            return False, f"backtest_gate_error:{exc}"
+        if report.promote_to_shadow:
+            return True, f"backtest_gate_pass:{report.verdict.reason}"
+        return False, f"backtest_gate_hold:{report.verdict.reason}"
+
+    def _ensure_shadow_artifact(
+        self, spec: ChallengerSpec, model_id: str, registry: Any, *, _register_fn: Any = None
+    ) -> tuple[bool, str]:
+        """T3: guarantee a gate-confirmed winner has a REGISTERED artifact.
+
+        If ``registry.get(model_id)`` already returns an entry, no-op. Otherwise
+        train a full-data challenger and register it (``_train_and_register_full_data``,
+        injectable for tests). Fail-CLOSED: a train/register error returns
+        ``(False, "register_error:…")`` so the caller never promotes an
+        unregistered model (the parent must never become the target).
+        """
+        if hasattr(registry, "get"):
+            try:
+                if registry.get(model_id) is not None:
+                    return True, "artifact_already_registered"
+            except Exception:  # noqa: BLE001 — infra hiccup: let register/backstop handle
+                logger.debug("registry.get(%s) errored; attempting register", model_id)
+        try:
+            register_fn = _register_fn or _train_and_register_full_data
+            register_fn(spec, model_id, registry)
+        except Exception as exc:  # noqa: BLE001 — fail-closed: never promote unregistered
+            logger.warning("T3 registration failed for %s — holding: %s", model_id, exc)
+            return False, f"register_error:{exc}"
+        return True, "artifact_registered"
+
     def auto_promote_eligible(
         self,
         leaderboard: list[LeaderboardEntry],
@@ -798,6 +916,9 @@ class Tournament:
         dsr_floor: float | None = None,
         streak_required: int | None = None,
         ic_delta_required: float | None = None,
+        backtest_gate: bool = False,
+        _gate_fn: Any = None,
+        _register_fn: Any = None,
     ) -> list[AutoPromoteDecision]:
         """Promote each leaderboard entry that meets the strict gates.
 
@@ -806,6 +927,14 @@ class Tournament:
 
         ``registry`` is duck-typed: only needs ``promote(model_id,
         to_status)`` matching :class:`sibyl.models.registry.ModelRegistry`.
+
+        ``backtest_gate`` (opt-in; the autopilot cron sets it) inserts the ADR-021
+        two-stage entry gate between the cheap point gate and ``registry.promote``:
+        stage 2 confirms the challenger beats the frozen incumbent on
+        fold-embargoed Δ-IC, and T3 trains + registers a full-data artifact so a
+        genuinely-unregistered winner ships instead of hard-failing. Default OFF ⇒
+        every legacy caller keeps today's behaviour exactly. ``_gate_fn`` /
+        ``_register_fn`` are test seams.
         """
         decisions: list[AutoPromoteDecision] = []
         for entry in leaderboard:
@@ -893,6 +1022,52 @@ class Tournament:
                             model_id=model_id,
                             promoted=False,
                             reason=f"adr005_gate:eval_error:{gate_exc}",
+                        )
+                    )
+                    continue
+            # ── ADR-021 two-stage ENTRY gate (opt-in, autopilot-cron only) ──
+            # Stage 1 (cheap, above): is_auto_promotable IC/DSR/streak point gate.
+            # Stage 2 (expensive, here): fold-embargoed Δ-IC lower bound vs the
+            # FROZEN incumbent — confirms the winner GENERALIZES; then T3 trains +
+            # registers a full-data artifact so registry.promote() has a target
+            # (instead of the legacy no_registered_artifact HARD FAIL). Default OFF
+            # ⇒ every legacy caller keeps today's behaviour.
+            if backtest_gate:
+                try:
+                    # entry name is the fallback; a stored spec.name (if present)
+                    # overrides it. Guards the empty-spec state/leaderboard mismatch.
+                    spec_obj = _challenger_spec_from_dict({"name": entry.challenger_name, **spec})
+                except Exception as exc:  # noqa: BLE001 — bad spec ⇒ hold, never promote
+                    decisions.append(
+                        AutoPromoteDecision(
+                            challenger_name=entry.challenger_name,
+                            model_id=model_id,
+                            promoted=False,
+                            reason=f"spec_error:{exc}",
+                        )
+                    )
+                    continue
+                confirmed, gate_reason = self._backtest_gate_confirms(spec_obj, _gate_fn=_gate_fn)
+                if not confirmed:
+                    decisions.append(
+                        AutoPromoteDecision(
+                            challenger_name=entry.challenger_name,
+                            model_id=model_id,
+                            promoted=False,
+                            reason=gate_reason,
+                        )
+                    )
+                    continue
+                registered_ok, reg_reason = self._ensure_shadow_artifact(
+                    spec_obj, model_id, registry, _register_fn=_register_fn
+                )
+                if not registered_ok:
+                    decisions.append(
+                        AutoPromoteDecision(
+                            challenger_name=entry.challenger_name,
+                            model_id=model_id,
+                            promoted=False,
+                            reason=reg_reason,
                         )
                     )
                     continue
