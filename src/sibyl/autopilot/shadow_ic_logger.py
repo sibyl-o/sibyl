@@ -21,11 +21,13 @@ Two properties keep the series honest:
   ``as_of > model.trained_at`` — the model never trained on that window. Backfilling a
   fully-trained model at dates it trained through is the exact train-on-demand leak E0
   fixed; the logger refuses it.
-* **Comparable units.** The equity universe (:class:`EquityUniverse`) is
-  model-independent, so both models are persisted with the SAME ``universe_hash`` at a
-  given rebalance → the gate pairs them. (Refinement, deferred — like ``gate_eval``'s:
-  the hash is over the shared *input* universe, not the exact scored intersection; v7 and
-  v8-meta-features drop near-identical name sets, so the per-model cohorts are ~identical.)
+* **Comparable units.** Each point is keyed by the scorer's OWN cohort
+  ``universe_hash`` (``RoundResult.universe_hash`` = sha256 of the tickers that actually
+  entered the IC), so the live gate pairs a rebalance ONLY when both models scored the
+  identical name set — identical units or drop. A meta-feature shadow (v8) scores the
+  byte-identical cohort as v7 (measured: jaccard 1.0), so every rebalance pairs; a future
+  shadow whose extra feature has different data requirements would diverge, get a
+  different hash, and be correctly dropped rather than compared on mismatched universes.
 
 Horizons: the 63d bucket settles within weeks (an early canary — real points accrue
 immediately); the 252d bucket matches the model's true label horizon (authoritative gate,
@@ -36,7 +38,6 @@ than H days.
 
 from __future__ import annotations
 
-import hashlib
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -113,16 +114,6 @@ class ShadowICLogSummary:
         }
 
 
-def _equity_universe_hash() -> str:
-    """sha256 of the sorted equity universe — model-independent, so both models get the
-    SAME hash at a rebalance (the gate's pairing key) and a universe change invalidates
-    the comparison."""
-    from sibyl.domains.equities.data.universe import EquityUniverse
-
-    tickers = sorted(EquityUniverse().get_tickers())
-    return hashlib.sha256(",".join(tickers).encode()).hexdigest()[:32]
-
-
 def record_shadow_ic_series(
     db: Any,
     registry: Any,
@@ -135,17 +126,16 @@ def record_shadow_ic_series(
     max_points_per_horizon: int | None = None,
     _score_fn: Any = None,
     _persist_fn: Any = None,
-    _universe_hash_fn: Any = None,
 ) -> ShadowICLogSummary:
     """Accrue live-settled rank-IC points for the production + shadow models.
 
     For each of the production and current ``shadow_production`` model, and each horizon,
     score every settle-able OOS rebalance and persist one ``model_performance_series``
-    rank-IC point (shared ``universe_hash`` → gate-pairable). Best-effort per point: a
-    scoring/persist error drops that point, never the run. Returns a
-    :class:`ShadowICLogSummary`. ``_score_fn`` / ``_persist_fn`` / ``_universe_hash_fn``
-    are injectable test seams (defaults: the real tournament scorer / equities persist /
-    universe hash).
+    rank-IC point keyed by the scorer's OWN cohort ``universe_hash`` — so a rebalance is
+    gate-pairable only when both models scored the identical name set (identical units or
+    drop). Best-effort per point: a scoring/persist error drops that point, never the run.
+    Returns a :class:`ShadowICLogSummary`. ``_score_fn`` / ``_persist_fn`` are injectable
+    test seams (defaults: the real tournament scorer / equities persist).
     """
     if domain != "equities":
         # The live gate is equities-only (live_confirmation.LIVE_GATE_DOMAINS); other
@@ -156,7 +146,6 @@ def record_shadow_ic_series(
         from sibyl.research.tournament import score_round_for_challenger as _score_fn
     if _persist_fn is None:
         from sibyl.monitoring.scoreboard import persist_equities_rank_ic_point as _persist_fn
-    uhash = (_universe_hash_fn or _equity_universe_hash)()
     as_of_end = as_of_end or datetime.now(UTC).date().isoformat()
 
     production = registry.get_production(domain)
@@ -208,7 +197,10 @@ def record_shadow_ic_series(
                         "shadow-ic: score %s @%s h=%d failed: %s", model_id, as_of, horizon, exc
                     )
                     continue
-                if getattr(result, "ic", None) is None:
+                cohort_hash = getattr(result, "universe_hash", None)
+                if getattr(result, "ic", None) is None or not cohort_hash:
+                    # No cohort scored (or a legacy scorer that doesn't emit the hash) ⇒
+                    # nothing gate-pairable to persist.
                     skipped_no_ic += 1
                     continue
                 try:
@@ -221,7 +213,7 @@ def record_shadow_ic_series(
                         window_anchor=pd.Timestamp(as_of, tz="UTC").to_pydatetime(),
                         horizon_bucket=bucket,
                         window_days=horizon,
-                        universe_hash=uhash,
+                        universe_hash=cohort_hash,
                     )
                     written += 1
                 except Exception as exc:  # noqa: BLE001 — persist fail-soft (mirror scoreboard)
