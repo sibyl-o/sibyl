@@ -143,6 +143,13 @@ def test_additions_skip_train_when_variant_exists(tmp_path, monkeypatch):
 
     _write_features(tmp_path / "models" / "equities_v7", ["a", "b"])
     _write_features(tmp_path / "models" / "add-cand", ["a", "b", "short_interest_zscore"])
+    # The cache is cutoff-keyed (leakage embargo): a valid cache needs a train_cutoff.txt
+    # matching score_as_of - horizon, else it retrains (a pre-embargo cache is invalid).
+    import pandas as pd
+
+    _sa = (pd.Timestamp("2026-06-16") - pd.Timedelta(days=252 + 7)).date().isoformat()
+    _cut = (pd.Timestamp(_sa) - pd.Timedelta(days=252)).date().isoformat()
+    (tmp_path / "models" / "add-cand" / "train_cutoff.txt").write_text(_cut)
     monkeypatch.chdir(tmp_path)
     called = {"train": False}
 
@@ -436,3 +443,94 @@ def test_nonmaterializable_addition_with_subset_is_still_scored(tmp_path, monkey
     )
     assert res.ic == 0.05  # scored (distinct via subset), NOT killed
     assert seen["feature_subset"] == ["a", "b"]
+
+
+def test_embargo_cutoff_passed_to_trainer(tmp_path, monkeypatch):
+    """E0 truth-instrument: the train-on-demand variant must be trained with
+    data_end_date = score_as_of - horizon (the leakage embargo), so it never trains
+    through its own OOS scoring window (the bug that let every challenger beat the
+    FROZEN parent by construction, ic=-0.1369 for all)."""
+    import pandas as pd
+
+    import sibyl.research.tournament_registry as treg
+
+    _write_features(tmp_path / "models" / "equities_v7", ["a", "b"])
+    monkeypatch.chdir(tmp_path)
+    seen_train: dict = {}
+
+    def _fake_train(*, spec, parent_model_dir, output_dir, data_end_date=None, **k):
+        seen_train["data_end_date"] = data_end_date
+        _write_features(Path(output_dir), ["a", "b", "short_interest_zscore"])
+        return {"rank_ic": 0.16}
+
+    monkeypatch.setattr(treg, "train_challenger_model", _fake_train, raising=True)
+
+    def _fake_score(**k):
+        from sibyl.research.tournament import RoundResult
+
+        return RoundResult(
+            challenger_name=k["challenger_name"],
+            round_at=k["as_of"],
+            ic=0.1,
+            n_observations=5,
+            n_tickers=5,
+        )
+
+    monkeypatch.setattr(treg, "score_round_for_challenger", _fake_score, raising=True)
+
+    as_of = "2026-06-16"
+    treg._equities_scorer(
+        {
+            "challenger_name": "emb-cand",
+            "parent_model_id": "equities_v7",
+            "feature_additions": ["short_interest_zscore"],
+            "horizon_days": 252,
+        },
+        as_of=as_of,
+    )
+    score_as_of = (pd.Timestamp(as_of) - pd.Timedelta(days=252 + 7)).date().isoformat()
+    expected = (pd.Timestamp(score_as_of) - pd.Timedelta(days=252)).date().isoformat()
+    assert seen_train["data_end_date"] == expected  # embargo = score_as_of - horizon
+    # the cutoff marker is written so a later round at a DIFFERENT cutoff retrains
+    assert (tmp_path / "models" / "emb-cand" / "train_cutoff.txt").read_text() == expected
+
+
+def test_stale_cutoff_cache_is_invalidated(tmp_path, monkeypatch):
+    """A cached variant whose train_cutoff.txt does NOT match the current embargo cutoff
+    (a different fold, or a pre-embargo leaked cache) must RETRAIN, never be reused."""
+    import sibyl.research.tournament_registry as treg
+
+    _write_features(tmp_path / "models" / "equities_v7", ["a", "b"])
+    _write_features(tmp_path / "models" / "stale-cand", ["a", "b", "short_interest_zscore"])
+    (tmp_path / "models" / "stale-cand" / "train_cutoff.txt").write_text("1999-01-01")  # wrong
+    monkeypatch.chdir(tmp_path)
+    retrained = {"called": False}
+
+    def _fake_train(*, spec, parent_model_dir, output_dir, data_end_date=None, **k):
+        retrained["called"] = True
+        _write_features(Path(output_dir), ["a", "b", "short_interest_zscore"])
+        return {"rank_ic": 0.1}
+
+    monkeypatch.setattr(treg, "train_challenger_model", _fake_train, raising=True)
+
+    def _fake_score(**k):
+        from sibyl.research.tournament import RoundResult
+
+        return RoundResult(
+            challenger_name=k["challenger_name"],
+            round_at=k["as_of"],
+            ic=0.1,
+            n_observations=5,
+            n_tickers=5,
+        )
+
+    monkeypatch.setattr(treg, "score_round_for_challenger", _fake_score, raising=True)
+    treg._equities_scorer(
+        {
+            "challenger_name": "stale-cand",
+            "parent_model_id": "equities_v7",
+            "feature_additions": ["short_interest_zscore"],
+        },
+        as_of="2026-06-16",
+    )
+    assert retrained["called"] is True  # stale-cutoff cache invalidated → retrained

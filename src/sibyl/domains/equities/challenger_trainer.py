@@ -164,6 +164,7 @@ def train_challenger_model(
     output_dir: str | Path,
     data_dir: str = "data/equities",
     n_estimators: int = _CHALLENGER_N_ESTIMATORS,
+    data_end_date: str | None = None,
 ) -> dict[str, Any]:
     """Train a cheap challenger variant and write it to ``output_dir``.
 
@@ -189,6 +190,7 @@ def train_challenger_model(
         data_dir=data_dir,
         n_estimators=n_estimators,
         formula_features=formula_features,
+        data_end_date=data_end_date,  # leakage embargo → EquitiesTrainerConfig via **overrides
     )
     logger.info(
         "training challenger %s: parent=%s + %d additions + %d formulas, n_estimators=%d",
