@@ -61,6 +61,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `exchanges/ibkr/` — IBKR TWS implementation (socket auth to IB Gateway, equities/CME futures/ForecastEx, BUY-only exit conversion, 3.83% APY tracking)
 - `exchanges/public/` — Public.com implementation (SDK-wrapped, Bearer token auth, equities/options/crypto/ETF/bonds, commission-free, fractional shares, price streaming, strategy preflight)
 - `exchanges/bybit/` — Bybit implementation (HMAC auth via `BYBIT_API_KEY`/`BYBIT_API_SECRET`/`BYBIT_TESTNET`; standalone `BybitClient` — NOT a `MarketClient` subclass; perp/derivatives + LOB capture feeding the crypto funding-harvest strategy)
+- `exchanges/tradier/` — Tradier implementation (Bearer access-token auth via `TRADIER_ACCESS_TOKEN`/`TRADIER_ACCOUNT_ID`/`TRADIER_SANDBOX`; US equities + options; sandbox=paper / production=live share one host per env; single/list/`"null"` response normalizer; equity orders form-encoded, single-leg options via `place_option_order`, option chains with greeks)
 - `markets/paper_client.py` — Paper trading (exchange-agnostic)
 
 ## Module Map
