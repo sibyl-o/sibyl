@@ -335,6 +335,12 @@ class MLBIngestion:
         # ---- Batting ----
         batting_df = sc.fetch_batting_advanced(season)
         if batting_df is not None and len(batting_df) > 0:
+            self._validate_statcast_schema(
+                batting_df,
+                required_columns=set(self._BATTING_COL_MAP),
+                source="batting_advanced",
+                season=season,
+            )
             batting_rows = self._transform_batting(batting_df, season)
             if batting_rows:
                 self._delete_season("mlb_batting_stats", season)
@@ -358,6 +364,12 @@ class MLBIngestion:
         # ---- Pitching ----
         pitching_df = sc.fetch_pitching_advanced(season)
         if pitching_df is not None and len(pitching_df) > 0:
+            self._validate_statcast_schema(
+                pitching_df,
+                required_columns=set(self._PITCHING_COL_MAP),
+                source="pitching_advanced",
+                season=season,
+            )
             pitching_rows = self._transform_pitching(pitching_df, season)
             if pitching_rows:
                 self._delete_season("mlb_pitching_stats", season)
@@ -703,6 +715,31 @@ class MLBIngestion:
                 continue
             rows.append(record)
         return rows
+
+    def _validate_statcast_schema(
+        self,
+        df: Any,
+        *,
+        required_columns: set[str],
+        source: str,
+        season: int,
+    ) -> None:
+        """Fail closed when upstream Statcast API schema drifts.
+
+        A missing leaderboard column means the transform would silently write
+        mostly NULL rows. Treat that as a hard ingestion failure.
+        """
+        columns = getattr(df, "columns", None)
+        if columns is None:
+            raise ValueError(
+                f"Statcast {source} payload for season {season} has no tabular columns",
+            )
+        present = {str(c) for c in columns}
+        missing = sorted(required_columns - present)
+        if missing:
+            raise ValueError(
+                f"Statcast {source} schema drift for season {season}; missing columns: {missing}",
+            )
 
     def _transform_pitching(self, df: Any, season: int) -> list[dict[str, Any]]:
         """Map FanGraphs pitching DataFrame to ``mlb_pitching_stats`` rows.

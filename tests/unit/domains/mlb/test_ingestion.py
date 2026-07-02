@@ -10,6 +10,8 @@ from datetime import date
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from sibyl.domains.mlb.data.ingestion import MLBIngestion
 from sibyl.domains.mlb.db import MLBDatabase
 
@@ -658,6 +660,44 @@ class TestIngestStatcast:
 
         assert count == 0
         db.execute.assert_not_called()
+
+    def test_missing_batting_column_raises_schema_drift_error(self) -> None:
+        db = _make_mock_db()
+        fetcher = _make_mock_fetcher()
+        ingestion = MLBIngestion(db=db, fetcher=fetcher)
+
+        bad_batting = self._make_batting_df().drop(columns=["OPS"])
+        mock_sc = MagicMock()
+        mock_sc.fetch_batting_advanced.return_value = bad_batting
+        mock_sc.fetch_pitching_advanced.return_value = self._make_pitching_df()
+
+        with (
+            patch(
+                "sibyl.domains.mlb.data.statcast.StatcastFetcher",
+                return_value=mock_sc,
+            ),
+            pytest.raises(ValueError, match="schema drift"),
+        ):
+            ingestion._ingest_statcast(2025)
+
+    def test_missing_pitching_column_raises_schema_drift_error(self) -> None:
+        db = _make_mock_db()
+        fetcher = _make_mock_fetcher()
+        ingestion = MLBIngestion(db=db, fetcher=fetcher)
+
+        bad_pitching = self._make_pitching_df().drop(columns=["FIP"])
+        mock_sc = MagicMock()
+        mock_sc.fetch_batting_advanced.return_value = self._make_batting_df()
+        mock_sc.fetch_pitching_advanced.return_value = bad_pitching
+
+        with (
+            patch(
+                "sibyl.domains.mlb.data.statcast.StatcastFetcher",
+                return_value=mock_sc,
+            ),
+            pytest.raises(ValueError, match="schema drift"),
+        ):
+            ingestion._ingest_statcast(2025)
 
 
 # ---------------------------------------------------------------------------
