@@ -681,3 +681,83 @@ class TestEnsembleBankrollForwarding:
 
         assert s1.last_bankroll == 200_000
         assert s2.last_bankroll == 200_000
+
+
+# -------------------------------------------------------------------
+# TestForecastProbStamp (ADR-021 #24 — YES-prob coherence)
+# -------------------------------------------------------------------
+
+
+class TestForecastProbStamp:
+    """The combined signal must carry metadata['forecast_prob'] = P(YES).
+
+    The blended model_prob is SIDE-RELATIVE (children flip on NO); the
+    measurement ledger records forecast_prob, so a side='no' ensemble signal
+    without the stamp is exactly the crypto Brier-corruption bug.
+    """
+
+    @pytest.mark.asyncio
+    async def test_no_side_forecast_prob_is_one_minus_model_prob(self) -> None:
+        # Children WITHOUT their own forecast_prob stamp (side-converted).
+        s1 = make_signal(side=Side.NO, model_prob=0.7, confidence=0.5)
+        s2 = make_signal(side=Side.NO, model_prob=0.6, confidence=0.5)
+        ensemble = SignalEnsembleStrategy([FakeStrategy("a", [s1]), FakeStrategy("b", [s2])])
+        result = await ensemble.on_market_data("TEST-1", _md())
+        assert len(result) == 1
+        combined = result[0]
+        assert combined.side == Side.NO
+        # THE invariant: forecast_prob is the true P(YES) = 1 - P(bet side).
+        assert combined.metadata["forecast_prob"] == pytest.approx(1.0 - combined.model_prob)
+        assert combined.metadata["forecast_prob"] == pytest.approx(0.35)  # 1 - 0.65
+
+    @pytest.mark.asyncio
+    async def test_yes_side_forecast_prob_equals_model_prob(self) -> None:
+        s1 = make_signal(side=Side.YES, model_prob=0.7, confidence=0.5)
+        s2 = make_signal(side=Side.YES, model_prob=0.6, confidence=0.5)
+        ensemble = SignalEnsembleStrategy([FakeStrategy("a", [s1]), FakeStrategy("b", [s2])])
+        result = await ensemble.on_market_data("TEST-1", _md())
+        assert len(result) == 1
+        combined = result[0]
+        assert combined.metadata["forecast_prob"] == pytest.approx(combined.model_prob)
+
+    @pytest.mark.asyncio
+    async def test_children_with_stamped_forecast_prob_are_blended(self) -> None:
+        # Directional children stamp forecast_prob pre-flip; the ensemble must
+        # blend the CHILDREN's stamps with the same weights as model_prob.
+        s1 = make_signal(side=Side.NO, model_prob=0.7, confidence=0.5)
+        s1.metadata["forecast_prob"] = 0.3  # = 1 - 0.7 (directional convention)
+        s2 = make_signal(side=Side.NO, model_prob=0.6, confidence=0.5)
+        s2.metadata["forecast_prob"] = 0.4
+        ensemble = SignalEnsembleStrategy([FakeStrategy("a", [s1]), FakeStrategy("b", [s2])])
+        result = await ensemble.on_market_data("TEST-1", _md())
+        assert len(result) == 1
+        combined = result[0]
+        assert combined.metadata["forecast_prob"] == pytest.approx(0.35)
+        assert combined.metadata["forecast_prob"] == pytest.approx(1.0 - combined.model_prob)
+
+    @pytest.mark.asyncio
+    async def test_mixed_stamped_and_unstamped_children(self) -> None:
+        # One stamped child + one legacy child: the legacy child is side-converted.
+        s1 = make_signal(side=Side.NO, model_prob=0.8, confidence=0.5)
+        s1.metadata["forecast_prob"] = 0.2
+        s2 = make_signal(side=Side.NO, model_prob=0.6, confidence=0.5)  # no stamp
+        ensemble = SignalEnsembleStrategy([FakeStrategy("a", [s1]), FakeStrategy("b", [s2])])
+        result = await ensemble.on_market_data("TEST-1", _md())
+        assert len(result) == 1
+        combined = result[0]
+        # equal confidences → equal weights: (0.2 + 0.4)/2 = 0.3 = 1 - 0.7.
+        assert combined.metadata["forecast_prob"] == pytest.approx(0.3)
+        assert combined.metadata["forecast_prob"] == pytest.approx(1.0 - combined.model_prob)
+
+    @pytest.mark.asyncio
+    async def test_confidence_weighted_forecast_blend_matches_model_prob_flip(self) -> None:
+        # Unequal confidences: weights differ, the invariant must still hold.
+        s1 = make_signal(side=Side.NO, model_prob=0.9, confidence=0.9)
+        s2 = make_signal(side=Side.NO, model_prob=0.5, confidence=0.1)
+        ensemble = SignalEnsembleStrategy([FakeStrategy("a", [s1]), FakeStrategy("b", [s2])])
+        result = await ensemble.on_market_data("TEST-1", _md())
+        assert len(result) == 1
+        combined = result[0]
+        # model_prob = .9*.9 + .1*.5 = 0.86 → forecast = 0.14.
+        assert combined.model_prob == pytest.approx(0.86)
+        assert combined.metadata["forecast_prob"] == pytest.approx(0.14)

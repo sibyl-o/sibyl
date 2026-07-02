@@ -56,6 +56,52 @@ DEFAULT_DECISIONS_PATH = "data/validator_decisions.jsonl"
 DEFAULT_OUTCOMES_PATH = "data/validator_outcomes.jsonl"
 
 
+def normalize_side(side: Any) -> str | None:
+    """Normalize a side value (Side enum / "yes" / "Side.NO" / ...) to "yes"/"no".
+
+    Returns None for non-binary or unknown sides (buy/sell/empty) — callers must
+    fail closed (no YES-prob conversion) rather than guess a convention.
+    """
+    s = str(getattr(side, "value", side) or "").lower()
+    if s in ("yes", "side.yes"):
+        return "yes"
+    if s in ("no", "side.no"):
+        return "no"
+    return None
+
+
+def compute_yes_prob(
+    model_prob: Any,
+    side: Any,
+    forecast_prob: Any = None,
+) -> float | None:
+    """The calibrated P(YES) for a binary-contract prediction (ADR-021 #24).
+
+    ``signal.model_prob`` is SIDE-RELATIVE — the traded-side bet-confidence
+    after directional.py's NO-side flip (and the ensemble's blend of flipped
+    children). Scoring it against ``actual_outcome_yes`` corrupts Brier/IC for
+    every side='no' row. The honest P(YES) is:
+
+    1. the stamped ``metadata["forecast_prob"]`` when present (the pre-flip
+       calibrated forecast, stamped at emit time by directional.py and
+       SignalEnsembleStrategy), else
+    2. the side-converted model_prob (``1 - p`` for side='no', ``p`` for
+       side='yes'), else
+    3. None — an unknown/non-binary side cannot prove a convention, so the
+       row is not YES-prob scoreable (fail-closed, never guessed).
+    """
+    if isinstance(forecast_prob, (int, float)) and not isinstance(forecast_prob, bool):
+        return float(forecast_prob)
+    if isinstance(model_prob, bool) or not isinstance(model_prob, (int, float)):
+        return None
+    side_norm = normalize_side(side)
+    if side_norm == "no":
+        return 1.0 - float(model_prob)
+    if side_norm == "yes":
+        return float(model_prob)
+    return None
+
+
 def record_decision(
     signal: Signal,
     result: ClaudeValidationResult,
@@ -131,6 +177,12 @@ def _signal_snapshot(signal: Signal) -> dict[str, Any]:
         "strategy": str(getattr(signal, "strategy", "")),
         "model_id": str(raw_model_id) if raw_model_id is not None else None,
     }
+    # ADR-021 #24 (YES-prob coherence): persist the calibrated P(YES) alongside
+    # the side-relative model_prob so downstream scorers never have to guess the
+    # convention. Stamped forecast_prob wins; else side-converted model_prob.
+    yes_prob = compute_yes_prob(snapshot["model_prob"], signal.side, metadata.get("forecast_prob"))
+    if yes_prob is not None:
+        snapshot["yes_prob"] = yes_prob
     # Pre-rolling (static-calibrated) prob, present only when the crypto rolling
     # recalibrator was APPLIED. Persisting it lets the rolling-calibrator refit
     # bucket on the static prob instead of its own (emitted) output — loop-safe.
@@ -245,11 +297,27 @@ class ValidatorOutcomeRecorder:
             "suggested_quantity": decision.get("suggested_quantity"),
             "signal_quantity": signal.get("quantity"),
             "signal_predicted_prob": signal.get("model_prob"),
+            # ADR-021 #24 (YES-prob coherence, forward-only): the traded side and
+            # the calibrated P(YES). ``signal_predicted_prob`` above is SIDE-
+            # RELATIVE (P of the bet side) — scoring it against
+            # ``actual_outcome_yes`` corrupted crypto Brier on every side='no'
+            # row. Scorers (score_round_for_binary_challenger,
+            # _crypto_paired_comparison) read ``yes_prob`` and EXCLUDE rows
+            # without it; the file is never rewritten (legacy rows stay as-is).
+            # The snapshot's own yes_prob wins (stamped forecast_prob at emit
+            # time); a pre-fix decision snapshot falls back to side-conversion,
+            # which is honest because the snapshot's side is authoritative.
+            "side": normalize_side(side),
             "actual_outcome_yes": bool(event.outcome),
             "outcome_correct": outcome_correct,
             "realized_pnl_cents": int(event.realized_pnl_cents),
             "from_cache": decision.get("from_cache", False),
         }
+        yes_prob = signal.get("yes_prob")
+        if isinstance(yes_prob, bool) or not isinstance(yes_prob, (int, float)):
+            yes_prob = compute_yes_prob(signal.get("model_prob"), side)
+        if yes_prob is not None:
+            row["yes_prob"] = float(yes_prob)
         # Carry the rolling-recal shadow + loop-safety fields through to the OUTCOME
         # row (flattened) so validator_outcomes is self-sufficient for (a) forward
         # shadow validation (rolling_adjusted_prob vs signal_predicted_prob vs outcome)

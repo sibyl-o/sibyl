@@ -722,7 +722,10 @@ class TestAllActiveIntegration:
                             "model_id": "crypto_tft_v17",
                             "settled_at": settled.isoformat(),
                             "contract_id": f"KX-{i}",
+                            "side": "yes",
                             "signal_predicted_prob": prob,
+                            # ADR-021 #24: the scorer reads yes_prob fail-closed.
+                            "yes_prob": prob,
                             "actual_outcome_yes": prob > 0.5,
                         }
                     )

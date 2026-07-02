@@ -1940,10 +1940,21 @@ def score_round_for_binary_challenger(
          :class:`ValidatorOutcomeRecorder` on every settled contract).
       2. Filter to ``domain == "crypto"`` rows whose ``settled_at``
          falls in the ``[as_of - window_days, as_of]`` window.
-      3. Compute Brier score = mean((predicted_prob - outcome)\u00b2).
+      3. Compute Brier score = mean((yes_prob - outcome)\u00b2).
       4. Return ``ic = 1 - brier`` so higher-is-better matches the rest
          of the harness\u0027s comparison logic. Empty windows or
          degenerate inputs return ``ic = None``.
+
+    YES-prob coherence (ADR-021 #24, forward-only): the score reads the
+    row's ``yes_prob`` (the calibrated P(YES)), NEVER the legacy
+    ``signal_predicted_prob`` \u2014 that field is SIDE-RELATIVE (P of the
+    bet side after the NO-side flip), and scoring it against
+    ``actual_outcome_yes`` corrupted crypto Brier on every side='no' row
+    (live evidence: Brier(p)=0.73-0.83 vs Brier(1-p)=0.15-0.19). Rows
+    WITHOUT a numeric ``yes_prob`` are EXCLUDED from scoring and counted
+    in the result notes (``legacy_rows_excluded=N``) \u2014 historical rows
+    are unreliable and must never be guessed at, so this scorer is
+    forward-only from the producers' yes_prob deploy.
 
     This is a *production-model* scorer — every challenger registered in
     :class:`CryptoTournament` produces the same metric until a
@@ -1985,6 +1996,7 @@ def score_round_for_binary_challenger(
     cutoff = as_of_ts - timedelta(days=window_days)
     sse = 0.0  # sum of squared errors
     n = 0
+    legacy_rows_excluded = 0  # in-window rows lacking a numeric yes_prob (never guessed)
     contract_ids: set[str] = set()
     probs: list[float] = []  # D2-guard: retain preds to measure spread
     with p.open() as fh:
@@ -2009,9 +2021,16 @@ def score_round_for_binary_challenger(
                 continue
             if not (cutoff <= settled_ts <= as_of_ts):
                 continue
-            prob = row.get("signal_predicted_prob")
             outcome = row.get("actual_outcome_yes")
-            if not isinstance(prob, int | float) or outcome is None:
+            if outcome is None:
+                continue
+            # ADR-021 #24 fail-closed read: score the calibrated P(YES), never
+            # the side-relative signal_predicted_prob. Legacy rows without a
+            # numeric yes_prob are EXCLUDED + counted — their probability
+            # convention cannot be proven, so guessing would fabricate skill.
+            prob = row.get("yes_prob")
+            if isinstance(prob, bool) or not isinstance(prob, int | float):
+                legacy_rows_excluded += 1
                 continue
             err = float(prob) - (1.0 if bool(outcome) else 0.0)
             sse += err * err
@@ -2035,24 +2054,32 @@ def score_round_for_binary_challenger(
         # constant predictions doesn't inflate the distinct fraction.
         pred_distinct_frac = len({round(q, 3) for q in probs}) / n
 
+    # Counted note (never silent): rows excluded because they predate the
+    # yes_prob producers. Appended to BOTH branches so a fully-legacy window
+    # reads "n=0 (insufficient) legacy_rows_excluded=N", not a bare n=0.
+    legacy_note = f" legacy_rows_excluded={legacy_rows_excluded}" if legacy_rows_excluded else ""
     if n < 2:
         ic: float | None = None
-        notes = f"window=[{cutoff.isoformat()},{as_of_ts.isoformat()}] n={n} (insufficient)"
+        notes = (
+            f"window=[{cutoff.isoformat()},{as_of_ts.isoformat()}] n={n} "
+            f"(insufficient){legacy_note}"
+        )
     else:
         brier = sse / n
         ic = 1.0 - brier
         filter_note = f" model_id={model_id_filter}" if model_id_filter else ""
         notes = (
             f"domain={domain} window={window_days}d brier={brier:.4f}"
-            f" pred_std={pred_std:.4f}{filter_note}"
+            f" pred_std={pred_std:.4f}{filter_note}{legacy_note}"
         )
     logger.info(
-        "%s tournament round: challenger=%s as_of=%s n_obs=%d ic=%s",
+        "%s tournament round: challenger=%s as_of=%s n_obs=%d ic=%s legacy_excluded=%d",
         domain,
         challenger_name,
         as_of,
         n,
         f"{ic:.4f}" if ic is not None else "None",
+        legacy_rows_excluded,
     )
     return RoundResult(
         challenger_name=challenger_name,

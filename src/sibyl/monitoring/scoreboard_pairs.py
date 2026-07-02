@@ -158,6 +158,10 @@ class PairedComparison:
     low_sample: bool
     sufficient: bool
     min_n: int
+    # Crypto only (ADR-021 #24): ledger rows excluded because they lack a numeric
+    # ``yes_prob`` — pre-fix rows whose signal_predicted_prob is SIDE-RELATIVE and
+    # therefore unscoreable against actual_outcome_yes. Counted, never guessed.
+    n_legacy_rows_excluded: int = 0
     # The minimal dict the PR-C gate scores on (mirrors the fields above).
     verdict_inputs: dict[str, Any] = field(default_factory=dict)
 
@@ -173,6 +177,7 @@ class PairedComparison:
             "match_key": list(self.match_key),
             "n_matched": self.n_matched,
             "n_dropped_universe_mismatch": self.n_dropped_universe_mismatch,
+            "n_legacy_rows_excluded": self.n_legacy_rows_excluded,
             "mean_delta": self.mean_delta,
             "delta_ci_low": self.delta_ci_low,
             "delta_ci_high": self.delta_ci_high,
@@ -253,16 +258,20 @@ def _insufficient(
     delta_ci_low: float | None = None,
     delta_ci_high: float | None = None,
     reason: str = "insufficient_matched_units",
+    n_legacy_excluded: int = 0,
 ) -> PairedComparison:
     """Build a clearly-flagged INSUFFICIENT result (no decisive delta).
 
     ``mean_delta`` may still be reported descriptively (so an operator sees which
     way the thin sample leaned), but ``sufficient=False`` + ``low_sample=True`` tell
-    the gate to refuse to act.
+    the gate to refuse to act. ``n_legacy_excluded`` (crypto) counts ledger rows
+    excluded for lacking ``yes_prob`` — surfaced so an all-legacy window reads as
+    "excluded N unreliable rows", never a bare n=0.
     """
     verdict_inputs = {
         "n_matched": n_matched,
         "n_dropped_universe_mismatch": n_dropped,
+        "legacy_rows_excluded": n_legacy_excluded,
         "mean_delta": mean_delta,
         "delta_ci_low": delta_ci_low,
         "delta_ci_high": delta_ci_high,
@@ -288,6 +297,7 @@ def _insufficient(
         low_sample=True,
         sufficient=False,
         min_n=min_n,
+        n_legacy_rows_excluded=n_legacy_excluded,
         verdict_inputs=verdict_inputs,
     )
 
@@ -455,6 +465,11 @@ def _crypto_paired_comparison(
     takes the per-contract Brier delta sign-normalized to positive-=-challenger-better
     (Brier is lower-better → delta = incumbent − challenger, exactly the entry gate's
     Δ Brier-skill), and bootstraps the mean delta CI over the MATCHED CONTRACTS.
+    The scored probability is the row's ``yes_prob`` (the calibrated P(YES) —
+    ADR-021 #24); rows lacking it are EXCLUDED and counted in
+    ``n_legacy_rows_excluded`` (forward-only: pre-fix rows carry only the
+    side-relative signal_predicted_prob, which is unscoreable against
+    ``actual_outcome_yes``).
 
     ``since`` (the live-trial's frozen ``registered_at``) makes the comparison
     OUT-OF-SAMPLE: only rows whose ``decided_at`` AND ``settled_at`` are both
@@ -474,11 +489,16 @@ def _crypto_paired_comparison(
     higher_is_better = False
 
     # Latest (prob, outcome) per contract, per model. Only SETTLED rows with a
-    # numeric predicted prob participate (bool excluded — int subclass coercion).
+    # numeric YES-prob participate (bool excluded — int subclass coercion).
+    # ADR-021 #24 fail-closed read: the scored probability is ``yes_prob`` (the
+    # calibrated P(YES)), NEVER the legacy side-relative signal_predicted_prob.
+    # Rows without a numeric yes_prob are EXCLUDED + COUNTED — their probability
+    # convention cannot be proven, so guessing would fabricate a Brier delta.
     by_model: dict[str, dict[str, tuple[float, bool]]] = {
         challenger_id: {},
         incumbent_id: {},
     }
+    n_legacy_excluded = 0
     for row in outcome_rows:
         if (row.get("domain") or "") != "crypto":
             continue
@@ -495,11 +515,12 @@ def _crypto_paired_comparison(
             if decided_ts < since or settled_ts < since:
                 continue
         cid = row.get("contract_id")
-        prob = row.get("signal_predicted_prob")
         outcome = row.get("actual_outcome_yes")
-        if not cid or isinstance(prob, bool) or not isinstance(prob, int | float):
+        if not cid or outcome is None:
             continue
-        if outcome is None:
+        prob = row.get("yes_prob")
+        if isinstance(prob, bool) or not isinstance(prob, int | float):
+            n_legacy_excluded += 1
             continue
         by_model[str(m)][str(cid)] = (float(prob), bool(outcome))
 
@@ -524,7 +545,7 @@ def _crypto_paired_comparison(
         mean_delta = float(np.mean(deltas)) if deltas else None
         logger.info(
             "paired_comparison crypto INSUFFICIENT: challenger=%s v%s incumbent=%s v%s "
-            "n_matched=%d (<%d) dropped_outcome_mismatch=%d",
+            "n_matched=%d (<%d) dropped_outcome_mismatch=%d legacy_rows_excluded=%d",
             challenger_id,
             challenger_version,
             incumbent_id,
@@ -532,6 +553,7 @@ def _crypto_paired_comparison(
             n_matched,
             min_n,
             n_dropped,
+            n_legacy_excluded,
         )
         return _insufficient(
             domain="crypto",
@@ -546,6 +568,7 @@ def _crypto_paired_comparison(
             n_dropped=n_dropped,
             min_n=min_n,
             mean_delta=mean_delta,
+            n_legacy_excluded=n_legacy_excluded,
         )
 
     arr = np.asarray(deltas, dtype=float)
@@ -570,6 +593,7 @@ def _crypto_paired_comparison(
     verdict_inputs = {
         "n_matched": n_matched,
         "n_dropped_universe_mismatch": n_dropped,
+        "legacy_rows_excluded": n_legacy_excluded,
         "mean_delta": mean_delta,
         "delta_ci_low": ci_low,
         "delta_ci_high": ci_high,
@@ -579,13 +603,15 @@ def _crypto_paired_comparison(
     }
     logger.info(
         "paired_comparison crypto: challenger=%s v%s incumbent=%s v%s n_matched=%d "
-        "dropped_outcome_mismatch=%d mean_delta=%.5f ci=[%s, %s] low_sample=%s",
+        "dropped_outcome_mismatch=%d legacy_rows_excluded=%d mean_delta=%.5f "
+        "ci=[%s, %s] low_sample=%s",
         challenger_id,
         challenger_version,
         incumbent_id,
         incumbent_version,
         n_matched,
         n_dropped,
+        n_legacy_excluded,
         mean_delta,
         f"{ci_low:.5f}" if ci_low is not None else "n/a",
         f"{ci_high:.5f}" if ci_high is not None else "n/a",
@@ -608,6 +634,7 @@ def _crypto_paired_comparison(
         low_sample=low_sample,
         sufficient=True,
         min_n=min_n,
+        n_legacy_rows_excluded=n_legacy_excluded,
         verdict_inputs=verdict_inputs,
     )
 

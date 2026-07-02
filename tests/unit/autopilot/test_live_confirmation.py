@@ -479,7 +479,10 @@ def _crypto_rows(
                     "contract_id": f"{prefix}{i}",
                     "model_id": model_id,
                     "domain": "crypto",
+                    "side": "yes",
                     "signal_predicted_prob": prob,
+                    # ADR-021 #24: the pairing reads yes_prob fail-closed.
+                    "yes_prob": prob,
                     "actual_outcome_yes": True,
                     "decided_at": decided_at,
                     "settled_at": settled_at,

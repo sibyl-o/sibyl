@@ -2188,6 +2188,8 @@ class LiveTrader:
         import json as _json
         from pathlib import Path as _Path
 
+        from sibyl.trading.validator_outcome_ledger import compute_yes_prob, normalize_side
+
         out_path = _Path("data/validator_outcomes.jsonl")
         side = str(sig_data.get("side", "yes")).lower()
         outcome_correct = (("yes" in side) and outcome_yes) or (("no" in side) and not outcome_yes)
@@ -2204,11 +2206,23 @@ class LiveTrader:
             "suggested_quantity": int(sig_data.get("quantity", 0) or 0),
             "signal_quantity": int(sig_data.get("quantity", 0) or 0),
             "signal_predicted_prob": float(sig_data.get("model_prob", 0.0) or 0.0),
+            # ADR-021 #24 (YES-prob coherence): the traded side + the calibrated
+            # P(YES). signal_predicted_prob above is SIDE-RELATIVE — the
+            # fail-closed scorers (score_round_for_binary_challenger,
+            # _crypto_paired_comparison) read yes_prob only.
+            "side": normalize_side(side),
             "actual_outcome_yes": bool(outcome_yes),
             "outcome_correct": outcome_correct,
             "realized_pnl_cents": int(realized_pnl_cents),
             "from_cache": False,
         }
+        yes_prob = compute_yes_prob(
+            sig_data.get("model_prob"),
+            side,
+            (sig_data.get("metadata") or {}).get("forecast_prob"),
+        )
+        if yes_prob is not None:
+            row["yes_prob"] = yes_prob
         # Locked append: data/validator_outcomes.jsonl is the SETTLEMENTS sink's
         # sibling — written concurrently by all 5 paper daemons (and cohort
         # runners per the bridge docstring), so it has the same >PIPE_BUF
@@ -3431,6 +3445,8 @@ class LiveTrader:
                 # so it belongs in `_settled_contract_ids` (no re-signal) but NOT
                 # in the projector's input. (`_settled_contract_ids.add` above is
                 # the unconditional half; the sink write is the scoreable half.)
+                from sibyl.trading.validator_outcome_ledger import compute_yes_prob
+
                 record = {
                     "timestamp": datetime.now(UTC).isoformat(),
                     "contract_id": contract_id,
@@ -3438,6 +3454,16 @@ class LiveTrader:
                     "realized_pnl_cents": pnl,
                     "predicted_prob": sig_data.get("model_prob"),
                     "side": sig_data.get("side", ""),
+                    # ADR-021 #24: predicted_prob above is SIDE-RELATIVE (the
+                    # traded-side bet-confidence). yes_prob is the calibrated
+                    # P(YES) — stamped forecast_prob first, else side-converted —
+                    # which the settlement projector carries into the outcome rows
+                    # the fail-closed Brier scorers read.
+                    "yes_prob": compute_yes_prob(
+                        sig_data.get("model_prob"),
+                        sig_data.get("side", ""),
+                        (sig_data.get("metadata") or {}).get("forecast_prob"),
+                    ),
                     "entry_price_cents": sig_data.get("price_cents", 0),
                     "quantity": sig_data.get("quantity", 1),
                     "edge_cents": sig_data.get("edge_cents", 0),

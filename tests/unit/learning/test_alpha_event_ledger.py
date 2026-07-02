@@ -1025,3 +1025,90 @@ def test_event_has_settled_bracket_detects_and_fails_closed():
             raise RuntimeError("db down")
 
     assert AlphaEventLedger(db=_Boom()).event_has_settled_bracket(model_version=1, **kw) is True
+
+
+# ── ADR-021 #24 tripwire: side='no' fallback is never silent ────────────────
+
+
+def _no_side_signal(*, metadata: dict[str, Any] | None = None, model_prob: float = 0.7) -> Signal:
+    sig = Signal(
+        contract_id="KXBTC-26JUN0508-B62000",
+        side=Side.NO,
+        quantity=1,
+        price_cents=30,
+        edge_cents=5,
+        model_prob=model_prob,  # P(NO) — the bet-side confidence
+        confidence=0.8,
+        strategy="signal_ensemble",
+        domain="crypto",
+        metadata=metadata or {},
+    )
+    mint_signal_provenance(
+        sig, model_id="crypto_v16b", model_version=1, model_dir=None, regime_id="1"
+    )
+    return sig
+
+
+@pytest.fixture
+def _reset_tripwire(monkeypatch):
+    import sibyl.learning.alpha_event_ledger as ael
+
+    monkeypatch.setattr(ael, "SIDE_RELATIVE_NO_FALLBACKS", 0)
+    monkeypatch.setattr(ael, "_side_relative_warned_models", set())
+    return ael
+
+
+def test_no_side_fallback_warns_and_counts(caplog, _reset_tripwire):
+    ael = _reset_tripwire
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    with caplog.at_level("WARNING", logger="sibyl.learning.alpha_event_ledger"):
+        pid = ledger.record_prediction(_no_side_signal())
+    assert pid is not None
+    # Fallback behavior unchanged: the side-relative model_prob IS recorded…
+    assert db.rows[pid]["predicted_prob"] == pytest.approx(0.7)
+    # …but NEVER silently: counted + warned.
+    assert ael.SIDE_RELATIVE_NO_FALLBACKS == 1
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert any("forecast_prob" in r.getMessage() for r in warnings)
+
+
+def test_no_side_fallback_warns_once_per_model_then_debug(caplog, _reset_tripwire):
+    ael = _reset_tripwire
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    with caplog.at_level("DEBUG", logger="sibyl.learning.alpha_event_ledger"):
+        sig1 = _no_side_signal()
+        ledger.record_prediction(sig1)
+        sig2 = _no_side_signal()
+        sig2.contract_id = "KXBTC-26JUN0509-B63000"
+        sig2.metadata["prediction_id"] = "fresh-2"  # new natural key
+        ledger.record_prediction(sig2)
+    tripwire = [r for r in caplog.records if "P(bet side), NOT P(YES)" in r.getMessage()]
+    assert [r.levelname for r in tripwire] == ["WARNING", "DEBUG"]
+    assert ael.SIDE_RELATIVE_NO_FALLBACKS == 2  # counter keeps counting
+
+
+def test_no_side_with_forecast_prob_stamp_is_silent(caplog, _reset_tripwire):
+    ael = _reset_tripwire
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    with caplog.at_level("DEBUG", logger="sibyl.learning.alpha_event_ledger"):
+        pid = ledger.record_prediction(
+            _no_side_signal(metadata={"forecast_prob": 0.3}, model_prob=0.7)
+        )
+    assert db.rows[pid]["predicted_prob"] == pytest.approx(0.3)  # the P(YES) forecast
+    assert ael.SIDE_RELATIVE_NO_FALLBACKS == 0
+    assert not [r for r in caplog.records if "P(bet side), NOT P(YES)" in r.getMessage()]
+
+
+def test_yes_side_fallback_does_not_trip(caplog, _reset_tripwire):
+    # For side='yes' the fallback records P(YES) anyway — no corruption, no noise.
+    ael = _reset_tripwire
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    with caplog.at_level("DEBUG", logger="sibyl.learning.alpha_event_ledger"):
+        pid = ledger.record_prediction(_stamped_signal(model_prob=0.62))
+    assert db.rows[pid]["predicted_prob"] == pytest.approx(0.62)
+    assert ael.SIDE_RELATIVE_NO_FALLBACKS == 0
+    assert not [r for r in caplog.records if "P(bet side), NOT P(YES)" in r.getMessage()]

@@ -4,9 +4,10 @@ The 5 binary Kalshi domains (nfl, mlb, nhl, weather, economics) settle their
 paper positions inside ``LiveTrader`` and append a row per settlement to
 ``logs/trading/settlements.jsonl`` (``live_trader.py`` ~line 2681). That row
 already carries everything the tournament's Brier-skill scorer needs —
-``domain``, ``predicted_prob`` (the model's P(YES)), ``outcome_yes`` (the
-market's realized YES outcome), ``side``, ``contract_id``, ``timestamp`` — with
-ONE exception: ``model_id``.
+``domain``, ``predicted_prob`` (SIDE-RELATIVE — the traded-side bet-confidence,
+NOT P(YES); ADR-021 #24), ``yes_prob`` (the calibrated P(YES) the scorer
+actually reads), ``outcome_yes`` (the market's realized YES outcome), ``side``,
+``contract_id``, ``timestamp`` — with ONE exception: ``model_id``.
 
 But ``research.tournament.score_round_for_binary_challenger`` reads
 ``data/validator_outcomes.jsonl``, NOT ``settlements.jsonl``. The only general
@@ -160,13 +161,15 @@ def _build_outcome_row(domain: str, row: dict[str, Any], model_id: str | None) -
     is the settlement's own timestamp (NOT now) so the scorer's trailing-window
     math is honest about when each observation occurred.
     """
+    from sibyl.trading.validator_outcome_ledger import compute_yes_prob, normalize_side
+
     ts = str(row.get("timestamp"))
     outcome_yes = bool(row.get("outcome_yes"))
     side = str(row.get("side", "") or "").lower()
     # Audit-only field (the Brier scorer ignores it): did our traded side win?
     outcome_correct = (("yes" in side) and outcome_yes) or (("no" in side) and not outcome_yes)
     qty = int(row.get("quantity", 0) or 0)
-    return {
+    out = {
         "decided_at": ts,
         "settled_at": ts,
         "contract_id": row.get("contract_id"),
@@ -178,11 +181,24 @@ def _build_outcome_row(domain: str, row: dict[str, Any], model_id: str | None) -
         "suggested_quantity": qty,
         "signal_quantity": qty,
         "signal_predicted_prob": row.get("predicted_prob"),
+        # ADR-021 #24 (YES-prob coherence): predicted_prob is SIDE-RELATIVE (the
+        # traded-side bet-confidence). The fail-closed Brier scorer reads
+        # yes_prob only: the settlement row's own yes_prob (written by
+        # LiveTrader from the stamped forecast_prob) wins; a pre-fix settlement
+        # row falls back to side-conversion, honest because the settlement
+        # row's side is authoritative.
+        "side": normalize_side(side),
         "actual_outcome_yes": outcome_yes,
         "outcome_correct": outcome_correct,
         "realized_pnl_cents": int(row.get("realized_pnl_cents", 0) or 0),
         "from_cache": False,
     }
+    yes_prob = row.get("yes_prob")
+    if isinstance(yes_prob, bool) or not isinstance(yes_prob, (int, float)):
+        yes_prob = compute_yes_prob(row.get("predicted_prob"), side)
+    if yes_prob is not None:
+        out["yes_prob"] = float(yes_prob)
+    return out
 
 
 def _iter_settlement_rows(settlements_path: Path) -> list[dict[str, Any]]:

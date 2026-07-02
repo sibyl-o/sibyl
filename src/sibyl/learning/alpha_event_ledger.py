@@ -56,6 +56,32 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 logger = logging.getLogger(__name__)
 
+# ADR-021 #24 tripwire (never-silent guard): counts predictions recorded via the
+# ``signal.model_prob`` fallback on a side='no' signal with NO ``forecast_prob``
+# stamp. That fallback records the SIDE-RELATIVE bet-confidence as the P(YES)
+# forecast — the exact bug that corrupted every crypto signal_ensemble row
+# (Brier(p)=0.73-0.83 vs Brier(1-p)=0.15-0.19 on side='no'). Module-level so
+# ops/tests can read it; WARNING once per process per model_id, then debug.
+SIDE_RELATIVE_NO_FALLBACKS = 0
+_side_relative_warned_models: set[str] = set()
+
+
+def _note_side_relative_no_fallback(model_id: str, contract_id: str) -> None:
+    global SIDE_RELATIVE_NO_FALLBACKS
+    SIDE_RELATIVE_NO_FALLBACKS += 1
+    log = logger.debug if model_id in _side_relative_warned_models else logger.warning
+    _side_relative_warned_models.add(model_id)
+    log(
+        "AlphaEventLedger: side='no' prediction %s (model %s) carries NO "
+        "forecast_prob stamp — recording side-relative model_prob as "
+        "predicted_prob (P(bet side), NOT P(YES)). Brier/IC for this model is "
+        "corrupted until the emitting strategy stamps forecast_prob "
+        "(ADR-021 #24; fallback_count=%d)",
+        contract_id,
+        model_id,
+        SIDE_RELATIVE_NO_FALLBACKS,
+    )
+
 
 class _DbLike(Protocol):
     """The slice of ``SibylDatabase`` the ledger needs (lets tests inject a fake)."""
@@ -576,6 +602,20 @@ class AlphaEventLedger:
             event_ticker = _default_event_ticker(contract_id)
         predicted_at = getattr(signal, "created_at", None) or datetime.now(UTC)
 
+        # ADR-021 #24: record the calibrated P(YES) FORECAST, not signal.model_prob
+        # (which is the TRADED-side bet-confidence after directional.py's NO-side
+        # flip — correct for sizing, wrong for scoring). forecast_prob is stamped at
+        # mint time; fall back to model_prob for signal paths that don't flip / older
+        # rows. TRIPWIRE: a side='no' signal taking the fallback IS the corruption
+        # (P(bet side) recorded as P(YES)) — count + warn, never silent, so the
+        # signal_ensemble class of bug can never again pass unnoticed for months.
+        if "forecast_prob" in meta:
+            predicted_prob = float(meta["forecast_prob"])
+        else:
+            predicted_prob = float(signal.model_prob)
+            if str(side or "").lower() == "no":
+                _note_side_relative_no_fallback(str(model_id), contract_id)
+
         values = (
             prediction_id,
             meta.get("trace_id"),
@@ -589,11 +629,7 @@ class AlphaEventLedger:
             meta.get("regime_id"),
             contract_id,
             event_ticker,
-            # ADR-021 #24: record the calibrated P(YES) FORECAST, not signal.model_prob
-            # (which is the TRADED-side bet-confidence after directional.py's NO-side
-            # flip — correct for sizing, wrong for scoring). forecast_prob is stamped at
-            # mint time; fall back to model_prob for signal paths that don't flip / older rows.
-            float(meta.get("forecast_prob", signal.model_prob)),
+            predicted_prob,
             predicted_rank,
             int(market_price_cents) if market_price_cents is not None else None,
             int(signal.edge_cents) if getattr(signal, "edge_cents", None) is not None else None,

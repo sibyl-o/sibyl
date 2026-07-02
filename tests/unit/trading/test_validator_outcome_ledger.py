@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from sibyl.learning.settlement_bus import SettlementEvent
 from sibyl.markets.base import Side
 from sibyl.trading.claude_signal_validator import (
@@ -18,6 +20,7 @@ from sibyl.trading.claude_signal_validator import (
 from sibyl.trading.signal import Signal
 from sibyl.trading.validator_outcome_ledger import (
     ValidatorOutcomeRecorder,
+    compute_yes_prob,
     load_outcomes,
     record_decision,
     summarize,
@@ -490,3 +493,132 @@ class TestLoadOutcomesBounded:
         rows = [self._row("A", settled_at="2026-06-15T00:00:00+00:00")]
         out = load_outcomes(self._write(tmp_path, rows), settled_since=datetime(2026, 6, 1))
         assert len(out) == 1
+
+
+class TestYesProbCoherence:
+    """ADR-021 #24: decision snapshots + outcome rows carry side and yes_prob.
+
+    ``model_prob`` is SIDE-RELATIVE (the bet-side confidence after the NO-side
+    flip); the scorers read the calibrated P(YES) fail-closed, so the ledger
+    must persist it. Forward-only — historical rows are never rewritten.
+    """
+
+    def test_snapshot_yes_prob_from_stamped_forecast_prob(self, tmp_path: Path):
+        ledger = tmp_path / "decisions.jsonl"
+        sig = _signal(side=Side.NO)
+        sig.model_prob = 0.7  # P(NO) — the bet-side confidence
+        sig.metadata["forecast_prob"] = 0.3  # the calibrated P(YES), stamped at emit
+        record_decision(sig, _result(), decisions_path=ledger)
+        row = json.loads(ledger.read_text().strip().splitlines()[0])
+        assert row["signal"]["yes_prob"] == pytest.approx(0.3)
+        assert row["signal"]["model_prob"] == pytest.approx(0.7)
+
+    def test_snapshot_yes_prob_side_converted_without_stamp(self, tmp_path: Path):
+        ledger = tmp_path / "decisions.jsonl"
+        sig = _signal(side=Side.NO)
+        sig.model_prob = 0.7
+        record_decision(sig, _result(), decisions_path=ledger)
+        row = json.loads(ledger.read_text().strip().splitlines()[0])
+        assert row["signal"]["yes_prob"] == pytest.approx(0.3)  # 1 - P(NO)
+
+    def test_snapshot_yes_prob_yes_side_equals_model_prob(self, tmp_path: Path):
+        ledger = tmp_path / "decisions.jsonl"
+        record_decision(_signal(side=Side.YES), _result(), decisions_path=ledger)
+        row = json.loads(ledger.read_text().strip().splitlines()[0])
+        assert row["signal"]["yes_prob"] == pytest.approx(0.62)
+
+    def test_outcome_row_carries_side_and_yes_prob(self, tmp_path: Path):
+        decisions = tmp_path / "decisions.jsonl"
+        outcomes = tmp_path / "outcomes.jsonl"
+        sig = _signal(side=Side.NO)
+        sig.model_prob = 0.8
+        sig.metadata["forecast_prob"] = 0.2
+        record_decision(sig, _result(), decisions_path=decisions)
+        rec = ValidatorOutcomeRecorder(decisions_path=decisions, outcomes_path=outcomes)
+        rec.on_settlement(_settlement(outcome=False, pnl=200))
+        row = json.loads(outcomes.read_text().strip().splitlines()[0])
+        assert row["side"] == "no"
+        assert row["yes_prob"] == pytest.approx(0.2)
+        # The legacy field is preserved unchanged (side-relative, for back-compat).
+        assert row["signal_predicted_prob"] == pytest.approx(0.8)
+
+    def test_outcome_row_side_converts_legacy_decision_snapshot(self, tmp_path: Path):
+        # A PRE-FIX decision row (no yes_prob in the snapshot) settled after
+        # deploy: the snapshot's side is authoritative, so side-conversion of
+        # the side-relative model_prob is honest — not a guess.
+        decisions = tmp_path / "decisions.jsonl"
+        outcomes = tmp_path / "outcomes.jsonl"
+        legacy_decision = {
+            "timestamp": datetime.now(UTC).isoformat(),
+            "contract_id": "KXNFL-26-KC",
+            "decision": "approve",
+            "confidence": 0.7,
+            "reasoning": "legacy",
+            "suggested_quantity": None,
+            "from_cache": False,
+            "signal": {
+                "side": "no",
+                "quantity": 10,
+                "price_cents": 45,
+                "edge_cents": 7,
+                "model_prob": 0.7,
+                "confidence": 0.85,
+                "strategy": "signal_ensemble",
+            },
+        }
+        decisions.write_text(json.dumps(legacy_decision) + "\n")
+        rec = ValidatorOutcomeRecorder(decisions_path=decisions, outcomes_path=outcomes)
+        rec.on_settlement(_settlement(outcome=False, pnl=200))
+        row = json.loads(outcomes.read_text().strip().splitlines()[0])
+        assert row["side"] == "no"
+        assert row["yes_prob"] == pytest.approx(0.3)
+
+    def test_outcome_row_omits_yes_prob_for_unknown_side(self, tmp_path: Path):
+        # A snapshot with a non-binary side cannot prove a convention: no
+        # yes_prob is fabricated — the scorers will exclude + count the row.
+        decisions = tmp_path / "decisions.jsonl"
+        outcomes = tmp_path / "outcomes.jsonl"
+        weird_decision = {
+            "timestamp": datetime.now(UTC).isoformat(),
+            "contract_id": "KXNFL-26-KC",
+            "decision": "approve",
+            "confidence": 0.7,
+            "reasoning": "legacy",
+            "suggested_quantity": None,
+            "from_cache": False,
+            "signal": {"side": "buy", "model_prob": 0.7},
+        }
+        decisions.write_text(json.dumps(weird_decision) + "\n")
+        rec = ValidatorOutcomeRecorder(decisions_path=decisions, outcomes_path=outcomes)
+        rec.on_settlement(_settlement(outcome=False, pnl=200))
+        row = json.loads(outcomes.read_text().strip().splitlines()[0])
+        assert "yes_prob" not in row
+        assert row["side"] is None
+
+
+class TestComputeYesProb:
+    def test_stamped_forecast_prob_wins(self):
+        assert compute_yes_prob(0.7, "no", 0.25) == pytest.approx(0.25)
+
+    def test_no_side_conversion(self):
+        assert compute_yes_prob(0.7, "no") == pytest.approx(0.3)
+        assert compute_yes_prob(0.7, "Side.NO") == pytest.approx(0.3)
+        assert compute_yes_prob(0.7, Side.NO) == pytest.approx(0.3)
+
+    def test_yes_side_passthrough(self):
+        assert compute_yes_prob(0.7, "yes") == pytest.approx(0.7)
+        assert compute_yes_prob(0.7, Side.YES) == pytest.approx(0.7)
+
+    def test_unknown_side_fails_closed(self):
+        assert compute_yes_prob(0.7, "buy") is None
+        assert compute_yes_prob(0.7, "") is None
+        assert compute_yes_prob(0.7, None) is None
+
+    def test_non_numeric_prob_fails_closed(self):
+        assert compute_yes_prob(None, "no") is None
+        assert compute_yes_prob("0.7", "no") is None
+        assert compute_yes_prob(True, "no") is None
+
+    def test_bool_forecast_prob_ignored(self):
+        # bool is an int subclass — must not be treated as a probability.
+        assert compute_yes_prob(0.7, "no", True) == pytest.approx(0.3)

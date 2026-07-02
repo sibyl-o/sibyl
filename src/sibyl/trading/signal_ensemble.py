@@ -27,6 +27,7 @@ import asyncio
 import logging
 from collections import defaultdict
 from dataclasses import dataclass
+from typing import Any
 
 from sibyl.markets.base import MarketData, OrderBook, Position
 from sibyl.trading.signal import Signal
@@ -169,6 +170,41 @@ class SignalEnsembleStrategy(TradingStrategy):
         model_prob = sum(w * s.model_prob for w, s in zip(weights, signals))
         confidence = (sum(s.confidence for s in signals) / len(signals)) * agreement_ratio
 
+        metadata: dict[str, Any] = {
+            "contributing_strategies": [s.strategy for s in signals],
+            "vote_agreement": agreement_ratio,
+            "combination_method": self._config.combination_method,
+            "individual_edges": [s.edge_cents for s in signals],
+            "individual_confidences": [s.confidence for s in signals],
+        }
+
+        # ADR-021 #24 (crypto YES-prob coherence): stamp the calibrated P(YES)
+        # FORECAST onto the combined signal, exactly as directional.py does at
+        # emit time. The combined ``model_prob`` above is SIDE-RELATIVE (each
+        # child's model_prob is the traded-side bet-confidence after the NO-side
+        # flip — correct for sizing, wrong for scoring). The measurement ledger
+        # (alpha_event_ledger) records ``metadata["forecast_prob"]`` and only
+        # falls back to model_prob when it is absent — which is exactly how the
+        # crypto book (strategy='signal_ensemble') recorded Brier(p)≈0.73-0.83
+        # on side='no' rows where Brier(1-p)≈0.15-0.19. Blend each child's OWN
+        # forecast_prob when stamped (directional children stamp it pre-flip);
+        # otherwise side-convert the child's model_prob. For a side='no' group
+        # this guarantees forecast_prob == 1 - model_prob (the true P(YES)).
+        raw_side = signals[0].side
+        side_str = str(getattr(raw_side, "value", raw_side)).lower()
+        if side_str in ("yes", "no", "side.yes", "side.no"):
+            is_no = side_str in ("no", "side.no")
+            yes_probs: list[float] = []
+            for s in signals:
+                child_fp = (s.metadata or {}).get("forecast_prob")
+                if isinstance(child_fp, (int, float)) and not isinstance(child_fp, bool):
+                    yes_probs.append(float(child_fp))
+                elif is_no:
+                    yes_probs.append(1.0 - float(s.model_prob))
+                else:
+                    yes_probs.append(float(s.model_prob))
+            metadata["forecast_prob"] = float(sum(w * p for w, p in zip(weights, yes_probs)))
+
         return Signal(
             contract_id=signals[0].contract_id,
             side=signals[0].side,
@@ -180,13 +216,7 @@ class SignalEnsembleStrategy(TradingStrategy):
             strategy="signal_ensemble",
             market_id=signals[0].market_id,
             domain=signals[0].domain,
-            metadata={
-                "contributing_strategies": [s.strategy for s in signals],
-                "vote_agreement": agreement_ratio,
-                "combination_method": self._config.combination_method,
-                "individual_edges": [s.edge_cents for s in signals],
-                "individual_confidences": [s.confidence for s in signals],
-            },
+            metadata=metadata,
         )
 
     async def on_fill(

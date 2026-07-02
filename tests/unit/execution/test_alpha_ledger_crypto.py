@@ -16,6 +16,8 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from sibyl.execution.live_trader import (
     _LEDGER_DOMAINS,
     LiveTrader,
@@ -464,3 +466,64 @@ def test_settlement_event_recovers_identity_when_registry_lost():
     assert ev.model_id == "crypto_v16b"
     assert ev.model_version == 1
     assert ev.prediction_id
+
+
+# ── ADR-021 #24 end-to-end: ensemble side='no' records P(YES), not P(bet side) ──
+
+
+async def test_ensemble_no_side_signal_records_yes_prob_end_to_end():
+    """The live crypto path: SignalEnsembleStrategy emits a side='no' combined
+    signal → LiveTrader._record_alpha_prediction → ledger row. The recorded
+    predicted_prob must be the calibrated P(YES) (the ensemble's forecast_prob
+    stamp), NOT the side-relative blended model_prob — the exact bug that put
+    Brier(p)=0.73-0.83 on every settled side='no' crypto ensemble row.
+    """
+    from sibyl.trading.signal_ensemble import SignalEnsembleStrategy
+
+    class _Child:
+        def __init__(self, name: str, signals: list[Signal]) -> None:
+            self._name = name
+            self._signals = signals
+
+        @property
+        def name(self) -> str:
+            return self._name
+
+        async def on_market_data(self, contract_id, market_data, orderbook=None, positions=None):
+            return [s for s in self._signals if s.contract_id == contract_id]
+
+    def _child_sig(model_prob: float) -> Signal:
+        return Signal(
+            contract_id="KXBTC-26JUN0508-B62000",
+            side=Side.NO,
+            quantity=1,
+            price_cents=30,
+            edge_cents=5,
+            model_prob=model_prob,  # P(NO) — side-relative after the child's flip
+            confidence=0.8,
+            strategy="directional",
+            domain="crypto",
+            metadata={"forecast_prob": 1.0 - model_prob},  # directional stamps pre-flip
+        )
+
+    ensemble = SignalEnsembleStrategy(
+        [_Child("a", [_child_sig(0.7)]), _Child("b", [_child_sig(0.6)])]
+    )
+    combined = await ensemble.on_market_data("KXBTC-26JUN0508-B62000", None)
+    assert len(combined) == 1
+    sig = combined[0]
+    assert sig.strategy == "signal_ensemble"
+    assert sig.side == Side.NO
+    assert sig.metadata["forecast_prob"] == pytest.approx(1.0 - sig.model_prob)
+
+    db = _FakeLedgerDb()
+    lt = _make_trader(db)
+    lt._record_alpha_prediction(sig)
+
+    assert len(db.rows) == 1
+    row = db.rows[0]
+    assert row["side"] == "no"
+    # The keystone assertion: the ledger row carries P(YES) = 1 - 0.65 = 0.35,
+    # not the blended bet-side confidence 0.65.
+    assert row["predicted_prob"] == pytest.approx(0.35)
+    assert row["predicted_prob"] == pytest.approx(1.0 - sig.model_prob)

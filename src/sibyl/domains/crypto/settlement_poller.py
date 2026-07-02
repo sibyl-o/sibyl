@@ -192,6 +192,8 @@ class CryptoSettlementPoller:
         from_cache: bool = False,
     ) -> dict[str, Any]:
         """Outcome row matching ValidatorOutcomeRecorder._build_outcome_row schema."""
+        from sibyl.trading.validator_outcome_ledger import compute_yes_prob, normalize_side
+
         signal = decision.get("signal") or {}
         side = str(signal.get("side", "yes")).lower()
         outcome_yes = result == "yes"
@@ -210,11 +212,22 @@ class CryptoSettlementPoller:
             "suggested_quantity": decision.get("suggested_quantity"),
             "signal_quantity": signal.get("quantity"),
             "signal_predicted_prob": signal.get("model_prob"),
+            # ADR-021 #24 (YES-prob coherence): signal_predicted_prob is SIDE-
+            # RELATIVE; the fail-closed Brier scorers read yes_prob only. The
+            # decision snapshot's own yes_prob (stamped at decision time) wins;
+            # a pre-fix decision falls back to side-conversion, honest because
+            # the snapshot's side is authoritative.
+            "side": normalize_side(side),
             "actual_outcome_yes": outcome_yes,
             "outcome_correct": outcome_correct,
             "realized_pnl_cents": 0,  # shadow cohort holds no position
             "from_cache": from_cache,
         }
+        yes_prob = signal.get("yes_prob")
+        if isinstance(yes_prob, bool) or not isinstance(yes_prob, (int, float)):
+            yes_prob = compute_yes_prob(signal.get("model_prob"), side)
+        if yes_prob is not None:
+            row["yes_prob"] = float(yes_prob)
         # Carry the rolling-recal shadow + loop-safety fields through to the outcome row
         # (this is the LIVE crypto outcome writer — ValidatorOutcomeRecorder is NOT used
         # here, see module docstring). Without this, validator_outcomes for the crypto
