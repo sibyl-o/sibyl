@@ -43,6 +43,21 @@
   </div>
 </div>
 
+<!-- Two-stage gate: every pre-registered trial + its live verdict, computed on read. -->
+<div class="grid cols-12" style="margin-top: 8px">
+  <div class="span-12">
+    <div class="widget" data-widget-id="promo-gates-w">
+      <div class="widget-header">
+        <span class="title">Two-stage gate · trial × live verdict</span>
+        <span class="muted" id="promo-gates-summary">frozen thresholds + Layer-1 verdict computed on read</span>
+      </div>
+      <div class="widget-body">
+        <div id="promo-gates-mount"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- Public challenger ledger: every pre-registered trial + outcome. -->
 <div class="grid cols-12" style="margin-top: 8px">
   <div class="span-12">
@@ -255,6 +270,91 @@
     return card;
   }
 
+  // ─────────── two-stage-gate table ───────────
+  function decisionClass(d) {
+    if (!d) return "neg"; // error row
+    if (d.indexOf("pass") === 0) return "pos";
+    if (d.indexOf("fail") === 0) return "neg";
+    return "warn"; // insufficient / deferred / no pre-registration
+  }
+
+  function renderGates(data) {
+    const root = document.getElementById("promo-gates-mount");
+    if (!root) return;
+    const sum = document.getElementById("promo-gates-summary");
+    const rows = (data && data.trials) || [];
+    if (data && data.error) {
+      App.renderError(root, "promotion-gates: " + String(data.error));
+      if (sum) sum.textContent = "";
+      return;
+    }
+    if (rows.length === 0) {
+      App.renderEmpty(root, "No pre-registered trials yet — the two-stage gate has nothing to score.");
+      if (sum) sum.textContent = "";
+      return;
+    }
+    if (sum) sum.textContent = `${rows.length} trial(s) · verdicts computed on read`;
+    W.DenseTable.render(root, {
+      pageSize: 25,
+      search: true,
+      columns: [
+        { key: "model_id", label: "Challenger",
+          render: r => `<strong>${App.escapeHtml(String(r.model_id))}</strong> v${App.escapeHtml(String(r.model_version))}` },
+        { key: "domain", label: "Domain",
+          render: r => App.escapeHtml(String(r.domain)) },
+        { key: "incumbent_id", label: "Frozen incumbent",
+          render: r => r.incumbent_id
+            ? `${App.escapeHtml(String(r.incumbent_id))} v${App.escapeHtml(String(r.incumbent_version))}`
+            : "—" },
+        { key: "live_decision", label: "Live verdict",
+          sortKey: r => (r.live && (r.live.decision || (r.live.error ? "error" : ""))) || "",
+          render: r => {
+            const live = r.live || {};
+            if (live.error) {
+              return `<span class="badge neg" title="${App.escapeHtml(String(live.error))}">error</span>`;
+            }
+            const d = String(live.decision || "—");
+            const reason = String(live.reason || "");
+            return `<span class="badge ${decisionClass(d)}" title="${App.escapeHtml(reason)}">${App.escapeHtml(d)}</span>`;
+          } },
+        { key: "n_matched", label: "n", num: true,
+          sortKey: r => (r.live && r.live.n_matched != null) ? r.live.n_matched : null,
+          render: r => (r.live && r.live.n_matched != null) ? App.escapeHtml(String(r.live.n_matched)) : "—" },
+        { key: "delta", label: "Δ [CI]", num: true,
+          sortKey: r => (r.live && r.live.delta != null) ? r.live.delta : null,
+          render: r => {
+            const live = r.live || {};
+            if (live.delta == null) return "—";
+            const ci = Array.isArray(live.ci) ? live.ci : [null, null];
+            return App.escapeHtml(`${fmtNum(live.delta)} [${fmtNum(ci[0])}, ${fmtNum(ci[1])}]`);
+          } },
+        { key: "thresholds", label: "Frozen thresholds",
+          sortKey: r => (r.frozen_thresholds && r.frozen_thresholds.min_n) || 0,
+          render: r => {
+            const ft = r.frozen_thresholds || {};
+            return `<span class="muted" style="font-size:10px">${App.escapeHtml(
+              `min_n=${ft.min_n != null ? ft.min_n : "—"} · sup_n=${ft.superiority_n != null ? ft.superiority_n : "—"} · ε=${fmtNum(ft.epsilon_degradation, 3)} · m=${fmtNum(ft.margin, 3)}`
+            )}</span>`;
+          } },
+        { key: "registered_at", label: "Registered",
+          render: r => App.escapeHtml(String(r.registered_at || "—").slice(0, 19).replace("T", " ")) },
+      ],
+      rows,
+    });
+  }
+
+  async function loadGates() {
+    const mount = document.getElementById("promo-gates-mount");
+    if (mount && !mount.firstChild) App.renderLoading(mount, "loading two-stage gate…");
+    try {
+      const data = await App.fetchJSON("/api/portal/promotion-gates");
+      renderGates(data);
+    } catch (err) {
+      const root = document.getElementById("promo-gates-mount");
+      if (root) App.renderError(root, "/api/portal/promotion-gates load failed: " + String(err && err.message || err));
+    }
+  }
+
   // ─────────── ledger table ───────────
   function outcomeClass(o) {
     if (o === "promoted") return "pos";
@@ -348,12 +448,14 @@
         return;
       }
       load();
+      loadGates();
     }, 60000);
   }
 
   App.pages = App.pages || {};
   App.pages.promotion = function () {
     load();
+    loadGates();
     startPolling();
   };
 })();

@@ -467,6 +467,124 @@ def build_ledger(db: _DbLike, registry: ModelRegistry) -> list[dict[str, Any]]:
     return ledger
 
 
+# ── Two-stage-gate panel (every pre-registered trial + live verdict) ────────
+
+_GATE_TRIAL_SELECT = """
+    SELECT trial_id, model_id, model_version, domain, metric_kind, min_n,
+           superiority_n, epsilon_degradation, margin, max_mismatch_frac,
+           incumbent_id, incumbent_version, registered_at
+    FROM promotion_trial_registry
+    ORDER BY registered_at DESC, trial_id DESC
+"""
+
+
+def build_gate_trials(
+    db: _DbLike,
+    *,
+    config: LiveGateConfig | None = None,
+) -> list[dict[str, Any]]:
+    """Two-stage-gate rows: every pre-registered trial + its CURRENT live verdict.
+
+    ``promotion_trial_registry`` (migration 044) deliberately has NO status/verdict
+    column — the table freezes the trial (incumbent + metric + thresholds); the
+    Layer-1 verdict is always computed on read via
+    :func:`~sibyl.autopilot.live_confirmation.live_confirmation` so it reflects
+    the live-settled evidence as of now.
+
+    Per-trial fail-soft: a broken verdict computation degrades THAT row's
+    ``live`` block to ``{"error": ...}`` — one broken trial never blanks the list.
+    """
+    cfg = config or LiveGateConfig()
+    rows = db.fetch_all_dicts(_GATE_TRIAL_SELECT)
+
+    trials: list[dict[str, Any]] = []
+    for r in rows:
+        live: dict[str, Any]
+        try:
+            lc = live_confirmation(
+                db,
+                domain=str(r["domain"]),
+                challenger_id=str(r["model_id"]),
+                challenger_version=int(r["model_version"]),
+                config=cfg,
+            )
+            live = {
+                "decision": lc.verdict,
+                "stage": lc.stage,
+                "passed": lc.passed,
+                "n_matched": lc.n_matched,
+                "delta": lc.mean_delta,
+                "ci": [lc.delta_ci_low, lc.delta_ci_high],
+                "mismatch_frac": lc.mismatch_frac,
+                "low_sample": lc.low_sample,
+                "metric_kind": lc.metric_kind,
+                "reason": lc.reason,
+            }
+        except Exception as exc:  # noqa: BLE001 — per-trial isolation
+            logger.warning(
+                "promotion-gates: live verdict failed for %s v%s (%s): %s",
+                r.get("model_id"),
+                r.get("model_version"),
+                r.get("domain"),
+                exc,
+            )
+            live = {"error": str(exc)}
+
+        trials.append(
+            {
+                "trial_id": int(r["trial_id"]) if r.get("trial_id") is not None else None,
+                "model_id": r["model_id"],
+                "model_version": int(r["model_version"]),
+                "domain": r["domain"],
+                "metric_kind": r["metric_kind"],
+                "incumbent_id": r["incumbent_id"],
+                "incumbent_version": int(r["incumbent_version"]),
+                "registered_at": _iso(r.get("registered_at")),
+                "frozen_thresholds": {
+                    "min_n": int(r["min_n"]),
+                    "superiority_n": int(r["superiority_n"]),
+                    "epsilon_degradation": float(r["epsilon_degradation"]),
+                    "margin": float(r["margin"]),
+                    "max_mismatch_frac": float(r["max_mismatch_frac"]),
+                },
+                "live": live,
+            }
+        )
+    return trials
+
+
+def promotion_gates(
+    db: _DbLike | None = None,
+    *,
+    config: LiveGateConfig | None = None,
+) -> dict[str, Any]:
+    """The two-stage-gate panel payload: ``{trials, count, generated_at}``.
+
+    One row per pre-registered ``promotion_trial_registry`` trial with the FROZEN
+    thresholds/incumbent + the live verdict computed on read. Read-only, never
+    promotes; a registry-read failure soft-fails to ``{trials: [], error}``.
+    """
+    if db is None:
+        from sibyl.db import get_db
+
+        db = get_db()
+    try:
+        trials = build_gate_trials(db, config=config)
+    except Exception as exc:  # noqa: BLE001 — soft-fail the whole panel, never raise
+        logger.warning("promotion-gates trial read failed: %s", exc)
+        return {
+            "trials": [],
+            "count": 0,
+            "error": str(exc),
+            "generated_at": datetime.now(UTC).isoformat(),
+        }
+    return {
+        "trials": trials,
+        "count": len(trials),
+        "generated_at": datetime.now(UTC).isoformat(),
+    }
+
+
 def promotion_candidates(
     db: _DbLike | None = None,
     registry: ModelRegistry | None = None,
@@ -539,11 +657,13 @@ __all__ = [
     "HEADLINE_BLOCK",
     "backtest_layer",
     "build_candidate",
+    "build_gate_trials",
     "build_ledger",
     "familywise_warning",
     "headline_verdict",
     "is_live_override",
     "promotion_candidates",
+    "promotion_gates",
     "read_operator_overrides",
     "record_operator_override",
 ]

@@ -47,9 +47,11 @@ Design (mirrors ``feature_starvation.py``, the observe-only tripwire template):
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, Protocol
 
 logger = logging.getLogger(__name__)
@@ -792,6 +794,60 @@ def evaluate_series_invariants(
         )
 
     return checks, reemission_ratio
+
+
+# ── Cross-process signal-settle skip counters (checkpoint sidecar read) ─────
+
+
+def collect_signal_settle_skips(project_root: Path) -> dict[str, Any]:
+    """Per-book signal-settlement sweep skip counters, read cross-process.
+
+    ``LiveTrader._settle_signal_forecasts`` counts every skipped sweep per
+    reason in an in-process dict (``_signal_settle_skips``) — invisible outside
+    the trader process. The trader piggybacks that dict onto its paper-state
+    checkpoint (``PnLTracker.save_checkpoint``'s ``signal_settle_skips`` block —
+    the SAME file the dashboard already reads for NAV/kill-switch state), and
+    this reads the counters back so a book whose sweep silently starves
+    (``no_settler_or_bus``, empty domain set, …) is visible on the
+    measurement-health panel.
+
+    Read-only + fail-soft: no DB, unreadable/corrupt files are skipped, and a
+    checkpoint written before the counter shipped simply lacks the key.
+    """
+    books: list[dict[str, Any]] = []
+    by_reason: dict[str, int] = {}
+    total = 0
+    data_dir = Path(project_root) / "data"
+    try:
+        # Both checkpoint stem conventions: paper_state_<label>.json (crypto
+        # versions, weather_v2) and paper_<domain>_state.json (sports, futures,
+        # equities cohorts).
+        candidates = sorted(
+            set(data_dir.glob("paper_state_*.json")) | set(data_dir.glob("paper_*_state.json"))
+        )
+    except OSError:
+        candidates = []
+    for f in candidates:
+        try:
+            raw = json.loads(f.read_text())
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            continue
+        skips = raw.get("signal_settle_skips") if isinstance(raw, dict) else None
+        if not isinstance(skips, dict):
+            continue
+        clean: dict[str, int] = {}
+        for reason, n in skips.items():
+            try:
+                clean[str(reason)] = int(n)
+            except (TypeError, ValueError):
+                continue
+        if not clean:
+            continue
+        books.append({"file": f.name, "skips": clean})
+        for reason, n in clean.items():
+            by_reason[reason] = by_reason.get(reason, 0) + n
+            total += n
+    return {"books": books, "by_reason": by_reason, "total": total}
 
 
 # ── DB-backed report (fail-soft I/O wrapper) ────────────────────────────────
