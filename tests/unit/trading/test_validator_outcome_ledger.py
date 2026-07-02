@@ -406,3 +406,87 @@ class TestValidatorIntegrationLedgerWrite:
         rows = load_outcomes(ledger)
         assert len(rows) == 1
         assert "api_error" in rows[0]["reasoning"]
+
+
+class TestLoadOutcomesBounded:
+    """Bounded ledger read: domain / settled-window filters applied during parse.
+
+    The crypto gate + dashboard paths read the ~10^5-row ledger on every call; the
+    window params keep those reads bounded. The unfiltered call stays byte-identical
+    for legacy callers (CLI summary, portal fallback).
+    """
+
+    @staticmethod
+    def _write(tmp_path: Path, rows: list[dict]) -> Path:
+        p = tmp_path / "outcomes.jsonl"
+        p.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return p
+
+    @staticmethod
+    def _row(cid: str, *, domain: str = "crypto", settled_at: str | None = None) -> dict:
+        row = {"contract_id": cid, "domain": domain, "signal_predicted_prob": 0.7}
+        if settled_at is not None:
+            row["settled_at"] = settled_at
+        return row
+
+    def test_unfiltered_read_returns_everything(self, tmp_path: Path):
+        rows = [
+            self._row("A", settled_at="2026-06-01T00:00:00+00:00"),
+            self._row("B", domain="nfl", settled_at="2026-06-02T00:00:00+00:00"),
+            self._row("C"),  # no settled_at at all
+        ]
+        assert len(load_outcomes(self._write(tmp_path, rows))) == 3
+
+    def test_domain_filter(self, tmp_path: Path):
+        rows = [
+            self._row("A", settled_at="2026-06-01T00:00:00+00:00"),
+            self._row("B", domain="nfl", settled_at="2026-06-01T00:00:00+00:00"),
+        ]
+        out = load_outcomes(self._write(tmp_path, rows), domain="crypto")
+        assert [r["contract_id"] for r in out] == ["A"]
+
+    def test_settled_window_bounds(self, tmp_path: Path):
+        rows = [
+            self._row("OLD", settled_at="2026-05-01T00:00:00+00:00"),
+            self._row("IN", settled_at="2026-06-15T00:00:00+00:00"),
+            self._row("NEW", settled_at="2026-07-15T00:00:00+00:00"),
+        ]
+        out = load_outcomes(
+            self._write(tmp_path, rows),
+            settled_since=datetime(2026, 6, 1, tzinfo=UTC),
+            settled_until=datetime(2026, 7, 1, tzinfo=UTC),
+        )
+        assert [r["contract_id"] for r in out] == ["IN"]
+
+    def test_window_bounds_are_inclusive(self, tmp_path: Path):
+        rows = [self._row("EDGE", settled_at="2026-06-01T00:00:00+00:00")]
+        out = load_outcomes(
+            self._write(tmp_path, rows),
+            settled_since=datetime(2026, 6, 1, tzinfo=UTC),
+            settled_until=datetime(2026, 6, 1, tzinfo=UTC),
+        )
+        assert len(out) == 1
+
+    def test_missing_or_bad_settled_at_excluded_when_window_active(self, tmp_path: Path):
+        # Fail-closed: a row that cannot prove it is in-window never enters one.
+        rows = [
+            self._row("NOTS"),  # missing settled_at
+            self._row("BADTS", settled_at="not-a-date"),
+            self._row("OK", settled_at="2026-06-15T00:00:00+00:00"),
+        ]
+        out = load_outcomes(
+            self._write(tmp_path, rows), settled_since=datetime(2026, 6, 1, tzinfo=UTC)
+        )
+        assert [r["contract_id"] for r in out] == ["OK"]
+
+    def test_naive_row_timestamp_treated_as_utc(self, tmp_path: Path):
+        rows = [self._row("NAIVE", settled_at="2026-06-15T00:00:00")]
+        out = load_outcomes(
+            self._write(tmp_path, rows), settled_since=datetime(2026, 6, 1, tzinfo=UTC)
+        )
+        assert len(out) == 1
+
+    def test_naive_bound_treated_as_utc(self, tmp_path: Path):
+        rows = [self._row("A", settled_at="2026-06-15T00:00:00+00:00")]
+        out = load_outcomes(self._write(tmp_path, rows), settled_since=datetime(2026, 6, 1))
+        assert len(out) == 1

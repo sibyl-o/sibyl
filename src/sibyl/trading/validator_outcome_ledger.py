@@ -261,13 +261,45 @@ class ValidatorOutcomeRecorder:
         return row
 
 
+def _parse_ledger_ts(value: Any) -> datetime | None:
+    """Parse a ledger timestamp field; naive values are assumed UTC."""
+    if not value:
+        return None
+    try:
+        ts = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=UTC)
+    return ts
+
+
 def load_outcomes(
     path: str | Path = DEFAULT_OUTCOMES_PATH,
+    *,
+    domain: str | None = None,
+    settled_since: datetime | None = None,
+    settled_until: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """Load every outcome row from the ledger; returns [] if missing."""
+    """Load outcome rows from the ledger; returns [] if missing.
+
+    With no filters this is the legacy full read (every row — kept for callers
+    that genuinely need the whole ledger, e.g. the CLI summary). When ``domain``
+    / ``settled_since`` / ``settled_until`` are given, rows are filtered DURING
+    the line-by-line parse and non-matching rows are discarded immediately, so a
+    bounded read (gate fold window, live-trial OOS window, dashboard panel) never
+    materializes the full ~10^5-row ledger into memory.
+
+    Fail-closed on the time filter: a row whose ``settled_at`` is missing or
+    unparseable cannot prove it is inside the requested window, so it is EXCLUDED
+    whenever ``settled_since``/``settled_until`` is active (never fabricated into
+    a measurement window).
+    """
     p = Path(path)
     if not p.exists():
         return []
+    since = settled_since if settled_since is None else _coerce_utc(settled_since)
+    until = settled_until if settled_until is None else _coerce_utc(settled_until)
     rows: list[dict[str, Any]] = []
     with p.open() as fh:
         for line in fh:
@@ -275,10 +307,27 @@ def load_outcomes(
             if not line:
                 continue
             try:
-                rows.append(json.loads(line))
+                row = json.loads(line)
             except json.JSONDecodeError as exc:
                 logger.warning("Skipping malformed outcome row: %s", exc)
+                continue
+            if domain is not None and (row.get("domain") or "") != domain:
+                continue
+            if since is not None or until is not None:
+                settled_ts = _parse_ledger_ts(row.get("settled_at"))
+                if settled_ts is None:
+                    continue  # cannot prove in-window → excluded (fail-closed)
+                if since is not None and settled_ts < since:
+                    continue
+                if until is not None and settled_ts > until:
+                    continue
+            rows.append(row)
     return rows
+
+
+def _coerce_utc(ts: datetime) -> datetime:
+    """Treat a naive bound as UTC (the ledger writes UTC ISO timestamps)."""
+    return ts if ts.tzinfo is not None else ts.replace(tzinfo=UTC)
 
 
 def summarize(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:

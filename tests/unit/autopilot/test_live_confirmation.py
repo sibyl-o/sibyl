@@ -348,26 +348,51 @@ def test_live_confirmation_deferred_domain_is_insufficient() -> None:
 # ── Crypto: live gate over the validator-outcomes contract pairing ───────────
 
 
-def _crypto_outcomes_file(
-    tmp_path: Path, n_contracts: int, *, chal_prob: float = 0.8, inc_prob: float = 0.6
-) -> str:
+# FakeDb freezes registered_at at 2026-06-28; OOS rows must be decided AND settled
+# after that (the live gate's out-of-sample window), pre-flip rows strictly before.
+_POST_REG_DECIDED = "2026-06-29T00:00:00+00:00"
+_POST_REG_SETTLED = "2026-06-30T00:00:00+00:00"
+_PRE_REG_DECIDED = "2026-06-19T00:00:00+00:00"
+_PRE_REG_SETTLED = "2026-06-20T00:00:00+00:00"
+
+
+def _crypto_rows(
+    n_contracts: int,
+    *,
+    chal_prob: float = 0.8,
+    inc_prob: float = 0.6,
+    decided_at: str = _POST_REG_DECIDED,
+    settled_at: str = _POST_REG_SETTLED,
+    prefix: str = "KXBTC-C",
+) -> list[dict[str, Any]]:
     """n settled contracts BOTH models scored (challenger closer to the outcome)."""
     rows = []
     for i in range(n_contracts):
         for model_id, prob in (("crypto_tft_v17", chal_prob), ("crypto_v16b", inc_prob)):
             rows.append(
                 {
-                    "contract_id": f"KXBTC-C{i}",
+                    "contract_id": f"{prefix}{i}",
                     "model_id": model_id,
                     "domain": "crypto",
                     "signal_predicted_prob": prob,
                     "actual_outcome_yes": True,
-                    "settled_at": "2026-06-20T00:00:00+00:00",
+                    "decided_at": decided_at,
+                    "settled_at": settled_at,
                 }
             )
+    return rows
+
+
+def _write_rows(tmp_path: Path, rows: list[dict[str, Any]]) -> str:
     p = tmp_path / "validator_outcomes.jsonl"
     p.write_text("".join(json.dumps(r) + "\n" for r in rows))
     return str(p)
+
+
+def _crypto_outcomes_file(
+    tmp_path: Path, n_contracts: int, *, chal_prob: float = 0.8, inc_prob: float = 0.6
+) -> str:
+    return _write_rows(tmp_path, _crypto_rows(n_contracts, chal_prob=chal_prob, inc_prob=inc_prob))
 
 
 def _crypto_prereg(db: FakeDb, cfg: LiveGateConfig) -> None:
@@ -449,3 +474,80 @@ def test_crypto_no_pre_registration_is_insufficient(tmp_path: Path) -> None:
     )
     assert lc.verdict == NO_PRE_REGISTRATION
     assert lc.passed is False
+
+
+def test_crypto_stage2_is_out_of_sample_pre_flip_rows_do_not_count(tmp_path: Path) -> None:
+    # THE OOS FIX: 60 matched contracts decided+settled BEFORE registered_at
+    # (2026-06-28 in FakeDb) are the same evidence stage 1 passed — stage 2 must
+    # NOT re-score them. Only the 5 post-registration contracts count, and min_n
+    # applies AFTER the window filter → INSUFFICIENT, never a rubber-stamp pass.
+    db = FakeDb()
+    cfg = LiveGateConfig(min_n=10, superiority_n=100, epsilon_degradation=0.02, margin=0.01)
+    _crypto_prereg(db, cfg)
+    rows = _crypto_rows(
+        60, decided_at=_PRE_REG_DECIDED, settled_at=_PRE_REG_SETTLED, prefix="KXBTC-PRE"
+    )
+    rows += _crypto_rows(5, prefix="KXBTC-POST")
+    path = _write_rows(tmp_path, rows)
+
+    lc = live_confirmation(
+        db,
+        domain="crypto",
+        challenger_id="crypto_tft_v17",
+        challenger_version=1,
+        config=cfg,
+        outcomes_path=path,
+    )
+    assert lc.n_matched == 5  # only post-registration predictions
+    assert lc.verdict == INSUFFICIENT
+    assert lc.passed is False
+
+
+def test_crypto_decided_before_registration_excluded_even_if_settled_after(
+    tmp_path: Path,
+) -> None:
+    # Post-promotion PREDICTIONS, not just post-promotion settles (panel rule):
+    # rows decided pre-flip but settled post-flip are still in-sample evidence.
+    db = FakeDb()
+    cfg = LiveGateConfig(min_n=10, superiority_n=100, epsilon_degradation=0.02, margin=0.01)
+    _crypto_prereg(db, cfg)
+    rows = _crypto_rows(
+        20, decided_at=_PRE_REG_DECIDED, settled_at=_POST_REG_SETTLED, prefix="KXBTC-STRADDLE"
+    )
+    rows += _crypto_rows(12, prefix="KXBTC-POST")
+    path = _write_rows(tmp_path, rows)
+
+    lc = live_confirmation(
+        db,
+        domain="crypto",
+        challenger_id="crypto_tft_v17",
+        challenger_version=1,
+        config=cfg,
+        outcomes_path=path,
+    )
+    assert lc.n_matched == 12  # the straddlers were excluded
+    assert lc.verdict == PASS_NON_INFERIORITY  # 12 >= min_n=10, challenger better
+    assert lc.passed is True
+
+
+def test_crypto_missing_registered_at_fails_closed(tmp_path: Path) -> None:
+    # registered_at is NOT NULL DEFAULT now() in migration 044 — a missing value
+    # means a broken read; the gate must refuse to confirm in-sample.
+    db = FakeDb()
+    cfg = LiveGateConfig(min_n=5, superiority_n=100, epsilon_degradation=0.02, margin=0.01)
+    _crypto_prereg(db, cfg)
+    for row in db.prereg.values():
+        row["registered_at"] = None
+    path = _crypto_outcomes_file(tmp_path, 30)
+
+    lc = live_confirmation(
+        db,
+        domain="crypto",
+        challenger_id="crypto_tft_v17",
+        challenger_version=1,
+        config=cfg,
+        outcomes_path=path,
+    )
+    assert lc.verdict == INSUFFICIENT
+    assert lc.passed is False
+    assert "registered_at" in lc.reason
