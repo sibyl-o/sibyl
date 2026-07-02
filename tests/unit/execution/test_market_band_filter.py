@@ -209,9 +209,7 @@ def _pipeline_trader(
 
     def _check(signal, positions=None, orderbook=None):
         calls.append(f"risk:{signal.contract_id}")
-        return SimpleNamespace(
-            approved=True, reason="", layer="", signal=signal, reduced=False
-        )
+        return SimpleNamespace(approved=True, reason="", layer="", signal=signal, reduced=False)
 
     risk.check_signal.side_effect = _check
     executor.submit_signal.return_value = SimpleNamespace(
