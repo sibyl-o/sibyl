@@ -54,6 +54,7 @@ from sibyl.config.schema import (
     KrakenExchangeConfig,
     LoggingConfig,
     MakerTakerConfig,
+    MarketBandFilterConfig,
     MarketMakerStrategyConfig,
     MeanReversionStrategyConfig,
     MonitorConfig,
@@ -288,7 +289,17 @@ def _build_config(raw: dict[str, Any], *, strict: bool = False) -> SibylConfig:
     monitoring = _build_dataclass(MonitoringConfig, raw.get("monitoring", {}), strict=strict)
     logging_cfg = _build_dataclass(LoggingConfig, raw.get("logging", {}), strict=strict)
     claude = _build_dataclass(ClaudeValidatorConfig, raw.get("claude_validator", {}), strict=strict)
-    trader = _build_dataclass(TraderConfig, raw.get("trader", {}), strict=strict)
+    # [trader.market_band_filter] is a NESTED table — the generic _build_dataclass
+    # doesn't recurse (a raw dict would land on the field, and strict mode has no
+    # nested-key validation), so pop + build it explicitly like the [strategy.*]
+    # sub-blocks below.
+    trader_raw = dict(raw.get("trader", {}))
+    band_raw = trader_raw.pop("market_band_filter", {})
+    trader = _build_dataclass(TraderConfig, trader_raw, strict=strict)
+    if isinstance(band_raw, dict):
+        trader.market_band_filter = _build_dataclass(
+            MarketBandFilterConfig, band_raw, strict=strict
+        )
     monitor = _build_dataclass(MonitorConfig, raw.get("monitor", {}), strict=strict)
     ppo_tuner = _build_dataclass(PPOTunerConfig, raw.get("ppo_tuner", {}), strict=strict)
     smart_router = _build_dataclass(SmartRouterConfig, raw.get("smart_router", {}), strict=strict)

@@ -3141,6 +3141,9 @@ def create_live_trader(
     # Trader config from [trader] section
     tc = config.trader
     mode = "paper" if paper else tc.mode
+    # Nested [trader.market_band_filter] block (may be absent on hand-built
+    # TraderConfigs from older callers — getattr-guarded like the other knobs).
+    _mbf = getattr(tc, "market_band_filter", None)
 
     # Auto-generate contracts for all domains and sync paper prices
     contract_ids = tc.contract_ids
@@ -3174,6 +3177,16 @@ def create_live_trader(
         # ADR-021 PR-3b: @production model_id source for binary sports books that
         # have no [tournament] block (mlb/nhl). Sentinel-gated, fail-soft.
         production_model_id=_resolve_production_model_id(primary_domain, config),
+        # Mid-band trade filter plumb-through ([trader.market_band_filter] →
+        # LiveTraderConfig.market_band_filter_*). Same rationale as
+        # reconciliation_escalation_threshold above: a TOML knob with no
+        # LiveTraderConfig twin is dead config — the knob MUST reach the running
+        # trader. Defaults (off; crypto; [0.15, 0.35]) carry the S1 evidence
+        # provenance documented on MarketBandFilterConfig.
+        market_band_filter_enabled=bool(getattr(_mbf, "enabled", False)),
+        market_band_filter_domains=list(getattr(_mbf, "domains", None) or ["crypto"]),
+        market_band_filter_band_min=float(getattr(_mbf, "band_min", 0.15)),
+        market_band_filter_band_max=float(getattr(_mbf, "band_max", 0.35)),
     )
 
     # Seed paper contracts with BS-derived prices where possible
