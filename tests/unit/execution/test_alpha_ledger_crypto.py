@@ -244,6 +244,41 @@ def test_record_alpha_prediction_economics_records_once_per_contract():
     assert len(db.rows) == 2
 
 
+def test_record_once_guard_not_set_when_ledger_write_fails():
+    # Seen-after-write (panel-approved 2026-07-02): a FAILED ledger write must NOT
+    # mark the contract seen — record_prediction is fail-soft (returns None, never
+    # raises), so an unconditional _forecast_seen.add orphaned the forecast until
+    # restart (the weather precedent documents the write-then-mark contract). The
+    # failed contract must be re-attempted next cycle and recorded once healed.
+    class _FlakyDb(_FakeLedgerDb):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail = True
+
+        def execute(self, query: str, params: tuple[Any, ...] | None = None) -> None:
+            if self.fail and query.lstrip().startswith("INSERT INTO alpha_event_ledger"):
+                raise RuntimeError("transient db blip")
+            super().execute(query, params)
+
+    db = _FlakyDb()
+    lt = _make_trader(
+        db,
+        tournament_model_id="",
+        production_model_id="weather_v2",
+        model_cache={"weather_v2": (2, "models/weather_v2")},
+        ledger_domain="weather",
+    )
+    cid = "KXHIGHNY-26JUN10-B74.5"
+    lt._record_alpha_prediction(_sig(cid, domain="weather"))
+    assert db.rows == []  # the write failed
+    assert cid not in lt._forecast_seen  # NOT marked seen — retries next cycle
+
+    db.fail = False  # DB healed
+    lt._record_alpha_prediction(_sig(cid, domain="weather"))  # next cycle re-attempts
+    assert len(db.rows) == 1  # recorded on the retry
+    assert cid in lt._forecast_seen  # marked seen only after the durable write
+
+
 def test_record_alpha_prediction_weather_still_records_once():
     # Weather (CRPS pre-gate) behavior is unchanged by the _RECORD_ONCE_DOMAINS
     # widening — still once-forever per contract.

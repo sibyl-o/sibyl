@@ -17,7 +17,11 @@ risk the fan-out grounding flagged.
 
 from __future__ import annotations
 
-from sibyl.execution.live_trader import _LEDGER_DOMAINS, RECORD_ONLY_DOMAINS
+from sibyl.execution.live_trader import (
+    _LEDGER_DOMAINS,
+    _RESULT_RESOLVABLE_DOMAINS,
+    RECORD_ONLY_DOMAINS,
+)
 from sibyl.monitoring.scoreboard import ScoreboardConfig
 
 
@@ -53,6 +57,29 @@ def test_ledger_domains_and_scoreboard_routing_agree():
         f"domains routed by ScoreboardConfig but not in _LEDGER_DOMAINS "
         f"(series-with-no-rows): {sorted(unrecorded)}"
     )
+
+
+def test_scored_domains_are_result_resolvable():
+    # THE THIRD FROZENSET pair-lock (2026-07-02, closing the xdomain-audit gap): a
+    # domain can be recorded AND routed by ScoreboardConfig yet still starve if it
+    # is missing from live_trader._RESULT_RESOLVABLE_DOMAINS — the sweep never calls
+    # its settler, so open rows accrue forever and the series never populates
+    # (exactly how nhl/economics starved by omission). Every binary (Brier) and
+    # CRPS domain must be settler-resolvable. crypto is LEGITIMATELY excluded via
+    # scalar_bracket_domains: it settles through its own Kalshi-public path
+    # (_settle_crypto_brackets), not the general settler sweep.
+    cfg = ScoreboardConfig()
+    sweep_scored = set(cfg.domains) | set(cfg.crps_domains)
+    unresolvable = sweep_scored - _RESULT_RESOLVABLE_DOMAINS
+    assert not unresolvable, (
+        f"domains scored by ScoreboardConfig (binary/CRPS) but missing from "
+        f"_RESULT_RESOLVABLE_DOMAINS — their un-traded signals can never settle "
+        f"(rows-accrue-forever starvation): {sorted(unresolvable)}"
+    )
+    # And the crypto exception stays an exception: it must route scalar-bracket,
+    # never through the general sweep's resolvable set requirement above.
+    assert "crypto" in cfg.scalar_bracket_domains
+    assert "crypto" not in cfg.domains and "crypto" not in cfg.crps_domains
 
 
 def test_binary_and_scalar_routing_are_disjoint():

@@ -190,7 +190,7 @@ async def test_cold_start_warms_city_before_child_scores():
 
 
 @pytest.mark.asyncio
-async def test_warm_attempted_once_per_city_per_cycle():
+async def test_warm_attempted_once_per_city_date_per_cycle():
     from sibyl.domains.weather.strategy_wrapper import WeatherStrategyWrapper
 
     child, reg = _Child(), _Registry()
@@ -198,12 +198,54 @@ async def test_warm_attempted_once_per_city_per_cycle():
     w = WeatherStrategyWrapper(child, feeder, reg)
 
     await w.on_market_data("KXHIGHNY-26JUN10-T79", object())
-    await w.on_market_data("KXHIGHNY-26JUN10-T83", object())  # same city
-    assert len(feeder.warm_calls) == 1  # bounded: one attempt per city per cycle
+    await w.on_market_data("KXHIGHNY-26JUN10-T83", object())  # same (city, date)
+    assert len(feeder.warm_calls) == 1  # bounded: one attempt per (city, date) per cycle
 
     # next cycle resets the guard — a still-cold city may warm again
     await w.on_cycle_start(positions=None)
     await w.on_market_data("KXHIGHNY-26JUN10-T85", object())
+    assert len(feeder.warm_calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_warm_guard_keyed_by_city_AND_date():
+    # 2026-07-02 fix: the guard was keyed by city only, so the FIRST observed date
+    # consumed the city's single attempt and a second contract on a DIFFERENT
+    # (still-cold) date for the same city stubbed no_forecast_data all cycle.
+    from datetime import UTC, datetime, timedelta
+
+    from sibyl.domains.weather.strategy_wrapper import WeatherStrategyWrapper
+
+    d1 = _RECENT_DATE
+    d2 = (datetime.now(UTC).date() + timedelta(days=1)).isoformat()
+
+    class _TwoDateParser:
+        def parse(self, cid):
+            date = d2 if cid.endswith("-D2") else d1
+
+            class M:
+                extra = {"city": "NY", "target_date": date}
+                contract_type = "high"
+
+            return M() if cid.startswith("KX") else None
+
+    class _TwoDatePlugin:
+        def get_parser(self):
+            return _TwoDateParser()
+
+    class _TwoDateRegistry:
+        def get_plugin_by_name(self, name):
+            return _TwoDatePlugin() if name == "weather" else None
+
+    child = _Child()
+    feeder = _Feeder(cold_cities={"NYC"})
+    w = WeatherStrategyWrapper(child, feeder, _TwoDateRegistry())
+
+    await w.on_market_data("KXHIGHNY-T79", object())  # date d1
+    await w.on_market_data("KXHIGHNY-T79-D2", object())  # SAME city, date d2
+    assert feeder.warm_calls == [("NYC", d1), ("NYC", d2)]  # both dates warmed
+    # ...but a repeat of an already-attempted (city, date) is still bounded.
+    await w.on_market_data("KXHIGHNY-T83", object())  # d1 again
     assert len(feeder.warm_calls) == 2
 
 

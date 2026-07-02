@@ -95,6 +95,11 @@ _OPEN_FORECAST_SELECT = (
     "ORDER BY predicted_at ASC"
 )
 
+# Default LIMIT for the domain-scoped sweep select. Exposed so the sweep caller
+# (live_trader._sweep_forecast_domain) can detect a FULL window that settled 0 —
+# the head-of-line starvation signature — without hardcoding a second constant.
+OPEN_FORECAST_DEFAULT_LIMIT = 500
+
 # Domain-scoped variant (panel-approved reconciler re-key, 2026-07-01): ALL models'
 # open forecast rows for a domain, so the sweep settles each row by its OWN ledger
 # identity instead of a config-derived model_id (which starved nhl — filesystem-pinned
@@ -102,14 +107,27 @@ _OPEN_FORECAST_SELECT = (
 # empty identity are excluded HERE (they cannot be settled per-model downstream and
 # would surface as unattributable measurement noise). LIMIT bounds a backlog spike;
 # the sweep catches up across cycles.
+#
+# Head-of-line starvation fix (panel-approved 2026-07-02): the per-(contract, model,
+# version) dedup is pushed DOWN to SQL — the inner ``DISTINCT ON`` (the #1135 /
+# task-#55 scoreboard precedent) keeps the EARLIEST ``predicted_at`` row per identity
+# IN POSTGRES, so the outer LIMIT bounds *identities*, not raw rows. Before this the
+# LIMIT applied to raw rows ordered by ``predicted_at ASC``: a block of ancient,
+# permanently-unresolvable rows (3.7k legacy economics rows on gmk) pinned the window
+# forever and everything younger starved. The outer query re-imposes the chronological
+# ``predicted_at`` order the caller documents (oldest identities settle first).
 _OPEN_FORECAST_DOMAIN_SELECT = (
     "SELECT contract_id, prediction_id, model_id, model_version, regime_id, "
+    "predicted_at, predicted_prob, event_ticker FROM ("
+    "SELECT DISTINCT ON (contract_id, model_id, model_version) "
+    "contract_id, prediction_id, model_id, model_version, regime_id, "
     "predicted_at, predicted_prob, event_ticker "
     "FROM alpha_event_ledger "
     "WHERE domain = %s "
     "AND settled_at IS NULL AND COALESCE(is_backtest, FALSE) = FALSE "
     "AND model_id IS NOT NULL AND model_id <> '' AND model_version IS NOT NULL "
-    "ORDER BY predicted_at ASC "
+    "ORDER BY contract_id, model_id, model_version, predicted_at ASC"
+    ") d ORDER BY predicted_at ASC "
     "LIMIT %s"
 )
 
@@ -337,7 +355,7 @@ class AlphaEventLedger:
         return list(by_contract.values())
 
     def open_forecast_rows_for_domain(
-        self, domain: str, *, limit: int = 500
+        self, domain: str, *, limit: int = OPEN_FORECAST_DEFAULT_LIMIT
     ) -> list[dict[str, Any]]:
         """Open (unsettled, non-backtest) forecast rows for ``domain`` across ALL models.
 
@@ -350,6 +368,12 @@ class AlphaEventLedger:
         ``predicted_at`` carries the identity the measurement publish needs (the
         back-fill itself settles EVERY open row for that identity). Rows with empty
         identity are excluded by the SELECT. Fail-soft: empty list on no DB / error.
+
+        The dedup is pushed down to SQL (``DISTINCT ON`` — see
+        ``_OPEN_FORECAST_DOMAIN_SELECT``) so ``limit`` bounds *identities*, not raw
+        rows; the Python dedup below is KEPT as a backstop for the in-memory unit
+        FakeDbs, which return every row instead of executing the query (it is
+        idempotent over already-deduped rows — the scoreboard #55 precedent).
         """
         db = self._db
         if db is None:

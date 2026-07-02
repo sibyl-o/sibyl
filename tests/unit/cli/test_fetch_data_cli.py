@@ -1,10 +1,12 @@
-"""fetch-data: FRED macro isolation + --all coverage (ADR-021 visibility).
+"""fetch-data: per-source isolation + --all coverage (ADR-021 visibility).
 
 gmk's daily crypto-ingest timer runs `sibyl fetch-data --all`; a single failing
 source aborted the whole monolithic fetch coroutine, so a FRED hiccup (or any
 earlier source failure) left the macro parquet empty and SILENTLY starved the
-economics settler. The macro fetch must (a) always be part of --all and (b) warn
-loudly + continue on failure instead of aborting the remaining sources.
+economics settler. Panel-approved 2026-07-02: EVERY source (not just macro) is
+isolated — a failure warns + continues, per-source ok/fail is collected into a
+summary, and the exit code is meaningful for cron: 0 all-ok, 3 on partial
+failure (EXIT_PARTIAL_FAILURE), 1 reserved for infra errors.
 """
 
 from __future__ import annotations
@@ -12,9 +14,10 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import typer
 from structlog.testing import capture_logs
 
-from sibyl.cli.fetch_data_cli import fetch_data_impl
+from sibyl.cli.fetch_data_cli import EXIT_PARTIAL_FAILURE, fetch_data_impl
 
 
 def _impl_kwargs(**overrides):
@@ -57,7 +60,7 @@ def test_macro_failure_warns_and_continues(mock_macro_cls, mock_fg_cls, mock_sto
     store.save_fear_greed.return_value = 1
     mock_store_cls.return_value = store
 
-    with capture_logs() as cap:
+    with capture_logs() as cap, pytest.raises(typer.Exit) as excinfo:
         fetch_data_impl(**_impl_kwargs(macro=True, fear_greed=True))
 
     # Visible-not-silent: the failure is a WARNING, not a swallowed pass.
@@ -65,6 +68,8 @@ def test_macro_failure_warns_and_continues(mock_macro_cls, mock_fg_cls, mock_sto
     # ...and it did NOT abort the fetches after macro.
     fg.fetch.assert_awaited()
     store.save_fear_greed.assert_called_once()
+    # Partial failure is a DISTINCT non-zero exit so cron can alert.
+    assert excinfo.value.exit_code == EXIT_PARTIAL_FAILURE
 
 
 @patch("sibyl.domains.crypto.data.store.CryptoDataStore")
@@ -116,25 +121,67 @@ def test_all_sources_forces_macro(
         getattr(store, save).return_value = 0
     mock_store_cls.return_value = store
 
-    fetch_data_impl(**_impl_kwargs(macro=False, all_sources=True))
+    with pytest.raises(typer.Exit) as excinfo:  # macro failed → partial-failure exit
+        fetch_data_impl(**_impl_kwargs(macro=False, all_sources=True))
 
     # macro path ran (constructed the fetcher) despite macro=False.
     assert mock_macro_cls.called
     # ...and its (deliberate) failure didn't abort the --all sources after it.
     mock_onchain_cls.return_value.fetch_all.assert_awaited()
     mock_cq_cls.return_value.fetch_all.assert_awaited()
+    assert excinfo.value.exit_code == EXIT_PARTIAL_FAILURE
+
+
+@patch("sibyl.domains.crypto.data.store.CryptoDataStore")
+@patch("sibyl.domains.crypto.data.macro_fetcher.MacroFetcher")
+@patch("sibyl.domains.crypto.data.fetcher.CryptoDataFetcher")
+def test_early_source_failure_does_not_abort_later_sources(
+    mock_ohlcv_cls, mock_macro_cls, mock_store_cls
+) -> None:
+    """Panel-approved 2026-07-02: EVERY source is isolated, not just macro. An
+    ohlcv failure previously aborted the chain BEFORE macro ever ran (starving
+    the economics settler); now it warns + continues and macro still runs."""
+    of = MagicMock()
+    of.fetch_klines = AsyncMock(side_effect=ConnectionError("binance down"))
+    mock_ohlcv_cls.return_value = of
+
+    mf = MagicMock()
+    mf.fetch_all = AsyncMock(return_value={"DGS10": [{"value": 4.2}]})
+    mock_macro_cls.return_value = mf
+
+    store = MagicMock()
+    store.save_macro.return_value = 1
+    mock_store_cls.return_value = store
+
+    with capture_logs() as cap, pytest.raises(typer.Exit) as excinfo:
+        fetch_data_impl(**_impl_kwargs(ohlcv=True, macro=True))
+
+    # The ohlcv failure is a WARNING, not a chain abort...
+    assert any(
+        "ohlcv fetch failed" in e["event"] and e["log_level"] == "warning" for e in cap
+    )
+    # ...macro STILL ran after it...
+    mf.fetch_all.assert_awaited()
+    store.save_macro.assert_called_once()
+    # ...and the exit code flags the partial failure for cron.
+    assert excinfo.value.exit_code == EXIT_PARTIAL_FAILURE
+    # The final summary line carries per-source status.
+    assert any(
+        "summary" in e["event"] and "ohlcv=failed" in e["event"] and "macro=ok" in e["event"]
+        for e in cap
+    )
 
 
 @patch("sibyl.domains.crypto.data.store.CryptoDataStore")
 @patch("sibyl.domains.crypto.data.fear_greed_fetcher.FearGreedFetcher")
-def test_non_macro_failure_still_aborts(mock_fg_cls, mock_store_cls) -> None:
-    """Only the macro fetch is isolated; other source failures keep the
-    pre-existing abort-with-exit-1 behavior."""
+def test_all_sources_ok_exits_zero(mock_fg_cls, mock_store_cls) -> None:
+    """Every requested source succeeding exits 0 (no typer.Exit raised)."""
     fg = MagicMock()
-    fg.fetch = AsyncMock(side_effect=ConnectionError("alternative.me down"))
+    fg.fetch = AsyncMock(return_value=[{"value": 50}])
     fg.close = AsyncMock()
     mock_fg_cls.return_value = fg
-    mock_store_cls.return_value = MagicMock()
+    store = MagicMock()
+    store.save_fear_greed.return_value = 1
+    mock_store_cls.return_value = store
 
-    with pytest.raises(Exception):  # typer.Exit
-        fetch_data_impl(**_impl_kwargs(fear_greed=True))
+    fetch_data_impl(**_impl_kwargs(fear_greed=True))  # no raise → exit 0

@@ -60,6 +60,9 @@ if TYPE_CHECKING:
 import structlog.contextvars
 
 from sibyl.execution.trade_executor import TradeExecutor
+from sibyl.learning.alpha_event_ledger import (
+    OPEN_FORECAST_DEFAULT_LIMIT as _OPEN_FORECAST_DEFAULT_LIMIT,
+)
 from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent
 from sibyl.markets.base import MarketClient, MarketData, MarketError, Order, OrderBook
 from sibyl.monitoring.alert_manager import AlertManager
@@ -194,6 +197,16 @@ _SCALAR_BRACKET_FORECAST_DOMAINS = frozenset({"crypto"})
 # data + clears the `stale_open` starvation FAIL; scoring waits on the mixed-geometry
 # per-contract shape router (see RECORD_ONLY_DOMAINS). Settle ≠ score (measurement-first).
 _RESULT_RESOLVABLE_DOMAINS = frozenset({"weather", "mlb", "nfl", "nhl", "economics"})
+
+# Head-of-line starvation guard (panel-approved 2026-07-02): a contract id the
+# domain's settler failed to resolve this many CONSECUTIVE sweeps is dead-lettered
+# for the rest of the process lifetime — excluded from the settler CALL (never from
+# the ledger query, so the open rows stay visible and a restart retries everything).
+# Bounded by open contracts; a resolved contract resets its miss count. Cheap
+# in-process complement to the SQL DISTINCT-ON window fix: permanently-unresolvable
+# contracts (legacy strike-less economics forms, voided markets) stop burning the
+# settler's ground-truth lookups every cycle.
+_FORECAST_DEAD_LETTER_MISSES = 3
 
 # Stop re-polling Kalshi for a scalar-bracket event that has been expired this long
 # and still isn't settled — it was voided/cancelled or its winning bracket was never
@@ -566,6 +579,19 @@ class LiveTrader:
         # bugs this observability replaces were invisible because every early return
         # was silent. First skip per reason logs at INFO, repeats at DEBUG.
         self._signal_settle_skips: dict[str, int] = {}
+        # Forecast-sweep dead-letter (2026-07-02 head-of-line fix): per-domain
+        # consecutive settler-miss counts and the per-domain dead-letter sets built
+        # from them (see _FORECAST_DEAD_LETTER_MISSES). In-process only — a restart
+        # clears both, so a transient ground-truth gap never orphans a contract
+        # across deploys. _forecast_dead_letter_total counts entries for ops.
+        self._forecast_settle_misses: dict[str, dict[str, int]] = {}
+        self._forecast_dead_letter: dict[str, set[str]] = {}
+        self._forecast_dead_letter_total = 0
+        # Full-window-zero accounting (2026-07-02): a sweep that fetched a FULL
+        # ledger window yet settled nothing was previously indistinguishable from
+        # nothing-due. Counted per domain; INFO on first occurrence, DEBUG after
+        # (rate-limited — a stuck backlog would otherwise log every cycle).
+        self._forecast_full_window_zero: dict[str, int] = {}
         # contract_id -> ISO event date parsed from the domain registry
         # (None = unparseable; kept fail-open). The date encoded in a ticker
         # never changes, so entries are cached for the process lifetime.
@@ -3641,6 +3667,7 @@ class LiveTrader:
             return
         if not open_rows:
             return
+        full_window = len(open_rows) >= _OPEN_FORECAST_DEFAULT_LIMIT
 
         held = set(self._pnl_tracker.open_position_ids)
         idents_by_cid: dict[str, list[dict[str, Any]]] = {}
@@ -3652,11 +3679,46 @@ class LiveTrader:
         if not idents_by_cid:
             return
 
+        # Dead-letter exclusion (head-of-line fix, 2026-07-02): contracts the settler
+        # already failed to resolve _FORECAST_DEAD_LETTER_MISSES consecutive sweeps
+        # are excluded from the settler CALL only — the ledger query above still
+        # returns them (rows stay open + visible; a restart clears the set).
+        dead = self._forecast_dead_letter.setdefault(domain, set())
+        attempted = set(idents_by_cid) - dead
+        if not attempted:
+            self._note_full_window_zero(domain, full_window)
+            return
+
         try:
-            settlements = self._contract_settler(set(idents_by_cid))  # type: ignore[misc]
+            settlements = self._contract_settler(attempted)  # type: ignore[misc]
         except Exception:
             logger.warning("signal settle: settler error (domain=%s)", domain, exc_info=True)
             return
+
+        # Consecutive-miss accounting: resolved contracts reset; unresolved ones
+        # count up and dead-letter at the threshold (one INFO log on entry).
+        resolved = {str(item[0]) for item in settlements}
+        misses = self._forecast_settle_misses.setdefault(domain, {})
+        for cid in attempted:
+            if cid in resolved:
+                misses.pop(cid, None)
+                continue
+            n_miss = misses.get(cid, 0) + 1
+            if n_miss >= _FORECAST_DEAD_LETTER_MISSES:
+                misses.pop(cid, None)
+                dead.add(cid)
+                self._forecast_dead_letter_total += 1
+                logger.info(
+                    "signal settle: dead-lettered %s (domain=%s) after %d consecutive "
+                    "unresolved sweeps — excluded from settler calls until restart "
+                    "(total dead-lettered=%d)",
+                    cid,
+                    domain,
+                    n_miss,
+                    self._forecast_dead_letter_total,
+                )
+            else:
+                misses[cid] = n_miss
 
         now = datetime.now(UTC)
         n_published = 0
@@ -3718,6 +3780,26 @@ class LiveTrader:
                 n_published,
                 domain,
             )
+        else:
+            self._note_full_window_zero(domain, full_window)
+
+    def _note_full_window_zero(self, domain: str, full_window: bool) -> None:
+        """Count + surface a full-window-settled-0 sweep (head-of-line signature,
+        2026-07-02): the ledger returned a FULL window of open identities yet nothing
+        settled durably — previously indistinguishable from nothing-due. INFO on the
+        first occurrence per domain, DEBUG after (rate-limited)."""
+        if not full_window:
+            return
+        n = self._forecast_full_window_zero.get(domain, 0) + 1
+        self._forecast_full_window_zero[domain] = n
+        msg = (
+            "signal settle: FULL window fetched but 0 settled (domain=%s, n=%d) — "
+            "backlog may be pinned by unresolvable contracts"
+        )
+        if n == 1:
+            logger.info(msg, domain, n)
+        else:
+            logger.debug(msg, domain, n)
 
     @staticmethod
     def _crypto_event_stem(contract_id: str) -> str:
@@ -4171,7 +4253,7 @@ class LiveTrader:
 
                 event_ticker = scalar_bracket_event_id(signal.contract_id)
 
-            self._alpha_ledger.record_prediction(
+            prediction_id = self._alpha_ledger.record_prediction(
                 signal,
                 market_price_cents=signal.price_cents,
                 event_ticker=event_ticker,
@@ -4180,8 +4262,12 @@ class LiveTrader:
                 floor_strike=floor_strike,
                 cap_strike=cap_strike,
             )
-            if domain in _RECORD_ONCE_DOMAINS:
-                # Record-once guard: only after the row is durably written (above).
+            if domain in _RECORD_ONCE_DOMAINS and prediction_id is not None:
+                # Record-once guard: gated on the RETURN of record_prediction, which
+                # is fail-soft (None on no-DB / write error / missing identity, never
+                # raises) — marking seen on a FAILED write would orphan the contract
+                # until restart (the weather precedent documents this contract). A
+                # failed write leaves the contract unseen so the next cycle retries.
                 self._forecast_seen.add(signal.contract_id)
             # Mirror the minted provenance into the settlement-pairing registry
             # so the publish site can enrich the SettlementEvent (the join half).

@@ -183,3 +183,69 @@ async def test_warm_if_missing_swallows_refresh_failure():
     feeder = WeatherForecastFeeder(_BoomSvc())
     warmed = await feeder.warm_if_missing("DEN", "2026-06-10")
     assert warmed is True  # attempted (miss), failure swallowed
+
+
+class _HorizonSvc(_Svc):
+    """Fake service exposing the refresh horizon (like WeatherForecastService)."""
+
+    horizon_days = 7
+
+
+@pytest.mark.asyncio
+async def test_warm_if_missing_skips_date_beyond_refresh_horizon():
+    # Horizon guard (2026-07-02): refresh() only fetches today..today+horizon-1,
+    # so a contract dated beyond that can NEVER be warmed — attempting it fired a
+    # futile full-city refresh EVERY cycle. Skip (no refresh), return False.
+    from datetime import UTC, datetime, timedelta
+
+    from sibyl.domains.weather.forecast_feeder import WeatherForecastFeeder
+
+    svc = _HorizonSvc()
+    feeder = WeatherForecastFeeder(svc)
+    beyond = (datetime.now(UTC).date() + timedelta(days=svc.horizon_days)).isoformat()
+    warmed = await feeder.warm_if_missing("DEN", beyond)
+    assert warmed is False
+    assert svc.refresh_calls == []  # never attempted — cannot be warmed
+
+
+@pytest.mark.asyncio
+async def test_warm_if_missing_warms_date_inside_refresh_horizon():
+    # The LAST refreshable day (today + horizon - 1) still warms.
+    from datetime import UTC, datetime, timedelta
+
+    from sibyl.domains.weather.forecast_feeder import WeatherForecastFeeder
+
+    svc = _HorizonSvc()
+    feeder = WeatherForecastFeeder(svc)
+    last_ok = (datetime.now(UTC).date() + timedelta(days=svc.horizon_days - 1)).isoformat()
+    warmed = await feeder.warm_if_missing("DEN", last_ok)
+    assert warmed is True
+    assert svc.refresh_calls == [["DEN"]]
+
+
+@pytest.mark.asyncio
+async def test_warm_if_missing_no_horizon_attribute_keeps_old_behavior():
+    # A service without horizon_days (older fakes / duck-typed injectables) keeps
+    # the always-attempt behavior — the guard is fail-open.
+    from datetime import UTC, datetime, timedelta
+
+    from sibyl.domains.weather.forecast_feeder import WeatherForecastFeeder
+
+    svc = _Svc()  # no horizon_days
+    feeder = WeatherForecastFeeder(svc)
+    far = (datetime.now(UTC).date() + timedelta(days=30)).isoformat()
+    warmed = await feeder.warm_if_missing("DEN", far)
+    assert warmed is True
+    assert svc.refresh_calls == [["DEN"]]
+
+
+@pytest.mark.asyncio
+async def test_warm_if_missing_unparseable_date_attempts_anyway():
+    # Fail-open: an unparseable date must not be silently dropped by the guard.
+    from sibyl.domains.weather.forecast_feeder import WeatherForecastFeeder
+
+    svc = _HorizonSvc()
+    feeder = WeatherForecastFeeder(svc)
+    warmed = await feeder.warm_if_missing("DEN", "not-a-date")
+    assert warmed is True
+    assert svc.refresh_calls == [["DEN"]]
