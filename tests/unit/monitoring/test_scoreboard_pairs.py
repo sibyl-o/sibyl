@@ -225,16 +225,23 @@ def _vo_row(
     domain: str = "crypto",
     settled_at: str = "2026-06-20T00:00:00+00:00",
     decided_at: str | None = None,
+    legacy: bool = False,
 ) -> dict[str, Any]:
     row = {
         "contract_id": cid,
         "model_id": model_id,
         "domain": domain,
+        "side": "yes",
         "signal_predicted_prob": prob,
         "actual_outcome_yes": outcome,
         "settled_at": settled_at,
         "decision": "approve",
     }
+    # ADR-021 #24: the pairing reads yes_prob fail-closed; yes-side rows carry
+    # yes_prob == signal_predicted_prob. legacy=True builds a pre-fix row
+    # lacking the field (must be EXCLUDED + counted, never guessed).
+    if not legacy:
+        row["yes_prob"] = prob
     if decided_at is not None:
         row["decided_at"] = decided_at
     return row
@@ -365,6 +372,61 @@ def test_crypto_paired_missing_ledger_is_insufficient(tmp_path: Path):
     res = _crypto_pair(str(tmp_path / "nope.jsonl"), min_n=1)
     assert res.sufficient is False
     assert res.n_matched == 0
+
+
+def test_crypto_paired_legacy_rows_excluded_and_counted(tmp_path: Path):
+    # ADR-021 #24: rows lacking yes_prob predate the YES-prob producers; their
+    # signal_predicted_prob is SIDE-RELATIVE and unscoreable — EXCLUDED + COUNTED.
+    rows = [
+        _vo_row("KXBTC-A", "chal_v17", 0.8, True),
+        _vo_row("KXBTC-A", "crypto_v16b", 0.6, True),
+        # Legacy pair — both rows lack yes_prob → 2 excluded, 0 extra matches.
+        _vo_row("KXBTC-B", "chal_v17", 0.8, True, legacy=True),
+        _vo_row("KXBTC-B", "crypto_v16b", 0.6, True, legacy=True),
+        # Half-legacy pair — the legacy side is excluded → no match for KXBTC-C.
+        _vo_row("KXBTC-C", "chal_v17", 0.8, True),
+        _vo_row("KXBTC-C", "crypto_v16b", 0.6, True, legacy=True),
+    ]
+    res = _crypto_pair(_write_outcomes(tmp_path, rows), min_n=1)
+    assert res.n_matched == 1  # only the fully-modern KXBTC-A pair scores
+    assert res.n_legacy_rows_excluded == 3
+    assert res.verdict_inputs["legacy_rows_excluded"] == 3
+    # y=1: chal 0.8 (brier .04) vs inc 0.6 (brier .16) → delta +0.12
+    assert res.mean_delta == pytest.approx(0.12)
+
+
+def test_crypto_paired_scores_yes_prob_not_signal_predicted_prob(tmp_path: Path):
+    # A side='no' book: signal_predicted_prob is the bet-side confidence while
+    # yes_prob is the true P(YES). The pairing must score yes_prob.
+    rows = [
+        {
+            "contract_id": "KXBTC-A",
+            "model_id": "chal_v17",
+            "domain": "crypto",
+            "side": "no",
+            "signal_predicted_prob": 0.8,  # P(bet side) — would Brier 0.64 vs y=1
+            "yes_prob": 0.2,
+            "actual_outcome_yes": False,
+            "settled_at": "2026-06-20T00:00:00+00:00",
+            "decision": "approve",
+        },
+        {
+            "contract_id": "KXBTC-A",
+            "model_id": "crypto_v16b",
+            "domain": "crypto",
+            "side": "no",
+            "signal_predicted_prob": 0.6,
+            "yes_prob": 0.4,
+            "actual_outcome_yes": False,
+            "settled_at": "2026-06-20T00:00:00+00:00",
+            "decision": "approve",
+        },
+    ]
+    res = _crypto_pair(_write_outcomes(tmp_path, rows), min_n=1)
+    assert res.n_matched == 1
+    # y=0: chal yes_prob 0.2 (brier .04) vs inc 0.4 (brier .16) → delta +0.12.
+    # Scoring signal_predicted_prob would have given .36 − .64 = −0.28.
+    assert res.mean_delta == pytest.approx(0.12)
 
 
 # ── Self-comparison guard (in the SHARED utility, per panel) ─────────────────

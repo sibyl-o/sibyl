@@ -17,8 +17,9 @@ def _row(
     settled_at: datetime,
     predicted_prob: float,
     outcome: bool,
+    yes_prob: float | None = ...,  # type: ignore[assignment]
 ) -> dict:
-    return {
+    row = {
         "decided_at": settled_at.isoformat(),
         "settled_at": settled_at.isoformat(),
         "contract_id": f"KXBTC-{settled_at.isoformat()}",
@@ -28,12 +29,21 @@ def _row(
         "decision_reasoning": "test",
         "suggested_quantity": 5,
         "signal_quantity": 5,
+        "side": "yes",
         "signal_predicted_prob": predicted_prob,
         "actual_outcome_yes": outcome,
         "outcome_correct": True,
         "realized_pnl_cents": 100 if outcome else -100,
         "from_cache": False,
     }
+    # ADR-021 #24: the scorer reads yes_prob (fail-closed). Default mirrors the
+    # yes-side convention (yes_prob == signal_predicted_prob); pass None to
+    # build a LEGACY row lacking the field.
+    if yes_prob is ...:
+        row["yes_prob"] = predicted_prob
+    elif yes_prob is not None:
+        row["yes_prob"] = yes_prob
+    return row
 
 
 def _write(path: Path, rows: list[dict]) -> None:
@@ -273,3 +283,87 @@ class TestPredictionSpread:
         assert result.ic is None  # n<2
         assert result.pred_std is None
         assert result.pred_distinct_frac is None
+
+
+class TestYesProbCoherence:
+    """ADR-021 #24: the scorer reads yes_prob (the calibrated P(YES)) fail-closed.
+
+    Legacy rows carrying only the SIDE-RELATIVE signal_predicted_prob are
+    EXCLUDED from scoring and counted in the notes — never guessed at.
+    """
+
+    def test_legacy_rows_without_yes_prob_are_excluded_and_counted(self, tmp_path: Path):
+        now = datetime(2026, 4, 30, tzinfo=UTC)
+        outcomes_path = tmp_path / "validator_outcomes.jsonl"
+        rows = [
+            # 10 modern rows with yes_prob.
+            _row(settled_at=now - timedelta(days=i % 20), predicted_prob=0.8, outcome=True)
+            for i in range(10)
+        ] + [
+            # 7 legacy rows lacking yes_prob — would otherwise be scoreable.
+            _row(
+                settled_at=now - timedelta(days=i % 20),
+                predicted_prob=0.8,
+                outcome=True,
+                yes_prob=None,
+            )
+            for i in range(7)
+        ]
+        _write(outcomes_path, rows)
+        result = score_round_for_crypto_challenger(
+            challenger_name="test",
+            as_of=now.isoformat(),
+            window_days=30,
+            outcomes_path=str(outcomes_path),
+        )
+        assert result.n_observations == 10  # legacy rows are NOT scored
+        assert "legacy_rows_excluded=7" in result.notes
+
+    def test_all_legacy_window_reports_exclusion_not_bare_zero(self, tmp_path: Path):
+        now = datetime(2026, 4, 30, tzinfo=UTC)
+        outcomes_path = tmp_path / "validator_outcomes.jsonl"
+        rows = [
+            _row(
+                settled_at=now - timedelta(days=i % 20),
+                predicted_prob=0.8,
+                outcome=True,
+                yes_prob=None,
+            )
+            for i in range(5)
+        ]
+        _write(outcomes_path, rows)
+        result = score_round_for_crypto_challenger(
+            challenger_name="test",
+            as_of=now.isoformat(),
+            window_days=30,
+            outcomes_path=str(outcomes_path),
+        )
+        assert result.ic is None
+        assert result.n_observations == 0
+        assert "legacy_rows_excluded=5" in result.notes
+
+    def test_scores_yes_prob_not_signal_predicted_prob(self, tmp_path: Path):
+        # A side='no' book: signal_predicted_prob is the bet-side confidence
+        # (0.8) while the true P(YES) is 0.2 and the outcome is NO. Scoring
+        # yes_prob yields Brier=(0.2-0)^2=0.04 → ic=0.96; scoring the legacy
+        # field would have yielded Brier=0.64 → ic=0.36 (the live corruption).
+        now = datetime(2026, 4, 30, tzinfo=UTC)
+        outcomes_path = tmp_path / "validator_outcomes.jsonl"
+        rows = [
+            _row(
+                settled_at=now - timedelta(days=i % 20),
+                predicted_prob=0.8,
+                outcome=False,
+                yes_prob=0.2,
+            )
+            for i in range(10)
+        ]
+        _write(outcomes_path, rows)
+        result = score_round_for_crypto_challenger(
+            challenger_name="test",
+            as_of=now.isoformat(),
+            window_days=30,
+            outcomes_path=str(outcomes_path),
+        )
+        assert result.ic == pytest.approx(0.96, abs=1e-9)
+        assert "legacy_rows_excluded" not in result.notes

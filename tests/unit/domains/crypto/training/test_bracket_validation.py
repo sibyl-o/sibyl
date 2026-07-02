@@ -21,7 +21,10 @@ def _outcome(model_id: str, prob: float, outcome_yes: bool, *, cid: str) -> dict
         "domain": "crypto",
         "model_id": model_id,
         "settled_at": SETTLED,
+        "side": "yes",
         "signal_predicted_prob": prob,
+        # ADR-021 #24: the scorer reads yes_prob fail-closed.
+        "yes_prob": prob,
         "actual_outcome_yes": outcome_yes,
     }
 

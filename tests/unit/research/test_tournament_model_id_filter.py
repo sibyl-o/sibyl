@@ -41,7 +41,11 @@ def _row(
         "settled_at": settled_at.isoformat(),
         "contract_id": f"KX{domain.upper()}-{settled_at.isoformat()}",
         "domain": domain,
+        "side": "yes",
         "signal_predicted_prob": predicted_prob,
+        # ADR-021 #24: the scorer reads yes_prob fail-closed; yes-side rows
+        # carry yes_prob == signal_predicted_prob.
+        "yes_prob": predicted_prob,
         "actual_outcome_yes": outcome,
         "realized_pnl_cents": 100 if outcome else -100,
     }

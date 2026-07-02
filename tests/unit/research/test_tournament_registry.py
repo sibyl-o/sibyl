@@ -165,7 +165,10 @@ class TestGetScorer:
                     "settled_at": (now - timedelta(days=i)).isoformat(),
                     "contract_id": f"target-{i}",
                     "domain": domain,
+                    "side": "yes",
                     "signal_predicted_prob": 0.6,
+                    # ADR-021 #24: the scorer reads yes_prob fail-closed.
+                    "yes_prob": 0.6,
                     "actual_outcome_yes": True,
                 }
             )
@@ -176,7 +179,9 @@ class TestGetScorer:
                         "settled_at": (now - timedelta(days=i)).isoformat(),
                         "contract_id": f"{od}-{i}",
                         "domain": od,
+                        "side": "yes",
                         "signal_predicted_prob": 0.6,
+                        "yes_prob": 0.6,
                         "actual_outcome_yes": True,
                     }
                 )
