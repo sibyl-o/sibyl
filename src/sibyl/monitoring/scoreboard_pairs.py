@@ -65,6 +65,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 import numpy as np
@@ -217,6 +218,23 @@ def _rebalance_key(row: dict[str, Any]) -> tuple[Any, Any, Any]:
 CRYPTO_METRIC_KIND = "brier"
 _CRYPTO_MATCH_KEY = ("contract_id",)
 
+# The verdict_inputs["reason"] a self-comparison reports (a challenger paired against
+# itself is Δ≡0 by construction — a guaranteed, meaningless non-inferiority "pass").
+SELF_COMPARISON_REASON = "self_comparison"
+
+
+def _parse_row_ts(value: Any) -> datetime | None:
+    """Parse an outcome-row timestamp field; naive values are assumed UTC."""
+    if not value:
+        return None
+    try:
+        ts = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=UTC)
+    return ts
+
 
 def _insufficient(
     *,
@@ -234,6 +252,7 @@ def _insufficient(
     mean_delta: float | None = None,
     delta_ci_low: float | None = None,
     delta_ci_high: float | None = None,
+    reason: str = "insufficient_matched_units",
 ) -> PairedComparison:
     """Build a clearly-flagged INSUFFICIENT result (no decisive delta).
 
@@ -250,7 +269,7 @@ def _insufficient(
         "low_sample": True,
         "sufficient": False,
         "min_n": min_n,
-        "reason": "insufficient_matched_units",
+        "reason": reason,
     }
     return PairedComparison(
         domain=domain,
@@ -428,6 +447,7 @@ def _crypto_paired_comparison(
     incumbent_version: int,
     min_n: int,
     config: PairedComparisonConfig,
+    since: datetime | None = None,
 ) -> PairedComparison:
     """Pure crypto paired comparison over validator-outcome rows (file read in caller).
 
@@ -435,6 +455,14 @@ def _crypto_paired_comparison(
     takes the per-contract Brier delta sign-normalized to positive-=-challenger-better
     (Brier is lower-better → delta = incumbent − challenger, exactly the entry gate's
     Δ Brier-skill), and bootstraps the mean delta CI over the MATCHED CONTRACTS.
+
+    ``since`` (the live-trial's frozen ``registered_at``) makes the comparison
+    OUT-OF-SAMPLE: only rows whose ``decided_at`` AND ``settled_at`` are both
+    ``>= since`` participate — post-registration PREDICTIONS, not just
+    post-registration settles (panel rule), so stage 2 can never re-score the same
+    pre-flip rows stage 1 already passed. Rows missing either timestamp cannot prove
+    they are OOS and are EXCLUDED when the filter is active (fail-closed). The
+    ``min_n`` floor applies to the count AFTER this filter.
 
     Ledger rows carry ``model_id`` only — the versions are trial provenance, never a
     filter. Duplicate ``(model_id, contract_id)`` rows collapse last-write-wins (rows
@@ -457,6 +485,15 @@ def _crypto_paired_comparison(
         m = row.get("model_id")
         if m not in by_model:
             continue
+        if since is not None:
+            decided_ts = _parse_row_ts(row.get("decided_at"))
+            settled_ts = _parse_row_ts(row.get("settled_at"))
+            # OOS window: BOTH the prediction and the settle must post-date the
+            # trial registration; unprovable rows are excluded (fail-closed).
+            if decided_ts is None or settled_ts is None:
+                continue
+            if decided_ts < since or settled_ts < since:
+                continue
         cid = row.get("contract_id")
         prob = row.get("signal_predicted_prob")
         outcome = row.get("actual_outcome_yes")
@@ -586,12 +623,21 @@ def paired_comparison(
     min_n: int = DEFAULT_MIN_N_FOR_CI,
     config: PairedComparisonConfig | None = None,
     outcomes_path: str | None = None,
+    since: str | datetime | None = None,
 ) -> PairedComparison:
     """Paired challenger-vs-incumbent comparison on IDENTICAL units (per domain).
 
     Reads ``model_performance_series`` for both models, matches them on the
     per-domain natural key, takes the sign-normalized per-unit delta (positive =
     challenger better), and bootstraps the mean-delta CI over the MATCHED UNITS.
+
+    SELF-COMPARISON GUARD (enforced HERE, in the shared utility): a challenger
+    compared against itself pairs every unit against an identical prediction —
+    Δ≡0 by construction, which would sail through a non-inferiority bar as a
+    guaranteed, meaningless pass. Identical ``(model_id, model_version)`` — or, for
+    crypto, identical ``model_id`` alone, because the ledger pairing keys on
+    ``model_id`` only — returns the INSUFFICIENT shape
+    (``reason=SELF_COMPARISON_REASON``), never a computed result.
 
     ``EQUITIES``: the unit is a weekly rebalance, matched on
     ``(window_anchor, horizon_bucket, window_days)`` with ``universe_hash`` equality
@@ -604,6 +650,11 @@ def paired_comparison(
     the ``db`` handle is unused on this branch); the metric is the per-contract
     Brier delta (lower-better → incumbent − challenger). Outcome-disagreeing pairs
     are dropped + counted in the same ``n_dropped_universe_mismatch`` field.
+    ``since`` (crypto-only for now — the live gate passes the trial's frozen
+    ``registered_at``) restricts the pairing to OUT-OF-SAMPLE rows whose
+    ``decided_at`` AND ``settled_at`` both post-date it, and bounds the ledger read
+    to that window (the full ~10^5-row file is never materialized). An unparseable
+    ``since`` fails closed to INSUFFICIENT (never silently widens the window).
 
     ``binary`` sports / ``weather`` are DEFERRED: per-prediction pairing off
     ``alpha_event_ledger`` (match_key = contract_id+settled_at for binary sports,
@@ -618,6 +669,26 @@ def paired_comparison(
     d = (domain or "").lower()
 
     if d == "equities":
+        if challenger_id == incumbent_id and int(challenger_version) == int(incumbent_version):
+            logger.warning(
+                "paired_comparison equities SELF-COMPARISON refused: %s v%s vs itself",
+                challenger_id,
+                challenger_version,
+            )
+            return _insufficient(
+                domain=d,
+                metric_kind=EQUITIES_COMPOSITE_METRIC_KIND,
+                higher_is_better=True,
+                challenger_id=challenger_id,
+                challenger_version=int(challenger_version),
+                incumbent_id=incumbent_id,
+                incumbent_version=int(incumbent_version),
+                match_key=_EQUITIES_MATCH_KEY,
+                n_matched=0,
+                n_dropped=0,
+                min_n=min_n,
+                reason=SELF_COMPARISON_REASON,
+            )
         challenger_rows = db.fetch_all_dicts(
             _EQUITIES_ROWS_SELECT,
             (
@@ -666,16 +737,75 @@ def paired_comparison(
         )
 
     if d == "crypto":
+        # Ledger pairing keys on model_id only (no version), so identical model_id
+        # is ALWAYS a self-comparison here regardless of version provenance.
+        if challenger_id == incumbent_id:
+            logger.warning(
+                "paired_comparison crypto SELF-COMPARISON refused: %s vs itself "
+                "(ledger pairing keys on model_id only)",
+                challenger_id,
+            )
+            return _insufficient(
+                domain=d,
+                metric_kind=CRYPTO_METRIC_KIND,
+                higher_is_better=False,
+                challenger_id=challenger_id,
+                challenger_version=int(challenger_version),
+                incumbent_id=incumbent_id,
+                incumbent_version=int(incumbent_version),
+                match_key=_CRYPTO_MATCH_KEY,
+                n_matched=0,
+                n_dropped=0,
+                min_n=min_n,
+                reason=SELF_COMPARISON_REASON,
+            )
+
+        since_ts: datetime | None = None
+        if since is not None:
+            since_ts = since if isinstance(since, datetime) else _parse_row_ts(since)
+            if since_ts is None:
+                # An OOS bound was REQUESTED but can't be parsed: silently reading
+                # the whole ledger would readmit the pre-registration rows the
+                # window exists to exclude — fail closed to INSUFFICIENT instead.
+                logger.warning(
+                    "paired_comparison crypto: unparseable since=%r — failing closed "
+                    "to INSUFFICIENT (refusing to widen the OOS window)",
+                    since,
+                )
+                return _insufficient(
+                    domain=d,
+                    metric_kind=CRYPTO_METRIC_KIND,
+                    higher_is_better=False,
+                    challenger_id=challenger_id,
+                    challenger_version=int(challenger_version),
+                    incumbent_id=incumbent_id,
+                    incumbent_version=int(incumbent_version),
+                    match_key=_CRYPTO_MATCH_KEY,
+                    n_matched=0,
+                    n_dropped=0,
+                    min_n=min_n,
+                    reason="invalid_since_timestamp",
+                )
+            if since_ts.tzinfo is None:
+                since_ts = since_ts.replace(tzinfo=UTC)
+
         # The crypto ledger is the validator-outcomes JSONL, not the rolled-up
         # series (its model_performance_series RPS rows carry only the production
         # identity — no challenger rows to pair). Reuse the ledger's canonical
-        # reader; never a second hand-rolled parser.
+        # reader; never a second hand-rolled parser. The read is BOUNDED: with an
+        # OOS window the ~10^5-row file is filtered during the parse (settled_at >=
+        # since is a superset of the decided_at+settled_at rule enforced per-row in
+        # _crypto_paired_comparison).
         from sibyl.trading.validator_outcome_ledger import (
             DEFAULT_OUTCOMES_PATH,
             load_outcomes,
         )
 
-        rows = load_outcomes(outcomes_path or DEFAULT_OUTCOMES_PATH)
+        rows = load_outcomes(
+            outcomes_path or DEFAULT_OUTCOMES_PATH,
+            domain="crypto",
+            settled_since=since_ts,
+        )
         return _crypto_paired_comparison(
             rows,
             challenger_id=challenger_id,
@@ -684,6 +814,7 @@ def paired_comparison(
             incumbent_version=int(incumbent_version),
             min_n=min_n,
             config=config,
+            since=since_ts,
         )
 
     if d in ("nfl", "mlb", "nhl", "economics", "weather_binary"):

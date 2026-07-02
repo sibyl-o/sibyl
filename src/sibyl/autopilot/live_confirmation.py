@@ -639,6 +639,11 @@ def live_confirmation(
     units, and applies the graduated decision rule. Never resolves the incumbent from
     the current registry — the frozen pre-registered incumbent is the baseline.
 
+    Crypto is confirmed OUT-OF-SAMPLE: the trial's ``registered_at`` bounds the
+    validator-outcome rows (both ``decided_at`` and ``settled_at`` must post-date
+    it), so this stage never re-scores the pre-flip evidence the entry gate passed;
+    ``min_n`` is enforced on the post-window count.
+
     ``outcomes_path`` overrides the crypto branch's validator-outcomes ledger path
     (tests); the equities read is DB-only and ignores it.
 
@@ -679,6 +684,32 @@ def live_confirmation(
 
     gate_cfg = prereg.gate_config(base)
 
+    # OOS window (crypto): stage 2 must confirm on evidence that POST-DATES the
+    # trial registration — otherwise it just re-scores the same pre-flip rows the
+    # stage-1 entry gate already passed (a rubber stamp, not a confirmation). The
+    # trial's frozen ``registered_at`` is threaded into the crypto matcher, which
+    # requires BOTH decided_at AND settled_at >= registered_at (post-promotion
+    # predictions, not just post-promotion settles). ``min_n`` applies to the count
+    # AFTER this filter (decide_live_confirmation checks n_matched < min_n).
+    # ``registered_at`` is NOT NULL DEFAULT now() in migration 044, so a missing
+    # value means a broken read — fail closed rather than confirm in-sample.
+    if d == "crypto" and not prereg.registered_at:
+        return _insufficient(
+            domain=d,
+            challenger_id=challenger_id,
+            challenger_version=challenger_version,
+            incumbent_id=prereg.incumbent_id,
+            incumbent_version=prereg.incumbent_version,
+            metric_kind=prereg.metric_kind,
+            config=gate_cfg,
+            verdict=INSUFFICIENT,
+            reason=(
+                f"INSUFFICIENT: pre-registration for {challenger_id} v{challenger_version} "
+                "has no registered_at timestamp; cannot establish the out-of-sample window"
+            ),
+            pre_registered=True,
+        )
+
     if d not in LIVE_GATE_DOMAINS:
         # Paired read deferred for this domain (per-prediction ledger matcher TODO).
         return _insufficient(
@@ -708,6 +739,9 @@ def live_confirmation(
             min_n=gate_cfg.min_n,
             config=gate_cfg.paired_config(),
             outcomes_path=outcomes_path,
+            # Crypto-only OOS window (equities' series read ignores it): only rows
+            # decided AND settled after the frozen registration count as evidence.
+            since=prereg.registered_at if d == "crypto" else None,
         )
     except NotImplementedError:
         return _insufficient(

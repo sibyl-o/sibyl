@@ -223,16 +223,21 @@ def _vo_row(
     outcome: bool,
     *,
     domain: str = "crypto",
+    settled_at: str = "2026-06-20T00:00:00+00:00",
+    decided_at: str | None = None,
 ) -> dict[str, Any]:
-    return {
+    row = {
         "contract_id": cid,
         "model_id": model_id,
         "domain": domain,
         "signal_predicted_prob": prob,
         "actual_outcome_yes": outcome,
-        "settled_at": "2026-06-20T00:00:00+00:00",
+        "settled_at": settled_at,
         "decision": "approve",
     }
+    if decided_at is not None:
+        row["decided_at"] = decided_at
+    return row
 
 
 def _write_outcomes(tmp_path: Path, rows: list[dict[str, Any]]) -> str:
@@ -360,6 +365,162 @@ def test_crypto_paired_missing_ledger_is_insufficient(tmp_path: Path):
     res = _crypto_pair(str(tmp_path / "nope.jsonl"), min_n=1)
     assert res.sufficient is False
     assert res.n_matched == 0
+
+
+# ── Self-comparison guard (in the SHARED utility, per panel) ─────────────────
+
+
+def test_crypto_self_comparison_never_passes(tmp_path: Path):
+    # Ledger pairing keys on model_id only → identical model_id is a self-comparison
+    # regardless of version (every contract would pair against itself, Δ≡0 — a
+    # guaranteed non-inferiority "pass" with zero information).
+    rows = []
+    for i in range(50):
+        rows.append(_vo_row(f"KXBTC-C{i}", "chal_v17", 0.8, True))
+    path = _write_outcomes(tmp_path, rows)
+    res = paired_comparison(
+        object(),  # type: ignore[arg-type]
+        domain="crypto",
+        challenger_id="chal_v17",
+        challenger_version=2,
+        incumbent_id="chal_v17",
+        incumbent_version=1,  # different version — still self on the model_id key
+        min_n=2,
+        outcomes_path=path,
+    )
+    assert res.sufficient is False
+    assert res.low_sample is True
+    assert res.n_matched == 0
+    assert res.verdict_inputs["reason"] == "self_comparison"
+    # And through the graduated rule: never a PASS.
+    from sibyl.autopilot.live_confirmation import (
+        INSUFFICIENT,
+        LiveGateConfig,
+        decide_live_confirmation,
+    )
+
+    lc = decide_live_confirmation(res, LiveGateConfig(min_n=1))
+    assert lc.passed is False
+    assert lc.verdict == INSUFFICIENT
+
+
+def test_equities_self_comparison_insufficient():
+    challenger = [_row(_A[i], 0.15, f"h{i}") for i in range(6)]
+    db = FakePairDb({"equities_v7": challenger})
+    res = paired_comparison(
+        db,
+        domain="equities",
+        challenger_id="equities_v7",
+        challenger_version=7,
+        incumbent_id="equities_v7",
+        incumbent_version=7,  # identical (model_id, model_version)
+        min_n=2,
+    )
+    assert res.sufficient is False
+    assert res.n_matched == 0
+    assert res.verdict_inputs["reason"] == "self_comparison"
+
+
+def test_equities_same_id_different_version_is_not_self():
+    # Distinct versions of one model family are DIFFERENT models in
+    # model_performance_series (versioned rows) — the guard must not overtrigger.
+    rows = [_row(_A[i], 0.15, f"h{i}") for i in range(4)]
+    db = FakePairDb({"equities_v8": rows})
+    res = paired_comparison(
+        db,
+        domain="equities",
+        challenger_id="equities_v8",
+        challenger_version=2,
+        incumbent_id="equities_v8",
+        incumbent_version=1,
+        min_n=2,
+        config=PairedComparisonConfig(bootstrap_n=200),
+    )
+    assert res.verdict_inputs.get("reason") != "self_comparison"
+
+
+# ── Crypto OOS window (since = the trial's frozen registered_at) ─────────────
+
+_SINCE = "2026-06-28T00:00:00+00:00"
+
+
+def _oos_row(cid: str, model_id: str, prob: float, *, decided_at: str, settled_at: str):
+    return _vo_row(cid, model_id, prob, True, decided_at=decided_at, settled_at=settled_at)
+
+
+def _oos_rows() -> list[dict[str, Any]]:
+    rows = []
+    # A: decided AND settled BEFORE registration → excluded (pre-flip evidence).
+    # B: decided BEFORE, settled AFTER → excluded (the panel rule: post-promotion
+    #    PREDICTIONS, not just post-promotion settles).
+    # C: decided AND settled AFTER → the only OOS pair.
+    # D: no decided_at at all → cannot prove OOS → excluded when since is active.
+    windows = {
+        "A": ("2026-06-20T00:00:00+00:00", "2026-06-21T00:00:00+00:00"),
+        "B": ("2026-06-27T00:00:00+00:00", "2026-06-29T00:00:00+00:00"),
+        "C": ("2026-06-29T00:00:00+00:00", "2026-06-30T00:00:00+00:00"),
+    }
+    for key, (dec, set_) in windows.items():
+        rows.append(_oos_row(f"KXBTC-{key}", "chal_v17", 0.8, decided_at=dec, settled_at=set_))
+        rows.append(_oos_row(f"KXBTC-{key}", "crypto_v16b", 0.6, decided_at=dec, settled_at=set_))
+    rows.append(_vo_row("KXBTC-D", "chal_v17", 0.8, True, settled_at="2026-06-30T00:00:00+00:00"))
+    rows.append(
+        _vo_row("KXBTC-D", "crypto_v16b", 0.6, True, settled_at="2026-06-30T00:00:00+00:00")
+    )
+    return rows
+
+
+def _crypto_pair_since(path: str, since: Any, *, min_n: int = 1) -> PairedComparison:
+    return paired_comparison(
+        object(),  # type: ignore[arg-type]
+        domain="crypto",
+        challenger_id="chal_v17",
+        challenger_version=2,
+        incumbent_id="crypto_v16b",
+        incumbent_version=16,
+        min_n=min_n,
+        config=PairedComparisonConfig(bootstrap_n=200),
+        outcomes_path=path,
+        since=since,
+    )
+
+
+def test_crypto_since_filters_to_post_registration_predictions(tmp_path: Path):
+    path = _write_outcomes(tmp_path, _oos_rows())
+    res = _crypto_pair_since(path, _SINCE)
+    # Only C survives: decided_at AND settled_at both >= since.
+    assert res.n_matched == 1
+    assert res.mean_delta == pytest.approx(0.12)
+
+
+def test_crypto_without_since_still_reads_everything(tmp_path: Path):
+    path = _write_outcomes(tmp_path, _oos_rows())
+    res = _crypto_pair_since(path, None)
+    # Unfiltered API preserved for callers that need the full ledger (A, B, C, D).
+    assert res.n_matched == 4
+
+
+def test_crypto_since_accepts_datetime(tmp_path: Path):
+    path = _write_outcomes(tmp_path, _oos_rows())
+    res = _crypto_pair_since(path, datetime(2026, 6, 28, tzinfo=UTC))
+    assert res.n_matched == 1
+
+
+def test_crypto_since_min_n_applies_after_window_filter(tmp_path: Path):
+    # 4 matched contracts exist in-ledger, but only 1 is OOS: min_n=2 must judge
+    # the POST-filter count → INSUFFICIENT.
+    path = _write_outcomes(tmp_path, _oos_rows())
+    res = _crypto_pair_since(path, _SINCE, min_n=2)
+    assert res.sufficient is False
+    assert res.n_matched == 1
+
+
+def test_crypto_unparseable_since_fails_closed(tmp_path: Path):
+    path = _write_outcomes(tmp_path, _oos_rows())
+    res = _crypto_pair_since(path, "not-a-timestamp")
+    assert res.sufficient is False
+    assert res.n_matched == 0
+    assert res.verdict_inputs["reason"] == "invalid_since_timestamp"
 
 
 def test_crypto_metric_kind_single_source_of_truth():
