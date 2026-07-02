@@ -67,6 +67,7 @@ from typing import Any, Protocol
 
 from sibyl.monitoring.scoreboard_metrics import EQUITIES_COMPOSITE_METRIC_KIND
 from sibyl.monitoring.scoreboard_pairs import (
+    CRYPTO_METRIC_KIND,
     PairedComparison,
     PairedComparisonConfig,
     paired_comparison,
@@ -99,16 +100,23 @@ FAIL_SUPERIORITY = "fail_superiority"
 
 _PASSING_VERDICTS = frozenset({PASS_NON_INFERIORITY, PASS_SUPERIORITY})
 
-# Domains whose paired_comparison() read-path is implemented (PR-B = equities only).
-# Other domains defer to a per-prediction ledger matcher (NotImplementedError), so
-# the live gate reports INSUFFICIENT (deferred) for them rather than crashing.
-LIVE_GATE_DOMAINS: frozenset[str] = frozenset({"equities"})
+# Domains whose paired_comparison() read-path is implemented (equities = PR-B,
+# crypto = validator-outcomes contract pairing). Other domains defer to a
+# per-prediction ledger matcher (NotImplementedError), so the live gate reports
+# INSUFFICIENT (deferred) for them rather than crashing.
+LIVE_GATE_DOMAINS: frozenset[str] = frozenset({"equities", "crypto"})
 
 # The metric the paired comparison + pre-registration key on, per domain. Equities
 # is the composite rank-IC (EQUITIES_COMPOSITE_METRIC_KIND) — the persist
 # (scoreboard.persist_equities_rank_ic_point), the paired read (scoreboard_pairs),
 # and this prereg key MUST agree or a challenger/incumbent silently fail to join.
-_METRIC_KIND: dict[str, str] = {"equities": EQUITIES_COMPOSITE_METRIC_KIND}
+# Crypto is the per-contract Brier (CRYPTO_METRIC_KIND) — the paired quantity the
+# #1174 entry gate already scores (as 1 − brier), so entry and live confirmation
+# measure the same thing.
+_METRIC_KIND: dict[str, str] = {
+    "equities": EQUITIES_COMPOSITE_METRIC_KIND,
+    "crypto": CRYPTO_METRIC_KIND,
+}
 
 
 def metric_kind_for_domain(domain: str) -> str:
@@ -140,6 +148,10 @@ class LiveGateConfig:
       universe mismatch the comparison is untrustworthy → FAIL.
     * ``max_ci_halfwidth = None`` — optional delta-CI width ceiling (flags
       ``low_sample`` even above the count floor); ``None`` = count floor only.
+
+    Crypto's unit is a settled CONTRACT (dozens/day, not weekly rebalances) and its
+    epsilon/margin are in Brier units — its knobs come from ``configs/autopilot.toml``
+    ``[domains.crypto]``, never these equities-calibrated defaults.
     """
 
     min_n: int = 12
@@ -618,6 +630,7 @@ def live_confirmation(
     challenger_id: str,
     challenger_version: int,
     config: LiveGateConfig | None = None,
+    outcomes_path: str | None = None,
 ) -> LiveConfirmation:
     """Layer-1 live-settled confirmation for a shadow→live recommendation.
 
@@ -626,8 +639,12 @@ def live_confirmation(
     units, and applies the graduated decision rule. Never resolves the incumbent from
     the current registry — the frozen pre-registered incumbent is the baseline.
 
+    ``outcomes_path`` overrides the crypto branch's validator-outcomes ledger path
+    (tests); the equities read is DB-only and ignores it.
+
     Returns INSUFFICIENT (never a pass) when: there is no pre-registration, the domain's
-    paired read is deferred (non-equities this PR), or the live sample is too thin.
+    paired read is deferred (not in ``LIVE_GATE_DOMAINS``), or the live sample is too
+    thin.
     """
     base = config or LiveGateConfig()
     d = (domain or "").lower()
@@ -675,7 +692,7 @@ def live_confirmation(
             verdict=DEFERRED_DOMAIN,
             reason=(
                 f"INSUFFICIENT: paired live comparison for domain {d!r} is deferred "
-                "(only equities is implemented in ADR-021 PR-B)"
+                "(implemented domains: equities, crypto)"
             ),
             pre_registered=True,
         )
@@ -690,6 +707,7 @@ def live_confirmation(
             incumbent_version=prereg.incumbent_version,
             min_n=gate_cfg.min_n,
             config=gate_cfg.paired_config(),
+            outcomes_path=outcomes_path,
         )
     except NotImplementedError:
         return _insufficient(

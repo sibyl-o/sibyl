@@ -95,6 +95,24 @@ _OPEN_FORECAST_SELECT = (
     "ORDER BY predicted_at ASC"
 )
 
+# Domain-scoped variant (panel-approved reconciler re-key, 2026-07-01): ALL models'
+# open forecast rows for a domain, so the sweep settles each row by its OWN ledger
+# identity instead of a config-derived model_id (which starved nhl — filesystem-pinned
+# config → '' → silent skip — and can never cover challenger/cohort books). Rows with
+# empty identity are excluded HERE (they cannot be settled per-model downstream and
+# would surface as unattributable measurement noise). LIMIT bounds a backlog spike;
+# the sweep catches up across cycles.
+_OPEN_FORECAST_DOMAIN_SELECT = (
+    "SELECT contract_id, prediction_id, model_id, model_version, regime_id, "
+    "predicted_at, predicted_prob, event_ticker "
+    "FROM alpha_event_ledger "
+    "WHERE domain = %s "
+    "AND settled_at IS NULL AND COALESCE(is_backtest, FALSE) = FALSE "
+    "AND model_id IS NOT NULL AND model_id <> '' AND model_version IS NOT NULL "
+    "ORDER BY predicted_at ASC "
+    "LIMIT %s"
+)
+
 
 # ── Provenance mint ────────────────────────────────────────────────────────
 
@@ -317,6 +335,42 @@ class AlphaEventLedger:
             if cid is not None:
                 by_contract.setdefault(str(cid), r)
         return list(by_contract.values())
+
+    def open_forecast_rows_for_domain(
+        self, domain: str, *, limit: int = 500
+    ) -> list[dict[str, Any]]:
+        """Open (unsettled, non-backtest) forecast rows for ``domain`` across ALL models.
+
+        The ledger-driven sweep source (panel-approved re-key, 2026-07-01): the
+        reconciler settles each row by its OWN carried ``(model_id, model_version)``
+        instead of a config-derived identity — config drift (filesystem-pinned
+        model_dir, missing [tournament] block, nonconforming checkpoint stem) starved
+        weather/nhl/nfl settlement silently while recording kept working. Returns ONE
+        dict per ``(contract_id, model_id, model_version)`` — the EARLIEST open
+        ``predicted_at`` carries the identity the measurement publish needs (the
+        back-fill itself settles EVERY open row for that identity). Rows with empty
+        identity are excluded by the SELECT. Fail-soft: empty list on no DB / error.
+        """
+        db = self._db
+        if db is None:
+            return []
+        try:
+            rows = db.fetch_all_dicts(_OPEN_FORECAST_DOMAIN_SELECT, (domain, int(limit)))
+        except Exception:
+            logger.debug(
+                "AlphaEventLedger.open_forecast_rows_for_domain failed for %s",
+                domain,
+                exc_info=True,
+            )
+            return []
+        by_key: dict[tuple[str, str, Any], dict[str, Any]] = {}
+        for r in rows:  # ASC predicted_at → first seen per identity is the earliest
+            cid = r.get("contract_id")
+            if cid is None:
+                continue
+            key = (str(cid), str(r.get("model_id")), r.get("model_version"))
+            by_key.setdefault(key, r)
+        return list(by_key.values())
 
     def mark_settled_forecasts(
         self,
@@ -639,6 +693,7 @@ class AlphaEventLedger:
         # other domain. Read back by the CRPS ledger SELECT; the scorer prefers it over
         # the ladder-density-dependent boundary derivation.
         realized_value = getattr(event, "realized_value", None)
+        reason = settle_reason or getattr(event, "settle_reason", None)
         settle_fields = (
             outcome,
             settled_price,
@@ -646,12 +701,26 @@ class AlphaEventLedger:
             cost_val,
             realized,
             settled_at,
-            settle_reason or getattr(event, "settle_reason", None),
+            reason,
             ttr_hours,
             realized_value,
         )
 
         prediction_id = getattr(event, "prediction_id", None)
+
+        # A row the forecast sweep already settled (settle_reason='forecast',
+        # pnl zeroed) is UPGRADEABLE by a genuine position settle — the sweep is
+        # observe-only and must never permanently block real executed PnL from
+        # landing (panel landmine: cross-book race — a domain-scoped sweep can
+        # forecast-settle a contract another book holds as a position; first-
+        # writer-wins would zero the executed row forever). Forecast-flavored
+        # events never upgrade (defense-in-depth; the ledger is main-channel-only
+        # so measurement publishes shouldn't reach here at all).
+        open_clause = (
+            "AND (settled_at IS NULL OR settle_reason = 'forecast') "
+            if reason != "forecast"
+            else "AND settled_at IS NULL "
+        )
 
         # 1) Update the open row by prediction_id (preferred).
         if prediction_id:
@@ -660,8 +729,7 @@ class AlphaEventLedger:
                 "outcome=%s, settled_price_cents=%s, gross_pnl_cents=%s, "
                 "cost_cents=%s, realized_pnl_cents=%s, settled_at=%s, "
                 "settle_reason=%s, time_to_resolution_hours=%s, realized_value=%s "
-                "WHERE prediction_id=%s AND settled_at IS NULL "
-                "RETURNING prediction_id",
+                "WHERE prediction_id=%s " + open_clause + "RETURNING prediction_id",
                 (*settle_fields, prediction_id),
             )
             if row is not None:
@@ -677,8 +745,7 @@ class AlphaEventLedger:
                 "cost_cents=%s, realized_pnl_cents=%s, settled_at=%s, "
                 "settle_reason=%s, time_to_resolution_hours=%s, realized_value=%s "
                 "WHERE model_id=%s AND model_version=%s AND contract_id=%s "
-                "AND predicted_at=%s AND settled_at IS NULL "
-                "RETURNING prediction_id",
+                "AND predicted_at=%s " + open_clause + "RETURNING prediction_id",
                 (
                     *settle_fields,
                     str(model_id),

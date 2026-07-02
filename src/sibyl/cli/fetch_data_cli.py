@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import structlog
 import typer
 from rich.console import Console
 
 console = Console()
+logger = structlog.get_logger(__name__)
 
 
 def fetch_data_impl(
@@ -25,6 +27,10 @@ def fetch_data_impl(
     data_dir: str,
 ) -> None:
     if all_sources:
+        # --all must also force macro: the FRED parquet feeds economics settlement
+        # + crypto macro features, and a caller passing --all --no-macro (or a
+        # programmatic macro=False) would otherwise silently starve both.
+        macro = True
         onchain = defi = options = network_health = exchange_flows = True
     import asyncio
     from datetime import UTC, datetime
@@ -86,14 +92,26 @@ def fetch_data_impl(
                 n = store.save_iv(asset, vols)
                 console.print(f"    -> {n} vol records")
         if macro:
-            from sibyl.domains.crypto.data.macro_fetcher import MacroFetcher
+            # Isolated: a FRED failure (missing FRED_API_KEY, network) must be
+            # visible-not-silent AND must not abort the remaining fetches — the
+            # economics settler starves on an empty macro parquet.
+            try:
+                from sibyl.domains.crypto.data.macro_fetcher import MacroFetcher
 
-            mf = MacroFetcher()
-            console.print("  Fetching macro indicators from FRED...")
-            all_macro = await mf.fetch_all(start_dt, end_dt)
-            for series_id, points in all_macro.items():
-                n = store.save_macro(series_id, points)
-                console.print(f"    -> {series_id}: {n} records")
+                mf = MacroFetcher()
+                console.print("  Fetching macro indicators from FRED...")
+                all_macro = await mf.fetch_all(start_dt, end_dt)
+                for series_id, points in all_macro.items():
+                    n = store.save_macro(series_id, points)
+                    console.print(f"    -> {series_id}: {n} records")
+            except Exception:
+                logger.warning(
+                    "fetch_data: FRED macro fetch failed — macro parquet NOT "
+                    "refreshed (economics settlement + crypto macro features "
+                    "starve on stale/empty data); continuing with other sources",
+                    exc_info=True,
+                )
+                console.print("  [red]Macro (FRED) fetch failed — continuing[/]")
         if fear_greed:
             from sibyl.domains.crypto.data.fear_greed_fetcher import FearGreedFetcher
 

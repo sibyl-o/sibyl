@@ -60,6 +60,12 @@ class EquitiesTrainerConfig:
 
     data_dir: str = "data/equities"
     output_dir: str = "models/equities_v1"
+    # ADR-021 flywheel truth-instrument: max training as_of (ISO date). When set, the
+    # (ticker, date) panel is clipped to date <= data_end_date BEFORE any split, so a
+    # tournament-scored variant cannot train on rows whose forward-return LABEL overlaps
+    # its out-of-sample scoring window. The caller sets this to score_as_of - horizon
+    # (a full label-horizon embargo). None -> use all available history (production).
+    data_end_date: str | None = None
     universe_file: str | None = None  # optional fixed ticker list (one per line)
     feature_allowlist_file: str | None = None  # optional feature list (one per line)
     mode: str = "cross_sectional"  # "binary" or "cross_sectional"
@@ -269,6 +275,37 @@ class EquitiesModelTrainer:
             progress_cb=progress_cb,
             tickers=fixed_tickers,
         )
+
+        # Leakage cutoff (ADR-021 flywheel truth-instrument). When a tournament scores
+        # this variant OUT-OF-SAMPLE at score_as_of, it must not have trained on any row
+        # whose 252d forward-return LABEL overlaps the scoring window. The caller sets
+        # cfg.data_end_date = score_as_of - horizon, so the newest kept label realizes at
+        # exactly score_as_of (no overlap). The (ticker, date) panel is the single conduit
+        # for every feature + target, so clipping it here embargoes ALL of them at once.
+        if cfg.data_end_date:
+            _dates = feature_df.index.get_level_values("date")
+            _cutoff = pd.Timestamp(cfg.data_end_date)
+            _tz = getattr(_dates, "tz", None)
+            if _tz is not None and _cutoff.tzinfo is None:
+                _cutoff = _cutoff.tz_localize(_tz)
+            elif _tz is None and _cutoff.tzinfo is not None:
+                _cutoff = _cutoff.tz_localize(None)
+            _keep = _dates <= _cutoff
+            _before = len(feature_df)
+            feature_df = feature_df[_keep]
+            target_series = target_series[_keep]
+            logger.info(
+                "Leakage embargo: data_end_date=%s clipped %d -> %d training rows",
+                _cutoff.date(),
+                _before,
+                len(feature_df),
+            )
+            if len(feature_df) < cfg.min_samples:
+                raise ValueError(
+                    f"data_end_date={cfg.data_end_date} leaves {len(feature_df)} training "
+                    f"rows (< min_samples={cfg.min_samples}); cutoff too aggressive for the "
+                    f"available history"
+                )
 
         if cfg.feature_allowlist_file:
             path = Path(cfg.feature_allowlist_file)

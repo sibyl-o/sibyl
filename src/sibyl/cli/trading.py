@@ -1143,13 +1143,28 @@ def allocate_impl(
         # a missing checkpoint writes an empty series and the gate then fails
         # closed to the futures floor.
         if config.futures_efficacy_gate:
-            from sibyl.trading.futures_efficacy import write_futures_returns
+            from sibyl.trading.futures_efficacy import (
+                persist_futures_psr_point,
+                write_futures_returns,
+            )
 
             n_rets = write_futures_returns(out_path=config.futures_returns_path)
             console.print(
                 f"[cyan]Futures returns refreshed: {n_rets} daily returns "
                 f"→ {config.futures_returns_path}[/]"
             )
+            # ADR-015/021: persist the per-strategy PSR series point over the same
+            # series (+ jsonl headline mirror). Same floor as the gate; fail-soft
+            # inside — a measurement failure never breaks the allocation run.
+            point = persist_futures_psr_point(
+                min_returns=config.futures_min_returns,
+                returns_path=config.futures_returns_path,
+            )
+            if point is not None:
+                console.print(
+                    f"[cyan]Futures PSR series point persisted: "
+                    f"psr={point.get('psr'):.3f} n={point.get('n_observations')}[/]"
+                )
 
         book_result = orch.allocate_book_split()
         orch.save_book_split(book_result)

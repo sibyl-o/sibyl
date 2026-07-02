@@ -2613,8 +2613,8 @@ class TestWeatherForecastSettlement:
             def __init__(self):
                 self.settled: list = []
 
-            def open_forecast_contracts(self, model_id, version, domain):
-                assert (model_id, version, domain) == ("weather_v2", 1, "weather")
+            def open_forecast_rows_for_domain(self, domain):
+                assert domain == "weather"
                 return [_ident(held, 0.9), _ident(fc1, 0.6), _ident(fc2, 0.1)]
 
             def mark_settled_forecasts(
@@ -2673,7 +2673,7 @@ class TestWeatherForecastSettlement:
             "_L",
             (),
             {
-                "open_forecast_contracts": lambda self, m, v, d: [
+                "open_forecast_rows_for_domain": lambda self, d: [
                     {
                         "contract_id": cid,
                         "prediction_id": "p1",
@@ -2713,8 +2713,10 @@ class TestWeatherForecastSettlement:
 
     def test_noop_for_non_resolvable_domain(self):
         # crypto settles via its OWN Kalshi-public path (_settle_crypto_brackets), so the
-        # general settler-resolvable sweep must skip it (and economics is record-only).
-        for dom, model in (("crypto", "crypto_v16b"), ("economics", "economics_bayesian_v3")):
+        # general settler-resolvable sweep must skip it. (economics WAS also skipped until
+        # 2026-07-01, when it joined _RESULT_RESOLVABLE_DOMAINS to drain its orphans — it
+        # settles via the general sweep now, see test_settles_economics_unfilled below.)
+        for dom, model in (("crypto", "crypto_v16b"),):
             trader = _make_bare_trader("PaperMarketClient", "paper")
             trader._config.tournament_model_id = model
             trader._process_ledger_domain = lambda d=dom: d  # type: ignore[method-assign]
@@ -2722,6 +2724,45 @@ class TestWeatherForecastSettlement:
             trader._contract_settler = lambda cids: called.__setitem__("n", called["n"] + 1) or []
             trader._settle_signal_forecasts()
             assert called["n"] == 0  # not in _RESULT_RESOLVABLE_DOMAINS → no settler call
+
+    def test_settles_economics_unfilled(self):
+        # economics joined _RESULT_RESOLVABLE_DOMAINS (2026-07-01) so its UNFILLED orphaned
+        # forecasts drain via the general sweep (the FRED-backed _make_economics_settler),
+        # exactly like mlb/nhl — the settler IS invoked + resolutions mark_settled.
+        from sibyl.learning.settlement_bus import SettlementBus
+
+        trader = _make_bare_trader("PaperMarketClient", "paper")
+        trader._settlement_bus = SettlementBus()
+        trader._config.tournament_model_id = "economics_bayesian_v3"
+        trader._process_ledger_domain = lambda: "economics"  # type: ignore[method-assign]
+        trader._resolve_alpha_model_identity = lambda _mid: (3, None)  # type: ignore[method-assign]
+
+        cid = "KXFEDDECISION-26MAR-H0"  # an unfilled Fed-partition forecast
+        settled: list = []
+
+        class _Ledger:
+            def open_forecast_rows_for_domain(self, domain):
+                assert domain == "economics"  # reconciler reached economics (was skipped before)
+                return [
+                    {
+                        "contract_id": cid,
+                        "prediction_id": "p1",
+                        "model_id": "economics_bayesian_v3",
+                        "model_version": 3,
+                        "regime_id": "1",
+                        "predicted_prob": 0.55,
+                    }
+                ]
+
+            def mark_settled_forecasts(self, *, contract_id, outcome, **k):
+                settled.append((contract_id, outcome))
+                return 1
+
+        trader._alpha_ledger = _Ledger()
+        # pure-reader settler resolves the contract (Fed hold → favorable for the H0 strike)
+        trader._contract_settler = lambda cids: [(cid, True)] if cid in cids else []
+        trader._settle_signal_forecasts()
+        assert settled == [(cid, True)]  # economics orphan drained via the general sweep
 
     def test_settles_mlb_unfilled_signals_binary(self):
         # ADR-021 reconciler keystone: mlb's UNFILLED signal predictions (recorded but
@@ -2752,8 +2793,8 @@ class TestWeatherForecastSettlement:
         settled: list = []
 
         class _Ledger:
-            def open_forecast_contracts(self, model_id, version, domain):
-                assert (model_id, version, domain) == ("mlb_v1", 1, "mlb")
+            def open_forecast_rows_for_domain(self, domain):
+                assert domain == "mlb"
                 return [_ident(held, 0.7), _ident(s1, 0.6), _ident(s2, 0.4)]
 
             def mark_settled_forecasts(
@@ -2786,6 +2827,163 @@ class TestWeatherForecastSettlement:
         assert by_cid[s1].realized_value is None and by_cid[s1].realized_pnl_cents == 0
         assert {s1, s2} <= trader._settled_contract_ids
         assert all(rv is None for _, _, rv in settled)  # binary back-fill, no scalar y
+
+    # ── Ledger re-key regressions (2026-07-01): the sweep starved silently on gmk in
+    # THREE config shapes while recording kept working — each shape below is a live-
+    # verified production failure, not a hypothetical. ──────────────────────────────
+
+    def _rekey_trader(self, rows, *, domain="nhl"):
+        """A bare trader with NO config-derived model identity (the nhl shape) whose
+        fake ledger serves ``rows`` for ``domain``. Returns (trader, settled, captured)."""
+        from sibyl.learning.settlement_bus import SettlementBus
+
+        trader = _make_bare_trader("PaperMarketClient", "paper")
+        trader._settlement_bus = SettlementBus()
+        trader._config.tournament_model_id = ""  # filesystem-pinned config: no identity
+        trader._config.production_model_id = ""
+        trader._process_ledger_domain = lambda: domain  # type: ignore[method-assign]
+        settled: list = []
+
+        class _Ledger:
+            def open_forecast_rows_for_domain(self, d):
+                assert d == domain
+                return list(rows)
+
+            def mark_settled_forecasts(
+                self, *, contract_id, model_id, model_version, outcome, realized_value, settled_at
+            ):
+                settled.append((contract_id, model_id, model_version, outcome))
+                return 1
+
+        trader._alpha_ledger = _Ledger()
+        trader._pnl_tracker.open_position_ids = set()
+        captured: list = []
+        trader._settlement_bus.subscribe_measurement(
+            type("S", (), {"on_settlement": lambda self, e: captured.append(e)})()
+        )
+        return trader, settled, captured
+
+    def test_sweeps_without_config_model_id(self):
+        # THE NHL SHAPE: filesystem-pinned model_dir + no [tournament] block resolved
+        # model_id='' → the old sweep silently returned every cycle, forever. The
+        # re-keyed sweep uses each row's OWN ledger identity instead.
+        cid = "KXNHLGAME-26JUN30SEADAL-SEA"
+        rows = [
+            {
+                "contract_id": cid,
+                "prediction_id": "p1",
+                "model_id": "nhl_v1",
+                "model_version": 1,
+                "regime_id": "1",
+                "predicted_prob": 0.6,
+            }
+        ]
+        trader, settled, captured = self._rekey_trader(rows)
+        trader._contract_settler = lambda cids: [(cid, True)]
+        trader._settle_signal_forecasts()
+        assert settled == [(cid, "nhl_v1", 1, True)]
+        assert [e.model_id for e in captured] == ["nhl_v1"]
+
+    def test_sweeps_via_registered_plugins_when_process_domain_unresolvable(self):
+        # THE WEATHER/NFL SHAPE: _process_ledger_domain() → None (weather's
+        # nonconforming checkpoint stem "paper_state_weather_v2.json"; nfl's missing
+        # checkpoint_path). The re-keyed sweep falls back to the book's REGISTERED
+        # domain plugins — the actual topology — instead of returning silently.
+        cid = "KXHIGHDEN-26JUN30-T89"
+        rows = [
+            {
+                "contract_id": cid,
+                "prediction_id": "p1",
+                "model_id": "weather_v2",
+                "model_version": 2,
+                "regime_id": "1",
+                "predicted_prob": 0.9,
+            }
+        ]
+        trader, settled, captured = self._rekey_trader(rows, domain="weather")
+        trader._process_ledger_domain = lambda: None  # type: ignore[method-assign]
+        trader._domain_registry = type("R", (), {"_plugins": {"weather": object()}})()
+        trader._contract_settler = lambda cids: [(cid, True, 91.4)]
+        trader._settle_signal_forecasts()
+        assert settled == [(cid, "weather_v2", 2, True)]
+        assert captured[0].realized_value == 91.4
+
+    def test_explicit_non_resolvable_domain_never_falls_through_to_plugins(self):
+        # A book whose process domain IS resolvable-as-crypto must sweep NOTHING via
+        # this path (crypto has its own Kalshi-public sweep) even when a resolvable
+        # plugin happens to be registered — explicit domain wins, no fall-through.
+        trader, settled, _ = self._rekey_trader([], domain="weather")
+        trader._process_ledger_domain = lambda: "crypto"  # type: ignore[method-assign]
+        trader._domain_registry = type("R", (), {"_plugins": {"weather": object()}})()
+        called = {"n": 0}
+        trader._contract_settler = lambda cids: called.__setitem__("n", called["n"] + 1) or []
+        trader._settle_signal_forecasts()
+        assert called["n"] == 0
+
+    def test_multi_model_rows_settle_per_identity(self):
+        # One contract, TWO cohort identities (production + challenger) → each
+        # identity gets its own back-fill AND its own measurement publish (scoreboard
+        # series are per-(model, version)). The old config-keyed sweep could only ever
+        # see one model's rows.
+        cid = "KXNHLGAME-26JUN30SEADAL-SEA"
+        rows = [
+            {
+                "contract_id": cid,
+                "prediction_id": "p1",
+                "model_id": "nhl_v1",
+                "model_version": 1,
+                "regime_id": "1",
+                "predicted_prob": 0.6,
+            },
+            {
+                "contract_id": cid,
+                "prediction_id": "p2",
+                "model_id": "nhl_v2_challenger",
+                "model_version": 2,
+                "regime_id": "1",
+                "predicted_prob": 0.7,
+            },
+        ]
+        trader, settled, captured = self._rekey_trader(rows)
+        trader._contract_settler = lambda cids: [(cid, True)]
+        trader._settle_signal_forecasts()
+        assert {(s[1], s[2]) for s in settled} == {("nhl_v1", 1), ("nhl_v2_challenger", 2)}
+        assert {(e.model_id, e.model_version) for e in captured} == {
+            ("nhl_v1", 1),
+            ("nhl_v2_challenger", 2),
+        }
+
+    def test_sweep_heals_rows_despite_scanner_suppression(self):
+        # A contract in _settled_contract_ids (position-settled; scanner-suppressed)
+        # whose LEDGER rows are still open — the position back-fill missed them (crash
+        # orphan). The old sweep's todo-filter skipped these forever; the re-keyed
+        # sweep heals them (the suppression set gates SCANNING, not ledger truth).
+        cid = "KXNHLGAME-26JUN30SEADAL-SEA"
+        rows = [
+            {
+                "contract_id": cid,
+                "prediction_id": "p1",
+                "model_id": "nhl_v1",
+                "model_version": 1,
+                "regime_id": "1",
+                "predicted_prob": 0.6,
+            }
+        ]
+        trader, settled, _ = self._rekey_trader(rows)
+        trader._settled_contract_ids.add(cid)
+        trader._contract_settler = lambda cids: [(cid, False)]
+        trader._settle_signal_forecasts()
+        assert settled == [(cid, "nhl_v1", 1, False)]
+
+    def test_skip_reasons_are_counted_never_silent(self):
+        # The starvation bugs were invisible because every early return was silent.
+        # Skips now increment a per-reason counter (INFO on first occurrence).
+        trader = _make_bare_trader("PaperMarketClient", "paper")
+        trader._contract_settler = None
+        trader._settle_signal_forecasts()
+        assert trader._signal_settle_skips.get("no_settler_or_bus") == 1
+        trader._settle_signal_forecasts()
+        assert trader._signal_settle_skips.get("no_settler_or_bus") == 2
 
 
 class TestCryptoBracketSettlement:

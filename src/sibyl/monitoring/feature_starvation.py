@@ -105,7 +105,13 @@ def _features_degraded(feats: dict[str, float], *, max_missing_ratio: float = 0.
 def classify_prediction(result: object, prob: float, conf: float) -> StarvationVerdict | None:
     """Return a verdict iff ``result`` looks like the starved neutral stub.
 
-    Necessary condition: ``|prob - 0.5| < _PROB_EPS`` AND ``conf <= _CONF_EPS``
+    Two detection paths:
+      1. ALL-NaN features: a result carrying a non-empty feature dict whose
+         values are ALL missing (NaN/None) is starved regardless of prob/conf —
+         catches models (economics) whose in-model recalibration moves the
+         starved neutral base away from 0.5 before the result is observable.
+         Explicit ``should_trade=False`` results are exempt (loud decline).
+      2. Neutral-stub shape: ``|prob - 0.5| < _PROB_EPS`` AND ``conf <= _CONF_EPS``
     (a starved model returns the neutral stub). Because a genuine 50/50 call has
     the SAME shape (confidence = |p-0.5|*2 == 0 at p=0.5), we disambiguate:
       - if the result carries a feature dict, flag only when those features are
@@ -118,18 +124,39 @@ def classify_prediction(result: object, prob: float, conf: float) -> StarvationV
     try:
         if not isinstance(result, dict):
             return None
+        model_type = str(result.get("model_type", ""))
+        feats = result.get("_features")
+        if not isinstance(feats, dict):
+            feats = result.get("features")
+        features = feats if isinstance(feats, dict) else None
+
+        # An ALL-NaN non-empty feature dict is unambiguous starvation regardless
+        # of the neutral-stub prob/conf gates: no model produces a real prediction
+        # from a feature vector with zero information. The gates alone are blind
+        # to economics — its in-model recalibration (calibration_tracker /
+        # LaSCal) moves the starved 0.5 base to the EMA market prior (~0.36
+        # observed) with nonzero heuristic confidence, so the stub shape never
+        # fires while FRED is starved. An explicit should_trade=False result is
+        # exempt (a loud decline — e.g. crypto expired/intrinsic — not a book
+        # going silently dark; the quality gate already blocks it).
+        if (
+            features
+            and all(not _is_present(v) for v in features.values())
+            and result.get("should_trade") is not False
+        ):
+            return StarvationVerdict(
+                reason=model_type or "all_nan_features",
+                prob=prob,
+                conf=conf,
+                features=features,
+            )
+
         # Positive-form guards so a NaN prob/conf returns None (NaN comparisons
         # are all False — `abs(nan-0.5) >= eps` would NOT trip the negative form).
         if not (abs(prob - 0.5) < _PROB_EPS):
             return None
         if not (conf <= _CONF_EPS):
             return None  # healthy models floor confidence above zero
-
-        model_type = str(result.get("model_type", ""))
-        feats = result.get("_features")
-        if not isinstance(feats, dict):
-            feats = result.get("features")
-        features = feats if isinstance(feats, dict) else None
 
         if features is not None:
             if not _features_degraded(features):

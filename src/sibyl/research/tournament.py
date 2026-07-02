@@ -19,13 +19,14 @@ that touches LiveTrader).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
 import os
 import statistics
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -155,6 +156,13 @@ class RoundResult:
     # rounds/domains that don't set it (-> leaderboard falls back to the raw
     # valid-round count, which still fixes the ticker-count bug).
     label_horizon_days: int | None = None
+    # sha256 (truncated) of the SORTED set of tickers that actually entered this
+    # round's IC — the cohort the scorer materialized, NOT the input universe. Two
+    # models scored at the same rebalance produce the SAME hash iff they scored the
+    # identical cohort, which is exactly the pairing key the live-confirmation gate
+    # (scoreboard_pairs.paired_comparison) requires: identical units or drop. None
+    # when no cohort was scored (ic is None).
+    universe_hash: str | None = None
 
 
 @dataclass
@@ -300,6 +308,69 @@ class TournamentState:
         tmp = path.with_suffix(path.suffix + ".tmp")
         tmp.write_text(json.dumps(asdict(self), indent=2, default=str))
         tmp.rename(path)
+
+
+# ---------------------------------------------------------------------
+# ADR-021 two-stage entry gate — challenger artifact registration (T3)
+# ---------------------------------------------------------------------
+
+
+def _challenger_spec_from_dict(stored: dict[str, Any]) -> ChallengerSpec:
+    """Rebuild a :class:`ChallengerSpec` from its persisted dict.
+
+    ``register_challenger`` stores ``asdict(spec) | {"active": True}``, so drop
+    any key that isn't a spec field (e.g. ``active``) before reconstructing.
+    """
+    names = {f.name for f in fields(ChallengerSpec)}
+    return ChallengerSpec(**{k: v for k, v in stored.items() if k in names})
+
+
+def _train_and_register_full_data(spec: ChallengerSpec, model_id: str, registry: Any) -> None:
+    """Train the SHIPPED challenger artifact on ALL available history and register it.
+
+    T3 (ADR-021 flywheel transmission): a gate-confirmed winner must have a
+    registered ModelEntry before ``registry.promote`` has anything to flip to
+    shadow. The artifact trained here is FULL-DATA (``data_end_date=None``) — the
+    fold variants under ``models/_gate/`` are deliberately embargoed and must
+    NEVER be the shipped model. Writes ``models/<model_id>/`` then registers an
+    ``experimental`` entry keyed by the challenger's own ``model_id`` (never the
+    parent). Raises on any failure so the caller fails CLOSED (never promotes an
+    unregistered artifact).
+    """
+    from sibyl.domains.equities.challenger_trainer import train_challenger_model
+    from sibyl.models.registry import ModelEntry
+
+    output_dir = Path("models") / model_id
+    train_challenger_model(
+        spec=spec,
+        parent_model_dir="models/equities_v7",
+        output_dir=str(output_dir),
+        data_dir="data/equities",
+        data_end_date=None,  # FULL history — the shipped artifact, NOT a fold variant
+    )
+    features: list[str] = []
+    feature_path = output_dir / "feature_names.json"
+    if feature_path.exists():
+        features = json.loads(feature_path.read_text())
+    now = datetime.now(UTC).isoformat()
+    registry.register(
+        ModelEntry(
+            model_id=model_id,
+            domain="equities",
+            version=1,
+            path=str(output_dir),
+            status="experimental",
+            trained_at=now,
+            registered_at=now,
+            n_features=len(features),
+            features=features,
+            description=(
+                f"flywheel challenger {model_id} — full-data retrain, "
+                "backtest-gate-confirmed (ADR-021 T3)"
+            ),
+            parent_version=(spec.parent_model_id or None),
+        )
+    )
 
 
 # ---------------------------------------------------------------------
@@ -790,6 +861,145 @@ class Tournament:
             logger.debug("posterior floor errored; deferring to point check", exc_info=True)
             return True, float("nan"), "posterior_error:defer_to_point_check"
 
+    # ---- ADR-021 two-stage entry gate (stage 2 + T3 registration) ----
+
+    def _backtest_gate_confirms(
+        self, spec: ChallengerSpec, *, _gate_fn: Any = None
+    ) -> tuple[bool, str]:
+        """Stage-2 confirmatory gate: does the challenger beat the FROZEN incumbent
+        on fold-embargoed Δ-IC (``backtest_gate.py``)?
+
+        The cheap ``is_auto_promotable`` point gate (stage 1) can pass a challenger
+        whose measured metric is a lucky single-fold reading. This runs the challenger
+        over overlapping folds and requires the Δ-vs-incumbent lower bound to clear the
+        margin. Per-ontology dispatch — **equities** trains an E0-embargoed variant per
+        fold and scores rank-IC (``gate_eval``); **crypto** scores the pre-logged
+        validator_outcomes Brier-skill per model (``binary_gate``, leakage-safe by
+        construction). Every other domain fails-OPEN (no gate yet — they run their own).
+        Fail-CLOSED on any gate error (a gate that can't run must not wave a challenger
+        through). Both report types share ``.promote_to_shadow`` + ``.verdict.reason``.
+        """
+        today = datetime.now(UTC).date().isoformat()
+        try:
+            if self.domain == "equities":
+                from sibyl.research.gate_eval import evaluate_challenger_gate
+
+                gate_fn = _gate_fn or evaluate_challenger_gate
+                report = gate_fn(spec, as_of_end=today)
+            elif self.domain == "crypto":
+                from sibyl.research.binary_gate import evaluate_binary_challenger_gate
+
+                gate_fn = _gate_fn or evaluate_binary_challenger_gate
+                incumbent = spec.parent_model_id or "crypto_v16b"
+                report = gate_fn(spec.name, incumbent, as_of_end=today, domain="crypto")
+            else:
+                return True, "backtest_gate:skipped_ungated_domain"
+        except Exception as exc:  # noqa: BLE001 — fail-closed: gate error ⇒ hold
+            logger.warning("backtest gate errored for %s — holding: %s", spec.name, exc)
+            return False, f"backtest_gate_error:{exc}"
+        if report.promote_to_shadow:
+            return True, f"backtest_gate_pass:{report.verdict.reason}"
+        return False, f"backtest_gate_hold:{report.verdict.reason}"
+
+    def _ensure_shadow_artifact(
+        self, spec: ChallengerSpec, model_id: str, registry: Any, *, _register_fn: Any = None
+    ) -> tuple[bool, str]:
+        """T3: guarantee a gate-confirmed winner has a REGISTERED artifact.
+
+        If ``registry.get(model_id)`` already returns an entry, no-op. Otherwise
+        train a full-data challenger and register it (``_train_and_register_full_data``,
+        injectable for tests). Fail-CLOSED: a train/register error returns
+        ``(False, "register_error:…")`` so the caller never promotes an
+        unregistered model (the parent must never become the target).
+        """
+        if hasattr(registry, "get"):
+            try:
+                if registry.get(model_id) is not None:
+                    return True, "artifact_already_registered"
+            except Exception:  # noqa: BLE001 — infra hiccup: let register/backstop handle
+                logger.debug("registry.get(%s) errored; attempting register", model_id)
+        # The full-data retrain path (_train_and_register_full_data) is equities-specific
+        # (it trains a LightGBM cross-sectional variant). A non-equities challenger
+        # (crypto/etc.) is a real LOGGED model that must ALREADY be registered — refuse to
+        # fabricate an equities artifact for it. Fail-CLOSED (never promotes unregistered).
+        if self.domain != "equities" and _register_fn is None:
+            return False, (
+                f"no_registered_artifact:{model_id} — non-equities needs prior registration"
+            )
+        try:
+            register_fn = _register_fn or _train_and_register_full_data
+            register_fn(spec, model_id, registry)
+        except Exception as exc:  # noqa: BLE001 — fail-closed: never promote unregistered
+            logger.warning("T3 registration failed for %s — holding: %s", model_id, exc)
+            return False, f"register_error:{exc}"
+        return True, "artifact_registered"
+
+    def _pre_register_live_trial(
+        self, model_id: str, spec: dict[str, Any], registry: Any, *, _db: Any = None
+    ) -> None:
+        """Pre-register the ADR-021 live-gate trial at the shadow_production flip.
+
+        Crypto only: equities challengers earn shadow via the retrain loop, which
+        pre-registers there (``retrain_loop._pre_register_shadow_trial``); crypto's
+        flip happens HERE (tournament auto-promote), so the trial must be frozen
+        here or the live gate stays NO_PRE_REGISTRATION forever. The FROZEN
+        incumbent is ``spec.parent_model_id`` (the baseline the entry gate compared
+        against) or the production fallback ``crypto_v16b`` — matching
+        ``_backtest_gate_confirms``. Fail-soft end to end: a registration failure
+        must NEVER block the flip (a missing pre-registration only makes the live
+        gate INSUFFICIENT, never a wrong promotion).
+        """
+        if self.domain != "crypto":
+            return
+        # Test fixtures (SIBYL_TEST_MODE=1) must never reach a real PG registry DB;
+        # tests exercise this path by injecting ``_db`` explicitly.
+        if _db is None and os.environ.get("SIBYL_TEST_MODE") == "1":
+            return
+        try:
+            from sibyl.autopilot.live_confirmation import pre_register_trial
+            from sibyl.autopilot.retrain_loop import (
+                AutopilotConfig,
+                _live_gate_config,
+                _resolve_registry_db,
+            )
+
+            db = _resolve_registry_db(registry, _db)
+            if db is None:
+                logger.warning(
+                    "live-gate: no DB to pre-register crypto shadow trial for %s; "
+                    "the live gate will report no_pre_registration",
+                    model_id,
+                )
+                return
+            incumbent_id = spec.get("parent_model_id") or "crypto_v16b"
+            # validator_outcomes pairing keys on model_id only (rows carry no
+            # version) — the versions here are trial provenance, never a filter.
+            incumbent_version = 1
+            challenger_version = 1
+            if hasattr(registry, "get"):
+                inc_entry = registry.get(incumbent_id)
+                if inc_entry is not None:
+                    incumbent_version = int(getattr(inc_entry, "version", 1) or 1)
+                ch_entry = registry.get(model_id)
+                if ch_entry is not None:
+                    challenger_version = int(getattr(ch_entry, "version", 1) or 1)
+            domain_cfg = AutopilotConfig.load("configs/autopilot.toml").for_domain(self.domain)
+            pre_register_trial(
+                db,
+                model_id=model_id,
+                model_version=challenger_version,
+                domain=self.domain,
+                incumbent_id=incumbent_id,
+                incumbent_version=incumbent_version,
+                config=_live_gate_config(domain_cfg),
+            )
+        except Exception:  # noqa: BLE001 — pre-registration is never load-bearing
+            logger.warning(
+                "live-gate: failed to pre-register crypto shadow trial for %s; continuing",
+                model_id,
+                exc_info=True,
+            )
+
     def auto_promote_eligible(
         self,
         leaderboard: list[LeaderboardEntry],
@@ -798,6 +1008,10 @@ class Tournament:
         dsr_floor: float | None = None,
         streak_required: int | None = None,
         ic_delta_required: float | None = None,
+        backtest_gate: bool = False,
+        _gate_fn: Any = None,
+        _register_fn: Any = None,
+        _prereg_db: Any = None,
     ) -> list[AutoPromoteDecision]:
         """Promote each leaderboard entry that meets the strict gates.
 
@@ -806,6 +1020,14 @@ class Tournament:
 
         ``registry`` is duck-typed: only needs ``promote(model_id,
         to_status)`` matching :class:`sibyl.models.registry.ModelRegistry`.
+
+        ``backtest_gate`` (opt-in; the autopilot cron sets it) inserts the ADR-021
+        two-stage entry gate between the cheap point gate and ``registry.promote``:
+        stage 2 confirms the challenger beats the frozen incumbent on
+        fold-embargoed Δ-IC, and T3 trains + registers a full-data artifact so a
+        genuinely-unregistered winner ships instead of hard-failing. Default OFF ⇒
+        every legacy caller keeps today's behaviour exactly. ``_gate_fn`` /
+        ``_register_fn`` / ``_prereg_db`` are test seams.
         """
         decisions: list[AutoPromoteDecision] = []
         for entry in leaderboard:
@@ -896,6 +1118,52 @@ class Tournament:
                         )
                     )
                     continue
+            # ── ADR-021 two-stage ENTRY gate (opt-in, autopilot-cron only) ──
+            # Stage 1 (cheap, above): is_auto_promotable IC/DSR/streak point gate.
+            # Stage 2 (expensive, here): fold-embargoed Δ-IC lower bound vs the
+            # FROZEN incumbent — confirms the winner GENERALIZES; then T3 trains +
+            # registers a full-data artifact so registry.promote() has a target
+            # (instead of the legacy no_registered_artifact HARD FAIL). Default OFF
+            # ⇒ every legacy caller keeps today's behaviour.
+            if backtest_gate:
+                try:
+                    # entry name is the fallback; a stored spec.name (if present)
+                    # overrides it. Guards the empty-spec state/leaderboard mismatch.
+                    spec_obj = _challenger_spec_from_dict({"name": entry.challenger_name, **spec})
+                except Exception as exc:  # noqa: BLE001 — bad spec ⇒ hold, never promote
+                    decisions.append(
+                        AutoPromoteDecision(
+                            challenger_name=entry.challenger_name,
+                            model_id=model_id,
+                            promoted=False,
+                            reason=f"spec_error:{exc}",
+                        )
+                    )
+                    continue
+                confirmed, gate_reason = self._backtest_gate_confirms(spec_obj, _gate_fn=_gate_fn)
+                if not confirmed:
+                    decisions.append(
+                        AutoPromoteDecision(
+                            challenger_name=entry.challenger_name,
+                            model_id=model_id,
+                            promoted=False,
+                            reason=gate_reason,
+                        )
+                    )
+                    continue
+                registered_ok, reg_reason = self._ensure_shadow_artifact(
+                    spec_obj, model_id, registry, _register_fn=_register_fn
+                )
+                if not registered_ok:
+                    decisions.append(
+                        AutoPromoteDecision(
+                            challenger_name=entry.challenger_name,
+                            model_id=model_id,
+                            promoted=False,
+                            reason=reg_reason,
+                        )
+                    )
+                    continue
             # Idempotency + artifact-registration guard.
             #
             # Idempotency (audit 2026-06-09 F#31): repeated
@@ -973,6 +1241,11 @@ class Tournament:
                     model_id,
                     reason,
                 )
+                # ADR-021: freeze the live-gate trial (incumbent + metric +
+                # thresholds) the moment the challenger earns shadow_production —
+                # crypto's flip happens here, not in the retrain loop. Fail-soft:
+                # never blocks the flip.
+                self._pre_register_live_trial(model_id, spec, registry, _db=_prereg_db)
                 # Best-effort lesson row — Mac sessions can query
                 # "auto-promotions this week" via sibyl_lessons(kind=
                 # 'auto_promotion'). Never blocks the promotion path.
@@ -1462,6 +1735,15 @@ def score_round_for_challenger(
         )
 
     n = len(rows)
+    # Hash the cohort that ACTUALLY entered the IC (not the input universe): the
+    # live-confirmation gate pairs a challenger and the incumbent only when their
+    # universe_hash is equal, so this must reflect the materialized name set. Two
+    # models scored at the same rebalance match iff they scored the identical cohort.
+    scored_universe_hash = (
+        hashlib.sha256(",".join(sorted(str(r["ticker"]) for r in rows)).encode()).hexdigest()[:32]
+        if rows
+        else None
+    )
     ic_raw: float | None = None
     if n < 2:
         ic = None
@@ -1516,6 +1798,7 @@ def score_round_for_challenger(
         cohort_label=cohort_label,
         notes=notes,
         label_horizon_days=horizon_days,
+        universe_hash=scored_universe_hash,
     )
 
 

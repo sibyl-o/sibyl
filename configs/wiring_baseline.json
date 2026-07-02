@@ -329,7 +329,7 @@
   },
   "src/sibyl/execution/csp_executor/param_optimizer.py": {
     "class": "DARK_DEFERRED",
-    "reason": "Move 4b (derivatives-flywheel roadmap, 2026-06-29): Bayesian promote-gate over CSP/strategy param configs. Substrate built AHEAD of data — no consumer yet because there are NO closed CSP trades to optimize over (Alpaca paper lacks an OPRA options feed, so the executor places nothing). Wires into a live path once a config bake-off feeds the trade ledger with multiple configs. Tested on synthetic ledgers."
+    "reason": "Move 4b (derivatives-flywheel roadmap, 2026-06-29): Bayesian promote-gate over CSP/strategy param configs. Substrate built AHEAD of data \u2014 no consumer yet because there are NO closed CSP trades to optimize over (Alpaca paper lacks an OPRA options feed, so the executor places nothing). Wires into a live path once a config bake-off feeds the trade ledger with multiple configs. Tested on synthetic ledgers."
   },
   "src/sibyl/execution/fragmentation_tracker.py": {
     "class": "DARK_DEFERRED",

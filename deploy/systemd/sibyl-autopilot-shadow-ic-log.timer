@@ -1,0 +1,14 @@
+[Unit]
+Description=Sibyl shadow live-IC logger — weekly (Tue 05:00 UTC, before the daily canary)
+
+[Timer]
+# Weekly, one hour before Tuesday's 06:00 UTC canary tick so the shadow's
+# model_performance_series points are fresh when the live-confirmation gate reads them.
+# New settle-able rebalances appear ~weekly (the equities cadence), so weekly is the
+# natural refresh; the upsert makes re-runs idempotent.
+OnCalendar=Tue 05:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

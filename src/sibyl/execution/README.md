@@ -215,6 +215,7 @@ Designed as a daily scheduled task (cron 6am ET). Supports alert dispatch and co
 | `leader_correlation.py` | `LeaderCorrelationTracker`: pairwise leader outcome correlation, market-pair portfolio correlation, Kish ESS convergence discount |
 | `adversarial_detector.py` | `AdversarialDetector`: pump-and-dump detection, herding velocity check, market impact cap |
 | `hawkes_mm.py` | `HawkesMarketMaker`: intensity-driven spread + Avellaneda-Stoikov inventory skew |
+| `csp_executor/` | `FestinaCSPExecutor` (ADR-022, #1150/#1157/#1179): in-process Python cash-secured-put seller replacing OCaml `sibyl-dx-paper`. `core.py` (decide + RiskLimits + `CSPParams.params_version`/`csp_config_id()` measurement identity), `conviction.py` (PG Festina read-model), `greeks.py` (signed BS short-put greeks), `settlement.py`/`expectancy.py` (regime-bucketed), `ledger.py` (csp_trades.jsonl w/ config identity), `measurement.py` (per-config expectancy → `model_performance_series`, `:sim` discriminator), `shell.py` (order lifecycle). v1 = CSP-seller-only. |
 | `latency_arb.py` | `LatencyArbDetector`: cross-exchange price divergence with BPS signals + cooldown |
 | `lob_replay.py` | `LOBReplayEngine`: limit order book replay for backtesting execution strategies |
 | `rl_execution.py` | `RLExecutionAgent`: pure-numpy PPO (7-dim state, 9 actions) for execution optimization |

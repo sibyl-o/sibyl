@@ -55,6 +55,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -553,11 +554,24 @@ def maybe_auto_promote(tournament: Any, *, dry_run: bool) -> dict[str, Any]:
         logger.warning("ModelRegistry unavailable, skipping auto_promote: %s", exc)
         return {"n_entries": len(leaderboard), "n_promoted": 0, "registry_error": str(exc)}
 
-    decisions = tournament.auto_promote_eligible(leaderboard, registry)
+    # ADR-021 two-stage entry gate: a challenger must clear the fold Δ-vs-incumbent
+    # confirmation before auto-promotion — not merely the cheap point metric that the
+    # pre-E0 leak let every equities challenger clear "by construction". Per-ontology:
+    # equities = fold-embargoed Δ-IC (gate_eval, + T3 full-data registration); crypto =
+    # pre-logged validator_outcomes Δ-Brier-skill (binary_gate; the challenger is already
+    # registered, so no retrain). Fail-open for domains without a gate. Kill-switch:
+    # SIBYL_TOURNAMENT_BACKTEST_GATE=0.
+    backtest_gate = getattr(tournament, "domain", "") in ("equities", "crypto") and (
+        os.environ.get("SIBYL_TOURNAMENT_BACKTEST_GATE", "1") != "0"
+    )
+    decisions = tournament.auto_promote_eligible(
+        leaderboard, registry, backtest_gate=backtest_gate
+    )
     n_promoted = sum(1 for d in decisions if d.promoted)
     return {
         "n_entries": len(leaderboard),
         "n_promoted": n_promoted,
+        "backtest_gate": backtest_gate,
         "promoted": [d.challenger_name for d in decisions if d.promoted],
     }
 

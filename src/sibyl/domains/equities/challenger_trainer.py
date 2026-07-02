@@ -164,6 +164,7 @@ def train_challenger_model(
     output_dir: str | Path,
     data_dir: str = "data/equities",
     n_estimators: int = _CHALLENGER_N_ESTIMATORS,
+    data_end_date: str | None = None,
 ) -> dict[str, Any]:
     """Train a cheap challenger variant and write it to ``output_dir``.
 
@@ -173,6 +174,7 @@ def train_challenger_model(
     round runner (train-on-demand, deferred) and operator runs call this, not the
     unit suite.
     """
+    from sibyl.domains.equities.feature_catalog import assert_computable_additions
     from sibyl.domains.equities.trainer import EquitiesModelTrainer
 
     additions = list(getattr(spec, "feature_additions", []) or [])
@@ -182,6 +184,13 @@ def train_challenger_model(
             "train_challenger_model is only for challengers with feature_additions or "
             "formula_features; feature_subset challengers are handled by score-time ablation"
         )
+    # E1 (materialization gate): reject a non-computable feature_addition BEFORE the
+    # expensive train (~0.16s catalog lookup vs ~10 min). A fiction otherwise trains,
+    # gets silently dropped from the model's feature set, and the challenger scores as a
+    # degenerate parent-clone — caught only downstream by the E2 clone-guard, after the
+    # waste. Fails fast + names the offender. Callers (tournament round, gate_eval, T3)
+    # already handle a train error gracefully (parent-baseline / dropped fold / held).
+    assert_computable_additions(additions, str(parent_model_dir))
     cfg = build_challenger_trainer_config(
         parent_model_dir=parent_model_dir,
         feature_additions=additions,
@@ -189,6 +198,7 @@ def train_challenger_model(
         data_dir=data_dir,
         n_estimators=n_estimators,
         formula_features=formula_features,
+        data_end_date=data_end_date,  # leakage embargo → EquitiesTrainerConfig via **overrides
     )
     logger.info(
         "training challenger %s: parent=%s + %d additions + %d formulas, n_estimators=%d",

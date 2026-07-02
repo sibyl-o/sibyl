@@ -96,3 +96,15 @@ def test_mlb_is_routed_binary_not_scalar():
     assert "mlb" in cfg.domains
     assert "mlb" not in cfg.scalar_bracket_domains
     assert "mlb" in _LEDGER_DOMAINS
+
+
+def test_nhl_is_routed_binary_and_recorded():
+    # NHL (2026-07-01 cross-domain fan-out) is pure-binary moneyline like MLB — routed
+    # via compute_scoreboard (Brier), recorded in _LEDGER_DOMAINS, and settle-able (in
+    # live_trader._RESULT_RESOLVABLE_DOMAINS with _make_nhl_settler wired). It was
+    # starved SOLELY by absence from these two enums; both added together (pair-locked).
+    cfg = ScoreboardConfig()
+    assert "nhl" in cfg.domains
+    assert "nhl" not in cfg.scalar_bracket_domains
+    assert "nhl" not in cfg.crps_domains
+    assert "nhl" in _LEDGER_DOMAINS

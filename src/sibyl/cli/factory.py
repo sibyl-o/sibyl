@@ -1820,19 +1820,24 @@ def _auto_generate_contracts(
 
             refreshers.append(_make_refresher(crypto_price_service))
 
-    # Auto-generate economics contracts if enabled
+    # Auto-generate economics contracts if enabled. Gated on
+    # tc.auto_generate_contracts like every other domain — pre-fix this branch
+    # appended unconditionally, flooding the curated paper_economics universe
+    # with strike-less event-level ids the settler can never resolve.
     if paper and "economics" in domain_names:
-        from sibyl.domains.economics.contract_generator import (
-            generate_paper_contracts as generate_econ_contracts,
-        )
-
-        econ_contracts = generate_econ_contracts()
-        if econ_contracts:
-            contract_ids = contract_ids + econ_contracts
-            logger.info(
-                "Auto-generated %d economics paper contracts",
-                len(econ_contracts),
+        auto_gen = tc.auto_generate_contracts
+        if auto_gen or not contract_ids:
+            from sibyl.domains.economics.contract_generator import (
+                generate_paper_contracts as generate_econ_contracts,
             )
+
+            econ_contracts = generate_econ_contracts()
+            if econ_contracts:
+                contract_ids = contract_ids + econ_contracts
+                logger.info(
+                    "Auto-generated %d economics paper contracts",
+                    len(econ_contracts),
+                )
 
     # Weather contracts: use real Kalshi contracts only (no synthetic)
     # Synthetic ForecastEx contracts disabled — they don't exist on Kalshi
@@ -4245,28 +4250,82 @@ def _make_mlb_settler(db=None):
     return _settle
 
 
+# The games table uses nflreadr codes ('LA' for the Rams, not LAR).
+# Kalshi codes are unverified off-season — .get(team, team) fails safe:
+# a no-match skips (stays unsettled), never mis-settles.
+_NFL_KALSHI_TO_DB = {"LAR": "LA", "JAC": "JAX", "WSH": "WAS"}
+
+
 def _make_nfl_settler(db=None):
     """Create a settler callback for expired NFL paper contracts.
 
-    ``KXNFL-{YY}-WIN-{TEAM}`` is a game-level moneyline, but the contract
-    ID alone carries no week or kickoff date — Kalshi expresses that via
-    the surrounding ``event_ticker``, which the parser does not yet
-    extract. Settling against the "most recent finalised game in the
-    season" silently mis-settles when a contract for week N is still
-    live but week N+1 has already played out, so the safer behavior is
-    to return no settlements until parser coverage catches up. Spread /
-    total / futures (KXSB / KXAFC / KXNFC / KXNFLDIV / KXNFLMVP) need
-    bracketing not in ``games`` and stay unsettled the same way.
+    Resolves per-game moneyline contracts (KXNFLGAME-{YY}{MON}{DD}{AWAY}
+    {HOME}-{TEAM}) against final scores in the R-ingest-maintained
+    ``games`` table. The legacy KXNFL-{YY}-WIN-{TEAM} form carries no
+    kickoff date and is skipped, as are spread / total / futures (KXSB /
+    KXAFC / KXNFC / KXNFLDIV / KXNFLMVP) — those need bracket machinery
+    ``games`` doesn't provide.
 
-    Tracking follow-up: extend ``NFLContractParser`` to surface kickoff
-    metadata, then re-enable a date-keyed lookup like the NHL settler.
+    ``games`` has no status column; finality = scores populated. Kickoff
+    is timestamptz, so the ticker's game_date keys the ET calendar date.
+    Ties (possible in the NFL regular season) are skipped rather than
+    guessed — safe default until Kalshi's tie rules are confirmed.
+
+    Returns a function: (position_ids: set[str]) -> list[tuple[str, bool]].
     """
-    # db kept in signature for future use + test parity with sibling settlers
-    del db
+    from sibyl.db import get_db
+    from sibyl.domains.nfl.parser import NFLContractParser
+
+    parser = NFLContractParser()
+    database = db or get_db()
+
+    def _kalshi_to_db(team: str) -> str:
+        return _NFL_KALSHI_TO_DB.get(team, team)
 
     def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
-        del position_ids
-        return []
+        settlements: list[tuple[str, bool]] = []
+
+        for cid in position_ids:
+            meta = parser.parse(cid)
+            if meta is None or meta.contract_type != "moneyline":
+                continue
+            extra = meta.extra
+            game_date = extra.get("game_date")
+            home_raw = extra.get("home_team")
+            away_raw = extra.get("away_team")
+            team_raw = extra.get("team")
+            if not game_date or not home_raw or not away_raw or not team_raw:
+                continue
+
+            home_db = _kalshi_to_db(home_raw)
+            away_db = _kalshi_to_db(away_raw)
+            team_db = _kalshi_to_db(team_raw)
+
+            try:
+                row = database.fetch_one(
+                    "SELECT home_score, away_score FROM games "
+                    "WHERE (kickoff AT TIME ZONE 'America/New_York')::date = %s "
+                    "AND home_team = %s AND away_team = %s "
+                    "LIMIT 1",
+                    (game_date, home_db, away_db),
+                )
+            except Exception:
+                logger.warning("nfl_settler query failed for %s", cid, exc_info=True)
+                continue
+
+            if row is None:
+                continue
+            home_score, away_score = row
+            if home_score is None or away_score is None:
+                continue  # game not final yet — try again next pass
+            if home_score == away_score:
+                continue  # tie — no mechanical winner; leave unsettled
+
+            home_won = home_score > away_score
+            team_won = (team_db == home_db and home_won) or (team_db == away_db and not home_won)
+            settlements.append((cid, team_won))
+
+        return settlements
 
     return _settle
 

@@ -367,21 +367,23 @@ class TestPerDomainSettlerEmitsEvent:
         assert captured and captured[0].domain == "mlb"
 
     def test_nfl_settler_round_trip(self):
-        # NFL settler is intentionally a no-op until NFLContractParser
-        # surfaces kickoff metadata — see _make_nfl_settler docstring.
-        # The round-trip assertion is therefore "settler returns nothing
-        # and no SettlementEvent is published," which keeps this test
-        # honest with the documented behavior and will fail loudly when
-        # the settler is re-enabled (the assertion will need to flip).
         from sibyl.cli import factory as fmod
 
-        settle = fmod._make_nfl_settler()
+        class _DB:
+            def fetch_one(self, sql, params):  # noqa: ARG002, D401
+                return (17, 24)  # BAL 17 - KC 24 → away (KC) won
+
+        settle = fmod._make_nfl_settler(db=_DB())
         bus = SettlementBus()
         captured: list = []
         bus.subscribe(type("L", (), {"on_settlement": lambda self, e: captured.append(e)})())
-        n = self._publish_for_settler(bus, settle({"KXNFL-26-WIN-KC"}), "nfl")
-        assert n == 0
-        assert captured == []
+        n = self._publish_for_settler(
+            bus,
+            settle({"KXNFLGAME-26SEP08KCBAL-KC"}),
+            "nfl",
+        )
+        assert n == 1
+        assert captured and captured[0].domain == "nfl"
 
     def test_weather_settler_round_trip(self, monkeypatch):
         from datetime import UTC as _UTC

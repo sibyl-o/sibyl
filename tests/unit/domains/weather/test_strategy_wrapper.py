@@ -40,11 +40,17 @@ class _Registry:
 
 
 class _Feeder:
-    def __init__(self):
+    def __init__(self, *, cold_cities=()):
         self.calls = []
+        self.warm_calls = []
+        self._cold = set(cold_cities)  # cities whose forecasts are "absent"
 
     async def feed(self, strategies, cities, contracts):
         self.calls.append((list(strategies), set(cities), list(contracts)))
+
+    async def warm_if_missing(self, norm_city, date):
+        self.warm_calls.append((norm_city, date))
+        return norm_city in self._cold  # True = refresh attempted (was cold)
 
 
 class _Child:
@@ -151,3 +157,65 @@ async def test_unwraps_real_signal_ensemble_to_feed_children():
     strategies = feeder.calls[0][0]
     assert leaves[0] in strategies and leaves[1] in strategies
     assert ensemble not in strategies
+
+
+@pytest.mark.asyncio
+async def test_cold_start_warms_city_before_child_scores():
+    # THE cycle-1 stub bug (live-diagnosed 2026-07-01): the cycle-start feed only
+    # refreshes PREVIOUSLY-observed cities, so the first cycle after a restart
+    # scored cold and every prediction stubbed no_forecast_data. on_market_data
+    # must warm the just-observed city BEFORE delegating to the child.
+    from sibyl.domains.weather.strategy_wrapper import WeatherStrategyWrapper
+
+    child, reg = _Child(), _Registry()
+    feeder = _Feeder(cold_cities={"NYC"})
+    w = WeatherStrategyWrapper(child, feeder, reg)
+
+    class _OrderedChild(_Child):
+        def __init__(self, feeder):
+            super().__init__()
+            self._feeder = feeder
+            self.warms_seen_at_score = []
+
+        async def on_market_data(self, cid, md, ob=None, pos=None):
+            # capture warm state AT scoring time — the warm must precede us
+            self.warms_seen_at_score.append(list(self._feeder.warm_calls))
+            return await super().on_market_data(cid, md, ob, pos)
+
+    child = _OrderedChild(feeder)
+    w = WeatherStrategyWrapper(child, feeder, reg)
+    await w.on_market_data("KXHIGHNY-26JUN10-T79", object())
+    assert feeder.warm_calls == [("NYC", _RECENT_DATE)]
+    assert child.warms_seen_at_score == [[("NYC", _RECENT_DATE)]]  # warm BEFORE score
+
+
+@pytest.mark.asyncio
+async def test_warm_attempted_once_per_city_per_cycle():
+    from sibyl.domains.weather.strategy_wrapper import WeatherStrategyWrapper
+
+    child, reg = _Child(), _Registry()
+    feeder = _Feeder(cold_cities={"NYC"})
+    w = WeatherStrategyWrapper(child, feeder, reg)
+
+    await w.on_market_data("KXHIGHNY-26JUN10-T79", object())
+    await w.on_market_data("KXHIGHNY-26JUN10-T83", object())  # same city
+    assert len(feeder.warm_calls) == 1  # bounded: one attempt per city per cycle
+
+    # next cycle resets the guard — a still-cold city may warm again
+    await w.on_cycle_start(positions=None)
+    await w.on_market_data("KXHIGHNY-26JUN10-T85", object())
+    assert len(feeder.warm_calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_warm_failure_never_blocks_child_scoring():
+    from sibyl.domains.weather.strategy_wrapper import WeatherStrategyWrapper
+
+    class _BoomFeeder(_Feeder):
+        async def warm_if_missing(self, norm_city, date):
+            raise RuntimeError("api down")
+
+    child, reg = _Child(), _Registry()
+    w = WeatherStrategyWrapper(child, _BoomFeeder(), reg)
+    await w.on_market_data("KXHIGHNY-26JUN10-T79", object())
+    assert "KXHIGHNY-26JUN10-T79" in child.md_calls  # delegated despite the failure
