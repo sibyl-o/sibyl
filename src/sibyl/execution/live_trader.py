@@ -4298,7 +4298,7 @@ class LiveTrader:
                 and getattr(pos, "side", None) != signal_side
             ):
                 return False
-        band = abs(getattr(signal, "price_cents", 50) / 100.0 - 0.5)
+        band = abs(float(getattr(signal, "price_cents", 50)) / 100.0 - 0.5)
         band_min = float(getattr(self._config, "market_band_filter_band_min", 0.15))
         band_max = float(getattr(self._config, "market_band_filter_band_max", 0.35))
         return band < band_min or band > band_max
@@ -4316,7 +4316,7 @@ class LiveTrader:
 
         self._signals_blocked_band += 1
         self._signals_blocked += 1
-        band = abs(getattr(signal, "price_cents", 50) / 100.0 - 0.5)
+        band = abs(float(getattr(signal, "price_cents", 50)) / 100.0 - 0.5)
         logger.debug(
             "Mid-band filter: blocked %s (price=%d¢ band=%.2f outside [%.2f, %.2f])",
             signal.contract_id,
