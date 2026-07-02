@@ -539,6 +539,19 @@ class ScalarBracketResult:
     brier: float | None  # per-bracket Brier — DIAGNOSTIC, not headline
     ece: float | None
     health: dict[str, Any] = field(default_factory=dict)
+    # Market-relative sidecar (migration 049, S3): the MARKET-IMPLIED ladder
+    # (market_price_cents/100 per bracket, normalized like the model's vector)
+    # scored with the SAME RPS primitive over the market-ELIGIBLE subset of the
+    # scored events, and the PAIRED per-event skill mean(market_rps − model_rps)
+    # (positive = model beats the market; RPS is lower-is-better). NULL when no
+    # eligible events — never a fabricated 0. Provenance of why this is the
+    # headline question (S1 skill map, live gmk, n=384 side-reconstructed settled
+    # v16b contracts): skill vs the Kalshi mid = +0.017 overall, +0.105 with
+    # 80.6% hit in the MID band |market_prob−0.5| ∈ [0.15,0.35] (n=103), ~zero
+    # near-money (<0.15), NEGATIVE (−0.065) far-OTM (>0.35).
+    market_rps: float | None = None
+    rps_skill: float | None = None
+    n_market_events: int = 0  # market-eligible events the baseline was scored on
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -559,6 +572,9 @@ class ScalarBracketResult:
             "top1_baseline": self.top1_baseline,
             "brier": self.brier,
             "ece": self.ece,
+            "market_rps": self.market_rps,
+            "rps_skill": self.rps_skill,
+            "n_market_events": self.n_market_events,
             "health": dict(self.health),
         }
 
@@ -625,10 +641,33 @@ def compute_scalar_bracket_scoreboard(
       4. **Order** brackets ascending by price (`_bracket_sort_key`), normalize the
          probability vector, and compute per-event **RPS** + **top-1 hit** + the
          ``1/M`` baseline.
-      5. **Aggregate** across events: mean RPS (the headline, lower=better) with a
+      5. **Market baseline sidecar** (migration 049, S3): for each MODEL-scored
+         event, ALSO score the MARKET's ladder — ``market_price_cents / 100`` per
+         bracket, in the same price order, normalized across the partition by the
+         same defensive Σp division inside ``ranked_probability_score`` (the
+         market ladder sums to ~1 exactly like the model's). An event is
+         market-INELIGIBLE when any bracket carries a NULL ``market_price_cents``
+         or the exact-50 paper placeholder (S1 measured 4.9% of live rows) —
+         ineligibility skips the event in the MARKET computation only (counted in
+         ``health['n_market_ineligible_events']``); the model RPS is scored
+         exactly as before. The baseline is a sidecar, never a filter.
+      6. **Aggregate** across events: mean RPS (the headline, lower=better) with a
          bootstrap CI resampled OVER EVENTS (not bracket rows — they are not
-         independent), mean top-1 hit vs mean baseline, and a per-bracket
-         Brier/ECE DIAGNOSTIC over all scored brackets.
+         independent), mean top-1 hit vs mean baseline, a per-bracket Brier/ECE
+         DIAGNOSTIC over all scored brackets, plus ``market_rps`` (mean market
+         RPS over the eligible subset) and ``rps_skill`` — the PAIRED per-event
+         mean of ``market_rps − model_rps`` over that same eligible subset
+         (positive = model beats the market, since RPS is lower-is-better; paired
+         so a composition difference between the eligible subset and the full
+         cohort can never masquerade as skill).
+
+    EVIDENCE BASIS for the market-relative sidecar (S1 skill map, live gmk,
+    n=384 side-reconstructed settled v16b contracts): v16b skill vs the Kalshi
+    mid = +0.017 overall; +0.105 with 80.6% hit in the MID band
+    |market_prob − 0.5| ∈ [0.15, 0.35] (n=103); ~zero near-money (<0.15);
+    NEGATIVE (−0.065) far-OTM (>0.35). Raw RPS alone cannot answer "does the
+    model beat the market?" — this sidecar makes the scoreboard answer it
+    natively.
 
     KNOWN LIMITATION — measured, not silent (panel review 2026-06-28): step (3)
     drops any event with a NULL-``outcome`` bracket. A bracket that never receives
@@ -658,11 +697,14 @@ def compute_scalar_bracket_scoreboard(
     per_event_rps: list[float] = []
     per_event_hit: list[float] = []
     per_event_baseline: list[float] = []
+    per_event_market_rps: list[float] = []  # market-baseline RPS, eligible events only
+    per_event_skill: list[float] = []  # PAIRED market_rps − model_rps, same events
     diag_prob: list[float] = []  # per-bracket P, for the Brier/ECE diagnostic
     diag_out: list[float] = []
     scored_eids: list[str] = []  # event ids that scored complete (subscriber dedup)
     n_incomplete = 0
     n_brackets_scored = 0
+    n_market_ineligible = 0  # model-scored events excluded from the market baseline
 
     for _eid, erows in events.items():
         # (2) dedup to decision-time: one row per bracket (contract_id), earliest
@@ -705,6 +747,17 @@ def compute_scalar_bracket_scoreboard(
             diag_prob.append(float(b["predicted_prob"]))
             diag_out.append(1.0 if i == realized_idx else 0.0)
 
+        # (5) market baseline sidecar (migration 049, S3): score the MARKET's
+        # ladder for this SAME event with the SAME primitive. The eligibility
+        # gate skips the event in the market computation only — the model RPS
+        # above is already recorded, unconditionally.
+        market_rps_event = _market_rps_for_event(brows, realized_idx)
+        if market_rps_event is None:
+            n_market_ineligible += 1
+        else:
+            per_event_market_rps.append(market_rps_event)
+            per_event_skill.append(market_rps_event - rps)
+
     n_events = len(per_event_rps)
     rps_mean = float(np.mean(per_event_rps)) if per_event_rps else None
     rps_lo, rps_hi = (
@@ -719,6 +772,12 @@ def compute_scalar_bracket_scoreboard(
     )
     top1 = float(np.mean(per_event_hit)) if per_event_hit else None
     baseline = float(np.mean(per_event_baseline)) if per_event_baseline else None
+    # Market-relative aggregates (eligible subset only; NULL when empty — never a
+    # fabricated 0). rps_skill is the PAIRED per-event mean, so it compares the
+    # model and the market on the SAME events.
+    n_market_events = len(per_event_market_rps)
+    market_rps_mean = float(np.mean(per_event_market_rps)) if per_event_market_rps else None
+    rps_skill_mean = float(np.mean(per_event_skill)) if per_event_skill else None
     brier_diag: float | None = None
     ece_diag: float | None = None
     if diag_prob:
@@ -731,6 +790,12 @@ def compute_scalar_bracket_scoreboard(
         "n_events": n_events,
         "n_incomplete_events": n_incomplete,
         "n_brackets_scored": n_brackets_scored,
+        # Market-baseline eligibility (migration 049): model-scored events whose
+        # partition carried a NULL or exact-50-placeholder market price on any
+        # bracket — excluded from the MARKET computation only, still scored for
+        # the model. Counted so a rising ineligibility rate is measurable.
+        "n_market_events": n_market_events,
+        "n_market_ineligible_events": n_market_ineligible,
         "window_days": config.window_days,
         # Honesty: per-bracket Brier is a DIAGNOSTIC here, never the headline; the
         # headline is RPS over n_events. Surfaced so a reader can't mistake the
@@ -761,7 +826,51 @@ def compute_scalar_bracket_scoreboard(
         brier=brier_diag,
         ece=ece_diag,
         health=health,
+        market_rps=market_rps_mean,
+        rps_skill=rps_skill_mean,
+        n_market_events=n_market_events,
     )
+
+
+# The exact-50 market price is the PAPER-DAEMON PLACEHOLDER, not a real quote
+# (S1 skill map, live gmk: 4.9% of the n=384 side-reconstructed settled v16b
+# rows carried it). A ladder containing it is not the market's opinion, so the
+# whole EVENT is ineligible for the market baseline.
+_PLACEHOLDER_MARKET_CENTS = 50.0
+
+
+def _market_rps_for_event(brows: Sequence[dict[str, Any]], realized_idx: int) -> float | None:
+    """Market-baseline RPS for ONE already-model-scored event, or ``None`` if the
+    event is market-ineligible.
+
+    ``brows`` is the deduped bracket list ALREADY sorted ascending by price (the
+    same order the model vector was scored in). The market ladder is
+    ``market_price_cents / 100`` per bracket; ``ranked_probability_score``
+    normalizes it by Σp exactly as it normalized the model's vector, so a Kalshi
+    ladder summing to ~100¢ (the event partition enforces this) is treated
+    identically to the model's ~1-sum probability vector.
+
+    Ineligible (→ ``None``; the caller counts it and the MODEL score is
+    unaffected — the baseline is a sidecar, never a filter):
+      * any bracket with NULL / non-numeric ``market_price_cents``;
+      * any bracket at exactly 50¢ — the paper placeholder (S1: 4.9% of live
+        rows), which is a daemon artifact, not a market opinion;
+      * a degenerate market vector (``ranked_probability_score`` returns None,
+        e.g. non-positive total mass).
+    """
+    market_probs: list[float] = []
+    for b in brows:
+        mkt = b.get("market_price_cents")
+        if mkt is None:
+            return None
+        try:
+            cents = float(mkt)
+        except (TypeError, ValueError):
+            return None
+        if not np.isfinite(cents) or cents == _PLACEHOLDER_MARKET_CENTS:
+            return None
+        market_probs.append(cents / 100.0)
+    return ranked_probability_score(np.asarray(market_probs, dtype=float), realized_idx)
 
 
 def _earlier(a: Any, b: Any) -> bool:
@@ -861,6 +970,15 @@ def scalar_bracket_sidecar_record(result: ScalarBracketResult) -> dict[str, Any]
         "top1_baseline": result.top1_baseline,
         "brier": result.brier,  # per-bracket DIAGNOSTIC
         "ece": result.ece,
+        # Market-relative sidecar (migration 049, S3): the MARKET ladder's mean
+        # RPS over the market-eligible subset of the scored events, and the
+        # PAIRED skill mean(market_rps − model_rps) (positive = model beats the
+        # market; both lower-is-better). NULL when no eligible events. The
+        # portal rolling-ic reader constructs its own series dicts from named
+        # keys, so these extra fields are inert there until a widget reads them.
+        "market_rps": result.market_rps,
+        "rps_skill": result.rps_skill,
+        "n_market_events": result.n_market_events,
         "rank_ic": None,  # not meaningful for a scalar partition (see docstring)
         "model_id": result.model_id,
         "model_version": result.model_version,
@@ -967,7 +1085,7 @@ _SERIES_INSERT = (
 # ``outcome IS NULL`` bracket) wait until the WHOLE partition is settled.
 _SCALAR_LEDGER_SELECT = (
     "SELECT predicted_prob, outcome, contract_id, floor_strike, cap_strike, "
-    "strike_type, predicted_at, settled_at, horizon_bucket, "
+    "strike_type, predicted_at, settled_at, horizon_bucket, market_price_cents, "
     "event_ticker AS scalar_bracket_event_id "
     "FROM alpha_event_ledger "
     "WHERE model_id = %s AND model_version = %s AND domain = %s "
@@ -984,7 +1102,11 @@ _SCALAR_LEDGER_SELECT = (
 
 # RPS series row. Same idempotent-on-the-settlement-set longitudinal contract as
 # ``_SERIES_INSERT`` (``window_anchor`` in the natural key, migration 041), but
-# populates the migration-040 rps columns + carries the per-bracket Brier/ECE as a
+# populates the migration-040 rps columns + the migration-049 market-relative
+# sidecar (``market_rps`` = the market ladder's mean RPS over the market-eligible
+# subset; ``rps_skill`` = the PAIRED mean of market_rps − model_rps over those
+# same events, positive = model beats the market; both NULL when no eligible
+# events) + carries the per-bracket Brier/ECE as a
 # calibration DIAGNOSTIC in the existing brier/calibration_mae columns.
 # ``metric_kind='rps'`` discriminates these rows from the binary brier rows;
 # ``rank_ic`` stays NULL (degenerate for a partition). A genuinely-new partition
@@ -998,8 +1120,10 @@ _SCALAR_SERIES_INSERT = (
     "model_id, model_version, domain, horizon_bucket, window_days, regime_id, "
     "n_observations, rank_ic, brier, calibration_mae, metric_kind, "
     "rps, rps_ci_low, rps_ci_high, top1_hit_rate, top1_baseline, n_events, "
+    "market_rps, rps_skill, "
     "low_sample, window_anchor, computed_at"
-    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
+    "%s, %s, %s) "
     "ON CONFLICT ON CONSTRAINT model_performance_series_natural_key DO UPDATE SET "
     "n_observations = EXCLUDED.n_observations, "
     "rank_ic = EXCLUDED.rank_ic, "
@@ -1011,6 +1135,8 @@ _SCALAR_SERIES_INSERT = (
     "top1_hit_rate = EXCLUDED.top1_hit_rate, "
     "top1_baseline = EXCLUDED.top1_baseline, "
     "n_events = EXCLUDED.n_events, "
+    "market_rps = EXCLUDED.market_rps, "
+    "rps_skill = EXCLUDED.rps_skill, "
     "low_sample = EXCLUDED.low_sample, "
     "computed_at = EXCLUDED.computed_at"
 )
@@ -1847,7 +1973,7 @@ class ScoreboardSubscriber:
         n_incomplete = int(result.health.get("n_incomplete_events") or 0)
         logger.info(
             "scoreboard %s v%s domain=%s: RPS n_events=%d rps=%s top1=%s (baseline=%s) "
-            "brier_diag=%s n_incomplete=%d",
+            "brier_diag=%s n_incomplete=%d market_rps=%s rps_skill=%s n_market_events=%d",
             model_id,
             model_version,
             domain,
@@ -1857,6 +1983,9 @@ class ScoreboardSubscriber:
             _fmt(result.top1_baseline),
             _fmt(result.brier),
             n_incomplete,
+            _fmt(result.market_rps),
+            _fmt(result.rps_skill),
+            result.n_market_events,
         )
         if n_incomplete > 0:
             # Void-exclusion visibility (panel review): partitions with a
@@ -1910,6 +2039,10 @@ class ScoreboardSubscriber:
                     result.top1_hit_rate,
                     result.top1_baseline,
                     result.n_events,
+                    # Market-relative sidecar (migration 049): NULL when no
+                    # market-eligible events — never a fabricated 0.
+                    result.market_rps,
+                    result.rps_skill,
                     low_sample,
                     result.window_anchor,
                     result.computed_at,
