@@ -729,3 +729,26 @@ class TestPgListener:
         )
         listener.stop()
         assert listener._stop_event.is_set()
+
+
+def test_publish_data_quality_halt_persists_to_data_quality_channel():
+    """The halt-toggle wrapper routes to sibyl_events on channel='data_quality'."""
+    from sibyl.learning.pg_event_bus import PgEventBus
+
+    bus = PgEventBus(enable_pg=False)
+    calls: list[tuple] = []
+    bus._persist_event = lambda channel, event_type, domain, payload: calls.append(  # type: ignore[method-assign]
+        (channel, event_type, domain, payload)
+    )
+    bus.publish_data_quality_halt(
+        domain="equities",
+        env="paper",
+        event_type="halt_started",
+        extra={"reason": "bad feed", "expires_at": "2026-06-15T06:00:00+00:00"},
+    )
+    assert len(calls) == 1
+    channel, event_type, domain, payload = calls[0]
+    assert channel == "data_quality"
+    assert event_type == "halt_started"
+    assert domain == "equities"
+    assert payload["env"] == "paper" and payload["reason"] == "bad feed"
