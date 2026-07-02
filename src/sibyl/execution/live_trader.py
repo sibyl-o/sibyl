@@ -4299,8 +4299,8 @@ class LiveTrader:
             ):
                 return False
         band = abs(getattr(signal, "price_cents", 50) / 100.0 - 0.5)
-        band_min = getattr(self._config, "market_band_filter_band_min", 0.15)
-        band_max = getattr(self._config, "market_band_filter_band_max", 0.35)
+        band_min = float(getattr(self._config, "market_band_filter_band_min", 0.15))
+        band_max = float(getattr(self._config, "market_band_filter_band_max", 0.35))
         return band < band_min or band > band_max
 
     def _reject_signal_band(self, signal: Any) -> None:
