@@ -25,6 +25,17 @@
   <div class="widget-body"><div id="models-table"></div></div>
 </div>
 
+<!-- Training status: ACTIVE models (production/shadow/candidate/experimental)
+     + last gate evidence where an artifact exists on disk. Registry +
+     filesystem only — no systemd introspection. -->
+<div class="widget" data-widget-id="models-training-status" style="margin-top: 8px">
+  <div class="widget-header">
+    <span class="title">Training status · active models</span>
+    <span class="muted" id="training-status-summary"></span>
+  </div>
+  <div class="widget-body"><div id="training-status-table"></div></div>
+</div>
+
 <script>
 (function () {
   const App = window.SibylPortal;
@@ -148,6 +159,59 @@
     });
   }
 
+  // ─────────── training-status panel ───────────
+  async function loadTrainingStatus() {
+    const mount = document.getElementById("training-status-table");
+    if (!mount) return;
+    let data;
+    try {
+      data = await App.fetchJSON("/api/portal/training-status");
+    } catch (err) {
+      App.renderError(mount, "/api/portal/training-status load failed: " + String(err && err.message || err));
+      return;
+    }
+    const sum = document.getElementById("training-status-summary");
+    const rows = (data && data.models) || [];
+    if (data && data.error) {
+      App.renderError(mount, "training-status: " + String(data.error));
+      if (sum) sum.textContent = "";
+      return;
+    }
+    if (rows.length === 0) {
+      App.renderEmpty(mount, "No active models in the registry.");
+      if (sum) sum.textContent = "";
+      return;
+    }
+    if (sum) sum.textContent = `${rows.length} active model(s)`;
+    const fmt4 = (v) => (v == null || !isFinite(v)) ? "—" : Number(v).toFixed(4);
+    W.DenseTable.render(mount, {
+      pageSize: 25,
+      search: true,
+      rows,
+      columns: [
+        { key: "model_id", label: "Model",
+          render: m => `<strong>${App.escapeHtml(String(m.model_id))}</strong>` },
+        { key: "domain", label: "Domain",
+          render: m => App.escapeHtml(String(m.domain || "—")) },
+        { key: "status", label: "Status",
+          render: m => `<span class="pill ${App.escapeHtml(String(m.status || ""))}">${App.escapeHtml(String(m.status || "?"))}</span>` },
+        { key: "version", label: "Ver", num: true,
+          render: m => App.escapeHtml(String(m.version != null ? m.version : "—")) },
+        { key: "trained_at", label: "Trained",
+          render: m => m.trained_at ? App.escapeHtml(String(m.trained_at).slice(0, 10)) : "—" },
+        { key: "gate", label: "Last gate evidence",
+          sortKey: m => (m.gate_evidence && m.gate_evidence.rank_ic != null) ? m.gate_evidence.rank_ic : null,
+          render: m => {
+            const ev = m.gate_evidence;
+            if (!ev) return `<span class="muted" style="font-size:10px">none on disk</span>`;
+            const src = String(m.gate_evidence_source || "");
+            const label = `${ev.status || "?"} · IC ${fmt4(ev.rank_ic)} · IR ${fmt4(ev.rank_ic_ir)} · ${ev.n_windows != null ? ev.n_windows : "—"}w`;
+            return `<span title="${App.escapeHtml(src)}">${App.escapeHtml(label)}</span>`;
+          } },
+      ],
+    });
+  }
+
   App.pages.models = async function () {
     document.querySelectorAll("#model-chips .chip").forEach(c => {
       c.addEventListener("click", () => {
@@ -157,6 +221,8 @@
         renderTable();
       });
     });
+    // Independent fetch: a training-status failure must not blank the registry table.
+    loadTrainingStatus();
     try {
       allModels = await App.fetchJSON("/api/models");
       if (!Array.isArray(allModels)) allModels = [];

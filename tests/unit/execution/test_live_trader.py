@@ -1195,6 +1195,23 @@ class TestCheckpointIntegration:
         mocks["pnl_tracker"].save_checkpoint.assert_not_called()
         await trader.stop()
 
+    def test_checkpoint_piggybacks_signal_settle_skips(self, tmp_path):
+        """The signal-settle sweep skip counters ride the checkpoint so the
+        dashboard's measurement-health panel can read them cross-process."""
+        trader, mocks = _make_trader()
+        trader._config.checkpoint_path = str(tmp_path / "state.json")
+        trader._signal_settle_skips["no_settler_or_bus"] = 3
+        trader._save_full_checkpoint()
+        _args, kwargs = mocks["pnl_tracker"].save_checkpoint.call_args
+        assert kwargs["signal_settle_skips"] == {"no_settler_or_bus": 3}
+
+    def test_checkpoint_skips_none_when_no_skips_recorded(self, tmp_path):
+        trader, mocks = _make_trader()
+        trader._config.checkpoint_path = str(tmp_path / "state.json")
+        trader._save_full_checkpoint()
+        _args, kwargs = mocks["pnl_tracker"].save_checkpoint.call_args
+        assert kwargs["signal_settle_skips"] is None
+
 
 # ============================================================
 # Position retention on contract refresh

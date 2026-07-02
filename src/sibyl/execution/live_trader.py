@@ -1014,6 +1014,13 @@ class LiveTrader:
                 kill_switch_state=ks_state,
                 drawdown_state=dd_state,
                 tracked_orders=tracked,
+                # Observability piggyback: the signal-settle sweep skip counters
+                # ride the checkpoint so the dashboard's measurement-health
+                # panel can read them cross-process (portal is a separate
+                # process; see measurement_health.collect_signal_settle_skips).
+                signal_settle_skips=(
+                    dict(self._signal_settle_skips) if self._signal_settle_skips else None
+                ),
             )
             self._consecutive_checkpoint_failures = 0
             # Persist the settled-contract set alongside the checkpoint so a

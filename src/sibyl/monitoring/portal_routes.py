@@ -3643,6 +3643,157 @@ def _read_promotion_candidates() -> dict[str, Any]:
         }
 
 
+def _read_promotion_gates() -> dict[str, Any]:
+    """Assemble the /api/portal/promotion-gates payload (two-stage-gate panel).
+
+    One row per pre-registered ``promotion_trial_registry`` trial (migration 044:
+    the table has NO status/verdict column by design) with the FROZEN thresholds +
+    incumbent and the Layer-1 live verdict computed on read via
+    ``autopilot.live_confirmation``. Verdicts are per-trial fail-soft (a broken
+    trial degrades to ``live: {error}``); a registry/DB failure soft-fails the
+    whole payload to ``{trials: [], error}`` — never a 500.
+    """
+    try:
+        from sibyl.autopilot.promotion_candidates import promotion_gates
+
+        return promotion_gates()
+    except Exception as exc:  # noqa: BLE001 — soft-fail to a structured empty payload
+        logger.exception("portal promotion-gates failed")
+        return {"trials": [], "count": 0, "error": _safe_error(exc)}
+
+
+# Registry statuses the training-status panel treats as ACTIVE (deprecated/failed
+# models are lifecycle-closed and belong to the registry table, not this panel).
+_TRAINING_ACTIVE_STATUSES: tuple[str, ...] = (
+    "production",
+    "shadow_production",
+    "candidate",
+    "experimental",
+)
+
+
+def _latest_equities_gate_run(project_root: Path) -> tuple[str, list[dict[str, Any]]] | None:
+    """Newest ``reports/equities_robustness_gate/run_*/summary.json``, parsed.
+
+    Returns ``(run_dir_name, summary_items)`` or None when no run/summary exists.
+    Run dirs are timestamp-named (``run_20260305T210918Z``) so a reverse name
+    sort yields the newest first. Fail-soft: unreadable/corrupt runs are skipped.
+    """
+    base = project_root / "reports" / "equities_robustness_gate"
+    try:
+        runs = sorted((d for d in base.glob("run_*") if d.is_dir()), reverse=True)
+    except OSError:
+        return None
+    for run in runs:
+        summary = run / "summary.json"
+        if not summary.is_file():
+            continue
+        try:
+            payload = json.loads(summary.read_text())
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            continue
+        if isinstance(payload, list):
+            return run.name, [p for p in payload if isinstance(p, dict)]
+    return None
+
+
+def _gate_evidence_for(
+    entry: Any, gate_run: tuple[str, list[dict[str, Any]]] | None
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Cheap last-gate evidence for one registry entry: ``(evidence, source)``.
+
+    Equities entries are matched against the newest robustness-gate run's
+    summary items on ``model_dir`` (exact path or basename). Sports and other
+    domains persist no gate artifact today (``sports_promotion`` logs its
+    verdict but writes no file), so they return ``(None, None)`` — honest
+    nulls, nothing fabricated.
+    """
+    if gate_run is None:
+        return None, None
+    if (getattr(entry, "domain", "") or "").lower() != "equities":
+        return None, None
+    run_name, items = gate_run
+    path = str(getattr(entry, "path", "") or "")
+    base = Path(path).name if path else ""
+    for item in items:
+        mdir = str(item.get("model_dir") or "")
+        if not mdir:
+            continue
+        if mdir != path and (not base or Path(mdir).name != base):
+            continue
+        windows = item.get("windows")
+        windows = windows if isinstance(windows, list) else []
+        last_overall: dict[str, Any] = {}
+        if windows and isinstance(windows[-1], dict):
+            lo = windows[-1].get("overall")
+            if isinstance(lo, dict):
+                last_overall = lo
+        return (
+            {
+                "status": item.get("status"),
+                "n_windows": len(windows),
+                "rank_ic": last_overall.get("rank_ic"),
+                "rank_ic_ir": last_overall.get("rank_ic_ir"),
+            },
+            f"equities_robustness_gate/{run_name}",
+        )
+    return None, None
+
+
+def _read_training_status(project_root: Path) -> dict[str, Any]:
+    """Assemble ``/api/portal/training-status`` — registry + disk artifacts only.
+
+    Lists ACTIVE registry entries (``_TRAINING_ACTIVE_STATUSES``) via
+    ``ModelRegistry`` (honours ``SIBYL_REGISTRY_BACKEND``) and attaches last
+    gate evidence where an artifact exists on disk. No systemd introspection.
+    Fail-soft: a registry error degrades to ``{models: [], error}``; an
+    evidence-read error degrades that model's evidence to null.
+    """
+    try:
+        from sibyl.models.registry import ModelRegistry
+
+        registry = ModelRegistry(path=project_root / "models" / "registry.json")
+        entries = [e for e in registry.list_all() if (e.status or "") in _TRAINING_ACTIVE_STATUSES]
+    except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
+        logger.warning("training-status registry read failed: %s", exc)
+        return {"models": [], "count": 0, "error": _safe_error(exc)}
+
+    try:
+        gate_run = _latest_equities_gate_run(project_root)
+    except Exception:  # noqa: BLE001 — evidence is best-effort
+        gate_run = None
+
+    order = {s: i for i, s in enumerate(_TRAINING_ACTIVE_STATUSES)}
+    models: list[dict[str, Any]] = []
+    for e in entries:
+        try:
+            evidence, source = _gate_evidence_for(e, gate_run)
+        except Exception:  # noqa: BLE001 — evidence is best-effort
+            evidence, source = None, None
+        version: Any = e.version
+        try:
+            version = int(version)
+        except (TypeError, ValueError):
+            pass
+        models.append(
+            {
+                "model_id": e.model_id,
+                "domain": e.domain,
+                "status": e.status,
+                "version": version,
+                "trained_at": e.trained_at or None,
+                "gate_evidence": evidence,
+                "gate_evidence_source": source,
+            }
+        )
+    models.sort(key=lambda m: (order.get(m["status"], 99), m["domain"] or "", m["model_id"] or ""))
+    return {
+        "models": models,
+        "count": len(models),
+        "generated_at": datetime.now(UTC).isoformat(),
+    }
+
+
 def _collect_active_halts(reader: DashboardDataReader) -> dict[str, Any]:
     """Assemble the ``/api/portal/halts/active`` payload — ``{halts, count}``.
 
@@ -5153,6 +5304,39 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         """
         return await asyncio.to_thread(_read_promotion_candidates)
 
+    @router.get("/api/portal/promotion-gates")
+    async def api_portal_promotion_gates(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Two-stage-gate panel — every pre-registered trial + live verdict.
+
+        Per ``promotion_trial_registry`` trial: challenger + FROZEN incumbent +
+        frozen thresholds + ``registered_at``, and the Layer-1 live verdict
+        (decision / n_matched / delta / CI) computed on read — the table has no
+        stored verdict column. Per-trial fail-soft (one broken trial degrades
+        to ``live: {error}``, never blanking the list). Read-only; offloaded to
+        a thread (blocking DB reads).
+        """
+        return await asyncio.to_thread(_read_promotion_gates)
+
+    @router.get("/api/portal/training-status")
+    async def api_portal_training_status(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Per-ACTIVE-model training status (registry + filesystem artifacts only).
+
+        For each registered model with an ACTIVE status (production /
+        shadow_production / candidate / experimental): model_id, domain, status,
+        version, trained_at, plus last gate evidence where it exists cheaply on
+        disk (equities: newest ``reports/equities_robustness_gate/run_*/
+        summary.json`` matched on model_dir). Sources that don't persist an
+        artifact (sports_promotion logs its verdict but writes no file) return
+        honest nulls — nothing is fabricated, and no systemd introspection
+        happens here. Fail-soft: a registry error degrades to
+        ``{models: [], error}``.
+        """
+        return await asyncio.to_thread(_read_training_status, project_root)
+
     # -- Workspaces (Launchpad-lite) ----------------------------------------
 
     @router.get("/api/portal/workspaces")
@@ -5580,16 +5764,37 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         plus per-domain ledger counters (re-emission ratio, identity gaps,
         incomplete partitions) and PASS/INFO/WARN/FAIL invariant verdicts.
 
+        Also attaches ``signal_settle_skips`` — the per-book signal-settlement
+        sweep skip counters the traders piggyback onto their paper-state
+        checkpoints (cross-process read; see
+        ``measurement_health.collect_signal_settle_skips``).
+
         Display-only — never mutates the ledger/series and never touches a
         trade/risk path. Fail-soft: a DB/query error degrades to ``{error}``.
         """
-        from sibyl.monitoring.measurement_health import measurement_health
+        from sibyl.monitoring.measurement_health import (
+            collect_signal_settle_skips,
+            measurement_health,
+        )
 
         try:
-            return measurement_health().to_dict()
+            report = measurement_health().to_dict()
         except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
             logger.warning("measurement-health report failed: %s", exc)
-            return {"error": _safe_error(exc), "status": "info", "series": []}
+            report = {"error": _safe_error(exc), "status": "info", "series": []}
+        # Independent soft-fail: a broken checkpoint read must not blank the
+        # DB-derived report (and vice versa).
+        try:
+            report["signal_settle_skips"] = collect_signal_settle_skips(project_root)
+        except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
+            logger.warning("signal-settle skips read failed: %s", exc)
+            report["signal_settle_skips"] = {
+                "books": [],
+                "by_reason": {},
+                "total": 0,
+                "error": _safe_error(exc),
+            }
+        return report
 
     # -- Failed sibyl-* systemd units (audit R-P2-3) ------------------------
 
@@ -6618,7 +6823,23 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         from datetime import UTC, datetime, timedelta
 
         cutoff_dt = datetime.now(UTC) - timedelta(days=days)
-        for d in ("crypto", "nfl", "mlb", "nhl", "weather", "economics", "futures"):
+        # Auto-detect sidecar domains instead of hardcoding the writer list
+        # (2026-07-02): the baseline domains always render (honest
+        # `not_tracked` when the file is absent), and ANY new
+        # `data/<domain>/rolling_ic.jsonl` a future writer ships (options,
+        # commodity, …) is picked up with zero edits here. Equities keeps its
+        # DB-backed series above — an equities sidecar is deliberately ignored.
+        baseline = ("crypto", "nfl", "mlb", "nhl", "weather", "economics", "futures")
+        try:
+            discovered = sorted(
+                p.parent.name
+                for p in (project_root / "data").glob("*/rolling_ic.jsonl")
+                if p.parent.name != "equities"
+            )
+        except OSError:
+            discovered = []
+        sidecar_domains = list(baseline) + [d for d in discovered if d not in baseline]
+        for d in sidecar_domains:
             sidecar = project_root / "data" / d / "rolling_ic.jsonl"
             if not sidecar.is_file():
                 domains[d] = {
@@ -8512,20 +8733,35 @@ def _hover_model(model_id: str, project_root: Path) -> dict[str, Any] | None:
     set, but this hover-card path always read the JSON file — so a model
     promoted in PG would never appear here, leaving operators looking at
     stale data.
+
+    When the registry read itself errors (e.g. PG backend down), the JSON
+    file is the EXPLICIT fallback (possibly-stale data beats a blind 404);
+    only when both fail does the hover-card degrade to "no data".
     """
     from sibyl.models.registry import ModelRegistry
 
+    json_path = project_root / "models" / "registry.json"
     try:
         # Pass the project-relative JSON path so the JSON backend resolves
         # correctly under tests + fresh dev boxes; backend selection is
         # env-driven inside ModelRegistry.
-        registry = ModelRegistry(path=project_root / "models" / "registry.json")
+        registry = ModelRegistry(path=json_path)
         entry = registry.get(model_id)
     except Exception as exc:  # noqa: BLE001
-        # Registry I/O failure is non-fatal; treat as "no data" so the
-        # hover-card falls through to a 404 rather than 500-ing the page.
-        logger.warning("hover-card model lookup failed for %s: %s", model_id, exc)
-        return None
+        # Registry I/O failure (e.g. PG backend unreachable) — fall back to
+        # the JSON file explicitly so the hover-card shows possibly-stale
+        # data instead of a blind 404. Fail-soft: a broken fallback too
+        # degrades to "no data", never a 500.
+        logger.warning(
+            "hover-card model lookup failed for %s (%s); falling back to registry.json",
+            model_id,
+            exc,
+        )
+        try:
+            entry = ModelRegistry(path=json_path, backend="json").get(model_id)
+        except Exception as exc2:  # noqa: BLE001
+            logger.warning("hover-card registry.json fallback failed for %s: %s", model_id, exc2)
+            return None
     if entry is None:
         return None
 

@@ -2437,7 +2437,10 @@ paths:
         `data/<domain>/rolling_ic.jsonl` sidecar (Rank IC, higher=better);
         other domains report `"status": "not_tracked"` until they grow
         their own rolling table. The 0.08 trigger threshold travels in the
-        response.
+        response. Sidecar domains are AUTO-DETECTED (2026-07-02): beyond the
+        baseline set (crypto/nfl/mlb/nhl/weather/economics/futures) any new
+        `data/<domain>/rolling_ic.jsonl` (options, commodity, …) appears with
+        zero code edits; an equities sidecar is ignored (DB path wins).
 
         ADR-021 PR-3a: scalar-bracket domains (crypto) instead emit an
         event-level **RPS** series (`metric` = `"rps"`, `orientation` =
@@ -3345,6 +3348,29 @@ paths:
             application/json:
               schema: { type: object, additionalProperties: true }
 
+  /api/portal/promotion-gates:
+    get:
+      tags: [trading]
+      summary: Two-stage-gate panel — every pre-registered trial + live verdict
+      description: |
+        One row per `promotion_trial_registry` trial (migration 044 — the table
+        deliberately stores NO status/verdict column): the challenger
+        (model_id + model_version + domain), the FROZEN incumbent + metric_kind
+        + frozen thresholds (min_n / superiority_n / epsilon_degradation /
+        margin / max_mismatch_frac) + registered_at, and the Layer-1 live
+        verdict computed on read via `autopilot.live_confirmation`
+        (`live: {decision, stage, passed, n_matched, delta, ci, mismatch_frac,
+        low_sample, metric_kind, reason}`). Verdicts are per-trial fail-soft —
+        a broken trial degrades to `live: {error}` without blanking the list;
+        a registry/DB failure soft-fails the payload to `{trials: [], error}`.
+        Read-only; never promotes.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
   /api/portal/grafana-embeds:
     get:
       tags: [observability]
@@ -4027,8 +4053,34 @@ paths:
         partitions, aged-open never-settled predictions) and PASS/INFO/WARN/FAIL
         invariant verdicts (re-emission, cardinality, accounting, freshness,
         maturity, stale_open). The
-        panel-designated trust gate for the Phase-2 mandatory flip. Read-only;
+        panel-designated trust gate for the Phase-2 mandatory flip. Also
+        attaches `signal_settle_skips` — the per-book signal-settlement sweep
+        skip counters (`{books: [{file, skips}], by_reason, total}`) the trader
+        processes piggyback onto their paper-state checkpoints, read back
+        cross-process here. Read-only;
         never mutates the ledger/series or a trade/risk path. Fail-soft.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/training-status:
+    get:
+      tags: [portal]
+      summary: Per-ACTIVE-model training status (registry + disk artifacts only)
+      description: |
+        For each registered model with an ACTIVE status (production /
+        shadow_production / candidate / experimental): model_id, domain,
+        status, version, trained_at, plus last gate evidence where an artifact
+        exists cheaply on disk (equities — newest
+        `reports/equities_robustness_gate/run_*/summary.json` matched on
+        model_dir → `{status, n_windows, rank_ic, rank_ic_ir}` +
+        `gate_evidence_source`). Sources that persist no artifact (sports
+        `sports_promotion` logs its verdict but writes no file) return honest
+        nulls. No systemd introspection. Fail-soft: a registry error degrades
+        to `{models: [], error}`.
       responses:
         '200':
           description: ok

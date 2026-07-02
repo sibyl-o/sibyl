@@ -215,6 +215,59 @@ def test_other_domains_corrupt_sidecar_lines_skipped(
     assert nfl["n_points"] == 2
 
 
+def test_new_domain_sidecar_auto_detected_without_code_edits(
+    client, project_root, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-07-02 un-hardcode: a NEW domain's ``data/<domain>/rolling_ic.jsonl``
+    (options/commodity series land Jul 4/7) must appear in the response with
+    ZERO further code edits — the endpoint globs the data dir instead of
+    hardcoding the writer list. Baseline domains keep their honest
+    ``not_tracked`` placeholder."""
+    import json as _json
+    from datetime import UTC, datetime, timedelta
+
+    _patched_db(monkeypatch, [])
+    now = datetime.now(UTC)
+    for new_domain, ic in (("options", 0.11), ("commodity", 0.09)):
+        d_dir = project_root / "data" / new_domain
+        d_dir.mkdir(parents=True, exist_ok=True)
+        (d_dir / "rolling_ic.jsonl").write_text(
+            _json.dumps({"computed_at": (now - timedelta(days=1)).isoformat(), "rank_ic": ic})
+            + "\n"
+        )
+
+    resp = client.get("/api/portal/rolling-ic?days=365")
+    assert resp.status_code == 200
+    domains = resp.json()["domains"]
+    assert domains["options"]["status"] == "ok"
+    assert domains["options"]["latest_rank_ic"] == pytest.approx(0.11)
+    assert domains["commodity"]["status"] == "ok"
+    assert domains["commodity"]["latest_rank_ic"] == pytest.approx(0.09)
+    # Baseline domains without a sidecar keep the honest placeholder.
+    assert domains["nfl"]["status"] == "not_tracked"
+
+
+def test_equities_sidecar_ignored_db_path_wins(
+    client, project_root, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An equities sidecar must NOT shadow the canonical DB-backed series."""
+    import json as _json
+    from datetime import UTC, datetime
+
+    _patched_db(monkeypatch, [])
+    eq_dir = project_root / "data" / "equities"
+    eq_dir.mkdir(parents=True, exist_ok=True)
+    (eq_dir / "rolling_ic.jsonl").write_text(
+        _json.dumps({"computed_at": datetime.now(UTC).isoformat(), "rank_ic": 0.99}) + "\n"
+    )
+
+    resp = client.get("/api/portal/rolling-ic")
+    eq = resp.json()["domains"]["equities"]
+    # DB path (empty in this test) — the 0.99 sidecar row never leaks in.
+    assert eq["status"] == "no_data"
+    assert eq["series"] == []
+
+
 def test_adr_002_trigger_constant_in_response(client, monkeypatch: pytest.MonkeyPatch) -> None:
     """The 0.08 ADR-002 trigger is part of the response payload so the
     front-end never hardcodes it. Locks the contract for the alpha-health

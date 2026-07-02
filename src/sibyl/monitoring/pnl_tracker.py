@@ -729,6 +729,7 @@ class PnLTracker:
         kill_switch_state: dict | None = None,
         drawdown_state: dict | None = None,
         tracked_orders: list[dict] | None = None,
+        signal_settle_skips: dict[str, int] | None = None,
     ) -> None:
         """Serialize state to JSON for crash recovery.
 
@@ -738,7 +739,10 @@ class PnLTracker:
         Optional ``kill_switch_state``, ``drawdown_state``, and
         ``tracked_orders`` are piggy-backed onto the same checkpoint
         file so all critical trading state survives restarts in a
-        single atomic write.
+        single atomic write. ``signal_settle_skips`` (per-reason
+        signal-settlement sweep skip counters) rides along the same way —
+        it is observability-only (read cross-process by the dashboard's
+        measurement-health panel), never restored on load.
         """
         positions = {}
         for cid, pos in self._positions.items():
@@ -784,6 +788,8 @@ class PnLTracker:
             state["drawdown"] = drawdown_state
         if tracked_orders is not None:
             state["tracked_orders"] = tracked_orders
+        if signal_settle_skips:
+            state["signal_settle_skips"] = dict(signal_settle_skips)
 
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
