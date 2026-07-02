@@ -65,6 +65,15 @@ class WeatherForecastService:
         self._fetch_ensemble = ensemble
         self._last_refresh: datetime | None = None
 
+    @property
+    def horizon_days(self) -> int:
+        """Days ahead ``refresh()`` fetches (``today .. today + horizon_days - 1``).
+
+        Public so the feeder's cold-start warm-up can skip contracts dated
+        beyond the refreshable horizon instead of firing a futile full-city
+        refresh every cycle (2026-07-02)."""
+        return self._horizon_days
+
     def _cache_key(self, city: str, target_date: str) -> str:
         return f"{city.upper()}_{target_date}"
 

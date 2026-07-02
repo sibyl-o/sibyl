@@ -78,20 +78,24 @@ def _parse_iso_date(ts: str) -> str:
     return datetime.fromisoformat(ts.replace("Z", "+00:00")).date().isoformat()
 
 
-def _latest_parquet_settle_date(parquet_dir: str | Path) -> str | None:
-    """MAX ``observation_date`` across ``<parquet_dir>/*_continuous.parquet``.
+def _parquet_settle_dates(parquet_dir: str | Path) -> set[str]:
+    """The SET of ``observation_date``s across ``<parquet_dir>/*_continuous.parquet``.
 
-    The freshest real settle the FuturesPriceFeed could have marked against.
-    Files are written ascending by ``build_futures_continuous_parquet``, but we
-    take the column max rather than trust ordering. Fail-soft: no dir / no
-    files / unreadable → None (provenance then resolves to 'frozen' — the same
-    fail-closed direction as the PSR gate).
+    The real settles the FuturesPriceFeed could have marked against, as per-date
+    MEMBERSHIP (panel-approved 2026-07-02): the previous max-date coverage check
+    (``d <= latest observation_date``) mislabelled a mid-series gap — a date
+    ABSENT from the parquet (non-trading day, ingest hole) was stamped
+    ``parquet_settle`` once the parquet advanced past it, even though no real
+    settle ever existed for that day. A date absent from the parquet is 'frozen'
+    even when below the max. Fail-soft: no dir / no files / unreadable → empty
+    set (provenance then resolves to 'frozen' — the same fail-closed direction
+    as the PSR gate).
     """
-    latest: str | None = None
+    dates: set[str] = set()
     try:
         pdir = Path(parquet_dir)
         if not pdir.is_dir():
-            return None
+            return dates
         import pandas as pd
 
         for path in pdir.glob("*_continuous.parquet"):
@@ -102,13 +106,11 @@ def _latest_parquet_settle_date(parquet_dir: str | Path) -> str | None:
                 continue
             if df.empty:
                 continue
-            d = str(df["observation_date"].max())[:10]
-            if latest is None or d > latest:
-                latest = d
+            dates.update(str(d)[:10] for d in df["observation_date"].dropna().unique())
     except Exception:  # noqa: BLE001 — fail-soft, provenance degrades to 'frozen'
-        logger.warning("_latest_parquet_settle_date failed for %s", parquet_dir, exc_info=True)
-        return None
-    return latest
+        logger.warning("_parquet_settle_dates failed for %s", parquet_dir, exc_info=True)
+        return set()
+    return dates
 
 
 def append_daily_equity(
@@ -129,12 +131,15 @@ def append_daily_equity(
     original ``mark_source``; legacy rows without one stay without one).
 
     Mark provenance: each NEW row is stamped ``mark_source='parquet_settle'``
-    when the continuous-settle parquet covers the row's date (the paper book
-    could mark against a real settle) or ``'frozen'`` when it does not (parquet
-    missing/stale — the 50¢-seed/frozen-book failure mode — or a non-trading
-    day). Best-effort at absorb time: a day absorbed long after the fact is
-    compared against the CURRENT parquet, which may have healed since — the
-    targeted failure (parquet missing NOW freezing today's marks) is caught.
+    when the row's date is a MEMBER of the continuous-settle parquet's actual
+    ``observation_date`` set (the paper book could mark against a real settle)
+    or ``'frozen'`` when it is not (parquet missing/stale — the 50¢-seed/
+    frozen-book failure mode — or a non-trading day / mid-series ingest hole;
+    per-date membership, NOT a max-date coverage check, so a gap below the
+    parquet max is still honest-frozen). Best-effort at absorb time: a day
+    absorbed long after the fact is compared against the CURRENT parquet, which
+    may have healed since — the targeted failure (parquet missing NOW freezing
+    today's marks) is caught.
 
     Fail-soft: a missing checkpoint, an unreadable/unparseable file, or any IO
     error returns 0 and never raises — a ledger-update failure must not break
@@ -189,15 +194,13 @@ def append_daily_equity(
         if not new_dates:
             return 0
 
-        # Provenance for the NEW rows: a date the parquet doesn't (yet) cover
-        # could only have been marked at a stale/frozen price.
-        latest_settle = _latest_parquet_settle_date(parquet_dir)
+        # Provenance for the NEW rows: per-date MEMBERSHIP against the actual
+        # parquet dates — a date ABSENT from the parquet (non-trading day, ingest
+        # hole) is 'frozen' even when below the parquet max; only a day the
+        # parquet actually observed could have been marked at a real settle.
+        settle_dates = _parquet_settle_dates(parquet_dir)
         for d in new_dates:
-            source = (
-                MARK_PARQUET_SETTLE
-                if latest_settle is not None and d <= latest_settle
-                else MARK_FROZEN
-            )
+            source = MARK_PARQUET_SETTLE if d in settle_dates else MARK_FROZEN
             existing[d] = {"date": d, "equity_cents": daily[d], "mark_source": source}
 
         # Merge + rewrite sorted by date ascending (the file is small, and a
@@ -363,10 +366,19 @@ def futures_psr_passes(
         return (False, None, 0)
 
 
-def latest_equity_date(ledger_path: str = DEFAULT_LEDGER_PATH) -> str | None:
+def latest_equity_date(
+    ledger_path: str = DEFAULT_LEDGER_PATH, *, exclude_frozen: bool = False
+) -> str | None:
     """MAX ``date`` in the daily-equity ledger — the last day the return series
-    reflects, i.e. the ``window_anchor`` for the strategy series point. Fail-soft:
-    missing/unreadable ledger → None (the caller then skips persisting)."""
+    reflects, i.e. the ``window_anchor`` for the strategy series point.
+
+    With ``exclude_frozen=True``, frozen-mark rows are ignored: the anchor is
+    the last NON-frozen mark date — the last day that actually contributed a
+    return point (frozen days are dropped from the series, so anchoring on them
+    would advance the anchor with zero new information; legacy rows without a
+    ``mark_source`` count as non-frozen, matching ``write_futures_returns``).
+    Fail-soft: missing/unreadable ledger → None (the caller then skips
+    persisting)."""
     latest: str | None = None
     try:
         ledger = Path(ledger_path)
@@ -377,8 +389,11 @@ def latest_equity_date(ledger_path: str = DEFAULT_LEDGER_PATH) -> str | None:
             if not line:
                 continue
             try:
-                d = json.loads(line).get("date")
+                row = json.loads(line)
+                d = row.get("date")
             except (ValueError, TypeError):
+                continue
+            if exclude_frozen and row.get("mark_source") == MARK_FROZEN:
                 continue
             if d is not None and (latest is None or str(d) > latest):
                 latest = str(d)
@@ -386,6 +401,42 @@ def latest_equity_date(ledger_path: str = DEFAULT_LEDGER_PATH) -> str | None:
         logger.warning("latest_equity_date: could not read %s", ledger_path, exc_info=True)
         return None
     return latest
+
+
+# Latest persisted anchor for the futures PSR series — the idempotency probe
+# persist_futures_psr_point uses to SKIP a re-run that carries no new non-frozen
+# mark date (``metric='psr'`` is the natural-key discriminator, migration 046).
+_LAST_PSR_ANCHOR_SELECT = (
+    "SELECT max(window_anchor) AS last_anchor FROM model_performance_series "
+    "WHERE model_id = %s AND model_version = %s AND domain = %s AND metric = 'psr'"
+)
+
+
+def _has_new_anchor(
+    db: Any, anchor_date: str, model_id: str, model_version: int, domain: str
+) -> bool:
+    """True when ``anchor_date`` advances past the last persisted PSR point.
+
+    Compares against the ':sim'-suffixed series identity (the writer always
+    persists ``sim=True``). Fail-OPEN on lookup error / no support: the
+    natural-key upsert is the durable idempotency backstop, so writing anyway
+    is safe — only the skip optimization is lost.
+    """
+    try:
+        from sibyl.monitoring.scoreboard import STRATEGY_SIM_SUFFIX
+
+        series_id = (
+            model_id if model_id.endswith(STRATEGY_SIM_SUFFIX) else model_id + STRATEGY_SIM_SUFFIX
+        )
+        rows = db.fetch_all_dicts(_LAST_PSR_ANCHOR_SELECT, (series_id, int(model_version), domain))
+        last = rows[0].get("last_anchor") if rows else None
+        if last is None:
+            return True
+        last_date = last.date().isoformat() if isinstance(last, datetime) else str(last)[:10]
+        return anchor_date > last_date
+    except Exception:  # noqa: BLE001 — fail-open; the upsert stays idempotent
+        logger.debug("_has_new_anchor: lookup failed — writing anyway", exc_info=True)
+        return True
 
 
 def persist_futures_psr_point(
@@ -408,23 +459,41 @@ def persist_futures_psr_point(
     execution), so the series identity carries the ':sim' discriminator.
     ``min_returns`` MUST be the same floor ``futures_psr_passes`` uses
     (``OrchestratorConfig.futures_min_returns``) — the writer refuses below it.
-    ``window_anchor`` = the ledger's last equity date; a re-run over the same
-    series upserts in place. Fail-soft: any error → None + warning (observe-only,
-    never breaks the allocation run).
+
+    ``window_anchor`` = the ledger's last NON-frozen mark date (panel-approved
+    2026-07-02) — the last day that actually contributed a return point. Frozen
+    days are DROPPED from the return series, so anchoring on the raw latest
+    equity date advanced the anchor daily during a parquet freeze and grew a new
+    (identical-content) series row per run. Idempotency guard: when no new
+    non-frozen date exists since the last persisted point for this series, the
+    write is SKIPPED entirely (returns None) — a re-run over an unchanged series
+    is a no-op, not an upsert-churn. Fail-soft: any error → None + warning
+    (observe-only, never breaks the allocation run); an error in the
+    last-anchor lookup falls back to writing (the natural-key upsert is the
+    durable idempotency backstop).
     """
     try:
         from sibyl.monitoring.scoreboard import ScoreboardConfig, persist_strategy_series_point
 
         rets = _load_returns(returns_path)
-        anchor_date = latest_equity_date(ledger_path)
+        anchor_date = latest_equity_date(ledger_path, exclude_frozen=True)
         if anchor_date is None:
-            logger.debug("persist_futures_psr_point: no equity dates — no anchor, no point")
+            logger.debug(
+                "persist_futures_psr_point: no non-frozen equity dates — no anchor, no point"
+            )
             return None
         psr = probabilistic_sharpe_ratio(rets, n_trials=n_trials) if len(rets) >= 2 else None
         if db is None:
             from sibyl.db import get_db
 
             db = get_db()
+        if not _has_new_anchor(db, anchor_date, model_id, model_version, domain):
+            logger.debug(
+                "persist_futures_psr_point: no new non-frozen mark date since the last "
+                "persisted point (anchor=%s) — skipping write",
+                anchor_date,
+            )
+            return None
         return persist_strategy_series_point(
             db,
             model_id=model_id,

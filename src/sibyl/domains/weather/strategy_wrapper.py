@@ -11,7 +11,7 @@ so ``on_cycle_start``'s feed refreshes nothing and scoring would run against a
 cold cache — every prediction stubbed ``no_forecast_data`` for exactly one
 cycle (live-diagnosed 2026-07-01). ``on_market_data`` therefore lazily warms
 each newly-observed city (``feeder.warm_if_missing``) before delegating to the
-child, at most once per city per cycle.
+child, at most once per (city, date) per cycle.
 """
 
 from __future__ import annotations
@@ -33,9 +33,13 @@ class WeatherStrategyWrapper(TradingStrategy):
         self._registry = registry
         # cid -> (raw_city, norm_city, date, type)
         self._observed: dict[str, tuple[str, str, str, str]] = {}
-        # cities already cold-start-warmed THIS cycle (reset each on_cycle_start)
-        # — bounds a down forecast API to one targeted attempt per city per cycle.
-        self._warm_attempted: set[str] = set()
+        # (city, date) pairs already cold-start-warmed THIS cycle (reset each
+        # on_cycle_start) — bounds a down forecast API to one targeted attempt per
+        # (city, date) per cycle. Keyed by the PAIR (2026-07-02): a city-only key
+        # let the first observed date consume the city's single attempt, so a
+        # second contract on a DIFFERENT (colder) date for the same city stubbed
+        # no_forecast_data for the whole cycle.
+        self._warm_attempted: set[tuple[str, str]] = set()
 
     @property
     def name(self) -> str:
@@ -99,12 +103,12 @@ class WeatherStrategyWrapper(TradingStrategy):
         tup = self._observed.get(contract_id)
         if tup is not None:
             _raw, norm, date, _t = tup
-            if norm not in self._warm_attempted:
-                self._warm_attempted.add(norm)
+            if (norm, date) not in self._warm_attempted:
+                self._warm_attempted.add((norm, date))
                 try:
                     warmed = await self._feeder.warm_if_missing(norm, date)
                     if warmed:
-                        logger.info("weather cold-start warm-up: refreshed %s", norm)
+                        logger.info("weather cold-start warm-up: refreshed %s %s", norm, date)
                 except Exception:  # noqa: BLE001 — warm-up must never wedge scoring
                     logger.exception("weather cold-start warm-up failed for %s", norm)
         return await self._child.on_market_data(contract_id, market_data, orderbook, positions)

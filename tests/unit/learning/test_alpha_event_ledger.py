@@ -814,6 +814,11 @@ def test_open_forecast_rows_for_domain_dedups_per_identity():
             assert "settled_at IS NULL" in query
             assert "model_id <> ''" in query and "model_version IS NOT NULL" in query
             assert "ORDER BY predicted_at ASC" in query and "LIMIT %s" in query
+            # Head-of-line fix (2026-07-02): the identity dedup is pushed DOWN to
+            # SQL so LIMIT bounds identities, not raw rows — ancient unresolvable
+            # rows can no longer pin the window (3.7k legacy economics rows).
+            assert "DISTINCT ON (contract_id, model_id, model_version)" in query
+            assert "ORDER BY contract_id, model_id, model_version, predicted_at ASC" in query
             assert params == ("weather", 500)
             return [
                 # same (contract, model, version) twice → earliest wins

@@ -90,14 +90,48 @@ class WeatherForecastFeeder:
         7 days × 4 fetchers); the targeted form stays scoped to the book's real
         universe. Returns True when a refresh was attempted (hit or not), False
         when the cache was already warm. Best-effort: never raises.
+
+        Horizon guard (2026-07-02): the service's ``refresh()`` only fetches
+        ``today .. today + horizon_days - 1``, so a contract dated beyond that
+        horizon can NEVER be warmed — attempting it would fire a futile
+        full-city refresh every single cycle. When the service exposes
+        ``horizon_days`` and the date is beyond the horizon, skip with a debug
+        log (returns False — no refresh attempted). A service without the
+        attribute, or an unparseable date, keeps the old always-attempt
+        behavior (fail-open).
         """
         if self._svc.get_forecast(norm_city, date) is not None:
+            return False
+        if self._beyond_refresh_horizon(date):
+            logger.debug(
+                "weather cold-start warm-up skipped for %s %s: date beyond the "
+                "forecast service refresh horizon — a refresh cannot warm it",
+                norm_city,
+                date,
+            )
             return False
         try:
             await self._svc.refresh([norm_city])
         except Exception:  # noqa: BLE001 — warm-up is best-effort; never wedge scoring
             logger.exception("weather cold-start warm-up failed for %s", norm_city)
         return True
+
+    def _beyond_refresh_horizon(self, date: str) -> bool:
+        """True when ``date`` lies beyond the LAST day the service's ``refresh()``
+        can fetch (``today + horizon_days - 1``). False when the service exposes
+        no ``horizon_days`` or the date does not parse (fail-open — attempt)."""
+        horizon = getattr(self._svc, "horizon_days", None)
+        if horizon is None:
+            return False
+        try:
+            from datetime import UTC, datetime, timedelta
+            from datetime import date as _date
+
+            target = _date.fromisoformat(date)
+            last_refreshable = datetime.now(UTC).date() + timedelta(days=int(horizon) - 1)
+            return target > last_refreshable
+        except (TypeError, ValueError):
+            return False
 
     @staticmethod
     def _dispatch(strategies: list[Any], method: str, *args: Any) -> None:

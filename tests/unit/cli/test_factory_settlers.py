@@ -109,12 +109,15 @@ class TestNFLSettler:
         settle = factory_mod._make_nfl_settler(db=db)
         assert settle({"KXNFLGAME-26SEP08KCBAL-KC"}) == []
 
-    def test_skips_tied_game(self):
-        # NFL regular-season ties are real (post-OT). No mechanical
-        # winner → leave unsettled until Kalshi tie rules are confirmed.
+    def test_tie_settles_no_for_the_parsed_side(self):
+        # NFL regular-season ties are real (post-OT). Kalshi settles BOTH team
+        # moneyline contracts NO on a tie ("<team> wins" is false either way),
+        # so the parsed side settles (cid, False) — skipping forever orphaned
+        # the contract on the book AND in the alpha ledger (2026-07-02 fix).
         db = _StubDB(row=(20, 20))
         settle = factory_mod._make_nfl_settler(db=db)
-        assert settle({"KXNFLGAME-26SEP08KCBAL-KC"}) == []
+        cid = "KXNFLGAME-26SEP08KCBAL-KC"
+        assert settle({cid}) == [(cid, False)]
 
     def test_skips_legacy_win_contract_without_date(self):
         # KXNFL-26-WIN-KC parses (contract_type="win") but has no kickoff

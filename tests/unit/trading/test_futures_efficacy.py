@@ -43,14 +43,34 @@ def _write_paper_futures_state(path, equities: list[int]) -> None:
     path.write_text(json.dumps({"pnl_history": history}))
 
 
-def _write_settle_parquet(parquet_dir, last_date: str = "2026-01-31", root: str = "ES") -> None:
-    """Continuous-settle parquet covering dates ≤ ``last_date`` — the mark-
-    provenance source ``append_daily_equity`` compares each new row against."""
+def _write_settle_parquet(
+    parquet_dir,
+    last_date: str = "2026-01-31",
+    root: str = "ES",
+    skip_dates: set[str] | None = None,
+) -> None:
+    """Continuous-settle parquet with EVERY date 2026-01-01..``last_date`` — the
+    mark-provenance source ``append_daily_equity`` checks each new row's date
+    against by PER-DATE MEMBERSHIP (2026-07-02; previously a max-date coverage
+    check, which this helper's 2-row shape could satisfy dishonestly).
+    ``skip_dates`` punches mid-series holes (non-trading days / ingest gaps)."""
+    from datetime import date, timedelta
+
     import pandas as pd
 
+    skip = skip_dates or set()
+    start, end = date(2026, 1, 1), date.fromisoformat(last_date)
+    dates = [
+        (start + timedelta(days=i)).isoformat()
+        for i in range((end - start).days + 1)
+        if (start + timedelta(days=i)).isoformat() not in skip
+    ]
     parquet_dir.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(
-        {"observation_date": ["2026-01-01", last_date], "adjusted_settle_cents": [500000, 501000]}
+        {
+            "observation_date": dates,
+            "adjusted_settle_cents": [500000 + 100 * i for i in range(len(dates))],
+        }
     ).to_parquet(parquet_dir / f"{root}_continuous.parquet")
 
 
@@ -375,6 +395,26 @@ class TestMarkProvenance:
         )
         assert n == 1
 
+    def test_mid_series_gap_stays_frozen_after_parquet_advances(self, tmp_path) -> None:
+        """Item-5 regression (panel-approved 2026-07-02): a mid-series
+        non-trading-day / ingest-hole date — ABSENT from the parquet but BELOW
+        its max — must stamp 'frozen'. The old max-date coverage check stamped
+        it parquet_settle the moment the parquet advanced past it."""
+        ckpt = tmp_path / "paper_futures_state.json"
+        ledger = tmp_path / "futures_daily_equity.jsonl"
+        _write_paper_futures_state(ckpt, [1_000_000, 1_000_000, 1_020_000])  # 1/1..1/3
+        # Parquet advanced to 1/3 but 1/2 is a hole (no real settle existed).
+        _write_settle_parquet(tmp_path / "pq", last_date="2026-01-03", skip_dates={"2026-01-02"})
+        append_daily_equity(
+            checkpoint_path=str(ckpt), ledger_path=str(ledger), parquet_dir=str(tmp_path / "pq")
+        )
+        rows = [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
+        assert [r["mark_source"] for r in rows] == [
+            MARK_PARQUET_SETTLE,
+            MARK_FROZEN,  # mid-series gap: below parquet max, still honest-frozen
+            MARK_PARQUET_SETTLE,
+        ]
+
     def test_rewrite_preserves_existing_mark_source(self, tmp_path) -> None:
         """Absorbing a later day rewrites the ledger file but must preserve the
         earlier rows' mark_source verbatim."""
@@ -399,15 +439,23 @@ class TestMarkProvenance:
 
 
 class _FakeDb:
-    """Captures execute() calls — the scoreboard _DbLike slice the writer needs."""
+    """Captures execute() calls — the scoreboard _DbLike slice the writer needs.
 
-    def __init__(self) -> None:
+    ``last_anchor`` (optional datetime) is served to the writer's
+    last-persisted-anchor probe (the item-4 idempotency skip)."""
+
+    def __init__(self, last_anchor=None) -> None:
         self.executed: list[tuple[str, tuple]] = []
+        self.anchor_queries: list[tuple[str, tuple]] = []
+        self._last_anchor = last_anchor
 
     def execute(self, query: str, params=None) -> None:
         self.executed.append((query, params))
 
     def fetch_all_dicts(self, query: str, params=None) -> list[dict]:
+        if "max(window_anchor)" in query:
+            self.anchor_queries.append((query, params))
+            return [{"last_anchor": self._last_anchor}]
         return []
 
 
@@ -485,3 +533,91 @@ class TestPersistFuturesPsrPoint:
     def test_latest_equity_date(self, tmp_path) -> None:
         assert latest_equity_date(str(tmp_path / "missing.jsonl")) is None
         assert latest_equity_date(self._ledger(tmp_path, n=3)) == "2026-02-03"
+
+    def _ledger_with_frozen_tail(self, tmp_path, n: int = 40, n_frozen: int = 3) -> str:
+        """A ledger whose LAST ``n_frozen`` days are frozen-mark rows (a parquet
+        freeze) — the shape that made the old latest-equity-date anchor advance
+        daily with zero new information."""
+        from datetime import date, timedelta
+
+        ledger = tmp_path / "futures_daily_equity.jsonl"
+        lines = []
+        for i in range(n):
+            row = {
+                "date": (date(2026, 2, 1) + timedelta(days=i)).isoformat(),
+                "equity_cents": 1_000_000 + i * 1_000,
+            }
+            if i >= n - n_frozen:
+                row["mark_source"] = MARK_FROZEN
+            lines.append(json.dumps(row))
+        ledger.write_text("\n".join(lines) + "\n")
+        return str(ledger)
+
+    def test_latest_equity_date_exclude_frozen(self, tmp_path) -> None:
+        path = self._ledger_with_frozen_tail(tmp_path, n=5, n_frozen=2)
+        assert latest_equity_date(path) == "2026-02-05"
+        # Non-frozen anchor: the frozen tail is ignored; legacy rows (no
+        # mark_source) count as non-frozen.
+        assert latest_equity_date(path, exclude_frozen=True) == "2026-02-03"
+
+    def test_anchor_is_last_nonfrozen_date(self, tmp_path, monkeypatch) -> None:
+        """Item-4 (panel-approved 2026-07-02): window_anchor = the last NON-frozen
+        mark date, so a parquet freeze cannot advance the anchor."""
+        from datetime import UTC, datetime
+
+        from sibyl.monitoring import scoreboard as sb
+
+        monkeypatch.setattr(sb, "_REPO_ROOT", tmp_path)
+        returns = tmp_path / "futures_returns.json"
+        returns.write_text(json.dumps(_edge_series(0.004, 0.004, n=36)))
+        db = _FakeDb()  # no prior point → writes
+        point = persist_futures_psr_point(
+            min_returns=30,
+            returns_path=str(returns),
+            ledger_path=self._ledger_with_frozen_tail(tmp_path, n=5, n_frozen=2),
+            db=db,
+        )
+        assert point is not None
+        assert len(db.executed) == 1
+        # window_anchor param = 2026-02-03 (last non-frozen), NOT 2026-02-05
+        # (the frozen tail's latest date).
+        _query, params = db.executed[0]
+        anchors = [p for p in params if str(p).startswith("2026-02")]
+        assert anchors == [datetime(2026, 2, 3, tzinfo=UTC)]
+
+    def test_skips_write_when_no_new_nonfrozen_date(self, tmp_path) -> None:
+        """Item-4 idempotency: when the last persisted point already covers the
+        last non-frozen date, the write is SKIPPED entirely — the series must not
+        grow (or churn) a row per run during a freeze."""
+        from datetime import UTC, datetime
+
+        returns = tmp_path / "futures_returns.json"
+        returns.write_text(json.dumps(_edge_series(0.004, 0.004, n=36)))
+        ledger = self._ledger_with_frozen_tail(tmp_path, n=5, n_frozen=2)
+        # Last persisted anchor == the ledger's last non-frozen date (2026-02-03).
+        db = _FakeDb(last_anchor=datetime(2026, 2, 3, tzinfo=UTC))
+        point = persist_futures_psr_point(
+            min_returns=30, returns_path=str(returns), ledger_path=ledger, db=db
+        )
+        assert point is None
+        assert db.executed == []  # nothing written
+        # The probe queried the ':sim'-suffixed series identity.
+        assert db.anchor_queries and db.anchor_queries[0][1][0] == "futures_paper_book:sim"
+
+    def test_writes_when_nonfrozen_date_advances(self, tmp_path, monkeypatch) -> None:
+        """A genuinely-new non-frozen mark date advances past the last persisted
+        anchor → the point IS written."""
+        from datetime import UTC, datetime
+
+        from sibyl.monitoring import scoreboard as sb
+
+        monkeypatch.setattr(sb, "_REPO_ROOT", tmp_path)
+        returns = tmp_path / "futures_returns.json"
+        returns.write_text(json.dumps(_edge_series(0.004, 0.004, n=36)))
+        ledger = self._ledger_with_frozen_tail(tmp_path, n=5, n_frozen=2)
+        db = _FakeDb(last_anchor=datetime(2026, 2, 2, tzinfo=UTC))  # behind 2026-02-03
+        point = persist_futures_psr_point(
+            min_returns=30, returns_path=str(returns), ledger_path=ledger, db=db
+        )
+        assert point is not None
+        assert len(db.executed) == 1

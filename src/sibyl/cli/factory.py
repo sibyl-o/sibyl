@@ -4268,8 +4268,10 @@ def _make_nfl_settler(db=None):
 
     ``games`` has no status column; finality = scores populated. Kickoff
     is timestamptz, so the ticker's game_date keys the ET calendar date.
-    Ties (possible in the NFL regular season) are skipped rather than
-    guessed — safe default until Kalshi's tie rules are confirmed.
+    Ties (possible in the NFL regular season) settle NO for BOTH team
+    moneyline contracts — Kalshi's confirmed tie rule ("<team> wins" is
+    false for either team on a tie), so the parsed team side settles
+    ``(cid, False)`` mechanically instead of being skipped forever.
 
     Returns a function: (position_ids: set[str]) -> list[tuple[str, bool]].
     """
@@ -4319,7 +4321,11 @@ def _make_nfl_settler(db=None):
             if home_score is None or away_score is None:
                 continue  # game not final yet — try again next pass
             if home_score == away_score:
-                continue  # tie — no mechanical winner; leave unsettled
+                # Tie: Kalshi settles BOTH team moneyline contracts NO ("<team>
+                # wins" is false for either side) — settle the parsed side NO
+                # instead of orphaning the contract forever.
+                settlements.append((cid, False))
+                continue
 
             home_won = home_score > away_score
             team_won = (team_db == home_db and home_won) or (team_db == away_db and not home_won)

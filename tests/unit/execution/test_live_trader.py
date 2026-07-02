@@ -3002,6 +3002,107 @@ class TestWeatherForecastSettlement:
         trader._settle_signal_forecasts()
         assert trader._signal_settle_skips.get("no_settler_or_bus") == 2
 
+    # ── Head-of-line starvation guards (panel-approved 2026-07-02) ────────────────
+
+    def test_unresolvable_contract_dead_letters_after_three_sweeps(self):
+        # A contract the settler can never resolve (legacy strike-less economics
+        # form, voided market) is excluded from the settler CALL after 3 consecutive
+        # misses — but NEVER from the ledger query (rows stay open; restart retries).
+        cid_dead = "KXRATECUTCOUNT-26DEC31"  # strike-less: unresolvable forever
+        cid_ok = "KXCPI-26MAR-T3.3"
+        rows = [
+            {
+                "contract_id": c,
+                "prediction_id": f"p_{i}",
+                "model_id": "economics_bayesian_v3",
+                "model_version": 3,
+                "regime_id": "1",
+                "predicted_prob": 0.5,
+            }
+            for i, c in enumerate([cid_dead, cid_ok])
+        ]
+        trader, settled, _ = self._rekey_trader(rows, domain="economics")
+        settler_inputs: list[set] = []
+
+        def _settler(cids):
+            settler_inputs.append(set(cids))
+            return [(cid_ok, True)] if cid_ok in cids else []
+
+        trader._contract_settler = _settler
+        for _ in range(4):
+            trader._settle_signal_forecasts()
+
+        # Sweeps 1-3 attempted the unresolvable cid; sweep 4 excluded it.
+        assert [cid_dead in s for s in settler_inputs] == [True, True, True, False]
+        assert cid_dead in trader._forecast_dead_letter["economics"]
+        assert trader._forecast_dead_letter_total == 1
+        # The resolvable contract kept settling every sweep (idempotent back-fill).
+        assert all(cid_ok in s for s in settler_inputs)
+        assert settled and all(s[0] == cid_ok for s in settled)
+
+    def test_resolved_contract_resets_miss_count(self):
+        # A contract that misses twice then RESOLVES must never dead-letter —
+        # consecutive means consecutive.
+        cid = "KXFEDDECISION-26MAR-H0"
+        rows = [
+            {
+                "contract_id": cid,
+                "prediction_id": "p1",
+                "model_id": "economics_bayesian_v3",
+                "model_version": 3,
+                "regime_id": "1",
+                "predicted_prob": 0.5,
+            }
+        ]
+        trader, settled, _ = self._rekey_trader(rows, domain="economics")
+        outcomes = iter([[], [], [(cid, True)], [], [], []])
+        trader._contract_settler = lambda cids: next(outcomes)
+        for _ in range(5):
+            trader._settle_signal_forecasts()
+        # Miss, miss, resolve (reset), miss, miss → still NOT dead-lettered.
+        assert cid not in trader._forecast_dead_letter.get("economics", set())
+        assert settled  # the resolve landed
+
+    def test_full_window_settled_zero_is_counted(self):
+        # A sweep that fetched a FULL ledger window yet settled 0 was previously
+        # indistinguishable from nothing-due; it now increments a per-domain counter.
+        from sibyl.execution.live_trader import _OPEN_FORECAST_DEFAULT_LIMIT
+
+        rows = [
+            {
+                "contract_id": f"KXCPI-26MAR-T{i}",
+                "prediction_id": f"p{i}",
+                "model_id": "economics_bayesian_v3",
+                "model_version": 3,
+                "regime_id": "1",
+                "predicted_prob": 0.5,
+            }
+            for i in range(_OPEN_FORECAST_DEFAULT_LIMIT)
+        ]
+        trader, _settled, _ = self._rekey_trader(rows, domain="economics")
+        trader._contract_settler = lambda cids: []
+        trader._settle_signal_forecasts()
+        trader._settle_signal_forecasts()
+        assert trader._forecast_full_window_zero.get("economics") == 2
+
+    def test_partial_window_settled_zero_not_counted(self):
+        # Nothing-due on a PARTIAL window is normal (contracts not yet resolvable)
+        # — the counter must not fire.
+        rows = [
+            {
+                "contract_id": "KXCPI-26MAR-T3.3",
+                "prediction_id": "p1",
+                "model_id": "economics_bayesian_v3",
+                "model_version": 3,
+                "regime_id": "1",
+                "predicted_prob": 0.5,
+            }
+        ]
+        trader, _settled, _ = self._rekey_trader(rows, domain="economics")
+        trader._contract_settler = lambda cids: []
+        trader._settle_signal_forecasts()
+        assert trader._forecast_full_window_zero.get("economics") is None
+
 
 class TestCryptoBracketSettlement:
     """ADR-021 #44 crypto-void: the measurement-channel sweep that settles recorded

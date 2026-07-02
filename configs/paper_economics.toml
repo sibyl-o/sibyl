@@ -78,8 +78,6 @@ contract_ids = [
     # CPI max YoY — annual peak CPI
     "KXLCPIMAXYOY-26-P3",        # Max CPI YoY >= 3.0% in 2026
     "KXLCPIMAXYOY-26-P3.5",      # Max CPI YoY >= 3.5% in 2026
-    # Rate cuts (non-bracket — global Bayesian)
-    "KXRATECUTCOUNT-26DEC31",
     # CPI bracket contracts — routed to per-indicator CPI expert
     "KXCPI-26MAR-T3.3",
     "KXCPI-26APR-T3.1",
@@ -93,5 +91,7 @@ contract_ids = [
     # NOTE (ADR-021): strike-less KXCPI-26MAR / KXGDP-26Q1 / KXPAYROLLS-26MAR were
     # removed — they are event-level ids, not real Kalshi market tickers; the parser
     # gives them threshold=None so the settler can never resolve them (every recorded
-    # prediction was an unsettleable ledger orphan).
+    # prediction was an unsettleable ledger orphan). Strike-less "KXRATECUTCOUNT-26DEC31"
+    # was removed 2026-07-02 for the same reason — the generator stopped emitting the
+    # strike-less form (real markets are -T{n}); the curated entry was unsettleable fiction.
 ]
