@@ -20,7 +20,7 @@ _T0 = datetime(2026, 6, 1, tzinfo=UTC)
 _T1 = datetime(2026, 6, 1, 1, tzinfo=UTC)
 
 
-def _bracket(eid, cid, prob, outcome, floor, cap, *, predicted_at=_T0):
+def _bracket(eid, cid, prob, outcome, floor, cap, *, predicted_at=_T0, market_cents=None):
     return {
         "scalar_bracket_event_id": eid,
         "contract_id": cid,
@@ -29,14 +29,23 @@ def _bracket(eid, cid, prob, outcome, floor, cap, *, predicted_at=_T0):
         "floor_strike": floor,
         "cap_strike": cap,
         "predicted_at": predicted_at,
+        "market_price_cents": market_cents,
     }
 
 
-def _event(eid, *, probs=(0.2, 0.5, 0.3), realized=1):
+def _event(eid, *, probs=(0.2, 0.5, 0.3), realized=1, market_cents=(None, None, None)):
     # 3 ordered brackets: less[None,100], between[100,110], greater[110,None].
     edges = [(None, 100.0), (100.0, 110.0), (110.0, None)]
     return [
-        _bracket(eid, f"{eid}-{i}", probs[i], (i == realized), edges[i][0], edges[i][1])
+        _bracket(
+            eid,
+            f"{eid}-{i}",
+            probs[i],
+            (i == realized),
+            edges[i][0],
+            edges[i][1],
+            market_cents=market_cents[i],
+        )
         for i in range(3)
     ]
 
@@ -140,3 +149,115 @@ def test_sidecar_is_rps_shaped_not_rank_ic():
     assert rec["n_observations"] == 2  # EVENTS, not 6 bracket rows
     assert rec["rank_ic"] is None  # never fabricated for a partition
     assert rec["top1_baseline"] == pytest.approx(1 / 3)
+
+
+# ── Market-relative baseline (migration 049, S3) ────────────────────────────
+#
+# Hand-computed fixtures (3 ordered brackets, realized = middle):
+#   model  [.2,.5,.3]  → CDF [.2,.7]; obs [0,1] → RPS = (0.04 + 0.09)/2 = 0.065
+#   market [10,60,30]¢ → probs [.1,.6,.3] → CDF [.1,.7] → RPS = (0.01+0.09)/2 = 0.05
+#   skill = market_rps − model_rps = 0.05 − 0.065 = −0.015 (market beat the model)
+
+
+def test_market_baseline_known_by_hand():
+    rows = _event("E1", market_cents=(10, 60, 30))
+    r = compute_scalar_bracket_scoreboard(
+        rows, model_id="crypto_v16b", model_version=1, domain="crypto", config=_CFG
+    )
+    assert r.n_events == 1
+    assert r.rps == pytest.approx(0.065)  # model score untouched by the sidecar
+    assert r.n_market_events == 1
+    assert r.market_rps == pytest.approx(0.05)
+    assert r.rps_skill == pytest.approx(-0.015)  # positive would mean model beats market
+    assert r.health["n_market_events"] == 1
+    assert r.health["n_market_ineligible_events"] == 0
+
+
+def test_market_ladder_normalized_identically_to_model():
+    # Market cents [40,100,60] sum to 200¢; after the SAME Σp normalization the
+    # RPS primitive applies to the model vector, the ladder is [.2,.5,.3] — the
+    # exact model vector — so market RPS must equal model RPS and skill == 0.
+    rows = _event("E1", market_cents=(40, 100, 60))
+    r = compute_scalar_bracket_scoreboard(
+        rows, model_id="m", model_version=1, domain="crypto", config=_CFG
+    )
+    assert r.market_rps == pytest.approx(r.rps)
+    assert r.market_rps == pytest.approx(0.065)
+    assert r.rps_skill == pytest.approx(0.0)
+
+
+def test_placeholder_50_excludes_event_from_baseline_not_model():
+    # E1 carries real market prices; E2 has a bracket at EXACTLY 50¢ — the paper
+    # placeholder (S1: 4.9% of live rows) — so E2 is ineligible for the MARKET
+    # baseline but must STILL be model-scored (the baseline is a sidecar, never
+    # a filter on the model series).
+    e1 = _event("E1", market_cents=(10, 60, 30))
+    e2 = _event("E2", market_cents=(20, 50, 30))
+    r = compute_scalar_bracket_scoreboard(
+        e1 + e2, model_id="m", model_version=1, domain="crypto", config=_CFG
+    )
+    assert r.n_events == 2  # BOTH events model-scored
+    assert r.rps == pytest.approx(0.065)  # both events score 0.065 → mean 0.065
+    assert r.n_market_events == 1  # only E1 in the baseline
+    assert r.market_rps == pytest.approx(0.05)  # E1's market ladder alone
+    assert r.rps_skill == pytest.approx(-0.015)  # PAIRED on E1 only
+    assert r.health["n_market_ineligible_events"] == 1
+
+
+def test_null_market_price_excludes_event_from_baseline_not_model():
+    e1 = _event("E1", market_cents=(10, 60, 30))
+    e2 = _event("E2", market_cents=(20, None, 30))  # a NULL market price
+    r = compute_scalar_bracket_scoreboard(
+        e1 + e2, model_id="m", model_version=1, domain="crypto", config=_CFG
+    )
+    assert r.n_events == 2
+    assert r.n_market_events == 1
+    assert r.market_rps == pytest.approx(0.05)
+    assert r.health["n_market_ineligible_events"] == 1
+
+
+def test_no_eligible_events_is_null_safe_never_zero():
+    # Every event ineligible (one all-NULL, one with the 50¢ placeholder): the
+    # model series still scores; the market sidecar is NULL — never a
+    # fabricated 0 (fail-soft measurement honesty).
+    e1 = _event("E1")  # market_cents default (None, None, None)
+    e2 = _event("E2", market_cents=(20, 50, 30))
+    r = compute_scalar_bracket_scoreboard(
+        e1 + e2, model_id="m", model_version=1, domain="crypto", config=_CFG
+    )
+    assert r.n_events == 2
+    assert r.rps == pytest.approx(0.065)
+    assert r.n_market_events == 0
+    assert r.market_rps is None
+    assert r.rps_skill is None
+    assert r.health["n_market_ineligible_events"] == 2
+    rec = scalar_bracket_sidecar_record(r)
+    assert rec["market_rps"] is None
+    assert rec["rps_skill"] is None
+    assert rec["n_market_events"] == 0
+
+
+def test_sidecar_carries_market_fields():
+    rows = _event("E1", market_cents=(10, 60, 30))
+    r = compute_scalar_bracket_scoreboard(
+        rows, model_id="m", model_version=1, domain="crypto", config=_CFG
+    )
+    rec = scalar_bracket_sidecar_record(r)
+    assert rec["market_rps"] == pytest.approx(0.05)
+    assert rec["rps_skill"] == pytest.approx(-0.015)
+    assert rec["n_market_events"] == 1
+    # The model-side headline keys are unchanged (portal reader compatibility).
+    assert rec["metric_kind"] == "rps"
+    assert rec["rps"] == pytest.approx(0.065)
+
+
+def test_market_baseline_uses_price_order_not_row_order():
+    # Shuffle the rows: the market ladder must be scored in PRICE order (the
+    # same `_bracket_sort_key` order as the model vector), not input order.
+    rows = _event("E1", market_cents=(10, 60, 30))
+    shuffled = [rows[2], rows[0], rows[1]]
+    r = compute_scalar_bracket_scoreboard(
+        shuffled, model_id="m", model_version=1, domain="crypto", config=_CFG
+    )
+    assert r.market_rps == pytest.approx(0.05)
+    assert r.rps_skill == pytest.approx(-0.015)

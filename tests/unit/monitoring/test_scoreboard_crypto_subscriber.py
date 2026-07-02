@@ -134,6 +134,8 @@ class ScalarLedgerFakeDb:
                     "predicted_at": row.get("predicted_at"),
                     "settled_at": row.get("settled_at"),
                     "horizon_bucket": row.get("horizon_bucket"),
+                    # Market-baseline sidecar input (migration 049).
+                    "market_price_cents": row.get("market_price_cents"),
                     # The SELECT aliases event_ticker AS scalar_bracket_event_id.
                     "scalar_bracket_event_id": row.get("event_ticker"),
                 }
@@ -383,3 +385,78 @@ def test_crypto_same_bracket_reemissions_collapse_to_one_per_bracket(tmp_path):
     assert res.health["n_brackets_scored"] == 3
     # Scored on the EARLIEST probs ([.2,.5,.3], realized=between) → RPS 0.065.
     assert res.rps == pytest.approx(0.065)
+
+
+def test_crypto_series_row_and_sidecar_carry_market_baseline(tmp_path):
+    """Migration-049 market-relative sidecar, end-to-end: record each bracket
+    with a REAL market price (10/60/30¢ — no NULL, no 50¢ placeholder), settle
+    the partition, and assert the persisted series row AND the rolling_ic.jsonl
+    mirror carry market_rps + rps_skill.
+
+    Hand-computed: model [.2,.5,.3] realized=between → RPS 0.065; market
+    [.1,.6,.3] → RPS 0.05; skill = 0.05 − 0.065 = −0.015 (market beat the model).
+    """
+    from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+
+    db = ScalarLedgerFakeDb()
+    cfg = ScoreboardConfig(bootstrap_n=100, data_root=tmp_path)
+    ledger = AlphaEventLedger(db=db)
+    scoreboard = ScoreboardSubscriber(db=db, config=cfg)
+    market_cents = {"less": 10, "between": 60, "greater": 30}
+    settlements = []
+    for cid, prob, st, floor, cap, outcome in _event_brackets("KXBTC-26JUN0508"):
+        sig = _signal(cid, prob)
+        ledger.record_prediction(
+            sig,
+            market_price_cents=market_cents[st],
+            event_ticker=scalar_bracket_event_id(cid),
+            horizon_bucket="1-4h",
+            strike_type=st,
+            floor_strike=floor,
+            cap_strike=cap,
+        )
+        settlements.append(_settlement(sig, outcome=outcome, st=st, floor=floor, cap=cap))
+    for ev in settlements:
+        ledger.on_settlement(ev)
+        scoreboard.on_settlement(ev)
+
+    rps_rows = [r for r in db.series if r.get("metric_kind") == "rps"]
+    assert rps_rows, "no rps series row written"
+    last = rps_rows[-1]
+    assert float(last["rps"]) == pytest.approx(0.065)
+    assert float(last["market_rps"]) == pytest.approx(0.05)
+    assert float(last["rps_skill"]) == pytest.approx(-0.015)
+
+    sidecar = tmp_path / "crypto" / "rolling_ic.jsonl"
+    assert sidecar.is_file()
+    lines = [json.loads(line) for line in sidecar.read_text().splitlines() if line.strip()]
+    sc = lines[-1]
+    assert sc["market_rps"] == pytest.approx(0.05)
+    assert sc["rps_skill"] == pytest.approx(-0.015)
+    assert sc["n_market_events"] == 1
+    # Portal-reader keys unchanged (the reader picks named keys; extras inert).
+    assert sc["metric_kind"] == "rps"
+    assert sc["rps"] == pytest.approx(0.065)
+
+
+def test_crypto_placeholder_50_market_price_writes_null_baseline(tmp_path):
+    """The default fixture records market_price_cents = round(prob*100) = 20/50/30
+    — the `between` bracket sits at EXACTLY 50¢, the paper placeholder (S1: 4.9%
+    of live rows), so the event is market-INELIGIBLE: the model RPS series point
+    still lands (the baseline is a sidecar, never a filter) with market_rps /
+    rps_skill NULL — never a fabricated 0."""
+    db = ScalarLedgerFakeDb()
+    cfg = ScoreboardConfig(bootstrap_n=100, data_root=tmp_path)
+    _ledger, scoreboard = _run(db, cfg, ["KXBTC-26JUN0508"])
+
+    res = scoreboard.last_scalar_result
+    assert res is not None
+    assert res.n_events == 1  # model scoring unaffected
+    assert res.rps == pytest.approx(0.065)
+    assert res.n_market_events == 0
+    assert res.health["n_market_ineligible_events"] == 1  # exclusion counted
+    rps_rows = [r for r in db.series if r.get("metric_kind") == "rps"]
+    assert rps_rows
+    last = rps_rows[-1]
+    assert last["market_rps"] is None
+    assert last["rps_skill"] is None
