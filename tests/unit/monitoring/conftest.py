@@ -32,7 +32,15 @@ root conftest's external-credential scrub.
 
 from __future__ import annotations
 
+import sys
+
 import pytest
+
+import sibyl.db as _sibyl_db
+
+# Captured at conftest-import time — before any test body can monkeypatch
+# ``sibyl.db.get_db`` — so this is guaranteed to reference the genuine getter.
+_CANONICAL_GET_DB = _sibyl_db.get_db
 
 # Both dashboard-auth layers' env vars: the Bearer middleware token plus
 # every role-keyed secret consumed by `auth._load_key_table()`.
@@ -114,6 +122,46 @@ def _reset_auth_key_table_between_tests():
         # extremely minimal monitoring tests; don't make teardown fail
         # the test.
         pass
+
+
+@pytest.fixture(autouse=True)
+def _heal_get_db_import_capture():
+    """Undo cross-test ``get_db`` import-capture leaks (xdist ordering flake).
+
+    Many modules bind the DB-singleton getter at import time via
+    ``from sibyl.db import get_db`` (``sibyl.positions.ledger``,
+    ``sibyl.trading.festina.repo``, ...).  When a test monkeypatches
+    ``sibyl.db.get_db`` and then triggers the *first* import of such a module
+    inside that patched window, the module permanently captures the stub:
+    ``monkeypatch`` restores ``sibyl.db.get_db`` on teardown but cannot reach
+    the already-copied module-level reference.  The stale stub then bleeds
+    into later tests in the same xdist worker —
+
+      * a ``boom``-stub raises in ``PositionsLedger.__init__`` and 500s
+        ``/api/portal/positions/ledger`` (``TestPositionsLedgerEndpoint``);
+      * a fake-DB stub makes ``FestinaRunRepository.get_latest`` return a
+        phantom run, so ``/api/portal/festina/details`` emits 20 conviction
+        buckets where ``test_conviction_distribution_empty_when_no_run``
+        asserts ``[]``.
+
+    Only ``sibyl.db`` defines ``get_db``; every other binding is a copy of it,
+    so after each test we reset any *other* sibyl module whose ``get_db``
+    drifted away from the canonical function.  Runs as teardown so a test's own
+    (monkeypatch-tracked) patches stay live for its body; ``sibyl.db`` itself is
+    left to ``monkeypatch`` (the patch target it owns directly).
+    """
+    yield
+    for name, mod in list(sys.modules.items()):
+        if mod is None or name == "sibyl.db" or not name.startswith("sibyl."):
+            continue
+        current = getattr(mod, "get_db", None)
+        if callable(current) and current is not _CANONICAL_GET_DB:
+            try:
+                mod.get_db = _CANONICAL_GET_DB
+            except Exception:
+                # Some module objects forbid attribute assignment; never let
+                # the heal fail a test at teardown.
+                pass
 
 
 @pytest.fixture(autouse=True)
