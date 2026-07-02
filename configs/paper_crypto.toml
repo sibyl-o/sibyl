@@ -76,6 +76,20 @@ checkpoint_path = "data/paper_crypto_state.json"
 empty_cycle_warn_threshold = 10
 reconciliation_auto_fix = true
 
+# Mid-band trade filter: trade only where the measured edge lives.
+# Provenance (S1 skill map, live gmk, n=384 side-reconstructed settled v16b
+# contracts): v16b skill vs Kalshi mid = +0.017 overall; +0.105 with 80.6% hit
+# in the MID band |market_prob - 0.5| in [0.15, 0.35] (n=103); ~zero near-money
+# (<0.15); NEGATIVE (-0.065) far-OTM (>0.35). Trading is blocked outside the
+# band; measurement is NOT — crypto records every scanned contract to the alpha
+# ledger BEFORE this gate (pre-gate record-once), so the band structure stays
+# observable on the RPS scoreboard.
+[trader.market_band_filter]
+enabled = true
+domains = ["crypto"]
+band_min = 0.15
+band_max = 0.35
+
 [monitor]
 enabled = true
 check_interval_seconds = 1800      # 30 minutes

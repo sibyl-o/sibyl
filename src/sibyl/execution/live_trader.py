@@ -158,13 +158,30 @@ RECORD_ONLY_DOMAINS = frozenset({"economics"})
 # settlement-bus subscribers never see a "settlement" for a contract we never traded.
 _CRPS_FORECAST_DOMAINS = frozenset({"weather"})
 
+# Domains whose predictions are recorded BEFORE the risk/approval gate (superset of
+# the CRPS domains above). crypto joins (2026-07-02, S1 skill map on live gmk, n=384
+# side-reconstructed settled v16b contracts): the mid-band trade filter below blocks
+# TRADING outside |market_prob - 0.5| ∈ [0.15, 0.35], so post-approval recording would
+# shrink the measured universe to exactly the band we already believe in — the
+# scoreboard could never re-observe the band structure (near-money ~zero skill,
+# far-OTM NEGATIVE -0.065) that justified the filter. Pre-gate recording keeps the
+# FULL scanned universe measurable, and recording whole bracket ladders also improves
+# the RPS scoreboard's event-completeness gate (it drops events whose partitions
+# aren't fully recorded). Every pre-gate domain MUST also be record-once (below) —
+# the record call fires every scan cycle for every scanned contract.
+_PRE_GATE_RECORD_DOMAINS = _CRPS_FORECAST_DOMAINS | frozenset({"crypto"})
+
 # Domains whose ledger recording is ONCE-forever per contract (in-memory dedup, same
-# `_forecast_seen` set as the CRPS pre-gate path). economics joins the CRPS domains
-# here: its contracts resolve on monthly/quarterly prints but the book re-scores them
-# every 60s poll cycle, and the ledger natural key includes `predicted_at`, so without
-# this guard each contract wrote ~230 duplicate rows/day (ADR-021 wants ONE decision-
-# time row per contract; the prediction doesn't change until the print lands).
-_RECORD_ONCE_DOMAINS = _CRPS_FORECAST_DOMAINS | frozenset({"economics"})
+# `_forecast_seen` set as the CRPS pre-gate path). economics joins the pre-gate
+# domains here: its contracts resolve on monthly/quarterly prints but the book
+# re-scores them every 60s poll cycle, and the ledger natural key includes
+# `predicted_at`, so without this guard each contract wrote ~230 duplicate rows/day
+# (ADR-021 wants ONE decision-time row per contract; the prediction doesn't change
+# until the print lands). crypto is covered via _PRE_GATE_RECORD_DOMAINS: pre-gate
+# recording fires per scan cycle AND the legacy post-approval record call still runs
+# for approved signals — the same seen-set dedups both, so an approved crypto signal
+# never double-writes.
+_RECORD_ONCE_DOMAINS = _PRE_GATE_RECORD_DOMAINS | frozenset({"economics"})
 
 # ADR-021 #44 crypto-void (2026-06-29): scalar-bracket domains whose recorded
 # predictions are settled from Kalshi's AUTHORITATIVE public result (read-only, no
@@ -410,6 +427,22 @@ class LiveTraderConfig:
     # dead config). With paper balance reconciliation now skipped this is mostly
     # a live-mode / defense-in-depth control.
     reconciliation_escalation_threshold: int = 3
+    # Mid-band trade filter — mirrors TraderConfig.market_band_filter (the
+    # [trader.market_band_filter] TOML block) so the knob reaches the running
+    # trader (reconciliation_escalation_threshold precedent: a TOML knob with no
+    # LiveTraderConfig field is dead config). For signals in the configured
+    # domains, TRADING is rejected (measurement/recording never is) when
+    # band = |price_cents/100 - 0.5| falls outside [band_min, band_max].
+    # Default band [0.15, 0.35] provenance — S1 skill map, live gmk, n=384
+    # side-reconstructed settled v16b contracts: v16b skill vs Kalshi mid =
+    # +0.017 overall; +0.105 with 80.6% hit in the MID band |market_prob - 0.5|
+    # ∈ [0.15, 0.35] (n=103); ~zero near-money (<0.15); NEGATIVE (-0.065)
+    # far-OTM (>0.35). Disabled by default (overlays-off repo convention);
+    # the crypto paper book enables it in its TOML.
+    market_band_filter_enabled: bool = False
+    market_band_filter_domains: list[str] = field(default_factory=lambda: ["crypto"])
+    market_band_filter_band_min: float = 0.15
+    market_band_filter_band_max: float = 0.35
 
 
 class LiveTrader:
@@ -729,6 +762,10 @@ class LiveTrader:
         self._signals_generated = 0
         self._signals_approved = 0
         self._signals_blocked = 0
+        # Mid-band trade filter rejections (subset of _signals_blocked) — signals
+        # recorded to the ledger but never traded because |price/100 - 0.5| fell
+        # outside the configured [band_min, band_max] skill band.
+        self._signals_blocked_band = 0
         self._foreign_contracts_blocked = 0  # ADR-013 cross-domain guard
         self._api_errors = 0
 
@@ -1597,13 +1634,17 @@ class LiveTrader:
         # Per-cycle execution quality summary
         cycle_approved = sum(1 for s in self._cycle_signals if s.get("approved"))
         cycle_blocked = sum(1 for s in self._cycle_signals if not s.get("approved"))
+        cycle_band_blocked = sum(
+            1 for s in self._cycle_signals if s.get("reason") == "market_band_filter"
+        )
         cycle_edges = [s.get("edge_cents", 0) for s in self._cycle_signals if s.get("approved")]
         cycle_avg_edge = sum(cycle_edges) / len(cycle_edges) if cycle_edges else 0.0
         logger.info(
-            "cycle_summary: signals=%d approved=%d blocked=%d avg_edge=%.1f",
+            "cycle_summary: signals=%d approved=%d blocked=%d band_blocked=%d avg_edge=%.1f",
             len(self._cycle_signals),
             cycle_approved,
             cycle_blocked,
+            cycle_band_blocked,
             cycle_avg_edge,
         )
 
@@ -1653,11 +1694,20 @@ class LiveTrader:
                 except Exception:
                     logger.debug("Audit signal log failed (cycle)", exc_info=True)
 
-            # ADR-021 #52-weather: forecast-skill domains record the prediction BEFORE
-            # the risk gate (record-once per contract), so a risk-capped book is still
-            # scored on the CRPS scoreboard. Non-crps domains keep recording post-approval.
-            if self._is_crps_forecast_signal(signal):
+            # ADR-021: pre-gate record domains (weather CRPS + crypto) record the
+            # prediction BEFORE the risk gate (record-once per contract), so a
+            # risk-capped or band-filtered book is still scored on the scoreboard.
+            # Other domains keep recording post-approval.
+            if self._is_pre_gate_record_signal(signal):
                 self._record_alpha_prediction(signal)
+
+            # Mid-band trade filter (S1 evidence): blocks TRADING outside the
+            # measured-skill band. Must run AFTER the pre-gate record above
+            # (the signal stays measurable) and BEFORE the risk/approval
+            # pipeline (no order path is ever reached). Entry-only: exits pass.
+            if self._market_band_filter_rejects(signal, positions=positions):
+                self._reject_signal_band(signal)
+                continue
 
             # Risk check (no orderbook — liquidity gate falls back to its
             # no-orderbook path, typically a permissive default for futures
@@ -1933,11 +1983,20 @@ class LiveTrader:
                 )
                 continue
 
-            # ADR-021 #52-weather: forecast-skill domains record the prediction BEFORE
-            # the risk gate (record-once per contract) so a risk-capped book is still
-            # scored. Non-crps domains keep recording post-approval (below).
-            if self._is_crps_forecast_signal(signal):
+            # ADR-021: pre-gate record domains (weather CRPS + crypto) record the
+            # prediction BEFORE the risk gate (record-once per contract) so a
+            # risk-capped or band-filtered book is still scored. Other domains keep
+            # recording post-approval (below).
+            if self._is_pre_gate_record_signal(signal):
                 self._record_alpha_prediction(signal)
+
+            # Mid-band trade filter (S1 evidence): blocks TRADING outside the
+            # measured-skill band. Must run AFTER the pre-gate record above (the
+            # signal stays measurable) and BEFORE the risk/approval pipeline (no
+            # order path is ever reached). Entry-only: exits pass.
+            if self._market_band_filter_rejects(signal, positions=positions):
+                self._reject_signal_band(signal)
+                continue
 
             # Risk check (includes liquidity gate via order book)
             # Reuse positions fetched above to avoid TOCTOU race
@@ -4174,12 +4233,11 @@ class LiveTrader:
             )
             return None
 
-    def _is_crps_forecast_signal(self, signal: Any) -> bool:
-        """True if this signal is in a forecast-skill domain that records EVERY forecast
-        pre-gate (ADR-021 #52-weather). Resolves the domain the SAME way
-        ``_record_alpha_prediction`` does — signal.domain, else the book's process
-        domain, else the contract parser — so an empty signal.domain (EXIT signals /
-        unresolved at construction) doesn't misclassify it out of the pre-gate path.
+    def _resolve_signal_domain(self, signal: Any) -> str:
+        """Resolve a signal's domain the SAME way ``_record_alpha_prediction`` does —
+        signal.domain, else the book's process domain, else the contract parser — so
+        an empty signal.domain (EXIT signals / unresolved at construction) doesn't
+        misclassify it out of a domain-scoped path.
         """
         domain = getattr(signal, "domain", "") or ""
         if not domain:
@@ -4188,7 +4246,108 @@ class LiveTrader:
                 or self._resolve_ledger_domain(getattr(signal, "contract_id", "") or "")
                 or ""
             )
-        return domain in _CRPS_FORECAST_DOMAINS
+        return domain
+
+    def _is_pre_gate_record_signal(self, signal: Any) -> bool:
+        """True if this signal is in a domain that records EVERY prediction pre-gate
+        (ADR-021 #52-weather CRPS domains + crypto, see _PRE_GATE_RECORD_DOMAINS):
+        recording must cover the full scanned universe, not the risk-approved subset,
+        so a capacity-capped or band-filtered book is still scored.
+        """
+        return self._resolve_signal_domain(signal) in _PRE_GATE_RECORD_DOMAINS
+
+    def _market_band_filter_rejects(self, signal: Any, positions: list | None = None) -> bool:
+        """True if the mid-band trade filter blocks this signal from TRADING.
+
+        Config-driven, domain-scoped ENTRY gate (LiveTraderConfig
+        .market_band_filter_*, from the [trader.market_band_filter] TOML block).
+        For signals whose domain is in the configured set, computes
+        band = |price_cents/100 - 0.5| and rejects when band < band_min or
+        band > band_max (the boundaries themselves are tradeable). Provenance of
+        the default [0.15, 0.35] band — S1 skill map, live gmk, n=384
+        side-reconstructed settled v16b contracts: v16b skill vs Kalshi mid =
+        +0.017 overall; +0.105 with 80.6% hit in the MID band
+        |market_prob - 0.5| ∈ [0.15, 0.35] (n=103); ~zero near-money (<0.15);
+        NEGATIVE (-0.065) far-OTM (>0.35).
+
+        Runs AFTER the pre-gate ledger record and BEFORE the risk/approval
+        pipeline: it blocks trading, never measurement. Note a 50¢-exact price
+        (the paper unknown-price placeholder) lands at band=0 → filtered as
+        near-money — the safe, conservative behavior for a contract whose real
+        price is unknown.
+
+        ENTRY gate only: a position-REDUCING signal (an opposite-side signal on
+        a contract we hold — how the directional strategy expresses exits and
+        stop-losses on Kalshi binaries, where buying NO closes YES) is NEVER
+        blocked. A collapsing position drifts OUT of the band exactly when its
+        stop-loss must fire (YES entered @65¢ falling to 10¢ → band 0.40), so
+        band-filtering exits would trap losers open until settlement.
+        """
+        if not getattr(self._config, "market_band_filter_enabled", False):
+            return False
+        domains = getattr(self._config, "market_band_filter_domains", None) or []
+        if self._resolve_signal_domain(signal) not in domains:
+            return False
+        # Exit/stop-loss exemption: opposite-side signal against a held position.
+        signal_side = getattr(signal, "side", None)
+        for pos in positions or []:
+            if (
+                getattr(pos, "contract_id", None) == signal.contract_id
+                and getattr(pos, "quantity", 0) > 0
+                and getattr(pos, "side", None) is not None
+                and getattr(pos, "side", None) != signal_side
+            ):
+                return False
+        band = abs(getattr(signal, "price_cents", 50) / 100.0 - 0.5)
+        band_min = getattr(self._config, "market_band_filter_band_min", 0.15)
+        band_max = getattr(self._config, "market_band_filter_band_max", 0.35)
+        return band < band_min or band > band_max
+
+    def _reject_signal_band(self, signal: Any) -> None:
+        """Book-keep a mid-band-filter rejection (counters + audit + cycle summary).
+
+        Mirrors the risk-layer rejection pattern: dedicated counter + the general
+        _signals_blocked, a per-signal DEBUG log, an audit RISK_CHECK row with
+        reason/layer "market_band_filter", and a _cycle_signals entry so the
+        cycle_summary blocked count includes band rejections. The signal was
+        already recorded to the alpha ledger pre-gate — this blocks the TRADE only.
+        """
+        from types import SimpleNamespace
+
+        self._signals_blocked_band += 1
+        self._signals_blocked += 1
+        band = abs(getattr(signal, "price_cents", 50) / 100.0 - 0.5)
+        logger.debug(
+            "Mid-band filter: blocked %s (price=%d¢ band=%.2f outside [%.2f, %.2f])",
+            signal.contract_id,
+            signal.price_cents,
+            band,
+            getattr(self._config, "market_band_filter_band_min", 0.15),
+            getattr(self._config, "market_band_filter_band_max", 0.35),
+        )
+        if self._audit is not None:
+            try:
+                self._audit.log_risk_check(
+                    signal,
+                    SimpleNamespace(
+                        approved=False,
+                        reason="market_band_filter",
+                        layer="market_band_filter",
+                    ),
+                    layer_details={"layer": "market_band_filter", "band": band},
+                )
+            except Exception:
+                logger.debug("Audit band-filter rejection log failed", exc_info=True)
+        self._cycle_signals.append(
+            {
+                "contract_id": signal.contract_id,
+                "side": signal.side.value,
+                "quantity": signal.quantity,
+                "price_cents": signal.price_cents,
+                "approved": False,
+                "reason": "market_band_filter",
+            }
+        )
 
     def _record_alpha_prediction(self, signal: Any) -> None:
         """Record an open alpha_event_ledger row for a prediction (ADR-021).
@@ -4387,6 +4546,7 @@ class LiveTrader:
             "signals_generated": self._signals_generated,
             "signals_approved": self._signals_approved,
             "signals_blocked": self._signals_blocked,
+            "signals_blocked_band": self._signals_blocked_band,
             "api_errors": self._api_errors,
             "equity_cents": pnl["total_equity_cents"],
             "cash_cents": pnl["cash_cents"],

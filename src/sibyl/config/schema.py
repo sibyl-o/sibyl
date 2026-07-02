@@ -802,6 +802,28 @@ class EventBusConfig:
 
 
 @dataclass
+class MarketBandFilterConfig:
+    """Mid-band trade filter (maps to [trader.market_band_filter] in TOML).
+
+    Domain-scoped signal gate applied in LiveTrader AFTER the pre-gate ledger
+    record and BEFORE the risk/approval pipeline: for signals whose domain is
+    in ``domains``, trading is rejected (measurement/recording never is) when
+    band = |price_cents/100 - 0.5| < band_min or > band_max.
+
+    Default band provenance — S1 skill map, live gmk, n=384 side-reconstructed
+    settled v16b contracts: v16b skill vs Kalshi mid = +0.017 overall; +0.105
+    with 80.6% hit in the MID band |market_prob - 0.5| in [0.15, 0.35] (n=103);
+    ~zero near-money (<0.15); NEGATIVE (-0.065) far-OTM (>0.35). Disabled by
+    default per the overlays-off repo convention; enable per-book in TOML.
+    """
+
+    enabled: bool = False
+    domains: list[str] = field(default_factory=lambda: ["crypto"])
+    band_min: float = 0.15
+    band_max: float = 0.35
+
+
+@dataclass
 class TraderConfig:
     """Live trader runtime configuration (maps to [trader] in TOML)."""
 
@@ -855,6 +877,15 @@ class TraderConfig:
     equities + DX configs read by the runner factory). Empty = legacy
     default per domain. Validated downstream against the registered
     exchange clients.
+    """
+
+    market_band_filter: MarketBandFilterConfig = field(default_factory=MarketBandFilterConfig)
+    """Mid-band trade filter ([trader.market_band_filter] nested block).
+
+    Built explicitly by the loader (nested tables aren't handled by the
+    generic _build_dataclass) and plumbed through cli/factory.py into
+    LiveTraderConfig.market_band_filter_* so the knob reaches the running
+    trader. See MarketBandFilterConfig for the S1 evidence provenance.
     """
 
 

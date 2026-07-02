@@ -1018,6 +1018,7 @@ class TestStats:
             "signals_generated",
             "signals_approved",
             "signals_blocked",
+            "signals_blocked_band",
             "api_errors",
             "equity_cents",
             "cash_cents",
