@@ -385,6 +385,10 @@ class CryptoPredictionModel(PredictionModel):
         # model directories that pre-date the per-trainer schema wiring.
         self._feature_schema: Any | None = None
         self._schema_warn_seen: set[str] = set()
+        # Serve-time NaN-VALUE observability dedup (companion to the
+        # NAME-only ``_schema_warn_seen`` guard): one WARNING per
+        # (model_dir, nan-feature-set) fingerprint, DEBUG thereafter.
+        self._nan_value_warn_seen: set[str] = set()
 
     def load(self) -> None:
         """Load XGBoost model if available, otherwise use BS baseline."""
@@ -1138,6 +1142,39 @@ class CryptoPredictionModel(PredictionModel):
         baseline["ml_fallback_count"] = self._ml_fallback_count
         return baseline
 
+    def _warn_nan_feature_values(self, X: np.ndarray, feature_names: list[str]) -> None:
+        """Log NaN VALUES among trained features (serve-time observability).
+
+        The predict-time feature_schema drift guard checks feature NAMES
+        only, so a trained feature whose input slice never reaches the
+        prediction context is present-but-NaN and invisible to it (the
+        defi_data gap left 4 features silently NaN for v16b's entire
+        production life). This companion counts NaN values in the
+        assembled feature vector each prediction and logs at WARNING once
+        per (model_dir, nan-feature-set) fingerprint, then DEBUG —
+        mirroring the ``_schema_warn_seen`` dedup. Observability only:
+        never raises, never blocks prediction.
+        """
+        try:
+            nan_idx = np.where(np.isnan(X[0]))[0]
+            if len(nan_idx) == 0:
+                return
+            nan_names = sorted(str(feature_names[i]) for i in nan_idx)
+            fingerprint = f"{self._model_dir}:{','.join(nan_names)}"
+            first_time = fingerprint not in self._nan_value_warn_seen
+            self._nan_value_warn_seen.add(fingerprint)
+            log_fn = logger.warning if first_time else logger.debug
+            log_fn(
+                "NaN feature values at predict time in crypto model %s: "
+                "%d/%d trained features NaN: %s",
+                self._model_dir,
+                len(nan_names),
+                len(feature_names),
+                nan_names,
+            )
+        except Exception:
+            logger.debug("nan-feature-value observability failed", exc_info=True)
+
     def _predict_ml(self, metadata: ContractMetadata, **context: Any) -> dict[str, Any] | None:
         """ML prediction using XGBoost and engineered features.
 
@@ -1269,6 +1306,13 @@ class CryptoPredictionModel(PredictionModel):
         # features.json lists (pre-retrain-fix models like v10/v11).
         xgb_cols = self._xgb_feature_names or self._feature_names
         X = np.array([[features.get(f, float("nan")) for f in xgb_cols]])
+
+        # Serve-time NaN-VALUE observability: the feature_schema guard
+        # above validates NAMES only — a trained feature can be
+        # present-but-NaN (e.g. the defi_data slice missing from the
+        # prediction context left 5/53 v16b features silently NaN,
+        # audit 2026-07-01) without tripping it. Never blocks prediction.
+        self._warn_nan_feature_values(X, xgb_cols)
 
         # Skip if too many NaNs (insufficient price data).
         # Threshold is 75% — supplementary features (macro, options, DeFi,
