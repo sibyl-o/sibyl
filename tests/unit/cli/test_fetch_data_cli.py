@@ -157,9 +157,7 @@ def test_early_source_failure_does_not_abort_later_sources(
         fetch_data_impl(**_impl_kwargs(ohlcv=True, macro=True))
 
     # The ohlcv failure is a WARNING, not a chain abort...
-    assert any(
-        "ohlcv fetch failed" in e["event"] and e["log_level"] == "warning" for e in cap
-    )
+    assert any("ohlcv fetch failed" in e["event"] and e["log_level"] == "warning" for e in cap)
     # ...macro STILL ran after it...
     mf.fetch_all.assert_awaited()
     store.save_macro.assert_called_once()

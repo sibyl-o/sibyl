@@ -124,7 +124,8 @@ class WeatherForecastFeeder:
         if horizon is None:
             return False
         try:
-            from datetime import UTC, date as _date, datetime, timedelta
+            from datetime import UTC, datetime, timedelta
+            from datetime import date as _date
 
             target = _date.fromisoformat(date)
             last_refreshable = datetime.now(UTC).date() + timedelta(days=int(horizon) - 1)

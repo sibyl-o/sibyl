@@ -428,9 +428,7 @@ def _has_new_anchor(
         series_id = (
             model_id if model_id.endswith(STRATEGY_SIM_SUFFIX) else model_id + STRATEGY_SIM_SUFFIX
         )
-        rows = db.fetch_all_dicts(
-            _LAST_PSR_ANCHOR_SELECT, (series_id, int(model_version), domain)
-        )
+        rows = db.fetch_all_dicts(_LAST_PSR_ANCHOR_SELECT, (series_id, int(model_version), domain))
         last = rows[0].get("last_anchor") if rows else None
         if last is None:
             return True
