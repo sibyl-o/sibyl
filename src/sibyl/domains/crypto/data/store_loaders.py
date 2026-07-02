@@ -48,7 +48,7 @@ def load_supplementary_context(
 ) -> dict[str, Any]:
     """Build the supplementary-data context dict (feature parity helper).
 
-    Loads the 8 highest-impact optional feature inputs the production
+    Loads the 9 highest-impact optional feature inputs the production
     ``CryptoPredictionModel`` passes to ``extractor.extract(...)``.
     Each loader filters by ``end=as_of`` for point-in-time correctness
     and swallows its own failures (logged at DEBUG) so a missing
@@ -60,7 +60,7 @@ def load_supplementary_context(
 
     Keys: ``funding_rates``, ``open_interest``, ``macro``,
     ``fear_greed``, ``coinmetrics_data``, ``exchange_flow_data``,
-    ``onchain_data``, ``options_chain``.
+    ``onchain_data``, ``options_chain``, ``defi_data``.
     """
     if store is None:
         return {}
@@ -114,8 +114,31 @@ def load_supplementary_context(
                 out[m] = df
         return out
 
+    def _load_defi() -> dict[str, Any]:
+        # DeFi Llama slices are asset-independent (same keys as the
+        # training-side ``generate_samples`` defi_data dict). Omitting
+        # this loader was the gap that left the four v16b defi features
+        # (eth_tvl_change_7d, stablecoin_supply_change_7d,
+        # stablecoin_supply_zscore_30d, stablecoin_tvl_ratio) silently
+        # NaN at serve time while tvl.parquet / stablecoin_supply.parquet
+        # sat refreshed on disk (audit 2026-07-01).
+        out: dict[str, Any] = {}
+        for key, loader in (
+            ("stablecoin_supply", lambda: store.load_stablecoin_supply(end=as_of)),
+            ("tvl", lambda: store.load_tvl(end=as_of)),
+        ):
+            try:
+                df = loader()
+            except Exception:  # noqa: BLE001
+                logger.debug("defi load failed %s", key, exc_info=True)
+                continue
+            if df is not None and not df.empty:
+                out[key] = df
+        return out
+
     _try("macro", _load_macro)
     _try("onchain_data", _load_onchain)
+    _try("defi_data", _load_defi)
     _try(
         "coinmetrics_data",
         lambda: _load_dict(

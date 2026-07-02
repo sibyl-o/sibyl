@@ -2461,8 +2461,15 @@ class CryptoFeatureExtractor:
         if not defi_data:
             return features
 
-        b7 = self._bars(7)
-        b30 = self._bars(30)
+        # DeFi Llama series are daily-cadence regardless of the OHLCV bar
+        # interval, so lookbacks are row counts in DAYS. Scaling by
+        # self._bars() (bars-per-day of the OHLCV interval) made a "7d"
+        # window mean 168 daily rows at the production interval="1h" —
+        # train (interval="1d") and serve silently disagreed. Mirrors
+        # _network_health_features / _exchange_flow_features, which
+        # already use raw day counts on their daily frames.
+        b7 = 7
+        b30 = 30
 
         # Stablecoin supply features
         supply_df = defi_data.get("stablecoin_supply")
@@ -2531,8 +2538,15 @@ class CryptoFeatureExtractor:
         if not onchain_data:
             return features
 
-        b7 = self._bars(7)
-        b30 = self._bars(30)
+        # Blockchain.com chart series are daily-cadence regardless of the
+        # OHLCV bar interval, so lookbacks are row counts in DAYS. Scaling
+        # by self._bars() NaN'd hash_rate_change_30d outright at the
+        # production interval="1h" (needed >720 rows from a ~365-row daily
+        # frame) and silently turned the 7d mempool/tx windows into
+        # 168-day windows (train interval="1d" vs serve "1h" drift).
+        # Mirrors _network_health_features / _exchange_flow_features.
+        b7 = 7
+        b30 = 30
 
         def _pct_change(df: pd.DataFrame, lookback: int) -> float:
             as_of_ts = _ensure_ts(as_of, df["timestamp"])

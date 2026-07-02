@@ -38,9 +38,9 @@ class CryptoDomainPlugin(DomainPlugin):
         self._price_service = price_service
         # Supplementary data store (CryptoDataStore). Wired by the
         # factory for the production paper trader so the supplementary
-        # feature slice (coinmetrics / exchange_flow / onchain / macro
-        # / fear_greed / options_chain) loads alongside the price-
-        # service-resident inputs. When unset, get_prediction_context
+        # feature slice (coinmetrics / exchange_flow / onchain / defi
+        # / macro / fear_greed / options_chain) loads alongside the
+        # price-service-resident inputs. When unset, get_prediction_context
         # silently omits these keys and the extractor NaN-fills them
         # — the legacy behaviour that drove the 64% NaN ratio in
         # production (audit 2026-05-24).
@@ -183,8 +183,9 @@ class CryptoDomainPlugin(DomainPlugin):
             pass  # options fetcher may not be configured
 
         # Supplementary store-backed context (coinmetrics / exchange_flow
-        # / onchain / macro / fear_greed / options_chain). When data_store
-        # is None this is a no-op — the extractor NaN-fills the keys.
+        # / onchain / defi / macro / fear_greed / options_chain). When
+        # data_store is None this is a no-op — the extractor NaN-fills
+        # the keys.
         # Shared loader keeps production paper trader + cohort daemon
         # in lockstep (audit 2026-05-24: 138/214 NaN features traced
         # back to this slice not being wired).
