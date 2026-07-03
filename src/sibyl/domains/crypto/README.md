@@ -218,3 +218,6 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 | `features/realized_measures.py` | `RealizedMeasuresExtractor`: realized vol/kernel, bipower variation, jump detection (5 features) |
 | `data/coinmetrics_fetcher.py` | `CoinMetricsFetcher`: network health metrics (active addresses, NVT, MVRV) |
 | `data/cryptoquant_fetcher.py` | `CryptoQuantFetcher`: exchange flows, whale ratio, stablecoin flows |
+| `dist_model.py` | S4 distributional challenger (`crypto_dist_v1`): `CryptoDistModel` LightGBM 49-quantile pinball ensemble over log-returns → sort-repaired monotone CDF → `bracket_pmf_from_cdf` (floor 0.005 + L1 renorm, fail-closed `CoherenceError`); `DistCohortPredictor` cohort-shadow adapter (SingleExpertPredictor duck-type) |
+| `dist_training.py` | Dist-challenger sample builder (strict as-of discipline, truncate-and-compare leakage-tested), walk-forward folds w/ settle-time embargo, settle-proxy validation vs `alpha_event_ledger` |
+| `dist_eval.py` | RPS-native eval helpers: synthetic Kalshi ladders, naive trailing-30d baseline, market-PMF from real quotes, PIT/coverage, S1-style difficulty bands, paired Wilcoxon |
