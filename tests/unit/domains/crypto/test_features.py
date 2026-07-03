@@ -69,7 +69,7 @@ class TestExtract:
 
     def test_feature_count(self, extractor):
         # 214 + 3 options-implied bracket-prior features (S5a)
-        # + 6 Bybit LOB features (S5b)
+        # + 6 CEX LOB features (S5b)
         assert len(extractor.feature_names()) == 223
 
     def test_insufficient_data_returns_nan(self, extractor):
@@ -1045,14 +1045,14 @@ class TestBackwardCompat:
             "mev_total_usd_zscore_30d",
             "dex_aggregate_volume_zscore_30d",
             "dex_aggregate_tvl_pct_change_7d",
-            # Bybit perp LOB (S5b) — requires the sibyl-bybit-lob-capture
+            # CEX LOB (S5b) — requires the sibyl-lob-capture
             # daemon; forward-accruing (no historical corpus)
-            "lob_bybit_depth_imbalance",
-            "lob_bybit_book_slope",
-            "lob_bybit_book_curvature",
-            "lob_bybit_relative_spread",
-            "lob_bybit_microprice_dev",
-            "lob_bybit_near_touch_depth",
+            "lob_cex_depth_imbalance",
+            "lob_cex_book_slope",
+            "lob_cex_book_curvature",
+            "lob_cex_relative_spread",
+            "lob_cex_microprice_dev",
+            "lob_cex_near_touch_depth",
         }
         assert supplementary == expected_supplementary
 

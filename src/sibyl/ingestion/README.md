@@ -7,10 +7,11 @@ Market-data capture: connects to exchange public WebSocket feeds (or polls publi
 | Module | Purpose |
 |--------|---------|
 | `lob_capture.py` | Core capture layer. `CaptureConfig` (what to capture), `LOBCapturer` async orchestrator (connect → subscribe → buffer → timed flush to parquet), the `ExchangeAdapter` Protocol, and the `NormalizedBookEvent` / `NormalizedTradeEvent` frozen event records + stable parquet schemas. |
-| `exchange_adapters/__init__.py` | `build_adapter(config)` factory mapping `config.exchange` (`bybit`/`bybit-rest`/`kraken`/`alpaca`) to an adapter instance. |
-| `exchange_adapters/bybit_lob.py` | `BybitLOBAdapter` — Bybit v5 public feed; subscribes to `orderbook.<depth>.<symbol>` + `publicTrade.<symbol>` (real L2, no auth). |
-| `exchange_adapters/bybit_rest_lob.py` | `BybitRestLOBAdapter` (S5b) — Bybit v5 public REST poller (no auth): full orderbook **snapshots** + recent trades every `poll_interval_s` (default 5s), execId-deduped, exponential backoff on errors. Snapshot-only rows make latest-book reconstruction trivial (no delta replay). Runner: `scripts/run_bybit_lob_capture.py`; unit: `deploy/systemd-user/sibyl-bybit-lob-capture.service`. |
+| `exchange_adapters/__init__.py` | `build_adapter(config)` factory mapping `config.exchange` (`bybit`/`bybit-rest`/`kraken`/`kraken-rest`/`alpaca`) to an adapter instance. |
+| `exchange_adapters/bybit_lob.py` | `BybitLOBAdapter` — Bybit v5 public feed; subscribes to `orderbook.<depth>.<symbol>` + `publicTrade.<symbol>` (real L2, no auth). **Geo-blocked from US IPs** (CDN 403) — non-US deployments only. |
+| `exchange_adapters/bybit_rest_lob.py` | `BybitRestLOBAdapter` (S5b) — Bybit v5 public REST poller (no auth): full orderbook **snapshots** + recent trades every `poll_interval_s` (default 5s), execId-deduped, exponential backoff on errors. Snapshot-only rows make latest-book reconstruction trivial (no delta replay). **Geo-blocked from US IPs** — non-US deployments only. |
 | `exchange_adapters/kraken_lob.py` | `KrakenLOBAdapter` — Kraken v2 public feed; subscribes to `book` (depth 10/25/100/500) + `trade` (real L2). |
+| `exchange_adapters/kraken_rest_lob.py` | `KrakenRestLOBAdapter` (S5b production venue) — Kraken public Depth/Trades REST poller (no auth, US-accessible; Kraken spot is a CF Benchmarks settlement-index constituent): full orderbook **snapshots** + `since`-cursor incremental trades every `poll_interval_s` (default 10s ≈ 0.4 req/s, inside Kraken's ~1 req/s public limit), exponential backoff on errors. Handles the canonical-alias result key (request `XBTUSD` → key `XXBTZUSD`). Runner: `scripts/run_lob_capture.py --venue kraken`; unit: `deploy/systemd-user/sibyl-lob-capture.service`. |
 | `exchange_adapters/alpaca_lob.py` | `AlpacaLOBAdapter` — Alpaca public feed; top-of-book quotes + trade prints only (no true L2), emitted as depth-1 bid/ask book events. |
 
 ## Notes

@@ -510,15 +510,15 @@ class CryptoFeatureExtractor:
             for key in _KALSHI_NAMES:
                 features[key] = float("nan")
 
-        # --- Bybit perp LOB order-flow features (6) — S5b ---
-        # HONESTY: there is NO historical Bybit LOB corpus. Every training
-        # sample predating the capture daemon (sibyl-bybit-lob-capture,
+        # --- CEX LOB order-flow features (6) — S5b ---
+        # HONESTY: there is NO historical LOB corpus. Every training
+        # sample predating the capture daemon (sibyl-lob-capture,
         # first enabled 2026-07) sees this family as NaN — it accrues
-        # value FORWARD only. extract_bybit_lob_features(None) returns
+        # value FORWARD only. extract_cex_lob_features(None) returns
         # all-NaN, so the no-data case is honest by construction.
-        from sibyl.domains.crypto.features.bybit_lob import extract_bybit_lob_features
+        from sibyl.domains.crypto.features.cex_lob import extract_cex_lob_features
 
-        features.update(extract_bybit_lob_features(lob_orderbook))
+        features.update(extract_cex_lob_features(lob_orderbook))
 
         return features
 
@@ -711,14 +711,14 @@ class CryptoFeatureExtractor:
             "mev_total_usd_zscore_30d",
             "dex_aggregate_volume_zscore_30d",
             "dex_aggregate_tvl_pct_change_7d",
-            # Bybit perp LOB (S5b) — requires the sibyl-bybit-lob-capture
+            # CEX LOB (S5b) — requires the sibyl-lob-capture
             # daemon; NaN for all samples predating its first enable
-            "lob_bybit_depth_imbalance",
-            "lob_bybit_book_slope",
-            "lob_bybit_book_curvature",
-            "lob_bybit_relative_spread",
-            "lob_bybit_microprice_dev",
-            "lob_bybit_near_touch_depth",
+            "lob_cex_depth_imbalance",
+            "lob_cex_book_slope",
+            "lob_cex_book_curvature",
+            "lob_cex_relative_spread",
+            "lob_cex_microprice_dev",
+            "lob_cex_near_touch_depth",
         }
         return [n for n in self.feature_names() if n not in supplementary]
 
@@ -996,14 +996,14 @@ class CryptoFeatureExtractor:
             "mev_total_usd_zscore_30d",
             "dex_aggregate_volume_zscore_30d",
             "dex_aggregate_tvl_pct_change_7d",
-            # Bybit perp LOB order-flow (6) — S5b, forward-accruing
+            # CEX LOB order-flow (6) — S5b, forward-accruing
             # (no historical corpus: NaN before the capture daemon)
-            "lob_bybit_depth_imbalance",
-            "lob_bybit_book_slope",
-            "lob_bybit_book_curvature",
-            "lob_bybit_relative_spread",
-            "lob_bybit_microprice_dev",
-            "lob_bybit_near_touch_depth",
+            "lob_cex_depth_imbalance",
+            "lob_cex_book_slope",
+            "lob_cex_book_curvature",
+            "lob_cex_relative_spread",
+            "lob_cex_microprice_dev",
+            "lob_cex_near_touch_depth",
         ]
         return {n: float("nan") for n in names}
 

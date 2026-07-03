@@ -1,4 +1,4 @@
-"""Unit tests for the Bybit LOB capture read-side (S5b).
+"""Unit tests for the CEX LOB capture read-side (S5b).
 
 Synthetic parquet only — no network, no live capture daemon.
 """
@@ -69,11 +69,11 @@ def _write_trades(capture_dir: Path, symbol: str, ts: datetime, n: int = 60) -> 
 
 class TestReadLatestBook:
     def test_fresh_snapshot_roundtrips_to_orderbook(self, tmp_path: Path) -> None:
-        _write_book(tmp_path, "BTCUSDT", NOW - timedelta(seconds=10))
-        book = read_latest_book(tmp_path, "BTCUSDT", now=NOW)
+        _write_book(tmp_path, "XBTUSD", NOW - timedelta(seconds=10))
+        book = read_latest_book(tmp_path, "XBTUSD", now=NOW)
 
         assert isinstance(book, OrderBook)
-        assert book.contract_id == "BYBIT-PERP-BTCUSDT"
+        assert book.contract_id == "CEX-LOB-XBTUSD"
         # Prices → integer cents; bids desc, asks asc
         assert [lv.price_cents for lv in book.yes_bids] == [6543210, 6543190]
         assert [lv.price_cents for lv in book.yes_asks] == [6543230, 6543250]
@@ -84,28 +84,28 @@ class TestReadLatestBook:
         assert book.spread_cents == 20
 
     def test_stale_snapshot_returns_none(self, tmp_path: Path) -> None:
-        _write_book(tmp_path, "BTCUSDT", NOW - timedelta(seconds=300))
-        assert read_latest_book(tmp_path, "BTCUSDT", now=NOW, max_age_s=120.0) is None
+        _write_book(tmp_path, "XBTUSD", NOW - timedelta(seconds=300))
+        assert read_latest_book(tmp_path, "XBTUSD", now=NOW, max_age_s=120.0) is None
 
     def test_missing_dir_returns_none(self, tmp_path: Path) -> None:
-        assert read_latest_book(tmp_path / "nope", "BTCUSDT", now=NOW) is None
+        assert read_latest_book(tmp_path / "nope", "XBTUSD", now=NOW) is None
 
     def test_delta_rows_are_ignored(self, tmp_path: Path) -> None:
-        _write_book(tmp_path, "BTCUSDT", NOW - timedelta(seconds=5), update_type="delta")
-        assert read_latest_book(tmp_path, "BTCUSDT", now=NOW) is None
+        _write_book(tmp_path, "XBTUSD", NOW - timedelta(seconds=5), update_type="delta")
+        assert read_latest_book(tmp_path, "XBTUSD", now=NOW) is None
 
     def test_reads_yesterday_file_near_midnight(self, tmp_path: Path) -> None:
         just_after_midnight = datetime(2026, 7, 3, 0, 0, 30, tzinfo=UTC)
         snap_ts = just_after_midnight - timedelta(seconds=60)  # 2026-07-02 file
-        _write_book(tmp_path, "BTCUSDT", snap_ts)
-        book = read_latest_book(tmp_path, "BTCUSDT", now=just_after_midnight)
+        _write_book(tmp_path, "XBTUSD", snap_ts)
+        book = read_latest_book(tmp_path, "XBTUSD", now=just_after_midnight)
         assert book is not None
 
     def test_zero_size_levels_dropped(self, tmp_path: Path) -> None:
         ts = NOW - timedelta(seconds=5)
         rows = {
             "ts_ns": [_ns(ts)] * 2,
-            "symbol": ["BTCUSDT"] * 2,
+            "symbol": ["XBTUSD"] * 2,
             "side": ["bid", "ask"],
             "price": [65432.10, 65432.30],
             "size": [0.0, 1.0],
@@ -113,8 +113,8 @@ class TestReadLatestBook:
             "update_type": ["snapshot"] * 2,
         }
         tmp_path.mkdir(parents=True, exist_ok=True)
-        pq.write_table(pa.table(rows), tmp_path / f"BTCUSDT_{ts.strftime('%Y-%m-%d')}_book.parquet")
-        book = read_latest_book(tmp_path, "BTCUSDT", now=NOW)
+        pq.write_table(pa.table(rows), tmp_path / f"XBTUSD_{ts.strftime('%Y-%m-%d')}_book.parquet")
+        book = read_latest_book(tmp_path, "XBTUSD", now=NOW)
         assert book is not None
         assert book.yes_bids == []
         assert len(book.yes_asks) == 1
@@ -122,24 +122,24 @@ class TestReadLatestBook:
 
 class TestReadRecentTrades:
     def test_reads_window_time_ascending(self, tmp_path: Path) -> None:
-        _write_trades(tmp_path, "BTCUSDT", NOW - timedelta(seconds=5), n=30)
-        trades = read_recent_trades(tmp_path, "BTCUSDT", now=NOW, lookback_s=3600)
+        _write_trades(tmp_path, "XBTUSD", NOW - timedelta(seconds=5), n=30)
+        trades = read_recent_trades(tmp_path, "XBTUSD", now=NOW, lookback_s=3600)
         assert len(trades) == 30
         assert trades == sorted(trades, key=lambda t: t.timestamp)
         assert {t.direction for t in trades} == {"buy", "sell"}
 
     def test_lookback_excludes_old_prints(self, tmp_path: Path) -> None:
-        _write_trades(tmp_path, "BTCUSDT", NOW - timedelta(hours=10), n=30)
-        assert read_recent_trades(tmp_path, "BTCUSDT", now=NOW, lookback_s=3600) == []
+        _write_trades(tmp_path, "XBTUSD", NOW - timedelta(hours=10), n=30)
+        assert read_recent_trades(tmp_path, "XBTUSD", now=NOW, lookback_s=3600) == []
 
     def test_missing_file_returns_empty(self, tmp_path: Path) -> None:
-        assert read_recent_trades(tmp_path, "BTCUSDT", now=NOW) == []
+        assert read_recent_trades(tmp_path, "XBTUSD", now=NOW) == []
 
 
 class TestLoadLobContext:
     def test_fresh_capture_yields_both_slices(self, tmp_path: Path) -> None:
-        _write_book(tmp_path, "BTCUSDT", NOW - timedelta(seconds=10))
-        _write_trades(tmp_path, "BTCUSDT", NOW - timedelta(seconds=5), n=60)
+        _write_book(tmp_path, "XBTUSD", NOW - timedelta(seconds=10))
+        _write_trades(tmp_path, "XBTUSD", NOW - timedelta(seconds=5), n=60)
 
         ctx = load_lob_context("BTC", as_of=NOW, capture_dir=tmp_path)
 
@@ -152,7 +152,7 @@ class TestLoadLobContext:
         assert 0.0 <= dbd["dollar_bar_buy_imbalance"] <= 1.0
 
     def test_stale_book_omits_lob_books(self, tmp_path: Path) -> None:
-        _write_book(tmp_path, "BTCUSDT", NOW - timedelta(seconds=600))
+        _write_book(tmp_path, "XBTUSD", NOW - timedelta(seconds=600))
         ctx = load_lob_context("BTC", as_of=NOW, capture_dir=tmp_path)
         assert "lob_books" not in ctx
 
@@ -161,12 +161,12 @@ class TestLoadLobContext:
         assert ctx == {}
 
     def test_unknown_asset_yields_empty(self, tmp_path: Path) -> None:
-        _write_book(tmp_path, "BTCUSDT", NOW - timedelta(seconds=10))
+        _write_book(tmp_path, "XBTUSD", NOW - timedelta(seconds=10))
         assert load_lob_context("DOGE", as_of=NOW, capture_dir=tmp_path) == {}
 
     def test_few_trades_omit_dollar_bar_data(self, tmp_path: Path) -> None:
         # 3 prints ≈ 195k USD < the 1M BTC threshold → no completed bars
-        _write_trades(tmp_path, "BTCUSDT", NOW - timedelta(seconds=5), n=3)
+        _write_trades(tmp_path, "XBTUSD", NOW - timedelta(seconds=5), n=3)
         ctx = load_lob_context("BTC", as_of=NOW, capture_dir=tmp_path)
         assert "dollar_bar_data" not in ctx
 
@@ -189,7 +189,7 @@ class TestCaptureToContextRoundtrip:
         events: list[NormalizedEvent] = [
             NormalizedBookEvent(
                 ts_ns=_ns(snap_ts),
-                symbol="ETHUSDT",
+                symbol="ETHUSD",
                 side=side,  # type: ignore[arg-type]
                 price=price,
                 size=size,
@@ -212,8 +212,8 @@ class TestCaptureToContextRoundtrip:
 
         # Clock pinned to NOW so the per-day file matches _candidate_files.
         cfg = CaptureConfig(
-            exchange="bybit-rest",
-            symbols=["ETHUSDT"],
+            exchange="kraken-rest",
+            symbols=["ETHUSD"],
             output_dir=tmp_path,
             flush_interval_s=0.05,
         )
@@ -221,7 +221,7 @@ class TestCaptureToContextRoundtrip:
         async with cap:
             await asyncio.wait_for(cap.run(), timeout=2.0)
 
-        book = read_latest_book(tmp_path, "ETHUSDT", now=NOW)
+        book = read_latest_book(tmp_path, "ETHUSD", now=NOW)
         assert book is not None
         assert [lv.price_cents for lv in book.yes_bids] == [350010, 350000]
         assert [lv.price_cents for lv in book.yes_asks] == [350030]
