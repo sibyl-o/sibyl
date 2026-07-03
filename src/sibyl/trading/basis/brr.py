@@ -189,11 +189,12 @@ def validate_brr(
     if spot_price_cents <= 0:
         return "sanity: spot_price_cents must be > 0"
 
-    deviation = abs(brr.value_cents / spot_price_cents - 1.0)
-    if deviation > sanity_band:
+    abs_delta_cents = abs(brr.value_cents - spot_price_cents)
+    if abs_delta_cents > sanity_band * spot_price_cents:
+        pct = abs_delta_cents / spot_price_cents
         return (
-            f"sanity: BRR/spot deviation {deviation:.4f} exceeds band {sanity_band:.4f} "
-            f"(BRR={brr.value_cents}¢, spot={spot_price_cents}¢)"
+            f"sanity: BRR/spot deviation {pct:.4f} exceeds band {sanity_band:.4f} "
+            f"(delta={abs_delta_cents}¢, BRR={brr.value_cents}¢, spot={spot_price_cents}¢)"
         )
 
     return None

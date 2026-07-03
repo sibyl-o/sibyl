@@ -114,10 +114,10 @@ class TestValidate:
         assert reason is not None and "sanity" in reason
 
     def test_accepts_exactly_at_sanity_band(self) -> None:
-        # spot=10_000 cents; BRR at 10_199 cents → deviation≈0.0199 < 0.02 → accept
-        # Floating-point 1.02 rounds up; use 0.0199 (1bp from boundary) to prove strict > semantics.
-        spot = 10_000
-        brr_at_band = 10_199
+        # spot=6_000_000 cents; BRR at 6_120_000 cents → delta=120_000 exactly == 0.02 × spot.
+        # Integer comparison: 120_000 > 120_000.0 is False → accept (strict >).
+        spot = 6_000_000
+        brr_at_band = 6_120_000  # delta = 120_000 = 0.02 × 6_000_000 exactly
         assert (
             validate_brr(
                 self._fresh(brr_at_band),
@@ -129,9 +129,10 @@ class TestValidate:
         )
 
     def test_rejects_just_over_sanity_band(self) -> None:
-        # spot=100_00 cents; BRR at ~1.021 × spot → deviation > 0.02 → reject
-        spot = 100_00
-        brr_over_band = round(spot * 1.021)  # just over 2%
+        # spot=6_000_000 cents; BRR at 6_120_001 cents → delta=120_001 > 120_000.0 → reject.
+        # One cent over the exact band boundary: unambiguously rejected.
+        spot = 6_000_000
+        brr_over_band = 6_120_001  # delta = 120_001 > 0.02 × 6_000_000
         reason = validate_brr(
             self._fresh(brr_over_band),
             spot_price_cents=spot,
