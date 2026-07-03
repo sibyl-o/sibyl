@@ -1,0 +1,33 @@
+"""tests/unit/trading/basis/test_config.py"""
+
+from pathlib import Path
+
+import pytest
+
+from sibyl.trading.basis.config import load_basis_config
+
+
+class TestLoadConfig:
+    def test_repo_toml_loads_and_validates(self) -> None:
+        cfg = load_basis_config()  # default: configs/basis_harvest.toml
+        assert cfg.entry_buffer_bps == 150
+        assert cfg.brr_gate_bps == 20
+        assert cfg.spot_taker_fee_bps == 26
+        assert cfg.dd_stop_entries_pct == 7.0
+        assert cfg.dd_flatten_pct == 10.0
+        assert cfg.sleeve_equity_usd == 100_000.0
+        assert set(cfg.contracts) == {"MBT", "MET"}
+        assert cfg.contracts["MBT"].contract_size_coin == 0.1
+        assert cfg.contracts["MBT"].slippage_cents_per_contract == 50
+        assert cfg.contracts["MBT"].futures_fee_per_side_cents > 0
+
+    def test_zero_fee_fails_closed(self, tmp_path: Path) -> None:
+        bad = tmp_path / "bad.toml"
+        bad.write_text(
+            "[basis_harvest]\nentry_buffer_bps = 150\n"
+            '[basis_harvest.contracts.MBT]\nkraken_symbol = "XBTUSD"\n'
+            "contract_size_coin = 0.1\ntick_cents_per_contract = 50\n"
+            "slippage_cents_per_contract = 50\nfutures_fee_per_side_cents = 0\n"
+        )
+        with pytest.raises(ValueError, match="futures_fee_per_side_cents"):
+            load_basis_config(bad)
