@@ -56,6 +56,31 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def compute_touchable_edge(model_prob_cents: int, bid_cents: int, ask_cents: int) -> int:
+    """Signed gross edge vs the TOUCHABLE price (quote-fix, panel-mandated).
+
+    Edge-vs-mid overstates edge by half the spread on every entry: you cannot
+    trade at mid. The tradeable edges are
+
+    - YES entry: ``model − ask`` (a YES buy pays the ask);
+    - NO entry:  ``bid − model`` (a NO buy costs ``100 − bid`` and is worth
+      ``100 − model`` ⇒ edge = ``bid − model``).
+
+    Returned in the codebase's signed convention (positive → YES candidate,
+    negative → NO candidate with magnitude = the NO edge). At most one side can
+    be positive (bid <= ask); when the model sits INSIDE the spread both are
+    non-positive and the result is 0 — no touchable edge on either side (this
+    also drives the exit path's "no edge left" semantics honestly).
+    """
+    yes_gross = model_prob_cents - ask_cents
+    no_gross = bid_cents - model_prob_cents
+    if yes_gross > 0:
+        return yes_gross
+    if no_gross > 0:
+        return -no_gross
+    return 0
+
+
 def _regime_state_throttle_enabled() -> bool:
     """SIBYL_REGIME_STATE_THROTTLE — overlay the nightly macro/credit/VIX regime
     onto the per-signal HMM Kelly throttle via ``adjust_from_state``. Dark by
@@ -379,6 +404,16 @@ class DirectionalConfig(StrategyConfig):
     # (model_prob, market_price, edge, side, cost deduction, gating reasons).
     # Enable for specific domains to diagnose prediction/execution issues.
     diagnostic_mode: bool = False
+
+    # Touchable-price edge (quote-fix, [trader.quote_quality].use_touchable_edge):
+    # when True and a sane two-sided book exists, entry edge is computed against
+    # the price actually TRADEABLE — YES: model − ask (you pay the ask); NO:
+    # bid − model (a NO buy costs 100 − bid, and its value is 100 − model, so
+    # edge = (100 − model) − (100 − bid) = bid − model) — and the entry order is
+    # priced to CROSS the spread (YES at ask, NO at 100 − bid) so paper fills
+    # are spread-true. False (default) keeps the legacy edge-vs-mid math
+    # byte-identical for every other domain.
+    use_touchable_edge: bool = False
 
     # Maximum prediction cache entries (H2: prevent unbounded growth)
     prediction_cache_max_entries: int = 500
@@ -821,7 +856,23 @@ class DirectionalStrategy(TradingStrategy):
             model_prob = self._lascal.recalibrate(model_prob)
 
         model_prob_cents = round(model_prob * 100)
-        gross_edge_cents = model_prob_cents - market_price_cents
+
+        # Touchable-price edge (quote-fix): when enabled and a sane two-sided
+        # book exists, gross edge is computed vs the price we can actually
+        # TRADE at (YES: ask, NO: bid) instead of the untouchable mid, and the
+        # entry order (below) is priced to CROSS the spread. Falls back to the
+        # legacy mid-based math when quotes are missing/degenerate.
+        # market_price_cents itself stays mid/microprice for the
+        # price-bucket/meta/overlay logic downstream.
+        touch_bid, touch_ask = (
+            self._get_touchable_quotes(market_data, orderbook)
+            if self._config.use_touchable_edge
+            else (None, None)
+        )
+        if touch_bid is not None and touch_ask is not None:
+            gross_edge_cents = compute_touchable_edge(model_prob_cents, touch_bid, touch_ask)
+        else:
+            gross_edge_cents = model_prob_cents - market_price_cents
 
         # Deduct transaction costs from edge when cost model is configured.
         # This gates signals on *net* edge — a 5¢ gross edge with 4¢ round-trip
@@ -951,11 +1002,13 @@ class DirectionalStrategy(TradingStrategy):
 
         if candidate_side == Side.YES and edge_cents >= min_edge:
             side = Side.YES
-            price_cents = market_price_cents
+            # Touchable pricing: a YES entry must pay the ask to fill.
+            price_cents = touch_ask if touch_ask is not None else market_price_cents
             effective_edge = edge_cents
         elif candidate_side == Side.NO and abs(edge_cents) >= min_edge:
             side = Side.NO
-            price_cents = 100 - market_price_cents
+            # Touchable pricing: a NO entry costs 100 − bid to fill.
+            price_cents = (100 - touch_bid) if touch_bid is not None else (100 - market_price_cents)
             effective_edge = abs(edge_cents)
             model_prob = 1.0 - model_prob
         else:
@@ -1268,6 +1321,14 @@ class DirectionalStrategy(TradingStrategy):
         signal_metadata["gross_edge_cents"] = abs(gross_edge_cents)
         signal_metadata["net_edge_cents"] = effective_edge
         signal_metadata["round_trip_cost_cents"] = rt_cost
+        if touch_bid is not None and touch_ask is not None:
+            # Touchable-edge provenance: the exact book this edge was computed
+            # against. LiveTrader adds quote_source/quote_age_s from the paper
+            # client (setdefault — spread_cents here wins as the priced value).
+            signal_metadata["touchable_edge"] = True
+            signal_metadata["quote_bid_cents"] = touch_bid
+            signal_metadata["quote_ask_cents"] = touch_ask
+            signal_metadata["spread_cents"] = touch_ask - touch_bid
         if options_divergence_meta:
             signal_metadata.update(options_divergence_meta)
         if settlement_meta:
@@ -1764,6 +1825,28 @@ class DirectionalStrategy(TradingStrategy):
         except Exception:
             logger.exception("Legacy prediction failed for %s", contract_id)
             return None
+
+    def _get_touchable_quotes(
+        self, market_data: MarketData, orderbook: OrderBook | None
+    ) -> tuple[int | None, int | None]:
+        """Best (bid, ask) for touchable-edge math, or (None, None).
+
+        Prefers the order book's top-of-book, falls back to the market-data
+        snapshot. Only a sane two-sided binary book (1 <= bid <= ask <= 99)
+        qualifies — one-sided/crossed/degenerate quotes return (None, None) so
+        the caller falls back to the legacy mid-based path rather than
+        computing edge against garbage.
+        """
+        from sibyl.markets.paper_client import two_sided_quote_ok
+
+        if orderbook is not None:
+            bid, ask = orderbook.best_bid_cents, orderbook.best_ask_cents
+            if two_sided_quote_ok(bid, ask):
+                return bid, ask
+        bid, ask = market_data.yes_bid_cents, market_data.yes_ask_cents
+        if two_sided_quote_ok(bid, ask):
+            return bid, ask
+        return None, None
 
     def _get_market_price(self, market_data: MarketData, orderbook: OrderBook | None) -> int | None:
         """Extract the market price in cents for edge calculation.

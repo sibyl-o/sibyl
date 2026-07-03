@@ -186,7 +186,8 @@ Designed as a daily scheduled task (cron 6am ET). Supports alert dispatch and co
 | `trade_executor.py` | `TradeExecutor`: order submission, retry, batch, cost model, maker positioning, stale sweep |
 | `dual_executor.py` | `DualExchangeExecutor`: routes signals to Kalshi/Polymarket by metadata |
 | `arb_orchestrator.py` | `ArbOrchestrator`: cross-exchange scan-execute-monitor loop |
-| `price_feed.py` | `PaperPriceFeed`: BS-derived contract prices from real spot data |
+| `price_feed.py` | `PaperPriceFeed`: BS-derived contract prices from real spot data (skips `kalshi_live`-quoted contracts) |
+| `quote_feed.py` | `KalshiQuoteFeed`: throttled (≥120s) read-only public-endpoint sweep of REAL crypto yes_bid/yes_ask into the paper book (backoff + circuit breaker); `apply_scanned_quotes`: harvest quotes from the bracket-scan cache at bootstrap/refresh |
 | `microprice.py` | `compute_microprice()`: Stoikov volume-weighted fair value |
 | `reconciliation.py` | `Reconciler`: daily local-vs-exchange state verification |
 | `streaming_trader.py` | `StreamingTrader`: WebSocket + REST dual-mode trader with exponential backoff reconnect |

@@ -34,6 +34,10 @@ def test_schema_covers_all_directional_config_fields():
         "calibration",
         "overlay",
         "regime",
+        # Injected from [trader.quote_quality].use_touchable_edge (quote-fix):
+        # a TRADER-level knob (it pairs with the trader's quote-quality gate),
+        # deliberately not a [strategy.directional] field.
+        "use_touchable_edge",
     }
 
     missing = config_fields - schema_fields - injected

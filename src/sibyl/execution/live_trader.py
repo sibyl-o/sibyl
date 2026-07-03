@@ -443,6 +443,20 @@ class LiveTraderConfig:
     market_band_filter_domains: list[str] = field(default_factory=lambda: ["crypto"])
     market_band_filter_band_min: float = 0.15
     market_band_filter_band_max: float = 0.35
+    # Quote-quality gate — mirrors TraderConfig.quote_quality (the
+    # [trader.quote_quality] TOML block; same dead-knob rationale as the band
+    # filter above). When require_real is True, a signal in the configured
+    # domains is SKIPPED at signal-processing time (never risk-checked, never
+    # ordered) unless the paper client reports a REAL quote for its contract:
+    # provenance kalshi_live AND age <= max_age_s AND spread <= max_spread.
+    # Measurement is untouched: the ADR-021 pre-gate ledger record fires
+    # BEFORE this gate, so skipped contracts are still scored. Entry-only:
+    # exits/stop-losses always pass (same trap-loser rationale as the band
+    # filter). Defaults OFF; the crypto paper book enables it in its TOML.
+    quote_quality_require_real: bool = False
+    quote_quality_domains: list[str] = field(default_factory=lambda: ["crypto"])
+    quote_quality_max_age_s: float = 240.0
+    quote_quality_max_spread_cents: int = 20
 
 
 class LiveTrader:
@@ -766,6 +780,13 @@ class LiveTrader:
         # recorded to the ledger but never traded because |price/100 - 0.5| fell
         # outside the configured [band_min, band_max] skill band.
         self._signals_blocked_band = 0
+        # Quote-quality gate rejections (subset of _signals_blocked) — signals
+        # recorded to the ledger but never traded because their contract's
+        # paper quote wasn't a fresh, tight kalshi_live quote.
+        self._signals_blocked_quote = 0
+        # Max quote age (seconds) observed on signals THIS cycle — surfaced in
+        # cycle_summary so a stalling quote sweep is visible in the journal.
+        self._cycle_max_quote_age_s: float | None = None
         self._foreign_contracts_blocked = 0  # ADR-013 cross-domain guard
         self._api_errors = 0
 
@@ -1373,6 +1394,7 @@ class LiveTrader:
         """Iterate over contracts, get market data, feed strategy."""
         self._cycles += 1
         self._cycle_signals: list[dict] = []
+        self._cycle_max_quote_age_s = None
         self._market_prices: dict[str, int] = {}
 
         # Settle expired contracts before processing new data.
@@ -1637,14 +1659,24 @@ class LiveTrader:
         cycle_band_blocked = sum(
             1 for s in self._cycle_signals if s.get("reason") == "market_band_filter"
         )
+        cycle_quote_blocked = sum(
+            1 for s in self._cycle_signals if s.get("reason") == "quote_quality"
+        )
         cycle_edges = [s.get("edge_cents", 0) for s in self._cycle_signals if s.get("approved")]
         cycle_avg_edge = sum(cycle_edges) / len(cycle_edges) if cycle_edges else 0.0
         logger.info(
-            "cycle_summary: signals=%d approved=%d blocked=%d band_blocked=%d avg_edge=%.1f",
+            "cycle_summary: signals=%d approved=%d blocked=%d band_blocked=%d "
+            "quote_blocked=%d max_quote_age=%s avg_edge=%.1f",
             len(self._cycle_signals),
             cycle_approved,
             cycle_blocked,
             cycle_band_blocked,
+            cycle_quote_blocked,
+            (
+                f"{self._cycle_max_quote_age_s:.0f}s"
+                if self._cycle_max_quote_age_s is not None
+                else "n/a"
+            ),
             cycle_avg_edge,
         )
 
@@ -1694,12 +1726,27 @@ class LiveTrader:
                 except Exception:
                     logger.debug("Audit signal log failed (cycle)", exc_info=True)
 
+            # Quote provenance stamp (quote-fix): quote_source / quote_age_s /
+            # spread_cents ride signal.metadata into the registry + ledger so
+            # settled outcomes are stratifiable by quote regime.
+            self._stamp_quote_metadata(signal)
+
             # ADR-021: pre-gate record domains (weather CRPS + crypto) record the
             # prediction BEFORE the risk gate (record-once per contract), so a
             # risk-capped or band-filtered book is still scored on the scoreboard.
             # Other domains keep recording post-approval.
             if self._is_pre_gate_record_signal(signal):
                 self._record_alpha_prediction(signal)
+
+            # Quote-quality gate (quote-fix): trading requires a fresh, tight,
+            # REAL kalshi_live quote. AFTER the pre-gate record (the forecast
+            # stays measurable), BEFORE the band filter (a band computed off a
+            # fake price is meaningless) and the risk pipeline (skip, don't
+            # generate-then-block). Entry-only: exits pass.
+            _quote_reason = self._quote_quality_rejects(signal, positions=positions)
+            if _quote_reason is not None:
+                self._reject_signal_quote(signal, _quote_reason)
+                continue
 
             # Mid-band trade filter (S1 evidence): blocks TRADING outside the
             # measured-skill band. Must run AFTER the pre-gate record above
@@ -1983,12 +2030,27 @@ class LiveTrader:
                 )
                 continue
 
+            # Quote provenance stamp (quote-fix): quote_source / quote_age_s /
+            # spread_cents ride signal.metadata into the registry + ledger so
+            # settled outcomes are stratifiable by quote regime.
+            self._stamp_quote_metadata(signal)
+
             # ADR-021: pre-gate record domains (weather CRPS + crypto) record the
             # prediction BEFORE the risk gate (record-once per contract) so a
             # risk-capped or band-filtered book is still scored. Other domains keep
             # recording post-approval (below).
             if self._is_pre_gate_record_signal(signal):
                 self._record_alpha_prediction(signal)
+
+            # Quote-quality gate (quote-fix): trading requires a fresh, tight,
+            # REAL kalshi_live quote. AFTER the pre-gate record (the forecast
+            # stays measurable), BEFORE the band filter (a band computed off a
+            # fake price is meaningless) and the risk pipeline (skip, don't
+            # generate-then-block). Entry-only: exits pass.
+            _quote_reason = self._quote_quality_rejects(signal, positions=positions)
+            if _quote_reason is not None:
+                self._reject_signal_quote(signal, _quote_reason)
+                continue
 
             # Mid-band trade filter (S1 evidence): blocks TRADING outside the
             # measured-skill band. Must run AFTER the pre-gate record above (the
@@ -3135,8 +3197,7 @@ class LiveTrader:
                         )
                         # Register new contracts with paper client
                         if hasattr(self._client, "register_contract"):
-                            for cid in new_ids:
-                                self._client.register_contract(cid, mid_price_cents=50)
+                            self._register_refreshed_contracts(new_ids)
                             # Update prices via price feed
                             if self._price_feed is not None:
                                 try:
@@ -3150,6 +3211,40 @@ class LiveTrader:
                 break
             except Exception:
                 logger.warning("Contract refresh error", exc_info=True)
+
+    def _register_refreshed_contracts(self, new_ids: list[str]) -> None:
+        """Register refreshed contracts on the paper client — without clobbering.
+
+        Pre-fix this loop re-registered EVERY refreshed contract at a 50¢ mid
+        each refresh cycle, wiping any real price/quote already installed (the
+        50¢ fantasy-edge root cause: model at ~15¢ vs a fake 50¢ book = a
+        35-45¢ "edge") and resetting the mark on open positions. Only
+        genuinely NEW contracts get the 50¢ placeholder now; already-registered
+        contracts keep their live book. After registration the REAL
+        yes_bid/yes_ask harvested by the crypto bracket re-scan (the scanned-
+        market cache the refresher just repopulated) is (re)applied as
+        kalshi_live quotes. Fail-soft; no-op for books without scanned markets.
+        """
+        client: Any = self._client  # register_contract/update_quote are paper-only (hasattr-gated)
+        for cid in new_ids:
+            already = (
+                hasattr(client, "current_mark_cents") and client.current_mark_cents(cid) is not None
+            )
+            if already:
+                continue
+            client.register_contract(cid, mid_price_cents=50)
+        if hasattr(self._client, "update_quote"):
+            try:
+                from sibyl.execution.quote_feed import apply_scanned_quotes
+
+                applied = apply_scanned_quotes(self._client, new_ids)
+                if applied:
+                    logger.info(
+                        "Applied %d real Kalshi quotes from the contract-refresh scan",
+                        applied,
+                    )
+            except Exception:  # noqa: BLE001 — quote harvest must never break the refresh
+                logger.debug("scanned-quote application failed", exc_info=True)
 
     def _settled_ids_path(self) -> Path | None:
         """Per-book sidecar for the persisted settled-contract set, or None.
@@ -4346,6 +4441,151 @@ class LiveTrader:
                 "price_cents": signal.price_cents,
                 "approved": False,
                 "reason": "market_band_filter",
+            }
+        )
+
+    def _quote_quality_info(self, contract_id: str) -> dict[str, Any] | None:
+        """The paper client's quote provenance snapshot, or None.
+
+        None when the client has no ``quote_quality`` surface (a REAL exchange
+        client — its quotes are real by construction, the gate passes) or when
+        the contract isn't registered on it (no quote info at all).
+        """
+        qq = getattr(self._client, "quote_quality", None)
+        if qq is None:
+            return None
+        try:
+            info = qq(contract_id)
+        except Exception:  # noqa: BLE001 — a diagnostics read must never break the pipeline
+            logger.debug("quote_quality read failed for %s", contract_id, exc_info=True)
+            return None
+        # Only a dict is trusted (a mock/misbehaving client surface returns
+        # something else — treat as "no quote info" rather than stamping it).
+        if isinstance(info, dict):
+            return info
+        import inspect
+
+        if inspect.iscoroutine(info):  # AsyncMock client in tests — don't leak a warning
+            info.close()
+        return None
+
+    def _stamp_quote_metadata(self, signal: Any) -> dict[str, Any] | None:
+        """Stamp quote provenance onto signal.metadata (fail-soft); return the info.
+
+        ``quote_source`` / ``quote_age_s`` / ``spread_cents`` ride
+        signal.metadata into the signal registry, the validator snapshot, and
+        the alpha-event ledger row — so settled outcomes can be stratified by
+        quote regime (the S1 re-derivation need). ``setdefault`` for
+        spread_cents: the strategy stamps the exact spread it priced against
+        when touchable-edge is on. Also feeds the cycle max-age counter.
+        """
+        info = self._quote_quality_info(signal.contract_id)
+        if info is None:
+            return None
+        try:
+            if not signal.metadata:
+                signal.metadata = {}
+            signal.metadata["quote_source"] = info.get("source")
+            age = info.get("age_s")
+            signal.metadata["quote_age_s"] = round(age, 1) if age is not None else None
+            if info.get("spread_cents") is not None:
+                signal.metadata.setdefault("spread_cents", info.get("spread_cents"))
+            if age is not None:
+                prev = self._cycle_max_quote_age_s
+                self._cycle_max_quote_age_s = age if prev is None else max(prev, age)
+        except Exception:  # noqa: BLE001
+            logger.debug("quote metadata stamp failed", exc_info=True)
+        return info
+
+    def _quote_quality_rejects(self, signal: Any, positions: list | None = None) -> str | None:
+        """Reason string if the quote-quality gate blocks this signal, else None.
+
+        Fail-honest ENTRY gate (LiveTraderConfig.quote_quality_*, from the
+        [trader.quote_quality] TOML block): when require_real_quotes is on for
+        this book, a signal in the configured domains trades ONLY against a
+        REAL quote — provenance ``kalshi_live`` AND age <= max_age_s AND
+        spread <= max_spread_cents. Everything else (model_seed / 50¢ default
+        / stale / degenerate / unregistered) is skipped BEFORE the
+        risk/approval pipeline: no order path is ever reached, no
+        signal-flood noise — but AFTER the ADR-021 pre-gate ledger record, so
+        the model's forecast on the full scanned universe is still scored.
+
+        Entry-only: a position-reducing (opposite-side) signal is never
+        blocked — same trap-loser rationale as the mid-band filter. A real
+        exchange client (no ``quote_quality`` surface) passes trivially.
+        """
+        if not getattr(self._config, "quote_quality_require_real", False):
+            return None
+        domains = getattr(self._config, "quote_quality_domains", None) or []
+        if self._resolve_signal_domain(signal) not in domains:
+            return None
+        # Exit/stop-loss exemption: opposite-side signal against a held position.
+        signal_side = getattr(signal, "side", None)
+        for pos in positions or []:
+            if (
+                getattr(pos, "contract_id", None) == signal.contract_id
+                and getattr(pos, "quantity", 0) > 0
+                and getattr(pos, "side", None) is not None
+                and getattr(pos, "side", None) != signal_side
+            ):
+                return None
+        qq = getattr(self._client, "quote_quality", None)
+        if qq is None:
+            return None  # real exchange — quotes are real by construction
+        info = self._quote_quality_info(signal.contract_id)
+        if info is None:
+            return "no_quote_info"
+        if info.get("source") != "kalshi_live":
+            return f"source={info.get('source')}"
+        age = info.get("age_s")
+        max_age = float(getattr(self._config, "quote_quality_max_age_s", 240.0))
+        if age is None or age > max_age:
+            return f"stale age={age if age is None else round(age, 1)}s>{max_age:.0f}s"
+        spread = info.get("spread_cents")
+        max_spread = int(getattr(self._config, "quote_quality_max_spread_cents", 20))
+        if spread is None or spread > max_spread:
+            return f"spread={spread}¢>{max_spread}¢"
+        return None
+
+    def _reject_signal_quote(self, signal: Any, reason: str) -> None:
+        """Book-keep a quote-quality rejection (counters + audit + cycle summary).
+
+        Mirrors ``_reject_signal_band``: dedicated counter + the general
+        _signals_blocked, a per-signal DEBUG log, an audit RISK_CHECK row with
+        layer "quote_quality", and a _cycle_signals entry so cycle_summary's
+        quote_blocked count is queryable. The signal was already recorded to
+        the alpha ledger pre-gate — this blocks the TRADE only.
+        """
+        from types import SimpleNamespace
+
+        self._signals_blocked_quote += 1
+        self._signals_blocked += 1
+        logger.debug(
+            "Quote-quality gate: skipped %s (%s)",
+            signal.contract_id,
+            reason,
+        )
+        if self._audit is not None:
+            try:
+                self._audit.log_risk_check(
+                    signal,
+                    SimpleNamespace(
+                        approved=False,
+                        reason=f"quote_quality:{reason}",
+                        layer="quote_quality",
+                    ),
+                    layer_details={"layer": "quote_quality", "detail": reason},
+                )
+            except Exception:
+                logger.debug("Audit quote-quality rejection log failed", exc_info=True)
+        self._cycle_signals.append(
+            {
+                "contract_id": signal.contract_id,
+                "side": signal.side.value,
+                "quantity": signal.quantity,
+                "price_cents": signal.price_cents,
+                "approved": False,
+                "reason": "quote_quality",
             }
         )
 

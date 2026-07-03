@@ -122,6 +122,15 @@ class PaperPriceFeed:
 
     def _update_one(self, contract_id: str) -> None:
         """Update a single contract's paper price."""
+        # Real-quote precedence (quote-fix): a contract carrying a kalshi_live
+        # quote (scan harvest / public sweep) must NOT be displaced by this
+        # synthetic BS-from-spot price. set_price is also protected client-side;
+        # skipping here avoids the wasted parse+BS work and the debug-log noise.
+        qq = getattr(self._client, "quote_quality", None)
+        if qq is not None:
+            info = qq(contract_id)
+            if info is not None and info.get("source") == "kalshi_live":
+                return
         metadata = self._registry.parse_contract(contract_id)
         if metadata is None or metadata.domain != "crypto":
             return

@@ -41,7 +41,8 @@
 - `QueuePositionConfig` — max_wait_before_requote=120, min_depth_ratio_for_requote=5.0, min_fill_rate=0.01
 - `ArbOrchestrator` — async scan→execute→monitor loop: parallel scanner, registry update, strategy evaluation, risk-gated submission
 - `ArbOrchestratorConfig` — scan_interval_seconds, enable_unwind
-- `PaperPriceFeed` — BS-derived contract price updates for paper trading
+- `PaperPriceFeed` — BS-derived contract price updates for paper trading; skips contracts carrying a `kalshi_live` quote (real quotes take precedence, quote-fix 2026-07)
+- `KalshiQuoteFeed` — throttled (≥120s full-sweep) read-only sweep of tracked crypto contracts' REAL yes_bid/yes_ask from the public Kalshi market endpoint into the paper book; sequential requests, exponential backoff on 429/errors, circuit-breaker cooldown; a failed/degenerate fetch never displaces an installed quote (age degrades it instead). `apply_scanned_quotes()` harvests quotes straight from the bracket-scan cache at bootstrap + contract refresh
 
 ## Cross-Exchange Arbitrage
 

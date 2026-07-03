@@ -33,7 +33,7 @@ Strategies code against `MarketClient`, never against a specific exchange. The `
 | File | Purpose |
 |------|---------|
 | `base.py` | `MarketClient` ABC, enums (`Side`, `OrderStatus`, `OrderType`, `ContractType`), dataclasses (`Order`, `Fill`, `Position`, `OrderBook`, `OrderBookLevel`, `Contract`, `MarketData`), error hierarchy |
-| `paper_client.py` | `PaperMarketClient` -- in-memory exchange simulator with synthetic order book, fill logic, position tracking, settlement |
+| `paper_client.py` | `PaperMarketClient` -- in-memory exchange simulator with synthetic order book, fill logic, position tracking, settlement. Quote provenance (quote-fix): `update_quote()` installs a REAL two-sided venue quote (`kalshi_live` + freshness timestamp; one-sided/crossed fetches rejected), `quote_quality()` exposes source/age/spread for the `[trader.quote_quality]` gate, and `set_price()` can never displace a `kalshi_live` quote |
 | `market_router.py` | `MarketRouter` -- routes contract IDs to domain strategies via longest-prefix-first matching; `DomainConfig` per-domain registration |
 | `__init__.py` | Package marker (empty) |
 
