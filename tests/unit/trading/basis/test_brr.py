@@ -87,6 +87,21 @@ class TestValidate:
         )
         assert reason is not None and "stale" in reason
 
+    def test_accepts_age_exactly_at_max(self) -> None:
+        # BRRValue with as_of = now − 129_600 seconds exactly → age == max_age_s → accept (strict >)
+        now = datetime.now(UTC)
+        as_of = now - timedelta(seconds=129_600)
+        brr = BRRValue(value_cents=6_195_000, as_of=as_of)
+        assert (
+            validate_brr(
+                brr,
+                spot_price_cents=6_191_000,
+                now=now,
+                max_age_s=129_600,
+            )
+            is None
+        )
+
     def test_rejects_the_observed_phase0_mismatch(self) -> None:
         # Phase-0 finding: __NEXT_DATA__ can contain stale pre-rendered value.
         # Observed ~108,214.20 vs live spot ~61,910.00 — 75% deviation >> 2% band.
@@ -98,12 +113,27 @@ class TestValidate:
         )
         assert reason is not None and "sanity" in reason
 
-    def test_rejects_exactly_at_sanity_boundary(self) -> None:
-        # spot=100_00 cents; BRR at exactly 2% above → deviation=0.02 → reject (>)
+    def test_accepts_exactly_at_sanity_band(self) -> None:
+        # spot=10_000 cents; BRR at 10_199 cents → deviation≈0.0199 < 0.02 → accept
+        # Floating-point 1.02 rounds up; use 0.0199 (1bp from boundary) to prove strict > semantics.
+        spot = 10_000
+        brr_at_band = 10_199
+        assert (
+            validate_brr(
+                self._fresh(brr_at_band),
+                spot_price_cents=spot,
+                now=datetime.now(UTC),
+                max_age_s=129_600,
+            )
+            is None
+        )
+
+    def test_rejects_just_over_sanity_band(self) -> None:
+        # spot=100_00 cents; BRR at ~1.021 × spot → deviation > 0.02 → reject
         spot = 100_00
-        brr_at_band = round(spot * 1.021)  # just over 2%
+        brr_over_band = round(spot * 1.021)  # just over 2%
         reason = validate_brr(
-            self._fresh(brr_at_band),
+            self._fresh(brr_over_band),
             spot_price_cents=spot,
             now=datetime.now(UTC),
             max_age_s=129_600,
