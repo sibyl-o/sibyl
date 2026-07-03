@@ -56,6 +56,7 @@ from sibyl.domains.crypto.dist_eval import (  # noqa: E402
     calibration_report,
     difficulty_band,
     event_rps,
+    implied_pmf,
     market_pmf_from_prices,
     naive_trailing_pmf,
     realized_bracket_index,
@@ -116,6 +117,48 @@ def _cdf_from_row(row: pd.Series, quantiles: list[float]) -> QuantileCDF:
     )
 
 
+def _implied_pmf_for_event(
+    chain_by_asset: dict[str, pd.DataFrame | None],
+    data_dir: str,
+    asset: str,
+    as_of: pd.Timestamp,
+    markets: list[dict[str, Any]],
+    spot: float,
+    horizon_hours: float,
+) -> dict[str, float] | None:
+    """IMPLIED baseline (S5a): point-in-time surface fit → bracket priors.
+
+    Requires a PER-STRIKE options chain (``strike`` + ``iv`` columns) in the
+    parquet store at ``as_of``; today's store only persists the aggregated
+    chain, so this baseline is ABSENT until per-strike history lands —
+    counted by the caller, never fabricated (measurement fail-soft).
+    """
+    try:
+        if asset not in chain_by_asset:
+            from sibyl.domains.crypto.data.store import CryptoDataStore
+
+            chain_by_asset[asset] = CryptoDataStore(data_dir).load_options_chain(asset)
+        chain = chain_by_asset.get(asset)
+        if (
+            chain is None
+            or chain.empty
+            or "strike" not in chain.columns
+            or "iv" not in chain.columns
+        ):
+            return None
+        if "timestamp" in chain.columns:
+            chain = chain[chain["timestamp"] <= as_of]
+        if chain.empty:
+            return None
+        from sibyl.domains.crypto.implied_density import fit_surface
+
+        surface = fit_surface(chain, spot=spot, as_of=as_of.to_pydatetime(), asset=asset)
+    except Exception:  # noqa: BLE001 — measurement fail-soft: absent, never fabricated
+        logger.debug("implied baseline surface fit failed for %s", asset, exc_info=True)
+        return None
+    return implied_pmf(surface, markets, spot, horizon_hours)
+
+
 def _quantiles_from_manifest(model_dir: Path) -> list[float]:
     manifest = json.loads((model_dir / "manifest.json").read_text())
     return [float(t) for t in manifest["quantile_grid"]]
@@ -137,9 +180,15 @@ def eval_synthetic(args: argparse.Namespace) -> dict[str, Any]:
     prices = _load_prices(args.data_dir, args.interval, assets)
 
     rows: list[dict[str, Any]] = []
-    skipped = {"no_realized_bracket": 0, "coherence_refused": 0, "naive_unavailable": 0}
+    skipped = {
+        "no_realized_bracket": 0,
+        "coherence_refused": 0,
+        "naive_unavailable": 0,
+        "implied_unavailable": 0,
+    }
     pit_values: list[float] = []
     crossing_rates: list[float] = []
+    chain_by_asset: dict[str, pd.DataFrame | None] = {}
 
     for _, row in preds.iterrows():
         spot = float(row["spot"])
@@ -172,6 +221,19 @@ def eval_synthetic(args: argparse.Namespace) -> dict[str, Any]:
         if rps_naive is None:
             skipped["naive_unavailable"] += 1
 
+        ipmf = _implied_pmf_for_event(
+            chain_by_asset,
+            args.data_dir,
+            str(row["asset"]),
+            pd.Timestamp(row["as_of"]),
+            markets,
+            spot,
+            float(h),
+        )
+        rps_implied = event_rps(ipmf, markets, realized) if ipmf is not None else None
+        if rps_implied is None:
+            skipped["implied_unavailable"] += 1
+
         vol = float(row.get("vol_30d", float("nan")))
         rows.append(
             {
@@ -180,6 +242,7 @@ def eval_synthetic(args: argparse.Namespace) -> dict[str, Any]:
                 "horizon_hours": h,
                 "rps_model": rps_model,
                 "rps_naive": rps_naive,
+                "rps_implied": rps_implied,
                 "band": difficulty_band(y, vol, h),
                 "vol_30d": vol,
                 "fold": int(row.get("fold", -1)),
@@ -190,7 +253,7 @@ def eval_synthetic(args: argparse.Namespace) -> dict[str, Any]:
     return _assemble_report(
         mode="synthetic",
         df=df,
-        scorers=["model", "naive"],
+        scorers=["model", "naive", "implied"],
         pit=calibration_report(np.asarray(pit_values)),
         crossing_rates=np.asarray(crossing_rates),
         skipped=skipped,
@@ -198,6 +261,9 @@ def eval_synthetic(args: argparse.Namespace) -> dict[str, Any]:
             "v16b and the MARKET ladder are not scoreable on synthetic geometry — "
             "run --mode ledger for the real-event comparison (documented gap, "
             "not an omission).",
+            "implied = options-surface bracket priors (S5a); absent unless a "
+            "point-in-time PER-STRIKE chain exists in the store (counted in "
+            "skipped.implied_unavailable, never imputed).",
         ],
     )
 
@@ -271,9 +337,11 @@ def eval_ledger(args: argparse.Namespace) -> dict[str, Any]:
         "no_realized_bracket": 0,
         "coherence_refused": 0,
         "feature_build_failed": 0,
+        "implied_unavailable": 0,
     }
     pit_values: list[float] = []
     crossing_rates: list[float] = []
+    chain_by_asset: dict[str, pd.DataFrame | None] = {}
 
     for (event_ticker, _), event_rows in events.items():
         # One market dict per distinct bracket (dedupe across models).
@@ -360,6 +428,19 @@ def eval_ledger(args: argparse.Namespace) -> dict[str, Any]:
         naive = naive_trailing_pmf(trailing, markets, spot)
         rps_naive = event_rps(naive, markets, realized) if naive is not None else None
 
+        ipmf = _implied_pmf_for_event(
+            chain_by_asset,
+            args.data_dir,
+            asset or "BTC",
+            pd.Timestamp(predicted_at),
+            markets,
+            spot,
+            float(horizon_hours),
+        )
+        rps_implied = event_rps(ipmf, markets, realized) if ipmf is not None else None
+        if rps_implied is None:
+            skipped["implied_unavailable"] += 1
+
         y_real = feat.get("y_log_return")
         vol = float(feat.get("vol_30d", float("nan")))
         band = None
@@ -376,6 +457,7 @@ def eval_ledger(args: argparse.Namespace) -> dict[str, Any]:
                 "rps_incumbent": rps_incumbent,
                 "rps_market": rps_market,
                 "rps_naive": rps_naive,
+                "rps_implied": rps_implied,
                 "band": band,
                 "vol_30d": vol,
             }
@@ -385,7 +467,7 @@ def eval_ledger(args: argparse.Namespace) -> dict[str, Any]:
     return _assemble_report(
         mode="ledger",
         df=df,
-        scorers=["model", "incumbent", "market", "naive"],
+        scorers=["model", "incumbent", "market", "naive", "implied"],
         pit=calibration_report(np.asarray(pit_values)),
         crossing_rates=np.asarray(crossing_rates),
         skipped=skipped,
@@ -394,6 +476,9 @@ def eval_ledger(args: argparse.Namespace) -> dict[str, Any]:
             "(events where it covered every bracket).",
             "market RPS computed only where every bracket had a real quote "
             "(market_price_cents), never imputed.",
+            "implied = options-surface bracket priors (S5a); absent unless a "
+            "point-in-time PER-STRIKE chain exists in the store (counted in "
+            "skipped.implied_unavailable, never imputed).",
         ],
     )
 

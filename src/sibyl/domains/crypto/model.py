@@ -1264,6 +1264,7 @@ class CryptoPredictionModel(PredictionModel):
                 cross_domain_econ=context.get("cross_domain_econ"),
                 kol_signals=context.get("kol_signals"),
                 kalshi_market=context.get("kalshi_market"),
+                fitted_surface=context.get("fitted_vol_surface"),
             )
 
         # Phase B #22 / audit F3: predict-time feature_schema drift guard.
@@ -1458,7 +1459,7 @@ class CryptoPredictionModel(PredictionModel):
             # PredictionQualityGate restricts its feature_nan_ratio
             # denominator to this set when present — previously the gate
             # counted NaN against every feature the extractor declared
-            # (214 today), inflating the ratio above the 30% threshold
+            # (217 today), inflating the ratio above the 30% threshold
             # even when the model's own 65-feature input slice was 8% NaN.
             "_model_feature_names": tuple(self._feature_names),
         }

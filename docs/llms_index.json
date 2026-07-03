@@ -626,7 +626,7 @@
   {
     "path": "src/sibyl/domains/crypto/README.md",
     "title": "Crypto Domain",
-    "summary": "Reference for the crypto domain plugin: BTC/ETH Kalshi/Polymarket binary contracts. Covers CryptoPredictionModel (XGBoost+BS+DirichletStacker up to 11 experts), 214-feature extractor (22+ groups), 14+ data fetchers (Binance/Deribit/FRED/CoinMetrics/CryptoQuant), cross-exchange contract matching, options-implied probability (4 methods), and all component files.",
+    "summary": "Reference for the crypto domain plugin: BTC/ETH Kalshi/Polymarket binary contracts. Covers CryptoPredictionModel (XGBoost+BS+DirichletStacker up to 11 experts), 217-feature extractor (23+ groups), 14+ data fetchers (Binance/Deribit/FRED/CoinMetrics/CryptoQuant), cross-exchange contract matching, options-implied probability (4 methods), and all component files.",
     "section": "Domain Components",
     "sensitive": false,
     "sensitive_reason": ""

@@ -33,6 +33,9 @@ Feature groups:
                    Renyi entropy (q=2) of returns — all normalized to [0, 1]
     - Vol surface (5): SVI ATM level, skew, curvature, min-variance moneyness,
                        smile width — from Gatheral SVI fit to options chain
+    - Implied bracket priors (3): options-implied bracket probability, implied
+                       ladder entropy, implied-vs-market prob gap — from the
+                       serve-time FittedVolSurface (S5a)
 
 Usage:
     extractor = CryptoFeatureExtractor(interval="1d")  # daily bars (default)
@@ -147,6 +150,7 @@ class CryptoFeatureExtractor:
         kol_signals: dict[str, float] | None = None,
         kalshi_market: dict[str, int | float] | None = None,
         mev_signals: dict[str, float] | None = None,
+        fitted_surface: object | None = None,
     ) -> dict[str, float]:
         """Extract features at a point in time.
 
@@ -173,6 +177,11 @@ class CryptoFeatureExtractor:
                 exchange_netflow, miner_outflow.
             news_sentiment: Optional ``NewsSentimentSnapshot`` from ``NewsSentimentAnalyzer``.
                 Pre-fetched in the trading pipeline.  Pass ``None`` to get NaN defaults.
+            fitted_surface: Optional serve-time ``FittedVolSurface``
+                (``implied_density.get_fitted_surface``, TTL-cached in the
+                plugin's prediction context). When present the surface
+                features are read off it instead of refitting per contract,
+                and the implied-bracket-prior features become computable.
 
         Returns:
             Dict of feature_name → value. Missing features are NaN.
@@ -253,7 +262,7 @@ class CryptoFeatureExtractor:
 
         # --- IV skew features (3) ---
         features.update(
-            self._iv_skew_features(implied_vol, vol_features, cross_asset_iv),
+            self._iv_skew_features(implied_vol, vol_features, cross_asset_iv, fitted_surface),
         )
 
         # --- Options/GEX features (4) ---
@@ -263,6 +272,13 @@ class CryptoFeatureExtractor:
 
         # --- Options vega/theta features (2) ---
         features.update(self._options_vega_theta_features(options_chain))
+
+        # --- Options-implied bracket prior features (3, S5a) ---
+        features.update(
+            self._implied_prior_features(
+                fitted_surface, metadata, current_price, as_of, kalshi_market
+            ),
+        )
 
         # --- HMM regime features (3) ---
         if hmm_regime is not None:
@@ -291,7 +307,7 @@ class CryptoFeatureExtractor:
 
         # --- Vol surface features (5) ---
         features.update(
-            self._extract_vol_surface_features(options_chain, current_price, as_of),
+            self._extract_vol_surface_features(options_chain, current_price, as_of, fitted_surface),
         )
 
         # --- CUSUM structural break features (5) ---
@@ -376,6 +392,19 @@ class CryptoFeatureExtractor:
             features["vol_arb_mean_zscore"] = float(zs) if zs is not None else float("nan")
             ns = ipc_vol_arb.get("net_skew")
             features["vol_arb_net_skew"] = float(ns) if ns is not None else float("nan")
+        elif fitted_surface is not None:
+            # No OCaml DX engine running — Python-side fallback with the SAME
+            # semantics as vol_arb.ml's summary: mean |(market_iv - fit_iv)/
+            # fit_iv| and its signed mean over the chain (negative = market
+            # IVs cheap vs the fitted surface). APPROXIMATION: fit + residuals
+            # come from the same chain snapshot, so net skew is ~0 right after
+            # a refit and only measures drift within the 300s surface TTL.
+            features["vol_arb_mean_zscore"] = float(
+                getattr(fitted_surface, "fit_mean_abs_rel_residual", float("nan"))
+            )
+            features["vol_arb_net_skew"] = float(
+                getattr(fitted_surface, "fit_net_rel_residual", float("nan"))
+            )
         else:
             features["vol_arb_mean_zscore"] = float("nan")
             features["vol_arb_net_skew"] = float("nan")
@@ -562,6 +591,10 @@ class CryptoFeatureExtractor:
             "vol_surface_vol_of_vol",
             # Implied skewness requires SVI params
             "implied_skewness_25d",
+            # Implied bracket priors require a fitted surface (+ Kalshi quote)
+            "implied_bracket_prob",
+            "implied_ladder_entropy",
+            "implied_vs_market_prob_gap",
             # Liquidity features depend on volume quality
             "amihud_illiquidity_20d",
             "amihud_illiquidity_60d",
@@ -807,6 +840,10 @@ class CryptoFeatureExtractor:
             "vol_surface_vol_of_vol",
             # Implied skewness (SVI 25-delta)
             "implied_skewness_25d",
+            # Options-implied bracket priors (S5a — FittedVolSurface density)
+            "implied_bracket_prob",
+            "implied_ladder_entropy",
+            "implied_vs_market_prob_gap",
             # CUSUM structural break
             "cusum_pos",
             "cusum_neg",
@@ -1704,9 +1741,28 @@ class CryptoFeatureExtractor:
         implied_vol: float | None,
         vol_features: dict[str, float],
         cross_asset_iv: float | None,
+        fitted_surface: object | None = None,
     ) -> dict[str, float]:
-        """IV skew features. Delegates to ``features.options_features``."""
-        return extract_iv_skew_features(implied_vol, vol_features, cross_asset_iv)
+        """IV skew features. Delegates to ``features.options_features``.
+
+        ``iv_skew_25d`` surface fallback (S5a): the legacy proxy
+        ``(IV - vol_7d) / vol_30d`` requires ``vol_30d > 0.01`` — per-bar
+        return std on hourly bars is ~0.008, so the proxy is structurally
+        NaN on the production 1h interval. When a fitted surface is
+        available and the proxy is NaN, fill with the surface's normalized
+        25%-log-moneyness risk reversal (``FittedVolSurface.rr25_skew`` —
+        a real smile skew, positive = downside vol rich). The legacy value
+        always wins when finite (train/serve consistency on daily bars).
+        """
+        out = extract_iv_skew_features(implied_vol, vol_features, cross_asset_iv)
+        if fitted_surface is not None and math.isnan(out.get("iv_skew_25d", float("nan"))):
+            try:
+                skew = float(fitted_surface.rr25_skew())  # type: ignore[attr-defined]
+            except (AttributeError, TypeError, ValueError):
+                skew = float("nan")
+            if math.isfinite(skew):
+                out["iv_skew_25d"] = skew
+        return out
 
     def _options_gex_features(
         self,
@@ -1872,12 +1928,22 @@ class CryptoFeatureExtractor:
         options_chain: pd.DataFrame | None,
         current_price: float,
         as_of: datetime,
+        fitted_surface: object | None = None,
     ) -> dict[str, float]:
         """SVI volatility surface features from Deribit options chain.
 
-        Builds VolPoint list from per-strike IV data in the options chain,
-        fits the SVI parameterization, and returns 5 features.  Returns
-        NaN dict when data is unavailable or the fit fails.
+        Serve path (S5a): when ``fitted_surface`` (a TTL-cached
+        ``implied_density.FittedVolSurface`` from the prediction context) is
+        provided, the 9 features are read off its already-fitted SVI/eSSVI
+        parameters — no per-contract refit, and no dependence on this
+        method's legacy ``timestamp <= as_of`` filter (which empties the
+        live per-strike chain, whose ``timestamp`` column holds each row's
+        EXPIRY — the bug that starved these features in production).
+
+        Training path (no fitted_surface): builds VolPoint list from
+        per-strike IV data in the options chain, fits the SVI
+        parameterization, and returns the features. NaN dict when data is
+        unavailable or the fit fails.
 
         Args:
             options_chain: DataFrame with per-strike columns: strike, iv,
@@ -1885,9 +1951,10 @@ class CryptoFeatureExtractor:
                 chain (no per-strike data) — in that case we skip.
             current_price: Current spot price.
             as_of: Point-in-time for filtering.
+            fitted_surface: Optional pre-fitted surface (serve path).
 
         Returns:
-            Dict of 5 vol_surface_* features (float or NaN).
+            Dict of 9 surface features (float or NaN).
         """
         from sibyl.domains.crypto.vol_surface import (
             ESSVI_FEATURE_NAMES,
@@ -1900,6 +1967,19 @@ class CryptoFeatureExtractor:
 
         all_names = VOL_SURFACE_FEATURE_NAMES + ESSVI_FEATURE_NAMES + ["implied_skewness_25d"]
         nan_dict: dict[str, float] = {n: float("nan") for n in all_names}
+
+        if fitted_surface is not None:
+            svi_params = getattr(fitted_surface, "svi", None)
+            essvi_params = getattr(fitted_surface, "essvi", None)
+            result = VolSurfaceFitter().extract_features(svi_params)
+            result.update(ESSVIFitter().extract_features(essvi_params))
+            if svi_params is not None:
+                w_put = float(_svi_total_variance(-0.25, svi_params))
+                w_call = float(_svi_total_variance(0.25, svi_params))
+                result["implied_skewness_25d"] = w_put - w_call
+            else:
+                result["implied_skewness_25d"] = float("nan")
+            return result
 
         if options_chain is None or options_chain.empty:
             return nan_dict
@@ -1998,6 +2078,110 @@ class CryptoFeatureExtractor:
             result["implied_skewness_25d"] = float("nan")
 
         return result
+
+    def _implied_prior_features(
+        self,
+        fitted_surface: object | None,
+        metadata: ContractMetadata,
+        current_price: float,
+        as_of: datetime,
+        kalshi_market: dict[str, int | float] | None,
+    ) -> dict[str, float]:
+        """Options-implied bracket prior features (3, S5a).
+
+        A pure market/options-derived family (the model's own probability is
+        deliberately NOT an input):
+
+        - ``implied_bracket_prob``: the options-implied probability of THIS
+          contract's bracket at the contract horizon (implied density from
+          the fitted surface integrated over [floor, cap] — see the
+          ``implied_density`` module docstring for the prominent 1h-horizon
+          extrapolation caveats).
+        - ``implied_ladder_entropy``: normalized Shannon entropy of the
+          implied distribution over a synthetic Kalshi-style partition
+          around spot — how uncertain the options market is at this horizon.
+        - ``implied_vs_market_prob_gap``: implied prior minus the Kalshi
+          quote probability (mid, cents/100) when a REAL quote exists;
+          NaN otherwise (never imputed).
+
+        All three are NaN when there is no fitted surface, no usable
+        bracket geometry, or the contract has already expired.
+        """
+        nan = float("nan")
+        out = {
+            "implied_bracket_prob": nan,
+            "implied_ladder_entropy": nan,
+            "implied_vs_market_prob_gap": nan,
+        }
+        if fitted_surface is None or current_price <= 0:
+            return out
+
+        # Contract horizon from parser extras (mirrors _contract_features,
+        # plus the hourly-contract expiry_hour_utc/expiry_minute_utc keys).
+        year = metadata.extra.get("expiry_year", 2026)
+        month = metadata.extra.get("expiry_month", 6)
+        day = metadata.extra.get("expiry_day", 15)
+        hour = metadata.extra.get("expiry_hour_utc", 23)
+        minute = metadata.extra.get("expiry_minute_utc", 59)
+        try:
+            expiry = datetime(year, month, day, int(hour), int(minute), 59, tzinfo=UTC)
+        except (TypeError, ValueError):
+            return out
+        ref = as_of if as_of.tzinfo is not None else as_of.replace(tzinfo=UTC)
+        horizon_hours = (expiry - ref).total_seconds() / 3600.0
+        if horizon_hours <= 0:
+            return out
+
+        # Bracket geometry: parser-provided strike_type/floor/cap, falling
+        # back to the contract_type + strike heuristics.
+        strike_type = metadata.extra.get("strike_type")
+        floor = metadata.extra.get("floor")
+        cap = metadata.extra.get("cap")
+        if strike_type not in ("greater", "less", "between"):
+            strike = metadata.extra.get("strike")
+            ct = metadata.contract_type
+            if ct == "price_above" and strike:
+                strike_type, floor, cap = "greater", strike, None
+            elif ct == "price_below" and strike:
+                strike_type, floor, cap = "less", None, strike
+            else:
+                strike_type = None
+
+        from sibyl.domains.crypto.implied_density import (
+            implied_ladder_entropy,
+            implied_prob_single,
+        )
+
+        try:
+            if strike_type is not None:
+                out["implied_bracket_prob"] = implied_prob_single(
+                    fitted_surface,  # type: ignore[arg-type]
+                    strike_type=strike_type,
+                    floor=float(floor) if floor is not None else None,
+                    cap=float(cap) if cap is not None else None,
+                    spot=current_price,
+                    horizon_hours=horizon_hours,
+                )
+            out["implied_ladder_entropy"] = implied_ladder_entropy(
+                fitted_surface,  # type: ignore[arg-type]
+                spot=current_price,
+                horizon_hours=horizon_hours,
+            )
+        except Exception:
+            # Fail-soft: a surface/geometry pathology must never block the
+            # rest of feature extraction.
+            return out
+
+        # Implied-vs-market gap only where a REAL Kalshi quote exists.
+        implied_p = out["implied_bracket_prob"]
+        if kalshi_market is not None and not math.isnan(implied_p):
+            try:
+                mid = float(kalshi_market.get("mid", 0))
+            except (TypeError, ValueError):
+                mid = 0.0
+            if 0.0 < mid < 100.0:
+                out["implied_vs_market_prob_gap"] = implied_p - mid / 100.0
+        return out
 
     def _cusum_features(
         self,

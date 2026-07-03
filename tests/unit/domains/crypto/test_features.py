@@ -68,7 +68,8 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 214
+        # 214 + 3 options-implied bracket-prior features (S5a)
+        assert len(extractor.feature_names()) == 217
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -1009,6 +1010,10 @@ class TestBackwardCompat:
             "econ_hawkish_prob",
             # Implied skewness
             "implied_skewness_25d",
+            # Options-implied bracket priors (S5a)
+            "implied_bracket_prob",
+            "implied_ladder_entropy",
+            "implied_vs_market_prob_gap",
             # Bar portion (Stoikov 2024)
             "bar_portion",
             # Cat 6: Calendar & external features

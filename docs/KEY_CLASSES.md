@@ -170,6 +170,7 @@
 - `PermutationResult` / `target_permutation_test()` — null-distribution feature importance test: trains XGBoost on permuted targets, computes per-feature p-values, filters noise features with statistical significance
 - `FractionalDifferentiator` — De Prado AFML Ch.5: ADF grid search for min d per feature achieving stationarity, fit/transform/save/load, training-time only application (tree splits generalize to raw features)
 - `OptionsImpliedCalculator` — 4-method probability extraction from Deribit options chains: vertical spread (Moontower), Z-score (BS normal CDF), touch probability (2×|delta|), BAW American (early-exercise premium), weighted consensus
+- `FittedVolSurface` / `get_fitted_surface()` / `implied_bracket_probs()` (`crypto/implied_density.py`, S5a) — TTL-cached (300s/asset) serve-time eSSVI/SVI surface fit from the live Deribit per-strike chain; un-starves the 6 SVI-surface extractor features + derives options-implied bracket priors (floored, L1-renormalized over the event partition). ~1h horizon is a DOCUMENTED extrapolation (power-law ATM total-variance scaling + front-expiry smile in log-moneyness); calibration empirically tested as the `implied` baseline in `dist_eval.py`. Fail-soft: unfittable chain → NaN + fingerprint-deduped WARNING
 - `compute_uniqueness` / `sequential_bootstrap` — De Prado AFML Ch.4 sample uniqueness weights: average uniqueness per observation via concurrent label overlap, sequential bootstrap for IID sampling from dependent data
 
 ## Kelly Sizing
