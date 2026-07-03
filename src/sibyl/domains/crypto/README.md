@@ -21,7 +21,7 @@ BTC/ETH binary price contracts on Kalshi and Polymarket. The most complex domain
 ### Prediction Pipeline
 
 ```
-Contract ──▶ CryptoFeatureExtractor (214 features)
+Contract ──▶ CryptoFeatureExtractor (217 features)
                     │
          ┌──────────┼──────────────────┬──────────────┐
          ▼          ▼                  ▼              ▼
@@ -45,7 +45,7 @@ Contract ──▶ CryptoFeatureExtractor (214 features)
              (P(trade profitable))
 ```
 
-## Feature Extractor (214 features, 22+ groups, frequency-aware)
+## Feature Extractor (217 features, 23+ groups, frequency-aware)
 
 The extractor accepts an `interval` parameter (`"1h"`, `"4h"`, `"1d"`) and scales all lookback windows via `_bars()` so feature semantics remain consistent across bar frequencies (e.g., `ret_7d` always represents 7 calendar days of return regardless of interval).
 
@@ -84,6 +84,7 @@ The extractor accepts an `interval` parameter (`"1h"`, `"4h"`, `"1d"`) and scale
 | News Sentiment | 2 | news_sentiment_score, news_sentiment_volume |
 | LLM Signals | 12 | llm_news_sentiment, llm_news_confidence, llm_event_count, llm_regime_risk_on/off, llm_regime_regulatory_fear, llm_regime_neutral, llm_event_severity, llm_event_type_encoded, llm_event_recency_hours, llm_social_sentiment, llm_social_momentum |
 | eSSVI Surface | 3 | essvi_atm_total_var, essvi_power_law_eta, essvi_curvature_rho |
+| Implied Bracket Priors | 3 | implied_bracket_prob, implied_ladder_entropy, implied_vs_market_prob_gap (S5a — from the TTL-cached `implied_density.FittedVolSurface`; NaN without a fittable chain) |
 | Logit Diffusion | 4 | logit_diffusion_fair_price, logit_diffusion_vol, logit_diffusion_jump_intensity, logit_diffusion_mispricing |
 
 ## Data Pipeline (14+ fetchers/processors)
@@ -174,8 +175,9 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 | `polymarket_scanner.py` | `PolymarketCryptoScanner` -- Gamma API discovery |
 | `polymarket_parser.py` | `PolymarketCryptoParser` -- registry-backed token lookup |
 | `options_implied.py` | `OptionsImpliedCalculator` -- 4-method probability extraction (vertical spread, z-score, touch, BAW American) |
+| `implied_density.py` | `FittedVolSurface` + TTL-cached live surface fit (eSSVI/SVI) -- options-implied bracket priors; 1h horizon is an extrapolation (documented approximation) |
 | `settlement_rules.py` | `SettlementRuleEngine` -- timezone-aware settlement zone detection, edge boost |
-| `features/extractor.py` | `CryptoFeatureExtractor` -- 214 features across 22+ groups |
+| `features/extractor.py` | `CryptoFeatureExtractor` -- 217 features across 23+ groups |
 | `features/denoising.py` | `SavitzkyGolayDenoiser` -- S-G smoothing on training features |
 | `features/frac_diff.py` | `FractionalDifferentiator` -- De Prado AFML Ch.5, training-time only |
 | `data/fetcher.py` | Binance OHLCV fetcher |

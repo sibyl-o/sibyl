@@ -187,6 +187,43 @@ def naive_trailing_pmf(
     return {t: p / z for t, p in floored.items()}
 
 
+def implied_pmf(
+    surface: Any | None,
+    markets_ascending: list[dict[str, Any]],
+    spot: float,
+    horizon_hours: float,
+    *,
+    prob_floor: float = 0.005,
+) -> dict[str, float] | None:
+    """The IMPLIED ladder: options-surface density integrated per bracket.
+
+    Fourth baseline (model vs incumbent/v16b vs market vs naive vs IMPLIED):
+    the options-implied prior from a point-in-time
+    :class:`~sibyl.domains.crypto.implied_density.FittedVolSurface`,
+    floored + L1-renormalized over the partition. This is the empirical
+    test of the S5a 1h-horizon extrapolation (front-smile shape + power-law
+    ATM total-variance scaling — see the ``implied_density`` module
+    docstring): if the approximation is mis-calibrated at our horizon, its
+    RPS shows it. Fail-soft ``None`` when no surface was fittable in the
+    eval window (baseline absent, counted by the caller — never fabricated).
+    """
+    if surface is None:
+        return None
+    try:
+        from sibyl.domains.crypto.implied_density import implied_bracket_probs
+
+        return implied_bracket_probs(
+            surface,
+            markets_ascending,
+            spot,
+            horizon_hours,
+            prob_floor=prob_floor,
+        )
+    except Exception:  # measurement fail-soft — skip, don't fabricate
+        logger.debug("implied baseline unavailable", exc_info=True)
+        return None
+
+
 def market_pmf_from_prices(
     price_cents_by_ticker: dict[str, int | float | None],
 ) -> dict[str, float] | None:

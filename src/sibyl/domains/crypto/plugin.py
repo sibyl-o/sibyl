@@ -118,6 +118,11 @@ class CryptoDomainPlugin(DomainPlugin):
         ctx["funding_rates"] = self._price_service.get_funding_rates(asset)
         ctx["open_interest"] = self._price_service.get_open_interest(asset)
         ctx["implied_vol"] = self._price_service.get_iv(asset)
+        # Paired asset's IV — feeds btc_eth_iv_divergence. Never wired before
+        # S5a, which left that feature structurally NaN at serve time.
+        cross_iv = self._price_service.get_iv(cross_asset)
+        if cross_iv is not None:
+            ctx["cross_asset_iv"] = cross_iv
         ctx["macro"] = {
             sid: self._price_service.get_macro(sid)
             for sid in ["VIXCLS", "DTWEXBGS", "DGS10", "DGS2", "DFF"]
@@ -204,6 +209,24 @@ class CryptoDomainPlugin(DomainPlugin):
                     ctx.setdefault(key, value)
             except Exception:
                 logger.debug("supplementary context load failed", exc_info=True)
+
+        # Fit the vol surface ONCE per asset per TTL window (S5a) and hand
+        # the fitted object to the model → extractor, un-starving the SVI/
+        # eSSVI surface features + enabling the implied-bracket-prior
+        # features. Runs after the store fallback so any chain source is
+        # attempted. Fail-soft: fit failure leaves the key absent (features
+        # NaN) and get_fitted_surface emits a fingerprint-deduped WARNING
+        # (#1188 NaN-observability pattern).
+        chain = ctx.get("options_chain")
+        if chain is not None:
+            try:
+                from sibyl.domains.crypto.implied_density import get_fitted_surface
+
+                surface = get_fitted_surface(asset, chain, spot=spot, as_of=ctx["as_of"])
+                if surface is not None:
+                    ctx["fitted_vol_surface"] = surface
+            except Exception:
+                logger.debug("vol surface fit failed for %s", asset, exc_info=True)
 
         return ctx
 
