@@ -81,6 +81,7 @@ def _build_daemon(config_path: Path, data_dir: Path):
     )
     from sibyl.domains.crypto.data.price_service import CryptoPriceService
     from sibyl.domains.crypto.data.store import CryptoDataStore
+    from sibyl.domains.crypto.dist_model import DIST_ARCHITECTURE
     from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
     from sibyl.domains.crypto.parser import CryptoContractParser
     from sibyl.domains.crypto.single_expert_predictor import SingleExpertPredictor
@@ -145,6 +146,22 @@ def _build_daemon(config_path: Path, data_dir: Path):
         model_id = entry["model_id"]
         architecture = entry["architecture"]
         try:
+            if architecture == DIST_ARCHITECTURE:
+                # S4 distributional challenger (crypto_dist_v1): LightGBM
+                # quantile-CDF adapter satisfying the same duck-type as
+                # SingleExpertPredictor (model_id/architecture/lookback/
+                # predict→.probability/rolling_tracker). Validated against
+                # the LIVE extractor's feature order at load — a drifted
+                # order must be a startup skip, never a silent 0.5 row.
+                from sibyl.domains.crypto.dist_model import DistCohortPredictor
+
+                dist_pred = DistCohortPredictor(
+                    model_id=model_id,
+                    models_root=config.models_root,
+                )
+                dist_pred.validate_against_extractor(extractor)
+                predictors.append(dist_pred)
+                continue
             predictors.append(
                 SingleExpertPredictor(
                     model_id=model_id,
