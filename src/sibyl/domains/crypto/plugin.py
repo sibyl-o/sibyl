@@ -228,6 +228,33 @@ class CryptoDomainPlugin(DomainPlugin):
             except Exception:
                 logger.debug("vol surface fit failed for %s", asset, exc_info=True)
 
+        # Bybit LOB slice (S5b) — capture-parquet reads ONLY, zero network
+        # on the prediction path. lob_books carries the latest captured
+        # orderbook snapshot for the asset, staleness-guarded (snapshot
+        # older than lob_max_age_s → slice absent → lob_bybit_* features
+        # NaN — never trade on a stale book). dollar_bar_data is derived
+        # from the captured public-trade stream: the live-path producer
+        # the dollar_bar_* family never had (its input existed only in
+        # training-sample generation). HONESTY: there is no historical
+        # LOB corpus — both slices are NaN for anything predating the
+        # sibyl-bybit-lob-capture daemon and accrue value forward only.
+        try:
+            from pathlib import Path
+
+            from sibyl.domains.crypto.data.lob_store import load_lob_context
+
+            lob_dir = self._config.get("lob_capture_dir")
+            lob_ctx = load_lob_context(
+                asset,
+                as_of=ctx["as_of"],
+                capture_dir=Path(lob_dir) if lob_dir else None,
+                max_age_s=float(self._config.get("lob_max_age_s", 120.0)),
+            )
+            for key, value in lob_ctx.items():
+                ctx.setdefault(key, value)
+        except Exception:
+            logger.debug("bybit LOB context load failed", exc_info=True)
+
         return ctx
 
     def get_feature_groups(self) -> dict[str, dict]:

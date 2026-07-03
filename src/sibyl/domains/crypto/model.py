@@ -1263,8 +1263,20 @@ class CryptoPredictionModel(PredictionModel):
                 llm_signals=context.get("llm_signals"),
                 cross_domain_econ=context.get("cross_domain_econ"),
                 kol_signals=context.get("kol_signals"),
+                # kalshi_market has NO live-path producer (audit 2026-07-03,
+                # S5b): nothing on the paper/production path sets it, so the
+                # kalshi_* family (incl. kalshi_book_imbalance) is NaN by
+                # construction. Wiring it needs the Kalshi client's market
+                # quote/orderbook at signal time — exchange-side plumbing, a
+                # network call on the prediction path, deliberately NOT added
+                # here. Left NaN (honest) rather than fabricated.
                 kalshi_market=context.get("kalshi_market"),
                 fitted_surface=context.get("fitted_vol_surface"),
+                # S5b: latest captured Bybit book for the contract's asset
+                # (plugin's lob_books slice; absent/stale → None → NaN family).
+                lob_orderbook=(context.get("lob_books") or {}).get(
+                    str(metadata.extra.get("asset", "BTC"))
+                ),
             )
 
         # Phase B #22 / audit F3: predict-time feature_schema drift guard.

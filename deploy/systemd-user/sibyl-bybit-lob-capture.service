@@ -1,0 +1,44 @@
+[Unit]
+# S5b — Bybit LOB capture (forward-accruing corpus).
+# Polls Bybit v5 public REST (no auth) for BTCUSDT+ETHUSDT linear-perp
+# orderbook snapshots + recent trades every 5s, flushing per-day parquet
+# under data/lob/bybit/. Feeds the crypto plugin's lob_books context
+# slice (lob_bybit_* order-flow features) and the dollar_bar_* family.
+#
+# HONESTY: there is NO historical LOB corpus — every derived feature is
+# NaN for samples predating the first enable of this unit; the corpus
+# accrues value forward only.
+#
+# Operator deploy (gmk):
+#   scripts/sync_user_units.sh   # or: cp deploy/systemd-user/sibyl-bybit-lob-capture.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now sibyl-bybit-lob-capture
+Description=Sibyl Bybit LOB capture (BTCUSDT+ETHUSDT perp snapshots + trades, REST poll)
+After=network-online.target
+Wants=network-online.target
+
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+ExecStartPre=/usr/bin/mkdir -p /home/sibyl/sibyl/data/lob/bybit
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/run_bybit_lob_capture.py \
+    --symbols BTCUSDT,ETHUSDT \
+    --output-dir /home/sibyl/sibyl/data/lob/bybit \
+    --depth-levels 50 \
+    --poll-interval-s 5 \
+    --flush-interval-s 30
+Restart=always
+RestartSec=10
+MemoryMax=1G
+CPUQuota=50%
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-bybit-lob-capture
+
+[Install]
+WantedBy=default.target
