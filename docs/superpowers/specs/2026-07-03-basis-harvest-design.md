@@ -1,0 +1,190 @@
+# basis_harvest — US-legal CME cash-and-carry paper track (design)
+
+**Date:** 2026-07-03 · **Status:** approved (user + 6/7 expert panel, GO-WITH-CHANGES applied)
+**Replaces:** the retired Bybit funding-harvest track (US geo-blocked venue, rec-only actuation gap, zero measurement — see `deploy/SYSTEM_UNITS_TRIAGE.md`).
+
+## 1. Purpose and constraints
+
+A paper-only crypto basis-harvest strategy on US-legal venues, wired into the ADR-021
+measurement rails from day one. Executable leg: CME cash-and-carry — synthetic long spot
+BTC/ETH + short CME micro futures (MBT/MET) quoted from the IBKR paper gateway. Parallel
+measurement-only leg: a Coinbase CFTC-regulated derivatives funding/basis series, accrued
+for a possible future perp-funding strategy.
+
+Hard constraints (inherited, non-negotiable):
+
+- **Paper only.** No real-money path exists in this design. Promotion beyond paper is
+  operator-gated (`/promote_from_shadow`-class sign-off), never autonomous.
+- **Measurement-first (ADR-021).** Falsifiable per-strategy series, fail-closed honesty
+  gates, pre-registered evidence bar with no-rescue kill conditions.
+- **Costs never silently zero.** Every cost component is a separate integer-cent ledger
+  line; a missing fee schedule fails closed (no trading).
+- **Money in integer cents**, deterministic rounding (half-away-from-zero), including
+  interest accrual (floor/ceiling rules fixed at implementation, applied consistently).
+
+## 2. Architecture: standalone sleeve (panel-unanimous)
+
+Pure planner + timer-driven orchestrator with an **isolated $100k paper sleeve** in its
+own ledger namespace (`basis_harvest`) inside PG `paper_trading_state`. No coupling to
+the production futures overlay or the shared paper ledger — sleeve NAV is the measurement
+unit and cannot be contaminated by other strategies.
+
+The v1 design emits **no advisory signal** outside the sleeve namespace (panel: a "dark"
+flag is not an architectural barrier; contamination risk pre-gate). Portfolio-orchestrator
+integration is future work that begins only after the evidence bar clears.
+
+Instruments: BTC (MBT = 0.1 BTC) and MET (= 0.1 ETH), **integer contract counts**, spot
+leg matched 1:1 in 0.1-coin increments. Budget split: equal halves of the sleeve per
+asset; a leg that cannot deploy (no qualifying basis) leaves its half in modeled T-bills.
+
+## 3. Components
+
+### 3.1 `src/sibyl/trading/basis_harvest.py` — pure planner
+
+Mirrors the `funding_harvest.py` pure-planner pattern (dataclasses in, orders out, zero I/O).
+
+- **Basis computation (executable, not proxy):** entry basis = IBKR futures **bid** vs
+  Kraken spot **ask** (the tradeable spread), annualized to expiry over the CME calendar.
+  Per listed expiry, compute **net annualized carry** = gross basis − amortized round-trip
+  costs (both legs' fees + spread + slippage + roll if applicable) − margin financing drag.
+  The planner selects the expiry maximizing net annualized carry (longer holds amortize
+  the ~0.52% spot round-trip; monthly cadence burns the edge — panel arithmetic).
+- **Entry rule (pre-registered):** net annualized carry ≥ T-bill (FRED `DTB3`) + **150 bps**.
+- **BRR tracking-error gate:** no entry while |Kraken mid − last published EOD BRR| > **20 bps**
+  of BRR (Kraken runs rich vs BRR; entering on a phantom Kraken-specific dislocation is
+  the corruption mode the panel flagged). BRR EOD is public (no license for daily values).
+- **Exit rules:** basis inversion (gross < 0), net carry-to-exit below T-bill (accounting
+  for the cost of crossing spreads to unwind), margin-utilization breach (§3.4), or
+  drawdown tier (§3.6). All exits priced adverse-side with full costs.
+- **Sizing:** dynamic function of price, current modeled IM, and buffers (§3.4) — never a
+  static contract count. Whole contracts only; spot leg matched exactly.
+
+### 3.2 `src/sibyl/trading/basis_orchestrator.py` — cycle runner
+
+Hourly systemd timer (`sibyl-basis-harvest.timer` → oneshot service). Each cycle:
+
+1. Fetch: IBKR paper-gateway MBT/MET quotes (all listed expiries), Kraken spot top-of-book
+   (from the live LOB capture parquet — zero new network), FRED DTB3, last EOD BRR/ETHUSD_RTI,
+   CME calendar.
+2. **Fail-closed on any missing input** — no quote, no BRR, no T-bill, no fee schedule,
+   no margin schedule ⇒ no fills, no MTM point, cycle recorded as `skipped(reason)`.
+   Staleness: both IBKR quotes and Kraken book rejected beyond **60 s**.
+3. Plan (3.1) → paper fills (3.3) → ledger write → MTM + measurement point (3.5/3.6).
+
+A cycle is **successful** iff inputs were fresh and the ledger/MTM write committed.
+Starvation tripwire: no successful cycle for 24 h ⇒ webhook alert; open positions HOLD
+(flatten decisions escalate to the operator — never auto-flatten on data loss).
+
+### 3.3 Fill and cost model (honest-paper)
+
+- **Adverse-side fills:** short futures at bid, buy spot at ask; unwinds cross the spread
+  the other way. Plus **≥1 tick slippage per side** (≈$0.50/contract MBT, ≈$0.025/contract
+  MET — verified against the live CME spec at implementation and pinned in config), plus a
+  depth penalty if size exceeds visible top-of-book.
+- **Fees as separate integer-cent lines:** IBKR commission + CME exchange + NFA per
+  contract-side (config: `fees.mbt_per_side_cents`, fail-closed if unset); Kraken taker
+  0.26% on spot notional (taker assumed; maker is a future refinement, not v1).
+- **Leg risk:** the paired executor is atomic in paper (both fill or neither). Because
+  that atomicity is a paper fiction, each paired fill also records a **shadow non-atomic
+  estimate** (spot re-priced at +1 poll-interval quote) into a `leg_risk` series — evidence
+  for any future promotion discussion, costless now.
+- **Settlement honesty:** at expiry the futures leg cash-settles to BRR; the spot leg
+  unwinds on Kraken. The realized Kraken-vs-BRR delta at that moment is booked as an
+  explicit ledger cost line (`brr_tracking_cost`), not absorbed into the basis.
+
+### 3.4 Margin model (the panel's "collateral blindness" fix)
+
+IBKR does not see spot as collateral; the sleeve must survive the cross-venue trap:
+
+- **Initial margin:** vol-scaled, not static — IM = max(broker floor, k·σ_daily·√horizon
+  · notional) calibrated to CME's public margin history; config floor starts at 25% of
+  notional (panel: 12–15% over-levers 2–4×).
+- **Daily variation-margin sweep:** futures MTM loss debits sleeve cash daily. Cash < 0
+  accrues at a **margin-loan debit rate** (config, default T-bill + 150 bps), not merely
+  foregone interest.
+- **Margin-hike stress:** each cycle also evaluates IM at 2× current model; if stressed
+  IM + VM exceeds available cash, the planner emits a **partial unwind** to restore
+  headroom (forced-deleveraging is modeled, not assumed away).
+- **Transfer lag:** cash freed by selling spot becomes usable for VM after a 24 h modeled
+  lag (cross-venue settlement realism).
+- Idle cash earns modeled T-bill interest (honest in both directions), integer-cent rounding.
+
+### 3.5 Accounting
+
+- **Daily MTM:** futures at the CME daily settlement price (4 p.m. ET; from IBKR), spot at
+  Kraken mark; margin balances and accrued interest as of the cycle. The hourly cycles
+  additionally record observed marks — the drawdown series is explicitly pre-registered as
+  **max observed-hourly drawdown** (honest labeling of sampling frequency).
+- **Per-round-trip realized carry capture** (dimensionally consistent):
+  `capture = realized net annualized yield ÷ entry gross annualized basis (BRR-anchored)`,
+  **inclusive of roll costs**. Roll costs additionally tracked as their own series.
+
+### 3.6 Measurement and risk wiring
+
+- Daily `persist_strategy_series_point` → `model_performance_series` as
+  `basis_harvest…:sim` (PSR path, n-floor and honesty gates as shipped in #1179/#1185).
+- Kill-switch registration `basis_harvest`, tiered on sleeve-aggregate observed-hourly DD:
+  **7 % ⇒ stop new entries + alert; 10 % ⇒ flatten + halt** (basis widening is transient;
+  5 % single-tier was a false-kill risk — panel).
+- Tax realism (Section 1256 60/40 vs ordinary) reported in post-trade analytics only.
+
+### 3.7 Coinbase measurement-only leg
+
+- **Phase-0 probe from gmk first** (no build before connectivity + product verification):
+  identify the actual CFTC-regulated US product (perp-style vs dated futures), its public
+  data surface, and rate limits. The probe result is recorded in the spec's follow-up notes.
+- Poller (timer, measurement-only, read-only) appending an immutable series per interval:
+  mark/index price, funding raw + annualized, interval, next-funding-time, predicted vs
+  realized funding, OI, volume, contract-spec fields (tick, margin, leverage, notional),
+  `raw_exchange_json` blob, schema version, survivorship flag. Gaps recorded, never
+  interpolated. **No execution path exists.**
+
+## 4. Pre-registered evidence bar (fail-closed; no operator rescue)
+
+Keep/expand only if **all** hold at window end — **≥180 days AND ≥4 settled round-trips**
+(BTC and ETH round-trips count separately):
+
+1. Realized carry capture ≥ **65 %** (BRR-anchored, cost- and roll-inclusive, per §3.5).
+2. **PSR ≥ 0.90** vs the DTB3 benchmark on **n ≥ 60** daily observations; DSR ≥ 0.
+3. Max sleeve-aggregate observed-hourly drawdown < **10 %** (with the 7 % tier never
+   escalating to flatten more than once).
+4. Zero silent-zero-fee days (any ⇒ data-quality failure of the whole window).
+
+Kill (immediately, mid-window): net yield below T-bill for two consecutive expiry cycles,
+or the 10 % flatten tier trips twice. A missed bar at window end deprecates the track.
+
+## 5. Phase-0 gates (before any strategy code runs on gmk)
+
+1. IBKR paper gateway serves MBT + MET quotes for ≥2 listed expiries (probe from gmk).
+2. EOD BRR/ETHUSD_RTI values fetchable from CME's public page (probe + parser fixture).
+3. Coinbase derivatives public data reachable from gmk (§3.7).
+4. FRED DTB3 fetch path (existing MacroDataProvider) returns a fresh value.
+
+Any gate failing ⇒ stop, report, redesign the affected leg. (Lesson: the Bybit LOB unit
+shipped before anyone curled the endpoint from production.)
+
+## 6. Testing
+
+- Planner: pure unit tests — contango entry, backwardation refusal, inversion exit,
+  expiry selection under fee amortization, BRR-gate refusal, sizing under margin stress,
+  partial-unwind emission, integer-cent invariants.
+- Fill/cost model: adverse-side determinism, per-line fee booking, fail-closed on unset
+  fees, staleness rejection.
+- Margin model: VM sweep sequences (rally scenario), debit-rate accrual, 2× IM stress
+  forcing partial unwind, transfer-lag accounting.
+- Orchestrator: skipped-cycle bookkeeping, starvation tripwire, successful-cycle definition.
+- Series writer: schema + honesty-gate tests (mirror existing #1179 test patterns).
+- Live-verify on gmk against the real IBKR paper gateway before enabling the timer.
+
+## 7. Cleanup (rides the same PR series)
+
+Retire `sibyl-funding-arb` (5-min failure loop) + Bybit funding units on gmk and in
+`deploy/`; mark the track retired in `SYSTEM_UNITS_TRIAGE.md`; fix the CLAUDE.md
+derivatives-fetcher row (OKX primary, not "Binance Futures"); delete the dead
+`_fetch_alt_rates` duck-typing (the old runner is superseded).
+
+## 8. Out of scope (v1)
+
+Real-money anything; maker-fee spot execution; portfolio-orchestrator integration;
+Coinbase execution; options overlays on the basis position; cross-exchange spot venue
+selection.
