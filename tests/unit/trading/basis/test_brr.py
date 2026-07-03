@@ -1,0 +1,125 @@
+"""tests/unit/trading/basis/test_brr.py — offline tests for BRR fetcher.
+
+All tests are fixture-driven; no network calls (enforced by --disable-socket).
+Fixture provenance: trimmed real __NEXT_DATA__ captured from
+https://www.cfbenchmarks.com/data/indices/BRR on 2026-07-03.
+Key path: props.pageProps.indexConfig.rrs — [{value: str, time: int_ms, star: null}].
+Trimmed to 5 rows (first 2 old ~108k + last 3 ~60-61k).
+"""
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from sibyl.trading.basis.brr import BRRValue, parse_brr_next_data, validate_brr
+
+FIXTURE = Path(__file__).parent / "fixtures" / "brr_page_next_data.json"
+
+
+def _html_from_fixture() -> str:
+    payload = FIXTURE.read_text()
+    return f'<script id="__NEXT_DATA__" type="application/json">{payload}</script>'
+
+
+def raw_values(raw: dict) -> list[dict]:
+    """Return the rrs list from the fixture.
+
+    Real structure: props.pageProps.indexConfig.rrs
+    Each entry: {"value": "<float_str>", "time": <int_ms>, "star": null}
+    """
+    return raw["props"]["pageProps"]["indexConfig"]["rrs"]  # type: ignore[no-any-return]
+
+
+class TestParse:
+    def test_extracts_newest_value_and_timestamp(self) -> None:
+        brr = parse_brr_next_data(_html_from_fixture(), "BRR")
+        assert brr.value_cents > 0
+        assert brr.as_of.tzinfo is not None
+        raw = json.loads(FIXTURE.read_text())
+        # Newest entry by int_ms timestamp; time is milliseconds since epoch.
+        assert brr.as_of == max(
+            datetime.fromtimestamp(v["time"] / 1000, tz=UTC) for v in raw_values(raw)
+        )
+
+    def test_value_cents_matches_newest_entry(self) -> None:
+        brr = parse_brr_next_data(_html_from_fixture(), "BRR")
+        # Fixture newest: value="61905.85" → 6_190_585 cents
+        assert brr.value_cents == round(61905.85 * 100)
+
+    def test_raises_on_missing_next_data(self) -> None:
+        import pytest
+
+        with pytest.raises(ValueError, match="__NEXT_DATA__"):
+            parse_brr_next_data("<html><body>no script here</body></html>", "BRR")
+
+    def test_raises_on_wrong_index_id(self) -> None:
+        import pytest
+
+        with pytest.raises(ValueError, match="externalIndexId"):
+            parse_brr_next_data(_html_from_fixture(), "BRTI")
+
+
+class TestValidate:
+    def _fresh(self, value_cents: int) -> BRRValue:
+        return BRRValue(value_cents=value_cents, as_of=datetime.now(UTC))
+
+    def test_accepts_fresh_in_band(self) -> None:
+        assert (
+            validate_brr(
+                self._fresh(6_195_000),
+                spot_price_cents=6_191_000,
+                now=datetime.now(UTC),
+                max_age_s=129_600,
+            )
+            is None
+        )
+
+    def test_rejects_stale(self) -> None:
+        old = BRRValue(
+            value_cents=6_195_000,
+            as_of=datetime.now(UTC) - timedelta(days=3),
+        )
+        reason = validate_brr(
+            old,
+            spot_price_cents=6_191_000,
+            now=datetime.now(UTC),
+            max_age_s=129_600,
+        )
+        assert reason is not None and "stale" in reason
+
+    def test_rejects_the_observed_phase0_mismatch(self) -> None:
+        # Phase-0 finding: __NEXT_DATA__ can contain stale pre-rendered value.
+        # Observed ~108,214.20 vs live spot ~61,910.00 — 75% deviation >> 2% band.
+        reason = validate_brr(
+            self._fresh(10_821_420),  # 108_214.20 * 100
+            spot_price_cents=6_191_000,  # 61_910.00 * 100
+            now=datetime.now(UTC),
+            max_age_s=129_600,
+        )
+        assert reason is not None and "sanity" in reason
+
+    def test_rejects_exactly_at_sanity_boundary(self) -> None:
+        # spot=100_00 cents; BRR at exactly 2% above → deviation=0.02 → reject (>)
+        spot = 100_00
+        brr_at_band = round(spot * 1.021)  # just over 2%
+        reason = validate_brr(
+            self._fresh(brr_at_band),
+            spot_price_cents=spot,
+            now=datetime.now(UTC),
+            max_age_s=129_600,
+        )
+        assert reason is not None and "sanity" in reason
+
+    def test_accepts_brr_at_discount_to_spot(self) -> None:
+        # BRR slightly below spot — still within band
+        spot = 6_191_000
+        brr_below = round(spot * 0.995)
+        assert (
+            validate_brr(
+                self._fresh(brr_below),
+                spot_price_cents=spot,
+                now=datetime.now(UTC),
+                max_age_s=129_600,
+            )
+            is None
+        )

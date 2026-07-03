@@ -1,0 +1,199 @@
+"""src/sibyl/trading/basis/brr.py — BRR reference-rate fetcher (fail-closed).
+
+The CF Benchmarks Bitcoin Reference Rate (BRR) is published once daily at
+4 pm London time and is the official settlement index for CME bitcoin futures.
+We read it from the ``__NEXT_DATA__`` block embedded in the public
+cfbenchmarks.com page — no API key required.
+
+.. warning::
+
+    ``validate_brr()`` MUST be called before any use of a fetched BRR.
+    The ``__NEXT_DATA__`` block can contain stale pre-rendered values — in
+    Phase-0 testing we observed ~108,214.20 vs ~61,910.00 live spot (~75%
+    deviation). A stale or insane BRR blocks entries; it never falls back to
+    spot price (fail-closed per global constraints §3).
+
+Key path discovered from live capture (2026-07-03):
+    ``props → pageProps → indexConfig → rrs``
+    Each entry: ``{"value": "<float_str>", "time": <int_ms>, "star": null}``
+    The entry with the largest ``time`` (milliseconds since Unix epoch) is the
+    most recent BRR publication.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+_NEXT_DATA_RE = re.compile(
+    r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',
+    re.DOTALL,
+)
+
+CFB_BASE = "https://www.cfbenchmarks.com"
+_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/120.0.0.0 Safari/537.36"
+)
+_TIMEOUT_S = 15.0
+
+
+@dataclass(frozen=True)
+class BRRValue:
+    """A validated BRR point-in-time observation.
+
+    Parameters
+    ----------
+    value_cents:
+        BRR price in integer cents (BRR_USD × 100, rounded half-up).
+    as_of:
+        Publication timestamp (UTC-aware).
+    """
+
+    value_cents: int
+    as_of: datetime
+
+
+def parse_brr_next_data(html: str, index_id: str) -> BRRValue:
+    """Extract the most recent BRR from a cfbenchmarks.com HTML page.
+
+    Parses the embedded ``__NEXT_DATA__`` JSON block and returns the entry
+    with the largest ``time`` in ``props.pageProps.indexConfig.rrs``.
+
+    Parameters
+    ----------
+    html:
+        Full HTML body of the cfbenchmarks index page.
+    index_id:
+        Expected CF Benchmarks identifier (e.g. ``"BRR"``). Validated against
+        ``pageProps.externalIndexId`` when present.
+
+    Raises
+    ------
+    ValueError
+        If the ``__NEXT_DATA__`` block is absent, malformed, or belongs to a
+        different index.
+    """
+    m = _NEXT_DATA_RE.search(html)
+    if not m:
+        raise ValueError("__NEXT_DATA__ not found in HTML — cfbenchmarks page structure changed")
+
+    try:
+        data = json.loads(m.group(1))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"__NEXT_DATA__ is not valid JSON: {exc}") from exc
+
+    try:
+        page_props = data["props"]["pageProps"]
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"Unexpected __NEXT_DATA__ structure: {exc}") from exc
+
+    # Validate the page is for the requested index when the field is present.
+    page_index_id = page_props.get("externalIndexId", "")
+    if page_index_id and page_index_id != index_id:
+        raise ValueError(
+            f"externalIndexId mismatch: page has {page_index_id!r}, requested {index_id!r}"
+        )
+
+    try:
+        rrs: list[dict] = page_props["indexConfig"]["rrs"]
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"indexConfig.rrs not found in __NEXT_DATA__: {exc}") from exc
+    if not rrs:
+        raise ValueError("indexConfig.rrs is empty — no BRR values available")
+
+    newest = max(rrs, key=lambda v: int(v["time"]))  # time is int milliseconds
+    value_cents = round(float(newest["value"]) * 100)
+    as_of = datetime.fromtimestamp(int(newest["time"]) / 1000, tz=UTC)
+    return BRRValue(value_cents=value_cents, as_of=as_of)
+
+
+async def fetch_brr(
+    index_id: str = "BRR",
+    http_get: Callable[[str], Awaitable[str]] | None = None,
+) -> BRRValue:
+    """Fetch the BRR from cfbenchmarks.com and parse it.
+
+    Parameters
+    ----------
+    index_id:
+        CF Benchmarks index identifier (default: ``"BRR"``).
+    http_get:
+        Optional injected transport: ``await http_get(url) -> html_str``.
+        Tests supply canned HTML; production lazily builds an
+        ``httpx.AsyncClient`` with a Mozilla User-Agent and 15 s timeout.
+    """
+    if http_get is None:
+        import httpx  # noqa: PLC0415 — lazy; httpx is a core dep
+
+        async def _get(url: str) -> str:
+            async with httpx.AsyncClient(
+                headers={"User-Agent": _UA},
+                timeout=_TIMEOUT_S,
+                follow_redirects=True,
+            ) as client:
+                resp = await client.get(url)
+                resp.raise_for_status()
+                return resp.text
+
+        http_get = _get
+
+    url = f"{CFB_BASE}/data/indices/{index_id}"
+    html = await http_get(url)
+    return parse_brr_next_data(html, index_id)
+
+
+def validate_brr(
+    brr: BRRValue,
+    *,
+    spot_price_cents: int,
+    now: datetime,
+    max_age_s: float,
+    sanity_band: float = 0.02,
+) -> str | None:
+    """Validate a BRR value before use. Returns a rejection reason or None.
+
+    This is the fail-closed guard: a stale or insane BRR blocks entries and
+    never falls back to spot price (per global constraints §3).
+
+    Parameters
+    ----------
+    brr:
+        The BRR observation to validate.
+    spot_price_cents:
+        Current spot mid-price in cents (used for the sanity check).
+    now:
+        Current UTC time (injectable for tests).
+    max_age_s:
+        Maximum acceptable age in seconds. Per spec: 36 h = 129_600 s.
+    sanity_band:
+        Maximum tolerated fractional deviation ``|BRR/spot − 1|``.
+        Pre-registered at 2% (0.02) per spec.
+
+    Returns
+    -------
+    str | None
+        A human-readable rejection reason containing ``"stale"`` or
+        ``"sanity"``, or ``None`` if the BRR passes all checks.
+    """
+    age_s = (now - brr.as_of).total_seconds()
+    if age_s > max_age_s:
+        return (
+            f"stale: BRR is {age_s:.0f}s old (max {max_age_s:.0f}s), as_of={brr.as_of.isoformat()}"
+        )
+
+    if spot_price_cents <= 0:
+        return "sanity: spot_price_cents must be > 0"
+
+    deviation = abs(brr.value_cents / spot_price_cents - 1.0)
+    if deviation > sanity_band:
+        return (
+            f"sanity: BRR/spot deviation {deviation:.4f} exceeds band {sanity_band:.4f} "
+            f"(BRR={brr.value_cents}¢, spot={spot_price_cents}¢)"
+        )
+
+    return None
