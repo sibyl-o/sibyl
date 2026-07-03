@@ -1,6 +1,6 @@
 # Exchanges
 
-Live exchange implementations for the `MarketClient` ABC. Six exchanges supported: **Kalshi** (US-regulated, RSA-PSS auth), **Polymarket** (CLOB, HMAC-SHA256 auth), **Alpaca** (US equities + options, API key auth), **Kraken** (crypto spot, HMAC-SHA512 nonce auth), **IBKR** (equities/CME futures/ForecastEx, TWS Gateway socket auth), and **Public.com** (equities/options/crypto/ETF/bonds, SDK-wrapped Bearer token auth, commission-free). Kalshi and Polymarket each provide REST client, WebSocket client, auth module, and schema converters. Alpaca, Kraken, and IBKR provide REST/socket clients, auth modules, and schemas. Public.com wraps the official `publicdotcom-py` SDK for auth, retry, and streaming.
+Live exchange implementations for the `MarketClient` ABC. Supported: **Kalshi** (US-regulated, RSA-PSS auth), **Polymarket** (CLOB, HMAC-SHA256 auth), **Alpaca** (US equities + options, API key auth), **Kraken** (crypto spot, HMAC-SHA512 nonce auth), **IBKR** (equities/CME futures/ForecastEx, TWS Gateway socket auth), **Public.com** (equities/options/crypto/ETF/bonds, SDK-wrapped Bearer token auth, commission-free), and **Tradier** (US equities + options, Bearer access-token auth, sandbox/live). Kalshi and Polymarket each provide REST client, WebSocket client, auth module, and schema converters. Alpaca, Kraken, and IBKR provide REST/socket clients, auth modules, and schemas. Public.com wraps the official `publicdotcom-py` SDK for auth, retry, and streaming.
 
 ## Architecture
 
@@ -73,6 +73,15 @@ Schemas are the **only** modules that understand exchange-specific JSON. All oth
 | `schemas.py` | `AlpacaAccount`, `AlpacaOrder`, `AlpacaPosition`, `AlpacaQuote`, `AlpacaOptionsContract`, `AlpacaOptionsSnapshot` | Alpaca JSON → internal dataclasses; dollars-to-cents conversion, OCC symbol parsing for options |
 | `__init__.py` | -- | Exports `AlpacaAuth`, `AlpacaClient` |
 
+### tradier/
+
+| File | Key Classes | Purpose |
+|------|-------------|---------|
+| `auth.py` | `TradierAuth` | Bearer access-token auth (`Authorization: Bearer <token>`); `from_env()` reads `TRADIER_ACCESS_TOKEN` (or `TRADIER_API_KEY`) + `TRADIER_ACCOUNT_ID` + `TRADIER_SANDBOX`; sandbox/live share ONE host per env |
+| `client.py` | `TradierClient` | REST client: all 9 MarketClient ABC methods (equity limit orders form-encoded) + extras — `place_option_order` (single-leg, open/close side), `get_option_chain`/`get_option_expirations` (greeks), `get_history`, `get_account_summary`; token-bucket rate-limit + exp-backoff retry |
+| `schemas.py` | `TradierBalances`, `TradierPosition`, `TradierOrder`, `TradierQuote`, `_items`, `is_occ_option_symbol` | Tradier JSON → internal dataclasses; `_items` normalizes Tradier's single/list/`"null"` collection collapse; OCC detection routes options to `us_option` (×100 multiplier); numbers-in-dollars → cents |
+| `__init__.py` | -- | Exports `TradierAuth`, `TradierClient` |
+
 ### public/
 
 | File | Key Classes | Purpose |
@@ -127,6 +136,18 @@ ALPACA_PAPER=true                     # Use paper trading endpoint
 PUBLIC_API_SECRET=your-secret-key     # From https://public.com/settings/v2/api
 PUBLIC_ACCOUNT_ID=your-account-id     # Brokerage account ID (e.g. 5OG84982)
 ```
+
+### Tradier
+
+```bash
+TRADIER_ACCESS_TOKEN=your-token       # From https://dash.tradier.com (or sandbox)
+TRADIER_ACCOUNT_ID=VA35727637         # Account number scoping /accounts/{id}/*
+TRADIER_SANDBOX=true                  # true = sandbox host + paper; false = live
+```
+
+> Sandbox and production have **separate tokens AND hosts** — a sandbox token
+> only works with `TRADIER_SANDBOX=true`. Smoke test: `uv run python
+> scripts/test_tradier_connection.py`.
 
 ## Exchange Feature Comparison
 

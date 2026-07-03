@@ -381,6 +381,14 @@ def create_market_client(config: SibylConfig, exchange: str, paper: bool) -> Mar
         alpaca_auth = AlpacaAuth.from_env()
         return AlpacaClient(auth=alpaca_auth)
 
+    if paper and exchange == "tradier":
+        # Tradier's sandbox IS a paper environment — use the real client
+        # (TradierAuth.from_env() reads TRADIER_SANDBOX=true → sandbox host)
+        from sibyl.exchanges.tradier.auth import TradierAuth
+        from sibyl.exchanges.tradier.client import TradierClient
+
+        return TradierClient(auth=TradierAuth.from_env())
+
     if paper:
         from sibyl.execution.trade_executor import cost_model_for_exchange
         from sibyl.markets.paper_client import PaperMarketClient
@@ -435,6 +443,12 @@ def create_market_client(config: SibylConfig, exchange: str, paper: bool) -> Mar
 
         return IronbeamClient(auth=IronbeamAuth.from_env())
 
+    if exchange == "tradier":
+        from sibyl.exchanges.tradier.auth import TradierAuth
+        from sibyl.exchanges.tradier.client import TradierClient
+
+        return TradierClient(auth=TradierAuth.from_env())
+
     if exchange == "public":
         from sibyl.exchanges.public.auth import PublicAuth
         from sibyl.exchanges.public.client import PublicClient
@@ -444,7 +458,7 @@ def create_market_client(config: SibylConfig, exchange: str, paper: bool) -> Mar
 
     raise ValueError(
         f"Unknown exchange: {exchange!r}. "
-        "Valid: kalshi, polymarket, alpaca, kraken, ibkr, ironbeam, public"
+        "Valid: kalshi, polymarket, alpaca, kraken, ibkr, ironbeam, tradier, public"
     )
 
 
@@ -3019,6 +3033,9 @@ def create_live_trader(
         # Ironbeam is a daemon-free drop-in for IBKR on the same CME micros →
         # the futures commission model, not the equity one.
         "ironbeam": IBKR_FUTURES_COSTS,
+        # Tradier equities are commission-free ($0), same shape as Alpaca; the
+        # KALSHI_COSTS default would apply a per-contract prediction-market fee.
+        "tradier": ALPACA_COSTS,
     }
 
     # Paper mode: lightweight cost model using configured slippage.

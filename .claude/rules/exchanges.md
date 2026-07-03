@@ -18,6 +18,7 @@ paths:
 | Kraken | HMAC-SHA512 nonce (`KRAKEN_API_KEY`, `KRAKEN_API_SECRET`) | `exchanges/kraken/` |
 | IBKR | Socket to IB Gateway (localhost:4001/4002) | `exchanges/ibkr/` |
 | Public.com | Bearer token via SDK (`PUBLIC_API_SECRET`, `PUBLIC_ACCOUNT_ID`) | `exchanges/public/` |
+| Tradier | Bearer access token (`TRADIER_ACCESS_TOKEN`, `TRADIER_ACCOUNT_ID`, `TRADIER_SANDBOX`) | `exchanges/tradier/` |
 | Paper | No auth (exchange-agnostic) | `markets/paper_client.py` |
 
 ## Key Patterns
