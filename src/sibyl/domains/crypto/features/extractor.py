@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import math
 from datetime import UTC, datetime
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -151,6 +152,7 @@ class CryptoFeatureExtractor:
         kalshi_market: dict[str, int | float] | None = None,
         mev_signals: dict[str, float] | None = None,
         fitted_surface: object | None = None,
+        lob_orderbook: Any = None,
     ) -> dict[str, float]:
         """Extract features at a point in time.
 
@@ -508,6 +510,16 @@ class CryptoFeatureExtractor:
             for key in _KALSHI_NAMES:
                 features[key] = float("nan")
 
+        # --- Bybit perp LOB order-flow features (6) — S5b ---
+        # HONESTY: there is NO historical Bybit LOB corpus. Every training
+        # sample predating the capture daemon (sibyl-bybit-lob-capture,
+        # first enabled 2026-07) sees this family as NaN — it accrues
+        # value FORWARD only. extract_bybit_lob_features(None) returns
+        # all-NaN, so the no-data case is honest by construction.
+        from sibyl.domains.crypto.features.bybit_lob import extract_bybit_lob_features
+
+        features.update(extract_bybit_lob_features(lob_orderbook))
+
         return features
 
     def feature_names(self) -> list[str]:
@@ -699,6 +711,14 @@ class CryptoFeatureExtractor:
             "mev_total_usd_zscore_30d",
             "dex_aggregate_volume_zscore_30d",
             "dex_aggregate_tvl_pct_change_7d",
+            # Bybit perp LOB (S5b) — requires the sibyl-bybit-lob-capture
+            # daemon; NaN for all samples predating its first enable
+            "lob_bybit_depth_imbalance",
+            "lob_bybit_book_slope",
+            "lob_bybit_book_curvature",
+            "lob_bybit_relative_spread",
+            "lob_bybit_microprice_dev",
+            "lob_bybit_near_touch_depth",
         }
         return [n for n in self.feature_names() if n not in supplementary]
 
@@ -976,6 +996,14 @@ class CryptoFeatureExtractor:
             "mev_total_usd_zscore_30d",
             "dex_aggregate_volume_zscore_30d",
             "dex_aggregate_tvl_pct_change_7d",
+            # Bybit perp LOB order-flow (6) — S5b, forward-accruing
+            # (no historical corpus: NaN before the capture daemon)
+            "lob_bybit_depth_imbalance",
+            "lob_bybit_book_slope",
+            "lob_bybit_book_curvature",
+            "lob_bybit_relative_spread",
+            "lob_bybit_microprice_dev",
+            "lob_bybit_near_touch_depth",
         ]
         return {n: float("nan") for n in names}
 
