@@ -4461,7 +4461,13 @@ class LiveTrader:
             return None
         # Only a dict is trusted (a mock/misbehaving client surface returns
         # something else — treat as "no quote info" rather than stamping it).
-        return info if isinstance(info, dict) else None
+        if isinstance(info, dict):
+            return info
+        import inspect
+
+        if inspect.iscoroutine(info):  # AsyncMock client in tests — don't leak a warning
+            info.close()
+        return None
 
     def _stamp_quote_metadata(self, signal: Any) -> dict[str, Any] | None:
         """Stamp quote provenance onto signal.metadata (fail-soft); return the info.
