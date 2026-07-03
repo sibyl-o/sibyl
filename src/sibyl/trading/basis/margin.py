@@ -96,7 +96,7 @@ class MarginState:
     im_reserved_cents:
         Initial margin reserved for open futures positions (integer ¢).
         Informational — maintained by the ledger task, not modified here.
-    vm_paid_cumulative_cents:
+    vm_net_cumulative_cents:
         Running total of net variation-margin cash flow since inception
         (integer ¢).  Negative = net cash outflow; positive = net inflow.
     locked_until:
@@ -110,7 +110,7 @@ class MarginState:
 
     cash_cents: int
     im_reserved_cents: int
-    vm_paid_cumulative_cents: int
+    vm_net_cumulative_cents: int
     locked_until: datetime | None = None
     locked_cents: int = 0
 
@@ -196,13 +196,13 @@ def apply_vm_sweep(
     Returns
     -------
     MarginState
-        New snapshot with ``cash_cents`` and ``vm_paid_cumulative_cents``
+        New snapshot with ``cash_cents`` and ``vm_net_cumulative_cents``
         updated.  All other fields (including lock state) are preserved.
     """
     return dataclasses.replace(
         state,
         cash_cents=state.cash_cents + futures_pnl_delta_cents,
-        vm_paid_cumulative_cents=state.vm_paid_cumulative_cents + futures_pnl_delta_cents,
+        vm_net_cumulative_cents=state.vm_net_cumulative_cents + futures_pnl_delta_cents,
     )
 
 

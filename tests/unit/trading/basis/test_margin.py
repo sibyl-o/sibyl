@@ -36,14 +36,14 @@ _PAST = _NOW - timedelta(hours=1)  # lock already expired
 def _state(
     cash_cents: int = 500_000,
     im_reserved_cents: int = 0,
-    vm_paid_cumulative_cents: int = 0,
+    vm_net_cumulative_cents: int = 0,
     locked_until: datetime | None = None,
     locked_cents: int = 0,
 ) -> MarginState:
     return MarginState(
         cash_cents=cash_cents,
         im_reserved_cents=im_reserved_cents,
-        vm_paid_cumulative_cents=vm_paid_cumulative_cents,
+        vm_net_cumulative_cents=vm_net_cumulative_cents,
         locked_until=locked_until,
         locked_cents=locked_cents,
     )
@@ -104,24 +104,24 @@ class TestApplyVmSweep:
         swept = apply_vm_sweep(initial, futures_pnl_delta_cents=delta, now=_NOW)
 
         assert swept.cash_cents == 500_000 + delta  # 400_000
-        assert swept.vm_paid_cumulative_cents == delta  # -100_000
+        assert swept.vm_net_cumulative_cents == delta  # -100_000
 
     def test_gain_credits_cash(self) -> None:
         """A futures gain credits cash (short basis pos gains when spot falls)."""
-        initial = _state(cash_cents=500_000, vm_paid_cumulative_cents=-100_000)
+        initial = _state(cash_cents=500_000, vm_net_cumulative_cents=-100_000)
         swept = apply_vm_sweep(initial, futures_pnl_delta_cents=50_000, now=_NOW)
 
         assert swept.cash_cents == 550_000
-        assert swept.vm_paid_cumulative_cents == -50_000
+        assert swept.vm_net_cumulative_cents == -50_000
 
     def test_cumulative_accumulates_across_sweeps(self) -> None:
-        """Two successive sweeps accumulate in vm_paid_cumulative_cents."""
+        """Two successive sweeps accumulate in vm_net_cumulative_cents."""
         s0 = _state(cash_cents=1_000_000)
         s1 = apply_vm_sweep(s0, futures_pnl_delta_cents=-30_000, now=_NOW)
         s2 = apply_vm_sweep(s1, futures_pnl_delta_cents=-20_000, now=_NOW)
 
         assert s2.cash_cents == 950_000
-        assert s2.vm_paid_cumulative_cents == -50_000
+        assert s2.vm_net_cumulative_cents == -50_000
 
     def test_sweep_preserves_lock_fields(self) -> None:
         """locked_until and locked_cents are not touched by VM sweep."""
@@ -187,6 +187,18 @@ class TestStressedHeadroom:
             locked_cents=500,
         )
         # lock expired → usable = 1_000; stressed_im = 200*2 = 400; headroom = 600
+        h = stressed_headroom_cents(state, im_now_cents=200, stress_multiplier=2.0, now=_NOW)
+        assert h == 600
+
+    def test_locked_until_exactly_now_is_expired(self) -> None:
+        """Boundary: lock expires at equality (not >); full cash usable."""
+        state = _state(
+            cash_cents=1_000,
+            locked_until=_NOW,  # lock expires exactly at _NOW
+            locked_cents=500,
+        )
+        # lock_active condition is (locked_until > now); equality means NOT active
+        # usable = 1_000; stressed_im = 200*2 = 400; headroom = 600
         h = stressed_headroom_cents(state, im_now_cents=200, stress_multiplier=2.0, now=_NOW)
         assert h == 600
 
