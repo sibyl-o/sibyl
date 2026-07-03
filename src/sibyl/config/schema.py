@@ -824,6 +824,39 @@ class MarketBandFilterConfig:
 
 
 @dataclass
+class QuoteQualityConfig:
+    """Real-quote provenance gate (maps to [trader.quote_quality] in TOML).
+
+    Root cause (quote-fix, 2026-07): the crypto paper book never traded
+    against real Kalshi quotes — model-seeded quotes gave edge ≡ 0 (signal
+    drought), 50¢ defaults gave fantasy 35-45¢ edges (1300 signals/hr). The
+    paper client now carries per-contract quote provenance
+    (kalshi_live / model_seed / default) + a freshness timestamp; this block
+    configures the fail-honest ENTRY gate and the touchable-price edge.
+
+    - ``require_real_quotes``: skip signal → trade for contracts whose quote
+      is not (kalshi_live AND age <= max_quote_age_s AND spread <=
+      max_spread_cents). Measurement is NEVER skipped — the pre-gate ledger
+      record still fires for skipped contracts (ADR-021 measure-everything).
+    - ``use_touchable_edge``: DirectionalStrategy computes edge against the
+      price actually TRADEABLE (YES: model − ask; NO: bid − model) and prices
+      entries to cross the spread, instead of edge-vs-mid.
+    - ``sweep_interval_s``: minimum interval between full public-endpoint
+      quote sweeps (floored at 120s by the factory).
+
+    Defaults OFF (overlays-off repo convention); the crypto paper book enables
+    require_real_quotes + use_touchable_edge in its TOML.
+    """
+
+    require_real_quotes: bool = False
+    domains: list[str] = field(default_factory=lambda: ["crypto"])
+    max_quote_age_s: float = 240.0
+    max_spread_cents: int = 20
+    use_touchable_edge: bool = False
+    sweep_interval_s: float = 120.0
+
+
+@dataclass
 class TraderConfig:
     """Live trader runtime configuration (maps to [trader] in TOML)."""
 
@@ -886,6 +919,15 @@ class TraderConfig:
     generic _build_dataclass) and plumbed through cli/factory.py into
     LiveTraderConfig.market_band_filter_* so the knob reaches the running
     trader. See MarketBandFilterConfig for the S1 evidence provenance.
+    """
+
+    quote_quality: QuoteQualityConfig = field(default_factory=QuoteQualityConfig)
+    """Real-quote provenance gate ([trader.quote_quality] nested block).
+
+    Built explicitly by the loader (nested table, like market_band_filter)
+    and plumbed through cli/factory.py into LiveTraderConfig.quote_quality_*
+    (gate) + DirectionalConfig.use_touchable_edge (edge math) so the knobs
+    reach the running trader. See QuoteQualityConfig for provenance.
     """
 
 

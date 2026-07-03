@@ -880,6 +880,13 @@ def create_strategy(
             cost_model=cost_model,
             diagnostic_mode=strat_cfg.diagnostic_mode,
             prediction_cache_max_entries=strat_cfg.prediction_cache_max_entries,
+            # Touchable-price edge ([trader.quote_quality].use_touchable_edge):
+            # edge vs the price we can actually TRADE at (YES: ask; NO: bid),
+            # entries priced to cross the spread. Default False — other
+            # domains' edge math is byte-identical.
+            use_touchable_edge=bool(
+                getattr(getattr(config.trader, "quote_quality", None), "use_touchable_edge", False)
+            ),
             # Base strategy fields
             min_confidence=strat_cfg.min_confidence,
             min_meta_prob=strat_cfg.min_meta_prob,
@@ -1755,6 +1762,55 @@ def _compose_contract_refreshers(
         return dedupe_contract_ids_by_event(combined)
 
     return _refresh_all
+
+
+def _seed_paper_quotes(
+    client: Any,
+    contract_ids: list[str],
+    registry: DomainRegistry,
+    trader_domain: str,
+) -> int:
+    """Seed paper contracts at bootstrap — REAL Kalshi quotes when the scan has them.
+
+    Quote-fix root cause: the crypto bracket scan fetches full Kalshi market
+    dicts (carrying real ``yes_bid``/``yes_ask``) but the paper book was seeded
+    from ``model_init_price`` — the model's OWN prediction — so edge ≡ 0 by
+    construction (15h signal droughts), or from a 50¢ default (fantasy 35-45¢
+    edges). For every contract present in the scanned-market cache with a sane
+    two-sided quote, the REAL bid/ask is installed via ``update_quote``
+    (provenance ``kalshi_live``); everything else keeps the legacy seed but is
+    provenance-stamped (``model_seed``/``default``) so the
+    [trader.quote_quality] gate can tell them apart. Returns the number of
+    contracts seeded with real quotes.
+    """
+    from sibyl.domains.crypto.bracket_scan import get_scanned_market
+    from sibyl.execution.price_feed import get_economics_init_price, model_init_price
+    from sibyl.markets.paper_client import two_sided_quote_ok
+
+    real_quoted = 0
+    for cid in contract_ids:
+        # register_contract is PaperMarketClient-only; skip for real exchanges
+        if not hasattr(client, "register_contract"):
+            continue
+        scanned = get_scanned_market(cid)
+        if scanned is not None:
+            bid, ask = scanned.get("yes_bid"), scanned.get("yes_ask")
+            if isinstance(bid, int) and isinstance(ask, int) and two_sided_quote_ok(bid, ask):
+                client.register_contract(
+                    cid, mid_price_cents=max(1, min(99, round((bid + ask) / 2)))
+                )
+                client.update_quote(cid, bid, ask, source="kalshi_live")
+                real_quoted += 1
+                continue
+        # Equities: fixed 50¢ mid (not prediction markets).
+        if "equities" in trader_domain:
+            client.register_contract(cid, mid_price_cents=50)
+            continue
+        init_price = get_economics_init_price(cid)
+        if init_price == 50:
+            init_price = model_init_price(registry, cid)
+        client.register_contract(cid, mid_price_cents=init_price, quote_source="model_seed")
+    return real_quoted
 
 
 def _auto_generate_contracts(
@@ -3122,6 +3178,29 @@ def create_live_trader(
 
                 price_feed = PaperPriceFeed(client, crypto_price_service, registry)
 
+            # Crypto real-quote sweep (quote-fix): a throttled read-only sweep
+            # of tracked crypto contracts' REAL yes_bid/yes_ask from the public
+            # Kalshi market endpoint, riding the per-cycle price_feed.update
+            # hook. Composed AFTER the BS feed (which skips kalshi_live-quoted
+            # contracts) so real quotes always win. Internally throttled
+            # (full-sweep interval floored at 120s, sequential requests,
+            # backoff + circuit breaker) — see execution/quote_feed.py.
+            if "crypto" in domain_names:
+                from sibyl.execution.quote_feed import MIN_SWEEP_INTERVAL_S, KalshiQuoteFeed
+
+                _qq_cfg = getattr(config.trader, "quote_quality", None)
+                _sweep_s = max(
+                    MIN_SWEEP_INTERVAL_S,
+                    float(getattr(_qq_cfg, "sweep_interval_s", MIN_SWEEP_INTERVAL_S)),
+                )
+                quote_feed = KalshiQuoteFeed(client, sweep_interval_s=_sweep_s)
+                if price_feed is None:
+                    price_feed = quote_feed
+                else:
+                    from sibyl.execution.price_feed import CompositePriceFeed
+
+                    price_feed = CompositePriceFeed(price_feed, quote_feed)
+
             # Non-crypto domains need a real price source. Futures (real-dollar CME
             # contracts) use the continuous-settle parquet via FuturesPriceFeed; the
             # remaining Kalshi-listed domains use real Kalshi market data. Without this
@@ -3161,6 +3240,8 @@ def create_live_trader(
     # Nested [trader.market_band_filter] block (may be absent on hand-built
     # TraderConfigs from older callers — getattr-guarded like the other knobs).
     _mbf = getattr(tc, "market_band_filter", None)
+    # Nested [trader.quote_quality] block (same getattr-guard rationale).
+    _qq = getattr(tc, "quote_quality", None)
 
     # Auto-generate contracts for all domains and sync paper prices
     contract_ids = tc.contract_ids
@@ -3204,31 +3285,32 @@ def create_live_trader(
         market_band_filter_domains=list(getattr(_mbf, "domains", None) or ["crypto"]),
         market_band_filter_band_min=float(getattr(_mbf, "band_min", 0.15)),
         market_band_filter_band_max=float(getattr(_mbf, "band_max", 0.35)),
+        # Quote-quality gate plumb-through ([trader.quote_quality] →
+        # LiveTraderConfig.quote_quality_*). Same dead-knob rationale as the
+        # band filter above. use_touchable_edge is plumbed separately into
+        # DirectionalConfig (create_strategy) — it changes edge math, not the
+        # trader gate.
+        quote_quality_require_real=bool(getattr(_qq, "require_real_quotes", False)),
+        quote_quality_domains=list(getattr(_qq, "domains", None) or ["crypto"]),
+        quote_quality_max_age_s=float(getattr(_qq, "max_quote_age_s", 240.0)),
+        quote_quality_max_spread_cents=int(getattr(_qq, "max_spread_cents", 20)),
     )
 
-    # Seed paper contracts with BS-derived prices where possible
+    # Seed paper contracts — REAL Kalshi quotes for scanned crypto brackets
+    # (quote-fix), model/base-rate seeds elsewhere (provenance-stamped).
     if paper and trader_config.contract_ids:
         from sibyl.markets.paper_client import PaperMarketClient
 
         if isinstance(client, PaperMarketClient):
-            from sibyl.execution.price_feed import (
-                get_economics_init_price,
-                model_init_price,
+            _trader_domain = getattr(trader_config, "domain", "") or config.trader.domain or ""
+            _real_quoted = _seed_paper_quotes(
+                client, trader_config.contract_ids, registry, _trader_domain
             )
-
-            for cid in trader_config.contract_ids:
-                # register_contract is PaperMarketClient-only; skip for real exchanges
-                if not hasattr(client, "register_contract"):
-                    continue
-                # Equities: fixed 50¢ mid (not prediction markets).
-                _trader_domain = getattr(trader_config, "domain", "") or config.trader.domain or ""
-                if "equities" in _trader_domain:
-                    init_price = 50
-                else:
-                    init_price = get_economics_init_price(cid)
-                    if init_price == 50:
-                        init_price = model_init_price(registry, cid)
-                client.register_contract(cid, mid_price_cents=init_price)
+            if _real_quoted:
+                logger.info(
+                    "Seeded %d paper contracts with REAL Kalshi quotes (scan harvest)",
+                    _real_quoted,
+                )
             # Let price feed set real prices immediately
             if price_feed is not None:
                 import asyncio

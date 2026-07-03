@@ -63,6 +63,7 @@ from sibyl.config.schema import (
     PortfolioAllocatorConfig,
     PPOTunerConfig,
     PublicExchangeConfig,
+    QuoteQualityConfig,
     RiskConfig,
     ServingConfig,
     SibylConfig,
@@ -295,10 +296,15 @@ def _build_config(raw: dict[str, Any], *, strict: bool = False) -> SibylConfig:
     # sub-blocks below.
     trader_raw = dict(raw.get("trader", {}))
     band_raw = trader_raw.pop("market_band_filter", {})
+    quote_quality_raw = trader_raw.pop("quote_quality", {})
     trader = _build_dataclass(TraderConfig, trader_raw, strict=strict)
     if isinstance(band_raw, dict):
         trader.market_band_filter = _build_dataclass(
             MarketBandFilterConfig, band_raw, strict=strict
+        )
+    if isinstance(quote_quality_raw, dict):
+        trader.quote_quality = _build_dataclass(
+            QuoteQualityConfig, quote_quality_raw, strict=strict
         )
     monitor = _build_dataclass(MonitorConfig, raw.get("monitor", {}), strict=strict)
     ppo_tuner = _build_dataclass(PPOTunerConfig, raw.get("ppo_tuner", {}), strict=strict)

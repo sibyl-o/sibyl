@@ -57,12 +57,41 @@ from sibyl.markets.base import (
 logger = logging.getLogger(__name__)
 
 
+#: Quote provenance markers (quote-fix, 2026-07). ``kalshi_live`` = a real
+#: two-sided Kalshi quote (scan harvest or public-endpoint sweep);
+#: ``model_seed`` = the model's own prediction used as a bootstrap price
+#: (edge vs it is tautologically ~0); ``default`` = the 50¢ placeholder
+#: (edge vs it is fantasy). Only ``kalshi_live`` quotes are trustworthy for
+#: edge computation — the [trader.quote_quality] gate keys off this.
+QUOTE_SOURCE_KALSHI_LIVE = "kalshi_live"
+QUOTE_SOURCE_MODEL_SEED = "model_seed"
+QUOTE_SOURCE_DEFAULT = "default"
+
+
+def two_sided_quote_ok(bid_cents: object, ask_cents: object) -> bool:
+    """True iff (bid, ask) is a sane two-sided binary quote: both present,
+    integral, and 1 <= bid <= ask <= 99. One-sided (None/0), crossed
+    (bid > ask), or out-of-range quotes are NOT usable — a degenerate fetch
+    must never displace a good quote.
+    """
+    if isinstance(bid_cents, bool) or isinstance(ask_cents, bool):
+        return False
+    if not isinstance(bid_cents, int) or not isinstance(ask_cents, int):
+        return False
+    return 1 <= bid_cents <= ask_cents <= 99
+
+
 @dataclass
 class SimulatedMarket:
     """A simulated market for a single contract.
 
     Maintains a synthetic order book with configurable spread around
     a "true" mid price. External orders interact with this book.
+
+    When a REAL two-sided quote has been installed via
+    ``PaperMarketClient.update_quote`` the explicit ``quote_bid_cents`` /
+    ``quote_ask_cents`` take precedence over the synthetic mid±half_spread
+    book, so paper fills happen against actual Kalshi touch prices.
     """
 
     contract_id: str
@@ -74,6 +103,12 @@ class SimulatedMarket:
     # contracts (futures) price in real cents (NG ~322¢, ES ~754950¢), so the 99¢
     # ceiling that floors/inverts a binary book must be lifted for them.
     real_dollar: bool = False
+    # Explicit two-sided quote (real venue data). None = synthetic book.
+    quote_bid_cents: int | None = None
+    quote_ask_cents: int | None = None
+    # Provenance + staleness for the quote-quality gate.
+    quote_source: str = QUOTE_SOURCE_DEFAULT
+    quote_updated_at: datetime | None = None
 
     @property
     def _ceiling_cents(self) -> int:
@@ -83,10 +118,14 @@ class SimulatedMarket:
 
     @property
     def best_bid_cents(self) -> int:
+        if self.quote_bid_cents is not None:
+            return self.quote_bid_cents
         return max(1, self.mid_price_cents - self.half_spread_cents)
 
     @property
     def best_ask_cents(self) -> int:
+        if self.quote_ask_cents is not None:
+            return self.quote_ask_cents
         return min(self._ceiling_cents, self.mid_price_cents + self.half_spread_cents)
 
     def to_orderbook(self) -> OrderBook:
@@ -180,6 +219,7 @@ class PaperMarketClient(MarketClient):
         event_id: str = "",
         real_dollar: bool = False,
         half_spread_cents: int | None = None,
+        quote_source: str = QUOTE_SOURCE_DEFAULT,
     ) -> None:
         """Register a contract for paper trading.
 
@@ -189,6 +229,9 @@ class PaperMarketClient(MarketClient):
         contracts that trade in real cents (futures). ``half_spread_cents``
         overrides the client default (futures use a tight spread so an order at
         the mark fills rather than resting forever against a 99¢-capped book).
+        ``quote_source`` records the provenance of the seed price (``default`` /
+        ``model_seed``); a real venue quote is installed via ``update_quote``
+        which stamps ``kalshi_live`` + a freshness timestamp.
         """
         half_spread = (
             half_spread_cents if half_spread_cents is not None else self._default_half_spread
@@ -198,6 +241,7 @@ class PaperMarketClient(MarketClient):
             mid_price_cents=mid_price_cents,
             half_spread_cents=half_spread,
             real_dollar=real_dollar,
+            quote_source=quote_source,
         )
         self._contracts[contract_id] = Contract(
             contract_id=contract_id,
@@ -255,19 +299,111 @@ class PaperMarketClient(MarketClient):
         """Update the simulated mid price and check resting orders for fills.
 
         Returns any fills triggered by the price movement.
+
+        A contract carrying a REAL ``kalshi_live`` quote is protected: a
+        synthetic price (BS feed / 50¢ refresh seed) must never displace real
+        venue data — the quote is retained and AGE degrades it instead (the
+        [trader.quote_quality] staleness gate blocks trading on it; the quote
+        sweep refreshes it). No-op + debug log in that case.
         """
         if contract_id not in self._markets:
             raise ContractNotFoundError(f"Contract {contract_id} not registered")
 
         market = self._markets[contract_id]
+        if market.quote_source == QUOTE_SOURCE_KALSHI_LIVE:
+            logger.debug(
+                "set_price(%s, %d¢) ignored — contract carries a kalshi_live quote",
+                contract_id,
+                mid_price_cents,
+            )
+            return []
         old_mid = market.mid_price_cents
         # Binary contracts clamp to 1-99¢ (probability); real_dollar (futures)
         # clamp only to the much higher ceiling so a 322¢ NG price survives.
         market.mid_price_cents = max(1, min(market._ceiling_cents, mid_price_cents))
 
-        # Check resting orders for fills
-        triggered_fills = []
-        remaining_order_ids = []
+        triggered_fills = self._sweep_resting_orders(contract_id, market)
+        if triggered_fills:
+            logger.info(
+                "Price move %d→%d¢ on %s triggered %d fills",
+                old_mid,
+                mid_price_cents,
+                contract_id,
+                len(triggered_fills),
+            )
+
+        return triggered_fills
+
+    def update_quote(
+        self,
+        contract_id: str,
+        yes_bid_cents: int | None,
+        yes_ask_cents: int | None,
+        *,
+        source: str = QUOTE_SOURCE_KALSHI_LIVE,
+    ) -> list[Fill]:
+        """Install a REAL two-sided quote on a registered binary contract.
+
+        Sanity contract (panel-mandated): the update is applied ONLY when both
+        sides are present and ``1 <= bid <= ask <= 99``. A one-sided, crossed,
+        or out-of-range fetch does NOT update — the previous quote (and its
+        ``quote_updated_at``) is retained so age, not garbage, degrades it.
+        Never raises for a bad quote; returns any fills triggered against the
+        new touch prices. Wide spreads are accepted here (they are real) — the
+        max_spread_cents knob is a TRADING gate, not an update filter.
+        """
+        if contract_id not in self._markets:
+            raise ContractNotFoundError(f"Contract {contract_id} not registered")
+        market = self._markets[contract_id]
+        if market.real_dollar:
+            logger.debug("update_quote(%s) ignored — real_dollar contract", contract_id)
+            return []
+        if not two_sided_quote_ok(yes_bid_cents, yes_ask_cents):
+            logger.debug(
+                "update_quote(%s) rejected — degenerate quote bid=%s ask=%s",
+                contract_id,
+                yes_bid_cents,
+                yes_ask_cents,
+            )
+            return []
+        assert yes_bid_cents is not None and yes_ask_cents is not None  # narrowed above
+        market.quote_bid_cents = yes_bid_cents
+        market.quote_ask_cents = yes_ask_cents
+        market.mid_price_cents = max(1, min(99, round((yes_bid_cents + yes_ask_cents) / 2)))
+        market.quote_source = source
+        market.quote_updated_at = datetime.now(UTC)
+        return self._sweep_resting_orders(contract_id, market)
+
+    def quote_quality(self, contract_id: str) -> dict | None:
+        """Quote provenance/staleness snapshot for the quote-quality gate.
+
+        Returns ``None`` for an unregistered contract; otherwise a dict with
+        ``source`` (kalshi_live/model_seed/default), ``updated_at``, ``age_s``
+        (None when never updated with a real quote), ``bid_cents``/``ask_cents``
+        (explicit quote only — None for a synthetic book) and ``spread_cents``.
+        """
+        market = self._markets.get(contract_id)
+        if market is None:
+            return None
+        age_s: float | None = None
+        if market.quote_updated_at is not None:
+            age_s = max(0.0, (datetime.now(UTC) - market.quote_updated_at).total_seconds())
+        spread: int | None = None
+        if market.quote_bid_cents is not None and market.quote_ask_cents is not None:
+            spread = market.quote_ask_cents - market.quote_bid_cents
+        return {
+            "source": market.quote_source,
+            "updated_at": market.quote_updated_at,
+            "age_s": age_s,
+            "bid_cents": market.quote_bid_cents,
+            "ask_cents": market.quote_ask_cents,
+            "spread_cents": spread,
+        }
+
+    def _sweep_resting_orders(self, contract_id: str, market: SimulatedMarket) -> list[Fill]:
+        """Re-check resting orders against the (updated) book; return new fills."""
+        triggered_fills: list[Fill] = []
+        remaining_order_ids: list[str] = []
 
         for order_id in self._resting_orders.get(contract_id, []):
             order = self._orders.get(order_id)
@@ -281,16 +417,6 @@ class PaperMarketClient(MarketClient):
                 remaining_order_ids.append(order_id)
 
         self._resting_orders[contract_id] = remaining_order_ids
-
-        if triggered_fills:
-            logger.info(
-                "Price move %d→%d¢ on %s triggered %d fills",
-                old_mid,
-                mid_price_cents,
-                contract_id,
-                len(triggered_fills),
-            )
-
         return triggered_fills
 
     # -------------------------------------------------------------------

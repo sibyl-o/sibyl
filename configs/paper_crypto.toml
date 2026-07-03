@@ -90,6 +90,26 @@ domains = ["crypto"]
 band_min = 0.15
 band_max = 0.35
 
+# Real-quote provenance gate (quote-fix): this book has NEVER traded against
+# real Kalshi quotes — model-seeded paper quotes gave edge ≡ 0 (15h signal
+# droughts) and 50¢ defaults gave fantasy 35-45¢ edges (1300 signals/hr).
+# require_real_quotes: trade ONLY contracts whose paper quote is a fresh
+# (<= max_quote_age_s), tight (<= max_spread_cents), REAL kalshi_live quote
+# (scan harvest + throttled public-endpoint sweep). Skipped contracts are
+# still recorded to the alpha ledger pre-gate (measure-everything).
+# use_touchable_edge: edge vs the tradeable price (YES: ask, NO: bid) and
+# entries priced to cross the spread — no more edge-vs-untouchable-mid.
+# NOTE: the S1 mid-band skill map above (+0.105) was measured under
+# CONTAMINATED quotes and needs re-derivation on clean post-fix data; the
+# band filter stays enabled meanwhile as a conservative gate.
+[trader.quote_quality]
+require_real_quotes = true
+domains = ["crypto"]
+max_quote_age_s = 240.0
+max_spread_cents = 20
+use_touchable_edge = true
+sweep_interval_s = 120.0
+
 [monitor]
 enabled = true
 check_interval_seconds = 1800      # 30 minutes
