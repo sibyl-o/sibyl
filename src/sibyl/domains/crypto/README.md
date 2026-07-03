@@ -86,7 +86,7 @@ The extractor accepts an `interval` parameter (`"1h"`, `"4h"`, `"1d"`) and scale
 | eSSVI Surface | 3 | essvi_atm_total_var, essvi_power_law_eta, essvi_curvature_rho |
 | Implied Bracket Priors | 3 | implied_bracket_prob, implied_ladder_entropy, implied_vs_market_prob_gap (S5a — from the TTL-cached `implied_density.FittedVolSurface`; NaN without a fittable chain) |
 | Logit Diffusion | 4 | logit_diffusion_fair_price, logit_diffusion_vol, logit_diffusion_jump_intensity, logit_diffusion_mispricing |
-| Bybit LOB (S5b) | 6 | lob_bybit_depth_imbalance, book_slope, book_curvature, relative_spread, microprice_dev, near_touch_depth — **forward-accruing**: sourced from the `sibyl-bybit-lob-capture` parquet corpus; NaN for every sample predating the daemon's first enable (no historical LOB data exists) |
+| CEX LOB (S5b) | 6 | lob_cex_depth_imbalance, book_slope, book_curvature, relative_spread, microprice_dev, near_touch_depth — **forward-accruing**: sourced from the `sibyl-lob-capture` parquet corpus (Kraken spot XBTUSD/ETHUSD — a CF Benchmarks settlement-index constituent; Bybit was US-geo-blocked); NaN for every sample predating the daemon's first enable (no historical LOB data exists) |
 
 ## Data Pipeline (14+ fetchers/processors)
 
@@ -106,7 +106,7 @@ The extractor accepts an `interval` parameter (`"1h"`, `"4h"`, `"1d"`) and scale
 | `price_service.py` | `CryptoPriceService` | Rolling OHLCV cache (parquet-backed) |
 | `store.py` | `CryptoDataStore` | Parquet read/write for all data types |
 | `schema.py` | -- | Dataclasses: PriceBar, FundingRate, OptionsChain, etc. |
-| `lob_store.py` | `data/lob/bybit/` capture parquet | S5b read-side: latest Bybit book snapshot (staleness-guarded, ≤120s) + recent trades → `lob_books` / `dollar_bar_data` context slices; file reads only, zero network on the prediction path |
+| `lob_store.py` | `data/lob/kraken/` capture parquet | S5b read-side: latest captured CEX book snapshot (staleness-guarded, ≤120s) + recent trades → `lob_books` / `dollar_bar_data` context slices; file reads only, zero network on the prediction path |
 
 Storage: parquet files in `data/crypto/` (no PostgreSQL for crypto).
 

@@ -1,4 +1,4 @@
-"""Unit tests for the Bybit perp LOB feature family (S5b).
+"""Unit tests for the CEX LOB feature family (S5b).
 
 Covers the standalone family extractor, the schema-drift guard on its
 feature names, and the wiring through CryptoFeatureExtractor.extract().
@@ -14,9 +14,9 @@ import pandas as pd
 import pytest
 
 from sibyl.domains.base import ContractMetadata
-from sibyl.domains.crypto.features.bybit_lob import (
+from sibyl.domains.crypto.features.cex_lob import (
     FEATURE_NAMES,
-    extract_bybit_lob_features,
+    extract_cex_lob_features,
 )
 from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
 from sibyl.markets.base import OrderBook, OrderBookLevel
@@ -24,12 +24,12 @@ from sibyl.markets.base import OrderBook, OrderBookLevel
 # Schema-drift guard: these names are persisted in trained-model
 # features.json files — renames/removals break model loading.
 EXPECTED_FEATURE_NAMES = [
-    "lob_bybit_depth_imbalance",
-    "lob_bybit_book_slope",
-    "lob_bybit_book_curvature",
-    "lob_bybit_relative_spread",
-    "lob_bybit_microprice_dev",
-    "lob_bybit_near_touch_depth",
+    "lob_cex_depth_imbalance",
+    "lob_cex_book_slope",
+    "lob_cex_book_curvature",
+    "lob_cex_relative_spread",
+    "lob_cex_microprice_dev",
+    "lob_cex_near_touch_depth",
 ]
 
 
@@ -38,11 +38,11 @@ def _make_book(
     bid_quantities: list[int] | None = None,
     ask_quantities: list[int] | None = None,
 ) -> OrderBook:
-    """5-level synthetic Bybit book in cents/micro-coin units."""
+    """5-level synthetic CEX book in cents/micro-coin units."""
     bid_quantities = bid_quantities or [5_000_000, 4_000_000, 3_000_000, 2_000_000, 1_000_000]
     ask_quantities = ask_quantities or [4_500_000, 3_500_000, 2_500_000, 1_500_000, 500_000]
     return OrderBook(
-        contract_id="BYBIT-PERP-BTCUSDT",
+        contract_id="CEX-LOB-XBTUSD",
         yes_bids=[
             OrderBookLevel(price_cents=6543210 - 10 * i, quantity=q)
             for i, q in enumerate(bid_quantities)
@@ -60,64 +60,64 @@ class TestFeatureNamesStable:
         assert FEATURE_NAMES == EXPECTED_FEATURE_NAMES
 
     def test_extract_returns_exactly_the_declared_names(self) -> None:
-        assert list(extract_bybit_lob_features(None).keys()) == EXPECTED_FEATURE_NAMES
-        assert list(extract_bybit_lob_features(_make_book()).keys()) == EXPECTED_FEATURE_NAMES
+        assert list(extract_cex_lob_features(None).keys()) == EXPECTED_FEATURE_NAMES
+        assert list(extract_cex_lob_features(_make_book()).keys()) == EXPECTED_FEATURE_NAMES
 
 
-class TestExtractBybitLobFeatures:
+class TestExtractCexLobFeatures:
     def test_none_book_is_all_nan(self) -> None:
-        features = extract_bybit_lob_features(None)
+        features = extract_cex_lob_features(None)
         assert all(math.isnan(v) for v in features.values())
 
     def test_empty_book_is_all_nan(self) -> None:
-        empty = OrderBook(contract_id="BYBIT-PERP-BTCUSDT")
-        features = extract_bybit_lob_features(empty)
+        empty = OrderBook(contract_id="CEX-LOB-XBTUSD")
+        features = extract_cex_lob_features(empty)
         assert all(math.isnan(v) for v in features.values())
 
     def test_full_book_yields_finite_values(self) -> None:
-        features = extract_bybit_lob_features(_make_book())
+        features = extract_cex_lob_features(_make_book())
         assert all(math.isfinite(v) for v in features.values()), features
 
     def test_depth_imbalance_sign_and_range(self) -> None:
-        bid_heavy = extract_bybit_lob_features(
+        bid_heavy = extract_cex_lob_features(
             _make_book(ask_quantities=[100_000, 100_000, 100_000, 100_000, 100_000])
         )
-        assert 0.0 < bid_heavy["lob_bybit_depth_imbalance"] <= 1.0
-        ask_heavy = extract_bybit_lob_features(
+        assert 0.0 < bid_heavy["lob_cex_depth_imbalance"] <= 1.0
+        ask_heavy = extract_cex_lob_features(
             _make_book(bid_quantities=[100_000, 100_000, 100_000, 100_000, 100_000])
         )
-        assert -1.0 <= ask_heavy["lob_bybit_depth_imbalance"] < 0.0
+        assert -1.0 <= ask_heavy["lob_cex_depth_imbalance"] < 0.0
 
     def test_relative_spread_positive_and_tiny(self) -> None:
-        features = extract_bybit_lob_features(_make_book())
+        features = extract_cex_lob_features(_make_book())
         # 20 cents on a ~$65k mid
-        assert 0.0 < features["lob_bybit_relative_spread"] < 1e-4
+        assert 0.0 < features["lob_cex_relative_spread"] < 1e-4
 
     def test_microprice_dev_sign_follows_touch_imbalance(self) -> None:
         # More bid than ask quantity at the touch → microprice above mid.
-        bid_pressure = extract_bybit_lob_features(
+        bid_pressure = extract_cex_lob_features(
             _make_book(
                 bid_quantities=[9_000_000, 1_000_000, 1_000_000, 1_000_000, 1_000_000],
                 ask_quantities=[1_000_000, 1_000_000, 1_000_000, 1_000_000, 1_000_000],
             )
         )
-        assert bid_pressure["lob_bybit_microprice_dev"] > 0.0
-        ask_pressure = extract_bybit_lob_features(
+        assert bid_pressure["lob_cex_microprice_dev"] > 0.0
+        ask_pressure = extract_cex_lob_features(
             _make_book(
                 bid_quantities=[1_000_000, 1_000_000, 1_000_000, 1_000_000, 1_000_000],
                 ask_quantities=[9_000_000, 1_000_000, 1_000_000, 1_000_000, 1_000_000],
             )
         )
-        assert ask_pressure["lob_bybit_microprice_dev"] < 0.0
+        assert ask_pressure["lob_cex_microprice_dev"] < 0.0
 
     def test_near_touch_depth_in_unit_interval(self) -> None:
-        features = extract_bybit_lob_features(_make_book())
-        assert 0.0 < features["lob_bybit_near_touch_depth"] <= 1.0
+        features = extract_cex_lob_features(_make_book())
+        assert 0.0 < features["lob_cex_near_touch_depth"] <= 1.0
 
     def test_book_slope_negative_for_decaying_depth(self) -> None:
         # Depth strictly decreasing away from the touch → negative slope.
-        features = extract_bybit_lob_features(_make_book())
-        assert features["lob_bybit_book_slope"] < 0.0
+        features = extract_cex_lob_features(_make_book())
+        assert features["lob_cex_book_slope"] < 0.0
 
 
 class TestExtractorWiring:

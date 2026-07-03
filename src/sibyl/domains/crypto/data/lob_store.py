@@ -1,8 +1,10 @@
-"""Read-side of the Bybit LOB capture corpus (S5b).
+"""Read-side of the CEX LOB capture corpus (S5b).
 
-The write-side is ``scripts/run_bybit_lob_capture.py`` →
+The write-side is ``scripts/run_lob_capture.py`` →
 :class:`sibyl.ingestion.lob_capture.LOBCapturer`, which persists per-day
-parquet files under ``data/lob/bybit/``::
+parquet files under ``data/lob/<venue>/`` (production venue: Kraken
+spot — a CF Benchmarks settlement-index constituent; the original Bybit
+venue is geo-blocked from US IPs)::
 
     <capture_dir>/<SYMBOL>_<YYYY-MM-DD>_book.parquet
     <capture_dir>/<SYMBOL>_<YYYY-MM-DD>_trades.parquet
@@ -23,7 +25,7 @@ network calls. It provides:
   plugin calls: ``{"lob_books": {asset: OrderBook}, "dollar_bar_data":
   {...}}`` with each key present only when fresh data exists.
 
-Unit conversions (Bybit linear perp → prediction-market ``OrderBook``):
+Unit conversions (CEX USD book → prediction-market ``OrderBook``):
 
 - ``price_cents = round(price_usd * 100)`` — money stays in integer
   cents per the project convention (a 65 432.10 USD level → 6 543 210).
@@ -58,14 +60,14 @@ from sibyl.markets.base import OrderBook, OrderBookLevel
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CAPTURE_DIR = Path("data/lob/bybit")
+DEFAULT_CAPTURE_DIR = Path("data/lob/kraken")
 
-#: Kalshi crypto assets → Bybit linear-perp capture symbols.
-BYBIT_PERP_SYMBOLS = {"BTC": "BTCUSDT", "ETH": "ETHUSDT"}
+#: Kalshi crypto assets → capture symbols (Kraken spot pairs).
+CAPTURE_SYMBOLS = {"BTC": "XBTUSD", "ETH": "ETHUSD"}
 
-#: Default staleness bound for the latest-book slice (seconds). A 5s
+#: Default staleness bound for the latest-book slice (seconds). A 10s
 #: poll cadence + 30s flush interval means a healthy capturer is at most
-#: ~35s behind; 120s of slack tolerates a flush hiccup without ever
+#: ~40s behind; 120s of slack tolerates a flush hiccup without ever
 #: feeding a meaningfully stale book to the extractor.
 DEFAULT_MAX_LOB_AGE_S = 120.0
 
@@ -155,7 +157,7 @@ def read_latest_book(
     bids.sort(key=lambda lv: lv.price_cents, reverse=True)
     asks.sort(key=lambda lv: lv.price_cents)
     return OrderBook(
-        contract_id=f"BYBIT-PERP-{symbol}",
+        contract_id=f"CEX-LOB-{symbol}",
         yes_bids=bids,
         yes_asks=asks,
         timestamp=datetime.fromtimestamp(best_ts_ns / 1e9, tz=UTC),
@@ -215,7 +217,7 @@ def load_lob_context(
     files all yield an empty dict → the extractor NaN-fills. Never
     fabricates.
     """
-    symbol = BYBIT_PERP_SYMBOLS.get(asset)
+    symbol = CAPTURE_SYMBOLS.get(asset)
     if symbol is None:
         return {}
     capture_dir = capture_dir or DEFAULT_CAPTURE_DIR
