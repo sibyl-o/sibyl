@@ -136,3 +136,53 @@ class TestTerminalTradeLogEntry:
         state = states["csp"]
         assert state.cash_cents == 450 * 4 * 100 == 180_000
         assert state.positions == {"AAPL260814P00290000": -4}
+
+
+class TestAlpacaUnfilledLimitEnrollment:
+    @pytest.mark.asyncio
+    async def test_alpaca_unfilled_limit_enrolls_in_fill_tracker(self, tmp_path) -> None:
+        """The Alpaca single-leg branch must _track_pending an accepted-but-unfilled
+        limit order — otherwise the primary (dx-paper → Alpaca) path never gets a
+        terminal trade-log entry and the fill stays invisible to the sleeves."""
+        from sibyl.execution.options_proxy import OptionsOrderProxy
+        from sibyl.ipc.message import OrderLeg, OrderRequest
+
+        proxy = OptionsOrderProxy(exchange="alpaca", dry_run=False)
+        placed = MagicMock()
+        placed_status = MagicMock()
+        placed_status.name = "ACCEPTED"
+        placed.status = placed_status
+        placed.exchange_order_id = "alp-o1"
+        placed.order_id = "alp-o1"
+        placed.price_cents = 0
+        placed.quantity = 0
+        client = AsyncMock()
+        client.place_options_order.return_value = placed
+        proxy._client = client
+
+        req = OrderRequest(
+            request_id="r-alp-1",
+            underlying="AAPL",
+            strategy="csp",
+            order_type="limit",
+            legs=[
+                OrderLeg(
+                    symbol="AAPL260814P00290000",
+                    side="SELL",
+                    quantity=1,
+                    limit_price_cents=413,
+                )
+            ],
+            created_at="2026-07-04T15:00:00Z",
+        )
+        resp = await proxy._execute_single(client, req, "2026-07-04T15:00:01Z")
+
+        assert resp.status == "partial"
+        assert proxy._fill_tracker is not None
+        info = proxy._fill_tracker._pending.get("alp-o1")
+        assert info is not None
+        assert info["strategy"] == "csp"
+        assert info["underlying"] == "AAPL"
+        assert info["legs"] == [
+            {"symbol": "AAPL260814P00290000", "side": "SELL", "qty": 1, "limit_price_cents": 413}
+        ]

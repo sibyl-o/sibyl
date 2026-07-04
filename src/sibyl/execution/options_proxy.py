@@ -524,6 +524,25 @@ class OptionsOrderProxy:
                 limit_price_cents=leg.limit_price_cents,
                 order_id=req.request_id,
             )
+            if order.status.name != "FILLED":
+                # Accepted-but-unfilled limit order: enroll for fill tracking so
+                # the eventual fill lands in the trade log (the response below
+                # logs "partial"/qty=0 — without this, the fill would be
+                # invisible to the per-strategy sleeve ledger).
+                self._track_pending(
+                    req.request_id,
+                    order.exchange_order_id or order.order_id,
+                    req.strategy,
+                    underlying=req.underlying,
+                    legs=[
+                        {
+                            "symbol": leg.symbol,
+                            "side": leg.side,
+                            "qty": leg.quantity,
+                            "limit_price_cents": leg.limit_price_cents,
+                        }
+                    ],
+                )
             return OrderResponse(
                 request_id=req.request_id,
                 status="filled" if order.status.name == "FILLED" else "partial",
