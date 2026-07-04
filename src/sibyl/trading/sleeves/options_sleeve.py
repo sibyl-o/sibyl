@@ -13,9 +13,18 @@ Option legs book at price × qty × 100 (contract multiplier); equity legs ×1.
 Multi-leg entries book each leg at its LIMIT price (the proxy response carries
 only a net price; Alpaca paper fills limits at-or-better) — documented
 convention, encoded in the golden test, superseded by the Phase-5 fill sim.
-Partial fills book min(leg.qty, filled_quantity) per leg — exact for
-single-leg and equal-qty spread legs (multi-leg spread orders fill as a
-unit); under-books the 2x leg of ratio spreads, which are not wired yet.
+
+Fills are booked CUMULATIVELY per request_id (``SleeveState.filled_by_request``):
+a "partial" (filled 4) followed by "filled" (filled 10) books only the 6-contract
+increment, never re-booking the first 4. Partial fills book
+min(leg.qty, cum) - min(leg.qty, prior) per leg — exact for single-leg and
+equal-qty spread legs (multi-leg spread orders fill as a unit); under-books
+(approximates) the 2x leg of ratio spreads, which are not wired yet.
+
+An entry is skipped WHOLE (never partially booked, never marked processed) if
+any leg that would be booked resolves to a non-positive price — a corrected
+later entry (same request_id, fixed price) can still book.
+
 Sole writer of checkpoints: scripts/write_options_sleeve_returns.py (oneshot).
 """
 
@@ -26,6 +35,7 @@ import logging
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -35,7 +45,7 @@ logger = logging.getLogger(__name__)
 CAPITAL_BASE_CENTS = 1_000_000
 
 # OCC option symbol: ROOT(1-6 alnum) + YYMMDD + C/P + 8-digit strike (mills).
-_OCC_RE = re.compile(r"^[A-Z][A-Z0-9]{0,5}\d{6}[CP]\d{8}$")
+_OCC_RE = re.compile(r"^([A-Z][A-Z0-9]{0,5})(\d{6})([CP])(\d{8})$")
 
 _BOOKABLE_STATUSES = frozenset({"filled", "partial"})
 
@@ -49,6 +59,18 @@ def _leg_multiplier(symbol: str) -> int:
     return 100 if is_option_symbol(symbol) else 1
 
 
+def _occ_expiry(symbol: str) -> date | None:
+    """Parse an OCC symbol's expiry date, or None if not an option / unparseable."""
+    m = _OCC_RE.match(symbol or "")
+    if not m:
+        return None
+    yymmdd = m.group(2)
+    try:
+        return date(2000 + int(yymmdd[:2]), int(yymmdd[2:4]), int(yymmdd[4:6]))
+    except ValueError:
+        return None
+
+
 @dataclass
 class SleeveState:
     """One strategy's isolated sleeve (integer cents; convention-free NAV)."""
@@ -56,8 +78,9 @@ class SleeveState:
     strategy: str
     cash_cents: int = 0
     positions: dict[str, int] = field(default_factory=dict)  # symbol → signed qty
-    processed: set[str] = field(default_factory=set)  # booked request_ids
+    processed: set[str] = field(default_factory=set)  # booked request_ids (back-compat "seen" set)
     marks: dict[str, int] = field(default_factory=dict)  # symbol → cents/contract
+    filled_by_request: dict[str, int] = field(default_factory=dict)  # request_id → cumulative qty
 
 
 class OptionsSleeveLedger:
@@ -71,7 +94,7 @@ class OptionsSleeveLedger:
         return self._states
 
     def replay(self, entries: Iterable[dict]) -> dict[str, SleeveState]:
-        """Book unprocessed filled entries; idempotent on ``request_id``."""
+        """Book unprocessed filled quantity; idempotent + cumulative on ``request_id``."""
         for e in entries:
             status = str(e.get("status") or "").lower()
             if status not in _BOOKABLE_STATUSES:
@@ -81,18 +104,38 @@ class OptionsSleeveLedger:
             legs = e.get("legs") or []
             if not strategy or not request_id or not legs:
                 continue
-            filled_quantity = int(e.get("filled_quantity") or 0)
             state = self._states.setdefault(strategy, SleeveState(strategy=strategy))
-            if request_id in state.processed:
-                continue  # idempotent replay
+
+            cum = int(e.get("filled_quantity") or 0)
+            if cum <= 0 and status == "filled":
+                cum = max(int(leg.get("qty") or 0) for leg in legs)  # legacy: no filled_quantity
+            prior = state.filled_by_request.get(request_id, 0)
+            if request_id in state.processed and request_id not in state.filled_by_request:
+                prior = cum  # already fully booked under the pre-tracking scheme — never re-book
+            inc = cum - prior
+            if inc <= 0:
+                continue  # idempotent: nothing new filled
+
             single_leg = len(legs) == 1
+            qtys = {int(leg.get("qty") or 0) for leg in legs}
+            if status == "partial" and len(legs) > 1 and len(qtys) > 1:
+                logger.warning(
+                    "options sleeve: request %s unequal-leg partial fill — per-leg "
+                    "apportionment approximate (ratio spreads not wired)",
+                    request_id,
+                )
+
+            # Resolve every bookable leg's (symbol, side, book_qty, price) BEFORE
+            # booking any of them — an invalid price must skip the WHOLE entry,
+            # never half-book it.
+            leg_plan: list[tuple[str, str, int, int]] = []
+            invalid_symbol = ""
             for leg in legs:
                 symbol = str(leg.get("symbol") or "")
                 side = str(leg.get("side") or "").lower()
                 qty = int(leg.get("qty") or 0)
-                if status == "partial":
-                    qty = min(qty, filled_quantity)
-                if not symbol or qty <= 0 or side not in ("buy", "sell"):
+                book_qty = min(qty, cum) - min(qty, prior)
+                if not symbol or book_qty <= 0 or side not in ("buy", "sell"):
                     continue
                 # Single-leg: actual fill price. Multi-leg: per-leg limit price
                 # (documented convention — see module docstring).
@@ -101,24 +144,50 @@ class OptionsSleeveLedger:
                     if single_leg
                     else int(leg.get("limit_price_cents") or 0)
                 )
-                notional = price_cents * qty * _leg_multiplier(symbol)
-                signed_qty = qty if side == "buy" else -qty
+                if price_cents <= 0:
+                    invalid_symbol = symbol
+                    break
+                leg_plan.append((symbol, side, book_qty, price_cents))
+            if invalid_symbol:
+                logger.warning(
+                    "options sleeve: request %s has invalid price for leg %s — "
+                    "entry SKIPPED, not processed",
+                    request_id,
+                    invalid_symbol,
+                )
+                continue  # do NOT book, do NOT mark processed — a corrected entry can still book
+
+            booked_any = False
+            for symbol, side, book_qty, price_cents in leg_plan:
+                notional = price_cents * book_qty * _leg_multiplier(symbol)
+                signed_qty = book_qty if side == "buy" else -book_qty
                 state.cash_cents += -notional if side == "buy" else notional
                 new_qty = state.positions.get(symbol, 0) + signed_qty
                 if new_qty == 0:
                     state.positions.pop(symbol, None)
+                    state.marks.pop(symbol, None)  # a reopen must not inherit a stale mark
                 else:
                     state.positions[symbol] = new_qty
-            state.processed.add(request_id)
+                booked_any = True
+            if booked_any:
+                state.filled_by_request[request_id] = cum
+                state.processed.add(request_id)
         return self._states
 
 
 def load_trade_log(path: Path) -> list[dict]:
-    """Parse the JSONL trade log; a corrupt line is skipped loudly, never fatal."""
+    """Parse the JSONL trade log; a corrupt line is skipped loudly, never fatal.
+
+    A torn last line (concurrently appended by the writer mid-flush, no
+    trailing newline yet) is deferred whole to the next run, not half-parsed.
+    """
     if not path.exists():
         return []
+    text = path.read_text()
+    if text and not text.endswith("\n"):
+        text = text[: text.rfind("\n") + 1]
     out: list[dict] = []
-    for i, line in enumerate(path.read_text().splitlines(), 1):
+    for i, line in enumerate(text.splitlines(), 1):
         line = line.strip()
         if not line:
             continue
@@ -133,8 +202,16 @@ class SleeveMarkUnavailable(RuntimeError):
     """An open position has no live quote and no saved mark — withhold the point."""
 
 
-def _quote_mid_cents_per_contract(snap) -> int | None:
-    """Mid-quote in integer cents PER CONTRACT (×100), or None if unusable.
+def _quote_mid_cents(snap, multiplier: int) -> int | None:
+    """Mid-quote in integer cents × multiplier (per contract for options, per share
+    for equities), or None if unusable.
+
+    Full float precision is preserved through the multiplier BEFORE rounding to
+    an integer — rounding to cents/share first (as the old
+    ``_quote_mid_cents_per_contract`` did) quantized option marks to whole
+    dollars per contract, so a $1.505 mid rounded to $1.50 → $150 instead of
+    $150.50, and a sub-cent deep-OTM mid (e.g. $0.005) rounded to $0.00 and was
+    falsely reported unavailable.
 
     A non-positive quote is UNAVAILABLE (never a $0 mark) — mirrors
     festina/sleeve_nav._close_cents: fall through to the saved mark rather than
@@ -147,32 +224,53 @@ def _quote_mid_cents_per_contract(snap) -> int | None:
     )
     if mid <= 0:
         return None
-    return int(round(mid * 100)) * 100  # dollars → cents/share, ×100 multiplier
+    cents = int(round(mid * 100 * multiplier))  # full precision BEFORE rounding
+    return cents if cents > 0 else None
 
 
-async def mark_sleeve(state: SleeveState, snapshot_fn) -> int:
+async def mark_sleeve(state: SleeveState, snapshot_fn, *, as_of: str | None = None) -> int:
     """Mark every open position (live mid → saved mark → raise); return NAV cents.
 
     Equity legs (non-OCC symbols) mark per-share (×1) via the same snapshot_fn
     quote if present, else saved mark. Raises SleeveMarkUnavailable on any
     position with neither — the caller WITHHOLDS the day's point (a missing
     point, never a fabricated one — ADR-021).
+
+    ``as_of`` (the run date, ISO ``YYYY-MM-DD``) is optional so existing
+    direct-call sites/tests keep working unchanged; when given, an OPEN
+    position in an option symbol whose OCC expiry is strictly before ``as_of``
+    raises loudly BEFORE quoting — intrinsic settlement is not implemented, so
+    an expired leg must never silently flatline at its last live/saved mark.
+
+    Marks are resolved into a scratch dict and assigned to ``state.marks``
+    only after every symbol resolves — a raise (unmarkable or expired) leaves
+    ``state.marks`` completely untouched, never partially updated.
     """
     symbols = sorted(state.positions)
     snaps = await snapshot_fn(symbols) if symbols else {}
+    as_of_date = date.fromisoformat(as_of) if as_of is not None else None
+    new_marks = dict(state.marks)
     for sym in symbols:
+        if as_of_date is not None:
+            expiry = _occ_expiry(sym)
+            if expiry is not None and expiry < as_of_date:
+                raise SleeveMarkUnavailable(
+                    f"{sym} EXPIRED {expiry.isoformat()} — intrinsic settlement not "
+                    "implemented; sleeve withheld"
+                )
         mark: int | None = None
         snap = snaps.get(sym)
         if snap is not None:
-            per_contract = _quote_mid_cents_per_contract(snap)
-            if per_contract is not None:
-                mark = per_contract if is_option_symbol(sym) else per_contract // 100
+            cents = _quote_mid_cents(snap, _leg_multiplier(sym))
+            if cents is not None:
+                mark = cents
         if mark is None:
-            saved = state.marks.get(sym)
+            saved = new_marks.get(sym)
             mark = saved if (saved is not None and saved > 0) else None
         if mark is None:
             raise SleeveMarkUnavailable(sym)
-        state.marks[sym] = mark
+        new_marks[sym] = mark
+    state.marks = new_marks
     return nav_cents(state)
 
 
@@ -196,6 +294,7 @@ def save_state(state: SleeveState, dir_path: Path) -> Path:
         "positions": state.positions,
         "processed": sorted(state.processed),
         "marks": state.marks,
+        "filled_by_request": state.filled_by_request,
     }
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, indent=2, sort_keys=True))
@@ -218,6 +317,9 @@ def load_states(dir_path: Path) -> dict[str, SleeveState]:
                 positions={k: int(v) for k, v in (raw.get("positions") or {}).items()},
                 processed=set(raw.get("processed") or []),
                 marks={k: int(v) for k, v in (raw.get("marks") or {}).items()},
+                filled_by_request={
+                    k: int(v) for k, v in (raw.get("filled_by_request") or {}).items()
+                },
             )
             out[s.strategy] = s
         except (ValueError, KeyError, TypeError):

@@ -58,7 +58,7 @@ async def run_once(
     for strategy in sorted(states):
         state = states[strategy]
         try:
-            nav = await mark_sleeve(state, snapshot_fn)
+            nav = await mark_sleeve(state, snapshot_fn, as_of=as_of)
         except SleeveMarkUnavailable as exc:
             logger.warning("sleeve %s: unmarkable (%s) — point WITHHELD today", strategy, exc)
             save_state(state, sleeves_dir)  # replay survives; the POINT is withheld
@@ -77,7 +77,11 @@ async def run_once(
         processed.append(strategy)
         if n > 0:
             scored.append((strategy, str(rp)))
-    n_trials = max(1, len(scored))
+    # The hypothesis family is EVERY sleeve in the ledger, not just the ones that
+    # scored today — a mark failure/withhold must shrink the family, and thus the
+    # multiple-testing penalty, for NOTHING (PSR integrity: today's marking
+    # failures must not make tomorrow's surviving sleeve look more significant).
+    n_trials = max(1, len(states))
     points_written = 0
     for strategy, rp in scored:
         rr = score_sleeve(

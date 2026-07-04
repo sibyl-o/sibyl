@@ -35,3 +35,63 @@ def test_single_point_yields_empty_returns(tmp_path):
     append_nav_point(hist, "2026-07-01", 1_000_000)
     assert write_returns_jsonl(hist, out) == 0
     assert out.read_text() == ""  # valid no-signal per CONTRACT.md
+
+
+# --- Fix H: business-day gap filter — a withheld day withholds the spanning return ---
+
+
+def test_friday_to_monday_is_one_business_day_and_emits(tmp_path):
+    hist = tmp_path / "hist.jsonl"
+    out = tmp_path / "returns.jsonl"
+    append_nav_point(hist, "2026-07-03", 1_000_000)  # Friday
+    append_nav_point(hist, "2026-07-06", 1_010_000)  # Monday
+    n = write_returns_jsonl(hist, out)
+    rows = _read(out)
+    assert n == 1
+    assert rows[0]["date"] == "2026-07-06"
+    assert rows[0]["return"] == 0.01
+
+
+def test_gap_spanning_a_withheld_weekday_does_not_emit(tmp_path):
+    hist = tmp_path / "hist.jsonl"
+    out = tmp_path / "returns.jsonl"
+    append_nav_point(hist, "2026-07-06", 1_000_000)  # Monday
+    append_nav_point(hist, "2026-07-08", 1_050_000)  # Wednesday (Tuesday withheld)
+    n = write_returns_jsonl(hist, out)
+    assert n == 0
+    assert out.read_text() == ""
+
+
+def test_consecutive_weekdays_emit(tmp_path):
+    hist = tmp_path / "hist.jsonl"
+    out = tmp_path / "returns.jsonl"
+    append_nav_point(hist, "2026-07-01", 1_000_000)  # Wednesday
+    append_nav_point(hist, "2026-07-02", 1_010_000)  # Thursday
+    n = write_returns_jsonl(hist, out)
+    assert n == 1
+
+
+# --- Fix J: a corrupt history line is skipped, not fatal ---
+
+
+def test_corrupt_history_line_in_append_is_skipped(tmp_path):
+    hist = tmp_path / "hist.jsonl"
+    hist.write_text('{"date": "2026-07-01", "nav_cents": 1000000}\nNOT JSON\n')
+    append_nav_point(hist, "2026-07-02", 1_010_000)
+    rows = _read(hist)
+    assert [r["date"] for r in rows] == ["2026-07-01", "2026-07-02"]
+
+
+def test_corrupt_history_line_in_write_returns_is_skipped(tmp_path):
+    hist = tmp_path / "hist.jsonl"
+    out = tmp_path / "returns.jsonl"
+    hist.write_text(
+        '{"date": "2026-07-01", "nav_cents": 1000000}\n'
+        "NOT JSON\n"
+        '{"date": "2026-07-02", "nav_cents": 1010000}\n'
+    )
+    n = write_returns_jsonl(hist, out)
+    assert n == 1
+    rows = _read(out)
+    assert rows[0]["date"] == "2026-07-02"
+    assert rows[0]["return"] == 0.01

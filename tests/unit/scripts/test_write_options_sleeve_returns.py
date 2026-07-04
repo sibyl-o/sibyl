@@ -30,7 +30,7 @@ def test_run_once_end_to_end(tmp_path):
                 "underlying": "AAPL",
                 "legs": [
                     {
-                        "symbol": "AAPL260117C00230000",
+                        "symbol": "AAPL270117C00230000",
                         "side": "sell",
                         "qty": 1,
                         "limit_price_cents": 450,
@@ -80,7 +80,7 @@ def test_run_once_withholds_on_unmarkable(tmp_path):
                 "underlying": "AAPL",
                 "legs": [
                     {
-                        "symbol": "AAPL260117P00200000",
+                        "symbol": "AAPL270117P00200000",
                         "side": "sell",
                         "qty": 1,
                         "limit_price_cents": 300,
@@ -133,7 +133,7 @@ def test_run_once_per_sleeve_mark_error_is_withheld_not_fatal(tmp_path):
                     "underlying": "TSLA",
                     "legs": [
                         {
-                            "symbol": "TSLA260117P00200000",
+                            "symbol": "TSLA270117P00200000",
                             "side": "sell",
                             "qty": 1,
                             "limit_price_cents": 300,
@@ -152,7 +152,7 @@ def test_run_once_per_sleeve_mark_error_is_withheld_not_fatal(tmp_path):
                     "underlying": "AAPL",
                     "legs": [
                         {
-                            "symbol": "AAPL260117C00230000",
+                            "symbol": "AAPL270117C00230000",
                             "side": "sell",
                             "qty": 1,
                             "limit_price_cents": 450,
@@ -193,3 +193,103 @@ def test_run_once_per_sleeve_mark_error_is_withheld_not_fatal(tmp_path):
     # both checkpoints survive (replay is not lost for either sleeve)
     assert (tmp_path / "sleeves" / "options_flaky.json").exists()
     assert (tmp_path / "sleeves" / "options_covered_call.json").exists()
+
+
+def test_run_once_n_trials_is_full_ledger_family_size(tmp_path, monkeypatch):
+    """n_trials must be the FAMILY size (every sleeve in the ledger), not the
+    subset that scored today — a sleeve withheld today for a marking failure
+    must not shrink the multiple-testing penalty for a sleeve that DID mark.
+    """
+    trade_log = tmp_path / "options_trades.jsonl"
+    trade_log.write_text(
+        "\n".join(
+            json.dumps(entry)
+            for entry in [
+                {
+                    "timestamp": "2026-07-01T15:00:00+00:00",
+                    "request_id": "r1",
+                    "strategy": "flaky",
+                    "underlying": "TSLA",
+                    "legs": [
+                        {
+                            "symbol": "TSLA270117P00200000",
+                            "side": "sell",
+                            "qty": 1,
+                            "limit_price_cents": 300,
+                        }
+                    ],
+                    "status": "filled",
+                    "fill_price_cents": 300,
+                    "filled_quantity": 1,
+                    "order_id": "o1",
+                    "error": None,
+                },
+                {
+                    "timestamp": "2026-07-01T15:00:00+00:00",
+                    "request_id": "r2",
+                    "strategy": "covered_call",
+                    "underlying": "AAPL",
+                    "legs": [
+                        {
+                            "symbol": "AAPL270117C00230000",
+                            "side": "sell",
+                            "qty": 1,
+                            "limit_price_cents": 450,
+                        }
+                    ],
+                    "status": "filled",
+                    "fill_price_cents": 450,
+                    "filled_quantity": 1,
+                    "order_id": "o2",
+                    "error": None,
+                },
+            ]
+        )
+        + "\n"
+    )
+
+    class _Snap:
+        bid_price, ask_price, last_price = 4.40, 4.60, 4.50
+
+    async def flaky_snapshots(symbols):
+        if any(s.startswith("TSLA") for s in symbols):
+            raise RuntimeError("boom")
+        return {s: _Snap() for s in symbols}
+
+    import write_options_sleeve_returns as wosr
+
+    captured: dict[str, int] = {}
+    real_score_sleeve = wosr.score_sleeve
+
+    def spy_score_sleeve(tournament, *, strategy, returns_path, as_of, n_trials):
+        captured["n_trials"] = n_trials
+        return real_score_sleeve(
+            tournament,
+            strategy=strategy,
+            returns_path=returns_path,
+            as_of=as_of,
+            n_trials=n_trials,
+        )
+
+    monkeypatch.setattr(wosr, "score_sleeve", spy_score_sleeve)
+
+    kwargs = dict(
+        trade_log=trade_log,
+        sleeves_dir=tmp_path / "sleeves",
+        out_dir=tmp_path / "returns",
+        state_path=str(tmp_path / "state.json"),
+        snapshot_fn=flaky_snapshots,
+        db=None,
+    )
+    # Day 1: covered_call marks + appends its first history point (no return
+    # yet — needs a second point); flaky is withheld (unmarkable).
+    asyncio.run(run_once(as_of="2026-07-01", **kwargs))
+    # Day 2 (next business day): covered_call now has 2 points -> a return is
+    # written -> `scored` == [covered_call] (length 1). But the ledger holds
+    # BOTH sleeves (flaky is still there, just withheld again) -> family size 2.
+    summary = asyncio.run(run_once(as_of="2026-07-02", **kwargs))
+
+    assert summary["sleeves_withheld"] == ["flaky"]
+    assert summary["sleeves_processed"] == ["covered_call"]
+    assert summary["rounds_scored"] == 1
+    assert captured["n_trials"] == 2  # NOT 1 (len(scored)) — the full ledger family
