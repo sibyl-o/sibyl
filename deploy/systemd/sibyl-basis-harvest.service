@@ -1,0 +1,22 @@
+[Unit]
+# US-legal CME cash-and-carry PAPER sleeve; delayed CME data via IBKR paper gateway;
+# fail-closed on any missing input; no order ever reaches a broker;
+# measurement via model_performance_series basis_harvest_paper_book:sim.
+Description=Sibyl Track C — CME cash-and-carry basis harvest orchestrator (paper sleeve)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl basis-harvest
+TimeoutStartSec=300
+MemoryMax=2G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-basis-harvest
+
+[Install]
+WantedBy=default.target

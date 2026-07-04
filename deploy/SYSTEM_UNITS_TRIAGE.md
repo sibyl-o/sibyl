@@ -153,6 +153,20 @@ variables that aren't set on gmk yet.
 sudo systemctl enable --now sibyl-festina-uw-scoring.timer
 ```
 
+```bash
+# sibyl-basis-harvest.timer — hourly CME cash-and-carry basis harvest (PAPER sleeve)
+# Needs:
+#   - IBKR paper gateway running (ibgateway.service + IBC, headless via Xvfb :99)
+#   - Kraken LOB capture running (sibyl-lob-capture-kraken.service in Batch 2)
+#   - BRR feed accessible (CME Bitcoin Reference Rate, fetched via HTTP)
+#   - DTB3 FRED series accessible (3-month T-bill, FRED API)
+# The command exits 0 on any missing input (fail-closed); the timer never
+# loops red — starvation surfaces via model_performance_series
+# basis_harvest_paper_book:sim skip counters on the measurement scoreboard.
+# Operator action: ensure IBKR paper gateway + kraken LOB capture are active, then:
+sudo systemctl enable --now sibyl-basis-harvest.timer
+```
+
 ---
 
 ## Skip — not for gmk production

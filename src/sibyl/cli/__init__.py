@@ -387,6 +387,21 @@ def put_write_run_once(
     typer.echo(report)
 
 
+@app.command("basis-harvest")
+def basis_harvest_run_once(
+    dry_run: bool = typer.Option(False, "--dry-run"),
+) -> None:
+    """Run one basis_harvest cycle (US-legal CME cash-and-carry, PAPER sleeve).
+
+    Fail-closed: any missing input (IBKR gateway, Kraken book, BRR, DTB3,
+    fee config) yields a skipped cycle, never a fabricated fill.
+    """
+    from sibyl.trading.basis.orchestrator import run_once_sync
+
+    report = run_once_sync(dry_run=dry_run)
+    typer.echo(report)
+
+
 @app.command()
 def train(
     domain: str = typer.Argument(
