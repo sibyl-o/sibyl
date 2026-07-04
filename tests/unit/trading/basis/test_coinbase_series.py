@@ -76,6 +76,17 @@ def test_parse_raw_json_byte_identical(fixture_payload):
         )
 
 
+def test_parse_raw_json_contains_literal_substring(fixture_payload):
+    """raw_json must contain the hardcoded product_id substring."""
+    from sibyl.trading.basis.coinbase_series import parse_products
+
+    now = datetime(2026, 7, 4, 12, 0, 0, tzinfo=UTC)
+    rows = parse_products(fixture_payload, now=now)
+
+    bip = next(r for r in rows if r.product_id == "BIP-20DEC30-CDE")
+    assert '"product_id": "BIP-20DEC30-CDE"' in bip.raw_json
+
+
 def test_parse_missing_price_is_none(fixture_payload):
     """EIP-20DEC30-CDE has empty price string → price must be None, not 0.0."""
     from sibyl.trading.basis.coinbase_series import parse_products
@@ -115,6 +126,24 @@ def test_parse_schema_version_is_one(fixture_payload):
     rows = parse_products(fixture_payload, now=now)
     for row in rows:
         assert row.schema_version == 1
+
+
+def test_parse_future_product_details_populated(fixture_payload):
+    """future_product_details is populated from product.get('future_product_details')."""
+    from sibyl.trading.basis.coinbase_series import parse_products
+
+    now = datetime(2026, 7, 4, 12, 0, 0, tzinfo=UTC)
+    rows = parse_products(fixture_payload, now=now)
+
+    bip = next(r for r in rows if r.product_id == "BIP-20DEC30-CDE")
+    assert bip.future_product_details is not None
+    assert isinstance(bip.future_product_details, dict)
+    assert "funding_rate" in bip.future_product_details
+    assert "funding_time" in bip.future_product_details
+    assert "open_interest" in bip.future_product_details
+    assert bip.future_product_details["funding_rate"] == "0.000011"
+    assert bip.future_product_details["funding_time"] == "2026-07-04T14:00:00Z"
+    assert bip.future_product_details["open_interest"] == "196452"
 
 
 # ---------------------------------------------------------------------------
@@ -177,6 +206,21 @@ def test_append_never_truncates_existing(tmp_path, fixture_payload):
     lines = sentinel.read_text().splitlines()
     assert lines[0] == '{"sentinel": true}'  # not overwritten
     assert len(lines) == 1 + len(rows)
+
+
+def test_append_mixed_date_raises_valueerror(tmp_path, fixture_payload):
+    """append_rows must reject rows spanning multiple UTC dates."""
+    from sibyl.trading.basis.coinbase_series import append_rows, parse_products
+
+    now_d1 = datetime(2026, 7, 4, 10, 0, 0, tzinfo=UTC)
+    now_d2 = datetime(2026, 7, 5, 10, 0, 0, tzinfo=UTC)
+    rows_d1 = parse_products(fixture_payload, now=now_d1)
+    rows_d2 = parse_products(fixture_payload, now=now_d2)
+
+    # Mix rows from two dates
+    mixed = rows_d1 + rows_d2
+    with pytest.raises(ValueError, match="same UTC date"):
+        append_rows(mixed, tmp_path)
 
 
 # ---------------------------------------------------------------------------
@@ -249,3 +293,36 @@ def test_poll_fetch_failure_exits_zero_no_file(tmp_path, fixture_payload, monkey
 
     jsonl_files = list(tmp_path.glob("*.jsonl"))
     assert not jsonl_files, "File must NOT be written on fetch failure"
+
+
+def test_poll_parse_failure_exits_zero_no_file(tmp_path, fixture_payload, monkeypatch):
+    """parse_products raising → exit 0 + SKIP message + no file written."""
+    import io
+
+    import sibyl.trading.basis.coinbase_series as cs
+
+    # Fetch succeeds, but parse raises
+    async def successful_fetch(http_get=None):
+        return fixture_payload
+
+    def exploding_parse(payload, *, now):
+        raise ValueError("invalid product structure")
+
+    monkeypatch.setattr(cs, "fetch_products", successful_fetch)
+    monkeypatch.setattr(cs, "parse_products", exploding_parse)
+
+    mod = _load_poll_script(monkeypatch)
+
+    captured = io.StringIO()
+    monkeypatch.setattr("sys.stdout", captured)
+
+    import asyncio
+
+    # Must not raise; must exit 0
+    asyncio.run(mod.main(out_dir=tmp_path))
+
+    output = captured.getvalue()
+    assert "SKIP" in output or "skip" in output.lower()
+
+    jsonl_files = list(tmp_path.glob("*.jsonl"))
+    assert not jsonl_files, "File must NOT be written on parse failure"

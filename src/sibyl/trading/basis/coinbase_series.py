@@ -53,6 +53,10 @@ class FundingRow:
     raw_json:
         Verbatim product object serialized as ``json.dumps(product, sort_keys=True)``.
         Byte-stable for diff / survivorship analysis.
+    future_product_details:
+        Structured dict containing funding_rate, funding_time, and open_interest
+        (extracted from ``product["future_product_details"]``), or ``None`` if absent.
+        Consumers must not re-parse raw_json for these measurements.
     schema_version:
         Bumped when the JSONL schema changes.  Consumers must gate on this field.
     """
@@ -62,6 +66,7 @@ class FundingRow:
     price: float | None
     volume_24h: float | None
     raw_json: str
+    future_product_details: dict | None = None
     schema_version: int = 1
 
 
@@ -113,6 +118,7 @@ def parse_products(payload: dict, *, now: datetime) -> list[FundingRow]:
                 price=_parse_float_or_none(product.get("price")),
                 volume_24h=_parse_float_or_none(product.get("volume_24h")),
                 raw_json=json.dumps(product, sort_keys=True),
+                future_product_details=product.get("future_product_details"),
                 schema_version=1,
             )
         )
@@ -144,11 +150,20 @@ def append_rows(rows: list[FundingRow], out_dir: Path) -> Path:
     -------
     Path
         The JSONL file that was written to.
+
+    Raises
+    ------
+    ValueError
+        If rows span multiple UTC dates.
     """
     if not rows:
         raise ValueError("append_rows requires at least one row")
 
     date_str = rows[0].ts.astimezone(UTC).strftime("%Y-%m-%d")
+    # Guard: all rows must share the same UTC date
+    if not all(row.ts.astimezone(UTC).strftime("%Y-%m-%d") == date_str for row in rows):
+        raise ValueError("append_rows: all rows must share the same UTC date")
+
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"{date_str}.jsonl"
 
