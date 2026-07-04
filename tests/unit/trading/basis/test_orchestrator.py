@@ -19,6 +19,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import re
 import statistics
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -31,12 +32,19 @@ import pytest
 
 from sibyl.domains.crypto.data.bar_aggregators import Trade
 from sibyl.domains.crypto.data.schema import MacroPoint
+from sibyl.monitoring.scoreboard import _STRATEGY_SERIES_INSERT
 from sibyl.trading.basis import orchestrator
 from sibyl.trading.basis.config import BasisHarvestConfig, ContractSpec
 from sibyl.trading.basis.ledger import BasisLedger
 from sibyl.trading.basis.margin import MarginState
 from sibyl.trading.basis.orchestrator import _sigma_daily_from_trades
 from sibyl.trading.basis.planner import BasisPosition
+
+# Derive column-name → positional-index mapping from the canonical INSERT once at import
+# time — robust against future column reorders without hardcoding integers.
+_m = re.search(r"INSERT INTO model_performance_series \(([^)]+)\)", _STRATEGY_SERIES_INSERT)
+assert _m is not None, "could not parse _STRATEGY_SERIES_INSERT column list"
+_SERIES_COL: dict[str, int] = {c.strip(): i for i, c in enumerate(_m.group(1).split(","))}
 
 # ---------------------------------------------------------------------------
 # Config fixtures
@@ -251,7 +259,12 @@ def _write_book(cap: Path, symbol: str, ts: datetime, *, bid_usd: float, ask_usd
         "update_type": ["snapshot"] * 4,
     }
     cap.mkdir(parents=True, exist_ok=True)
-    pq.write_table(pa.table(rows), cap / f"{symbol}_{ts.strftime('%Y-%m-%d')}_book.parquet")
+    table = pa.table(rows)
+    pq.write_table(table, cap / f"{symbol}_{ts.strftime('%Y-%m-%d')}_book.parquet")
+    # Belt-and-braces: also write the prior UTC date so a test running near midnight
+    # still finds the book after quote_ts−15min date-rolls to the previous day.
+    prior = ts - timedelta(days=1)
+    pq.write_table(table, cap / f"{symbol}_{prior.strftime('%Y-%m-%d')}_book.parquet")
 
 
 def _write_trades(cap: Path, symbol: str, end_ts: datetime, *, hourly_prices: list[float]) -> None:
@@ -636,6 +649,14 @@ class TestPSRSeries:
         assert r1["mtm_point_written"] is True
         assert r1["series_point_written"] is True
         assert len(score_db.executes) == 1
+
+        # I1 — assert the persisted params are coherent (model_id :sim, metric_kind, domain, finite psr).
+        _query, params = score_db.executes[0]
+        assert params[_SERIES_COL["model_id"]].endswith(":sim")
+        assert params[_SERIES_COL["metric_kind"]] == "psr"
+        assert params[_SERIES_COL["domain"]] == "futures"
+        _psr_val = params[_SERIES_COL["psr"]]
+        assert _psr_val is not None and math.isfinite(float(_psr_val))
 
         # Second cycle, SAME UTC day → no second MTM, no second PSR.
         r2 = orchestrator.run_once_sync(ib=self._low_basis_ib(expiry), **common)

@@ -342,7 +342,8 @@ def _execute_order(
     if order.action is BasisAction.OPEN:
         fill = fill_pair(order, near, spec, config)
         brr_cents = brr_by_root.get(root)
-        assert brr_cents is not None  # planner only OPENs when BRR is present
+        if brr_cents is None:
+            raise RuntimeError("invariant: BRR gather guaranteed non-None for opened root")
         dte = (order.expiry - as_of).days
         entry_gross = annualized_basis_bps(
             futures_price_cents=fill.futures_price_cents,
@@ -501,6 +502,9 @@ async def run_once(
 
     Report: ``{quotes_fetched, orders_planned, fills_applied, actions,
     skipped_reason, halted, mtm_point_written, series_point_written}``.
+
+    A cycle is successful when inputs are gathered and the plan is executed; the
+    daily mark is optional — a mark-refused cycle still advances ``last_success``.
     """
     now = now if now is not None else datetime.now(UTC)
     cfg = config if config is not None else load_basis_config()
@@ -549,7 +553,7 @@ async def run_once(
 
         # 2. Plan (pure). observed_dd = CURRENT drawdown from peak (recoverable
         #    7/10 tiers), NOT the monotone max_dd — reads the ledger's live NAV series.
-        _max_dd, observed_dd_pct = ledger._observed_drawdown_pct()
+        observed_dd_pct = ledger.current_drawdown_pct()
         as_of = now.date()
         orders = plan_basis_orders(
             basis_quotes,
@@ -609,7 +613,11 @@ async def run_once(
 
         # 5. Measure — once per UTC day (first successful cycle).
         if _should_mark_today(ledger, now):
-            mtm = ledger.mark_to_market(basis_quotes, tbill_bps=tbill_bps, now=now)
+            try:
+                mtm = ledger.mark_to_market(basis_quotes, tbill_bps=tbill_bps, now=now)
+            except Exception:  # noqa: BLE001 — mark-refused; fills already committed above
+                logger.warning("basis_harvest: mark_to_market raised (non-fatal)", exc_info=True)
+                mtm = None
             if mtm is not None:
                 report["mtm_point_written"] = True
                 report["series_point_written"] = _persist_psr_point(
@@ -631,6 +639,8 @@ async def run_once(
     # (last_success only advanced on a successful cycle above).
     if not dry_run:
         _starvation_tripwire(ledger, now, notif)
+        # save persists applied fills even on later failures;
+        # last_success only advances on gathered+planned success.
         ledger.save()
 
     return report

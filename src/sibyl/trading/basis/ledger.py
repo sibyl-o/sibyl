@@ -506,3 +506,7 @@ class BasisLedger:
     def set_last_success(self, now: datetime) -> None:
         """Record a successful cycle (starvation-tripwire input)."""
         self.last_success_iso = now.isoformat()
+
+    def current_drawdown_pct(self) -> float:
+        """Pre-mark current drawdown from peak (planner/halt input)."""
+        return self._observed_drawdown_pct()[1]
