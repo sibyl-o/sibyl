@@ -80,6 +80,7 @@ def _plan(
     tbill_bps: float = TBILL,
     sleeve_cash: int = 10_000_000,
     dd: float = 0.0,
+    stressed_hr: int = 10_000_000,
     as_of: date = AS_OF,
 ) -> list[BasisOrder]:
     positions = positions or {}
@@ -97,6 +98,7 @@ def _plan(
         sigma_daily_by_root=sigma,
         sleeve_cash_cents=sleeve_cash,
         observed_dd_pct=dd,
+        stressed_headroom_cents=stressed_hr,
         as_of=as_of,
     )
 
@@ -368,6 +370,32 @@ class TestFrozenDataclasses:
 
 
 # ---------------------------------------------------------------------------
+# B2: margin-utilization-breach exit (held path)
+# ---------------------------------------------------------------------------
+
+
+class TestMarginBreach:
+    def test_breach_closes_without_quote(self) -> None:
+        """Negative stressed headroom flattens a held root even with no quote."""
+        o = _one(_plan([], positions={"MBT": _pos("MBT", 30)}, stressed_hr=-1))
+        assert o.action is BasisAction.CLOSE
+        assert "margin_utilization_breach" in o.reason
+        assert o.contracts == 3  # full flatten of the whole holding
+
+    def test_healthy_headroom_does_not_close(self) -> None:
+        """Ample stressed headroom leaves a healthy holding untouched (HOLD)."""
+        q = _q("MBT", 30, futures_bid=6_299_000, futures_ask=6_300_000)
+        o = _one(_plan([q], positions={"MBT": _pos("MBT", 30)}, stressed_hr=5_000_000))
+        assert o.action is BasisAction.HOLD
+
+    def test_dd_flatten_precedes_margin_breach(self) -> None:
+        """dd_flatten wins the precedence race over a simultaneous margin breach."""
+        o = _one(_plan([], positions={"MBT": _pos("MBT", 30)}, dd=10.0, stressed_hr=-1))
+        assert o.action is BasisAction.CLOSE
+        assert "dd_flatten" in o.reason
+
+
+# ---------------------------------------------------------------------------
 # I1: dd_flatten fires before quote lookup
 # ---------------------------------------------------------------------------
 
@@ -543,6 +571,7 @@ class TestOIFloor:
                 sigma_daily_by_root={"MBT": SIGMA},
                 sleeve_cash_cents=10_000_000,
                 observed_dd_pct=0.0,
+                stressed_headroom_cents=10_000_000,
                 as_of=AS_OF,
             )
         )
@@ -563,6 +592,7 @@ class TestOIFloor:
                 sigma_daily_by_root={"MBT": SIGMA},
                 sleeve_cash_cents=10_000_000,
                 observed_dd_pct=0.0,
+                stressed_headroom_cents=10_000_000,
                 as_of=AS_OF,
             )
         )

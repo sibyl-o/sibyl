@@ -22,14 +22,17 @@ and cash-need rounding, which use round-half-away-from-zero (RHAFZ) via
 Two passes, mirroring ``plan_funding_orders``:
 
 1. **Held roots** → HOLD / CLOSE / ROLL. Precedence:
-   ``dd_flatten`` (risk halt) → ``no_quote_data`` → ``brr_gate_closed``
-   (never trade blind) → ``no_sigma_data`` → roll window → ``basis_inverted``
-   → ``carry_below_tbill`` → HOLD. ``dd_flatten`` is checked first so a risk
-   flatten fires even without a quote, BRR, or sigma.  The roll window is
-   checked before the inversion/carry exits because inside the window the near
-   contract must be dealt with regardless (ROLL already closes it), and the
-   near's ``days_to_expiry`` may be ≤ 0 there — the exit math is only ever
-   evaluated when ``days_to_expiry >= 3``.
+   ``dd_flatten`` (risk halt) → ``margin_utilization_breach`` (stressed headroom
+   < 0) → ``no_quote_data`` → ``brr_gate_closed`` (never trade blind) →
+   ``no_sigma_data`` → roll window → ``basis_inverted`` → ``carry_below_tbill`` →
+   HOLD. ``dd_flatten`` and ``margin_utilization_breach`` are checked first so a
+   risk flatten fires even without a quote, BRR, or sigma.  (The breach exit is a
+   FULL flatten — a deliberate conservative strengthening of the spec's §3.4
+   "partial unwind"; documented spec amendment.)  The roll window is checked
+   before the inversion/carry exits because inside the window the near contract
+   must be dealt with regardless (ROLL already closes it), and the near's
+   ``days_to_expiry`` may be ≤ 0 there — the exit math is only ever evaluated
+   when ``days_to_expiry >= 3``.
 2. **Unheld roots** → OPEN / SKIP. Gate order (test-visible):
    ``dd_stop_entries`` → BRR presence → sigma presence → BRR tracking
    → OI floor → ``degenerate_quote`` → carry threshold → sizing.
@@ -339,6 +342,7 @@ def _plan_held_root(
     brr_cents: int | None,
     sigma_daily: float | None,
     observed_dd_pct: float,
+    stressed_headroom_cents: int,
     as_of: date,
 ) -> BasisOrder:
     hold = BasisOrder(root=root, expiry=pos.expiry, action=BasisAction.HOLD, contracts=0, reason="")
@@ -353,6 +357,12 @@ def _plan_held_root(
     # Risk halt takes absolute precedence — flatten even without a quote, BRR, or sigma.
     if observed_dd_pct >= config.dd_flatten_pct:
         return close(f"dd_flatten={observed_dd_pct:.1f}")
+
+    # Margin-utilization breach (§3.1/§3.4): stressed IM + VM exceeds usable cash.
+    # A breach flatten, like dd, needs no quote — deleverage before the next cycle.
+    # FULL flatten is a conservative superset of the spec's "partial unwind".
+    if stressed_headroom_cents < 0:
+        return close("margin_utilization_breach")
 
     quote = next((q for q in root_quotes if q.expiry == pos.expiry), None)
     if quote is None:
@@ -532,12 +542,17 @@ def plan_basis_orders(
     sigma_daily_by_root: dict[str, float],
     sleeve_cash_cents: int,
     observed_dd_pct: float,
+    stressed_headroom_cents: int,
     as_of: date,
 ) -> list[BasisOrder]:
     """Pure planner: decide one action per root from a market snapshot.
 
     See the module docstring for pass structure and gate precedence. No I/O, no
     clock — everything time-dependent flows through ``as_of``.
+
+    ``stressed_headroom_cents`` is the sleeve-aggregate usable-cash-minus-stressed-IM
+    figure (``margin.stressed_headroom_cents``, computed by the orchestrator). When
+    negative, every held root is flattened with ``margin_utilization_breach``.
     """
     quotes_by_root: dict[str, list[BasisQuote]] = defaultdict(list)
     for q in quotes:
@@ -569,6 +584,7 @@ def plan_basis_orders(
                 brr_cents=brr_by_root.get(root),
                 sigma_daily=sigma_daily_by_root.get(root),
                 observed_dd_pct=observed_dd_pct,
+                stressed_headroom_cents=stressed_headroom_cents,
                 as_of=as_of,
             )
         )

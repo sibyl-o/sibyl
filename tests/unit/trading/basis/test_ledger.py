@@ -39,7 +39,7 @@ import pytest
 from sibyl.trading.basis.config import BasisHarvestConfig, ContractSpec
 from sibyl.trading.basis.fills import fill_pair
 from sibyl.trading.basis.ledger import BasisLedger, MtmReport, RoundTrip
-from sibyl.trading.basis.margin import MarginState
+from sibyl.trading.basis.margin import MarginState, stressed_headroom_cents
 from sibyl.trading.basis.planner import BasisAction, BasisOrder, BasisPosition, BasisQuote
 
 # ---------------------------------------------------------------------------
@@ -473,6 +473,63 @@ class TestDebitAccrual:
         assert report is not None
         # rate = 435 + 150 = 585 → −RHAFZ(1_000_000 × 0.0585 / 365) = −160.
         assert ledger.margin.cash_cents == -1_000_160
+
+
+# ---------------------------------------------------------------------------
+# (g0) Transfer-lag lock — CLOSE locks spot proceeds until the modeled lag
+# ---------------------------------------------------------------------------
+
+
+class TestTransferLagLock:
+    def test_close_locks_spot_proceeds_until_expiry(self) -> None:
+        """B2: post-close stressed headroom excludes the locked spot proceeds.
+
+        The CLOSE spot sale brings cash IN, but the proceeds are locked for
+        ``transfer_lag_hours`` — so usable margin (what
+        ``stressed_headroom_cents`` reports) is lower until the lock expires, then
+        the full proceeds become usable.
+        """
+        ledger = _fresh_ledger()
+        open_fill = fill_pair(_open_order(2), _quote(prior_settlement=None), MBT_SPEC, CONFIG)
+        ledger.apply_fill(open_fill, NOW, entry_gross_basis_bps=500.0)
+
+        close_order = dataclasses.replace(_open_order(2), action=BasisAction.CLOSE)
+        close_fill = fill_pair(close_order, _quote(prior_settlement=None), MBT_SPEC, CONFIG)
+        proceeds = sum(line.amount_cents for line in close_fill.lines if line.kind == "spot_fill")
+        assert proceeds > 0  # spot SELL → cash in
+
+        ledger.apply_fill(close_fill, NOW)
+        assert ledger.margin.locked_cents == proceeds
+        assert ledger.margin.locked_until == NOW + timedelta(hours=CONFIG.transfer_lag_hours)
+
+        # No open positions ⇒ im=0; usable cash is the only variable.
+        before = stressed_headroom_cents(
+            ledger.margin, im_now_cents=0, stress_multiplier=2.0, now=NOW + timedelta(hours=1)
+        )
+        after = stressed_headroom_cents(
+            ledger.margin, im_now_cents=0, stress_multiplier=2.0, now=NOW + timedelta(hours=25)
+        )
+        assert after - before == proceeds  # locked cash freed once the lag elapses
+
+    def test_second_close_coarsens_lock(self) -> None:
+        """A CLOSE while a lock is active sums the cents and keeps the LATER deadline."""
+        ledger = _fresh_ledger()
+        ledger.margin = MarginState(
+            cash_cents=10_000_000,
+            im_reserved_cents=0,
+            vm_net_cumulative_cents=0,
+            locked_until=NOW + timedelta(hours=2),
+            locked_cents=100_000,
+        )
+        ledger.positions = {"MBT": _position()}
+        close_order = dataclasses.replace(_open_order(2), action=BasisAction.CLOSE)
+        close_fill = fill_pair(close_order, _quote(prior_settlement=None), MBT_SPEC, CONFIG)
+        proceeds = sum(line.amount_cents for line in close_fill.lines if line.kind == "spot_fill")
+
+        ledger.apply_fill(close_fill, NOW)
+        assert ledger.margin.locked_cents == 100_000 + proceeds  # summed
+        # New lag (24h) is later than the existing 2h deadline → later kept.
+        assert ledger.margin.locked_until == NOW + timedelta(hours=CONFIG.transfer_lag_hours)
 
 
 # ---------------------------------------------------------------------------

@@ -68,7 +68,8 @@ from sibyl.trading.basis.config import BasisHarvestConfig, load_basis_config
 from sibyl.trading.basis.fills import fill_pair
 from sibyl.trading.basis.ibkr_data import RawFuturesQuote, fetch_quotes
 from sibyl.trading.basis.ledger import BasisLedger
-from sibyl.trading.basis.margin import _round_half_away
+from sibyl.trading.basis.margin import _round_half_away, im_fraction
+from sibyl.trading.basis.margin import stressed_headroom_cents as _stressed_headroom_cents
 from sibyl.trading.basis.math import annualized_basis_bps
 from sibyl.trading.basis.planner import (
     BasisAction,
@@ -141,6 +142,43 @@ def _sigma_daily_from_trades(trades: Sequence[Trade]) -> float | None:
     if len(log_returns) < 2:
         return None
     return statistics.stdev(log_returns) * math.sqrt(24.0)
+
+
+def _estimate_stressed_headroom_cents(
+    ledger: BasisLedger,
+    quote_by_key: dict[tuple[str, date], BasisQuote],
+    sigma_daily_by_root: dict[str, float],
+    config: BasisHarvestConfig,
+    now: datetime,
+) -> int:
+    """Sleeve-aggregate stressed margin headroom (usable cash − stress×IM).
+
+    IM is APPROXIMATED per held position from the current futures mid (the matched
+    quote, else the entry price) × the vol-scaled IM fraction; a missing sigma
+    falls back to the pre-registered floor (``im_fraction(0.0)``). This feeds the
+    planner's ``margin_utilization_breach`` gate — an approximation is acceptable
+    because the gate is a conservative risk tripwire, not a settlement figure.
+    """
+    im_now = 0
+    for root, pos in ledger.positions.items():
+        q = quote_by_key.get((root, pos.expiry))
+        fut_mid = (
+            (q.futures_bid_cents + q.futures_ask_cents) // 2
+            if q is not None
+            else pos.entry_futures_cents
+        )
+        notional = _round_half_away(fut_mid * pos.spot_qty_coin)
+        sigma = sigma_daily_by_root.get(root)
+        frac = im_fraction(
+            sigma if sigma is not None else 0.0, floor=config.im_floor_fraction, k=config.im_vol_k
+        )
+        im_now += _round_half_away(notional * frac)
+    return _stressed_headroom_cents(
+        ledger.margin,
+        im_now_cents=im_now,
+        stress_multiplier=config.margin_stress_multiplier,
+        now=now,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -521,6 +559,10 @@ async def run_once(
         #    7/10 tiers), NOT the monotone max_dd — reads the ledger's live NAV series.
         observed_dd_pct = ledger.current_drawdown_pct()
         as_of = now.date()
+        quote_by_key = {(q.root, q.expiry): q for q in basis_quotes}
+        stressed_hr_cents = _estimate_stressed_headroom_cents(
+            ledger, quote_by_key, sigma_daily_by_root, cfg, now
+        )
         orders = plan_basis_orders(
             basis_quotes,
             ledger.positions,
@@ -530,6 +572,7 @@ async def run_once(
             sigma_daily_by_root=sigma_daily_by_root,
             sleeve_cash_cents=ledger.margin.cash_cents,
             observed_dd_pct=observed_dd_pct,
+            stressed_headroom_cents=stressed_hr_cents,
             as_of=as_of,
         )
         report["orders_planned"] = len(orders)
@@ -547,8 +590,7 @@ async def run_once(
         if dry_run:
             return report
 
-        # 3. Execute OPEN/CLOSE/ROLL.
-        quote_by_key = {(q.root, q.expiry): q for q in basis_quotes}
+        # 3. Execute OPEN/CLOSE/ROLL (quote_by_key built above for margin sizing).
         for order in orders:
             if order.action in (BasisAction.HOLD, BasisAction.SKIP):
                 continue

@@ -599,6 +599,63 @@ class TestDDFlatten:
 
 
 # =====================================================================
+# (4b) Margin-utilization breach — orchestrator computes headroom, planner CLOSEs
+# =====================================================================
+
+
+class TestMarginBreachWiring:
+    def test_thin_cash_breach_flattens(self, tmp_path: Path) -> None:
+        """B2: the orchestrator computes stressed headroom and passes it to the
+        planner, which flattens the held root when the sleeve is over-levered.
+        Proves ``stressed_headroom_cents`` now has a live production caller."""
+        real_now = datetime.now(UTC)
+        cap = tmp_path / "lob"
+        _write_book(cap, "XBTUSD", real_now, bid_usd=59990.00, ask_usd=60000.00)
+        _write_trades(
+            cap, "XBTUSD", real_now, hourly_prices=[60000.0, 60300.0, 60100.0, 60400.0, 60200.0]
+        )
+        expiry_dt = real_now + timedelta(days=90)  # not in the roll window
+        expiry = _yyyymmdd(expiry_dt)
+        fake_ib = _make_ib({"MBT": [(expiry, 63000.0, 63010.0, 62950.0)]})
+
+        pos = BasisPosition(
+            root="MBT",
+            expiry=expiry_dt.date(),
+            contracts=2,
+            spot_qty_coin=0.2,
+            entry_futures_cents=6_290_000,
+            entry_spot_cents=6_000_000,
+            entry_gross_basis_bps=500.0,
+            opened_at_iso=(real_now - timedelta(days=3)).isoformat(),
+        )
+        # Thin cash: stressed IM (~630k) ≫ 100k cash ⇒ negative headroom ⇒ breach.
+        state_db = _seed_state_db(
+            positions={"MBT": pos},
+            last_success=real_now.isoformat(),
+            cash=100_000,
+            last_mark={"MBT": 6_290_000},
+        )
+
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            http_get=_brr_http_get(59995.00, real_now),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=state_db,
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+
+        assert report["actions"][0]["action"] == "close"
+        assert "margin_utilization_breach" in report["actions"][0]["reason"]
+        assert report["fills_applied"] == 1
+        reloaded = BasisLedger.load(CONFIG, state_db)
+        assert "MBT" not in reloaded.positions
+
+
+# =====================================================================
 # (5) PSR point — once per UTC day, honesty-gated
 # =====================================================================
 

@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sibyl.monitoring.paper_state_db import PaperTradingStateDB
@@ -338,6 +338,11 @@ class BasisLedger:
                 self.realized_components_cents[root] = (
                     self.realized_components_cents.get(root, 0) + terminal_vm
                 )
+            # Transfer-lag lock (§3.4): spot-sale proceeds are not usable margin
+            # until the modeled cross-venue settlement clears. Lock the CLOSE spot
+            # proceeds for ``transfer_lag_hours``. An existing unexpired lock is
+            # COARSENED — sum the cents, take the LATER of the two deadlines.
+            self._lock_spot_proceeds(fill, now)
             self.positions.pop(root, None)
             self.last_mark.pop(root, None)  # drop stale VM baseline
             return removed
@@ -373,6 +378,31 @@ class BasisLedger:
             return None
 
         raise ValueError(f"apply_fill: unsupported action {order.action!r}")
+
+    def _lock_spot_proceeds(self, fill: PairedFill, now: datetime) -> None:
+        """Lock a CLOSE's spot-sale proceeds for the modeled transfer lag (§3.4).
+
+        The positive ``spot_fill`` line (cash IN from the spot sale) is excluded
+        from usable margin by ``margin.stressed_headroom_cents`` until
+        ``locked_until``. If a lock is already active, the cents are summed and the
+        later of the two deadlines is kept — a deliberate coarsening (one lock, not
+        a per-sale schedule).
+        """
+        proceeds = sum(line.amount_cents for line in fill.lines if line.kind == "spot_fill")
+        if proceeds <= 0:
+            return
+        now_utc = _ensure_utc(now)
+        new_deadline = now_utc + timedelta(hours=self.config.transfer_lag_hours)
+        existing = self.margin.locked_until
+        if existing is not None and _ensure_utc(existing) > now_utc:
+            locked_cents = self.margin.locked_cents + proceeds
+            locked_until = max(_ensure_utc(existing), new_deadline)
+        else:
+            locked_cents = proceeds
+            locked_until = new_deadline
+        self.margin = dataclasses.replace(
+            self.margin, locked_cents=locked_cents, locked_until=locked_until
+        )
 
     # ------------------------------------------------------------------
     # Mark-to-market
