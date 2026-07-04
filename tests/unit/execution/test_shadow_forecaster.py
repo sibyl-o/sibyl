@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from structlog.testing import capture_logs
+
 from sibyl.execution.shadow_forecaster import ShadowForecaster
 from sibyl.models.registry import ModelEntry
 from sibyl.trading.signal import Signal
@@ -182,3 +184,224 @@ def test_observe_with_no_model_loaded_is_idle_not_error():
     assert ledger.calls == []
     assert fc.errors == 0
     assert fc.recorded == 0
+
+
+# --- Task 2: maybe_reload() + loud-absence semantics -------------------------
+#
+# Fakes reused from Task 1 (_FakeLedger, _entry). New fakes below drive
+# registry_fetch/model_loader as scripted call sequences and give tests full
+# control of the injected clock (no real time.monotonic() dependence).
+
+
+class _FakeRegistryFetch:
+    """Callable ``registry_fetch`` stub. Returns ``entries`` one per call (the
+    last entry repeats once the script is exhausted); ``raise_error`` makes
+    every call raise instead."""
+
+    def __init__(
+        self, *, entries: list[ModelEntry | None] | None = None, raise_error: bool = False
+    ) -> None:
+        self._entries: list[ModelEntry | None] = entries if entries is not None else [None]
+        self.raise_error = raise_error
+        self.calls = 0
+
+    def __call__(self) -> ModelEntry | None:
+        self.calls += 1
+        if self.raise_error:
+            raise RuntimeError("boom: registry_fetch exploded")
+        idx = min(self.calls - 1, len(self._entries) - 1)
+        return self._entries[idx]
+
+
+class _FakeModelLoader:
+    """Callable ``model_loader`` stub. Records every ``path`` it was called
+    with; ``raise_error`` makes every call raise instead of returning a model."""
+
+    def __init__(self, *, raise_error: bool = False) -> None:
+        self.raise_error = raise_error
+        self.calls: list[str] = []
+
+    def __call__(self, path: str) -> Any:
+        self.calls.append(path)
+        if self.raise_error:
+            raise RuntimeError("boom: model_loader exploded")
+        return _FakeModel()
+
+
+class _FakeClock:
+    """Controllable ``clock: Callable[[], float]`` — advances only when told."""
+
+    def __init__(self, start: float = 0.0) -> None:
+        self.t = start
+
+    def __call__(self) -> float:
+        return self.t
+
+    def advance(self, seconds: float) -> None:
+        self.t += seconds
+
+
+def test_maybe_reload_absence_increments_counter_and_rate_limits_warning():
+    ledger = _FakeLedger()
+    clock = _FakeClock(start=1_000.0)
+    fetch = _FakeRegistryFetch(entries=[None])
+    loader = _FakeModelLoader()
+    fc = ShadowForecaster(ledger, registry_fetch=fetch, model_loader=loader, clock=clock)
+
+    # First cycle: absent -> counter increments, WARNING fires exactly once,
+    # message names both "no shadow_production model" and the cycle count.
+    with capture_logs() as cap:
+        fc.maybe_reload()
+    assert fc.cycles_without_shadow == 1
+    assert fc._entry is None
+    assert fc._model is None
+    warnings = [
+        e for e in cap if e["log_level"] == "warning" and "no shadow_production model" in e["event"]
+    ]
+    assert len(warnings) == 1
+    assert "cycle 1" in warnings[0]["event"]
+
+    # Still within the 3600s window -> counter keeps incrementing, but the
+    # log line stays silent.
+    clock.advance(10.0)
+    with capture_logs() as cap:
+        fc.maybe_reload()
+    assert fc.cycles_without_shadow == 2
+    assert [e for e in cap if "no shadow_production model" in e["event"]] == []
+
+    # Past the 3600s window since the LAST warning -> warns again.
+    clock.advance(3_600.0)
+    with capture_logs() as cap:
+        fc.maybe_reload()
+    assert fc.cycles_without_shadow == 3
+    warnings = [
+        e for e in cap if e["log_level"] == "warning" and "no shadow_production model" in e["event"]
+    ]
+    assert len(warnings) == 1
+    assert "cycle 3" in warnings[0]["event"]
+
+
+def test_maybe_reload_absence_after_loaded_model_drops_model_and_entry():
+    ledger = _FakeLedger()
+    entry = _entry()
+    fetch = _FakeRegistryFetch(entries=[entry, None])
+    loader = _FakeModelLoader()
+    fc = ShadowForecaster(ledger, registry_fetch=fetch, model_loader=loader)
+
+    fc.maybe_reload()
+    assert fc._model is not None
+    assert fc._entry == entry
+
+    # A demotion (shadow un-registered) must drop the loaded model — it must
+    # not keep recording rows under a now-stale identity.
+    fc.maybe_reload()
+    assert fc._model is None
+    assert fc._entry is None
+    assert fc.cycles_without_shadow == 1
+
+
+def test_maybe_reload_identity_change_triggers_loader_swap_and_clears_seen():
+    ledger = _FakeLedger()
+    entry_v3 = _entry(version=3, path="/models/crypto_v14")
+    entry_v4 = _entry(version=4, path="/models/crypto_v15")
+    fetch = _FakeRegistryFetch(entries=[entry_v3, entry_v4])
+    loader = _FakeModelLoader()
+    fc = ShadowForecaster(ledger, registry_fetch=fetch, model_loader=loader)
+
+    fc.maybe_reload()
+    assert fc.reloads == 1
+    assert loader.calls == ["/models/crypto_v14"]
+    fc._seen.add("KXBTC-26JUL0508-B62000")  # simulate rows recorded under v3
+
+    fc.maybe_reload()  # registry now reports v4 -> identity changed
+    assert fc.reloads == 2
+    assert loader.calls == ["/models/crypto_v14", "/models/crypto_v15"]
+    assert fc._entry == entry_v4
+    assert fc._seen == set()  # new identity -> new natural key, seen cleared
+
+
+def test_maybe_reload_same_identity_is_noop():
+    ledger = _FakeLedger()
+    entry = _entry()
+    fetch = _FakeRegistryFetch(entries=[entry, entry, entry])
+    loader = _FakeModelLoader()
+    fc = ShadowForecaster(ledger, registry_fetch=fetch, model_loader=loader)
+
+    fc.maybe_reload()
+    assert loader.calls == ["/models/crypto_v14"]
+    assert fc.reloads == 1
+
+    fc.maybe_reload()  # unchanged identity
+    assert loader.calls == ["/models/crypto_v14"]  # loader NOT called again
+    assert fc.reloads == 1
+
+
+def test_maybe_reload_loader_raise_keeps_old_model_and_entry():
+    ledger = _FakeLedger()
+    entry_v3 = _entry(version=3, path="/models/crypto_v14")
+    entry_v4 = _entry(version=4, path="/models/crypto_v15")
+    fetch = _FakeRegistryFetch(entries=[entry_v3, entry_v4])
+    good_loader = _FakeModelLoader()
+    fc = ShadowForecaster(ledger, registry_fetch=fetch, model_loader=good_loader)
+
+    fc.maybe_reload()
+    old_model = fc._model
+    assert fc._entry == entry_v3
+
+    bad_loader = _FakeModelLoader(raise_error=True)
+    fc._model_loader = bad_loader
+
+    with capture_logs() as cap:
+        fc.maybe_reload()  # registry reports v4, but the artifact load fails
+
+    assert fc._model is old_model  # OLD model kept
+    assert fc._entry == entry_v3  # OLD entry kept — a bad artifact can't demote it
+    assert fc.errors == 1
+    assert fc.reloads == 1  # unchanged: the swap never happened
+    assert bad_loader.calls == ["/models/crypto_v15"]
+    assert any(e["log_level"] == "warning" and "model_loader failed" in e["event"] for e in cap)
+
+
+def test_maybe_reload_registry_fetch_raise_keeps_state():
+    ledger = _FakeLedger()
+    entry = _entry()
+    fc = ShadowForecaster(
+        ledger,
+        registry_fetch=_FakeRegistryFetch(entries=[entry]),
+        model_loader=_FakeModelLoader(),
+    )
+    fc.maybe_reload()
+    model_before = fc._model
+    entry_before = fc._entry
+
+    fc._registry_fetch = _FakeRegistryFetch(raise_error=True)
+    with capture_logs() as cap:
+        fc.maybe_reload()
+
+    assert fc._model is model_before
+    assert fc._entry is entry_before
+    assert fc.errors == 1
+    assert fc.cycles_without_shadow == 0  # the absence branch was never taken
+    assert any(e["log_level"] == "warning" and "registry_fetch failed" in e["event"] for e in cap)
+
+
+def test_maybe_reload_never_raises_under_any_failure_mode():
+    ledger = _FakeLedger()
+
+    def blowing_up_fetch() -> ModelEntry | None:
+        raise RuntimeError("boom: registry_fetch exploded")
+
+    fc = ShadowForecaster(ledger, registry_fetch=blowing_up_fetch, model_loader=lambda p: None)
+    fc.maybe_reload()  # must not raise
+    assert fc.errors == 1
+
+    def blowing_up_loader(path: str) -> Any:
+        raise RuntimeError("boom: model_loader exploded")
+
+    fc2 = ShadowForecaster(ledger, registry_fetch=lambda: _entry(), model_loader=blowing_up_loader)
+    fc2.maybe_reload()  # must not raise
+    assert fc2.errors == 1
+
+    fc3 = ShadowForecaster(ledger, registry_fetch=lambda: None, model_loader=lambda p: None)
+    fc3.maybe_reload()  # absence path must not raise either
+    assert fc3.cycles_without_shadow == 1

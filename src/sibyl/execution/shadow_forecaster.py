@@ -35,11 +35,14 @@ Global constraints this class exists to satisfy (see
 
 Model discovery/reload (``maybe_reload()``) is per-cycle top-of-loop polling,
 never a PG LISTEN/NOTIFY channel (a silently-dying connection is worse than a
-30-60s discovery lag) — that lands in Task 2.
+30-60s discovery lag). Absence of a registered shadow is LOUD — a rate-limited
+WARNING plus a monotonically-growing counter — never a silent skip; production
+trading is entirely unaffected either way.
 """
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -59,6 +62,12 @@ logger = structlog.get_logger(__name__)
 # market-band-filter docstring) — the shadow forecaster records for
 # measurement, not trading, so an unknown price still yields a scoreable row.
 _UNKNOWN_PRICE_CENTS = 50
+
+# Minimum gap between "no shadow registered" WARNING log lines. The counter
+# (``cycles_without_shadow``) still increments every cycle regardless — only
+# the log line is rate-limited, so a dashboard/grep sweep never misses the
+# absence, it just isn't paged every 30-60s poll.
+_ABSENCE_WARN_INTERVAL_S = 3600.0
 
 
 class ShadowForecaster:
@@ -85,12 +94,16 @@ class ShadowForecaster:
         self._registry_fetch = registry_fetch
         self._model_loader = model_loader
         self.domain = domain
-        self._clock = clock
+        self._clock: Callable[[], float] = clock if clock is not None else time.monotonic
 
-        # Populated by maybe_reload() (Task 2); None means "no shadow
-        # registered" — observe() treats that as idle, not an error.
+        # Populated by maybe_reload(); None means "no shadow registered" —
+        # observe() treats that as idle, not an error.
         self._entry: ModelEntry | None = None
         self._model: Any | None = None
+
+        # Monotonic timestamp (per ``self._clock``) of the last "no shadow
+        # registered" WARNING log line; None until the first absence.
+        self._last_absence_warn: float | None = None
 
         # Own per-process dedup state, contract_id-keyed. Deliberately NOT
         # shared with LiveTrader._forecast_seen (see module docstring).
@@ -101,6 +114,89 @@ class ShadowForecaster:
         self.errors = 0
         self.cycles_without_shadow = 0
         self.reloads = 0
+
+    def maybe_reload(self) -> None:
+        """Poll ``registry_fetch`` for this domain's ``shadow_production``
+        entry and reload the model on an identity change.
+
+        Called by ``LiveTrader`` at top-of-cycle (never mid-contract-loop —
+        a model load is a multi-second operation, acceptable only at the
+        30-60s poll boundary). Never raises — same fail-soft contract as
+        ``observe()``.
+
+        Branches:
+
+        * ``registry_fetch`` raises -> WARNING + ``errors += 1``, current
+          state (model/entry) is left untouched.
+        * No shadow registered (``None``) -> drop any currently-loaded model
+          (a demotion must stop recording under a stale identity),
+          increment ``cycles_without_shadow``, and log a WARNING at most
+          once per ``_ABSENCE_WARN_INTERVAL_S`` seconds.
+        * Entry present with the SAME ``(model_id, version)`` already
+          loaded -> no-op; ``model_loader`` is not called.
+        * Entry present with a NEW (or first) identity -> ``model_loader``
+          runs. On failure: WARNING + ``errors += 1``, the OLD model and
+          entry are kept (a bad artifact must not take out a working
+          shadow). On success: swap in the new model/entry, increment
+          ``reloads``, log INFO with the old->new identity, and clear
+          ``_seen`` (a new identity is a new natural key — re-recording
+          contracts already seen under the old identity is correct, not a
+          duplicate).
+        """
+        try:
+            entry = self._registry_fetch()
+        except Exception:
+            logger.warning("shadow_forecaster.maybe_reload registry_fetch failed", exc_info=True)
+            self.errors += 1
+            return
+
+        if entry is None:
+            self._entry = None
+            self._model = None
+            self.cycles_without_shadow += 1
+            now = self._clock()
+            if (
+                self._last_absence_warn is None
+                or (now - self._last_absence_warn) >= _ABSENCE_WARN_INTERVAL_S
+            ):
+                logger.warning(
+                    f"shadow forecaster: no shadow_production model for {self.domain} — "
+                    f"paired-gate data NOT accruing (cycle {self.cycles_without_shadow})",
+                    domain=self.domain,
+                    cycles_without_shadow=self.cycles_without_shadow,
+                )
+                self._last_absence_warn = now
+            return
+
+        old_entry = self._entry
+        old_identity = (old_entry.model_id, old_entry.version) if old_entry is not None else None
+        new_identity = (entry.model_id, entry.version)
+        if old_identity == new_identity:
+            return  # unchanged identity: no-op, loader not called
+
+        try:
+            model = self._model_loader(entry.path)
+        except Exception:
+            logger.warning(
+                "shadow_forecaster.maybe_reload model_loader failed; keeping previous shadow",
+                domain=self.domain,
+                old_identity=old_identity,
+                attempted_identity=new_identity,
+                exc_info=True,
+            )
+            self.errors += 1
+            return  # keep OLD model + entry — a bad artifact must not take out a working shadow
+
+        self._model = model
+        self._entry = entry
+        self.reloads += 1
+        self._seen.clear()
+        logger.info(
+            "shadow_forecaster reloaded",
+            domain=self.domain,
+            old_identity=old_identity,
+            new_identity=new_identity,
+        )
 
     def observe(
         self,
