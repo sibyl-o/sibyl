@@ -4004,29 +4004,39 @@ class LiveTrader:
         so a forecast-only outcome never reaches the money/validator/anomaly/drift
         subscribers.
 
+        LEDGER-WIDE (Phase-1 shadow-forecaster generalization, 2026-07-04): the fetch is
+        domain-wide (``open_forecast_rows_for_domain``), not scoped to the configured
+        ``tournament_model_id``/``production_model_id`` — a contract can carry open rows
+        from SEVERAL ledger identities at once (production + an in-process
+        ``ShadowForecaster``, or a demoted shadow's stranded history). Kalshi's result for
+        a contract is identity-independent, so each contract is resolved against Kalshi
+        ONCE per event and the outcome is fanned out to every identity holding an open row
+        on it. This also HEALS historical stranding: a shadow demoted weeks ago still has
+        its old open rows settled on the very next sweep, same as production's. The
+        reconciliation guard (``event_has_settled_bracket``) is evaluated PER IDENTITY — a
+        prior partial settle can leave one identity's partition touched while another's is
+        still clean, so a tripped guard drops only that identity's rows for this event, not
+        the whole event.
+
         Per-EVENT joint resolution — the partition is the settlement unit, not the row:
         an event is settled ONLY when every open bracket is FINALIZED on Kalshi and
         EXACTLY ONE settled YES (a valid mutually-exclusive partition). Otherwise the
         whole event is skipped + left open (the RPS scorer's completeness gate excludes
         incomplete/multi-YES partitions anyway, so a partial settle would just sit
         un-scored). Idempotent (``mark_settled_forecasts`` on ``settled_at IS NULL``).
-        Fail-soft — never raises into the settle loop.
+        Fail-soft per contract AND per identity — never raises into the settle loop.
         """
         if self._settlement_bus is None:
             return
         domain = self._process_ledger_domain()
         if domain not in _SCALAR_BRACKET_FORECAST_DOMAINS:
             return
-        model_id = self._config.tournament_model_id or self._config.production_model_id
-        if not model_id:
-            return
         try:
             if self._alpha_ledger is None:
                 from sibyl.learning.alpha_event_ledger import AlphaEventLedger
 
                 self._alpha_ledger = AlphaEventLedger()
-            version, _model_dir = self._resolve_alpha_model_identity(model_id)
-            open_rows = self._alpha_ledger.open_forecast_contracts(model_id, version, domain)
+            open_rows = self._alpha_ledger.open_forecast_rows_for_domain(domain)
         except Exception:
             logger.debug("crypto bracket settle: open-row lookup failed", exc_info=True)
             return
@@ -4036,7 +4046,10 @@ class LiveTrader:
         if ledger is None:  # mypy guard
             return
 
-        # Group open brackets by EVENT (the partition is the settlement unit).
+        # Group open brackets by EVENT (the partition is the settlement unit). A
+        # contract can appear more than once here — one row per (model_id,
+        # model_version) ledger identity holding it open — all sharing the same
+        # real-world Kalshi resolution.
         by_event: dict[str, list[dict[str, Any]]] = {}
         for r in open_rows:
             cid = str(r.get("contract_id") or "")
@@ -4056,18 +4069,37 @@ class LiveTrader:
         now = datetime.now(UTC)
         n_events = 0
         for eid, rows in expired.items():
-            # Reconciliation guard (panel review): only resolve an ALL-OPEN partition.
-            # If any bracket of this event is already settled — by another path or by a
-            # prior partial settle of this sweep — the open-subset n_yes check below is
-            # unsound, so skip the whole event (it stays as-is; never half-resolved).
             ev_ticker = str(rows[0].get("event_ticker") or "")
-            if ev_ticker and ledger.event_has_settled_bracket(
-                event_ticker=ev_ticker,
-                model_id=str(rows[0].get("model_id") or ""),
-                model_version=rows[0].get("model_version"),
-            ):
+
+            # Split this event's open rows by ledger IDENTITY, then apply the
+            # reconciliation guard PER IDENTITY (panel review): if ANY bracket
+            # already settled for a given (model_id, model_version) — by another
+            # path, or by a prior partial settle of this sweep — that identity's
+            # open-subset n_yes check would be unsound, so its rows are dropped
+            # for this cycle. Other identities on the same event are unaffected.
+            by_identity: dict[tuple[str, Any], list[dict[str, Any]]] = {}
+            for r in rows:
+                mid = r.get("model_id")
+                if not mid:
+                    continue
+                by_identity.setdefault((str(mid), r.get("model_version")), []).append(r)
+            if not by_identity:
                 continue
-            cids = [str(r["contract_id"]) for r in rows]
+
+            surviving: dict[tuple[str, Any], list[dict[str, Any]]] = {}
+            for (mid, mver), ident_rows in by_identity.items():
+                if ev_ticker and ledger.event_has_settled_bracket(
+                    event_ticker=ev_ticker, model_id=mid, model_version=mver
+                ):
+                    continue
+                surviving[(mid, mver)] = ident_rows
+            if not surviving:
+                continue  # every identity's partition already touched — nothing to do
+
+            # Resolve each CONTRACT's Kalshi outcome ONCE — the real-world result is
+            # identity-independent — over the union of surviving identities'
+            # recorded brackets, then fan the outcome out per identity below.
+            cids = sorted({str(r["contract_id"]) for grp in surviving.values() for r in grp})
             try:
                 results = resolver(cids)
             except Exception:
@@ -4089,65 +4121,68 @@ class LiveTrader:
                 )
                 continue
             settled_any = False
-            for r in rows:
-                cid = str(r["contract_id"])
-                if not r.get("model_id"):
-                    continue
-                favorable = outcomes[cid] == "yes"
-                try:
-                    n = ledger.mark_settled_forecasts(
-                        contract_id=cid,
-                        model_id=str(r["model_id"]),
-                        model_version=r.get("model_version"),
-                        outcome=favorable,
-                        realized_value=None,  # RPS scores the partition outcome, not a scalar
-                        settled_at=now,
-                    )
-                except Exception:
-                    logger.warning(
-                        "crypto bracket settle: back-fill failed for %s", cid, exc_info=True
-                    )
-                    continue
-                if n <= 0:
-                    continue
-                # Ledger is the source of truth + the scoreboard recomputes the FULL
-                # window from it on ANY published event, so a single publish failure
-                # doesn't lose this bracket (a sibling's publish re-includes it) — but
-                # isolate it so one bus error can't abort the rest of the partition.
-                self._settled_contract_ids.add(cid)
-                settled_any = True
-                try:
-                    self._settlement_bus.publish_measurement(
-                        SettlementEvent(
+            for (mid, mver), ident_rows in surviving.items():
+                for r in ident_rows:
+                    cid = str(r["contract_id"])
+                    favorable = outcomes[cid] == "yes"
+                    try:
+                        n = ledger.mark_settled_forecasts(
                             contract_id=cid,
-                            predicted_prob=float(r.get("predicted_prob") or 0.0),
+                            model_id=mid,
+                            model_version=mver,
                             outcome=favorable,
-                            realized_pnl_cents=0,  # observe-only: no position, no P&L
-                            side="yes",
-                            domain=domain,
+                            realized_value=None,  # RPS scores the partition, not a scalar
                             settled_at=now,
-                            prediction_id=r.get("prediction_id"),
-                            model_id=r.get("model_id"),
-                            model_version=r.get("model_version"),
-                            regime_id=r.get("regime_id"),
                         )
-                    )
-                except Exception:
-                    logger.error(
-                        "crypto bracket settle: measurement publish failed for %s "
-                        "(ledger settled; scoreboard recomputes on the next event)",
-                        cid,
-                        exc_info=True,
-                    )
+                    except Exception:
+                        logger.warning(
+                            "crypto bracket settle: back-fill failed for %s (model=%s v%s)",
+                            cid,
+                            mid,
+                            mver,
+                            exc_info=True,
+                        )
+                        continue  # this identity's row stays open; others unaffected
+                    if n <= 0:
+                        continue
+                    # Ledger is the source of truth + the scoreboard recomputes the
+                    # FULL window from it on ANY published event, so a single
+                    # publish failure doesn't lose this bracket (a sibling's
+                    # publish re-includes it) — but isolate it so one bus error
+                    # can't abort the rest of the partition.
+                    self._settled_contract_ids.add(cid)
+                    settled_any = True
+                    try:
+                        self._settlement_bus.publish_measurement(
+                            SettlementEvent(
+                                contract_id=cid,
+                                predicted_prob=float(r.get("predicted_prob") or 0.0),
+                                outcome=favorable,
+                                realized_pnl_cents=0,  # observe-only: no position, no P&L
+                                side="yes",
+                                domain=domain,
+                                settled_at=now,
+                                prediction_id=r.get("prediction_id"),
+                                model_id=mid,
+                                model_version=mver,
+                                regime_id=r.get("regime_id"),
+                            )
+                        )
+                    except Exception:
+                        logger.error(
+                            "crypto bracket settle: measurement publish failed for %s "
+                            "(ledger settled; scoreboard recomputes on the next event)",
+                            cid,
+                            exc_info=True,
+                        )
             if settled_any:
                 n_events += 1
         if n_events:
             logger.info(
                 "crypto bracket settle: settled %d event partition(s) from Kalshi public "
-                "results (domain=%s model=%s)",
+                "results (domain=%s)",
                 n_events,
                 domain,
-                model_id,
             )
 
     def _contract_event_date(self, contract_id: str) -> str | None:
