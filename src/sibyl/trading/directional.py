@@ -42,6 +42,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from sibyl.execution.trade_executor import CostModel
@@ -597,6 +598,11 @@ class DirectionalStrategy(TradingStrategy):
         # Context for models that need it (e.g. NFL week)
         self._context: dict[str, Any] = {}
 
+        # Phase-1 shadow forecaster sidecar (ADR-023 Option B). None unless
+        # LiveTrader.set_shadow_forecaster() attaches one; a bare None-check
+        # in _get_prediction is the entire enable/disable switch.
+        self._shadow_forecaster: Any = None
+
         # Prediction quality gate — pre-signal quality chokepoint
         from sibyl.risk.prediction_quality_gate import PredictionQualityGate
 
@@ -756,6 +762,12 @@ class DirectionalStrategy(TradingStrategy):
         Convenience wrapper around set_context() for NFL compatibility.
         """
         self.set_context(season=season, week=week)
+
+    def set_shadow_forecaster(self, forecaster: Any) -> None:
+        """Attach (or detach, with ``None``) the Phase-1 ShadowForecaster
+        sidecar (ADR-023 Option B). Called by ``LiveTrader.set_shadow_forecaster``.
+        """
+        self._shadow_forecaster = forecaster
 
     def update_bankroll(self, equity_cents: int) -> None:
         """Update live bankroll for Kelly sizing from current equity."""
@@ -1689,6 +1701,61 @@ class DirectionalStrategy(TradingStrategy):
                 domain_ctx = plugin.get_prediction_context(metadata) if plugin else {}
                 context = {**self._context, **domain_ctx}
                 result = model.predict_full(contract_id, metadata, **context)
+
+                # Phase-1 shadow forecaster (ADR-023 Option B): run the domain's
+                # shadow_production model on the IDENTICAL context object built
+                # above — NEVER re-call get_prediction_context (it mutates EWMA
+                # state, so a second call would double its effect). Record-only,
+                # domain-scoped to the forecaster's own domain. The try/except
+                # here is pure defense-in-depth: ShadowForecaster.observe() is
+                # already fail-soft and never raises, but a bug in a future
+                # observe() implementation must still be unable to cost
+                # production its signal — hence the guard isn't "beyond a
+                # None-check" in spirit, it just can never fire in practice.
+                if (
+                    self._shadow_forecaster is not None
+                    and metadata.domain == self._shadow_forecaster.domain
+                ):
+                    try:
+                        event_ticker = strike_type = horizon_bucket = None
+                        floor_strike = cap_strike = None
+                        if metadata.domain == "crypto":
+                            from sibyl.execution.crypto_bracket_fields import (
+                                crypto_horizon_bucket,
+                                crypto_scalar_bracket_fields,
+                            )
+
+                            _geom = SimpleNamespace(
+                                contract_id=contract_id, created_at=datetime.now(UTC)
+                            )
+                            (
+                                event_ticker,
+                                strike_type,
+                                floor_strike,
+                                cap_strike,
+                            ) = crypto_scalar_bracket_fields(_geom)
+                            horizon_bucket = crypto_horizon_bucket(_geom)
+                        # market_price_cents is unavailable at this seam — market
+                        # data/orderbook are on_market_data()'s parameters, not
+                        # this method's; that price only becomes known LATER via
+                        # _get_market_price(). Passing None lets observe() apply
+                        # its own documented unknown-price placeholder so the row
+                        # still lands, scoreable.
+                        self._shadow_forecaster.observe(
+                            contract_id,
+                            metadata,
+                            context,
+                            market_price_cents=None,
+                            event_ticker=event_ticker,
+                            strike_type=strike_type,
+                            floor_strike=floor_strike,
+                            cap_strike=cap_strike,
+                            horizon_bucket=horizon_bucket,
+                        )
+                    except Exception:
+                        logger.debug(
+                            "shadow forecaster seam failed for %s", contract_id, exc_info=True
+                        )
 
                 # Prediction quality gate: checks should_trade flag, data
                 # freshness, NaN ratio, and expert failure ratio.

@@ -232,102 +232,21 @@ _FORECAST_DEAD_LETTER_MISSES = 3
 # (panel review: bound the resource leak).
 _CRYPTO_SETTLE_MAX_AGE_DAYS = 14
 
-# Module-level, reused crypto parser (stateless regex + in-memory bracket cache,
-# no I/O). The alpha-ledger geometry/horizon helpers run once per scored signal on
-# the trade path, so we construct ONE instance here rather than per call. The
-# import is cheap + dependency-light (only ``re`` + ``sibyl.domains.base``), so it
-# is safe at module scope.
-from sibyl.domains.crypto.parser import CryptoContractParser  # noqa: E402
-
-_CRYPTO_PARSER = CryptoContractParser()
-
-
-def _crypto_scalar_bracket_fields(
-    signal: Any,
-) -> tuple[str | None, str | None, float | None, float | None]:
-    """Bracket geometry + event key for a crypto scalar-bracket prediction.
-
-    Returns ``(event_ticker, strike_type, floor_strike, cap_strike)``.
-
-    The values feed ``AlphaEventLedger.record_prediction`` so the settled ledger
-    row carries the ORDERED-partition geometry the RPS scoreboard needs
-    (``_bracket_sort_key`` orders on ``floor_strike``; ``scalar_bracket_event_id``
-    groups the legs). Best-effort: any parse miss yields ``None`` so the row still
-    lands (the completeness gate drops geometry-less events). Authoritative
-    geometry comes from the live scan cache via ``CryptoContractParser.parse``;
-    when only the ticker string is available (offline/CI) we map the tail
-    direction onto ``greater``/``less`` so a tail still orders correctly.
-    """
-    event_ticker: str | None = None
-    strike_type: str | None = None
-    floor_strike: float | None = None
-    cap_strike: float | None = None
-    try:
-        from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
-
-        cid = getattr(signal, "contract_id", "") or ""
-        event_ticker = scalar_bracket_event_id(cid)
-        meta = _CRYPTO_PARSER.parse(cid)
-        if meta is not None:
-            extra = meta.extra or {}
-            st = extra.get("strike_type")
-            if st is not None:
-                strike_type = str(st)
-                fl = extra.get("floor")
-                cp = extra.get("cap")
-                floor_strike = float(fl) if fl is not None else None
-                cap_strike = float(cp) if cp is not None else None
-            else:
-                # String-only fallback (no live scan cache): the ticker encodes a
-                # single tail threshold. Map it onto the partition's tail geometry
-                # so the bracket still orders on floor_strike.
-                direction = extra.get("direction")
-                strike = extra.get("strike")
-                if direction == "above" and strike is not None:
-                    strike_type, floor_strike = "greater", float(strike)
-                elif direction == "below" and strike is not None:
-                    strike_type, cap_strike = "less", float(strike)
-    except Exception:  # noqa: BLE001 — never block the trade path
-        logger.debug("crypto scalar-bracket geometry parse failed", exc_info=True)
-    return event_ticker, strike_type, floor_strike, cap_strike
-
-
-def _crypto_horizon_bucket(signal: Any) -> str:
-    """Decision→settle horizon bucket for a crypto prediction (NOT a constant).
-
-    Computes hours from the decision time (``signal.created_at``) to the contract
-    expiry (parsed from the ticker) and buckets it. Crypto Kalshi events span
-    intraday → multi-day, so a single constant bucket would be a lie; this returns
-    a real per-prediction bucket and only falls back to ``"unknown"`` when the
-    expiry truly cannot be parsed.
-    """
-    try:
-        meta = _CRYPTO_PARSER.parse(getattr(signal, "contract_id", "") or "")
-        if meta is None:
-            return "unknown"
-        extra = meta.extra or {}
-        y = extra.get("expiry_year")
-        mo = extra.get("expiry_month")
-        d = extra.get("expiry_day")
-        if not (y and mo and d):
-            return "unknown"
-        hh = int(extra.get("expiry_hour_utc", 23))
-        mm = int(extra.get("expiry_minute_utc", 59))
-        expiry = datetime(int(y), int(mo), int(d), hh, mm, tzinfo=UTC)
-        decided = getattr(signal, "created_at", None) or datetime.now(UTC)
-        hours = (expiry - decided).total_seconds() / 3600.0
-        if hours <= 1:
-            return "<=1h"
-        if hours <= 4:
-            return "1-4h"
-        if hours <= 24:
-            return "4-24h"
-        if hours <= 168:
-            return "1-7d"
-        return ">7d"
-    except Exception:  # noqa: BLE001
-        logger.debug("crypto horizon bucket compute failed", exc_info=True)
-        return "unknown"
+# Crypto scalar-bracket geometry + horizon-bucket helpers, + the shared
+# parser instance. Lifted to ``crypto_bracket_fields.py`` (2026-07-04, Phase 1
+# Task 3 Step 0) so the Phase-1 ShadowForecaster seam (directional.py/
+# hybrid.py) can derive the IDENTICAL geometry production stamps here, rather
+# than duplicating the parse logic. Re-exported under the original private
+# names for backward compatibility with this module's own call sites (below)
+# and existing tests that import the two functions directly from
+# ``live_trader``.
+from sibyl.execution.crypto_bracket_fields import _CRYPTO_PARSER  # noqa: E402
+from sibyl.execution.crypto_bracket_fields import (  # noqa: E402
+    crypto_horizon_bucket as _crypto_horizon_bucket,
+)
+from sibyl.execution.crypto_bracket_fields import (  # noqa: E402
+    crypto_scalar_bracket_fields as _crypto_scalar_bracket_fields,
+)
 
 
 def _append_jsonl_locked(path: Path, line: str) -> None:
@@ -457,6 +376,19 @@ class LiveTraderConfig:
     quote_quality_domains: list[str] = field(default_factory=lambda: ["crypto"])
     quote_quality_max_age_s: float = 240.0
     quote_quality_max_spread_cents: int = 20
+    # In-process shadow forecaster (Phase 1, ADR-023) — mirrors
+    # TraderConfig.shadow_predictor (the [trader.shadow_predictor] TOML block;
+    # same dead-knob rationale as the band filter / quote-quality fields
+    # above). ``cli/factory.py`` reads these BACK off the built
+    # LiveTraderConfig (not the raw TOML dataclass) to decide whether to
+    # construct a ShadowForecaster and attach it via
+    # ``LiveTrader.set_shadow_forecaster()`` — so a TOML knob with no
+    # LiveTraderConfig twin never becomes dead config. The actual runtime
+    # gate for the poll-cycle reload + the strategy seam is a plain
+    # None-check on the attached forecaster (Global Constraints: "Forecaster
+    # absent -> zero behavior change"), not a re-read of these fields.
+    shadow_predictor_enabled: bool = False
+    shadow_predictor_domains: list[str] = field(default_factory=lambda: ["crypto"])
 
 
 class LiveTrader:
@@ -710,6 +642,13 @@ class LiveTrader:
         # the registry every signal).
         self._alpha_ledger: Any = None  # AlphaEventLedger
         self._alpha_model_cache: dict[str, tuple[int | None, str | None]] = {}
+        # Phase-1 shadow forecaster sidecar (ADR-023 Option B). None unless
+        # ``cli/factory.py`` attaches one via ``set_shadow_forecaster()`` (gated
+        # on [trader.shadow_predictor] being enabled for a domain this book
+        # routes) — the None-check IS the enable/disable switch everywhere this
+        # is read (Global Constraints: "Forecaster absent -> zero behavior
+        # change").
+        self._shadow_forecaster: Any = None  # ShadowForecaster
         # When True, the next loop iteration in _poll_cycle will re-fetch
         # positions from the exchange. Set in the fill callback (so refreshes
         # happen only after actual broker state changes), not on signal
@@ -789,6 +728,28 @@ class LiveTrader:
         self._cycle_max_quote_age_s: float | None = None
         self._foreign_contracts_blocked = 0  # ADR-013 cross-domain guard
         self._api_errors = 0
+
+    def set_shadow_forecaster(self, forecaster: Any) -> None:
+        """Attach the Phase-1 ``ShadowForecaster`` sidecar (ADR-023 Option B).
+
+        Called by ``cli/factory.py`` once, at construction time, already gated
+        on ``[trader.shadow_predictor]`` being enabled for a domain this book
+        routes — this method itself does no config gating, it just stores the
+        reference and propagates it to the active strategy (hasattr-gated,
+        mirroring the settle-contract cross-client pattern: not every strategy
+        exposes ``set_shadow_forecaster``, and that's fine — a strategy that
+        doesn't is simply never observed).
+
+        ``forecaster`` may be ``None`` (explicit detach); the poll-cycle reload
+        call and the strategy seam both treat ``None`` as "disabled", never as
+        an error.
+        """
+        self._shadow_forecaster = forecaster
+        if hasattr(self._strategy, "set_shadow_forecaster"):
+            try:
+                self._strategy.set_shadow_forecaster(forecaster)
+            except Exception:
+                logger.warning("Failed to propagate shadow forecaster to strategy", exc_info=True)
 
     # ------------------------------------------------------------------
     # ADR-002: production venue policy
@@ -1392,6 +1353,16 @@ class LiveTrader:
 
     async def _poll_cycle(self) -> None:
         """Iterate over contracts, get market data, feed strategy."""
+        # Phase-1 shadow forecaster (ADR-023): per-cycle top-of-loop registry
+        # poll, never mid-contract-loop (a model load is a multi-second
+        # operation — acceptable only at this poll boundary). Fail-soft: a
+        # reload failure must never stall the production cycle it precedes.
+        if self._shadow_forecaster is not None:
+            try:
+                self._shadow_forecaster.maybe_reload()
+            except Exception:
+                logger.warning("shadow_forecaster.maybe_reload failed", exc_info=True)
+
         self._cycles += 1
         self._cycle_signals: list[dict] = []
         self._cycle_max_quote_age_s = None

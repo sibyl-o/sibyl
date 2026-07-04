@@ -405,3 +405,78 @@ def test_maybe_reload_never_raises_under_any_failure_mode():
     fc3 = ShadowForecaster(ledger, registry_fetch=lambda: None, model_loader=lambda p: None)
     fc3.maybe_reload()  # absence path must not raise either
     assert fc3.cycles_without_shadow == 1
+
+
+def test_maybe_reload_outer_wrap_catches_failures_outside_the_two_named_calls():
+    """T2-carried finding: the ENTIRE maybe_reload() body — not just the
+    registry_fetch/model_loader calls — must be fail-soft. This exercises a
+    failure in the absence branch's clock() call, a code path the two inner
+    try/excepts never covered before the outer wrap was added."""
+    ledger = _FakeLedger()
+
+    def blowing_up_clock() -> float:
+        raise RuntimeError("boom: clock exploded")
+
+    fc = ShadowForecaster(
+        ledger, registry_fetch=lambda: None, model_loader=lambda p: None, clock=blowing_up_clock
+    )
+    fc.maybe_reload()  # must not raise
+    assert fc.errors == 1
+    # The absence counter still incremented before the clock() call blew up —
+    # a partial-mutation-then-caught outcome is fine; the contract is "never
+    # raises", not "never mutates before failing".
+    assert fc.cycles_without_shadow == 1
+
+
+# --- Step 0 (hard prerequisite): bracket geometry forwarding ----------------
+#
+# Shadow rows with NULL floor_strike/cap_strike/strike_type produce silently
+# WRONG RPS (scoreboard.py's _bracket_sort_key defaults a missing floor to
+# -inf, degrading the bracket sort to arbitrary order instead of raising).
+# observe() must forward whatever geometry kwargs it is given, verbatim, to
+# record_prediction — the seam (directional.py/hybrid.py) is responsible for
+# deriving them exactly as production does.
+
+
+def test_observe_forwards_bracket_geometry_kwargs_to_record_prediction():
+    ledger = _FakeLedger()
+    fc = _forecaster(ledger, entry=_entry(), model=_FakeModel())
+
+    fc.observe(
+        "KXBTC-26JUN0508-T62000",
+        metadata={},
+        context=_context(),
+        market_price_cents=55,
+        event_ticker="KXBTC-26JUN0508",
+        strike_type="greater",
+        floor_strike=62000.0,
+        cap_strike=None,
+        horizon_bucket="1-4h",
+    )
+
+    assert len(ledger.calls) == 1
+    kwargs = ledger.call_kwargs[0]
+    # The keystone assertion: floor_strike is non-None (the field
+    # _bracket_sort_key orders on) for a "greater" tail bracket.
+    assert kwargs["floor_strike"] == 62000.0
+    assert kwargs["strike_type"] == "greater"
+    assert kwargs["event_ticker"] == "KXBTC-26JUN0508"
+    assert kwargs["horizon_bucket"] == "1-4h"
+    assert kwargs["cap_strike"] is None
+
+
+def test_observe_geometry_kwargs_default_to_none_backward_compatible():
+    """Callers that don't pass geometry (e.g. non-bracket domains, or the
+    Task-1 tests above) get the pre-Step-0 behavior: all-None geometry
+    forwarded, never a TypeError from a newly-required kwarg."""
+    ledger = _FakeLedger()
+    fc = _forecaster(ledger, entry=_entry(), model=_FakeModel())
+
+    fc.observe("KXBTC-26JUL0508-B62000", metadata={}, context=_context(), market_price_cents=55)
+
+    kwargs = ledger.call_kwargs[0]
+    assert kwargs["event_ticker"] is None
+    assert kwargs["strike_type"] is None
+    assert kwargs["floor_strike"] is None
+    assert kwargs["cap_strike"] is None
+    assert kwargs["horizon_bucket"] is None

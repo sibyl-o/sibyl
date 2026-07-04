@@ -142,61 +142,77 @@ class ShadowForecaster:
           ``_seen`` (a new identity is a new natural key — re-recording
           contracts already seen under the old identity is correct, not a
           duplicate).
+
+        The whole body runs under ONE outer try/except (parity with
+        ``observe()``'s fail-soft pattern) in addition to the two inner,
+        specifically-messaged try/excepts around ``registry_fetch``/
+        ``model_loader`` above — the outer wrap is a safety net for anything
+        NOT already covered by those two (e.g. a bad ``clock`` callable, or a
+        logging call itself raising), so truly nothing in this method can
+        ever escape to the caller.
         """
         try:
-            entry = self._registry_fetch()
-        except Exception:
-            logger.warning("shadow_forecaster.maybe_reload registry_fetch failed", exc_info=True)
-            self.errors += 1
-            return
-
-        if entry is None:
-            self._entry = None
-            self._model = None
-            self.cycles_without_shadow += 1
-            now = self._clock()
-            if (
-                self._last_absence_warn is None
-                or (now - self._last_absence_warn) >= _ABSENCE_WARN_INTERVAL_S
-            ):
+            try:
+                entry = self._registry_fetch()
+            except Exception:
                 logger.warning(
-                    f"shadow forecaster: no shadow_production model for {self.domain} — "
-                    f"paired-gate data NOT accruing (cycle {self.cycles_without_shadow})",
-                    domain=self.domain,
-                    cycles_without_shadow=self.cycles_without_shadow,
+                    "shadow_forecaster.maybe_reload registry_fetch failed", exc_info=True
                 )
-                self._last_absence_warn = now
-            return
+                self.errors += 1
+                return
 
-        old_entry = self._entry
-        old_identity = (old_entry.model_id, old_entry.version) if old_entry is not None else None
-        new_identity = (entry.model_id, entry.version)
-        if old_identity == new_identity:
-            return  # unchanged identity: no-op, loader not called
+            if entry is None:
+                self._entry = None
+                self._model = None
+                self.cycles_without_shadow += 1
+                now = self._clock()
+                if (
+                    self._last_absence_warn is None
+                    or (now - self._last_absence_warn) >= _ABSENCE_WARN_INTERVAL_S
+                ):
+                    logger.warning(
+                        f"shadow forecaster: no shadow_production model for {self.domain} — "
+                        f"paired-gate data NOT accruing (cycle {self.cycles_without_shadow})",
+                        domain=self.domain,
+                        cycles_without_shadow=self.cycles_without_shadow,
+                    )
+                    self._last_absence_warn = now
+                return
 
-        try:
-            model = self._model_loader(entry.path)
-        except Exception:
-            logger.warning(
-                "shadow_forecaster.maybe_reload model_loader failed; keeping previous shadow",
+            old_entry = self._entry
+            old_identity = (
+                (old_entry.model_id, old_entry.version) if old_entry is not None else None
+            )
+            new_identity = (entry.model_id, entry.version)
+            if old_identity == new_identity:
+                return  # unchanged identity: no-op, loader not called
+
+            try:
+                model = self._model_loader(entry.path)
+            except Exception:
+                logger.warning(
+                    "shadow_forecaster.maybe_reload model_loader failed; keeping previous shadow",
+                    domain=self.domain,
+                    old_identity=old_identity,
+                    attempted_identity=new_identity,
+                    exc_info=True,
+                )
+                self.errors += 1
+                return  # keep OLD model + entry — a bad artifact must not take out a working shadow
+
+            self._model = model
+            self._entry = entry
+            self.reloads += 1
+            self._seen.clear()
+            logger.info(
+                "shadow_forecaster reloaded",
                 domain=self.domain,
                 old_identity=old_identity,
-                attempted_identity=new_identity,
-                exc_info=True,
+                new_identity=new_identity,
             )
+        except Exception:
+            logger.warning("shadow_forecaster.maybe_reload failed unexpectedly", exc_info=True)
             self.errors += 1
-            return  # keep OLD model + entry — a bad artifact must not take out a working shadow
-
-        self._model = model
-        self._entry = entry
-        self.reloads += 1
-        self._seen.clear()
-        logger.info(
-            "shadow_forecaster reloaded",
-            domain=self.domain,
-            old_identity=old_identity,
-            new_identity=new_identity,
-        )
 
     def observe(
         self,
@@ -205,12 +221,30 @@ class ShadowForecaster:
         context: dict[str, Any],
         *,
         market_price_cents: int | None,
+        event_ticker: str | None = None,
+        strike_type: str | None = None,
+        floor_strike: float | None = None,
+        cap_strike: float | None = None,
+        horizon_bucket: str | None = None,
     ) -> None:
         """Run the shadow model on ``context`` and record one ledger row.
 
         No-op (not an error) when no shadow model is loaded. Records at most
         once per contract for this forecaster's lifetime (own ``_seen``).
         Never raises — every exception is logged and counted.
+
+        The ``event_ticker``/``strike_type``/``floor_strike``/``cap_strike``/
+        ``horizon_bucket`` kwargs are the crypto scalar-bracket geometry (Step 0,
+        the hard prerequisite for this task): forwarded VERBATIM to
+        ``record_prediction``. A shadow row with a NULL ``floor_strike`` isn't
+        dropped, it's silently mis-scored — the RPS scoreboard's bracket sort
+        (``scoreboard.py::_bracket_sort_key``) defaults a missing floor to
+        ``-inf``, degrading the partition order to arbitrary instead of raising.
+        The caller (the seam in ``directional.py``/``hybrid.py``) is responsible
+        for deriving these EXACTLY as production does, via
+        ``sibyl.execution.crypto_bracket_fields`` — this method only forwards
+        whatever it is given, all optional/``None``-default so non-bracket
+        domains (out of Phase-1 scope) are unaffected.
         """
         try:
             model = self._model
@@ -249,7 +283,15 @@ class ShadowForecaster:
                 model_version=entry.version,
                 model_dir=entry.path,
             )
-            prediction_id = self._ledger.record_prediction(sig, market_price_cents=price_cents)
+            prediction_id = self._ledger.record_prediction(
+                sig,
+                market_price_cents=price_cents,
+                event_ticker=event_ticker,
+                strike_type=strike_type,
+                floor_strike=floor_strike,
+                cap_strike=cap_strike,
+                horizon_bucket=horizon_bucket,
+            )
             if prediction_id is not None:
                 # Mirrors live_trader.py's write-then-mark discipline: a failed
                 # write must not be marked seen, or the contract would be
