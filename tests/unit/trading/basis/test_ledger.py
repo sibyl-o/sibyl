@@ -226,12 +226,17 @@ class TestApplyFillCashDelta:
         close_fill = fill_pair(close_order, _quote(prior_settlement=None), MBT_SPEC, CONFIG)
         close_sum = sum(line.amount_cents for line in close_fill.lines)
 
+        # Terminal VM sweep (B1): last_mark defaults to entry_futures_cents=6_289_950
+        # (bid−slip); exit fill futures_price=6_292_050 (ask+slip). Short LOSES as the
+        # mark rises: RHAFZ((6_289_950 − 6_292_050) × 0.2) = −420.
+        terminal_vm = -420
+
         removed = ledger.apply_fill(close_fill, NOW)
         assert removed is not None
         assert removed.root == "MBT"
         assert "MBT" not in ledger.positions
         assert "MBT" not in ledger.last_mark  # stale VM baseline cleared
-        assert ledger.margin.cash_cents == cash_after_open + close_sum
+        assert ledger.margin.cash_cents == cash_after_open + close_sum + terminal_vm
 
     def test_cost_totals_and_shadow_accumulate(self) -> None:
         ledger = _fresh_ledger()
@@ -651,6 +656,8 @@ class TestApplyFillRoll:
         near fill price = 6_292_000 + 50 = 6_292_050 (near close)
         far  fill price = 6_280_000 − 50 = 6_279_950 (far open → new VM baseline)
         ROLL cash delta = fees only = −(100×2) × 2 legs = −400¢.
+        Near-leg VM sweep (B1): last_mark defaults to entry_futures_cents=6_289_950;
+        near close fill=6_292_050 → RHAFZ((6_289_950 − 6_292_050) × 0.2) = −420.
         """
         db = FakePaperStateDB()
         ledger = BasisLedger(CONFIG, db)
@@ -680,5 +687,5 @@ class TestApplyFillRoll:
         assert pos.entry_futures_cents == 6_279_950  # far_futures_price_cents
         assert pos.spot_qty_coin == pytest.approx(0.2)  # spot untouched
         assert ledger.last_mark["MBT"] == 6_279_950  # new VM baseline
-        assert ledger.margin.cash_cents == cash_after_open + roll_cash_delta
+        assert ledger.margin.cash_cents == cash_after_open + roll_cash_delta + (-420)  # +near VM
         assert roll_cash_delta == -400  # two fee legs × 2 contracts × −100

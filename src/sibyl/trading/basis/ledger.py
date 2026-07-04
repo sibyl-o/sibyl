@@ -257,9 +257,17 @@ class BasisLedger:
 
         * OPEN  — create the :class:`BasisPosition` (entry prices from the fill;
                   ``entry_gross_basis_bps`` is **required**).
-        * CLOSE — remove and **return** the held position; drop its VM baseline.
-        * ROLL  — swap the held position's expiry + futures entry to the far leg
-                  (spot untouched); reset its VM baseline to the far fill.
+        * CLOSE — sweep the **terminal** futures segment (last VM baseline → exit
+                  fill) into cash via ``apply_vm_sweep`` BEFORE popping, then
+                  remove and **return** the held position and drop its VM baseline.
+                  Without this sweep the futures P&L accrued since the last daily
+                  mark would be lost from cash on a flatten day (money-conservation
+                  bug B1): the ``futures_fill`` line is ``amount_cents=0`` (marked,
+                  not paid) so only VM carries the futures leg's P&L to cash.
+        * ROLL  — sweep the **near-leg** futures segment (last VM baseline → near
+                  close fill) into cash BEFORE resetting the baseline, then swap the
+                  held position's expiry + futures entry to the far leg (spot
+                  untouched) and set the VM baseline to the far fill.
 
         Per-kind cost totals and the shadow leg-risk total are accumulated for
         every fill.  Returns the removed position on CLOSE, else ``None``.
@@ -297,7 +305,18 @@ class BasisLedger:
             return None
 
         if order.action is BasisAction.CLOSE:
-            removed = self.positions.pop(root, None)
+            removed = self.positions.get(root)
+            if removed is not None:
+                # Terminal VM sweep (B1): capture the futures segment from the last
+                # daily mark to the exit fill. Short gains when exit is below mark.
+                last_mark_for_root = self.last_mark.get(root, removed.entry_futures_cents)
+                terminal_vm = _round_half_away(
+                    (last_mark_for_root - fill.futures_price_cents) * removed.spot_qty_coin
+                )
+                self.margin = apply_vm_sweep(
+                    self.margin, futures_pnl_delta_cents=terminal_vm, now=now
+                )
+            self.positions.pop(root, None)
             self.last_mark.pop(root, None)  # drop stale VM baseline
             return removed
 
@@ -305,6 +324,14 @@ class BasisLedger:
             pos = self.positions.get(root)
             if pos is not None:
                 far_price = fill.far_futures_price_cents  # set by fill_pair's ROLL branch
+                # Near-leg VM sweep (B1): capture the futures segment from the last
+                # daily mark to the near close fill BEFORE resetting the baseline.
+                # ``fill.futures_price_cents`` is the near CLOSE price on a ROLL.
+                last_mark_for_root = self.last_mark.get(root, pos.entry_futures_cents)
+                near_vm = _round_half_away(
+                    (last_mark_for_root - fill.futures_price_cents) * pos.spot_qty_coin
+                )
+                self.margin = apply_vm_sweep(self.margin, futures_pnl_delta_cents=near_vm, now=now)
                 self.positions[root] = dataclasses.replace(
                     pos,
                     expiry=order.roll_to_expiry or pos.expiry,
