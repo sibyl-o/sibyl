@@ -127,3 +127,99 @@ def load_trade_log(path: Path) -> list[dict]:
         except ValueError:
             logger.warning("options sleeve: corrupt trade-log line %d in %s — skipped", i, path)
     return out
+
+
+class SleeveMarkUnavailable(RuntimeError):
+    """An open position has no live quote and no saved mark — withhold the point."""
+
+
+def _quote_mid_cents_per_contract(snap) -> int | None:
+    """Mid-quote in integer cents PER CONTRACT (×100), or None if unusable.
+
+    A non-positive quote is UNAVAILABLE (never a $0 mark) — mirrors
+    festina/sleeve_nav._close_cents: fall through to the saved mark rather than
+    collapsing a position to zero and fabricating a drawdown.
+    """
+    bid = float(getattr(snap, "bid_price", 0.0) or 0.0)
+    ask = float(getattr(snap, "ask_price", 0.0) or 0.0)
+    mid = (
+        (bid + ask) / 2 if (bid > 0 and ask > 0) else float(getattr(snap, "last_price", 0.0) or 0.0)
+    )
+    if mid <= 0:
+        return None
+    return int(round(mid * 100)) * 100  # dollars → cents/share, ×100 multiplier
+
+
+async def mark_sleeve(state: SleeveState, snapshot_fn) -> int:
+    """Mark every open position (live mid → saved mark → raise); return NAV cents.
+
+    Equity legs (non-OCC symbols) mark per-share (×1) via the same snapshot_fn
+    quote if present, else saved mark. Raises SleeveMarkUnavailable on any
+    position with neither — the caller WITHHOLDS the day's point (a missing
+    point, never a fabricated one — ADR-021).
+    """
+    symbols = sorted(state.positions)
+    snaps = await snapshot_fn(symbols) if symbols else {}
+    for sym in symbols:
+        mark: int | None = None
+        snap = snaps.get(sym)
+        if snap is not None:
+            per_contract = _quote_mid_cents_per_contract(snap)
+            if per_contract is not None:
+                mark = per_contract if is_option_symbol(sym) else per_contract // 100
+        if mark is None:
+            saved = state.marks.get(sym)
+            mark = saved if (saved is not None and saved > 0) else None
+        if mark is None:
+            raise SleeveMarkUnavailable(sym)
+        state.marks[sym] = mark
+    return nav_cents(state)
+
+
+def nav_cents(state: SleeveState) -> int:
+    """NAV = capital base + cash + Σ(signed qty × mark). Integer cents."""
+    marked = sum(qty * state.marks[sym] for sym, qty in state.positions.items())
+    return CAPITAL_BASE_CENTS + state.cash_cents + marked
+
+
+def _checkpoint_path(dir_path: Path, strategy: str) -> Path:
+    return Path(dir_path) / f"options_{strategy}.json"
+
+
+def save_state(state: SleeveState, dir_path: Path) -> Path:
+    """Atomically persist one sleeve checkpoint (tmp+rename)."""
+    path = _checkpoint_path(dir_path, state.strategy)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "strategy": state.strategy,
+        "cash_cents": state.cash_cents,
+        "positions": state.positions,
+        "processed": sorted(state.processed),
+        "marks": state.marks,
+    }
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True))
+    tmp.replace(path)
+    return path
+
+
+def load_states(dir_path: Path) -> dict[str, SleeveState]:
+    """Load every options_<strategy>.json checkpoint under ``dir_path``."""
+    out: dict[str, SleeveState] = {}
+    d = Path(dir_path)
+    if not d.exists():
+        return out
+    for p in sorted(d.glob("options_*.json")):
+        try:
+            raw = json.loads(p.read_text())
+            s = SleeveState(
+                strategy=str(raw["strategy"]),
+                cash_cents=int(raw["cash_cents"]),
+                positions={k: int(v) for k, v in (raw.get("positions") or {}).items()},
+                processed=set(raw.get("processed") or []),
+                marks={k: int(v) for k, v in (raw.get("marks") or {}).items()},
+            )
+            out[s.strategy] = s
+        except (ValueError, KeyError, TypeError):
+            logger.warning("options sleeve: corrupt checkpoint %s — skipped", p)
+    return out

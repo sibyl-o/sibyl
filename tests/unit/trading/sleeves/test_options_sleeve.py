@@ -1,9 +1,19 @@
 """tests/unit/trading/sleeves/test_options_sleeve.py"""
 
+import asyncio
+from dataclasses import dataclass as _dc
+
+import pytest
+
 from sibyl.trading.sleeves.options_sleeve import (
     CAPITAL_BASE_CENTS,
     OptionsSleeveLedger,
+    SleeveMarkUnavailable,
+    SleeveState,
     is_option_symbol,
+    load_states,
+    mark_sleeve,
+    save_state,
 )
 
 
@@ -118,3 +128,71 @@ def test_partial_fill_books_filled_quantity_not_requested():
     s = OptionsSleeveLedger().replay([e])["csp"]
     assert s.cash_cents == 120_000
     assert s.positions == {"AAPL260117P00200000": -4}
+
+
+# New tests for checkpoint persistence + marking
+
+
+@_dc
+class _Snap:
+    bid_price: float
+    ask_price: float
+    last_price: float
+
+
+def _snap_fn(quotes):
+    async def fn(symbols):
+        return {s: quotes[s] for s in symbols if s in quotes}
+
+    return fn
+
+
+def test_mark_sleeve_mid_quote_times_multiplier():
+    # Short 1 call, quote mid = (4.40 + 4.60)/2 = 4.50 → mark 450¢ × 100 = 45_000¢/contract
+    s = SleeveState(
+        strategy="covered_call", cash_cents=45_000, positions={"AAPL260117C00230000": -1}
+    )
+    nav = asyncio.run(mark_sleeve(s, _snap_fn({"AAPL260117C00230000": _Snap(4.40, 4.60, 4.50)})))
+    # NAV = base + cash + (-1 × 45_000) = 1_000_000 + 45_000 - 45_000
+    assert nav == 1_000_000
+    assert s.marks["AAPL260117C00230000"] == 45_000
+
+
+def test_mark_sleeve_falls_back_to_saved_mark():
+    s = SleeveState(
+        strategy="csp",
+        cash_cents=30_000,
+        positions={"AAPL260117P00200000": -1},
+        marks={"AAPL260117P00200000": 28_000},
+    )
+    nav = asyncio.run(mark_sleeve(s, _snap_fn({})))  # no live quote
+    assert nav == 1_000_000 + 30_000 - 28_000
+
+
+def test_mark_sleeve_raises_when_unmarkable():
+    s = SleeveState(strategy="csp", positions={"AAPL260117P00200000": -1})
+    with pytest.raises(SleeveMarkUnavailable):
+        asyncio.run(mark_sleeve(s, _snap_fn({})))
+
+
+def test_zero_or_negative_quote_is_unavailable_not_a_zero_mark():
+    s = SleeveState(
+        strategy="csp",
+        positions={"AAPL260117P00200000": -1},
+        marks={"AAPL260117P00200000": 28_000},
+    )
+    nav = asyncio.run(mark_sleeve(s, _snap_fn({"AAPL260117P00200000": _Snap(0.0, 0.0, 0.0)})))
+    assert nav == 1_000_000 - 28_000  # fell through to saved mark, never marked to 0
+
+
+def test_checkpoint_roundtrip(tmp_path):
+    s = SleeveState(
+        strategy="csp",
+        cash_cents=30_000,
+        positions={"AAPL260117P00200000": -1},
+        processed={"r1"},
+        marks={"AAPL260117P00200000": 28_000},
+    )
+    save_state(s, tmp_path)
+    loaded = load_states(tmp_path)["csp"]
+    assert loaded == s
