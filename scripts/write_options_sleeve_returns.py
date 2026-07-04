@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.research.strategy_tournament import StrategyTournament
+from sibyl.research.tournament import default_state_path
 from sibyl.trading.sleeves.options_sleeve import (
     OptionsSleeveLedger,
     SleeveMarkUnavailable,
@@ -34,7 +35,7 @@ logger = logging.getLogger("options_sleeves")
 DEFAULT_TRADE_LOG = "data/options_trades.jsonl"
 DEFAULT_SLEEVES_DIR = "data/sleeves"
 DEFAULT_OUT_DIR = "data/research/options_sleeve_returns"
-DEFAULT_STATE_PATH = "data/research/options_tournament_state.json"
+DEFAULT_STATE_PATH = str(default_state_path("options"))
 
 
 async def run_once(
@@ -61,6 +62,11 @@ async def run_once(
         except SleeveMarkUnavailable as exc:
             logger.warning("sleeve %s: unmarkable (%s) — point WITHHELD today", strategy, exc)
             save_state(state, sleeves_dir)  # replay survives; the POINT is withheld
+            withheld.append(strategy)
+            continue
+        except Exception:  # noqa: BLE001 — per-sleeve fail-soft: a mark error must not kill other sleeves
+            logger.warning("sleeve %s: mark FAILED — point WITHHELD today", strategy, exc_info=True)
+            save_state(state, sleeves_dir)
             withheld.append(strategy)
             continue
         save_state(state, sleeves_dir)

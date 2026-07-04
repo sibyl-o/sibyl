@@ -47,5 +47,7 @@ def write_returns_jsonl(history_path: Path, out_path: Path) -> int:
         if prev <= 0:
             continue  # never divide by a non-positive NAV
         lines.append(json.dumps({"date": date, "return": round((cur - prev) / prev, 8)}))
-    out_path.write_text(("\n".join(lines) + "\n") if lines else "")
+    tmp = out_path.with_suffix(".jsonl.tmp")
+    tmp.write_text(("\n".join(lines) + "\n") if lines else "")
+    tmp.replace(out_path)
     return len(lines)

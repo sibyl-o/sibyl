@@ -114,3 +114,82 @@ def test_run_once_withholds_on_unmarkable(tmp_path):
     # checkpoint still saved (replay is not lost); NO nav point appended
     assert (tmp_path / "sleeves" / "options_csp.json").exists()
     assert not (tmp_path / "sleeves" / "history_csp.jsonl").exists()
+
+
+def test_run_once_per_sleeve_mark_error_is_withheld_not_fatal(tmp_path):
+    """A transient (non-SleeveMarkUnavailable) mark error must withhold only the
+    failing sleeve's point, not abort the whole oneshot — the other sleeve's
+    quotes are available and must still be processed and scored.
+    """
+    trade_log = tmp_path / "options_trades.jsonl"
+    trade_log.write_text(
+        "\n".join(
+            json.dumps(entry)
+            for entry in [
+                {
+                    "timestamp": "2026-07-01T15:00:00+00:00",
+                    "request_id": "r1",
+                    "strategy": "flaky",
+                    "underlying": "TSLA",
+                    "legs": [
+                        {
+                            "symbol": "TSLA260117P00200000",
+                            "side": "sell",
+                            "qty": 1,
+                            "limit_price_cents": 300,
+                        }
+                    ],
+                    "status": "filled",
+                    "fill_price_cents": 300,
+                    "filled_quantity": 1,
+                    "order_id": "o1",
+                    "error": None,
+                },
+                {
+                    "timestamp": "2026-07-01T15:00:00+00:00",
+                    "request_id": "r2",
+                    "strategy": "covered_call",
+                    "underlying": "AAPL",
+                    "legs": [
+                        {
+                            "symbol": "AAPL260117C00230000",
+                            "side": "sell",
+                            "qty": 1,
+                            "limit_price_cents": 450,
+                        }
+                    ],
+                    "status": "filled",
+                    "fill_price_cents": 450,
+                    "filled_quantity": 1,
+                    "order_id": "o2",
+                    "error": None,
+                },
+            ]
+        )
+        + "\n"
+    )
+
+    class _Snap:
+        bid_price, ask_price, last_price = 4.40, 4.60, 4.50
+
+    async def flaky_snapshots(symbols):
+        if any(s.startswith("TSLA") for s in symbols):
+            raise RuntimeError("boom")
+        return {s: _Snap() for s in symbols}
+
+    summary = asyncio.run(
+        run_once(
+            trade_log=trade_log,
+            sleeves_dir=tmp_path / "sleeves",
+            out_dir=tmp_path / "returns",
+            state_path=str(tmp_path / "state.json"),
+            as_of="2026-07-01",
+            snapshot_fn=flaky_snapshots,
+            db=None,
+        )
+    )
+    assert summary["sleeves_withheld"] == ["flaky"]
+    assert summary["sleeves_processed"] == ["covered_call"]
+    # both checkpoints survive (replay is not lost for either sleeve)
+    assert (tmp_path / "sleeves" / "options_flaky.json").exists()
+    assert (tmp_path / "sleeves" / "options_covered_call.json").exists()
