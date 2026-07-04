@@ -1,0 +1,116 @@
+"""Tests for scripts/write_options_sleeve_returns.py.
+
+Drives the pure ``run_once`` orchestration function directly with injected
+ports (a fake ``snapshot_fn``, ``db=None``) — no network, no real DB. Covers
+the happy path (one strategy, marked and scored) and the per-sleeve
+fail-soft withhold-on-unmarkable path (checkpoint still saved, no NAV point
+appended, no returns file written).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+
+from write_options_sleeve_returns import run_once  # noqa: E402
+
+
+def test_run_once_end_to_end(tmp_path):
+    trade_log = tmp_path / "options_trades.jsonl"
+    trade_log.write_text(
+        json.dumps(
+            {
+                "timestamp": "2026-07-01T15:00:00+00:00",
+                "request_id": "r1",
+                "strategy": "covered_call",
+                "underlying": "AAPL",
+                "legs": [
+                    {
+                        "symbol": "AAPL260117C00230000",
+                        "side": "sell",
+                        "qty": 1,
+                        "limit_price_cents": 450,
+                    }
+                ],
+                "status": "filled",
+                "fill_price_cents": 450,
+                "filled_quantity": 1,
+                "order_id": "o1",
+                "error": None,
+            }
+        )
+        + "\n"
+    )
+
+    class _Snap:
+        bid_price, ask_price, last_price = 4.40, 4.60, 4.50
+
+    async def fake_snapshots(symbols):
+        return {s: _Snap() for s in symbols}
+
+    summary = asyncio.run(
+        run_once(
+            trade_log=trade_log,
+            sleeves_dir=tmp_path / "sleeves",
+            out_dir=tmp_path / "returns",
+            state_path=str(tmp_path / "state.json"),
+            as_of="2026-07-01",
+            snapshot_fn=fake_snapshots,
+            db=None,
+        )
+    )
+    assert summary["sleeves_processed"] == ["covered_call"]
+    assert (tmp_path / "sleeves" / "options_covered_call.json").exists()
+    hist = (tmp_path / "sleeves" / "history_covered_call.jsonl").read_text()
+    assert json.loads(hist)["nav_cents"] == 1_000_000  # 45_000 credit − 45_000 marked short
+
+
+def test_run_once_withholds_on_unmarkable(tmp_path):
+    trade_log = tmp_path / "options_trades.jsonl"
+    trade_log.write_text(
+        json.dumps(
+            {
+                "timestamp": "2026-07-01T15:00:00+00:00",
+                "request_id": "r1",
+                "strategy": "csp",
+                "underlying": "AAPL",
+                "legs": [
+                    {
+                        "symbol": "AAPL260117P00200000",
+                        "side": "sell",
+                        "qty": 1,
+                        "limit_price_cents": 300,
+                    }
+                ],
+                "status": "filled",
+                "fill_price_cents": 300,
+                "filled_quantity": 1,
+                "order_id": "o1",
+                "error": None,
+            }
+        )
+        + "\n"
+    )
+
+    async def no_quotes(symbols):
+        return {}
+
+    summary = asyncio.run(
+        run_once(
+            trade_log=trade_log,
+            sleeves_dir=tmp_path / "sleeves",
+            out_dir=tmp_path / "returns",
+            state_path=str(tmp_path / "state.json"),
+            as_of="2026-07-01",
+            snapshot_fn=no_quotes,
+            db=None,
+        )
+    )
+    assert summary["sleeves_withheld"] == ["csp"]
+    # checkpoint still saved (replay is not lost); NO nav point appended
+    assert (tmp_path / "sleeves" / "options_csp.json").exists()
+    assert not (tmp_path / "sleeves" / "history_csp.jsonl").exists()
