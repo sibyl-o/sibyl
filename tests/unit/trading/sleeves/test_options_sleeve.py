@@ -231,12 +231,6 @@ def test_golden_reconciliation_two_strategies_cent_exact(tmp_path):
     ]
     states = OptionsSleeveLedger().replay(entries)
 
-    @_dc
-    class _Snap:
-        bid_price: float
-        ask_price: float
-        last_price: float
-
     quotes = {"AAPL260117C00230000": _Snap(4.90, 5.10, 5.00)}
     assert asyncio.run(mark_sleeve(states["covered_call"], _snap_fn(quotes))) == 990_000
     assert states["csp"].positions == {}  # closed flat — no marks needed
