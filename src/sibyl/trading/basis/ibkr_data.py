@@ -143,6 +143,9 @@ async def fetch_quotes(
     list[RawFuturesQuote]
         Quotes sorted by ``(root, expiry_yyyymmdd)``.  Quotes with NaN ``bid``
         or NaN ``ask`` are dropped (see module docstring for NaN policy).
+        Fail-loud on per-root enumeration errors: an exception on root N propagates
+        and discards earlier roots' quotes — the orchestrator treats any raise as a
+        skipped cycle (fail-closed), so partial data is never half-consumed.
     """
     _owns_connection = ib is None
     if _owns_connection:
@@ -229,7 +232,7 @@ async def _fetch_root(
     tickers: list[object] = []
     try:
         for contract in contracts:
-            ticker = ib.reqMktData(contract, "", False, False)  # type: ignore[union-attr]
+            ticker = ib.reqMktData(contract, "86", False, False)  # type: ignore[union-attr]  # tick 86 = futuresOpenInterest
             tickers.append(ticker)
             subscribed.append(contract)
 
@@ -244,7 +247,7 @@ async def _fetch_root(
                 bid = _as_float(_safe_attr(ticker, "bid"))
                 ask = _as_float(_safe_attr(ticker, "ask"))
                 close = _as_float(_safe_attr(ticker, "close"))
-                oi_raw = _as_float(_safe_attr(ticker, "openInterest"))
+                oi_raw = _as_float(_safe_attr(ticker, "futuresOpenInterest"))
             except Exception:
                 logger.exception(
                     "ibkr_data: unexpected error reading ticker for %s %s — skipping",

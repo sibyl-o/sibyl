@@ -49,7 +49,7 @@ class _FakeTicker:
     bid: float
     ask: float
     close: float
-    openInterest: float = field(default_factory=lambda: float("nan"))
+    futuresOpenInterest: float = field(default_factory=lambda: float("nan"))
 
 
 class _RaisingTicker:
@@ -61,7 +61,7 @@ class _RaisingTicker:
 
     ask: float = 100.0
     close: float = 99.0
-    openInterest: float = float("nan")
+    futuresOpenInterest: float = float("nan")
 
 
 class _FakeIB:
@@ -319,7 +319,7 @@ class TestFetchQuotes:
         details = {"MBT": _make_details("MBT", expiries)}
         tickers: dict[str, object] = {
             "20260919": _FakeTicker(
-                bid=60000.0, ask=60001.0, close=59999.0, openInterest=float("nan")
+                bid=60000.0, ask=60001.0, close=59999.0, futuresOpenInterest=float("nan")
             )
         }
 
@@ -334,7 +334,9 @@ class TestFetchQuotes:
         expiries = ["20260919"]
         details = {"MBT": _make_details("MBT", expiries)}
         tickers: dict[str, object] = {
-            "20260919": _FakeTicker(bid=60000.0, ask=60001.0, close=59999.0, openInterest=15000.0)
+            "20260919": _FakeTicker(
+                bid=60000.0, ask=60001.0, close=59999.0, futuresOpenInterest=15000.0
+            )
         }
 
         fake_ib = _FakeIB(details, tickers)
