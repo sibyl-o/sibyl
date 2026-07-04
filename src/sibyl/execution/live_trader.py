@@ -4011,8 +4011,16 @@ class LiveTrader:
         ``ShadowForecaster``, or a demoted shadow's stranded history). Kalshi's result for
         a contract is identity-independent, so each contract is resolved against Kalshi
         ONCE per event and the outcome is fanned out to every identity holding an open row
-        on it. This also HEALS historical stranding: a shadow demoted weeks ago still has
-        its old open rows settled on the very next sweep, same as production's. The
+        on it. This also HEALS historical stranding: a demoted shadow's old open rows
+        settle on the next sweep, same as production's — bounded by the
+        ``_CRYPTO_SETTLE_MAX_AGE_DAYS`` re-poll cut-off (events expired longer ago than
+        that are never re-fetched from Kalshi, so their rows stay open by design). To make
+        the heal actually reach stranded identities, the fetch loop deliberately does NOT
+        gate on ``_settled_contract_ids`` (same stance as ``_settle_signal_forecasts``):
+        that set is keyed on bare contract_id and durably persisted, so production's past
+        settles would discard a shadow's still-open rows on the same contracts before the
+        identity grouping ever saw them. Re-sweeps are free — ``mark_settled_forecasts``
+        is idempotent (``settled_at IS NULL``) and ``n<=0`` never re-publishes. The
         reconciliation guard (``event_has_settled_bracket``) is evaluated PER IDENTITY — a
         prior partial settle can leave one identity's partition touched while another's is
         still clean, so a tripped guard drops only that identity's rows for this event, not
@@ -4053,8 +4061,17 @@ class LiveTrader:
         by_event: dict[str, list[dict[str, Any]]] = {}
         for r in open_rows:
             cid = str(r.get("contract_id") or "")
-            if not cid or cid in self._settled_contract_ids:
+            if not cid:
                 continue
+            # Deliberately NOT gated on self._settled_contract_ids (the sibling
+            # _settle_signal_forecasts' documented stance): that set is keyed on
+            # bare contract_id, durably persisted (checkpoint + settlements.jsonl),
+            # and populated by production's settles — gating here would discard a
+            # shadow (or demoted-shadow) identity's still-open rows on any contract
+            # production already settled, silently defeating the multi-identity
+            # heal. The ledger query already excludes settled rows, and
+            # mark_settled_forecasts is idempotent (settled_at IS NULL) with
+            # n<=0 never re-publishing, so re-sweeps are free.
             eid = str(r.get("event_ticker") or "") or self._crypto_event_stem(cid)
             if eid:
                 by_event.setdefault(eid, []).append(r)
@@ -4068,6 +4085,7 @@ class LiveTrader:
         resolver = self._kalshi_bracket_resolver or fetch_kalshi_public_results
         now = datetime.now(UTC)
         n_events = 0
+        ident_settled: dict[str, int] = {}  # "model_id:vN" → rows settled this cycle
         for eid, rows in expired.items():
             ev_ticker = str(rows[0].get("event_ticker") or "")
 
@@ -4152,6 +4170,8 @@ class LiveTrader:
                     # can't abort the rest of the partition.
                     self._settled_contract_ids.add(cid)
                     settled_any = True
+                    ident_key = f"{mid}:v{mver}"
+                    ident_settled[ident_key] = ident_settled.get(ident_key, 0) + 1
                     try:
                         self._settlement_bus.publish_measurement(
                             SettlementEvent(
@@ -4180,9 +4200,10 @@ class LiveTrader:
         if n_events:
             logger.info(
                 "crypto bracket settle: settled %d event partition(s) from Kalshi public "
-                "results (domain=%s)",
+                "results (domain=%s, identities: %s)",
                 n_events,
                 domain,
+                ", ".join(f"{k}={n}" for k, n in sorted(ident_settled.items())),
             )
 
     def _contract_event_date(self, contract_id: str) -> str | None:
