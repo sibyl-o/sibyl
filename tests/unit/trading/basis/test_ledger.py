@@ -48,6 +48,7 @@ from sibyl.trading.basis.planner import BasisAction, BasisOrder, BasisPosition, 
 
 NOW = datetime(2026, 7, 4, 12, 0, tzinfo=UTC)
 EXPIRY = date(2026, 9, 19)
+FAR_EXPIRY = date(2026, 12, 19)
 
 MBT_SPEC = ContractSpec(
     kraken_symbol="XBTUSD",
@@ -348,6 +349,7 @@ class TestMarkToMarketFailClosed:
 
 class TestDrawdown:
     def test_100_110_99_gives_10pct(self) -> None:
+        """100→110→99: max_dd_pct and current_dd_from_peak_pct both == 10.0 at trough."""
         ledger = _fresh_ledger()
         t0 = NOW
         reports = []
@@ -356,9 +358,24 @@ class TestDrawdown:
             r = ledger.mark_to_market([], tbill_bps=0.0, now=t0 + timedelta(days=i))
             assert r is not None
             reports.append(r)
-        assert reports[0].observed_dd_pct == pytest.approx(0.0)
-        assert reports[1].observed_dd_pct == pytest.approx(0.0)
-        assert reports[2].observed_dd_pct == pytest.approx(10.0)
+        assert reports[0].max_dd_pct == pytest.approx(0.0)
+        assert reports[1].max_dd_pct == pytest.approx(0.0)
+        assert reports[2].max_dd_pct == pytest.approx(10.0)
+        assert reports[2].current_dd_from_peak_pct == pytest.approx(10.0)
+
+    def test_100_110_99_110_max_stays_current_recovers(self) -> None:
+        """100→110→99→110: max stays 10.0 (monotone), current recovers to 0.0 at new peak."""
+        ledger = _fresh_ledger()
+        t0 = NOW
+        last_report = None
+        for i, cash in enumerate((100, 110, 99, 110)):
+            ledger.margin = dataclasses.replace(ledger.margin, cash_cents=cash)
+            r = ledger.mark_to_market([], tbill_bps=0.0, now=t0 + timedelta(days=i))
+            assert r is not None
+            last_report = r
+        assert last_report is not None
+        assert last_report.max_dd_pct == pytest.approx(10.0)
+        assert last_report.current_dd_from_peak_pct == pytest.approx(0.0)
 
     def test_first_point_daily_return_zero(self) -> None:
         ledger = _fresh_ledger()
@@ -491,6 +508,12 @@ class TestSaveLoadRoundTrip:
         assert restored.last_mark == ledger.last_mark
         assert restored.get_last_success() == ledger.get_last_success()
         assert restored.initial_equity_cents == ledger.initial_equity_cents
+        # M2: extended field coverage
+        assert restored.cost_totals == ledger.cost_totals
+        assert restored.shadow_total_cents == ledger.shadow_total_cents
+        assert restored.fills_applied == ledger.fills_applied
+        assert restored.pnl_history == ledger.pnl_history
+        assert restored.start_time_iso == ledger.start_time_iso
 
     def test_load_none_yields_fresh(self) -> None:
         db = FakePaperStateDB()  # nothing stored → load() returns None
@@ -545,3 +568,117 @@ class TestMtmReportShape:
         assert isinstance(report, MtmReport)
         with pytest.raises(dataclasses.FrozenInstanceError):
             report.nav_cents = 0  # type: ignore[misc]
+
+
+# ---------------------------------------------------------------------------
+# (M1) Interest uses PRE-VM cash base, not post-VM
+# ---------------------------------------------------------------------------
+
+
+class TestInterestOrdering:
+    def test_interest_uses_pre_vm_cash_base(self) -> None:
+        """Interest is computed on the pre-VM cash balance, not post-VM.
+
+        VM = RHAFZ((6_290_000 − 6_040_000) × 0.2) = +50_000.
+        pre-VM  interest = RHAFZ(10_000_000 × 0.0435 / 365) = 1_192
+        post-VM interest = RHAFZ(10_050_000 × 0.0435 / 365) = 1_198  (NOT this)
+        Final cash must be 10_000_000 + 50_000 + 1_192 = 10_051_192.
+        """
+        ledger = _fresh_ledger()
+        ledger.margin = MarginState(
+            cash_cents=10_000_000,
+            im_reserved_cents=0,
+            vm_net_cumulative_cents=0,
+        )
+        # Settlement move: last_mark defaults to entry_futures_cents=6_290_000;
+        # settlement=6_040_000 → VM = RHAFZ((6_290_000−6_040_000)×0.2) = +50_000.
+        ledger.positions = {"MBT": _position(entry_futures_cents=6_290_000)}
+        ledger.pnl_history = [
+            {"ts": (NOW - timedelta(days=1)).isoformat(), "equity_cents": 10_000_000}
+        ]
+        report = ledger.mark_to_market(
+            [_quote(prior_settlement=6_040_000)], tbill_bps=435.0, now=NOW
+        )
+        assert report is not None
+        assert ledger.margin.cash_cents == 10_051_192
+
+
+# ---------------------------------------------------------------------------
+# (M3) locked_until tz-aware round-trip
+# ---------------------------------------------------------------------------
+
+
+class TestLockedUntilRoundTrip:
+    def test_locked_until_round_trips_tz_aware(self) -> None:
+        """locked_until with UTC tz-info survives the save → load ISO round-trip aware-and-equal."""
+        db = FakePaperStateDB()
+        ledger = BasisLedger(CONFIG, db)
+        locked_until = datetime(2026, 8, 1, 9, 0, tzinfo=UTC)
+        ledger.margin = dataclasses.replace(
+            ledger.margin,
+            locked_until=locked_until,
+            locked_cents=500_000,
+        )
+        ledger.save()
+
+        restored = BasisLedger.load(CONFIG, db)
+        assert restored.margin.locked_until is not None
+        assert restored.margin.locked_until.tzinfo is not None  # tz-aware survives round-trip
+        assert restored.margin.locked_until == locked_until
+        assert restored.margin.locked_cents == 500_000
+
+
+# ---------------------------------------------------------------------------
+# (I1/B) ROLL apply_fill — far-price seam test
+# ---------------------------------------------------------------------------
+
+
+def _roll_order() -> BasisOrder:
+    return BasisOrder(
+        root="MBT",
+        expiry=EXPIRY,
+        action=BasisAction.ROLL,
+        contracts=2,
+        reason="test",
+        roll_to_expiry=FAR_EXPIRY,
+    )
+
+
+class TestApplyFillRoll:
+    def test_roll_updates_expiry_and_entry_futures(self) -> None:
+        """ROLL: expiry + entry_futures_cents updated to far leg; spot untouched.
+
+        near fill price = 6_292_000 + 50 = 6_292_050 (near close)
+        far  fill price = 6_280_000 − 50 = 6_279_950 (far open → new VM baseline)
+        ROLL cash delta = fees only = −(100×2) × 2 legs = −400¢.
+        """
+        db = FakePaperStateDB()
+        ledger = BasisLedger(CONFIG, db)
+
+        # Open a position first.
+        open_fill = fill_pair(_open_order(2), _quote(prior_settlement=None), MBT_SPEC, CONFIG)
+        ledger.apply_fill(open_fill, NOW, entry_gross_basis_bps=500.0)
+        cash_after_open = ledger.margin.cash_cents
+
+        # ROLL near → far.
+        far_quote = _quote(
+            expiry=FAR_EXPIRY,
+            futures_bid=6_280_000,
+            futures_ask=6_282_000,
+            prior_settlement=None,
+        )
+        roll_fill = fill_pair(
+            _roll_order(), _quote(prior_settlement=None), MBT_SPEC, CONFIG, far_quote=far_quote
+        )
+        roll_cash_delta = sum(line.amount_cents for line in roll_fill.lines)  # fees only = −400
+
+        result = ledger.apply_fill(roll_fill, NOW)
+        assert result is None  # ROLL returns None
+
+        pos = ledger.positions["MBT"]
+        assert pos.expiry == FAR_EXPIRY
+        assert pos.entry_futures_cents == 6_279_950  # far_futures_price_cents
+        assert pos.spot_qty_coin == pytest.approx(0.2)  # spot untouched
+        assert ledger.last_mark["MBT"] == 6_279_950  # new VM baseline
+        assert ledger.margin.cash_cents == cash_after_open + roll_cash_delta
+        assert roll_cash_delta == -400  # two fee legs × 2 contracts × −100

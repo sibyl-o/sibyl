@@ -379,6 +379,21 @@ class TestRollFill:
         detail_prices = {int(line.detail.split("@")[1].split("¢")[0]) for line in far_fills}
         assert detail_prices == far_prices
 
+    def test_far_futures_price_cents_populated_for_roll(self) -> None:
+        """ROLL: far_futures_price_cents == far_quote.bid − slip = 6_280_000 − 50."""
+        fill = fill_pair(self._make_roll_order(), REF_QUOTE, MBT_SPEC, CONFIG, far_quote=FAR_QUOTE)
+        assert fill.far_futures_price_cents == 6_279_950
+
+    def test_far_futures_price_cents_zero_for_open(self) -> None:
+        """OPEN: far_futures_price_cents == 0 (no far leg)."""
+        fill = fill_pair(_order(BasisAction.OPEN), REF_QUOTE, MBT_SPEC, CONFIG)
+        assert fill.far_futures_price_cents == 0
+
+    def test_far_futures_price_cents_zero_for_close(self) -> None:
+        """CLOSE: far_futures_price_cents == 0 (no far leg)."""
+        fill = fill_pair(_order(BasisAction.CLOSE), REF_QUOTE, MBT_SPEC, CONFIG)
+        assert fill.far_futures_price_cents == 0
+
 
 # ---------------------------------------------------------------------------
 # Test 4: Fee lines are nonzero for executing legs

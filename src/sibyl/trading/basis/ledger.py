@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from sibyl.monitoring.paper_state_db import PaperTradingStateDB
@@ -50,6 +50,17 @@ _YEAR_DAYS = 365.0
 _BPS = 10_000.0
 
 
+def _ensure_utc(dt: datetime) -> datetime:
+    """Return *dt* unchanged if tz-aware; attach UTC if naive.
+
+    DB stores TIMESTAMPTZ so loaded datetimes always carry tz-info.  This is a
+    belt-and-braces guard for callers that inject a naive ``now`` (e.g. via
+    ``datetime.utcnow()`` in legacy code).  UTC is the correct assumption — all
+    Sibyl timestamps are UTC.
+    """
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+
+
 # ---------------------------------------------------------------------------
 # Result records
 # ---------------------------------------------------------------------------
@@ -60,7 +71,10 @@ class MtmReport:
     """One mark-to-market cycle result (all money integer cents)."""
 
     nav_cents: int
-    observed_dd_pct: float  # peak-to-trough %, over the full NAV history
+    max_dd_pct: float  # monotone peak-to-trough % over full NAV history; feeds the evidence bar
+    current_dd_from_peak_pct: (
+        float  # (peak − last_nav)/peak × 100, 0.0 when at peak; feeds planner 7/10 gates
+    )
     daily_return: float  # nav / prev_nav − 1 (0.0 for the first point)
     spot_value_cents: int
     cash_cents: int
@@ -290,7 +304,7 @@ class BasisLedger:
         if order.action is BasisAction.ROLL:
             pos = self.positions.get(root)
             if pos is not None:
-                far_price = self._roll_far_price(fill)
+                far_price = fill.far_futures_price_cents  # set by fill_pair's ROLL branch
                 self.positions[root] = dataclasses.replace(
                     pos,
                     expiry=order.roll_to_expiry or pos.expiry,
@@ -300,23 +314,6 @@ class BasisLedger:
             return None
 
         raise ValueError(f"apply_fill: unsupported action {order.action!r}")
-
-    @staticmethod
-    def _roll_far_price(fill: PairedFill) -> int:
-        """Far-leg (new short) fill price from the ROLL ``futures_fill`` SELL line.
-
-        The near leg is a BUY-to-close; the far leg is a SELL-to-open.  Its price
-        is embedded in the line detail (``… @<price>¢ …``) — the same
-        ``@``/``¢`` split the fills tests use.  Falls back to the top-level near
-        price if the SELL line is ever absent (should not happen for a ROLL).
-        """
-        for line in fill.lines:
-            if line.kind == "futures_fill" and "sell" in line.detail:
-                try:
-                    return int(line.detail.split("@")[1].split("¢")[0])
-                except (IndexError, ValueError):
-                    break
-        return fill.futures_price_cents
 
     # ------------------------------------------------------------------
     # Mark-to-market
@@ -365,7 +362,7 @@ class BasisLedger:
             )
 
         # 5. Clear an expired transfer lock (the ledger owns lock clearance).
-        if self.margin.locked_until is not None and self.margin.locked_until <= now:
+        if self.margin.locked_until is not None and self.margin.locked_until <= _ensure_utc(now):
             self.margin = dataclasses.replace(self.margin, locked_cents=0, locked_until=None)
 
         # 6. NAV = cash + Σ spot mid value.
@@ -381,11 +378,12 @@ class BasisLedger:
         daily_return = (nav / prev_nav - 1.0) if prev_nav else 0.0
         self.pnl_history.append({"ts": now.isoformat(), "equity_cents": nav})
 
-        observed_dd_pct = self._observed_drawdown_pct()
+        max_dd_pct, current_dd_from_peak_pct = self._observed_drawdown_pct()
 
         return MtmReport(
             nav_cents=nav,
-            observed_dd_pct=observed_dd_pct,
+            max_dd_pct=max_dd_pct,
+            current_dd_from_peak_pct=current_dd_from_peak_pct,
             daily_return=daily_return,
             spot_value_cents=spot_value,
             cash_cents=self.margin.cash_cents,
@@ -401,7 +399,8 @@ class BasisLedger:
         prev_ts = self._last_mark_ts()
         if prev_ts is None:
             return 0
-        days = (now - prev_ts).days
+        # DB stores TIMESTAMPTZ; belt-and-braces: attach UTC if caller passes naive now.
+        days = (_ensure_utc(now) - prev_ts).days
         if days <= 0 or cash_cents == 0:
             return 0
         if cash_cents > 0:
@@ -415,10 +414,22 @@ class BasisLedger:
             return None
         return datetime.fromisoformat(self.pnl_history[-1]["ts"])
 
-    def _observed_drawdown_pct(self) -> float:
-        """Max peak-to-trough decline (percent of peak) over the full NAV series."""
-        peak = None
+    def _observed_drawdown_pct(self) -> tuple[float, float]:
+        """Max and current peak-to-trough decline (percent of peak) over the full NAV series.
+
+        Returns
+        -------
+        tuple[float, float]
+            ``(max_dd_pct, current_dd_from_peak_pct)``
+
+            *max_dd_pct* is monotone — it only ever grows; feeds the evidence bar.
+            *current_dd_from_peak_pct* is ``(peak − last_nav) / peak × 100``, 0.0
+            when the last NAV is at or above the running peak; feeds the planner's
+            recoverable 7/10 gates.
+        """
+        peak: int | None = None
         max_dd = 0.0
+        current_dd = 0.0
         for entry in self.pnl_history:
             nav = entry["equity_cents"]
             if peak is None or nav > peak:
@@ -427,7 +438,8 @@ class BasisLedger:
                 dd = (peak - nav) / peak * 100.0
                 if dd > max_dd:
                     max_dd = dd
-        return max_dd
+                current_dd = dd
+        return max_dd, current_dd
 
     # ------------------------------------------------------------------
     # Round-trip capture accounting

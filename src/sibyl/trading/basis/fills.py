@@ -77,6 +77,10 @@ class PairedFill:
         close price.
     spot_price_cents:
         Adverse-side spot fill price.  ``0`` for ROLL (spot not touched).
+    far_futures_price_cents:
+        Far-leg sell price for ROLL (far_quote bid − slip).  ``0`` for OPEN
+        and CLOSE (no far leg).  Ledger reads this directly to update the VM
+        baseline; avoids string-parsing the detail field.
     lines:
         Immutable tuple of :class:`LedgerLine` objects, one per cost component.
     leg_risk_shadow_cents:
@@ -91,6 +95,7 @@ class PairedFill:
     spot_price_cents: int
     lines: tuple[LedgerLine, ...]
     leg_risk_shadow_cents: int
+    far_futures_price_cents: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -386,6 +391,7 @@ def fill_pair(
         order=order,
         futures_price_cents=near_price,
         spot_price_cents=0,  # ROLL does not touch the spot leg
+        far_futures_price_cents=far_price,  # new short baseline; ledger reads this directly
         lines=tuple(lines),
         leg_risk_shadow_cents=0,  # no spot leg → no spot shadow risk
     )
