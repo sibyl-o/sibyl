@@ -280,6 +280,80 @@ def test_result_shape_matches_paired_comparison():
     assert d["mean_delta"] == pytest.approx(res.mean_delta)
 
 
+# ── Fix wave (T5 round 2): bracket-composition parity ───────────────────────
+
+
+def test_bracket_composition_mismatch_drops_pair():
+    # Fail-soft asymmetry: ShadowForecaster.observe() fails soft PER CONTRACT,
+    # so identity B can realistically record only {c0, c1} of an event whose
+    # full partition is {c0, c1, c2} — and STILL pass the completeness gate on
+    # its own (M=2, exactly one YES among its recorded brackets, no NULLs).
+    # RPS over different M is not comparable → the pair must be DROPPED and
+    # counted, contributing to NEITHER side's RPS.
+    chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
+    full = _event("E1", probs=(0.2, 0.5, 0.3), realized=1)  # {E1-0, E1-1, E1-2}
+    partial = [
+        r for r in _event("E1", probs=(0.3, 0.7, 0.0), realized=1) if r["contract_id"] != "E1-2"
+    ]
+    # Sanity: the partial set is complete ON ITS OWN TERMS (one YES, no NULLs).
+    assert len(partial) == 2
+    assert sum(1 for r in partial if r["outcome"]) == 1
+    rows_by_identity = {chal_id: full, inc_id: partial}
+    res = _pair(rows_by_identity, challenger=chal_id, incumbent=inc_id, min_n=1)
+    assert res is not None  # data exists on both sides — not an empty window
+    assert res.n_matched == 0  # the mismatched event pairs on NEITHER side
+    assert res.sufficient is False
+    assert res.mean_delta is None  # no fabricated delta from a dropped pair
+    assert res.n_dropped_universe_mismatch == 1
+    assert res.verdict_inputs["n_bracket_composition_mismatch"] == 1
+    # It is NOT a one-sided event — both sides scored it; composition differed.
+    assert res.verdict_inputs["n_challenger_only_events"] == 0
+    assert res.verdict_inputs["n_incumbent_only_events"] == 0
+
+
+def test_identical_bracket_sets_still_pair():
+    # The composition guard must not overtrigger: identical bracket sets pair
+    # exactly as before (regression lock on the pre-fix behavior).
+    chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
+    rows_by_identity = {
+        chal_id: _event("E1", probs=(0.1, 0.8, 0.1), realized=1),
+        inc_id: _event("E1", probs=(0.3, 0.4, 0.3), realized=1),
+    }
+    res = _pair(rows_by_identity, challenger=chal_id, incumbent=inc_id, min_n=1)
+    assert res.sufficient is True
+    assert res.n_matched == 1
+    assert res.n_dropped_universe_mismatch == 0
+    assert res.verdict_inputs["n_bracket_composition_mismatch"] == 0
+    assert res.mean_delta > 0
+
+
+def test_composition_mismatch_counts_alongside_one_sided_events():
+    # Mixed drop reasons aggregate into n_dropped_universe_mismatch while the
+    # per-reason split stays readable in verdict_inputs.
+    chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
+    partial_e2 = [r for r in _event("E2") if r["contract_id"] != "E2-2"]
+    rows_by_identity = {
+        chal_id: _event("E1") + _event("E2") + _event("E3"),  # E3 chal-only
+        inc_id: _event("E1") + partial_e2,  # E2 composition-mismatched
+    }
+    res = _pair(rows_by_identity, challenger=chal_id, incumbent=inc_id, min_n=1)
+    assert res.n_matched == 1  # only E1 pairs
+    assert res.n_dropped_universe_mismatch == 2  # E2 (composition) + E3 (one-sided)
+    assert res.verdict_inputs["n_bracket_composition_mismatch"] == 1
+    assert res.verdict_inputs["n_challenger_only_events"] == 1
+    assert res.verdict_inputs["n_incumbent_only_events"] == 0
+
+
+def test_self_comparison_refusal_carries_source_stamp():
+    # A future consumer keying off verdict_inputs["source"] must classify a
+    # self-comparison refusal as an alpha_ledger result too.
+    identity = ("crypto_v14", 3)
+    res = _pair({identity: _event("E1")}, challenger=identity, incumbent=identity, min_n=1)
+    assert res.sufficient is False
+    assert res.verdict_inputs["reason"] == SELF_COMPARISON_REASON
+    assert res.verdict_inputs["source"] == "alpha_ledger"
+
+
 def test_insufficient_below_min_n_still_reports_descriptive_delta():
     chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
     rows_by_identity = {

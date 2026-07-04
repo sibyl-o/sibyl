@@ -682,7 +682,7 @@ _CRYPTO_LEDGER_PAIR_SELECT = (
 
 def _crypto_ledger_scoreable_events(
     rows: Sequence[dict[str, Any]],
-) -> dict[str, float]:
+) -> dict[str, tuple[float, frozenset[str]]]:
     """Group ONE identity's ledger rows into scalar-bracket events and score the
     event-level RPS for every COMPLETE partition.
 
@@ -692,10 +692,17 @@ def _crypto_ledger_scoreable_events(
     brackets, every bracket settled, EXACTLY ONE settled YES, every bracket
     carries a ``predicted_prob``), order ascending by price, score RPS.
 
-    Returns ``{event_id: rps}`` for events that pass the gate. An incomplete or
-    degenerate event is simply absent from the result — the caller diffs this
-    identity's keys against the OTHER identity's to count challenger-only /
-    incumbent-only (unpaired) events; nothing is silently fabricated.
+    Returns ``{event_id: (rps, bracket_contract_ids)}`` for events that pass the
+    gate. The bracket-set frozenset is the COMPOSITION the RPS was scored over —
+    the caller enforces cross-identity composition IDENTITY on it (the crypto
+    analog of the equities ``universe_hash`` check): the shadow forecaster fails
+    soft PER CONTRACT, so one identity can record M−1 brackets of an event while
+    the other records M, BOTH independently passing this completeness gate — and
+    RPS over different M (or different brackets) is not comparable. An
+    incomplete or degenerate event is simply absent from the result — the caller
+    diffs this identity's keys against the OTHER identity's to count
+    challenger-only / incumbent-only (unpaired) events; nothing is silently
+    fabricated.
     """
     events: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
@@ -704,7 +711,7 @@ def _crypto_ledger_scoreable_events(
             continue
         events.setdefault(eid, []).append(r)
 
-    scored: dict[str, float] = {}
+    scored: dict[str, tuple[float, frozenset[str]]] = {}
     for eid, erows in events.items():
         by_bracket: dict[str, dict[str, Any]] = {}
         for r in erows:
@@ -729,7 +736,7 @@ def _crypto_ledger_scoreable_events(
         rps = ranked_probability_score(probs, realized_idx)
         if rps is None:
             continue
-        scored[eid] = rps
+        scored[eid] = (rps, frozenset(by_bracket.keys()))
     return scored
 
 
@@ -757,12 +764,18 @@ def crypto_paired_comparison_ledger(
     THE UNIT is a settled scalar-bracket EVENT (``event_ticker``) — NOT a
     bracket row and NOT a rolled-up series point. An event pairs only when BOTH
     identities scored a COMPLETE partition for it (``_crypto_ledger_scoreable_events``,
-    the same completeness gate ``compute_scalar_bracket_scoreboard`` uses).
-    Events either identity scored incompletely, or that only one identity has
-    any row for at all, are UNPAIRED — excluded from the RPS and COUNTED
-    (``n_dropped_universe_mismatch`` carries the total; the challenger-only /
-    incumbent-only split is in ``verdict_inputs`` since this module's shared
-    result shape has no dedicated slot for the split).
+    the same completeness gate ``compute_scalar_bracket_scoreboard`` uses) AND
+    over the IDENTICAL bracket set — the composition check is the crypto-ledger
+    analog of the equities ``universe_hash`` enforcement: the shadow forecaster
+    fails soft per contract, so the two identities can each pass the
+    completeness gate over DIFFERENT bracket subsets of one event, and RPS over
+    different partitions is not comparable. Events either identity scored
+    incompletely, that only one identity has any row for, or whose bracket
+    composition differs between the two identities, are UNPAIRED — excluded
+    from the RPS and COUNTED (``n_dropped_universe_mismatch`` carries the
+    total; the challenger-only / incumbent-only / composition-mismatch split is
+    in ``verdict_inputs`` since this module's shared result shape has no
+    dedicated slots for the split).
 
     The metric is event-level RPS (lower-is-better → delta = incumbent −
     challenger, positive = challenger better, the same sign convention as every
@@ -802,7 +815,7 @@ def crypto_paired_comparison_ledger(
             challenger_id,
             challenger_version,
         )
-        return _insufficient(
+        refusal = _insufficient(
             domain="crypto",
             metric_kind=CRYPTO_LEDGER_METRIC_KIND,
             higher_is_better=False,
@@ -816,6 +829,10 @@ def crypto_paired_comparison_ledger(
             min_n=min_n,
             reason=SELF_COMPARISON_REASON,
         )
+        # Every result this reader emits carries the provenance stamp — a
+        # consumer keying off ``source`` must classify refusals correctly too.
+        refusal.verdict_inputs["source"] = "alpha_ledger"
+        return refusal
 
     cutoff = datetime.now(UTC) - timedelta(days=window_days)
     challenger_rows = db.fetch_all_dicts(
@@ -842,21 +859,39 @@ def crypto_paired_comparison_ledger(
     chal_events = _crypto_ledger_scoreable_events(challenger_rows)
     inc_events = _crypto_ledger_scoreable_events(incumbent_rows)
 
-    paired_ids = sorted(chal_events.keys() & inc_events.keys())
+    # BRACKET-COMPOSITION ENFORCEMENT (the crypto-ledger analog of the equities
+    # ``universe_hash`` check): an event pairs ONLY when both identities scored
+    # the IDENTICAL bracket set. The shadow forecaster fails soft PER CONTRACT,
+    # so one identity can record M−1 brackets while the other records M — each
+    # side still passes the completeness gate on its own (one YES, no NULLs
+    # among ITS recorded brackets), but RPS over different partition sizes (or
+    # different brackets) is not the same quantity. Drop + COUNT, never compare.
+    n_composition_mismatch = 0
+    paired_ids: list[str] = []
+    for eid in sorted(chal_events.keys() & inc_events.keys()):
+        if chal_events[eid][1] != inc_events[eid][1]:
+            n_composition_mismatch += 1
+            continue
+        paired_ids.append(eid)
     n_challenger_only = len(chal_events.keys() - inc_events.keys())
     n_incumbent_only = len(inc_events.keys() - chal_events.keys())
-    n_unpaired = n_challenger_only + n_incumbent_only
+    # ``n_dropped_universe_mismatch`` (the shared result shape's generic
+    # non-comparable-units counter) aggregates THREE drop reasons on this path:
+    # challenger-only events, incumbent-only events, and both-sided events whose
+    # bracket COMPOSITION differed. The per-reason split is in verdict_inputs.
+    n_unpaired = n_challenger_only + n_incumbent_only + n_composition_mismatch
 
     # RPS is lower-is-better → incumbent − challenger (positive = challenger up),
     # the same orientation as every other delta in this module.
-    deltas = [inc_events[eid] - chal_events[eid] for eid in paired_ids]
+    deltas = [inc_events[eid][0] - chal_events[eid][0] for eid in paired_ids]
 
     n_matched = len(deltas)
     if n_matched < min_n:
         mean_delta = float(np.mean(deltas)) if deltas else None
         logger.info(
             "crypto_paired_comparison_ledger INSUFFICIENT: challenger=%s v%s "
-            "incumbent=%s v%s n_matched=%d (<%d) challenger_only=%d incumbent_only=%d",
+            "incumbent=%s v%s n_matched=%d (<%d) challenger_only=%d incumbent_only=%d "
+            "composition_mismatch=%d",
             challenger_id,
             challenger_version,
             incumbent_id,
@@ -865,6 +900,7 @@ def crypto_paired_comparison_ledger(
             min_n,
             n_challenger_only,
             n_incumbent_only,
+            n_composition_mismatch,
         )
         result = _insufficient(
             domain="crypto",
@@ -882,6 +918,7 @@ def crypto_paired_comparison_ledger(
         )
         result.verdict_inputs["n_challenger_only_events"] = n_challenger_only
         result.verdict_inputs["n_incumbent_only_events"] = n_incumbent_only
+        result.verdict_inputs["n_bracket_composition_mismatch"] = n_composition_mismatch
         result.verdict_inputs["source"] = "alpha_ledger"
         return result
 
@@ -909,6 +946,7 @@ def crypto_paired_comparison_ledger(
         "n_dropped_universe_mismatch": n_unpaired,
         "n_challenger_only_events": n_challenger_only,
         "n_incumbent_only_events": n_incumbent_only,
+        "n_bracket_composition_mismatch": n_composition_mismatch,
         "mean_delta": mean_delta,
         "delta_ci_low": ci_low,
         "delta_ci_high": ci_high,
@@ -919,7 +957,8 @@ def crypto_paired_comparison_ledger(
     }
     logger.info(
         "crypto_paired_comparison_ledger: challenger=%s v%s incumbent=%s v%s n_matched=%d "
-        "challenger_only=%d incumbent_only=%d mean_delta=%.5f ci=[%s, %s] low_sample=%s",
+        "challenger_only=%d incumbent_only=%d composition_mismatch=%d mean_delta=%.5f "
+        "ci=[%s, %s] low_sample=%s",
         challenger_id,
         challenger_version,
         incumbent_id,
@@ -927,6 +966,7 @@ def crypto_paired_comparison_ledger(
         n_matched,
         n_challenger_only,
         n_incumbent_only,
+        n_composition_mismatch,
         mean_delta,
         f"{ci_low:.5f}" if ci_low is not None else "n/a",
         f"{ci_high:.5f}" if ci_high is not None else "n/a",
