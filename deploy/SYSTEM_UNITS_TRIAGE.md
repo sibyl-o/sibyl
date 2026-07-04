@@ -167,6 +167,18 @@ sudo systemctl enable --now sibyl-festina-uw-scoring.timer
 sudo systemctl enable --now sibyl-basis-harvest.timer
 ```
 
+```bash
+# sibyl-coinbase-funding.timer — hourly Coinbase CFTC perp-style funding recorder
+# Measurement-only — no execution path exists; public keyless endpoint.
+# Keeps BIP-*-CDE (nano BTC perp) and EIP-*-CDE (nano ETH perp) products from:
+#   GET https://api.coinbase.com/api/v3/brokerage/market/products?product_type=FUTURE
+# Appends to data/coinbase_funding/YYYY-MM-DD.jsonl (append-only, no interpolation).
+# The script exits 0 on any fetch/parse failure — the timer never loops red.
+# No env vars required (public endpoint, no auth).
+# Operator action: enable the timer; no other dependencies needed:
+sudo systemctl enable --now sibyl-coinbase-funding.timer
+```
+
 ---
 
 ## Skip — not for gmk production

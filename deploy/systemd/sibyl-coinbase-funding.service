@@ -1,0 +1,24 @@
+[Unit]
+# Measurement-only — no execution path exists; public keyless endpoint.
+# Records Coinbase CFTC perp-style funding series (BIP/EIP -CDE products) to
+# data/coinbase_funding/YYYY-MM-DD.jsonl append-only JSONL.
+# Exits 0 on any fetch/parse failure — the timer never loops red.
+# Starvation surfaces via measurement-scoreboard skip counters.
+Description=Sibyl Track C — Coinbase CFTC perp funding series recorder (measurement-only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/run_coinbase_funding_poll.py
+TimeoutStartSec=120
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-coinbase-funding
+
+[Install]
+WantedBy=default.target
