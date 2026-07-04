@@ -101,8 +101,19 @@ class SignalEnsembleStrategy(TradingStrategy):
         forwarded = 0
         for strat in self._strategies:
             if hasattr(strat, "set_shadow_forecaster"):
-                strat.set_shadow_forecaster(forecaster)
-                forwarded += 1
+                # Per-child isolation (panel review #1203, unanimous): one
+                # child's failure must not starve its siblings — LiveTrader's
+                # outer try/except protects only the ensemble call, not the
+                # children behind it.
+                try:
+                    strat.set_shadow_forecaster(forecaster)
+                    forwarded += 1
+                except Exception:
+                    logger.warning(
+                        "signal_ensemble: failed to forward shadow forecaster to %r",
+                        getattr(strat, "name", type(strat).__name__),
+                        exc_info=True,
+                    )
         if forecaster is not None and forwarded == 0:
             logger.warning(
                 "signal_ensemble: no child strategy accepts the shadow forecaster — "

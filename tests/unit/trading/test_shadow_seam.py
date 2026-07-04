@@ -355,3 +355,24 @@ class TestEnsembleForward:
         with caplog.at_level(_logging.WARNING):
             LiveTrader.set_shadow_forecaster(trader, object())
         assert any("does not accept it" in r.message for r in caplog.records)
+
+    def test_ensemble_child_raise_does_not_starve_siblings(self):
+        """Panel #1203 (unanimous): a raising child must not block later siblings."""
+        from sibyl.trading.signal_ensemble import SignalEnsembleStrategy
+
+        class _RaisingChild:
+            def set_shadow_forecaster(self, f):
+                raise RuntimeError("boom")
+
+        class _HealthyChild:
+            def __init__(self):
+                self.received = None
+
+            def set_shadow_forecaster(self, f):
+                self.received = f
+
+        healthy = _HealthyChild()
+        ensemble = SignalEnsembleStrategy(strategies=[_RaisingChild(), healthy])
+        sentinel = object()
+        ensemble.set_shadow_forecaster(sentinel)  # must not raise
+        assert healthy.received is sentinel  # sibling still got it
