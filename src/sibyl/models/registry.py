@@ -281,8 +281,13 @@ class ModelRegistry:
         confirmation) judged this model worthy of live capital; ``note`` carries
         the evidence provenance. Intended caller: the promotion machinery /
         operator CLI. Refuses an empty note — no unexplained stamps.
+
+        The note is an append-only ledger: first mark produces "validated <iso>: <note>",
+        subsequent marks append additional "validated ..." lines. This mirrors the revoke
+        behavior, which appends "revoked <iso>: <reason>" lines, preserving the full
+        audit trail.
         """
-        if not note.strip():
+        if not note or not note.strip():
             msg = "mark_live_validated requires a non-empty note (evidence provenance)"
             raise ValueError(msg)
         entry = self.get(model_id)
@@ -290,8 +295,11 @@ class ModelRegistry:
             msg = f"Model '{model_id}' not found in registry"
             raise KeyError(msg)
         entry.live_validated = True
-        entry.live_validated_at = datetime.now(UTC).isoformat()
-        entry.live_validation_note = note.strip()
+        iso_now = datetime.now(UTC).isoformat()
+        entry.live_validated_at = iso_now
+        validation_line = f"validated {iso_now}: {note.strip()}"
+        prior = (entry.live_validation_note or "").strip()
+        entry.live_validation_note = f"{prior}\n{validation_line}" if prior else validation_line
         self.register(entry)
         return entry
 
@@ -303,7 +311,7 @@ class ModelRegistry:
         so the prior evidence and the reason for pulling it both survive. Refuses
         an empty reason.
         """
-        if not reason.strip():
+        if not reason or not reason.strip():
             msg = "revoke_live_validation requires a non-empty reason"
             raise ValueError(msg)
         entry = self.get(model_id)

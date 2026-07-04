@@ -108,7 +108,9 @@ class TestMarkAndRevoke:
         entry = reg.mark_live_validated("equities_v7", note=_NOTE)
         assert entry.live_validated is True
         assert entry.live_validated_at is not None
-        assert entry.live_validation_note == _NOTE
+        # Note is formatted as "validated <iso>: <note>"
+        assert entry.live_validation_note.startswith("validated ")
+        assert _NOTE in entry.live_validation_note
         # Persisted, not just returned.
         assert reg.get("equities_v7").live_validated is True
 
@@ -117,6 +119,15 @@ class TestMarkAndRevoke:
         reg.register(_make_entry())
         with pytest.raises(ValueError, match="non-empty note"):
             reg.mark_live_validated("equities_v7", note="   ")
+        # Nothing stamped.
+        assert reg.get("equities_v7").live_validated is False
+
+    def test_mark_none_note_refused(self, tmp_path):
+        """Defensive guard: None arg raises ValueError, not AttributeError."""
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry())
+        with pytest.raises(ValueError, match="non-empty note"):
+            reg.mark_live_validated("equities_v7", note=None)  # type: ignore
         # Nothing stamped.
         assert reg.get("equities_v7").live_validated is False
 
@@ -156,6 +167,16 @@ class TestMarkAndRevoke:
         # Stamp untouched by the refused revoke.
         assert reg.get("equities_v7").live_validated is True
 
+    def test_revoke_none_reason_refused(self, tmp_path):
+        """Defensive guard: None arg raises ValueError, not AttributeError."""
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry())
+        reg.mark_live_validated("equities_v7", note=_NOTE)
+        with pytest.raises(ValueError, match="non-empty reason"):
+            reg.revoke_live_validation("equities_v7", reason=None)  # type: ignore
+        # Stamp untouched by the refused revoke.
+        assert reg.get("equities_v7").live_validated is True
+
     def test_revoke_missing_model_raises(self, tmp_path):
         reg = ModelRegistry(path=tmp_path / "registry.json")
         with pytest.raises(KeyError, match="not found"):
@@ -168,6 +189,49 @@ class TestMarkAndRevoke:
         entry = reg.revoke_live_validation("equities_v7", reason="belt-and-braces")
         assert entry.live_validation_note.startswith("revoked ")
         assert "belt-and-braces" in entry.live_validation_note
+
+    def test_mark_revoke_mark_lifecycle(self, tmp_path):
+        """The full lifecycle: mark → revoke → mark, with append-only audit trail.
+
+        All three lines must appear in order:
+        1. "validated <iso1>: <first-note>"
+        2. "revoked <iso2>: <reason>"
+        3. "validated <iso3>: <second-note>"
+
+        And live_validated_at equals the timestamp of the SECOND mark (iso3).
+        """
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry())
+
+        # First mark
+        entry1 = reg.mark_live_validated("equities_v7", note="first validation")
+        iso1 = entry1.live_validated_at
+        assert entry1.live_validated is True
+        assert entry1.live_validation_note.startswith("validated ")
+
+        # Revoke
+        entry2 = reg.revoke_live_validation("equities_v7", reason="test revocation")
+        iso2 = entry2.live_validated_at
+        assert iso2 is None  # revoke clears the timestamp
+        assert entry2.live_validated is False
+        assert "validated " in entry2.live_validation_note
+        assert "revoked " in entry2.live_validation_note
+
+        # Second mark
+        entry3 = reg.mark_live_validated("equities_v7", note="second validation")
+        iso3 = entry3.live_validated_at
+        assert entry3.live_validated is True
+
+        # Verify the three lines are all present in order
+        note_lines = entry3.live_validation_note.split("\n")
+        assert len(note_lines) == 3
+        assert note_lines[0].startswith("validated ") and "first validation" in note_lines[0]
+        assert note_lines[1].startswith("revoked ") and "test revocation" in note_lines[1]
+        assert note_lines[2].startswith("validated ") and "second validation" in note_lines[2]
+
+        # live_validated_at equals the second mark's timestamp (iso3, not iso1)
+        assert entry3.live_validated_at == iso3
+        assert entry3.live_validated_at != iso1
 
 
 # ---------------------------------------------------------------------------
@@ -259,7 +323,9 @@ class TestJsonRoundTrip:
         reloaded = ModelRegistry(path=path).get("equities_v7")
         assert reloaded.live_validated is True
         assert reloaded.live_validated_at is not None
-        assert reloaded.live_validation_note == _NOTE
+        # Note is formatted as "validated <iso>: <note>"
+        assert reloaded.live_validation_note.startswith("validated ")
+        assert _NOTE in reloaded.live_validation_note
 
     def test_raw_json_contains_fields(self, tmp_path):
         path = tmp_path / "registry.json"
@@ -269,7 +335,9 @@ class TestJsonRoundTrip:
 
         data = json.loads(path.read_text())
         assert data["equities_v7"]["live_validated"] is True
-        assert data["equities_v7"]["live_validation_note"] == _NOTE
+        # Note is formatted as "validated <iso>: <note>"
+        assert data["equities_v7"]["live_validation_note"].startswith("validated ")
+        assert _NOTE in data["equities_v7"]["live_validation_note"]
 
     def test_export_json_round_trips_fields(self, tmp_path, monkeypatch):
         """`sibyl model export-json` (ADR-011) must serialize the new fields."""
@@ -292,7 +360,9 @@ class TestJsonRoundTrip:
         exported = json.loads(out.read_text())["equities_v7"]
         assert exported["live_validated"] is True
         assert exported["live_validated_at"] is not None
-        assert exported["live_validation_note"] == _NOTE
+        # Note is formatted as "validated <iso>: <note>"
+        assert exported["live_validation_note"].startswith("validated ")
+        assert _NOTE in exported["live_validation_note"]
 
 
 # ---------------------------------------------------------------------------
@@ -318,7 +388,9 @@ class TestScanPreservesStamp:
         reg2 = ModelRegistry.scan_models_dir(models_dir)
         entry = reg2.get("crypto_v5")
         assert entry.live_validated is True
-        assert entry.live_validation_note == _NOTE
+        # Note is formatted as "validated <iso>: <note>"
+        assert entry.live_validation_note.startswith("validated ")
+        assert _NOTE in entry.live_validation_note
 
 
 # ---------------------------------------------------------------------------
