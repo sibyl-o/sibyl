@@ -13,6 +13,9 @@ Option legs book at price × qty × 100 (contract multiplier); equity legs ×1.
 Multi-leg entries book each leg at its LIMIT price (the proxy response carries
 only a net price; Alpaca paper fills limits at-or-better) — documented
 convention, encoded in the golden test, superseded by the Phase-5 fill sim.
+Partial fills book min(leg.qty, filled_quantity) per leg — exact for
+single-leg and equal-qty spread legs (multi-leg spread orders fill as a
+unit); under-books the 2x leg of ratio spreads, which are not wired yet.
 Sole writer of checkpoints: scripts/write_options_sleeve_returns.py (oneshot).
 """
 
@@ -21,9 +24,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +81,7 @@ class OptionsSleeveLedger:
             legs = e.get("legs") or []
             if not strategy or not request_id or not legs:
                 continue
+            filled_quantity = int(e.get("filled_quantity") or 0)
             state = self._states.setdefault(strategy, SleeveState(strategy=strategy))
             if request_id in state.processed:
                 continue  # idempotent replay
@@ -86,6 +90,8 @@ class OptionsSleeveLedger:
                 symbol = str(leg.get("symbol") or "")
                 side = str(leg.get("side") or "").lower()
                 qty = int(leg.get("qty") or 0)
+                if status == "partial":
+                    qty = min(qty, filled_quantity)
                 if not symbol or qty <= 0 or side not in ("buy", "sell"):
                     continue
                 # Single-leg: actual fill price. Multi-leg: per-leg limit price
