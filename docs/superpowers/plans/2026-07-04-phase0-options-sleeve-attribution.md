@@ -16,6 +16,7 @@
 - **Domain attribution:** every sleeve tagged `domain="options"`.
 - **Idempotency:** replay is keyed by `request_id`; re-running the oneshot over the same log reproduces identical state.
 - **Multi-leg fill convention (documented decision):** single-leg entries book at `fill_price_cents`; multi-leg entries book each leg at its `limit_price_cents` (Alpaca paper fills limit orders at-or-better; the proxy's response carries only a net price). Encoded in the golden test; refined when the Phase-5 fill simulator replaces Alpaca fills.
+- **Partial-fill convention (operator-ratified 2026-07-04, amends the original Task-1 code which wrongly booked requested qty):** when `status=="partial"`, each leg books `min(leg.qty, filled_quantity)` contracts ("filled" keeps `leg.qty`). Exact for all currently-wired strategies (single-leg + equal-qty spread legs; multi-leg spread orders fill as a unit); under-books the 2× leg of ratio spreads, which are not wired — documented in the module docstring for when they are.
 - **Sole writer:** the daily oneshot. Checkpoints at `data/sleeves/options_<strategy>.json`.
 - **Before ANY merge:** `just pre-push` green → open PR → `mcp__expert-panel__panel_review` on the diff → address CONFIRMED findings → `just safe-merge`. (Standing operator directive 2026-07-04.)
 - Worktree: run everything from `/Users/dro/rice/sibyl/.claude/worktrees/refactored-skipping-seal`. Commit with `git -C <worktree-path>` (literal path).
