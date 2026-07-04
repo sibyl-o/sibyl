@@ -3112,43 +3112,77 @@ class TestCryptoBracketSettlement:
     observe-only (pnl=0, no paper-P&L)."""
 
     @staticmethod
-    def _row(cid, prob):
+    def _row(cid, prob, *, model_id="crypto_v16b", model_version=1):
         return {
             "contract_id": cid,
-            "prediction_id": "p_" + cid,
-            "model_id": "crypto_v16b",
-            "model_version": 1,
+            "prediction_id": f"p_{model_id}_v{model_version}_{cid}",
+            "model_id": model_id,
+            "model_version": model_version,
             "regime_id": "1",
             "predicted_prob": prob,
             "event_ticker": "KXETH-26JUN2901",
         }
 
-    def _crypto_trader(self, *, rows, resolver, has_settled_bracket=False):
+    def _crypto_trader(
+        self,
+        *,
+        rows,
+        resolver,
+        has_settled_bracket=False,
+        settled_identities=None,
+        raise_for=None,
+        zero_for=None,
+    ):
+        """Build a bare trader wired for ``_settle_crypto_brackets``.
+
+        ``settled_identities`` (a set of ``(model_id, model_version)`` tuples), when
+        given, scopes the reconciliation guard PER IDENTITY instead of the single
+        ``has_settled_bracket`` flag — used by the multi-identity tests. ``raise_for``
+        (a single ``(model_id, model_version)`` tuple), when given, makes
+        ``mark_settled_forecasts`` raise for just that identity — fail-soft coverage.
+        ``zero_for`` (same shape) makes it return 0 for that identity — the
+        DB-idempotency path (rows already ``settled_at IS NOT NULL``). Every call is
+        recorded in ``trader._test_mark_attempts`` regardless of outcome; the
+        SUCCESS-only per-identity detail (contract_id, model_id, model_version,
+        outcome) is exposed on ``trader._test_settled_detail`` for the multi-identity
+        assertions; ``settled`` stays a plain ``(contract_id, outcome)`` list so every
+        pre-existing single-identity assertion is unchanged.
+        """
         from sibyl.learning.settlement_bus import SettlementBus
 
         trader = _make_bare_trader("PaperMarketClient", "paper")
         trader._settlement_bus = SettlementBus()
-        trader._config.tournament_model_id = "crypto_v16b"
         trader._process_ledger_domain = lambda: "crypto"  # type: ignore[method-assign]
-        trader._resolve_alpha_model_identity = lambda _m: (1, None)  # type: ignore[method-assign]
         trader._crypto_event_expired = lambda _rows: True  # type: ignore[method-assign]
         trader._kalshi_bracket_resolver = resolver
         settled: list = []
+        settled_detail: list = []
+        mark_attempts: list = []
 
         class _Ledger:
-            def open_forecast_contracts(self, model_id, version, domain):
+            def open_forecast_rows_for_domain(self, domain, *, limit=500):
                 return list(rows)
 
             def event_has_settled_bracket(self, *, event_ticker, model_id, model_version):
+                if settled_identities is not None:
+                    return (model_id, model_version) in settled_identities
                 return has_settled_bracket  # reconciliation guard (panel review)
 
             def mark_settled_forecasts(
                 self, *, contract_id, model_id, model_version, outcome, realized_value, settled_at
             ):
+                mark_attempts.append((contract_id, model_id, model_version))
+                if raise_for is not None and (model_id, model_version) == raise_for:
+                    raise RuntimeError("boom")
+                if zero_for is not None and (model_id, model_version) == zero_for:
+                    return 0  # already settled in the DB — idempotent no-op
                 settled.append((contract_id, outcome))
+                settled_detail.append((contract_id, model_id, model_version, outcome))
                 return 1
 
         trader._alpha_ledger = _Ledger()
+        trader._test_settled_detail = settled_detail
+        trader._test_mark_attempts = mark_attempts
         captured: list = []
         trader._settlement_bus.subscribe_measurement(
             type("S", (), {"on_settlement": lambda self, e: captured.append(e)})()
@@ -3238,6 +3272,145 @@ class TestCryptoBracketSettlement:
         )
         trader._settle_crypto_brackets()
         assert settled == [] and captured == []  # reconciliation guard → skip
+
+    def test_two_identities_same_contract_one_resolution_both_settled(self):
+        # Phase-1 shadow-forecaster generalization: production + a shadow identity
+        # both hold open rows on the same partition. Kalshi is hit ONCE per event;
+        # the outcome fans out to BOTH identities with correct attribution.
+        rows = [
+            self._row("KXETH-26JUN2901-B1590", 0.5, model_id="crypto_v16b", model_version=1),
+            self._row("KXETH-26JUN2901-B1600", 0.3, model_id="crypto_v16b", model_version=1),
+            self._row("KXETH-26JUN2901-T1610", 0.2, model_id="crypto_v16b", model_version=1),
+            self._row("KXETH-26JUN2901-B1590", 0.6, model_id="crypto_v14_shadow", model_version=3),
+            self._row("KXETH-26JUN2901-B1600", 0.2, model_id="crypto_v14_shadow", model_version=3),
+            self._row("KXETH-26JUN2901-T1610", 0.2, model_id="crypto_v14_shadow", model_version=3),
+        ]
+        resolver_calls = {"n": 0}
+
+        def resolver(_cids):
+            resolver_calls["n"] += 1
+            return {
+                "KXETH-26JUN2901-B1590": "no",
+                "KXETH-26JUN2901-B1600": "yes",
+                "KXETH-26JUN2901-T1610": "no",
+            }
+
+        trader, captured, _settled = self._crypto_trader(rows=rows, resolver=resolver)
+        trader._settle_crypto_brackets()
+        assert resolver_calls["n"] == 1  # ONE Kalshi resolution shared across identities
+        detail = trader._test_settled_detail
+        assert len(detail) == 6  # 3 brackets x 2 identities
+        by_ident_cid = {(mid, mver, cid): outcome for cid, mid, mver, outcome in detail}
+        assert by_ident_cid[("crypto_v16b", 1, "KXETH-26JUN2901-B1600")] is True
+        assert by_ident_cid[("crypto_v14_shadow", 3, "KXETH-26JUN2901-B1600")] is True
+        assert by_ident_cid[("crypto_v16b", 1, "KXETH-26JUN2901-B1590")] is False
+        assert by_ident_cid[("crypto_v14_shadow", 3, "KXETH-26JUN2901-B1590")] is False
+        assert len(captured) == 6  # one measurement event per (contract, identity)
+        prod_events = [e for e in captured if e.model_id == "crypto_v16b"]
+        shadow_events = [e for e in captured if e.model_id == "crypto_v14_shadow"]
+        assert len(prod_events) == 3 and len(shadow_events) == 3
+
+    def test_identity_mark_settled_failure_is_fail_soft_other_identity_settles(self):
+        # One identity's mark_settled_forecasts raising must not abort the sibling
+        # identity's settlement of the SAME resolved contracts.
+        rows = [
+            self._row("KXETH-26JUN2901-B1590", 0.5, model_id="crypto_v16b", model_version=1),
+            self._row("KXETH-26JUN2901-B1600", 0.3, model_id="crypto_v16b", model_version=1),
+            self._row("KXETH-26JUN2901-B1590", 0.6, model_id="crypto_v14_shadow", model_version=3),
+            self._row("KXETH-26JUN2901-B1600", 0.2, model_id="crypto_v14_shadow", model_version=3),
+        ]
+        resolver = lambda _c: {"KXETH-26JUN2901-B1590": "no", "KXETH-26JUN2901-B1600": "yes"}  # noqa: E731
+        trader, captured, _settled = self._crypto_trader(
+            rows=rows, resolver=resolver, raise_for=("crypto_v16b", 1)
+        )
+        trader._settle_crypto_brackets()
+        detail = trader._test_settled_detail
+        # production identity's mark_settled_forecasts raised for every row → none recorded
+        assert not any(mid == "crypto_v16b" for _cid, mid, _mver, _o in detail)
+        # shadow identity still settled both of its rows from the SAME resolution
+        shadow_rows = {(cid, o) for cid, mid, _mver, o in detail if mid == "crypto_v14_shadow"}
+        assert shadow_rows == {
+            ("KXETH-26JUN2901-B1590", False),
+            ("KXETH-26JUN2901-B1600", True),
+        }
+        assert all(e.model_id == "crypto_v14_shadow" for e in captured)
+
+    def test_reconciliation_guard_scoped_per_identity(self):
+        # The guard trips for the production identity only (it already has a
+        # settled bracket from a prior partial sweep) — the shadow identity's
+        # clean partition still settles from the SAME Kalshi resolution.
+        rows = [
+            self._row("KXETH-26JUN2901-B1590", 0.5, model_id="crypto_v16b", model_version=1),
+            self._row("KXETH-26JUN2901-B1600", 0.3, model_id="crypto_v16b", model_version=1),
+            self._row("KXETH-26JUN2901-B1590", 0.6, model_id="crypto_v14_shadow", model_version=3),
+            self._row("KXETH-26JUN2901-B1600", 0.2, model_id="crypto_v14_shadow", model_version=3),
+        ]
+        resolver = lambda _c: {"KXETH-26JUN2901-B1590": "no", "KXETH-26JUN2901-B1600": "yes"}  # noqa: E731
+        trader, captured, _settled = self._crypto_trader(
+            rows=rows, resolver=resolver, settled_identities={("crypto_v16b", 1)}
+        )
+        trader._settle_crypto_brackets()
+        detail = trader._test_settled_detail
+        assert not any(mid == "crypto_v16b" for _cid, mid, _mver, _o in detail)  # guard tripped
+        shadow_rows = {(cid, o) for cid, mid, _mver, o in detail if mid == "crypto_v14_shadow"}
+        assert shadow_rows == {
+            ("KXETH-26JUN2901-B1590", False),
+            ("KXETH-26JUN2901-B1600", True),
+        }
+        assert all(e.model_id == "crypto_v14_shadow" for e in captured)
+
+    def test_preseeded_settled_cache_does_not_strand_shadow_rows(self):
+        # T4-review CRITICAL regression: _settled_contract_ids is keyed on bare
+        # contract_id and DURABLY PERSISTED (checkpoint + settlements.jsonl) — weeks
+        # of production settles have already populated it with exactly the contracts
+        # a stranded shadow identity still holds open rows on. The sweep must NOT
+        # pre-filter on that set: the shadow's rows still reach the resolver and
+        # settle with correct identity attribution.
+        rows = [
+            self._row("KXETH-26JUN2901-B1590", 0.6, model_id="crypto_v14_shadow", model_version=3),
+            self._row("KXETH-26JUN2901-B1600", 0.2, model_id="crypto_v14_shadow", model_version=3),
+        ]
+        resolver_calls = {"n": 0}
+
+        def resolver(_cids):
+            resolver_calls["n"] += 1
+            return {"KXETH-26JUN2901-B1590": "no", "KXETH-26JUN2901-B1600": "yes"}
+
+        trader, captured, _settled = self._crypto_trader(rows=rows, resolver=resolver)
+        # Production settled these exact contracts in past cycles → cache pre-seeded.
+        trader._settled_contract_ids.update({"KXETH-26JUN2901-B1590", "KXETH-26JUN2901-B1600"})
+        trader._settle_crypto_brackets()
+        assert resolver_calls["n"] == 1  # rows survived to resolution despite the cache
+        detail = trader._test_settled_detail
+        assert {(cid, mid, mver, o) for cid, mid, mver, o in detail} == {
+            ("KXETH-26JUN2901-B1590", "crypto_v14_shadow", 3, False),
+            ("KXETH-26JUN2901-B1600", "crypto_v14_shadow", 3, True),
+        }
+        assert len(captured) == 2
+        assert all(e.model_id == "crypto_v14_shadow" and e.model_version == 3 for e in captured)
+
+    def test_production_resettle_protected_by_idempotency_not_cache(self):
+        # With the cache gate removed, production's protection against re-settling is
+        # mark_settled_forecasts' settled_at-IS-NULL idempotency: the sweep ATTEMPTS
+        # production's already-settled-in-DB identity (n=0) but never re-publishes,
+        # while the shadow's genuinely-open rows settle + publish from the same pass.
+        rows = [
+            self._row("KXETH-26JUN2901-B1590", 0.5, model_id="crypto_v16b", model_version=1),
+            self._row("KXETH-26JUN2901-B1600", 0.3, model_id="crypto_v16b", model_version=1),
+            self._row("KXETH-26JUN2901-B1590", 0.6, model_id="crypto_v14_shadow", model_version=3),
+            self._row("KXETH-26JUN2901-B1600", 0.2, model_id="crypto_v14_shadow", model_version=3),
+        ]
+        resolver = lambda _c: {"KXETH-26JUN2901-B1590": "no", "KXETH-26JUN2901-B1600": "yes"}  # noqa: E731
+        trader, captured, _settled = self._crypto_trader(
+            rows=rows, resolver=resolver, zero_for=("crypto_v16b", 1)
+        )
+        trader._settle_crypto_brackets()
+        attempts = trader._test_mark_attempts
+        # the sweep DID attempt production (not cache-gated) — the DB said n=0
+        assert any(mid == "crypto_v16b" for _cid, mid, _mver in attempts)
+        # n=0 → no publish, no double-settle for production
+        assert all(e.model_id == "crypto_v14_shadow" for e in captured)
+        assert len(captured) == 2  # shadow's two brackets published exactly once
 
     def test_noop_for_non_scalar_bracket_domain(self):
         trader = _make_bare_trader("PaperMarketClient", "paper")

@@ -1,0 +1,380 @@
+"""ShadowForecaster — Phase 1 in-process shadow predictor (ADR-023 panel Option B).
+
+Closes the promotion -> order-path transmission gap for a domain's
+``shadow_production`` model: it predicts **in-process**, alongside production,
+on the *same tick and same context* as the strategy's own prediction, and
+records the forecast to the alpha event ledger under the shadow's OWN
+identity — record-only, no orders, never blocking production. This is what
+lets a ledger-backed paired comparison accrue without a separate shadow
+trading service (the ``@shadow`` factory sentinel is deferred indefinitely,
+per panel: a category error for what is fundamentally a forecast-skill gate).
+
+Global constraints this class exists to satisfy (see
+``docs/superpowers/plans/2026-07-04-phase1-shadow-forecaster.md``):
+
+* **Never blocks, throws into, or delays the production cycle.** Every public
+  entry point is fail-soft: any exception is logged and counted, never
+  raised.
+* **Explicit identity, never inferred.** ``observe()`` mints provenance via
+  :func:`sibyl.learning.alpha_event_ledger.mint_signal_provenance` with the
+  shadow's OWN ``(model_id, model_version, model_dir)`` — sourced from the
+  injected ``ModelEntry``, never from ambient config or a registry lookup
+  inside the record path. Recording goes through a DIRECT
+  ``ledger.record_prediction`` call — never through
+  ``LiveTrader._record_alpha_prediction``, which resolves identity from
+  ``tournament_model_id``/``production_model_id`` and would mis-attribute a
+  shadow row to production.
+* **Separate dedup state.** The forecaster keeps its own ``_seen`` set,
+  never shared with ``LiveTrader._forecast_seen`` — sharing would let
+  production's record-once for a contract silently suppress the shadow's row
+  for the same contract (and vice versa).
+* **Ports, not globals.** ``registry_fetch``, ``model_loader``, and ``ledger``
+  are all injected so tests never touch PG, disk, or the network, and so
+  production wiring (Task 3) can construct real ones without this module
+  importing them directly.
+
+Model discovery/reload (``maybe_reload()``) is per-cycle top-of-loop polling,
+never a PG LISTEN/NOTIFY channel (a silently-dying connection is worse than a
+30-60s discovery lag). Absence of a registered shadow is LOUD — a rate-limited
+WARNING plus a monotonically-growing counter — never a silent skip; production
+trading is entirely unaffected either way.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
+
+import structlog
+
+from sibyl.learning.alpha_event_ledger import mint_signal_provenance
+from sibyl.markets.base import Side
+from sibyl.trading.signal import Signal
+
+if TYPE_CHECKING:
+    from sibyl.models.registry import ModelEntry
+
+logger = structlog.get_logger(__name__)
+
+# Paper-book placeholder for an unknown market price (mirrors the "50c-exact
+# unknown-price placeholder" convention documented in LiveTraderConfig's
+# market-band-filter docstring) — the shadow forecaster records for
+# measurement, not trading, so an unknown price still yields a scoreable row.
+_UNKNOWN_PRICE_CENTS = 50
+
+# Minimum gap between "no shadow registered" WARNING log lines. The counter
+# (``cycles_without_shadow``) still increments every cycle regardless — only
+# the log line is rate-limited, so a dashboard/grep sweep never misses the
+# absence, it just isn't paged every 30-60s poll.
+_ABSENCE_WARN_INTERVAL_S = 3600.0
+
+# Cooldown before re-attempting a model_loader for the SAME failed
+# ``(model_id, version)`` identity. Without this, a persistently-broken
+# artifact would retry (and re-warn) every single poll cycle forever — a
+# multi-second load attempt on a 30-60s cycle is a real stall, not just log
+# spam. A NEW registry identity (a fresh promotion/registration) is never
+# subject to this cooldown — it resets the tracked failure immediately.
+_FAILED_LOAD_COOLDOWN_S = 1800.0
+
+
+class ShadowForecaster:
+    """Sidecar that runs a domain's shadow model on production's own context
+    and records the forecast to the alpha event ledger under the shadow's
+    explicit identity.
+
+    Owned by ``LiveTrader`` (Task 3 wiring), injected into the active
+    strategy so ``observe()`` runs immediately after the strategy's own
+    ``predict_full`` call, on the IDENTICAL ``context`` dict (never
+    re-calling ``get_prediction_context`` — it mutates EWMA state).
+    """
+
+    def __init__(
+        self,
+        ledger: Any,
+        registry_fetch: Callable[[], ModelEntry | None],
+        model_loader: Callable[[str], Any],
+        *,
+        domain: str = "crypto",
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self._ledger = ledger
+        self._registry_fetch = registry_fetch
+        self._model_loader = model_loader
+        self.domain = domain
+        self._clock: Callable[[], float] = clock if clock is not None else time.monotonic
+
+        # Populated by maybe_reload(); None means "no shadow registered" —
+        # observe() treats that as idle, not an error.
+        self._entry: ModelEntry | None = None
+        self._model: Any | None = None
+
+        # Monotonic timestamp (per ``self._clock``) of the last "no shadow
+        # registered" WARNING log line; None until the first absence.
+        self._last_absence_warn: float | None = None
+
+        # The last (model_id, version) whose model_loader call FAILED, and
+        # when (per ``self._clock``) — None until the first failure. Gates
+        # the retry cooldown in maybe_reload(): the SAME failed identity is
+        # not re-attempted within _FAILED_LOAD_COOLDOWN_S seconds, but a
+        # DIFFERENT new identity is always attempted immediately.
+        self._failed_identity: tuple[str, int] | None = None
+        self._failed_at: float | None = None
+
+        # Own per-process dedup state, contract_id-keyed. Deliberately NOT
+        # shared with LiveTrader._forecast_seen (see module docstring).
+        self._seen: set[str] = set()
+
+        # Counters (read by logs/portal later — Phase 5).
+        self.recorded = 0
+        self.errors = 0
+        self.cycles_without_shadow = 0
+        self.reloads = 0
+
+    def maybe_reload(self) -> None:
+        """Poll ``registry_fetch`` for this domain's ``shadow_production``
+        entry and reload the model on an identity change.
+
+        Called by ``LiveTrader`` at top-of-cycle (never mid-contract-loop —
+        a model load is a multi-second operation, acceptable only at the
+        30-60s poll boundary). Never raises — same fail-soft contract as
+        ``observe()``.
+
+        Branches:
+
+        * ``registry_fetch`` raises -> WARNING + ``errors += 1``, current
+          state (model/entry) is left untouched.
+        * No shadow registered (``None``) -> drop any currently-loaded model
+          (a demotion must stop recording under a stale identity),
+          increment ``cycles_without_shadow``, and log a WARNING at most
+          once per ``_ABSENCE_WARN_INTERVAL_S`` seconds.
+        * Entry present with the SAME ``(model_id, version)`` already
+          loaded -> no-op; ``model_loader`` is not called.
+        * Entry present with a NEW identity that is ALSO the last identity
+          whose load FAILED, within ``_FAILED_LOAD_COOLDOWN_S`` seconds of
+          that failure -> ``model_loader`` is NOT re-attempted (a
+          multi-second load retried every 30-60s poll against a
+          persistently-broken artifact is a real stall, not just log
+          noise); treated as absence — ``cycles_without_shadow`` increments
+          and the same rate-limited absence WARNING covers it. A
+          DIFFERENT new identity is always attempted immediately,
+          regardless of an in-progress cooldown for some other identity.
+        * Entry present with a NEW identity (first attempt, or past
+          cooldown) -> ``model_loader`` runs. On failure: DROP the model
+          and entry (``self._model = None; self._entry = None`` — a shadow
+          row must never keep recording under a stale identity, e.g. one a
+          promotion has since handed to production), WARNING +
+          ``errors += 1``, and remember the failed identity + failure time
+          to start the cooldown. On success: swap in the new model/entry,
+          increment ``reloads``, log INFO with the old->new identity, clear
+          ``_seen`` (a new identity is a new natural key — re-recording
+          contracts already seen under the old identity is correct, not a
+          duplicate), and clear any tracked failed-identity cooldown.
+
+        The whole body runs under ONE outer try/except (parity with
+        ``observe()``'s fail-soft pattern) in addition to the two inner,
+        specifically-messaged try/excepts around ``registry_fetch``/
+        ``model_loader`` above — the outer wrap is a safety net for anything
+        NOT already covered by those two (e.g. a bad ``clock`` callable, or a
+        logging call itself raising), so truly nothing in this method can
+        ever escape to the caller.
+        """
+        try:
+            try:
+                entry = self._registry_fetch()
+            except Exception:
+                logger.warning(
+                    "shadow_forecaster.maybe_reload registry_fetch failed", exc_info=True
+                )
+                self.errors += 1
+                return
+
+            if entry is None:
+                self._entry = None
+                self._model = None
+                self._note_absence("no shadow_production model")
+                return
+
+            old_entry = self._entry
+            old_identity = (
+                (old_entry.model_id, old_entry.version) if old_entry is not None else None
+            )
+            new_identity = (entry.model_id, entry.version)
+            if old_identity == new_identity:
+                return  # unchanged identity: no-op, loader not called
+
+            if self._failed_identity == new_identity and self._failed_at is not None:
+                now = self._clock()
+                if (now - self._failed_at) < _FAILED_LOAD_COOLDOWN_S:
+                    # Same identity that already failed to load, still within
+                    # cooldown: skip the retry entirely (never mind re-warn) —
+                    # a bad artifact must not be retried every single poll
+                    # cycle. Model/entry are already dropped from the prior
+                    # failure; treat this cycle as an absence.
+                    self._note_absence(
+                        f"shadow_production model failed to load and is in cooldown "
+                        f"(identity={new_identity}, retry in "
+                        f"{_FAILED_LOAD_COOLDOWN_S - (now - self._failed_at):.0f}s)"
+                    )
+                    return
+                # Cooldown expired: fall through and retry the load below.
+
+            try:
+                model = self._model_loader(entry.path)
+            except Exception:
+                # DROP the model + entry — never keep recording under a stale
+                # identity (e.g. one a promotion has since handed to
+                # production). One missed cycle is safer than mis-attribution.
+                self._model = None
+                self._entry = None
+                self.errors += 1
+                self._failed_identity = new_identity
+                self._failed_at = self._clock()
+                logger.warning(
+                    "shadow_forecaster.maybe_reload model_loader failed; dropping shadow "
+                    "identity (no recording until a working artifact loads)",
+                    domain=self.domain,
+                    old_identity=old_identity,
+                    attempted_identity=new_identity,
+                    cooldown_s=_FAILED_LOAD_COOLDOWN_S,
+                    exc_info=True,
+                )
+                return
+
+            self._model = model
+            self._entry = entry
+            self.reloads += 1
+            self._seen.clear()
+            self._failed_identity = None
+            self._failed_at = None
+            logger.info(
+                "shadow_forecaster reloaded",
+                domain=self.domain,
+                old_identity=old_identity,
+                new_identity=new_identity,
+            )
+        except Exception:
+            logger.warning("shadow_forecaster.maybe_reload failed unexpectedly", exc_info=True)
+            self.errors += 1
+
+    def _note_absence(self, reason: str) -> None:
+        """Shared "no shadow available this cycle" bookkeeping.
+
+        Used both for a genuinely unregistered shadow AND for a registered
+        identity whose load is being skipped under the failed-load cooldown
+        — from the paired-gate's perspective both are "no shadow data this
+        cycle", and both get the same rate-limited WARNING treatment so a
+        persistently-broken artifact doesn't page every poll cycle.
+        """
+        self.cycles_without_shadow += 1
+        now = self._clock()
+        if (
+            self._last_absence_warn is None
+            or (now - self._last_absence_warn) >= _ABSENCE_WARN_INTERVAL_S
+        ):
+            logger.warning(
+                f"shadow forecaster: {reason} for {self.domain} — paired-gate data NOT "
+                f"accruing (cycle {self.cycles_without_shadow})",
+                domain=self.domain,
+                cycles_without_shadow=self.cycles_without_shadow,
+            )
+            self._last_absence_warn = now
+
+    def observe(
+        self,
+        contract_id: str,
+        metadata: Any,
+        context: dict[str, Any],
+        *,
+        market_price_cents: int | None,
+        event_ticker: str | None = None,
+        strike_type: str | None = None,
+        floor_strike: float | None = None,
+        cap_strike: float | None = None,
+        horizon_bucket: str | None = None,
+    ) -> None:
+        """Run the shadow model on ``context`` and record one ledger row.
+
+        No-op (not an error) when no shadow model is loaded. Records at most
+        once per contract for this forecaster's lifetime (own ``_seen``).
+        Never raises — every exception is logged and counted.
+
+        The ``event_ticker``/``strike_type``/``floor_strike``/``cap_strike``/
+        ``horizon_bucket`` kwargs are the crypto scalar-bracket geometry (Step 0,
+        the hard prerequisite for this task): forwarded VERBATIM to
+        ``record_prediction``. A shadow row with a NULL ``floor_strike`` isn't
+        dropped, it's silently mis-scored — the RPS scoreboard's bracket sort
+        (``scoreboard.py::_bracket_sort_key``) defaults a missing floor to
+        ``-inf``, degrading the partition order to arbitrary instead of raising.
+        The caller (the seam in ``directional.py``/``hybrid.py``) is responsible
+        for deriving these EXACTLY as production does, via
+        ``sibyl.execution.crypto_bracket_fields`` — this method only forwards
+        whatever it is given, all optional/``None``-default so non-bracket
+        domains (out of Phase-1 scope) are unaffected.
+
+        ``context`` is the IDENTICAL dict/values production's own
+        ``predict_full`` just used (never re-derived here) — ``predict_full``
+        must not mutate context VALUES in-place (verified: crypto's
+        ``CryptoFeatureExtractor.extract`` filters+``.copy()``s the ``prices``
+        DataFrame before touching it, never writing back into the caller's
+        object; see ``test_observe_does_not_mutate_context``), or production's
+        cached objects (e.g. the ``prices`` DataFrame) would leak state
+        across the two calls sharing one context.
+        """
+        try:
+            model = self._model
+            entry = self._entry
+            if model is None or entry is None:
+                return  # idle: no shadow registered for this domain
+            if contract_id in self._seen:
+                return
+
+            result = model.predict_full(contract_id, metadata, **context)
+            forecast_prob = float(result.get("probability", 0.5))
+            confidence = float(result.get("confidence", 0.0))
+
+            price_cents = (
+                market_price_cents if market_price_cents is not None else _UNKNOWN_PRICE_CENTS
+            )
+            model_prob_cents = round(forecast_prob * 100)
+            edge_cents = model_prob_cents - price_cents
+            side = Side.YES if edge_cents >= 0 else Side.NO
+
+            sig = Signal(
+                contract_id=contract_id,
+                side=side,
+                quantity=0,  # record-only: this Signal is never submitted as an order
+                price_cents=price_cents,
+                edge_cents=edge_cents,
+                model_prob=forecast_prob,
+                confidence=confidence,
+                strategy="shadow_forecaster",
+                domain=self.domain,
+                metadata={"forecast_prob": forecast_prob},
+            )
+            mint_signal_provenance(
+                sig,
+                model_id=entry.model_id,
+                model_version=entry.version,
+                model_dir=entry.path,
+            )
+            prediction_id = self._ledger.record_prediction(
+                sig,
+                market_price_cents=price_cents,
+                event_ticker=event_ticker,
+                strike_type=strike_type,
+                floor_strike=floor_strike,
+                cap_strike=cap_strike,
+                horizon_bucket=horizon_bucket,
+            )
+            if prediction_id is not None:
+                # Mirrors live_trader.py's write-then-mark discipline: a failed
+                # write must not be marked seen, or the contract would be
+                # orphaned (unobserved) until process restart.
+                self._seen.add(contract_id)
+                self.recorded += 1
+        except Exception:
+            logger.warning(
+                "shadow_forecaster.observe failed", contract_id=contract_id, exc_info=True
+            )
+            self.errors += 1

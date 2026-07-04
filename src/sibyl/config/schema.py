@@ -857,6 +857,27 @@ class QuoteQualityConfig:
 
 
 @dataclass
+class ShadowPredictorConfig:
+    """In-process shadow forecaster (maps to [trader.shadow_predictor] in TOML).
+
+    Phase 1 (ADR-023, panel Option B): a domain's ``shadow_production`` model
+    predicts IN-PROCESS alongside the live strategy, on the identical
+    prediction ``context``, and records to the alpha event ledger under its
+    OWN explicit identity — record-only, never trading, never blocking the
+    production cycle. This is what lets a ledger-backed paired comparison
+    accrue for the mandatory live-gate without a separate shadow trading
+    service (see ``docs/superpowers/plans/2026-07-04-phase1-shadow-forecaster.md``).
+
+    Crypto-only in Phase 1 — other domains (weather/economics record-only
+    shadows) fan out "after crypto proves the lap" (plan Out of Scope).
+    Disabled by default per the overlays-off repo convention.
+    """
+
+    enabled: bool = False
+    domains: list[str] = field(default_factory=lambda: ["crypto"])
+
+
+@dataclass
 class TraderConfig:
     """Live trader runtime configuration (maps to [trader] in TOML)."""
 
@@ -928,6 +949,16 @@ class TraderConfig:
     and plumbed through cli/factory.py into LiveTraderConfig.quote_quality_*
     (gate) + DirectionalConfig.use_touchable_edge (edge math) so the knobs
     reach the running trader. See QuoteQualityConfig for provenance.
+    """
+
+    shadow_predictor: ShadowPredictorConfig = field(default_factory=ShadowPredictorConfig)
+    """In-process shadow forecaster ([trader.shadow_predictor] nested block).
+
+    Built explicitly by the loader (nested table, like market_band_filter)
+    and plumbed through cli/factory.py into LiveTraderConfig.shadow_predictor_*,
+    which the factory itself reads back to decide whether to construct a
+    ShadowForecaster and attach it via ``trader.set_shadow_forecaster()``. See
+    ShadowPredictorConfig for the ADR-023 Phase-1 design.
     """
 
 

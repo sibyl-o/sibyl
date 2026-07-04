@@ -3242,6 +3242,8 @@ def create_live_trader(
     _mbf = getattr(tc, "market_band_filter", None)
     # Nested [trader.quote_quality] block (same getattr-guard rationale).
     _qq = getattr(tc, "quote_quality", None)
+    # Nested [trader.shadow_predictor] block (same getattr-guard rationale).
+    _sp = getattr(tc, "shadow_predictor", None)
 
     # Auto-generate contracts for all domains and sync paper prices
     contract_ids = tc.contract_ids
@@ -3294,6 +3296,13 @@ def create_live_trader(
         quote_quality_domains=list(getattr(_qq, "domains", None) or ["crypto"]),
         quote_quality_max_age_s=float(getattr(_qq, "max_quote_age_s", 240.0)),
         quote_quality_max_spread_cents=int(getattr(_qq, "max_spread_cents", 20)),
+        # Shadow forecaster plumb-through ([trader.shadow_predictor] →
+        # LiveTraderConfig.shadow_predictor_*). Same dead-knob rationale as the
+        # band filter / quote-quality gates above — the ShadowForecaster
+        # construction block below reads these BACK off trader_config (not the
+        # raw TOML dataclass) to decide whether to build + attach one.
+        shadow_predictor_enabled=bool(getattr(_sp, "enabled", False)),
+        shadow_predictor_domains=list(getattr(_sp, "domains", None) or ["crypto"]),
     )
 
     # Seed paper contracts — REAL Kalshi quotes for scanned crypto brackets
@@ -3401,6 +3410,54 @@ def create_live_trader(
         logger.info("AuditTrail wired onto LiveTrader (audit TODO #16)")
     except Exception:  # pragma: no cover — defensive
         logger.warning("AuditTrail wire failed; audit JSONL writes will skip", exc_info=True)
+
+    # Phase-1 shadow forecaster (ADR-023 Option B). Constructed only when
+    # [trader.shadow_predictor] is enabled AND its configured domain set
+    # includes crypto — Task 3 scope is crypto-only (other domains fan out
+    # "after crypto proves the lap", per the plan's Out-of-Scope section).
+    # Reads the flat LiveTraderConfig fields (not the raw TOML dataclass) —
+    # the dead-knob-avoidance discipline used elsewhere in this function.
+    _shadow_domains = trader_config.shadow_predictor_domains
+    if trader_config.shadow_predictor_enabled and "crypto" in _shadow_domains:
+        try:
+            from sibyl.execution.shadow_forecaster import ShadowForecaster
+            from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+            from sibyl.models.registry import ModelRegistry
+
+            # Reuse the SAME AlphaEventLedger instance the trader's own record
+            # path (_record_alpha_prediction) lazily constructs — both must
+            # write through one object so its health counters (e.g.
+            # skipped_missing_identity) stay coherent with what the scoreboard
+            # subscriber reports, and so we don't stand up a second, redundant
+            # DB-pool-touching object.
+            if trader._alpha_ledger is None:
+                trader._alpha_ledger = AlphaEventLedger()
+
+            def _shadow_model_loader(path: str, _config: SibylConfig = config) -> Any:
+                from sibyl.domains.crypto.model import CryptoPredictionModel
+
+                crypto_cfg = _config.domains.get("crypto")
+                interval = crypto_cfg.extra.get("price_interval", "1d") if crypto_cfg else "1d"
+                model = CryptoPredictionModel(model_dir=path, interval=interval)
+                model.load()
+                return model
+
+            # Constructed once and closed over — the PG-backed registry uses a
+            # shared connection pool so a per-poll-cycle instantiation was
+            # churn-only, not a correctness issue, but it's free to hoist.
+            _shadow_registry = ModelRegistry()
+            shadow_forecaster = ShadowForecaster(
+                trader._alpha_ledger,
+                registry_fetch=lambda: _shadow_registry.get_shadow_production("crypto"),
+                model_loader=_shadow_model_loader,
+                domain="crypto",
+            )
+            trader.set_shadow_forecaster(shadow_forecaster)
+            logger.info("ShadowForecaster wired for crypto (Phase 1, ADR-023)")
+        except Exception:
+            logger.warning(
+                "ShadowForecaster wiring failed; shadow predictions disabled", exc_info=True
+            )
 
     return trader
 

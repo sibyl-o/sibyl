@@ -232,102 +232,21 @@ _FORECAST_DEAD_LETTER_MISSES = 3
 # (panel review: bound the resource leak).
 _CRYPTO_SETTLE_MAX_AGE_DAYS = 14
 
-# Module-level, reused crypto parser (stateless regex + in-memory bracket cache,
-# no I/O). The alpha-ledger geometry/horizon helpers run once per scored signal on
-# the trade path, so we construct ONE instance here rather than per call. The
-# import is cheap + dependency-light (only ``re`` + ``sibyl.domains.base``), so it
-# is safe at module scope.
-from sibyl.domains.crypto.parser import CryptoContractParser  # noqa: E402
-
-_CRYPTO_PARSER = CryptoContractParser()
-
-
-def _crypto_scalar_bracket_fields(
-    signal: Any,
-) -> tuple[str | None, str | None, float | None, float | None]:
-    """Bracket geometry + event key for a crypto scalar-bracket prediction.
-
-    Returns ``(event_ticker, strike_type, floor_strike, cap_strike)``.
-
-    The values feed ``AlphaEventLedger.record_prediction`` so the settled ledger
-    row carries the ORDERED-partition geometry the RPS scoreboard needs
-    (``_bracket_sort_key`` orders on ``floor_strike``; ``scalar_bracket_event_id``
-    groups the legs). Best-effort: any parse miss yields ``None`` so the row still
-    lands (the completeness gate drops geometry-less events). Authoritative
-    geometry comes from the live scan cache via ``CryptoContractParser.parse``;
-    when only the ticker string is available (offline/CI) we map the tail
-    direction onto ``greater``/``less`` so a tail still orders correctly.
-    """
-    event_ticker: str | None = None
-    strike_type: str | None = None
-    floor_strike: float | None = None
-    cap_strike: float | None = None
-    try:
-        from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
-
-        cid = getattr(signal, "contract_id", "") or ""
-        event_ticker = scalar_bracket_event_id(cid)
-        meta = _CRYPTO_PARSER.parse(cid)
-        if meta is not None:
-            extra = meta.extra or {}
-            st = extra.get("strike_type")
-            if st is not None:
-                strike_type = str(st)
-                fl = extra.get("floor")
-                cp = extra.get("cap")
-                floor_strike = float(fl) if fl is not None else None
-                cap_strike = float(cp) if cp is not None else None
-            else:
-                # String-only fallback (no live scan cache): the ticker encodes a
-                # single tail threshold. Map it onto the partition's tail geometry
-                # so the bracket still orders on floor_strike.
-                direction = extra.get("direction")
-                strike = extra.get("strike")
-                if direction == "above" and strike is not None:
-                    strike_type, floor_strike = "greater", float(strike)
-                elif direction == "below" and strike is not None:
-                    strike_type, cap_strike = "less", float(strike)
-    except Exception:  # noqa: BLE001 — never block the trade path
-        logger.debug("crypto scalar-bracket geometry parse failed", exc_info=True)
-    return event_ticker, strike_type, floor_strike, cap_strike
-
-
-def _crypto_horizon_bucket(signal: Any) -> str:
-    """Decision→settle horizon bucket for a crypto prediction (NOT a constant).
-
-    Computes hours from the decision time (``signal.created_at``) to the contract
-    expiry (parsed from the ticker) and buckets it. Crypto Kalshi events span
-    intraday → multi-day, so a single constant bucket would be a lie; this returns
-    a real per-prediction bucket and only falls back to ``"unknown"`` when the
-    expiry truly cannot be parsed.
-    """
-    try:
-        meta = _CRYPTO_PARSER.parse(getattr(signal, "contract_id", "") or "")
-        if meta is None:
-            return "unknown"
-        extra = meta.extra or {}
-        y = extra.get("expiry_year")
-        mo = extra.get("expiry_month")
-        d = extra.get("expiry_day")
-        if not (y and mo and d):
-            return "unknown"
-        hh = int(extra.get("expiry_hour_utc", 23))
-        mm = int(extra.get("expiry_minute_utc", 59))
-        expiry = datetime(int(y), int(mo), int(d), hh, mm, tzinfo=UTC)
-        decided = getattr(signal, "created_at", None) or datetime.now(UTC)
-        hours = (expiry - decided).total_seconds() / 3600.0
-        if hours <= 1:
-            return "<=1h"
-        if hours <= 4:
-            return "1-4h"
-        if hours <= 24:
-            return "4-24h"
-        if hours <= 168:
-            return "1-7d"
-        return ">7d"
-    except Exception:  # noqa: BLE001
-        logger.debug("crypto horizon bucket compute failed", exc_info=True)
-        return "unknown"
+# Crypto scalar-bracket geometry + horizon-bucket helpers, + the shared
+# parser instance. Lifted to ``crypto_bracket_fields.py`` (2026-07-04, Phase 1
+# Task 3 Step 0) so the Phase-1 ShadowForecaster seam (directional.py/
+# hybrid.py) can derive the IDENTICAL geometry production stamps here, rather
+# than duplicating the parse logic. Re-exported under the original private
+# names for backward compatibility with this module's own call sites (below)
+# and existing tests that import the two functions directly from
+# ``live_trader``.
+from sibyl.execution.crypto_bracket_fields import _CRYPTO_PARSER  # noqa: E402
+from sibyl.execution.crypto_bracket_fields import (  # noqa: E402
+    crypto_horizon_bucket as _crypto_horizon_bucket,
+)
+from sibyl.execution.crypto_bracket_fields import (  # noqa: E402
+    crypto_scalar_bracket_fields as _crypto_scalar_bracket_fields,
+)
 
 
 def _append_jsonl_locked(path: Path, line: str) -> None:
@@ -457,6 +376,19 @@ class LiveTraderConfig:
     quote_quality_domains: list[str] = field(default_factory=lambda: ["crypto"])
     quote_quality_max_age_s: float = 240.0
     quote_quality_max_spread_cents: int = 20
+    # In-process shadow forecaster (Phase 1, ADR-023) — mirrors
+    # TraderConfig.shadow_predictor (the [trader.shadow_predictor] TOML block;
+    # same dead-knob rationale as the band filter / quote-quality fields
+    # above). ``cli/factory.py`` reads these BACK off the built
+    # LiveTraderConfig (not the raw TOML dataclass) to decide whether to
+    # construct a ShadowForecaster and attach it via
+    # ``LiveTrader.set_shadow_forecaster()`` — so a TOML knob with no
+    # LiveTraderConfig twin never becomes dead config. The actual runtime
+    # gate for the poll-cycle reload + the strategy seam is a plain
+    # None-check on the attached forecaster (Global Constraints: "Forecaster
+    # absent -> zero behavior change"), not a re-read of these fields.
+    shadow_predictor_enabled: bool = False
+    shadow_predictor_domains: list[str] = field(default_factory=lambda: ["crypto"])
 
 
 class LiveTrader:
@@ -710,6 +642,13 @@ class LiveTrader:
         # the registry every signal).
         self._alpha_ledger: Any = None  # AlphaEventLedger
         self._alpha_model_cache: dict[str, tuple[int | None, str | None]] = {}
+        # Phase-1 shadow forecaster sidecar (ADR-023 Option B). None unless
+        # ``cli/factory.py`` attaches one via ``set_shadow_forecaster()`` (gated
+        # on [trader.shadow_predictor] being enabled for a domain this book
+        # routes) — the None-check IS the enable/disable switch everywhere this
+        # is read (Global Constraints: "Forecaster absent -> zero behavior
+        # change").
+        self._shadow_forecaster: Any = None  # ShadowForecaster
         # When True, the next loop iteration in _poll_cycle will re-fetch
         # positions from the exchange. Set in the fill callback (so refreshes
         # happen only after actual broker state changes), not on signal
@@ -789,6 +728,28 @@ class LiveTrader:
         self._cycle_max_quote_age_s: float | None = None
         self._foreign_contracts_blocked = 0  # ADR-013 cross-domain guard
         self._api_errors = 0
+
+    def set_shadow_forecaster(self, forecaster: Any) -> None:
+        """Attach the Phase-1 ``ShadowForecaster`` sidecar (ADR-023 Option B).
+
+        Called by ``cli/factory.py`` once, at construction time, already gated
+        on ``[trader.shadow_predictor]`` being enabled for a domain this book
+        routes — this method itself does no config gating, it just stores the
+        reference and propagates it to the active strategy (hasattr-gated,
+        mirroring the settle-contract cross-client pattern: not every strategy
+        exposes ``set_shadow_forecaster``, and that's fine — a strategy that
+        doesn't is simply never observed).
+
+        ``forecaster`` may be ``None`` (explicit detach); the poll-cycle reload
+        call and the strategy seam both treat ``None`` as "disabled", never as
+        an error.
+        """
+        self._shadow_forecaster = forecaster
+        if hasattr(self._strategy, "set_shadow_forecaster"):
+            try:
+                self._strategy.set_shadow_forecaster(forecaster)
+            except Exception:
+                logger.warning("Failed to propagate shadow forecaster to strategy", exc_info=True)
 
     # ------------------------------------------------------------------
     # ADR-002: production venue policy
@@ -1392,6 +1353,16 @@ class LiveTrader:
 
     async def _poll_cycle(self) -> None:
         """Iterate over contracts, get market data, feed strategy."""
+        # Phase-1 shadow forecaster (ADR-023): per-cycle top-of-loop registry
+        # poll, never mid-contract-loop (a model load is a multi-second
+        # operation — acceptable only at this poll boundary). Fail-soft: a
+        # reload failure must never stall the production cycle it precedes.
+        if self._shadow_forecaster is not None:
+            try:
+                self._shadow_forecaster.maybe_reload()
+            except Exception:
+                logger.warning("shadow_forecaster.maybe_reload failed", exc_info=True)
+
         self._cycles += 1
         self._cycle_signals: list[dict] = []
         self._cycle_max_quote_age_s = None
@@ -4033,29 +4004,47 @@ class LiveTrader:
         so a forecast-only outcome never reaches the money/validator/anomaly/drift
         subscribers.
 
+        LEDGER-WIDE (Phase-1 shadow-forecaster generalization, 2026-07-04): the fetch is
+        domain-wide (``open_forecast_rows_for_domain``), not scoped to the configured
+        ``tournament_model_id``/``production_model_id`` — a contract can carry open rows
+        from SEVERAL ledger identities at once (production + an in-process
+        ``ShadowForecaster``, or a demoted shadow's stranded history). Kalshi's result for
+        a contract is identity-independent, so each contract is resolved against Kalshi
+        ONCE per event and the outcome is fanned out to every identity holding an open row
+        on it. This also HEALS historical stranding: a demoted shadow's old open rows
+        settle on the next sweep, same as production's — bounded by the
+        ``_CRYPTO_SETTLE_MAX_AGE_DAYS`` re-poll cut-off (events expired longer ago than
+        that are never re-fetched from Kalshi, so their rows stay open by design). To make
+        the heal actually reach stranded identities, the fetch loop deliberately does NOT
+        gate on ``_settled_contract_ids`` (same stance as ``_settle_signal_forecasts``):
+        that set is keyed on bare contract_id and durably persisted, so production's past
+        settles would discard a shadow's still-open rows on the same contracts before the
+        identity grouping ever saw them. Re-sweeps are free — ``mark_settled_forecasts``
+        is idempotent (``settled_at IS NULL``) and ``n<=0`` never re-publishes. The
+        reconciliation guard (``event_has_settled_bracket``) is evaluated PER IDENTITY — a
+        prior partial settle can leave one identity's partition touched while another's is
+        still clean, so a tripped guard drops only that identity's rows for this event, not
+        the whole event.
+
         Per-EVENT joint resolution — the partition is the settlement unit, not the row:
         an event is settled ONLY when every open bracket is FINALIZED on Kalshi and
         EXACTLY ONE settled YES (a valid mutually-exclusive partition). Otherwise the
         whole event is skipped + left open (the RPS scorer's completeness gate excludes
         incomplete/multi-YES partitions anyway, so a partial settle would just sit
         un-scored). Idempotent (``mark_settled_forecasts`` on ``settled_at IS NULL``).
-        Fail-soft — never raises into the settle loop.
+        Fail-soft per contract AND per identity — never raises into the settle loop.
         """
         if self._settlement_bus is None:
             return
         domain = self._process_ledger_domain()
         if domain not in _SCALAR_BRACKET_FORECAST_DOMAINS:
             return
-        model_id = self._config.tournament_model_id or self._config.production_model_id
-        if not model_id:
-            return
         try:
             if self._alpha_ledger is None:
                 from sibyl.learning.alpha_event_ledger import AlphaEventLedger
 
                 self._alpha_ledger = AlphaEventLedger()
-            version, _model_dir = self._resolve_alpha_model_identity(model_id)
-            open_rows = self._alpha_ledger.open_forecast_contracts(model_id, version, domain)
+            open_rows = self._alpha_ledger.open_forecast_rows_for_domain(domain)
         except Exception:
             logger.debug("crypto bracket settle: open-row lookup failed", exc_info=True)
             return
@@ -4065,12 +4054,24 @@ class LiveTrader:
         if ledger is None:  # mypy guard
             return
 
-        # Group open brackets by EVENT (the partition is the settlement unit).
+        # Group open brackets by EVENT (the partition is the settlement unit). A
+        # contract can appear more than once here — one row per (model_id,
+        # model_version) ledger identity holding it open — all sharing the same
+        # real-world Kalshi resolution.
         by_event: dict[str, list[dict[str, Any]]] = {}
         for r in open_rows:
             cid = str(r.get("contract_id") or "")
-            if not cid or cid in self._settled_contract_ids:
+            if not cid:
                 continue
+            # Deliberately NOT gated on self._settled_contract_ids (the sibling
+            # _settle_signal_forecasts' documented stance): that set is keyed on
+            # bare contract_id, durably persisted (checkpoint + settlements.jsonl),
+            # and populated by production's settles — gating here would discard a
+            # shadow (or demoted-shadow) identity's still-open rows on any contract
+            # production already settled, silently defeating the multi-identity
+            # heal. The ledger query already excludes settled rows, and
+            # mark_settled_forecasts is idempotent (settled_at IS NULL) with
+            # n<=0 never re-publishing, so re-sweeps are free.
             eid = str(r.get("event_ticker") or "") or self._crypto_event_stem(cid)
             if eid:
                 by_event.setdefault(eid, []).append(r)
@@ -4084,19 +4085,39 @@ class LiveTrader:
         resolver = self._kalshi_bracket_resolver or fetch_kalshi_public_results
         now = datetime.now(UTC)
         n_events = 0
+        ident_settled: dict[str, int] = {}  # "model_id:vN" → rows settled this cycle
         for eid, rows in expired.items():
-            # Reconciliation guard (panel review): only resolve an ALL-OPEN partition.
-            # If any bracket of this event is already settled — by another path or by a
-            # prior partial settle of this sweep — the open-subset n_yes check below is
-            # unsound, so skip the whole event (it stays as-is; never half-resolved).
             ev_ticker = str(rows[0].get("event_ticker") or "")
-            if ev_ticker and ledger.event_has_settled_bracket(
-                event_ticker=ev_ticker,
-                model_id=str(rows[0].get("model_id") or ""),
-                model_version=rows[0].get("model_version"),
-            ):
+
+            # Split this event's open rows by ledger IDENTITY, then apply the
+            # reconciliation guard PER IDENTITY (panel review): if ANY bracket
+            # already settled for a given (model_id, model_version) — by another
+            # path, or by a prior partial settle of this sweep — that identity's
+            # open-subset n_yes check would be unsound, so its rows are dropped
+            # for this cycle. Other identities on the same event are unaffected.
+            by_identity: dict[tuple[str, Any], list[dict[str, Any]]] = {}
+            for r in rows:
+                mid = r.get("model_id")
+                if not mid:
+                    continue
+                by_identity.setdefault((str(mid), r.get("model_version")), []).append(r)
+            if not by_identity:
                 continue
-            cids = [str(r["contract_id"]) for r in rows]
+
+            surviving: dict[tuple[str, Any], list[dict[str, Any]]] = {}
+            for (mid, mver), ident_rows in by_identity.items():
+                if ev_ticker and ledger.event_has_settled_bracket(
+                    event_ticker=ev_ticker, model_id=mid, model_version=mver
+                ):
+                    continue
+                surviving[(mid, mver)] = ident_rows
+            if not surviving:
+                continue  # every identity's partition already touched — nothing to do
+
+            # Resolve each CONTRACT's Kalshi outcome ONCE — the real-world result is
+            # identity-independent — over the union of surviving identities'
+            # recorded brackets, then fan the outcome out per identity below.
+            cids = sorted({str(r["contract_id"]) for grp in surviving.values() for r in grp})
             try:
                 results = resolver(cids)
             except Exception:
@@ -4118,65 +4139,71 @@ class LiveTrader:
                 )
                 continue
             settled_any = False
-            for r in rows:
-                cid = str(r["contract_id"])
-                if not r.get("model_id"):
-                    continue
-                favorable = outcomes[cid] == "yes"
-                try:
-                    n = ledger.mark_settled_forecasts(
-                        contract_id=cid,
-                        model_id=str(r["model_id"]),
-                        model_version=r.get("model_version"),
-                        outcome=favorable,
-                        realized_value=None,  # RPS scores the partition outcome, not a scalar
-                        settled_at=now,
-                    )
-                except Exception:
-                    logger.warning(
-                        "crypto bracket settle: back-fill failed for %s", cid, exc_info=True
-                    )
-                    continue
-                if n <= 0:
-                    continue
-                # Ledger is the source of truth + the scoreboard recomputes the FULL
-                # window from it on ANY published event, so a single publish failure
-                # doesn't lose this bracket (a sibling's publish re-includes it) — but
-                # isolate it so one bus error can't abort the rest of the partition.
-                self._settled_contract_ids.add(cid)
-                settled_any = True
-                try:
-                    self._settlement_bus.publish_measurement(
-                        SettlementEvent(
+            for (mid, mver), ident_rows in surviving.items():
+                for r in ident_rows:
+                    cid = str(r["contract_id"])
+                    favorable = outcomes[cid] == "yes"
+                    try:
+                        n = ledger.mark_settled_forecasts(
                             contract_id=cid,
-                            predicted_prob=float(r.get("predicted_prob") or 0.0),
+                            model_id=mid,
+                            model_version=mver,
                             outcome=favorable,
-                            realized_pnl_cents=0,  # observe-only: no position, no P&L
-                            side="yes",
-                            domain=domain,
+                            realized_value=None,  # RPS scores the partition, not a scalar
                             settled_at=now,
-                            prediction_id=r.get("prediction_id"),
-                            model_id=r.get("model_id"),
-                            model_version=r.get("model_version"),
-                            regime_id=r.get("regime_id"),
                         )
-                    )
-                except Exception:
-                    logger.error(
-                        "crypto bracket settle: measurement publish failed for %s "
-                        "(ledger settled; scoreboard recomputes on the next event)",
-                        cid,
-                        exc_info=True,
-                    )
+                    except Exception:
+                        logger.warning(
+                            "crypto bracket settle: back-fill failed for %s (model=%s v%s)",
+                            cid,
+                            mid,
+                            mver,
+                            exc_info=True,
+                        )
+                        continue  # this identity's row stays open; others unaffected
+                    if n <= 0:
+                        continue
+                    # Ledger is the source of truth + the scoreboard recomputes the
+                    # FULL window from it on ANY published event, so a single
+                    # publish failure doesn't lose this bracket (a sibling's
+                    # publish re-includes it) — but isolate it so one bus error
+                    # can't abort the rest of the partition.
+                    self._settled_contract_ids.add(cid)
+                    settled_any = True
+                    ident_key = f"{mid}:v{mver}"
+                    ident_settled[ident_key] = ident_settled.get(ident_key, 0) + 1
+                    try:
+                        self._settlement_bus.publish_measurement(
+                            SettlementEvent(
+                                contract_id=cid,
+                                predicted_prob=float(r.get("predicted_prob") or 0.0),
+                                outcome=favorable,
+                                realized_pnl_cents=0,  # observe-only: no position, no P&L
+                                side="yes",
+                                domain=domain,
+                                settled_at=now,
+                                prediction_id=r.get("prediction_id"),
+                                model_id=mid,
+                                model_version=mver,
+                                regime_id=r.get("regime_id"),
+                            )
+                        )
+                    except Exception:
+                        logger.error(
+                            "crypto bracket settle: measurement publish failed for %s "
+                            "(ledger settled; scoreboard recomputes on the next event)",
+                            cid,
+                            exc_info=True,
+                        )
             if settled_any:
                 n_events += 1
         if n_events:
             logger.info(
                 "crypto bracket settle: settled %d event partition(s) from Kalshi public "
-                "results (domain=%s model=%s)",
+                "results (domain=%s, identities: %s)",
                 n_events,
                 domain,
-                model_id,
+                ", ".join(f"{k}={n}" for k, n in sorted(ident_settled.items())),
             )
 
     def _contract_event_date(self, contract_id: str) -> str | None:
