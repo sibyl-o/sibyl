@@ -87,6 +87,28 @@ class SignalEnsembleStrategy(TradingStrategy):
     def name(self) -> str:
         return "signal_ensemble"
 
+    def set_shadow_forecaster(self, forecaster: Any) -> None:
+        """Forward the Phase-1 ShadowForecaster (ADR-023) to every child that
+        accepts one (hasattr-gated per child — mean-reversion has no prediction
+        seam and is skipped).
+
+        Without this forward, ``LiveTrader.set_shadow_forecaster``'s hasattr
+        gate saw an ensemble with no hook and skipped SILENTLY — the wrapped
+        DirectionalStrategy never received the forecaster and zero shadow rows
+        accrued (found by the Phase-1 gmk live verification, 2026-07-04: the
+        crypto book runs signal_ensemble, not bare directional).
+        """
+        forwarded = 0
+        for strat in self._strategies:
+            if hasattr(strat, "set_shadow_forecaster"):
+                strat.set_shadow_forecaster(forecaster)
+                forwarded += 1
+        if forecaster is not None and forwarded == 0:
+            logger.warning(
+                "signal_ensemble: no child strategy accepts the shadow forecaster — "
+                "the shadow seam will not fire on this book"
+            )
+
     async def on_market_data(
         self,
         contract_id: str,
