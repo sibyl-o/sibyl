@@ -93,7 +93,7 @@ The extractor accepts an `interval` parameter (`"1h"`, `"4h"`, `"1d"`) and scale
 | Fetcher | Source | Data |
 |---------|--------|------|
 | `fetcher.py` | Binance (US) | OHLCV candles |
-| `derivatives_fetcher.py` | Binance Futures | Funding rates, open interest |
+| `derivatives_fetcher.py` | OKX (primary), Bybit-mainnet (fallback, unauthenticated) | Funding rates, open interest |
 | `iv_fetcher.py` | Deribit | Implied volatility |
 | `options_fetcher.py` | Deribit | Options chains (GEX, expiry, skew) |
 | `macro_fetcher.py` | FRED API | VIX, DXY, yields, M2, HY spread (9 series) |
@@ -183,7 +183,7 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 | `features/denoising.py` | `SavitzkyGolayDenoiser` -- S-G smoothing on training features |
 | `features/frac_diff.py` | `FractionalDifferentiator` -- De Prado AFML Ch.5, training-time only |
 | `data/fetcher.py` | Binance OHLCV fetcher |
-| `data/derivatives_fetcher.py` | Funding rates, open interest |
+| `data/derivatives_fetcher.py` | OKX + Bybit fallback: funding rates, open interest |
 | `data/iv_fetcher.py` | Deribit implied volatility |
 | `data/options_fetcher.py` | Deribit options chains |
 | `data/macro_fetcher.py` | FRED API (9 series) |

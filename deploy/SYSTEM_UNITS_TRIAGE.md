@@ -89,7 +89,7 @@ sudo systemctl enable --now sibyl-equities-paper.service        # daemon, no tim
 sudo systemctl enable --now sibyl-equities-v8c-paper.service    # daemon, no timer
 sudo systemctl enable --now sibyl-equities-rebalance.timer
 sudo systemctl enable --now sibyl-equities-snapshot.timer
-sudo systemctl enable --now sibyl-funding-harvest.timer
+# sudo systemctl enable --now sibyl-funding-harvest.timer  [RETIRED: Bybit US geo-blocked + never-provisioned creds; see sibyl-basis-harvest.timer in Batch 3]
 sudo systemctl enable --now sibyl-put-write.timer
 ```
 
@@ -130,7 +130,7 @@ on gmk. Enable only after confirming the context fits.
 | `sibyl-lob-capture-{alpaca,bybit,kraken}.service` | LOB capture writes ~GB/day per exchange. Disk first. |
 | `sibyl-paper-kraken.service` | Needs KRAKEN_API_KEY (not in /etc/sibyl/env on gmk). |
 | `sibyl-copy-trader.service` | Polymarket copy-trader; needs POLYMARKET_* creds. |
-| `sibyl-funding-harvest.timer` | Cross-exchange funding arb; needs Kraken creds. |
+| `sibyl-funding-harvest.timer` | **RETIRED** — Bybit US geo-blocked + never-provisioned creds. Basis harvest is the successor (see Batch 3). |
 | `sibyl-promtail.service` | Loki log shipping; needs Loki backend configured. |
 | `sibyl-forgejo-sync.timer` | gitops mirror; needs Forgejo server + env setup. |
 | `sibyl-duckdb.service` | DuckDB analytics server; opt-in for ad-hoc queries. |
