@@ -7,11 +7,14 @@ each scenario). The planner is pure: no I/O, no clock — ``as_of`` is injected.
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
 from sibyl.trading.basis.config import load_basis_config
+from sibyl.trading.basis.margin import _round_half_away, im_fraction
+from sibyl.trading.basis.math import annualized_basis_bps
 from sibyl.trading.basis.planner import (
     BasisAction,
     BasisOrder,
@@ -362,3 +365,206 @@ class TestFrozenDataclasses:
         o = _one(_plan([_q("MBT", 30, futures_bid=6_400_000, futures_ask=6_401_000)]))
         with pytest.raises(Exception):  # noqa: B017,PT011 — FrozenInstanceError
             o.contracts = 99  # type: ignore[misc]
+
+
+# ---------------------------------------------------------------------------
+# I1: dd_flatten fires before quote lookup
+# ---------------------------------------------------------------------------
+
+
+class TestDdFlattenPrecedence:
+    def test_dd_flatten_fires_without_quote(self) -> None:
+        """I1: risk-flatten must fire even when the held position has no quote.
+
+        Before the fix the quote lookup short-circuited first (HOLD 'no_quote_data').
+        After the fix dd_flatten is checked first → CLOSE.
+        """
+        o = _one(_plan([], positions={"MBT": _pos("MBT", 30)}, dd=10.0))
+        assert o.action is BasisAction.CLOSE
+        assert "dd_flatten" in o.reason
+
+
+# ---------------------------------------------------------------------------
+# I2: roll window >= boundary (exact)
+# ---------------------------------------------------------------------------
+
+
+class TestRollWindowBoundary:
+    def test_roll_window_at_exact_boundary(self) -> None:
+        """I2: as_of == expiry − roll_days_before_ltd triggers the roll window.
+
+        roll_days_before_ltd = 2.  dte == 2 is exactly at the ``>=`` boundary.
+        Mutating >= to > in the window check must cause this test to fail.
+        """
+        near = _q("MBT", 2, futures_bid=6_150_000, futures_ask=6_160_000)
+        far = _q("MBT", 60, futures_bid=6_400_000, futures_ask=6_401_000)
+        o = _one(_plan([near, far], positions={"MBT": _pos("MBT", 2)}))
+        assert o.action is BasisAction.ROLL
+        assert o.roll_to_expiry == AS_OF + timedelta(days=60)
+
+
+# ---------------------------------------------------------------------------
+# I3: at-threshold entry (net carry == tbill + entry_buffer exactly)
+# ---------------------------------------------------------------------------
+
+
+class TestAtThresholdEntry:
+    def test_opens_at_exact_carry_threshold(self) -> None:
+        """I3: best_net == tbill + entry_buffer_bps exactly → OPEN (>= not >).
+
+        Algebraic solve: choose tbill so that
+            net = gross − amortized − im_frac*(tbill+150) = tbill + 150 = T
+            ⟹ T = (gross − amortized) / (1 + im_frac)
+            ⟹ tbill = T − 150
+
+        Same float operations as the planner ensure the equality holds bit-for-bit.
+        """
+        dte = 30
+        futures_bid = 6_400_000
+        spot_ask = SPOT  # BRR-tracked → BRR gate passes
+        spec = CONFIG.contracts["MBT"]
+
+        gross = annualized_basis_bps(
+            futures_price_cents=futures_bid,
+            spot_price_cents=spot_ask,
+            days_to_expiry=dte,
+        )
+        notional = _round_half_away(futures_bid * spec.contract_size_coin)
+        spot_rt = 2.0 * CONFIG.spot_taker_fee_bps
+        futures_rt = 2 * (spec.futures_fee_per_side_cents + spec.slippage_cents_per_contract)
+        futures_rt_bps_val = futures_rt / notional * 10_000.0
+        amortized = (spot_rt + futures_rt_bps_val) * (365.0 / dte)
+        im_frac = im_fraction(SIGMA, floor=CONFIG.im_floor_fraction, k=CONFIG.im_vol_k)
+
+        # net = A − im_frac*(tbill+150); threshold = tbill+150 = T
+        # Setting net = threshold: A = (1 + im_frac)*T → T = A/(1+im_frac)
+        A = gross - amortized
+        T = A / (1.0 + im_frac)
+        tbill_at_threshold = T - CONFIG.entry_buffer_bps
+
+        q = _q("MBT", dte, futures_bid=futures_bid, futures_ask=futures_bid + 1000)
+        o = _one(_plan([q], tbill_bps=tbill_at_threshold))
+        assert o.action is BasisAction.OPEN
+
+
+# ---------------------------------------------------------------------------
+# M1: no_sigma_data paths
+# ---------------------------------------------------------------------------
+
+
+class TestNoSigmaData:
+    def test_held_no_sigma_holds(self) -> None:
+        """M1: held root with sigma missing → HOLD 'no_sigma_data'."""
+        q = _q("MBT", 30, futures_bid=6_299_000, futures_ask=6_300_000)
+        # Pass sigma={} so sigma_daily_by_root.get("MBT") returns None.
+        o = _one(_plan([q], positions={"MBT": _pos("MBT", 30)}, sigma={}))
+        assert o.action is BasisAction.HOLD
+        assert "no_sigma_data" in o.reason
+
+    def test_unheld_no_sigma_skips(self) -> None:
+        """M1: unheld root with sigma missing → SKIP 'no_sigma_data'."""
+        q = _q("MBT", 30, futures_bid=6_400_000, futures_ask=6_401_000)
+        o = _one(_plan([q], sigma={}))
+        assert o.action is BasisAction.SKIP
+        assert "no_sigma_data" in o.reason
+
+
+# ---------------------------------------------------------------------------
+# M3: cross-root cash pool
+# ---------------------------------------------------------------------------
+
+
+class TestCrossRootCashPool:
+    def test_cross_root_cash_pool_second_root_capped(self) -> None:
+        """M3: sleeve cash shared across roots (alphabetical order).
+
+        With sleeve_cash < 2×per_contract_need, MBT (alphabetically first) opens
+        and consumes most of the cash; MET gets whatever remains — zero in this case.
+
+        Per-contract cash need for both roots at standard prices (6.4M futures,
+        6.2M spot, σ=0.02): spot_cost 620_000 + stressed IM 320_000 = 940_000 ¢.
+        """
+        mbt_q = _q("MBT", 30, futures_bid=6_400_000, futures_ask=6_401_000)
+        met_q = _q("MET", 30, futures_bid=6_400_000, futures_ask=6_401_000)
+        # 2_000_000 ¢ < 2 × 940_000 ¢ = 1_880_000 ¢ for MBT + MET both opening.
+        orders = _plan([mbt_q, met_q], sleeve_cash=2_000_000)
+        by_root = {o.root: o for o in orders}
+
+        mbt = by_root["MBT"]
+        met = by_root["MET"]
+
+        # MBT goes first (alphabetical); opens with cash available.
+        assert mbt.action is BasisAction.OPEN
+        # MET is starved by the remaining pool.
+        assert met.action is BasisAction.SKIP
+        assert "budget_exhausted" in met.reason
+
+        # Combined cash need must not exceed the sleeve budget.
+        per_need = 940_000  # spot 620K + stressed IM 320K
+        assert mbt.contracts * per_need + met.contracts * per_need <= 2_000_000
+
+
+# ---------------------------------------------------------------------------
+# M4: degenerate-quote guard
+# ---------------------------------------------------------------------------
+
+
+class TestDegenerateQuote:
+    def test_degenerate_notional_skips_no_exception(self) -> None:
+        """M4: futures_bid so tiny that per-contract notional rounds to ≤ 0.
+
+        futures_bid=4 → _round_half_away(4 * 0.1) = _round_half_away(0.4) = 0.
+        Without the guard net_carry_bps raises ValueError; with it → SKIP.
+        """
+        # spot_bid=spot_ask=3 so BRR gate passes with brr=3.
+        q = _q("MBT", 30, futures_bid=4, futures_ask=5, spot_bid=3, spot_ask=3)
+        o = _one(_plan([q], brr={"MBT": 3}))
+        assert o.action is BasisAction.SKIP
+        assert "degenerate_quote" in o.reason
+
+
+# ---------------------------------------------------------------------------
+# M6: OI floor
+# ---------------------------------------------------------------------------
+
+
+class TestOIFloor:
+    def test_oi_below_floor_skips(self) -> None:
+        """M6: open_interest below configured min_open_interest → SKIP."""
+        cfg = dataclasses.replace(CONFIG, min_open_interest=100)
+        q = _q("MBT", 30, futures_bid=6_400_000, futures_ask=6_401_000, open_interest=50)
+        o = _one(
+            plan_basis_orders(
+                [q],
+                {},
+                cfg,
+                tbill_bps=TBILL,
+                brr_by_root={"MBT": BRR},
+                sigma_daily_by_root={"MBT": SIGMA},
+                sleeve_cash_cents=10_000_000,
+                observed_dd_pct=0.0,
+                as_of=AS_OF,
+            )
+        )
+        assert o.action is BasisAction.SKIP
+        assert "open_interest_below_floor" in o.reason
+
+    def test_oi_none_is_inert_with_floor_configured(self) -> None:
+        """M6: open_interest=None bypasses the OI floor gate (feed lacks OI data)."""
+        cfg = dataclasses.replace(CONFIG, min_open_interest=100)
+        q = _q("MBT", 30, futures_bid=6_400_000, futures_ask=6_401_000, open_interest=None)
+        o = _one(
+            plan_basis_orders(
+                [q],
+                {},
+                cfg,
+                tbill_bps=TBILL,
+                brr_by_root={"MBT": BRR},
+                sigma_daily_by_root={"MBT": SIGMA},
+                sleeve_cash_cents=10_000_000,
+                observed_dd_pct=0.0,
+                as_of=AS_OF,
+            )
+        )
+        # Gate is inert → proceeds to carry/sizing → rich quote opens.
+        assert o.action is BasisAction.OPEN

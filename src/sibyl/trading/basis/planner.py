@@ -22,15 +22,17 @@ and cash-need rounding, which use round-half-away-from-zero (RHAFZ) via
 Two passes, mirroring ``plan_funding_orders``:
 
 1. **Held roots** → HOLD / CLOSE / ROLL. Precedence:
-   ``no_quote_data`` → ``dd_flatten`` (risk halt) → ``brr_gate_closed``
-   (never trade blind) → roll window → ``basis_inverted`` → ``carry_below_tbill``
-   → HOLD. The roll window is checked before the inversion/carry exits because
-   inside the window the near contract must be dealt with regardless (ROLL
-   already closes it), and the near's ``days_to_expiry`` may be ≤ 0 there — the
-   exit math is only ever evaluated when ``days_to_expiry >= 3``.
+   ``dd_flatten`` (risk halt) → ``no_quote_data`` → ``brr_gate_closed``
+   (never trade blind) → ``no_sigma_data`` → roll window → ``basis_inverted``
+   → ``carry_below_tbill`` → HOLD. ``dd_flatten`` is checked first so a risk
+   flatten fires even without a quote, BRR, or sigma.  The roll window is
+   checked before the inversion/carry exits because inside the window the near
+   contract must be dealt with regardless (ROLL already closes it), and the
+   near's ``days_to_expiry`` may be ≤ 0 there — the exit math is only ever
+   evaluated when ``days_to_expiry >= 3``.
 2. **Unheld roots** → OPEN / SKIP. Gate order (test-visible):
-   ``dd_stop_entries`` → BRR presence → BRR tracking → OI floor →
-   carry threshold → sizing.
+   ``dd_stop_entries`` → BRR presence → sigma presence → BRR tracking
+   → OI floor → ``degenerate_quote`` → carry threshold → sizing.
 """
 
 from __future__ import annotations
@@ -301,6 +303,8 @@ def _best_roll_target(
 
     Applies the same gates an OPEN would: no new entries under the stop-entries
     DD tier, BRR tracking, OI floor, and the carry threshold (net ≥ tbill+buffer).
+    Sizing gate deliberately excluded — a roll re-uses the freed IM and buys no
+    new spot (controller-approved).
     """
     if observed_dd_pct >= config.dd_stop_entries_pct:
         return None
@@ -346,14 +350,14 @@ def _plan_held_root(
         reason=reason,
     )
 
+    # Risk halt takes absolute precedence — flatten even without a quote, BRR, or sigma.
+    if observed_dd_pct >= config.dd_flatten_pct:
+        return close(f"dd_flatten={observed_dd_pct:.1f}")
+
     quote = next((q for q in root_quotes if q.expiry == pos.expiry), None)
     if quote is None:
         logger.warning("basis_harvest: no quote for open position %s@%s", root, pos.expiry)
         return _replace_reason(hold, "no_quote_data")
-
-    # Risk halt takes absolute precedence — flatten even without BRR/sigma.
-    if observed_dd_pct >= config.dd_flatten_pct:
-        return close(f"dd_flatten={observed_dd_pct:.1f}")
 
     if brr_cents is None:
         return _replace_reason(hold, "brr_gate_closed")
@@ -463,6 +467,15 @@ def _plan_unheld_root(
     if not oi_ok:
         return skip("open_interest_below_floor")
 
+    # Gate 4.5: degenerate-quote guard — filter quotes whose per-contract notional
+    # rounds to ≤ 0 cents, which would cause net_carry_bps to raise ValueError.
+    _spec = config.contracts[root]
+    notional_ok = [
+        q for q in oi_ok if _round_half_away(q.futures_bid_cents * _spec.contract_size_coin) > 0
+    ]
+    if not notional_ok:
+        return skip("degenerate_quote", expiry=oi_ok[0].expiry)
+
     # Gate 5: carry threshold on the best-net expiry.
     scored = [
         (
@@ -476,7 +489,7 @@ def _plan_unheld_root(
             ),
             q,
         )
-        for q in oi_ok
+        for q in notional_ok
     ]
     best_net, best_q = max(scored, key=lambda t: t[0])
     threshold = tbill_bps + config.entry_buffer_bps
@@ -560,7 +573,11 @@ def plan_basis_orders(
             )
         )
 
-    # Pass 2: unheld roots with quotes → OPEN / SKIP (sorted for determinism).
+    # Pass 2: unheld roots → OPEN / SKIP.  Roots are iterated alphabetically for
+    # deterministic ordering across calls.  A shared ``remaining_cash_cents`` pool
+    # tracks cross-root sleeve budget: each OPEN debits its cash need so a later
+    # root (alphabetically) cannot over-draw the sleeve.
+    remaining_cash_cents = sleeve_cash_cents
     for root in sorted(quotes_by_root):
         if root in positions or root not in config.contracts:
             continue
@@ -571,11 +588,27 @@ def plan_basis_orders(
             tbill_bps=tbill_bps,
             brr_cents=brr_by_root.get(root),
             sigma_daily=sigma_daily_by_root.get(root),
-            sleeve_cash_cents=sleeve_cash_cents,
+            sleeve_cash_cents=remaining_cash_cents,
             observed_dd_pct=observed_dd_pct,
             as_of=as_of,
         )
         if order is not None:
             orders.append(order)
+            if order.action is BasisAction.OPEN and order.contracts > 0:
+                spec = config.contracts[root]
+                sigma_val = sigma_daily_by_root.get(root) or 0.0
+                opened_q = next(q for q in quotes_by_root[root] if q.expiry == order.expiry)
+                im_frac_val = im_fraction(
+                    sigma_val, floor=config.im_floor_fraction, k=config.im_vol_k
+                )
+                spot_cost = _round_half_away(opened_q.spot_ask_cents * spec.contract_size_coin)
+                notional = _round_half_away(opened_q.futures_bid_cents * spec.contract_size_coin)
+                im_cents = _round_half_away(
+                    notional * im_frac_val * config.margin_stress_multiplier
+                )
+                per_contract_need = spot_cost + im_cents
+                remaining_cash_cents = max(
+                    0, remaining_cash_cents - order.contracts * per_contract_need
+                )
 
     return orders
