@@ -16,18 +16,20 @@ Delay contract
 ``quote_ts`` on every :class:`RawFuturesQuote` is the UTC wall-clock time at
 which the adapter read the ticker (≈15 min *ahead* of the prices in bid/ask).
 The orchestrator compensates by matching Kraken's historical trade tape at
-``quote_ts − futures_quote_delay_minutes`` (configured in
-:class:`~sibyl.trading.basis.config.BasisHarvestConfig`).
+``quote_ts − 15 min`` (the delayed-feed offset), and rejects any futures quote
+whose ``quote_ts`` is older than
+:attr:`~sibyl.trading.basis.config.BasisHarvestConfig.futures_quote_max_age_s`.
 
 NaN handling (split responsibility)
 ------------------------------------
 * NaN **bid** or **ask**: quote **dropped** — the futures leg cannot be priced.
 * NaN **close**: quote **kept** — bid/ask are the entry-critical fields.
-  The orchestrator fail-closes MTM computation when ``close`` is NaN (the cycle
-  is recorded as skipped with reason ``"nan_prior_settlement"``; the position is
-  not force-closed on NaN close alone).
-* ``open_interest``: ``None`` when the delayed feed returns NaN — downstream OI
-  floor gates treat ``None`` as "gate closed".
+  ``prior_settlement_cents`` becomes ``None`` and the ledger's ``mark_to_market``
+  fails closed (that day's MTM/NAV point is skipped, no VM sweep); the CYCLE
+  still succeeds and the position is NOT force-closed on a NaN close alone.
+* ``open_interest``: ``None`` when the delayed feed returns NaN — the planner's
+  OI floor gate then treats ``None`` as INERT (the floor is disabled, not
+  closed), so a missing OI field never blocks entry.
 
 Production usage
 ----------------
@@ -93,7 +95,8 @@ class RawFuturesQuote:
         UTC wall-clock time at which the adapter read the ticker.  The actual
         market data embedded in ``bid`` / ``ask`` is ≈15 min older; the
         orchestrator accounts for this by matching Kraken history at
-        ``quote_ts − futures_quote_delay_minutes``.
+        ``quote_ts − 15 min`` and rejects quotes older than
+        ``futures_quote_max_age_s``.
     """
 
     root: str
@@ -213,7 +216,7 @@ async def _fetch_root(
         Future = _MinimalFuture  # type: ignore[misc, assignment]
 
     template = Future(symbol=root, exchange="CME", currency="USD")
-    details = await ib.reqContractDetailsAsync(template)  # type: ignore[union-attr]
+    details = await ib.reqContractDetailsAsync(template)  # type: ignore[attr-defined]
 
     if not details:
         logger.warning("ibkr_data: no contract details for root=%s", root)
@@ -232,7 +235,7 @@ async def _fetch_root(
     tickers: list[object] = []
     try:
         for contract in contracts:
-            ticker = ib.reqMktData(contract, "86", False, False)  # type: ignore[union-attr]  # tick 86 = futuresOpenInterest
+            ticker = ib.reqMktData(contract, "86", False, False)  # type: ignore[attr-defined]  # tick 86 = futuresOpenInterest
             tickers.append(ticker)
             subscribed.append(contract)
 
@@ -287,7 +290,7 @@ async def _fetch_root(
         # Cancel every subscription that was opened, even on exception paths.
         for contract in subscribed:
             try:
-                ib.cancelMktData(contract)  # type: ignore[union-attr]
+                ib.cancelMktData(contract)  # type: ignore[attr-defined]
             except Exception:
                 logger.exception(
                     "ibkr_data: cancelMktData failed for %s %s",

@@ -28,6 +28,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from sibyl.trading.basis.margin import _round_half_away
+
 _NEXT_DATA_RE = re.compile(
     r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',
     re.DOTALL,
@@ -107,7 +109,9 @@ def parse_brr_next_data(html: str, index_id: str) -> BRRValue:
         raise ValueError("indexConfig.rrs is empty — no BRR values available")
 
     newest = max(rrs, key=lambda v: int(v["time"]))  # time is int milliseconds
-    value_cents = round(float(newest["value"]) * 100)
+    # RHAFZ (half-away-from-zero) per the house money convention — never banker's
+    # round(); the BRRValue docstring documents half-up and BRR values are positive.
+    value_cents = _round_half_away(float(newest["value"]) * 100)
     as_of = datetime.fromtimestamp(int(newest["time"]) / 1000, tz=UTC)
     return BRRValue(value_cents=value_cents, as_of=as_of)
 

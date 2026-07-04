@@ -67,7 +67,7 @@ from sibyl.trading.basis.brr import fetch_brr, validate_brr
 from sibyl.trading.basis.config import BasisHarvestConfig, load_basis_config
 from sibyl.trading.basis.fills import fill_pair
 from sibyl.trading.basis.ibkr_data import RawFuturesQuote, fetch_quotes
-from sibyl.trading.basis.ledger import BasisLedger
+from sibyl.trading.basis.ledger import BasisLedger, _ensure_utc
 from sibyl.trading.basis.margin import _round_half_away, im_fraction
 from sibyl.trading.basis.margin import stressed_headroom_cents as _stressed_headroom_cents
 from sibyl.trading.basis.math import annualized_basis_bps
@@ -237,7 +237,22 @@ async def _build_market_snapshot(
     from ``sigma_daily_by_root`` (the planner's ``.get(root)`` then reads ``None``
     and skips that root with ``no_sigma_data``). Returns
     ``(basis_quotes, brr_by_root, sigma_daily_by_root)``.
+
+    Staleness: any futures quote whose ``quote_ts`` (wall-clock read time) is older
+    than ``config.futures_quote_max_age_s`` vs ``now`` is DROPPED (delayed-feed
+    freshness gate). A held root that loses all its quotes this way simply has no
+    quote → the planner HOLDs it ``no_quote_data``. If every quote is stale the
+    whole cycle skips with ``stale_futures_quotes``.
     """
+    fresh = [
+        rq
+        for rq in raw_quotes
+        if (now - _ensure_utc(rq.quote_ts)).total_seconds() <= config.futures_quote_max_age_s
+    ]
+    if raw_quotes and not fresh:
+        raise _SkipCycle("stale_futures_quotes")
+    raw_quotes = fresh
+
     raw_by_root: dict[str, list[RawFuturesQuote]] = {}
     for rq in raw_quotes:
         raw_by_root.setdefault(rq.root, []).append(rq)
@@ -524,6 +539,7 @@ async def run_once(
         "halted": False,
         "mtm_point_written": False,
         "series_point_written": False,
+        "orphaned_roots": [],
     }
 
     # 0. Halt gate — before ANY I/O (no quote fetch, no ledger read).
@@ -632,8 +648,27 @@ async def run_once(
                     ledger, tbill_bps=tbill_bps, db=db
                 )
 
-        # A cycle that gathered + planned (+ marked) without a hard skip is a success.
-        ledger.set_last_success(now)
+        # 6. Expired-position orphan guard: a held position past its last-trade date
+        #    that the planner could not roll/close (e.g. IBKR delisted the contract so
+        #    there is no settlement quote) is a stuck leg — NAV freezes and starvation
+        #    would never fire because the cycle otherwise "succeeds". Page critically
+        #    and refuse to advance last_success so the starvation tripwire escalates.
+        orphaned = sorted(root for root, pos in ledger.positions.items() if pos.expiry < as_of)
+        if orphaned:
+            report["orphaned_roots"] = orphaned
+            notif.notify_sync(
+                event_type="system",
+                message=(
+                    f"basis_harvest orphaned expired position(s) {orphaned}: past last-trade "
+                    f"date as of {as_of.isoformat()} with no roll/close quote — cycle not "
+                    "counted successful (NAV frozen; operator must intervene)"
+                ),
+                severity="critical",
+            )
+        else:
+            # A cycle that gathered + planned (+ marked) without a hard skip or an
+            # orphaned expired leg is a success.
+            ledger.set_last_success(now)
 
     except _SkipCycle as skip:
         report["skipped_reason"] = skip.reason

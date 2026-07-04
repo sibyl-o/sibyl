@@ -481,6 +481,34 @@ class TestMissingInputsSkip:
         assert report["mtm_point_written"] is False
         assert BasisLedger.load(CONFIG, state_db).get_last_success() == last_success
 
+    def test_stale_futures_quotes_skips(self, tmp_path: Path) -> None:
+        """6a: futures quotes older than futures_quote_max_age_s (1500s) → skip.
+
+        ``fetch_quotes`` stamps quote_ts with the real wall clock; driving the
+        cycle ``now`` 30 min ahead makes every quote stale.
+        """
+        real_now = datetime.now(UTC)
+        state_db, last_success = self._seeded(real_now)
+        cap = tmp_path / "lob"
+        _write_book(cap, "XBTUSD", real_now, bid_usd=59990.00, ask_usd=60000.00)
+        expiry = _yyyymmdd(real_now + timedelta(days=90))
+        fake_ib = _make_ib({"MBT": [(expiry, 63000.0, 63010.0, 62950.0)]})
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            http_get=_brr_http_get(59995.00, real_now),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=state_db,
+            now=real_now + timedelta(minutes=30),  # > 25 min → every quote stale
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+        assert report["fills_applied"] == 0
+        assert report["skipped_reason"] == "stale_futures_quotes"
+        assert report["mtm_point_written"] is False
+        assert BasisLedger.load(CONFIG, state_db).get_last_success() == last_success
+
     def test_dtb3_stale_skips(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         real_now = datetime.now(UTC)
         state_db, last_success = self._seeded(real_now)
@@ -918,6 +946,67 @@ class TestStarvation:
         assert len(system) == 1
         assert system[0]["severity"] == "warning"
         assert "starvation" in system[0]["message"]
+
+
+# =====================================================================
+# (8b) Orphaned expired position — flagged critical, cycle not "successful"
+# =====================================================================
+
+
+class TestOrphanedExpiredPosition:
+    def test_orphan_flags_and_withholds_success(self, tmp_path: Path) -> None:
+        """6b: a held position past its last-trade date that the planner cannot
+        roll/close (IBKR delisted the contract → no matching quote) is orphaned:
+        report lists it, a critical webhook fires, and last_success does NOT
+        advance so the starvation tripwire eventually escalates."""
+        real_now = datetime.now(UTC)
+        cap = tmp_path / "lob"
+        _write_book(cap, "XBTUSD", real_now, bid_usd=59990.00, ask_usd=60000.00)
+        _write_trades(
+            cap, "XBTUSD", real_now, hourly_prices=[60000.0, 60300.0, 60100.0, 60400.0, 60200.0]
+        )
+        past_expiry = (real_now - timedelta(days=1)).date()  # already past LTD
+        future_expiry = _yyyymmdd(real_now + timedelta(days=90))  # only listing IBKR offers
+        fake_ib = _make_ib({"MBT": [(future_expiry, 63000.0, 63010.0, 62950.0)]})
+
+        pos = BasisPosition(
+            root="MBT",
+            expiry=past_expiry,
+            contracts=2,
+            spot_qty_coin=0.2,
+            entry_futures_cents=6_000_000,
+            entry_spot_cents=6_000_000,
+            entry_gross_basis_bps=500.0,
+            opened_at_iso=(real_now - timedelta(days=30)).isoformat(),
+        )
+        last_success = (real_now - timedelta(hours=2)).isoformat()
+        state_db = _seed_state_db(
+            positions={"MBT": pos},
+            last_success=last_success,
+            last_mark={"MBT": 6_000_000},
+        )
+        notifier = FakeNotifier()
+
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            http_get=_brr_http_get(59995.00, real_now),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=state_db,
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=notifier,
+        )
+
+        assert report["orphaned_roots"] == ["MBT"]
+        assert report["actions"][0]["action"] == "hold"
+        assert "no_quote_data" in report["actions"][0]["reason"]
+        # last_success withheld → starvation can escalate on a stuck leg.
+        assert BasisLedger.load(CONFIG, state_db).get_last_success() == last_success
+        critical = [c for c in notifier.calls if c["severity"] == "critical"]
+        assert len(critical) == 1
+        assert "orphaned" in critical[0]["message"]
 
 
 # =====================================================================

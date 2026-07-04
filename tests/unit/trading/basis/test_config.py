@@ -31,3 +31,20 @@ class TestLoadConfig:
         )
         with pytest.raises(ValueError, match="futures_fee_per_side_cents"):
             load_basis_config(bad)
+
+    def test_slippage_below_tick_fails_closed(self, tmp_path: Path) -> None:
+        bad = tmp_path / "bad.toml"
+        bad.write_text(
+            "[basis_harvest]\nentry_buffer_bps = 150\n"
+            '[basis_harvest.contracts.MBT]\nkraken_symbol = "XBTUSD"\n'
+            "contract_size_coin = 0.1\ntick_cents_per_contract = 50\n"
+            "slippage_cents_per_contract = 49\nfutures_fee_per_side_cents = 100\n"
+        )
+        with pytest.raises(ValueError, match="slippage below one tick"):
+            load_basis_config(bad)
+
+    def test_missing_contracts_fails_closed(self, tmp_path: Path) -> None:
+        bad = tmp_path / "bad.toml"
+        bad.write_text("[basis_harvest]\nentry_buffer_bps = 150\n")
+        with pytest.raises(ValueError, match="config has no"):
+            load_basis_config(bad)

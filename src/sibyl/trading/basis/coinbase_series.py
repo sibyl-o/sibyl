@@ -209,4 +209,5 @@ async def fetch_products(
         http_get = _get
 
     raw = await http_get(_COINBASE_PRODUCTS_URL)
-    return json.loads(raw)
+    parsed: dict = json.loads(raw)
+    return parsed

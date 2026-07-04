@@ -127,7 +127,7 @@ on gmk. Enable only after confirming the context fits.
 |---|---|
 | `sibyl-dx-paper.service` | OCaml DX engine paper trader. Conflict-check vs current options pipeline. (`sibyl-dx-live.service` is **not** here — it's ADR-002-deprecated; see "Skip" below.) **`sibyl-dx-paper.service` is user-scope** (`deploy/systemd-user/`); a system-scope unit must NOT reference it via **any** directive — neither a strong dep (`Wants=`/`Requires=`) nor an *ordering* dep (`Before=`/`After=`). A cross-manager reference never resolves yet still leaves a `LoadState=not-found` phantom the service-failure digest tickets: strong deps caused this in OPS #1736, and the three leftover `Before=sibyl-dx-paper.service` ordering lines recurred it in OPS #1755 — ordering is **not** the inert no-op #1736 assumed (systemd loads every named unit, ordering included). DX/options flow over file IPC (`/tmp/sibyl-dx`), so no cross-scope unit ordering is needed; `tests/unit/deploy/test_no_cross_scope_phantom_deps.py` enforces this for both directive classes. |
 | `sibyl-dx-paper-{iron-condor,covered-call,vol-arb,earnings-straddle}.service` (+ `sibyl-earnings-calendar.{service,timer}` producer for the straddle) | OCaml DX per-strategy paper books, all on the one Alpaca paper account (added after this triage, PR #762). Enable the ones you want soaking with `sudo systemctl enable --now <unit>` — **use `--now`**: a plain `systemctl enable` (no `--now`) leaves the unit `enabled` but `inactive (dead)`, and the digest then tickets it as a down daemon you opted into but never started (OPS #1735). They need `sibyl-options-chain` + `sibyl-options-data` up. **Leaving one disabled is fine** — the service-failure digest only tickets *enabled* units, so a synced-but-unenabled book no longer files a spurious OPS_TICKET (#1448). |
-| `sibyl-lob-capture-{alpaca,bybit,kraken}.service` | LOB capture writes ~GB/day per exchange. Disk first. |
+| `sibyl-lob-capture-{alpaca,kraken}.service` | LOB capture writes ~GB/day per exchange. Disk first. (`sibyl-lob-capture-bybit.service` was RETIRED — see the Skip table.) |
 | `sibyl-paper-kraken.service` | Needs KRAKEN_API_KEY (not in /etc/sibyl/env on gmk). |
 | `sibyl-copy-trader.service` | Polymarket copy-trader; needs POLYMARKET_* creds. |
 | `sibyl-funding-harvest.timer` | **DORMANT — do not enable.** Bybit US geo-blocked + creds never provisioned; `sibyl-basis-harvest.timer` (Batch 3) is the successor. Unit files + planner kept (clean self-skip); removal is a separate operator decision. |
@@ -187,6 +187,7 @@ Decommissioned, dev-only, or duplicate.
 
 | Unit | Reason |
 |---|---|
+| `sibyl-lob-capture-bybit.service` | **RETIRED** (unit file git-removed 2026-07-04). Bybit is US geo-blocked; the Bybit funding/basis track it fed was superseded by `sibyl-basis-harvest.timer` (CME cash-and-carry, PAPER sleeve). The live LOB successor is `sibyl-lob-capture-kraken.service` (Batch 2), which exists and runs. Do not re-add. |
 | `sibyl-codeserver.service` | Interactive dev IDE (code-server). Operator runs manually if needed. |
 | `sibyl-tmux.service` | Interactive tmux for ad-hoc ops. Operator-attached only. |
 | `sibyl-architect.service` | Legacy supervisor daemon, superseded by per-component digests. |
