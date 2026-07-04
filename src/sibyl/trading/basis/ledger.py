@@ -1,0 +1,496 @@
+"""src/sibyl/trading/basis/ledger.py — isolated paper-sleeve ledger + accounting.
+
+This is where every number the ADR-021 measurement rail (PSR/capture series)
+eventually reads is *produced*.  The ledger owns one basis-harvest paper sleeve
+in complete isolation from the equities/festina books: its own cash, its own
+:class:`~sibyl.trading.basis.margin.MarginState`, its own position map, its own
+NAV history, and its own settled-round-trip log.  Persistence is a single
+:class:`~sibyl.monitoring.paper_state_db.PaperTradingStateDB` row keyed
+``state_id="basis_harvest"`` / ``domain="futures"``.
+
+Accounting invariants (a double-count or sign slip here corrupts the PSR series)
+--------------------------------------------------------------------------------
+* Money is **integer cents**; every float→int conversion uses RHAFZ
+  (:func:`~sibyl.trading.basis.margin._round_half_away`), never banker's round.
+* ``apply_fill`` moves cash by **exactly** ``sum(line.amount_cents)`` — nothing
+  more.  Futures fills and slippage lines carry ``amount_cents=0`` by contract
+  (fills module), so futures P&L reaches cash **exclusively** via the daily VM
+  sweep against settlement marks.  Applying a fill AND a VM sweep for the same
+  futures move would double-count it — the fills module prevents this by design
+  and this ledger preserves it.
+* ``mark_to_market`` is **fail-closed**: if *any* held position lacks a matching
+  quote, or its quote's ``prior_settlement_cents`` is ``None``, the whole cycle
+  returns ``None`` and mutates nothing (no VM, no interest, no snapshot, no lock
+  clearance).  Half-marking the book would poison the NAV series.
+* VM per SHORT position: ``pnl_delta = RHAFZ((last_mark − settlement) × qty)`` —
+  a short gains when the settlement mark falls.  The first mark of a freshly
+  opened position uses ``entry_futures_cents`` as ``last_mark``.
+* Interest accrues on the cash balance **held over the elapsed whole days** since
+  the last successful mark: idle cash earns DTB3; negative cash pays
+  DTB3 + ``debit_spread_bps``.  Both integer-cent RHAFZ, 365-day count.
+
+Pure-ish: the only I/O is the injected ``state_db``; the clock is always injected
+as ``now``.  No network, no global singletons.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Any
+
+from sibyl.monitoring.paper_state_db import PaperTradingStateDB
+from sibyl.trading.basis.config import BasisHarvestConfig
+from sibyl.trading.basis.fills import PairedFill
+from sibyl.trading.basis.margin import MarginState, _round_half_away, apply_vm_sweep
+from sibyl.trading.basis.planner import BasisAction, BasisPosition, BasisQuote
+
+_YEAR_DAYS = 365.0
+_BPS = 10_000.0
+
+
+# ---------------------------------------------------------------------------
+# Result records
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class MtmReport:
+    """One mark-to-market cycle result (all money integer cents)."""
+
+    nav_cents: int
+    observed_dd_pct: float  # peak-to-trough %, over the full NAV history
+    daily_return: float  # nav / prev_nav − 1 (0.0 for the first point)
+    spot_value_cents: int
+    cash_cents: int
+    marks: dict[str, int]  # settlement mark applied per root this cycle
+
+
+@dataclass(frozen=True)
+class RoundTrip:
+    """One settled cash-and-carry round-trip (capture-ratio record)."""
+
+    root: str
+    opened_at_iso: str
+    closed_at_iso: str
+    realized_net_cents: int
+    holding_days: int
+    entry_gross_basis_bps: float
+    capture_ratio: float
+
+
+# ---------------------------------------------------------------------------
+# BasisLedger
+# ---------------------------------------------------------------------------
+
+
+class BasisLedger:
+    """Isolated paper sleeve: cash + margin + positions + NAV/round-trip log.
+
+    Construct fresh with ``BasisLedger(config, state_db)`` (cash seeded to
+    ``RHAFZ(sleeve_equity_usd × 100)``) or rehydrate with the ``load`` classmethod.
+    """
+
+    def __init__(self, config: BasisHarvestConfig, state_db: PaperTradingStateDB) -> None:
+        self.config = config
+        self.state_db = state_db
+        self.initial_equity_cents: int = _round_half_away(config.sleeve_equity_usd * 100)
+        self.margin = MarginState(
+            cash_cents=self.initial_equity_cents,
+            im_reserved_cents=0,
+            vm_net_cumulative_cents=0,
+        )
+        self.positions: dict[str, BasisPosition] = {}  # keyed by root
+        self.last_mark: dict[str, int] = {}  # last settlement mark per root
+        self.pnl_history: list[dict[str, Any]] = []  # [{"ts": iso, "equity_cents": int}]
+        self.cost_totals: dict[str, int] = {}  # cumulative cents per LedgerLine.kind
+        self.shadow_total_cents: int = 0  # cumulative spot leg-risk shadow
+        self.round_trips: list[RoundTrip] = []
+        self.last_success_iso: str | None = None
+        self.fills_applied: int = 0
+        self.start_time_iso: str | None = None
+
+    # ------------------------------------------------------------------
+    # Persistence
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def load(cls, config: BasisHarvestConfig, state_db: PaperTradingStateDB) -> BasisLedger:
+        """Rehydrate from ``state_db``; a fresh ledger when nothing is stored."""
+        ledger = cls(config, state_db)
+        raw = state_db.load()
+        if raw is None:
+            return ledger
+
+        ledger.initial_equity_cents = raw["initial_equity_cents"]
+        extras: dict[str, Any] = raw.get("extras") or {}
+
+        m = extras.get("margin", {})
+        locked_until_iso = m.get("locked_until")
+        ledger.margin = MarginState(
+            cash_cents=m.get("cash_cents", raw["cash_cents"]),
+            im_reserved_cents=m.get("im_reserved_cents", 0),
+            vm_net_cumulative_cents=m.get("vm_net_cumulative_cents", 0),
+            locked_until=datetime.fromisoformat(locked_until_iso) if locked_until_iso else None,
+            locked_cents=m.get("locked_cents", 0),
+        )
+
+        ledger.positions = {}
+        for prow in (raw.get("positions") or {}).values():
+            ex = prow.get("extras") or {}
+            ledger.positions[ex["root"]] = BasisPosition(
+                root=ex["root"],
+                expiry=date.fromisoformat(ex["expiry"]),
+                contracts=ex["contracts"],
+                spot_qty_coin=ex["spot_qty_coin"],
+                entry_futures_cents=ex["entry_futures_cents"],
+                entry_spot_cents=ex["entry_spot_cents"],
+                entry_gross_basis_bps=ex["entry_gross_basis_bps"],
+                opened_at_iso=ex["opened_at_iso"],
+            )
+
+        ledger.pnl_history = list(raw.get("pnl_history") or [])
+        ledger.cost_totals = dict(extras.get("cost_totals", {}))
+        ledger.shadow_total_cents = extras.get("shadow_total_cents", 0)
+        ledger.round_trips = [RoundTrip(**rt) for rt in extras.get("round_trips", [])]
+        ledger.last_mark = dict(extras.get("last_mark", {}))
+        ledger.last_success_iso = extras.get("last_success_iso")
+        ledger.fills_applied = extras.get("fills_applied", 0)
+        ledger.start_time_iso = extras.get("start_time_iso")
+        return ledger
+
+    def save(self) -> None:
+        """Persist the full sleeve state in one ``PaperTradingStateDB.save`` call."""
+        realized = sum(rt.realized_net_cents for rt in self.round_trips)
+        if self.pnl_history:
+            last_nav = self.pnl_history[-1]["equity_cents"]
+            unrealized = last_nav - self.initial_equity_cents - realized
+        else:
+            unrealized = 0
+        winning = sum(1 for rt in self.round_trips if rt.realized_net_cents > 0)
+
+        positions_rows = [self._position_row(pos) for pos in self.positions.values()]
+        extras: dict[str, Any] = {
+            "margin": {
+                "cash_cents": self.margin.cash_cents,
+                "im_reserved_cents": self.margin.im_reserved_cents,
+                "vm_net_cumulative_cents": self.margin.vm_net_cumulative_cents,
+                "locked_until": (
+                    self.margin.locked_until.isoformat() if self.margin.locked_until else None
+                ),
+                "locked_cents": self.margin.locked_cents,
+            },
+            "cost_totals": dict(self.cost_totals),
+            "shadow_total_cents": self.shadow_total_cents,
+            "round_trips": [dataclasses.asdict(rt) for rt in self.round_trips],
+            "last_mark": dict(self.last_mark),
+            "last_success_iso": self.last_success_iso,
+            "fills_applied": self.fills_applied,
+            "start_time_iso": self.start_time_iso,
+        }
+
+        self.state_db.save(
+            initial_equity_cents=self.initial_equity_cents,
+            cash_cents=self.margin.cash_cents,
+            realized_pnl_cents=realized,
+            unrealized_pnl_cents=unrealized,
+            day_start_equity_cents=self.initial_equity_cents,
+            trade_count=self.fills_applied,
+            winning_trades=winning,
+            start_time=self.start_time_iso,
+            positions=positions_rows,
+            pnl_history=list(self.pnl_history),
+            tracked_orders=[],
+            extras=extras,
+        )
+
+    @staticmethod
+    def _position_row(pos: BasisPosition) -> dict[str, Any]:
+        """One ``paper_trading_positions`` row; full state lives in ``extras``."""
+        return {
+            "contract_id": pos.root,  # one basis position per root
+            "side": "short_basis",
+            "quantity": pos.contracts,
+            "avg_price": pos.entry_futures_cents,
+            "entry_time": pos.opened_at_iso,
+            "extras": {
+                "root": pos.root,
+                "expiry": pos.expiry.isoformat(),
+                "contracts": pos.contracts,
+                "spot_qty_coin": pos.spot_qty_coin,
+                "entry_futures_cents": pos.entry_futures_cents,
+                "entry_spot_cents": pos.entry_spot_cents,
+                "entry_gross_basis_bps": pos.entry_gross_basis_bps,
+                "opened_at_iso": pos.opened_at_iso,
+            },
+        }
+
+    # ------------------------------------------------------------------
+    # Fills
+    # ------------------------------------------------------------------
+
+    def apply_fill(
+        self,
+        fill: PairedFill,
+        now: datetime,
+        *,
+        entry_gross_basis_bps: float | None = None,
+    ) -> BasisPosition | None:
+        """Apply a paper fill to the sleeve.
+
+        Cash moves by **exactly** ``sum(line.amount_cents)``.  Then, by action:
+
+        * OPEN  — create the :class:`BasisPosition` (entry prices from the fill;
+                  ``entry_gross_basis_bps`` is **required**).
+        * CLOSE — remove and **return** the held position; drop its VM baseline.
+        * ROLL  — swap the held position's expiry + futures entry to the far leg
+                  (spot untouched); reset its VM baseline to the far fill.
+
+        Per-kind cost totals and the shadow leg-risk total are accumulated for
+        every fill.  Returns the removed position on CLOSE, else ``None``.
+        """
+        order = fill.order
+        root = order.root
+
+        cash_delta = sum(line.amount_cents for line in fill.lines)
+        self.margin = dataclasses.replace(
+            self.margin, cash_cents=self.margin.cash_cents + cash_delta
+        )
+
+        for line in fill.lines:
+            self.cost_totals[line.kind] = self.cost_totals.get(line.kind, 0) + line.amount_cents
+        self.shadow_total_cents += fill.leg_risk_shadow_cents
+
+        self.fills_applied += 1
+        if self.start_time_iso is None:
+            self.start_time_iso = now.isoformat()
+
+        if order.action is BasisAction.OPEN:
+            if entry_gross_basis_bps is None:
+                raise ValueError("apply_fill(OPEN) requires entry_gross_basis_bps")
+            spec = self.config.contracts[root]
+            self.positions[root] = BasisPosition(
+                root=root,
+                expiry=order.expiry,
+                contracts=order.contracts,
+                spot_qty_coin=order.contracts * spec.contract_size_coin,
+                entry_futures_cents=fill.futures_price_cents,
+                entry_spot_cents=fill.spot_price_cents,
+                entry_gross_basis_bps=entry_gross_basis_bps,
+                opened_at_iso=now.isoformat(),
+            )
+            return None
+
+        if order.action is BasisAction.CLOSE:
+            removed = self.positions.pop(root, None)
+            self.last_mark.pop(root, None)  # drop stale VM baseline
+            return removed
+
+        if order.action is BasisAction.ROLL:
+            pos = self.positions.get(root)
+            if pos is not None:
+                far_price = self._roll_far_price(fill)
+                self.positions[root] = dataclasses.replace(
+                    pos,
+                    expiry=order.roll_to_expiry or pos.expiry,
+                    entry_futures_cents=far_price,
+                )
+                self.last_mark[root] = far_price  # new short → new VM baseline
+            return None
+
+        raise ValueError(f"apply_fill: unsupported action {order.action!r}")
+
+    @staticmethod
+    def _roll_far_price(fill: PairedFill) -> int:
+        """Far-leg (new short) fill price from the ROLL ``futures_fill`` SELL line.
+
+        The near leg is a BUY-to-close; the far leg is a SELL-to-open.  Its price
+        is embedded in the line detail (``… @<price>¢ …``) — the same
+        ``@``/``¢`` split the fills tests use.  Falls back to the top-level near
+        price if the SELL line is ever absent (should not happen for a ROLL).
+        """
+        for line in fill.lines:
+            if line.kind == "futures_fill" and "sell" in line.detail:
+                try:
+                    return int(line.detail.split("@")[1].split("¢")[0])
+                except (IndexError, ValueError):
+                    break
+        return fill.futures_price_cents
+
+    # ------------------------------------------------------------------
+    # Mark-to-market
+    # ------------------------------------------------------------------
+
+    def mark_to_market(
+        self,
+        quotes: list[BasisQuote],
+        *,
+        tbill_bps: float,
+        now: datetime,
+    ) -> MtmReport | None:
+        """Daily VM sweep + interest accrual + NAV snapshot.
+
+        Fail-closed: returns ``None`` and mutates nothing if any held position
+        lacks a matching quote or a non-``None`` ``prior_settlement_cents``.
+        """
+        quote_by_key = {(q.root, q.expiry): q for q in quotes}
+
+        # 1. Fail-closed gate — validate BEFORE any mutation.
+        for pos in self.positions.values():
+            q = quote_by_key.get((pos.root, pos.expiry))
+            if q is None or q.prior_settlement_cents is None:
+                return None
+
+        # 2. Interest base = cash held over the elapsed whole days (pre-VM).
+        interest = self._accrue_interest(self.margin.cash_cents, now, tbill_bps)
+
+        # 3. Daily VM sweep per short position; refresh the VM baseline.
+        marks: dict[str, int] = {}
+        for root, pos in self.positions.items():
+            q = quote_by_key[(pos.root, pos.expiry)]
+            settlement = q.prior_settlement_cents
+            assert settlement is not None  # guaranteed by the fail-closed gate above
+            last_mark = self.last_mark.get(root, pos.entry_futures_cents)
+            # Short gains when the mark falls: (last_mark − settlement) × qty.
+            pnl_delta = _round_half_away((last_mark - settlement) * pos.spot_qty_coin)
+            self.margin = apply_vm_sweep(self.margin, futures_pnl_delta_cents=pnl_delta, now=now)
+            self.last_mark[root] = settlement
+            marks[root] = settlement
+
+        # 4. Apply accrued interest.
+        if interest:
+            self.margin = dataclasses.replace(
+                self.margin, cash_cents=self.margin.cash_cents + interest
+            )
+
+        # 5. Clear an expired transfer lock (the ledger owns lock clearance).
+        if self.margin.locked_until is not None and self.margin.locked_until <= now:
+            self.margin = dataclasses.replace(self.margin, locked_cents=0, locked_until=None)
+
+        # 6. NAV = cash + Σ spot mid value.
+        spot_value = 0
+        for pos in self.positions.values():
+            q = quote_by_key[(pos.root, pos.expiry)]
+            spot_mid = (q.spot_bid_cents + q.spot_ask_cents) // 2
+            spot_value += _round_half_away(spot_mid * pos.spot_qty_coin)
+        nav = self.margin.cash_cents + spot_value
+
+        # 7. daily_return uses the prior snapshot; then append this point.
+        prev_nav = self.pnl_history[-1]["equity_cents"] if self.pnl_history else None
+        daily_return = (nav / prev_nav - 1.0) if prev_nav else 0.0
+        self.pnl_history.append({"ts": now.isoformat(), "equity_cents": nav})
+
+        observed_dd_pct = self._observed_drawdown_pct()
+
+        return MtmReport(
+            nav_cents=nav,
+            observed_dd_pct=observed_dd_pct,
+            daily_return=daily_return,
+            spot_value_cents=spot_value,
+            cash_cents=self.margin.cash_cents,
+            marks=marks,
+        )
+
+    def _accrue_interest(self, cash_cents: int, now: datetime, tbill_bps: float) -> int:
+        """Integer-cent interest over the whole days since the last mark.
+
+        Positive cash earns DTB3; negative cash pays DTB3 + ``debit_spread_bps``.
+        Zero elapsed days ⇒ no accrual (the first mark of a series).
+        """
+        prev_ts = self._last_mark_ts()
+        if prev_ts is None:
+            return 0
+        days = (now - prev_ts).days
+        if days <= 0 or cash_cents == 0:
+            return 0
+        if cash_cents > 0:
+            return _round_half_away(cash_cents * tbill_bps / _BPS * days / _YEAR_DAYS)
+        rate = tbill_bps + self.config.debit_spread_bps
+        return -_round_half_away(abs(cash_cents) * rate / _BPS * days / _YEAR_DAYS)
+
+    def _last_mark_ts(self) -> datetime | None:
+        """Timestamp of the previous MTM snapshot, or ``None`` if none yet."""
+        if not self.pnl_history:
+            return None
+        return datetime.fromisoformat(self.pnl_history[-1]["ts"])
+
+    def _observed_drawdown_pct(self) -> float:
+        """Max peak-to-trough decline (percent of peak) over the full NAV series."""
+        peak = None
+        max_dd = 0.0
+        for entry in self.pnl_history:
+            nav = entry["equity_cents"]
+            if peak is None or nav > peak:
+                peak = nav
+            if peak and peak > 0:
+                dd = (peak - nav) / peak * 100.0
+                if dd > max_dd:
+                    max_dd = dd
+        return max_dd
+
+    # ------------------------------------------------------------------
+    # Round-trip capture accounting
+    # ------------------------------------------------------------------
+
+    def close_round_trip(
+        self,
+        root: str,
+        *,
+        realized_net_cents: int,
+        holding_days: int,
+        now: datetime,
+    ) -> RoundTrip:
+        """Record a settled round-trip's capture ratio for the still-held ``root``.
+
+        ``capture_ratio = realized annualized net yield ÷ entry gross annualized
+        basis`` — i.e. what fraction of the basis we actually captured net of all
+        costs.  Reads the position (which the orchestrator removes afterward via
+        an ``apply_fill(CLOSE)``); appends the record to the round-trip log.
+        """
+        if holding_days <= 0:
+            raise ValueError(f"holding_days must be positive, got {holding_days}")
+        pos = self.positions[root]
+        if pos.entry_gross_basis_bps == 0:
+            raise ValueError(f"{root}: entry_gross_basis_bps is 0 — capture ratio undefined")
+
+        entry_spot_notional = _round_half_away(pos.entry_spot_cents * pos.spot_qty_coin)
+        if entry_spot_notional == 0:
+            raise ValueError(f"{root}: entry spot notional rounds to 0 — capture ratio undefined")
+
+        annualized_net_yield_bps = (
+            (realized_net_cents / entry_spot_notional) * _BPS * (_YEAR_DAYS / holding_days)
+        )
+        capture_ratio = annualized_net_yield_bps / pos.entry_gross_basis_bps
+
+        rt = RoundTrip(
+            root=root,
+            opened_at_iso=pos.opened_at_iso,
+            closed_at_iso=now.isoformat(),
+            realized_net_cents=realized_net_cents,
+            holding_days=holding_days,
+            entry_gross_basis_bps=pos.entry_gross_basis_bps,
+            capture_ratio=capture_ratio,
+        )
+        self.round_trips.append(rt)
+        return rt
+
+    # ------------------------------------------------------------------
+    # Series + tripwire accessors
+    # ------------------------------------------------------------------
+
+    def daily_returns(self) -> list[float]:
+        """Consecutive-NAV returns — the PSR input series."""
+        navs = [entry["equity_cents"] for entry in self.pnl_history]
+        out: list[float] = []
+        for prev, cur in zip(navs, navs[1:], strict=False):
+            out.append(cur / prev - 1.0 if prev else 0.0)
+        return out
+
+    def get_last_success(self) -> str | None:
+        """ISO timestamp of the last operator-declared successful cycle."""
+        return self.last_success_iso
+
+    def set_last_success(self, now: datetime) -> None:
+        """Record a successful cycle (starvation-tripwire input)."""
+        self.last_success_iso = now.isoformat()
