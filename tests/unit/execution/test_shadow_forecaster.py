@@ -14,8 +14,10 @@ state at record time.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any
 
+import pandas as pd
 from structlog.testing import capture_logs
 
 from sibyl.execution.shadow_forecaster import ShadowForecaster
@@ -186,6 +188,52 @@ def test_observe_with_no_model_loaded_is_idle_not_error():
     assert fc.recorded == 0
 
 
+# --- Fix wave (panel review): context non-mutation regression ---------------
+#
+# The panel's worry: observe() unpacks the SAME context dict into the shadow's
+# predict_full that production's own predict_full just used. If either
+# mutated a context VALUE in-place (e.g. writing columns into the `prices`
+# DataFrame), the other side's cached objects would leak state across calls
+# sharing one context. Code-inspection verdict (evidence in the commit):
+# CryptoFeatureExtractor.extract (src/sibyl/domains/crypto/features/
+# extractor.py:195) filters+``.copy()``s `prices` before touching it — grep
+# across extractor.py and model.py's predict path (_predict_ml/_predict_
+# baseline/_predict_between) turned up zero `df[...] = `/`.loc[...] = `/
+# `inplace=True` writes back into any context-supplied DataFrame. This test
+# locks the SEAM's own non-mutation contract (observe() itself must never
+# touch a context value) independent of that inspection.
+
+
+def test_observe_does_not_mutate_context():
+    ledger = _FakeLedger()
+
+    class _RecordingModel:
+        """Records the exact context object(s) it received; mutates nothing."""
+
+        def __init__(self) -> None:
+            self.received: dict[str, Any] | None = None
+
+        def predict_full(self, contract_id: str, metadata: Any, **context: Any) -> dict[str, Any]:
+            self.received = context
+            return {"probability": 0.6, "confidence": 0.7}
+
+    model = _RecordingModel()
+    fc = _forecaster(ledger, entry=_entry(), model=model)
+
+    prices = pd.DataFrame({"close": [100.0, 101.0, 102.0], "volume": [10.0, 11.0, 12.0]})
+    nested = {"macro": {"VIXCLS": 15.2}, "history": [1, 2, 3]}
+    context: dict[str, Any] = {"prices": prices, "nested": nested, "spot_price": 62000.0}
+    prices_before = prices.copy(deep=True)
+    nested_before = deepcopy(nested)
+
+    fc.observe("KXBTC-26JUL0508-B62000", metadata={}, context=context, market_price_cents=55)
+
+    assert model.received is not None  # predict_full really ran
+    assert prices.equals(prices_before)  # no in-place DataFrame mutation
+    assert nested == nested_before  # no in-place dict mutation
+    assert context["prices"] is prices  # same object identity, not silently swapped
+
+
 # --- Task 2: maybe_reload() + loud-absence semantics -------------------------
 #
 # Fakes reused from Task 1 (_FakeLedger, _entry). New fakes below drive
@@ -336,7 +384,13 @@ def test_maybe_reload_same_identity_is_noop():
     assert fc.reloads == 1
 
 
-def test_maybe_reload_loader_raise_keeps_old_model_and_entry():
+def test_maybe_reload_loader_raise_drops_model_and_entry():
+    """Fix wave (T2 round 2): a load-failure must NOT keep recording under a
+    stale identity. Scenario: shadow v3 gets PROMOTED to production, v4
+    registers as the new shadow, and v4's artifact fails to load — if the
+    forecaster kept v3's model+entry, it would keep recording rows under
+    v3's identity, which is now production's (a mis-attribution leak), not
+    a shadow row at all. The fix: drop to idle instead."""
     ledger = _FakeLedger()
     entry_v3 = _entry(version=3, path="/models/crypto_v14")
     entry_v4 = _entry(version=4, path="/models/crypto_v15")
@@ -345,7 +399,6 @@ def test_maybe_reload_loader_raise_keeps_old_model_and_entry():
     fc = ShadowForecaster(ledger, registry_fetch=fetch, model_loader=good_loader)
 
     fc.maybe_reload()
-    old_model = fc._model
     assert fc._entry == entry_v3
 
     bad_loader = _FakeModelLoader(raise_error=True)
@@ -354,12 +407,82 @@ def test_maybe_reload_loader_raise_keeps_old_model_and_entry():
     with capture_logs() as cap:
         fc.maybe_reload()  # registry reports v4, but the artifact load fails
 
-    assert fc._model is old_model  # OLD model kept
-    assert fc._entry == entry_v3  # OLD entry kept — a bad artifact can't demote it
+    assert fc._model is None  # dropped — never keep recording under stale v3 identity
+    assert fc._entry is None  # dropped
     assert fc.errors == 1
     assert fc.reloads == 1  # unchanged: the swap never happened
     assert bad_loader.calls == ["/models/crypto_v15"]
     assert any(e["log_level"] == "warning" and "model_loader failed" in e["event"] for e in cap)
+
+    # observe() is now a no-op (idle) — no recording under v3's identity.
+    fc.observe("KXBTC-26JUL0508-B62000", metadata={}, context=_context(), market_price_cents=55)
+    assert ledger.calls == []
+
+
+# --- Fix wave (T2 round 2): failed-identity cooldown -------------------------
+#
+# Without a cooldown, a persistently-broken artifact would have model_loader
+# re-attempted (and re-warned) every single poll cycle forever — a
+# multi-second load on a 30-60s cycle is a real stall, not just log noise.
+
+
+def test_maybe_reload_same_failed_identity_not_retried_within_cooldown():
+    ledger = _FakeLedger()
+    entry_v4 = _entry(version=4, path="/models/crypto_v15")
+    clock = _FakeClock(start=1_000.0)
+    # Every poll reports the SAME broken v4 identity.
+    fetch = _FakeRegistryFetch(entries=[entry_v4])
+    bad_loader = _FakeModelLoader(raise_error=True)
+    fc = ShadowForecaster(ledger, registry_fetch=fetch, model_loader=bad_loader, clock=clock)
+
+    fc.maybe_reload()  # first attempt: fails, starts the cooldown
+    assert fc.errors == 1
+    assert fc._model is None
+    assert fc._entry is None
+    assert bad_loader.calls == ["/models/crypto_v15"]
+
+    # Still well within the 1800s cooldown -> loader is NOT called again.
+    clock.advance(60.0)
+    fc.maybe_reload()
+    assert bad_loader.calls == ["/models/crypto_v15"]  # unchanged: no retry
+    assert fc.errors == 1  # no new error either — it was never attempted
+    assert fc.cycles_without_shadow == 1  # treated as absence this cycle
+
+    clock.advance(600.0)
+    fc.maybe_reload()
+    assert bad_loader.calls == ["/models/crypto_v15"]  # still cooling down
+    assert fc.cycles_without_shadow == 2
+
+    # Past the 1800s cooldown since the failure -> retried.
+    clock.advance(1_800.0)
+    fc.maybe_reload()
+    assert bad_loader.calls == ["/models/crypto_v15", "/models/crypto_v15"]  # retried
+    assert fc.errors == 2  # failed again, cooldown restarts
+
+
+def test_maybe_reload_different_new_identity_during_cooldown_is_attempted_immediately():
+    ledger = _FakeLedger()
+    entry_v4 = _entry(version=4, path="/models/crypto_v15")
+    entry_v5 = _entry(version=5, path="/models/crypto_v16")
+    clock = _FakeClock(start=1_000.0)
+    fetch = _FakeRegistryFetch(entries=[entry_v4, entry_v5])
+    bad_loader = _FakeModelLoader(raise_error=True)
+    fc = ShadowForecaster(ledger, registry_fetch=fetch, model_loader=bad_loader, clock=clock)
+
+    fc.maybe_reload()  # v4 fails, cooldown starts for v4
+    assert bad_loader.calls == ["/models/crypto_v15"]
+    assert fc.errors == 1
+
+    clock.advance(1.0)  # nowhere near v4's cooldown expiry
+    good_loader = _FakeModelLoader()
+    fc._model_loader = good_loader
+    fc.maybe_reload()  # registry now reports v5 — a DIFFERENT new identity
+
+    # v5 is attempted immediately, cooldown-or-not — it was never the
+    # identity that failed.
+    assert good_loader.calls == ["/models/crypto_v16"]
+    assert fc._entry == entry_v5
+    assert fc.reloads == 1
 
 
 def test_maybe_reload_registry_fetch_raise_keeps_state():

@@ -57,7 +57,7 @@ class FakeLedgerDb:
         return list(self.rows_by_identity.get((model_id, int(model_version)), []))
 
 
-def _bracket(eid, cid, prob, outcome, floor, cap, *, predicted_at=_T0):
+def _bracket(eid, cid, prob, outcome, floor, cap, *, predicted_at=_T0, market_price_cents=None):
     return {
         "scalar_bracket_event_id": eid,
         "contract_id": cid,
@@ -67,15 +67,35 @@ def _bracket(eid, cid, prob, outcome, floor, cap, *, predicted_at=_T0):
         "cap_strike": cap,
         "predicted_at": predicted_at,
         "settled_at": _T0,
-        "market_price_cents": None,
+        "market_price_cents": market_price_cents,
     }
 
 
-def _event(eid, *, probs=(0.2, 0.5, 0.3), realized=1):
+def _event(eid, *, probs=(0.2, 0.5, 0.3), realized=1, market_price_cents=None):
     # 3 ordered brackets: less[None,100], between[100,110], greater[110,None].
+    # ``market_price_cents`` is a placeholder/provenance column carried by the
+    # SELECT (see _CRYPTO_LEDGER_PAIR_SELECT) but never read by
+    # _crypto_ledger_scoreable_events's RPS computation — accept either a
+    # single value (broadcast to all 3 brackets) or a per-bracket sequence so
+    # callers can independently vary it per test (see
+    # test_rps_gate_metric_is_price_independent).
     edges = [(None, 100.0), (100.0, 110.0), (110.0, None)]
+    if market_price_cents is None:
+        mkt = [None, None, None]
+    elif isinstance(market_price_cents, (list, tuple)):
+        mkt = list(market_price_cents)
+    else:
+        mkt = [market_price_cents] * 3
     return [
-        _bracket(eid, f"{eid}-{i}", probs[i], (i == realized), edges[i][0], edges[i][1])
+        _bracket(
+            eid,
+            f"{eid}-{i}",
+            probs[i],
+            (i == realized),
+            edges[i][0],
+            edges[i][1],
+            market_price_cents=mkt[i],
+        )
         for i in range(3)
     ]
 
@@ -367,3 +387,62 @@ def test_insufficient_below_min_n_still_reports_descriptive_delta():
     assert res.n_matched == 1
     assert res.mean_delta is not None  # descriptive, not hidden
     assert res.verdict_inputs["reason"] == "insufficient_matched_units"
+
+
+# ── Price-independence regression (rejected-CRITICAL, permanently refuted) ──
+#
+# Panel review: Mistral flagged the ``market_price_cents=50`` placeholder
+# used in fake/test ledger rows as potentially "starving" this gate — i.e.
+# that the RPS comparison is secretly sensitive to what price got recorded
+# alongside a prediction. It is not: ``_crypto_ledger_scoreable_events``
+# (the function this reader scores every partition through) computes RPS
+# from ``predicted_prob``/``outcome`` alone — ``market_price_cents`` is
+# selected by ``_CRYPTO_LEDGER_PAIR_SELECT`` for provenance only and is
+# never referenced by the scoring path. This test locks that fact down
+# permanently: running the IDENTICAL paired comparison once with every row's
+# ``market_price_cents`` pinned at the historical 50c placeholder, and once
+# with varied "real" per-bracket prices, must produce byte-identical
+# n_matched / mean_delta / CI / per-event RPS outcomes.
+
+
+def test_rps_gate_metric_is_price_independent():
+    chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
+    chal_probs_e1, inc_probs_e1 = (0.05, 0.90, 0.05), (0.34, 0.33, 0.33)
+    chal_probs_e2, inc_probs_e2 = (0.60, 0.30, 0.10), (0.20, 0.30, 0.50)
+
+    def _rows(market_price_cents: int | list[int]) -> dict[tuple[str, int], list[dict[str, Any]]]:
+        return {
+            chal_id: (
+                _event("E1", probs=chal_probs_e1, realized=1, market_price_cents=market_price_cents)
+                + _event(
+                    "E2", probs=chal_probs_e2, realized=0, market_price_cents=market_price_cents
+                )
+            ),
+            inc_id: (
+                _event("E1", probs=inc_probs_e1, realized=1, market_price_cents=market_price_cents)
+                + _event(
+                    "E2", probs=inc_probs_e2, realized=0, market_price_cents=market_price_cents
+                )
+            ),
+        }
+
+    res_placeholder = _pair(_rows(50), challenger=chal_id, incumbent=inc_id, min_n=1)
+    res_real_prices = _pair(_rows([12, 58, 91]), challenger=chal_id, incumbent=inc_id, min_n=1)
+
+    assert res_placeholder is not None
+    assert res_real_prices is not None
+    assert res_placeholder.n_matched == res_real_prices.n_matched == 2
+    assert res_placeholder.sufficient == res_real_prices.sufficient is True
+    assert res_placeholder.mean_delta == pytest.approx(res_real_prices.mean_delta)
+    assert res_placeholder.delta_ci_low == pytest.approx(res_real_prices.delta_ci_low)
+    assert res_placeholder.delta_ci_high == pytest.approx(res_real_prices.delta_ci_high)
+
+    # And each identity's per-event RPS matches independently of the price
+    # attached to the rows it was computed from.
+    chal_rps_e1 = ranked_probability_score(chal_probs_e1, 1)
+    inc_rps_e1 = ranked_probability_score(inc_probs_e1, 1)
+    chal_rps_e2 = ranked_probability_score(chal_probs_e2, 0)
+    inc_rps_e2 = ranked_probability_score(inc_probs_e2, 0)
+    expected_mean_delta = ((inc_rps_e1 - chal_rps_e1) + (inc_rps_e2 - chal_rps_e2)) / 2
+    assert res_placeholder.mean_delta == pytest.approx(expected_mean_delta)
+    assert res_real_prices.mean_delta == pytest.approx(expected_mean_delta)

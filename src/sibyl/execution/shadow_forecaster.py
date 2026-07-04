@@ -69,6 +69,14 @@ _UNKNOWN_PRICE_CENTS = 50
 # absence, it just isn't paged every 30-60s poll.
 _ABSENCE_WARN_INTERVAL_S = 3600.0
 
+# Cooldown before re-attempting a model_loader for the SAME failed
+# ``(model_id, version)`` identity. Without this, a persistently-broken
+# artifact would retry (and re-warn) every single poll cycle forever — a
+# multi-second load attempt on a 30-60s cycle is a real stall, not just log
+# spam. A NEW registry identity (a fresh promotion/registration) is never
+# subject to this cooldown — it resets the tracked failure immediately.
+_FAILED_LOAD_COOLDOWN_S = 1800.0
+
 
 class ShadowForecaster:
     """Sidecar that runs a domain's shadow model on production's own context
@@ -105,6 +113,14 @@ class ShadowForecaster:
         # registered" WARNING log line; None until the first absence.
         self._last_absence_warn: float | None = None
 
+        # The last (model_id, version) whose model_loader call FAILED, and
+        # when (per ``self._clock``) — None until the first failure. Gates
+        # the retry cooldown in maybe_reload(): the SAME failed identity is
+        # not re-attempted within _FAILED_LOAD_COOLDOWN_S seconds, but a
+        # DIFFERENT new identity is always attempted immediately.
+        self._failed_identity: tuple[str, int] | None = None
+        self._failed_at: float | None = None
+
         # Own per-process dedup state, contract_id-keyed. Deliberately NOT
         # shared with LiveTrader._forecast_seen (see module docstring).
         self._seen: set[str] = set()
@@ -134,14 +150,26 @@ class ShadowForecaster:
           once per ``_ABSENCE_WARN_INTERVAL_S`` seconds.
         * Entry present with the SAME ``(model_id, version)`` already
           loaded -> no-op; ``model_loader`` is not called.
-        * Entry present with a NEW (or first) identity -> ``model_loader``
-          runs. On failure: WARNING + ``errors += 1``, the OLD model and
-          entry are kept (a bad artifact must not take out a working
-          shadow). On success: swap in the new model/entry, increment
-          ``reloads``, log INFO with the old->new identity, and clear
+        * Entry present with a NEW identity that is ALSO the last identity
+          whose load FAILED, within ``_FAILED_LOAD_COOLDOWN_S`` seconds of
+          that failure -> ``model_loader`` is NOT re-attempted (a
+          multi-second load retried every 30-60s poll against a
+          persistently-broken artifact is a real stall, not just log
+          noise); treated as absence — ``cycles_without_shadow`` increments
+          and the same rate-limited absence WARNING covers it. A
+          DIFFERENT new identity is always attempted immediately,
+          regardless of an in-progress cooldown for some other identity.
+        * Entry present with a NEW identity (first attempt, or past
+          cooldown) -> ``model_loader`` runs. On failure: DROP the model
+          and entry (``self._model = None; self._entry = None`` — a shadow
+          row must never keep recording under a stale identity, e.g. one a
+          promotion has since handed to production), WARNING +
+          ``errors += 1``, and remember the failed identity + failure time
+          to start the cooldown. On success: swap in the new model/entry,
+          increment ``reloads``, log INFO with the old->new identity, clear
           ``_seen`` (a new identity is a new natural key — re-recording
           contracts already seen under the old identity is correct, not a
-          duplicate).
+          duplicate), and clear any tracked failed-identity cooldown.
 
         The whole body runs under ONE outer try/except (parity with
         ``observe()``'s fail-soft pattern) in addition to the two inner,
@@ -164,19 +192,7 @@ class ShadowForecaster:
             if entry is None:
                 self._entry = None
                 self._model = None
-                self.cycles_without_shadow += 1
-                now = self._clock()
-                if (
-                    self._last_absence_warn is None
-                    or (now - self._last_absence_warn) >= _ABSENCE_WARN_INTERVAL_S
-                ):
-                    logger.warning(
-                        f"shadow forecaster: no shadow_production model for {self.domain} — "
-                        f"paired-gate data NOT accruing (cycle {self.cycles_without_shadow})",
-                        domain=self.domain,
-                        cycles_without_shadow=self.cycles_without_shadow,
-                    )
-                    self._last_absence_warn = now
+                self._note_absence("no shadow_production model")
                 return
 
             old_entry = self._entry
@@ -187,23 +203,50 @@ class ShadowForecaster:
             if old_identity == new_identity:
                 return  # unchanged identity: no-op, loader not called
 
+            if self._failed_identity == new_identity and self._failed_at is not None:
+                now = self._clock()
+                if (now - self._failed_at) < _FAILED_LOAD_COOLDOWN_S:
+                    # Same identity that already failed to load, still within
+                    # cooldown: skip the retry entirely (never mind re-warn) —
+                    # a bad artifact must not be retried every single poll
+                    # cycle. Model/entry are already dropped from the prior
+                    # failure; treat this cycle as an absence.
+                    self._note_absence(
+                        f"shadow_production model failed to load and is in cooldown "
+                        f"(identity={new_identity}, retry in "
+                        f"{_FAILED_LOAD_COOLDOWN_S - (now - self._failed_at):.0f}s)"
+                    )
+                    return
+                # Cooldown expired: fall through and retry the load below.
+
             try:
                 model = self._model_loader(entry.path)
             except Exception:
+                # DROP the model + entry — never keep recording under a stale
+                # identity (e.g. one a promotion has since handed to
+                # production). One missed cycle is safer than mis-attribution.
+                self._model = None
+                self._entry = None
+                self.errors += 1
+                self._failed_identity = new_identity
+                self._failed_at = self._clock()
                 logger.warning(
-                    "shadow_forecaster.maybe_reload model_loader failed; keeping previous shadow",
+                    "shadow_forecaster.maybe_reload model_loader failed; dropping shadow "
+                    "identity (no recording until a working artifact loads)",
                     domain=self.domain,
                     old_identity=old_identity,
                     attempted_identity=new_identity,
+                    cooldown_s=_FAILED_LOAD_COOLDOWN_S,
                     exc_info=True,
                 )
-                self.errors += 1
-                return  # keep OLD model + entry — a bad artifact must not take out a working shadow
+                return
 
             self._model = model
             self._entry = entry
             self.reloads += 1
             self._seen.clear()
+            self._failed_identity = None
+            self._failed_at = None
             logger.info(
                 "shadow_forecaster reloaded",
                 domain=self.domain,
@@ -213,6 +256,29 @@ class ShadowForecaster:
         except Exception:
             logger.warning("shadow_forecaster.maybe_reload failed unexpectedly", exc_info=True)
             self.errors += 1
+
+    def _note_absence(self, reason: str) -> None:
+        """Shared "no shadow available this cycle" bookkeeping.
+
+        Used both for a genuinely unregistered shadow AND for a registered
+        identity whose load is being skipped under the failed-load cooldown
+        — from the paired-gate's perspective both are "no shadow data this
+        cycle", and both get the same rate-limited WARNING treatment so a
+        persistently-broken artifact doesn't page every poll cycle.
+        """
+        self.cycles_without_shadow += 1
+        now = self._clock()
+        if (
+            self._last_absence_warn is None
+            or (now - self._last_absence_warn) >= _ABSENCE_WARN_INTERVAL_S
+        ):
+            logger.warning(
+                f"shadow forecaster: {reason} for {self.domain} — paired-gate data NOT "
+                f"accruing (cycle {self.cycles_without_shadow})",
+                domain=self.domain,
+                cycles_without_shadow=self.cycles_without_shadow,
+            )
+            self._last_absence_warn = now
 
     def observe(
         self,
@@ -245,6 +311,15 @@ class ShadowForecaster:
         ``sibyl.execution.crypto_bracket_fields`` — this method only forwards
         whatever it is given, all optional/``None``-default so non-bracket
         domains (out of Phase-1 scope) are unaffected.
+
+        ``context`` is the IDENTICAL dict/values production's own
+        ``predict_full`` just used (never re-derived here) — ``predict_full``
+        must not mutate context VALUES in-place (verified: crypto's
+        ``CryptoFeatureExtractor.extract`` filters+``.copy()``s the ``prices``
+        DataFrame before touching it, never writing back into the caller's
+        object; see ``test_observe_does_not_mutate_context``), or production's
+        cached objects (e.g. the ``prices`` DataFrame) would leak state
+        across the two calls sharing one context.
         """
         try:
             model = self._model

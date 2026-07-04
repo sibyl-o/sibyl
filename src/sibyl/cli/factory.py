@@ -3442,9 +3442,13 @@ def create_live_trader(
                 model.load()
                 return model
 
+            # Constructed once and closed over — the PG-backed registry uses a
+            # shared connection pool so a per-poll-cycle instantiation was
+            # churn-only, not a correctness issue, but it's free to hoist.
+            _shadow_registry = ModelRegistry()
             shadow_forecaster = ShadowForecaster(
                 trader._alpha_ledger,
-                registry_fetch=lambda: ModelRegistry().get_shadow_production("crypto"),
+                registry_fetch=lambda: _shadow_registry.get_shadow_production("crypto"),
                 model_loader=_shadow_model_loader,
                 domain="crypto",
             )
