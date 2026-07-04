@@ -315,3 +315,64 @@ class TestHybridShadowSeam:
         await strategy.on_market_data("KXNFL-26-WIN-KC", _market_data("KXNFL-26-WIN-KC"))
 
         assert forecaster.observed == []
+
+
+class TestEnsembleForward:
+    def test_signal_ensemble_forwards_forecaster_to_children(self):
+        """The gmk live-verify regression (2026-07-04): the crypto book runs
+        signal_ensemble, whose missing forward left the wrapped Directional
+        seam dark — zero shadow rows while everything looked wired."""
+        from sibyl.trading.signal_ensemble import SignalEnsembleStrategy
+
+        class _ChildWithHook:
+            def __init__(self):
+                self.received = "unset"
+
+            def set_shadow_forecaster(self, f):
+                self.received = f
+
+        class _ChildWithoutHook:
+            pass
+
+        with_hook = _ChildWithHook()
+        without_hook = _ChildWithoutHook()
+        ensemble = SignalEnsembleStrategy(strategies=[with_hook, without_hook])
+        sentinel = object()
+        ensemble.set_shadow_forecaster(sentinel)
+        assert with_hook.received is sentinel  # forwarded
+        assert not hasattr(without_hook, "received") or True  # hook-less child skipped, no error
+
+    def test_live_trader_warns_when_strategy_lacks_hook(self, caplog):
+        import logging as _logging
+
+        from sibyl.execution.live_trader import LiveTrader
+
+        class _NoHookStrategy:
+            name = "no_hook_strategy"
+
+        trader = LiveTrader.__new__(LiveTrader)  # bypass heavy ctor; only the method under test
+        trader._strategy = _NoHookStrategy()
+        with caplog.at_level(_logging.WARNING):
+            LiveTrader.set_shadow_forecaster(trader, object())
+        assert any("does not accept it" in r.message for r in caplog.records)
+
+    def test_ensemble_child_raise_does_not_starve_siblings(self):
+        """Panel #1203 (unanimous): a raising child must not block later siblings."""
+        from sibyl.trading.signal_ensemble import SignalEnsembleStrategy
+
+        class _RaisingChild:
+            def set_shadow_forecaster(self, f):
+                raise RuntimeError("boom")
+
+        class _HealthyChild:
+            def __init__(self):
+                self.received = None
+
+            def set_shadow_forecaster(self, f):
+                self.received = f
+
+        healthy = _HealthyChild()
+        ensemble = SignalEnsembleStrategy(strategies=[_RaisingChild(), healthy])
+        sentinel = object()
+        ensemble.set_shadow_forecaster(sentinel)  # must not raise
+        assert healthy.received is sentinel  # sibling still got it

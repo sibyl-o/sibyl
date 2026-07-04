@@ -750,6 +750,16 @@ class LiveTrader:
                 self._strategy.set_shadow_forecaster(forecaster)
             except Exception:
                 logger.warning("Failed to propagate shadow forecaster to strategy", exc_info=True)
+        elif forecaster is not None:
+            # LOUD, not silent: a wrapper strategy without the hook means the
+            # seam never fires and zero shadow rows accrue while everything
+            # else looks wired (the exact failure the 2026-07-04 gmk live
+            # verify caught — signal_ensemble lacked the forward).
+            logger.warning(
+                "shadow forecaster attached but strategy %r does not accept it — "
+                "the shadow seam will NOT fire on this book",
+                getattr(self._strategy, "name", type(self._strategy).__name__),
+            )
 
     # ------------------------------------------------------------------
     # ADR-002: production venue policy
