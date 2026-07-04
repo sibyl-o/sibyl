@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from sibyl.execution.options_trade_log import append_trade_log_entry
 from sibyl.ipc.bridge import DXBridge
 from sibyl.ipc.message import OrderRequest, OrderResponse
 
@@ -66,14 +67,12 @@ class OptionsOrderProxy:
 
     def _log_trade(self, req: OrderRequest, resp: OrderResponse) -> None:
         """Log completed trade with full context for P&L attribution."""
-        import json
-
-        entry = {
-            "timestamp": datetime.now(UTC).isoformat(),
-            "request_id": req.request_id,
-            "strategy": req.strategy,
-            "underlying": req.underlying,
-            "legs": [
+        append_trade_log_entry(
+            self._trade_log_path,
+            request_id=req.request_id,
+            strategy=req.strategy,
+            underlying=req.underlying,
+            legs=[
                 {
                     "symbol": leg.symbol,
                     "side": leg.side,
@@ -82,18 +81,12 @@ class OptionsOrderProxy:
                 }
                 for leg in req.legs
             ],
-            "status": resp.status,
-            "fill_price_cents": resp.fill_price_cents,
-            "filled_quantity": resp.filled_quantity,
-            "order_id": resp.order_id,
-            "error": resp.error_message if resp.status == "error" else None,
-        }
-        try:
-            self._trade_log_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self._trade_log_path, "a") as f:
-                f.write(json.dumps(entry, default=str) + "\n")
-        except Exception:
-            logger.debug("Trade log write failed", exc_info=True)
+            status=resp.status,
+            fill_price_cents=resp.fill_price_cents,
+            filled_quantity=resp.filled_quantity,
+            order_id=resp.order_id,
+            error=resp.error_message if resp.status == "error" else None,
+        )
 
     async def _ensure_client(self):
         """Lazy-initialize the exchange client."""
@@ -303,18 +296,33 @@ class OptionsOrderProxy:
             except Exception as exc:
                 logger.warning("Failed to reconcile order %s: %s", order_id, exc)
 
-    def _track_pending(self, request_id: str, order_id: str, strategy: str = "") -> None:
+    def _track_pending(
+        self,
+        request_id: str,
+        order_id: str,
+        strategy: str = "",
+        *,
+        underlying: str = "",
+        legs: list[dict] | None = None,
+    ) -> None:
         """Register a pending order for fill tracking (async exchanges).
 
         The tracker's poll loop is launched eagerly in run(); here we just
         enroll. If run() hasn't been called (e.g. from a unit test that calls
         _execute directly), create lazily but do NOT run — caller must start.
+
+        ``underlying``/``legs`` are threaded through so a terminal fill
+        confirmed later by FillTracker can append a trade-log entry the
+        per-strategy sleeve ledger can replay (it needs the leg details, not
+        just the bare request/order IDs).
         """
         if self._fill_tracker is None:
             from sibyl.execution.fill_tracker import FillTracker
 
             self._fill_tracker = FillTracker(client=self._client, bridge=self._bridge)
-        self._fill_tracker.track_order(request_id, order_id, strategy)
+        self._fill_tracker.track_order(
+            request_id, order_id, strategy, underlying=underlying, legs=legs
+        )
 
     async def _execute(self, req: OrderRequest) -> OrderResponse:
         """Execute an order request and return the response."""
@@ -541,7 +549,20 @@ class OptionsOrderProxy:
             result = await client.place_order(order_obj)
             # Public.com orders are async — track for fill confirmation
             oid = result.exchange_order_id or result.order_id
-            self._track_pending(req.request_id, oid, req.strategy)
+            self._track_pending(
+                req.request_id,
+                oid,
+                req.strategy,
+                underlying=req.underlying,
+                legs=[
+                    {
+                        "symbol": leg.symbol,
+                        "side": leg.side,
+                        "qty": leg.quantity,
+                        "limit_price_cents": leg.limit_price_cents,
+                    }
+                ],
+            )
             return OrderResponse(
                 request_id=req.request_id,
                 status="pending",  # NOT "filled" — Public.com is async
@@ -676,11 +697,27 @@ class OptionsOrderProxy:
             # Alpaca limit orders, so the smart legger returning "pending"
             # (not "filled") is critical to avoid OCaml prematurely marking
             # the strategy complete.
+            leg_by_symbol = {leg.symbol: leg for leg in req.legs}
             for leg_symbol, leg_order_id, _side, _qty in filled_orders:
+                orig_leg = leg_by_symbol.get(leg_symbol)
+                leg_dicts = (
+                    [
+                        {
+                            "symbol": orig_leg.symbol,
+                            "side": orig_leg.side,
+                            "qty": orig_leg.quantity,
+                            "limit_price_cents": orig_leg.limit_price_cents,
+                        }
+                    ]
+                    if orig_leg is not None
+                    else []
+                )
                 self._track_pending(
                     request_id=f"{req.request_id}-{leg_symbol}",
                     order_id=leg_order_id,
                     strategy=req.strategy,
+                    underlying=req.underlying,
+                    legs=leg_dicts,
                 )
             return OrderResponse(
                 request_id=req.request_id,

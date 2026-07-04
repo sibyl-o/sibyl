@@ -16,8 +16,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
+from sibyl.execution.options_trade_log import DEFAULT_TRADE_LOG_PATH, append_trade_log_entry
 from sibyl.ipc.bridge import DXBridge
 from sibyl.ipc.message import OrderResponse
 
@@ -38,6 +40,7 @@ class FillTracker:
         poll_interval: float = 5.0,
         max_pending_age_seconds: float = 86400.0,  # 24 hours
         ledger: Any = None,
+        trade_log_path: Path = DEFAULT_TRADE_LOG_PATH,
     ) -> None:
         self._client = client
         self._bridge = bridge or DXBridge()
@@ -49,13 +52,24 @@ class FillTracker:
         # Optional OrderLedger — when provided, fills update the ledger so
         # startup reconciliation doesn't re-fetch already-confirmed orders.
         self._ledger = ledger
+        self._trade_log_path = trade_log_path
 
-    def track_order(self, request_id: str, order_id: str, strategy: str = "") -> None:
+    def track_order(
+        self,
+        request_id: str,
+        order_id: str,
+        strategy: str = "",
+        *,
+        underlying: str = "",
+        legs: list[dict] | None = None,
+    ) -> None:
         """Register a pending order for fill tracking."""
         self._pending[order_id] = {
             "request_id": request_id,
             "order_id": order_id,
             "strategy": strategy,
+            "underlying": underlying,
+            "legs": legs or [],
             "submitted_at": datetime.now(UTC),
         }
         logger.info("Tracking order %s (request=%s, strategy=%s)", order_id, request_id, strategy)
@@ -122,6 +136,21 @@ class FillTracker:
                                     info["request_id"],
                                     exc_info=True,
                                 )
+                        # Append a terminal entry to the options trade log so
+                        # the per-strategy sleeve ledger (which only sees the
+                        # proxy's placement RESPONSE — "partial", qty=0 for an
+                        # unfilled limit order) can see this confirmed fill.
+                        append_trade_log_entry(
+                            self._trade_log_path,
+                            request_id=info["request_id"],
+                            strategy=info.get("strategy", ""),
+                            underlying=info.get("underlying", ""),
+                            legs=info.get("legs") or [],
+                            status="filled",
+                            fill_price_cents=int(order.price_cents),
+                            filled_quantity=int(order.quantity),
+                            order_id=order_id,
+                        )
                     else:
                         logger.warning(
                             "Order %s terminal: %s (request=%s)",
