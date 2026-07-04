@@ -125,21 +125,27 @@ class FillTracker:
                             responded_at=now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
                         )
                         self._bridge.write_order_response(resp)
-                        # Update ledger so startup reconciliation doesn't
-                        # re-fetch this filled order every restart.
-                        if self._ledger is not None:
-                            try:
-                                self._ledger.update_status(info["request_id"], "filled")
-                            except Exception:
-                                logger.debug(
-                                    "ledger update failed for %s",
-                                    info["request_id"],
-                                    exc_info=True,
-                                )
                         # Append a terminal entry to the options trade log so
                         # the per-strategy sleeve ledger (which only sees the
                         # proxy's placement RESPONSE — "partial", qty=0 for an
                         # unfilled limit order) can see this confirmed fill.
+                        # Ordering: trade log BEFORE the OrderLedger status flip —
+                        # once the ledger says "filled" this order is never
+                        # re-polled, so a failed log append here would lose the
+                        # fill forever (panel review #1201).
+                        # Price note: order.price_cents is the LIMIT price for
+                        # limit orders (client get_order maps limit before
+                        # filled_avg) — conservative in both directions (SELL
+                        # credit understated, BUY cost overstated); true
+                        # filled_avg_price plumbing is a recorded follow-up.
+                        if not info.get("legs"):
+                            logger.warning(
+                                "FillTracker: terminal fill for order %s (request=%s) has no "
+                                "leg metadata — sleeve attribution will skip it "
+                                "(restart-window re-enrollment lacks legs; recorded follow-up)",
+                                order_id,
+                                info["request_id"],
+                            )
                         append_trade_log_entry(
                             self._trade_log_path,
                             request_id=info["request_id"],
@@ -151,9 +157,27 @@ class FillTracker:
                             filled_quantity=int(order.quantity),
                             order_id=order_id,
                         )
+                        # Update ledger so startup reconciliation doesn't
+                        # re-fetch this filled order every restart.
+                        if self._ledger is not None:
+                            try:
+                                self._ledger.update_status(info["request_id"], "filled")
+                            except Exception:
+                                logger.debug(
+                                    "ledger update failed for %s",
+                                    info["request_id"],
+                                    exc_info=True,
+                                )
                     else:
+                        # CANCELED/EXPIRED/REJECTED. If the order realized a
+                        # partial fill before cancel, that quantity is NOT
+                        # captured here (the client Order wrapper exposes no
+                        # filled-qty field) — loud, not silent, until the
+                        # filled-qty plumbing follow-up lands (panel review
+                        # #1201, 5-leg convergence).
                         logger.warning(
-                            "Order %s terminal: %s (request=%s)",
+                            "Order %s terminal: %s (request=%s) — any realized partial "
+                            "fill is NOT captured in the trade log (recorded follow-up)",
                             order_id,
                             status_name,
                             info["request_id"],

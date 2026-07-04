@@ -319,7 +319,12 @@ class OptionsOrderProxy:
         if self._fill_tracker is None:
             from sibyl.execution.fill_tracker import FillTracker
 
-            self._fill_tracker = FillTracker(client=self._client, bridge=self._bridge)
+            # trade_log_path MUST match _log_trade's — otherwise placement and
+            # terminal entries land in different files and the sleeve ledger
+            # never sees the fill (panel review #1201).
+            self._fill_tracker = FillTracker(
+                client=self._client, bridge=self._bridge, trade_log_path=self._trade_log_path
+            )
         self._fill_tracker.track_order(
             request_id, order_id, strategy, underlying=underlying, legs=legs
         )

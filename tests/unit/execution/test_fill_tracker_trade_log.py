@@ -186,3 +186,81 @@ class TestAlpacaUnfilledLimitEnrollment:
         assert info["legs"] == [
             {"symbol": "AAPL260814P00290000", "side": "SELL", "qty": 1, "limit_price_cents": 413}
         ]
+
+
+class TestPanelReviewFixes:
+    @pytest.mark.asyncio
+    async def test_lazy_tracker_inherits_proxy_trade_log_path(self, tmp_path) -> None:
+        """The lazily-created FillTracker must write to the SAME file _log_trade
+        uses — otherwise placement and terminal entries split across files and
+        the sleeve never sees the fill (panel review #1201)."""
+        from sibyl.execution.options_proxy import OptionsOrderProxy
+
+        proxy = OptionsOrderProxy(exchange="alpaca", dry_run=False)
+        proxy._trade_log_path = tmp_path / "custom_trades.jsonl"
+        proxy._client = AsyncMock()
+        proxy._track_pending("r1", "o1", "csp", underlying="AAPL", legs=[])
+        assert proxy._fill_tracker._trade_log_path == tmp_path / "custom_trades.jsonl"
+
+    @pytest.mark.asyncio
+    async def test_trade_log_append_happens_before_ledger_update(
+        self, mock_client: AsyncMock, mock_bridge: MagicMock, tmp_path
+    ) -> None:
+        """Once the OrderLedger says 'filled' the order is never re-polled — a
+        failed append after that flip would lose the fill forever, so the
+        append MUST come first (panel review #1201)."""
+        calls: list[str] = []
+
+        class _Ledger:
+            def update_status(self, request_id, status):
+                calls.append("ledger")
+
+        log_path = tmp_path / "log.jsonl"
+        tracker = FillTracker(
+            client=mock_client, bridge=mock_bridge, ledger=_Ledger(), trade_log_path=log_path
+        )
+        import sibyl.execution.fill_tracker as ft_mod
+
+        orig_append = ft_mod.append_trade_log_entry
+
+        def _spy_append(*a, **kw):
+            calls.append("append")
+            return orig_append(*a, **kw)
+
+        ft_mod.append_trade_log_entry = _spy_append
+        try:
+            tracker.track_order(
+                "r1",
+                "o1",
+                "csp",
+                underlying="AAPL",
+                legs=[
+                    {
+                        "symbol": "AAPL260814P00290000",
+                        "side": "sell",
+                        "qty": 1,
+                        "limit_price_cents": 413,
+                    }
+                ],
+            )
+            mock_client.get_order.return_value = _make_order("FILLED", 450, 1)
+            await tracker._poll_pending()
+        finally:
+            ft_mod.append_trade_log_entry = orig_append
+        assert calls == ["append", "ledger"]
+        assert log_path.exists()
+
+    @pytest.mark.asyncio
+    async def test_canceled_terminal_warns_about_uncaptured_partial(
+        self, mock_client: AsyncMock, mock_bridge: MagicMock, tmp_path, caplog
+    ) -> None:
+        import logging as _logging
+
+        log_path = tmp_path / "log.jsonl"
+        tracker = FillTracker(client=mock_client, bridge=mock_bridge, trade_log_path=log_path)
+        tracker.track_order("r1", "o1", "csp", underlying="AAPL", legs=[])
+        mock_client.get_order.return_value = _make_order("CANCELED")
+        with caplog.at_level(_logging.WARNING):
+            await tracker._poll_pending()
+        assert not log_path.exists()
+        assert any("realized partial" in r.message for r in caplog.records)

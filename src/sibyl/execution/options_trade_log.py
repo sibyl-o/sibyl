@@ -50,4 +50,12 @@ def append_trade_log_entry(
         with open(path, "a") as f:
             f.write(json.dumps(entry, default=str) + "\n")
     except Exception:
-        logger.debug("Trade log write failed", exc_info=True)
+        # WARNING, not debug: this is the measurement path's input — a
+        # persistent write failure (disk full, permissions) silently starves
+        # per-strategy attribution (panel review #1201).
+        logger.warning(
+            "Trade log write FAILED for request %s (order %s) — fill NOT recorded",
+            request_id,
+            order_id,
+            exc_info=True,
+        )
