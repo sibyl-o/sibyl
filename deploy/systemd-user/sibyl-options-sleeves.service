@@ -1,0 +1,12 @@
+[Unit]
+Description=Sibyl options sleeve NAV attribution (per-strategy returns + tournament)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/sibyl
+ExecStart=%h/sibyl/.venv/bin/python scripts/write_options_sleeve_returns.py
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

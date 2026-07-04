@@ -13,6 +13,7 @@ from sibyl.trading.sleeves.options_sleeve import (
     is_option_symbol,
     load_states,
     mark_sleeve,
+    nav_cents,
     save_state,
 )
 
@@ -196,3 +197,47 @@ def test_checkpoint_roundtrip(tmp_path):
     save_state(s, tmp_path)
     loaded = load_states(tmp_path)["csp"]
     assert loaded == s
+
+
+def test_golden_reconciliation_two_strategies_cent_exact(tmp_path):
+    """Two strategies, shared account, multi-day — NAVs match hand arithmetic to the cent.
+
+    Hand ledger (all integer cents):
+      covered_call: sell 2 C@450 → cash +90_000; day2 mark C mid 5.00 → 50_000/ct
+                    NAV_d2 = 1_000_000 + 90_000 + (−2×50_000) = 990_000
+      csp:          sell 1 P@300 → cash +30_000; buy-to-close 1 P@fill 120 → cash −12_000
+                    NAV_d2 = 1_000_000 + 18_000 + 0 (flat)     = 1_018_000
+    """
+    entries = [
+        _entry(
+            "g1",
+            "covered_call",
+            [{"symbol": "AAPL260117C00230000", "side": "sell", "qty": 2, "limit_price_cents": 440}],
+            fill_price_cents=450,
+            filled_quantity=2,
+        ),
+        _entry(
+            "g2",
+            "csp",
+            [{"symbol": "AAPL260117P00200000", "side": "sell", "qty": 1, "limit_price_cents": 300}],
+            fill_price_cents=300,
+        ),
+        _entry(
+            "g3",
+            "csp",
+            [{"symbol": "AAPL260117P00200000", "side": "buy", "qty": 1, "limit_price_cents": 130}],
+            fill_price_cents=120,
+        ),
+    ]
+    states = OptionsSleeveLedger().replay(entries)
+
+    @_dc
+    class _Snap:
+        bid_price: float
+        ask_price: float
+        last_price: float
+
+    quotes = {"AAPL260117C00230000": _Snap(4.90, 5.10, 5.00)}
+    assert asyncio.run(mark_sleeve(states["covered_call"], _snap_fn(quotes))) == 990_000
+    assert states["csp"].positions == {}  # closed flat — no marks needed
+    assert nav_cents(states["csp"]) == 1_018_000

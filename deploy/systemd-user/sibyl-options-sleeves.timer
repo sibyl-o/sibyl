@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily options sleeve attribution (after futures MTM settle 21:45)
+
+[Timer]
+OnCalendar=Mon..Fri 22:15 UTC
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target
