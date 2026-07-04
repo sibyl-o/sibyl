@@ -53,6 +53,11 @@ DEFAULT_TRIP_THRESHOLDS = {
     # INVARIANT: keep this strictly > the execute-time halt_drawdown default, or
     # an operator can't de-risk between the two. ADR-020 follow-up.
     "festina": 0.20,  # 20% — hard auto-latch backstop (NAV vs HWM, not per-trade)
+    # basis_harvest (ADR-022 cash-and-carry sleeve): pre-registered DD flatten+halt
+    # tier is 10% (spec 2026-07-03, global-constraints §Evidence-bar). The
+    # orchestrator writes the halt file directly when observed DD breaches this;
+    # this entry keeps the shared kill-switch check + dashboard aware of the sleeve.
+    "basis_harvest": 0.10,
 }
 
 DEFAULT_WINDOW_DAYS = 30

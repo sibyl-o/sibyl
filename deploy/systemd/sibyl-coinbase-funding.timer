@@ -1,0 +1,12 @@
+[Unit]
+# Measurement-only — no execution path exists; public keyless endpoint.
+# Fires hourly at :20 (offset from the :10 basis-harvest timer to spread load).
+Description=Sibyl Coinbase funding series timer (hourly at :20, measurement-only)
+
+[Timer]
+OnCalendar=*-*-* *:20:00
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

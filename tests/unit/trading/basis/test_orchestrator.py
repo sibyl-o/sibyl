@@ -1,0 +1,1048 @@
+"""tests/unit/trading/basis/test_orchestrator.py — fail-closed cycle runner.
+
+All fakes: an injected duck-typed IB (Task-7 conventions), a fake
+``PaperTradingStateDB`` that mirrors the real save→load transform, a fake
+scoreboard DB recording ``execute`` (INSERT) calls, a fake ``WebhookNotifier``
+recording ``notify_sync`` calls, a canned ``http_get`` for the BRR page, an
+injected ``dtb3_bps``, and synthetic Kraken capture parquet (book + trades) under
+a tmp ``capture_dir``. No network, no Postgres.
+
+Market-data time note: the fake IB stamps ``quote_ts`` with the REAL wall clock
+(``datetime.now(UTC)`` inside ``fetch_quotes``), so the capture files are written
+relative to a captured ``real_now`` and the cycle ``now`` is pinned to it so
+``as_of`` aligns with ``quote_ts``. The ledger/DD/PSR logic is driven entirely by
+seeded state, which is independent of the market-data clock.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+import re
+import statistics
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+from sibyl.domains.crypto.data.bar_aggregators import Trade
+from sibyl.domains.crypto.data.schema import MacroPoint
+from sibyl.monitoring.scoreboard import _STRATEGY_SERIES_INSERT
+from sibyl.trading.basis import orchestrator
+from sibyl.trading.basis.config import BasisHarvestConfig, ContractSpec
+from sibyl.trading.basis.ledger import BasisLedger
+from sibyl.trading.basis.margin import MarginState
+from sibyl.trading.basis.orchestrator import _sigma_daily_from_trades
+from sibyl.trading.basis.planner import BasisPosition
+
+# Derive column-name → positional-index mapping from the canonical INSERT once at import
+# time — robust against future column reorders without hardcoding integers.
+_m = re.search(r"INSERT INTO model_performance_series \(([^)]+)\)", _STRATEGY_SERIES_INSERT)
+assert _m is not None, "could not parse _STRATEGY_SERIES_INSERT column list"
+_SERIES_COL: dict[str, int] = {c.strip(): i for i, c in enumerate(_m.group(1).split(","))}
+
+# ---------------------------------------------------------------------------
+# Config fixtures
+# ---------------------------------------------------------------------------
+
+MBT_SPEC = ContractSpec(
+    kraken_symbol="XBTUSD",
+    contract_size_coin=0.1,
+    tick_cents_per_contract=50,
+    slippage_cents_per_contract=50,
+    futures_fee_per_side_cents=100,
+)
+
+CONFIG = BasisHarvestConfig(
+    spot_taker_fee_bps=26,
+    sleeve_equity_usd=100_000.0,
+    contracts={"MBT": MBT_SPEC},
+)
+
+
+@pytest.fixture(autouse=True)
+def _isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Halt files go to a per-test tmp dir; no ambient webhook URLs leak in."""
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path / "kdata"))
+    monkeypatch.delenv("SIBYL_WEBHOOK_URLS", raising=False)
+    monkeypatch.delenv("SLACK_WEBHOOK_URL", raising=False)
+
+
+# ---------------------------------------------------------------------------
+# Fake IBKR surface (Task-7 conventions)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _FakeContract:
+    symbol: str
+    lastTradeDateOrContractMonth: str
+    exchange: str = "CME"
+    currency: str = "USD"
+
+
+@dataclass
+class _FakeContractDetail:
+    contract: _FakeContract
+
+
+@dataclass
+class _FakeTicker:
+    bid: float
+    ask: float
+    close: float
+    futuresOpenInterest: float = field(default_factory=lambda: float("nan"))
+
+
+class _FakeIB:
+    """Duck-typed IB replacement recording every call."""
+
+    def __init__(
+        self,
+        details_by_root: dict[str, list[_FakeContractDetail]],
+        tickers_by_expiry: dict[str, object],
+    ) -> None:
+        self._details = details_by_root
+        self._tickers = tickers_by_expiry
+        self.call_log: list[tuple[str, object]] = []
+        self.cancel_calls: list[str] = []
+
+    async def reqContractDetailsAsync(self, contract: object) -> list[_FakeContractDetail]:
+        self.call_log.append(("reqContractDetailsAsync", getattr(contract, "symbol", "")))
+        return self._details.get(getattr(contract, "symbol", ""), [])
+
+    def reqMarketDataType(self, market_data_type: int) -> None:
+        self.call_log.append(("reqMarketDataType", market_data_type))
+
+    def reqMktData(self, contract: object, *_a: object) -> object:
+        expiry = getattr(contract, "lastTradeDateOrContractMonth", "")
+        self.call_log.append(("reqMktData", expiry))
+        return self._tickers[expiry]
+
+    def cancelMktData(self, contract: object) -> None:
+        self.cancel_calls.append(getattr(contract, "lastTradeDateOrContractMonth", ""))
+
+
+class _RaisingIB(_FakeIB):
+    """IB whose contract enumeration raises — simulates an adapter failure."""
+
+    def __init__(self) -> None:
+        super().__init__({}, {})
+
+    async def reqContractDetailsAsync(self, contract: object) -> list[_FakeContractDetail]:
+        self.call_log.append(("reqContractDetailsAsync", "raise"))
+        raise RuntimeError("simulated IBKR gateway failure")
+
+
+def _make_ib(rows_by_root: dict[str, list[tuple[str, float, float, float]]]) -> _FakeIB:
+    """Build a fake IB from {root: [(expiry_yyyymmdd, bid, ask, close), ...]}."""
+    details: dict[str, list[_FakeContractDetail]] = {}
+    tickers: dict[str, object] = {}
+    for root, rows in rows_by_root.items():
+        details[root] = [
+            _FakeContractDetail(_FakeContract(symbol=root, lastTradeDateOrContractMonth=e))
+            for (e, *_r) in rows
+        ]
+        for e, bid, ask, close in rows:
+            tickers[e] = _FakeTicker(bid=bid, ask=ask, close=close)
+    return _FakeIB(details, tickers)
+
+
+# ---------------------------------------------------------------------------
+# Fake PaperTradingStateDB — mirrors the real save→load transform
+# ---------------------------------------------------------------------------
+
+
+class FakePaperStateDB:
+    def __init__(self) -> None:
+        self.saved_kwargs: dict[str, Any] | None = None
+        self._stored: dict[str, Any] | None = None
+        self.save_count = 0
+
+    def save(self, **kwargs: Any) -> None:
+        self.saved_kwargs = kwargs
+        self.save_count += 1
+        positions_dict: dict[str, Any] = {}
+        for p in kwargs["positions"]:
+            positions_dict[p["contract_id"]] = {
+                "side": p["side"],
+                "quantity": p["quantity"],
+                "avg_price": p.get("avg_price"),
+                "entry_time": p.get("entry_time"),
+                "fills_fifo": p.get("fills_fifo", []),
+                "extras": p.get("extras", {}),
+            }
+        stored = {
+            "initial_equity_cents": kwargs["initial_equity_cents"],
+            "cash_cents": kwargs["cash_cents"],
+            "realized_pnl_cents": kwargs["realized_pnl_cents"],
+            "unrealized_pnl_cents": kwargs["unrealized_pnl_cents"],
+            "day_start_equity_cents": kwargs["day_start_equity_cents"],
+            "trade_count": kwargs["trade_count"],
+            "winning_trades": kwargs["winning_trades"],
+            "start_time": kwargs["start_time"],
+            "positions": positions_dict,
+            "pnl_history": list(kwargs["pnl_history"]),
+            "kill_switch": kwargs.get("kill_switch"),
+            "drawdown": kwargs.get("drawdown"),
+            "tracked_orders": list(kwargs["tracked_orders"]),
+            "extras": kwargs.get("extras"),
+        }
+        self._stored = json.loads(json.dumps(stored))
+
+    def load(self) -> dict[str, Any] | None:
+        return copy.deepcopy(self._stored)
+
+    def append_pnl_snapshot(self, ts: str, equity_cents: int) -> None:  # pragma: no cover
+        pass
+
+
+class FakeScoreDB:
+    """Records scoreboard INSERTs (persist_strategy_series_point calls db.execute)."""
+
+    def __init__(self) -> None:
+        self.executes: list[tuple[str, Any]] = []
+
+    def execute(self, query: str, params: Any = None) -> None:
+        self.executes.append((query, params))
+
+    def fetch_all_dicts(self, query: str, params: Any = None) -> list[dict[str, Any]]:
+        return []
+
+
+class FakeNotifier:
+    """Records notify_sync calls."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    def notify_sync(
+        self, event_type: str, message: str, details: Any = None, *, severity: str | None = None
+    ) -> bool:
+        self.calls.append({"event_type": event_type, "message": message, "severity": severity})
+        return True
+
+
+class _FakeMacroFetcher:
+    def __init__(self, points: list[MacroPoint]) -> None:
+        self._points = points
+
+    async def fetch_series(self, series_id: str) -> list[MacroPoint]:
+        return self._points
+
+    async def close(self) -> None:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Synthetic Kraken capture helpers
+# ---------------------------------------------------------------------------
+
+
+def _ns(dt: datetime) -> int:
+    return int(dt.timestamp() * 1e9)
+
+
+def _write_book(cap: Path, symbol: str, ts: datetime, *, bid_usd: float, ask_usd: float) -> None:
+    rows = {
+        "ts_ns": [_ns(ts)] * 4,
+        "symbol": [symbol] * 4,
+        "side": ["bid", "bid", "ask", "ask"],
+        "price": [bid_usd, bid_usd - 1.0, ask_usd, ask_usd + 1.0],
+        "size": [1.5, 2.0, 0.75, 3.25],
+        "seq": [1, 2, 3, 4],
+        "update_type": ["snapshot"] * 4,
+    }
+    cap.mkdir(parents=True, exist_ok=True)
+    table = pa.table(rows)
+    pq.write_table(table, cap / f"{symbol}_{ts.strftime('%Y-%m-%d')}_book.parquet")
+    # Belt-and-braces: also write the prior UTC date so a test running near midnight
+    # still finds the book after quote_ts−15min date-rolls to the previous day.
+    prior = ts - timedelta(days=1)
+    pq.write_table(table, cap / f"{symbol}_{prior.strftime('%Y-%m-%d')}_book.parquet")
+
+
+def _write_trades(cap: Path, symbol: str, end_ts: datetime, *, hourly_prices: list[float]) -> None:
+    n = len(hourly_prices)
+    times = [end_ts - timedelta(hours=(n - i)) for i in range(n)]
+    rows = {
+        "ts_ns": [_ns(t) for t in times],
+        "symbol": [symbol] * n,
+        "price": list(hourly_prices),
+        "size": [1.0] * n,
+        "side": ["buy" if i % 2 else "sell" for i in range(n)],
+        "trade_id": [f"t{i}" for i in range(n)],
+    }
+    cap.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.table(rows), cap / f"{symbol}_{end_ts.strftime('%Y-%m-%d')}_trades.parquet")
+
+
+def _brr_http_get(value_usd: float, as_of: datetime) -> Any:
+    payload = {
+        "props": {
+            "pageProps": {
+                "indexConfig": {
+                    "rrs": [{"value": f"{value_usd:.2f}", "time": int(as_of.timestamp() * 1000)}]
+                }
+            }
+        }
+    }
+    html = f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(payload)}</script>'
+
+    async def _get(url: str) -> str:
+        return html
+
+    return _get
+
+
+def _yyyymmdd(d: datetime) -> str:
+    return d.strftime("%Y%m%d")
+
+
+def _seed_state_db(
+    *,
+    positions: dict[str, BasisPosition] | None = None,
+    pnl_history: list[dict[str, Any]] | None = None,
+    last_success: str | None = None,
+    cash: int = 10_000_000,
+    last_mark: dict[str, int] | None = None,
+    realized_components: dict[str, int] | None = None,
+) -> FakePaperStateDB:
+    fake = FakePaperStateDB()
+    seed = BasisLedger(CONFIG, fake)
+    seed.margin = MarginState(cash_cents=cash, im_reserved_cents=0, vm_net_cumulative_cents=0)
+    if positions:
+        seed.positions = dict(positions)
+    if pnl_history:
+        seed.pnl_history = list(pnl_history)
+    if last_mark:
+        seed.last_mark = dict(last_mark)
+    if realized_components:
+        seed.realized_components_cents = dict(realized_components)
+    if last_success:
+        seed.last_success_iso = last_success
+    seed.save()
+    fake.save_count = 0  # reset so tests measure only run_once's own writes
+    return fake
+
+
+# =====================================================================
+# _sigma_daily_from_trades — pure helper
+# =====================================================================
+
+
+class TestSigma:
+    def test_multiple_buckets(self) -> None:
+        prices = [100.0, 101.0, 100.5, 102.0, 101.5]
+        trades = [
+            Trade(timestamp=float(h * 3600), price=p, amount=1.0, direction="buy")
+            for h, p in enumerate(prices)
+        ]
+        lr = [math.log(prices[i] / prices[i - 1]) for i in range(1, len(prices))]
+        expected = statistics.stdev(lr) * math.sqrt(24.0)
+        assert _sigma_daily_from_trades(trades) == pytest.approx(expected)
+
+    def test_too_few_buckets_returns_none(self) -> None:
+        trades = [
+            Trade(timestamp=float(h * 3600), price=100.0 + h, amount=1.0, direction="buy")
+            for h in range(3)  # 3 buckets < 4
+        ]
+        assert _sigma_daily_from_trades(trades) is None
+
+    def test_single_bucket_many_trades_returns_none(self) -> None:
+        trades = [
+            Trade(timestamp=100.0 + i, price=100.0 + i, amount=1.0, direction="buy")
+            for i in range(12)  # all inside one hourly bucket
+        ]
+        assert _sigma_daily_from_trades(trades) is None
+
+    def test_empty_returns_none(self) -> None:
+        assert _sigma_daily_from_trades([]) is None
+
+
+# =====================================================================
+# (1) Full happy cycle — OPEN
+# =====================================================================
+
+
+class TestHappyCycle:
+    def test_open_fills_and_persists(self, tmp_path: Path) -> None:
+        real_now = datetime.now(UTC)
+        cap = tmp_path / "lob"
+        _write_book(cap, "XBTUSD", real_now, bid_usd=59990.00, ask_usd=60000.00)
+        _write_trades(
+            cap, "XBTUSD", real_now, hourly_prices=[60000.0, 60300.0, 60100.0, 60400.0, 60200.0]
+        )
+
+        expiry = _yyyymmdd(real_now + timedelta(days=90))
+        fake_ib = _make_ib({"MBT": [(expiry, 63000.0, 63010.0, 62950.0)]})
+        state_db = _seed_state_db()
+
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            http_get=_brr_http_get(59995.00, real_now - timedelta(hours=1)),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=state_db,
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+
+        assert report["skipped_reason"] is None
+        assert report["halted"] is False
+        assert report["quotes_fetched"] == 1
+        assert report["orders_planned"] == 1
+        assert report["actions"][0]["action"] == "open"
+        assert report["fills_applied"] == 1
+        assert report["mtm_point_written"] is True
+
+        reloaded = BasisLedger.load(CONFIG, state_db)
+        assert "MBT" in reloaded.positions
+        assert reloaded.positions["MBT"].contracts >= 1
+        assert reloaded.get_last_success() == real_now.isoformat()
+
+
+# =====================================================================
+# (2) Each missing hard input → skip
+# =====================================================================
+
+
+class TestMissingInputsSkip:
+    def _seeded(self, real_now: datetime) -> tuple[FakePaperStateDB, str]:
+        last_success = (real_now - timedelta(hours=2)).isoformat()
+        return _seed_state_db(last_success=last_success), last_success
+
+    def test_ib_raise_skips(self, tmp_path: Path) -> None:
+        real_now = datetime.now(UTC)
+        state_db, last_success = self._seeded(real_now)
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=_RaisingIB(),
+            dtb3_bps=435.0,
+            capture_dir=tmp_path / "empty",
+            state_db=state_db,
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+        assert report["fills_applied"] == 0
+        assert report["skipped_reason"] and "quote_fetch_error" in report["skipped_reason"]
+        assert report["mtm_point_written"] is False
+        assert BasisLedger.load(CONFIG, state_db).get_last_success() == last_success
+
+    def test_no_fresh_book_skips(self, tmp_path: Path) -> None:
+        real_now = datetime.now(UTC)
+        state_db, last_success = self._seeded(real_now)
+        expiry = _yyyymmdd(real_now + timedelta(days=90))
+        fake_ib = _make_ib({"MBT": [(expiry, 63000.0, 63010.0, 62950.0)]})
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            http_get=_brr_http_get(59995.00, real_now),
+            dtb3_bps=435.0,
+            capture_dir=tmp_path / "empty",  # no book parquet
+            state_db=state_db,
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+        assert report["fills_applied"] == 0
+        assert report["skipped_reason"] == "no_fresh_spot_book"
+        assert report["mtm_point_written"] is False
+        assert BasisLedger.load(CONFIG, state_db).get_last_success() == last_success
+
+    def test_brr_reject_skips(self, tmp_path: Path) -> None:
+        real_now = datetime.now(UTC)
+        state_db, last_success = self._seeded(real_now)
+        cap = tmp_path / "lob"
+        _write_book(cap, "XBTUSD", real_now, bid_usd=59990.00, ask_usd=60000.00)
+        expiry = _yyyymmdd(real_now + timedelta(days=90))
+        fake_ib = _make_ib({"MBT": [(expiry, 63000.0, 63010.0, 62950.0)]})
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            http_get=_brr_http_get(59995.00, real_now - timedelta(hours=40)),  # 40h > 36h → stale
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=state_db,
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+        assert report["fills_applied"] == 0
+        assert report["skipped_reason"] and report["skipped_reason"].startswith("brr_")
+        assert report["mtm_point_written"] is False
+        assert BasisLedger.load(CONFIG, state_db).get_last_success() == last_success
+
+    def test_stale_futures_quotes_skips(self, tmp_path: Path) -> None:
+        """6a: futures quotes older than futures_quote_max_age_s (1500s) → skip.
+
+        ``fetch_quotes`` stamps quote_ts with the real wall clock; driving the
+        cycle ``now`` 30 min ahead makes every quote stale.
+        """
+        real_now = datetime.now(UTC)
+        state_db, last_success = self._seeded(real_now)
+        cap = tmp_path / "lob"
+        _write_book(cap, "XBTUSD", real_now, bid_usd=59990.00, ask_usd=60000.00)
+        expiry = _yyyymmdd(real_now + timedelta(days=90))
+        fake_ib = _make_ib({"MBT": [(expiry, 63000.0, 63010.0, 62950.0)]})
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            http_get=_brr_http_get(59995.00, real_now),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=state_db,
+            now=real_now + timedelta(minutes=30),  # > 25 min → every quote stale
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+        assert report["fills_applied"] == 0
+        assert report["skipped_reason"] == "stale_futures_quotes"
+        assert report["mtm_point_written"] is False
+        assert BasisLedger.load(CONFIG, state_db).get_last_success() == last_success
+
+    def test_dtb3_stale_skips(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        real_now = datetime.now(UTC)
+        state_db, last_success = self._seeded(real_now)
+        expiry = _yyyymmdd(real_now + timedelta(days=90))
+        fake_ib = _make_ib({"MBT": [(expiry, 63000.0, 63010.0, 62950.0)]})
+        stale_point = MacroPoint(timestamp=real_now - timedelta(days=10), value=4.35)
+        monkeypatch.setattr(orchestrator, "MacroFetcher", lambda: _FakeMacroFetcher([stale_point]))
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            http_get=_brr_http_get(59995.00, real_now),
+            dtb3_bps=None,  # force the fetch → stale
+            capture_dir=tmp_path / "empty",
+            state_db=state_db,
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+        assert report["fills_applied"] == 0
+        assert report["skipped_reason"] == "dtb3_stale"
+        assert report["mtm_point_written"] is False
+        assert BasisLedger.load(CONFIG, state_db).get_last_success() == last_success
+
+
+# =====================================================================
+# (3) Halted → immediate report, zero IB calls
+# =====================================================================
+
+
+class TestHalted:
+    def test_halted_short_circuits(self, tmp_path: Path) -> None:
+        from sibyl.monitoring.strategy_kill_switch import halt_file
+
+        halt_file("basis_harvest", "operator test halt")
+        fake_ib = _make_ib({"MBT": [("20261002", 63000.0, 63010.0, 62950.0)]})
+        state_db = _seed_state_db()
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            dtb3_bps=435.0,
+            capture_dir=tmp_path / "lob",
+            state_db=state_db,
+            now=datetime.now(UTC),
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+        assert report["halted"] is True
+        assert report["fills_applied"] == 0
+        assert fake_ib.call_log == []  # nothing fetched
+        assert state_db.save_count == 0  # ledger never touched
+
+
+# =====================================================================
+# (4) DD flatten — planner CLOSEs, halt file + critical webhook
+# =====================================================================
+
+
+class TestDDFlatten:
+    def test_dd_flatten_closes_and_halts(self, tmp_path: Path) -> None:
+        from sibyl.monitoring.strategy_kill_switch import is_halted
+
+        real_now = datetime.now(UTC)
+        cap = tmp_path / "lob"
+        _write_book(cap, "XBTUSD", real_now, bid_usd=59990.00, ask_usd=60000.00)
+        expiry_dt = real_now + timedelta(days=90)
+        expiry = _yyyymmdd(expiry_dt)
+        fake_ib = _make_ib({"MBT": [(expiry, 63000.0, 63010.0, 62950.0)]})
+
+        pos = BasisPosition(
+            root="MBT",
+            expiry=expiry_dt.date(),
+            contracts=2,
+            spot_qty_coin=0.2,
+            entry_futures_cents=6_290_000,
+            entry_spot_cents=6_000_000,
+            entry_gross_basis_bps=500.0,
+            opened_at_iso=(real_now - timedelta(days=3)).isoformat(),
+        )
+        # 12% current drawdown from peak (10.0M → 8.8M).
+        pnl = [
+            {"ts": (real_now - timedelta(days=2)).isoformat(), "equity_cents": 10_000_000},
+            {"ts": (real_now - timedelta(days=1)).isoformat(), "equity_cents": 8_800_000},
+        ]
+        state_db = _seed_state_db(
+            positions={"MBT": pos},
+            pnl_history=pnl,
+            last_success=real_now.isoformat(),
+            cash=2_000_000,
+            last_mark={"MBT": 6_290_000},
+        )
+        notifier = FakeNotifier()
+
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            http_get=_brr_http_get(59995.00, real_now),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=state_db,
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=notifier,
+        )
+
+        assert report["actions"][0]["action"] == "close"
+        assert report["fills_applied"] == 1
+        assert report["halted"] is True
+        assert is_halted("basis_harvest") is True
+
+        critical = [c for c in notifier.calls if c["severity"] == "critical"]
+        assert len(critical) == 1
+        assert critical[0]["event_type"] == "drawdown"
+
+        reloaded = BasisLedger.load(CONFIG, state_db)
+        assert "MBT" not in reloaded.positions  # flattened
+
+
+# =====================================================================
+# (4b) Margin-utilization breach — orchestrator computes headroom, planner CLOSEs
+# =====================================================================
+
+
+class TestMarginBreachWiring:
+    def test_thin_cash_breach_flattens(self, tmp_path: Path) -> None:
+        """B2: the orchestrator computes stressed headroom and passes it to the
+        planner, which flattens the held root when the sleeve is over-levered.
+        Proves ``stressed_headroom_cents`` now has a live production caller."""
+        real_now = datetime.now(UTC)
+        cap = tmp_path / "lob"
+        _write_book(cap, "XBTUSD", real_now, bid_usd=59990.00, ask_usd=60000.00)
+        _write_trades(
+            cap, "XBTUSD", real_now, hourly_prices=[60000.0, 60300.0, 60100.0, 60400.0, 60200.0]
+        )
+        expiry_dt = real_now + timedelta(days=90)  # not in the roll window
+        expiry = _yyyymmdd(expiry_dt)
+        fake_ib = _make_ib({"MBT": [(expiry, 63000.0, 63010.0, 62950.0)]})
+
+        pos = BasisPosition(
+            root="MBT",
+            expiry=expiry_dt.date(),
+            contracts=2,
+            spot_qty_coin=0.2,
+            entry_futures_cents=6_290_000,
+            entry_spot_cents=6_000_000,
+            entry_gross_basis_bps=500.0,
+            opened_at_iso=(real_now - timedelta(days=3)).isoformat(),
+        )
+        # Thin cash: stressed IM (~630k) ≫ 100k cash ⇒ negative headroom ⇒ breach.
+        state_db = _seed_state_db(
+            positions={"MBT": pos},
+            last_success=real_now.isoformat(),
+            cash=100_000,
+            last_mark={"MBT": 6_290_000},
+        )
+
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            http_get=_brr_http_get(59995.00, real_now),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=state_db,
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+
+        assert report["actions"][0]["action"] == "close"
+        assert "margin_utilization_breach" in report["actions"][0]["reason"]
+        assert report["fills_applied"] == 1
+        reloaded = BasisLedger.load(CONFIG, state_db)
+        assert "MBT" not in reloaded.positions
+
+
+# =====================================================================
+# (5) PSR point — once per UTC day, honesty-gated
+# =====================================================================
+
+
+class TestPSRSeries:
+    def _low_basis_ib(self, expiry: str) -> _FakeIB:
+        # futures ≈ spot ⇒ planner SKIPs (no OPEN), cycle still "succeeds".
+        return _make_ib({"MBT": [(expiry, 60000.0, 60010.0, 59990.0)]})
+
+    def _varied_history(self, real_now: datetime, n: int) -> list[dict[str, Any]]:
+        return [
+            {
+                "ts": (real_now - timedelta(days=n - i)).isoformat(),
+                "equity_cents": 10_000_000 + ((i * 31) % 7000) - 3500,
+            }
+            for i in range(n)
+        ]
+
+    def test_psr_persist_once_per_utc_day(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            orchestrator,
+            "ScoreboardConfig",
+            lambda: type("C", (), {"data_root": tmp_path / "sb"})(),
+        )
+        real_now = datetime.now(UTC)
+        cap = tmp_path / "lob"
+        _write_book(cap, "XBTUSD", real_now, bid_usd=59990.00, ask_usd=60000.00)
+        expiry = _yyyymmdd(real_now + timedelta(days=90))
+        state_db = _seed_state_db(
+            pnl_history=self._varied_history(real_now, 35),
+            last_success=(real_now - timedelta(minutes=1)).isoformat(),
+        )
+        score_db = FakeScoreDB()
+
+        common = dict(
+            config=CONFIG,
+            http_get=_brr_http_get(59995.00, real_now),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=state_db,
+            db=score_db,
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+
+        r1 = orchestrator.run_once_sync(ib=self._low_basis_ib(expiry), **common)
+        assert r1["fills_applied"] == 0
+        assert r1["mtm_point_written"] is True
+        assert r1["series_point_written"] is True
+        assert len(score_db.executes) == 1
+
+        # I1 — assert the persisted params are coherent (model_id :sim, metric_kind, domain, finite psr).
+        _query, params = score_db.executes[0]
+        assert params[_SERIES_COL["model_id"]].endswith(":sim")
+        assert params[_SERIES_COL["metric_kind"]] == "psr"
+        assert params[_SERIES_COL["domain"]] == "futures"
+        _psr_val = params[_SERIES_COL["psr"]]
+        assert _psr_val is not None and math.isfinite(float(_psr_val))
+
+        # Second cycle, SAME UTC day → no second MTM, no second PSR.
+        r2 = orchestrator.run_once_sync(ib=self._low_basis_ib(expiry), **common)
+        assert r2["mtm_point_written"] is False
+        assert r2["series_point_written"] is False
+        assert len(score_db.executes) == 1  # unchanged
+
+    def test_psr_below_floor_no_crash(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            orchestrator,
+            "ScoreboardConfig",
+            lambda: type("C", (), {"data_root": tmp_path / "sb"})(),
+        )
+        real_now = datetime.now(UTC)
+        cap = tmp_path / "lob"
+        _write_book(cap, "XBTUSD", real_now, bid_usd=59990.00, ask_usd=60000.00)
+        expiry = _yyyymmdd(real_now + timedelta(days=90))
+        state_db = _seed_state_db(
+            pnl_history=self._varied_history(real_now, 10),  # <30 returns
+            last_success=(real_now - timedelta(minutes=1)).isoformat(),
+        )
+        score_db = FakeScoreDB()
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=self._low_basis_ib(expiry),
+            http_get=_brr_http_get(59995.00, real_now),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=state_db,
+            db=score_db,
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+        assert report["mtm_point_written"] is True
+        assert report["series_point_written"] is False
+        assert score_db.executes == []  # never touched the DB below the floor
+
+
+# =====================================================================
+# (6) ROLL path — far_quote wired into the fill
+# =====================================================================
+
+
+class TestRoll:
+    def test_roll_uses_far_quote(self, tmp_path: Path) -> None:
+        real_now = datetime.now(UTC)
+        cap = tmp_path / "lob"
+        _write_book(cap, "XBTUSD", real_now, bid_usd=59990.00, ask_usd=60000.00)
+        _write_trades(
+            cap, "XBTUSD", real_now, hourly_prices=[60000.0, 60300.0, 60100.0, 60400.0, 60200.0]
+        )
+
+        near_dt = real_now + timedelta(days=1)  # inside the 2-day roll window
+        far_dt = real_now + timedelta(days=90)
+        near = _yyyymmdd(near_dt)
+        far = _yyyymmdd(far_dt)
+        fake_ib = _make_ib(
+            {
+                "MBT": [
+                    (near, 60000.0, 60010.0, 59990.0),
+                    (far, 63000.0, 63010.0, 62950.0),  # contango ⇒ qualifying roll target
+                ]
+            }
+        )
+        pos = BasisPosition(
+            root="MBT",
+            expiry=near_dt.date(),
+            contracts=2,
+            spot_qty_coin=0.2,
+            entry_futures_cents=6_000_000,
+            entry_spot_cents=6_000_000,
+            entry_gross_basis_bps=500.0,
+            opened_at_iso=(real_now - timedelta(days=20)).isoformat(),
+        )
+        state_db = _seed_state_db(
+            positions={"MBT": pos},
+            last_success=real_now.isoformat(),
+            last_mark={"MBT": 6_000_000},
+        )
+
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            http_get=_brr_http_get(59995.00, real_now),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=state_db,
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+
+        assert report["actions"][0]["action"] == "roll"
+        assert report["fills_applied"] == 1
+
+        reloaded = BasisLedger.load(CONFIG, state_db)
+        # Far leg SELL at bid − slip = 6_300_000 − 50 = 6_299_950 (≠ 0 ⇒ far_quote was used).
+        # This IS fill.far_futures_price_cents — the ledger writes it as the new short's
+        # entry (then the daily MTM re-marks last_mark to the far settlement).
+        assert reloaded.positions["MBT"].entry_futures_cents == 6_299_950
+        assert reloaded.positions["MBT"].expiry == far_dt.date()
+
+
+# =====================================================================
+# (7) Round-trip close — binding realized_net formula (worked integer)
+# =====================================================================
+
+
+class TestRoundTripClose:
+    def test_close_records_round_trip(self, tmp_path: Path) -> None:
+        real_now = datetime.now(UTC)
+        cap = tmp_path / "lob"
+        # Inverted exit basis (futures below spot) ⇒ planner CLOSEs.
+        _write_book(cap, "XBTUSD", real_now, bid_usd=59900.00, ask_usd=59910.00)
+        _write_trades(
+            cap, "XBTUSD", real_now, hourly_prices=[60000.0, 60300.0, 60100.0, 60400.0, 60200.0]
+        )
+        expiry_dt = real_now + timedelta(days=90)
+        expiry = _yyyymmdd(expiry_dt)
+        # futures_ask 58000 → 5_800_000 < spot_bid 5_990_000 ⇒ basis_inverted CLOSE.
+        fake_ib = _make_ib({"MBT": [(expiry, 57990.0, 58000.0, 57980.0)]})
+
+        pos = BasisPosition(
+            root="MBT",
+            expiry=expiry_dt.date(),
+            contracts=2,
+            spot_qty_coin=0.2,
+            entry_futures_cents=6_400_000,
+            entry_spot_cents=6_000_000,
+            entry_gross_basis_bps=500.0,
+            opened_at_iso=(real_now.date() - timedelta(days=5)).isoformat() + "T00:00:00+00:00",
+        )
+        # Seed the accumulator with the ENTRY outflow this seeded position would
+        # have banked at OPEN (in production apply_fill(OPEN) lands it naturally):
+        #   entry_spot_notional −1_200_000 − entry_spot_fee −3_120 − entry_fut_fee −200
+        #   = −1_203_320.
+        state_db = _seed_state_db(
+            positions={"MBT": pos},
+            last_success=real_now.isoformat(),
+            last_mark={"MBT": 6_400_000},
+            realized_components={"MBT": -1_203_320},
+        )
+
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            http_get=_brr_http_get(59905.00, real_now),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=state_db,
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+
+        assert report["actions"][0]["action"] == "close"
+        assert report["fills_applied"] == 1
+
+        reloaded = BasisLedger.load(CONFIG, state_db)
+        assert "MBT" not in reloaded.positions
+        assert len(reloaded.round_trips) == 1
+        rt = reloaded.round_trips[0]
+        # Accumulator-path derivation (B4 — same value as the old formula for a
+        # single-mark round-trip because last_mark == the pre-close VM baseline):
+        #   entry outflow (seeded)                                        = −1_203_320
+        #   CLOSE lines: +1_197_900 (spot sell) − 200 (fut fee) − 3_115 (spot fee) = +1_194_585
+        #   terminal VM: RHAFZ((6_400_000 − 5_800_050) × 0.2)            = +119_990
+        #   realized_net = −1_203_320 + 1_194_585 + 119_990              =   111_255
+        assert rt.realized_net_cents == 111_255
+        assert rt.holding_days == 5
+        assert rt.root == "MBT"
+
+
+# =====================================================================
+# (8) Starvation tripwire — >24h since last success + a failing input
+# =====================================================================
+
+
+class TestStarvation:
+    def test_starvation_alert_on_stale_and_skip(self, tmp_path: Path) -> None:
+        real_now = datetime.now(UTC)
+        state_db = _seed_state_db(last_success=(real_now - timedelta(hours=25)).isoformat())
+        notifier = FakeNotifier()
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=_RaisingIB(),  # forces a skip
+            dtb3_bps=435.0,
+            capture_dir=tmp_path / "empty",
+            state_db=state_db,
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=notifier,
+        )
+        assert report["skipped_reason"] is not None
+        system = [c for c in notifier.calls if c["event_type"] == "system"]
+        assert len(system) == 1
+        assert system[0]["severity"] == "warning"
+        assert "starvation" in system[0]["message"]
+
+
+# =====================================================================
+# (8b) Orphaned expired position — flagged critical, cycle not "successful"
+# =====================================================================
+
+
+class TestOrphanedExpiredPosition:
+    def test_orphan_flags_and_withholds_success(self, tmp_path: Path) -> None:
+        """6b: a held position past its last-trade date that the planner cannot
+        roll/close (IBKR delisted the contract → no matching quote) is orphaned:
+        report lists it, a critical webhook fires, and last_success does NOT
+        advance so the starvation tripwire eventually escalates."""
+        real_now = datetime.now(UTC)
+        cap = tmp_path / "lob"
+        _write_book(cap, "XBTUSD", real_now, bid_usd=59990.00, ask_usd=60000.00)
+        _write_trades(
+            cap, "XBTUSD", real_now, hourly_prices=[60000.0, 60300.0, 60100.0, 60400.0, 60200.0]
+        )
+        past_expiry = (real_now - timedelta(days=1)).date()  # already past LTD
+        future_expiry = _yyyymmdd(real_now + timedelta(days=90))  # only listing IBKR offers
+        fake_ib = _make_ib({"MBT": [(future_expiry, 63000.0, 63010.0, 62950.0)]})
+
+        pos = BasisPosition(
+            root="MBT",
+            expiry=past_expiry,
+            contracts=2,
+            spot_qty_coin=0.2,
+            entry_futures_cents=6_000_000,
+            entry_spot_cents=6_000_000,
+            entry_gross_basis_bps=500.0,
+            opened_at_iso=(real_now - timedelta(days=30)).isoformat(),
+        )
+        last_success = (real_now - timedelta(hours=2)).isoformat()
+        state_db = _seed_state_db(
+            positions={"MBT": pos},
+            last_success=last_success,
+            last_mark={"MBT": 6_000_000},
+        )
+        notifier = FakeNotifier()
+
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            http_get=_brr_http_get(59995.00, real_now),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=state_db,
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=notifier,
+        )
+
+        assert report["orphaned_roots"] == ["MBT"]
+        assert report["actions"][0]["action"] == "hold"
+        assert "no_quote_data" in report["actions"][0]["reason"]
+        # last_success withheld → starvation can escalate on a stuck leg.
+        assert BasisLedger.load(CONFIG, state_db).get_last_success() == last_success
+        critical = [c for c in notifier.calls if c["severity"] == "critical"]
+        assert len(critical) == 1
+        assert "orphaned" in critical[0]["message"]
+
+
+# =====================================================================
+# (9) dry_run — plans but writes nothing
+# =====================================================================
+
+
+class TestDryRun:
+    def test_dry_run_no_writes(self, tmp_path: Path) -> None:
+        real_now = datetime.now(UTC)
+        cap = tmp_path / "lob"
+        _write_book(cap, "XBTUSD", real_now, bid_usd=59990.00, ask_usd=60000.00)
+        _write_trades(
+            cap, "XBTUSD", real_now, hourly_prices=[60000.0, 60300.0, 60100.0, 60400.0, 60200.0]
+        )
+        expiry = _yyyymmdd(real_now + timedelta(days=90))
+        fake_ib = _make_ib({"MBT": [(expiry, 63000.0, 63010.0, 62950.0)]})
+        state_db = _seed_state_db()
+        score_db = FakeScoreDB()
+
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            http_get=_brr_http_get(59995.00, real_now),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=state_db,
+            db=score_db,
+            now=real_now,
+            dry_run=True,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+
+        assert report["orders_planned"] == 1
+        assert report["actions"][0]["action"] == "open"
+        assert report["fills_applied"] == 0
+        assert state_db.save_count == 0  # nothing persisted
+        assert score_db.executes == []

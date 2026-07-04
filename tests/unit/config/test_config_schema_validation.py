@@ -59,6 +59,8 @@ _NON_SIBYLCONFIG_TOMLS: frozenset[str] = frozenset(
         "backtest_sweep_nhl.toml",
         # VRP harvesting — independent strategy config
         "vrp_harvesting.toml",
+        # Basis harvesting — independent strategy config (pre-registered)
+        "basis_harvest.toml",
         # Shadow-mode crypto config — uses a different overlay loader
         "shadow_crypto_v16b.toml",
     }

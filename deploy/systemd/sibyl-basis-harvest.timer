@@ -1,0 +1,12 @@
+[Unit]
+# Hourly cycle; the strategy is quarterly-basis so most cycles HOLD;
+# the cadence exists for MTM honesty + starvation detection.
+Description=Sibyl basis-harvest timer (hourly at :10, paper sleeve)
+
+[Timer]
+OnCalendar=*-*-* *:10:00
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

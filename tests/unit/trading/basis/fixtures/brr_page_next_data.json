@@ -1,0 +1,20 @@
+{
+  "props": {
+    "pageProps": {
+      "indexConfig": {
+        "rrs": [
+          {"value": "107908.95", "time": 1751641200000, "star": null},
+          {"value": "108214.20", "time": 1751727600000, "star": null},
+          {"value": "59622.83",  "time": 1782918000000, "star": null},
+          {"value": "61688.75",  "time": 1783004400000, "star": null},
+          {"value": "61905.85",  "time": 1783090800000, "star": null}
+        ]
+      },
+      "externalIndexId": "BRR"
+    },
+    "__N_SSP": true
+  },
+  "page": "/data/indices/[id]",
+  "query": {"id": "BRR"},
+  "buildId": "trimmed-for-test"
+}

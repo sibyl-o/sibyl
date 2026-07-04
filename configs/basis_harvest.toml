@@ -1,0 +1,33 @@
+# configs/basis_harvest.toml — PRE-REGISTERED (spec 2026-07-03). Tuning = spec amendment.
+[basis_harvest]
+entry_buffer_bps = 150
+brr_gate_bps = 20
+spot_taker_fee_bps = 26
+im_floor_fraction = 0.25
+im_vol_k = 4.0
+margin_stress_multiplier = 2.0
+debit_spread_bps = 150
+transfer_lag_hours = 24.0
+dd_stop_entries_pct = 7.0
+dd_flatten_pct = 10.0
+roll_days_before_ltd = 2
+futures_quote_max_age_s = 1500.0
+kraken_match_tolerance_s = 120.0
+brr_max_age_s = 129600.0
+dtb3_max_age_days = 7
+sleeve_equity_usd = 100000.0
+min_open_interest = 0
+
+[basis_harvest.contracts.MBT]
+kraken_symbol = "XBTUSD"
+contract_size_coin = 0.1
+tick_cents_per_contract = 50          # $5/BTC tick x 0.1 BTC = $0.50/contract
+slippage_cents_per_contract = 50
+futures_fee_per_side_cents = 100      # $1.00/side conservative (IBKR+CME+NFA); verify vs live schedule
+
+[basis_harvest.contracts.MET]
+kraken_symbol = "ETHUSD"
+contract_size_coin = 0.1
+tick_cents_per_contract = 3           # $0.25/ETH tick x 0.1 ETH = $0.025 -> 3c ceil
+slippage_cents_per_contract = 3
+futures_fee_per_side_cents = 100
