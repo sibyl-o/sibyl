@@ -2311,6 +2311,30 @@ def model_promote(
     model_promote_impl(model_id, to_status)
 
 
+@model_app.command("validate-live")
+def model_validate_live(
+    model_id: str = typer.Argument(help="Model ID to stamp live-validated"),
+    note: str = typer.Option(
+        ..., "--note", help="Evidence provenance (required), e.g. the two-stage gate verdict"
+    ),
+) -> None:
+    """Stamp a model live-validated (ADR-021 two-stage gate verdict)."""
+    from sibyl.cli.models_cli import model_validate_live_impl
+
+    model_validate_live_impl(model_id, note)
+
+
+@model_app.command("demote-live")
+def model_demote_live(
+    model_id: str = typer.Argument(help="Model ID to safe-demote"),
+    reason: str = typer.Option(..., "--reason", help="Why the stamp is being revoked (required)"),
+) -> None:
+    """Safe-demote a model's live-validation stamp, preserving the audit trail (ADR-021)."""
+    from sibyl.cli.models_cli import model_demote_live_impl
+
+    model_demote_live_impl(model_id, reason)
+
+
 @model_app.command("auto-promote")
 def model_auto_promote(
     domain: str = typer.Argument(help="Sports domain to gate, e.g. mlb / nhl / nfl"),
