@@ -65,11 +65,17 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
 import numpy as np
 
+from sibyl.monitoring.scoreboard import (
+    _bracket_sort_key,
+    _earlier,
+    _scalar_event_id,
+    _to_bool,
+)
 from sibyl.monitoring.scoreboard_metrics import (
     DEFAULT_BOOTSTRAP_N,
     DEFAULT_BOOTSTRAP_SEED,
@@ -78,6 +84,7 @@ from sibyl.monitoring.scoreboard_metrics import (
     EQUITIES_COMPOSITE_METRIC_KIND,
     EQUITIES_GATE_HORIZON_BUCKET,
     bootstrap_mean_ci,
+    ranked_probability_score,
 )
 
 logger = logging.getLogger(__name__)
@@ -635,6 +642,313 @@ def _crypto_paired_comparison(
         sufficient=True,
         min_n=min_n,
         n_legacy_rows_excluded=n_legacy_excluded,
+        verdict_inputs=verdict_inputs,
+    )
+
+
+# Ledger-backed crypto pairing (Phase 1 shadow-forecaster, #1198 Task 5). The unit
+# is a settled SCALAR-BRACKET EVENT (event_ticker) both identities scored
+# COMPLETELY — the same partition ``compute_scalar_bracket_scoreboard`` scores,
+# but here read per-(model_id, model_version) IDENTITY pair rather than rolled up
+# into one series. The metric is event-level RPS (lower-is-better), matching the
+# scoreboard's authoritative crypto metric (never per-bracket Brier — that would
+# be denser-ladder biased across a scalar partition).
+CRYPTO_LEDGER_METRIC_KIND = "rps"
+_CRYPTO_LEDGER_MATCH_KEY = ("scalar_bracket_event_id",)
+
+# Mirrors ``scoreboard._SCALAR_LEDGER_SELECT``'s shape (same columns, same
+# "fetch the WHOLE partition, not just the settled subset" discipline — a
+# partition with 2-of-N brackets resolved would otherwise look complete and
+# score PREMATURELY), but bounds the read by a TIME window (``window_days``)
+# instead of an event-count LIMIT: this reader compares two identities over a
+# calendar window, not one identity's N-most-recent-events backfill.
+_CRYPTO_LEDGER_PAIR_SELECT = (
+    "SELECT predicted_prob, outcome, contract_id, floor_strike, cap_strike, "
+    "strike_type, predicted_at, settled_at, horizon_bucket, market_price_cents, "
+    "event_ticker AS scalar_bracket_event_id "
+    "FROM alpha_event_ledger "
+    "WHERE model_id = %s AND model_version = %s AND domain = 'crypto' "
+    "AND COALESCE(is_backtest, FALSE) = FALSE "
+    "AND event_ticker IN ("
+    "  SELECT event_ticker FROM alpha_event_ledger "
+    "  WHERE model_id = %s AND model_version = %s AND domain = 'crypto' "
+    "  AND settled_at IS NOT NULL AND COALESCE(is_backtest, FALSE) = FALSE "
+    "  AND settled_at >= %s AND event_ticker IS NOT NULL "
+    "  GROUP BY event_ticker"
+    ") "
+    "ORDER BY settled_at NULLS LAST"
+)
+
+
+def _crypto_ledger_scoreable_events(
+    rows: Sequence[dict[str, Any]],
+) -> dict[str, float]:
+    """Group ONE identity's ledger rows into scalar-bracket events and score the
+    event-level RPS for every COMPLETE partition.
+
+    Mirrors ``compute_scalar_bracket_scoreboard``'s pipeline exactly (imported
+    helpers, not re-derived): group by event id, dedup to the decision-time
+    snapshot (earliest ``predicted_at`` per bracket), gate on completeness (M>=2
+    brackets, every bracket settled, EXACTLY ONE settled YES, every bracket
+    carries a ``predicted_prob``), order ascending by price, score RPS.
+
+    Returns ``{event_id: rps}`` for events that pass the gate. An incomplete or
+    degenerate event is simply absent from the result — the caller diffs this
+    identity's keys against the OTHER identity's to count challenger-only /
+    incumbent-only (unpaired) events; nothing is silently fabricated.
+    """
+    events: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        eid = _scalar_event_id(r)
+        if eid is None:
+            continue
+        events.setdefault(eid, []).append(r)
+
+    scored: dict[str, float] = {}
+    for eid, erows in events.items():
+        by_bracket: dict[str, dict[str, Any]] = {}
+        for r in erows:
+            cid = str(r.get("contract_id") or "")
+            if not cid:
+                continue
+            cur = by_bracket.get(cid)
+            if cur is None or _earlier(r.get("predicted_at"), cur.get("predicted_at")):
+                by_bracket[cid] = r
+        brows = list(by_bracket.values())
+
+        outcomes = [_to_bool(b.get("outcome")) for b in brows]
+        n_yes = sum(1 for o in outcomes if o)
+        if len(brows) < 2 or any(o is None for o in outcomes) or n_yes != 1:
+            continue
+        if any(b.get("predicted_prob") is None for b in brows):
+            continue
+
+        brows.sort(key=_bracket_sort_key)
+        probs = np.asarray([float(b["predicted_prob"]) for b in brows], dtype=float)
+        realized_idx = next(i for i, b in enumerate(brows) if _to_bool(b.get("outcome")))
+        rps = ranked_probability_score(probs, realized_idx)
+        if rps is None:
+            continue
+        scored[eid] = rps
+    return scored
+
+
+def crypto_paired_comparison_ledger(
+    db: _DbLike,
+    *,
+    challenger: tuple[str, int],
+    incumbent: tuple[str, int],
+    window_days: int,
+    min_n: int = DEFAULT_MIN_N_FOR_CI,
+    config: PairedComparisonConfig | None = None,
+) -> PairedComparison | None:
+    """Ledger-backed crypto paired comparison, keyed ``(model_id, model_version)``.
+
+    THE FIX this closes: ``paired_comparison(domain="crypto")`` (above) pairs on
+    ``validator_outcomes.jsonl`` keyed ``model_id`` ALONE — two versions of one
+    model_id can never be told apart, which is fine for the JSONL's
+    single-challenger-at-a-time trial flow but wrong for the Phase-1 shadow
+    forecaster: production and ``shadow_production`` frequently share a
+    ``model_id`` lineage across versions. This reader pairs on the FULL
+    ``(model_id, model_version)`` tuple straight from ``alpha_event_ledger``,
+    which is exactly what the in-process shadow forecaster populates with
+    PERFECT same-tick pairing (both identities score the identical context).
+
+    THE UNIT is a settled scalar-bracket EVENT (``event_ticker``) — NOT a
+    bracket row and NOT a rolled-up series point. An event pairs only when BOTH
+    identities scored a COMPLETE partition for it (``_crypto_ledger_scoreable_events``,
+    the same completeness gate ``compute_scalar_bracket_scoreboard`` uses).
+    Events either identity scored incompletely, or that only one identity has
+    any row for at all, are UNPAIRED — excluded from the RPS and COUNTED
+    (``n_dropped_universe_mismatch`` carries the total; the challenger-only /
+    incumbent-only split is in ``verdict_inputs`` since this module's shared
+    result shape has no dedicated slot for the split).
+
+    The metric is event-level RPS (lower-is-better → delta = incumbent −
+    challenger, positive = challenger better, the same sign convention as every
+    other comparison in this module). ``mean_delta`` and the bootstrap CI are
+    computed over the MATCHED EVENTS (never bracket rows — they are not
+    independent within a partition).
+
+    SELF-COMPARISON GUARD: identical ``(model_id, model_version)`` — the FULL
+    tuple, not model_id alone — refuses with the INSUFFICIENT shape
+    (``reason=SELF_COMPARISON_REASON``). Distinct versions of the same model_id
+    are DISTINCT identities here (unlike the JSONL path above): that
+    discrimination is the entire point of this reader.
+
+    EMPTY WINDOW (zero ledger rows for BOTH identities over ``window_days``) →
+    returns ``None`` — a missing comparison, never a fabricated one. Once either
+    identity has SOME data but the paired/matched set is thin, the function
+    still returns the normal INSUFFICIENT ``PairedComparison`` (matching the
+    module's established "flag it, don't hide it" convention) rather than
+    ``None``, so a caller can distinguish "nothing to look at" from "looked, and
+    it's not enough yet".
+
+    ``verdict_inputs["source"] = "alpha_ledger"`` marks the provenance (the
+    JSONL-backed ``paired_comparison(domain="crypto")`` carries no such key) so
+    a future gate wiring the two sources together can tell them apart.
+
+    Wiring this into ``live_confirmation``'s mandatory gate is EXPLICITLY OUT OF
+    SCOPE here — a deliberate follow-up PR (small, but a gate-source swap
+    deserves its own review).
+    """
+    config = config or PairedComparisonConfig()
+    challenger_id, challenger_version = challenger[0], int(challenger[1])
+    incumbent_id, incumbent_version = incumbent[0], int(incumbent[1])
+
+    if challenger_id == incumbent_id and challenger_version == incumbent_version:
+        logger.warning(
+            "crypto_paired_comparison_ledger SELF-COMPARISON refused: %s v%s vs itself",
+            challenger_id,
+            challenger_version,
+        )
+        return _insufficient(
+            domain="crypto",
+            metric_kind=CRYPTO_LEDGER_METRIC_KIND,
+            higher_is_better=False,
+            challenger_id=challenger_id,
+            challenger_version=challenger_version,
+            incumbent_id=incumbent_id,
+            incumbent_version=incumbent_version,
+            match_key=_CRYPTO_LEDGER_MATCH_KEY,
+            n_matched=0,
+            n_dropped=0,
+            min_n=min_n,
+            reason=SELF_COMPARISON_REASON,
+        )
+
+    cutoff = datetime.now(UTC) - timedelta(days=window_days)
+    challenger_rows = db.fetch_all_dicts(
+        _CRYPTO_LEDGER_PAIR_SELECT,
+        (challenger_id, challenger_version, challenger_id, challenger_version, cutoff),
+    )
+    incumbent_rows = db.fetch_all_dicts(
+        _CRYPTO_LEDGER_PAIR_SELECT,
+        (incumbent_id, incumbent_version, incumbent_id, incumbent_version, cutoff),
+    )
+
+    if not challenger_rows and not incumbent_rows:
+        logger.info(
+            "crypto_paired_comparison_ledger: empty window — 0 ledger rows for both "
+            "%s v%s and %s v%s over the last %d days; no comparison to make",
+            challenger_id,
+            challenger_version,
+            incumbent_id,
+            incumbent_version,
+            window_days,
+        )
+        return None
+
+    chal_events = _crypto_ledger_scoreable_events(challenger_rows)
+    inc_events = _crypto_ledger_scoreable_events(incumbent_rows)
+
+    paired_ids = sorted(chal_events.keys() & inc_events.keys())
+    n_challenger_only = len(chal_events.keys() - inc_events.keys())
+    n_incumbent_only = len(inc_events.keys() - chal_events.keys())
+    n_unpaired = n_challenger_only + n_incumbent_only
+
+    # RPS is lower-is-better → incumbent − challenger (positive = challenger up),
+    # the same orientation as every other delta in this module.
+    deltas = [inc_events[eid] - chal_events[eid] for eid in paired_ids]
+
+    n_matched = len(deltas)
+    if n_matched < min_n:
+        mean_delta = float(np.mean(deltas)) if deltas else None
+        logger.info(
+            "crypto_paired_comparison_ledger INSUFFICIENT: challenger=%s v%s "
+            "incumbent=%s v%s n_matched=%d (<%d) challenger_only=%d incumbent_only=%d",
+            challenger_id,
+            challenger_version,
+            incumbent_id,
+            incumbent_version,
+            n_matched,
+            min_n,
+            n_challenger_only,
+            n_incumbent_only,
+        )
+        result = _insufficient(
+            domain="crypto",
+            metric_kind=CRYPTO_LEDGER_METRIC_KIND,
+            higher_is_better=False,
+            challenger_id=challenger_id,
+            challenger_version=challenger_version,
+            incumbent_id=incumbent_id,
+            incumbent_version=incumbent_version,
+            match_key=_CRYPTO_LEDGER_MATCH_KEY,
+            n_matched=n_matched,
+            n_dropped=n_unpaired,
+            min_n=min_n,
+            mean_delta=mean_delta,
+        )
+        result.verdict_inputs["n_challenger_only_events"] = n_challenger_only
+        result.verdict_inputs["n_incumbent_only_events"] = n_incumbent_only
+        result.verdict_inputs["source"] = "alpha_ledger"
+        return result
+
+    arr = np.asarray(deltas, dtype=float)
+    mean_delta = float(np.mean(arr))
+    # Bootstrap the mean delta by resampling the MATCHED EVENTS: across-event
+    # variability is the honest uncertainty of the relative edge.
+    ci_low, ci_high = bootstrap_mean_ci(
+        arr,
+        bootstrap_n=config.bootstrap_n,
+        seed=config.bootstrap_seed,
+        confidence=config.confidence,
+    )
+    low_sample = False
+    if (
+        config.max_ci_halfwidth is not None
+        and ci_low is not None
+        and ci_high is not None
+        and (ci_high - ci_low) / 2.0 > config.max_ci_halfwidth
+    ):
+        low_sample = True
+
+    verdict_inputs = {
+        "n_matched": n_matched,
+        "n_dropped_universe_mismatch": n_unpaired,
+        "n_challenger_only_events": n_challenger_only,
+        "n_incumbent_only_events": n_incumbent_only,
+        "mean_delta": mean_delta,
+        "delta_ci_low": ci_low,
+        "delta_ci_high": ci_high,
+        "low_sample": low_sample,
+        "sufficient": True,
+        "min_n": min_n,
+        "source": "alpha_ledger",
+    }
+    logger.info(
+        "crypto_paired_comparison_ledger: challenger=%s v%s incumbent=%s v%s n_matched=%d "
+        "challenger_only=%d incumbent_only=%d mean_delta=%.5f ci=[%s, %s] low_sample=%s",
+        challenger_id,
+        challenger_version,
+        incumbent_id,
+        incumbent_version,
+        n_matched,
+        n_challenger_only,
+        n_incumbent_only,
+        mean_delta,
+        f"{ci_low:.5f}" if ci_low is not None else "n/a",
+        f"{ci_high:.5f}" if ci_high is not None else "n/a",
+        low_sample,
+    )
+    return PairedComparison(
+        domain="crypto",
+        metric_kind=CRYPTO_LEDGER_METRIC_KIND,
+        higher_is_better=False,
+        challenger_id=challenger_id,
+        challenger_version=challenger_version,
+        incumbent_id=incumbent_id,
+        incumbent_version=incumbent_version,
+        match_key=_CRYPTO_LEDGER_MATCH_KEY,
+        n_matched=n_matched,
+        n_dropped_universe_mismatch=n_unpaired,
+        mean_delta=mean_delta,
+        delta_ci_low=ci_low,
+        delta_ci_high=ci_high,
+        low_sample=low_sample,
+        sufficient=True,
+        min_n=min_n,
         verdict_inputs=verdict_inputs,
     )
 

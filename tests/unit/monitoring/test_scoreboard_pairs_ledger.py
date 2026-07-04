@@ -1,0 +1,295 @@
+"""Ledger-backed crypto paired comparison, keyed ``(model_id, model_version)``.
+
+Phase 1 shadow-forecaster (#1198 Task 5): the shadow forecaster accrues its
+predictions in ``alpha_event_ledger`` under a SECOND ``(model_id,
+model_version)`` identity, with PERFECT same-tick pairing vs production (both
+score the identical context). ``crypto_paired_comparison_ledger`` is the reader
+that pairs those two identities directly off the ledger — unlike
+``paired_comparison(domain="crypto")`` (the JSONL-backed reader above it in the
+module), which keys on ``model_id`` ALONE and therefore cannot discriminate two
+versions of one model_id lineage.
+
+These tests pin: correct pairing (challenger-only / incumbent-only events
+excluded from both sides and counted), the RPS delta sign convention (positive
+= challenger better), the self-comparison refusal on the FULL
+``(model_id, model_version)`` tuple, empty-window → ``None`` (never a
+fabricated comparison), version discrimination (the whole point vs the JSONL
+path), and that the returned shape is the SAME ``PairedComparison`` the rest of
+the module returns (so a follow-up gate can swap sources transparently).
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from sibyl.monitoring.scoreboard_metrics import ranked_probability_score
+from sibyl.monitoring.scoreboard_pairs import (
+    CRYPTO_LEDGER_METRIC_KIND,
+    SELF_COMPARISON_REASON,
+    PairedComparison,
+    PairedComparisonConfig,
+    crypto_paired_comparison_ledger,
+)
+
+_T0 = datetime(2026, 6, 1, tzinfo=UTC)
+
+
+class FakeLedgerDb:
+    """``fetch_all_dicts`` dispatches ledger rows by the ``(model_id,
+    model_version)`` params — the whole point being that two versions of one
+    model_id are DISTINCT keys, unlike the JSONL path's model_id-only dispatch
+    (``FakePairDb`` in ``test_scoreboard_pairs.py``)."""
+
+    def __init__(self, rows_by_identity: dict[tuple[str, int], list[dict[str, Any]]]) -> None:
+        self.rows_by_identity = rows_by_identity
+        self.calls: list[tuple[Any, ...]] = []
+
+    def fetch_all_dicts(
+        self, query: str, params: tuple[Any, ...] | None = None
+    ) -> list[dict[str, Any]]:
+        assert "alpha_event_ledger" in query
+        assert params is not None
+        self.calls.append(params)
+        model_id, model_version = params[0], params[1]
+        return list(self.rows_by_identity.get((model_id, int(model_version)), []))
+
+
+def _bracket(eid, cid, prob, outcome, floor, cap, *, predicted_at=_T0):
+    return {
+        "scalar_bracket_event_id": eid,
+        "contract_id": cid,
+        "predicted_prob": prob,
+        "outcome": outcome,
+        "floor_strike": floor,
+        "cap_strike": cap,
+        "predicted_at": predicted_at,
+        "settled_at": _T0,
+        "market_price_cents": None,
+    }
+
+
+def _event(eid, *, probs=(0.2, 0.5, 0.3), realized=1):
+    # 3 ordered brackets: less[None,100], between[100,110], greater[110,None].
+    edges = [(None, 100.0), (100.0, 110.0), (110.0, None)]
+    return [
+        _bracket(eid, f"{eid}-{i}", probs[i], (i == realized), edges[i][0], edges[i][1])
+        for i in range(3)
+    ]
+
+
+def _pair(
+    rows_by_identity: dict[tuple[str, int], list[dict[str, Any]]],
+    *,
+    challenger: tuple[str, int] = ("chal", 2),
+    incumbent: tuple[str, int] = ("crypto_v14", 1),
+    window_days: int = 7,
+    min_n: int = 1,
+    config: PairedComparisonConfig | None = None,
+) -> PairedComparison | None:
+    return crypto_paired_comparison_ledger(
+        FakeLedgerDb(rows_by_identity),
+        challenger=challenger,
+        incumbent=incumbent,
+        window_days=window_days,
+        min_n=min_n,
+        config=config,
+    )
+
+
+# ── (a) correct pairing: challenger-only / incumbent-only events excluded ────
+
+
+def test_correct_pairing_excludes_unpaired_events():
+    chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
+    rows_by_identity = {
+        chal_id: _event("E1") + _event("E2"),  # E2 is challenger-only
+        inc_id: _event("E1") + _event("E3"),  # E3 is incumbent-only
+    }
+    res = _pair(rows_by_identity, challenger=chal_id, incumbent=inc_id, min_n=1)
+    assert isinstance(res, PairedComparison)
+    assert res.sufficient is True
+    assert res.n_matched == 1  # only E1 is scored on BOTH sides
+    assert res.n_dropped_universe_mismatch == 2  # E2 (chal-only) + E3 (inc-only)
+    assert res.verdict_inputs["n_challenger_only_events"] == 1
+    assert res.verdict_inputs["n_incumbent_only_events"] == 1
+    # Identical probs on the one paired event → delta exactly 0.
+    assert res.mean_delta == pytest.approx(0.0)
+
+
+def test_incomplete_bracket_set_excluded_from_pairing():
+    # Incumbent's E1 has an unsettled bracket (outcome=None) — an INCOMPLETE
+    # partition per compute_scalar_bracket_scoreboard's own gate — so it must
+    # NOT be treated as a scoreable, pairable event even though the event id
+    # exists on both sides.
+    chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
+    inc_rows = _event("E1")
+    inc_rows[2]["outcome"] = None
+    rows_by_identity = {chal_id: _event("E1"), inc_id: inc_rows}
+    res = _pair(rows_by_identity, challenger=chal_id, incumbent=inc_id, min_n=1)
+    assert res.n_matched == 0
+    assert res.sufficient is False
+    assert res.mean_delta is None  # no fabricated delta from zero pairs
+    assert res.verdict_inputs["n_challenger_only_events"] == 1
+    assert res.verdict_inputs["n_incumbent_only_events"] == 0
+
+
+# ── (b) RPS delta sign: challenger obviously sharper on the realized bracket ─
+
+
+def test_rps_delta_sign_favors_sharper_challenger():
+    chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
+    # Challenger puts most mass on the realized (index-1) bracket; incumbent is
+    # nearly uniform. Challenger's RPS must be LOWER (better).
+    chal_probs = (0.05, 0.90, 0.05)
+    inc_probs = (0.34, 0.33, 0.33)
+    rows_by_identity = {
+        chal_id: _event("E1", probs=chal_probs, realized=1),
+        inc_id: _event("E1", probs=inc_probs, realized=1),
+    }
+    res = _pair(rows_by_identity, challenger=chal_id, incumbent=inc_id, min_n=1)
+    assert res.sufficient is True
+    assert res.n_matched == 1
+    assert res.metric_kind == CRYPTO_LEDGER_METRIC_KIND
+    assert res.higher_is_better is False
+
+    chal_rps = ranked_probability_score(chal_probs, 1)
+    inc_rps = ranked_probability_score(inc_probs, 1)
+    assert chal_rps < inc_rps  # challenger really is sharper (lower RPS = better)
+    # Sign convention: positive mean_delta = challenger better = incumbent − challenger.
+    assert res.mean_delta == pytest.approx(inc_rps - chal_rps)
+    assert res.mean_delta > 0
+
+
+# ── (c) self-comparison refusal (identical (model_id, model_version)) ───────
+
+
+def test_self_comparison_refused_on_full_identity_tuple():
+    identity = ("crypto_v14", 3)
+    rows_by_identity = {identity: _event("E1") + _event("E2") + _event("E3")}
+    res = _pair(rows_by_identity, challenger=identity, incumbent=identity, min_n=1)
+    assert res.sufficient is False
+    assert res.low_sample is True
+    assert res.n_matched == 0
+    assert res.verdict_inputs["reason"] == SELF_COMPARISON_REASON
+
+
+# ── (d) empty window → None (never a fabricated comparison) ─────────────────
+
+
+def test_empty_window_returns_none():
+    res = _pair({}, min_n=1)
+    assert res is None
+
+
+def test_empty_window_still_none_regardless_of_window_days():
+    res = _pair({}, window_days=365, min_n=1)
+    assert res is None
+
+
+# ── (e) version discrimination — the whole point vs the JSONL path ──────────
+
+
+def test_same_model_id_different_versions_are_distinct_identities():
+    # Both challenger and incumbent share model_id "crypto_v14" but at DIFFERENT
+    # versions — the ledger reader must treat them as separate identities and
+    # actually pair their events (not refuse as self-comparison, unlike the
+    # JSONL-backed paired_comparison(domain="crypto") which keys on model_id
+    # alone and WOULD refuse this).
+    chal_id, inc_id = ("crypto_v14", 2), ("crypto_v14", 1)
+    rows_by_identity = {
+        chal_id: _event("E1", probs=(0.1, 0.8, 0.1), realized=1),
+        inc_id: _event("E1", probs=(0.3, 0.4, 0.3), realized=1),
+    }
+    res = _pair(rows_by_identity, challenger=chal_id, incumbent=inc_id, min_n=1)
+    assert res.sufficient is True
+    assert res.n_matched == 1
+    assert res.verdict_inputs.get("reason") != SELF_COMPARISON_REASON
+    assert res.challenger_id == "crypto_v14"
+    assert res.incumbent_id == "crypto_v14"
+    assert res.challenger_version == 2
+    assert res.incumbent_version == 1
+
+
+def test_dispatch_keys_on_full_identity_tuple_not_model_id_alone():
+    # A FakeLedgerDb keyed by (model_id, version) proves the query params
+    # actually carry the version — if the reader dispatched on model_id alone,
+    # this fake would be unable to distinguish the two rows sets at all.
+    db = FakeLedgerDb(
+        {
+            ("crypto_v14", 2): _event("E1", probs=(0.1, 0.8, 0.1), realized=1),
+            ("crypto_v14", 1): _event("E1", probs=(0.3, 0.4, 0.3), realized=1),
+        }
+    )
+    res = crypto_paired_comparison_ledger(
+        db,
+        challenger=("crypto_v14", 2),
+        incumbent=("crypto_v14", 1),
+        window_days=7,
+        min_n=1,
+    )
+    assert res is not None
+    assert res.n_matched == 1
+    # Both queries carried the respective version as params[1].
+    versions_seen = {c[1] for c in db.calls}
+    assert versions_seen == {1, 2}
+
+
+# ── (f) result shape matches paired_comparison's (the gate-consumed fields) ─
+
+
+def test_result_shape_matches_paired_comparison():
+    chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
+    rows_by_identity = {
+        chal_id: _event("E1", probs=(0.1, 0.8, 0.1), realized=1)
+        + _event("E2", probs=(0.1, 0.8, 0.1), realized=1),
+        inc_id: _event("E1", probs=(0.3, 0.4, 0.3), realized=1)
+        + _event("E2", probs=(0.3, 0.4, 0.3), realized=1),
+    }
+    res = _pair(
+        rows_by_identity,
+        challenger=chal_id,
+        incumbent=inc_id,
+        min_n=1,
+        config=PairedComparisonConfig(bootstrap_n=200),
+    )
+    assert isinstance(res, PairedComparison)
+    # The exact fields the live-confirmation gate reads off a PairedComparison.
+    assert res.domain == "crypto"
+    assert res.metric_kind == CRYPTO_LEDGER_METRIC_KIND
+    assert res.higher_is_better is False
+    assert res.challenger_id == "chal"
+    assert res.challenger_version == 2
+    assert res.incumbent_id == "crypto_v14"
+    assert res.incumbent_version == 1
+    assert res.match_key == ("scalar_bracket_event_id",)
+    assert res.n_matched == 2
+    assert res.n_dropped_universe_mismatch == 0
+    assert res.mean_delta is not None
+    assert res.delta_ci_low is not None and res.delta_ci_high is not None
+    assert res.delta_ci_low <= res.mean_delta <= res.delta_ci_high
+    assert res.low_sample is False
+    assert res.sufficient is True
+    assert res.min_n == 1
+    assert res.verdict_inputs["source"] == "alpha_ledger"
+    # to_dict() round-trips the same shape every other PairedComparison uses.
+    d = res.to_dict()
+    assert d["n_matched"] == 2
+    assert d["mean_delta"] == pytest.approx(res.mean_delta)
+
+
+def test_insufficient_below_min_n_still_reports_descriptive_delta():
+    chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
+    rows_by_identity = {
+        chal_id: _event("E1", probs=(0.1, 0.8, 0.1), realized=1),
+        inc_id: _event("E1", probs=(0.3, 0.4, 0.3), realized=1),
+    }
+    res = _pair(rows_by_identity, challenger=chal_id, incumbent=inc_id, min_n=5)
+    assert res is not None
+    assert res.sufficient is False
+    assert res.low_sample is True
+    assert res.n_matched == 1
+    assert res.mean_delta is not None  # descriptive, not hidden
+    assert res.verdict_inputs["reason"] == "insufficient_matched_units"
