@@ -71,6 +71,16 @@ class ModelEntry:
     # counter reads ``tags`` from the JSON, so the field must serialize.
     tags: list[str] = field(default_factory=list)
 
+    # Live-validation stamp (ADR-021). The ``production`` status is only the
+    # paper ``@production`` pointer; ``live_validated`` is the durable verdict
+    # of the two-stage gate (backtest entry + live-settled confirmation) that a
+    # model is worthy of LIVE capital — the sole field ``get_live_production``
+    # keys on. Timestamp is stored ISO 8601 like ``trained_at``/``registered_at``;
+    # the note carries evidence provenance and, after a revoke, the audit trail.
+    live_validated: bool = False
+    live_validated_at: str | None = None
+    live_validation_note: str | None = None
+
 
 VALID_STATUSES = {
     "production",
@@ -250,6 +260,72 @@ class ModelRegistry:
                 return e
         return None
 
+    def get_live_production(self, domain: str) -> ModelEntry | None:
+        """Get the domain's production model ONLY if it is live-validated.
+
+        ADR-021: the accessor any LIVE-routing consumer MUST use in place of
+        ``get_production`` (which is the paper ``@production`` pointer, not a
+        live-validation claim). Returns the production entry when its
+        ``live_validated`` stamp is True, else None — so a production model that
+        has not passed the two-stage gate can never be picked up for live capital.
+        """
+        prod = self.get_production(domain)
+        if prod is not None and prod.live_validated:
+            return prod
+        return None
+
+    def mark_live_validated(self, model_id: str, *, note: str) -> ModelEntry:
+        """Stamp a model live-validated (ADR-021 two-stage gate verdict).
+
+        The durable record that the gate (backtest entry + live-settled
+        confirmation) judged this model worthy of live capital; ``note`` carries
+        the evidence provenance. Intended caller: the promotion machinery /
+        operator CLI. Refuses an empty note — no unexplained stamps.
+
+        The note is an append-only ledger: first mark produces "validated <iso>: <note>",
+        subsequent marks append additional "validated ..." lines. This mirrors the revoke
+        behavior, which appends "revoked <iso>: <reason>" lines, preserving the full
+        audit trail.
+        """
+        if not note or not note.strip():
+            msg = "mark_live_validated requires a non-empty note (evidence provenance)"
+            raise ValueError(msg)
+        entry = self.get(model_id)
+        if entry is None:
+            msg = f"Model '{model_id}' not found in registry"
+            raise KeyError(msg)
+        entry.live_validated = True
+        iso_now = datetime.now(UTC).isoformat()
+        entry.live_validated_at = iso_now
+        validation_line = f"validated {iso_now}: {note.strip()}"
+        prior = (entry.live_validation_note or "").strip()
+        entry.live_validation_note = f"{prior}\n{validation_line}" if prior else validation_line
+        self.register(entry)
+        return entry
+
+    def revoke_live_validation(self, model_id: str, *, reason: str) -> ModelEntry:
+        """Safe-demote: clear the live-validation stamp, preserving the audit trail.
+
+        The ADR-021 safe demote — sets ``live_validated`` False, clears
+        ``live_validated_at``, and APPENDS "revoked <iso>: <reason>" to the note
+        so the prior evidence and the reason for pulling it both survive. Refuses
+        an empty reason.
+        """
+        if not reason or not reason.strip():
+            msg = "revoke_live_validation requires a non-empty reason"
+            raise ValueError(msg)
+        entry = self.get(model_id)
+        if entry is None:
+            msg = f"Model '{model_id}' not found in registry"
+            raise KeyError(msg)
+        revocation = f"revoked {datetime.now(UTC).isoformat()}: {reason.strip()}"
+        prior = (entry.live_validation_note or "").strip()
+        entry.live_validation_note = f"{prior}\n{revocation}" if prior else revocation
+        entry.live_validated = False
+        entry.live_validated_at = None
+        self.register(entry)
+        return entry
+
     def compare(self, *model_ids: str) -> dict[str, dict[str, Any]]:
         """Compare metrics across models. Returns {model_id: {metric: value}}."""
         result: dict[str, dict[str, Any]] = {}
@@ -293,12 +369,14 @@ class ModelRegistry:
             model_id, domain, version, path, status, trained_at, registered_at,
             n_features, features, n_features_original, assets, val_year,
             n_train, n_val, metrics, platt, feature_importance,
-            hyperparams, model_size_bytes, description, parent_version, tags
+            hyperparams, model_size_bytes, description, parent_version, tags,
+            live_validated, live_validated_at, live_validation_note
         ) VALUES (
             %s, %s, %s, %s, %s, %s, %s,
             %s, %s, %s, %s, %s,
             %s, %s, %s, %s, %s,
-            %s, %s, %s, %s, %s
+            %s, %s, %s, %s, %s,
+            %s, %s, %s
         )
         ON CONFLICT (model_id) DO UPDATE SET
             domain = EXCLUDED.domain,
@@ -320,7 +398,10 @@ class ModelRegistry:
             model_size_bytes = EXCLUDED.model_size_bytes,
             description = EXCLUDED.description,
             parent_version = EXCLUDED.parent_version,
-            tags = EXCLUDED.tags
+            tags = EXCLUDED.tags,
+            live_validated = EXCLUDED.live_validated,
+            live_validated_at = EXCLUDED.live_validated_at,
+            live_validation_note = EXCLUDED.live_validation_note
     """
 
     def _pg_upsert(self, entry: ModelEntry) -> None:
@@ -350,6 +431,9 @@ class ModelRegistry:
                 entry.description,
                 entry.parent_version,
                 json.dumps(entry.tags),
+                entry.live_validated,
+                entry.live_validated_at,
+                entry.live_validation_note,
             ),
         )
 
@@ -468,6 +552,12 @@ class ModelRegistry:
                     entry.status = existing.status
                     entry.description = existing.description or entry.description
                     entry.parent_version = existing.parent_version or entry.parent_version
+                    # Live-validation is operator/gate metadata, not derivable
+                    # from artifacts — preserve it across a re-scan like status,
+                    # else `sibyl model scan` would silently un-validate a model.
+                    entry.live_validated = existing.live_validated
+                    entry.live_validated_at = existing.live_validated_at
+                    entry.live_validation_note = existing.live_validation_note
                 registry._entries[entry.model_id] = entry
                 if registry._backend == "pg":
                     registry._pg_upsert(entry)
@@ -729,6 +819,10 @@ def _dict_to_entry(d: dict[str, Any]) -> ModelEntry:
         description=d.get("description", ""),
         parent_version=d.get("parent_version"),
         tags=d.get("tags", []),
+        # Live-validation stamp — absent in pre-050 JSON → un-validated.
+        live_validated=d.get("live_validated", False),
+        live_validated_at=d.get("live_validated_at"),
+        live_validation_note=d.get("live_validation_note"),
     )
 
 
@@ -766,4 +860,8 @@ def _row_to_entry(row: dict[str, Any]) -> ModelEntry:
         parent_version=row.get("parent_version"),
         # tags column may not exist in older PG schemas — _json_or → [] when absent.
         tags=_json_or(row.get("tags"), []),
+        # Live-validation stamp — absent in pre-050 rows → un-validated.
+        live_validated=bool(row.get("live_validated", False)),
+        live_validated_at=(str(row["live_validated_at"]) if row.get("live_validated_at") else None),
+        live_validation_note=row.get("live_validation_note"),
     )

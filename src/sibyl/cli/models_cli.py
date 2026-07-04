@@ -67,6 +67,7 @@ def model_list_impl(domain: str | None, status: str | None) -> None:
     table.add_column("AUC", justify="right")
     table.add_column("Brier", justify="right")
     table.add_column("Status", style="bold")
+    table.add_column("Live", justify="center")  # ADR-021 live-validation stamp
 
     for e in entries:
         acc = e.metrics.get("accuracy") or e.metrics.get("win_accuracy")
@@ -88,6 +89,7 @@ def model_list_impl(domain: str | None, status: str | None) -> None:
             f"{auc:.4f}" if auc else "-",
             f"{brier:.4f}" if brier else "-",
             status_style,
+            "[green]✓[/]" if e.live_validated else "",
         )
     console.print(table)
 
@@ -241,6 +243,56 @@ def model_promote_impl(model_id: str, to_status: str) -> None:
     console.print(f"[green]{model_id}[/] -> [bold]{to_status}[/]")
     if old_prod and old_prod.model_id != model_id and to_status == "production":
         console.print(f"[dim]{old_prod.model_id} -> deprecated[/]")
+
+
+def model_validate_live_impl(model_id: str, note: str) -> None:
+    """Stamp a model live-validated (ADR-021 two-stage gate verdict).
+
+    Thin wrapper over ``ModelRegistry.mark_live_validated`` — the durable record
+    that a model passed the backtest-entry + live-settled-confirmation gate and is
+    worthy of live capital. ``--note`` carries the evidence provenance (required).
+    """
+    from sibyl.models.registry import ModelRegistry
+
+    registry = ModelRegistry()
+    try:
+        entry = registry.mark_live_validated(model_id, note=note)
+    except KeyError:
+        console.print(f"[red]Model '{model_id}' not found.[/]")
+        raise typer.Exit(1) from None
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(1) from exc
+
+    console.print(
+        f"[green]{entry.model_id}[/] live-validated [green]✓[/] "
+        f"(at {entry.live_validated_at})\n[dim]{entry.live_validation_note}[/]"
+    )
+
+
+def model_demote_live_impl(model_id: str, reason: str) -> None:
+    """Safe-demote a model's live-validation stamp (ADR-021).
+
+    Thin wrapper over ``ModelRegistry.revoke_live_validation`` — clears the stamp
+    but APPENDS "revoked <iso>: <reason>" to the note so the audit trail survives.
+    ``--reason`` is required.
+    """
+    from sibyl.models.registry import ModelRegistry
+
+    registry = ModelRegistry()
+    try:
+        entry = registry.revoke_live_validation(model_id, reason=reason)
+    except KeyError:
+        console.print(f"[red]Model '{model_id}' not found.[/]")
+        raise typer.Exit(1) from None
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(1) from exc
+
+    console.print(
+        f"[yellow]{entry.model_id}[/] live-validation revoked "
+        f"(live_validated={entry.live_validated})\n[dim]{entry.live_validation_note}[/]"
+    )
 
 
 def model_auto_promote_impl(domain: str, candidate: str | None, dry_run: bool) -> None:
