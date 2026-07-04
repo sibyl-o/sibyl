@@ -16,8 +16,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
+from sibyl.execution.options_trade_log import DEFAULT_TRADE_LOG_PATH, append_trade_log_entry
 from sibyl.ipc.bridge import DXBridge
 from sibyl.ipc.message import OrderResponse
 
@@ -38,6 +40,7 @@ class FillTracker:
         poll_interval: float = 5.0,
         max_pending_age_seconds: float = 86400.0,  # 24 hours
         ledger: Any = None,
+        trade_log_path: Path = DEFAULT_TRADE_LOG_PATH,
     ) -> None:
         self._client = client
         self._bridge = bridge or DXBridge()
@@ -49,13 +52,24 @@ class FillTracker:
         # Optional OrderLedger — when provided, fills update the ledger so
         # startup reconciliation doesn't re-fetch already-confirmed orders.
         self._ledger = ledger
+        self._trade_log_path = trade_log_path
 
-    def track_order(self, request_id: str, order_id: str, strategy: str = "") -> None:
+    def track_order(
+        self,
+        request_id: str,
+        order_id: str,
+        strategy: str = "",
+        *,
+        underlying: str = "",
+        legs: list[dict] | None = None,
+    ) -> None:
         """Register a pending order for fill tracking."""
         self._pending[order_id] = {
             "request_id": request_id,
             "order_id": order_id,
             "strategy": strategy,
+            "underlying": underlying,
+            "legs": legs or [],
             "submitted_at": datetime.now(UTC),
         }
         logger.info("Tracking order %s (request=%s, strategy=%s)", order_id, request_id, strategy)
@@ -111,6 +125,38 @@ class FillTracker:
                             responded_at=now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
                         )
                         self._bridge.write_order_response(resp)
+                        # Append a terminal entry to the options trade log so
+                        # the per-strategy sleeve ledger (which only sees the
+                        # proxy's placement RESPONSE — "partial", qty=0 for an
+                        # unfilled limit order) can see this confirmed fill.
+                        # Ordering: trade log BEFORE the OrderLedger status flip —
+                        # once the ledger says "filled" this order is never
+                        # re-polled, so a failed log append here would lose the
+                        # fill forever (panel review #1201).
+                        # Price note: order.price_cents is the LIMIT price for
+                        # limit orders (client get_order maps limit before
+                        # filled_avg) — conservative in both directions (SELL
+                        # credit understated, BUY cost overstated); true
+                        # filled_avg_price plumbing is a recorded follow-up.
+                        if not info.get("legs"):
+                            logger.warning(
+                                "FillTracker: terminal fill for order %s (request=%s) has no "
+                                "leg metadata — sleeve attribution will skip it "
+                                "(restart-window re-enrollment lacks legs; recorded follow-up)",
+                                order_id,
+                                info["request_id"],
+                            )
+                        append_trade_log_entry(
+                            self._trade_log_path,
+                            request_id=info["request_id"],
+                            strategy=info.get("strategy", ""),
+                            underlying=info.get("underlying", ""),
+                            legs=info.get("legs") or [],
+                            status="filled",
+                            fill_price_cents=int(order.price_cents),
+                            filled_quantity=int(order.quantity),
+                            order_id=order_id,
+                        )
                         # Update ledger so startup reconciliation doesn't
                         # re-fetch this filled order every restart.
                         if self._ledger is not None:
@@ -123,8 +169,15 @@ class FillTracker:
                                     exc_info=True,
                                 )
                     else:
+                        # CANCELED/EXPIRED/REJECTED. If the order realized a
+                        # partial fill before cancel, that quantity is NOT
+                        # captured here (the client Order wrapper exposes no
+                        # filled-qty field) — loud, not silent, until the
+                        # filled-qty plumbing follow-up lands (panel review
+                        # #1201, 5-leg convergence).
                         logger.warning(
-                            "Order %s terminal: %s (request=%s)",
+                            "Order %s terminal: %s (request=%s) — any realized partial "
+                            "fill is NOT captured in the trade log (recorded follow-up)",
                             order_id,
                             status_name,
                             info["request_id"],
