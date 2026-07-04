@@ -112,9 +112,9 @@ IBKR does not see spot as collateral; the sleeve must survive the cross-venue tr
 ### 3.5 Accounting
 
 - **Daily MTM:** futures at the CME daily settlement price (4 p.m. ET; from IBKR), spot at
-  Kraken mark; margin balances and accrued interest as of the cycle. The hourly cycles
-  additionally record observed marks — the drawdown series is explicitly pre-registered as
-  **max observed-hourly drawdown** (honest labeling of sampling frequency).
+  Kraken mark; margin balances and accrued interest as of the cycle. The drawdown series is
+  pre-registered as **max observed-DAILY drawdown** (amended 2026-07-04 — see Amendments;
+  the hourly timer exists for input freshness + starvation detection, not NAV sampling).
 - **Per-round-trip realized carry capture** (dimensionally consistent):
   `capture = realized net annualized yield ÷ entry gross annualized basis (BRR-anchored)`,
   **inclusive of roll costs**. Roll costs additionally tracked as their own series.
@@ -123,7 +123,8 @@ IBKR does not see spot as collateral; the sleeve must survive the cross-venue tr
 
 - Daily `persist_strategy_series_point` → `model_performance_series` as
   `basis_harvest…:sim` (PSR path, n-floor and honesty gates as shipped in #1179/#1185).
-- Kill-switch registration `basis_harvest`, tiered on sleeve-aggregate observed-hourly DD:
+- Kill-switch registration `basis_harvest`, tiered on sleeve-aggregate observed-DAILY DD
+  (amended 2026-07-04 — see Amendments):
   **7 % ⇒ stop new entries + alert; 10 % ⇒ flatten + halt** (basis widening is transient;
   5 % single-tier was a false-kill risk — panel).
 - Tax realism (Section 1256 60/40 vs ordinary) reported in post-trade analytics only.
@@ -146,8 +147,8 @@ Keep/expand only if **all** hold at window end — **≥180 days AND ≥4 settle
 
 1. Realized carry capture ≥ **65 %** (BRR-anchored, cost- and roll-inclusive, per §3.5).
 2. **PSR ≥ 0.90** vs the DTB3 benchmark on **n ≥ 60** daily observations; DSR ≥ 0.
-3. Max sleeve-aggregate observed-hourly drawdown < **10 %** (with the 7 % tier never
-   escalating to flatten more than once).
+3. Max sleeve-aggregate observed-DAILY drawdown < **10 %** (amended 2026-07-04 — see
+   Amendments; with the 7 % tier never escalating to flatten more than once).
 4. Zero silent-zero-fee days (any ⇒ data-quality failure of the whole window).
 
 Kill (immediately, mid-window): net yield below T-bill for two consecutive expiry cycles,
@@ -188,3 +189,28 @@ derivatives-fetcher row (OKX primary, not "Binance Futures"); delete the dead
 Real-money anything; maker-fee spot execution; portfolio-orchestrator integration;
 Coinbase execution; options overlays on the basis position; cross-exchange spot venue
 selection.
+
+## Amendments
+
+**2026-07-04 (pre-deployment, window not yet accruing):** DD sampling amended
+observed-hourly → observed-daily — hourly NAV marks would corrupt the daily interest
+day-count and the delayed CME feed makes intra-day marks noisy; the hourly timer exists
+for input freshness + starvation detection. Margin-breach exit implemented as full flatten
+(conservative superset of the partial unwind).
+
+**Deferrals recorded at final review (2026-07-04)** — intentionally NOT built in v1, each
+honest about the gap:
+
+- **Depth penalty beyond top-of-book** — the fill model charges ≥1 tick slippage but does
+  not walk the book past the visible top-of-book level; large sizes are under-penalized.
+- **Shadow leg-risk series wiring** — `fills.fill_pair` computes a non-atomic shadow
+  estimate only when `shadow_spot_next_cents` is supplied; the orchestrator never passes it,
+  so the `leg_risk` shadow field stays 0 (the machinery exists, the +1-poll quote is not
+  wired through yet).
+- **`brr_tracking_cost` expiry settlement** — the spec's §3.3 Kraken-vs-BRR settlement cost
+  line is not booked: positions force-exit at the roll window rather than cash-settling to
+  BRR at expiry, so the terminal BRR-tracking delta is never realized.
+- **§3.7 non-first-class Coinbase fields** — several contract-spec fields are recoverable
+  from the stored `raw_exchange_json` blob but are not promoted to first-class columns.
+- **Section-1256 tax analytics** — the 60/40 tax treatment is documented as post-trade
+  reporting only; no analytics module computes it.

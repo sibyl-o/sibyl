@@ -12,7 +12,7 @@ measurement rails from day one, with a pre-registered evidence bar and no operat
 | `math.py` | Pure basis/carry arithmetic: `annualized_basis_bps()` (calendar-365, matching the funding-harvest APY convention) and `net_carry_bps()` (amortized round-trip costs + financing drag). No I/O; no floats for money. |
 | `brr.py` | CF Benchmarks Bitcoin Reference Rate (BRR / ETHUSD_RTI) fetcher and validator. `fetch_brr()` scrapes the `__NEXT_DATA__` JSON block from cfbenchmarks.com (no API key). `validate_brr()` is the fail-closed guard: a stale or insane BRR blocks entries and never falls back to spot price. |
 | `margin.py` | Collateral-blindness margin model: `im_fraction()` (vol-scaled IM = max(floor, k·σ_daily·√5)), `apply_vm_sweep()` (daily cash debit/credit), `stressed_headroom_cents()` (usable cash minus 2× stressed IM, respecting transfer-lag locks). All integer cents, RHAFZ rounding. |
-| `planner.py` | Pure cash-and-carry planner: given a market snapshot, emits one `BasisOrder` per root (OPEN/HOLD/CLOSE/ROLL/SKIP). Two-pass: held roots first (dd_flatten → no_quote_data → brr_gate_closed → roll window → basis_inverted → carry_below_tbill → HOLD), then unheld roots (dd_stop_entries → BRR → sigma → BRR-tracking → OI → degenerate_quote → carry threshold → sizing). Zero I/O; `as_of` injected. |
+| `planner.py` | Pure cash-and-carry planner: given a market snapshot, emits one `BasisOrder` per root (OPEN/HOLD/CLOSE/ROLL/SKIP). Two-pass: held roots first (dd_flatten → margin_utilization_breach → no_quote_data → brr_gate_closed → no_sigma_data → roll window → basis_inverted → carry_below_tbill → HOLD), then unheld roots (dd_stop_entries → BRR → sigma → BRR-tracking → OI → degenerate_quote → carry threshold → sizing). Zero I/O; `as_of` injected. |
 | `fills.py` | Paper fill engine: `fill_pair()` converts a `BasisOrder` into a `PairedFill` with per-component integer-cent `LedgerLine` records (futures_fill, spot_fill, futures_fee, spot_fee, slippage_futures, slippage_spot). Adverse-side fills throughout; futures marked-not-paid (VM carries P&L); shadow leg-risk series. |
 | `ibkr_data.py` | IBKR delayed-quote adapter: `fetch_quotes()` connects to the IBKR paper gateway, forces `reqMarketDataType(3)` (Phase-0 finding: real-time mode returns NaN + Error 354), enumerates MBT/MET expiries, and returns `RawFuturesQuote` records. NaN bid/ask dropped; NaN close kept (orchestrator fails closed on MTM). OI `None` when feed lacks tick-86 data. |
 | `ledger.py` | Isolated paper sleeve: `BasisLedger` owns cash, `MarginState`, open positions, NAV history, and settled round-trip log — all in a dedicated `paper_trading_state` row keyed `state_id="basis_harvest"`. `apply_fill()`, `mark_to_market()` (fail-closed on any missing settlement mark), and VM sweep + interest accrual. `RoundTrip` carries the capture-ratio record. |
@@ -33,7 +33,7 @@ ibkr_data.fetch_quotes()
   │
   ▼  [quote_ts − 15 min]
 Kraken LOB capture parquet         ← read_latest_book() — zero new network
-  │  spot bid/ask matched within ±120 s of (quote_ts − 15 min)
+  │  book accepted within kraken_match_tolerance_s + 900s of (quote_ts − 15 min)
   │
   ▼
 brr.fetch_brr() + validate_brr()   ← stale (>36 h) or insane (>2 % vs spot) → skip cycle
@@ -67,12 +67,17 @@ persist_strategy_series_point()    ← basis_harvest_paper_book:sim; PSR vs DTB3
   ▼
 model_performance_series (PG SoT)
 
-DD breach:
-  7 % observed-hourly → stop new entries + webhook alert
-  10 % observed-hourly → flatten all positions + halt (kill-switch latch) + critical webhook
+DD breach (observed-DAILY; amended 2026-07-04):
+  7 % → stop new entries + webhook alert
+  10 % → flatten all positions + halt (kill-switch latch) + critical webhook
+
+Margin-utilization breach:
+  stressed IM (2×) + VM > usable cash → planner flattens the held root
+  (full flatten — conservative superset of the spec's "partial unwind")
 
 Starvation tripwire:
   no successful cycle for 24 h → warning webhook; open positions HOLD (never auto-flatten)
+  (an orphaned expired position also withholds "success" so starvation escalates)
 
 Coinbase measurement leg (separate timer):
   sibyl-coinbase-funding.timer → coinbase_series.poll_and_append()
@@ -92,12 +97,12 @@ All thresholds below are **locked at spec approval (2026-07-03)**. Changing a va
 | Initial margin | max(25 %, 4 · σ_daily · √5) | Vol-scaled; k=4.0, floor=0.25 per `BasisHarvestConfig` |
 | Margin stress | × 2 | Entry sizing checks IM at stress multiplier from day 0 |
 | Debit spread | 150 bps over DTB3 | Margin-loan rate when sleeve cash goes negative |
-| Transfer lag | 24 h | Modeled settlement delay: spot-sale proceeds locked before VM availability |
-| DD stop-entries | 7 % observed-hourly | No new OPEN actions above this drawdown tier |
-| DD flatten + halt | 10 % observed-hourly | Flatten all positions + latch kill-switch halt |
+| Transfer lag | 24 h | Modeled settlement delay: CLOSE spot-sale proceeds locked (excluded from usable margin) before VM availability |
+| DD stop-entries | 7 % observed-daily | No new OPEN actions above this drawdown tier |
+| DD flatten + halt | 10 % observed-daily | Flatten all positions + latch kill-switch halt |
 | Roll window | 2 calendar days before last-trade date | The near contract must be rolled or closed inside this window |
-| Futures quote max age | 25 min (1 500 s) | Delayed CME feed; orchestrator rejects stale quotes |
-| Kraken match tolerance | ± 120 s | Spot book must be matched within this window of (quote_ts − 15 min) |
+| Futures quote max age | 25 min (1 500 s) | Delayed CME feed; orchestrator drops quotes older than this vs `now` (all-stale → `stale_futures_quotes` skip) |
+| Kraken match tolerance | ± 120 s | Book accepted within `kraken_match_tolerance_s + 900s` of (quote_ts − 15 min) |
 | BRR max age | 36 h | Older BRR publications block entry via `validate_brr()` |
 | DTB3 max age | 7 d | Older T-bill values fail the cycle (skip, no fills) |
 
@@ -108,7 +113,7 @@ The track must satisfy **all** of the following over **≥ 180 days AND ≥ 4 se
 
 1. Realized carry capture ≥ **65 %** (BRR-anchored, cost- and roll-inclusive per §3.5 of the spec).
 2. **PSR ≥ 0.90** vs the DTB3 benchmark on **n ≥ 60** daily `model_performance_series` observations; DSR ≥ 0.
-3. Max sleeve-aggregate observed-hourly drawdown < **10 %** (with the 7 % tier never escalating to flatten more than once).
+3. Max sleeve-aggregate observed-DAILY drawdown < **10 %** (amended 2026-07-04; with the 7 % tier never escalating to flatten more than once).
 4. Zero silent-zero-fee days (any day with fees = 0 is a data-quality failure of the whole window).
 
 **Kill (immediately, mid-window):** net yield below T-bill for two consecutive expiry cycles, or the
@@ -141,9 +146,35 @@ capture runs on the same host; if that service is down, the orchestrator fails c
 missing Kraken book (no fills, cycle skipped).
 
 **Bybit predecessor — US geo-blocked.** The prior funding-harvest strategy used Bybit perp
-funding. Bybit is US geo-blocked; its gmk-side LOB capture units (`sibyl-funding-arb.service`,
-`sibyl-bybit-lob-capture.*`) were retired as part of this replacement track. See
-`deploy/SYSTEM_UNITS_TRIAGE.md`.
+funding. Bybit is US geo-blocked; its gmk-side LOB capture unit
+(`sibyl-lob-capture-bybit.service`) and the `sibyl-funding-arb.service` runner were retired
+(unit file git-removed) as part of this replacement track. The live LOB successor is
+`sibyl-lob-capture-kraken.service`. See `deploy/SYSTEM_UNITS_TRIAGE.md`.
+
+**Delayed-feed staleness.** Every futures quote carries a wall-clock `quote_ts`; the
+orchestrator drops any quote older than `futures_quote_max_age_s` (1 500 s) vs `now`. A held
+root that loses all its quotes this way simply HOLDs `no_quote_data`; if every quote is stale
+the whole cycle skips with `stale_futures_quotes`.
+
+**Orphaned expired position.** A held position whose expiry is past the cycle `as_of` that the
+planner could not roll/close (e.g. IBKR delisted the contract → no settlement quote) is
+flagged in the run report's `orphaned_roots`, pages a **critical** webhook, and the cycle is
+**not** counted successful — so the 24 h starvation tripwire escalates on a stuck leg rather
+than the frozen NAV going unnoticed. (Force-settle-at-BRR on expiry is deferred; see the
+spec Amendments.)
+
+## Amendments & deferrals (final review, 2026-07-04)
+
+- **DD sampling observed-hourly → observed-DAILY** (pre-registration amendment): hourly NAV
+  marks would corrupt the daily interest day-count and the delayed CME feed makes intra-day
+  marks noisy; the hourly timer is for input freshness + starvation detection, not sampling.
+- **Margin-breach exit = full flatten** (conservative superset of the spec's §3.4 partial
+  unwind).
+- **Deferred (honest gaps):** depth penalty beyond top-of-book; shadow leg-risk series wiring
+  (`shadow_spot_next_cents` is never passed → the field stays 0); `brr_tracking_cost` expiry
+  settlement (positions force-exit at the roll window instead of cash-settling to BRR at
+  expiry); §3.7 non-first-class Coinbase fields (recoverable from `raw_exchange_json`);
+  Section-1256 tax analytics.
 
 **BRR stale-data edge case.** The cfbenchmarks.com `__NEXT_DATA__` block can serve a
 pre-rendered stale value that is wildly off spot (observed ≈ 108 k vs ≈ 62 k live during
