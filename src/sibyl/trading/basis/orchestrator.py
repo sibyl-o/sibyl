@@ -64,8 +64,8 @@ from sibyl.monitoring.strategy_kill_switch import halt_file, is_halted
 from sibyl.monitoring.webhooks import WebhookNotifier
 from sibyl.research.strategy_tournament import probabilistic_sharpe_ratio
 from sibyl.trading.basis.brr import fetch_brr, validate_brr
-from sibyl.trading.basis.config import BasisHarvestConfig, ContractSpec, load_basis_config
-from sibyl.trading.basis.fills import PairedFill, fill_pair
+from sibyl.trading.basis.config import BasisHarvestConfig, load_basis_config
+from sibyl.trading.basis.fills import fill_pair
 from sibyl.trading.basis.ibkr_data import RawFuturesQuote, fetch_quotes
 from sibyl.trading.basis.ledger import BasisLedger
 from sibyl.trading.basis.margin import _round_half_away
@@ -73,7 +73,6 @@ from sibyl.trading.basis.math import annualized_basis_bps
 from sibyl.trading.basis.planner import (
     BasisAction,
     BasisOrder,
-    BasisPosition,
     BasisQuote,
     plan_basis_orders,
 )
@@ -142,39 +141,6 @@ def _sigma_daily_from_trades(trades: Sequence[Trade]) -> float | None:
     if len(log_returns) < 2:
         return None
     return statistics.stdev(log_returns) * math.sqrt(24.0)
-
-
-def _realized_net_cents(
-    pos: BasisPosition,
-    close_fill: PairedFill,
-    spec: ContractSpec,
-    config: BasisHarvestConfig,
-) -> int:
-    """Cash-true realized net P&L of a settled round-trip (integer cents).
-
-    BINDING derivation (Task 9 spec) — the entry-side cash outflows are
-    RE-DERIVED deterministically from the IMMUTABLE (frozen, pre-registered)
-    config + position rather than re-read from the entry fill's lines (which are
-    not retrievable at close time), so the number is exact and drift-free:
-
-        realized_net =  Σ(close_fill line amounts)                       # exit cash flows
-                      − RHAFZ(entry_spot_cents × spot_qty)               # entry spot outflow
-                      − RHAFZ(entry_spot_notional × spot_taker_fee_bps)  # entry spot fee
-                      − futures_fee_per_side_cents × contracts           # entry futures fee
-                      + RHAFZ((entry_futures_cents − exit_futures) × spot_qty)  # futures P&L
-
-    The close fill's ``futures_fill``/slippage lines carry amount 0 (marked, not
-    paid), so the futures leg's realized P&L is added explicitly via the last
-    term rather than being double-counted through the line sum.
-    """
-    close_lines = sum(line.amount_cents for line in close_fill.lines)
-    entry_spot_notional = _round_half_away(pos.entry_spot_cents * pos.spot_qty_coin)
-    entry_spot_fee = _round_half_away(entry_spot_notional * config.spot_taker_fee_bps / 10_000)
-    entry_futures_fee = spec.futures_fee_per_side_cents * pos.contracts
-    futures_pnl = _round_half_away(
-        (pos.entry_futures_cents - close_fill.futures_price_cents) * pos.spot_qty_coin
-    )
-    return close_lines - entry_spot_notional - entry_spot_fee - entry_futures_fee + futures_pnl
 
 
 # ---------------------------------------------------------------------------
@@ -356,13 +322,13 @@ def _execute_order(
     if order.action is BasisAction.CLOSE:
         fill = fill_pair(order, near, spec, config)
         pos = ledger.positions[root]
-        realized_net = _realized_net_cents(pos, fill, spec, config)
         holding_days = max(1, (now.date() - date.fromisoformat(pos.opened_at_iso[:10])).days)
-        # Record the capture-ratio round-trip BEFORE apply_fill(CLOSE) removes the position.
-        ledger.close_round_trip(
-            root, realized_net_cents=realized_net, holding_days=holding_days, now=now
-        )
-        ledger.apply_fill(fill, now)
+        # apply_fill(CLOSE) sweeps the terminal VM into the per-root accumulator and
+        # pops the position; close_round_trip then READS the (roll-inclusive)
+        # accumulator for the capture-ratio record (B4 — no re-derivation formula).
+        removed = ledger.apply_fill(fill, now)
+        if removed is not None:
+            ledger.close_round_trip(removed, holding_days=holding_days, now=now)
         return True
 
     if order.action is BasisAction.ROLL:

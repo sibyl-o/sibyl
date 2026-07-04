@@ -120,6 +120,14 @@ class BasisLedger:
         self.pnl_history: list[dict[str, Any]] = []  # [{"ts": iso, "equity_cents": int}]
         self.cost_totals: dict[str, int] = {}  # cumulative cents per LedgerLine.kind
         self.shadow_total_cents: int = 0  # cumulative spot leg-risk shadow
+        # Per-root running sum of cash movements ATTRIBUTED to that root's live
+        # round-trip (B4): every fill line-sum + every VM sweep (daily marks +
+        # terminal/near-leg sweeps). ``close_round_trip`` reads then clears it, so
+        # realized net is roll-inclusive by construction. Interest is NOT attributed
+        # to a root (it is cash-level, not position-level), so it stays out.
+        self.realized_components_cents: dict[str, int] = {}
+        # Per-ROLL fee record (spec §3.5): {root, ts, fee_cents_total}.
+        self.roll_cost_series: list[dict[str, Any]] = []
         self.round_trips: list[RoundTrip] = []
         self.last_success_iso: str | None = None
         self.fills_applied: int = 0
@@ -167,6 +175,8 @@ class BasisLedger:
         ledger.pnl_history = list(raw.get("pnl_history") or [])
         ledger.cost_totals = dict(extras.get("cost_totals", {}))
         ledger.shadow_total_cents = extras.get("shadow_total_cents", 0)
+        ledger.realized_components_cents = dict(extras.get("realized_components_cents", {}))
+        ledger.roll_cost_series = list(extras.get("roll_cost_series", []))
         ledger.round_trips = [RoundTrip(**rt) for rt in extras.get("round_trips", [])]
         ledger.last_mark = dict(extras.get("last_mark", {}))
         ledger.last_success_iso = extras.get("last_success_iso")
@@ -197,6 +207,8 @@ class BasisLedger:
             },
             "cost_totals": dict(self.cost_totals),
             "shadow_total_cents": self.shadow_total_cents,
+            "realized_components_cents": dict(self.realized_components_cents),
+            "roll_cost_series": list(self.roll_cost_series),
             "round_trips": [dataclasses.asdict(rt) for rt in self.round_trips],
             "last_mark": dict(self.last_mark),
             "last_success_iso": self.last_success_iso,
@@ -284,6 +296,13 @@ class BasisLedger:
             self.cost_totals[line.kind] = self.cost_totals.get(line.kind, 0) + line.amount_cents
         self.shadow_total_cents += fill.leg_risk_shadow_cents
 
+        # Attribute the fill's line-sum to this root's live round-trip (B4). The
+        # OPEN spot outflow, ROLL fees, and CLOSE spot proceeds all land here; the
+        # VM sweeps below add the futures leg's realized cash.
+        self.realized_components_cents[root] = (
+            self.realized_components_cents.get(root, 0) + cash_delta
+        )
+
         self.fills_applied += 1
         if self.start_time_iso is None:
             self.start_time_iso = now.isoformat()
@@ -316,6 +335,9 @@ class BasisLedger:
                 self.margin = apply_vm_sweep(
                     self.margin, futures_pnl_delta_cents=terminal_vm, now=now
                 )
+                self.realized_components_cents[root] = (
+                    self.realized_components_cents.get(root, 0) + terminal_vm
+                )
             self.positions.pop(root, None)
             self.last_mark.pop(root, None)  # drop stale VM baseline
             return removed
@@ -332,12 +354,22 @@ class BasisLedger:
                     (last_mark_for_root - fill.futures_price_cents) * pos.spot_qty_coin
                 )
                 self.margin = apply_vm_sweep(self.margin, futures_pnl_delta_cents=near_vm, now=now)
+                self.realized_components_cents[root] = (
+                    self.realized_components_cents.get(root, 0) + near_vm
+                )
                 self.positions[root] = dataclasses.replace(
                     pos,
                     expiry=order.roll_to_expiry or pos.expiry,
                     entry_futures_cents=far_price,
                 )
                 self.last_mark[root] = far_price  # new short → new VM baseline
+            # Roll-cost series (spec §3.5): the explicit fee cost of this roll.
+            fee_cents_total = sum(
+                line.amount_cents for line in fill.lines if line.kind == "futures_fee"
+            )
+            self.roll_cost_series.append(
+                {"root": root, "ts": now.isoformat(), "fee_cents_total": fee_cents_total}
+            )
             return None
 
         raise ValueError(f"apply_fill: unsupported action {order.action!r}")
@@ -379,6 +411,11 @@ class BasisLedger:
             # Short gains when the mark falls: (last_mark − settlement) × qty.
             pnl_delta = _round_half_away((last_mark - settlement) * pos.spot_qty_coin)
             self.margin = apply_vm_sweep(self.margin, futures_pnl_delta_cents=pnl_delta, now=now)
+            # The daily VM is realized cash per CME mechanics — attribute it to the
+            # root's live round-trip so capture is measured net of every mark (B4).
+            self.realized_components_cents[root] = (
+                self.realized_components_cents.get(root, 0) + pnl_delta
+            )
             self.last_mark[root] = settlement
             marks[root] = settlement
 
@@ -392,12 +429,18 @@ class BasisLedger:
         if self.margin.locked_until is not None and self.margin.locked_until <= _ensure_utc(now):
             self.margin = dataclasses.replace(self.margin, locked_cents=0, locked_until=None)
 
-        # 6. NAV = cash + Σ spot mid value.
+        # 6. NAV = cash + Σ spot mid value. Maintain im_reserved_cents (informational,
+        #    per the review's D note) as a floor-fraction estimate off the settlement
+        #    marks — no sigma is available here, so this is a conservative lower bound.
         spot_value = 0
+        im_reserved = 0
         for pos in self.positions.values():
             q = quote_by_key[(pos.root, pos.expiry)]
             spot_mid = (q.spot_bid_cents + q.spot_ask_cents) // 2
             spot_value += _round_half_away(spot_mid * pos.spot_qty_coin)
+            settlement_notional = _round_half_away(marks[pos.root] * pos.spot_qty_coin)
+            im_reserved += _round_half_away(settlement_notional * self.config.im_floor_fraction)
+        self.margin = dataclasses.replace(self.margin, im_reserved_cents=im_reserved)
         nav = self.margin.cash_cents + spot_value
 
         # 7. daily_return uses the prior snapshot; then append this point.
@@ -474,22 +517,26 @@ class BasisLedger:
 
     def close_round_trip(
         self,
-        root: str,
+        pos: BasisPosition,
         *,
-        realized_net_cents: int,
         holding_days: int,
         now: datetime,
     ) -> RoundTrip:
-        """Record a settled round-trip's capture ratio for the still-held ``root``.
+        """Record a settled round-trip's capture ratio from the ledger accumulator.
 
         ``capture_ratio = realized annualized net yield ÷ entry gross annualized
         basis`` — i.e. what fraction of the basis we actually captured net of all
-        costs.  Reads the position (which the orchestrator removes afterward via
-        an ``apply_fill(CLOSE)``); appends the record to the round-trip log.
+        costs.  Realized net is READ from ``realized_components_cents[root]`` (the
+        running attribution the fills + marks + terminal/near VM sweeps built up)
+        and then CLEARED for the root — so capture is roll-inclusive **by
+        construction** (B4), with no re-derivation formula to drift.
+
+        Call AFTER ``apply_fill(CLOSE)`` (which adds the CLOSE lines + terminal VM
+        to the accumulator and pops the position, returning it as ``pos``).
         """
         if holding_days <= 0:
             raise ValueError(f"holding_days must be positive, got {holding_days}")
-        pos = self.positions[root]
+        root = pos.root
         if pos.entry_gross_basis_bps == 0:
             raise ValueError(f"{root}: entry_gross_basis_bps is 0 — capture ratio undefined")
 
@@ -497,6 +544,7 @@ class BasisLedger:
         if entry_spot_notional == 0:
             raise ValueError(f"{root}: entry spot notional rounds to 0 — capture ratio undefined")
 
+        realized_net_cents = self.realized_components_cents.pop(root, 0)
         annualized_net_yield_bps = (
             (realized_net_cents / entry_spot_notional) * _BPS * (_YEAR_DAYS / holding_days)
         )

@@ -311,6 +311,7 @@ def _seed_state_db(
     last_success: str | None = None,
     cash: int = 10_000_000,
     last_mark: dict[str, int] | None = None,
+    realized_components: dict[str, int] | None = None,
 ) -> FakePaperStateDB:
     fake = FakePaperStateDB()
     seed = BasisLedger(CONFIG, fake)
@@ -321,6 +322,8 @@ def _seed_state_db(
         seed.pnl_history = list(pnl_history)
     if last_mark:
         seed.last_mark = dict(last_mark)
+    if realized_components:
+        seed.realized_components_cents = dict(realized_components)
     if last_success:
         seed.last_success_iso = last_success
     seed.save()
@@ -792,10 +795,15 @@ class TestRoundTripClose:
             entry_gross_basis_bps=500.0,
             opened_at_iso=(real_now.date() - timedelta(days=5)).isoformat() + "T00:00:00+00:00",
         )
+        # Seed the accumulator with the ENTRY outflow this seeded position would
+        # have banked at OPEN (in production apply_fill(OPEN) lands it naturally):
+        #   entry_spot_notional −1_200_000 − entry_spot_fee −3_120 − entry_fut_fee −200
+        #   = −1_203_320.
         state_db = _seed_state_db(
             positions={"MBT": pos},
             last_success=real_now.isoformat(),
             last_mark={"MBT": 6_400_000},
+            realized_components={"MBT": -1_203_320},
         )
 
         report = orchestrator.run_once_sync(
@@ -817,12 +825,12 @@ class TestRoundTripClose:
         assert "MBT" not in reloaded.positions
         assert len(reloaded.round_trips) == 1
         rt = reloaded.round_trips[0]
-        # Worked derivation:
-        #   close_lines = +1_197_900 (spot sell) − 200 (fut fee) − 3115 (spot fee) = 1_194_585
-        #   entry_spot_notional = RHAFZ(6_000_000 × 0.2) = 1_200_000
-        #   entry_spot_fee = RHAFZ(1_200_000 × 26/1e4) = 3120 ; entry_fut_fee = 100×2 = 200
-        #   futures_pnl = RHAFZ((6_400_000 − 5_800_050) × 0.2) = 119_990
-        #   realized_net = 1_194_585 − 1_200_000 − 3120 − 200 + 119_990 = 111_255
+        # Accumulator-path derivation (B4 — same value as the old formula for a
+        # single-mark round-trip because last_mark == the pre-close VM baseline):
+        #   entry outflow (seeded)                                        = −1_203_320
+        #   CLOSE lines: +1_197_900 (spot sell) − 200 (fut fee) − 3_115 (spot fee) = +1_194_585
+        #   terminal VM: RHAFZ((6_400_000 − 5_800_050) × 0.2)            = +119_990
+        #   realized_net = −1_203_320 + 1_194_585 + 119_990              =   111_255
         assert rt.realized_net_cents == 111_255
         assert rt.holding_days == 5
         assert rt.root == "MBT"

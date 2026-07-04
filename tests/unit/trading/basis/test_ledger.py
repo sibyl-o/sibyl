@@ -398,24 +398,18 @@ class TestDrawdown:
 class TestCaptureRatio:
     def test_capture_ratio_exactly_065(self) -> None:
         ledger = _fresh_ledger()
-        ledger.positions = {
-            "MBT": _position(
-                entry_spot_cents=6_000_000,
-                spot_qty_coin=0.2,
-                entry_gross_basis_bps=2000.0,
-            )
-        }
-        rt = ledger.close_round_trip("MBT", realized_net_cents=31_200, holding_days=73, now=NOW)
+        pos = _position(entry_spot_cents=6_000_000, spot_qty_coin=0.2, entry_gross_basis_bps=2000.0)
+        # Realized net is READ from the per-root accumulator (B4), not passed.
+        ledger.realized_components_cents["MBT"] = 31_200
+        rt = ledger.close_round_trip(pos, holding_days=73, now=NOW)
         assert rt.capture_ratio == pytest.approx(0.65)
+        assert "MBT" not in ledger.realized_components_cents  # cleared on close
 
     def test_round_trip_fields_and_appended(self) -> None:
         ledger = _fresh_ledger()
-        ledger.positions = {
-            "MBT": _position(
-                entry_spot_cents=6_000_000, spot_qty_coin=0.2, entry_gross_basis_bps=2000.0
-            )
-        }
-        rt = ledger.close_round_trip("MBT", realized_net_cents=31_200, holding_days=73, now=NOW)
+        pos = _position(entry_spot_cents=6_000_000, spot_qty_coin=0.2, entry_gross_basis_bps=2000.0)
+        ledger.realized_components_cents["MBT"] = 31_200
+        rt = ledger.close_round_trip(pos, holding_days=73, now=NOW)
         assert isinstance(rt, RoundTrip)
         assert rt.root == "MBT"
         assert rt.realized_net_cents == 31_200
@@ -424,6 +418,41 @@ class TestCaptureRatio:
         assert rt.opened_at_iso == "2026-07-01T00:00:00+00:00"
         assert rt.closed_at_iso == NOW.isoformat()
         assert ledger.round_trips == [rt]
+
+
+# ---------------------------------------------------------------------------
+# (e2) Net-cash invariant — accumulator == cash delta over a full round-trip
+# ---------------------------------------------------------------------------
+
+
+class TestNetCashInvariant:
+    def test_open_mark_close_cash_delta_equals_realized_net(self) -> None:
+        """B1/B4: with zero interest, cash_end − cash_start == realized_net exactly.
+
+        The per-root accumulator IS the running sum of every cash movement
+        attributed to the root (OPEN lines + daily VM + CLOSE lines + terminal
+        VM). With tbill_bps=0 the only other cash mover (interest) is silenced, so
+        the sleeve's cash delta must equal the round-trip's realized net to the
+        cent — no re-derivation formula, conserved by construction.
+        """
+        ledger = _fresh_ledger()
+        cash_start = ledger.margin.cash_cents  # 10_000_000
+
+        open_fill = fill_pair(_open_order(2), _quote(prior_settlement=None), MBT_SPEC, CONFIG)
+        ledger.apply_fill(open_fill, NOW, entry_gross_basis_bps=500.0)
+
+        # One daily mark; tbill_bps=0.0 ⇒ interest accrual is exactly 0.
+        ledger.mark_to_market([_quote(prior_settlement=6_280_000)], tbill_bps=0.0, now=NOW)
+
+        close_order = dataclasses.replace(_open_order(2), action=BasisAction.CLOSE)
+        close_fill = fill_pair(close_order, _quote(prior_settlement=None), MBT_SPEC, CONFIG)
+        later = NOW + timedelta(days=1)
+        removed = ledger.apply_fill(close_fill, later)
+        assert removed is not None
+        rt = ledger.close_round_trip(removed, holding_days=1, now=later)
+
+        cash_end = ledger.margin.cash_cents
+        assert cash_end - cash_start == rt.realized_net_cents
 
 
 # ---------------------------------------------------------------------------
@@ -499,8 +528,9 @@ class TestSaveLoadRoundTrip:
         # Mark it (VM + snapshot).
         ledger.mark_to_market([_quote(prior_settlement=6_280_000)], tbill_bps=435.0, now=NOW)
 
-        # Record a settled round-trip and a success timestamp.
-        ledger.close_round_trip("MBT", realized_net_cents=12_345, holding_days=30, now=NOW)
+        # Record a settled round-trip (realized net from the accumulator) and a
+        # success timestamp.
+        ledger.close_round_trip(ledger.positions["MBT"], holding_days=30, now=NOW)
         ledger.set_last_success(NOW)
 
         ledger.save()
@@ -532,7 +562,8 @@ class TestSaveLoadRoundTrip:
         ledger = BasisLedger(CONFIG, db)
         open_fill = fill_pair(_open_order(2), _quote(prior_settlement=None), MBT_SPEC, CONFIG)
         ledger.apply_fill(open_fill, NOW, entry_gross_basis_bps=500.0)
-        ledger.close_round_trip("MBT", realized_net_cents=12_345, holding_days=30, now=NOW)
+        ledger.realized_components_cents["MBT"] = 12_345  # seed a winning round-trip
+        ledger.close_round_trip(ledger.positions["MBT"], holding_days=30, now=NOW)
         ledger.save()
 
         kw = db.saved_kwargs
