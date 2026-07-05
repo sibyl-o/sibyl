@@ -679,20 +679,34 @@ _CRYPTO_LEDGER_PAIR_SELECT = (
     "ORDER BY settled_at NULLS LAST"
 )
 
-# The OOS predicate spliced into BOTH query levels when ``since`` is given
-# (Task 1, #1198 gate-wiring): ``predicted_at`` is the PRIMARY bound (an
-# incumbent forecast MADE before trial registration must never count, even if
-# it happens to settle after) and ``settled_at`` is the DEFENSIVE bound
-# (belt-and-suspenders against a row that predicts post-registration but
-# somehow settles before it). Bound identically at both the outer WHERE and
-# the event-ticker subquery WHERE — a partition must be OOS-complete on BOTH
-# legs, not just the leg that happens to gate the subquery's event_ticker set.
-_CRYPTO_LEDGER_SINCE_PREDICATE = "AND predicted_at >= %s AND settled_at >= %s "
+# The OOS predicate spliced in when ``since`` is given (Task 1, #1198
+# gate-wiring). The two query levels take DIFFERENT predicates on purpose:
+#
+# * OUTER WHERE gets ``predicted_at >= since`` ONLY. The outer fetch MUST
+#   return the WHOLE partition, INCLUDING still-open brackets
+#   (``settled_at IS NULL``) — that is exactly how
+#   ``_crypto_ledger_scoreable_events``'s completeness gate detects an
+#   INCOMPLETE partition (an open bracket has ``outcome IS NULL`` →
+#   ``any(o is None)`` → the event is skipped, never scored). Adding
+#   ``settled_at >= since`` here would drop those NULL-settled rows
+#   (``NULL >= since`` is unknown → excluded), so a 3-bracket event with 1
+#   open bracket would return only its 2 settled brackets, look complete, and
+#   be scored PREMATURELY on incomplete evidence — on the mandatory promotion
+#   gate. ``predicted_at`` is the correct outer bound: brackets of one event
+#   are forecast at one tick, so ``predicted_at >= since`` includes/excludes
+#   whole partitions per identity (an event straddling registration collapses
+#   to <2 brackets and is rejected, never mis-scored).
+# * SUBQUERY WHERE gets BOTH ``predicted_at >= since AND settled_at >= since``.
+#   The subquery already filters ``settled_at IS NOT NULL``, so both bounds are
+#   safe there, and together they enforce that the SETTLED bracket doing the
+#   event_ticker whitelisting was itself forecast AND settled post-registration.
+_CRYPTO_LEDGER_OUTER_SINCE_PREDICATE = "AND predicted_at >= %s "
+_CRYPTO_LEDGER_SUBQUERY_SINCE_PREDICATE = "AND predicted_at >= %s AND settled_at >= %s "
 
 
 def _crypto_ledger_pair_sql(since: datetime | None) -> str:
     """Ledger pair-fetch SQL, with the ``since`` OOS predicate spliced into
-    both query levels when given.
+    the two query levels (asymmetrically — see the predicate constants above).
 
     ``since is None`` returns the literal ``_CRYPTO_LEDGER_PAIR_SELECT``
     module constant, unchanged — so the no-``since`` path is byte-identical
@@ -708,13 +722,13 @@ def _crypto_ledger_pair_sql(since: datetime | None) -> str:
         "FROM alpha_event_ledger "
         "WHERE model_id = %s AND model_version = %s AND domain = 'crypto' "
         "AND COALESCE(is_backtest, FALSE) = FALSE "
-        f"{_CRYPTO_LEDGER_SINCE_PREDICATE}"
+        f"{_CRYPTO_LEDGER_OUTER_SINCE_PREDICATE}"
         "AND event_ticker IN ("
         "  SELECT event_ticker FROM alpha_event_ledger "
         "  WHERE model_id = %s AND model_version = %s AND domain = 'crypto' "
         "  AND settled_at IS NOT NULL AND COALESCE(is_backtest, FALSE) = FALSE "
         "  AND settled_at >= %s AND event_ticker IS NOT NULL "
-        f"  {_CRYPTO_LEDGER_SINCE_PREDICATE}"
+        f"{_CRYPTO_LEDGER_SUBQUERY_SINCE_PREDICATE}"
         "  GROUP BY event_ticker"
         ") "
         "ORDER BY settled_at NULLS LAST"
@@ -820,18 +834,29 @@ def crypto_paired_comparison_ledger(
     dedicated slots for the split).
 
     ``since`` (the live-trial's frozen ``registered_at``, Task 1 of #1198's
-    gate-wiring) makes the comparison OUT-OF-SAMPLE: when given, BOTH ledger
-    queries (challenger AND incumbent) add ``predicted_at >= since AND
-    settled_at >= since`` at BOTH query levels -- the outer row fetch and the
-    event-ticker subquery -- so a partition must be OOS-complete on both legs
-    before it can pair. ``predicted_at`` is the PRIMARY bound: an incumbent
-    forecast MADE before trial registration must never count even if it
-    happens to SETTLE after (without it, day-one could pair stale
-    pre-registration incumbent forecasts against post-registration shadow
-    rows and pass on pre-trial evidence). ``settled_at`` is the DEFENSIVE
-    bound. ``window_days`` stays an independent, additional bound -- both
-    apply simultaneously when both are present. ``since=None`` (the default)
-    reproduces the pre-filter behavior exactly -- identical SQL text,
+    gate-wiring) makes the comparison OUT-OF-SAMPLE. The two query levels take
+    ASYMMETRIC bounds (this is load-bearing — see the predicate-constant
+    comment above ``_crypto_ledger_pair_sql``):
+
+    * the OUTER fetch adds ``predicted_at >= since`` ONLY, so it still returns
+      still-open brackets (``settled_at IS NULL``) — the completeness gate
+      NEEDS them to reject an incomplete partition rather than score its
+      settled subset prematurely;
+    * the event-ticker SUBQUERY adds BOTH ``predicted_at >= since AND
+      settled_at >= since`` (safe there — the subquery already filters
+      ``settled_at IS NOT NULL``), so the settled bracket that whitelists an
+      event is itself post-registration on both legs.
+
+    ``predicted_at`` is the PRIMARY bound: an incumbent forecast MADE before
+    trial registration must never count even if it happens to SETTLE after
+    (without it, day-one could pair stale pre-registration incumbent forecasts
+    against post-registration shadow rows and pass on pre-trial evidence).
+    Because a partition's brackets are all forecast at one tick, the outer
+    ``predicted_at`` bound includes/excludes WHOLE partitions per identity — an
+    event straddling registration collapses to <2 brackets and is rejected,
+    never mis-scored. ``window_days`` stays an independent, additional bound --
+    both apply simultaneously when both are present. ``since=None`` (the
+    default) reproduces the pre-filter behavior exactly -- identical SQL text,
     identical 5-positional-param binding.
 
     The metric is event-level RPS (lower-is-better → delta = incumbent −
@@ -909,13 +934,16 @@ def crypto_paired_comparison_ledger(
             cutoff,
         )
     else:
-        # ``since`` bound 4x per call: outer predicted_at + outer settled_at,
-        # then subquery predicted_at + subquery settled_at (matches the
-        # placeholder order ``_crypto_ledger_pair_sql`` splices in).
+        # ``since`` bound 3x per call, in placeholder order (see
+        # ``_crypto_ledger_pair_sql``): outer predicted_at, then subquery
+        # predicted_at + subquery settled_at. The outer WHERE takes NO
+        # settled_at bound (it must keep open brackets so the completeness gate
+        # can reject an incomplete partition), so the full per-identity tuple is
+        # (id, version, since_outer_pred, id, version, cutoff, since_sub_pred,
+        # since_sub_settled).
         challenger_params = (
             challenger_id,
             challenger_version,
-            since,
             since,
             challenger_id,
             challenger_version,
@@ -926,7 +954,6 @@ def crypto_paired_comparison_ledger(
         incumbent_params = (
             incumbent_id,
             incumbent_version,
-            since,
             since,
             incumbent_id,
             incumbent_version,

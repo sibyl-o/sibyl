@@ -43,15 +43,24 @@ class FakeLedgerDb:
     model_id are DISTINCT keys, unlike the JSONL path's model_id-only dispatch
     (``FakePairDb`` in ``test_scoreboard_pairs.py``).
 
-    Also simulates the ``since`` OOS predicate (Task 1, #1198 gate-wiring):
-    when the query text carries the ``predicted_at >=`` fragment, every row
-    is filtered on ``predicted_at >= since AND settled_at >= since`` before
-    being handed back — the row-level behavior a real Postgres WHERE clause
-    would apply. ``since`` is recovered from the params tuple itself (it is
-    bound 4x — outer ``predicted_at``/``settled_at`` + subquery
-    ``predicted_at``/``settled_at`` — so any fixed position carries it);
-    the query text is captured in ``self.queries`` so a test can also assert
-    the exact SQL shape (fragment present/absent, param count).
+    Also simulates the ``since`` OOS predicate (Task 1, #1198 gate-wiring) —
+    and crucially models its TWO-LEVEL SQL structure faithfully (the T1
+    round-2 fix), NOT as a single uniform row filter (which would silently
+    reproduce the very bug the fix closes):
+
+    * the event-ticker SUBQUERY whitelists an event only when it has >=1
+      SETTLED row that is OOS on BOTH bounds (``settled_at IS NOT NULL AND
+      predicted_at >= since AND settled_at >= since``);
+    * the OUTER fetch then returns that event's rows filtered ONLY on
+      ``predicted_at >= since`` — so still-OPEN brackets (``settled_at IS
+      NULL``) are KEPT, exactly as a real Postgres outer WHERE (which carries
+      no ``settled_at`` bound) would keep them. Keeping the open rows is what
+      lets the completeness gate reject an incomplete partition instead of
+      scoring its settled subset prematurely.
+
+    ``since`` is recovered from ``params[2]`` (the outer ``predicted_at``
+    bind); the query text is captured in ``self.queries`` so a test can also
+    assert the exact SQL shape (fragment present/absent, param count).
     """
 
     def __init__(self, rows_by_identity: dict[tuple[str, int], list[dict[str, Any]]]) -> None:
@@ -70,13 +79,23 @@ class FakeLedgerDb:
         rows = list(self.rows_by_identity.get((model_id, int(model_version)), []))
         if "predicted_at >=" in query:
             since = params[2]
+            # SUBQUERY: whitelist events with a SETTLED row OOS on both bounds.
+            whitelist = {
+                r.get("scalar_bracket_event_id")
+                for r in rows
+                if r.get("settled_at") is not None
+                and r.get("predicted_at") is not None
+                and r["predicted_at"] >= since
+                and r["settled_at"] >= since
+            }
+            # OUTER: predicted_at bound ONLY (open brackets kept), event in the
+            # whitelist. No settled_at bound here — that is the whole fix.
             rows = [
                 r
                 for r in rows
                 if r.get("predicted_at") is not None
-                and r.get("settled_at") is not None
                 and r["predicted_at"] >= since
-                and r["settled_at"] >= since
+                and r.get("scalar_bracket_event_id") in whitelist
             ]
         return rows
 
@@ -593,10 +612,48 @@ def test_event_pairs_only_when_both_identities_are_oos_on_both_legs():
     assert res_clean.mean_delta == pytest.approx(0.0)
 
 
+def test_since_keeps_open_brackets_so_incomplete_partition_is_rejected():
+    # REVIEWER'S CRITICAL (T1 round 2): the OOS ``since`` filter must NOT drop
+    # still-OPEN brackets from the OUTER fetch. A 3-bracket event where ONE
+    # bracket is still open (settled_at=None, outcome=None) but ALL were
+    # forecast post-registration is INCOMPLETE — the completeness gate in
+    # ``_crypto_ledger_scoreable_events`` needs to SEE the open bracket (its
+    # NULL outcome triggers rejection). If the outer WHERE carried
+    # ``settled_at >= since`` it would drop the open row (``NULL >= since`` is
+    # unknown → excluded), the event would shrink to its 2 settled brackets,
+    # look complete, and be scored PREMATURELY on incomplete evidence — and
+    # since both identities see the same settlement state same-tick, both
+    # shrink to the same 2-of-3 set, the composition guard passes, and they
+    # pair on corrupt evidence on the MANDATORY promotion gate.
+    chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
+
+    def _mixed_event():
+        # 3 brackets, all forecast post-registration; bracket index 2 is still
+        # OPEN (unsettled, outcome unknown).
+        rows = _event(
+            "E1", probs=(0.2, 0.5, 0.3), realized=1, predicted_at=_AFTER, settled_at=_AFTER
+        )
+        rows[2]["settled_at"] = None
+        rows[2]["outcome"] = None
+        return rows
+
+    rows_by_identity = {chal_id: _mixed_event(), inc_id: _mixed_event()}
+    res = _pair(rows_by_identity, challenger=chal_id, incumbent=inc_id, min_n=1, since=_SINCE)
+    # Both identities have rows post-filter (2 settled + 1 open each) → not an
+    # empty window, but the partition is INCOMPLETE → NOT scored, never paired.
+    assert res is not None
+    assert res.n_matched == 0
+    assert res.sufficient is False
+    assert res.mean_delta is None  # no fabricated delta from a premature score
+
+
 def test_since_params_bound_in_both_outer_and_subquery():
-    # Both query levels must carry the predicate: the outer WHERE and the
-    # event-ticker subquery each get their own predicted_at/settled_at bind,
-    # so ``since`` appears 4x per call (2 outer + 2 subquery).
+    # ASYMMETRIC binding (T1 round-2 fix): the OUTER WHERE carries the
+    # predicted_at bound ONLY (no settled_at — it must keep open brackets so
+    # the completeness gate works), while the SUBQUERY carries BOTH bounds. So
+    # ``since`` appears 3x per call (1 outer predicted_at + 2 subquery), and
+    # predicted_at>= appears twice, settled_at>= twice (subquery cutoff +
+    # subquery since; the outer has NO settled_at bound).
     chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
     rows_by_identity = {
         chal_id: _event("E1", predicted_at=_AFTER, settled_at=_AFTER),
@@ -606,11 +663,11 @@ def test_since_params_bound_in_both_outer_and_subquery():
     _pair(rows_by_identity, challenger=chal_id, incumbent=inc_id, min_n=1, since=_SINCE, db=db)
     assert len(db.calls) == 2  # one query per identity
     for params in db.calls:
-        assert params.count(_SINCE) == 4
-        assert len(params) == 9  # 5 baseline + 4 since binds
+        assert params.count(_SINCE) == 3  # 1 outer predicted_at + 2 subquery
+        assert len(params) == 8  # 5 baseline + 3 since binds
     for query in db.queries:
         assert query.count("predicted_at >=") == 2  # outer + subquery
-        assert query.count("settled_at >=") == 3  # outer since + subquery cutoff + subquery since
+        assert query.count("settled_at >=") == 2  # subquery cutoff + subquery since (NOT outer)
 
 
 def test_since_independent_of_window_days_bound():
