@@ -27,6 +27,7 @@ from sibyl.autopilot.live_confirmation import (
     decide_live_confirmation,
     live_confirmation,
     live_gate_outcome,
+    metric_kind_for_domain,
     pre_register_trial,
     read_pre_registration,
 )
@@ -288,6 +289,36 @@ def test_pre_register_trial_is_idempotent_first_wins() -> None:
     assert prereg.incumbent_version == 7
 
 
+def test_metric_kind_for_domain_crypto_is_rps() -> None:
+    # Task 2: crypto's LIVE-gate metric flips from the entry-gate Brier to the
+    # shadow-forecaster ledger's event-level RPS (CRYPTO_LEDGER_METRIC_KIND) — the
+    # quantity the stage-2 paired comparison now actually confirms on.
+    assert metric_kind_for_domain("crypto") == "rps"
+
+
+def test_pre_register_trial_crypto_defaults_to_live_rps_metric() -> None:
+    # Both real callers (retrain_loop.py, tournament.py) omit metric_kind and rely
+    # on this default — a fresh crypto trial must freeze the LIVE metric (rps), not
+    # the stage-1 entry-gate Brier.
+    db = FakeDb()
+    cfg = LiveGateConfig(min_n=10, superiority_n=100)
+    created = pre_register_trial(
+        db,
+        model_id="crypto_shadow_v1",
+        model_version=1,
+        domain="crypto",
+        incumbent_id="crypto_v16b",
+        incumbent_version=16,
+        config=cfg,
+    )
+    assert created is True
+    prereg = read_pre_registration(
+        db, domain="crypto", model_id="crypto_shadow_v1", model_version=1
+    )
+    assert prereg is not None
+    assert prereg.metric_kind == "rps"
+
+
 def test_live_confirmation_no_pre_registration_is_insufficient() -> None:
     db = FakeDb()  # nothing registered
     lc = live_confirmation(db, domain="equities", challenger_id="eq_v8", challenger_version=8)
@@ -516,7 +547,7 @@ def _crypto_prereg(db: FakeDb, cfg: LiveGateConfig) -> None:
     assert created is True
     prereg = read_pre_registration(db, domain="crypto", model_id="crypto_tft_v17", model_version=1)
     assert prereg is not None
-    assert prereg.metric_kind == "brier"  # the entry-gate quantity, frozen into the trial
+    assert prereg.metric_kind == "rps"  # the live-gate quantity (Task 2), frozen into the trial
 
 
 def test_crypto_below_min_n_holds_mandatory_passes_through_advisory(tmp_path: Path) -> None:
@@ -537,6 +568,10 @@ def test_crypto_below_min_n_holds_mandatory_passes_through_advisory(tmp_path: Pa
     assert lc.verdict == INSUFFICIENT
     assert lc.passed is False
     assert lc.n_matched == 5
+    # Still the OLD validator-outcomes path (paired_comparison's crypto branch is
+    # untouched by Task 2 — Task 3 reroutes it to the ledger matcher), so the
+    # ACTUAL PairedComparison read here is still Brier even though the frozen
+    # pre-registration (above) now defaults to "rps".
     assert lc.metric_kind == "brier"
     assert lc.incumbent_id == "crypto_v16b"  # the FROZEN pre-registered incumbent
 

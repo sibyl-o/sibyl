@@ -67,7 +67,7 @@ from typing import Any, Protocol
 
 from sibyl.monitoring.scoreboard_metrics import EQUITIES_COMPOSITE_METRIC_KIND
 from sibyl.monitoring.scoreboard_pairs import (
-    CRYPTO_METRIC_KIND,
+    CRYPTO_LEDGER_METRIC_KIND,
     PairedComparison,
     PairedComparisonConfig,
     paired_comparison,
@@ -110,12 +110,15 @@ LIVE_GATE_DOMAINS: frozenset[str] = frozenset({"equities", "crypto"})
 # is the composite rank-IC (EQUITIES_COMPOSITE_METRIC_KIND) — the persist
 # (scoreboard.persist_equities_rank_ic_point), the paired read (scoreboard_pairs),
 # and this prereg key MUST agree or a challenger/incumbent silently fail to join.
-# Crypto is the per-contract Brier (CRYPTO_METRIC_KIND) — the paired quantity the
-# #1174 entry gate already scores (as 1 − brier), so entry and live confirmation
-# measure the same thing.
+# Crypto's LIVE gate confirms on the shadow-forecaster ledger's event-level RPS
+# (CRYPTO_LEDGER_METRIC_KIND) — this is deliberately NOT the stage-1 entry gate's
+# per-contract Brier (CRYPTO_METRIC_KIND, scoreboard_pairs.py), which stays
+# untouched for validator-outcomes entry scoring. New crypto pre-registrations
+# freeze "rps" via this map's default (pre_register_trial); the ledger matcher is
+# wired into the live_confirmation routing separately.
 _METRIC_KIND: dict[str, str] = {
     "equities": EQUITIES_COMPOSITE_METRIC_KIND,
-    "crypto": CRYPTO_METRIC_KIND,
+    "crypto": CRYPTO_LEDGER_METRIC_KIND,
 }
 
 

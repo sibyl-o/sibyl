@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 
 from sibyl.monitoring.scoreboard_pairs import (
+    CRYPTO_LEDGER_METRIC_KIND,
     CRYPTO_METRIC_KIND,
     PairedComparison,
     PairedComparisonConfig,
@@ -586,14 +587,20 @@ def test_crypto_unparseable_since_fails_closed(tmp_path: Path):
 
 
 def test_crypto_metric_kind_single_source_of_truth():
-    """Drift guard (the #20 mislabel-bug class, crypto edition): the paired read,
-    the live-gate pre-registration key, and the delta orientation must all agree
-    on the ONE CRYPTO_METRIC_KIND constant — Brier, lower-is-better."""
+    """Drift guard (the #20 mislabel-bug class, crypto edition) — updated for the
+    Task-2 metric split: the STAGE-1 entry gate (validator-outcomes, binary_gate)
+    keys on CRYPTO_METRIC_KIND (Brier); the STAGE-2 live gate's pre-registration
+    DEFAULT (``metric_kind_for_domain``) now keys on CRYPTO_LEDGER_METRIC_KIND
+    (event-level RPS, the shadow-forecaster ledger) — these are DELIBERATELY
+    different constants post-flip (until a later task reroutes the live-gate's
+    paired read itself to match). Both must still agree on sign orientation
+    (lower-is-better) or the delta convention breaks."""
     from sibyl.autopilot.live_confirmation import metric_kind_for_domain
     from sibyl.monitoring.scoreboard_pairs import _higher_is_better
 
-    assert metric_kind_for_domain("crypto") == CRYPTO_METRIC_KIND
+    assert metric_kind_for_domain("crypto") == CRYPTO_LEDGER_METRIC_KIND == "rps"
     assert _higher_is_better(CRYPTO_METRIC_KIND) is False
+    assert _higher_is_better(CRYPTO_LEDGER_METRIC_KIND) is False
 
 
 def test_equities_metric_kind_single_source_of_truth():
