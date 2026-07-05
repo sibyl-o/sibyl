@@ -10,9 +10,11 @@ from __future__ import annotations
 import pandas as pd
 
 from sibyl.research.backtest_gate import (
+    DEFAULT_BRIER_DELTA_MARGIN,
     DEFAULT_IC_DELTA_MARGIN,
     benjamini_hochberg,
     effective_n_folds,
+    evaluate_delta_brier,
     evaluate_delta_ic,
     select_overlapping_folds,
 )
@@ -96,3 +98,22 @@ def test_benjamini_hochberg_all_null_promotes_none():
     pvals = {f"c{i}": 0.2 + 0.1 * i for i in range(6)}  # all weak
     significant, _ = benjamini_hochberg(pvals, q=0.10)
     assert significant == set()
+
+
+def test_delta_brier_passes_when_challenger_beats_naive_by_margin():
+    deltas = [0.03, 0.028, 0.031, 0.029, 0.032]
+    v = evaluate_delta_brier(deltas, min_folds=4)
+    assert v.point_pass is True
+    assert v.ci_low > DEFAULT_BRIER_DELTA_MARGIN
+
+
+def test_delta_brier_blocks_when_challenger_loses_to_naive():
+    deltas = [-0.02, -0.015, -0.03, -0.01, -0.025]
+    v = evaluate_delta_brier(deltas, min_folds=4)
+    assert v.point_pass is False
+
+
+def test_delta_brier_blocks_below_min_folds():
+    v = evaluate_delta_brier([0.05, 0.05, 0.05], min_folds=4)
+    assert v.point_pass is False
+    assert "fold" in v.reason.lower()

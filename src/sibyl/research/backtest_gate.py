@@ -191,6 +191,40 @@ def evaluate_delta_ic(
     )
 
 
+#: Fail-fast FLOOR margin for the crypto offline directional-Brier gate.
+#: This gate proves "beats climatology by a real amount" cheaply; it is NOT the
+#: final arbiter (the live stage-2 RPS paired gate is). 0.01 Brier is a small but
+#: meaningful edge on ~0.15-0.25-scale directional Brier — rejects "same as
+#: climatology" while not starving a thin-but-real challenger. Tunable.
+DEFAULT_BRIER_DELTA_MARGIN: float = 0.01
+
+
+def evaluate_delta_brier(
+    delta_briers: list[float | None],
+    *,
+    min_folds: int = DEFAULT_MIN_FOLDS,
+    margin: float = DEFAULT_BRIER_DELTA_MARGIN,
+    confidence: float = DEFAULT_CONFIDENCE,
+) -> DeltaICVerdict:
+    """Per-fold directional-Brier-skill verdict (delta = naive - challenger).
+
+    Thin semantic wrapper over ``evaluate_delta_ic`` (the delta machinery is
+    metric-agnostic: it consumes a bare list of per-fold scalar deltas). Folds
+    here are NON-OVERLAPPING chronological chunks, so we pass step==horizon to
+    disable the overlap/autocorrelation deflation of ``n_effective_folds``.
+    Positive delta ⇒ challenger better (Brier lower-is-better); PASS iff
+    ``ci_low > margin``.
+    """
+    return evaluate_delta_ic(
+        delta_briers,
+        step_days=1,
+        horizon_days=1,
+        margin=margin,
+        min_folds=min_folds,
+        confidence=confidence,
+    )
+
+
 def benjamini_hochberg(
     pvalues: dict[str, float], *, q: float = DEFAULT_FDR_Q
 ) -> tuple[set[str], dict[str, float]]:
