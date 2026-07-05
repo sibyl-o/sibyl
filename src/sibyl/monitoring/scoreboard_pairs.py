@@ -679,6 +679,47 @@ _CRYPTO_LEDGER_PAIR_SELECT = (
     "ORDER BY settled_at NULLS LAST"
 )
 
+# The OOS predicate spliced into BOTH query levels when ``since`` is given
+# (Task 1, #1198 gate-wiring): ``predicted_at`` is the PRIMARY bound (an
+# incumbent forecast MADE before trial registration must never count, even if
+# it happens to settle after) and ``settled_at`` is the DEFENSIVE bound
+# (belt-and-suspenders against a row that predicts post-registration but
+# somehow settles before it). Bound identically at both the outer WHERE and
+# the event-ticker subquery WHERE — a partition must be OOS-complete on BOTH
+# legs, not just the leg that happens to gate the subquery's event_ticker set.
+_CRYPTO_LEDGER_SINCE_PREDICATE = "AND predicted_at >= %s AND settled_at >= %s "
+
+
+def _crypto_ledger_pair_sql(since: datetime | None) -> str:
+    """Ledger pair-fetch SQL, with the ``since`` OOS predicate spliced into
+    both query levels when given.
+
+    ``since is None`` returns the literal ``_CRYPTO_LEDGER_PAIR_SELECT``
+    module constant, unchanged — so the no-``since`` path is byte-identical
+    to the pre-filter implementation (regression-locked by
+    ``test_since_none_reproduces_todays_behavior``).
+    """
+    if since is None:
+        return _CRYPTO_LEDGER_PAIR_SELECT
+    return (
+        "SELECT predicted_prob, outcome, contract_id, floor_strike, cap_strike, "
+        "strike_type, predicted_at, settled_at, horizon_bucket, market_price_cents, "
+        "event_ticker AS scalar_bracket_event_id "
+        "FROM alpha_event_ledger "
+        "WHERE model_id = %s AND model_version = %s AND domain = 'crypto' "
+        "AND COALESCE(is_backtest, FALSE) = FALSE "
+        f"{_CRYPTO_LEDGER_SINCE_PREDICATE}"
+        "AND event_ticker IN ("
+        "  SELECT event_ticker FROM alpha_event_ledger "
+        "  WHERE model_id = %s AND model_version = %s AND domain = 'crypto' "
+        "  AND settled_at IS NOT NULL AND COALESCE(is_backtest, FALSE) = FALSE "
+        "  AND settled_at >= %s AND event_ticker IS NOT NULL "
+        f"  {_CRYPTO_LEDGER_SINCE_PREDICATE}"
+        "  GROUP BY event_ticker"
+        ") "
+        "ORDER BY settled_at NULLS LAST"
+    )
+
 
 def _crypto_ledger_scoreable_events(
     rows: Sequence[dict[str, Any]],
@@ -746,6 +787,7 @@ def crypto_paired_comparison_ledger(
     challenger: tuple[str, int],
     incumbent: tuple[str, int],
     window_days: int,
+    since: datetime | None = None,
     min_n: int = DEFAULT_MIN_N_FOR_CI,
     config: PairedComparisonConfig | None = None,
 ) -> PairedComparison | None:
@@ -776,6 +818,21 @@ def crypto_paired_comparison_ledger(
     total; the challenger-only / incumbent-only / composition-mismatch split is
     in ``verdict_inputs`` since this module's shared result shape has no
     dedicated slots for the split).
+
+    ``since`` (the live-trial's frozen ``registered_at``, Task 1 of #1198's
+    gate-wiring) makes the comparison OUT-OF-SAMPLE: when given, BOTH ledger
+    queries (challenger AND incumbent) add ``predicted_at >= since AND
+    settled_at >= since`` at BOTH query levels -- the outer row fetch and the
+    event-ticker subquery -- so a partition must be OOS-complete on both legs
+    before it can pair. ``predicted_at`` is the PRIMARY bound: an incumbent
+    forecast MADE before trial registration must never count even if it
+    happens to SETTLE after (without it, day-one could pair stale
+    pre-registration incumbent forecasts against post-registration shadow
+    rows and pass on pre-trial evidence). ``settled_at`` is the DEFENSIVE
+    bound. ``window_days`` stays an independent, additional bound -- both
+    apply simultaneously when both are present. ``since=None`` (the default)
+    reproduces the pre-filter behavior exactly -- identical SQL text,
+    identical 5-positional-param binding.
 
     The metric is event-level RPS (lower-is-better → delta = incumbent −
     challenger, positive = challenger better, the same sign convention as every
@@ -835,14 +892,50 @@ def crypto_paired_comparison_ledger(
         return refusal
 
     cutoff = datetime.now(UTC) - timedelta(days=window_days)
-    challenger_rows = db.fetch_all_dicts(
-        _CRYPTO_LEDGER_PAIR_SELECT,
-        (challenger_id, challenger_version, challenger_id, challenger_version, cutoff),
-    )
-    incumbent_rows = db.fetch_all_dicts(
-        _CRYPTO_LEDGER_PAIR_SELECT,
-        (incumbent_id, incumbent_version, incumbent_id, incumbent_version, cutoff),
-    )
+    sql = _crypto_ledger_pair_sql(since)
+    if since is None:
+        challenger_params: tuple[Any, ...] = (
+            challenger_id,
+            challenger_version,
+            challenger_id,
+            challenger_version,
+            cutoff,
+        )
+        incumbent_params: tuple[Any, ...] = (
+            incumbent_id,
+            incumbent_version,
+            incumbent_id,
+            incumbent_version,
+            cutoff,
+        )
+    else:
+        # ``since`` bound 4x per call: outer predicted_at + outer settled_at,
+        # then subquery predicted_at + subquery settled_at (matches the
+        # placeholder order ``_crypto_ledger_pair_sql`` splices in).
+        challenger_params = (
+            challenger_id,
+            challenger_version,
+            since,
+            since,
+            challenger_id,
+            challenger_version,
+            cutoff,
+            since,
+            since,
+        )
+        incumbent_params = (
+            incumbent_id,
+            incumbent_version,
+            since,
+            since,
+            incumbent_id,
+            incumbent_version,
+            cutoff,
+            since,
+            since,
+        )
+    challenger_rows = db.fetch_all_dicts(sql, challenger_params)
+    incumbent_rows = db.fetch_all_dicts(sql, incumbent_params)
 
     if not challenger_rows and not incumbent_rows:
         logger.info(

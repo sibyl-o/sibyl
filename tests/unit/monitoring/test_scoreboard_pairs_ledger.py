@@ -41,11 +41,23 @@ class FakeLedgerDb:
     """``fetch_all_dicts`` dispatches ledger rows by the ``(model_id,
     model_version)`` params — the whole point being that two versions of one
     model_id are DISTINCT keys, unlike the JSONL path's model_id-only dispatch
-    (``FakePairDb`` in ``test_scoreboard_pairs.py``)."""
+    (``FakePairDb`` in ``test_scoreboard_pairs.py``).
+
+    Also simulates the ``since`` OOS predicate (Task 1, #1198 gate-wiring):
+    when the query text carries the ``predicted_at >=`` fragment, every row
+    is filtered on ``predicted_at >= since AND settled_at >= since`` before
+    being handed back — the row-level behavior a real Postgres WHERE clause
+    would apply. ``since`` is recovered from the params tuple itself (it is
+    bound 4x — outer ``predicted_at``/``settled_at`` + subquery
+    ``predicted_at``/``settled_at`` — so any fixed position carries it);
+    the query text is captured in ``self.queries`` so a test can also assert
+    the exact SQL shape (fragment present/absent, param count).
+    """
 
     def __init__(self, rows_by_identity: dict[tuple[str, int], list[dict[str, Any]]]) -> None:
         self.rows_by_identity = rows_by_identity
         self.calls: list[tuple[Any, ...]] = []
+        self.queries: list[str] = []
 
     def fetch_all_dicts(
         self, query: str, params: tuple[Any, ...] | None = None
@@ -53,11 +65,34 @@ class FakeLedgerDb:
         assert "alpha_event_ledger" in query
         assert params is not None
         self.calls.append(params)
+        self.queries.append(query)
         model_id, model_version = params[0], params[1]
-        return list(self.rows_by_identity.get((model_id, int(model_version)), []))
+        rows = list(self.rows_by_identity.get((model_id, int(model_version)), []))
+        if "predicted_at >=" in query:
+            since = params[2]
+            rows = [
+                r
+                for r in rows
+                if r.get("predicted_at") is not None
+                and r.get("settled_at") is not None
+                and r["predicted_at"] >= since
+                and r["settled_at"] >= since
+            ]
+        return rows
 
 
-def _bracket(eid, cid, prob, outcome, floor, cap, *, predicted_at=_T0, market_price_cents=None):
+def _bracket(
+    eid,
+    cid,
+    prob,
+    outcome,
+    floor,
+    cap,
+    *,
+    predicted_at=_T0,
+    settled_at=_T0,
+    market_price_cents=None,
+):
     return {
         "scalar_bracket_event_id": eid,
         "contract_id": cid,
@@ -66,12 +101,20 @@ def _bracket(eid, cid, prob, outcome, floor, cap, *, predicted_at=_T0, market_pr
         "floor_strike": floor,
         "cap_strike": cap,
         "predicted_at": predicted_at,
-        "settled_at": _T0,
+        "settled_at": settled_at,
         "market_price_cents": market_price_cents,
     }
 
 
-def _event(eid, *, probs=(0.2, 0.5, 0.3), realized=1, market_price_cents=None):
+def _event(
+    eid,
+    *,
+    probs=(0.2, 0.5, 0.3),
+    realized=1,
+    market_price_cents=None,
+    predicted_at=_T0,
+    settled_at=_T0,
+):
     # 3 ordered brackets: less[None,100], between[100,110], greater[110,None].
     # ``market_price_cents`` is a placeholder/provenance column carried by the
     # SELECT (see _CRYPTO_LEDGER_PAIR_SELECT) but never read by
@@ -95,6 +138,8 @@ def _event(eid, *, probs=(0.2, 0.5, 0.3), realized=1, market_price_cents=None):
             edges[i][0],
             edges[i][1],
             market_price_cents=mkt[i],
+            predicted_at=predicted_at,
+            settled_at=settled_at,
         )
         for i in range(3)
     ]
@@ -108,12 +153,15 @@ def _pair(
     window_days: int = 7,
     min_n: int = 1,
     config: PairedComparisonConfig | None = None,
+    since: datetime | None = None,
+    db: FakeLedgerDb | None = None,
 ) -> PairedComparison | None:
     return crypto_paired_comparison_ledger(
-        FakeLedgerDb(rows_by_identity),
+        db if db is not None else FakeLedgerDb(rows_by_identity),
         challenger=challenger,
         incumbent=incumbent,
         window_days=window_days,
+        since=since,
         min_n=min_n,
         config=config,
     )
@@ -446,3 +494,140 @@ def test_rps_gate_metric_is_price_independent():
     expected_mean_delta = ((inc_rps_e1 - chal_rps_e1) + (inc_rps_e2 - chal_rps_e2)) / 2
     assert res_placeholder.mean_delta == pytest.approx(expected_mean_delta)
     assert res_real_prices.mean_delta == pytest.approx(expected_mean_delta)
+
+
+# ── (g) `since` OOS filter (Task 1, #1198 gate-wiring) ──────────────────────
+#
+# The live-promotion gate must never confirm on an incumbent forecast MADE
+# before trial registration — even if it happens to SETTLE after. So `since`
+# filters on BOTH `predicted_at >= since` (primary) AND `settled_at >= since`
+# (defensive), applied per-identity to BOTH ledger queries.
+
+_SINCE = datetime(2026, 6, 15, tzinfo=UTC)
+_BEFORE = datetime(2026, 6, 1, tzinfo=UTC)
+_AFTER = datetime(2026, 6, 20, tzinfo=UTC)
+
+
+def test_since_drops_predicted_before_even_if_settled_after():
+    # THE critical OOS case: incumbent's E1 was PREDICTED pre-registration
+    # but happened to SETTLE post-registration. It must be dropped in full —
+    # not partially credited via the settle-time-only check.
+    chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
+    rows_by_identity = {
+        chal_id: _event("E1", predicted_at=_AFTER, settled_at=_AFTER),
+        inc_id: _event("E1", predicted_at=_BEFORE, settled_at=_AFTER),
+    }
+    res = _pair(rows_by_identity, challenger=chal_id, incumbent=inc_id, min_n=1, since=_SINCE)
+    assert res is not None  # data exists on both sides pre-filter — not an empty window
+    assert res.n_matched == 0  # incumbent's E1 is entirely filtered -> one-sided
+    assert res.verdict_inputs["n_challenger_only_events"] == 1
+    assert res.verdict_inputs["n_incumbent_only_events"] == 0
+    assert res.mean_delta is None  # no fabricated delta from a dropped pair
+
+
+def test_since_drops_settled_before():
+    # The defensive bound: even a post-registration PREDICTION doesn't count
+    # if it somehow settled before the registration timestamp.
+    chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
+    rows_by_identity = {
+        chal_id: _event("E1", predicted_at=_AFTER, settled_at=_BEFORE),
+        inc_id: _event("E1", predicted_at=_AFTER, settled_at=_AFTER),
+    }
+    res = _pair(rows_by_identity, challenger=chal_id, incumbent=inc_id, min_n=1, since=_SINCE)
+    assert res is not None
+    assert res.n_matched == 0  # challenger's E1 is entirely filtered -> one-sided
+    assert res.verdict_inputs["n_challenger_only_events"] == 0
+    assert res.verdict_inputs["n_incumbent_only_events"] == 1
+    assert res.mean_delta is None
+
+
+def test_since_none_reproduces_todays_behavior():
+    # Regression lock: passing ``since=None`` (the default) must be
+    # byte-identical to the pre-``since`` implementation — same SQL text
+    # (the ``predicted_at >=`` fragment absent), same 5-positional-param
+    # shape, same pairing result as the un-filtered baseline test.
+    chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
+    rows_by_identity = {
+        chal_id: _event("E1") + _event("E2"),  # E2 is challenger-only
+        inc_id: _event("E1") + _event("E3"),  # E3 is incumbent-only
+    }
+    db = FakeLedgerDb(rows_by_identity)
+    res = _pair(rows_by_identity, challenger=chal_id, incumbent=inc_id, min_n=1, since=None, db=db)
+    assert isinstance(res, PairedComparison)
+    assert res.sufficient is True
+    assert res.n_matched == 1
+    assert res.n_dropped_universe_mismatch == 2
+    assert res.verdict_inputs["n_challenger_only_events"] == 1
+    assert res.verdict_inputs["n_incumbent_only_events"] == 1
+    assert res.mean_delta == pytest.approx(0.0)
+    assert len(db.calls) == 2
+    for params in db.calls:
+        assert len(params) == 5
+    for query in db.queries:
+        assert "predicted_at >=" not in query
+
+
+def test_event_pairs_only_when_both_identities_are_oos_on_both_legs():
+    # One identity OOS-clean, the other violating `predicted_at` -> the event
+    # must NOT pair even though both sides nominally scored "E1".
+    chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
+    rows_by_identity = {
+        chal_id: _event("E1", predicted_at=_AFTER, settled_at=_AFTER),  # OOS-clean
+        inc_id: _event("E1", predicted_at=_BEFORE, settled_at=_AFTER),  # violates predicted_at
+    }
+    res = _pair(rows_by_identity, challenger=chal_id, incumbent=inc_id, min_n=1, since=_SINCE)
+    assert res.n_matched == 0
+    assert res.verdict_inputs["n_challenger_only_events"] == 1
+    assert res.verdict_inputs["n_incumbent_only_events"] == 0
+
+    # Symmetric check: both OOS-clean -> pairs normally (the filter doesn't
+    # overtrigger when both legs are actually in-window).
+    rows_by_identity_clean = {
+        chal_id: _event("E1", predicted_at=_AFTER, settled_at=_AFTER),
+        inc_id: _event("E1", predicted_at=_AFTER, settled_at=_AFTER),
+    }
+    res_clean = _pair(
+        rows_by_identity_clean, challenger=chal_id, incumbent=inc_id, min_n=1, since=_SINCE
+    )
+    assert res_clean.n_matched == 1
+    assert res_clean.mean_delta == pytest.approx(0.0)
+
+
+def test_since_params_bound_in_both_outer_and_subquery():
+    # Both query levels must carry the predicate: the outer WHERE and the
+    # event-ticker subquery each get their own predicted_at/settled_at bind,
+    # so ``since`` appears 4x per call (2 outer + 2 subquery).
+    chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
+    rows_by_identity = {
+        chal_id: _event("E1", predicted_at=_AFTER, settled_at=_AFTER),
+        inc_id: _event("E1", predicted_at=_AFTER, settled_at=_AFTER),
+    }
+    db = FakeLedgerDb(rows_by_identity)
+    _pair(rows_by_identity, challenger=chal_id, incumbent=inc_id, min_n=1, since=_SINCE, db=db)
+    assert len(db.calls) == 2  # one query per identity
+    for params in db.calls:
+        assert params.count(_SINCE) == 4
+        assert len(params) == 9  # 5 baseline + 4 since binds
+    for query in db.queries:
+        assert query.count("predicted_at >=") == 2  # outer + subquery
+        assert query.count("settled_at >=") == 3  # outer since + subquery cutoff + subquery since
+
+
+def test_since_independent_of_window_days_bound():
+    # ``window_days`` stays an independent bound — both apply simultaneously
+    # when both are present (the stricter of the two wins per-row).
+    chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
+    rows_by_identity = {
+        chal_id: _event("E1", predicted_at=_AFTER, settled_at=_AFTER),
+        inc_id: _event("E1", predicted_at=_AFTER, settled_at=_AFTER),
+    }
+    res = _pair(
+        rows_by_identity,
+        challenger=chal_id,
+        incumbent=inc_id,
+        min_n=1,
+        since=_SINCE,
+        window_days=3650,
+    )
+    assert res is not None
+    assert res.n_matched == 1
