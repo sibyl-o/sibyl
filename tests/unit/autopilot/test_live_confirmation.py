@@ -297,6 +297,19 @@ def test_metric_kind_for_domain_crypto_is_rps() -> None:
     assert metric_kind_for_domain("crypto") == "rps"
 
 
+def test_crypto_stage1_brier_stage2_rps_are_distinct_by_construction() -> None:
+    # FIX D (panel regression-lock): the two crypto gate stages measure DIFFERENT
+    # metrics by construction and must not silently converge. Stage 2 (the live
+    # gate / new pre-registration default) freezes RPS; stage 1 (the entry gate /
+    # validator-outcomes constant) stays Brier. If a future edit collapses these,
+    # this test goes red before the gate silently double-scores one metric.
+    from sibyl.monitoring.scoreboard_pairs import CRYPTO_METRIC_KIND
+
+    assert metric_kind_for_domain("crypto") == "rps"  # stage-2 live gate
+    assert CRYPTO_METRIC_KIND == "brier"  # stage-1 entry gate, unchanged
+    assert metric_kind_for_domain("crypto") != CRYPTO_METRIC_KIND
+
+
 def test_pre_register_trial_crypto_defaults_to_live_rps_metric() -> None:
     # Both real callers (retrain_loop.py, tournament.py) omit metric_kind and rely
     # on this default — a fresh crypto trial must freeze the LIVE metric (rps), not
@@ -380,7 +393,7 @@ def test_live_confirmation_deferred_domain_is_insufficient() -> None:
 
 # ── Data-quality-halt taint veto (promotion-gate hardening) ─────────────────
 
-from datetime import UTC, datetime  # noqa: E402
+from datetime import UTC, datetime, timedelta  # noqa: E402
 
 import sibyl.autopilot.live_confirmation as lc_mod  # noqa: E402
 
@@ -781,3 +794,69 @@ def test_equities_still_routes_to_paired_comparison_unchanged(monkeypatch) -> No
     assert len(calls) == 1
     assert calls[0]["domain"] == "equities"
     assert calls[0]["since"] is None
+
+
+# ── Panel wave: defense-in-depth guards (PR #1205 merge-gate) ───────────────
+
+
+def test_equities_paired_comparison_none_is_insufficient_not_crash(monkeypatch) -> None:
+    # FIX A: the equities else-branch must be SYMMETRIC with the crypto None-guard.
+    # paired_comparison never returns None today, but a capital gate must not rely
+    # on an implicit invariant — a None must fail-closed to INSUFFICIENT, never
+    # AttributeError inside decide_live_confirmation (pc.n_matched on None).
+    db = FakeDb()
+    cfg = _prereg_passing_challenger(db)
+    monkeypatch.setattr(lc_mod, "paired_comparison", lambda *a, **k: None)
+
+    lc = live_confirmation(
+        db, domain="equities", challenger_id="eq_v8", challenger_version=8, config=cfg
+    )
+    assert lc.verdict == INSUFFICIENT  # fail-closed, NOT a crash, NOT a pass
+    assert lc.passed is False
+    assert lc.pre_registered is True
+    assert "no paired rows" in lc.reason
+
+
+def test_crypto_stale_registration_beyond_ceiling_fails_closed(monkeypatch) -> None:
+    # FIX B: a trial registered older than the ledger window ceiling (365d) would
+    # have `cutoff = now-365d` silently TIGHTEN past `since`, dropping valid
+    # post-registration evidence. Make it explicit + fail-closed BEFORE the matcher
+    # is called (a 400-day-old registration → INSUFFICIENT, matcher 0 calls).
+    db = FakeDb()
+    cfg = LiveGateConfig(min_n=10, superiority_n=20)
+    _crypto_prereg(db, cfg)
+    stale = (datetime.now(UTC) - timedelta(days=400)).isoformat()
+    for row in db.prereg.values():
+        row["registered_at"] = stale
+    calls: list[dict[str, Any]] = []
+
+    def _fake_matcher(db_arg: Any, **kwargs: Any) -> PairedComparison:
+        calls.append(kwargs)
+        return _ledger_pc(n_matched=25)
+
+    monkeypatch.setattr(lc_mod, "crypto_paired_comparison_ledger", _fake_matcher)
+
+    lc = live_confirmation(
+        db, domain="crypto", challenger_id="crypto_tft_v17", challenger_version=1, config=cfg
+    )
+    assert lc.verdict == INSUFFICIENT
+    assert lc.passed is False
+    assert "older than" in lc.reason and "ceiling" in lc.reason
+    assert len(calls) == 0  # the ceiling guard returns BEFORE the matcher call
+
+
+def test_parse_registered_at_accepts_z_suffix_and_datetime_input() -> None:
+    # FIX C: harden the parse against a trailing-Z string and a datetime input
+    # (defense-in-depth — the real read always str()s, but a capital gate should
+    # not depend on that). Keep the ValueError→None fail-closed contract.
+    z = lc_mod._parse_registered_at("2026-06-28T00:00:00Z")
+    assert z == datetime(2026, 6, 28, tzinfo=UTC)  # "Z" normalized, not None
+
+    naive = lc_mod._parse_registered_at(datetime(2026, 6, 28))
+    assert naive == datetime(2026, 6, 28, tzinfo=UTC)  # datetime input → UTC-aware
+
+    aware = datetime(2026, 6, 28, 12, tzinfo=UTC)
+    assert lc_mod._parse_registered_at(aware) is aware  # already tz-aware, returned as-is
+
+    assert lc_mod._parse_registered_at(None) is None  # empty → None
+    assert lc_mod._parse_registered_at("not-a-date") is None  # unparseable → None (fail-closed)

@@ -62,7 +62,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
 from sibyl.monitoring.scoreboard_metrics import EQUITIES_COMPOSITE_METRIC_KIND
@@ -633,18 +633,25 @@ def _live_settled_window(
     return lo, hi
 
 
-def _parse_registered_at(value: str | None) -> datetime | None:
-    """Parse a pre-registration's ``registered_at`` string into a UTC datetime.
+def _parse_registered_at(value: str | datetime | None) -> datetime | None:
+    """Parse a pre-registration's ``registered_at`` into a UTC-aware datetime.
 
     Fail-closed: ``None``/unparseable input returns ``None`` so the caller can
     refuse to confirm rather than silently widening (or fabricating) the
     out-of-sample window. Naive values are assumed UTC (matches
     :func:`sibyl.monitoring.scoreboard_pairs._parse_row_ts`'s convention).
+
+    Robust to a ``datetime`` input (returned tz-normalized to UTC) and to a
+    trailing ``"Z"`` UTC designator — defense-in-depth: the real read always
+    ``str()``s ``registered_at``, so datetime-input can't happen today, but a
+    capital gate should not depend on that upstream invariant.
     """
     if not value:
         return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
     try:
-        ts = datetime.fromisoformat(value)
+        ts = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
     if ts.tzinfo is None:
@@ -812,6 +819,30 @@ def live_confirmation(
                 pre_registered=True,
             )
 
+        # STALE-REGISTRATION / WINDOW-CEILING GUARD (fail-closed): the matcher's
+        # subquery floors on max(cutoff, since) where cutoff = now - window_days.
+        # For a trial registered OLDER than that ceiling, cutoff silently tightens
+        # PAST `since`, dropping valid post-registration evidence — a confirmation
+        # scored on a truncated window. Real trials are recent so this never bites,
+        # but make it explicit rather than an implicit, silent narrowing: refuse
+        # and ask the operator to re-register.
+        if since_dt < datetime.now(UTC) - timedelta(days=_CRYPTO_LEDGER_WINDOW_DAYS):
+            return _insufficient(
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                metric_kind=prereg.metric_kind,
+                config=gate_cfg,
+                verdict=INSUFFICIENT,
+                reason=(
+                    f"INSUFFICIENT: registration ({since_dt}) is older than the "
+                    f"{_CRYPTO_LEDGER_WINDOW_DAYS}d ledger window ceiling; re-register"
+                ),
+                pre_registered=True,
+            )
+
         pc = crypto_paired_comparison_ledger(
             db,
             challenger=(challenger_id, challenger_version),
@@ -873,6 +904,32 @@ def live_confirmation(
                 config=gate_cfg,
                 verdict=DEFERRED_DOMAIN,
                 reason=f"INSUFFICIENT: paired live comparison for domain {d!r} is deferred",
+                pre_registered=True,
+            )
+        if pc is None:
+            # SYMMETRIC None-guard (mirrors the crypto branch): paired_comparison
+            # never returns None today, but a capital gate must not rely on an
+            # implicit invariant — a None must fail-closed to INSUFFICIENT, never
+            # AttributeError inside decide_live_confirmation (which reads
+            # pc.n_matched on its first line).
+            logger.warning(
+                "equities live-gate: paired_comparison returned None -- INSUFFICIENT "
+                "(no paired rows). challenger=%s v%s incumbent=%s v%s",
+                challenger_id,
+                challenger_version,
+                prereg.incumbent_id,
+                prereg.incumbent_version,
+            )
+            return _insufficient(
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                metric_kind=prereg.metric_kind,
+                config=gate_cfg,
+                verdict=INSUFFICIENT,
+                reason="INSUFFICIENT: no paired rows in the OOS window",
                 pre_registered=True,
             )
 
