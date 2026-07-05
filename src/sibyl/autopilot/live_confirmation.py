@@ -62,7 +62,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from sibyl.monitoring.scoreboard_metrics import EQUITIES_COMPOSITE_METRIC_KIND
@@ -70,6 +70,7 @@ from sibyl.monitoring.scoreboard_pairs import (
     CRYPTO_LEDGER_METRIC_KIND,
     PairedComparison,
     PairedComparisonConfig,
+    crypto_paired_comparison_ledger,
     paired_comparison,
 )
 from sibyl.risk.data_quality_halt import was_halted_during
@@ -105,6 +106,12 @@ _PASSING_VERDICTS = frozenset({PASS_NON_INFERIORITY, PASS_SUPERIORITY})
 # per-prediction ledger matcher (NotImplementedError), so the live gate reports
 # INSUFFICIENT (deferred) for them rather than crashing.
 LIVE_GATE_DOMAINS: frozenset[str] = frozenset({"equities", "crypto"})
+
+# Generous ceiling on the ledger matcher's calendar window (independent of, and
+# always looser than, the ``since=registered_at`` OOS bound the trial actually
+# enforces) -- big enough that a long-soaking trial is never truncated by this
+# constant rather than by real data availability.
+_CRYPTO_LEDGER_WINDOW_DAYS = 365
 
 # The metric the paired comparison + pre-registration key on, per domain. Equities
 # is the composite rank-IC (EQUITIES_COMPOSITE_METRIC_KIND) — the persist
@@ -626,6 +633,25 @@ def _live_settled_window(
     return lo, hi
 
 
+def _parse_registered_at(value: str | None) -> datetime | None:
+    """Parse a pre-registration's ``registered_at`` string into a UTC datetime.
+
+    Fail-closed: ``None``/unparseable input returns ``None`` so the caller can
+    refuse to confirm rather than silently widening (or fabricating) the
+    out-of-sample window. Naive values are assumed UTC (matches
+    :func:`sibyl.monitoring.scoreboard_pairs._parse_row_ts`'s convention).
+    """
+    if not value:
+        return None
+    try:
+        ts = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=UTC)
+    return ts
+
+
 def live_confirmation(
     db: _DbLike,
     *,
@@ -642,17 +668,29 @@ def live_confirmation(
     units, and applies the graduated decision rule. Never resolves the incumbent from
     the current registry — the frozen pre-registered incumbent is the baseline.
 
-    Crypto is confirmed OUT-OF-SAMPLE: the trial's ``registered_at`` bounds the
-    validator-outcome rows (both ``decided_at`` and ``settled_at`` must post-date
-    it), so this stage never re-scores the pre-flip evidence the entry gate passed;
-    ``min_n`` is enforced on the post-window count.
+    Crypto confirms on the Phase-1 shadow forecaster's ledger
+    (:func:`~sibyl.monitoring.scoreboard_pairs.crypto_paired_comparison_ledger`),
+    version-keyed and OUT-OF-SAMPLE: the trial's ``registered_at`` (parsed here via
+    :func:`_parse_registered_at`) is threaded through as ``since``, so only ledger
+    rows forecast AND settled after the frozen registration participate -- this
+    stage never re-scores the pre-flip evidence the entry gate already passed.
+    Two crypto-only guards run before ``decide_live_confirmation`` ever sees a
+    result: a FROZEN-METRIC guard (a pre-registration frozen with the old
+    entry-gate Brier metric is permanently unconfirmable via the ledger; never
+    re-frozen to match) and a NONE guard (the matcher returns ``None`` on an
+    empty window -- a missing comparison, not a fabricated one -- which maps to
+    INSUFFICIENT, non-terminal, re-evaluated next sweep). Equities is unaffected:
+    it still reads :func:`~sibyl.monitoring.scoreboard_pairs.paired_comparison`.
 
-    ``outcomes_path`` overrides the crypto branch's validator-outcomes ledger path
-    (tests); the equities read is DB-only and ignores it.
+    ``outcomes_path`` is a vestigial equities-path passthrough (crypto no longer
+    reads the validator-outcomes JSONL through this entry point); the equities
+    read is DB-only and ignores it too, so in practice this kwarg is currently
+    inert and kept only for call-site/test signature compatibility.
 
     Returns INSUFFICIENT (never a pass) when: there is no pre-registration, the domain's
-    paired read is deferred (not in ``LIVE_GATE_DOMAINS``), or the live sample is too
-    thin.
+    paired read is deferred (not in ``LIVE_GATE_DOMAINS``), the crypto pre-registration's
+    metric is frozen off the ledger metric, the ledger matcher finds no paired OOS rows,
+    or the live sample is too thin.
     """
     base = config or LiveGateConfig()
     d = (domain or "").lower()
@@ -731,34 +769,112 @@ def live_confirmation(
             pre_registered=True,
         )
 
-    try:
-        pc = paired_comparison(
+    if d == "crypto":
+        # FROZEN-METRIC GUARD (before calling the matcher): a pre-registration is
+        # immutable, so a trial frozen with the entry-gate's Brier metric (pre-Task-2
+        # in-flight trials) can never be confirmed via the ledger source, which only
+        # speaks event-level RPS. Never re-freeze the trial to match -- the operator
+        # re-registers a fresh trial or cancels the stale one.
+        if prereg.metric_kind != CRYPTO_LEDGER_METRIC_KIND:
+            return _insufficient(
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                metric_kind=prereg.metric_kind,
+                config=gate_cfg,
+                verdict=INSUFFICIENT,
+                reason=(
+                    "INSUFFICIENT: crypto pre-registration frozen with "
+                    f"metric_kind={prereg.metric_kind!r} != {CRYPTO_LEDGER_METRIC_KIND!r} "
+                    "-- unconfirmable via the ledger source; re-register or cancel "
+                    "this stale trial"
+                ),
+                pre_registered=True,
+            )
+
+        since_dt = _parse_registered_at(prereg.registered_at)
+        if since_dt is None:
+            return _insufficient(
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                metric_kind=prereg.metric_kind,
+                config=gate_cfg,
+                verdict=INSUFFICIENT,
+                reason=(
+                    f"INSUFFICIENT: registered_at={prereg.registered_at!r} is "
+                    "unparseable; cannot establish the out-of-sample window"
+                ),
+                pre_registered=True,
+            )
+
+        pc = crypto_paired_comparison_ledger(
             db,
-            domain=d,
-            challenger_id=challenger_id,
-            challenger_version=challenger_version,
-            incumbent_id=prereg.incumbent_id,
-            incumbent_version=prereg.incumbent_version,
+            challenger=(challenger_id, challenger_version),
+            incumbent=(prereg.incumbent_id, prereg.incumbent_version),
+            window_days=_CRYPTO_LEDGER_WINDOW_DAYS,
+            since=since_dt,
             min_n=gate_cfg.min_n,
             config=gate_cfg.paired_config(),
-            outcomes_path=outcomes_path,
-            # Crypto-only OOS window (equities' series read ignores it): only rows
-            # decided AND settled after the frozen registration count as evidence.
-            since=prereg.registered_at if d == "crypto" else None,
         )
-    except NotImplementedError:
-        return _insufficient(
-            domain=d,
-            challenger_id=challenger_id,
-            challenger_version=challenger_version,
-            incumbent_id=prereg.incumbent_id,
-            incumbent_version=prereg.incumbent_version,
-            metric_kind=prereg.metric_kind,
-            config=gate_cfg,
-            verdict=DEFERRED_DOMAIN,
-            reason=f"INSUFFICIENT: paired live comparison for domain {d!r} is deferred",
-            pre_registered=True,
-        )
+        if pc is None:
+            # NONE-GUARD (after the call, before decide): a missing comparison, not
+            # a fabricated one -- non-terminal, re-evaluated next sweep as ledger
+            # rows accrue. decide_live_confirmation is never touched (stays pure).
+            logger.warning(
+                "crypto live-gate: ledger matcher returned None -- INSUFFICIENT (no "
+                "paired OOS rows). challenger=%s v%s incumbent=%s v%s since=%s "
+                "window_days=%d",
+                challenger_id,
+                challenger_version,
+                prereg.incumbent_id,
+                prereg.incumbent_version,
+                since_dt,
+                _CRYPTO_LEDGER_WINDOW_DAYS,
+            )
+            return _insufficient(
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                metric_kind=prereg.metric_kind,
+                config=gate_cfg,
+                verdict=INSUFFICIENT,
+                reason="INSUFFICIENT: no paired ledger rows in the OOS window",
+                pre_registered=True,
+            )
+    else:
+        try:
+            pc = paired_comparison(
+                db,
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                min_n=gate_cfg.min_n,
+                config=gate_cfg.paired_config(),
+                outcomes_path=outcomes_path,
+                since=None,
+            )
+        except NotImplementedError:
+            return _insufficient(
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                metric_kind=prereg.metric_kind,
+                config=gate_cfg,
+                verdict=DEFERRED_DOMAIN,
+                reason=f"INSUFFICIENT: paired live comparison for domain {d!r} is deferred",
+                pre_registered=True,
+            )
 
     # DATA-QUALITY-HALT TAINT: the live-settled leg only means something if the
     # window it scored on was TRUSTWORTHY. If a data-quality halt was active during
