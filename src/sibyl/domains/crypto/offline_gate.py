@@ -1,0 +1,174 @@
+"""Phase-2 standing offline fail-fast gate for crypto directional forecast skill.
+
+Pure scorer over the trainer's persisted leakage-safe OOS directional predictions
+(<model_dir>/walkforward/directional_oos.parquet). Renders a fail-closed verdict:
+does the candidate beat a climatological naive baseline on held-out directional
+Brier by a margin, at min_folds, with a one-sided CI? Instant (no model inference).
+The live stage-2 RPS paired gate remains the final arbiter; this is the FLOOR.
+"""
+
+from __future__ import annotations
+
+import functools
+import logging
+import math
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from sibyl.research.backtest_gate import evaluate_delta_brier
+
+logger = logging.getLogger(__name__)
+
+_ARTIFACT_REL = "walkforward/directional_oos.parquet"
+
+
+@dataclass(frozen=True)
+class OfflineGateVerdict:
+    admitted: bool
+    reason: str
+    n_folds: int
+    mean_delta_brier: float | None
+    ci_low: float | None
+
+
+def naive_base_rate_prob(trailing_log_returns: np.ndarray, log_moneyness: float) -> float:
+    """Climatological P(S_T > K) = trailing fraction of h-horizon log-returns
+    exceeding log(K/spot). Clipped to [0.01, 0.99]. Empty input => NaN sentinel
+    (caller applies a base-rate fallback)."""
+    r = np.asarray(trailing_log_returns, dtype=float)
+    r = r[np.isfinite(r)]
+    if r.size == 0:
+        return float("nan")
+    frac = float(np.mean(r > log_moneyness))
+    return min(0.99, max(0.01, frac))
+
+
+@functools.lru_cache(maxsize=8)
+def _load_price_history(asset: str, interval: str) -> pd.DataFrame | None:
+    """Memoized per (asset, interval) — avoids re-reading the parquet per row."""
+    try:
+        from sibyl.domains.crypto.data.store import CryptoDataStore
+
+        prices = CryptoDataStore().load(asset, interval)
+    except Exception:
+        return None
+    if prices is None or prices.empty:
+        return None
+    if "timestamp" not in prices.columns or "close" not in prices.columns:
+        return None
+    out = prices.copy()
+    out["timestamp"] = pd.to_datetime(out["timestamp"], utc=True)
+    return out
+
+
+def _trailing_returns_for_row(
+    asset: str, as_of: pd.Timestamp, horizon_days: int, trailing_days: int, interval: str
+) -> np.ndarray:
+    """Leakage-safe trailing realized ``horizon_days`` log-returns strictly before
+    ``as_of`` over ``trailing_days``. Returns empty array if no price store/history."""
+    prices = _load_price_history(asset, interval)
+    if prices is None:
+        return np.array([])
+    lower = as_of - pd.Timedelta(days=trailing_days)
+    window = prices[(prices["timestamp"] < as_of) & (prices["timestamp"] >= lower)]
+    close = window["close"].to_numpy(dtype=float)
+    step = max(1, int(horizon_days))
+    if close.size <= step:
+        return np.array([])
+    r = np.log(close[step:] / close[:-step])
+    return r[np.isfinite(r)]
+
+
+def _partition_chronological_folds(df: pd.DataFrame, n_folds: int) -> list[pd.DataFrame]:
+    df = df.sort_values("as_of").reset_index(drop=True)
+    if len(df) < n_folds:
+        return []
+    return [f for f in np.array_split(df, n_folds) if len(f) > 0]
+
+
+def evaluate_crypto_offline_gate(
+    model_dir: str, *, min_folds: int = 4, trailing_days: int = 30, interval: str = "1d"
+) -> OfflineGateVerdict:
+    """Fail-closed offline directional-skill gate for a crypto candidate.
+
+    Reads the candidate's persisted leakage-safe OOS directional predictions,
+    partitions them into non-overlapping chronological folds, and scores
+    per-fold delta = naive_climatology_brier - challenger_brier (positive =>
+    challenger better). Never raises: any failure mode (missing/unreadable/
+    empty artifact, bad schema, too few usable folds, or any exception) yields
+    admitted=False with a loud logged reason.
+    """
+    try:
+        return _evaluate_crypto_offline_gate_inner(
+            model_dir, min_folds=min_folds, trailing_days=trailing_days, interval=interval
+        )
+    except Exception as exc:  # noqa: BLE001 - fail-closed, never raise out of the gate
+        logger.warning(
+            "offline_gate: unexpected error for %s: %r — fail-closed BLOCK", model_dir, exc
+        )
+        return OfflineGateVerdict(False, f"offline_gate:error:{exc}", 0, None, None)
+
+
+def _evaluate_crypto_offline_gate_inner(
+    model_dir: str, *, min_folds: int, trailing_days: int, interval: str
+) -> OfflineGateVerdict:
+    art = Path(model_dir) / _ARTIFACT_REL
+    if not art.exists():
+        logger.warning("offline_gate: no artifact at %s — fail-closed BLOCK", art)
+        return OfflineGateVerdict(False, "offline_gate:no_artifact", 0, None, None)
+    try:
+        df = pd.read_parquet(art)
+    except Exception as exc:
+        logger.warning("offline_gate: unreadable artifact %s: %r — BLOCK", art, exc)
+        return OfflineGateVerdict(False, f"offline_gate:unreadable:{exc}", 0, None, None)
+    required = {"as_of", "asset", "strike", "expiry_days", "spot", "p_above", "label"}
+    if df.empty or not required.issubset(df.columns):
+        logger.warning("offline_gate: bad schema at %s — BLOCK", art)
+        return OfflineGateVerdict(False, "offline_gate:bad_schema", 0, None, None)
+    df = df.copy()
+    df["as_of"] = pd.to_datetime(df["as_of"], utc=True)
+
+    folds = _partition_chronological_folds(df, min_folds)
+    if len(folds) < min_folds:
+        logger.warning(
+            "offline_gate: insufficient folds (%d<%d) at %s — BLOCK", len(folds), min_folds, art
+        )
+        reason = f"offline_gate:insufficient_folds:{len(folds)}<{min_folds}"
+        return OfflineGateVerdict(False, reason, len(folds), None, None)
+
+    prior_base_rate = 0.5  # first fold has no prior; neutral base rate
+    deltas: list[float | None] = []
+    for fold in folds:
+        p = fold["p_above"].to_numpy(dtype=float)
+        y = fold["label"].to_numpy(dtype=float)
+        chal = float(np.mean((p - y) ** 2))
+        naive_ps: list[float] = []
+        for _, row in fold.iterrows():
+            spot = float(row["spot"])
+            strike = float(row["strike"])
+            lm = math.log(strike / spot) if spot > 0 and strike > 0 else 0.0
+            tr = _trailing_returns_for_row(
+                str(row["asset"]), row["as_of"], int(row["expiry_days"]), trailing_days, interval
+            )
+            nb = naive_base_rate_prob(tr, lm)
+            naive_ps.append(prior_base_rate if math.isnan(nb) else nb)
+        naive = float(np.mean((np.asarray(naive_ps) - y) ** 2))
+        deltas.append(naive - chal)  # positive => challenger better (Brier lower-is-better)
+        prior_base_rate = float(np.mean(y))  # leakage-safe: only past folds inform the next
+
+    verdict = evaluate_delta_brier(deltas, min_folds=min_folds)
+    reason = f"offline_gate:{'PASS' if verdict.point_pass else 'BLOCK'}:{verdict.reason}"
+    if not verdict.point_pass:
+        logger.warning(
+            "offline_gate BLOCK model_dir=%s folds=%d mean_delta=%s ci_low=%s",
+            model_dir,
+            verdict.n_folds,
+            verdict.mean_delta_ic,
+            verdict.ci_low,
+        )
+    return OfflineGateVerdict(
+        verdict.point_pass, reason, verdict.n_folds, verdict.mean_delta_ic, verdict.ci_low
+    )
