@@ -83,10 +83,18 @@ _PARAM_GRID: dict[str, list[int | float]] = {
 }
 
 
+def _should_write_oos_artifact(target_mode: str) -> bool:
+    """Only the 'outcome' target mode yields a binary directional (up/down)
+    label with predict_proba[:,1] == P(up). edge_class/edge_residual carry
+    mispricing-class / residual semantics — NOT directional — so the offline
+    directional-Brier gate must not consume them."""
+    return target_mode == "outcome"
+
+
 def _write_directional_oos_artifact(
     model_dir: str,
     pristine_rows: pd.DataFrame,
-    p_above: "list[float] | np.ndarray",
+    p_above: list[float] | np.ndarray,
 ) -> None:
     """Persist leakage-safe OOS directional predictions for the Phase-2 offline gate.
 
@@ -103,7 +111,7 @@ def _write_directional_oos_artifact(
             f"OOS artifact misalignment: {len(preds)} preds vs {len(pristine_rows)} rows"
         )
     cols = ["as_of", "asset", "strike", "expiry_days", "spot", "label"]
-    out = pristine_rows.loc[:, cols].reset_index(drop=True).copy()
+    out = pristine_rows.loc[:, cols].reset_index(drop=True)
     out["p_above"] = preds
     out = out[["as_of", "asset", "strike", "expiry_days", "spot", "p_above", "label"]]
     wf = Path(model_dir) / "walkforward"
@@ -1175,13 +1183,16 @@ class CryptoModelTrainer:
             # Phase-2 offline-gate artifact: raw OOS directional predictions on the
             # pristine val_cal_prune split (out of booster-fit, early-stopping AND
             # calibrator-fit). Raw booster proba is a slightly-conservative Brier floor.
-            try:
-                _oos_p_above = model.predict_proba(X_val_cal_prune)[:, 1]
-                _write_directional_oos_artifact(
-                    str(self._output_dir), val_cal_prune_df, _oos_p_above
-                )
-            except Exception:  # never fail a train because the artifact write hiccuped
-                logger.exception("OOS directional artifact write failed (non-fatal)")
+            # Gated on target_mode == "outcome" — edge_class/edge_residual predict_proba
+            # columns are NOT P(up) and must never reach the directional gate.
+            if _should_write_oos_artifact(target_mode):
+                try:
+                    _oos_p_above = model.predict_proba(X_val_cal_prune)[:, 1]
+                    _write_directional_oos_artifact(
+                        str(self._output_dir), val_cal_prune_df, _oos_p_above
+                    )
+                except Exception:  # never fail a train because the artifact write hiccuped
+                    logger.exception("OOS directional artifact write failed (non-fatal)")
         metrics.update(
             {
                 "n_train": len(train_df),
