@@ -187,6 +187,13 @@ class _DomainConfig:
     canary_metric: str = "ic"
     retrain_cadence_days: int = 7
     backtest_window_days: int = 180
+    # Wall-clock budget (seconds) for a single walk-forward backtest on the
+    # live/generic path (crypto + any future generic-loader domain; the per-
+    # sport dispatchers run their own bounded backtesters). ``<= 0`` disables
+    # it. Caps a slow/degenerate domain so it can't consume the whole
+    # ``autopilot retrain --all`` systemd budget (6h) and trip a SIGTERM
+    # timeout (OPS #2146); a timed-out backtest fails soft to NO_BASELINE.
+    backtest_timeout_seconds: int = 1800
     # When True, run_once does NOT train its own candidate — it evaluates the
     # newest un-evaluated registry model the domain already produced elsewhere
     # (e.g. crypto's ~6-hourly on-freshness retrain registers experimental
@@ -243,6 +250,7 @@ class AutopilotConfig:
     canary_metric: str = "ic"
     retrain_cadence_days: int = 7
     backtest_window_days: int = 180
+    backtest_timeout_seconds: int = 1800
     dry_run: bool = False
     audit_path: str = _DEFAULT_AUDIT_PATH
     # ── ADR-021 PR-C: Layer-1 live-gate defaults (per-domain overridable) ────
@@ -285,6 +293,9 @@ class AutopilotConfig:
         cfg.backtest_window_days = int(
             defaults.get("backtest_window_days", cfg.backtest_window_days)
         )
+        cfg.backtest_timeout_seconds = int(
+            defaults.get("backtest_timeout_seconds", cfg.backtest_timeout_seconds)
+        )
         cfg.dry_run = bool(defaults.get("dry_run", cfg.dry_run))
         cfg.audit_path = str(defaults.get("audit_path", cfg.audit_path))
         cfg.live_gate_mode = str(defaults.get("live_gate_mode", cfg.live_gate_mode))
@@ -315,6 +326,9 @@ class AutopilotConfig:
                 backtest_window_days=int(
                     overrides.get("backtest_window_days", cfg.backtest_window_days)
                 ),
+                backtest_timeout_seconds=int(
+                    overrides.get("backtest_timeout_seconds", cfg.backtest_timeout_seconds)
+                ),
                 evaluate_newest=bool(overrides.get("evaluate_newest", False)),
                 live_gate_mode=str(overrides.get("live_gate_mode", cfg.live_gate_mode)),
                 live_min_n=int(overrides.get("live_min_n", cfg.live_min_n)),
@@ -339,6 +353,7 @@ class AutopilotConfig:
             canary_metric=self.canary_metric,
             retrain_cadence_days=self.retrain_cadence_days,
             backtest_window_days=self.backtest_window_days,
+            backtest_timeout_seconds=self.backtest_timeout_seconds,
             live_gate_mode=self.live_gate_mode,
             live_min_n=self.live_min_n,
             live_superiority_n=self.live_superiority_n,
@@ -793,6 +808,7 @@ def _run_walk_forward(
     model_dir: str,
     backtest_window_days: int,
     config_runner: Any | None = None,
+    backtest_timeout_seconds: int = 0,
 ) -> dict[str, float]:
     """Run one walk-forward backtest for the given (domain, model_dir).
 
@@ -852,9 +868,23 @@ def _run_walk_forward(
         end_date=end.isoformat(),
         domain=domain,
         model_dir=model_dir,
+        max_runtime_seconds=backtest_timeout_seconds if backtest_timeout_seconds > 0 else None,
     )
     backtester = WalkForwardLiveBacktester(bt_config)
     result = asyncio.run(backtester.run())
+    if getattr(result, "timed_out", False):
+        # A slow/degenerate feed blew the wall-clock budget. Fail soft to
+        # NO_BASELINE (empty metrics) rather than comparing on a truncated,
+        # unrepresentative partial backtest — and, crucially, stop this one
+        # domain from consuming the whole `autopilot retrain --all` systemd
+        # budget and tripping a SIGTERM timeout (OPS #2146).
+        logger.warning(
+            "F11.%s: walk-forward backtest hit its %ds wall-clock budget and "
+            "was truncated; returning empty metrics (gate reports NO_BASELINE).",
+            domain,
+            backtest_timeout_seconds,
+        )
+        return {}
     return _backtest_metrics_from_result(result)
 
 
@@ -1226,12 +1256,14 @@ def run_once(
             model_dir=prod_entry.path,
             backtest_window_days=domain_cfg.backtest_window_days,
             config_runner=backtest_runner,
+            backtest_timeout_seconds=domain_cfg.backtest_timeout_seconds,
         )
         cand_metrics = _run_walk_forward(
             domain=domain,
             model_dir=cand_entry.path,
             backtest_window_days=domain_cfg.backtest_window_days,
             config_runner=backtest_runner,
+            backtest_timeout_seconds=domain_cfg.backtest_timeout_seconds,
         )
     except Exception as exc:  # noqa: BLE001 — backtester failure is recoverable
         logger.exception("Walk-forward backtest failed for %s", domain)

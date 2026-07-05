@@ -15,6 +15,7 @@ from sibyl.autopilot.retrain_loop import (
     _backtest_metrics_from_result,
     _cumulative_trials_for_domain,
     _run_equities_walk_forward,
+    _run_walk_forward,
     _shadow_age_weeks,
     _tighten_n_trials_with_cumulative,
     canary_check,
@@ -408,6 +409,118 @@ def test_backtest_metrics_from_result_degenerate_days_traded() -> None:
 
 def test_backtest_metrics_from_result_none_returns_empty() -> None:
     assert _backtest_metrics_from_result(None) == {}
+
+
+# ---------------------------------------------------------------------------
+# OPS #2146: walk-forward wall-clock budget → fail-soft NO_BASELINE
+# ---------------------------------------------------------------------------
+
+
+class _StubBacktester:
+    """Async backtester stub whose ``run()`` returns a result with a
+    caller-chosen ``timed_out`` flag and ``summary()`` shape."""
+
+    def __init__(self, config, *, timed_out: bool) -> None:  # noqa: ANN001
+        self._config = config
+        self._timed_out = timed_out
+
+    async def run(self):
+        from sibyl.backtesting.walk_forward_live import LiveBacktestResult
+
+        return LiveBacktestResult(
+            sharpe_ratio=1.2,
+            win_rate=0.55,
+            signals_generated=100,
+            signals_approved=40,
+            days_traded=180,
+            timed_out=self._timed_out,
+        )
+
+
+def test_run_walk_forward_returns_empty_on_timeout(monkeypatch) -> None:
+    """A timed-out crypto backtest fails soft to NO_BASELINE (empty metrics)
+    instead of comparing on a truncated partial run — and the budget it was
+    given is threaded onto the LiveBacktestConfig."""
+    captured: dict[str, object] = {}
+
+    def _factory(config):  # noqa: ANN001
+        captured["max_runtime_seconds"] = config.max_runtime_seconds
+        return _StubBacktester(config, timed_out=True)
+
+    monkeypatch.setattr("sibyl.backtesting.walk_forward_live.WalkForwardLiveBacktester", _factory)
+
+    metrics = _run_walk_forward(
+        domain="crypto",
+        model_dir="models/crypto_v16b",
+        backtest_window_days=180,
+        backtest_timeout_seconds=1800,
+    )
+    assert metrics == {}
+    assert captured["max_runtime_seconds"] == 1800
+
+
+def test_run_walk_forward_passes_metrics_when_not_timed_out(monkeypatch) -> None:
+    """The happy path is unchanged: a completed backtest still yields metrics."""
+    monkeypatch.setattr(
+        "sibyl.backtesting.walk_forward_live.WalkForwardLiveBacktester",
+        lambda config: _StubBacktester(config, timed_out=False),
+    )
+
+    metrics = _run_walk_forward(
+        domain="crypto",
+        model_dir="models/crypto_v16b",
+        backtest_window_days=180,
+        backtest_timeout_seconds=1800,
+    )
+    assert metrics != {}
+    assert metrics["sharpe"] == 1.2
+    assert metrics["n_observations"] == 180.0
+
+
+def test_run_walk_forward_disables_budget_when_zero(monkeypatch) -> None:
+    """``backtest_timeout_seconds <= 0`` maps to no budget (None), preserving
+    the historical unbounded behaviour."""
+    captured: dict[str, object] = {}
+
+    def _factory(config):  # noqa: ANN001
+        captured["max_runtime_seconds"] = config.max_runtime_seconds
+        return _StubBacktester(config, timed_out=False)
+
+    monkeypatch.setattr("sibyl.backtesting.walk_forward_live.WalkForwardLiveBacktester", _factory)
+
+    _run_walk_forward(
+        domain="crypto",
+        model_dir="models/crypto_v16b",
+        backtest_window_days=180,
+        backtest_timeout_seconds=0,
+    )
+    assert captured["max_runtime_seconds"] is None
+
+
+def test_config_default_backtest_timeout_seconds() -> None:
+    cfg = AutopilotConfig()
+    assert cfg.backtest_timeout_seconds == 1800
+    assert cfg.for_domain("crypto").backtest_timeout_seconds == 1800
+
+
+def test_config_parses_backtest_timeout_seconds(tmp_path: Path) -> None:
+    toml = tmp_path / "autopilot.toml"
+    toml.write_text(
+        "[defaults]\n"
+        "backtest_timeout_seconds = 900\n"
+        "[domains.crypto]\n"
+        "backtest_timeout_seconds = 1200\n"
+        "[domains.nfl]\n"
+        "min_improvement_pct = 0.05\n"
+    )
+    cfg = AutopilotConfig.load(toml)
+    assert cfg.backtest_timeout_seconds == 900
+    # explicit per-domain override wins
+    assert cfg.for_domain("crypto").backtest_timeout_seconds == 1200
+    # a listed domain with no override inherits the [defaults] value
+    assert cfg.for_domain("nfl").backtest_timeout_seconds == 900
+    # an unlisted domain also inherits the default
+    assert cfg.for_domain("weather").backtest_timeout_seconds == 900
 
 
 def test_run_once_crypto_fails_closed_without_dsr_inputs(

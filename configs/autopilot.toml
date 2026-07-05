@@ -33,6 +33,17 @@ retrain_cadence_days = 7
 # stale data dominates.
 backtest_window_days = 180
 
+# Wall-clock budget (seconds) for a SINGLE walk-forward backtest on the
+# live/generic path (crypto today; per-sport domains run their own bounded
+# backtesters and ignore this). The `autopilot retrain --all` systemd unit
+# gives the whole 7-domain sweep one 6h budget; without a per-backtest cap a
+# slow/degenerate feed (stale/empty parquet → hardcoded prices, no expiry,
+# every contract quality-gate-blocked) churns for hours and SIGTERMs the
+# sweep (OPS #2146). A timed-out backtest fails soft to NO_BASELINE — it never
+# promotes on a truncated partial. 0 disables the cap. 1800s (30m) is far
+# above a healthy backtest yet leaves margin for the other domains.
+backtest_timeout_seconds = 1800
+
 # Default: always actually mutate registry. Set to true to dry-run from
 # the systemd unit while the operator soak-tests the autopilot.
 dry_run = false

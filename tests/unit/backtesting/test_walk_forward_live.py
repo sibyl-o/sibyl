@@ -86,6 +86,27 @@ def _make_synthetic_snapshots(
     return snapshots
 
 
+class _ScriptedClock:
+    """Stand-in for the ``time`` module whose ``monotonic()`` returns a scripted
+    sequence (then repeats the last value), so the wall-clock budget can be
+    tripped deterministically without real sleeps. Every other attribute
+    delegates to the real ``time`` module."""
+
+    def __init__(self, values: list[float]) -> None:
+        import time as _real_time
+
+        self._real = _real_time
+        self._values = list(values)
+
+    def monotonic(self) -> float:
+        if len(self._values) > 1:
+            return self._values.pop(0)
+        return self._values[0] if self._values else self._real.monotonic()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+
 # ---------------------------------------------------------------------------
 # Unit tests
 # ---------------------------------------------------------------------------
@@ -167,6 +188,8 @@ class TestLiveBacktestConfig:
         assert cfg.initial_capital_cents == 10_000
         assert cfg.domain == "crypto"
         assert cfg.rebalance_interval_days == 1
+        # Wall-clock budget is opt-in — off by default (historical behaviour).
+        assert cfg.max_runtime_seconds is None
 
 
 class TestLiveBacktestResult:
@@ -192,6 +215,8 @@ class TestLiveBacktestResult:
         assert summary["sharpe_ratio"] == 1.5
         assert summary["total_trades"] == 10
         assert "equity_curve" not in summary  # Not in summary dict
+        # timed_out is part of the summary shape and defaults False.
+        assert summary["timed_out"] is False
 
 
 class TestBuildTradingStack:
@@ -383,6 +408,62 @@ class TestWalkForwardLiveBacktester:
         # If trades happened and settled YES, equity should change
         if result.total_trades > 0:
             assert result.final_equity_cents != result.initial_capital_cents
+
+    async def test_wall_clock_budget_stops_early(self, monkeypatch):
+        """A backtest that blows its ``max_runtime_seconds`` budget stops early
+        with a partial result flagged ``timed_out`` — it does NOT process every
+        day. This is what stops one slow/degenerate domain from consuming the
+        whole ``autopilot retrain --all`` systemd budget (OPS #2146)."""
+        snapshots = _make_synthetic_snapshots(n_days=5, outcome_pattern=[True])
+        monkeypatch.setattr(
+            "sibyl.backtesting.walk_forward_live._load_data",
+            lambda *_args, **_kw: snapshots,
+        )
+        monkeypatch.setattr(
+            "sibyl.backtesting.walk_forward_live._load_model",
+            lambda *_args, **_kw: HighProbModel(),
+        )
+        # Scripted clock: run_start=0, day-0 top at t=10 (under the 30s budget →
+        # processed), day-1 top at t=100 (over budget → stop before day 1).
+        monkeypatch.setattr(
+            "sibyl.backtesting.walk_forward_live.time",
+            _ScriptedClock([0.0, 10.0, 100.0]),
+        )
+        config = LiveBacktestConfig(
+            start_date="2026-01-01",
+            end_date="2026-01-05",
+            initial_capital_cents=10_000,
+            max_runtime_seconds=30.0,
+        )
+        result = await WalkForwardLiveBacktester(config).run()
+
+        assert result.timed_out is True
+        assert result.days_traded == 1  # only day 0 ran
+        assert result.days_traded < len(snapshots)
+        assert result.summary()["timed_out"] is True
+
+    async def test_no_budget_runs_to_completion(self, monkeypatch):
+        """With no budget (the default), the run is unbounded and ``timed_out``
+        stays False — the deadline check is a strict opt-in, so existing
+        callers are unaffected."""
+        snapshots = _make_synthetic_snapshots(n_days=4, outcome_pattern=[True])
+        monkeypatch.setattr(
+            "sibyl.backtesting.walk_forward_live._load_data",
+            lambda *_args, **_kw: snapshots,
+        )
+        monkeypatch.setattr(
+            "sibyl.backtesting.walk_forward_live._load_model",
+            lambda *_args, **_kw: HighProbModel(),
+        )
+        config = LiveBacktestConfig(
+            start_date="2026-01-01",
+            end_date="2026-01-04",
+            initial_capital_cents=10_000,
+        )
+        result = await WalkForwardLiveBacktester(config).run()
+
+        assert result.timed_out is False
+        assert result.days_traded == 4
 
 
 class TestLoadData:
