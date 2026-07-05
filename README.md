@@ -550,7 +550,7 @@ configs/
 
 ### Deployment
 
-430 systemd units (232 system-scope + 198 user-scope) manage ingestion, monitoring, paper trading, live trading, and IB Gateway. User-scope is the active growth lane.
+432 systemd units (232 system-scope + 200 user-scope) manage ingestion, monitoring, paper trading, live trading, and IB Gateway. User-scope is the active growth lane.
 
 ```
 deploy/systemd/        (system-scope)
@@ -578,18 +578,18 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 
 | Metric | Value |
 |--------|-------|
-| Python source | ~1172 files, ~391K LOC |
+| Python source | ~1179 files, ~393K LOC |
 | R scripts | 42 files |
 | SQL/Stan | 7 SQL + 6 Stan |
 | OCaml source | 235 files (124 lib + 111 test, ~24K + ~25K LOC) |
-| Unit tests | ~23.3K Python + ~1380 OCaml |
+| Unit tests | ~26.5K Python + ~1380 OCaml |
 | Integration tests | 722 |
-| Alembic migrations | 49 |
+| Alembic migrations | 50 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) + futures plugin (ADR-003) |
 | Research items | 408 (across 22 categories) |
 | Trained models | 240+ registered (PG registry is source of truth, ADR-011; 7 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL v3 + MLB v2 + NHL v1 + Weather v2; 1 shadow: Equities v8_use_meta_features IC=0.158/IR=1.221/PBO=0.0 soaking vs v7; v8c demoted). Retention policy: `models/CLEANUP_POLICY.md` |
 | Exchanges | Kalshi, Public.com (primary equities brokerage), IBKR (bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk), Alpaca, Kraken, Polymarket (waitlist) |
-| Systemd units | 430 (232 system-scope + 198 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
+| Systemd units | 432 (232 system-scope + 200 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
 | Audit-trail events | 9 types (SIGNAL/RISK_CHECK/ORDER_SENT/ORDER_FILL/ORDER_REJECTED/SETTLEMENT/KILL_SWITCH/OPERATOR_OVERRIDE/MARKET_SNAPSHOT) |
 | Latest release | **v1.0.0** (2026-06-15) — v1.0 GA cut per ADR-006 (all 12 mechanical criteria met) |
 
@@ -636,8 +636,8 @@ sibyl config show · sibyl db status · sibyl version
 ## Development
 
 ```bash
-uv run pytest tests/ -q                         # Unit tests (~23.3K)
-uv run pytest tests/ -o "addopts=" -q            # Unit + integration (~23.3K + 722)
+uv run pytest tests/ -q                         # Unit tests (~26.5K)
+uv run pytest tests/ -o "addopts=" -q            # Unit + integration (~26.5K + 722)
 uv run ruff check src/ tests/                    # Lint (must also pass `ruff format --check`)
 uv run mypy src/sibyl/ --ignore-missing-imports  # Type check
 cd ocaml && eval $(opam env) && dune test        # OCaml tests (~1380)
