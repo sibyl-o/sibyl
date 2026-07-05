@@ -53,11 +53,30 @@ def _load_price_history(asset: str, interval: str) -> pd.DataFrame | None:
         from sibyl.domains.crypto.data.store import CryptoDataStore
 
         prices = CryptoDataStore().load(asset, interval)
-    except Exception:
+    except Exception as exc:
+        logger.warning(
+            "offline_gate: price history load failed asset=%s interval=%s: %r — "
+            "naive baseline will fall back to base rate",
+            asset,
+            interval,
+            exc,
+        )
         return None
     if prices is None or prices.empty:
+        logger.warning(
+            "offline_gate: no price history asset=%s interval=%s — "
+            "naive baseline will fall back to base rate",
+            asset,
+            interval,
+        )
         return None
     if "timestamp" not in prices.columns or "close" not in prices.columns:
+        logger.warning(
+            "offline_gate: price history missing timestamp/close columns asset=%s interval=%s — "
+            "naive baseline will fall back to base rate",
+            asset,
+            interval,
+        )
         return None
     out = prices.copy()
     out["timestamp"] = pd.to_datetime(out["timestamp"], utc=True)

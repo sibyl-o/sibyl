@@ -29,6 +29,28 @@ def _write_artifact(model_dir: Path, rows: pd.DataFrame):
     rows.to_parquet(wf / "directional_oos.parquet", index=False)
 
 
+def test_unreadable_parquet_fail_closed(tmp_path: Path):
+    wf = tmp_path / "walkforward"
+    wf.mkdir(parents=True, exist_ok=True)
+    (wf / "directional_oos.parquet").write_bytes(b"not a parquet")
+    v = evaluate_crypto_offline_gate(str(tmp_path))
+    assert v.admitted is False
+    assert "unreadable" in v.reason
+
+
+def test_bad_schema_fail_closed(tmp_path: Path):
+    rows = pd.DataFrame(
+        {
+            "as_of": pd.to_datetime(["2026-06-01", "2026-06-02"], utc=True),
+            "asset": ["BTC", "BTC"],
+        }
+    )
+    _write_artifact(tmp_path, rows)
+    v = evaluate_crypto_offline_gate(str(tmp_path))
+    assert v.admitted is False
+    assert "bad_schema" in v.reason
+
+
 def test_thin_artifact_below_min_folds_fail_closed(tmp_path: Path):
     rows = pd.DataFrame(
         {
