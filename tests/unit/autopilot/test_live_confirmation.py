@@ -700,6 +700,33 @@ def test_crypto_frozen_brier_prereg_is_insufficient_matcher_never_called(monkeyp
     assert len(calls) == 0  # the frozen-metric guard runs BEFORE the matcher call
 
 
+def test_crypto_unparseable_registered_at_fails_closed_matcher_never_called(monkeypatch) -> None:
+    # Fail-closed on a NON-EMPTY but garbage registered_at (distinct from the
+    # missing/None guard, which trips earlier): _parse_registered_at raises
+    # ValueError -> None -> the parse guard returns INSUFFICIENT BEFORE the
+    # ledger matcher is ever called. Never a crash, never a pass.
+    db = FakeDb()
+    cfg = LiveGateConfig(min_n=10, superiority_n=20)
+    _crypto_prereg(db, cfg)
+    for row in db.prereg.values():
+        row["registered_at"] = "not-a-date"
+    calls: list[dict[str, Any]] = []
+
+    def _fake_matcher(db_arg: Any, **kwargs: Any) -> PairedComparison:
+        calls.append(kwargs)
+        return _ledger_pc(n_matched=25)
+
+    monkeypatch.setattr(lc_mod, "crypto_paired_comparison_ledger", _fake_matcher)
+
+    lc = live_confirmation(
+        db, domain="crypto", challenger_id="crypto_tft_v17", challenger_version=1, config=cfg
+    )
+    assert lc.verdict == INSUFFICIENT
+    assert lc.passed is False
+    assert "registered_at" in lc.reason and "unparseable" in lc.reason
+    assert len(calls) == 0  # the parse guard returns BEFORE the matcher call
+
+
 def test_crypto_ledger_matcher_called_with_since_from_registered_at(monkeypatch) -> None:
     # (d) the ledger matcher is called with `since` == the prereg's registered_at
     # (parsed to a datetime), plus the frozen challenger/incumbent identities.
