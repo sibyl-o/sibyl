@@ -105,7 +105,7 @@ def test_crypto_shadow_flip_pre_registers_live_trial(crypto_tournament) -> None:
     assert params[0] == "crypto_tft_v17"
     assert params[1] == 3  # the challenger's registry version
     assert params[2] == "crypto"
-    assert params[3] == "brier"  # the entry-gate quantity, frozen into the trial
+    assert params[3] == "rps"  # the live-gate quantity (Task 2), frozen into the trial
     assert params[9] == "crypto_v16b"  # FROZEN incumbent = spec.parent_model_id
     assert params[10] == 16  # ... at its registry version
 

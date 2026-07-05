@@ -9,6 +9,7 @@ used), and the advisory-vs-mandatory AND-gate combinator.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,7 @@ from sibyl.autopilot.live_confirmation import (
     decide_live_confirmation,
     live_confirmation,
     live_gate_outcome,
+    metric_kind_for_domain,
     pre_register_trial,
     read_pre_registration,
 )
@@ -288,6 +290,49 @@ def test_pre_register_trial_is_idempotent_first_wins() -> None:
     assert prereg.incumbent_version == 7
 
 
+def test_metric_kind_for_domain_crypto_is_rps() -> None:
+    # Task 2: crypto's LIVE-gate metric flips from the entry-gate Brier to the
+    # shadow-forecaster ledger's event-level RPS (CRYPTO_LEDGER_METRIC_KIND) — the
+    # quantity the stage-2 paired comparison now actually confirms on.
+    assert metric_kind_for_domain("crypto") == "rps"
+
+
+def test_crypto_stage1_brier_stage2_rps_are_distinct_by_construction() -> None:
+    # FIX D (panel regression-lock): the two crypto gate stages measure DIFFERENT
+    # metrics by construction and must not silently converge. Stage 2 (the live
+    # gate / new pre-registration default) freezes RPS; stage 1 (the entry gate /
+    # validator-outcomes constant) stays Brier. If a future edit collapses these,
+    # this test goes red before the gate silently double-scores one metric.
+    from sibyl.monitoring.scoreboard_pairs import CRYPTO_METRIC_KIND
+
+    assert metric_kind_for_domain("crypto") == "rps"  # stage-2 live gate
+    assert CRYPTO_METRIC_KIND == "brier"  # stage-1 entry gate, unchanged
+    assert metric_kind_for_domain("crypto") != CRYPTO_METRIC_KIND
+
+
+def test_pre_register_trial_crypto_defaults_to_live_rps_metric() -> None:
+    # Both real callers (retrain_loop.py, tournament.py) omit metric_kind and rely
+    # on this default — a fresh crypto trial must freeze the LIVE metric (rps), not
+    # the stage-1 entry-gate Brier.
+    db = FakeDb()
+    cfg = LiveGateConfig(min_n=10, superiority_n=100)
+    created = pre_register_trial(
+        db,
+        model_id="crypto_shadow_v1",
+        model_version=1,
+        domain="crypto",
+        incumbent_id="crypto_v16b",
+        incumbent_version=16,
+        config=cfg,
+    )
+    assert created is True
+    prereg = read_pre_registration(
+        db, domain="crypto", model_id="crypto_shadow_v1", model_version=1
+    )
+    assert prereg is not None
+    assert prereg.metric_kind == "rps"
+
+
 def test_live_confirmation_no_pre_registration_is_insufficient() -> None:
     db = FakeDb()  # nothing registered
     lc = live_confirmation(db, domain="equities", challenger_id="eq_v8", challenger_version=8)
@@ -348,7 +393,7 @@ def test_live_confirmation_deferred_domain_is_insufficient() -> None:
 
 # ── Data-quality-halt taint veto (promotion-gate hardening) ─────────────────
 
-from datetime import UTC, datetime  # noqa: E402
+from datetime import UTC, datetime, timedelta  # noqa: E402
 
 import sibyl.autopilot.live_confirmation as lc_mod  # noqa: E402
 
@@ -450,25 +495,17 @@ def test_live_settled_window_none_on_empty_or_null():
     )
 
 
-# ── Crypto: live gate over the validator-outcomes contract pairing ───────────
-
-
-# FakeDb freezes registered_at at 2026-06-28; OOS rows must be decided AND settled
-# after that (the live gate's out-of-sample window), pre-flip rows strictly before.
-_POST_REG_DECIDED = "2026-06-29T00:00:00+00:00"
-_POST_REG_SETTLED = "2026-06-30T00:00:00+00:00"
-_PRE_REG_DECIDED = "2026-06-19T00:00:00+00:00"
-_PRE_REG_SETTLED = "2026-06-20T00:00:00+00:00"
+# ── Crypto: pre-registration + early guards (unaffected by Task 3 routing) ──
+#
+# ``live_confirmation`` checks pre-registration existence and a missing
+# ``registered_at`` BEFORE branching by domain, so these two guard tests keep
+# using a validator-outcomes JSONL fixture purely as an ``outcomes_path``
+# no-op passthrough — they return before ever reaching the domain branch that
+# would call either matcher.
 
 
 def _crypto_rows(
-    n_contracts: int,
-    *,
-    chal_prob: float = 0.8,
-    inc_prob: float = 0.6,
-    decided_at: str = _POST_REG_DECIDED,
-    settled_at: str = _POST_REG_SETTLED,
-    prefix: str = "KXBTC-C",
+    n_contracts: int, *, chal_prob: float = 0.8, inc_prob: float = 0.6, prefix: str = "KXBTC-C"
 ) -> list[dict[str, Any]]:
     """n settled contracts BOTH models scored (challenger closer to the outcome)."""
     rows = []
@@ -481,11 +518,10 @@ def _crypto_rows(
                     "domain": "crypto",
                     "side": "yes",
                     "signal_predicted_prob": prob,
-                    # ADR-021 #24: the pairing reads yes_prob fail-closed.
                     "yes_prob": prob,
                     "actual_outcome_yes": True,
-                    "decided_at": decided_at,
-                    "settled_at": settled_at,
+                    "decided_at": "2026-06-29T00:00:00+00:00",
+                    "settled_at": "2026-06-30T00:00:00+00:00",
                 }
             )
     return rows
@@ -516,58 +552,7 @@ def _crypto_prereg(db: FakeDb, cfg: LiveGateConfig) -> None:
     assert created is True
     prereg = read_pre_registration(db, domain="crypto", model_id="crypto_tft_v17", model_version=1)
     assert prereg is not None
-    assert prereg.metric_kind == "brier"  # the entry-gate quantity, frozen into the trial
-
-
-def test_crypto_below_min_n_holds_mandatory_passes_through_advisory(tmp_path: Path) -> None:
-    # EVENT-unit floor: 5 matched settled contracts < min_n=50 → INSUFFICIENT.
-    db = FakeDb()
-    cfg = LiveGateConfig(min_n=50, superiority_n=150, epsilon_degradation=0.02, margin=0.01)
-    _crypto_prereg(db, cfg)
-    path = _crypto_outcomes_file(tmp_path, 5)
-
-    lc = live_confirmation(
-        db,
-        domain="crypto",
-        challenger_id="crypto_tft_v17",
-        challenger_version=1,
-        config=cfg,
-        outcomes_path=path,
-    )
-    assert lc.verdict == INSUFFICIENT
-    assert lc.passed is False
-    assert lc.n_matched == 5
-    assert lc.metric_kind == "brier"
-    assert lc.incumbent_id == "crypto_v16b"  # the FROZEN pre-registered incumbent
-
-    # Mandatory: the thin live sample HOLDS a Layer-0 promote. Advisory: annotates only.
-    promote, annotation = live_gate_outcome(True, lc, "mandatory")
-    assert promote is False
-    assert "BLOCK" in annotation
-    promote, annotation = live_gate_outcome(True, lc, "advisory")
-    assert promote is True
-    assert "advisory" in annotation
-
-
-def test_crypto_non_inferiority_pass_with_enough_contracts(tmp_path: Path) -> None:
-    db = FakeDb()
-    cfg = LiveGateConfig(min_n=10, superiority_n=100, epsilon_degradation=0.02, margin=0.01)
-    _crypto_prereg(db, cfg)
-    # 20 matched contracts, challenger uniformly better (+0.12 Brier delta each).
-    path = _crypto_outcomes_file(tmp_path, 20)
-
-    lc = live_confirmation(
-        db,
-        domain="crypto",
-        challenger_id="crypto_tft_v17",
-        challenger_version=1,
-        config=cfg,
-        outcomes_path=path,
-    )
-    assert lc.pre_registered is True
-    assert lc.n_matched == 20
-    assert lc.verdict == PASS_NON_INFERIORITY
-    assert lc.passed is True
+    assert prereg.metric_kind == "rps"  # the live-gate quantity (Task 2), frozen into the trial
 
 
 def test_crypto_no_pre_registration_is_insufficient(tmp_path: Path) -> None:
@@ -582,60 +567,6 @@ def test_crypto_no_pre_registration_is_insufficient(tmp_path: Path) -> None:
     )
     assert lc.verdict == NO_PRE_REGISTRATION
     assert lc.passed is False
-
-
-def test_crypto_stage2_is_out_of_sample_pre_flip_rows_do_not_count(tmp_path: Path) -> None:
-    # THE OOS FIX: 60 matched contracts decided+settled BEFORE registered_at
-    # (2026-06-28 in FakeDb) are the same evidence stage 1 passed — stage 2 must
-    # NOT re-score them. Only the 5 post-registration contracts count, and min_n
-    # applies AFTER the window filter → INSUFFICIENT, never a rubber-stamp pass.
-    db = FakeDb()
-    cfg = LiveGateConfig(min_n=10, superiority_n=100, epsilon_degradation=0.02, margin=0.01)
-    _crypto_prereg(db, cfg)
-    rows = _crypto_rows(
-        60, decided_at=_PRE_REG_DECIDED, settled_at=_PRE_REG_SETTLED, prefix="KXBTC-PRE"
-    )
-    rows += _crypto_rows(5, prefix="KXBTC-POST")
-    path = _write_rows(tmp_path, rows)
-
-    lc = live_confirmation(
-        db,
-        domain="crypto",
-        challenger_id="crypto_tft_v17",
-        challenger_version=1,
-        config=cfg,
-        outcomes_path=path,
-    )
-    assert lc.n_matched == 5  # only post-registration predictions
-    assert lc.verdict == INSUFFICIENT
-    assert lc.passed is False
-
-
-def test_crypto_decided_before_registration_excluded_even_if_settled_after(
-    tmp_path: Path,
-) -> None:
-    # Post-promotion PREDICTIONS, not just post-promotion settles (panel rule):
-    # rows decided pre-flip but settled post-flip are still in-sample evidence.
-    db = FakeDb()
-    cfg = LiveGateConfig(min_n=10, superiority_n=100, epsilon_degradation=0.02, margin=0.01)
-    _crypto_prereg(db, cfg)
-    rows = _crypto_rows(
-        20, decided_at=_PRE_REG_DECIDED, settled_at=_POST_REG_SETTLED, prefix="KXBTC-STRADDLE"
-    )
-    rows += _crypto_rows(12, prefix="KXBTC-POST")
-    path = _write_rows(tmp_path, rows)
-
-    lc = live_confirmation(
-        db,
-        domain="crypto",
-        challenger_id="crypto_tft_v17",
-        challenger_version=1,
-        config=cfg,
-        outcomes_path=path,
-    )
-    assert lc.n_matched == 12  # the straddlers were excluded
-    assert lc.verdict == PASS_NON_INFERIORITY  # 12 >= min_n=10, challenger better
-    assert lc.passed is True
 
 
 def test_crypto_missing_registered_at_fails_closed(tmp_path: Path) -> None:
@@ -659,3 +590,273 @@ def test_crypto_missing_registered_at_fails_closed(tmp_path: Path) -> None:
     assert lc.verdict == INSUFFICIENT
     assert lc.passed is False
     assert "registered_at" in lc.reason
+
+
+# ── Crypto: live_confirmation routes to the ledger matcher (Task 3, #1198) ──
+#
+# ``crypto_paired_comparison_ledger``'s own OOS SQL semantics (predicted_at AND
+# settled_at >= since, at both query levels) are unit-tested at the matcher
+# level in tests/unit/monitoring/test_scoreboard_pairs_ledger.py (Task 1) with
+# a SQL-aware fake db. Here we test ONLY what Task 3 adds on top of that: the
+# routing itself — the frozen-metric guard, the None-guard, `since` forwarding
+# from the frozen `registered_at`, the sign convention end-to-end, and that
+# the equities path is untouched. The matcher is monkeypatched, never
+# re-derived (the old validator-outcomes JSONL fixtures above are irrelevant
+# to this branch — crypto no longer reads that file through this entry point).
+
+
+def _ledger_pc(
+    *,
+    n_matched: int,
+    mean_delta: float | None = 0.02,
+    ci_low: float | None = 0.01,
+    ci_high: float | None = 0.03,
+    sufficient: bool = True,
+    low_sample: bool = False,
+    min_n: int = 10,
+) -> PairedComparison:
+    """A ``PairedComparison`` shaped like the real ledger matcher's return value:
+    event-level RPS, lower-is-better, positive delta = challenger better."""
+    return PairedComparison(
+        domain="crypto",
+        metric_kind="rps",
+        higher_is_better=False,
+        challenger_id="crypto_tft_v17",
+        challenger_version=1,
+        incumbent_id="crypto_v16b",
+        incumbent_version=16,
+        match_key=("scalar_bracket_event_id",),
+        n_matched=n_matched,
+        n_dropped_universe_mismatch=0,
+        mean_delta=mean_delta,
+        delta_ci_low=ci_low,
+        delta_ci_high=ci_high,
+        low_sample=low_sample,
+        sufficient=sufficient,
+        min_n=min_n,
+        verdict_inputs={"source": "alpha_ledger"},
+    )
+
+
+def test_crypto_ledger_superior_comparison_passes(monkeypatch) -> None:
+    # (a) LOCKS the sign convention end-to-end: the matcher's own inc-chal delta
+    # (positive = challenger better, lower RPS) clears the margin at a mature n
+    # -> a PASS_* verdict, read straight off the matcher's PairedComparison
+    # exactly like the equities path already does.
+    db = FakeDb()
+    cfg = LiveGateConfig(min_n=10, superiority_n=20, epsilon_degradation=0.02, margin=0.01)
+    _crypto_prereg(db, cfg)
+
+    def _fake_matcher(db_arg: Any, **kwargs: Any) -> PairedComparison:
+        return _ledger_pc(n_matched=25, mean_delta=0.05, ci_low=0.03, ci_high=0.07, min_n=10)
+
+    monkeypatch.setattr(lc_mod, "crypto_paired_comparison_ledger", _fake_matcher)
+
+    lc = live_confirmation(
+        db, domain="crypto", challenger_id="crypto_tft_v17", challenger_version=1, config=cfg
+    )
+    assert lc.verdict == PASS_SUPERIORITY
+    assert lc.passed is True
+    assert lc.metric_kind == "rps"
+
+
+def test_crypto_ledger_none_is_insufficient_no_exception_warning_logged(
+    monkeypatch, caplog
+) -> None:
+    # (b) matcher returns None (empty ledger window) -> INSUFFICIENT, reason
+    # mentions "no paired ledger rows", never an exception, WARNING logged.
+    db = FakeDb()
+    cfg = LiveGateConfig(min_n=10, superiority_n=20)
+    _crypto_prereg(db, cfg)
+    monkeypatch.setattr(lc_mod, "crypto_paired_comparison_ledger", lambda db_arg, **kw: None)
+
+    with caplog.at_level(logging.WARNING, logger="sibyl.autopilot.live_confirmation"):
+        lc = live_confirmation(
+            db, domain="crypto", challenger_id="crypto_tft_v17", challenger_version=1, config=cfg
+        )
+    assert lc.verdict == INSUFFICIENT
+    assert lc.passed is False
+    assert "no paired ledger rows" in lc.reason
+    assert any("ledger matcher returned None" in rec.message for rec in caplog.records)
+
+
+def test_crypto_frozen_brier_prereg_is_insufficient_matcher_never_called(monkeypatch) -> None:
+    # (c) an in-flight crypto pre-reg frozen with the OLD entry-gate metric
+    # (metric_kind="brier", pre-Task-2) is permanently unconfirmable via the
+    # ledger source — the operator re-registers or cancels it; NEVER re-frozen.
+    db = FakeDb()
+    cfg = LiveGateConfig(min_n=10, superiority_n=20)
+    pre_register_trial(
+        db,
+        model_id="crypto_tft_v17",
+        model_version=1,
+        domain="crypto",
+        incumbent_id="crypto_v16b",
+        incumbent_version=16,
+        config=cfg,
+        metric_kind="brier",
+    )
+    calls: list[dict[str, Any]] = []
+
+    def _fake_matcher(db_arg: Any, **kwargs: Any) -> PairedComparison:
+        calls.append(kwargs)
+        return _ledger_pc(n_matched=25)
+
+    monkeypatch.setattr(lc_mod, "crypto_paired_comparison_ledger", _fake_matcher)
+
+    lc = live_confirmation(
+        db, domain="crypto", challenger_id="crypto_tft_v17", challenger_version=1, config=cfg
+    )
+    assert lc.verdict == INSUFFICIENT
+    assert lc.passed is False
+    assert "unconfirmable via the ledger source" in lc.reason
+    assert len(calls) == 0  # the frozen-metric guard runs BEFORE the matcher call
+
+
+def test_crypto_unparseable_registered_at_fails_closed_matcher_never_called(monkeypatch) -> None:
+    # Fail-closed on a NON-EMPTY but garbage registered_at (distinct from the
+    # missing/None guard, which trips earlier): _parse_registered_at raises
+    # ValueError -> None -> the parse guard returns INSUFFICIENT BEFORE the
+    # ledger matcher is ever called. Never a crash, never a pass.
+    db = FakeDb()
+    cfg = LiveGateConfig(min_n=10, superiority_n=20)
+    _crypto_prereg(db, cfg)
+    for row in db.prereg.values():
+        row["registered_at"] = "not-a-date"
+    calls: list[dict[str, Any]] = []
+
+    def _fake_matcher(db_arg: Any, **kwargs: Any) -> PairedComparison:
+        calls.append(kwargs)
+        return _ledger_pc(n_matched=25)
+
+    monkeypatch.setattr(lc_mod, "crypto_paired_comparison_ledger", _fake_matcher)
+
+    lc = live_confirmation(
+        db, domain="crypto", challenger_id="crypto_tft_v17", challenger_version=1, config=cfg
+    )
+    assert lc.verdict == INSUFFICIENT
+    assert lc.passed is False
+    assert "registered_at" in lc.reason and "unparseable" in lc.reason
+    assert len(calls) == 0  # the parse guard returns BEFORE the matcher call
+
+
+def test_crypto_ledger_matcher_called_with_since_from_registered_at(monkeypatch) -> None:
+    # (d) the ledger matcher is called with `since` == the prereg's registered_at
+    # (parsed to a datetime), plus the frozen challenger/incumbent identities.
+    db = FakeDb()
+    cfg = LiveGateConfig(min_n=10, superiority_n=20)
+    _crypto_prereg(db, cfg)
+    prereg = read_pre_registration(db, domain="crypto", model_id="crypto_tft_v17", model_version=1)
+    assert prereg is not None
+    expected_since = lc_mod._parse_registered_at(prereg.registered_at)
+    assert expected_since is not None
+
+    captured: dict[str, Any] = {}
+
+    def _fake_matcher(db_arg: Any, **kwargs: Any) -> PairedComparison:
+        captured.update(kwargs)
+        return _ledger_pc(n_matched=5, sufficient=False, low_sample=True, min_n=10)
+
+    monkeypatch.setattr(lc_mod, "crypto_paired_comparison_ledger", _fake_matcher)
+    live_confirmation(
+        db, domain="crypto", challenger_id="crypto_tft_v17", challenger_version=1, config=cfg
+    )
+    assert captured["since"] == expected_since
+    assert captured["challenger"] == ("crypto_tft_v17", 1)
+    assert captured["incumbent"] == ("crypto_v16b", 16)
+
+
+def test_equities_still_routes_to_paired_comparison_unchanged(monkeypatch) -> None:
+    # (e) regression: a crypto-branch change must not touch the equities path —
+    # it must still call `paired_comparison` (never the crypto ledger matcher).
+    db = FakeDb()
+    cfg = _prereg_passing_challenger(db)
+    real_paired_comparison = lc_mod.paired_comparison  # capture before patching
+    calls: list[dict[str, Any]] = []
+
+    def _spy(db_arg: Any, **kwargs: Any) -> PairedComparison:
+        calls.append(kwargs)
+        return real_paired_comparison(db_arg, **kwargs)
+
+    monkeypatch.setattr(lc_mod, "paired_comparison", _spy)
+    monkeypatch.setattr(
+        lc_mod,
+        "crypto_paired_comparison_ledger",
+        lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("equities must not call the crypto ledger matcher")
+        ),
+    )
+    lc = live_confirmation(
+        db, domain="equities", challenger_id="eq_v8", challenger_version=8, config=cfg
+    )
+    assert lc.verdict == PASS_NON_INFERIORITY
+    assert lc.passed is True
+    assert len(calls) == 1
+    assert calls[0]["domain"] == "equities"
+    assert calls[0]["since"] is None
+
+
+# ── Panel wave: defense-in-depth guards (PR #1205 merge-gate) ───────────────
+
+
+def test_equities_paired_comparison_none_is_insufficient_not_crash(monkeypatch) -> None:
+    # FIX A: the equities else-branch must be SYMMETRIC with the crypto None-guard.
+    # paired_comparison never returns None today, but a capital gate must not rely
+    # on an implicit invariant — a None must fail-closed to INSUFFICIENT, never
+    # AttributeError inside decide_live_confirmation (pc.n_matched on None).
+    db = FakeDb()
+    cfg = _prereg_passing_challenger(db)
+    monkeypatch.setattr(lc_mod, "paired_comparison", lambda *a, **k: None)
+
+    lc = live_confirmation(
+        db, domain="equities", challenger_id="eq_v8", challenger_version=8, config=cfg
+    )
+    assert lc.verdict == INSUFFICIENT  # fail-closed, NOT a crash, NOT a pass
+    assert lc.passed is False
+    assert lc.pre_registered is True
+    assert "no paired rows" in lc.reason
+
+
+def test_crypto_stale_registration_beyond_ceiling_fails_closed(monkeypatch) -> None:
+    # FIX B: a trial registered older than the ledger window ceiling (365d) would
+    # have `cutoff = now-365d` silently TIGHTEN past `since`, dropping valid
+    # post-registration evidence. Make it explicit + fail-closed BEFORE the matcher
+    # is called (a 400-day-old registration → INSUFFICIENT, matcher 0 calls).
+    db = FakeDb()
+    cfg = LiveGateConfig(min_n=10, superiority_n=20)
+    _crypto_prereg(db, cfg)
+    stale = (datetime.now(UTC) - timedelta(days=400)).isoformat()
+    for row in db.prereg.values():
+        row["registered_at"] = stale
+    calls: list[dict[str, Any]] = []
+
+    def _fake_matcher(db_arg: Any, **kwargs: Any) -> PairedComparison:
+        calls.append(kwargs)
+        return _ledger_pc(n_matched=25)
+
+    monkeypatch.setattr(lc_mod, "crypto_paired_comparison_ledger", _fake_matcher)
+
+    lc = live_confirmation(
+        db, domain="crypto", challenger_id="crypto_tft_v17", challenger_version=1, config=cfg
+    )
+    assert lc.verdict == INSUFFICIENT
+    assert lc.passed is False
+    assert "older than" in lc.reason and "ceiling" in lc.reason
+    assert len(calls) == 0  # the ceiling guard returns BEFORE the matcher call
+
+
+def test_parse_registered_at_accepts_z_suffix_and_datetime_input() -> None:
+    # FIX C: harden the parse against a trailing-Z string and a datetime input
+    # (defense-in-depth — the real read always str()s, but a capital gate should
+    # not depend on that). Keep the ValueError→None fail-closed contract.
+    z = lc_mod._parse_registered_at("2026-06-28T00:00:00Z")
+    assert z == datetime(2026, 6, 28, tzinfo=UTC)  # "Z" normalized, not None
+
+    naive = lc_mod._parse_registered_at(datetime(2026, 6, 28))
+    assert naive == datetime(2026, 6, 28, tzinfo=UTC)  # datetime input → UTC-aware
+
+    aware = datetime(2026, 6, 28, 12, tzinfo=UTC)
+    assert lc_mod._parse_registered_at(aware) is aware  # already tz-aware, returned as-is
+
+    assert lc_mod._parse_registered_at(None) is None  # empty → None
+    assert lc_mod._parse_registered_at("not-a-date") is None  # unparseable → None (fail-closed)
