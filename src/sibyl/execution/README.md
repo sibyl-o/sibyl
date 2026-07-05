@@ -227,3 +227,6 @@ Designed as a daily scheduled task (cron 6am ET). Supports alert dispatch and co
 | `lp_microstructure.py` | `LPMicrostructure`: liquidity provider microstructure analytics |
 | `pmxt_lob.py` | `PredictionMarketLOB`: prediction market limit order book model |
 | `relative_value_signal.py` | `RelativeValueSignal`: cross-contract relative value detection |
+| `shadow_forecaster.py` | `ShadowForecaster` (ADR-023 Phase 1, #1202/#1203): in-process record-only sidecar that scores a domain's `shadow_production` model on production's own tick/context and records under the shadow's own identity to the alpha event ledger — fail-soft, never blocks production. Seam wired via `set_shadow_forecaster` in `trading/directional.py`/`trading/hybrid.py` + `trading/signal_ensemble.py` (per-child forward). |
+| `crypto_bracket_fields.py` | `crypto_scalar_bracket_fields()` / `crypto_horizon_bucket()`: shared scalar-bracket geometry + horizon-bucket helpers lifted out of `live_trader.py` so the production record path and `ShadowForecaster` stamp identical bracket fields on a crypto ledger row. |
+| `options_trade_log.py` | `append_trade_log_entry()`: shared append-only writer for `data/options_trades.jsonl`, called by both the order-response proxy and `FillTracker`'s terminal-fill path; replayed by `trading/sleeves/` into per-strategy PnL. |

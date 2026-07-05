@@ -1,24 +1,29 @@
-# Session handoff — 2026-06-29 (ADR-021 measurement-first: build + cross-domain flywheel audit)
+# Session handoff — 2026-07-04/05 (fast-domain flywheel Phase 0+1: options sleeves + in-process shadow forecaster)
 
-## What shipped this session (merged + deployed gmk)
-ADR-021 measurement-first flywheel, ~18 PRs:
-- **Phase 1 scoreboard** (#1115/#1118/#1122/#1124, mig 039-041): `learning/alpha_event_ledger.py` + `monitoring/scoreboard.py` (`ScoreboardSubscriber` → `model_performance_series`: NFL/MLB Brier/IC, crypto event-level RPS). Separates SIGNAL vs EXECUTED.
-- **Phase 2 eval harness** (#1125-#1128, mig 042-045, ADVISORY): equities-in-series + lazy challenger reg, paired read, live-settled AND-gate into `promotion_gate.decide()`, operator verdict surface.
-- **MLB fan-out + durability** (#1129/#1130/#1131/#1132).
-- **Measurement hardening** (#1133-#1138, #1142): re-emit dedup + SQL pushdown, `monitoring/measurement_health.py` invariants (+ stale_open #1138), DSR cumulative_trials→**capped concurrent-active** (#1142 #58, full-panel reversed the #1141 lifetime-family), hermetic flake fix (#1140 #53).
-- **#41 equities-ledger** (#1144 date-idem key + gmk data-repair 12544→9218¢; #1147 cost-inclusive basis); **mlb watchdog crash-loop** (#1145 MemoryMax 2G→8G + WatchdogSec 60→180s, ~8.5h outage). Triage: #1083/#1085/#1089/#1091 merged; #1080/#1082/#1141/#1148 closed.
-- **docs(sync)** PR #1153 (SESSION_LOG ADR-021 arc + CLAUDE.md stats + KEY_CLASSES `measurement_health`/DSR-cap + monitoring-README row + `.serena/project.yml` stats refresh).
+## What shipped this session (merged + deployed to gmk, live-verified)
 
-## THE KEY FINDING (cross-domain flywheel audit — live evidence + a full 7-model panel/domain)
-**The flywheel GENERATES but cannot MEASURE.** `model_performance_series` has ONE domain — mlb (12 Brier pts). Crypto 513 recorded / **0 settled**; economics absent; equities 0 series rows. ROOT CAUSE (verified to the line): the ledger records the SIGNAL (every watched contract) but `live_trader._settle_expired` (live_trader.py:3056) settles ONLY `pnl_tracker.open_position_ids` (FILLED) → unfilled signal-predictions orphaned → scoreboard measures only the executed subset. Detail: `mem:project_flywheel_audit_2026-06-29` (auto-memory) + `docs/SESSION_LOG.md`.
+**Phase 0 — per-strategy options sleeve-NAV attribution (#1199, #1201).** New package `src/sibyl/trading/sleeves/` (`OptionsSleeveLedger`/`SleeveState` replay the strategy-tagged `data/options_trades.jsonl` into per-strategy cash+position state, integer cents, convention-free NAV mirroring `festina/sleeve_nav.py`'s argument; `mark_sleeve`/`nav_cents`; `returns_writer.py` appends daily NAV → JSONL; `scoring.py::score_sleeve`/`persist_sleeve_point` feed `model_performance_series` domain "options"). New `scripts/write_options_sleeve_returns.py` + `sibyl-options-sleeves.{service,timer}`. New shared `src/sibyl/execution/options_trade_log.py::append_trade_log_entry` writer, called from both the order-response proxy AND `FillTracker`'s terminal-fill path (#1201) — closes the "partial→filled" cumulative-booking gap.
 
-## NEXT (operator chose: all 3 in order, panel-review each PR)
-1. **CRYPTO P0 (in build, worktree `claude/signal-settlement-reconciler`):** a SIGNAL-settlement reconciler OFF the trade path — sweep open ledger rows past expiry → call the EXISTING `_contract_settler` (Kalshi-authoritative by contract_id, already position-independent) → `mark_settled` (already idempotent) + publish a PnL-free `SettlementEvent` so `ScoreboardSubscriber` recomputes. Capped/batched/fail-soft + backfill the 601 crypto/70 mlb orphans. (Panel design converged 6/7; ledger `mark_settled` already has `WHERE settled_at IS NULL`.)
-2. **ECONOMICS:** fix `macro=None` pollution (model.py:212 silently emits ~0.5 preds that poison the live Bayesian regime loop) + a lightweight shape-aware calibration log. DON'T build the full scorer (econ settles ~20-30/yr — too sparse; panel unanimous).
-3. **EQUITIES:** densify the 252d-forward measurement (→0 series rows for ~a year; add 21/63/126d ladder + per-rebalance hit-rate + the 6-metric gate as a time series) + fix the challenger-registration BUG (#963-965 "closed loop" never registers a `ModelEntry` → auto_promote hard-fails). LEAVE actuation (hardcoded equities_v7 pin) gated per ADR-021.
+**Phase 1 — in-process shadow forecaster closes the crypto promotion→order-path transmission gap (#1202, #1203).** `src/sibyl/execution/shadow_forecaster.py::ShadowForecaster` (panel-reviewed "ADR-023" Option B — standalone shadow-trading service rejected as a category error) runs a domain's `shadow_production` model on production's OWN tick/context, record-only, fail-soft, under the shadow's own `(model_id, model_version, model_dir)` identity via a DIRECT `record_prediction` call. `execution/crypto_bracket_fields.py` lifts shared bracket-geometry helpers out of `live_trader.py` so production + shadow stamp identical fields. Seam hooks (`set_shadow_forecaster`) wired into `trading/directional.py`/`hybrid.py` + config `[trader.shadow_predictor]`. New `monitoring/scoreboard_pairs.py::crypto_paired_comparison_ledger` — ledger-backed paired comparator keyed on the FULL `(model_id, model_version)` tuple (vs the pre-existing JSONL-backed `_crypto_paired_comparison`'s model_id-only key), event-level RPS over the alpha-ledger rows the shadow forecaster populates with perfect same-tick pairing.
 
-## Standing constraints / gotchas
-- Operator: "slower to action, higher conviction"; panel-review each PR; **when you fire the panel, all 7** (`mem:feedback_panel_all_seven_not_subset` auto-mem) — OpenAI key is quota-exceeded (errors on every panel; top up).
-- Live-order/actuation path stays gated (ADR-021); these fixes are measurement/correctness only.
-- Parallel sessions this day: weather CRPS (#1137/#1139/#1146), dx-paper Python executor (#1149/#1150 + ADR-022), measurement-health coverage funnel (#1151), derivatives→flywheel roadmap. They concurrently write MEMORY.md — watch for contention.
-- gmk: `sibyl-paper-mlb` now 8G/180s; #41 ledger repaired; verify daemon health after deploys.
+**DEPLOYED to gmk + LIVE-VERIFIED** (not just CI-green): shadow identity `crypto_20260704_1900` is accruing paired rows against production `crypto_v16b` on the real gmk book.
+
+**The catch that made "deployed" mean something (#1203).** Live gmk verification found the crypto paper book runs `SignalEnsembleStrategy`, not a bare `DirectionalStrategy` — `LiveTrader.set_shadow_forecaster`'s `hasattr` gate saw an ensemble with no forwarding hook and skipped SILENTLY, so zero shadow rows accrued despite the wiring looking complete in code review. Fixed same-day: `SignalEnsembleStrategy.set_shadow_forecaster` forwards to every child that accepts one, per-child try/except isolation (panel-unanimous — one child's failure can't starve its siblings), loud warning when no child accepts it, sibling-starvation regression test.
+
+## NOT done — do not treat as shipped
+- **Gate-wiring PR #1205** ("crypto live-confirmation confirms on the shadow forecaster's ledger") is **OPEN, in review, NOT merged**. `crypto_paired_comparison_ledger` exists and is exercised on gmk, but `live_confirmation`'s mandatory promotion gate does not yet read it. Don't document or assume this is closed until #1205 merges.
+- No formal ADR doc exists yet for "ADR-023" — it's referenced in code/plan docs (`docs/superpowers/plans/2026-07-04-phase{0,1}-*.md`) but has no `docs/adr/023-*.md` file. Worth writing up formally in a future session.
+
+## Process notes worth repeating
+- **SDD (spec → tasks → panel review at each task boundary) held for both phases** — no rework once code review started. Both phases had a written plan doc under `docs/superpowers/plans/` before implementation.
+- **Verify against LIVE state, not CI green** (recurring lesson, reconfirmed hard this session): the ensemble-forwarding gap was invisible to every unit test (they construct `DirectionalStrategy` directly, never the ensemble wrapper the real crypto book runs) and only surfaced as "zero shadow rows" against the real gmk deployment. A green test suite said nothing about whether the seam actually fired in production.
+- A `hasattr`-gated forward seam is only as complete as its LEAF coverage — any future wrapper strategy (a new meta-strategy, another ensemble variant) needs its OWN explicit forward, not just inheriting the gate's silence-on-absence default.
+
+## Doc-sync (this PR)
+Ran the repo-tracked-docs `/sync` layers in a fresh worktree (`claude/doc-sync-2026-07-05`): `just stats-fix` (1172→1179 Python src, 430→432 deploy units, 49→50 migrations), CLAUDE.md Module Map (`trading/sleeves/` row + `execution/`/`monitoring/` extensions + Strategic Direction ADR-023 bullet), `docs/KEY_CLASSES.md` new section, `docs/SESSION_LOG.md` new entry, this handoff + `core/project_overview.md` refresh.
+
+## Standing constraints / gotchas (carried forward)
+- Live-order/actuation path stays gated (ADR-021/ADR-005) — Phase 0+1 are measurement-only, no order-path change.
+- Operator: "slower to action, higher conviction"; panel-review each PR; when you fire the panel, all 7 (`mem:feedback_panel_all_seven_not_subset`).
+- Primary checkout `~/rice/sibyl` is git-read-only and goes STALE — always read/work in a fresh worktree off `origin/main`.
+- gmk: verify daemon health after any deploy (persistent daemons import `sibyl` once at startup — a bare `git pull` leaves them stale; use the post-merge hook or `scripts/restart_stale_daemons.sh`).
