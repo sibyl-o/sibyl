@@ -268,6 +268,34 @@ let test_signal_sets_running_false () =
     Alcotest.(check int) "no cycles run" 0 state.cycle_count;
     return ())
 
+(* ── Test: request_shutdown interrupts the inter-cycle sleep ────────
+   (T2 Task 4: SIGTERM must not wait out the full `interval` sleep before
+   the loop notices `running = false`.) *)
+
+let test_request_shutdown_interrupts_sleep () =
+  run_async (fun () ->
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = PaperTrader.create_state conn in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let strategy = make_strategy () in
+    (* long interval; request shutdown right after cycle 1 so the sleep is cut short *)
+    let loop =
+      PaperTrader.run_with_strategy state
+        ~instruments:[ btc_perp ] ~strategy ~kill_switch ~risk_limits
+        ~interval:(sec 30.0)
+        ~on_cycle:(fun _ -> PaperTrader.request_shutdown state; return ())
+        ()
+    in
+    (* if the sleep were NOT interruptible this would take ~30s; bound it well under *)
+    match%bind Clock.with_timeout (sec 5.0) loop with
+    | `Result () ->
+      Alcotest.(check bool) "loop exited promptly on request_shutdown" true (not state.running);
+      return ()
+    | `Timeout -> Alcotest.fail "run_with_strategy did not honor request_shutdown within 5s")
+
 (* ── Test 9: Monitor.try_with logs an on_cycle exception and continues ──
    (T2 stabilization: an uncaught exception anywhere in the wrapped cycle
    body must not kill the Async scheduler.) [on_cycle] runs inside the new
@@ -612,7 +640,10 @@ let () =
     ; ( "config"
       , [ Alcotest.test_case "default" `Quick test_config_timeout_default ] )
     ; ( "signal"
-      , [ Alcotest.test_case "sets_running_false" `Quick test_signal_sets_running_false ] )
+      , [ Alcotest.test_case "sets_running_false" `Quick test_signal_sets_running_false
+        ; Alcotest.test_case "request_shutdown_interrupts_sleep" `Quick
+            test_request_shutdown_interrupts_sleep
+        ] )
     ; ( "resilience"
       , [ Alcotest.test_case "cycle_exception_continues" `Quick test_cycle_exception_continues
         ; Alcotest.test_case "cycle_count_advances_on_kill" `Quick test_cycle_count_advances_on_kill

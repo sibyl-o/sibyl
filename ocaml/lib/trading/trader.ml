@@ -48,6 +48,10 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ; mutable cycle_count : int
     ; mutable total_orders : int
     ; mutable running : bool
+    ; mutable shutdown_requested : unit Ivar.t
+      (** Filled by {!request_shutdown} to interrupt the inter-cycle sleep in
+          [run_with_strategy] immediately, instead of waiting out the full
+          [interval] before the loop next checks [running]. *)
     ; mutable pending_slices : pending_slice list
     ; mutable last_regime : Regime.regime_state option
     ; mutable local_positions : position list  (** Locally tracked positions for reconciliation *)
@@ -74,6 +78,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ; cycle_count = 0
     ; total_orders = 0
     ; running = true
+    ; shutdown_requested = Ivar.create ()
     ; pending_slices = []
     ; last_regime = None
     ; local_positions = []
@@ -1186,7 +1191,11 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
            cannot catch) stops the pings and lets systemd's WatchdogSec
            restart the unit. *)
         Sibyl_ipc.Sd_notify.notify "WATCHDOG=1";
-        let%bind () = after interval in
+        let%bind () =
+          Deferred.choose
+            [ Deferred.choice (after interval) (fun () -> ())
+            ; Deferred.choice (Ivar.read state.shutdown_requested) (fun () -> ()) ]
+        in
         return (`Repeat ())))
 
   (** Run one poll cycle: fetch data -> generate signals -> execute.
@@ -1234,6 +1243,15 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
   (** Stop the trading loop gracefully. *)
   let stop state =
     state.running <- false
+
+  (** Request a prompt shutdown: sets [running <- false] AND wakes the
+      [run_with_strategy] loop immediately if it is parked in the
+      inter-cycle sleep, instead of leaving it to wait out the full
+      [interval]. Safe to call more than once (idempotent: only the first
+      call actually fills the Ivar). *)
+  let request_shutdown state =
+    state.running <- false;
+    Ivar.fill_if_empty state.shutdown_requested ()
 
   (** Get pending slice count (for monitoring/testing). *)
   let pending_slice_count state =
