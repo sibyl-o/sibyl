@@ -105,6 +105,28 @@ class TestSingleSignal:
         assert order.status == OrderStatus.REJECTED
         assert executor.stats["rejected"] == 1
 
+    async def test_submit_signal_circuit_breaker_returns_none(self):
+        """CB-open → submit_signal is a no-op (returns None), never raises.
+
+        The only empty path from submit_signals for a single signal is the
+        circuit-breaker pre-submission skip. submit_signal must return None
+        (a legitimate no-op) rather than raise RuntimeError — a raise would
+        abort the poll cycle and inflate the API-error counter toward a halt.
+        """
+        import time as _time
+
+        client = _mock_client()
+        executor = TradeExecutor(client, ExecutorConfig(max_retries=0))
+
+        signal = _signal(contract_id="CB-OPEN-01")
+        # Force the circuit open for this contract.
+        executor._circuit_open_until[signal.contract_id] = _time.monotonic() + 300.0
+
+        order = await executor.submit_signal(signal)
+
+        assert order is None
+        client.place_order.assert_not_called()
+
     async def test_submit_signal_resting(self):
         """Signal becomes a resting order."""
         client = _mock_client()

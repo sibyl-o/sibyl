@@ -376,6 +376,20 @@ class TestPollCycle:
         mocks["executor"].submit_signal.assert_not_called()
         await trader.stop()
 
+    async def test_circuit_breaker_noop_does_not_abort_cycle(self):
+        """submit_signal returning None (circuit-breaker no-op) must not raise,
+        not inflate the API-error counter, and not abort the poll cycle."""
+        signal = _make_signal()
+        trader, mocks = _make_trader(signals=[signal], risk_approved=True)
+        mocks["executor"].submit_signal = AsyncMock(return_value=None)
+        await trader.start()
+        # Runs to completion without raising despite the None result.
+        await trader._poll_cycle()
+        mocks["executor"].submit_signal.assert_called_once()
+        # The whole point: a CB no-op must NOT push toward a kill-switch trip.
+        mocks["risk_manager"].record_api_error.assert_not_called()
+        await trader.stop()
+
     async def test_rejection_cooldown_skips_re_check(self):
         """Audit TODO #30: a rejection on a state-bound layer caches the
         (contract_id, layer) pair so the next cycle short-circuits before

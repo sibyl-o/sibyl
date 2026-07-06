@@ -161,8 +161,13 @@ class MultiVenueRouter:
     # Signal submission
     # ------------------------------------------------------------------
 
-    async def submit_signal(self, signal: Signal) -> Order:
-        """Route signal to the best venue and submit."""
+    async def submit_signal(self, signal: Signal) -> Order | None:
+        """Route signal to the best venue and submit.
+
+        Returns ``None`` when the chosen venue's executor skips the signal via
+        its circuit breaker (a legitimate no-op — see
+        ``TradeExecutor.submit_signal``).
+        """
         self._stats["total_routes"] += 1
 
         if not self._config.use_smart_routing:
@@ -212,7 +217,9 @@ class MultiVenueRouter:
         if not signals:
             return []
         coros = [self.submit_signal(sig) for sig in signals]
-        return list(await asyncio.gather(*coros))
+        # Drop circuit-breaker no-ops (None) — matches TradeExecutor.submit_signals,
+        # which omits CB-skipped signals from its returned list.
+        return [order for order in await asyncio.gather(*coros) if order is not None]
 
     # ------------------------------------------------------------------
     # Core routing logic
@@ -416,8 +423,12 @@ class MultiVenueRouter:
     # Fallback
     # ------------------------------------------------------------------
 
-    async def _fallback_submit(self, signal: Signal) -> Order:
-        """Submit via default venue or signal metadata."""
+    async def _fallback_submit(self, signal: Signal) -> Order | None:
+        """Submit via default venue or signal metadata.
+
+        Returns ``None`` on a circuit-breaker no-op (see
+        ``TradeExecutor.submit_signal``).
+        """
         self._stats["fallback_routes"] += 1
         venue_name = signal.metadata.get(
             "target_exchange",

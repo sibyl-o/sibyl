@@ -455,11 +455,28 @@ class TradeExecutor:
 
         return results
 
-    async def submit_signal(self, signal: Signal) -> Order:
-        """Submit a single signal. Convenience wrapper."""
+    async def submit_signal(self, signal: Signal) -> Order | None:
+        """Submit a single signal. Convenience wrapper.
+
+        Returns the resulting Order, or ``None`` when the signal was skipped
+        by the circuit breaker before submission (a legitimate no-op).
+
+        CONTRACT: the only empty-list path from ``submit_signals`` for a single
+        signal is the circuit-breaker pre-submission skip; a real submit failure
+        returns a REJECTED Order (non-empty — ``_submit_individual`` returns
+        exactly one Order per accepted signal). Returning ``None`` here is a
+        legitimate no-op, not an error — raising would abort the poll cycle
+        (dropping every remaining signal that cycle) and, lacking a ``.transient``
+        attr, inflate the API-error counter toward a kill-switch trip.
+        """
         results = await self.submit_signals([signal])
         if not results:
-            raise RuntimeError(f"submit_signals returned empty list for {signal.contract_id}")
+            # Circuit breaker skipped this signal pre-submission — no order sent.
+            logger.info(
+                "submit_signal no-op for %s — circuit breaker open, order not sent",
+                signal.contract_id[:24],
+            )
+            return None
         return results[0]
 
     # -------------------------------------------------------------------
@@ -644,6 +661,14 @@ class TradeExecutor:
                 requote_signal = self._build_requote_signal(stale)
                 if requote_signal is not None:
                     new_order = await self.submit_signal(requote_signal)
+                    if new_order is None:
+                        # Requote skipped by the circuit breaker (no-op). The
+                        # stale order is already cancelled; leave it unreplaced.
+                        logger.info(
+                            "Stale order %s: requote skipped (circuit breaker open)",
+                            order_id[:8],
+                        )
+                        continue
                     # Transfer maker management fields to the new tracked order
                     new_tracked = self._tracked.get(new_order.order_id)
                     if new_tracked is not None:

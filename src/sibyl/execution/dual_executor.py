@@ -58,8 +58,12 @@ class DualExchangeExecutor:
     # Signal submission
     # ------------------------------------------------------------------
 
-    async def submit_signal(self, signal: Signal) -> Order:
-        """Submit a single signal to the correct exchange."""
+    async def submit_signal(self, signal: Signal) -> Order | None:
+        """Submit a single signal to the correct exchange.
+
+        Returns ``None`` when the routed executor skips the signal via its
+        circuit breaker (a legitimate no-op — see ``TradeExecutor.submit_signal``).
+        """
         executor = self._route(signal)
         return await executor.submit_signal(signal)
 

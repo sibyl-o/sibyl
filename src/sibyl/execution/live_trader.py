@@ -1796,6 +1796,10 @@ class LiveTrader:
                 if not self._trade_approval_check(result.signal):
                     continue
                 order = await self._executor.submit_signal(result.signal)
+                if order is None:
+                    # Circuit breaker skipped this signal pre-submission — a
+                    # legitimate no-op, not a failure. Skip to the next signal.
+                    continue
                 if self._audit is not None:
                     try:
                         self._audit.log_order_sent(order, signal)
@@ -2173,6 +2177,10 @@ class LiveTrader:
                 if not self._trade_approval_check(result.signal):
                     continue
                 order = await self._executor.submit_signal(result.signal)
+                if order is None:
+                    # Circuit breaker skipped this signal pre-submission — a
+                    # legitimate no-op, not a failure. Skip to the next signal.
+                    continue
 
                 # Audit: log order sent
                 if self._audit is not None:

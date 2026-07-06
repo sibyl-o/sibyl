@@ -147,8 +147,11 @@ class SmartOrderRouter(DualExchangeExecutor):
     # Signal submission override
     # ------------------------------------------------------------------
 
-    async def submit_signal(self, signal: Signal) -> Order:
+    async def submit_signal(self, signal: Signal) -> Order | None:
         """Route signal to the exchange with the best effective price.
+
+        Returns ``None`` when the delegate executor skips the signal via its
+        circuit breaker (a legitimate no-op — see ``TradeExecutor.submit_signal``).
 
         Falls back to metadata-based routing on failure or when smart
         routing is disabled.
