@@ -1597,7 +1597,7 @@ let paper_alpaca_command =
              Sibyl_trading.Log.log_event ctx.logger ~level:Warn
                ~event:"signal_received"
                ~fields:[ "signal", `String (Signal.to_string signal) ];
-             trader_state.running <- false);
+             AlpacaTrader.request_shutdown trader_state);
            (* SIGUSR1 → status dump *)
            Async.Signal.handle [ Signal.usr1 ] ~f:(fun _signal ->
              Sibyl_trading.Log.log_event ctx.logger ~level:Info

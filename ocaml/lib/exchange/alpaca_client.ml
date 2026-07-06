@@ -28,7 +28,7 @@ let connect () =
   match Alpaca_auth.from_env () with
   | Error e -> return (Error (Exchange_error.tag Auth_failed e))
   | Ok credentials ->
-    let rest = Alpaca_rest.create ~credentials in
+    let rest = Alpaca_rest.create ~credentials () in
     let base_url = Alpaca_auth.trading_url credentials in
     let%bind account_result = Alpaca_rest.get rest ~base_url "/v2/account" in
     (match account_result with

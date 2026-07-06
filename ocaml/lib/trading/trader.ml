@@ -48,12 +48,21 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ; mutable cycle_count : int
     ; mutable total_orders : int
     ; mutable running : bool
+    ; mutable shutdown_requested : unit Ivar.t
+      (** Filled by {!request_shutdown} to interrupt the inter-cycle sleep in
+          [run_with_strategy] immediately, instead of waiting out the full
+          [interval] before the loop next checks [running]. *)
     ; mutable pending_slices : pending_slice list
     ; mutable last_regime : Regime.regime_state option
     ; mutable local_positions : position list  (** Locally tracked positions for reconciliation *)
     ; mutable consecutive_ipc_stale : int
       (** Cross-cycle count of consecutive stale/missing IPC cycles (roadmap D2
           staleness circuit-breaker). Reset to 0 on the first fresh cycle. *)
+    ; mutable consecutive_cycle_timeouts : int
+      (** Cross-cycle count of consecutive [cycle_timeout] outcomes (T2 Task 5
+          zombie guard). Reset to 0 by any cycle that does NOT time out —
+          counts [is_timeout] ONLY, never KILLED/error cycles, so an
+          intentional kill-switch halt can never trip the guard. *)
     ; mutable pnl_accumulator : Pnl_attribution.accumulator
       (** Running cumulative Greek-P&L attribution (roadmap D4 daily publish). *)
     ; mutable last_attr_date : string
@@ -74,10 +83,12 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ; cycle_count = 0
     ; total_orders = 0
     ; running = true
+    ; shutdown_requested = Ivar.create ()
     ; pending_slices = []
     ; last_regime = None
     ; local_positions = []
     ; consecutive_ipc_stale = 0
+    ; consecutive_cycle_timeouts = 0
     ; pnl_accumulator = Pnl_attribution.create_accumulator ()
     ; last_attr_date = ""
     ; prev_attr_spot = None
@@ -1085,6 +1096,8 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(ipc_heartbeat_timeout_s : float option)
     ?(ipc_staleness_max_consecutive : int option)
     ?(primary_underlying : string option)
+    ?(on_zombie = fun () -> Core.exit 1)
+    ?(max_consecutive_cycle_timeouts = 3)
     ()
     =
     (* Preflight: run connectivity checks before trading loop *)
@@ -1126,6 +1139,13 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       if not state.running
       then return (`Finished ())
       else (
+        (* Carries [is_timeout] out of the [Monitor.try_with] closure below (T2
+           Task 5 zombie guard needs to read it after the closure returns, at
+           the WATCHDOG=1 ping site). Reset each iteration: an exception path
+           (never reaching the [is_timeout_ref := ...] write) correctly leaves
+           this [false], so a caught exception is never miscounted as a
+           timeout. *)
+        let is_timeout_ref = ref false in
         let%bind cycle_outcome =
           (* Monitor.try_with is the crash safety net: an uncaught exception
              anywhere in the cycle body (strategy, risk gates, IPC, execution)
@@ -1161,6 +1181,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
               | `Result r -> return (r, false)
               | `Timeout -> return (timeout_cycle_result ~timeout_s, true)
             in
+            is_timeout_ref := is_timeout;
             let%bind () = on_cycle result in
             (* Skip checkpoint on timed-out cycles to prevent stale state *)
             let%bind () = if is_timeout then return () else on_checkpoint () in
@@ -1186,7 +1207,39 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
            cannot catch) stops the pings and lets systemd's WatchdogSec
            restart the unit. *)
         Sibyl_ipc.Sd_notify.notify "WATCHDOG=1";
-        let%bind () = after interval in
+        (* Zombie guard (T2 Task 5): a cycle that keeps TIMING OUT still reaches
+           the WATCHDOG=1 ping above every loop tail, so systemd's watchdog can
+           never catch it — it's "progressing" into a wall. After
+           [max_consecutive_cycle_timeouts] consecutive timeouts, self-restart
+           via [on_zombie] (default [Core.exit 1]; systemd Restart=always
+           recovers a fresh process). Counts [is_timeout] ONLY — never
+           KILLED/error cycles — so an intentional kill-switch halt (which
+           returns quickly with a KILLED error, not a timeout) can NEVER trip
+           this guard. Any non-timeout cycle resets the counter. *)
+        if !is_timeout_ref
+        then begin
+          state.consecutive_cycle_timeouts <- state.consecutive_cycle_timeouts + 1;
+          if state.consecutive_cycle_timeouts >= max_consecutive_cycle_timeouts then begin
+            Option.iter logger ~f:(fun l ->
+              Dx_log.log_event l ~level:Error_ ~event:"zombie_exit"
+                ~fields:[ "consecutive_cycle_timeouts", `Int state.consecutive_cycle_timeouts ]);
+            Out_channel.flush Out_channel.stdout;
+            Out_channel.flush Out_channel.stderr;
+            on_zombie ()
+          end
+        end
+        else state.consecutive_cycle_timeouts <- 0;
+        (* Deferred.choose unregisters the losing handler on resolution
+           (async_kernel v0.17 — the 2-choice list dispatches to [choose2],
+           which [remove_handler]s BOTH deferreds when one fires; verified in
+           deferred1.ml:167-168 + ivar0.ml:319-337), so re-racing the
+           persistent [shutdown_requested] Ivar each cycle does NOT accumulate
+           handlers on it. *)
+        let%bind () =
+          Deferred.choose
+            [ Deferred.choice (after interval) (fun () -> ())
+            ; Deferred.choice (Ivar.read state.shutdown_requested) (fun () -> ()) ]
+        in
         return (`Repeat ())))
 
   (** Run one poll cycle: fetch data -> generate signals -> execute.
@@ -1234,6 +1287,15 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
   (** Stop the trading loop gracefully. *)
   let stop state =
     state.running <- false
+
+  (** Request a prompt shutdown: sets [running <- false] AND wakes the
+      [run_with_strategy] loop immediately if it is parked in the
+      inter-cycle sleep, instead of leaving it to wait out the full
+      [interval]. Safe to call more than once (idempotent: only the first
+      call actually fills the Ivar). *)
+  let request_shutdown state =
+    state.running <- false;
+    Ivar.fill_if_empty state.shutdown_requested ()
 
   (** Get pending slice count (for monitoring/testing). *)
   let pending_slice_count state =

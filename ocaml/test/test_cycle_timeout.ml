@@ -166,6 +166,95 @@ let test_loop_continues_after_timeout () =
     Alcotest.(check bool) "ran at least 2 cycles" true (!cycle_count >= 2);
     return ())
 
+(* ── Zombie guard (T2 Task 5): self-restart after N consecutive
+   cycle timeouts ─────────────────────────────────────────────────
+   Reuses the SAME slow-exchange mechanism [test_timeout_returns_error] etc.
+   use to force a cycle timeout ([SlowPaper]/[slow_delay_s] + [SlowPaperTrader]
+   + a small [cycle_timeout_s]) rather than inventing a parallel slow-strategy
+   helper — the file's existing timeout tests already force this exact
+   condition, so this stays consistent with that pattern. *)
+
+(* Test: the injected ~on_zombie hook fires once consecutive_cycle_timeouts
+   reaches ~max_consecutive_cycle_timeouts. slow_delay_s is left elevated for
+   the WHOLE run (unlike test_loop_continues_after_timeout, which resets it
+   after cycle 1) so every cycle times out and the counter climbs
+   monotonically: 1, 2, 3 -> guard trips on the 3rd. Non-vacuous: if the guard
+   never fired, or fired on cycle 1 or 2, both assertions below would fail. *)
+let test_zombie_guard_exits_after_consecutive_timeouts () =
+  run_async (fun () ->
+    slow_delay_s := 2.0;  (* every cycle will time out against the 0.1s bound *)
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = SlowPaperTrader.create_state conn in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let strategy = make_strategy () in
+    let zombie_fired = ref false in
+    let cycle_count = ref 0 in
+    let%bind () =
+      SlowPaperTrader.run_with_strategy state
+        ~instruments:[ btc_perp ] ~strategy ~kill_switch ~risk_limits
+        ~interval:(sec 0.01) ~cycle_timeout_s:0.1
+        ~max_consecutive_cycle_timeouts:3
+        ~on_zombie:(fun () -> zombie_fired := true; state.running <- false)
+        ~on_cycle:(fun _result ->
+          cycle_count := !cycle_count + 1;
+          (* Safety valve: stop after 10 cycles even if the guard never fires,
+             so a broken implementation fails the test instead of hanging it. *)
+          if !cycle_count >= 10 then state.running <- false;
+          return ())
+        ()
+    in
+    slow_delay_s := 0.0;
+    Alcotest.(check bool) "zombie guard fired after 3 consecutive timeouts" true !zombie_fired;
+    Alcotest.(check bool) "counter reached threshold" true
+      (state.consecutive_cycle_timeouts >= 3);
+    return ())
+
+(* Companion test: a SINGLE timeout followed by healthy cycles must NOT trip
+   the guard — the counter resets on the first non-timeout cycle. Mirrors
+   [test_loop_continues_after_timeout]'s reset-after-first-cycle pattern.
+   Non-vacuous: without the reset (`else state.consecutive_cycle_timeouts <-
+   0`), the counter would stay pinned at 1 from cycle 1 forever (never
+   incremented past 1 either, since only cycle 1 times out) instead of
+   returning to 0 — so the final-value assertion below distinguishes
+   "reset happened" from "reset is missing". *)
+let test_zombie_guard_resets_after_healthy_cycle () =
+  run_async (fun () ->
+    slow_delay_s := 2.0;  (* only the first cycle will time out *)
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = SlowPaperTrader.create_state conn in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let strategy = make_strategy () in
+    let zombie_fired = ref false in
+    let cycle_count = ref 0 in
+    let%bind () =
+      SlowPaperTrader.run_with_strategy state
+        ~instruments:[ btc_perp ] ~strategy ~kill_switch ~risk_limits
+        ~interval:(sec 0.01) ~cycle_timeout_s:0.1
+        ~max_consecutive_cycle_timeouts:2
+        ~on_zombie:(fun () -> zombie_fired := true; state.running <- false)
+        ~on_cycle:(fun _result ->
+          cycle_count := !cycle_count + 1;
+          (* After the first (timed-out) cycle, make every subsequent cycle
+             healthy -- exactly the toggle test_loop_continues_after_timeout
+             uses. *)
+          slow_delay_s := 0.0;
+          if !cycle_count >= 4 then state.running <- false;
+          return ())
+        ()
+    in
+    slow_delay_s := 0.0;
+    Alcotest.(check bool) "zombie guard never fired (only 1 consecutive timeout)"
+      false !zombie_fired;
+    Alcotest.(check int) "counter reset to 0 after the first healthy cycle"
+      0 state.consecutive_cycle_timeouts;
+    return ())
+
 (* ── Test 5: No timeout when None ──────────────────── *)
 
 let test_no_timeout_when_none () =
@@ -267,6 +356,34 @@ let test_signal_sets_running_false () =
     (* Loop should exit immediately without running any cycles *)
     Alcotest.(check int) "no cycles run" 0 state.cycle_count;
     return ())
+
+(* ── Test: request_shutdown interrupts the inter-cycle sleep ────────
+   (T2 Task 4: SIGTERM must not wait out the full `interval` sleep before
+   the loop notices `running = false`.) *)
+
+let test_request_shutdown_interrupts_sleep () =
+  run_async (fun () ->
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = PaperTrader.create_state conn in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let strategy = make_strategy () in
+    (* long interval; request shutdown right after cycle 1 so the sleep is cut short *)
+    let loop =
+      PaperTrader.run_with_strategy state
+        ~instruments:[ btc_perp ] ~strategy ~kill_switch ~risk_limits
+        ~interval:(sec 30.0)
+        ~on_cycle:(fun _ -> PaperTrader.request_shutdown state; return ())
+        ()
+    in
+    (* if the sleep were NOT interruptible this would take ~30s; bound it well under *)
+    match%bind Clock.with_timeout (sec 5.0) loop with
+    | `Result () ->
+      Alcotest.(check bool) "loop exited promptly on request_shutdown" true (not state.running);
+      return ()
+    | `Timeout -> Alcotest.fail "run_with_strategy did not honor request_shutdown within 5s")
 
 (* ── Test 9: Monitor.try_with logs an on_cycle exception and continues ──
    (T2 stabilization: an uncaught exception anywhere in the wrapped cycle
@@ -607,12 +724,21 @@ let () =
         ; Alcotest.test_case "loop_continues" `Slow test_loop_continues_after_timeout
         ; Alcotest.test_case "no_timeout_when_none" `Quick test_no_timeout_when_none
         ] )
+    ; ( "zombie_guard"
+      , [ Alcotest.test_case "exits_after_consecutive_timeouts" `Slow
+            test_zombie_guard_exits_after_consecutive_timeouts
+        ; Alcotest.test_case "resets_after_healthy_cycle" `Slow
+            test_zombie_guard_resets_after_healthy_cycle
+        ] )
     ; ( "pnl"
       , [ Alcotest.test_case "updated_each_cycle" `Quick test_pnl_updated_each_cycle ] )
     ; ( "config"
       , [ Alcotest.test_case "default" `Quick test_config_timeout_default ] )
     ; ( "signal"
-      , [ Alcotest.test_case "sets_running_false" `Quick test_signal_sets_running_false ] )
+      , [ Alcotest.test_case "sets_running_false" `Quick test_signal_sets_running_false
+        ; Alcotest.test_case "request_shutdown_interrupts_sleep" `Quick
+            test_request_shutdown_interrupts_sleep
+        ] )
     ; ( "resilience"
       , [ Alcotest.test_case "cycle_exception_continues" `Quick test_cycle_exception_continues
         ; Alcotest.test_case "cycle_count_advances_on_kill" `Quick test_cycle_count_advances_on_kill

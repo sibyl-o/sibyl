@@ -18,6 +18,7 @@
   test_portfolio
   test_iron_condor
   test_checkpoint
+  test_circuit_breaker
   test_config
   test_delta_hedge
   test_log
@@ -115,7 +116,9 @@
   test_futures_curve
   test_perp_math
   test_perp_registry
-  test_sd_notify)
+  test_sd_notify
+  test_http_deadline
+  test_alpaca_breaker_wiring)
  (libraries
   alcotest
   core
