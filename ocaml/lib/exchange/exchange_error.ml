@@ -45,12 +45,20 @@ let parse_tag err =
 let is_retriable err =
   match parse_tag err with Some Retriable -> true | _ -> false
 
-(** True iff the error denotes a broker "insufficient buying power/funds"
+(** True iff the error denotes a broker "insufficient buying power"
     rejection — an EXPECTED per-order economic condition, NOT a system fault.
-    Narrow, high-precision match: must not shadow genuine auth/other faults. *)
+    Narrow, high-precision match: must not shadow genuine auth/other faults.
+
+    Deliberately does NOT match on bare "funds" — the real Alpaca message is
+    "insufficient options buying power" (note the word BETWEEN "insufficient"
+    and "buying power"; this is why the two substrings are checked
+    independently rather than as one contiguous phrase), but a bare "funds"
+    disjunct over-matched unrelated faults like "margin call: insufficient
+    funds available" or "insufficient permissions to access funds endpoint" —
+    neither of those is the exempt condition and both must still
+    [record_error]. *)
 let is_insufficient_funds err =
   let e = String.lowercase err in
   String.is_substring e ~substring:"insufficient"
   && (String.is_substring e ~substring:"buying power"
-      || String.is_substring e ~substring:"buying_power"
-      || String.is_substring e ~substring:"funds")
+      || String.is_substring e ~substring:"buying_power")

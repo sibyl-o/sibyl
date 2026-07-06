@@ -1232,11 +1232,13 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
             (match result with
              | Ok _filled ->
                Sibyl_risk.Kill_switch.record_success kill_switch
-             | Error e ->
-               if Sibyl_exchange.Exchange_error.is_insufficient_funds e then ()
-               else
-                 ignore (Sibyl_risk.Kill_switch.record_error kill_switch
-                   : Sibyl_risk.Kill_switch.event option));
+             | Error _e ->
+               (* No insufficient-funds exemption here (reverted, panel review):
+                  at shutdown the kill switch tripping is moot (we're already
+                  stopping), so exempting bought no value while silently
+                  swallowing a failed flatten. Record every error. *)
+               ignore (Sibyl_risk.Kill_switch.record_error kill_switch
+                 : Sibyl_risk.Kill_switch.event option));
             return ())
       in
       return ()

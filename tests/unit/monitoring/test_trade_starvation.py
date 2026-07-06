@@ -10,7 +10,7 @@ def _healthy_cycle(orders: int = 1) -> dict:
 
 
 def _dead_cycle() -> dict:
-    return {"orders_placed": 0, "signals_generated": 2, "errors": []}
+    return {"orders_placed": 0, "signals_generated": 0, "errors": []}
 
 
 def _funds_error_cycle() -> dict:
@@ -37,14 +37,19 @@ def test_marker_matches_real_gmk_incident_string() -> None:
 
 
 def test_real_incident_shape_starves_on_no_orders() -> None:
-    # The actual incident: 30 cycles, 0 orders, each carrying the KILLED/403 line.
+    # The actual incident: 30 cycles, 0 orders, 0 signals, each carrying the
+    # KILLED/403 line. The hard-stop check runs FIRST (FIX 4), so this is
+    # caught as "insufficient_funds_loop" rather than falling through to a
+    # signals-based no-orders/quiet-market branch — the naive "0 signals ⇒
+    # quiet" reading would otherwise have MISSED the very incident this
+    # tripwire exists to catch.
     cycles = [
         {"orders_placed": 0, "signals_generated": 0, "errors": [_REAL_INCIDENT_ERR]}
         for _ in range(30)
     ]
     v = check_trade_starvation(cycles, min_cycles=30)
     assert v.starved is True
-    assert "no_orders" in v.reason
+    assert v.reason == "insufficient_funds_loop"
 
 
 def test_real_incident_string_trips_funds_loop_branch() -> None:
@@ -68,12 +73,14 @@ def _killed_cycle() -> dict:
 # --- starved: zero orders ----------------------------------------------------
 
 
-def test_starved_no_orders_in_window() -> None:
+def test_quiet_market_no_orders_no_signals_not_starved() -> None:
+    """Zero orders AND zero signals across the window -> legitimately quiet
+    market (nothing to trade), NOT starved."""
     cycles = [_dead_cycle() for _ in range(30)]
     v = check_trade_starvation(cycles, min_cycles=30)
     assert isinstance(v, StarvationVerdict)
-    assert v.starved is True
-    assert v.reason == "no_orders_in_30_cycles"
+    assert v.starved is False
+    assert v.reason == "quiet_market"
     assert v.n_cycles == 30
     assert v.orders_in_window == 0
     assert v.last_order_cycle is None
@@ -85,10 +92,20 @@ def test_starved_no_orders_even_with_signals_generated() -> None:
     cycles = [{"orders_placed": 0, "signals_generated": 5, "errors": []} for _ in range(35)]
     v = check_trade_starvation(cycles, min_cycles=30)
     assert v.starved is True
-    assert v.reason == "no_orders_in_30_cycles"
+    assert v.reason == "no_orders_despite_signals"
 
 
-# --- starved: insufficient-funds / KILLED / AUTH_FAILED loop -----------------
+def test_no_orders_despite_signals_starves() -> None:
+    """30 cycles, 0 orders, nonzero signals, no errors -> starved,
+    "no_orders_despite_signals" (real starvation, distinct from a quiet
+    market where signals are also 0)."""
+    cycles = [{"orders_placed": 0, "signals_generated": 3, "errors": []} for _ in range(30)]
+    v = check_trade_starvation(cycles, min_cycles=30)
+    assert v.starved is True
+    assert v.reason == "no_orders_despite_signals"
+
+
+# --- starved: insufficient buying-power / 403 / AUTH_FAILED loop -------------
 
 
 def test_starved_insufficient_funds_403_loop() -> None:
@@ -102,11 +119,18 @@ def test_starved_insufficient_funds_403_loop() -> None:
     assert v.last_order_cycle == 29  # last cycle in the list placed an order
 
 
-def test_starved_killed_loop() -> None:
-    cycles = [_killed_cycle() for _ in range(29)] + [_healthy_cycle()]
+def test_bare_killed_marker_alone_does_not_trip_funds_loop() -> None:
+    """FIX 3 (panel review) dropped bare "killed" as a hard-stop marker: a
+    KillSwitch can trip for reasons that have nothing to do with a
+    recoverable buying-power condition (daily loss, drawdown, IPC halt, ...),
+    so a loose "killed" substring over-matched. Without a more specific
+    marker (buying power / buying_power / auth_failed / bare 403) and with
+    no signals generated either, this now correctly degrades to
+    "quiet_market" rather than a false "insufficient_funds_loop" alarm."""
+    cycles = [_killed_cycle() for _ in range(30)]
     v = check_trade_starvation(cycles, min_cycles=30)
-    assert v.starved is True
-    assert v.reason == "insufficient_funds_loop"
+    assert v.starved is False
+    assert v.reason == "quiet_market"
 
 
 def test_starved_auth_failed_loop() -> None:
@@ -120,7 +144,10 @@ def test_starved_auth_failed_loop() -> None:
     ]
     v = check_trade_starvation(cycles, min_cycles=30)
     assert v.starved is True
-    assert v.reason == "no_orders_in_30_cycles"  # zero-orders check fires first, both are true
+    # FIX 4 reorders the checks: the hard-stop/marker branch runs FIRST now,
+    # so an AUTH_FAILED-tagged loop is caught as insufficient_funds_loop
+    # (previously the zero-orders check ran first and both were true).
+    assert v.reason == "insufficient_funds_loop"
 
 
 def test_not_starved_below_insufficient_funds_frac_threshold() -> None:

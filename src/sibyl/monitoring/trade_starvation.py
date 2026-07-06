@@ -20,15 +20,20 @@ Design (mirrors ``feature_starvation.py``'s observe-only, fail-soft shape):
   concern, kept out of this pure module so it stays trivially testable.
 - Each cycle record is expected to look like
   ``{"orders_placed": int, "signals_generated": int, "errors": list[str]}``.
-  Two independent starvation signatures over the trailing ``min_cycles``
-  window:
-    (a) zero orders placed across the whole window — the loop is alive but
-        producing nothing (the CSP-degenerate shape, generalized to any
-        options/equities paper loop);
-    (b) a large fraction of cycles carry a hard-stop-looking error (an
-        insufficient-funds/buying-power message, a KillSwitch ``KILLED``
-        marker, or a broker ``AUTH_FAILED``) — the loop is stuck retrying a
-        condition it cannot recover from on its own.
+  Three signatures over the trailing ``min_cycles`` window, checked in this
+  ORDER (the hard-stop check runs FIRST so a genuine incident — which may
+  carry ``signals_generated: 0`` — is never masked by a quiet-market
+  classification; see (b)/(c)):
+    (a) a large fraction of cycles carry a hard-stop-looking error (a
+        "buying power"/"buying_power" phrase, an ``auth_failed`` marker, or a
+        bare HTTP ``403`` token) — the loop is stuck retrying a condition it
+        cannot recover from on its own;
+    (b) zero orders placed but nonzero signals generated across the window —
+        the loop is alive, scoring, but nothing is landing (real starvation,
+        the CSP-degenerate shape generalized to any options/equities paper
+        loop);
+    (c) zero orders AND zero signals — legitimately quiet market (nothing to
+        trade), NOT starved.
 - Fail-soft, total, and NEVER raises: this is explicitly NOT on the order
   path. Any malformed input (not a list, ``None``, unparseable per-cycle
   fields) degrades to ``StarvationVerdict(starved=False, reason="indeterminate")``
@@ -40,23 +45,29 @@ Design (mirrors ``feature_starvation.py``'s observe-only, fail-soft shape):
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 
-# Substrings (case-insensitive) marking a cycle's error list as a hard-stop
-# signature rather than an ordinary transient miss: a 403 insufficient-
-# buying-power loop, a KillSwitch trip, or a broker auth failure. Any single
-# match counts the cycle as "bad" for the insufficient-funds-loop check.
+# Phrase/token markers (case-insensitive) marking a cycle's error list as a
+# hard-stop signature rather than an ordinary transient miss: a 403
+# insufficient-buying-power loop or a broker auth failure. Deliberately
+# narrow — bare "insufficient", bare "403", and bare "killed" are NOT markers
+# here: they are common substrings of benign log lines (e.g. "insufficient
+# market data", a stray "403" in an unrelated payload, or a KillSwitch trip
+# for an unrelated reason like daily-loss/drawdown) and produced false
+# positives when used as loose substrings. Any single match counts the cycle
+# as "bad" for the hard-stop-loop check.
 _HARD_STOP_MARKERS: tuple[str, ...] = (
-    "insufficient",
-    "buying_power",
     "buying power",
-    "403",
-    "killed",
+    "buying_power",
     "auth_failed",
 )
+# A bare HTTP 403 status token, word-bounded so it doesn't fire on "40310000"
+# or other numeric substrings that merely contain "403".
+_HARD_STOP_TOKEN_RE = re.compile(r"\b403\b")
 
 
 @dataclass(frozen=True)
@@ -91,6 +102,19 @@ def _safe_orders_placed(cycle: object) -> int:
         return 0
 
 
+def _safe_signals(cycle: object) -> int:
+    """Best-effort ``signals_generated`` extraction; 0 on anything malformed."""
+    try:
+        if not isinstance(cycle, dict):
+            return 0
+        val = cycle.get("signals_generated", 0)
+        if val is None:
+            return 0
+        return int(val)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _safe_errors(cycle: object) -> list[str]:
     """Best-effort ``errors`` extraction; ``[]`` on anything malformed."""
     if not isinstance(cycle, dict):
@@ -102,9 +126,9 @@ def _safe_errors(cycle: object) -> list[str]:
 
 
 def _is_hard_stop_error(err: str) -> bool:
-    """True iff ``err`` looks like an insufficient-funds/KILLED/AUTH_FAILED marker."""
-    low = err.lower()
-    return any(marker in low for marker in _HARD_STOP_MARKERS)
+    """True iff ``err`` looks like an insufficient-buying-power/AUTH_FAILED marker."""
+    low = str(err).lower()
+    return any(m in low for m in _HARD_STOP_MARKERS) or bool(_HARD_STOP_TOKEN_RE.search(low))
 
 
 def _last_order_index(cycles: Sequence[object]) -> int | None:
@@ -125,18 +149,24 @@ def check_trade_starvation(
 
     Pure, observe-only, fail-soft: NEVER raises. The caller supplies
     ``cycles`` (oldest-first); each element is expected to be a dict with
-    ``orders_placed`` (int), ``signals_generated`` (int, unused today but
-    accepted for forward compatibility), and ``errors`` (list[str]).
+    ``orders_placed`` (int), ``signals_generated`` (int), and ``errors``
+    (list[str]).
 
-    Logic (evaluated over the trailing ``min_cycles`` records):
+    Logic (evaluated over the trailing ``min_cycles`` records, IN THIS ORDER):
       - fewer than ``min_cycles`` records supplied -> not enough history to
         judge -> ``starved=False, reason="insufficient_history"``.
-      - zero total ``orders_placed`` across the window -> the loop is alive
-        but placing nothing -> ``starved=True, reason="no_orders_in_N_cycles"``.
-      - else, if the fraction of cycles whose ``errors`` contain a hard-stop
-        marker (insufficient-funds / ``KILLED`` / ``AUTH_FAILED``) is
+      - if the fraction of cycles whose ``errors`` contain a hard-stop marker
+        (a "buying power" phrase, ``auth_failed``, or a bare ``403`` token) is
         ``>= insufficient_funds_frac`` -> the loop is stuck retrying a fault
         it cannot self-heal -> ``starved=True, reason="insufficient_funds_loop"``.
+        Checked FIRST, before the orders/signals checks below, so a genuine
+        hard-stop incident (which may show ``signals_generated: 0``) is never
+        misclassified as a merely-quiet market.
+      - else, zero ``orders_placed`` but nonzero ``signals_generated`` across
+        the window -> the loop is alive and scoring but nothing is landing ->
+        ``starved=True, reason="no_orders_despite_signals"``.
+      - else, zero ``orders_placed`` and zero ``signals_generated`` -> nothing
+        to trade -> ``starved=False, reason="quiet_market"``.
       - else -> ``starved=False, reason="healthy"``.
 
     Malformed input (``cycles`` not a list, ``None``, or per-cycle fields that
@@ -159,15 +189,7 @@ def check_trade_starvation(
 
         window = cycles[-min_cycles:]
         orders_in_window = sum(_safe_orders_placed(c) for c in window)
-
-        if orders_in_window == 0:
-            return StarvationVerdict(
-                True,
-                f"no_orders_in_{min_cycles}_cycles",
-                min_cycles,
-                last_order_idx,
-                0,
-            )
+        signals_in_window = sum(_safe_signals(c) for c in window)
 
         bad_cycles = sum(1 for c in window if any(_is_hard_stop_error(e) for e in _safe_errors(c)))
         if (bad_cycles / min_cycles) >= insufficient_funds_frac:
@@ -177,6 +199,24 @@ def check_trade_starvation(
                 min_cycles,
                 last_order_idx,
                 orders_in_window,
+            )
+
+        if orders_in_window == 0 and signals_in_window > 0:
+            return StarvationVerdict(
+                True,
+                "no_orders_despite_signals",
+                min_cycles,
+                last_order_idx,
+                0,
+            )
+
+        if orders_in_window == 0:
+            return StarvationVerdict(
+                False,
+                "quiet_market",
+                min_cycles,
+                last_order_idx,
+                0,
             )
 
         return StarvationVerdict(False, "healthy", min_cycles, last_order_idx, orders_in_window)
