@@ -215,6 +215,71 @@ class TestZeroRatio:
 
 
 # ============================================================
+# NaN / inf handling (missing data must not read as healthy)
+# ============================================================
+
+
+class TestNaNHandling:
+    """NaN and inf represent missing/invalid data and must NOT count as live.
+
+    Regression for the NaN-blindness bug: the health predicate was
+    ``v != 0.0 and v is not None``. Because ``float('nan') != 0.0`` is True,
+    a NaN (the way missing data manifests in a float feature dict) was counted
+    as a healthy nonzero value — so a mostly-NaN feature vector sailed through
+    the compression gate that this module exists to enforce.
+    """
+
+    def test_nan_not_counted_as_live(self):
+        """NaN feature values are excluded from the nonzero (live) count."""
+        checker = FeatureHealthChecker(feature_groups=FEATURE_GROUPS)
+        features = _build_features()  # all values 1.0
+        keys = list(features.keys())
+        n_nan = int(len(keys) * 0.60)
+        for key in keys[:n_nan]:
+            features[key] = float("nan")
+        result = checker.check_features(features)
+        # Only the remaining real 1.0 values are live.
+        assert result.nonzero_features == len(features) - n_nan
+
+    def test_mostly_nan_trips_compression_gate(self):
+        """A 60%-NaN feature vector must trip the zero/compression detector."""
+        checker = FeatureHealthChecker(feature_groups=FEATURE_GROUPS)
+        features = _build_features()
+        keys = list(features.keys())
+        for key in keys[: int(len(keys) * 0.60)]:
+            features[key] = float("nan")
+        result = checker.check_features(features)
+        assert any("zero" in issue.lower() for issue in result.issues), (
+            "60% missing (NaN) data must be flagged as compression"
+        )
+
+    def test_nan_group_flagged_unhealthy(self):
+        """A critical group whose values are all NaN must be flagged unhealthy."""
+        checker = FeatureHealthChecker(feature_groups=FEATURE_GROUPS)
+        features = _build_features()
+        prefix = FEATURE_GROUPS["base_offensive"]["prefixes"][0]
+        for key in list(features.keys()):
+            if key.startswith(prefix):
+                features[key] = float("nan")
+        result = checker.check_features(features)
+        status = next(s for s in result.group_statuses if s.name == "base_offensive")
+        assert status.nonzero_count == 0
+        assert not status.healthy
+        assert not result.healthy  # critical group failure blocks
+
+    def test_inf_not_counted_as_live(self):
+        """+/-inf are non-finite and must not count as live either."""
+        checker = FeatureHealthChecker(feature_groups=FEATURE_GROUPS)
+        features = _build_features()
+        keys = list(features.keys())
+        n_bad = int(len(keys) * 0.60)
+        for i, key in enumerate(keys[:n_bad]):
+            features[key] = float("inf") if i % 2 == 0 else float("-inf")
+        result = checker.check_features(features)
+        assert result.nonzero_features == len(features) - n_bad
+
+
+# ============================================================
 # Total feature count
 # ============================================================
 
