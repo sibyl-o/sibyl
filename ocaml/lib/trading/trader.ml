@@ -885,9 +885,18 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                       filled.id filled.filled_quantity final_qty) :: !errors);
                  return ()
                | Error e ->
-                 ignore (Sibyl_risk.Kill_switch.record_error kill_switch : Sibyl_risk.Kill_switch.event option);
-                 Option.iter metrics ~f:(fun m -> Sibyl_monitoring.Metrics.record_error m);
-                 errors := e :: !errors;
+                 if Sibyl_exchange.Exchange_error.is_insufficient_funds e then
+                   (* Expected economic condition: this order is unaffordable right now.
+                      Skip it — do NOT count toward the kill-switch fault trip, so a
+                      starved account can't halt the whole book. The Python
+                      trade-starvation tripwire (separate) surfaces a persistently-dry
+                      loop. *)
+                   errors := (sprintf "SKIP insufficient_funds: %s" e) :: !errors
+                 else begin
+                   ignore (Sibyl_risk.Kill_switch.record_error kill_switch : Sibyl_risk.Kill_switch.event option);
+                   Option.iter metrics ~f:(fun m -> Sibyl_monitoring.Metrics.record_error m);
+                   errors := e :: !errors
+                 end;
                  return ())))
       in
       (* Ack consumed IPC signals after execution *)
@@ -1223,9 +1232,11 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
             (match result with
              | Ok _filled ->
                Sibyl_risk.Kill_switch.record_success kill_switch
-             | Error _e ->
-               ignore (Sibyl_risk.Kill_switch.record_error kill_switch
-                 : Sibyl_risk.Kill_switch.event option));
+             | Error e ->
+               if Sibyl_exchange.Exchange_error.is_insufficient_funds e then ()
+               else
+                 ignore (Sibyl_risk.Kill_switch.record_error kill_switch
+                   : Sibyl_risk.Kill_switch.event option));
             return ())
       in
       return ()
