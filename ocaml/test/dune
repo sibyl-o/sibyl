@@ -117,7 +117,8 @@
   test_perp_math
   test_perp_registry
   test_sd_notify
-  test_http_deadline)
+  test_http_deadline
+  test_alpaca_breaker_wiring)
  (libraries
   alcotest
   core

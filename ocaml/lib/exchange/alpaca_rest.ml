@@ -13,10 +13,30 @@ type t =
   { credentials : Alpaca_auth.credentials
   ; rate_limiter : Rate_limiter.t
   ; http_timeout_s : float
+  ; breaker : Circuit_breaker.t
   }
 
 let create ?(http_timeout_s = Http_deadline.default_http_timeout_s) ~credentials () =
-  { credentials; rate_limiter = Rate_limiter.create (); http_timeout_s }
+  { credentials
+  ; rate_limiter = Rate_limiter.create ()
+  ; http_timeout_s
+  ; breaker = Circuit_breaker.create ()
+  }
+
+(** Guard the whole request (one breaker record per call, not per retry
+    attempt): reject fast while the breaker is open, otherwise run [body]
+    and record success/failure based on its outcome. *)
+let with_breaker breaker ~now (body : unit -> ('a, string) Result.t Deferred.t)
+  : ('a, string) Result.t Deferred.t =
+  match Circuit_breaker.before_request breaker ~now:(now ()) with
+  | `Reject reason -> return (Error (sprintf "alpaca: %s" reason))
+  | `Allow ->
+    let%bind r = body () in
+    (match r with
+     | Ok _ as ok -> Circuit_breaker.record_success breaker; return ok
+     | Error _ as err -> Circuit_breaker.record_failure breaker ~now:(now ()); return err)
+
+let for_testing_with_breaker = with_breaker
 
 (** Build full URL from base + path. *)
 let build_url ~base path =
@@ -37,6 +57,7 @@ let make_headers creds =
     transport failure (deadline timeout or a raised connection exception —
     see [Http_deadline]), up to 3 attempts. *)
 let request_with_retry t ~meth ~url ?body () =
+  with_breaker t.breaker ~now:Time_ns.now (fun () ->
   let max_retries = 3 in
   let rec loop attempt backoff_ms =
     if attempt > max_retries then
@@ -117,7 +138,7 @@ let request_with_retry t ~meth ~url ?body () =
             (sprintf "Alpaca HTTP %d: %s" code body_str)))
     end
   in
-  loop 1 200
+  loop 1 200)
 
 (** GET request. *)
 let get t ~base_url path =
