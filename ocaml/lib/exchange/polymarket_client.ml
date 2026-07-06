@@ -30,7 +30,7 @@ let connect () =
   match Polymarket_auth.from_env () with
   | Error e -> return (Error (Exchange_error.tag Auth_failed e))
   | Ok credentials ->
-    let rest = Polymarket_rest.create ~credentials in
+    let rest = Polymarket_rest.create ~credentials () in
     let%bind result =
       Polymarket_rest.get_clob rest
         "/balance-allowance?asset_type=COLLATERAL&signature_type=0"

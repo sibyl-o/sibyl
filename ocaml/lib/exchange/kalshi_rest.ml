@@ -13,14 +13,36 @@ type t =
   { credentials : Kalshi_auth.credentials
   ; rate_limiter : Rate_limiter.t
   ; demo : bool
+  ; http_timeout_s : float
+  ; breaker : Circuit_breaker.t
   }
 
-let create ~credentials ?(demo = true) () =
+let create
+    ~credentials
+    ?(demo = true)
+    ?(http_timeout_s = Http_deadline.default_http_timeout_s)
+    ()
+  =
   (* Kalshi: 20 non-matching/sec, 10 matching/sec *)
   let rate_limiter =
     Rate_limiter.create ~matching_rate:8.0 ~non_matching_rate:18.0 ()
   in
-  { credentials; rate_limiter; demo }
+  { credentials; rate_limiter; demo; http_timeout_s; breaker = Circuit_breaker.create () }
+
+(** Guard the whole request (one breaker record per call, not per retry
+    attempt): reject fast while the breaker is open, otherwise run [body]
+    and record success/failure based on its outcome. *)
+let with_breaker breaker ~now (body : unit -> ('a, string) Result.t Deferred.t)
+  : ('a, string) Result.t Deferred.t =
+  match Circuit_breaker.before_request breaker ~now:(now ()) with
+  | `Reject reason -> return (Error (sprintf "kalshi: %s" reason))
+  | `Allow ->
+    let%bind r = body () in
+    (match r with
+     | Ok _ as ok -> Circuit_breaker.record_success breaker; return ok
+     | Error _ as err -> Circuit_breaker.record_failure breaker ~now:(now ()); return err)
+
+let for_testing_with_breaker = with_breaker
 
 (** Build full URL from base + path. *)
 let build_url t path =
@@ -39,8 +61,11 @@ let make_headers creds ~method_ ~path =
   Cohttp.Header.of_list headers
 
 (** Execute an HTTP request with retry logic.
-    Retries on 429 and 5xx, exponential backoff 200ms → 400ms → 800ms. *)
+    Retries on 429 (rate limit), 5xx (server error), and a per-attempt
+    transport failure (deadline timeout or a raised connection exception —
+    see [Http_deadline]), up to 3 attempts. Backoff 200ms → 400ms → 800ms. *)
 let request_with_retry t ~meth ~path ?body () =
+  with_breaker t.breaker ~now:Time_ns.now (fun () ->
   let url = build_url t path in
   let method_str = match meth with
     | `GET -> "GET" | `POST -> "POST" | `DELETE -> "DELETE" | _ -> "GET"
@@ -62,43 +87,71 @@ let request_with_retry t ~meth ~path ?body () =
           Some (Cohttp_async.Body.of_string (Yojson.Safe.to_string json))
         | None -> None
       in
-      let%bind response, resp_body =
-        match meth, body_cohttp with
-        | `GET, _ ->
-          Cohttp_async.Client.get ~headers uri
-        | `POST, Some b ->
-          Cohttp_async.Client.post ~headers ~body:b uri
-        | `POST, None ->
-          Cohttp_async.Client.post ~headers uri
-        | `DELETE, Some b ->
-          Cohttp_async.Client.delete ~headers ~body:b uri
-        | `DELETE, None ->
-          Cohttp_async.Client.delete ~headers uri
-        | _ ->
-          Cohttp_async.Client.get ~headers uri
+      (* A transport failure (timeout or raised connection exception) is
+         retried with the same exponential backoff as the 429/5xx path
+         below; once [max_retries] attempts are exhausted it surfaces its
+         own descriptive Error instead of falling through to the generic
+         "Max retries exceeded" message above. *)
+      let retry_or_give_up reason =
+        if attempt >= max_retries then
+          return (Error reason)
+        else begin
+          let%bind () = after (Time_float.Span.of_ms (Float.of_int backoff_ms)) in
+          loop (attempt + 1) (backoff_ms * 2)
+        end
       in
-      let status = Cohttp.Response.status response in
-      let code = Cohttp.Code.code_of_status status in
-      let%bind body_str = Cohttp_async.Body.to_string resp_body in
-      if code >= 200 && code < 300 then begin
-        match Yojson.Safe.from_string body_str with
-        | json -> return (Ok json)
-        | exception exn ->
-          return (Error (sprintf "JSON parse error: %s" (Exn.to_string exn)))
-      end
-      else if code = 429 || (code >= 500 && code < 600) then begin
-        let%bind () = after (Time_float.Span.of_ms (Float.of_int backoff_ms)) in
-        loop (attempt + 1) (backoff_ms * 2)
-      end
-      else if code = 403 || code = 401 then
-        return (Error (Exchange_error.tag Auth_failed
-          (sprintf "Kalshi %d: %s" code body_str)))
-      else
-        return (Error (Exchange_error.tag Fatal
-          (sprintf "Kalshi HTTP %d: %s" code body_str)))
+      let%bind attempt_result =
+        Monitor.try_with ~run:`Now ~rest:`Log (fun () ->
+          Clock.with_timeout (sec t.http_timeout_s)
+            (match meth, body_cohttp with
+             | `GET, _ ->
+               Cohttp_async.Client.get ~headers uri
+             | `POST, Some b ->
+               Cohttp_async.Client.post ~headers ~body:b uri
+             | `POST, None ->
+               Cohttp_async.Client.post ~headers uri
+             | `DELETE, Some b ->
+               Cohttp_async.Client.delete ~headers ~body:b uri
+             | `DELETE, None ->
+               Cohttp_async.Client.delete ~headers uri
+             | _ ->
+               Cohttp_async.Client.get ~headers uri))
+      in
+      match attempt_result with
+      | Error exn ->
+        (* Raised connection exception (e.g. connection refused/reset) —
+           don't let it escape the retry loop; treat it like the other
+           retryable transport failures. *)
+        retry_or_give_up
+          (sprintf "Kalshi connection error (max retries %d exceeded) for %s: %s"
+             max_retries url (Exn.to_string exn))
+      | Ok `Timeout ->
+        retry_or_give_up
+          (sprintf "Kalshi request timed out after %.1fs (max retries %d exceeded) for %s"
+             t.http_timeout_s max_retries url)
+      | Ok (`Result (response, resp_body)) ->
+        let status = Cohttp.Response.status response in
+        let code = Cohttp.Code.code_of_status status in
+        let%bind body_str = Cohttp_async.Body.to_string resp_body in
+        if code >= 200 && code < 300 then begin
+          match Yojson.Safe.from_string body_str with
+          | json -> return (Ok json)
+          | exception exn ->
+            return (Error (sprintf "JSON parse error: %s" (Exn.to_string exn)))
+        end
+        else if code = 429 || (code >= 500 && code < 600) then begin
+          let%bind () = after (Time_float.Span.of_ms (Float.of_int backoff_ms)) in
+          loop (attempt + 1) (backoff_ms * 2)
+        end
+        else if code = 403 || code = 401 then
+          return (Error (Exchange_error.tag Auth_failed
+            (sprintf "Kalshi %d: %s" code body_str)))
+        else
+          return (Error (Exchange_error.tag Fatal
+            (sprintf "Kalshi HTTP %d: %s" code body_str)))
     end
   in
-  loop 1 200
+  loop 1 200)
 
 (** GET request. *)
 let get t path =
