@@ -664,8 +664,19 @@ class TestCLI:
         assert "crypto_v3" in result.output
         assert "crypto_v5" in result.output
 
-    def test_model_promote_command(self, runner, populated_registry):
+    def test_model_promote_command(self, runner, populated_registry, monkeypatch):
         from sibyl.cli import app
+
+        # Phase-2: promoting a crypto model to production now runs the offline
+        # directional-skill gate. This test exercises the registry promote/demote
+        # logic, not the gate (which has its own tests + an artifact-less crypto_v3
+        # fixture would correctly BLOCK) — so admit the gate here.
+        from sibyl.domains.crypto.offline_gate import OfflineGateVerdict
+
+        monkeypatch.setattr(
+            "sibyl.domains.crypto.offline_gate.evaluate_crypto_offline_gate",
+            lambda model_dir, **kw: OfflineGateVerdict(True, "test:admit", 4, 0.05, 0.03),
+        )
 
         # Promote v3 back to production (should demote v5)
         result = runner.invoke(app, ["model", "promote", "crypto_v3"])
