@@ -52,9 +52,54 @@ except Exception:  # noqa: BLE001 — defensive
     }
 
 from sibyl.autopilot.promotion_gate import PromotionDecision, decide
+from sibyl.domains.crypto.offline_gate import evaluate_crypto_offline_gate
 
 if TYPE_CHECKING:
     from sibyl.models.registry import ModelEntry, ModelRegistry
+
+
+# ---------------------------------------------------------------------------
+# Phase-2 offline directional-skill gate (fail-closed pre-check)
+# ---------------------------------------------------------------------------
+#
+# Crypto-only (v1). Runs the leakage-safe OOS directional-Brier gate on the
+# candidate's own artifact BEFORE it can earn shadow_production. A non-admit
+# verdict (or ANY exception from the gate itself) flips ``decision.promote``
+# to False in place — this is an ADDITIONAL upstream floor; the stage-2 live
+# RPS paired gate remains the downstream final arbiter.
+_OFFLINE_GATED_DOMAINS = frozenset({"crypto"})
+
+
+def _apply_offline_gate(domain: str, cand_entry: Any, decision: PromotionDecision) -> None:
+    """Fail-closed Phase-2 offline directional-skill pre-check.
+
+    Only for crypto. If ``decide()`` already rejected, do nothing — never
+    resurrect a rejected decision. Otherwise run the leakage-safe OOS
+    directional-Brier gate on the candidate's own artifact; a non-admit
+    verdict (or ANY exception) flips ``decision.promote`` to False in place
+    and appends the reason. The stage-2 live RPS gate remains downstream.
+    """
+    if domain not in _OFFLINE_GATED_DOMAINS or not decision.promote:
+        return
+    try:
+        verdict = evaluate_crypto_offline_gate(cand_entry.path)
+    except Exception as exc:  # noqa: BLE001 — fail-closed
+        logger.warning(
+            "offline_gate errored for %s — BLOCK: %r", getattr(cand_entry, "path", "?"), exc
+        )
+        decision.promote = False
+        decision.reason = f"{decision.reason} | offline_gate_error:{exc}"
+        return
+    if not verdict.admitted:
+        logger.warning(
+            "offline_gate BLOCK candidate=%s: %s (mean_delta=%s ci_low=%s)",
+            getattr(cand_entry, "path", "?"),
+            verdict.reason,
+            verdict.mean_delta_brier,
+            verdict.ci_low,
+        )
+        decision.promote = False
+        decision.reason = f"{decision.reason} | {verdict.reason}"
 
 
 # ---------------------------------------------------------------------------
@@ -1273,6 +1318,7 @@ def run_once(
         cast("Any", domain_cfg),
         require_overfitting_inputs=domain in _DSR_FAILCLOSED_DOMAINS,
     )
+    _apply_offline_gate(domain, cand_entry, decision)  # Phase-2 fail-closed pre-check
     outcome.reason = decision.reason
     if decision.promote:
         outcome.decision = "promoted_to_shadow"

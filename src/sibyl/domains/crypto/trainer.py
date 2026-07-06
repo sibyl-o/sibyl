@@ -83,6 +83,53 @@ _PARAM_GRID: dict[str, list[int | float]] = {
 }
 
 
+def _should_write_oos_artifact(target_mode: str) -> bool:
+    """Only the 'outcome' target mode yields a binary directional (up/down)
+    label with predict_proba[:,1] == P(up). edge_class/edge_residual carry
+    mispricing-class / residual semantics — NOT directional — so the offline
+    directional-Brier gate must not consume them."""
+    return target_mode == "outcome"
+
+
+def _write_directional_oos_artifact(
+    model_dir: str,
+    pristine_rows: pd.DataFrame,
+    p_above: list[float] | np.ndarray,
+    *,
+    interval: str = "1d",
+) -> None:
+    """Persist leakage-safe OOS directional predictions for the Phase-2 offline gate.
+
+    ``pristine_rows`` = val_cal_prune rows (out of booster-fit, early-stopping AND
+    calibrator-fit). ``p_above`` = raw booster P(up), aligned row-for-row. ``interval``
+    is the model's own bar interval (e.g. "1d", "1h") — persisted so the offline gate
+    computes trailing returns over the CORRECT horizon instead of assuming "1d" for
+    every model. Writes ``<model_dir>/walkforward/directional_oos.parquet``. No-op on
+    empty; raises on length mismatch (silent misalignment = silently-wrong RPS
+    downstream).
+    """
+    if pristine_rows is None or len(pristine_rows) == 0:
+        return
+    preds = np.asarray(p_above, dtype=float)
+    if len(preds) != len(pristine_rows):
+        raise ValueError(
+            f"OOS artifact misalignment: {len(preds)} preds vs {len(pristine_rows)} rows"
+        )
+    cols = ["as_of", "asset", "strike", "expiry_days", "spot", "label"]
+    out = pristine_rows.loc[:, cols].reset_index(drop=True)
+    out["p_above"] = preds
+    out["interval"] = interval
+    out = out[["as_of", "asset", "strike", "expiry_days", "spot", "p_above", "label", "interval"]]
+    wf = Path(model_dir) / "walkforward"
+    wf.mkdir(parents=True, exist_ok=True)
+    out.to_parquet(wf / "directional_oos.parquet", index=False)
+    logger.info(
+        "Wrote %d OOS directional predictions to %s (offline-gate artifact)",
+        len(out),
+        wf / "directional_oos.parquet",
+    )
+
+
 class CryptoModelTrainer:
     """Train XGBoost classifier for crypto binary contracts."""
 
@@ -1138,6 +1185,23 @@ class CryptoModelTrainer:
                 "brier": float(brier_score_loss(y_val_cal, y_pred_proba_cal)),
                 "log_loss": float(log_loss(y_val_cal, y_pred_proba_cal)),
             }
+
+            # Phase-2 offline-gate artifact: raw OOS directional predictions on the
+            # pristine val_cal_prune split (out of booster-fit, early-stopping AND
+            # calibrator-fit). Raw booster proba is a slightly-conservative Brier floor.
+            # Gated on target_mode == "outcome" — edge_class/edge_residual predict_proba
+            # columns are NOT P(up) and must never reach the directional gate.
+            if _should_write_oos_artifact(target_mode):
+                try:
+                    _oos_p_above = model.predict_proba(X_val_cal_prune)[:, 1]
+                    _write_directional_oos_artifact(
+                        str(self._output_dir),
+                        val_cal_prune_df,
+                        _oos_p_above,
+                        interval=self._interval,
+                    )
+                except Exception:  # never fail a train because the artifact write hiccuped
+                    logger.exception("OOS directional artifact write failed (non-fatal)")
         metrics.update(
             {
                 "n_train": len(train_df),

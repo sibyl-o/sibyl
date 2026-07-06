@@ -38,6 +38,22 @@ def audit_path(tmp_path: Path) -> Path:
     return tmp_path / "audit_trail.jsonl"
 
 
+@pytest.fixture(autouse=True)
+def _admit_offline_gate_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Phase-2: ``run_once`` now runs the crypto offline directional-skill gate
+    before promoting to shadow. These promotion-flow tests predate the gate and
+    use fake candidate paths with no OOS artifact (which would fail-close and
+    block promotion). Admit by default so they exercise the promotion DECISION in
+    isolation; the gate's own block/pass/exception behavior is covered by
+    ``test_retrain_loop_offline_gate.py``. A test may re-patch to block."""
+    from sibyl.domains.crypto.offline_gate import OfflineGateVerdict
+
+    monkeypatch.setattr(
+        "sibyl.autopilot.retrain_loop.evaluate_crypto_offline_gate",
+        lambda model_dir: OfflineGateVerdict(True, "test:admit", 4, 0.05, 0.03),
+    )
+
+
 def _entry(
     model_id: str,
     domain: str,
@@ -514,6 +530,54 @@ def test_run_once_crypto_promotes_with_valid_dsr_inputs(
     )
     assert outcome.decision == "promoted_to_shadow"
     assert tmp_registry.get_shadow_production("crypto").model_id == "crypto_v2"
+
+
+def test_run_once_crypto_blocked_by_offline_gate(
+    tmp_registry: ModelRegistry,
+    audit_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """End-to-end: a crypto candidate that WOULD promote on merit (strong
+    Sharpe/DSR) is BLOCKED when the Phase-2 offline directional-skill gate does
+    not admit — proving the pre-check is wired into run_once BEFORE the shadow
+    promotion and deprecates the candidate instead."""
+    from sibyl.domains.crypto.offline_gate import OfflineGateVerdict
+
+    tmp_registry.register(
+        _entry("crypto_v1", "crypto", 1, tmp_path / "crypto_v1", status="production")
+    )
+
+    def fake_runner(cmd, **kwargs):  # noqa: ANN001
+        tmp_registry.register(_entry("crypto_v2", "crypto", 2, tmp_path / "crypto_v2"))
+        return _make_completed(returncode=0, stdout="crypto_v2 trained")
+
+    # Same merit-passing metrics as the promote test above.
+    bt_vals = iter(
+        [
+            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55, "n_observations": 180, "n_trials": 1},
+            {"ic": 0.12, "sharpe": 1.30, "hit_rate": 0.60, "n_observations": 180, "n_trials": 1},
+        ]
+    )
+    # Override the autouse admit fixture: the offline gate BLOCKS this candidate.
+    monkeypatch.setattr(
+        "sibyl.autopilot.retrain_loop.evaluate_crypto_offline_gate",
+        lambda model_dir: OfflineGateVerdict(
+            False, "offline_gate:BLOCK:lost_to_naive", 4, -0.02, -0.05
+        ),
+    )
+
+    cfg = AutopilotConfig(audit_path=str(audit_path))
+    outcome = run_once(
+        "crypto",
+        cfg,
+        tmp_registry,
+        train_runner=fake_runner,
+        backtest_runner=lambda *a, **k: next(bt_vals),
+    )
+    assert outcome.decision == "rejected"
+    assert "offline_gate" in outcome.reason
+    assert tmp_registry.get("crypto_v2").status == "deprecated"
 
 
 def test_run_once_crypto_rejects_negative_sharpe_via_dsr(
