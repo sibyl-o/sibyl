@@ -1097,7 +1097,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(ipc_staleness_max_consecutive : int option)
     ?(primary_underlying : string option)
     ?(on_zombie = fun () -> Core.exit 1)
-    ?(max_consecutive_cycle_timeouts = 5)
+    ?(max_consecutive_cycle_timeouts = 3)
     ()
     =
     (* Preflight: run connectivity checks before trading loop *)
@@ -1229,6 +1229,12 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
           end
         end
         else state.consecutive_cycle_timeouts <- 0;
+        (* Deferred.choose unregisters the losing handler on resolution
+           (async_kernel v0.17 — the 2-choice list dispatches to [choose2],
+           which [remove_handler]s BOTH deferreds when one fires; verified in
+           deferred1.ml:167-168 + ivar0.ml:319-337), so re-racing the
+           persistent [shutdown_requested] Ivar each cycle does NOT accumulate
+           handlers on it. *)
         let%bind () =
           Deferred.choose
             [ Deferred.choice (after interval) (fun () -> ())

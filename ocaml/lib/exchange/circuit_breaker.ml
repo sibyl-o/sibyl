@@ -34,7 +34,7 @@ let record_failure t ~now =
   t.consecutive_failures <- t.consecutive_failures + 1;
   match t.st with
   | Half_open -> t.st <- Open; t.opened_at <- now
-  | Open -> t.opened_at <- now
+  | Open -> ()   (* already open; cooldown proceeds on schedule, don't extend it *)
   | Closed ->
     if t.consecutive_failures >= t.max_consecutive_failures
     then ( t.st <- Open; t.opened_at <- now )

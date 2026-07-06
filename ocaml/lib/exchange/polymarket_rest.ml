@@ -94,19 +94,29 @@ let request_with_retry t ~meth ~url ~headers ?body () =
       let%bind attempt_result =
         Monitor.try_with ~run:`Now ~rest:`Log (fun () ->
           Clock.with_timeout (sec t.http_timeout_s)
-            (match meth, body_cohttp with
-             | `GET, _ ->
-               Cohttp_async.Client.get ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers uri
-             | `POST, Some b ->
-               Cohttp_async.Client.post ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers ~body:b uri
-             | `POST, None ->
-               Cohttp_async.Client.post ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers uri
-             | `DELETE, Some b ->
-               Cohttp_async.Client.delete ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers ~body:b uri
-             | `DELETE, None ->
-               Cohttp_async.Client.delete ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers uri
-             | _ ->
-               Cohttp_async.Client.get ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers uri))
+            (* Read the response body INSIDE the deadline/breaker-protected
+               region: a server that sends headers then stalls the body is
+               bounded by [with_timeout], and any exception from [to_string]
+               (e.g. the [~interrupt] tearing down the socket mid-transfer) is
+               caught by [Monitor.try_with] and recorded/retried instead of
+               escaping [request_with_retry]/[with_breaker]. *)
+            (let%bind response, resp_body =
+               (match meth, body_cohttp with
+                | `GET, _ ->
+                  Cohttp_async.Client.get ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers uri
+                | `POST, Some b ->
+                  Cohttp_async.Client.post ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers ~body:b uri
+                | `POST, None ->
+                  Cohttp_async.Client.post ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers uri
+                | `DELETE, Some b ->
+                  Cohttp_async.Client.delete ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers ~body:b uri
+                | `DELETE, None ->
+                  Cohttp_async.Client.delete ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers uri
+                | _ ->
+                  Cohttp_async.Client.get ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers uri)
+             in
+             let%bind body_str = Cohttp_async.Body.to_string resp_body in
+             return (response, body_str)))
       in
       match attempt_result with
       | Error exn ->
@@ -120,10 +130,12 @@ let request_with_retry t ~meth ~url ~headers ?body () =
         retry_or_give_up
           (sprintf "Polymarket request timed out after %.1fs (max retries %d exceeded) for %s"
              t.http_timeout_s max_retries url)
-      | Ok (`Result (response, resp_body)) ->
+      | Ok (`Result (response, body_str)) ->
         let status = Cohttp.Response.status response in
         let code = Cohttp.Code.code_of_status status in
-        let%bind body_str = Cohttp_async.Body.to_string resp_body in
+        (* body_str was already read inside the deadline/breaker-protected
+           region above; only the code dispatch + JSON parse remain here
+           (incl. the empty-body -> `Assoc [] special case below). *)
         if code >= 200 && code < 300 then begin
           if String.is_empty body_str then
             return (Ok (`Assoc []))

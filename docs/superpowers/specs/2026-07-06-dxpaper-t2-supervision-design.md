@@ -70,13 +70,13 @@ val state : t -> [ `Closed | `Open | `Half_open ]
 
 **Files:** `ocaml/lib/trading/trader.ml` (the `run_with_strategy` loop, ~1125-1190).
 
-**What:** a live engine whose cycle keeps **timing out** still pings the watchdog every loop tail (`Sd_notify.notify "WATCHDOG=1"` after the timeout result), so systemd's `WatchdogSec` can never catch it — it's "progressing" into a wall. Guard: track `consecutive_cycle_timeouts` in `state`. Increment when `is_timeout` is true; **reset to 0 on any non-timeout cycle**. When it reaches `max_consecutive_cycle_timeouts` (default **5**), log a structured `zombie_exit` event (with the count) and `exit 1` — `Restart=always` (+ `RestartSec` backoff, `StartLimitBurst=5/600s` containment) recovers a fresh process.
+**What:** a live engine whose cycle keeps **timing out** still pings the watchdog every loop tail (`Sd_notify.notify "WATCHDOG=1"` after the timeout result), so systemd's `WatchdogSec` can never catch it — it's "progressing" into a wall. Guard: track `consecutive_cycle_timeouts` in `state`. Increment when `is_timeout` is true; **reset to 0 on any non-timeout cycle**. When it reaches `max_consecutive_cycle_timeouts` (default **3**), log a structured `zombie_exit` event (with the count) and `exit 1` — `Restart=always` (+ `RestartSec` backoff, `StartLimitBurst=5/600s` containment) recovers a fresh process. Wall-clock budget: each *unproductive* (wedged) iteration costs ≈ `cycle_timeout` (60s) + `interval` (60s) ≈ **120s**, so the default threshold of 3 self-restarts after ≈ **6 min** of continuous timeouts (not ~5 min — a wedged iteration is a full cycle-timeout plus the inter-cycle sleep, not just the timeout).
 
 **Why timeouts only (not errors):** a timed-out cycle is unambiguously wedged. A kill-switch/halt cycle returns *quickly* with a `KILLED` error (not a timeout), so this guard cannot false-fire on an intentional halt — a halted engine must stay up. (Do not count `result.errors` non-empty; count only `is_timeout`.)
 
 **Where to exit:** after the `WATCHDOG=1` ping and before `after interval`, so the last timeout is fully logged. Use the engine's existing exit path if one exists (grep `Shutdown.exit`/`exit`); otherwise `Core.exit 1` after flushing logs (`Out_channel.flush`).
 
-**Config:** `max_consecutive_cycle_timeouts : int` (default 5) on the trader config, or a module constant if config plumbing is disproportionate — implementer's call, but it MUST be overridable in tests.
+**Config:** `max_consecutive_cycle_timeouts : int` (default 3) on the trader config, or a module constant if config plumbing is disproportionate — implementer's call, but it MUST be overridable in tests.
 
 **Tests (`ocaml/test/test_cycle_timeout.ml`, extend):** drive `run_with_strategy` with an injected cycle that always times out (reuse the existing timeout test seam) and a small threshold; assert the process-exit path is invoked (inject an `~on_zombie` hook instead of a real `exit` so the test can observe it — the loop calls `~on_zombie ()` which defaults to `fun () -> Core.exit 1`; the test passes a hook that sets a ref and stops the loop). Assert a single timeout followed by a healthy cycle does NOT trigger it (counter resets).
 
@@ -106,7 +106,7 @@ Add a helper `request_shutdown : state -> unit` that does `state.running <- fals
 
 - **No `EXCHANGE` interface change** (A is transport-internal; deadlines are not new signature params).
 - **No systemd unit change** — the unit is already `Type=notify`/`WatchdogSec=300` from T1. T2 deploy = `dune build` + `systemctl --user restart sibyl-dx-paper`. No sudo, no unit swap.
-- **All new timeouts/thresholds configurable, with the current-safe defaults** above (http 10s, breaker 3/30s, zombie 5). Defaults must not false-trip the deployed csp config (interval 60s, cycle_timeout 60s default).
+- **All new timeouts/thresholds configurable, with the current-safe defaults** above (http 10s, breaker 3/30s, zombie 3). Defaults must not false-trip the deployed csp config (interval 60s, cycle_timeout 60s default).
 - **The zombie guard must never fire on an intentional halt** (count `is_timeout` only, never `KILLED`/error cycles).
 - **Tests must not use wall-clock for timing assertions** — inject `~now`/hooks; race against `Deferred.never ()` for hangs.
 - **`Monitor.try_with`/`Clock.with_timeout` semantics from T1 are preserved** — A/C/D live inside the existing T1 loop structure; do not remove the T1 watchdog ping or the cycle timeout.
