@@ -467,6 +467,10 @@
     "class": "DARK_DEFERRED",
     "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 genuine but needs PnL-history persistence (its in-mem buffer is empty per run)."
   },
+  "src/sibyl/monitoring/trade_starvation.py": {
+    "class": "DARK_DEFERRED",
+    "reason": "DEFERRED (2026-07-06): pure observe-only tripwire for the options-rail-starvation incident; landed with real-incident-string tests FIRST. The caller that assembles per-cycle records (only in the systemd journal today, not a rolling file) + surfaces the verdict (CLI/portal) is the scoped next increment. TOP follow-up of the options-rail-hardening PR."
+  },
   "src/sibyl/monitoring/transaction_cost.py": {
     "class": "DARK_DEFERRED",
     "reason": "REDUNDANT (verified 2026-06-27): primary-path TCA is the wired festina net-of-cost TCA (#1019, FestinaFillCostRepository); the generic 3-way analyzer has no consumer."
