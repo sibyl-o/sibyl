@@ -44,3 +44,13 @@ let parse_tag err =
 (** Check if error is retriable. *)
 let is_retriable err =
   match parse_tag err with Some Retriable -> true | _ -> false
+
+(** True iff the error denotes a broker "insufficient buying power/funds"
+    rejection — an EXPECTED per-order economic condition, NOT a system fault.
+    Narrow, high-precision match: must not shadow genuine auth/other faults. *)
+let is_insufficient_funds err =
+  let e = String.lowercase err in
+  String.is_substring e ~substring:"insufficient"
+  && (String.is_substring e ~substring:"buying power"
+      || String.is_substring e ~substring:"buying_power"
+      || String.is_substring e ~substring:"funds")

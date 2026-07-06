@@ -106,6 +106,21 @@ let test_parse_untagged () =
   let parsed = Sibyl_exchange.Exchange_error.parse_tag "no prefix here" in
   Alcotest.(check bool) "untagged → None" true (Option.is_none parsed)
 
+(* ── Insufficient-funds classifier ────────────── *)
+
+let test_insufficient_funds_alpaca () =
+  Alcotest.(check bool) "alpaca insufficient buying power → true" true
+    (Sibyl_exchange.Exchange_error.is_insufficient_funds
+       "[AUTH_FAILED] Alpaca 403 ... insufficient options buying power ...")
+
+let test_insufficient_funds_not_auth_failed () =
+  Alcotest.(check bool) "not authenticated → false" false
+    (Sibyl_exchange.Exchange_error.is_insufficient_funds "[AUTH_FAILED] Not authenticated")
+
+let test_insufficient_funds_not_retriable () =
+  Alcotest.(check bool) "timeout → false" false
+    (Sibyl_exchange.Exchange_error.is_insufficient_funds "[RETRIABLE] Timeout")
+
 (* ── Runner ──────────────────────────────────── *)
 
 let () =
@@ -135,5 +150,10 @@ let () =
         ; Alcotest.test_case "format_retriable" `Quick test_tag_format_retriable
         ; Alcotest.test_case "is_retriable" `Quick test_is_retriable
         ; Alcotest.test_case "parse_untagged" `Quick test_parse_untagged
+        ] )
+    ; ( "insufficient_funds"
+      , [ Alcotest.test_case "alpaca_buying_power" `Quick test_insufficient_funds_alpaca
+        ; Alcotest.test_case "not_auth_failed" `Quick test_insufficient_funds_not_auth_failed
+        ; Alcotest.test_case "not_retriable" `Quick test_insufficient_funds_not_retriable
         ] )
     ]
