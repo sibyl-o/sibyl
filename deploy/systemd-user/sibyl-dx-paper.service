@@ -15,7 +15,23 @@ StartLimitIntervalSec=600
 StartLimitBurst=5
 
 [Service]
-Type=simple
+# Type=notify + WatchdogSec: the OCaml engine sends READY=1 before its cycle
+# loop and WATCHDOG=1 at each loop tail (Sibyl_ipc.Sd_notify → $NOTIFY_SOCKET,
+# 2026-07-06). This makes a HANG — an orphaned Async Deferred, the cold-start
+# wedge that ran 48 min silent — self-restart within WatchdogSec, which
+# Restart=always alone could NEVER catch (it only reacts to process EXIT, not
+# a live-but-stuck scheduler). REQUIRES the matching OCaml build (sd_notify);
+# deploy the rebuilt binary + this unit together or Type=notify start-times-out.
+Type=notify
+NotifyAccess=main
+# 300s >> the engine's 60s in-process cycle timeout (+ cycle interval), so a
+# legitimately slow/timed-out cycle can't false-trip the watchdog; only a true
+# hang (no WATCHDOG=1 ping for 300s) triggers a systemd restart. Catches the
+# 48-min silent hang in ≤5 min instead of never.
+WatchdogSec=300
+# Bounded startup: READY=1 must arrive within 90s (Alpaca connectivity +
+# preflight run before the loop). Inert under the old Type=simple; real now.
+TimeoutStartSec=90
 WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/env
 ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx

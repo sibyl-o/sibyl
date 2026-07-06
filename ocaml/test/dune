@@ -114,7 +114,8 @@
   test_surface_state
   test_futures_curve
   test_perp_math
-  test_perp_registry)
+  test_perp_registry
+  test_sd_notify)
  (libraries
   alcotest
   core

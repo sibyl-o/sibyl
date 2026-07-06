@@ -268,6 +268,74 @@ let test_signal_sets_running_false () =
     Alcotest.(check int) "no cycles run" 0 state.cycle_count;
     return ())
 
+(* ── Test 9: Monitor.try_with logs an on_cycle exception and continues ──
+   (T2 stabilization: an uncaught exception anywhere in the wrapped cycle
+   body must not kill the Async scheduler.) [on_cycle] runs inside the new
+   Monitor.try_with, so raising there exercises the safety net directly
+   without depending on where inside run_strategy_cycle a real fault would
+   occur. If the exception were NOT caught, [run_with_strategy]'s enclosing
+   [Thread_safe.block_on_async_exn] would re-raise it and this test would
+   fail/error instead of observing cycle 4. *)
+
+let test_cycle_exception_continues () =
+  run_async (fun () ->
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = PaperTrader.create_state conn in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let strategy = make_strategy () in
+    let cycle_count = ref 0 in
+    let%bind () =
+      PaperTrader.run_with_strategy state
+        ~instruments:[ btc_perp ] ~strategy ~kill_switch ~risk_limits
+        ~interval:(sec 0.01)
+        ~on_cycle:(fun _result ->
+          cycle_count := !cycle_count + 1;
+          if !cycle_count = 2 then failwith "boom: simulated on_cycle fault";
+          if !cycle_count >= 4 then state.running <- false;
+          return ())
+        ()
+    in
+    Alcotest.(check bool) "loop survived the raise and kept going" true
+      (!cycle_count >= 4);
+    Alcotest.(check bool) "cycle_count (state) also advanced past the raise" true
+      (state.cycle_count >= 4);
+    return ())
+
+(* ── Test 10: cycle_count advances even on a killed cycle ──
+   (T2 stabilization: the counter is now incremented at the TOP of the loop's
+   else-branch, before run_strategy_cycle's kill-switch check can short-circuit
+   the cycle body — so "every iteration" really means every iteration.) *)
+
+let test_cycle_count_advances_on_kill () =
+  run_async (fun () ->
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = PaperTrader.create_state conn in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    Sibyl_risk.Kill_switch.trip kill_switch ~reason:"test: pre-tripped";
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let strategy = make_strategy () in
+    let cycle_count = ref 0 in
+    let%bind () =
+      PaperTrader.run_with_strategy state
+        ~instruments:[ btc_perp ] ~strategy ~kill_switch ~risk_limits
+        ~interval:(sec 0.01)
+        ~on_cycle:(fun result ->
+          cycle_count := !cycle_count + 1;
+          Alcotest.(check bool) "cycle result reports KILLED" true
+            (List.exists result.errors ~f:(String.is_substring ~substring:"KILLED"));
+          if !cycle_count >= 3 then state.running <- false;
+          return ())
+        ()
+    in
+    Alcotest.(check bool) "state.cycle_count advanced despite every cycle being killed" true
+      (state.cycle_count >= 3);
+    return ())
+
 (* ── IPC staleness circuit-breaker (roadmap D2) ────── *)
 
 (* A bridge pointing at an empty dir: the heartbeat file never exists, so
@@ -545,6 +613,10 @@ let () =
       , [ Alcotest.test_case "default" `Quick test_config_timeout_default ] )
     ; ( "signal"
       , [ Alcotest.test_case "sets_running_false" `Quick test_signal_sets_running_false ] )
+    ; ( "resilience"
+      , [ Alcotest.test_case "cycle_exception_continues" `Quick test_cycle_exception_continues
+        ; Alcotest.test_case "cycle_count_advances_on_kill" `Quick test_cycle_count_advances_on_kill
+        ] )
     ; ( "ipc_staleness_breaker"
       , [ Alcotest.test_case "trips_after_threshold" `Quick test_ipc_staleness_breaker_trips
         ; Alcotest.test_case "no_param_never_trips" `Quick test_ipc_staleness_no_param_never_trips
