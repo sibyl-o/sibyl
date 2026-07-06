@@ -330,6 +330,113 @@ let test_daily_pnl_pct () =
   let result = Sibyl_risk.Kill_switch.update_equity ks ~current_equity_cents:9_490_00 in
   Alcotest.(check bool) "5.1% triggers" true (Option.is_some result)
 
+(* ── Insufficient-funds exemption (mirrors trader.ml's decision) ──
+   Only trader.ml's MAIN EXECUTION LOOP (site 1) applies the exemption:
+     if Exchange_error.is_insufficient_funds e then (skip, no record)
+     else record_error kill_switch
+   This is the SAME decision, exercised directly against the kill switch so
+   the contrast (exempt vs. genuine fault) is unambiguous.
+
+   The shutdown-flatten path (site 2) does NOT apply this exemption — it was
+   reverted by FIX 2 (panel review): at shutdown the kill switch is moot
+   (already stopping), so exempting there prevented no book-halt while
+   silently swallowing a failed flatten. See
+   [apply_site2_shutdown_decision]/[test_site2_shutdown_flatten_no_exemption]
+   below for the contrasting site-2 behavior. *)
+
+let apply_trader_error_decision ks err =
+  if Sibyl_exchange.Exchange_error.is_insufficient_funds err then
+    None (* skipped: not counted as a fault, mirrors trader.ml site 1 only *)
+  else
+    Sibyl_risk.Kill_switch.record_error ks
+
+(* ── Test 26: 15 insufficient-funds errors do NOT trip the switch ───── *)
+
+let test_insufficient_funds_does_not_trip () =
+  let ks = default_ks () in
+  let err = "[AUTH_FAILED] Alpaca 403: insufficient buying power for this order" in
+  for _ = 1 to 15 do
+    ignore (apply_trader_error_decision ks err : Sibyl_risk.Kill_switch.event option)
+  done;
+  Alcotest.(check bool) "not killed after 15 insufficient-funds errors" false
+    (Sibyl_risk.Kill_switch.is_killed ks);
+  let status = Sibyl_risk.Kill_switch.status ks in
+  Alcotest.(check string) "consecutive_errors stayed at 0"
+    "0" (List.Assoc.find_exn status ~equal:String.equal "consecutive_errors")
+
+(* ── Test 27: 15 genuine-fault errors DO trip the switch (contrast) ─── *)
+
+let test_genuine_faults_do_trip () =
+  let ks = default_ks () in
+  let genuine_errors =
+    [ "[RETRIABLE] Timeout: public/get_order_book (id=42)"
+    ; "[AUTH_FAILED] Not authenticated"
+    ; "[FATAL] invalid request"
+    ; "[RETRIABLE] Not connected"
+    ]
+  in
+  for i = 1 to 15 do
+    let err = List.nth_exn genuine_errors (i % List.length genuine_errors) in
+    ignore (apply_trader_error_decision ks err : Sibyl_risk.Kill_switch.event option)
+  done;
+  Alcotest.(check bool) "killed after 15 genuine faults" true
+    (Sibyl_risk.Kill_switch.is_killed ks);
+  let status = Sibyl_risk.Kill_switch.status ks in
+  let consecutive =
+    Int.of_string (List.Assoc.find_exn status ~equal:String.equal "consecutive_errors")
+  in
+  Alcotest.(check bool) "consecutive_errors >= max_consecutive_errors (10)" true
+    (consecutive >= 10)
+
+(* ── Test 28: mixed stream — funds errors interleaved with genuine faults
+   still trips on the 10th genuine fault, proving the exemption doesn't
+   dilute the counter for the OTHER direction either (no reset-on-skip). ── *)
+
+let test_mixed_stream_trips_on_genuine_count () =
+  let ks = default_ks () in
+  (* Post-FIX-1 tightening, the exempt phrase must contain "buying power" —
+     a bare "insufficient funds" (no "buying power") is a genuine fault now. *)
+  let funds_err = "Order rejected: insufficient buying power available" in
+  let genuine_err = "[RETRIABLE] Timeout" in
+  (* Interleave: funds, genuine, funds, genuine, ... funds errors must not
+     advance (or reset) the fault counter. *)
+  for _ = 1 to 9 do
+    ignore (apply_trader_error_decision ks funds_err : Sibyl_risk.Kill_switch.event option);
+    ignore (apply_trader_error_decision ks genuine_err : Sibyl_risk.Kill_switch.event option)
+  done;
+  Alcotest.(check bool) "not killed at 9 genuine faults" false
+    (Sibyl_risk.Kill_switch.is_killed ks);
+  ignore (apply_trader_error_decision ks funds_err : Sibyl_risk.Kill_switch.event option);
+  let result = apply_trader_error_decision ks genuine_err in
+  Alcotest.(check bool) "10th genuine fault trips" true (Option.is_some result);
+  Alcotest.(check bool) "killed" true (Sibyl_risk.Kill_switch.is_killed ks)
+
+(* ── Site-2 (shutdown-flatten) reverted decision — NO exemption ──
+   FIX 2 (panel review) reverted the shutdown-flatten path in trader.ml to
+   [record_error] unconditionally, regardless of [is_insufficient_funds]:
+   at shutdown the kill switch tripping is moot (already stopping), so the
+   exemption prevented no book-halt while silently swallowing a failed
+   flatten. Mirrored here as a plain [record_error] call — site 2 no longer
+   branches on the exchange error at all. *)
+
+let apply_site2_shutdown_decision ks err =
+  ignore (err : string);
+  Sibyl_risk.Kill_switch.record_error ks
+
+(* ── Test 29: shutdown-flatten records EVERY error, even insufficient-funds ── *)
+
+let test_site2_shutdown_flatten_no_exemption () =
+  let ks = default_ks () in
+  let err = "[AUTH_FAILED] Alpaca 403: insufficient buying power for this order" in
+  for _ = 1 to 9 do
+    ignore (apply_site2_shutdown_decision ks err : Sibyl_risk.Kill_switch.event option)
+  done;
+  Alcotest.(check bool) "not yet killed at 9" false (Sibyl_risk.Kill_switch.is_killed ks);
+  let result = apply_site2_shutdown_decision ks err in
+  Alcotest.(check bool) "10th insufficient-funds-looking error still trips at shutdown" true
+    (Option.is_some result);
+  Alcotest.(check bool) "killed" true (Sibyl_risk.Kill_switch.is_killed ks)
+
 (* ── Runner ─────────────────────────────────── *)
 
 let () =
@@ -377,4 +484,11 @@ let () =
         ; Alcotest.test_case "zero_equity" `Quick test_zero_equity_guard
         ; Alcotest.test_case "custom_config" `Quick test_custom_config
         ] )
+    ; ( "insufficient_funds_exemption"
+      , [ Alcotest.test_case "exempt_no_trip" `Quick test_insufficient_funds_does_not_trip
+        ; Alcotest.test_case "genuine_faults_trip" `Quick test_genuine_faults_do_trip
+        ; Alcotest.test_case "mixed_stream" `Quick test_mixed_stream_trips_on_genuine_count
+        ] )
+    ; ( "site2_shutdown_no_exemption"
+      , [ Alcotest.test_case "no_exemption" `Quick test_site2_shutdown_flatten_no_exemption ] )
     ]

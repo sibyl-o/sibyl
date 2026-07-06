@@ -106,6 +106,54 @@ let test_parse_untagged () =
   let parsed = Sibyl_exchange.Exchange_error.parse_tag "no prefix here" in
   Alcotest.(check bool) "untagged → None" true (Option.is_none parsed)
 
+(* ── Insufficient-funds classifier ────────────── *)
+
+let test_insufficient_funds_alpaca () =
+  Alcotest.(check bool) "alpaca insufficient buying power → true" true
+    (Sibyl_exchange.Exchange_error.is_insufficient_funds
+       "[AUTH_FAILED] Alpaca 403 ... insufficient options buying power ...")
+
+let test_insufficient_funds_not_auth_failed () =
+  Alcotest.(check bool) "not authenticated → false" false
+    (Sibyl_exchange.Exchange_error.is_insufficient_funds "[AUTH_FAILED] Not authenticated")
+
+let test_insufficient_funds_not_retriable () =
+  Alcotest.(check bool) "timeout → false" false
+    (Sibyl_exchange.Exchange_error.is_insufficient_funds "[RETRIABLE] Timeout")
+
+let test_insufficient_funds_bare_phrase () =
+  Alcotest.(check bool) "insufficient options buying power (bare) → true" true
+    (Sibyl_exchange.Exchange_error.is_insufficient_funds
+       "insufficient options buying power")
+
+(* The verbatim dx-paper error line from the 2026-07 gmk incident this
+   predicate exists to catch — locks the classifier against real evidence. *)
+let test_insufficient_funds_full_incident_line () =
+  let line =
+    "KILLED: [AUTH_FAILED] Alpaca 403 Forbidden: {\"code\":40310000,\
+     \"message\":\"insufficient options buying power for cash-secured put \
+     (required: 28490.01, available: 0)\",\"options_buying_power\":\"0\"}"
+  in
+  Alcotest.(check bool) "full incident line → true" true
+    (Sibyl_exchange.Exchange_error.is_insufficient_funds line)
+
+(* ── FIX 1 (panel review): bare "funds" disjunct dropped — these must NOT
+   be exempted, so they still flow to [record_error]. ──────────────── *)
+
+let test_insufficient_funds_margin_call_not_exempted () =
+  Alcotest.(check bool) "margin call: insufficient funds available → false" false
+    (Sibyl_exchange.Exchange_error.is_insufficient_funds
+       "margin call: insufficient funds available")
+
+let test_insufficient_funds_market_data_not_exempted () =
+  Alcotest.(check bool) "insufficient market data → false" false
+    (Sibyl_exchange.Exchange_error.is_insufficient_funds "insufficient market data")
+
+let test_insufficient_funds_permissions_not_exempted () =
+  Alcotest.(check bool) "insufficient permissions to access funds endpoint → false" false
+    (Sibyl_exchange.Exchange_error.is_insufficient_funds
+       "insufficient permissions to access funds endpoint")
+
 (* ── Runner ──────────────────────────────────── *)
 
 let () =
@@ -135,5 +183,18 @@ let () =
         ; Alcotest.test_case "format_retriable" `Quick test_tag_format_retriable
         ; Alcotest.test_case "is_retriable" `Quick test_is_retriable
         ; Alcotest.test_case "parse_untagged" `Quick test_parse_untagged
+        ] )
+    ; ( "insufficient_funds"
+      , [ Alcotest.test_case "alpaca_buying_power" `Quick test_insufficient_funds_alpaca
+        ; Alcotest.test_case "not_auth_failed" `Quick test_insufficient_funds_not_auth_failed
+        ; Alcotest.test_case "not_retriable" `Quick test_insufficient_funds_not_retriable
+        ; Alcotest.test_case "bare_phrase" `Quick test_insufficient_funds_bare_phrase
+        ; Alcotest.test_case "full_incident_line" `Quick test_insufficient_funds_full_incident_line
+        ; Alcotest.test_case "margin_call_not_exempted" `Quick
+            test_insufficient_funds_margin_call_not_exempted
+        ; Alcotest.test_case "market_data_not_exempted" `Quick
+            test_insufficient_funds_market_data_not_exempted
+        ; Alcotest.test_case "permissions_not_exempted" `Quick
+            test_insufficient_funds_permissions_not_exempted
         ] )
     ]
