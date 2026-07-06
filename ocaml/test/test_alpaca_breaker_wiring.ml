@@ -18,7 +18,7 @@ let test_open_breaker_fails_fast () =
       (match r2 with Error e -> String.is_substring e ~substring:"circuit open" | Ok _ -> false);
     return ())
 
-let test_success_passes_and_resets () =
+let test_success_passes_through () =
   run (fun () ->
     let breaker = Sibyl_exchange.Circuit_breaker.create ~max_consecutive_failures:2 () in
     let body () = return (Ok 7) in
@@ -30,4 +30,4 @@ let () =
   Alcotest.run "alpaca_breaker_wiring"
     [ ("wiring",
        [ Alcotest.test_case "open_breaker_fails_fast" `Quick test_open_breaker_fails_fast
-       ; Alcotest.test_case "success_passes_and_resets" `Quick test_success_passes_and_resets ]) ]
+       ; Alcotest.test_case "success_passes_through" `Quick test_success_passes_through ]) ]

@@ -96,17 +96,17 @@ let request_with_retry t ~meth ~url ~headers ?body () =
           Clock.with_timeout (sec t.http_timeout_s)
             (match meth, body_cohttp with
              | `GET, _ ->
-               Cohttp_async.Client.get ~headers uri
+               Cohttp_async.Client.get ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers uri
              | `POST, Some b ->
-               Cohttp_async.Client.post ~headers ~body:b uri
+               Cohttp_async.Client.post ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers ~body:b uri
              | `POST, None ->
-               Cohttp_async.Client.post ~headers uri
+               Cohttp_async.Client.post ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers uri
              | `DELETE, Some b ->
-               Cohttp_async.Client.delete ~headers ~body:b uri
+               Cohttp_async.Client.delete ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers ~body:b uri
              | `DELETE, None ->
-               Cohttp_async.Client.delete ~headers uri
+               Cohttp_async.Client.delete ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers uri
              | _ ->
-               Cohttp_async.Client.get ~headers uri))
+               Cohttp_async.Client.get ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers uri))
       in
       match attempt_result with
       | Error exn ->

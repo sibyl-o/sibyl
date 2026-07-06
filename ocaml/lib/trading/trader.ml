@@ -1224,6 +1224,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
               Dx_log.log_event l ~level:Error_ ~event:"zombie_exit"
                 ~fields:[ "consecutive_cycle_timeouts", `Int state.consecutive_cycle_timeouts ]);
             Out_channel.flush Out_channel.stdout;
+            Out_channel.flush Out_channel.stderr;
             on_zombie ()
           end
         end
