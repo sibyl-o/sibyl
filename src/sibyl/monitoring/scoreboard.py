@@ -1280,6 +1280,15 @@ def persist_equities_rank_ic_point(
     gate DROP a thin rebalance from the paired set rather than averaging its noisy
     IC in.
     """
+    # PG-ONLY BY DESIGN — DO NOT add an equities `data/equities/rolling_ic.jsonl`
+    # sidecar. Equities `composite_rank_ic` is served straight from
+    # `model_performance_series` (the `/api/portal/rolling-ic` reader prefers the
+    # DB path for equities). The JSONL sidecar (`ScoreboardSubscriber._append_sidecar`)
+    # is deliberately wired ONLY for the settlement-bus domains (nfl/mlb/nhl/crypto/
+    # weather); equities is excluded, and the ADR-002 90d-arbiter reads the DB series.
+    # Regression-locked by tests/unit/monitoring/test_rolling_ic_endpoint.py
+    # ::test_equities_sidecar_ignored_db_path_wins — an equities sidecar must never
+    # shadow the canonical DB series, so adding one would break that test.
     computed_at = computed_at or datetime.now(UTC)
     # n = names in the universe; the marginal CI is NULL by design, so only the
     # count floor bites (the width ceiling has no width to measure).
