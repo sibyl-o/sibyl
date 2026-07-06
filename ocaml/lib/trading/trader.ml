@@ -919,7 +919,12 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
             end else return ()
           end else return ()
       in
-      state.cycle_count <- state.cycle_count + 1;
+      (* cycle_count is incremented at the TOP of the run_with_strategy loop's
+         else-branch (cycle-count-at-entry), not here — so it advances even if
+         this cycle is killed/times-out/raises before reaching this point.
+         That moves the modular reads above (:401 %10, :901 %rc.interval) and
+         the %50 metrics-export read below by one cycle relative to the old
+         post-increment scheme; the shift is intended. *)
       (* Record cycle metrics *)
       let elapsed_ms =
         Time_ns.Span.to_ms (Time_ns.diff (Time_ns.now ()) cycle_start) in
@@ -1087,48 +1092,86 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
         return ()
       end else return ()
     in
+    (* Cycle is ALWAYS time-bounded: an explicit [cycle_timeout_s] wins, else
+       this generous default. Prevents the orphaned-Deferred wedge (the
+       confirmed cold-start hang) from ever running unbounded again. *)
+    let default_cycle_timeout_s = 120.0 in
+    (* Tell systemd (Type=notify) the engine is up; no-op off-systemd/tests. *)
+    Sibyl_ipc.Sd_notify.notify "READY=1";
     Deferred.repeat_until_finished () (fun () ->
       if not state.running
       then return (`Finished ())
       else (
-        let cycle_deferred =
-          run_strategy_cycle state ~instruments ~strategy ~kill_switch ~risk_limits
-            ?bridge ?position_limits ?get_margin ?vpin ?execution_config
-            ?kyle_lambda ?propagator ?feed_metrics ?exec_algorithm ?slippage
-            ?order_tracker ?margin_cache ?liquidity_config ?data_quality_gate
-            ?cvar_gate ?flash_crash ?vol_regime ?bridge_for_regime
-            ?regime_max_stale_s ?signal_consumer ?reconciliation_config
-            ?margin_gate_config ?pnl_tracker ?logger ?ipc_heartbeat_timeout_s
-            ?ipc_staleness_max_consecutive ?primary_underlying ()
+        (* cycle-count-at-entry: advances even when the cycle body below
+           raises (caught by Monitor.try_with), times out, or is killed —
+           "every iteration" includes ones that never reach the tail. This
+           shifts run_strategy_cycle's modular reads (:401 %10, :901
+           %rc.interval, :931 %50) by one cycle vs. the old post-increment
+           site; intended, see the comment at the old site. *)
+        state.cycle_count <- state.cycle_count + 1;
+        let%bind cycle_outcome =
+          (* Monitor.try_with is the crash safety net: an uncaught exception
+             anywhere in the cycle body (strategy, risk gates, IPC, execution)
+             is caught and logged here instead of propagating to — and
+             killing — the Async scheduler. [~rest:`Log] extends the same
+             treatment to errors surfacing after the body's Deferred.t is
+             already determined (background jobs it spawned), so nothing this
+             cycle can start crashes the process. *)
+          Monitor.try_with ~rest:`Log (fun () ->
+            let cycle_deferred =
+              run_strategy_cycle state ~instruments ~strategy ~kill_switch ~risk_limits
+                ?bridge ?position_limits ?get_margin ?vpin ?execution_config
+                ?kyle_lambda ?propagator ?feed_metrics ?exec_algorithm ?slippage
+                ?order_tracker ?margin_cache ?liquidity_config ?data_quality_gate
+                ?cvar_gate ?flash_crash ?vol_regime ?bridge_for_regime
+                ?regime_max_stale_s ?signal_consumer ?reconciliation_config
+                ?margin_gate_config ?pnl_tracker ?logger ?ipc_heartbeat_timeout_s
+                ?ipc_staleness_max_consecutive ?primary_underlying ()
+            in
+            let timeout_cycle_result ~timeout_s =
+              Option.iter logger ~f:(fun l ->
+                Dx_log.log_event l ~level:Error_ ~event:"cycle_timeout"
+                  ~fields:[ "cycle", `Int state.cycle_count
+                          ; "timeout_s", `Float timeout_s ]);
+              { orderbook_ok = false; signals_generated = 0
+              ; orders_placed = 0
+              ; errors = [ sprintf "cycle %d timed out after %.0fs"
+                             state.cycle_count timeout_s ] }
+            in
+            let timeout_s = Option.value cycle_timeout_s ~default:default_cycle_timeout_s in
+            let%bind result =
+              match%bind Clock.with_timeout (sec timeout_s) cycle_deferred with
+              | `Result r -> return r
+              | `Timeout -> return (timeout_cycle_result ~timeout_s)
+            in
+            let%bind () = on_cycle result in
+            (* Skip checkpoint on timed-out cycles to prevent stale state *)
+            let is_timeout = List.exists result.errors
+              ~f:(String.is_substring ~substring:"timed out") in
+            let%bind () = if is_timeout then return () else on_checkpoint () in
+            (* IPC: write heartbeat *)
+            (match bridge with
+             | Some b -> ignore (Sibyl_ipc.Bridge.write_heartbeat b : (unit, string) Result.t)
+             | None -> ());
+            return ())
         in
-        let%bind result =
-          match cycle_timeout_s with
-          | None -> cycle_deferred
-          | Some timeout_s ->
-            (match%bind
-               Clock.with_timeout (sec timeout_s) cycle_deferred
-             with
-             | `Result r -> return r
-             | `Timeout ->
-               Option.iter logger ~f:(fun l ->
-                 Dx_log.log_event l ~level:Error_ ~event:"cycle_timeout"
-                   ~fields:[ "cycle", `Int state.cycle_count
-                           ; "timeout_s", `Float timeout_s ]);
-               return
-                 { orderbook_ok = false; signals_generated = 0
-                 ; orders_placed = 0
-                 ; errors = [ sprintf "cycle %d timed out after %.0fs"
-                                state.cycle_count timeout_s ] })
-        in
-        let%bind () = on_cycle result in
-        (* Skip checkpoint on timed-out cycles to prevent stale state *)
-        let is_timeout = List.exists result.errors
-          ~f:(String.is_substring ~substring:"timed out") in
-        let%bind () = if is_timeout then return () else on_checkpoint () in
-        (* IPC: write heartbeat *)
-        (match bridge with
-         | Some b -> ignore (Sibyl_ipc.Bridge.write_heartbeat b : (unit, string) Result.t)
-         | None -> ());
+        (match cycle_outcome with
+         | Ok () -> ()
+         | Error exn ->
+           Option.iter logger ~f:(fun l ->
+             Dx_log.log_event l ~level:Error_ ~event:"cycle_exception"
+               ~fields:
+                 [ "cycle", `Int state.cycle_count
+                 ; "exn", `String (Exn.to_string exn)
+                 ; "backtrace", `String (Backtrace.to_string (Backtrace.Exn.most_recent ()))
+                 ]));
+        (* Watchdog: pet unconditionally on success, timeout, AND
+           caught-exception paths — anything that reaches here means the loop
+           progressed. Only a genuine hang (an orphaned Deferred inside
+           run_strategy_cycle that never resolves, which Monitor.try_with
+           cannot catch) stops the pings and lets systemd's WatchdogSec
+           restart the unit. *)
+        Sibyl_ipc.Sd_notify.notify "WATCHDOG=1";
         let%bind () = after interval in
         return (`Repeat ())))
 
