@@ -702,7 +702,24 @@ class EquityIngestion:
                         limit=20,
                     )
                     await asyncio.sleep(self._fmp_delay)
-                rows = self._merge_fundamentals(ratios, key_metrics, profile, growth)
+                # Point-in-time availability (SIBYL_PIT_FUNDAMENTALS): OFF by
+                # default → skip the extra fetch and pass None so the write path
+                # is byte-identical to legacy. ON → the raw income statement's
+                # acceptedDate is the only honest availability signal for the
+                # ratio/key-metric features (which carry no filing date).
+                from sibyl.domains.equities.data.pit_availability import (
+                    pit_fundamentals_enabled,
+                )
+
+                income_statement = None
+                if pit_fundamentals_enabled():
+                    income_statement = await fetcher.fetch_income_statement(
+                        ticker, period="annual", limit=10
+                    )
+                    await asyncio.sleep(self._fmp_delay)
+                rows = self._merge_fundamentals(
+                    ratios, key_metrics, profile, growth, income_statement=income_statement
+                )
                 if rows:
                     df = pd.DataFrame(rows)
                     total += self._store.save_fundamentals(ticker, df)
@@ -2191,8 +2208,17 @@ class EquityIngestion:
         key_metrics: list[dict],
         profile: dict,
         growth: list[dict] | None = None,
+        income_statement: list[dict] | None = None,
     ) -> list[dict]:
-        """Merge FMP ratios + key metrics + profile + growth into _FUNDAMENTAL_COLS schema."""
+        """Merge FMP ratios + key metrics + profile + growth into _FUNDAMENTAL_COLS schema.
+
+        ``income_statement`` (optional) supplies the real SEC ``acceptedDate``
+        per fiscal period, joined by the shared period-end ``date``, so each
+        merged row gets a point-in-time ``available_date`` instead of leaking on
+        the period-end. The ratio/key-metric endpoints carry no filing date, so
+        propagating acceptedDate from the raw statement is the only honest source
+        for their availability.
+        """
         # Build rows keyed by date from ratios.
         by_date: dict[str, dict] = {}
 
@@ -2270,6 +2296,52 @@ class EquityIngestion:
                     val = profile.get(profile_key)
                     if val is not None:
                         row[feat] = val
+
+        # Point-in-time availability — active ONLY when the caller passes an
+        # income_statement (it passes None when SIBYL_PIT_FUNDAMENTALS is off, so
+        # the write path stays byte-identical to legacy). A filing's numbers are
+        # usable only after the SEC accepts it, not on the fiscal period-end.
+        # Inherit the real acceptedDate from the raw income statement, joined on
+        # a NORMALISED period-end so a "2024-12-31" vs "2024-12-31 00:00:00"
+        # format mismatch can't silently miss. Fail CLOSED (far-future sentinel)
+        # on an unparseable date so an error path can never re-open the leak.
+        # Quarterly growth-only rows get the annual (+90d) fallback — this is
+        # over-conservative (delays availability) but never leaks; income_statement
+        # is fetched annual so there is no quarterly acceptedDate to join.
+        if income_statement is not None:
+            from sibyl.domains.equities.data.pit_availability import (
+                compute_available_date,
+                to_iso_date,
+            )
+
+            accepted_by_period: dict[str, str] = {}
+            for stmt in income_statement:
+                key = to_iso_date(stmt.get("date"))
+                accepted = (
+                    stmt.get("acceptedDate")
+                    or stmt.get("filingDate")
+                    or stmt.get("fillingDate")  # FMP's historical mis-spelling
+                )
+                if key is not None and accepted:
+                    accepted_by_period[key] = accepted
+
+            joined = 0
+            for d, row in by_date.items():
+                norm = to_iso_date(d)
+                accepted = accepted_by_period.get(norm) if norm is not None else None
+                if accepted is not None:
+                    joined += 1
+                avail = compute_available_date(d, accepted, period_type="annual")
+                # Fail closed on an unparseable date: a far-future sentinel is
+                # never selected by the PIT walker. Kept within pandas' datetime
+                # bounds (max 2262-04-11) so a downstream to_datetime can't raise
+                # OutOfBoundsDatetime; still sorts after any real date as a string.
+                row["available_date"] = avail.isoformat() if avail is not None else "2261-12-31"
+            logger.debug(
+                "pit availability: %d/%d fundamentals rows joined a real acceptedDate",
+                joined,
+                len(by_date),
+            )
 
         return list(by_date.values())
 
