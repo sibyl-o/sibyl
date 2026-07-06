@@ -21,6 +21,46 @@ def _funds_error_cycle() -> dict:
     }
 
 
+# The verbatim dx-paper error line from the 2026-07-06 gmk incident this
+# tripwire exists to catch — locks the marker heuristic against real evidence.
+_REAL_INCIDENT_ERR = (
+    'KILLED: [AUTH_FAILED] Alpaca 403 Forbidden: {"code":40310000,'
+    '"message":"insufficient options buying power for cash-secured put '
+    '(required: 28490.01, available: 0)","options_buying_power":"0"}'
+)
+
+
+def test_marker_matches_real_gmk_incident_string() -> None:
+    from sibyl.monitoring.trade_starvation import _is_hard_stop_error
+
+    assert _is_hard_stop_error(_REAL_INCIDENT_ERR) is True
+
+
+def test_real_incident_shape_starves_on_no_orders() -> None:
+    # The actual incident: 30 cycles, 0 orders, each carrying the KILLED/403 line.
+    cycles = [
+        {"orders_placed": 0, "signals_generated": 0, "errors": [_REAL_INCIDENT_ERR]}
+        for _ in range(30)
+    ]
+    v = check_trade_starvation(cycles, min_cycles=30)
+    assert v.starved is True
+    assert "no_orders" in v.reason
+
+
+def test_real_incident_string_trips_funds_loop_branch() -> None:
+    # Half the cycles carry the real incident line but the loop still places a
+    # few orders → exercises the insufficient_funds_loop branch (not no-orders).
+    cycles = [
+        {"orders_placed": 0, "signals_generated": 0, "errors": [_REAL_INCIDENT_ERR]}
+        if i % 2 == 0
+        else {"orders_placed": 1, "signals_generated": 1, "errors": []}
+        for i in range(30)
+    ]
+    v = check_trade_starvation(cycles, min_cycles=30, insufficient_funds_frac=0.5)
+    assert v.starved is True
+    assert v.reason == "insufficient_funds_loop"
+
+
 def _killed_cycle() -> dict:
     return {"orders_placed": 0, "signals_generated": 0, "errors": ["KillSwitch tripped: KILLED"]}
 
