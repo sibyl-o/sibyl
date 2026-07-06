@@ -33,6 +33,18 @@ retrain_cadence_days = 7
 # stale data dominates.
 backtest_window_days = 180
 
+# Per-backtest-call wall-clock budget (seconds). Bounds the generic async
+# walk-forward (crypto + any generic-loader domain) so ONE runaway domain
+# cannot consume the whole `sibyl autopilot retrain --all` systemd budget and
+# get the entire weekly sweep SIGTERM'd before any domain commits (OPS #2160 —
+# the crypto walk-forward churned degenerate no-op predictions for the full 6h
+# TimeoutStartSec). run_once backtests twice (prod + candidate), so the
+# effective per-domain cap is ~2x this. 1h leaves generous headroom over a
+# healthy crypto run (minutes) while capping the pathological runaway well
+# under the unit's 6h budget. On breach the domain is skipped (decision
+# `backtest_timeout`), production is left in place, and the sweep continues.
+backtest_timeout_seconds = 3600
+
 # Default: always actually mutate registry. Set to true to dry-run from
 # the systemd unit while the operator soak-tests the autopilot.
 dry_run = false

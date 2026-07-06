@@ -1044,6 +1044,137 @@ def test_append_audit_is_atomic_line_appends(tmp_path: Path) -> None:
     assert json.loads(lines[1])["event"] == "b"
 
 
+# ── OPS #2160: per-domain backtest wall-clock budget ───────────────
+
+
+def test_backtest_timeout_seconds_config_load_and_override(tmp_path: Path) -> None:
+    """backtest_timeout_seconds parses from [defaults] and per-domain overrides;
+    unspecified domains inherit the default."""
+    cfg_text = """
+[defaults]
+backtest_timeout_seconds = 1800
+
+[domains.crypto]
+backtest_timeout_seconds = 900
+
+[domains.equities]
+min_improvement_pct = 0.03
+"""
+    cfg_path = tmp_path / "autopilot.toml"
+    cfg_path.write_text(cfg_text)
+    cfg = AutopilotConfig.load(cfg_path)
+    assert cfg.backtest_timeout_seconds == 1800
+    # Per-domain override wins.
+    assert cfg.for_domain("crypto").backtest_timeout_seconds == 900
+    # Unspecified key inherits the default.
+    assert cfg.for_domain("equities").backtest_timeout_seconds == 1800
+    # Domain with no section at all also inherits the default.
+    assert cfg.for_domain("nfl").backtest_timeout_seconds == 1800
+
+
+def test_backtest_timeout_seconds_must_be_positive() -> None:
+    with pytest.raises(ValueError, match="backtest_timeout_seconds must be > 0"):
+        AutopilotConfig(backtest_timeout_seconds=0).for_domain("crypto")
+
+
+class TestBacktestTimeout:
+    """The generic async walk-forward (crypto + any generic-loader domain) is the
+    ONLY unbounded leg of the ``--all`` sweep. OPS #2160: an unbounded runaway
+    consumed the whole 6h systemd budget and got the sweep SIGTERM'd before any
+    domain committed. It is now bounded per backtest call."""
+
+    def test_generic_backtest_times_out(self) -> None:
+        import asyncio
+        from unittest.mock import patch
+
+        from sibyl.autopilot.retrain_loop import _run_walk_forward
+
+        class _SlowBacktester:
+            def __init__(self, *a: object, **k: object) -> None: ...
+
+            async def run(self) -> object:
+                await asyncio.sleep(30)  # far longer than the budget
+                return None  # pragma: no cover — cancelled first
+
+        with (
+            patch(
+                "sibyl.backtesting.walk_forward_live.WalkForwardLiveBacktester",
+                _SlowBacktester,
+            ),
+            pytest.raises(TimeoutError, match="crypto walk-forward backtest exceeded"),
+        ):
+            _run_walk_forward(
+                domain="crypto",
+                model_dir="models/x",
+                backtest_window_days=30,
+                backtest_timeout_seconds=0.05,
+            )
+
+    def test_generic_backtest_unbounded_when_timeout_none(self) -> None:
+        """None budget = unbounded (back-compat): a fast backtester returns
+        its metrics dict, no wait_for wrapper."""
+        from unittest.mock import patch
+
+        from sibyl.autopilot.retrain_loop import _run_walk_forward
+
+        class _FastBacktester:
+            def __init__(self, *a: object, **k: object) -> None: ...
+
+            async def run(self) -> _FakeLiveResult:
+                return _FakeLiveResult(sharpe=1.3, days_traded=120)
+
+        with patch(
+            "sibyl.backtesting.walk_forward_live.WalkForwardLiveBacktester",
+            _FastBacktester,
+        ):
+            metrics = _run_walk_forward(
+                domain="crypto",
+                model_dir="models/x",
+                backtest_window_days=30,
+                backtest_timeout_seconds=None,
+            )
+        assert metrics["sharpe"] == 1.3
+        assert metrics["n_observations"] == 120.0
+
+    def test_run_once_records_backtest_timeout_and_leaves_registry(
+        self, tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+    ) -> None:
+        """A backtest budget breach is a clean per-domain skip: distinct
+        ``backtest_timeout`` decision, production untouched, candidate not
+        deprecated, audit trail written — the sweep continues to other domains."""
+        tmp_registry.register(
+            _entry("crypto_v1", "crypto", 1, tmp_path / "crypto_v1", status="production")
+        )
+
+        def fake_runner(cmd: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+            tmp_registry.register(_entry("crypto_v2", "crypto", 2, tmp_path / "crypto_v2"))
+            return _make_completed(returncode=0, stdout="crypto_v2 trained")
+
+        def _raise_timeout(*a: object, **k: object) -> dict[str, float]:
+            raise TimeoutError("crypto walk-forward backtest exceeded 3600s wall-clock budget")
+
+        cfg = AutopilotConfig(audit_path=str(audit_path))
+        outcome = run_once(
+            "crypto",
+            cfg,
+            tmp_registry,
+            train_runner=fake_runner,
+            backtest_runner=_raise_timeout,
+        )
+
+        assert outcome.decision == "backtest_timeout"
+        assert "wall-clock budget" in (outcome.reason or "")
+        # Production preserved; candidate left experimental (NOT deprecated) —
+        # retried next weekly run.
+        assert tmp_registry.get_production("crypto").model_id == "crypto_v1"
+        cand = tmp_registry.get("crypto_v2")
+        assert cand is not None
+        assert cand.status == "experimental"
+        # Audit trail recorded the skip so the operator can find starved domains.
+        last = json.loads(audit_path.read_text().splitlines()[-1])
+        assert last["decision"] == "backtest_timeout"
+
+
 # ── F11.nfl + F11.partial-domains dispatch (audit 2026-05-21) ───────
 
 
