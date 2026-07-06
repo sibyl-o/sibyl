@@ -680,14 +680,20 @@ class WeatherPredictionModel(PredictionModel):
                 # not the upper bound which would systematically bias upward.
                 prob = (prob_lower + prob_upper) / 2.0
             except Exception:
-                pass
+                logger.warning(
+                    "weather Venn-ABERS calibration failed; using uncalibrated prob",
+                    exc_info=True,
+                )
 
         # Apply beta calibration if available
         if self._beta_cal is not None:
             try:
                 prob = self._beta_cal.transform(prob)
             except Exception:
-                pass
+                logger.warning(
+                    "weather beta calibration failed; using uncalibrated prob",
+                    exc_info=True,
+                )
 
         # For daily_low, XGBoost predicts P(actual > threshold).
         # Contract asks P(actual < threshold), so flip.
@@ -759,6 +765,10 @@ class WeatherPredictionModel(PredictionModel):
             prob = float(self._xgb_model.predict_proba(X)[0, 1])
             return _safe_clamp(prob)
         except Exception:
+            logger.warning(
+                "XGB precip predict_proba failed; reverting to log-normal-only blend",
+                exc_info=True,
+            )
             return None
 
     def _predict_snowfall(

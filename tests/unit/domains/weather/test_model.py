@@ -12,7 +12,7 @@ import pytest
 
 from sibyl.domains.base import ContractMetadata
 from sibyl.domains.weather.data.bias_correction import BiasCorrector, CityBias
-from sibyl.domains.weather.model import WeatherPredictionModel, _normal_cdf
+from sibyl.domains.weather.model import WeatherPredictionModel, _normal_cdf, _safe_clamp
 
 # -------------------------------------------------------------------
 # Fixtures
@@ -85,6 +85,22 @@ class TestNormalCDF:
 
     def test_symmetry(self) -> None:
         assert abs(_normal_cdf(1.0) + _normal_cdf(-1.0) - 1.0) < 1e-10
+
+
+class TestSafeClamp:
+    def test_nan_returns_bounded_midpoint(self) -> None:
+        # max(lo, min(hi, NaN)) returns hi (0.99) in CPython — a silent upward
+        # bias. _safe_clamp must map NaN to the uninformative midpoint instead.
+        result = _safe_clamp(float("nan"))
+        assert 0.01 <= result <= 0.99
+        assert abs(result - 0.5) < 1e-9
+
+    def test_in_range_passthrough(self) -> None:
+        assert _safe_clamp(0.42) == 0.42
+
+    def test_clamps_bounds(self) -> None:
+        assert _safe_clamp(2.0) == 0.99
+        assert _safe_clamp(-1.0) == 0.01
 
 
 # -------------------------------------------------------------------
