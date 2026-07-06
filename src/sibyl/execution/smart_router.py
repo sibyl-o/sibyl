@@ -25,7 +25,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sibyl.execution.dual_executor import DualExchangeExecutor
@@ -195,7 +195,30 @@ class SmartOrderRouter(DualExchangeExecutor):
             )
 
             executor = self.kalshi if decision.chosen_exchange == "kalshi" else self.polymarket
-            return await executor.submit_signal(routed_signal)
+            result = await executor.submit_signal(routed_signal)
+            if result is None:
+                # Chosen exchange's circuit breaker is open for this contract —
+                # a PER-VENUE block, not a global one (each executor has
+                # independent CB state). Fail over to the OTHER exchange via the
+                # parent metadata dispatch rather than silently returning None
+                # (byte-for-byte restoring the pre-CB-no-op behavior, where a CB
+                # skip RAISED and the ``except`` below fell back). Returns
+                # ``None`` only when the other exchange's CB is ALSO open (a
+                # genuine both-venue no-op).
+                other = "polymarket" if decision.chosen_exchange == "kalshi" else "kalshi"
+                logger.info(
+                    "Primary exchange %s CB-open for %s; trying fallback exchange %s",
+                    decision.chosen_exchange,
+                    signal.contract_id[:20],
+                    other,
+                )
+                self._routing_stats["fallback_routes"] += 1
+                failover_signal = replace(
+                    signal,
+                    metadata={**signal.metadata, "target_exchange": other},
+                )
+                return await super().submit_signal(failover_signal)
+            return result
 
         except Exception:
             logger.warning("Smart routing failed, falling back", exc_info=True)

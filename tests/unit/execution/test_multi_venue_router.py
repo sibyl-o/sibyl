@@ -390,6 +390,114 @@ class TestFallbackRouting:
 
 
 # ---------------------------------------------------------------------------
+# Circuit-breaker cross-venue failover (regression guard)
+# ---------------------------------------------------------------------------
+
+
+class TestCircuitBreakerFailover:
+    """A circuit-breaker no-op on the chosen venue must fail over to another
+    venue, not silently return None.
+
+    Regression: ``TradeExecutor.submit_signal`` now returns ``None`` on a CB
+    skip instead of raising, so the router's ``except Exception`` fallback no
+    longer fires. ``submit_signal`` must explicitly fail over on ``None`` — a
+    per-contract CB is per-VENUE-executor (each venue has independent CB state),
+    so a block on venue A does NOT mean venue B is blocked.
+    """
+
+    @staticmethod
+    def _force_route_to(router: MultiVenueRouter, venue: str, monkeypatch) -> None:
+        """Pin the router's smart-route decision to a specific venue."""
+
+        async def _route(_sig):
+            return MultiVenueDecision(
+                chosen_venue=venue,
+                venue_prices={},
+                advantage_cents=0.0,
+                reason="price",
+            )
+
+        monkeypatch.setattr(router, "_smart_route", _route)
+
+    @pytest.mark.asyncio
+    async def test_cb_open_on_primary_fails_over_to_fallback(self, monkeypatch):
+        """Chosen venue CB-skips (None) but the fallback venue is healthy →
+        returns the FALLBACK venue's Order (failover happened), NOT None."""
+        primary = _make_executor(_make_orderbook())
+        primary.submit_signal = AsyncMock(return_value=None)  # circuit-breaker skip
+        fallback = _make_executor(_make_orderbook())
+        fallback_order = MagicMock()
+        fallback_order.order_id = "fallback-order"
+        fallback.submit_signal = AsyncMock(return_value=fallback_order)
+
+        router = MultiVenueRouter(
+            {
+                "primary": VenueConfig(executor=primary),
+                "fallback": VenueConfig(executor=fallback),
+            },
+            config=MultiVenueConfig(default_venue="fallback"),
+        )
+        self._force_route_to(router, "primary", monkeypatch)
+
+        order = await router.submit_signal(_make_signal(domain=""))
+
+        assert order is fallback_order
+        primary.submit_signal.assert_awaited_once()
+        fallback.submit_signal.assert_awaited_once()
+        # One signal routed, one failover — counters stay honest.
+        assert router.routing_stats["total_routes"] == 1
+        assert router.routing_stats["fallback_routes"] == 1
+
+    @pytest.mark.asyncio
+    async def test_cb_open_on_all_venues_returns_none(self, monkeypatch):
+        """Every venue's CB is open (all return None) → returns None (a
+        legitimate all-venue no-op), does not raise."""
+        primary = _make_executor(_make_orderbook())
+        primary.submit_signal = AsyncMock(return_value=None)
+        fallback = _make_executor(_make_orderbook())
+        fallback.submit_signal = AsyncMock(return_value=None)
+
+        router = MultiVenueRouter(
+            {
+                "primary": VenueConfig(executor=primary),
+                "fallback": VenueConfig(executor=fallback),
+            },
+            config=MultiVenueConfig(default_venue="fallback"),
+        )
+        self._force_route_to(router, "primary", monkeypatch)
+
+        order = await router.submit_signal(_make_signal(domain=""))
+
+        assert order is None
+        primary.submit_signal.assert_awaited_once()
+        fallback.submit_signal.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_real_exception_on_primary_still_falls_back(self, monkeypatch):
+        """A real venue EXCEPTION (not a CB no-op) still falls back via the
+        existing ``except`` path — behavior preserved, not narrowed."""
+        primary = _make_executor(_make_orderbook())
+        primary.submit_signal = AsyncMock(side_effect=RuntimeError("API down"))
+        fallback = _make_executor(_make_orderbook())
+        fallback_order = MagicMock()
+        fallback.submit_signal = AsyncMock(return_value=fallback_order)
+
+        router = MultiVenueRouter(
+            {
+                "primary": VenueConfig(executor=primary),
+                "fallback": VenueConfig(executor=fallback),
+            },
+            config=MultiVenueConfig(default_venue="fallback"),
+        )
+        self._force_route_to(router, "primary", monkeypatch)
+
+        order = await router.submit_signal(_make_signal(domain=""))
+
+        assert order is fallback_order
+        fallback.submit_signal.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
 # Orderbook caching
 # ---------------------------------------------------------------------------
 

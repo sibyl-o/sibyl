@@ -499,6 +499,86 @@ class TestPriceDiscoveryTiebreak:
 
 
 # ============================================================
+# Circuit-breaker cross-venue failover (regression guard)
+# ============================================================
+
+
+class TestCircuitBreakerFailover:
+    """A circuit-breaker no-op on the smart-routed exchange must fail over to
+    the other exchange, not silently return None.
+
+    Regression: ``TradeExecutor.submit_signal`` now returns ``None`` on a CB
+    skip instead of raising, so the router's ``except Exception`` fallback no
+    longer fires. ``submit_signal`` must fall through to the parent metadata
+    dispatch on ``None`` — a per-contract CB is per-VENUE-executor (each
+    exchange has independent CB state).
+    """
+
+    @pytest.mark.asyncio
+    async def test_cb_open_on_chosen_fails_over_to_other(self):
+        """Smart-routed (chosen) exchange CB-skips (None); the other exchange is
+        healthy → returns the OTHER exchange's Order, NOT None."""
+        kalshi = _make_executor("kalshi")
+        poly = _make_executor("polymarket")
+
+        # Kalshi is cheaper → chosen. Kalshi CB-skips (None); Polymarket healthy.
+        kalshi._client.get_orderbook.return_value = _make_orderbook(best_bid=47, best_ask=49)
+        poly._client.get_orderbook.return_value = _make_orderbook(best_bid=54, best_ask=56)
+        kalshi.submit_signal = AsyncMock(return_value=None)  # circuit-breaker skip
+        poly_order = _make_order(order_id="POLY-FALLBACK")
+        poly.submit_signal = AsyncMock(return_value=poly_order)
+
+        router = SmartOrderRouter(kalshi, poly, SmartRouterConfig(min_price_advantage_cents=1))
+        order = await router.submit_signal(_make_signal(target_exchange="kalshi"))
+
+        assert order is poly_order  # failed over to the other exchange
+        kalshi.submit_signal.assert_awaited_once()
+        poly.submit_signal.assert_awaited_once()
+        # Smart route chose on price; the CB failover adds exactly one fallback.
+        assert router.routing_stats["fallback_routes"] == 1
+
+    @pytest.mark.asyncio
+    async def test_cb_open_on_both_returns_none(self):
+        """Both exchanges' CBs are open (both return None) → returns None (a
+        legitimate both-venue no-op), does not raise."""
+        kalshi = _make_executor("kalshi")
+        poly = _make_executor("polymarket")
+
+        kalshi._client.get_orderbook.return_value = _make_orderbook(best_bid=47, best_ask=49)
+        poly._client.get_orderbook.return_value = _make_orderbook(best_bid=54, best_ask=56)
+        kalshi.submit_signal = AsyncMock(return_value=None)
+        poly.submit_signal = AsyncMock(return_value=None)
+
+        router = SmartOrderRouter(kalshi, poly, SmartRouterConfig(min_price_advantage_cents=1))
+        order = await router.submit_signal(_make_signal(target_exchange="kalshi"))
+
+        assert order is None
+        kalshi.submit_signal.assert_awaited_once()
+        poly.submit_signal.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_real_exception_on_chosen_still_falls_back(self):
+        """A real exchange EXCEPTION (not a CB no-op) still falls back via the
+        existing ``except`` path → parent metadata dispatch (behavior preserved)."""
+        kalshi = _make_executor("kalshi")
+        poly = _make_executor("polymarket")
+
+        # Kalshi is cheaper → chosen — but its submit raises a transient error.
+        kalshi._client.get_orderbook.return_value = _make_orderbook(best_bid=47, best_ask=49)
+        poly._client.get_orderbook.return_value = _make_orderbook(best_bid=54, best_ask=56)
+        kalshi.submit_signal = AsyncMock(side_effect=RuntimeError("API down"))
+
+        router = SmartOrderRouter(kalshi, poly, SmartRouterConfig(min_price_advantage_cents=1))
+        # target_exchange=polymarket → the ``except`` fallback's super() dispatch
+        # routes to polymarket.
+        order = await router.submit_signal(_make_signal(target_exchange="polymarket"))
+
+        poly.submit_signal.assert_awaited_once()
+        assert order is not None
+        assert router.routing_stats["fallback_routes"] >= 1
+
+
+# ============================================================
 # Orderbook cache tests
 # ============================================================
 
