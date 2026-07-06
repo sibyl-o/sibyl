@@ -116,7 +116,8 @@
   test_futures_curve
   test_perp_math
   test_perp_registry
-  test_sd_notify)
+  test_sd_notify
+  test_http_deadline)
  (libraries
   alcotest
   core

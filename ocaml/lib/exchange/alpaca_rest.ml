@@ -12,10 +12,11 @@ open! Async
 type t =
   { credentials : Alpaca_auth.credentials
   ; rate_limiter : Rate_limiter.t
+  ; http_timeout_s : float
   }
 
-let create ~credentials =
-  { credentials; rate_limiter = Rate_limiter.create () }
+let create ?(http_timeout_s = Http_deadline.default_http_timeout_s) ~credentials () =
+  { credentials; rate_limiter = Rate_limiter.create (); http_timeout_s }
 
 (** Build full URL from base + path. *)
 let build_url ~base path =
@@ -32,7 +33,9 @@ let make_headers creds =
   Cohttp.Header.of_list headers
 
 (** Execute an HTTP request with retry logic.
-    Retries on 429 (rate limit) and 5xx (server error). *)
+    Retries on 429 (rate limit), 5xx (server error), and a per-attempt
+    transport failure (deadline timeout or a raised connection exception —
+    see [Http_deadline]), up to 3 attempts. *)
 let request_with_retry t ~meth ~url ?body () =
   let max_retries = 3 in
   let rec loop attempt backoff_ms =
@@ -47,43 +50,71 @@ let request_with_retry t ~meth ~url ?body () =
           Some (Cohttp_async.Body.of_string (Yojson.Safe.to_string json))
         | None -> None
       in
-      let%bind response, resp_body =
-        match meth, body_cohttp with
-        | `GET, _ ->
-          Cohttp_async.Client.get ~headers uri
-        | `POST, Some b ->
-          Cohttp_async.Client.post ~headers ~body:b uri
-        | `POST, None ->
-          Cohttp_async.Client.post ~headers uri
-        | `DELETE, _ ->
-          Cohttp_async.Client.delete ~headers uri
-        | _ ->
-          Cohttp_async.Client.get ~headers uri
+      (* A transport failure (timeout or raised connection exception) is
+         retried with the same exponential backoff as the 429/5xx path
+         below; once [max_retries] attempts are exhausted it surfaces its
+         own descriptive Error instead of falling through to the generic
+         "Max retries exceeded" message above. *)
+      let retry_or_give_up reason =
+        if attempt >= max_retries then
+          return (Error reason)
+        else begin
+          let%bind () = after (Time_float.Span.of_ms (Float.of_int backoff_ms)) in
+          loop (attempt + 1) (backoff_ms * 2)
+        end
       in
-      let status = Cohttp.Response.status response in
-      let code = Cohttp.Code.code_of_status status in
-      let%bind body_str = Cohttp_async.Body.to_string resp_body in
-      if code >= 200 && code < 300 then begin
-        (* Success — parse JSON *)
-        match Yojson.Safe.from_string body_str with
-        | json -> return (Ok json)
-        | exception exn ->
-          return (Error (sprintf "JSON parse error: %s" (Exn.to_string exn)))
-      end
-      else if code = 429 || (code >= 500 && code < 600) then begin
-        (* Retriable — exponential backoff *)
-        let%bind () = after (Time_float.Span.of_ms (Float.of_int backoff_ms)) in
-        loop (attempt + 1) (backoff_ms * 2)
-      end
-      else if code = 403 then
-        return (Error (Exchange_error.tag Auth_failed
-          (sprintf "Alpaca 403 Forbidden: %s" body_str)))
-      else if code = 401 then
-        return (Error (Exchange_error.tag Auth_failed
-          (sprintf "Alpaca 401 Unauthorized: %s" body_str)))
-      else
-        return (Error (Exchange_error.tag Fatal
-          (sprintf "Alpaca HTTP %d: %s" code body_str)))
+      let%bind attempt_result =
+        Monitor.try_with ~run:`Now ~rest:`Log (fun () ->
+          Clock.with_timeout (sec t.http_timeout_s)
+            (match meth, body_cohttp with
+             | `GET, _ ->
+               Cohttp_async.Client.get ~headers uri
+             | `POST, Some b ->
+               Cohttp_async.Client.post ~headers ~body:b uri
+             | `POST, None ->
+               Cohttp_async.Client.post ~headers uri
+             | `DELETE, _ ->
+               Cohttp_async.Client.delete ~headers uri
+             | _ ->
+               Cohttp_async.Client.get ~headers uri))
+      in
+      match attempt_result with
+      | Error exn ->
+        (* Raised connection exception (e.g. connection refused/reset) —
+           don't let it escape the retry loop; treat it like the other
+           retryable transport failures. *)
+        retry_or_give_up
+          (sprintf "Alpaca connection error (max retries %d exceeded) for %s: %s"
+             max_retries url (Exn.to_string exn))
+      | Ok `Timeout ->
+        retry_or_give_up
+          (sprintf "Alpaca request timed out after %.1fs (max retries %d exceeded) for %s"
+             t.http_timeout_s max_retries url)
+      | Ok (`Result (response, resp_body)) ->
+        let status = Cohttp.Response.status response in
+        let code = Cohttp.Code.code_of_status status in
+        let%bind body_str = Cohttp_async.Body.to_string resp_body in
+        if code >= 200 && code < 300 then begin
+          (* Success — parse JSON *)
+          match Yojson.Safe.from_string body_str with
+          | json -> return (Ok json)
+          | exception exn ->
+            return (Error (sprintf "JSON parse error: %s" (Exn.to_string exn)))
+        end
+        else if code = 429 || (code >= 500 && code < 600) then begin
+          (* Retriable — exponential backoff *)
+          let%bind () = after (Time_float.Span.of_ms (Float.of_int backoff_ms)) in
+          loop (attempt + 1) (backoff_ms * 2)
+        end
+        else if code = 403 then
+          return (Error (Exchange_error.tag Auth_failed
+            (sprintf "Alpaca 403 Forbidden: %s" body_str)))
+        else if code = 401 then
+          return (Error (Exchange_error.tag Auth_failed
+            (sprintf "Alpaca 401 Unauthorized: %s" body_str)))
+        else
+          return (Error (Exchange_error.tag Fatal
+            (sprintf "Alpaca HTTP %d: %s" code body_str)))
     end
   in
   loop 1 200
