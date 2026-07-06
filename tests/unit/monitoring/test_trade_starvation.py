@@ -1,0 +1,199 @@
+"""Tests for the observe-only trade-starvation tripwire."""
+
+from __future__ import annotations
+
+from sibyl.monitoring.trade_starvation import StarvationVerdict, check_trade_starvation
+
+
+def _healthy_cycle(orders: int = 1) -> dict:
+    return {"orders_placed": orders, "signals_generated": 3, "errors": []}
+
+
+def _dead_cycle() -> dict:
+    return {"orders_placed": 0, "signals_generated": 2, "errors": []}
+
+
+def _funds_error_cycle() -> dict:
+    return {
+        "orders_placed": 0,
+        "signals_generated": 1,
+        "errors": ["403 insufficient buying power"],
+    }
+
+
+def _killed_cycle() -> dict:
+    return {"orders_placed": 0, "signals_generated": 0, "errors": ["KillSwitch tripped: KILLED"]}
+
+
+# --- starved: zero orders ----------------------------------------------------
+
+
+def test_starved_no_orders_in_window() -> None:
+    cycles = [_dead_cycle() for _ in range(30)]
+    v = check_trade_starvation(cycles, min_cycles=30)
+    assert isinstance(v, StarvationVerdict)
+    assert v.starved is True
+    assert v.reason == "no_orders_in_30_cycles"
+    assert v.n_cycles == 30
+    assert v.orders_in_window == 0
+    assert v.last_order_cycle is None
+
+
+def test_starved_no_orders_even_with_signals_generated() -> None:
+    """Signals were generated but nothing was placed — still starved (this is
+    exactly the incident shape: the loop is alive, scoring, just never fills)."""
+    cycles = [{"orders_placed": 0, "signals_generated": 5, "errors": []} for _ in range(35)]
+    v = check_trade_starvation(cycles, min_cycles=30)
+    assert v.starved is True
+    assert v.reason == "no_orders_in_30_cycles"
+
+
+# --- starved: insufficient-funds / KILLED / AUTH_FAILED loop -----------------
+
+
+def test_starved_insufficient_funds_403_loop() -> None:
+    # A trickle of orders keeps orders_in_window > 0, but the bulk of cycles
+    # are 403-looping on insufficient buying power.
+    cycles = [_funds_error_cycle() for _ in range(28)] + [_healthy_cycle(), _healthy_cycle()]
+    v = check_trade_starvation(cycles, min_cycles=30)
+    assert v.starved is True
+    assert v.reason == "insufficient_funds_loop"
+    assert v.orders_in_window == 2
+    assert v.last_order_cycle == 29  # last cycle in the list placed an order
+
+
+def test_starved_killed_loop() -> None:
+    cycles = [_killed_cycle() for _ in range(29)] + [_healthy_cycle()]
+    v = check_trade_starvation(cycles, min_cycles=30)
+    assert v.starved is True
+    assert v.reason == "insufficient_funds_loop"
+
+
+def test_starved_auth_failed_loop() -> None:
+    cycles = [
+        {
+            "orders_placed": 0,
+            "signals_generated": 0,
+            "errors": ["broker AUTH_FAILED: token expired"],
+        }
+        for _ in range(30)
+    ]
+    v = check_trade_starvation(cycles, min_cycles=30)
+    assert v.starved is True
+    assert v.reason == "no_orders_in_30_cycles"  # zero-orders check fires first, both are true
+
+
+def test_not_starved_below_insufficient_funds_frac_threshold() -> None:
+    """Fewer than half the cycles carry the hard-stop marker -> not flagged as
+    an insufficient-funds loop (orders exist, so the zero-orders path doesn't fire)."""
+    cycles = [_funds_error_cycle() for _ in range(10)] + [_healthy_cycle() for _ in range(20)]
+    v = check_trade_starvation(cycles, min_cycles=30, insufficient_funds_frac=0.5)
+    assert v.starved is False
+    assert v.reason == "healthy"
+
+
+# --- healthy ------------------------------------------------------------------
+
+
+def test_healthy_recent_nonzero_orders() -> None:
+    cycles = [_healthy_cycle() for _ in range(30)]
+    v = check_trade_starvation(cycles, min_cycles=30)
+    assert v.starved is False
+    assert v.reason == "healthy"
+    assert v.orders_in_window == 30
+    assert v.last_order_cycle == 29
+
+
+def test_healthy_mixed_quiet_and_active_cycles() -> None:
+    # Some quiet cycles (no signals, no errors) interleaved with active ones —
+    # not a starvation signature, just a normal quiet market.
+    cycles = [_dead_cycle() if i % 3 else _healthy_cycle() for i in range(30)]
+    v = check_trade_starvation(cycles, min_cycles=30)
+    assert v.starved is False
+    assert v.reason == "healthy"
+    assert v.orders_in_window > 0
+
+
+# --- insufficient history -----------------------------------------------------
+
+
+def test_insufficient_history_below_min_cycles() -> None:
+    cycles = [_dead_cycle() for _ in range(10)]
+    v = check_trade_starvation(cycles, min_cycles=30)
+    assert v.starved is False
+    assert v.reason == "insufficient_history"
+    assert v.n_cycles == 10
+    assert v.last_order_cycle is None
+
+
+def test_insufficient_history_empty_list() -> None:
+    v = check_trade_starvation([], min_cycles=30)
+    assert v.starved is False
+    assert v.reason == "insufficient_history"
+    assert v.n_cycles == 0
+    assert v.orders_in_window == 0
+    assert v.last_order_cycle is None
+
+
+def test_insufficient_history_tracks_last_order_even_though_short() -> None:
+    cycles = [_healthy_cycle(), _dead_cycle(), _dead_cycle()]
+    v = check_trade_starvation(cycles, min_cycles=30)
+    assert v.reason == "insufficient_history"
+    assert v.last_order_cycle == 0
+    assert v.orders_in_window == 1
+
+
+# --- indeterminate (fail-soft, malformed input) --------------------------------
+
+
+def test_indeterminate_on_none_input() -> None:
+    v = check_trade_starvation(None, min_cycles=30)  # type: ignore[arg-type]
+    assert v == StarvationVerdict(False, "indeterminate", 0, None, 0)
+
+
+def test_indeterminate_on_non_list_input() -> None:
+    v = check_trade_starvation("not a list", min_cycles=30)  # type: ignore[arg-type]
+    assert v == StarvationVerdict(False, "indeterminate", 0, None, 0)
+
+
+def test_never_raises_on_malformed_cycle_entries() -> None:
+    """Individual malformed cycle records (non-dict, missing keys, wrong
+    types) degrade gracefully field-by-field rather than raising."""
+    cycles: list[dict] = [
+        {},  # missing everything
+        {"orders_placed": None, "errors": None},
+        {"orders_placed": "not-an-int", "errors": "not-a-list"},
+        {"orders_placed": 2, "errors": [None, 123, "insufficient funds"]},
+    ] * 8  # 32 cycles, >= min_cycles
+    v = check_trade_starvation(cycles, min_cycles=30)
+    assert isinstance(v, StarvationVerdict)
+    assert v.starved in (True, False)  # must not raise; some verdict is produced
+
+
+def test_never_raises_on_non_dict_elements_in_list() -> None:
+    cycles = [None, 1, "x", [], {"orders_placed": 1, "errors": []}] * 10
+    v = check_trade_starvation(cycles, min_cycles=30)  # type: ignore[arg-type]
+    assert isinstance(v, StarvationVerdict)
+
+
+# --- min_cycles / insufficient_funds_frac knobs --------------------------------
+
+
+def test_custom_min_cycles_window() -> None:
+    cycles = [_healthy_cycle() for _ in range(10)]
+    v = check_trade_starvation(cycles, min_cycles=5)
+    assert v.starved is False
+    assert v.reason == "healthy"
+    assert v.n_cycles == 5
+
+
+def test_custom_insufficient_funds_frac_threshold() -> None:
+    # 40% hard-stop cycles: not starved at the default 0.5 threshold, but
+    # starved once the caller lowers the threshold to 0.3.
+    cycles = [_funds_error_cycle() for _ in range(12)] + [_healthy_cycle() for _ in range(18)]
+    healthy = check_trade_starvation(cycles, min_cycles=30, insufficient_funds_frac=0.5)
+    assert healthy.starved is False
+
+    strict = check_trade_starvation(cycles, min_cycles=30, insufficient_funds_frac=0.3)
+    assert strict.starved is True
+    assert strict.reason == "insufficient_funds_loop"
