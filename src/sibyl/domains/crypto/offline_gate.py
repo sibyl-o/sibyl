@@ -100,7 +100,7 @@ def _trailing_returns_for_row(
     if close.size <= step:
         return np.array([])
     r = np.log(close[step:] / close[:-step])
-    return r[np.isfinite(r)]
+    return np.asarray(r[np.isfinite(r)], dtype=float)
 
 
 def _partition_chronological_folds(df: pd.DataFrame, n_folds: int) -> list[pd.DataFrame]:
