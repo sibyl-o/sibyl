@@ -1610,6 +1610,11 @@ let paper_alpaca_command =
              ~strategy:ctx.config.strategy.name
              ~paper_mode:true;
            Core.printf "  Alpaca paper trading active. Press Ctrl-C to exit.\n\n";
+           (* Flush the startup banner now — under systemd stdout is
+              typically fully-buffered (not a tty), so without this the
+              banner sits in libc's buffer until process exit, making any
+              crash post-mortem read as if startup never logged. *)
+           Out_channel.flush Out_channel.stdout;
            let coord_bridge_alpaca = Sibyl_ipc.Bridge.create () in
            let on_cycle (result : Sibyl_trading.Trader.cycle_result) =
              let greeks = ctx.strategy.portfolio_greeks () in

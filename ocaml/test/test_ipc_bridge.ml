@@ -574,6 +574,27 @@ let test_existing_dir_tightened () =
   let st = Core_unix.lstat base_dir in
   Alcotest.(check int) "tightened to 0700" 0o700 (st.st_perm land 0o777)
 
+(* ── Test 34: atomic_write self-heals a wiped/missing parent dir ── *)
+
+let test_atomic_write_self_heals_missing_dir () =
+  (* Simulates a wiped tmpfs /tmp/sibyl-dx: the parent directory of `path`
+     does not exist at all. Previously this returned Error forever (every
+     engine-owned write — heartbeat/halt/greeks/vol_regime — would fail
+     until an operator manually recreated the dir); atomic_write should now
+     self-heal by recreating the parent, then succeed. *)
+  let base_dir = Core_unix.mkdtemp "/tmp/sibyl_dx_test_selfheal_" in
+  let missing_subdir = base_dir ^/ "nonexistent_subdir" in
+  Alcotest.(check bool) "subdir does not exist yet" false
+    (Sys_unix.file_exists_exn missing_subdir);
+  let path = missing_subdir ^/ "heartbeat.json" in
+  (match Sibyl_ipc.Bridge.atomic_write ~path ~content:"x" with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail e);
+  Alcotest.(check bool) "subdir was created" true
+    (Sys_unix.file_exists_exn missing_subdir);
+  Alcotest.(check bool) "file exists" true (Sys_unix.file_exists_exn path);
+  Alcotest.(check string) "content" "x" (In_channel.read_all path)
+
 (* ── Spot prices (Python writes, OCaml reads) ─ *)
 
 let test_spot_prices_missing_returns_empty () =
@@ -680,6 +701,10 @@ let () =
       , [ Alcotest.test_case "symlink_rejected" `Quick test_symlink_rejected
         ; Alcotest.test_case "new_dir_0700" `Quick test_new_dir_0700
         ; Alcotest.test_case "existing_tightened" `Quick test_existing_dir_tightened
+        ] )
+    ; ( "self_heal"
+      , [ Alcotest.test_case "atomic_write_missing_dir" `Quick
+            test_atomic_write_self_heals_missing_dir
         ] )
     ; ( "spot_prices"
       , [ Alcotest.test_case "missing_empty" `Quick test_spot_prices_missing_returns_empty

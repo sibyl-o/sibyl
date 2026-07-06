@@ -125,9 +125,16 @@ let now_iso () =
   let now = Time_float.now () in
   Time_float.to_string_iso8601_basic now ~zone:Time_float.Zone.utc
 
-(** Atomic write: write to .tmp, then rename. *)
+(** Atomic write: write to .tmp, then rename.
+    Self-heals a wiped IPC dir: recreates the parent directory first (e.g.
+    tmpfs /tmp/sibyl-dx cleared by a reboot or an external `rm -rf`) so every
+    engine-owned write (heartbeat/halt/greeks/vol_regime/…) recovers on its
+    own instead of erroring forever until the directory is manually restored.
+    The mkdir stays inside the try so a failure (e.g. permissions) becomes a
+    returned Error, never a raise. *)
 let atomic_write ~path ~content =
   try
+    Core_unix.mkdir_p (Filename.dirname path);
     let tmp_path = path ^ ".tmp" in
     Out_channel.write_all tmp_path ~data:content;
     Core_unix.rename ~src:tmp_path ~dst:path;
