@@ -228,7 +228,8 @@ def model_compare_impl(model_ids: list[str]) -> None:
     console.print(table)
 
 
-def model_promote_impl(model_id: str, to_status: str) -> None:
+def model_promote_impl(model_id: str, to_status: str, *, bypass_offline_gate: bool = False) -> None:
+    from sibyl.domains.crypto.offline_gate import enforce_offline_gate_or_bypass
     from sibyl.models.registry import ModelRegistry
 
     registry = ModelRegistry()
@@ -238,6 +239,16 @@ def model_promote_impl(model_id: str, to_status: str) -> None:
         raise typer.Exit(1)
 
     old_prod = registry.get_production(entry.domain)
+    allowed, gate_reason = enforce_offline_gate_or_bypass(
+        model_id,
+        getattr(entry, "path", ""),
+        to_status,
+        bypass=bypass_offline_gate,
+        actor="cli",
+    )
+    if not allowed:
+        console.print(f"[red]REFUSED[/]: offline gate blocked {model_id}: {gate_reason}")
+        raise typer.Exit(1)
     registry.promote(model_id, to_status)
 
     console.print(f"[green]{model_id}[/] -> [bold]{to_status}[/]")

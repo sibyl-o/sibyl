@@ -24,6 +24,8 @@ logger = logging.getLogger(__name__)
 
 _ARTIFACT_REL = "walkforward/directional_oos.parquet"
 
+_GATED_STATUSES = frozenset({"shadow_production", "production"})
+
 
 @dataclass(frozen=True)
 class OfflineGateVerdict:
@@ -191,3 +193,34 @@ def _evaluate_crypto_offline_gate_inner(
     return OfflineGateVerdict(
         verdict.point_pass, reason, verdict.n_folds, verdict.mean_delta_ic, verdict.ci_low
     )
+
+
+def _is_crypto_model_id(model_id: str) -> bool:
+    return model_id.startswith("crypto")
+
+
+def enforce_offline_gate_or_bypass(
+    model_id: str, model_dir: str, to_status: str, *, bypass: bool, actor: str
+) -> tuple[bool, str]:
+    """Gate a MANUAL promote. Returns (allowed, reason).
+
+    Only crypto UPGRADES (to shadow_production/production) are gated. Downgrades,
+    laterals, and non-crypto are allowed. ``bypass`` allows the promote but emits
+    a loud ERROR audit log (break-glass). Otherwise the offline directional-skill
+    gate decides; a non-admit REFUSES.
+    """
+    if to_status not in _GATED_STATUSES:
+        return True, "offline_gate:status_not_gated"
+    if not _is_crypto_model_id(model_id):
+        return True, "offline_gate:not_crypto"
+    if bypass:
+        logger.error(
+            "OFFLINE_GATE SKIPPED_MANUAL model_id=%s to_status=%s actor=%s — challenger "
+            "admitted WITHOUT offline directional-skill verification (break-glass).",
+            model_id,
+            to_status,
+            actor,
+        )
+        return True, "SKIPPED_MANUAL"
+    verdict = evaluate_crypto_offline_gate(model_dir)
+    return verdict.admitted, verdict.reason

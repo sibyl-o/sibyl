@@ -521,6 +521,8 @@ def queue_promote_impl(
     target_status: str,
     force: bool,
     skip_streak: bool,
+    *,
+    bypass_offline_gate: bool = False,
 ) -> None:
     """sibyl research promote <model_id> --to shadow_production|production [--force].
 
@@ -556,6 +558,18 @@ def queue_promote_impl(
 
     if force:
         console.print("[yellow]--force: bypassing tournament gates 2-4[/]")
+        from sibyl.domains.crypto.offline_gate import enforce_offline_gate_or_bypass
+
+        allowed, gate_reason = enforce_offline_gate_or_bypass(
+            model_id,
+            getattr(entry, "path", ""),
+            target_status,
+            bypass=bypass_offline_gate,
+            actor="cli",
+        )
+        if not allowed:
+            console.print(f"[red]REFUSED[/]: offline gate blocked {model_id}: {gate_reason}")
+            raise typer.Exit(1)
         registry.promote(model_id, to_status=target_status)
         console.print(f"[green]promoted[/] {model_id} → {target_status}")
         return

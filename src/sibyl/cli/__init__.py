@@ -2228,6 +2228,11 @@ def research_promote(
     ),
     force: bool = typer.Option(False, "--force", help="Bypass tournament gates 2-4 (admin)"),
     skip_streak: bool = typer.Option(False, "--skip-streak", help="Bypass Gate 3 (streak) only"),
+    bypass_offline_gate: bool = typer.Option(
+        False,
+        "--bypass-offline-gate",
+        help="Break-glass: skip the crypto offline directional-skill gate (audited).",
+    ),
 ) -> None:
     """Promote a tournament challenger after the 4-gate check.
 
@@ -2238,7 +2243,7 @@ def research_promote(
     """
     from sibyl.cli.research_cli import queue_promote_impl
 
-    queue_promote_impl(model_id, to, force, skip_streak)
+    queue_promote_impl(model_id, to, force, skip_streak, bypass_offline_gate=bypass_offline_gate)
 
 
 @research_app.command("auto-promote")
@@ -2319,11 +2324,16 @@ def model_compare(model_ids: list[str] = typer.Argument(help="Model IDs to compa
 def model_promote(
     model_id: str = typer.Argument(help="Model ID to promote"),
     to_status: str = typer.Option("production", help="Target status"),
+    bypass_offline_gate: bool = typer.Option(
+        False,
+        "--bypass-offline-gate",
+        help="Break-glass: skip the crypto offline directional-skill gate (audited).",
+    ),
 ) -> None:
     """Promote a model (default: to production)."""
     from sibyl.cli.models_cli import model_promote_impl
 
-    model_promote_impl(model_id, to_status)
+    model_promote_impl(model_id, to_status, bypass_offline_gate=bypass_offline_gate)
 
 
 @model_app.command("validate-live")
