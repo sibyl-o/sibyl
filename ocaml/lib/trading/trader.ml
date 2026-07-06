@@ -922,9 +922,12 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       (* cycle_count is incremented at the TOP of the run_with_strategy loop's
          else-branch (cycle-count-at-entry), not here — so it advances even if
          this cycle is killed/times-out/raises before reaching this point.
-         That moves the modular reads above (:401 %10, :901 %rc.interval) and
-         the %50 metrics-export read below by one cycle relative to the old
-         post-increment scheme; the shift is intended. *)
+         That moves the modular reads above (:401 %10, :901 %rc.interval) by
+         one cycle relative to the old post-increment scheme (they used to
+         read pre-increment values; now they read this cycle's already-
+         incremented count); the shift is intended. The %50 metrics-export
+         read below is unaffected — the old increment site textually preceded
+         it too, so it read the post-increment value under both schemes. *)
       (* Record cycle metrics *)
       let elapsed_ms =
         Time_ns.Span.to_ms (Time_ns.diff (Time_ns.now ()) cycle_start) in
@@ -1093,11 +1096,20 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       end else return ()
     in
     (* Cycle is ALWAYS time-bounded: an explicit [cycle_timeout_s] wins, else
-       this generous default. Prevents the orphaned-Deferred wedge (the
-       confirmed cold-start hang) from ever running unbounded again. *)
-    let default_cycle_timeout_s = 120.0 in
-    (* Tell systemd (Type=notify) the engine is up; no-op off-systemd/tests. *)
-    Sibyl_ipc.Sd_notify.notify "READY=1";
+       this default. Prevents the orphaned-Deferred wedge (the confirmed
+       cold-start hang) from ever running unbounded again. This in-process
+       bound (60s) is deliberately well below the systemd WatchdogSec
+       (300s, Task 4) — a slow cycle recovers GRACEFULLY here (log
+       [cycle_timeout] and continue) long before the watchdog would preempt
+       with a process restart. The two are complementary: cycle_timeout is
+       the graceful per-cycle bound, WatchdogSec is the true-hang backstop. *)
+    let default_cycle_timeout_s = 60.0 in
+    (* Tell systemd (Type=notify) the engine is up; no-op off-systemd/tests.
+       Gated on state.running: if preflight above tripped it false, the loop
+       below never runs a cycle (the `Finished path fires immediately), so
+       READY=1 must not fire — otherwise systemd briefly sees the service
+       "active" before the clean exit. *)
+    if state.running then Sibyl_ipc.Sd_notify.notify "READY=1";
     Deferred.repeat_until_finished () (fun () ->
       if not state.running
       then return (`Finished ())
