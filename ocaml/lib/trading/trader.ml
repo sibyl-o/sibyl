@@ -346,6 +346,16 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(metrics : Sibyl_monitoring.Metrics.t option)
     ()
     =
+    (* cycle-count-at-entry: count this cycle the moment it begins, before the
+       kill-switch check or any early return, so the counter advances even when
+       the cycle is killed / times out / raises. This is the single increment
+       site — every caller (the run_with_strategy loop, the backtest engine at
+       backtesting/engine.ml, and the direct-call tests) gets it for free.
+       The %50 metrics read below (:~939) is unchanged (it always read the
+       post-increment value); the %10 (:~401) and %interval (:~901) reads shift
+       by one cycle vs the old end-of-body increment — a cosmetic phase offset,
+       and both are gated on optional args a backtest never passes. *)
+    state.cycle_count <- state.cycle_count + 1;
     let cycle_start = Time_ns.now () in
     (* Propagator is threaded through for future impact-aware slicing *)
     ignore (propagator : Propagator.t option);
@@ -919,15 +929,17 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
             end else return ()
           end else return ()
       in
-      (* cycle_count is incremented at the TOP of the run_with_strategy loop's
-         else-branch (cycle-count-at-entry), not here — so it advances even if
-         this cycle is killed/times-out/raises before reaching this point.
-         That moves the modular reads above (:401 %10, :901 %rc.interval) by
-         one cycle relative to the old post-increment scheme (they used to
-         read pre-increment values; now they read this cycle's already-
-         incremented count); the shift is intended. The %50 metrics-export
-         read below is unaffected — the old increment site textually preceded
-         it too, so it read the post-increment value under both schemes. *)
+      (* cycle_count is incremented at the TOP of run_strategy_cycle's own body
+         (cycle-count-at-entry), not here — so it advances for every caller
+         (the run_with_strategy loop, the backtest engine, the direct-call
+         tests) and even when this cycle is killed/times-out/raises before
+         reaching this point. That moves the modular reads above (:401 %10,
+         :901 %rc.interval) by one cycle relative to the old post-increment
+         scheme (they used to read pre-increment values; now they read this
+         cycle's already-incremented count); the shift is intended. The %50
+         metrics-export read below is unaffected — the old increment site
+         textually preceded it too, so it read the post-increment value under
+         both schemes. *)
       (* Record cycle metrics *)
       let elapsed_ms =
         Time_ns.Span.to_ms (Time_ns.diff (Time_ns.now ()) cycle_start) in
@@ -1114,13 +1126,6 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       if not state.running
       then return (`Finished ())
       else (
-        (* cycle-count-at-entry: advances even when the cycle body below
-           raises (caught by Monitor.try_with), times out, or is killed —
-           "every iteration" includes ones that never reach the tail. This
-           shifts run_strategy_cycle's modular reads (:401 %10, :901
-           %rc.interval, :931 %50) by one cycle vs. the old post-increment
-           site; intended, see the comment at the old site. *)
-        state.cycle_count <- state.cycle_count + 1;
         let%bind cycle_outcome =
           (* Monitor.try_with is the crash safety net: an uncaught exception
              anywhere in the cycle body (strategy, risk gates, IPC, execution)
@@ -1151,15 +1156,13 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                              state.cycle_count timeout_s ] }
             in
             let timeout_s = Option.value cycle_timeout_s ~default:default_cycle_timeout_s in
-            let%bind result =
+            let%bind result, is_timeout =
               match%bind Clock.with_timeout (sec timeout_s) cycle_deferred with
-              | `Result r -> return r
-              | `Timeout -> return (timeout_cycle_result ~timeout_s)
+              | `Result r -> return (r, false)
+              | `Timeout -> return (timeout_cycle_result ~timeout_s, true)
             in
             let%bind () = on_cycle result in
             (* Skip checkpoint on timed-out cycles to prevent stale state *)
-            let is_timeout = List.exists result.errors
-              ~f:(String.is_substring ~substring:"timed out") in
             let%bind () = if is_timeout then return () else on_checkpoint () in
             (* IPC: write heartbeat *)
             (match bridge with
@@ -1175,7 +1178,6 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                ~fields:
                  [ "cycle", `Int state.cycle_count
                  ; "exn", `String (Exn.to_string exn)
-                 ; "backtrace", `String (Backtrace.to_string (Backtrace.Exn.most_recent ()))
                  ]));
         (* Watchdog: pet unconditionally on success, timeout, AND
            caught-exception paths — anything that reaches here means the loop
