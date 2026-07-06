@@ -222,12 +222,18 @@ _T_ONE_SIDED_95: dict[int, float] = {
 
 
 def _t_one_sided_95(df: int) -> float:
+    if df < 1:
+        # Degenerate (n<=1): callers guard n>=min_folds>=2 on the real path; return
+        # the most conservative tabulated t so any leak fails toward BLOCK, never a crash.
+        return _T_ONE_SIDED_95[1]
     if df in _T_ONE_SIDED_95:
         return _T_ONE_SIDED_95[df]
     if df >= 30:
         return 1.645  # normal asymptote
-    # Fall back to the next-lower tabulated df (conservative = larger t).
-    return max(v for k, v in _T_ONE_SIDED_95.items() if k <= df)
+    # Use the t at the largest tabulated df <= this df. Since t DECREASES in df, a
+    # lower df yields a larger (more conservative) t — errs toward BLOCK, never admit.
+    lower_key = max(k for k in _T_ONE_SIDED_95 if k <= df)
+    return _T_ONE_SIDED_95[lower_key]
 
 
 def evaluate_delta_brier(
