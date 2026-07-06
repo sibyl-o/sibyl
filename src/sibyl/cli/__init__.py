@@ -2246,6 +2246,24 @@ def research_promote(
     queue_promote_impl(model_id, to, force, skip_streak, bypass_offline_gate=bypass_offline_gate)
 
 
+@research_app.command("offline-gate")
+def research_offline_gate(
+    model_dir: str = typer.Argument(help="Path to the candidate model directory"),
+    min_folds: int = typer.Option(
+        4, "--min-folds", help="Minimum chronological folds required for a verdict (default 4)"
+    ),
+) -> None:
+    """Inspect the crypto Phase-2 offline directional-skill gate verdict (read-only).
+
+    For an operator whose manual `research promote` was REFUSED: prints the
+    same verdict `enforce_offline_gate_or_bypass` consults (admitted, reason,
+    n_folds, mean_delta_brier, ci_low) without performing any promotion.
+    """
+    from sibyl.cli.research_cli import offline_gate_impl
+
+    offline_gate_impl(model_dir, min_folds)
+
+
 @research_app.command("auto-promote")
 def research_auto_promote(
     dry_run: bool = typer.Option(False, "--dry-run", help="Show eligibility without promoting"),

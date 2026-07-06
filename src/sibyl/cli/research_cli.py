@@ -654,6 +654,40 @@ def queue_promote_impl(
     print(_json.dumps({"action_id": aid, "model_id": model_id, "target_status": target_status}))
 
 
+# ---- offline gate inspection (read-only) -------------------------------
+
+
+def offline_gate_impl(model_dir: str, min_folds: int = 4) -> None:
+    """sibyl research offline-gate <model_dir> [--min-folds N].
+
+    READ-ONLY inspection of the crypto Phase-2 offline directional-skill
+    gate verdict for a model_dir -- the same verdict
+    `enforce_offline_gate_or_bypass` consults on a manual `research promote`.
+    Lets an operator whose promote was REFUSED see exactly why: which
+    failure mode tripped, how many usable folds, and the mean delta-Brier /
+    one-sided CI the verdict was computed from. Never mutates the registry.
+    Exits 0 if admitted, else 1.
+    """
+    from sibyl.domains.crypto.offline_gate import evaluate_crypto_offline_gate
+
+    verdict = evaluate_crypto_offline_gate(model_dir, min_folds=min_folds)
+
+    verdict_style = "green" if verdict.admitted else "red"
+    mean_db = f"{verdict.mean_delta_brier:.4f}" if verdict.mean_delta_brier is not None else "—"
+    ci_low = f"{verdict.ci_low:.4f}" if verdict.ci_low is not None else "—"
+
+    console.print(f"\n[bold]Offline gate verdict[/] -- {model_dir}")
+    console.print(f"  admitted:         [{verdict_style}]{verdict.admitted}[/]")
+    console.print(f"  reason:           {verdict.reason}")
+    console.print(f"  n_folds:          {verdict.n_folds}")
+    console.print(f"  mean_delta_brier: {mean_db}")
+    console.print(f"  ci_low:           {ci_low}")
+
+    if not verdict.admitted:
+        raise typer.Exit(1)
+    raise typer.Exit(0)
+
+
 # ---- auto-promote (strict gates → shadow_production, informs not gates) ----
 
 
