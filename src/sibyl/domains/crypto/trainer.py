@@ -95,13 +95,18 @@ def _write_directional_oos_artifact(
     model_dir: str,
     pristine_rows: pd.DataFrame,
     p_above: list[float] | np.ndarray,
+    *,
+    interval: str = "1d",
 ) -> None:
     """Persist leakage-safe OOS directional predictions for the Phase-2 offline gate.
 
     ``pristine_rows`` = val_cal_prune rows (out of booster-fit, early-stopping AND
-    calibrator-fit). ``p_above`` = raw booster P(up), aligned row-for-row. Writes
-    ``<model_dir>/walkforward/directional_oos.parquet``. No-op on empty; raises on
-    length mismatch (silent misalignment = silently-wrong RPS downstream).
+    calibrator-fit). ``p_above`` = raw booster P(up), aligned row-for-row. ``interval``
+    is the model's own bar interval (e.g. "1d", "1h") — persisted so the offline gate
+    computes trailing returns over the CORRECT horizon instead of assuming "1d" for
+    every model. Writes ``<model_dir>/walkforward/directional_oos.parquet``. No-op on
+    empty; raises on length mismatch (silent misalignment = silently-wrong RPS
+    downstream).
     """
     if pristine_rows is None or len(pristine_rows) == 0:
         return
@@ -113,7 +118,8 @@ def _write_directional_oos_artifact(
     cols = ["as_of", "asset", "strike", "expiry_days", "spot", "label"]
     out = pristine_rows.loc[:, cols].reset_index(drop=True)
     out["p_above"] = preds
-    out = out[["as_of", "asset", "strike", "expiry_days", "spot", "p_above", "label"]]
+    out["interval"] = interval
+    out = out[["as_of", "asset", "strike", "expiry_days", "spot", "p_above", "label", "interval"]]
     wf = Path(model_dir) / "walkforward"
     wf.mkdir(parents=True, exist_ok=True)
     out.to_parquet(wf / "directional_oos.parquet", index=False)
@@ -1189,7 +1195,10 @@ class CryptoModelTrainer:
                 try:
                     _oos_p_above = model.predict_proba(X_val_cal_prune)[:, 1]
                     _write_directional_oos_artifact(
-                        str(self._output_dir), val_cal_prune_df, _oos_p_above
+                        str(self._output_dir),
+                        val_cal_prune_df,
+                        _oos_p_above,
+                        interval=self._interval,
                     )
                 except Exception:  # never fail a train because the artifact write hiccuped
                     logger.exception("OOS directional artifact write failed (non-fatal)")

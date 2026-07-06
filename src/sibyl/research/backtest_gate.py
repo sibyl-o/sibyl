@@ -42,6 +42,7 @@ the resulting series. Deterministic (closed-form), no scipy.
 from __future__ import annotations
 
 import math
+import statistics
 from dataclasses import dataclass
 
 import numpy as np
@@ -198,30 +199,89 @@ def evaluate_delta_ic(
 #: climatology" while not starving a thin-but-real challenger. Tunable.
 DEFAULT_BRIER_DELTA_MARGIN: float = 0.01
 
+# One-sided 95% Student-t critical values by degrees of freedom (df = n-1);
+# asymptotes to the one-sided normal z (1.645) for large df. The crypto offline
+# gate runs on small fold counts (n≈4-8) where the normal quantile used by
+# ``evaluate_delta_ic`` is anti-conservative — it would admit a lucky
+# zero-skill challenger. Table from standard one-sided t distribution.
+_T_ONE_SIDED_95: dict[int, float] = {
+    1: 6.314,
+    2: 2.920,
+    3: 2.353,
+    4: 2.132,
+    5: 2.015,
+    6: 1.943,
+    7: 1.895,
+    8: 1.860,
+    9: 1.833,
+    10: 1.812,
+    15: 1.753,
+    20: 1.725,
+    30: 1.697,
+}
+
+
+def _t_one_sided_95(df: int) -> float:
+    if df in _T_ONE_SIDED_95:
+        return _T_ONE_SIDED_95[df]
+    if df >= 30:
+        return 1.645  # normal asymptote
+    # Fall back to the next-lower tabulated df (conservative = larger t).
+    return max(v for k, v in _T_ONE_SIDED_95.items() if k <= df)
+
 
 def evaluate_delta_brier(
     delta_briers: list[float | None],
     *,
     min_folds: int = DEFAULT_MIN_FOLDS,
     margin: float = DEFAULT_BRIER_DELTA_MARGIN,
-    confidence: float = DEFAULT_CONFIDENCE,
+    confidence: float = DEFAULT_CONFIDENCE,  # kept for signature-compat; t-table is 95% one-sided
 ) -> DeltaICVerdict:
     """Per-fold directional-Brier-skill verdict (delta = naive - challenger).
 
-    Thin semantic wrapper over ``evaluate_delta_ic`` (the delta machinery is
-    metric-agnostic: it consumes a bare list of per-fold scalar deltas). Folds
-    here are NON-OVERLAPPING chronological chunks, so we pass step==horizon to
-    disable the overlap/autocorrelation deflation of ``n_effective_folds``.
-    Positive delta ⇒ challenger better (Brier lower-is-better); PASS iff
-    ``ci_low > margin``.
+    Uses its OWN one-sided Student-t lower bound (df = n-1) rather than
+    delegating to ``evaluate_delta_ic``'s normal-quantile CI: at the small fold
+    counts this gate runs on (n≈4-8) the normal bound is anti-conservative and
+    would admit lucky zero-skill challengers. Folds here are NON-OVERLAPPING
+    chronological chunks (unlike the equities Δ-IC series), so there is no
+    overlap/autocorrelation correction to apply — n_effective_folds == n.
+    PASS iff the t-based ``ci_low > margin``. Non-finite/None deltas are
+    dropped (callers should pre-reject non-finite data — see the crypto
+    offline gate's own finiteness guard), then ``min_folds`` is enforced on
+    the surviving count.
     """
-    return evaluate_delta_ic(
-        delta_briers,
-        step_days=1,
-        horizon_days=1,
+    vals = [float(d) for d in delta_briers if d is not None and math.isfinite(float(d))]
+    n = len(vals)
+    if n < min_folds:
+        return DeltaICVerdict(
+            n_folds=n,
+            n_effective_folds=float(n),
+            mean_delta_ic=None,
+            ci_low=None,
+            ci_high=None,
+            margin=margin,
+            p_value=None,
+            point_pass=False,
+            reason=f"insufficient_folds:{n}<{min_folds}",
+        )
+    mean = statistics.fmean(vals)
+    sd = statistics.stdev(vals) if n > 1 else float("inf")
+    se = sd / math.sqrt(n)
+    t_crit = _t_one_sided_95(n - 1)
+    ci_low = mean - t_crit * se
+    ci_high = mean + t_crit * se
+    point_pass = ci_low > margin
+    reason = "pass" if point_pass else f"ci_low={ci_low:.4f}<=margin={margin}"
+    return DeltaICVerdict(
+        n_folds=n,
+        n_effective_folds=float(n),
+        mean_delta_ic=mean,
+        ci_low=ci_low,
+        ci_high=ci_high,
         margin=margin,
-        min_folds=min_folds,
-        confidence=confidence,
+        p_value=None,
+        point_pass=point_pass,
+        reason=reason,
     )
 
 

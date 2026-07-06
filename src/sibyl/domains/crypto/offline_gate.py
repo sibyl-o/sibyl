@@ -9,7 +9,6 @@ The live stage-2 RPS paired gate remains the final arbiter; this is the FLOOR.
 
 from __future__ import annotations
 
-import functools
 import logging
 import math
 from dataclasses import dataclass
@@ -48,9 +47,20 @@ def naive_base_rate_prob(trailing_log_returns: np.ndarray, log_moneyness: float)
     return min(0.99, max(0.01, frac))
 
 
-@functools.lru_cache(maxsize=8)
+#: Memoizes _load_price_history by (asset, interval) — but ONLY on success. A
+#: cached None (transient load failure / wrong cwd) is NOT memoized, so a later
+#: gate invocation re-attempts the load; FIX 3 (below) makes a persistently
+#: degraded/missing price store fail-CLOSED instead of silently rubber-stamping
+#: a base-rate fallback, so there's no longer a "sticky lenient baseline" risk.
+_PRICE_CACHE: dict[tuple[str, str], pd.DataFrame] = {}
+
+
 def _load_price_history(asset: str, interval: str) -> pd.DataFrame | None:
-    """Memoized per (asset, interval) — avoids re-reading the parquet per row."""
+    """Loads (and memoizes on success only) price history for (asset, interval)."""
+    key = (asset, interval)
+    cached = _PRICE_CACHE.get(key)
+    if cached is not None:
+        return cached
     try:
         from sibyl.domains.crypto.data.store import CryptoDataStore
 
@@ -82,6 +92,7 @@ def _load_price_history(asset: str, interval: str) -> pd.DataFrame | None:
         return None
     out = prices.copy()
     out["timestamp"] = pd.to_datetime(out["timestamp"], utc=True)
+    _PRICE_CACHE[key] = out
     return out
 
 
@@ -152,6 +163,23 @@ def _evaluate_crypto_offline_gate_inner(
     df = df.copy()
     df["as_of"] = pd.to_datetime(df["as_of"], utc=True)
 
+    p_all = df["p_above"].to_numpy(dtype=float)
+    y_all = df["label"].to_numpy(dtype=float)
+    if not np.isfinite(p_all).all() or not np.isfinite(y_all).all():
+        logger.warning("offline_gate: non-finite p_above/label at %s — BLOCK", art)
+        return OfflineGateVerdict(False, "offline_gate:nonfinite_data", 0, None, None)
+    if not np.isin(y_all, (0.0, 1.0)).all():
+        logger.warning("offline_gate: non-binary labels at %s — BLOCK", art)
+        return OfflineGateVerdict(False, "offline_gate:non_binary_labels", 0, None, None)
+
+    # Prefer the real per-model return horizon persisted by the trainer over the
+    # "1d" param default — back-compat: artifacts written before this column
+    # existed fall through to the caller-supplied ``interval``.
+    if "interval" in df.columns and len(df) > 0 and pd.notna(df["interval"].iloc[0]):
+        persisted_interval = str(df["interval"].iloc[0]).strip()
+        if persisted_interval:
+            interval = persisted_interval
+
     folds = _partition_chronological_folds(df, min_folds)
     if len(folds) < min_folds:
         logger.warning(
@@ -167,18 +195,48 @@ def _evaluate_crypto_offline_gate_inner(
         y = fold["label"].to_numpy(dtype=float)
         chal = float(np.mean((p - y) ** 2))
         naive_ps: list[float] = []
+        n_fallback = 0
         for _, row in fold.iterrows():
             spot = float(row["spot"])
             strike = float(row["strike"])
-            lm = math.log(strike / spot) if spot > 0 and strike > 0 else 0.0
-            tr = _trailing_returns_for_row(
-                str(row["asset"]), row["as_of"], int(row["expiry_days"]), trailing_days, interval
+            if spot > 0 and strike > 0:
+                lm = math.log(strike / spot)
+                tr = _trailing_returns_for_row(
+                    str(row["asset"]),
+                    row["as_of"],
+                    int(row["expiry_days"]),
+                    trailing_days,
+                    interval,
+                )
+                nb = naive_base_rate_prob(tr, lm)
+            else:
+                # Degenerate spot/strike (<=0): not a real lm=0.0 signal — treat
+                # as a fallback row rather than silently assuming ATM.
+                nb = float("nan")
+            if math.isnan(nb):
+                n_fallback += 1
+                naive_ps.append(prior_base_rate)
+            else:
+                naive_ps.append(nb)
+        if n_fallback == len(fold):
+            logger.warning(
+                "offline_gate: fold has NO real trailing-return baseline (price store "
+                "missing/unresolvable?) at %s — BLOCK (degraded baseline is not a valid floor)",
+                art,
             )
-            nb = naive_base_rate_prob(tr, lm)
-            naive_ps.append(prior_base_rate if math.isnan(nb) else nb)
+            return OfflineGateVerdict(
+                False, "offline_gate:degraded_baseline", len(folds), None, None
+            )
         naive = float(np.mean((np.asarray(naive_ps) - y) ** 2))
-        deltas.append(naive - chal)  # positive => challenger better (Brier lower-is-better)
-        prior_base_rate = float(np.mean(y))  # leakage-safe: only past folds inform the next
+        delta = naive - chal  # positive => challenger better (Brier lower-is-better)
+        if not math.isfinite(delta):
+            logger.warning("offline_gate: non-finite fold delta at %s — BLOCK", art)
+            return OfflineGateVerdict(False, "offline_gate:degenerate_fold", len(folds), None, None)
+        deltas.append(delta)
+        # Clamped like naive_base_rate_prob: an all-0/all-1 fold must not set the
+        # next fold's fallback baseline to a degenerate 0.0/1.0 (which would
+        # inflate the delta and false-admit). Only past folds inform the next.
+        prior_base_rate = min(0.99, max(0.01, float(np.mean(y))))
 
     verdict = evaluate_delta_brier(deltas, min_folds=min_folds)
     reason = f"offline_gate:{'PASS' if verdict.point_pass else 'BLOCK'}:{verdict.reason}"

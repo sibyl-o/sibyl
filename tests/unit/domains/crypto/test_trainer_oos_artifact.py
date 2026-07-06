@@ -34,10 +34,30 @@ def test_writes_pristine_oos_artifact(tmp_path: Path):
         "spot",
         "p_above",
         "label",
+        "interval",
     ]
     assert len(df) == 3
     assert df["p_above"].tolist() == p_above
     assert df["label"].tolist() == [1, 0, 1]
+    assert df["interval"].tolist() == ["1d", "1d", "1d"]
+
+
+def test_writes_pristine_oos_artifact_with_custom_interval(tmp_path: Path):
+    oos = pd.DataFrame(
+        {
+            "as_of": pd.to_datetime(["2026-06-01"], utc=True),
+            "asset": ["BTC"],
+            "strike": [70000.0],
+            "expiry_days": [3],
+            "spot": [69000.0],
+            "label": [1],
+        }
+    )
+    out = tmp_path / "model"
+    out.mkdir()
+    _write_directional_oos_artifact(str(out), oos, [0.6], interval="1h")
+    df = pd.read_parquet(out / "walkforward" / "directional_oos.parquet")
+    assert df["interval"].tolist() == ["1h"]
 
 
 def test_artifact_helper_noop_on_empty(tmp_path: Path):
