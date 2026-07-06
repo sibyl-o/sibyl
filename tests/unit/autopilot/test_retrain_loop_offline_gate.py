@@ -55,7 +55,17 @@ def test_crypto_gate_exception_fail_closed(monkeypatch):
 
 
 def test_already_rejected_stays_rejected(monkeypatch):
-    # If decide() already rejected, the gate must not resurrect it.
+    # If decide() already rejected, the gate must short-circuit BEFORE invoking
+    # the scorer (the guard) — not merely leave promote False (which the mutator
+    # can only ever do anyway). Spy that the gate is never called and reason is
+    # untouched, so deleting the `not decision.promote` guard would fail this.
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "sibyl.autopilot.retrain_loop.evaluate_crypto_offline_gate",
+        lambda md: calls.append(md),
+    )
     d = _decision(promote=False)
     _apply_offline_gate("crypto", _Entry("/x"), d)
     assert d.promote is False
+    assert d.reason == "canary_ok"  # untouched — gate never appended a reason
+    assert calls == []  # guard short-circuited before invoking the scorer
