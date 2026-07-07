@@ -1563,8 +1563,10 @@ let paper_alpaca_command =
            | Ok b -> b.total_equity_cents
            | Error _ -> 0
          in
-         let%bind pos_result = Sibyl_exchange.Alpaca_client.get_positions alpaca_conn in
-         let positions = match pos_result with Ok p -> p | Error _ -> [] in
+         let%bind pos_result =
+           Sibyl_exchange.Alpaca_client.get_positions_with_class alpaca_conn in
+         let positions_with_class = match pos_result with Ok p -> p | Error _ -> [] in
+         let positions = List.map positions_with_class ~f:fst in
          (* Build shared trading context *)
          let ctx =
            build_trading_context ~config_path ?checkpoint_override
@@ -1614,8 +1616,13 @@ let paper_alpaca_command =
                 | Some ("1" | "true") -> true
                 | _ -> false
               in
-              (match Sibyl_trading.Preflight.position_verdict
-                       ~n_positions:(List.length positions)
+              (* Scope the count to the CSP wheel's own domain: the equities
+                 sleeve trades us_equity on this SHARED Alpaca paper account, so
+                 its stock holdings are not the wheel's to account for. Only
+                 explicit us_equity is dropped — a us_option still trips, and a
+                 None/unknown asset_class ALSO trips (fail-closed). *)
+              (match Sibyl_trading.Preflight.startup_verdict
+                       ~asset_classes:(List.map positions_with_class ~f:snd)
                        ~allow_override:allow_startup_positions with
                | `Ok -> ()
                | `Trip reason ->
