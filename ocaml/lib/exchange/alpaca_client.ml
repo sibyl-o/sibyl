@@ -147,8 +147,27 @@ let parse_position (pos_json : Yojson.Safe.t) : position option =
     in
     Some { instrument = inst; quantity; avg_price_cents; unrealized_pnl_cents }
 
-(** Get current positions. *)
-let get_positions conn =
+(** Parse a position paired with its broker-native asset_class ("us_equity" /
+    "us_option" / "crypto"; [None] when Alpaca omits the field). The OCaml
+    [position] record erases the asset_class (it survives only as the coarse
+    Option/Future instrument variant, which cannot distinguish an explicit
+    us_equity from a None/unknown), so the startup pre-flight — which must scope
+    OUT the equities sleeve's us_equity holdings on the SHARED paper account
+    while staying fail-closed on an unclassifiable position — needs the raw
+    string kept alongside. *)
+let parse_position_with_class (pos_json : Yojson.Safe.t)
+  : (position * string option) option =
+  match parse_position pos_json with
+  | None -> None
+  | Some pos ->
+    let asset_class =
+      Yojson.Safe.Util.(pos_json |> member "asset_class" |> to_string_option)
+    in
+    Some (pos, asset_class)
+
+(** Get current positions, each paired with its broker asset_class (single
+    fetch). [get_positions] is the asset_class-erased view over this. *)
+let get_positions_with_class conn =
   if not conn.connected then
     return (Error (Exchange_error.tag Auth_failed "Not connected"))
   else
@@ -160,12 +179,17 @@ let get_positions conn =
        try
          let positions =
            Yojson.Safe.Util.to_list json
-           |> List.filter_map ~f:parse_position
+           |> List.filter_map ~f:parse_position_with_class
          in
          return (Ok positions)
        with
        | exn -> return (Error (Exchange_error.tag Fatal
            (sprintf "Parse positions: %s" (Exn.to_string exn)))))
+
+(** Get current positions. *)
+let get_positions conn =
+  let%map result = get_positions_with_class conn in
+  Result.map result ~f:(List.map ~f:fst)
 
 (** Get orderbook snapshot from options NBBO.
     Uses the snapshots endpoint for a single-level book. *)
