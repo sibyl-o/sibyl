@@ -70,8 +70,9 @@ class PaperPriceFeed:
         self._client = client
         self._price_service = price_service
         self._registry = registry
-        # Retained references to in-flight fire-and-forget IV refresh tasks —
-        # without a strong reference asyncio may GC a running task mid-flight.
+        # Retained references to in-flight fire-and-forget supplementary
+        # (IV + options-summaries) refresh tasks — without a strong reference
+        # asyncio may GC a running task mid-flight.
         self._iv_tasks: set[asyncio.Task[None]] = set()
 
     async def refresh_assets(self, assets: list[str] | None = None) -> None:
@@ -83,6 +84,7 @@ class PaperPriceFeed:
             try:
                 await self._price_service.refresh(asset)
                 await self._price_service.refresh_iv(asset)
+                await self._price_service.refresh_options_summaries(asset)
             except Exception:
                 logger.debug("Asset refresh failed for %s", asset, exc_info=True)
 
@@ -118,17 +120,18 @@ class PaperPriceFeed:
                             exc_info=True,
                         )
 
-        # Live implied-vol top-up per refreshed asset. Without this the crypto
-        # _iv_cache is populated ONCE at startup (from the daily parquet via
-        # preload_supplementary) and never moves for the life of the process, so
-        # every SVI/eSSVI surface + IV feature runs on stale vol. Fired as
-        # fire-and-forget tasks so a slow Deribit call (up to 2×30s timeouts on
-        # the once-per-hour real fetch) can NEVER stall the trading cycle.
-        # refresh_iv's hourly cooldown is a lease (stamped before the fetch),
-        # so concurrent tasks no-op; a failure inside the task never touches
-        # the cycle.
+        # Live supplementary top-up per refreshed asset: implied vol AND
+        # per-strike options summaries. Without these the crypto _iv_cache is
+        # populated ONCE at startup (from the daily parquet via
+        # preload_supplementary) and the _options_summaries_cache NEVER (its
+        # only producer is this call) — so every SVI/eSSVI surface + IV
+        # feature runs on stale vol and the per-strike chain / options-implied
+        # priors are empty. Fired as fire-and-forget tasks so a slow Deribit
+        # call can NEVER stall the trading cycle. Both refreshers' cooldowns
+        # are leases (stamped before the fetch), so concurrent tasks no-op; a
+        # failure inside the task never touches the cycle.
         for asset in refreshed:
-            task = asyncio.create_task(self._refresh_iv_safe(asset))
+            task = asyncio.create_task(self._refresh_supplementary_safe(asset))
             self._iv_tasks.add(task)
             task.add_done_callback(self._iv_tasks.discard)
 
@@ -139,12 +142,20 @@ class PaperPriceFeed:
             except Exception:
                 logger.debug("Price feed skip %s", contract_id, exc_info=True)
 
-    async def _refresh_iv_safe(self, asset: str) -> None:
-        """Await refresh_iv, swallowing failures — runs as a detached task."""
+    async def _refresh_supplementary_safe(self, asset: str) -> None:
+        """Refresh IV + options summaries, swallowing failures — detached task.
+
+        Each refresher is guarded independently so an IV failure never skips
+        the options-summaries refresh (and vice versa).
+        """
         try:
             await self._price_service.refresh_iv(asset)
         except Exception:
             logger.debug("live IV refresh failed for %s", asset, exc_info=True)
+        try:
+            await self._price_service.refresh_options_summaries(asset)
+        except Exception:
+            logger.debug("live options-summaries refresh failed for %s", asset, exc_info=True)
 
     def _update_one(self, contract_id: str) -> None:
         """Update a single contract's paper price."""

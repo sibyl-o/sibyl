@@ -459,6 +459,43 @@ class TestRefreshIVCooldown:
         assert service._iv_fetcher.fetch_current_iv.call_count == 1
 
 
+class TestRefreshOptionsSummariesLease:
+    """refresh_options_summaries is now wired live (its cache had NO other
+    producer), so its 5-min cooldown must be a lease like refresh_iv's —
+    stamped before the fetch so concurrent fire-and-forget tasks no-op."""
+
+    def _service(self) -> CryptoPriceService:
+        store = _make_store(_make_ohlcv(10))
+        options_fetcher = AsyncMock()
+        options_fetcher.fetch_options_summary.return_value = []
+        return CryptoPriceService(store, options_fetcher=options_fetcher)
+
+    async def test_second_call_within_cooldown_is_skipped(self):
+        service = self._service()
+
+        await service.refresh_options_summaries("BTC")
+        await service.refresh_options_summaries("BTC")  # within 300s → skipped
+        assert service._options_fetcher.fetch_options_summary.call_count == 1
+
+    async def test_concurrent_calls_fetch_once(self):
+        """Lease semantics: two concurrent calls hit the fetcher exactly once."""
+        import asyncio
+
+        service = self._service()
+
+        async def slow_fetch(asset: str) -> list:
+            await asyncio.sleep(0.05)
+            return []
+
+        service._options_fetcher.fetch_options_summary = AsyncMock(side_effect=slow_fetch)
+
+        await asyncio.gather(
+            service.refresh_options_summaries("BTC"),
+            service.refresh_options_summaries("BTC"),
+        )
+        assert service._options_fetcher.fetch_options_summary.call_count == 1
+
+
 class TestGetPerStrikeChain:
     """get_per_strike_chain converts cached OptionSummary rows into the DataFrame
     the SVI/eSSVI surface fit consumes. With Deribit's book-summary endpoint (no

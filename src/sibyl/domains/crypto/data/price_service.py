@@ -455,6 +455,11 @@ class CryptoPriceService:
         last = self._last_refresh_options.get(asset)
         if last is not None and (now - last).total_seconds() < 300:
             return
+        # Lease semantics (mirrors refresh_iv): stamp BEFORE fetching so a
+        # concurrent fire-and-forget task within the window no-ops instead of
+        # double-fetching; a failed fetch waits out the cooldown (the stamp
+        # was already unconditional).
+        self._last_refresh_options[asset] = now
 
         try:
             summaries = await self._options_fetcher.fetch_options_summary(asset)
@@ -462,8 +467,6 @@ class CryptoPriceService:
                 self._options_summaries_cache[asset] = summaries
         except Exception:
             logger.exception("Failed to refresh options summaries for %s", asset)
-
-        self._last_refresh_options[asset] = now
 
     def preload_supplementary(self, assets: list[str]) -> None:
         """Load supplementary data from parquet into memory caches."""

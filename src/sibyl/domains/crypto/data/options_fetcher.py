@@ -54,7 +54,10 @@ class OptionsFetcher:
         """
         currency = _CURRENCY_MAP.get(asset.upper())
         if currency is None:
-            logger.warning("Unknown asset for options: %s", asset)
+            # Expected steady-state for assets Deribit lists no options for
+            # (SOL/AVAX) — now called on a live cooldown, so keep it at debug
+            # to avoid a warning every cooldown window per unsupported asset.
+            logger.debug("No Deribit options market for asset: %s", asset)
             return []
 
         try:
