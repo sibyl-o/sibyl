@@ -25,6 +25,7 @@
   test_paper_orderbook
   test_trader_strategy
   test_kill_switch
+  test_killswitch_restore
   test_ipc_bridge
   test_staleness
   test_parallel

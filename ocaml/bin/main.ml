@@ -1575,6 +1575,29 @@ let paper_alpaca_command =
            let%bind () = Sibyl_exchange.Alpaca_client.disconnect alpaca_conn in
            return (Error (Error.of_string "No valid instruments configured")))
          else (
+           (* Restore a persisted kill-switch trip (T3 #4). Semantics: a CLEAN
+              shutdown writes kill_switch_state = None (graceful_shutdown
+              omits it), so a clean `systemctl restart` starts FRESH; a
+              CRASH/watchdog-kill leaves a per-cycle checkpoint whose
+              kill_switch_state carries the trip, so the restart starts
+              HALTED-BUT-ALIVE until the operator clears it (a clean restart,
+              or the SIBYL_DX_RESET_KILLSWITCH=1 escape hatch). Unlike
+              paper_command we do NOT reset — the deployed engine keeps a
+              programmatic trip sticky. *)
+           (match Sys.getenv "SIBYL_DX_RESET_KILLSWITCH" with
+            | Some ("1" | "true") ->
+              Core.printf "  Kill-switch : reset (SIBYL_DX_RESET_KILLSWITCH set)\n"
+            | _ ->
+              (match Sibyl_trading.Checkpoint.load ~path:ctx.checkpoint_path with
+               | Ok (Some ckpt) ->
+                 (match ckpt.kill_switch_state with
+                  | Some snap ->
+                    Sibyl_risk.Kill_switch.restore_state ctx.kill_switch snap;
+                    if Sibyl_risk.Kill_switch.is_killed ctx.kill_switch then
+                      Core.printf
+                        "  Kill-switch : RESTORED (tripped) from checkpoint — halted until cleared\n"
+                  | None -> ())
+               | Ok None | Error _ -> ()));
            Core.printf "\n";
            Core.printf "  Sibyl-DX Alpaca Paper Trading v0.3.0\n";
            Core.printf "  Exchange    : Alpaca (paper)\n";
