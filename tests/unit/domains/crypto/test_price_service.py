@@ -314,6 +314,87 @@ class TestGetIV:
         assert service.get_iv("BTC") is None
 
 
+class TestNormalizeVol:
+    """Defensive load-boundary normalization — a percent-scale vol (e.g. from
+    stale parquet written before the iv_fetcher percent/100 fix) must not
+    re-contaminate the in-memory IV cache."""
+
+    def test_percent_scale_divided_by_100(self):
+        from sibyl.domains.crypto.data.price_service import _normalize_vol
+
+        assert _normalize_vol(59.43) == pytest.approx(0.5943)
+
+    def test_fraction_scale_unchanged(self):
+        from sibyl.domains.crypto.data.price_service import _normalize_vol
+
+        assert _normalize_vol(0.65) == pytest.approx(0.65)
+
+    def test_none_passthrough(self):
+        from sibyl.domains.crypto.data.price_service import _normalize_vol
+
+        assert _normalize_vol(None) is None
+
+    def test_boundary_at_3_unchanged(self):
+        from sibyl.domains.crypto.data.price_service import _normalize_vol
+
+        assert _normalize_vol(3.0) == pytest.approx(3.0)
+
+    def test_just_above_boundary_normalized(self):
+        from sibyl.domains.crypto.data.price_service import _normalize_vol
+
+        assert _normalize_vol(3.01) == pytest.approx(0.0301)
+
+
+class TestPreloadSupplementaryNormalizesVol:
+    """preload_supplementary populates _iv_cache from parquet — a stale
+    percent-scale 'vol' column must be normalized before it lands in cache."""
+
+    def test_percent_scale_parquet_normalized(self):
+        store = _make_store(_make_ohlcv(10))
+        store.load_iv = MagicMock(
+            return_value=pd.DataFrame(
+                {
+                    "timestamp": [datetime(2025, 1, 1, tzinfo=UTC)],
+                    "vol": [59.43],
+                }
+            ),
+        )
+
+        service = CryptoPriceService(store)
+        service.preload_supplementary(["BTC"])
+        assert service.get_iv("BTC") == pytest.approx(0.5943)
+
+    def test_fraction_scale_parquet_unchanged(self):
+        store = _make_store(_make_ohlcv(10))
+        store.load_iv = MagicMock(
+            return_value=pd.DataFrame(
+                {
+                    "timestamp": [datetime(2025, 1, 1, tzinfo=UTC)],
+                    "vol": [0.65],
+                }
+            ),
+        )
+
+        service = CryptoPriceService(store)
+        service.preload_supplementary(["BTC"])
+        assert service.get_iv("BTC") == pytest.approx(0.65)
+
+
+class TestRefreshIVNormalizesVol:
+    """refresh_iv populates _iv_cache from the live fetcher — defensively
+    normalized too, though fetch_current_iv already returns a fraction."""
+
+    async def test_current_iv_already_fraction_unchanged(self):
+        store = _make_store(_make_ohlcv(10))
+        iv_fetcher = AsyncMock()
+        iv_fetcher.fetch_current_iv.return_value = 0.65
+        iv_fetcher.fetch_historical_vol.return_value = []
+
+        service = CryptoPriceService(store, iv_fetcher=iv_fetcher)
+        await service.refresh_iv("BTC")
+        assert service.get_iv("BTC") == pytest.approx(0.65)
+
+
 class TestRefreshDerivatives:
     async def test_fetches_and_stores_funding(self):
         from sibyl.domains.crypto.data.schema import FundingRate

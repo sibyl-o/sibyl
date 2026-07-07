@@ -646,6 +646,60 @@ class TestBaselineLiveVol:
         assert result["vol"] == 0.65
 
 
+class TestVolScaleGuard:
+    """S5-era root cause: Deribit historical vol is percent-scale; a raw
+    percent value flowing into ``implied_vol`` (~5943% as "annualized sigma")
+    blows up sigma*sqrt(tte) and clamps every scalar-bracket band to the 0.01
+    floor. MAX_SANE_VOL rejects the accept test and refuses rather than
+    degenerate when even the fallback comes back insane."""
+
+    def test_baseline_percent_scale_vol_falls_back_not_degenerate(self, model):
+        """A percent-scale implied_vol (59.43) fails the accept test and
+        falls back to the model's sane default vol, not the insane value."""
+        meta = _btc_metadata(100_000, days_out=180)
+        result = model._predict_baseline(meta, implied_vol=59.43)
+        assert result["vol"] == pytest.approx(0.65)  # model fixture's btc_vol default
+        assert 0.0 < result["probability"] < 1.0
+        assert result.get("should_trade") is not False
+
+    def test_baseline_sane_vol_used_directly(self, model):
+        meta = _btc_metadata(100_000, days_out=180)
+        result = model._predict_baseline(meta, implied_vol=0.6)
+        assert result["vol"] == pytest.approx(0.6)
+        assert 0.0 < result["probability"] < 1.0
+
+    def test_baseline_insane_fallback_refuses(self, model):
+        """Even the realized/default fallback can't save an insane vol —
+        refuse (should_trade=False) rather than feed BS a ~5943% sigma."""
+        model._vols["BTC"] = 500.0  # simulated percent-scale contamination
+        meta = _btc_metadata(100_000, days_out=180)
+        result = model._predict_baseline(meta, implied_vol=59.43)
+        assert result["should_trade"] is False
+        assert result["probability"] == 0.5
+        assert "insane vol" in result["error"]
+
+    def test_between_percent_scale_vol_not_degenerate(self, model):
+        """A percent-scale implied_vol falls back to the sane default vol —
+        the band must NOT collapse to the 0.01 clamp floor."""
+        result = model._predict_between(_btc_between(95_000, 105_000), implied_vol=59.43)
+        assert result["vol"] == pytest.approx(0.65)
+        assert result["should_trade"] is True
+        assert result["probability"] > 0.02  # meaningfully above the 0.01 clamp
+
+    def test_between_sane_vol_sensible_band(self, model):
+        """Sane implied_vol on a near-spot bracket gives a non-degenerate band."""
+        result = model._predict_between(_btc_between(95_000, 105_000), implied_vol=0.6)
+        assert result["vol"] == pytest.approx(0.6)
+        assert result["should_trade"] is True
+        assert 0.05 < result["probability"] < 0.10
+
+    def test_between_insane_fallback_refuses(self, model):
+        model._vols["BTC"] = 500.0
+        result = model._predict_between(_btc_between(99_000, 101_000), implied_vol=59.43)
+        assert result["should_trade"] is False
+        assert result["probability"] == 0.5
+
+
 class TestPlattCalibration:
     """Tests for Platt calibration in ML model."""
 

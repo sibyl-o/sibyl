@@ -104,9 +104,12 @@ class IVFetcher:
 
         points: list[VolPoint] = []
         for item in data:
-            # Each item is [timestamp_ms, vol_as_fraction]
+            # Each item is [timestamp_ms, vol_as_percent] — Deribit returns
+            # annualized historical vol as a percentage (e.g. 59.43 for 59.43%),
+            # same convention as fetch_current_iv's mark_iv. Divide by 100 to
+            # store as a fraction (0.5943), matching fetch_current_iv above.
             ts = datetime.fromtimestamp(item[0] / 1000, tz=UTC)
-            vol = float(item[1])
+            vol = float(item[1]) / 100.0
             # Bounds check: IV should be non-negative and reasonable.
             # Values > 10.0 (1000%) or < 0 indicate bad data.
             if vol < 0.0 or vol > 10.0:

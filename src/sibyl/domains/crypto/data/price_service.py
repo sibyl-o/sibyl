@@ -64,6 +64,20 @@ _BARS_PER_DAY: dict[str, float] = {
 _LONGEST_FEATURE_DAYS = 100
 
 
+def _normalize_vol(v: float | None) -> float | None:
+    """Defensively normalize a possibly percent-scale vol to a fraction.
+
+    An annualized vol fraction > 3.0 (300%) is implausible for BTC/ETH/SOL/AVAX,
+    so a value above that threshold is almost certainly percent-scale
+    contamination (e.g. stale parquet written before the iv_fetcher fix, or a
+    future upstream regression) — divide by 100. Values already on the
+    fraction scale (e.g. 0.65) pass through unchanged.
+    """
+    if v is None or v <= 3.0:
+        return v
+    return v / 100.0
+
+
 class CryptoPriceService:
     """Maintains rolling OHLCV windows for crypto assets.
 
@@ -290,7 +304,7 @@ class CryptoPriceService:
         try:
             iv = await self._iv_fetcher.fetch_current_iv(asset)
             if iv is not None:
-                self._iv_cache[asset] = iv
+                self._iv_cache[asset] = _normalize_vol(iv)
                 # Also save historical vol if available
                 hist = await self._iv_fetcher.fetch_historical_vol(asset)
                 if hist:
@@ -442,7 +456,7 @@ class CryptoPriceService:
             self._oi_cache[asset] = self._store.load_open_interest(asset)
             iv_df = self._store.load_iv(asset)
             if not iv_df.empty:
-                self._iv_cache[asset] = float(iv_df["vol"].iloc[-1])
+                self._iv_cache[asset] = _normalize_vol(float(iv_df["vol"].iloc[-1]))
 
         from sibyl.domains.crypto.data.macro_fetcher import MACRO_SERIES
 
