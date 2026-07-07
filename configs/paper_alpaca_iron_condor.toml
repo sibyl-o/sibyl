@@ -17,10 +17,7 @@ checkpoint_path = "data/dx_paper_alpaca_iron_condor_checkpoint.json"
 ipc_dir = "/tmp/sibyl-dx"
 # Iron condor requires high-liquidity, low-skew names. Restrict to the
 # index ETFs + the most-liquid mega-caps so wing fills are achievable.
-instruments = [
-    "SPY", "QQQ", "IWM",
-    "AAPL", "MSFT", "NVDA",
-]
+instruments = ["SPY", "QQQ", "IWM", "AAPL", "MSFT", "NVDA"]
 
 [strategy]
 name = "iron_condor"

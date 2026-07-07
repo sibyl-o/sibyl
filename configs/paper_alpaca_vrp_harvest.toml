@@ -13,9 +13,7 @@ paper_mode = true
 mode = "paper"
 checkpoint_path = "data/dx_paper_alpaca_vrp_harvest_checkpoint.json"
 ipc_dir = "/tmp/sibyl-dx"
-instruments = [
-    "SPY", "QQQ",
-]
+instruments = ["SPY", "QQQ"]
 
 [strategy]
 name = "vrp_harvest"

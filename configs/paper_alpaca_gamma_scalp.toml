@@ -13,10 +13,7 @@ mode = "paper"
 checkpoint_path = "data/dx_paper_alpaca_gamma_scalp_checkpoint.json"
 ipc_dir = "/tmp/sibyl-dx"
 # Liquid, vol-rich names where intraday scalps are realistic.
-instruments = [
-    "SPY", "QQQ",
-    "NVDA", "TSLA",
-]
+instruments = ["SPY", "QQQ", "NVDA", "TSLA"]
 
 [strategy]
 name = "gamma_scalp"

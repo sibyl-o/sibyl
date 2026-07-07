@@ -845,7 +845,7 @@ with:
 ```toml
 initial_balance_cents = 1000000   # $10k Phase-4 micro base (== sleeve CAPITAL_BASE_CENTS)
 ```
-(Leave every other line — including greeks caps — unchanged. None of these configs is referenced by a deployed unit today, so the edit is deploy-safe.)
+(Leave every other line — including greeks caps — unchanged. Correction (post-review, Task 3): these three configs ARE referenced by deployed system-scope units — `deploy/systemd/sibyl-dx-paper-{iron-condor,vol-arb,earnings-straddle}.service` each `ExecStart` on `configs/paper_alpaca_<name>.toml` directly. The `initial_balance_cents` resize is nonetheless runtime-inert for `paper-alpaca` today: `bin/main.ml`'s `paper_alpaca_command` sources its equity baseline from the live `Alpaca_client.get_balance` call, not from `config.risk.initial_balance_cents` (that field is only load-bearing for the non-Alpaca paper/backtest connections). So the edit is safe to deploy now, but only because that runtime detail happens to make it inert — it would matter the moment `paper-alpaca` ever switches to config-seeded equity.)
 
 - [ ] **Step 4: Write the seven new configs**
 

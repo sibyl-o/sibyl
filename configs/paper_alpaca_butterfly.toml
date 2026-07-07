@@ -13,9 +13,7 @@ mode = "paper"
 checkpoint_path = "data/dx_paper_alpaca_butterfly_checkpoint.json"
 ipc_dir = "/tmp/sibyl-dx"
 # High-liquidity, tight-strike-grid index ETFs only (wing fills must be real).
-instruments = [
-    "SPY", "QQQ",
-]
+instruments = ["SPY", "QQQ"]
 
 [strategy]
 name = "butterfly"

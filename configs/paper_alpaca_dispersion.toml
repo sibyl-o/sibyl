@@ -14,10 +14,7 @@ mode = "paper"
 checkpoint_path = "data/dx_paper_alpaca_dispersion_checkpoint.json"
 ipc_dir = "/tmp/sibyl-dx"
 # Index leg + the most-liquid constituents for the single-name legs.
-instruments = [
-    "SPY",
-    "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL",
-]
+instruments = ["SPY", "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL"]
 
 [strategy]
 name = "dispersion"

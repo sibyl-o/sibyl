@@ -12,10 +12,7 @@ paper_mode = true
 mode = "paper"
 checkpoint_path = "data/dx_paper_alpaca_calendar_spread_checkpoint.json"
 ipc_dir = "/tmp/sibyl-dx"
-instruments = [
-    "SPY", "QQQ",
-    "AAPL",
-]
+instruments = ["SPY", "QQQ", "AAPL"]
 
 [strategy]
 name = "calendar_spread"

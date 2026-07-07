@@ -12,9 +12,7 @@ paper_mode = true
 mode = "paper"
 checkpoint_path = "data/dx_paper_alpaca_protective_put_checkpoint.json"
 ipc_dir = "/tmp/sibyl-dx"
-instruments = [
-    "SPY", "QQQ", "IWM",
-]
+instruments = ["SPY", "QQQ", "IWM"]
 
 [strategy]
 name = "protective_put"

@@ -12,10 +12,7 @@ paper_mode = true
 mode = "paper"
 checkpoint_path = "data/dx_paper_alpaca_collar_checkpoint.json"
 ipc_dir = "/tmp/sibyl-dx"
-instruments = [
-    "SPY",
-    "AAPL", "MSFT",
-]
+instruments = ["SPY", "AAPL", "MSFT"]
 
 [strategy]
 name = "collar"

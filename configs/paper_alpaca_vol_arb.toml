@@ -15,11 +15,8 @@ paper_mode = true
 mode = "paper"
 checkpoint_path = "data/dx_paper_alpaca_vol_arb_checkpoint.json"
 ipc_dir = "/tmp/sibyl-dx"
-instruments = [
-    "SPY", "QQQ",                  # index vol
-    "AAPL", "MSFT", "NVDA",        # liquid mega-caps
-    "TSLA", "AMD",                 # vol-rich
-]
+# index vol (SPY/QQQ), liquid mega-caps (AAPL/MSFT/NVDA), vol-rich (TSLA/AMD)
+instruments = ["SPY", "QQQ", "AAPL", "MSFT", "NVDA", "TSLA", "AMD"]
 
 [strategy]
 name = "vol_arb"

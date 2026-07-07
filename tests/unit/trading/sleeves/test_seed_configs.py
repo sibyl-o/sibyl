@@ -40,3 +40,25 @@ def test_micro_base_matches_sleeve_capital_base():
     from sibyl.trading.sleeves.options_sleeve import CAPITAL_BASE_CENTS
 
     assert MICRO_BASE_CENTS == CAPITAL_BASE_CENTS
+
+
+def test_instruments_array_is_single_line():
+    """`ocaml/lib/config/config.ml::parse_toml` is line-oriented: any line
+    without an `=` is silently dropped. A multi-line `instruments = [...]`
+    array therefore parses through the real OCaml loader as one bogus "["
+    instrument (the `[` value fails `parse_string_list`'s bracket-matched
+    prefix/suffix check and falls through to `[s]`), not the intended
+    ticker list — the arm then "runs healthy" trading a nonexistent symbol.
+    Every seed config's `instruments = [...]` array must therefore fit on
+    one line, with the closing `]` on the same line as the opening `[`.
+    """
+    for n in _active_ocaml_names():
+        text = (_REPO_ROOT / f"configs/paper_alpaca_{n}.toml").read_text()
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("instruments") and "[" in stripped:
+                assert "]" in stripped, (
+                    f"{n}: multi-line `instruments = [` array — the OCaml "
+                    f"parse_toml is line-oriented and would parse this as a "
+                    f"single bogus '[' instrument: {line!r}"
+                )

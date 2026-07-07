@@ -18,10 +18,7 @@ mode = "paper"
 checkpoint_path = "data/dx_paper_alpaca_earnings_straddle_checkpoint.json"
 ipc_dir = "/tmp/sibyl-dx"
 # Single names that report earnings and have liquid weekly options.
-instruments = [
-    "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN",
-    "META", "TSLA", "AMD", "NFLX", "CRM",
-]
+instruments = ["AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "AMD", "NFLX", "CRM"]
 
 [strategy]
 name = "earnings_straddle"
