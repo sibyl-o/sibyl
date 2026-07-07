@@ -134,6 +134,7 @@ class TestPaperPriceFeed:
         price_service = MagicMock()
         price_service.refresh = AsyncMock(return_value=0)
         price_service.refresh_iv = AsyncMock(return_value=None)
+        price_service.refresh_options_summaries = AsyncMock(return_value=None)
         registry = MagicMock()
         feed = PaperPriceFeed(client, price_service, registry)
         return feed, client, price_service, registry
@@ -338,7 +339,8 @@ class TestPaperPriceFeed:
 
     async def test_iv_refresh_error_doesnt_break_update(self, setup):
         """An IV refresh failure must never propagate or block OHLCV updates /
-        contract pricing — the detached task swallows it."""
+        contract pricing — the detached task swallows it. It must also not
+        skip the options-summaries refresh (independent guards)."""
         feed, client, price_service, registry = setup
         price_service.refresh_iv = AsyncMock(side_effect=Exception("deribit down"))
         registry.parse_contract.return_value = _make_metadata()
@@ -347,13 +349,28 @@ class TestPaperPriceFeed:
         # Must not raise.
         await feed.update(["KXBTC-260215-T95000"])
 
-        # Draining the detached tasks must not raise either (_refresh_iv_safe
-        # swallows the failure inside the task).
+        # Draining the detached tasks must not raise either
+        # (_refresh_supplementary_safe swallows the failure inside the task).
         await asyncio.gather(*list(feed._iv_tasks))
 
-        # OHLCV refresh still happened and the contract price was still set.
+        # OHLCV refresh still happened and the contract price was still set —
+        # and the IV failure did not skip the options-summaries refresh.
         price_service.refresh.assert_any_await("BTC")
+        price_service.refresh_options_summaries.assert_any_await("BTC")
         client.set_price.assert_called_once()
+
+    async def test_options_summaries_refreshed_with_iv(self, setup):
+        """The detached supplementary task refreshes BOTH IV and the
+        per-strike options summaries (whose cache has no other producer)."""
+        feed, client, price_service, registry = setup
+        registry.parse_contract.return_value = _make_metadata()
+        price_service.get_prices.return_value = _make_price_df(95000.0)
+
+        await feed.update(["KXBTC-260215-T95000"])
+        await asyncio.gather(*list(feed._iv_tasks))
+
+        price_service.refresh_iv.assert_any_await("BTC")
+        price_service.refresh_options_summaries.assert_any_await("BTC")
 
     async def test_update_not_blocked_by_slow_iv_refresh(self, setup):
         """A slow Deribit IV call (up to 2×30s timeouts on the once-per-hour
@@ -383,10 +400,12 @@ class TestPaperPriceFeed:
         await asyncio.gather(*tasks, return_exceptions=True)
 
     async def test_refresh_assets_bootstraps_iv(self, setup):
-        """refresh_assets() (the no-contracts bootstrap path) also seeds IV."""
+        """refresh_assets() (the no-contracts bootstrap path) also seeds IV
+        and the per-strike options summaries."""
         feed, client, price_service, registry = setup
 
         await feed.refresh_assets(["BTC"])
 
         price_service.refresh.assert_any_await("BTC")
         price_service.refresh_iv.assert_any_await("BTC")
+        price_service.refresh_options_summaries.assert_any_await("BTC")
