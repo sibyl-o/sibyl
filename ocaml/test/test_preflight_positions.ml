@@ -72,6 +72,16 @@ let test_startup_none_trips () =
      | `Trip _ -> true
      | _ -> false)
 
+(* Any OTHER explicit class (e.g. crypto) also counts — the policy drops ONLY
+   "us_equity"; it must never narrow to an include-only-"us_option" filter. *)
+let test_startup_other_class_trips () =
+  Alcotest.(check bool) "crypto -> Trip (fail-closed)" true
+    (match
+       startup_verdict ~asset_classes:[ Some "crypto" ] ~allow_override:false
+     with
+     | `Trip _ -> true
+     | _ -> false)
+
 (* Override still short-circuits the scoped count. *)
 let test_startup_override_ok () =
   Alcotest.(check bool) "us_option + override -> Ok" true
@@ -93,6 +103,8 @@ let () =
         ; Alcotest.test_case "mixed_counts_only_option" `Quick
             test_startup_mixed_counts_only_option
         ; Alcotest.test_case "none_trips" `Quick test_startup_none_trips
+        ; Alcotest.test_case "other_class_trips" `Quick
+            test_startup_other_class_trips
         ; Alcotest.test_case "override_ok" `Quick test_startup_override_ok
         ] )
     ]
