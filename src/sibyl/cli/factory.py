@@ -1520,6 +1520,7 @@ def _setup_crypto_price_service(
     iv_fetcher = None
     macro_fetcher = None
     fear_greed_fetcher = None
+    options_fetcher = None
     try:
         from sibyl.domains.crypto.data.derivatives_fetcher import (
             DerivativesFetcher,
@@ -1546,6 +1547,12 @@ def _setup_crypto_price_service(
         fear_greed_fetcher = FearGreedFetcher()
     except Exception:
         logger.debug("FearGreedFetcher unavailable", exc_info=True)
+    try:
+        from sibyl.domains.crypto.data.options_fetcher import OptionsFetcher
+
+        options_fetcher = OptionsFetcher()
+    except Exception:
+        logger.debug("OptionsFetcher unavailable", exc_info=True)
 
     crypto_price_service = CryptoPriceService(
         store,
@@ -1555,6 +1562,10 @@ def _setup_crypto_price_service(
         iv_fetcher=iv_fetcher,
         macro_fetcher=macro_fetcher,
         fear_greed_fetcher=fear_greed_fetcher,
+        # Without this injection refresh_options_summaries silently no-ops
+        # (fetcher-is-None guard) and the SVI chain / options-implied priors
+        # starve — the third link of the dead chain #1219/#1220 fixed.
+        options_fetcher=options_fetcher,
     )
     crypto_price_service.preload(["BTC", "ETH"])
     crypto_price_service.preload_supplementary(["BTC", "ETH"])
