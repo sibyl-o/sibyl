@@ -440,6 +440,24 @@ class TestRefreshIVCooldown:
         await service.refresh_iv("BTC")
         assert service._iv_fetcher.fetch_current_iv.call_count == 2
 
+    async def test_concurrent_calls_fetch_once(self):
+        """The cooldown stamp is a LEASE (written before the fetch, not after):
+        two concurrent refresh_iv calls for the same asset must hit the
+        underlying fetcher exactly ONCE — the second sees the lease and no-ops
+        while the first is still in flight."""
+        import asyncio
+
+        service = self._iv_service()
+
+        async def slow_fetch(asset: str) -> float:
+            await asyncio.sleep(0.05)
+            return 0.65
+
+        service._iv_fetcher.fetch_current_iv = AsyncMock(side_effect=slow_fetch)
+
+        await asyncio.gather(service.refresh_iv("BTC"), service.refresh_iv("BTC"))
+        assert service._iv_fetcher.fetch_current_iv.call_count == 1
+
 
 class TestGetPerStrikeChain:
     """get_per_strike_chain converts cached OptionSummary rows into the DataFrame
@@ -512,6 +530,28 @@ class TestGetPerStrikeChain:
         service = CryptoPriceService(store)
         # Neither greeks nor mark_iv → delta stays None → dropped (unchanged).
         service._options_summaries_cache["BTC"] = [self._summary(delta=None, mark_iv=None)]
+
+        df = service.get_per_strike_chain("BTC")
+        assert df.empty
+
+    def test_insane_mark_iv_drops_row(self):
+        """mark_iv=650.0 → 6.5 after /100 — above the 5.0 ceiling (the
+        percent-contamination class, #1217). The row must be DROPPED, not
+        silently re-approximated via Brenner-Subrahmanyam (this summary's
+        mark_price WOULD yield an in-range proxy IV, so a surviving row would
+        prove an illegal fallback)."""
+        store = _make_store()
+        service = CryptoPriceService(store)
+        service._options_summaries_cache["BTC"] = [self._summary(mark_iv=650.0)]
+
+        df = service.get_per_strike_chain("BTC")
+        assert df.empty
+
+    def test_below_floor_mark_iv_drops_row(self):
+        """mark_iv=0.5 → 0.005 after /100 — below the 0.01 floor → dropped."""
+        store = _make_store()
+        service = CryptoPriceService(store)
+        service._options_summaries_cache["BTC"] = [self._summary(mark_iv=0.5)]
 
         df = service.get_per_strike_chain("BTC")
         assert df.empty

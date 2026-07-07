@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pandas as pd
@@ -282,6 +283,9 @@ class TestPaperPriceFeed:
         price_service.refresh.assert_not_awaited()
 
     # --- Live IV refresh tests (fix: refresh_iv was never wired live) ---
+    # refresh_iv now runs as fire-and-forget tasks (so a slow Deribit call can
+    # never stall the trading cycle) — tests drain feed._iv_tasks before
+    # asserting the underlying refresh_iv mock was awaited.
 
     async def test_iv_refreshed_for_each_refreshed_asset(self, setup):
         """update() must live-refresh IV once per refreshed asset — otherwise the
@@ -296,6 +300,9 @@ class TestPaperPriceFeed:
 
         await feed.update(["KXBTC-test1", "KXETH-test2"])
 
+        # Fire-and-forget: the tasks were created; drain them, then assert.
+        assert len(feed._iv_tasks) == 2
+        await asyncio.gather(*list(feed._iv_tasks))
         price_service.refresh_iv.assert_any_await("BTC")
         price_service.refresh_iv.assert_any_await("ETH")
 
@@ -310,6 +317,7 @@ class TestPaperPriceFeed:
 
         await feed.update(["KXBTC-test1", "KXBTC-test2"])
 
+        await asyncio.gather(*list(feed._iv_tasks))
         btc_iv = [c for c in price_service.refresh_iv.await_args_list if c.args == ("BTC",)]
         assert len(btc_iv) == 1
 
@@ -324,11 +332,13 @@ class TestPaperPriceFeed:
 
         await feed.update(["KXNFL-26-WIN-KC"])
 
+        assert feed._iv_tasks == set()  # no task even created
+        await asyncio.sleep(0)
         price_service.refresh_iv.assert_not_awaited()
 
     async def test_iv_refresh_error_doesnt_break_update(self, setup):
         """An IV refresh failure must never propagate or block OHLCV updates /
-        contract pricing."""
+        contract pricing — the detached task swallows it."""
         feed, client, price_service, registry = setup
         price_service.refresh_iv = AsyncMock(side_effect=Exception("deribit down"))
         registry.parse_contract.return_value = _make_metadata()
@@ -337,9 +347,40 @@ class TestPaperPriceFeed:
         # Must not raise.
         await feed.update(["KXBTC-260215-T95000"])
 
+        # Draining the detached tasks must not raise either (_refresh_iv_safe
+        # swallows the failure inside the task).
+        await asyncio.gather(*list(feed._iv_tasks))
+
         # OHLCV refresh still happened and the contract price was still set.
         price_service.refresh.assert_any_await("BTC")
         client.set_price.assert_called_once()
+
+    async def test_update_not_blocked_by_slow_iv_refresh(self, setup):
+        """A slow Deribit IV call (up to 2×30s timeouts on the once-per-hour
+        real fetch) must NEVER stall the trading cycle: update() returns
+        immediately, leaving the refresh running as a detached task."""
+        feed, client, price_service, registry = setup
+
+        async def slow_refresh_iv(asset: str) -> None:
+            await asyncio.sleep(5)
+
+        price_service.refresh_iv = AsyncMock(side_effect=slow_refresh_iv)
+        registry.parse_contract.return_value = _make_metadata()
+        price_service.get_prices.return_value = _make_price_df(95000.0)
+
+        # Completes well inside the 5s the refresh task is still sleeping.
+        await asyncio.wait_for(feed.update(["KXBTC-260215-T95000"]), timeout=1.0)
+
+        # The task set was populated (fire-and-forget, not awaited inline) and
+        # the contract price was still set.
+        assert len(feed._iv_tasks) == 1
+        client.set_price.assert_called_once()
+
+        # Cancel the still-sleeping task so it doesn't leak past the test.
+        tasks = list(feed._iv_tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def test_refresh_assets_bootstraps_iv(self, setup):
         """refresh_assets() (the no-contracts bootstrap path) also seeds IV."""

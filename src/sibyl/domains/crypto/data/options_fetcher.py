@@ -100,10 +100,15 @@ class OptionsFetcher:
             # Deribit omits greeks we compute them locally from the row's mark_iv.
             # mark_iv is a PERCENT (same convention as iv_fetcher.py) → /100.
             mark_iv = item.get("mark_iv")
-            if delta is None and mark_iv and underlying_price > 0:
+            if delta is None and mark_iv is not None and underlying_price > 0:
                 vol = float(mark_iv) / 100.0
                 tte = (expiry - datetime.now(UTC)).total_seconds() / (365.25 * 86400.0)
-                if underlying_price > 0 and vol > 0 and tte > 0:
+                # NOTE: locally-computed theta/vega are annualized / per-1.00-vol,
+                # whereas Deribit's ticker-endpoint greeks convention is per-day /
+                # per-1% — irrelevant today (this endpoint never returns greeks;
+                # chain consumers use only delta as a gate + iv) but a unit trap
+                # if a future consumer aggregates greeks.
+                if strike > 0 and vol > 0 and tte > 0:
                     try:
                         g = bs_greeks(underlying_price, strike, tte, vol, 0.0, option_type)
                         delta, gamma, vega, theta = g.delta, g.gamma, g.vega, g.theta

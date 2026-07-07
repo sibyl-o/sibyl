@@ -313,6 +313,13 @@ class CryptoPriceService:
         if last is not None and (now - last).total_seconds() < 3600:
             return
 
+        # Stamp BEFORE the fetch — the cooldown is a LEASE, not a completion
+        # marker: a second concurrent call inside the window returns instantly
+        # instead of double-fetching, and a failed fetch still waits out the
+        # hour (identical to the old end-of-method stamp, which was already
+        # unconditional).
+        self._last_refresh_iv[asset] = now
+
         try:
             iv = await self._iv_fetcher.fetch_current_iv(asset)
             if iv is not None:
@@ -323,8 +330,6 @@ class CryptoPriceService:
                     self._store.save_iv(asset, hist)
         except Exception:
             logger.exception("Failed to refresh IV for %s", asset)
-
-        self._last_refresh_iv[asset] = now
 
     async def refresh_macro(self) -> None:
         """Refresh macro data from FRED."""
@@ -398,12 +403,18 @@ class CryptoPriceService:
             # absent, so the surface fits on the exchange's real IV, not a proxy.
             iv: float | None = None
             if s.mark_iv is not None and s.mark_iv > 0:
-                iv = s.mark_iv / 100.0
+                # Same sanity clamp as the fallback below — the percent-contamination
+                # class (#1217) means an exchange row can carry a garbage mark_iv;
+                # present-but-insane drops the row (no proxy fallback: a row whose
+                # exchange IV can't be trusted shouldn't be trusted via a proxy).
+                candidate = s.mark_iv / 100.0
+                if 0.01 < candidate < 5.0:
+                    iv = candidate
             elif s.underlying_price > 0 and s.strike > 0:
                 import math
 
                 expiry_delta = s.expiry - pd.Timestamp.now(tz="UTC")
-                tte_years = max(expiry_delta.total_seconds() / 31536000, 1e-6)
+                tte_years = max(expiry_delta.total_seconds() / (365.25 * 86400), 1e-6)
                 # Brenner-Subrahmanyam: IV ≈ sqrt(2π/T) * |C/S| (mark_price is BTC)
                 mark_usd = s.mark_price * s.underlying_price
                 approx_iv = math.sqrt(2 * math.pi / tte_years) * (mark_usd / s.underlying_price)

@@ -16,6 +16,7 @@ Usage:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 from datetime import UTC, date, datetime
@@ -69,6 +70,9 @@ class PaperPriceFeed:
         self._client = client
         self._price_service = price_service
         self._registry = registry
+        # Retained references to in-flight fire-and-forget IV refresh tasks —
+        # without a strong reference asyncio may GC a running task mid-flight.
+        self._iv_tasks: set[asyncio.Task[None]] = set()
 
     async def refresh_assets(self, assets: list[str] | None = None) -> None:
         """Refresh spot data for specified assets regardless of contract list.
@@ -117,14 +121,16 @@ class PaperPriceFeed:
         # Live implied-vol top-up per refreshed asset. Without this the crypto
         # _iv_cache is populated ONCE at startup (from the daily parquet via
         # preload_supplementary) and never moves for the life of the process, so
-        # every SVI/eSSVI surface + IV feature runs on stale vol. refresh_iv has
-        # its own hourly cooldown; a failure here must never break OHLCV updates
-        # or the trading cycle.
+        # every SVI/eSSVI surface + IV feature runs on stale vol. Fired as
+        # fire-and-forget tasks so a slow Deribit call (up to 2×30s timeouts on
+        # the once-per-hour real fetch) can NEVER stall the trading cycle.
+        # refresh_iv's hourly cooldown is a lease (stamped before the fetch),
+        # so concurrent tasks no-op; a failure inside the task never touches
+        # the cycle.
         for asset in refreshed:
-            try:
-                await self._price_service.refresh_iv(asset)
-            except Exception:
-                logger.debug("live IV refresh failed for %s", asset, exc_info=True)
+            task = asyncio.create_task(self._refresh_iv_safe(asset))
+            self._iv_tasks.add(task)
+            task.add_done_callback(self._iv_tasks.discard)
 
         # Update contract prices from refreshed spot data
         for contract_id in contract_ids:
@@ -132,6 +138,13 @@ class PaperPriceFeed:
                 self._update_one(contract_id)
             except Exception:
                 logger.debug("Price feed skip %s", contract_id, exc_info=True)
+
+    async def _refresh_iv_safe(self, asset: str) -> None:
+        """Await refresh_iv, swallowing failures — runs as a detached task."""
+        try:
+            await self._price_service.refresh_iv(asset)
+        except Exception:
+            logger.debug("live IV refresh failed for %s", asset, exc_info=True)
 
     def _update_one(self, contract_id: str) -> None:
         """Update a single contract's paper price."""
