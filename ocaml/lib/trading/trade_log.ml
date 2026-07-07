@@ -21,7 +21,11 @@
     fallback: FULL leg qty booked at the entry fill price = the order's limit
     ("Alpaca paper fills limits at-or-better"). A later-cancelled resting order
     may book a phantom entry — documented bias, superseded by the Phase-5 fill
-    simulator. *)
+    simulator. Mirror-direction bias: a Partially_filled placement response
+    books only the reported partial qty, and the later remainder fill is never
+    re-observed (no OCaml FillTracker polls the order to completion) — an
+    under-book, the opposite skew from the phantom-entry case above; same
+    Phase-5 fill-sim supersession. *)
 open! Core
 
 let env_path : string option Lazy.t = lazy (Sys.getenv "SIBYL_DX_TRADE_LOG")
