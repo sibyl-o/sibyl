@@ -29,21 +29,6 @@ let create
   in
   { credentials; rate_limiter; demo; http_timeout_s; breaker = Circuit_breaker.create () }
 
-(** Guard the whole request (one breaker record per call, not per retry
-    attempt): reject fast while the breaker is open, otherwise run [body]
-    and record success/failure based on its outcome. *)
-let with_breaker breaker ~now (body : unit -> ('a, string) Result.t Deferred.t)
-  : ('a, string) Result.t Deferred.t =
-  match Circuit_breaker.before_request breaker ~now:(now ()) with
-  | `Reject reason -> return (Error (sprintf "kalshi: %s" reason))
-  | `Allow ->
-    let%bind r = body () in
-    (match r with
-     | Ok _ as ok -> Circuit_breaker.record_success breaker; return ok
-     | Error _ as err -> Circuit_breaker.record_failure breaker ~now:(now ()); return err)
-
-let for_testing_with_breaker = with_breaker
-
 (** Build full URL from base + path. *)
 let build_url t path =
   sprintf "%s%s" (Kalshi_auth.api_url ~demo:t.demo) path
@@ -65,7 +50,7 @@ let make_headers creds ~method_ ~path =
     transport failure (deadline timeout or a raised connection exception —
     see [Http_deadline]), up to 3 attempts. Backoff 200ms → 400ms → 800ms. *)
 let request_with_retry t ~meth ~path ?body () =
-  with_breaker t.breaker ~now:Time_ns.now (fun () ->
+  Http_request.with_breaker t.breaker ~label:"kalshi" ~now:Time_ns.now (fun () ->
   let url = build_url t path in
   let method_str = match meth with
     | `GET -> "GET" | `POST -> "POST" | `DELETE -> "DELETE" | _ -> "GET"
@@ -100,46 +85,45 @@ let request_with_retry t ~meth ~path ?body () =
           loop (attempt + 1) (backoff_ms * 2)
         end
       in
+      (* Read the response body INSIDE the deadline/breaker-protected
+         region: a server that sends headers then stalls the body is
+         bounded by [with_timeout], and any exception from [to_string]
+         (e.g. the [~interrupt] tearing down the socket mid-transfer) is
+         caught and recorded/retried instead of escaping
+         [request_with_retry]/[with_breaker]. *)
       let%bind attempt_result =
-        Monitor.try_with ~run:`Now ~rest:`Log (fun () ->
-          Clock.with_timeout (sec t.http_timeout_s)
-            (* Read the response body INSIDE the deadline/breaker-protected
-               region: a server that sends headers then stalls the body is
-               bounded by [with_timeout], and any exception from [to_string]
-               (e.g. the [~interrupt] tearing down the socket mid-transfer) is
-               caught by [Monitor.try_with] and recorded/retried instead of
-               escaping [request_with_retry]/[with_breaker]. *)
-            (let%bind response, resp_body =
-               (match meth, body_cohttp with
-                | `GET, _ ->
-                  Cohttp_async.Client.get ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers uri
-                | `POST, Some b ->
-                  Cohttp_async.Client.post ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers ~body:b uri
-                | `POST, None ->
-                  Cohttp_async.Client.post ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers uri
-                | `DELETE, Some b ->
-                  Cohttp_async.Client.delete ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers ~body:b uri
-                | `DELETE, None ->
-                  Cohttp_async.Client.delete ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers uri
-                | _ ->
-                  Cohttp_async.Client.get ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers uri)
-             in
-             let%bind body_str = Cohttp_async.Body.to_string resp_body in
-             return (response, body_str)))
+        Http_request.run_attempt_with_deadline ~timeout_s:t.http_timeout_s (fun () ->
+          let%bind response, resp_body =
+            (match meth, body_cohttp with
+             | `GET, _ ->
+               Cohttp_async.Client.get ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers uri
+             | `POST, Some b ->
+               Cohttp_async.Client.post ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers ~body:b uri
+             | `POST, None ->
+               Cohttp_async.Client.post ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers uri
+             | `DELETE, Some b ->
+               Cohttp_async.Client.delete ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers ~body:b uri
+             | `DELETE, None ->
+               Cohttp_async.Client.delete ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers uri
+             | _ ->
+               Cohttp_async.Client.get ~interrupt:(Clock.after (sec t.http_timeout_s)) ~headers uri)
+          in
+          let%bind body_str = Cohttp_async.Body.to_string resp_body in
+          return (response, body_str))
       in
       match attempt_result with
-      | Error exn ->
+      | `Exn exn ->
         (* Raised connection exception (e.g. connection refused/reset) —
            don't let it escape the retry loop; treat it like the other
            retryable transport failures. *)
         retry_or_give_up
           (sprintf "Kalshi connection error (max retries %d exceeded) for %s: %s"
              max_retries url (Exn.to_string exn))
-      | Ok `Timeout ->
+      | `Timeout ->
         retry_or_give_up
           (sprintf "Kalshi request timed out after %.1fs (max retries %d exceeded) for %s"
              t.http_timeout_s max_retries url)
-      | Ok (`Result (response, body_str)) ->
+      | `Result (response, body_str) ->
         let status = Cohttp.Response.status response in
         let code = Cohttp.Code.code_of_status status in
         (* body_str was already read inside the deadline/breaker-protected
