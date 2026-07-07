@@ -101,6 +101,21 @@ let test_daily_loss_within_threshold () =
   Alcotest.(check bool) "not triggered" true (Option.is_none result);
   Alcotest.(check bool) "not killed" false (Sibyl_risk.Kill_switch.is_killed ks)
 
+(* ── Test: non-positive (failed-fetch) equity must NOT trip ──── *)
+
+let test_zero_equity_ignored () =
+  let ks = default_ks ~equity:10_000_00 () in
+  (* Callers default a failed balance fetch to total_equity_cents = 0; feeding
+     that 0 must be ignored, not read as a -100% daily loss / 100% drawdown. *)
+  let result = Sibyl_risk.Kill_switch.update_equity ks ~current_equity_cents:0 in
+  Alcotest.(check bool) "zero equity ignored (no trigger)" true (Option.is_none result);
+  Alcotest.(check bool) "not killed on zero equity" false (Sibyl_risk.Kill_switch.is_killed ks);
+  (* State was not corrupted: a real 11% loss afterward still trips, proving
+     day-start was preserved (not clobbered to 0 by the ignored reading). *)
+  let result2 = Sibyl_risk.Kill_switch.update_equity ks ~current_equity_cents:8_900_00 in
+  Alcotest.(check bool) "real loss after zero still trips" true (Option.is_some result2);
+  Alcotest.(check bool) "killed on real loss" true (Sibyl_risk.Kill_switch.is_killed ks)
+
 (* ── Test 9: Drawdown triggers ───────────────── *)
 
 let test_drawdown_triggers () =
@@ -456,6 +471,7 @@ let () =
       , [ Alcotest.test_case "triggers" `Quick test_daily_loss_triggers
         ; Alcotest.test_case "within_threshold" `Quick test_daily_loss_within_threshold
         ; Alcotest.test_case "pnl_pct" `Quick test_daily_pnl_pct
+        ; Alcotest.test_case "zero_equity_ignored" `Quick test_zero_equity_ignored
         ] )
     ; ( "drawdown"
       , [ Alcotest.test_case "triggers" `Quick test_drawdown_triggers

@@ -115,6 +115,15 @@ let reason t = t.reason
     Returns [Some event] if triggered. *)
 let update_equity t ~current_equity_cents =
   if t.killed then None  (* already triggered *)
+  else if current_equity_cents <= 0 then
+    (* A non-positive equity reading is a missing/failed balance fetch — every
+       on_checkpoint caller defaults a fetch Error to total_equity_cents = 0 —
+       NOT a real total loss. Ignore it entirely: running the daily-loss /
+       drawdown checks on a fabricated 0 spuriously trips (current 0 vs a
+       positive day_start = -100% daily loss, and peak vs 0 = 100% drawdown),
+       and updating state on it would corrupt peak/day-start tracking. Return
+       None without touching state; the next cycle with a real balance resumes. *)
+    None
   else begin
     t.current_equity_cents <- current_equity_cents;
     (* Check new trading day *)
