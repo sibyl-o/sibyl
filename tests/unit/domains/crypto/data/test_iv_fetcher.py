@@ -63,14 +63,20 @@ class TestCurrentIV:
 
 class TestHistoricalVol:
     async def test_fetch_historical_vol(self, fetcher):
-        """Deribit returns array of [timestamp_ms, vol]."""
+        """Deribit returns array of [timestamp_ms, vol_as_percent].
+
+        Same percent convention as mark_iv (see test_fetch_current_iv above,
+        which feeds mark_iv=65.0 for 65%) — get_historical_volatility also
+        returns percent, e.g. 59.43 for 59.43%. fetch_historical_vol must
+        divide by 100 to store a fraction, matching fetch_current_iv.
+        """
         mock_resp = MagicMock()
         mock_resp.raise_for_status = MagicMock()
         mock_resp.json.return_value = {
             "result": [
-                [1700000000000, 0.65],
-                [1700086400000, 0.62],
-                [1700172800000, 0.68],
+                [1700000000000, 65.0],
+                [1700086400000, 62.0],
+                [1700172800000, 59.43],
             ],
         }
 
@@ -80,7 +86,7 @@ class TestHistoricalVol:
         points = await fetcher.fetch_historical_vol("BTC")
         assert len(points) == 3
         assert points[0].vol == pytest.approx(0.65)
-        assert points[2].vol == pytest.approx(0.68)
+        assert points[2].vol == pytest.approx(0.5943)
         # Sorted ascending
         assert points[0].timestamp < points[2].timestamp
 

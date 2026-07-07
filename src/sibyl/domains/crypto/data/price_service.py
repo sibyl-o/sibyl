@@ -64,6 +64,29 @@ _BARS_PER_DAY: dict[str, float] = {
 _LONGEST_FEATURE_DAYS = 100
 
 
+def _normalize_vol(v: float | None) -> float | None:
+    """Reject a suspicious (percent-scale-contaminated) vol so the model falls
+    back to the correct realized/default vol, rather than silently guessing.
+
+    An annualized vol fraction > 3.0 (300%) is implausible for BTC/ETH/SOL/AVAX,
+    so a value above that threshold is almost certainly percent-scale (e.g. a
+    stale parquet written before the iv_fetcher /100 fix). Returning None drops
+    it from the IV cache; get_iv then returns None and _predict_between /
+    _predict_baseline fall through to the (correct, current) realized/default
+    vol. A fraction <= 3.0 passes through unchanged. Logs a warning so the event
+    is auditable and a tripwire fires if the asset universe ever legitimately
+    exceeds 300% vol.
+    """
+    if v is None or v <= 3.0:
+        return v
+    logger.warning(
+        "crypto IV %.4f > 3.0 (percent-scale contamination?) — dropping from IV "
+        "cache; model falls back to realized/default vol",
+        v,
+    )
+    return None
+
+
 class CryptoPriceService:
     """Maintains rolling OHLCV windows for crypto assets.
 
@@ -290,7 +313,7 @@ class CryptoPriceService:
         try:
             iv = await self._iv_fetcher.fetch_current_iv(asset)
             if iv is not None:
-                self._iv_cache[asset] = iv
+                self._iv_cache[asset] = _normalize_vol(iv)
                 # Also save historical vol if available
                 hist = await self._iv_fetcher.fetch_historical_vol(asset)
                 if hist:
@@ -442,7 +465,7 @@ class CryptoPriceService:
             self._oi_cache[asset] = self._store.load_open_interest(asset)
             iv_df = self._store.load_iv(asset)
             if not iv_df.empty:
-                self._iv_cache[asset] = float(iv_df["vol"].iloc[-1])
+                self._iv_cache[asset] = _normalize_vol(float(iv_df["vol"].iloc[-1]))
 
         from sibyl.domains.crypto.data.macro_fetcher import MACRO_SERIES
 

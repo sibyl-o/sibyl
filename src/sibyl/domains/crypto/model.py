@@ -258,6 +258,7 @@ DEFAULT_BTC_VOL = 0.65  # Annualized realized vol (~65% for BTC)
 DEFAULT_ETH_VOL = 0.75  # ETH slightly more volatile
 DEFAULT_SOL_VOL = 0.95  # SOL ~30% more volatile than ETH
 DEFAULT_AVAX_VOL = 1.00  # AVAX similar to SOL
+MAX_SANE_VOL = 3.0  # 300% annualized; a "fraction" > 3 is percent-scale contamination
 DEFAULT_RISK_FREE = 0.045  # ~4.5% risk-free rate
 _DEFAULT_PRICES_DATE = "2026-05"  # When these defaults were last calibrated
 
@@ -1522,10 +1523,11 @@ class CryptoPredictionModel(PredictionModel):
 
         # Vol priority: live IV > 30d realized vol from prices > hardcoded default
         implied_vol = context.get("implied_vol")
-        if implied_vol is not None and implied_vol > 0:
+        if implied_vol is not None and 0 < implied_vol <= MAX_SANE_VOL:
             vol = implied_vol
         else:
-            # Try to compute 30d realized vol from price context
+            # Try to compute 30d realized vol from price context (also covers
+            # an absurd percent-scale implied_vol falling through here)
             realized_vol = self._realized_vol_from_context(context)
             if realized_vol is not None:
                 vol = realized_vol
@@ -1542,7 +1544,8 @@ class CryptoPredictionModel(PredictionModel):
             }
 
         if tte <= 0:
-            # Expired: return intrinsic value
+            # Expired: return intrinsic value (vol is irrelevant here, so
+            # resolve before the sanity check below)
             if contract_type == "price_above":
                 intrinsic = 0.99 if spot > strike else 0.01
             elif contract_type == "price_below":
@@ -1557,6 +1560,18 @@ class CryptoPredictionModel(PredictionModel):
                 "spot": spot,
                 "strike": strike,
                 "expired": True,
+            }
+
+        if vol > MAX_SANE_VOL:
+            # Defensive: even the realized/default fallback came back insane
+            # (should not happen, but refuse rather than emit a 0.01-clamped
+            # degenerate band from a percent-scale-contaminated sigma).
+            return {
+                "probability": 0.5,
+                "confidence": 0.0,
+                "model_type": "crypto_baseline",
+                "should_trade": False,
+                "error": "insane vol (percent-scale contamination?)",
             }
 
         d2 = (math.log(spot / strike) + (self._r - 0.5 * vol**2) * tte) / (vol * math.sqrt(tte))
@@ -1609,19 +1624,24 @@ class CryptoPredictionModel(PredictionModel):
         spot = self._spot_prices.get(asset, 0.0)
 
         implied_vol = context.get("implied_vol")
-        if implied_vol is not None and implied_vol > 0:
+        if implied_vol is not None and 0 < implied_vol <= MAX_SANE_VOL:
             vol = implied_vol
         else:
+            # Also covers an absurd percent-scale implied_vol falling through
+            # here to the realized/default fallback.
             realized_vol = self._realized_vol_from_context(context)
             vol = (
                 realized_vol if realized_vol is not None else self._vols.get(asset, DEFAULT_BTC_VOL)
             )
         tte = self._time_to_expiry(metadata)
 
-        if floor is None or cap is None or spot <= 0 or vol <= 0:
+        if floor is None or cap is None or spot <= 0 or vol <= 0 or vol > MAX_SANE_VOL:
             # vol<=0 would make lognormal_p_above degenerate to a flat 0.5 → a
-            # silent constant band prob; refuse instead (defensive — the setter
-            # also guards, but implied_vol from context could be 0).
+            # silent constant band prob; vol>MAX_SANE_VOL (percent-scale
+            # contamination) would blow up sigma*sqrt(tte) and clamp the band
+            # to the 0.01 floor — refuse instead in both cases (defensive —
+            # the setter also guards, but implied_vol from context could be
+            # out of range).
             return {
                 "probability": 0.5,
                 "confidence": 0.0,
