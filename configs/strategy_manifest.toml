@@ -1,0 +1,213 @@
+# Phase-4 pre-registration manifest (settled design D3/D5, 2026-07-07).
+# One [[strategy]] row per dormant strategy. Recorded BEFORE first trade.
+# Loader + validation: src/sibyl/trading/sleeves/manifest.py (fail-closed).
+# name MUST equal the OCaml Strategy_intf.name (the trade-log tag), NOT the
+# config dispatch alias — hence "vrp_harvest" for the OCaml VRP arm.
+#
+# Shared cost model for OCaml options arms (D4, pre-registered): placements are
+# booked at the signal LIMIT price ("Alpaca paper fills limits at-or-better",
+# options_sleeve.py); $0 Alpaca options commissions; a placement later cancelled
+# (e.g. shutdown cancel-all) may book a phantom entry — accepted, documented
+# bias until the Phase-5 fill simulator supersedes limit-price booking.
+# All sleeves measure against the shared $10k micro base
+# (CAPITAL_BASE_CENTS = 1_000_000) with 1/N weighting; PSR vs zero-return is
+# the tournament metric; benchmark strings below name the Phase-5 alpha
+# benchmark each arm must eventually beat.
+
+# ─── active: OCaml options arms (runner = sibyl-strat@<name>.service) ───
+
+[[strategy]]
+name = "dispersion"
+runner = "ocaml"
+domain = "options"
+status = "active"
+thesis = "Index implied vol trades rich vs the vol of its constituents; short index straddle vs long single-name straddles harvests the correlation risk premium."
+benchmark = "delta-hedged short SPY straddle (Phase-5); PSR vs zero-return until then"
+cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; :sim series"
+min_sample = 30
+kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
+
+[[strategy]]
+name = "gamma_scalp"
+runner = "ocaml"
+domain = "options"
+status = "active"
+thesis = "Long-gamma book on liquid names scalps realized vol against theta paid when realized > implied."
+benchmark = "long ATM straddle held to expiry (Phase-5); PSR vs zero-return until then"
+cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; :sim series"
+min_sample = 30
+kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
+
+[[strategy]]
+name = "butterfly"
+runner = "ocaml"
+domain = "options"
+status = "active"
+thesis = "Short-vol defined-risk butterflies harvest the smile's body-vs-wings premium on index ETFs."
+benchmark = "short ATM iron butterfly held to expiry (Phase-5); PSR vs zero-return until then"
+cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; :sim series"
+min_sample = 30
+kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
+
+[[strategy]]
+name = "collar"
+runner = "ocaml"
+domain = "options"
+status = "active"
+thesis = "Zero-cost collars on held equity monetize call skew to finance downside puts; net carry positive when skew steep."
+benchmark = "buy-and-hold underlying (Phase-5); PSR vs zero-return until then"
+cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; :sim series"
+min_sample = 30
+kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
+
+[[strategy]]
+name = "protective_put"
+runner = "ocaml"
+domain = "options"
+status = "active"
+thesis = "Systematic put protection under long equity: pays in crash regimes; measurable drag otherwise — a falsifiable tail-hedge claim."
+benchmark = "buy-and-hold underlying (Phase-5); PSR vs zero-return until then"
+cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; :sim series"
+min_sample = 30
+kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
+
+[[strategy]]
+name = "iron_condor"
+runner = "ocaml"
+domain = "options"
+status = "active"
+thesis = "Short OTM call spread + short OTM put spread on low-skew index ETFs harvests range premium with defined risk."
+benchmark = "CBOE-style short-strangle proxy (Phase-5); PSR vs zero-return until then"
+cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; :sim series"
+min_sample = 30
+kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
+
+[[strategy]]
+name = "earnings_straddle"
+runner = "ocaml"
+domain = "options"
+status = "active"
+thesis = "Buy ATM straddles ~5 trading days pre-earnings, exit ~1 day post: implied move historically underprices realized earnings gaps on liquid single names."
+benchmark = "zero-return (event-driven long-vol; Phase-5: pre-earnings straddle index)"
+cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; :sim series"
+min_sample = 30
+kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
+
+[[strategy]]
+name = "calendar_spread"
+runner = "ocaml"
+domain = "options"
+status = "active"
+thesis = "Short front-month vs long back-month at the same strike harvests term-structure contango in calm regimes."
+benchmark = "zero-return (Phase-5: matched-vega VIX-futures carry)"
+cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; :sim series"
+min_sample = 30
+kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
+
+[[strategy]]
+name = "vol_arb"
+runner = "ocaml"
+domain = "options"
+status = "active"
+thesis = "SVI/SABR surface fit flags 2-sigma rich/cheap strikes; trade the mispricing, exit at 0.5 sigma; delta-hedged."
+benchmark = "delta-hedged underlying (Phase-5); PSR vs zero-return until then"
+cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; :sim series"
+min_sample = 30
+kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
+
+[[strategy]]
+name = "vrp_harvest"
+runner = "ocaml"
+domain = "options"
+status = "active"
+thesis = "OCaml Vrp_strategy: sell index vol when VRP (implied - realized) is fat; premium persistence per Israelov-Nielsen."
+benchmark = "put-write index proxy (Phase-5); PSR vs zero-return until then"
+cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; :sim series"
+min_sample = 30
+kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
+
+# ─── active: Python challengers (measured by scripts/write_python_strat_returns.py) ───
+
+[[strategy]]
+name = "vrp_harvest_paper"
+runner = "python"
+domain = "options"
+status = "active"
+thesis = "Existing scripts/paper_vrp.py synthetic-binary VRP paper book (running, unmeasured): wire its checkpoint equity into the scoring rails. Measurement wiring ONLY — no strategy changes."
+benchmark = "put-write index proxy (Phase-5); PSR vs zero-return until then"
+cost_model = "synthetic binary marked from VIX-derived mid; Kalshi-style 7% round-trip taker fee already inside the paper book (paper_vrp.py::kalshi_fee_cents); :sim series"
+min_sample = 30
+kill_criteria = "PSR < 0.2 after 60 daily obs -> stop persisting series, flip row to excluded with reason"
+
+[[strategy]]
+name = "futures_tsmom_mop"
+runner = "python"
+domain = "futures"
+status = "active"
+thesis = "Multi-horizon (21/63/252d) Moskowitz-Ooi-Pedersen TSMOM blend (futures/mop_signal.py::compute_mop_signal, 0 callers today) as a challenger vs the vanilla single-horizon paper book. Hypothetical 1-risk-unit sign-of-blend daily returns on the same continuous parquet the vanilla strategy reads."
+benchmark = "futures_paper_book:sim (vanilla 252d TSMOM PSR series, same window)"
+cost_model = "frictionless hypothetical sign-of-signal returns on adjusted settles (no fills at all — weaker claim than the paper book, honestly labeled); :sim series"
+min_sample = 30
+kill_criteria = "PSR < 0.2 after 60 daily obs, or PSR persistently below futures_paper_book:sim over 90d -> stop persisting series, flip row to excluded with reason"
+
+# ─── excluded (built but NOT seeded — reasons are the pre-registered record) ───
+
+[[strategy]]
+name = "copy_trader"
+runner = "ocaml"
+domain = "options"
+status = "excluded"
+reason = "needs a leader fill source; none wired"
+thesis = "mirror a leader account's fills at reduced size"
+benchmark = "n/a"
+cost_model = "n/a"
+min_sample = 30
+kill_criteria = "n/a"
+
+[[strategy]]
+name = "edge_harvester"
+runner = "ocaml"
+domain = "options"
+status = "excluded"
+reason = "ADR-002 retired standalone retail options market-taking (microstructure argument); do not resurrect via the seed wave"
+thesis = "take displayed edge vs model fair value"
+benchmark = "n/a"
+cost_model = "n/a"
+min_sample = 30
+kill_criteria = "n/a"
+
+[[strategy]]
+name = "market_maker"
+runner = "ocaml"
+domain = "options"
+status = "excluded"
+reason = "quote-driven (Avellaneda-Stoikov): needs quote/inventory measurement, not position-sleeve NAV; different measurement design"
+thesis = "two-sided quoting for spread capture"
+benchmark = "n/a"
+cost_model = "n/a"
+min_sample = 30
+kill_criteria = "n/a"
+
+[[strategy]]
+name = "options_composite"
+runner = "ocaml"
+domain = "options"
+status = "excluded"
+reason = "meta-strategy wrapping 7 arms already seeded individually; seeding it would double-count their fills in the sleeve ledger"
+thesis = "coordinated multi-strategy options book"
+benchmark = "n/a"
+cost_model = "n/a"
+min_sample = 30
+kill_criteria = "n/a"
+
+[[strategy]]
+name = "ratio_spread"
+runner = "ocaml"
+domain = "options"
+status = "excluded"
+reason = "sleeve ledger under-books the 2x leg on unequal-leg partial fills (options_sleeve.py docstring); Phase-5 ledger fix first"
+thesis = "1x2 ratio spreads harvest skew"
+benchmark = "n/a"
+cost_model = "n/a"
+min_sample = 30
+kill_criteria = "n/a"
