@@ -75,6 +75,27 @@ class TestCurrentIV:
         iv = await fetcher.fetch_current_iv("BTC")
         assert iv is None
 
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"result": None, "error": {"code": 13004}},  # API error: result null
+            {"result": {"data": [[1783454400000, 38.0]]}},  # short row (no close)
+            {"result": {"data": [[1783454400000, 38.0, 38.0, 38.0, None]]}},  # null close
+        ],
+    )
+    async def test_fetch_current_iv_malformed_payload_returns_none(self, fetcher, payload):
+        """A malformed Deribit payload degrades to the documented None —
+        never a propagated AttributeError/IndexError/TypeError."""
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status = MagicMock()
+        mock_resp.json.return_value = payload
+
+        fetcher._client = AsyncMock()
+        fetcher._client.get = AsyncMock(return_value=mock_resp)
+
+        iv = await fetcher.fetch_current_iv("BTC")
+        assert iv is None
+
 
 class TestHistoricalVol:
     async def test_fetch_historical_vol(self, fetcher):

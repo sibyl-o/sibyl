@@ -77,13 +77,26 @@ class IVFetcher:
                     params=params,
                 )
             resp.raise_for_status()
-            data = resp.json().get("result", {}).get("data", [])
+            # `or {}`/`or []`: Deribit error responses can carry "result": null
+            # — a plain .get(..., {}) chain would AttributeError on None.
+            data = (resp.json().get("result") or {}).get("data") or []
             if data:
                 # Each row is [ts_ms, open, high, low, close] in percent.
                 iv = float(data[-1][4]) / 100.0
                 logger.info("Deribit: %s DVOL current IV = %.2f%%", asset, iv * 100)
                 return iv
-        except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
+        except (
+            httpx.HTTPStatusError,
+            httpx.ConnectError,
+            httpx.TimeoutException,
+            # Malformed payload must degrade to the documented None, not
+            # propagate: bad JSON (JSONDecodeError is a ValueError), a short
+            # row (IndexError), or a non-numeric close (TypeError/ValueError).
+            ValueError,
+            TypeError,
+            IndexError,
+            KeyError,
+        ) as exc:
             logger.warning("Deribit DVOL fetch failed: %s", exc)
 
         return None
