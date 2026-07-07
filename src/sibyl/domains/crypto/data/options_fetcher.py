@@ -21,6 +21,7 @@ import httpx
 
 from sibyl.domains.crypto.data.rate_limiter import RateLimiter
 from sibyl.domains.crypto.data.schema import OptionsChain, OptionSummary
+from sibyl.pricing.bs import bs_greeks
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +91,30 @@ class OptionsFetcher:
             vega = greeks.get("vega")
             theta = greeks.get("theta")
 
+            underlying_price = float(item.get("underlying_price", 0))
+            # Deribit's get_book_summary_by_currency returns mark_iv but NO greeks
+            # object, so delta/gamma/vega/theta are None for EVERY row — which the
+            # downstream per-strike chain drops (`if s.delta is None: continue`),
+            # starving the entire SVI/eSSVI surface-feature family. The endpoint
+            # gives everything needed to price the option ourselves, so when
+            # Deribit omits greeks we compute them locally from the row's mark_iv.
+            # mark_iv is a PERCENT (same convention as iv_fetcher.py) → /100.
+            mark_iv = item.get("mark_iv")
+            if delta is None and mark_iv is not None and underlying_price > 0:
+                vol = float(mark_iv) / 100.0
+                tte = (expiry - datetime.now(UTC)).total_seconds() / (365.25 * 86400.0)
+                # NOTE: locally-computed theta/vega are annualized / per-1.00-vol,
+                # whereas Deribit's ticker-endpoint greeks convention is per-day /
+                # per-1% — irrelevant today (this endpoint never returns greeks;
+                # chain consumers use only delta as a gate + iv) but a unit trap
+                # if a future consumer aggregates greeks.
+                if strike > 0 and vol > 0 and tte > 0:
+                    try:
+                        g = bs_greeks(underlying_price, strike, tte, vol, 0.0, option_type)
+                        delta, gamma, vega, theta = g.delta, g.gamma, g.vega, g.theta
+                    except (ValueError, ZeroDivisionError):
+                        pass
+
             summaries.append(
                 OptionSummary(
                     instrument_name=instrument,
@@ -99,11 +124,12 @@ class OptionsFetcher:
                     open_interest=float(item.get("open_interest", 0)),
                     volume_24h=float(item.get("volume", 0)),
                     mark_price=float(item.get("mark_price", 0)),
-                    underlying_price=float(item.get("underlying_price", 0)),
+                    underlying_price=underlying_price,
                     delta=float(delta) if delta is not None else None,
                     gamma=float(gamma) if gamma is not None else None,
                     vega=float(vega) if vega is not None else None,
                     theta=float(theta) if theta is not None else None,
+                    mark_iv=float(mark_iv) if mark_iv is not None else None,
                 ),
             )
 

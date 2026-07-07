@@ -307,8 +307,18 @@ class CryptoPriceService:
         asset = asset.upper()
         now = datetime.now(UTC)
         last = self._last_refresh_iv.get(asset)
-        if last is not None and (now - last).total_seconds() < 60:
+        # IV moves slowly and each refresh triggers TWO Deribit calls per asset
+        # (fetch_current_iv + fetch_historical_vol); the historical-vol parquet is
+        # already re-ingested daily by systemd, so an hourly live top-up is ample.
+        if last is not None and (now - last).total_seconds() < 3600:
             return
+
+        # Stamp BEFORE the fetch — the cooldown is a LEASE, not a completion
+        # marker: a second concurrent call inside the window returns instantly
+        # instead of double-fetching, and a failed fetch still waits out the
+        # hour (identical to the old end-of-method stamp, which was already
+        # unconditional).
+        self._last_refresh_iv[asset] = now
 
         try:
             iv = await self._iv_fetcher.fetch_current_iv(asset)
@@ -320,8 +330,6 @@ class CryptoPriceService:
                     self._store.save_iv(asset, hist)
         except Exception:
             logger.exception("Failed to refresh IV for %s", asset)
-
-        self._last_refresh_iv[asset] = now
 
     async def refresh_macro(self) -> None:
         """Refresh macro data from FRED."""
@@ -385,29 +393,29 @@ class CryptoPriceService:
 
         rows = []
         for s in summaries:
-            # Skip summaries without IV (mark_price can proxy but IV is needed for SVI)
-            iv = None
-            if s.underlying_price and s.underlying_price > 0 and s.mark_price > 0:
-                # mark_price is in BTC for Deribit — convert to IV if not directly available
-                # For now, use delta-based IV approximation or skip if no greeks
-                pass
-
-            # Deribit provides mark_iv via the greeks endpoint — we stored it
-            # in the mark_price field (which is already in BTC terms).
-            # The actual IV comes from implied vol calculation; skip if no delta.
+            # A row with no delta (Deribit gave neither a greeks object nor a
+            # usable mark_iv to compute one from) can't anchor a smile point.
             if s.delta is None:
                 continue
 
-            # Approximate IV from delta using inverse-N(d1) relationship
-            # For a more accurate approach, we'd need the actual implied_vol field
-            # from Deribit's ticker endpoint. For now, construct from available data.
-            import math
+            # Prefer Deribit's own mark_iv (PERCENT → fraction). Only fall back to
+            # the Brenner-Subrahmanyam mark-price approximation when mark_iv is
+            # absent, so the surface fits on the exchange's real IV, not a proxy.
+            iv: float | None = None
+            if s.mark_iv is not None and s.mark_iv > 0:
+                # Same sanity clamp as the fallback below — the percent-contamination
+                # class (#1217) means an exchange row can carry a garbage mark_iv;
+                # present-but-insane drops the row (no proxy fallback: a row whose
+                # exchange IV can't be trusted shouldn't be trusted via a proxy).
+                candidate = s.mark_iv / 100.0
+                if 0.01 < candidate < 5.0:
+                    iv = candidate
+            elif s.underlying_price > 0 and s.strike > 0:
+                import math
 
-            if s.underlying_price > 0 and s.strike > 0:
                 expiry_delta = s.expiry - pd.Timestamp.now(tz="UTC")
-                tte_years = max(expiry_delta.total_seconds() / 31536000, 1e-6)
-                # Use Brenner-Subrahmanyam approximation: IV ≈ sqrt(2π/T) * |C/S|
-                # But mark_price is in BTC, not USD — convert
+                tte_years = max(expiry_delta.total_seconds() / (365.25 * 86400), 1e-6)
+                # Brenner-Subrahmanyam: IV ≈ sqrt(2π/T) * |C/S| (mark_price is BTC)
                 mark_usd = s.mark_price * s.underlying_price
                 approx_iv = math.sqrt(2 * math.pi / tte_years) * (mark_usd / s.underlying_price)
                 if 0.01 < approx_iv < 5.0:  # Sanity check

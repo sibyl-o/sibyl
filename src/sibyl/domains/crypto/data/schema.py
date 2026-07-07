@@ -110,10 +110,11 @@ class OptionSummary:
     volume_24h: float
     mark_price: float
     underlying_price: float
-    delta: float | None  # Greek from Deribit
-    gamma: float | None  # Greek from Deribit
-    vega: float | None  # Greek from Deribit
-    theta: float | None  # Greek from Deribit
+    delta: float | None  # Greek from Deribit (or locally computed from mark_iv)
+    gamma: float | None  # Greek from Deribit (or locally computed from mark_iv)
+    vega: float | None  # Greek from Deribit (or locally computed from mark_iv)
+    theta: float | None  # Greek from Deribit (or locally computed from mark_iv)
+    mark_iv: float | None = None  # Deribit mark_iv in PERCENT (e.g. 65.0 == 65%)
 
 
 @dataclass(frozen=True, slots=True)
