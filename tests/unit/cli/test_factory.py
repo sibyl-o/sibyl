@@ -1462,3 +1462,5 @@ class TestSetupCryptoPriceService:
         assert svc._iv_fetcher is not None
         assert svc._options_fetcher is not None
         assert svc._derivatives_fetcher is not None
+        assert svc._macro_fetcher is not None
+        assert svc._fear_greed_fetcher is not None
