@@ -17,13 +17,20 @@ def fetcher():
 
 class TestCurrentIV:
     async def test_fetch_current_iv(self, fetcher):
-        """Deribit returns mark_iv in ticker response."""
+        """DVOL index data: rows of [ts, open, high, low, close] in PERCENT —
+        the fetcher must return the last close as a FRACTION.
+
+        (The old implementation read mark_iv off the PERPETUAL ticker, which
+        has no such field — it silently returned None on every call.)
+        """
         mock_resp = MagicMock()
         mock_resp.raise_for_status = MagicMock()
         mock_resp.json.return_value = {
             "result": {
-                "mark_iv": 65.0,  # Deribit returns percentage
-                "best_bid_price": 97000.0,
+                "data": [
+                    [1783450800000, 39.1, 39.2, 38.1, 38.17],
+                    [1783454400000, 38.17, 38.17, 38.0, 38.0],
+                ],
             },
         }
 
@@ -31,7 +38,12 @@ class TestCurrentIV:
         fetcher._client.get = AsyncMock(return_value=mock_resp)
 
         iv = await fetcher.fetch_current_iv("BTC")
-        assert iv == pytest.approx(0.65)
+        assert iv == pytest.approx(0.38)  # last row's close, percent -> fraction
+
+        # The DVOL endpoint (not the perp ticker) must be what's called.
+        call = fetcher._client.get.await_args
+        assert "get_volatility_index_data" in call.args[0]
+        assert call.kwargs["params"]["currency"] == "BTC"
 
     async def test_fetch_current_iv_failure_returns_none(self, fetcher):
         """Network error returns None instead of raising."""
@@ -44,15 +56,18 @@ class TestCurrentIV:
         assert iv is None
 
     async def test_fetch_current_iv_unknown_asset(self, fetcher):
-        """Unknown asset returns None."""
+        """Asset without a DVOL index (Deribit publishes BTC/ETH only)
+        returns None without any HTTP call."""
+        fetcher._client = AsyncMock()
         iv = await fetcher.fetch_current_iv("DOGE")
         assert iv is None
+        fetcher._client.get.assert_not_awaited()
 
-    async def test_fetch_current_iv_no_mark_iv(self, fetcher):
-        """Missing mark_iv field returns None."""
+    async def test_fetch_current_iv_empty_data(self, fetcher):
+        """Empty DVOL data array returns None."""
         mock_resp = MagicMock()
         mock_resp.raise_for_status = MagicMock()
-        mock_resp.json.return_value = {"result": {}}
+        mock_resp.json.return_value = {"result": {"data": []}}
 
         fetcher._client = AsyncMock()
         fetcher._client.get = AsyncMock(return_value=mock_resp)

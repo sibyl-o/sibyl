@@ -1,7 +1,7 @@
 """Fetch implied volatility from Deribit public API.
 
 Deribit provides free, US-accessible endpoints for:
-  - Current ATM IV from perpetual/option tickers
+  - Current ATM IV from the DVOL volatility index
   - Historical realized volatility series
 
 Usage:
@@ -25,7 +25,6 @@ logger = logging.getLogger(__name__)
 DERIBIT_BASE = "https://www.deribit.com"
 
 _CURRENCY_MAP = {"BTC": "BTC", "ETH": "ETH"}
-_PERP_MAP = {"BTC": "BTC-PERPETUAL", "ETH": "ETH-PERPETUAL"}
 
 
 class IVFetcher:
@@ -39,38 +38,53 @@ class IVFetcher:
         await self._client.aclose()
 
     async def fetch_current_iv(self, asset: str) -> float | None:
-        """Fetch current ATM implied volatility (annualized) for an asset.
+        """Fetch current ATM implied volatility (annualized fraction).
 
-        Uses the perpetual ticker's ``mark_iv`` field as a proxy for
-        the at-the-money implied vol.  Returns None on failure.
+        Uses Deribit's DVOL volatility index (30-day constant-maturity
+        implied vol) via ``public/get_volatility_index_data``. The perpetual
+        ticker this previously read has NO ``mark_iv`` field (that is an
+        options-ticker field), so the old path silently returned None on
+        every call — live IV was never actually fetchable. DVOL is the
+        purpose-built "current IV" measure, returned in PERCENT (e.g. 38.0
+        for 38%); divide by 100 to store a fraction.
+
+        Returns None on failure or for assets without a DVOL index
+        (Deribit publishes DVOL for BTC/ETH only).
         """
-        instrument = _PERP_MAP.get(asset.upper())
-        if instrument is None:
-            logger.warning("Unknown asset for IV: %s", asset)
+        currency = _CURRENCY_MAP.get(asset.upper())
+        if currency is None:
+            logger.debug("No Deribit DVOL index for asset: %s", asset)
             return None
 
+        now_ms = int(datetime.now(UTC).timestamp() * 1000)
+        params: dict[str, str | int] = {
+            "currency": currency,
+            # A 2h window at 1h resolution guarantees at least one closed row.
+            "start_timestamp": now_ms - 2 * 3_600_000,
+            "end_timestamp": now_ms,
+            "resolution": "3600",
+        }
         try:
             await self._limiter.acquire()
             resp = await self._client.get(
-                "/api/v2/public/ticker",
-                params={"instrument_name": instrument},
+                "/api/v2/public/get_volatility_index_data",
+                params=params,
             )
             if await self._limiter.handle_response(resp):
                 await self._limiter.acquire()
                 resp = await self._client.get(
-                    "/api/v2/public/ticker",
-                    params={"instrument_name": instrument},
+                    "/api/v2/public/get_volatility_index_data",
+                    params=params,
                 )
             resp.raise_for_status()
-            result = resp.json().get("result", {})
-            mark_iv = result.get("mark_iv")
-            if mark_iv is not None:
-                # Deribit returns IV as percentage (e.g., 65.0 for 65%)
-                iv = float(mark_iv) / 100.0
-                logger.info("Deribit: %s current IV = %.2f%%", asset, iv * 100)
+            data = resp.json().get("result", {}).get("data", [])
+            if data:
+                # Each row is [ts_ms, open, high, low, close] in percent.
+                iv = float(data[-1][4]) / 100.0
+                logger.info("Deribit: %s DVOL current IV = %.2f%%", asset, iv * 100)
                 return iv
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
-            logger.warning("Deribit ticker fetch failed: %s", exc)
+            logger.warning("Deribit DVOL fetch failed: %s", exc)
 
         return None
 
