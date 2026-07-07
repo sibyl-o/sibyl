@@ -31,7 +31,7 @@ max_lots = 5
 refit_ticks = 10
 
 [risk]
-initial_balance_cents = 5000000   # $50k slice
+initial_balance_cents = 1000000   # $10k Phase-4 micro base (== sleeve CAPITAL_BASE_CENTS)
 max_abs_delta = 0.40
 max_abs_gamma = 0.08
 max_abs_vega = 400.0

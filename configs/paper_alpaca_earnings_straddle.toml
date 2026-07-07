@@ -27,7 +27,7 @@ instruments = [
 name = "earnings_straddle"
 
 [risk]
-initial_balance_cents = 5000000   # $50k slice (matches iron-condor)
+initial_balance_cents = 1000000   # $10k Phase-4 micro base (== sleeve CAPITAL_BASE_CENTS)
 # Long-vol posture: positive gamma/vega are EXPECTED. The OCaml strategy caps
 # itself at max_positions = 5 (1 long call + 1 long put each); its aggregate
 # greeks scale ~gamma=n*0.8, vega=n*8, theta=n*-3 → at n=5: gamma~4, vega~40.

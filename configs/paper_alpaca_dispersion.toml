@@ -1,0 +1,36 @@
+# Sibyl-DX paper trading — Alpaca dispersion variant (Phase-4 seed wave).
+#
+# OCaml dispersion strategy: short index vol vs long constituent vol
+# (correlation risk premium). 300s tick (main.ml — rebalance is slow).
+# Shares /tmp/sibyl-dx but writes its own checkpoint; per-strategy P&L
+# attribution comes from the strategy-tagged trade log (SIBYL_DX_TRADE_LOG).
+
+[exchange]
+exchange = "alpaca"
+paper_mode = true
+
+[general]
+mode = "paper"
+checkpoint_path = "data/dx_paper_alpaca_dispersion_checkpoint.json"
+ipc_dir = "/tmp/sibyl-dx"
+# Index leg + the most-liquid constituents for the single-name legs.
+instruments = [
+    "SPY",
+    "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL",
+]
+
+[strategy]
+name = "dispersion"
+
+[risk]
+initial_balance_cents = 1000000   # $10k Phase-4 micro base (== sleeve CAPITAL_BASE_CENTS)
+# Long single-name vol vs short index vol: net long gamma/vega expected.
+max_abs_delta = 0.50
+max_abs_gamma = 6.0
+max_abs_vega = 80.0
+max_concentration = 10.0
+max_daily_loss_pct = 0.03
+max_drawdown_pct = 0.10
+max_consecutive_errors = 10
+max_position_pct = 8.0
+max_exposure_pct = 40.0
