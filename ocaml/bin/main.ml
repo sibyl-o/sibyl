@@ -1575,50 +1575,56 @@ let paper_alpaca_command =
            let%bind () = Sibyl_exchange.Alpaca_client.disconnect alpaca_conn in
            return (Error (Error.of_string "No valid instruments configured")))
          else (
-           (* Restore a persisted kill-switch trip (T3 #4). Semantics: a CLEAN
-              shutdown writes kill_switch_state = None (graceful_shutdown
-              omits it), so a clean `systemctl restart` starts FRESH; a
-              CRASH/watchdog-kill leaves a per-cycle checkpoint whose
-              kill_switch_state carries the trip, so the restart starts
-              HALTED-BUT-ALIVE until the operator clears it (a clean restart,
-              or the SIBYL_DX_RESET_KILLSWITCH=1 escape hatch). Unlike
-              paper_command we do NOT reset — the deployed engine keeps a
-              programmatic trip sticky. *)
-           (match Sys.getenv "SIBYL_DX_RESET_KILLSWITCH" with
-            | Some ("1" | "true") ->
-              Core.printf "  Kill-switch : reset (SIBYL_DX_RESET_KILLSWITCH set)\n"
-            | _ ->
-              (match Sibyl_trading.Checkpoint.load ~path:ctx.checkpoint_path with
-               | Ok (Some ckpt) ->
-                 (match ckpt.kill_switch_state with
-                  | Some snap ->
-                    Sibyl_risk.Kill_switch.restore_state ctx.kill_switch snap;
-                    if Sibyl_risk.Kill_switch.is_killed ctx.kill_switch then
-                      Core.printf
-                        "  Kill-switch : RESTORED (tripped) from checkpoint — halted until cleared\n"
-                  | None -> ())
-               | Ok None | Error _ -> ()));
-           (* Pre-flight (T3 #5): the CSP wheel ignores exchange positions and
-              flattens on shutdown, so a non-empty startup portfolio is
-              unaccounted — trip the switch (halted-but-alive: observable, no
-              crash-loop) rather than trade blind. Override with
-              SIBYL_DX_ALLOW_STARTUP_POSITIONS=1. A failed startup fetch
-              (positions = []) fails open: the T2-hardened transport already
-              retried, and a down venue can't trade (breaker). *)
-           let allow_startup_positions =
-             match Sys.getenv "SIBYL_DX_ALLOW_STARTUP_POSITIONS" with
-             | Some ("1" | "true") -> true
-             | _ -> false
-           in
-           (match Sibyl_trading.Preflight.position_verdict
-                    ~n_positions:(List.length positions)
-                    ~allow_override:allow_startup_positions with
-            | `Ok -> ()
-            | `Trip reason ->
-              Sibyl_risk.Kill_switch.trip ctx.kill_switch ~reason;
-              Core.printf
-                "  Pre-flight  : HALTED — %s (set SIBYL_DX_ALLOW_STARTUP_POSITIONS=1 to override)\n"
-                reason);
+           (try
+              (* Restore a persisted kill-switch trip (T3 #4). Semantics: a CLEAN
+                 shutdown writes kill_switch_state = None (graceful_shutdown
+                 omits it), so a clean `systemctl restart` starts FRESH; a
+                 CRASH/watchdog-kill leaves a per-cycle checkpoint whose
+                 kill_switch_state carries the trip, so the restart starts
+                 HALTED-BUT-ALIVE until the operator clears it (a clean restart,
+                 or the SIBYL_DX_RESET_KILLSWITCH=1 escape hatch). Unlike
+                 paper_command we do NOT reset — the deployed engine keeps a
+                 programmatic trip sticky. *)
+              (match Sys.getenv "SIBYL_DX_RESET_KILLSWITCH" with
+               | Some ("1" | "true") ->
+                 Core.printf "  Kill-switch : reset (SIBYL_DX_RESET_KILLSWITCH set) — pre-flight still trips on open positions unless SIBYL_DX_ALLOW_STARTUP_POSITIONS=1\n"
+               | _ ->
+                 (match Sibyl_trading.Checkpoint.load ~path:ctx.checkpoint_path with
+                  | Ok (Some ckpt) ->
+                    (match ckpt.kill_switch_state with
+                     | Some snap ->
+                       Sibyl_risk.Kill_switch.restore_state ctx.kill_switch snap;
+                       if Sibyl_risk.Kill_switch.is_killed ctx.kill_switch then
+                         Core.printf
+                           "  Kill-switch : RESTORED (tripped) from checkpoint — halted until cleared\n"
+                     | None -> ())
+                  | Ok None -> ()
+                  | Error e ->
+                    Core.printf
+                      "  Kill-switch : checkpoint load failed (%s) — starting fresh; pre-flight still guards open positions\n" e));
+              (* Pre-flight (T3 #5): the CSP wheel ignores exchange positions and
+                 flattens on shutdown, so a non-empty startup portfolio is
+                 unaccounted — trip the switch (halted-but-alive: observable, no
+                 crash-loop) rather than trade blind. Override with
+                 SIBYL_DX_ALLOW_STARTUP_POSITIONS=1. A failed startup fetch
+                 (positions = []) fails open: the T2-hardened transport already
+                 retried, and a down venue can't trade (breaker). *)
+              let allow_startup_positions =
+                match Sys.getenv "SIBYL_DX_ALLOW_STARTUP_POSITIONS" with
+                | Some ("1" | "true") -> true
+                | _ -> false
+              in
+              (match Sibyl_trading.Preflight.position_verdict
+                       ~n_positions:(List.length positions)
+                       ~allow_override:allow_startup_positions with
+               | `Ok -> ()
+               | `Trip reason ->
+                 Sibyl_risk.Kill_switch.trip ctx.kill_switch ~reason;
+                 Core.printf
+                   "  Pre-flight  : HALTED — %s (set SIBYL_DX_ALLOW_STARTUP_POSITIONS=1 to override)\n"
+                   reason)
+            with exn ->
+              Core.printf "  Startup     : hardening step raised (%s) — continuing\n" (Exn.to_string exn));
            Core.printf "\n";
            Core.printf "  Sibyl-DX Alpaca Paper Trading v0.3.0\n";
            Core.printf "  Exchange    : Alpaca (paper)\n";
