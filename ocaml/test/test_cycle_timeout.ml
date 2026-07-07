@@ -47,6 +47,23 @@ let make_strategy () =
     ; get_vol_arb_status = None
     }
 
+(** A strategy that emits a signal every tick — mirrors
+    [test_trader_strategy.ml]'s [test_normal_cycle] fixture (same instrument,
+    price, quantity, zero greeks) which is proven to clear the full risk-gate
+    ladder with default limits and no configured gates, so a cycle that
+    reaches [execute_checked] with this strategy places a real order. Used by
+    [test_stale_cycle_order_discarded] below, where that matters. *)
+let signaling_strategy () =
+  Sibyl_trading.Strategy_intf.
+    { name = "test-signaling"
+    ; on_tick = (fun _obs _regime ->
+        [ { instrument = btc_perp; side = Buy; price_cents = 9510_00
+          ; quantity = 1; reason = "test signal" } ])
+    ; on_fill = (fun _ -> ())
+    ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
+    ; get_vol_arb_status = None
+    }
+
 (* ── Test 1: Normal cycle completes within timeout ─── *)
 
 let test_normal_completes () =
@@ -712,6 +729,132 @@ let test_daily_pnl_attribution_vega () =
       (Option.is_some state.prev_attr_vol);
     return ())
 
+(* ── Generation guard (T3 Task 2) ──────────────────────────────────
+   T2's per-cycle Clock.with_timeout abandons run_strategy_cycle on timeout,
+   but Async never cancels it — so a slow-but-succeeding venue can leave an
+   abandoned cycle that resolves LATE and places orders concurrently with the
+   next (already-running) cycle: a double-trade. state.generation is bumped
+   on every `Timeout outcome; run_strategy_cycle's order-placement sites
+   compare their captured cycle_generation against the (possibly-since-bumped)
+   state.generation and discard a stale attempt instead of executing it. *)
+
+(* Non-vacuous minimum, pair 1: a timed-out cycle bumps state.generation.
+   NOTE: this forces 3 consecutive timeouts, which collides with T2's zombie
+   guard (default max_consecutive_cycle_timeouts = 3, default on_zombie =
+   Core.exit 1) — without ~on_zombie overridden to a no-op, the guard fires
+   on the 3rd timeout and exits the WHOLE test process before the assertion
+   below ever runs (confirmed experimentally: the bare brief snippet silently
+   killed the test binary mid-suite). Overriding ~on_zombie here isolates
+   this test to the generation guard, matching how the existing
+   test_zombie_guard_* tests override it to assert on the guard itself
+   instead. *)
+let test_generation_advances_on_timeout () =
+  run_async (fun () ->
+    slow_delay_s := 2.0;  (* force timeout vs the 0.1s bound *)
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = SlowPaperTrader.create_state conn in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let strategy = make_strategy () in
+    let gen0 = state.generation in
+    let n = ref 0 in
+    let%bind () =
+      SlowPaperTrader.run_with_strategy state
+        ~instruments:[ btc_perp ] ~strategy ~kill_switch ~risk_limits
+        ~interval:(sec 0.01) ~cycle_timeout_s:0.1
+        ~on_zombie:(fun () -> ())
+        ~on_cycle:(fun _ -> incr n; if !n >= 3 then state.running <- false; return ())
+        ()
+    in
+    slow_delay_s := 0.0;
+    Alcotest.(check bool) "generation advanced on timed-out cycles" true
+      (state.generation > gen0);
+    return ())
+
+(* Non-vacuous minimum, pair 2 (companion): a run that never times out must
+   leave state.generation unchanged — without this, pair 1 alone can't
+   distinguish "bumped only on timeout" from "bumped every cycle" (which
+   would defeat the guard: cycle N+1 would never match ANY cycle_generation,
+   including its own). *)
+let test_generation_unchanged_without_timeout () =
+  run_async (fun () ->
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = PaperTrader.create_state conn in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let strategy = make_strategy () in
+    let gen0 = state.generation in
+    let n = ref 0 in
+    let%bind () =
+      PaperTrader.run_with_strategy state
+        ~instruments:[ btc_perp ] ~strategy ~kill_switch ~risk_limits
+        ~interval:(sec 0.01) ~cycle_timeout_s:5.0
+        ~on_cycle:(fun _ -> incr n; if !n >= 3 then state.running <- false; return ())
+        ()
+    in
+    Alcotest.(check int) "ran 3 healthy cycles" 3 !n;
+    Alcotest.(check int) "generation unchanged (no timeout)" gen0 state.generation;
+    return ())
+
+(* Stronger end-to-end assertion: the abandoned cycle's order is actually
+   DISCARDED at the execute_checked call site, not merely "the counter moved".
+   Sequence: cycle 1's get_orderbook call is in flight (2s delay) when the
+   0.1s cycle_timeout fires; run_with_strategy abandons it (generation 0->1)
+   and moves on. on_cycle resets slow_delay_s to 0 as soon as the timeout is
+   observed — SlowPaper reads slow_delay_s at CALL time, before `after`, so
+   this has no effect on cycle 1's already-in-flight wait, only on later
+   calls — so cycle 2 runs fast, captures cycle_generation=1 (matches
+   state.generation=1), and its signal clears the guard and places a real
+   order. Cycle 1's abandoned Deferred wakes on its OWN captured 2s delay
+   (independent of run_with_strategy having already returned — Async does
+   not cancel it) and reaches the SAME execute_checked call site with its
+   captured cycle_generation=0, now stale against state.generation=1: the
+   guard must discard it. The extra `after (sec 2.2)` below keeps this test's
+   own Deferred (and hence the shared Async scheduler, via
+   Thread_safe.block_on_async_exn) alive long enough for that wakeup to
+   actually happen before we assert. *)
+let test_stale_cycle_order_discarded () =
+  run_async (fun () ->
+    slow_delay_s := 2.0;
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = SlowPaperTrader.create_state conn in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let strategy = signaling_strategy () in
+    let log_dir = Core_unix.mkdtemp "/tmp/t3_stale_order_test_" in
+    let log_path = log_dir ^/ "trader.jsonl" in
+    let logger = Sibyl_trading.Log.create ~min_level:Warn ~path:log_path () in
+    let cycle_count = ref 0 in
+    let%bind () =
+      SlowPaperTrader.run_with_strategy state
+        ~instruments:[ btc_perp ] ~strategy ~kill_switch ~risk_limits
+        ~interval:(sec 0.01) ~cycle_timeout_s:0.1 ~logger
+        ~on_cycle:(fun _ ->
+          incr cycle_count;
+          slow_delay_s := 0.0;
+          if !cycle_count >= 2 then state.running <- false;
+          return ())
+        ()
+    in
+    (* Cycle 1's abandoned Deferred is still asleep on its own 2s delay
+       (started ~t=0); give it time to wake, resume, and reach (and be
+       discarded by) the guarded execute_checked site before asserting. *)
+    let%bind () = after (sec 2.2) in
+    Sibyl_trading.Log.close logger;
+    slow_delay_s := 0.0;
+    Alcotest.(check int) "only cycle 2's order counted, cycle 1's stale order discarded"
+      1 state.total_orders;
+    let log_contents = In_channel.read_all log_path in
+    Alcotest.(check bool) "stale order discard was logged" true
+      (String.is_substring log_contents ~substring:"stale_cycle_order_discarded");
+    return ())
+
 (* ── Runner ─────────────────────────────────────────── *)
 
 let () =
@@ -751,5 +894,11 @@ let () =
       , [ Alcotest.test_case "daily_publish" `Quick test_daily_pnl_attribution_publish
         ; Alcotest.test_case "no_republish_same_day" `Quick test_no_republish_same_day
         ; Alcotest.test_case "vega_attributed" `Quick test_daily_pnl_attribution_vega
+        ] )
+    ; ( "generation_guard"
+      , [ Alcotest.test_case "advances_on_timeout" `Slow test_generation_advances_on_timeout
+        ; Alcotest.test_case "unchanged_without_timeout" `Quick
+            test_generation_unchanged_without_timeout
+        ; Alcotest.test_case "stale_order_discarded" `Slow test_stale_cycle_order_discarded
         ] )
     ]

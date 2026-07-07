@@ -63,6 +63,16 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
           zombie guard). Reset to 0 by any cycle that does NOT time out —
           counts [is_timeout] ONLY, never KILLED/error cycles, so an
           intentional kill-switch halt can never trip the guard. *)
+    ; mutable generation : int
+      (** Cycle generation counter (T3 Task 2). [run_with_strategy] captures
+          this value before launching each cycle and passes it down as
+          [cycle_generation]; a [`Timeout] outcome bumps [state.generation]
+          WITHOUT cancelling the abandoned [run_strategy_cycle] Deferred
+          (Async has no cancellation). If that orphaned cycle later resolves
+          and reaches an order-placement site, [state.generation] no longer
+          equals the [cycle_generation] it was launched with, so the stale
+          order is discarded instead of double-trading against the next
+          (already-running) cycle. *)
     ; mutable pnl_accumulator : Pnl_attribution.accumulator
       (** Running cumulative Greek-P&L attribution (roadmap D4 daily publish). *)
     ; mutable last_attr_date : string
@@ -89,6 +99,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ; local_positions = []
     ; consecutive_ipc_stale = 0
     ; consecutive_cycle_timeouts = 0
+    ; generation = 0
     ; pnl_accumulator = Pnl_attribution.create_accumulator ()
     ; last_attr_date = ""
     ; prev_attr_spot = None
@@ -115,6 +126,13 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       ; created_at = Time_ns.now ()
       }
     in
+    (* INVARIANT (T3 generation guard): there is NO async yield between the
+       caller's `state.generation = cycle_generation` check and this send —
+       the order is built synchronously above, so the check and the dispatch
+       run in one scheduler turn and a cycle timeout cannot interleave to let a
+       stale abandoned cycle slip an order through. If you EVER add a `let%bind`
+       (fresh quote, rate-limit wait, etc.) before this line, move the
+       generation check into this function, immediately before this send. *)
     let%bind result = E.place_order state.conn order in
     match result with
     | Ok filled ->
@@ -131,6 +149,13 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       baked into the order by {!Gated.to_order}. *)
   let execute_checked state (checked : _ Gated.cvar_checked Gated.t) =
     let order = Gated.to_order checked in
+    (* INVARIANT (T3 generation guard): there is NO async yield between the
+       caller's `state.generation = cycle_generation` check and this send —
+       the order is built synchronously above, so the check and the dispatch
+       run in one scheduler turn and a cycle timeout cannot interleave to let a
+       stale abandoned cycle slip an order through. If you EVER add a `let%bind`
+       (fresh quote, rate-limit wait, etc.) before this line, move the
+       generation check into this function, immediately before this send. *)
     let%bind result = E.place_order state.conn order in
     match result with
     | Ok filled ->
@@ -355,6 +380,15 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(ipc_staleness_max_consecutive : int option)
     ?(primary_underlying : string option)
     ?(metrics : Sibyl_monitoring.Metrics.t option)
+    ?(cycle_generation = 0)
+      (** Generation this cycle was launched under (T3 Task 2). Compared
+          against [state.generation] at each order-placement site; a mismatch
+          means this cycle was abandoned by a prior [Clock.with_timeout] and
+          has since resolved late, so its order placement is discarded rather
+          than risking a double-trade against the cycle that superseded it.
+          Optional and defaulting to 0 so the backtest engine and the ~35
+          direct-call tests (which run exactly one generation and never see a
+          timeout) are unaffected. *)
     ()
     =
     (* cycle-count-at-entry: count this cycle the moment it begins, before the
@@ -784,6 +818,17 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
            | Error msg ->
              errors := msg :: !errors;
              return ()
+           | Ok _g6 when not (state.generation = cycle_generation) ->
+             (* T3 Task 2: this cycle was abandoned by a prior timeout and has
+                resolved late — discard the order rather than double-trade
+                against the cycle that superseded it. Safe because
+                execute_checked/execute_signal have no yield before
+                E.place_order — see the INVARIANT note there. *)
+             Option.iter logger ~f:(fun l ->
+               Dx_log.log_event l ~level:Warn ~event:"stale_cycle_order_discarded"
+                 ~fields:[ "cycle_generation", `Int cycle_generation
+                         ; "current_generation", `Int state.generation ]);
+             return ()
            | Ok g6 ->
               let final_qty = Gated.final_quantity g6 in
               (* Record order in feed metrics *)
@@ -942,8 +987,19 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
               in
               let%bind () =
                 Deferred.List.iter ~how:`Sequential fixes ~f:(fun fix_sig ->
-                  let%bind _result = execute_signal state fix_sig in
-                  return ())
+                  (* T3 Task 2: same stale-cycle discard as the per-signal guard
+                     above — a reconciliation fix generated by an abandoned,
+                     late-resolving cycle must not fire against the cycle that
+                     superseded it. Safe because execute_checked/execute_signal
+                     have no yield before E.place_order — see the INVARIANT
+                     note there. *)
+                  if state.generation = cycle_generation
+                  then (let%bind _result = execute_signal state fix_sig in return ())
+                  else (Option.iter logger ~f:(fun l ->
+                          Dx_log.log_event l ~level:Warn ~event:"stale_cycle_order_discarded"
+                            ~fields:[ "cycle_generation", `Int cycle_generation
+                                    ; "current_generation", `Int state.generation ]);
+                        return ()))
               in
               return ()
             end else return ()
@@ -1164,6 +1220,14 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
              already determined (background jobs it spawned), so nothing this
              cycle can start crashes the process. *)
           Monitor.try_with ~rest:`Log (fun () ->
+            (* T3 Task 2: capture the generation this cycle is launched under
+               BEFORE the cycle runs. Async never cancels an abandoned
+               Deferred, so a cycle that times out below can still resolve
+               later and reach an order-placement site; comparing its captured
+               [cycle_generation] against [state.generation] at that site
+               (bumped on the `Timeout branch just below) lets the stale
+               order be discarded instead of racing the next cycle. *)
+            let cycle_generation = state.generation in
             let cycle_deferred =
               run_strategy_cycle state ~instruments ~strategy ~kill_switch ~risk_limits
                 ?bridge ?position_limits ?get_margin ?vpin ?execution_config
@@ -1172,7 +1236,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                 ?cvar_gate ?flash_crash ?vol_regime ?bridge_for_regime
                 ?regime_max_stale_s ?signal_consumer ?reconciliation_config
                 ?margin_gate_config ?pnl_tracker ?logger ?ipc_heartbeat_timeout_s
-                ?ipc_staleness_max_consecutive ?primary_underlying ()
+                ?ipc_staleness_max_consecutive ?primary_underlying ~cycle_generation ()
             in
             let timeout_cycle_result ~timeout_s =
               Option.iter logger ~f:(fun l ->
@@ -1188,7 +1252,15 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
             let%bind result, is_timeout =
               match%bind Clock.with_timeout (sec timeout_s) cycle_deferred with
               | `Result r -> return (r, false)
-              | `Timeout -> return (timeout_cycle_result ~timeout_s, true)
+              | `Timeout ->
+                (* T3 Task 2: this cycle is being abandoned — bump the
+                   generation counter so that if [cycle_deferred] later
+                   resolves (Async cannot cancel it), the guarded
+                   order-placement sites in [run_strategy_cycle] see a
+                   mismatched [cycle_generation] and discard the stale
+                   order instead of double-trading against the next cycle. *)
+                state.generation <- state.generation + 1;
+                return (timeout_cycle_result ~timeout_s, true)
             in
             is_timeout_ref := is_timeout;
             let%bind () = on_cycle result in
