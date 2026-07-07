@@ -315,14 +315,15 @@ class TestGetIV:
 
 
 class TestNormalizeVol:
-    """Defensive load-boundary normalization — a percent-scale vol (e.g. from
-    stale parquet written before the iv_fetcher percent/100 fix) must not
-    re-contaminate the in-memory IV cache."""
+    """Defensive load-boundary rejection — a percent-scale vol (e.g. from stale
+    parquet written before the iv_fetcher percent/100 fix) must be DROPPED
+    rather than re-scaled, so the model falls back to realized/default vol
+    instead of trusting a guessed rescale."""
 
-    def test_percent_scale_divided_by_100(self):
+    def test_percent_scale_rejected(self):
         from sibyl.domains.crypto.data.price_service import _normalize_vol
 
-        assert _normalize_vol(59.43) == pytest.approx(0.5943)
+        assert _normalize_vol(59.43) is None
 
     def test_fraction_scale_unchanged(self):
         from sibyl.domains.crypto.data.price_service import _normalize_vol
@@ -339,17 +340,18 @@ class TestNormalizeVol:
 
         assert _normalize_vol(3.0) == pytest.approx(3.0)
 
-    def test_just_above_boundary_normalized(self):
+    def test_just_above_boundary_rejected(self):
         from sibyl.domains.crypto.data.price_service import _normalize_vol
 
-        assert _normalize_vol(3.01) == pytest.approx(0.0301)
+        assert _normalize_vol(3.01) is None
 
 
 class TestPreloadSupplementaryNormalizesVol:
     """preload_supplementary populates _iv_cache from parquet — a stale
-    percent-scale 'vol' column must be normalized before it lands in cache."""
+    percent-scale 'vol' column must be dropped (None) rather than land in
+    cache re-scaled, so get_iv() falls through to realized/default vol."""
 
-    def test_percent_scale_parquet_normalized(self):
+    def test_percent_scale_parquet_rejected(self):
         store = _make_store(_make_ohlcv(10))
         store.load_iv = MagicMock(
             return_value=pd.DataFrame(
@@ -362,7 +364,7 @@ class TestPreloadSupplementaryNormalizesVol:
 
         service = CryptoPriceService(store)
         service.preload_supplementary(["BTC"])
-        assert service.get_iv("BTC") == pytest.approx(0.5943)
+        assert service.get_iv("BTC") is None
 
     def test_fraction_scale_parquet_unchanged(self):
         store = _make_store(_make_ohlcv(10))
