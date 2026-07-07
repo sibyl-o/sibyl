@@ -1432,3 +1432,33 @@ class TestRebaseClearsPhantomTrip:
         # Drawdown peak collapsed to the ledger — no phantom 36% drawdown.
         assert dd.peak_equity_cents == 1_000_000
         assert dd.max_drawdown_pct == 0.0
+
+
+class TestSetupCryptoPriceService:
+    """The production CryptoPriceService construction must inject ALL the
+    supplementary fetchers. A missing injection is silent: every refresh_*
+    method no-ops on its fetcher-is-None guard, so the corresponding cache
+    starves with no error anywhere (the third link of the dead chain fixed
+    across #1219/#1220 — refresh_options_summaries was wired but the
+    options_fetcher was never injected here)."""
+
+    def test_injects_all_supplementary_fetchers(self, tmp_path):
+        from sibyl.cli.factory import _setup_crypto_price_service
+
+        config = _cfg(
+            domains={
+                "crypto": DomainConfig(
+                    enabled=True,
+                    model_dir="/tmp/test_models",
+                    extra={"data_dir": str(tmp_path)},
+                )
+            }
+        )
+        svc = _setup_crypto_price_service(config, ["crypto"])
+
+        assert svc is not None
+        # The fetcher-is-None guards make a missing injection silent — pin
+        # every injection so a future refactor can't quietly starve a cache.
+        assert svc._iv_fetcher is not None
+        assert svc._options_fetcher is not None
+        assert svc._derivatives_fetcher is not None
