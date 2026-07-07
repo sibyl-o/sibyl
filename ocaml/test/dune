@@ -22,6 +22,7 @@
   test_config
   test_delta_hedge
   test_log
+  test_trade_log
   test_paper_orderbook
   test_trader_strategy
   test_kill_switch

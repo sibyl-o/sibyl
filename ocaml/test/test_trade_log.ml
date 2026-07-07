@@ -1,0 +1,72 @@
+(* Trade_log: strategy-tagged fill lines byte-compatible with the Python
+   options trade log (options_trade_log.py / options_sleeve.py replay). *)
+open! Core
+
+let mk_order ~status ~filled_quantity : Sibyl_contract.Instrument.order =
+  { id = "srv-abc-123"
+  ; instrument =
+      Sibyl_contract.Instrument.Option
+        { underlying = "SPY"
+        ; strike_cents = 45000
+        ; expiry = Date.of_string "2026-08-21"
+        ; option_type = Put
+        ; style = American
+        ; multiplier = 100
+        ; exchange = Alpaca
+        }
+  ; side = Sell
+  ; price_cents = 185
+  ; quantity = 2
+  ; filled_quantity
+  ; status
+  ; created_at = Time_ns.now ()
+  }
+
+let read_lines path = In_channel.read_lines path
+
+let () =
+  (* dune runs each test in its own sandbox dir — a cwd-relative path is
+     isolated per run (no Core_unix/temp-dir dependency needed). *)
+  let path = "test_trade_log_output.jsonl" in
+  (* 1. A filled placement writes one line with the OCC symbol + limit price. *)
+  Sibyl_trading.Trade_log.append_to ~path ~strategy:"vrp_harvest"
+    ~order:(mk_order ~status:Sibyl_contract.Instrument.Filled ~filled_quantity:2);
+  (match read_lines path with
+   | [ line ] ->
+     let json = Yojson.Safe.from_string line in
+     let open Yojson.Safe.Util in
+     assert (String.equal (json |> member "strategy" |> to_string) "vrp_harvest");
+     assert (String.equal (json |> member "request_id" |> to_string) "srv-abc-123");
+     assert (String.equal (json |> member "status" |> to_string) "filled");
+     assert (json |> member "fill_price_cents" |> to_int = 185);
+     assert (json |> member "filled_quantity" |> to_int = 2);
+     assert (Poly.equal (json |> member "error") `Null);
+     (match json |> member "legs" |> to_list with
+      | [ leg ] ->
+        assert (String.equal (leg |> member "symbol" |> to_string) "SPY260821P00450000");
+        assert (String.equal (leg |> member "side" |> to_string) "sell");
+        assert (leg |> member "qty" |> to_int = 2);
+        assert (leg |> member "limit_price_cents" |> to_int = 185)
+      | legs -> failwithf "expected 1 leg, got %d" (List.length legs) ())
+   | lines -> failwithf "expected 1 line, got %d" (List.length lines) ());
+  (* 2. Pending placement (async fill) logs status=filled with filled_quantity=0
+        -> the Python ledger's legacy fallback books full qty at limit price
+        (the pre-registered limit-price booking convention). *)
+  Sibyl_trading.Trade_log.append_to ~path ~strategy:"vrp_harvest"
+    ~order:(mk_order ~status:Sibyl_contract.Instrument.Pending ~filled_quantity:0);
+  (match read_lines path with
+   | [ _; line2 ] ->
+     let json = Yojson.Safe.from_string line2 in
+     let open Yojson.Safe.Util in
+     assert (String.equal (json |> member "status" |> to_string) "filled");
+     assert (json |> member "filled_quantity" |> to_int = 0)
+   | lines -> failwithf "expected 2 lines, got %d" (List.length lines) ());
+  (* 3. Rejected / Cancelled placements write NOTHING. *)
+  Sibyl_trading.Trade_log.append_to ~path ~strategy:"vrp_harvest"
+    ~order:(mk_order ~status:Sibyl_contract.Instrument.Rejected ~filled_quantity:0);
+  assert (List.length (read_lines path) = 2);
+  (* 4. The env-gated wrapper is a no-op when SIBYL_DX_TRADE_LOG is unset. *)
+  Sibyl_trading.Trade_log.append ~strategy:"vrp_harvest"
+    ~order:(mk_order ~status:Sibyl_contract.Instrument.Filled ~filled_quantity:1);
+  assert (List.length (read_lines path) = 2);
+  printf "test_trade_log: OK\n"
