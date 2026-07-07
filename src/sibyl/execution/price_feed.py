@@ -80,13 +80,24 @@ class PaperPriceFeed:
 
         Use this to bootstrap price data when no contracts exist yet.
         """
+        # Each refresher guarded independently (mirrors the live
+        # _refresh_supplementary_safe path) so an IV failure at startup
+        # doesn't skip the options-summaries seed, and vice versa.
         for asset in assets or ["BTC", "ETH"]:
             try:
                 await self._price_service.refresh(asset)
-                await self._price_service.refresh_iv(asset)
-                await self._price_service.refresh_options_summaries(asset)
             except Exception:
                 logger.debug("Asset refresh failed for %s", asset, exc_info=True)
+            try:
+                await self._price_service.refresh_iv(asset)
+            except Exception:
+                logger.debug("Bootstrap IV refresh failed for %s", asset, exc_info=True)
+            try:
+                await self._price_service.refresh_options_summaries(asset)
+            except Exception:
+                logger.debug(
+                    "Bootstrap options-summaries refresh failed for %s", asset, exc_info=True
+                )
 
     async def update(self, contract_ids: list[str]) -> None:
         """Update paper contract prices based on current spot data.
