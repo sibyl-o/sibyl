@@ -10,7 +10,7 @@ import pytest
 
 from sibyl.domains.crypto.data.macro_fetcher import MACRO_SERIES
 from sibyl.domains.crypto.data.price_service import CryptoPriceService
-from sibyl.domains.crypto.data.schema import PriceBar
+from sibyl.domains.crypto.data.schema import OptionSummary, PriceBar
 
 pytestmark = pytest.mark.anyio
 
@@ -395,6 +395,131 @@ class TestRefreshIVNormalizesVol:
         service = CryptoPriceService(store, iv_fetcher=iv_fetcher)
         await service.refresh_iv("BTC")
         assert service.get_iv("BTC") == pytest.approx(0.65)
+
+
+class TestRefreshIVCooldown:
+    """refresh_iv is now wired into the live loop (PaperPriceFeed.update) and
+    fires TWO Deribit calls per asset, so its per-asset cooldown was raised
+    60s → 3600s (hourly): IV moves slowly and the historical-vol parquet is
+    re-ingested daily by systemd, so an every-minute live top-up was wasteful."""
+
+    def _iv_service(self) -> CryptoPriceService:
+        store = _make_store(_make_ohlcv(10))
+        iv_fetcher = AsyncMock()
+        iv_fetcher.fetch_current_iv.return_value = 0.65
+        iv_fetcher.fetch_historical_vol.return_value = []
+        return CryptoPriceService(store, iv_fetcher=iv_fetcher)
+
+    async def test_second_call_within_hour_is_skipped(self):
+        service = self._iv_service()
+
+        await service.refresh_iv("BTC")
+        await service.refresh_iv("BTC")  # within the 3600s cooldown → skipped
+        assert service._iv_fetcher.fetch_current_iv.call_count == 1
+
+    async def test_still_blocked_just_under_an_hour(self):
+        from datetime import timedelta
+
+        service = self._iv_service()
+        await service.refresh_iv("BTC")
+
+        # 3599s elapsed — still inside the hourly cooldown.
+        service._last_refresh_iv["BTC"] = datetime.now(UTC) - timedelta(seconds=3599)
+        await service.refresh_iv("BTC")
+        assert service._iv_fetcher.fetch_current_iv.call_count == 1
+
+    async def test_call_after_hour_fires_again(self):
+        from datetime import timedelta
+
+        service = self._iv_service()
+        await service.refresh_iv("BTC")
+        assert service._iv_fetcher.fetch_current_iv.call_count == 1
+
+        # >3600s elapsed — the cooldown has expired, so a fresh fetch fires.
+        service._last_refresh_iv["BTC"] = datetime.now(UTC) - timedelta(seconds=3601)
+        await service.refresh_iv("BTC")
+        assert service._iv_fetcher.fetch_current_iv.call_count == 2
+
+
+class TestGetPerStrikeChain:
+    """get_per_strike_chain converts cached OptionSummary rows into the DataFrame
+    the SVI/eSSVI surface fit consumes. With Deribit's book-summary endpoint (no
+    greeks object) delta is now computed locally from mark_iv, so rows survive the
+    `delta is None` drop and the chain prefers the real mark_iv over the legacy
+    Brenner-Subrahmanyam mark-price proxy."""
+
+    def _summary(
+        self,
+        *,
+        strike: float = 100000.0,
+        option_type: str = "call",
+        delta: float | None = 0.42,
+        mark_iv: float | None = 65.0,
+        mark_price: float = 0.05,
+        underlying_price: float = 95000.0,
+    ) -> OptionSummary:
+        return OptionSummary(
+            instrument_name=f"BTC-28FEB27-{int(strike)}-{'C' if option_type == 'call' else 'P'}",
+            strike=strike,
+            expiry=datetime(2027, 2, 28, tzinfo=UTC),
+            option_type=option_type,
+            open_interest=100.0,
+            volume_24h=10.0,
+            mark_price=mark_price,
+            underlying_price=underlying_price,
+            delta=delta,
+            gamma=0.00001,
+            vega=0.15,
+            theta=-0.02,
+            mark_iv=mark_iv,
+        )
+
+    def test_uses_mark_iv_over_reconstruction(self):
+        store = _make_store()
+        service = CryptoPriceService(store)
+        service._options_summaries_cache["BTC"] = [self._summary(mark_iv=65.0)]
+
+        df = service.get_per_strike_chain("BTC")
+
+        assert not df.empty
+        # iv column reflects the REAL mark_iv/100, not the Brenner-Subrahmanyam
+        # value (which for mark_price=0.05 would be ~0.16, nowhere near 0.65).
+        assert df["iv"].iloc[0] == pytest.approx(0.65)
+        assert set(df.columns) == {
+            "strike",
+            "iv",
+            "timestamp",
+            "option_type",
+            "delta",
+            "gamma",
+            "nearest_expiry",
+        }
+
+    def test_falls_back_to_reconstruction_without_mark_iv(self):
+        store = _make_store()
+        service = CryptoPriceService(store)
+        # delta present (e.g. from a real greeks object) but no mark_iv → the
+        # Brenner-Subrahmanyam proxy still yields a usable IV, not 0.65.
+        service._options_summaries_cache["BTC"] = [self._summary(mark_iv=None)]
+
+        df = service.get_per_strike_chain("BTC")
+
+        assert not df.empty
+        assert df["iv"].iloc[0] != pytest.approx(0.65)
+
+    def test_row_without_delta_is_dropped(self):
+        store = _make_store()
+        service = CryptoPriceService(store)
+        # Neither greeks nor mark_iv → delta stays None → dropped (unchanged).
+        service._options_summaries_cache["BTC"] = [self._summary(delta=None, mark_iv=None)]
+
+        df = service.get_per_strike_chain("BTC")
+        assert df.empty
+
+    def test_empty_cache_returns_empty_frame(self):
+        store = _make_store()
+        service = CryptoPriceService(store)
+        assert service.get_per_strike_chain("BTC").empty
 
 
 class TestRefreshDerivatives:

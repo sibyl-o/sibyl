@@ -78,6 +78,7 @@ class PaperPriceFeed:
         for asset in assets or ["BTC", "ETH"]:
             try:
                 await self._price_service.refresh(asset)
+                await self._price_service.refresh_iv(asset)
             except Exception:
                 logger.debug("Asset refresh failed for %s", asset, exc_info=True)
 
@@ -112,6 +113,18 @@ class PaperPriceFeed:
                             asset,
                             exc_info=True,
                         )
+
+        # Live implied-vol top-up per refreshed asset. Without this the crypto
+        # _iv_cache is populated ONCE at startup (from the daily parquet via
+        # preload_supplementary) and never moves for the life of the process, so
+        # every SVI/eSSVI surface + IV feature runs on stale vol. refresh_iv has
+        # its own hourly cooldown; a failure here must never break OHLCV updates
+        # or the trading cycle.
+        for asset in refreshed:
+            try:
+                await self._price_service.refresh_iv(asset)
+            except Exception:
+                logger.debug("live IV refresh failed for %s", asset, exc_info=True)
 
         # Update contract prices from refreshed spot data
         for contract_id in contract_ids:
