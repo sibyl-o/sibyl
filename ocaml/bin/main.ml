@@ -1598,6 +1598,27 @@ let paper_alpaca_command =
                         "  Kill-switch : RESTORED (tripped) from checkpoint — halted until cleared\n"
                   | None -> ())
                | Ok None | Error _ -> ()));
+           (* Pre-flight (T3 #5): the CSP wheel ignores exchange positions and
+              flattens on shutdown, so a non-empty startup portfolio is
+              unaccounted — trip the switch (halted-but-alive: observable, no
+              crash-loop) rather than trade blind. Override with
+              SIBYL_DX_ALLOW_STARTUP_POSITIONS=1. A failed startup fetch
+              (positions = []) fails open: the T2-hardened transport already
+              retried, and a down venue can't trade (breaker). *)
+           let allow_startup_positions =
+             match Sys.getenv "SIBYL_DX_ALLOW_STARTUP_POSITIONS" with
+             | Some ("1" | "true") -> true
+             | _ -> false
+           in
+           (match Sibyl_trading.Preflight.position_verdict
+                    ~n_positions:(List.length positions)
+                    ~allow_override:allow_startup_positions with
+            | `Ok -> ()
+            | `Trip reason ->
+              Sibyl_risk.Kill_switch.trip ctx.kill_switch ~reason;
+              Core.printf
+                "  Pre-flight  : HALTED — %s (set SIBYL_DX_ALLOW_STARTUP_POSITIONS=1 to override)\n"
+                reason);
            Core.printf "\n";
            Core.printf "  Sibyl-DX Alpaca Paper Trading v0.3.0\n";
            Core.printf "  Exchange    : Alpaca (paper)\n";
