@@ -47,14 +47,13 @@ def test_paper_slice_matches_iron_condor():
 
 DEPLOY = REPO_ROOT / "deploy" / "systemd"
 
-
-def test_dx_unit_wires_config_producer_and_feeds():
-    unit = (DEPLOY / "sibyl-dx-paper-earnings-straddle.service").read_text()
-    assert "configs/paper_alpaca_earnings_straddle.toml" in unit
-    assert "sibyl-earnings-calendar.service" in unit  # producer dependency
-    assert "sibyl-options-chain.service" in unit
-    assert "sibyl-options-data.service" in unit
-    assert "SyslogIdentifier=sibyl-dx-paper-earnings-straddle" in unit
+# NOTE: sibyl-dx-paper-earnings-straddle.service (the system-scope dx engine
+# unit) was retired (C1, Phase-4 seed wave, 2026-07-07) — superseded by the
+# user-scope sibyl-strat@earnings_straddle instance, which reads the SAME
+# configs/paper_alpaca_earnings_straddle.toml. Co-running both would clobber
+# the shared checkpoint file and duplicate positions on the Alpaca paper
+# account. The producer units below (sibyl-earnings-calendar.{service,timer})
+# are unaffected and still deployed.
 
 
 def test_producer_unit_writes_shared_tmp():

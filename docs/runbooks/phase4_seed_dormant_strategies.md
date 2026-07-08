@@ -12,6 +12,21 @@ routing; the surface stays 100% paper.
 ssh gmk
 cd /home/sibyl/sibyl
 git pull
+
+# Retire the superseded system-scope dx-paper units BEFORE the seeder runs.
+# These three pre-existing units (sibyl-dx-paper-{iron-condor,vol-arb,
+# earnings-straddle}.service) run `paper-alpaca` against the SAME
+# configs/paper_alpaca_{iron_condor,vol_arb,earnings_straddle}.toml files
+# the new sibyl-strat@{iron_condor,vol_arb,earnings_straddle} user-scope
+# instances read. Co-running both would put two engines on one checkpoint
+# file (atomic-rename clobbering) and duplicate positions on the shared
+# Alpaca paper account. They were also previously NEUTERED by a multi-line
+# instruments parse bug (traded a bogus "[" instrument) — this branch's
+# config fix would otherwise ACTIVATE them at their next restart, so they
+# must be disabled, not merely left alone.
+sudo systemctl disable --now sibyl-dx-paper-iron-condor.service sibyl-dx-paper-vol-arb.service sibyl-dx-paper-earnings-straddle.service || true   # ignore not-found if never enabled
+sudo systemctl daemon-reload
+
 scripts/sync_user_units.sh                  # installs sibyl-strat@.service + sibyl-strat-returns.{service,timer}
 ./scripts/deploy-local.sh                   # smoke -> alembic upgrade heads (051) -> restarts
 cd ocaml && eval $(opam env) && dune build && cd ..   # Trade_log tap is IN the binary — rebuild REQUIRED
@@ -51,6 +66,12 @@ Notes:
    bug). Tournament state (`data/research/...state`) accrues rounds meanwhile.
 6. **n_trials**: `SELECT strategy, domain, registered_at FROM strategy_trials
    ORDER BY trial_id` → 12 seed rows; COUNT(*) = 12.
+7. **CSP-wheel-unchanged guarantee**: `grep -c SIBYL_DX_TRADE_LOG /etc/sibyl/env
+   || true` must be `0` — the trade-log tap is env-gated per-unit
+   (`Environment=SIBYL_DX_TRADE_LOG=...` on the `sibyl-strat@` template only),
+   so it must NOT be defined globally in `/etc/sibyl/env`; a global definition
+   would silently flip the legacy `sibyl-dx-paper.service` (CSP) wheel's
+   behavior too.
 
 ## Caveats (accepted by the settled design — document, don't "fix")
 
@@ -89,6 +110,14 @@ Notes:
   the sleeve ledger (`data/sleeves/options_<arm>.json`) is the measurement SoT.
 * **Kill criteria** are manifest text, enforced by the OPERATOR for the seed
   wave (check the scoreboard weekly); automated demotion is Phase 5.
+* **Known follow-up (N1, accepted for the seed wave)**: the 22:15 sleeves
+  timer (`write_options_sleeve_returns.py`) and the 22:30 strat-returns timer
+  (`write_python_strat_returns.py`) both read-modify-write the same options
+  `StrategyTournament` state JSON. The ~13-minute gap between them makes a
+  concurrent-write race unlikely in practice, and PG remains the source of
+  truth for `strategy_trials`, so no fix is required now — follow-up: add
+  serialization (a lock file, or move the write onto a single timer) if a
+  lost round is ever actually observed.
 
 ## Rollback
 
