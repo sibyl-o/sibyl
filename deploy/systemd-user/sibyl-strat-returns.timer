@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Python-challenger returns (after futures MTM settle 21:45 and options sleeves 22:15)
+
+[Timer]
+OnCalendar=Mon..Fri 22:30 UTC
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

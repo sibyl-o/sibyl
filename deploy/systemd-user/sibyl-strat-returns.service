@@ -1,0 +1,19 @@
+[Unit]
+Description=Sibyl Python-challenger returns (VRP tap + MOP TSMOM) → tournament + scoreboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/write_python_strat_returns.py
+TimeoutStartSec=600
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-strat-returns
+
+[Install]
+WantedBy=default.target
