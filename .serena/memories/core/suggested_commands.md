@@ -1,5 +1,15 @@
 # Suggested Commands
 
+## Just recipes (preferred dev flow, 2026-07)
+```bash
+just pre-push        # full local CI mirror (ruff + mypy/pytest on diff + config/OpenAPI/guard drift) — run before EVERY push
+just safe-merge [pr] # gated merge: green required checks (integration advisory); --force for billing-blocked checks
+just stats-fix       # regenerate GENERATED stats in CLAUDE.md/README.md (never hand-edit)
+just hygiene         # weekly hygiene sweep (branches, worktrees, stats)
+just audit-wiring    # forgot-to-wire detector + CI ratchet
+just dev-up          # local dev bootstrap (db etc.)
+```
+
 ## Testing
 ```bash
 # Run all tests

@@ -6,8 +6,10 @@ When a coding task is completed, run these steps in order:
    ```bash
    uv run pytest tests/ -q
    ```
-   Unit tests only (integration excluded by default via addopts). Current count: 14972 unit + 220 integration tests (all passing, 220 deselected).
+   Unit tests only (integration excluded by default via addopts). Current count: ~24K unit + 722 integration tests (counts drift — snapshot 2026-07-08).
    For all tests: `uv run pytest tests/ -o "addopts=" -q`
+   **Full local CI mirror before any push: `just pre-push`** (ruff+mypy+pytest-on-diff+config/OpenAPI/guard drift, ~2 min). NOTE: its pytest leg is DIFF-scoped — run a full non-domains sweep (`uv run pytest tests/unit --ignore=tests/unit/domains -o "addopts=" -q`) before opening a PR (stale guards in untouched files escape the diff scope).
+   **Standing rule: `panel_review` the PR diff before ANY merge** (after pre-push green, before `just safe-merge`); adjudicate panel findings against source + e2e tests before dispatching fixes.
 
 2. **Check imports**:
    ```bash

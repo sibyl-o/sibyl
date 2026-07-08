@@ -19,3 +19,6 @@
 - 2026-05-18 — [`v17-stack-comprehensive-fix-plan`](2026-05-18_v17-stack-comprehensive-fix-plan.md) — Fix every issue surfaced during the v17 cohort merge + deploy session (20 items across 9 phases, nothing deferred)
 - 2026-06-02 2319Z — [`gleaming-hopping-hejlsberg`](2026-06-02_gleaming-hopping-hejlsberg.md) — Autonomous recursive dev loop for Sibyl
 - 2026-06-09 2200Z — [`dashboard-audit-p1`](2026-06-09_dashboard-audit-p1.md) — Dashboard audit P1 execution: 7 dispatch tasks + 5 direct PRs + gmk operator actions (docs/dashboard_audit_2026-06-09.md)
+
+---
+**Convention shift (noted 2026-07-08):** since mid-June, implementation plans are GIT-TRACKED under `docs/superpowers/plans/YYYY-MM-DD-<name>.md` (SDD workflow) with specs in `docs/superpowers/specs/` — e.g. the July flywheel arc (phase0/phase1/phase4/phase5-wave1/phase5-wave2). This Serena `plans/` folder is the legacy pre-SDD archive; new plans are indexed by `ls docs/superpowers/plans/`, not here.
