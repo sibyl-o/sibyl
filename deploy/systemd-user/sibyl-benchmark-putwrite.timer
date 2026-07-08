@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily put-write benchmark refresh (BEFORE the 22:15 options-sleeves consumer)
+
+[Timer]
+OnCalendar=Mon..Fri 22:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

@@ -19,8 +19,10 @@ goal and would mis-rank a good hedge.
 
 Registered for the ``futures`` and ``commodity`` domains in
 ``tournament_registry``. Auto-promotion stays paper→shadow only (ADR-005);
-continuous tournaments are deliberately kept out of any global
-auto-decommission until one observe cycle validates them.
+continuous tournaments are excluded from any global auto-decommission per the
+ADR-023 §3-D4 staged demotion policy (operator-gated now →
+``SIBYL_KILL_ENFORCE=1`` opt-in after the first operator-confirmed kill + ≥30
+published obs → full-auto only via ADR revision).
 """
 
 from __future__ import annotations

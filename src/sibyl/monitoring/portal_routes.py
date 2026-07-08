@@ -5824,6 +5824,35 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             return {"status": "error", "detail": str(exc), "strategies": {}}
         return {"status": "ok", **payload}
 
+    @router.get("/api/portal/kill-recommendations")
+    async def api_portal_kill_recommendations(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Phase-5 W1-F/W2-F: observe-only kill-criteria verdicts per sleeve.
+
+        Read-only view of ``data/research/kill_recommendations.json`` (written
+        fail-soft by scripts/write_options_sleeve_returns.py when manifest kill
+        rows are evaluated). A recommendation is a RECORD, never an action —
+        disabling a sibyl-strat@ unit / flipping a manifest row to ``excluded``
+        is the OPERATOR's move (ADR-005). Never gates or mutates anything.
+        """
+        path = project_root / "data" / "research" / "kill_recommendations.json"
+        if not path.is_file():
+            return {
+                "status": "no_data",
+                "detail": (
+                    "no kill_recommendations.json yet — written by the options "
+                    "sleeves oneshot once manifest kill rows are evaluated"
+                ),
+                "verdicts": [],
+            }
+        try:
+            payload = json.loads(path.read_text())
+        except (OSError, ValueError) as exc:  # honest error, never 500 the page
+            logger.warning("kill-recommendations: read failed: %s", exc)
+            return {"status": "error", "detail": str(exc), "verdicts": []}
+        return {"status": "ok", **payload}
+
     # -- Failed sibyl-* systemd units (audit R-P2-3) ------------------------
 
     @router.get("/api/portal/units/failed")

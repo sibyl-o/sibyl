@@ -4072,7 +4072,10 @@ paths:
       summary: Paired daily-return delta of each options sleeve vs the 1/N control (Phase-5 W1)
       description: |
         Read-only view of data/research/paired_vs_control.json — per-strategy
-        {delta_mean, ci_low, ci_high, p_value, n_obs, block_len, published}
+        {delta_mean, ci_low, ci_high, p_value, n_obs, block_len, published},
+        plus per-run BH-FDR annotation (q_value, bh_significant across the
+        published family at bh_q=0.10, bh_scope=per-run; null outside the
+        family)
         from a per-DATE paired comparison of each sleeve's daily returns vs the
         equal-weight control_1n benchmark. CI and the one-sided p-value
         (fraction of bootstrap mean-deltas <= 0) come from the same CIRCULAR
@@ -4081,6 +4084,26 @@ paths:
         Entries with n_obs < 30 carry published=false (recorded, not
         published). Written fail-soft by scripts/write_options_sleeve_returns.py;
         observe-only — nothing gates on it in wave 1.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/kill-recommendations:
+    get:
+      tags: [portal]
+      summary: Observe-only kill-criteria verdicts per strategy sleeve (Phase-5 W2)
+      description: |
+        Read-only view of data/research/kill_recommendations.json — per-sleeve
+        {strategy, kill_recommended, reasons, psr, n_obs, drawdown_cents,
+        drawdown_pct_of_base} evaluated by the 22:15 options-sleeves oneshot
+        from each arm's pre-registered typed kill criteria (manifest
+        psr_floor/kill_min_obs/max_drawdown_pct). A tripped criterion is a
+        RECOMMENDATION plus a DRY-RUN actuation log line — the machine never
+        disables sibyl-strat@ units; the operator flips the manifest row
+        (ADR-005). Observe-only; nothing gates on it.
       responses:
         '200':
           description: ok

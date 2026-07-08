@@ -14,6 +14,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 
 from write_options_sleeve_returns import run_once  # noqa: E402
@@ -72,6 +74,8 @@ def test_run_once_end_to_end(tmp_path):
     cost = cost_model_for("spy_option", price_cents=450).per_side_cost_cents(450) * 1 * 100
     # 45_000 credit − cost debit − 45_000 marked short (Phase-5 W1-A: net-of-cost)
     assert json.loads(hist)["nav_cents"] == 1_000_000 - cost
+    assert summary["legs_mid_booked"] == 0
+    assert summary["legs_limit_booked"] == 1
 
 
 def test_run_once_withholds_on_unmarkable(tmp_path):
@@ -694,6 +698,77 @@ def test_run_once_kill_evaluator_is_observe_only(tmp_path):
     assert any("drawdown" in r for r in verdict["reasons"])
 
 
+def test_kill_recommendation_logs_dry_run_actuation_line(tmp_path, caplog):
+    """W2-F: the exact actuation the machine WOULD take is logged DRY-RUN —
+    and only logged; the machine never disables sibyl-strat@ units (ADR-005)."""
+    import logging
+
+    from sibyl.trading.sleeves.manifest import ManifestRow
+
+    trade_log = tmp_path / "options_trades.jsonl"
+    trade_log.write_text(
+        json.dumps(
+            {
+                "timestamp": "2026-07-01T15:00:00+00:00",
+                "request_id": "r1",
+                "strategy": "csp",
+                "underlying": "AAPL",
+                "legs": [
+                    {
+                        "symbol": "AAPL270117P00200000",
+                        "side": "sell",
+                        "qty": 1,
+                        "limit_price_cents": 300,
+                    }
+                ],
+                "status": "filled",
+                "fill_price_cents": 300,
+                "filled_quantity": 1,
+                "order_id": "o1",
+                "error": None,
+            }
+        )
+        + "\n"
+    )
+
+    class _Snap:
+        bid_price, ask_price, last_price = 24.90, 25.10, 25.00
+
+    async def blown_out(symbols):
+        return {s: _Snap() for s in symbols}
+
+    row = ManifestRow(
+        name="csp",
+        runner="ocaml",
+        domain="options",
+        status="active",
+        thesis="t",
+        benchmark="b",
+        cost_model="c",
+        min_sample=30,
+        kill_criteria="drawdown > 20% of the $10k base",
+        max_drawdown_pct=20.0,
+    )
+    with caplog.at_level(logging.WARNING):
+        summary = asyncio.run(
+            run_once(
+                trade_log=trade_log,
+                sleeves_dir=tmp_path / "sleeves",
+                out_dir=tmp_path / "returns",
+                state_path=str(tmp_path / "state.json"),
+                as_of="2026-07-01",
+                snapshot_fn=blown_out,
+                db=None,
+                kill_rows={"csp": row},
+            )
+        )
+    assert summary["kill_recommended"] == ["csp"]
+    assert (
+        "DRY-RUN (operator-gated per ADR-005; staged policy ADR-023 §3-D4): would disable sibyl-strat@csp"
+        in caplog.text
+    )
+
+
 def test_run_once_no_kill_rows_keeps_summary_empty(tmp_path):
     async def _no_quotes(symbols):
         return {}
@@ -712,3 +787,237 @@ def test_run_once_no_kill_rows_keeps_summary_empty(tmp_path):
     )
     assert summary["kill_recommended"] == []
     assert not (tmp_path / "kill_recommendations.json").exists()
+
+
+# --- Phase-5 W2-C: observe-only PBO sidecar ---
+
+
+def test_contiguous_block_sharpes_drops_oldest_remainder():
+    from write_options_sleeve_returns import _contiguous_block_sharpes
+
+    from sibyl.research.strategy_tournament import per_period_sharpe
+
+    rets = [float(i) for i in range(32)]  # 32 % 6 = 2 -> drop the 2 OLDEST
+    sharpes = _contiguous_block_sharpes(rets, 6)
+    assert len(sharpes) == 6
+    assert all(s > 0 for s in sharpes)
+    # TRIM-DIRECTION DISCRIMINATOR (reviewer-mandated): the first block must be
+    # EXACTLY rets[2:7] = [2..6] — dropping the 2 OLDEST. A regression that
+    # drops the NEWEST instead would make block 0 = [0..4] (sharpe of a
+    # different window) and fail these exact-value pins.
+    assert sharpes[0] == per_period_sharpe([2.0, 3.0, 4.0, 5.0, 6.0])
+    assert sharpes[5] == per_period_sharpe([27.0, 28.0, 29.0, 30.0, 31.0])
+
+
+def _seed_sleeve_history(sleeves_dir, strategy, dates, start_nav=1_000_000, step=500):
+    """Write a NAV history so run_once emits >=len(dates)-1 returns for it."""
+    sleeves_dir.mkdir(parents=True, exist_ok=True)
+    lines = []
+    nav = start_nav
+    for i, d in enumerate(dates):
+        nav = start_nav + i * step + (i % 3) * 40  # non-constant -> non-degenerate sharpe
+        lines.append(json.dumps({"date": d, "nav_cents": nav}))
+    (sleeves_dir / f"history_{strategy}.jsonl").write_text("\n".join(lines) + "\n")
+
+
+def _bday_strings(n, start="2026-03-02"):
+    from datetime import date, timedelta
+
+    d = date.fromisoformat(start)
+    out = []
+    while len(out) < n:
+        if d.weekday() < 5:
+            out.append(d.isoformat())
+        d += timedelta(days=1)
+    return out
+
+
+def test_run_once_writes_pbo_sidecar_above_floor(tmp_path):
+    dates = _bday_strings(40)
+    _seed_sleeve_history(tmp_path / "sleeves", "dispersion", dates)
+
+    async def _no_quotes(symbols):
+        return {}
+
+    summary = asyncio.run(
+        run_once(
+            trade_log=tmp_path / "options_trades.jsonl",  # absent -> no trades
+            sleeves_dir=tmp_path / "sleeves",
+            out_dir=tmp_path / "returns",
+            state_path=str(tmp_path / "state.json"),
+            as_of=dates[-1],
+            snapshot_fn=_no_quotes,
+            db=None,
+            pre_registered=["dispersion"],
+        )
+    )
+    art = json.loads((tmp_path / "pbo_scoreboard.json").read_text())
+    entry = art["sleeves"]["ocaml_dispersion"]
+    assert entry["n_obs"] >= 30
+    assert entry["n_blocks"] == 6
+    assert len(entry["fold_sharpes"]) == 6
+    assert entry["pbo"] is not None and 0.0 <= entry["pbo"] <= 1.0
+    assert summary["pbo_recorded"] == 1
+
+
+def test_run_once_pbo_below_floor_is_recorded_not_computed(tmp_path):
+    dates = _bday_strings(10)  # 9 returns < 30
+    _seed_sleeve_history(tmp_path / "sleeves", "dispersion", dates)
+
+    async def _no_quotes(symbols):
+        return {}
+
+    asyncio.run(
+        run_once(
+            trade_log=tmp_path / "options_trades.jsonl",
+            sleeves_dir=tmp_path / "sleeves",
+            out_dir=tmp_path / "returns",
+            state_path=str(tmp_path / "state.json"),
+            as_of=dates[-1],
+            snapshot_fn=_no_quotes,
+            db=None,
+            pre_registered=["dispersion"],
+        )
+    )
+    art = json.loads((tmp_path / "pbo_scoreboard.json").read_text())
+    entry = art["sleeves"]["ocaml_dispersion"]
+    assert entry["pbo"] is None
+    assert entry["reason"] == "insufficient_obs"
+    assert entry["n_blocks"] is None and entry["fold_sharpes"] is None
+
+
+# --- Phase-5 W2-D: per-run BH-FDR annotation ---
+
+
+def test_paired_artifact_carries_bh_annotation(tmp_path):
+    from write_options_sleeve_returns import write_paired_artifact
+
+    out_dir = tmp_path / "returns"
+    dates = _bday_strings(40)
+    # ocaml_a: strong positive edge vs a flat control -> tiny p; ocaml_b: noise.
+    _write_series(
+        out_dir / "ocaml_a.jsonl", [(d, 0.002 + 0.0001 * (i % 3)) for i, d in enumerate(dates)]
+    )
+    _write_series(
+        out_dir / "ocaml_b.jsonl", [(d, 0.0001 * ((-1) ** i)) for i, d in enumerate(dates)]
+    )
+    _write_series(out_dir / "control_1n.jsonl", [(d, 0.0) for d in dates])
+
+    payload = write_paired_artifact(
+        out_dir, tmp_path / "paired_vs_control.json", ["ocaml_a", "ocaml_b"], dates[-1]
+    )
+    assert payload["bh_scope"] == "per-run"
+    assert payload["bh_q"] == 0.10
+    a, b = payload["strategies"]["ocaml_a"], payload["strategies"]["ocaml_b"]
+    # both published (40 shared dates >= 30) with p-values -> both in the family
+    assert a["q_value"] is not None and isinstance(a["bh_significant"], bool)
+    assert b["q_value"] is not None and isinstance(b["bh_significant"], bool)
+    assert a["bh_significant"] is True  # uniform positive deltas -> p ~ 0 -> q ~ 0
+    # BH q-value is never below its own p-value
+    assert a["q_value"] >= a["p_value"]
+
+
+def test_paired_artifact_unpublished_entries_get_null_bh(tmp_path):
+    from write_options_sleeve_returns import write_paired_artifact
+
+    out_dir = tmp_path / "returns"
+    dates = _bday_strings(10)  # 10 < 30 -> published False
+    _write_series(out_dir / "ocaml_a.jsonl", [(d, 0.001) for d in dates])
+    _write_series(out_dir / "control_1n.jsonl", [(d, 0.0) for d in dates])
+
+    payload = write_paired_artifact(
+        out_dir, tmp_path / "paired_vs_control.json", ["ocaml_a"], dates[-1]
+    )
+    a = payload["strategies"]["ocaml_a"]
+    assert a["published"] is False
+    assert a["q_value"] is None and a["bh_significant"] is None
+    # metadata still present even when the family is empty
+    assert payload["bh_scope"] == "per-run" and payload["bh_q"] == 0.10
+
+
+# --- Phase-5 W2-E: paired-vs-benchmark (put-write) for the pre-registered arms ---
+
+
+def test_paired_artifact_benchmarks_key_for_putwrite_arms(tmp_path):
+    from write_options_sleeve_returns import write_paired_artifact
+
+    out_dir = tmp_path / "returns"
+    dates = _bday_strings(40)
+    _write_series(out_dir / "ocaml_vrp_harvest.jsonl", [(d, 0.002) for d in dates])
+    _write_series(out_dir / "vrp_harvest_paper.jsonl", [(d, 0.001) for d in dates])
+    _write_series(out_dir / "ocaml_dispersion.jsonl", [(d, 0.0005) for d in dates])
+    _write_series(out_dir / "control_1n.jsonl", [(d, 0.0) for d in dates])
+    _write_series(out_dir / "benchmark_putwrite.jsonl", [(d, 0.0002) for d in dates])
+
+    payload = write_paired_artifact(
+        out_dir,
+        tmp_path / "paired_vs_control.json",
+        ["ocaml_vrp_harvest", "vrp_harvest_paper", "ocaml_dispersion"],
+        dates[-1],
+    )
+    pw = payload["benchmarks"]["putwrite"]
+    assert pw["control"] == "benchmark_putwrite"
+    assert pw["available"] is True
+    assert sorted(pw["arms"]) == ["ocaml_vrp_harvest", "vrp_harvest_paper"]
+    # ONLY the pre-registered arms — dispersion pre-registered a straddle, not put-write
+    assert set(pw["strategies"]) == {"ocaml_vrp_harvest", "vrp_harvest_paper"}
+    e = pw["strategies"]["ocaml_vrp_harvest"]
+    assert set(e) >= {
+        "delta_mean",
+        "ci_low",
+        "ci_high",
+        "p_value",
+        "n_obs",
+        "block_len",
+        "published",
+    }
+    assert e["n_obs"] == 40 and e["published"] is True
+    assert e["delta_mean"] == pytest.approx(0.0018, abs=1e-6)
+    # benchmark family carries NO BH keys (different family than control_1n)
+    assert "q_value" not in e and "bh_significant" not in e
+    # and the benchmark deltas never leak into the control_1n strategies dict
+    assert "benchmark_putwrite" not in payload["strategies"]
+
+
+def test_paired_artifact_benchmark_absent_is_failsoft(tmp_path):
+    from write_options_sleeve_returns import write_paired_artifact
+
+    out_dir = tmp_path / "returns"
+    dates = _bday_strings(35)
+    _write_series(out_dir / "ocaml_vrp_harvest.jsonl", [(d, 0.001) for d in dates])
+    _write_series(out_dir / "control_1n.jsonl", [(d, 0.0) for d in dates])
+    payload = write_paired_artifact(
+        out_dir, tmp_path / "paired_vs_control.json", ["ocaml_vrp_harvest"], dates[-1]
+    )
+    pw = payload["benchmarks"]["putwrite"]
+    assert pw["available"] is False and pw["strategies"] == {}
+
+
+def test_run_once_strips_benchmark_stem_from_control_stems(tmp_path):
+    # Hostile control_stems including the benchmark: it must never enter the
+    # 1/N mean (mirror of the control_1n self-reference guard, rider R2).
+    out_dir = tmp_path / "returns"
+    _write_series(out_dir / "ocaml_a.jsonl", [("2026-07-01", 0.01), ("2026-07-02", 0.02)])
+    _write_series(out_dir / "ocaml_b.jsonl", [("2026-07-01", 0.03), ("2026-07-02", 0.04)])
+    _write_series(
+        out_dir / "benchmark_putwrite.jsonl", [("2026-07-01", 55.0), ("2026-07-02", 55.0)]
+    )
+
+    async def _no_quotes(symbols):
+        return {}
+
+    asyncio.run(
+        run_once(
+            trade_log=tmp_path / "options_trades.jsonl",
+            sleeves_dir=tmp_path / "sleeves",
+            out_dir=out_dir,
+            state_path=str(tmp_path / "state.json"),
+            as_of="2026-07-02",
+            snapshot_fn=_no_quotes,
+            db=None,
+            control_stems=["ocaml_a", "ocaml_b", "benchmark_putwrite"],  # hostile
+        )
+    )
+    rows = [json.loads(x) for x in (out_dir / "control_1n.jsonl").read_text().splitlines() if x]
+    assert rows[0]["return"] == 0.02  # (0.01+0.03)/2 — benchmark NOT in the mean
+    assert all(r["n_strategies"] == 2 for r in rows)

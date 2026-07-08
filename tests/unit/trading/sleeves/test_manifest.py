@@ -180,6 +180,14 @@ def test_reserved_name_control_1n_raises(tmp_path):
         load_manifest(_write(tmp_path, _VALID_ROW.replace('"dispersion"', '"control_1n"')))
 
 
+def test_reserved_name_benchmark_putwrite_raises(tmp_path):
+    # Same collision argument as control_1n (Task-4 review rider R1): a manifest
+    # row named after the benchmark series would let family_size count the
+    # yardstick as a hypothesis and collide with its returns stem.
+    with pytest.raises(ManifestError, match="benchmark_putwrite"):
+        load_manifest(_write(tmp_path, _VALID_ROW.replace('"dispersion"', '"benchmark_putwrite"')))
+
+
 # --- Phase-5 W1-F: typed kill-criteria fields (optional, fail-closed types) ---
 
 _KILL_FIELDS = "\npsr_floor = 0.2\nkill_min_obs = 60\nmax_drawdown_pct = 20.0\n"

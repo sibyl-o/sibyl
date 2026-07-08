@@ -26,7 +26,9 @@ from typing import Any
 from sibyl.monitoring.scoreboard import persist_strategy_series_point
 from sibyl.research.strategy_tournament import (
     StrategyTournament,
+    _load_returns,  # canonical CONTRACT reader (same one global_deflated_sharpe uses)
     global_deflated_sharpe,
+    per_period_sharpe,
     probabilistic_sharpe_ratio,
 )
 from sibyl.research.tournament import default_state_path
@@ -59,6 +61,20 @@ DEFAULT_STATE_PATH = str(default_state_path("options"))
 # Phase-5 W1-D: the 1/N benchmark. NEVER a manifest row, NEVER a strategy_trials
 # row, NEVER a tournament challenger — it is the yardstick, not a hypothesis.
 CONTROL_MODEL_ID = "control_1n"
+
+# Phase-5 W2-B/E: the put-write benchmark series (scripts/write_benchmark_putwrite.py).
+# Like control_1n it is a yardstick, never a hypothesis: RESERVED_NAMES blocks a
+# manifest row; never in strategy_trials/the tournament; excluded from the 1/N mean.
+BENCHMARK_MODEL_ID = "benchmark_putwrite"
+
+# W2-E: the ONLY arms whose manifest `benchmark` prose pre-registered a put-write
+# proxy (vrp_harvest :151 + vrp_harvest_paper :167 — verified; every other arm
+# names a different benchmark and is deliberately NOT mapped here).
+PUTWRITE_BENCHMARK_STEMS = ("ocaml_vrp_harvest", "vrp_harvest_paper")
+
+# Phase-5 W2-C: PBO fold count. 6 contiguous equal blocks over >=30 daily obs
+# (block >= 5 obs); probability_backtest_overfitting needs >= 4 folds.
+PBO_N_BLOCKS = 6
 
 
 def compute_control_1n(out_dir: Path, series_stems: list[str]) -> list[dict]:
@@ -109,6 +125,20 @@ def compute_control_1n(out_dir: Path, series_stems: list[str]) -> list[dict]:
     return rows
 
 
+def _contiguous_block_sharpes(returns: list[float], n_blocks: int) -> list[float]:
+    """Fold a return series into ``n_blocks`` CONTIGUOUS equal blocks; per-block Sharpe.
+
+    The OLDEST ``len(returns) % n_blocks`` observations are dropped so every
+    block is exactly equal-length over the MOST RECENT data — documented
+    convention: recency kept, no ragged tail block (a short block's Sharpe is
+    disproportionately noisy). ``per_period_sharpe`` returns 0.0 for a
+    degenerate block, so a flat sleeve yields all-zero folds, not a crash.
+    """
+    block = len(returns) // n_blocks
+    trimmed = returns[len(returns) - block * n_blocks :]
+    return [per_period_sharpe(trimmed[i * block : (i + 1) * block]) for i in range(n_blocks)]
+
+
 def write_paired_artifact(
     out_dir: Path, artifact_path: Path, stems: list[str], as_of: str
 ) -> dict[str, Any] | None:
@@ -149,12 +179,74 @@ def write_paired_artifact(
             "block_len": cmp_.verdict_inputs.get("block_len"),
             "published": cmp_.n_matched >= MIN_OBSERVATIONS,
         }
+
+    # ── Phase-5 W2-D: per-run BH-FDR annotation over the PUBLISHED family ──
+    # Family = published entries with a p-value (one-sided block-bootstrap p vs
+    # control_1n). Per-run scope only — the campaign-wide budget across daily
+    # runs is an ADR-023 open question, deliberately NOT claimed here. The
+    # Task-5 benchmark deltas are a DIFFERENT family and carry no BH keys.
+    from sibyl.research.backtest_gate import DEFAULT_FDR_Q, benjamini_hochberg
+
+    family = {
+        stem: float(entry["p_value"])
+        for stem, entry in strategies.items()
+        if entry["published"] and entry["p_value"] is not None
+    }
+    significant: set[str] = set()
+    qvalues: dict[str, float] = {}
+    if family:
+        significant, qvalues = benjamini_hochberg(family, q=DEFAULT_FDR_Q)
+    for stem, entry in strategies.items():
+        if stem in family:
+            entry["q_value"] = qvalues.get(stem)
+            entry["bh_significant"] = stem in significant
+        else:
+            entry["q_value"] = None
+            entry["bh_significant"] = None
+
+    # ── Phase-5 W2-E: paired deltas vs the PRE-REGISTERED put-write benchmark ──
+    # A separate family from control_1n: separate top-level key, no BH keys.
+    benchmark_path = out_dir / f"{BENCHMARK_MODEL_ID}.jsonl"
+    putwrite: dict[str, Any] = {
+        "control": BENCHMARK_MODEL_ID,
+        "available": benchmark_path.exists(),
+        "arms": [s for s in PUTWRITE_BENCHMARK_STEMS if s in stems],
+        "strategies": {},
+    }
+    if putwrite["available"]:
+        for stem in putwrite["arms"]:
+            p = out_dir / f"{stem}.jsonl"
+            if not p.exists():
+                continue
+            try:
+                cmp_ = strategy_paired_daily(
+                    challenger_returns_path=p,
+                    control_returns_path=benchmark_path,
+                    challenger_id=stem,
+                    control_id=BENCHMARK_MODEL_ID,
+                )
+            except Exception:  # noqa: BLE001 — one bad series must not starve the artifact
+                logger.warning("paired-vs-benchmark: %s failed — skipped", stem, exc_info=True)
+                continue
+            putwrite["strategies"][stem] = {
+                "delta_mean": cmp_.mean_delta,
+                "ci_low": cmp_.delta_ci_low,
+                "ci_high": cmp_.delta_ci_high,
+                "p_value": cmp_.p_value,
+                "n_obs": cmp_.n_matched,
+                "block_len": cmp_.verdict_inputs.get("block_len"),
+                "published": cmp_.n_matched >= MIN_OBSERVATIONS,
+            }
+
     payload = {
         "generated_at": datetime.now(UTC).isoformat(),
         "as_of": as_of,
         "control": CONTROL_MODEL_ID,
         "min_publish_obs": MIN_OBSERVATIONS,
         "strategies": strategies,
+        "bh_scope": "per-run",
+        "bh_q": DEFAULT_FDR_Q,
+        "benchmarks": {"putwrite": putwrite},
     }
     artifact_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = artifact_path.with_suffix(".json.tmp")
@@ -198,12 +290,17 @@ async def run_once(
     """One full pass; returns a summary dict (tested directly, ports injected)."""
     ledger = OptionsSleeveLedger(load_states(sleeves_dir))
     states = ledger.replay(load_trade_log(trade_log))
+    logger.info(
+        "sleeve booking: %d legs at NBBO mid, %d at limit/fill (W2-A)",
+        ledger.legs_mid_booked,
+        ledger.legs_limit_booked,
+    )
     # Phase-4 pre-registration: every ACTIVE manifest arm is a live hypothesis
     # from day one — an untraded arm still accrues a (flat) NAV series, and the
     # PSR family below covers the PRE-REGISTERED family, not just traded arms.
     for name in pre_registered or []:
-        if name == CONTROL_MODEL_ID:
-            continue  # the benchmark is never a sleeve (W1-D double-create guard)
+        if name in (CONTROL_MODEL_ID, BENCHMARK_MODEL_ID):
+            continue  # yardsticks are never sleeves
         states.setdefault(name, SleeveState(strategy=name))
     tournament = StrategyTournament(domain="options", state_path=state_path)
     processed: list[str] = []
@@ -267,12 +364,61 @@ async def run_once(
             points_written += 1
     tournament.compute_leaderboard()
 
+    # ── Phase-5 W2-C: PBO sidecar — OBSERVE-ONLY (nothing reads it this wave) ──
+    # Per scored sleeve: 6 contiguous equal blocks -> per-block Sharpe -> LdP
+    # PBO. Below the 30-obs floor the entry is RECORDED with pbo=None (the
+    # number exists, the claim doesn't — ADR-021). Fail-soft like its siblings.
+    pbo_recorded = 0
+    try:
+        from sibyl.autopilot.overfitting_gate import probability_backtest_overfitting
+
+        pbo_sleeves: dict[str, Any] = {}
+        for strategy, returns_path in scored:
+            stem = f"ocaml_{strategy}"
+            rets = _load_returns(returns_path)
+            if len(rets) < MIN_OBSERVATIONS:
+                pbo_sleeves[stem] = {
+                    "pbo": None,
+                    "n_obs": len(rets),
+                    "n_blocks": None,
+                    "fold_sharpes": None,
+                    "reason": "insufficient_obs",
+                }
+                continue
+            fold_sharpes = _contiguous_block_sharpes(rets, PBO_N_BLOCKS)
+            pbo_sleeves[stem] = {
+                "pbo": probability_backtest_overfitting(fold_sharpes),
+                "n_obs": len(rets),
+                "n_blocks": PBO_N_BLOCKS,
+                "fold_sharpes": fold_sharpes,
+            }
+        if pbo_sleeves:
+            pbo_path = out_dir.parent / "pbo_scoreboard.json"
+            pbo_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = pbo_path.with_suffix(".json.tmp")
+            tmp.write_text(
+                json.dumps(
+                    {
+                        "generated_at": datetime.now(UTC).isoformat(),
+                        "as_of": as_of,
+                        "sleeves": pbo_sleeves,
+                    },
+                    indent=2,
+                )
+            )
+            tmp.replace(pbo_path)
+            pbo_recorded = sum(1 for v in pbo_sleeves.values() if v["pbo"] is not None)
+    except Exception:  # noqa: BLE001 — observe-only sidecar, never the oneshot's exit
+        logger.warning("pbo sidecar failed — skipped", exc_info=True)
+
     # ── Phase-5 W1-D: control_1n — equal-weight 1/N benchmark over the family ──
     # Excluded from n_trials BY CONSTRUCTION: not a manifest row (family_size
     # can't count it), never registered in strategy_trials or the tournament,
     # its own PSR uses n_trials=1 and dsr=None (a benchmark is not a hypothesis).
     stems = control_stems if control_stems is not None else [f"ocaml_{s}" for s in sorted(states)]
-    stems = [s for s in stems if s != CONTROL_MODEL_ID]  # never inside its own mean
+    stems = [
+        s for s in stems if s not in (CONTROL_MODEL_ID, BENCHMARK_MODEL_ID)
+    ]  # never inside the 1/N mean
     control_rows: list[dict] = []
     try:
         control_rows = compute_control_1n(out_dir, stems)
@@ -331,6 +477,16 @@ async def run_once(
                         strategy,
                         "; ".join(verdict.reasons),
                     )
+                    # W2-F: name the exact actuation the machine WOULD take —
+                    # DRY-RUN only, forever operator-gated (ADR-005). If a
+                    # SIBYL_KILL_ENFORCE opt-in ever ships it is via ADR-023's
+                    # staged policy, never a silent flip here.
+                    logger.warning(
+                        "DRY-RUN (operator-gated per ADR-005; staged policy ADR-023 §3-D4): "
+                        "would disable sibyl-strat@%s — %s",
+                        strategy,
+                        "; ".join(verdict.reasons),
+                    )
             kill_path = out_dir.parent / "kill_recommendations.json"
             kill_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = kill_path.with_suffix(".json.tmp")
@@ -354,7 +510,10 @@ async def run_once(
         "rounds_scored": len(scored),
         "points_written": points_written,
         "control_points": len(control_rows),
+        "pbo_recorded": pbo_recorded,
         "kill_recommended": kill_recommended,
+        "legs_mid_booked": ledger.legs_mid_booked,
+        "legs_limit_booked": ledger.legs_limit_booked,
     }
 
 

@@ -10,9 +10,15 @@ FIFO lot engine is needed — the PSR/drawdown consumers only read NAV.
 
 Money is INTEGER CENTS throughout (.claude/rules/positions-ledger.md).
 Option legs book at price × qty × 100 (contract multiplier); equity legs ×1.
-Multi-leg entries book each leg at its LIMIT price (the proxy response carries
-only a net price; Alpaca paper fills limits at-or-better) — documented
-convention, encoded in the golden test, superseded by the Phase-5 fill sim.
+
+Booking price hierarchy (Phase-5 W2-A): a SINGLE-LEG entry carrying a usable
+NBBO quote (bid_cents/ask_cents both > 0, bid <= ask — the W1-C forward
+capture) books at mid = (bid + ask) // 2 (deterministic half-cent FLOOR,
+side-agnostic); a single-leg entry without a quote books at its fill price
+(= the limit for resting orders — pre-registered legacy bias); multi-leg
+entries book each leg at its LIMIT price (the entry-level quote, when one
+ever appears, is a NET combo quote and is deliberately ignored per-leg).
+Today only the OCaml tap attaches quotes, and it emits single-leg lines only.
 
 Fills are booked CUMULATIVELY per request_id (``SleeveState.filled_by_request``):
 a "partial" (filled 4) followed by "filled" (filled 10) books only the 6-contract
@@ -98,6 +104,27 @@ def _occ_expiry(symbol: str) -> date | None:
         return None
 
 
+def _entry_mid_cents(entry: dict) -> int | None:
+    """NBBO mid for one trade-log ENTRY, or None when its quote is unusable.
+
+    Phase-5 W2-A: quotes are per-ENTRY fields (W1-C forward capture). Usable
+    only when BOTH bid_cents and ask_cents are non-bool ints with bid > 0,
+    ask > 0 and bid <= ask. mid = (bid + ask) // 2 — a deterministic integer
+    FLOOR: an odd bid+ask floors the true mid by 0.5c, applied identically to
+    buys and sells (side-agnostic; max error 0.5c/unit). None never means
+    "zero" — an unusable quote falls back to limit booking at the call site.
+    """
+    bid = entry.get("bid_cents")
+    ask = entry.get("ask_cents")
+    if isinstance(bid, bool) or isinstance(ask, bool):
+        return None
+    if not isinstance(bid, int) or not isinstance(ask, int):
+        return None
+    if bid <= 0 or ask <= 0 or bid > ask:
+        return None
+    return (bid + ask) // 2
+
+
 @dataclass
 class SleeveState:
     """One strategy's isolated sleeve (integer cents; convention-free NAV)."""
@@ -115,6 +142,10 @@ class OptionsSleeveLedger:
 
     def __init__(self, states: dict[str, SleeveState] | None = None) -> None:
         self._states: dict[str, SleeveState] = states or {}
+        # W2-A audit counters: legs booked at NBBO mid vs at limit/fill, per
+        # ledger instance (run_once builds a fresh ledger per run -> per-run).
+        self.legs_mid_booked = 0
+        self.legs_limit_booked = 0
 
     @property
     def states(self) -> dict[str, SleeveState]:
@@ -144,6 +175,22 @@ class OptionsSleeveLedger:
                 continue  # idempotent: nothing new filled
 
             single_leg = len(legs) == 1
+            # W2-A: NBBO-mid booking — SINGLE-LEG lines only. A quote on a
+            # multi-leg line would be the NET combo quote; applying it per-leg
+            # would fabricate leg prices, so multi-leg keeps per-leg limits.
+            mid_cents = _entry_mid_cents(e) if single_leg else None
+            if (
+                single_leg
+                and mid_cents is None
+                and (e.get("bid_cents") is not None or e.get("ask_cents") is not None)
+            ):
+                logger.warning(
+                    "options sleeve: request %s quotes unusable (bid=%r ask=%r) — "
+                    "falling back to limit booking",
+                    request_id,
+                    e.get("bid_cents"),
+                    e.get("ask_cents"),
+                )
             qtys = {int(leg.get("qty") or 0) for leg in legs}
             if status == "partial" and len(legs) > 1 and len(qtys) > 1:
                 logger.warning(
@@ -164,13 +211,15 @@ class OptionsSleeveLedger:
                 book_qty = min(qty, cum) - min(qty, prior)
                 if not symbol or book_qty <= 0 or side not in ("buy", "sell"):
                     continue
-                # Single-leg: actual fill price. Multi-leg: per-leg limit price
-                # (documented convention — see module docstring).
-                price_cents = (
-                    int(e.get("fill_price_cents") or 0)
-                    if single_leg
-                    else int(leg.get("limit_price_cents") or 0)
-                )
+                # Booking price hierarchy (W2-A): single-leg with a usable NBBO
+                # quote -> the mid; single-leg without -> actual fill price;
+                # multi-leg -> per-leg limit price (documented legacy bias).
+                if mid_cents is not None:
+                    price_cents = mid_cents
+                elif single_leg:
+                    price_cents = int(e.get("fill_price_cents") or 0)
+                else:
+                    price_cents = int(leg.get("limit_price_cents") or 0)
                 if price_cents <= 0:
                     invalid_symbol = symbol
                     break
@@ -205,6 +254,10 @@ class OptionsSleeveLedger:
             if booked_any:
                 state.filled_by_request[request_id] = cum
                 state.processed.add(request_id)
+                if mid_cents is not None:
+                    self.legs_mid_booked += len(leg_plan)
+                else:
+                    self.legs_limit_booked += len(leg_plan)
         return self._states
 
 

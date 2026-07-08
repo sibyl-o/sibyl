@@ -26,8 +26,10 @@ Each ADR captures one significant, hard-to-reverse decision and the reasoning be
 | [019](019-v2-ga-readiness.md) | v2 GA Readiness Criteria | 2026-06-15 | Proposed |
 | [020](020-equities-live-routing-path.md) | Minimal Defensible Equities Live-Routing Path | 2026-06-20 | Proposed |
 | [021](021-measurement-first-flywheel.md) | Measurement-First Flywheel (Honest Re-Labeling + Phase 0) | 2026-06-28 | Proposed |
+| [022](022-csp-executor-fold.md) | Fold the OCaml dx-paper CSP loop into a Python executor | 2026-06-29 | Accepted |
+| [023](023-flywheel-fast-domain-honesty-layer.md) | Fast-Domain Flywheel — Falsification Bar & Honesty Layer | 2026-07-08 | Accepted |
 
-**Next free number: 022.** (014 was skipped — never assigned to a file.)
+**Next free number: 024.** (014 was skipped — never assigned to a file.)
 
 ## Numbering convention
 
