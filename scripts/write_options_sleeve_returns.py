@@ -62,6 +62,16 @@ DEFAULT_STATE_PATH = str(default_state_path("options"))
 # row, NEVER a tournament challenger — it is the yardstick, not a hypothesis.
 CONTROL_MODEL_ID = "control_1n"
 
+# Phase-5 W2-B/E: the put-write benchmark series (scripts/write_benchmark_putwrite.py).
+# Like control_1n it is a yardstick, never a hypothesis: RESERVED_NAMES blocks a
+# manifest row; never in strategy_trials/the tournament; excluded from the 1/N mean.
+BENCHMARK_MODEL_ID = "benchmark_putwrite"
+
+# W2-E: the ONLY arms whose manifest `benchmark` prose pre-registered a put-write
+# proxy (vrp_harvest :151 + vrp_harvest_paper :167 — verified; every other arm
+# names a different benchmark and is deliberately NOT mapped here).
+PUTWRITE_BENCHMARK_STEMS = ("ocaml_vrp_harvest", "vrp_harvest_paper")
+
 # Phase-5 W2-C: PBO fold count. 6 contiguous equal blocks over >=30 daily obs
 # (block >= 5 obs); probability_backtest_overfitting needs >= 4 folds.
 PBO_N_BLOCKS = 6
@@ -194,6 +204,40 @@ def write_paired_artifact(
             entry["q_value"] = None
             entry["bh_significant"] = None
 
+    # ── Phase-5 W2-E: paired deltas vs the PRE-REGISTERED put-write benchmark ──
+    # A separate family from control_1n: separate top-level key, no BH keys.
+    benchmark_path = out_dir / f"{BENCHMARK_MODEL_ID}.jsonl"
+    putwrite: dict[str, Any] = {
+        "control": BENCHMARK_MODEL_ID,
+        "available": benchmark_path.exists(),
+        "arms": [s for s in PUTWRITE_BENCHMARK_STEMS if s in stems],
+        "strategies": {},
+    }
+    if putwrite["available"]:
+        for stem in putwrite["arms"]:
+            p = out_dir / f"{stem}.jsonl"
+            if not p.exists():
+                continue
+            try:
+                cmp_ = strategy_paired_daily(
+                    challenger_returns_path=p,
+                    control_returns_path=benchmark_path,
+                    challenger_id=stem,
+                    control_id=BENCHMARK_MODEL_ID,
+                )
+            except Exception:  # noqa: BLE001 — one bad series must not starve the artifact
+                logger.warning("paired-vs-benchmark: %s failed — skipped", stem, exc_info=True)
+                continue
+            putwrite["strategies"][stem] = {
+                "delta_mean": cmp_.mean_delta,
+                "ci_low": cmp_.delta_ci_low,
+                "ci_high": cmp_.delta_ci_high,
+                "p_value": cmp_.p_value,
+                "n_obs": cmp_.n_matched,
+                "block_len": cmp_.verdict_inputs.get("block_len"),
+                "published": cmp_.n_matched >= MIN_OBSERVATIONS,
+            }
+
     payload = {
         "generated_at": datetime.now(UTC).isoformat(),
         "as_of": as_of,
@@ -202,6 +246,7 @@ def write_paired_artifact(
         "strategies": strategies,
         "bh_scope": "per-run",
         "bh_q": DEFAULT_FDR_Q,
+        "benchmarks": {"putwrite": putwrite},
     }
     artifact_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = artifact_path.with_suffix(".json.tmp")
@@ -254,8 +299,8 @@ async def run_once(
     # from day one — an untraded arm still accrues a (flat) NAV series, and the
     # PSR family below covers the PRE-REGISTERED family, not just traded arms.
     for name in pre_registered or []:
-        if name == CONTROL_MODEL_ID:
-            continue  # the benchmark is never a sleeve (W1-D double-create guard)
+        if name in (CONTROL_MODEL_ID, BENCHMARK_MODEL_ID):
+            continue  # yardsticks are never sleeves
         states.setdefault(name, SleeveState(strategy=name))
     tournament = StrategyTournament(domain="options", state_path=state_path)
     processed: list[str] = []
@@ -371,7 +416,9 @@ async def run_once(
     # can't count it), never registered in strategy_trials or the tournament,
     # its own PSR uses n_trials=1 and dsr=None (a benchmark is not a hypothesis).
     stems = control_stems if control_stems is not None else [f"ocaml_{s}" for s in sorted(states)]
-    stems = [s for s in stems if s != CONTROL_MODEL_ID]  # never inside its own mean
+    stems = [
+        s for s in stems if s not in (CONTROL_MODEL_ID, BENCHMARK_MODEL_ID)
+    ]  # never inside the 1/N mean
     control_rows: list[dict] = []
     try:
         control_rows = compute_control_1n(out_dir, stems)

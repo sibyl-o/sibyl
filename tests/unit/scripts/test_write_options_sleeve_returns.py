@@ -14,6 +14,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 
 from write_options_sleeve_returns import run_once  # noqa: E402
@@ -860,3 +862,91 @@ def test_paired_artifact_unpublished_entries_get_null_bh(tmp_path):
     assert a["q_value"] is None and a["bh_significant"] is None
     # metadata still present even when the family is empty
     assert payload["bh_scope"] == "per-run" and payload["bh_q"] == 0.10
+
+
+# --- Phase-5 W2-E: paired-vs-benchmark (put-write) for the pre-registered arms ---
+
+
+def test_paired_artifact_benchmarks_key_for_putwrite_arms(tmp_path):
+    from write_options_sleeve_returns import write_paired_artifact
+
+    out_dir = tmp_path / "returns"
+    dates = _bday_strings(40)
+    _write_series(out_dir / "ocaml_vrp_harvest.jsonl", [(d, 0.002) for d in dates])
+    _write_series(out_dir / "vrp_harvest_paper.jsonl", [(d, 0.001) for d in dates])
+    _write_series(out_dir / "ocaml_dispersion.jsonl", [(d, 0.0005) for d in dates])
+    _write_series(out_dir / "control_1n.jsonl", [(d, 0.0) for d in dates])
+    _write_series(out_dir / "benchmark_putwrite.jsonl", [(d, 0.0002) for d in dates])
+
+    payload = write_paired_artifact(
+        out_dir,
+        tmp_path / "paired_vs_control.json",
+        ["ocaml_vrp_harvest", "vrp_harvest_paper", "ocaml_dispersion"],
+        dates[-1],
+    )
+    pw = payload["benchmarks"]["putwrite"]
+    assert pw["control"] == "benchmark_putwrite"
+    assert pw["available"] is True
+    assert sorted(pw["arms"]) == ["ocaml_vrp_harvest", "vrp_harvest_paper"]
+    # ONLY the pre-registered arms — dispersion pre-registered a straddle, not put-write
+    assert set(pw["strategies"]) == {"ocaml_vrp_harvest", "vrp_harvest_paper"}
+    e = pw["strategies"]["ocaml_vrp_harvest"]
+    assert set(e) >= {
+        "delta_mean",
+        "ci_low",
+        "ci_high",
+        "p_value",
+        "n_obs",
+        "block_len",
+        "published",
+    }
+    assert e["n_obs"] == 40 and e["published"] is True
+    assert e["delta_mean"] == pytest.approx(0.0018, abs=1e-6)
+    # benchmark family carries NO BH keys (different family than control_1n)
+    assert "q_value" not in e and "bh_significant" not in e
+    # and the benchmark deltas never leak into the control_1n strategies dict
+    assert "benchmark_putwrite" not in payload["strategies"]
+
+
+def test_paired_artifact_benchmark_absent_is_failsoft(tmp_path):
+    from write_options_sleeve_returns import write_paired_artifact
+
+    out_dir = tmp_path / "returns"
+    dates = _bday_strings(35)
+    _write_series(out_dir / "ocaml_vrp_harvest.jsonl", [(d, 0.001) for d in dates])
+    _write_series(out_dir / "control_1n.jsonl", [(d, 0.0) for d in dates])
+    payload = write_paired_artifact(
+        out_dir, tmp_path / "paired_vs_control.json", ["ocaml_vrp_harvest"], dates[-1]
+    )
+    pw = payload["benchmarks"]["putwrite"]
+    assert pw["available"] is False and pw["strategies"] == {}
+
+
+def test_run_once_strips_benchmark_stem_from_control_stems(tmp_path):
+    # Hostile control_stems including the benchmark: it must never enter the
+    # 1/N mean (mirror of the control_1n self-reference guard, rider R2).
+    out_dir = tmp_path / "returns"
+    _write_series(out_dir / "ocaml_a.jsonl", [("2026-07-01", 0.01), ("2026-07-02", 0.02)])
+    _write_series(out_dir / "ocaml_b.jsonl", [("2026-07-01", 0.03), ("2026-07-02", 0.04)])
+    _write_series(
+        out_dir / "benchmark_putwrite.jsonl", [("2026-07-01", 55.0), ("2026-07-02", 55.0)]
+    )
+
+    async def _no_quotes(symbols):
+        return {}
+
+    asyncio.run(
+        run_once(
+            trade_log=tmp_path / "options_trades.jsonl",
+            sleeves_dir=tmp_path / "sleeves",
+            out_dir=out_dir,
+            state_path=str(tmp_path / "state.json"),
+            as_of="2026-07-02",
+            snapshot_fn=_no_quotes,
+            db=None,
+            control_stems=["ocaml_a", "ocaml_b", "benchmark_putwrite"],  # hostile
+        )
+    )
+    rows = [json.loads(x) for x in (out_dir / "control_1n.jsonl").read_text().splitlines() if x]
+    assert rows[0]["return"] == 0.02  # (0.01+0.03)/2 — benchmark NOT in the mean
+    assert all(r["n_strategies"] == 2 for r in rows)
