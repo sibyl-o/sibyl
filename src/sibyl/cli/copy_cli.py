@@ -77,6 +77,67 @@ def _restore_copy_realized_cents(state_path: Path) -> int:
     return 0
 
 
+def _write_copy_state(
+    state_path: Path,
+    *,
+    bankroll_cents: int,
+    realized_cents: int,
+    unrealized_cents: int,
+    orders_placed: int,
+    winning_trades: int,
+    closed_trades: int,
+    positions: dict[str, int],
+    kill_switch_active: bool,
+) -> None:
+    """Persist the copy-trader checkpoint. Fail-soft — never raises into the loop.
+
+    ``realized_pnl_cents`` is the load-bearing field restored by
+    :func:`_restore_copy_realized_cents` on the next boot. It MUST be flushed on
+    every exit and on shutdown — not only on the 60s stats heartbeat — or an
+    exit landing between the heartbeat and a SIGTERM is dropped from the
+    checkpoint while it survives in the append-only ``paper_ledger_events`` log,
+    a monotonic realized-PnL drift (ledger > checkpoint) the ADR-013 soak flags.
+    """
+    from datetime import UTC, datetime
+
+    # Same-dir temp → Path.replace is atomic (not cross-device). Atomicity
+    # prevents CORRUPTION, not power-loss durability (no fsync) — a boot-time
+    # ledger→checkpoint reconciliation is the deferred full fix.
+    tmp_path = state_path.parent / (state_path.name + ".tmp")
+    try:
+        state = {
+            "initial_equity_cents": bankroll_cents,
+            "realized_pnl_cents": realized_cents,
+            "unrealized_pnl_cents": unrealized_cents,
+            "trade_count": orders_placed,
+            "winning_trades": winning_trades,
+            "closed_trades": closed_trades,
+            "positions": {t: q for t, q in positions.items() if q > 0},
+            "start_time": datetime.now(UTC).isoformat(),
+            "kill_switch_active": kill_switch_active,
+        }
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        # Torn write here would corrupt the checkpoint; since
+        # _restore_copy_realized_cents fail-softs to 0, a corrupt file would WIPE
+        # realized on next boot — worse than the drift. Per-exit writes make a
+        # torn write likelier, so write-then-atomically-replace.
+        tmp_path.write_text(json.dumps(state, indent=2))
+        tmp_path.replace(state_path)
+    except Exception:
+        # Fail-soft (never raise into the copy loop) but NOT silent — a lost
+        # durable write is the exact failure that produced the original drift, so
+        # it must be observable. Best-effort tidy the temp file on failure.
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        import logging
+
+        logging.getLogger("copy_trader").warning(
+            "copy checkpoint write failed: %s", state_path, exc_info=True
+        )
+
+
 def copy_profile_impl(top_n: int, max_trades: int, output: str) -> None:
     import asyncio as _asyncio
 
@@ -408,6 +469,27 @@ def copy_run_impl(
         paper_realized_cents: list[int] = [_restore_copy_realized_cents(_copy_state_path)]
         paper_trades: list[int] = [0]
         paper_wins: list[int] = [0]
+        last_unrealized: list[int] = [0]
+
+        def _persist_copy_state() -> None:
+            """Flush the checkpoint from the current in-memory counters.
+
+            Called on the 60s heartbeat, after EVERY exit, and on shutdown, so
+            realized_pnl_cents can never drift below the append-only ledger when
+            a SIGTERM lands between heartbeats (see ``_write_copy_state``).
+            """
+            st = executor.stats
+            _write_copy_state(
+                _copy_state_path,
+                bankroll_cents=bankroll,
+                realized_cents=paper_realized_cents[0],
+                unrealized_cents=last_unrealized[0],
+                orders_placed=st["orders_placed"],
+                winning_trades=paper_wins[0],
+                closed_trades=paper_trades[0],
+                positions=executor._positions,
+                kill_switch_active=st["kill_switch_active"],
+            )
 
         def _handle_signal(*_: Any) -> None:
             log.info("Shutdown signal received")
@@ -532,6 +614,15 @@ def copy_run_impl(
                                 executor._positions.pop(token_id, None)
                                 executor._position_entries.pop(token_id, None)
                                 executor._active_leaders.pop(token_id, None)
+                                # Durably persist realized immediately — the exit
+                                # must survive a restart before the next 60s flush,
+                                # else the checkpoint drifts below the ledger. A
+                                # crash in the tiny window between the ledger append
+                                # above and this write can still lose one exit
+                                # (ledger stays authoritative; SIGKILL likewise skips
+                                # the shutdown flush) — fully closing that would need
+                                # a boot-time ledger→checkpoint reconciliation.
+                                _persist_copy_state()
 
                     now = _time.monotonic()
                     if now - last_stats > stats_interval:
@@ -574,25 +665,10 @@ def copy_run_impl(
                             paper_trades[0],
                             wr,
                         )
+                        last_unrealized[0] = unrealized
+                        _persist_copy_state()
                         from datetime import UTC, datetime
 
-                        state = {
-                            "initial_equity_cents": bankroll,
-                            "realized_pnl_cents": paper_realized_cents[0],
-                            "unrealized_pnl_cents": unrealized,
-                            "trade_count": st["orders_placed"],
-                            "winning_trades": paper_wins[0],
-                            "closed_trades": paper_trades[0],
-                            "positions": {t: q for t, q in executor._positions.items() if q > 0},
-                            "start_time": datetime.now(UTC).isoformat(),
-                            "kill_switch_active": st["kill_switch_active"],
-                        }
-                        state_path = _copy_state_path  # same path we restored from
-                        try:
-                            state_path.parent.mkdir(parents=True, exist_ok=True)
-                            state_path.write_text(json.dumps(state, indent=2))
-                        except Exception:
-                            pass
                         try:
                             fills_path = Path(ipc_dir) / "copy_fills.json"
                             fills_path.write_text(
@@ -621,9 +697,14 @@ def copy_run_impl(
                 except TimeoutError:
                     pass
 
-        async with _asyncio.TaskGroup() as tg:
-            tg.create_task(_monitor_task())
-            tg.create_task(_executor_task())
+        try:
+            async with _asyncio.TaskGroup() as tg:
+                tg.create_task(_monitor_task())
+                tg.create_task(_executor_task())
+        finally:
+            # Final durable flush — capture any exit that fired after the last
+            # 60s heartbeat before SIGTERM tears the process down.
+            _persist_copy_state()
 
         scorer.save()
         log.info("Copy trader stopped. Final stats: %s", executor.stats)
