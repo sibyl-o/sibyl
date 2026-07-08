@@ -714,3 +714,93 @@ def test_run_once_no_kill_rows_keeps_summary_empty(tmp_path):
     )
     assert summary["kill_recommended"] == []
     assert not (tmp_path / "kill_recommendations.json").exists()
+
+
+# --- Phase-5 W2-C: observe-only PBO sidecar ---
+
+
+def test_contiguous_block_sharpes_drops_oldest_remainder():
+    from write_options_sleeve_returns import _contiguous_block_sharpes
+
+    rets = [float(i) for i in range(32)]  # 32 % 6 = 2 -> drop the 2 OLDEST
+    sharpes = _contiguous_block_sharpes(rets, 6)
+    assert len(sharpes) == 6
+    # first block is rets[2:7] — constant-increment block, positive sharpe
+    assert all(s > 0 for s in sharpes)
+
+
+def _seed_sleeve_history(sleeves_dir, strategy, dates, start_nav=1_000_000, step=500):
+    """Write a NAV history so run_once emits >=len(dates)-1 returns for it."""
+    sleeves_dir.mkdir(parents=True, exist_ok=True)
+    lines = []
+    nav = start_nav
+    for i, d in enumerate(dates):
+        nav = start_nav + i * step + (i % 3) * 40  # non-constant -> non-degenerate sharpe
+        lines.append(json.dumps({"date": d, "nav_cents": nav}))
+    (sleeves_dir / f"history_{strategy}.jsonl").write_text("\n".join(lines) + "\n")
+
+
+def _bday_strings(n, start="2026-03-02"):
+    from datetime import date, timedelta
+
+    d = date.fromisoformat(start)
+    out = []
+    while len(out) < n:
+        if d.weekday() < 5:
+            out.append(d.isoformat())
+        d += timedelta(days=1)
+    return out
+
+
+def test_run_once_writes_pbo_sidecar_above_floor(tmp_path):
+    dates = _bday_strings(40)
+    _seed_sleeve_history(tmp_path / "sleeves", "dispersion", dates)
+
+    async def _no_quotes(symbols):
+        return {}
+
+    summary = asyncio.run(
+        run_once(
+            trade_log=tmp_path / "options_trades.jsonl",  # absent -> no trades
+            sleeves_dir=tmp_path / "sleeves",
+            out_dir=tmp_path / "returns",
+            state_path=str(tmp_path / "state.json"),
+            as_of=dates[-1],
+            snapshot_fn=_no_quotes,
+            db=None,
+            pre_registered=["dispersion"],
+        )
+    )
+    art = json.loads((tmp_path / "pbo_scoreboard.json").read_text())
+    entry = art["sleeves"]["ocaml_dispersion"]
+    assert entry["n_obs"] >= 30
+    assert entry["n_blocks"] == 6
+    assert len(entry["fold_sharpes"]) == 6
+    assert entry["pbo"] is not None and 0.0 <= entry["pbo"] <= 1.0
+    assert summary["pbo_recorded"] == 1
+
+
+def test_run_once_pbo_below_floor_is_recorded_not_computed(tmp_path):
+    dates = _bday_strings(10)  # 9 returns < 30
+    _seed_sleeve_history(tmp_path / "sleeves", "dispersion", dates)
+
+    async def _no_quotes(symbols):
+        return {}
+
+    asyncio.run(
+        run_once(
+            trade_log=tmp_path / "options_trades.jsonl",
+            sleeves_dir=tmp_path / "sleeves",
+            out_dir=tmp_path / "returns",
+            state_path=str(tmp_path / "state.json"),
+            as_of=dates[-1],
+            snapshot_fn=_no_quotes,
+            db=None,
+            pre_registered=["dispersion"],
+        )
+    )
+    art = json.loads((tmp_path / "pbo_scoreboard.json").read_text())
+    entry = art["sleeves"]["ocaml_dispersion"]
+    assert entry["pbo"] is None
+    assert entry["reason"] == "insufficient_obs"
+    assert entry["n_blocks"] is None and entry["fold_sharpes"] is None

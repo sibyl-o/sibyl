@@ -26,7 +26,9 @@ from typing import Any
 from sibyl.monitoring.scoreboard import persist_strategy_series_point
 from sibyl.research.strategy_tournament import (
     StrategyTournament,
+    _load_returns,  # canonical CONTRACT reader (same one global_deflated_sharpe uses)
     global_deflated_sharpe,
+    per_period_sharpe,
     probabilistic_sharpe_ratio,
 )
 from sibyl.research.tournament import default_state_path
@@ -59,6 +61,10 @@ DEFAULT_STATE_PATH = str(default_state_path("options"))
 # Phase-5 W1-D: the 1/N benchmark. NEVER a manifest row, NEVER a strategy_trials
 # row, NEVER a tournament challenger — it is the yardstick, not a hypothesis.
 CONTROL_MODEL_ID = "control_1n"
+
+# Phase-5 W2-C: PBO fold count. 6 contiguous equal blocks over >=30 daily obs
+# (block >= 5 obs); probability_backtest_overfitting needs >= 4 folds.
+PBO_N_BLOCKS = 6
 
 
 def compute_control_1n(out_dir: Path, series_stems: list[str]) -> list[dict]:
@@ -107,6 +113,20 @@ def compute_control_1n(out_dir: Path, series_stems: list[str]) -> list[dict]:
     tmp.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
     tmp.replace(out)
     return rows
+
+
+def _contiguous_block_sharpes(returns: list[float], n_blocks: int) -> list[float]:
+    """Fold a return series into ``n_blocks`` CONTIGUOUS equal blocks; per-block Sharpe.
+
+    The OLDEST ``len(returns) % n_blocks`` observations are dropped so every
+    block is exactly equal-length over the MOST RECENT data — documented
+    convention: recency kept, no ragged tail block (a short block's Sharpe is
+    disproportionately noisy). ``per_period_sharpe`` returns 0.0 for a
+    degenerate block, so a flat sleeve yields all-zero folds, not a crash.
+    """
+    block = len(returns) // n_blocks
+    trimmed = returns[len(returns) - block * n_blocks :]
+    return [per_period_sharpe(trimmed[i * block : (i + 1) * block]) for i in range(n_blocks)]
 
 
 def write_paired_artifact(
@@ -272,6 +292,53 @@ async def run_once(
             points_written += 1
     tournament.compute_leaderboard()
 
+    # ── Phase-5 W2-C: PBO sidecar — OBSERVE-ONLY (nothing reads it this wave) ──
+    # Per scored sleeve: 6 contiguous equal blocks -> per-block Sharpe -> LdP
+    # PBO. Below the 30-obs floor the entry is RECORDED with pbo=None (the
+    # number exists, the claim doesn't — ADR-021). Fail-soft like its siblings.
+    pbo_recorded = 0
+    try:
+        from sibyl.autopilot.overfitting_gate import probability_backtest_overfitting
+
+        pbo_sleeves: dict[str, Any] = {}
+        for strategy, returns_path in scored:
+            stem = f"ocaml_{strategy}"
+            rets = _load_returns(returns_path)
+            if len(rets) < MIN_OBSERVATIONS:
+                pbo_sleeves[stem] = {
+                    "pbo": None,
+                    "n_obs": len(rets),
+                    "n_blocks": None,
+                    "fold_sharpes": None,
+                    "reason": "insufficient_obs",
+                }
+                continue
+            fold_sharpes = _contiguous_block_sharpes(rets, PBO_N_BLOCKS)
+            pbo_sleeves[stem] = {
+                "pbo": probability_backtest_overfitting(fold_sharpes),
+                "n_obs": len(rets),
+                "n_blocks": PBO_N_BLOCKS,
+                "fold_sharpes": fold_sharpes,
+            }
+        if pbo_sleeves:
+            pbo_path = out_dir.parent / "pbo_scoreboard.json"
+            pbo_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = pbo_path.with_suffix(".json.tmp")
+            tmp.write_text(
+                json.dumps(
+                    {
+                        "generated_at": datetime.now(UTC).isoformat(),
+                        "as_of": as_of,
+                        "sleeves": pbo_sleeves,
+                    },
+                    indent=2,
+                )
+            )
+            tmp.replace(pbo_path)
+            pbo_recorded = sum(1 for v in pbo_sleeves.values() if v["pbo"] is not None)
+    except Exception:  # noqa: BLE001 — observe-only sidecar, never the oneshot's exit
+        logger.warning("pbo sidecar failed — skipped", exc_info=True)
+
     # ── Phase-5 W1-D: control_1n — equal-weight 1/N benchmark over the family ──
     # Excluded from n_trials BY CONSTRUCTION: not a manifest row (family_size
     # can't count it), never registered in strategy_trials or the tournament,
@@ -359,6 +426,7 @@ async def run_once(
         "rounds_scored": len(scored),
         "points_written": points_written,
         "control_points": len(control_rows),
+        "pbo_recorded": pbo_recorded,
         "kill_recommended": kill_recommended,
         "legs_mid_booked": ledger.legs_mid_booked,
         "legs_limit_booked": ledger.legs_limit_booked,
