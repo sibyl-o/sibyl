@@ -198,6 +198,11 @@ async def run_once(
     """One full pass; returns a summary dict (tested directly, ports injected)."""
     ledger = OptionsSleeveLedger(load_states(sleeves_dir))
     states = ledger.replay(load_trade_log(trade_log))
+    logger.info(
+        "sleeve booking: %d legs at NBBO mid, %d at limit/fill (W2-A)",
+        ledger.legs_mid_booked,
+        ledger.legs_limit_booked,
+    )
     # Phase-4 pre-registration: every ACTIVE manifest arm is a live hypothesis
     # from day one — an untraded arm still accrues a (flat) NAV series, and the
     # PSR family below covers the PRE-REGISTERED family, not just traded arms.
@@ -355,6 +360,8 @@ async def run_once(
         "points_written": points_written,
         "control_points": len(control_rows),
         "kill_recommended": kill_recommended,
+        "legs_mid_booked": ledger.legs_mid_booked,
+        "legs_limit_booked": ledger.legs_limit_booked,
     }
 
 

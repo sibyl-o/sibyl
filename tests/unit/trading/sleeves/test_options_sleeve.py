@@ -11,6 +11,7 @@ from sibyl.trading.sleeves.options_sleeve import (
     OptionsSleeveLedger,
     SleeveMarkUnavailable,
     SleeveState,
+    _entry_mid_cents,
     is_option_symbol,
     load_states,
     load_trade_log,
@@ -576,3 +577,159 @@ def test_booking_debits_us_equity_preset_for_equity_legs():
     per_side = cost_model_for("us_equity", price_cents=15_000).per_side_cost_cents(15_000)
     assert s.cash_cents == -(15_000 * 10) - per_side * 10
     assert s.positions == {"AAPL": 10}
+
+
+# --- Phase-5 W2-A: NBBO-mid booking for quoted single-leg lines ---
+
+
+def _quoted(e: dict, bid, ask) -> dict:
+    return {**e, "bid_cents": bid, "ask_cents": ask, "quote_ts": "2026-07-08T15:30:00Z"}
+
+
+def test_quoted_single_leg_books_at_mid_and_costs_at_mid():
+    # bid 400 / ask 500 -> mid 450, NOT the 480 limit/fill. The cost debit is
+    # computed FROM the booked mid (price/cost separation: the debit is the
+    # only spread model; the mid never embeds spread).
+    e = _quoted(
+        _entry(
+            "rA1",
+            "csp",
+            [{"symbol": "AAPL260117P00200000", "side": "sell", "qty": 2, "limit_price_cents": 480}],
+            fill_price_cents=480,
+            filled_quantity=2,
+        ),
+        400,
+        500,
+    )
+    ledger = OptionsSleeveLedger()
+    s = ledger.replay([e])["csp"]
+    assert s.cash_cents == 2 * 450 * 100 - _opt_cost(450, 2)
+    assert s.positions == {"AAPL260117P00200000": -2}
+    assert ledger.legs_mid_booked == 1 and ledger.legs_limit_booked == 0
+
+
+def test_mid_floor_division_is_documented_half_cent_floor():
+    # bid 401 / ask 500 -> (401+500)//2 = 450 (floors the 450.5 true mid).
+    e = _quoted(
+        _entry(
+            "rA2",
+            "csp",
+            [{"symbol": "AAPL260117P00200000", "side": "sell", "qty": 1, "limit_price_cents": 480}],
+            fill_price_cents=480,
+            filled_quantity=1,
+        ),
+        401,
+        500,
+    )
+    s = OptionsSleeveLedger().replay([e])["csp"]
+    assert s.cash_cents == 450 * 100 - _opt_cost(450, 1)
+
+
+def test_unquoted_single_leg_keeps_limit_booking():
+    e = _entry(
+        "rA3",
+        "csp",
+        [{"symbol": "AAPL260117P00200000", "side": "sell", "qty": 1, "limit_price_cents": 300}],
+        fill_price_cents=300,
+        filled_quantity=1,
+    )
+    ledger = OptionsSleeveLedger()
+    s = ledger.replay([e])["csp"]
+    assert s.cash_cents == 30_000 - _opt_cost(300, 1)
+    assert ledger.legs_mid_booked == 0 and ledger.legs_limit_booked == 1
+
+
+def test_crossed_or_zero_quotes_fall_back_to_limit(caplog):
+    import logging
+
+    crossed = _quoted(
+        _entry(
+            "rA4",
+            "csp",
+            [{"symbol": "AAPL260117P00200000", "side": "sell", "qty": 1, "limit_price_cents": 300}],
+            fill_price_cents=300,
+            filled_quantity=1,
+        ),
+        500,
+        400,  # crossed: bid > ask
+    )
+    zeroed = _quoted(
+        _entry(
+            "rA5",
+            "csp",
+            [{"symbol": "AAPL260117P00200000", "side": "sell", "qty": 1, "limit_price_cents": 300}],
+            fill_price_cents=300,
+            filled_quantity=1,
+        ),
+        0,
+        400,
+    )
+    with caplog.at_level(logging.WARNING):
+        ledger = OptionsSleeveLedger()
+        s = ledger.replay([crossed, zeroed])["csp"]
+    assert s.cash_cents == 2 * (30_000 - _opt_cost(300, 1))
+    assert ledger.legs_mid_booked == 0 and ledger.legs_limit_booked == 2
+    assert "quotes unusable" in caplog.text
+
+
+def test_multi_leg_ignores_entry_quotes_keeps_per_leg_limits():
+    # An entry-level quote on a multi-leg line is a NET combo quote — applying
+    # it per-leg would fabricate leg prices. Limit booking, always.
+    e = _quoted(
+        _entry(
+            "rA6",
+            "iron_condor",
+            [
+                {
+                    "symbol": "AAPL260117P00200000",
+                    "side": "sell",
+                    "qty": 1,
+                    "limit_price_cents": 300,
+                },
+                {
+                    "symbol": "AAPL260117P00190000",
+                    "side": "buy",
+                    "qty": 1,
+                    "limit_price_cents": 120,
+                },
+            ],
+            fill_price_cents=180,
+            filled_quantity=1,
+        ),
+        170,
+        190,
+    )
+    ledger = OptionsSleeveLedger()
+    s = ledger.replay([e])["iron_condor"]
+    assert s.cash_cents == 18_000 - _opt_cost(300, 1) - _opt_cost(120, 1)
+    assert ledger.legs_mid_booked == 0 and ledger.legs_limit_booked == 2
+
+
+def test_quoted_replay_is_idempotent_on_request_id():
+    e = _quoted(
+        _entry(
+            "rA7",
+            "csp",
+            [{"symbol": "AAPL260117P00200000", "side": "sell", "qty": 1, "limit_price_cents": 480}],
+            fill_price_cents=480,
+            filled_quantity=1,
+        ),
+        400,
+        500,
+    )
+    ledger = OptionsSleeveLedger()
+    once = ledger.replay([e])["csp"].cash_cents
+    twice = ledger.replay([e])["csp"].cash_cents
+    assert once == twice == 450 * 100 - _opt_cost(450, 1)
+
+
+def test_entry_mid_cents_guards():
+    base = {"bid_cents": 400, "ask_cents": 500}
+    assert _entry_mid_cents(base) == 450
+    assert _entry_mid_cents({"bid_cents": None, "ask_cents": 500}) is None
+    assert _entry_mid_cents({"bid_cents": 400, "ask_cents": None}) is None
+    assert _entry_mid_cents({}) is None
+    assert _entry_mid_cents({"bid_cents": True, "ask_cents": 500}) is None  # bool is not a price
+    assert _entry_mid_cents({"bid_cents": 500, "ask_cents": 400}) is None  # crossed
+    assert _entry_mid_cents({"bid_cents": 0, "ask_cents": 400}) is None
+    assert _entry_mid_cents({"bid_cents": -1, "ask_cents": 400}) is None

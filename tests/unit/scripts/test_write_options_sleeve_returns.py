@@ -72,6 +72,8 @@ def test_run_once_end_to_end(tmp_path):
     cost = cost_model_for("spy_option", price_cents=450).per_side_cost_cents(450) * 1 * 100
     # 45_000 credit − cost debit − 45_000 marked short (Phase-5 W1-A: net-of-cost)
     assert json.loads(hist)["nav_cents"] == 1_000_000 - cost
+    assert summary["legs_mid_booked"] == 0
+    assert summary["legs_limit_booked"] == 1
 
 
 def test_run_once_withholds_on_unmarkable(tmp_path):

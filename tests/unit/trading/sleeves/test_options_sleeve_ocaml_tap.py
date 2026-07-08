@@ -69,4 +69,24 @@ def test_ocaml_tap_line_with_nbbo_fields_replays(tmp_path):
     log = tmp_path / "options_trades.jsonl"
     log.write_text(json.dumps(_OCAML_LINE_W1C) + "\n")
     states = OptionsSleeveLedger().replay(load_trade_log(log))
-    assert states["vrp_harvest"].positions == {"SPY260821P00450000": -2}
+    s = states["vrp_harvest"]
+    assert s.positions == {"SPY260821P00450000": -2}
+    # W2-A: this fixture's mid (180+190)//2 = 185 EQUALS its fill/limit, so the
+    # cash is unchanged from the W1 pin — coincidence pinned on purpose.
+    assert s.cash_cents == 2 * 185 * 100 - _opt_cost(185, 2)
+
+
+# W2-A: asymmetric quotes — the booked price is the MID (190), not the 185 limit,
+# and the cost debit is computed from the mid.
+_OCAML_LINE_W2A = dict(
+    _OCAML_LINE, bid_cents=180, ask_cents=200, quote_ts="2026-07-08T15:30:00.000000Z"
+)
+
+
+def test_ocaml_tap_quoted_line_books_at_mid(tmp_path):
+    log = tmp_path / "options_trades.jsonl"
+    log.write_text(json.dumps(_OCAML_LINE_W2A) + "\n")
+    states = OptionsSleeveLedger().replay(load_trade_log(log))
+    s = states["vrp_harvest"]
+    assert s.cash_cents == 2 * 190 * 100 - _opt_cost(190, 2)
+    assert s.positions == {"SPY260821P00450000": -2}

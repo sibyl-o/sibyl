@@ -4,11 +4,14 @@
 # name MUST equal the OCaml Strategy_intf.name (the trade-log tag), NOT the
 # config dispatch alias — hence "vrp_harvest" for the OCaml VRP arm.
 #
-# Shared cost model for OCaml options arms (D4, pre-registered): placements are
-# booked at the signal LIMIT price ("Alpaca paper fills limits at-or-better",
-# options_sleeve.py); $0 Alpaca options commissions; a placement later cancelled
+# Shared cost model for OCaml options arms (D4 + Phase-5 W2-A): a single-leg
+# placement whose log line carries a usable NBBO quote books at the quote MID
+# ((bid+ask)//2, half-cent floor); unquoted single-leg lines book at the signal
+# LIMIT price ("Alpaca paper fills limits at-or-better" — pre-registered legacy
+# bias); multi-leg lines book per-leg limits (a combo quote is never applied
+# per-leg). $0 Alpaca options commissions; a placement later cancelled
 # (e.g. shutdown cancel-all) may book a phantom entry — accepted, documented
-# bias until the Phase-5 fill simulator supersedes limit-price booking.
+# bias until a full fill simulator supersedes it.
 # All sleeves measure against the shared $10k micro base
 # (CAPITAL_BASE_CENTS = 1_000_000) with 1/N weighting; PSR vs zero-return is
 # the tournament metric; benchmark strings below name the Phase-5 alpha
@@ -23,7 +26,7 @@ domain = "options"
 status = "active"
 thesis = "Index implied vol trades rich vs the vol of its constituents; short index straddle vs long single-name straddles harvests the correlation risk premium."
 benchmark = "delta-hedged short SPY straddle (Phase-5); PSR vs zero-return until then"
-cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
+cost_model = "NBBO-mid booking when the log line carries both quotes (W2-A; single-leg only), limit-price fallback; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
 psr_floor = 0.2
@@ -37,7 +40,7 @@ domain = "options"
 status = "active"
 thesis = "Long-gamma book on liquid names scalps realized vol against theta paid when realized > implied."
 benchmark = "long ATM straddle held to expiry (Phase-5); PSR vs zero-return until then"
-cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
+cost_model = "NBBO-mid booking when the log line carries both quotes (W2-A; single-leg only), limit-price fallback; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
 psr_floor = 0.2
@@ -51,7 +54,7 @@ domain = "options"
 status = "active"
 thesis = "Short-vol defined-risk butterflies harvest the smile's body-vs-wings premium on index ETFs."
 benchmark = "short ATM iron butterfly held to expiry (Phase-5); PSR vs zero-return until then"
-cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
+cost_model = "NBBO-mid booking when the log line carries both quotes (W2-A; single-leg only), limit-price fallback; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
 psr_floor = 0.2
@@ -65,7 +68,7 @@ domain = "options"
 status = "active"
 thesis = "Zero-cost collars on held equity monetize call skew to finance downside puts; net carry positive when skew steep."
 benchmark = "buy-and-hold underlying (Phase-5); PSR vs zero-return until then"
-cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
+cost_model = "NBBO-mid booking when the log line carries both quotes (W2-A; single-leg only), limit-price fallback; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
 psr_floor = 0.2
@@ -79,7 +82,7 @@ domain = "options"
 status = "active"
 thesis = "Systematic put protection under long equity: pays in crash regimes; measurable drag otherwise — a falsifiable tail-hedge claim."
 benchmark = "buy-and-hold underlying (Phase-5); PSR vs zero-return until then"
-cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
+cost_model = "NBBO-mid booking when the log line carries both quotes (W2-A; single-leg only), limit-price fallback; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
 psr_floor = 0.2
@@ -93,7 +96,7 @@ domain = "options"
 status = "active"
 thesis = "Short OTM call spread + short OTM put spread on low-skew index ETFs harvests range premium with defined risk."
 benchmark = "CBOE-style short-strangle proxy (Phase-5); PSR vs zero-return until then"
-cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
+cost_model = "NBBO-mid booking when the log line carries both quotes (W2-A; single-leg only), limit-price fallback; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
 psr_floor = 0.2
@@ -107,7 +110,7 @@ domain = "options"
 status = "active"
 thesis = "Buy ATM straddles ~5 trading days pre-earnings, exit ~1 day post: implied move historically underprices realized earnings gaps on liquid single names."
 benchmark = "zero-return (event-driven long-vol; Phase-5: pre-earnings straddle index)"
-cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
+cost_model = "NBBO-mid booking when the log line carries both quotes (W2-A; single-leg only), limit-price fallback; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
 psr_floor = 0.2
@@ -121,7 +124,7 @@ domain = "options"
 status = "active"
 thesis = "Short front-month vs long back-month at the same strike harvests term-structure contango in calm regimes."
 benchmark = "zero-return (Phase-5: matched-vega VIX-futures carry)"
-cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
+cost_model = "NBBO-mid booking when the log line carries both quotes (W2-A; single-leg only), limit-price fallback; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
 psr_floor = 0.2
@@ -135,7 +138,7 @@ domain = "options"
 status = "active"
 thesis = "SVI/SABR surface fit flags 2-sigma rich/cheap strikes; trade the mispricing, exit at 0.5 sigma; delta-hedged."
 benchmark = "delta-hedged underlying (Phase-5); PSR vs zero-return until then"
-cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
+cost_model = "NBBO-mid booking when the log line carries both quotes (W2-A; single-leg only), limit-price fallback; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
 psr_floor = 0.2
@@ -149,7 +152,7 @@ domain = "options"
 status = "active"
 thesis = "OCaml Vrp_strategy: sell index vol when VRP (implied - realized) is fat; premium persistence per Israelov-Nielsen."
 benchmark = "put-write index proxy (Phase-5); PSR vs zero-return until then"
-cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
+cost_model = "NBBO-mid booking when the log line carries both quotes (W2-A; single-leg only), limit-price fallback; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
 psr_floor = 0.2
