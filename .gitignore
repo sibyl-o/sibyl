@@ -298,7 +298,7 @@ models/deep_hedge/
 .superpowers/
 
 # Phase-4/5 strategy-sleeve runtime artifacts (gmk-written by the sleeve oneshots;
-# measurement SoT is PG model_performance_series + these forward-only JSONLs)
+# measurement SoT is PG model_performance_series + these forward-only JSON/JSONL files)
 data/sleeves/
 data/research/options_sleeve_returns/
 data/research/paired_vs_control.json
