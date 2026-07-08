@@ -36,6 +36,7 @@ as ``now``.  No network, no global singletons.
 from __future__ import annotations
 
 import dataclasses
+import logging
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -45,6 +46,8 @@ from sibyl.trading.basis.config import BasisHarvestConfig
 from sibyl.trading.basis.fills import PairedFill
 from sibyl.trading.basis.margin import MarginState, _round_half_away, apply_vm_sweep
 from sibyl.trading.basis.planner import BasisAction, BasisPosition, BasisQuote
+
+_log = logging.getLogger(__name__)
 
 _YEAR_DAYS = 365.0
 _BPS = 10_000.0
@@ -349,7 +352,22 @@ class BasisLedger:
 
         if order.action is BasisAction.ROLL:
             pos = self.positions.get(root)
-            if pos is not None:
+            if pos is None:
+                # The planner never emits a ROLL without an open position.  If it
+                # arrives anyway, skip ONLY the position-dependent work (near-VM
+                # sweep + expiry/entry swap + VM baseline reset).  The cash delta
+                # (fees) already moved at the top of apply_fill, and the roll-cost
+                # record below still fires unconditionally so
+                # ``sum(roll_cost_series.fee_cents_total)`` stays reconcilable with
+                # the ledger's roll-fee cash (defense-in-depth, no behavior change
+                # vs the shipped unconditional append).
+                _log.warning(
+                    "apply_fill(ROLL): no live position for %s — skipping near-VM "
+                    "sweep and position swap; cash delta (fees) already applied, "
+                    "roll-cost record still emitted",
+                    root,
+                )
+            else:
                 far_price = fill.far_futures_price_cents  # set by fill_pair's ROLL branch
                 # Near-leg VM sweep (B1): capture the futures segment from the last
                 # daily mark to the near close fill BEFORE resetting the baseline.
@@ -368,7 +386,9 @@ class BasisLedger:
                     entry_futures_cents=far_price,
                 )
                 self.last_mark[root] = far_price  # new short → new VM baseline
-            # Roll-cost series (spec §3.5): the explicit fee cost of this roll.
+            # Roll-cost series (spec §3.5): the explicit fee cost of this roll —
+            # recorded unconditionally (even on the orphaned no-position path) so
+            # the series reconciles against the ledger's roll-fee cash.
             fee_cents_total = sum(
                 line.amount_cents for line in fill.lines if line.kind == "futures_fee"
             )

@@ -937,3 +937,49 @@ class TestSpotMidRhafz:
         assert report is not None
         # RHAFZ(0.5) = 1; floor(0.5) = 0. Confirms RHAFZ path, not floor.
         assert report.spot_value_cents == 1
+
+
+# ---------------------------------------------------------------------------
+# FIX 5 — ROLL on non-existent position: skip position-dependent work, but keep
+#         the roll-cost record (reconciliation-preserving, no behavior change vs
+#         the shipped unconditional append)
+# ---------------------------------------------------------------------------
+
+
+class TestRollGuardNoPosition:
+    def test_roll_without_open_position_skips_only_position_work(self) -> None:
+        """FIX 5 (panel-corrected): ROLL with no live position skips the near-VM
+        sweep + position swap but STILL records the roll-cost fee, so
+        ``sum(roll_cost_series)`` stays reconcilable with the ledger's fee cash.
+        """
+        ledger = _fresh_ledger()
+        # No position opened — positions map is empty.
+        assert not ledger.positions
+
+        far_quote = _quote(
+            expiry=FAR_EXPIRY,
+            futures_bid=6_280_000,
+            futures_ask=6_282_000,
+            prior_settlement=None,
+        )
+        roll_fill = fill_pair(
+            _roll_order(), _quote(prior_settlement=None), MBT_SPEC, CONFIG, far_quote=far_quote
+        )
+        cash_before = ledger.margin.cash_cents
+
+        result = ledger.apply_fill(roll_fill, NOW)
+        assert result is None
+        # Cash moved by the fill's line-sum (fees applied at top of apply_fill).
+        roll_line_sum = sum(line.amount_cents for line in roll_fill.lines)
+        assert ledger.margin.cash_cents == cash_before + roll_line_sum
+        # Roll-cost record STILL emitted (reconciliation preserved) with the
+        # correct fee — matches the shipped unconditional-append behavior.
+        expected_fee = sum(
+            line.amount_cents for line in roll_fill.lines if line.kind == "futures_fee"
+        )
+        assert ledger.roll_cost_series == [
+            {"root": "MBT", "ts": NOW.isoformat(), "fee_cents_total": expected_fee}
+        ]
+        # Position-dependent work was skipped: no position created, no VM baseline.
+        assert not ledger.positions
+        assert not ledger.last_mark
