@@ -138,3 +138,11 @@ freeze in place (withheld points, no fake zeros). The manifest rows stay as the
 pre-registration record — flip `status` to `excluded` with a `reason` rather
 than deleting rows. `strategy_trials` rows are NEVER deleted (the counter is
 monotonic by design).
+
+**Sleeve-state pairing invariant (Phase-5 W1-A, net-of-cost booking):** the
+sleeve checkpoints (`data/sleeves/options_*.json`) and their NAV histories
+(`data/sleeves/history_*.jsonl`) must be reset TOGETHER — never delete one
+without the other. Deleting only a checkpoint makes the next run re-replay the
+whole trade log net-of-cost from scratch and upsert fully-net NAVs against a
+gross-era history, fabricating one large spurious negative return that poisons
+PSR/DSR/paired-test/kill-drawdown for that sleeve.
