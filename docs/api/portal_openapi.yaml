@@ -4072,7 +4072,10 @@ paths:
       summary: Paired daily-return delta of each options sleeve vs the 1/N control (Phase-5 W1)
       description: |
         Read-only view of data/research/paired_vs_control.json — per-strategy
-        {delta_mean, ci_low, ci_high, p_value, n_obs, block_len, published}
+        {delta_mean, ci_low, ci_high, p_value, n_obs, block_len, published},
+        plus per-run BH-FDR annotation (q_value, bh_significant across the
+        published family at bh_q=0.10, bh_scope=per-run; null outside the
+        family)
         from a per-DATE paired comparison of each sleeve's daily returns vs the
         equal-weight control_1n benchmark. CI and the one-sided p-value
         (fraction of bootstrap mean-deltas <= 0) come from the same CIRCULAR

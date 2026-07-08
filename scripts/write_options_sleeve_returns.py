@@ -169,12 +169,39 @@ def write_paired_artifact(
             "block_len": cmp_.verdict_inputs.get("block_len"),
             "published": cmp_.n_matched >= MIN_OBSERVATIONS,
         }
+
+    # ── Phase-5 W2-D: per-run BH-FDR annotation over the PUBLISHED family ──
+    # Family = published entries with a p-value (one-sided block-bootstrap p vs
+    # control_1n). Per-run scope only — the campaign-wide budget across daily
+    # runs is an ADR-023 open question, deliberately NOT claimed here. The
+    # Task-5 benchmark deltas are a DIFFERENT family and carry no BH keys.
+    from sibyl.research.backtest_gate import DEFAULT_FDR_Q, benjamini_hochberg
+
+    family = {
+        stem: float(entry["p_value"])
+        for stem, entry in strategies.items()
+        if entry["published"] and entry["p_value"] is not None
+    }
+    significant: set[str] = set()
+    qvalues: dict[str, float] = {}
+    if family:
+        significant, qvalues = benjamini_hochberg(family, q=DEFAULT_FDR_Q)
+    for stem, entry in strategies.items():
+        if stem in family:
+            entry["q_value"] = qvalues.get(stem)
+            entry["bh_significant"] = stem in significant
+        else:
+            entry["q_value"] = None
+            entry["bh_significant"] = None
+
     payload = {
         "generated_at": datetime.now(UTC).isoformat(),
         "as_of": as_of,
         "control": CONTROL_MODEL_ID,
         "min_publish_obs": MIN_OBSERVATIONS,
         "strategies": strategies,
+        "bh_scope": "per-run",
+        "bh_q": DEFAULT_FDR_Q,
     }
     artifact_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = artifact_path.with_suffix(".json.tmp")

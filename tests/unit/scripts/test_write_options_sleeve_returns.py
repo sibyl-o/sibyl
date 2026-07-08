@@ -811,3 +811,52 @@ def test_run_once_pbo_below_floor_is_recorded_not_computed(tmp_path):
     assert entry["pbo"] is None
     assert entry["reason"] == "insufficient_obs"
     assert entry["n_blocks"] is None and entry["fold_sharpes"] is None
+
+
+# --- Phase-5 W2-D: per-run BH-FDR annotation ---
+
+
+def test_paired_artifact_carries_bh_annotation(tmp_path):
+    from write_options_sleeve_returns import write_paired_artifact
+
+    out_dir = tmp_path / "returns"
+    dates = _bday_strings(40)
+    # ocaml_a: strong positive edge vs a flat control -> tiny p; ocaml_b: noise.
+    _write_series(
+        out_dir / "ocaml_a.jsonl", [(d, 0.002 + 0.0001 * (i % 3)) for i, d in enumerate(dates)]
+    )
+    _write_series(
+        out_dir / "ocaml_b.jsonl", [(d, 0.0001 * ((-1) ** i)) for i, d in enumerate(dates)]
+    )
+    _write_series(out_dir / "control_1n.jsonl", [(d, 0.0) for d in dates])
+
+    payload = write_paired_artifact(
+        out_dir, tmp_path / "paired_vs_control.json", ["ocaml_a", "ocaml_b"], dates[-1]
+    )
+    assert payload["bh_scope"] == "per-run"
+    assert payload["bh_q"] == 0.10
+    a, b = payload["strategies"]["ocaml_a"], payload["strategies"]["ocaml_b"]
+    # both published (40 shared dates >= 30) with p-values -> both in the family
+    assert a["q_value"] is not None and isinstance(a["bh_significant"], bool)
+    assert b["q_value"] is not None and isinstance(b["bh_significant"], bool)
+    assert a["bh_significant"] is True  # uniform positive deltas -> p ~ 0 -> q ~ 0
+    # BH q-value is never below its own p-value
+    assert a["q_value"] >= a["p_value"]
+
+
+def test_paired_artifact_unpublished_entries_get_null_bh(tmp_path):
+    from write_options_sleeve_returns import write_paired_artifact
+
+    out_dir = tmp_path / "returns"
+    dates = _bday_strings(10)  # 10 < 30 -> published False
+    _write_series(out_dir / "ocaml_a.jsonl", [(d, 0.001) for d in dates])
+    _write_series(out_dir / "control_1n.jsonl", [(d, 0.0) for d in dates])
+
+    payload = write_paired_artifact(
+        out_dir, tmp_path / "paired_vs_control.json", ["ocaml_a"], dates[-1]
+    )
+    a = payload["strategies"]["ocaml_a"]
+    assert a["published"] is False
+    assert a["q_value"] is None and a["bh_significant"] is None
+    # metadata still present even when the family is empty
+    assert payload["bh_scope"] == "per-run" and payload["bh_q"] == 0.10
