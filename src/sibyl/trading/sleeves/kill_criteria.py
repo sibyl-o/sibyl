@@ -59,7 +59,9 @@ def evaluate_kill(
         max_dd = max(max_dd, peak - nav)
     dd_pct = 100.0 * max_dd / CAPITAL_BASE_CENTS
     if row.max_drawdown_pct is not None:
-        threshold_cents = int(row.max_drawdown_pct / 100.0 * CAPITAL_BASE_CENTS)
+        # round(), not int(): truncation would lower the threshold by up to a
+        # cent for non-round percentages (early-trip bias). Exact for 20.0%.
+        threshold_cents = round(row.max_drawdown_pct / 100.0 * CAPITAL_BASE_CENTS)
         if max_dd > threshold_cents:
             reasons.append(
                 f"drawdown {max_dd}c ({dd_pct:.1f}% of the $10k base) "

@@ -72,6 +72,11 @@ def sharpe_moments(returns: Sequence[float]) -> tuple[float, float, float, int] 
     differ ONLY in n_trials. Kurtosis is the raw 4th moment of the z-scores
     (Gaussian ≈ 3 — the convention deflated_sharpe_ratio's ``(kurtosis-1)/4``
     variance term expects). Degenerate series (n < 2 or zero variance) → None.
+
+    Stdev conventions (deliberate, preserved bit-for-bit from the original
+    inline math): ``pstdev`` (population) normalizes the z-scores for
+    skew/kurtosis ONLY; the Sharpe itself comes from ``per_period_sharpe``,
+    which uses the SAMPLE stdev. Do not "fix" one to match the other.
     """
     n = len(returns)
     if n < 2:
