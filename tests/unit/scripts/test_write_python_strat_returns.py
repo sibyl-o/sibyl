@@ -1,0 +1,84 @@
+"""tests/unit/scripts/test_write_python_strat_returns.py"""
+
+import json
+import sys
+from datetime import date, timedelta
+from pathlib import Path
+
+from sibyl.markets.continuous_series import ContinuousPoint
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+
+from write_python_strat_returns import (  # noqa: E402
+    mop_daily_return,
+    upsert_return_row,
+    vrp_nav_point,
+)
+
+_D0 = date(2025, 1, 1)
+
+
+def _pt(d, cents):
+    return ContinuousPoint(
+        observation_date=d if isinstance(d, date) else date.fromisoformat(d),
+        adjusted_settle_cents=cents,
+        raw_settle_cents=cents,
+        front_month="U26",
+    )
+
+
+# ── VRP tap ──────────────────────────────────────────────────────────────
+
+
+def test_vrp_nav_point_reads_last_history_entry():
+    state = {
+        "pnl_history": [
+            {"ts": "2026-07-06T20:00:00+00:00", "equity_cents": 501_000},
+            {"ts": "2026-07-07T20:00:00+00:00", "equity_cents": 502_500},
+        ]
+    }
+    assert vrp_nav_point(state) == ("2026-07-07", 502_500)
+
+
+def test_vrp_nav_point_none_on_empty_or_malformed():
+    assert vrp_nav_point({}) is None
+    assert vrp_nav_point({"pnl_history": []}) is None
+    assert vrp_nav_point({"pnl_history": [{"ts": "", "equity_cents": 1}]}) is None
+    assert vrp_nav_point({"pnl_history": [{"ts": "2026-07-07T20:00:00+00:00"}]}) is None
+
+
+# ── MOP challenger ───────────────────────────────────────────────────────
+
+
+def test_mop_daily_return_is_pit_and_signed():
+    # 400 rising days -> 21/63/252d blends all positive on prices[:-1];
+    # the last day RISES 1% -> long signal x +1% > 0.
+    pts = [_pt(_D0 + timedelta(days=i), 100_000 + 100 * i) for i in range(400)]
+    last_day = _D0 + timedelta(days=400)
+    up = _pt(last_day, int(pts[-1].adjusted_settle_cents * 1.01))
+    r = mop_daily_return(pts + [up])
+    assert r is not None and r > 0
+    # PIT: a last-day CRASH must not flip the signal (it's excluded from the
+    # signal window) -> long signal x negative day = NEGATIVE return.
+    crash = _pt(last_day, int(pts[-1].adjusted_settle_cents * 0.90))
+    r2 = mop_daily_return(pts + [crash])
+    assert r2 is not None and r2 < 0
+
+
+def test_mop_daily_return_none_on_short_series():
+    assert mop_daily_return([]) is None
+    assert mop_daily_return([_pt(date(2026, 7, 7), 100_000)]) is None
+
+
+# ── returns ledger ───────────────────────────────────────────────────────
+
+
+def test_upsert_return_row_is_idempotent_and_sorted(tmp_path):
+    p = tmp_path / "mop.jsonl"
+    upsert_return_row(p, "2026-07-07", 0.001, 5)
+    upsert_return_row(p, "2026-07-04", -0.002, 5)
+    upsert_return_row(p, "2026-07-07", 0.003, 5)  # same date -> overwrite
+    rows = [json.loads(x) for x in p.read_text().splitlines()]
+    assert [r["date"] for r in rows] == ["2026-07-04", "2026-07-07"]
+    assert rows[1]["return"] == 0.003
+    assert all(r["n_families"] == 5 for r in rows)

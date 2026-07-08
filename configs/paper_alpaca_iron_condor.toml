@@ -17,16 +17,13 @@ checkpoint_path = "data/dx_paper_alpaca_iron_condor_checkpoint.json"
 ipc_dir = "/tmp/sibyl-dx"
 # Iron condor requires high-liquidity, low-skew names. Restrict to the
 # index ETFs + the most-liquid mega-caps so wing fills are achievable.
-instruments = [
-    "SPY", "QQQ", "IWM",
-    "AAPL", "MSFT", "NVDA",
-]
+instruments = ["SPY", "QQQ", "IWM", "AAPL", "MSFT", "NVDA"]
 
 [strategy]
 name = "iron_condor"
 
 [risk]
-initial_balance_cents = 5000000   # $50k slice of the Alpaca paper book
+initial_balance_cents = 1000000   # $10k Phase-4 micro base (== sleeve CAPITAL_BASE_CENTS)
 max_abs_delta = 0.30
 max_abs_gamma = 0.05
 max_abs_vega = 300.0

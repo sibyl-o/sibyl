@@ -1,0 +1,48 @@
+"""OCaml Trade_log lines replay correctly through the Python sleeve ledger.
+
+Golden fixture = the exact JSON shape ocaml/lib/trading/trade_log.ml emits.
+Booking expectation: single-leg entry, status="filled", filled_quantity=0
+-> legacy fallback books FULL qty at fill_price_cents (limit-price booking).
+"""
+
+import json
+
+from sibyl.trading.sleeves.options_sleeve import (
+    CAPITAL_BASE_CENTS,
+    OptionsSleeveLedger,
+    load_trade_log,
+    nav_cents,
+)
+
+_OCAML_LINE = {
+    "timestamp": "2026-07-07T15:30:00.000000Z",
+    "request_id": "srv-abc-123",
+    "strategy": "vrp_harvest",
+    "underlying": "SPY",
+    "legs": [{"symbol": "SPY260821P00450000", "side": "sell", "qty": 2, "limit_price_cents": 185}],
+    "status": "filled",
+    "fill_price_cents": 185,
+    "filled_quantity": 0,  # async Alpaca fill -> legacy full-qty fallback
+    "order_id": "srv-abc-123",
+    "error": None,
+}
+
+
+def test_ocaml_tap_line_books_full_qty_at_limit(tmp_path):
+    log = tmp_path / "options_trades.jsonl"
+    log.write_text(json.dumps(_OCAML_LINE) + "\n")
+    states = OptionsSleeveLedger().replay(load_trade_log(log))
+    assert set(states) == {"vrp_harvest"}
+    s = states["vrp_harvest"]
+    # sell 2 contracts @185c x100 multiplier -> +37_000 cents cash, -2 position
+    assert s.cash_cents == 2 * 185 * 100
+    assert s.positions == {"SPY260821P00450000": -2}
+    s.marks["SPY260821P00450000"] = 185 * 100
+    assert nav_cents(s) == CAPITAL_BASE_CENTS + 37_000 - 2 * 18_500
+
+
+def test_ocaml_tap_line_is_idempotent(tmp_path):
+    log = tmp_path / "options_trades.jsonl"
+    log.write_text(json.dumps(_OCAML_LINE) + "\n" + json.dumps(_OCAML_LINE) + "\n")
+    states = OptionsSleeveLedger().replay(load_trade_log(log))
+    assert states["vrp_harvest"].positions == {"SPY260821P00450000": -2}

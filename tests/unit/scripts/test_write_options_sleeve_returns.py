@@ -293,3 +293,91 @@ def test_run_once_n_trials_is_full_ledger_family_size(tmp_path, monkeypatch):
     assert summary["sleeves_processed"] == ["covered_call"]
     assert summary["rounds_scored"] == 1
     assert captured["n_trials"] == 2  # NOT 1 (len(scored)) — the full ledger family
+
+
+def test_family_size_floor_raises_but_never_lowers_n_trials(tmp_path, monkeypatch):
+    """The DOMAIN-scoped manifest family (11 = 10 OCaml arms + vrp_harvest_paper)
+    can only RAISE the PSR deflation above the observed ledger count, never
+    lower it — conservative direction."""
+
+    async def _no_quotes(symbols):
+        return {}
+
+    import write_options_sleeve_returns as wosr
+
+    captured: dict[str, int] = {}
+    real_score_sleeve = wosr.score_sleeve
+
+    def spy_score_sleeve(tournament, *, strategy, returns_path, as_of, n_trials):
+        captured["n_trials"] = n_trials
+        return real_score_sleeve(
+            tournament,
+            strategy=strategy,
+            returns_path=returns_path,
+            as_of=as_of,
+            n_trials=n_trials,
+        )
+
+    monkeypatch.setattr(wosr, "score_sleeve", spy_score_sleeve)
+
+    kwargs = dict(
+        trade_log=tmp_path / "options_trades.jsonl",  # absent -> no trades
+        sleeves_dir=tmp_path / "sleeves",
+        out_dir=tmp_path / "returns",
+        state_path=str(tmp_path / "state.json"),
+        snapshot_fn=_no_quotes,
+        db=None,
+        pre_registered=["dispersion", "butterfly"],
+    )
+    # Two days so the 2-point NAV history yields a return -> score_sleeve runs.
+    asyncio.run(run_once(as_of="2026-07-06", family_size=11, **kwargs))
+    asyncio.run(run_once(as_of="2026-07-07", family_size=11, **kwargs))
+    assert captured["n_trials"] == 11  # manifest family RAISES above the 2-sleeve ledger
+
+    asyncio.run(run_once(as_of="2026-07-08", family_size=1, **kwargs))
+    assert captured["n_trials"] == 2  # NEVER lowered below the observed ledger count
+
+
+def test_pre_registered_sleeves_accrue_before_first_trade(tmp_path):
+    """A manifest-active arm with NO trades still produces an isolated series
+    and joins the PSR family (n_trials covers pre-registered hypotheses)."""
+
+    async def _no_quotes(symbols):
+        return {}
+
+    summary = asyncio.run(
+        run_once(
+            trade_log=tmp_path / "options_trades.jsonl",  # absent -> no trades
+            sleeves_dir=tmp_path / "sleeves",
+            out_dir=tmp_path / "returns",
+            state_path=str(tmp_path / "state.json"),
+            as_of="2026-07-07",
+            snapshot_fn=_no_quotes,
+            db=None,
+            pre_registered=["dispersion", "butterfly"],
+        )
+    )
+    assert sorted(summary["sleeves_processed"]) == ["butterfly", "dispersion"]
+    # Day-one NAV point at the $10k base, per sleeve.
+    hist = (tmp_path / "sleeves" / "history_dispersion.jsonl").read_text().strip()
+    assert json.loads(hist) == {"date": "2026-07-07", "nav_cents": 1_000_000}
+    # Returns file exists (empty on day one: needs two NAV points).
+    assert (tmp_path / "returns" / "ocaml_dispersion.jsonl").exists()
+
+
+def test_pre_registered_none_preserves_old_behavior(tmp_path):
+    async def _no_quotes(symbols):
+        return {}
+
+    summary = asyncio.run(
+        run_once(
+            trade_log=tmp_path / "options_trades.jsonl",
+            sleeves_dir=tmp_path / "sleeves",
+            out_dir=tmp_path / "returns",
+            state_path=str(tmp_path / "state.json"),
+            as_of="2026-07-07",
+            snapshot_fn=_no_quotes,
+            db=None,
+        )
+    )
+    assert summary["sleeves_processed"] == []

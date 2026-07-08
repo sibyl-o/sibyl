@@ -61,6 +61,10 @@ _NON_SIBYLCONFIG_TOMLS: frozenset[str] = frozenset(
         "vrp_harvesting.toml",
         # Basis harvesting — independent strategy config (pre-registered)
         "basis_harvest.toml",
+        # Phase-4 pre-registration manifest — [[strategy]] rows, own
+        # fail-closed loader (sibyl.trading.sleeves.manifest) + CI drift
+        # gate in tests/unit/trading/sleeves/test_manifest.py
+        "strategy_manifest.toml",
         # Shadow-mode crypto config — uses a different overlay loader
         "shadow_crypto_v16b.toml",
     }

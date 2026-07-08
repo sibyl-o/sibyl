@@ -1,0 +1,32 @@
+# Sibyl-DX paper trading — Alpaca gamma-scalp variant (Phase-4 seed wave).
+#
+# OCaml gamma_scalp strategy: long-gamma book scalping realized vol vs theta.
+# 60s tick (main.ml). Own checkpoint; attribution via the strategy-tagged
+# trade log (SIBYL_DX_TRADE_LOG).
+
+[exchange]
+exchange = "alpaca"
+paper_mode = true
+
+[general]
+mode = "paper"
+checkpoint_path = "data/dx_paper_alpaca_gamma_scalp_checkpoint.json"
+ipc_dir = "/tmp/sibyl-dx"
+# Liquid, vol-rich names where intraday scalps are realistic.
+instruments = ["SPY", "QQQ", "NVDA", "TSLA"]
+
+[strategy]
+name = "gamma_scalp"
+
+[risk]
+initial_balance_cents = 1000000   # $10k Phase-4 micro base (== sleeve CAPITAL_BASE_CENTS)
+# Long-vol posture: positive gamma/vega EXPECTED (earnings-straddle headroom).
+max_abs_delta = 0.50
+max_abs_gamma = 6.0
+max_abs_vega = 80.0
+max_concentration = 10.0
+max_daily_loss_pct = 0.03
+max_drawdown_pct = 0.10
+max_consecutive_errors = 10
+max_position_pct = 8.0
+max_exposure_pct = 40.0

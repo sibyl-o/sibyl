@@ -855,6 +855,11 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                  (try strategy.on_fill fill
                   with exn ->
                     eprintf "strategy.on_fill raised: %s\n%!" (Exn.to_string exn));
+                 (* Phase-4 seed measurement: strategy-tagged placement → the
+                    options trade log the per-strategy sleeve ledger replays.
+                    Env-gated (SIBYL_DX_TRADE_LOG) + fail-soft — a no-op in
+                    every deployment that does not set the variable. *)
+                 Trade_log.append ~strategy:strategy.name ~order:filled;
                  (* Record fill in monitoring metrics *)
                  Option.iter metrics ~f:(fun m ->
                    Sibyl_monitoring.Metrics.record_fill m

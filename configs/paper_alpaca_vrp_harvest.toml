@@ -1,0 +1,32 @@
+# Sibyl-DX paper trading — Alpaca VRP-harvest variant (Phase-4 seed wave).
+#
+# OCaml Vrp_strategy (Strategy_intf.name = "vrp_harvest" — vrp_strategy.ml:190;
+# the manifest/unit/config are keyed on that name, NOT the "vrp" dispatch
+# alias). Sells index vol when VRP is fat. 60s tick (main.ml). Own checkpoint;
+# attribution via the strategy-tagged trade log (SIBYL_DX_TRADE_LOG).
+
+[exchange]
+exchange = "alpaca"
+paper_mode = true
+
+[general]
+mode = "paper"
+checkpoint_path = "data/dx_paper_alpaca_vrp_harvest_checkpoint.json"
+ipc_dir = "/tmp/sibyl-dx"
+instruments = ["SPY", "QQQ"]
+
+[strategy]
+name = "vrp_harvest"
+
+[risk]
+initial_balance_cents = 1000000   # $10k Phase-4 micro base (== sleeve CAPITAL_BASE_CENTS)
+# Short-vol income posture (iron-condor caps).
+max_abs_delta = 0.30
+max_abs_gamma = 0.05
+max_abs_vega = 300.0
+max_concentration = 10.0
+max_daily_loss_pct = 0.03
+max_drawdown_pct = 0.10
+max_consecutive_errors = 10
+max_position_pct = 8.0
+max_exposure_pct = 40.0

@@ -83,6 +83,43 @@ garbage = {{{
   let config = Sibyl_config.Config.load path in
   Alcotest.(check string) "fallback strategy" "delta_hedge" config.strategy.name
 
+(* ── Seed-config single-line instruments shape ──
+   parse_toml is line-oriented: any line without an "=" is dropped, so a
+   multi-line `instruments = [\n "A",\n "B",\n]` array would parse as a
+   single bogus "[" instrument (the unterminated "[" value fails
+   parse_string_list's prefix/suffix check and falls through to [s]).
+   This mirrors the real configs/paper_alpaca_*.toml seed shape (Phase-4
+   seed wave) — single-line array, comment on the preceding line — and
+   pins that it parses to the full ticker list, not "[". *)
+
+let test_seed_config_single_line_instruments () =
+  let path = "/tmp/sibyl_dx_test_seed_shape.toml" in
+  Out_channel.write_all path ~data:{|
+[exchange]
+exchange = "alpaca"
+paper_mode = true
+
+[general]
+mode = "paper"
+checkpoint_path = "data/dx_paper_alpaca_seed_shape_checkpoint.json"
+ipc_dir = "/tmp/sibyl-dx"
+# Index leg + the most-liquid constituents for the single-name legs.
+instruments = ["SPY", "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL"]
+
+[strategy]
+name = "dispersion"
+
+[risk]
+initial_balance_cents = 1000000
+|};
+  let config = Sibyl_config.Config.load path in
+  Alcotest.(check int) "6 instruments, not 1 bogus '['" 6
+    (List.length config.instruments);
+  Alcotest.(check bool) "no instrument is a bare '['" false
+    (List.mem config.instruments "[" ~equal:String.equal);
+  Alcotest.(check string) "first" "SPY" (List.hd_exn config.instruments);
+  Alcotest.(check int) "balance" 1_000_000 config.risk.initial_balance_cents
+
 (* ── Log path ──────────────────────────────── *)
 
 let test_log_path () =
@@ -193,6 +230,8 @@ let () =
         ] )
     ; ( "features"
       , [ Alcotest.test_case "instruments" `Quick test_instruments_list
+        ; Alcotest.test_case "seed_config_single_line_instruments" `Quick
+            test_seed_config_single_line_instruments
         ; Alcotest.test_case "log_path" `Quick test_log_path
         ] )
     ; ( "exchange"

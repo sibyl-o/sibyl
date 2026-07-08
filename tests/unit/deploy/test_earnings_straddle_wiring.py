@@ -42,19 +42,30 @@ def test_universe_is_single_names_only():
 
 
 def test_paper_slice_matches_iron_condor():
-    assert _cfg()["risk"]["initial_balance_cents"] == 5000000
+    """Both arms sit on the Phase-4 $10k pre-registered micro base.
+
+    Was $50k pre-seed-wave; resized 2026-07-07 so per-sleeve PSRs are
+    comparable across the seeded family (see test_seed_configs.py's
+    micro-base drift gate, which covers ALL seed configs incl. these two).
+    """
+    from sibyl.trading.sleeves.options_sleeve import CAPITAL_BASE_CENTS
+
+    assert _cfg()["risk"]["initial_balance_cents"] == CAPITAL_BASE_CENTS
+
+    with open(REPO_ROOT / "configs" / "paper_alpaca_iron_condor.toml", "rb") as f:
+        iron_condor = tomllib.load(f)
+    assert iron_condor["risk"]["initial_balance_cents"] == CAPITAL_BASE_CENTS
 
 
 DEPLOY = REPO_ROOT / "deploy" / "systemd"
 
-
-def test_dx_unit_wires_config_producer_and_feeds():
-    unit = (DEPLOY / "sibyl-dx-paper-earnings-straddle.service").read_text()
-    assert "configs/paper_alpaca_earnings_straddle.toml" in unit
-    assert "sibyl-earnings-calendar.service" in unit  # producer dependency
-    assert "sibyl-options-chain.service" in unit
-    assert "sibyl-options-data.service" in unit
-    assert "SyslogIdentifier=sibyl-dx-paper-earnings-straddle" in unit
+# NOTE: sibyl-dx-paper-earnings-straddle.service (the system-scope dx engine
+# unit) was retired (C1, Phase-4 seed wave, 2026-07-07) — superseded by the
+# user-scope sibyl-strat@earnings_straddle instance, which reads the SAME
+# configs/paper_alpaca_earnings_straddle.toml. Co-running both would clobber
+# the shared checkpoint file and duplicate positions on the Alpaca paper
+# account. The producer units below (sibyl-earnings-calendar.{service,timer})
+# are unaffected and still deployed.
 
 
 def test_producer_unit_writes_shared_tmp():

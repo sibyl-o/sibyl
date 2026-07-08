@@ -1,0 +1,58 @@
+[Unit]
+# Phase-4 seed wave: one instance per dormant OCaml options arm — the instance
+# name (%i) is the manifest strategy name: sibyl-strat@dispersion.service,
+# sibyl-strat@vrp_harvest.service, ... (10 first-wave arms). Same binary and
+# hardening as sibyl-dx-paper.service (T1 watchdog / T2 transport / T3
+# pre-flight ride along automatically); per-arm config + checkpoint isolate the
+# risk book, the SIBYL_DX_TRADE_LOG tap isolates the MEASUREMENT (per-strategy
+# sleeve ledger). Seeded/enabled by scripts/seed_strategy_sleeves.py — do not
+# hand-enable an instance without an active manifest row.
+Description=Sibyl-DX seeded dormant strategy (paper, Alpaca options) — %i arm
+After=network-online.target
+Wants=network-online.target
+# Crash-loop containment (mirrors sibyl-dx-paper.service).
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+# Type=notify + WatchdogSec: same sd_notify contract as sibyl-dx-paper.service
+# (READY=1 pre-loop, WATCHDOG=1 per cycle) — REQUIRES the matching OCaml build.
+Type=notify
+NotifyAccess=main
+WatchdogSec=300
+TimeoutStartSec=90
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+# ADR-002 allowlist override — Phase-4 pre-registered shadow-soak seeding
+# (main.ml:465-498; the reason string is logged, not validated).
+Environment=SIBYL_ADR002_OVERRIDE=shadow-soak
+# The SHARED Alpaca paper account holds other sleeves' option positions; the
+# T3 startup pre-flight would trip on them. Seed units ONLY set this override.
+Environment=SIBYL_DX_ALLOW_STARTUP_POSITIONS=1
+# Strategy-tagged fill tap -> per-strategy sleeve attribution (Task-4 OCaml
+# Trade_log; consumed by scripts/write_options_sleeve_returns.py).
+Environment=SIBYL_DX_TRADE_LOG=data/options_trades.jsonl
+ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx
+# Clear only shutdown-origin halts (same rationale as sibyl-dx-paper.service).
+ExecStartPre=/home/sibyl/sibyl/scripts/clear_shutdown_halt.sh
+ExecStart=/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe \
+    paper-alpaca \
+    -config configs/paper_alpaca_%i.toml
+TimeoutStopSec=60
+KillSignal=SIGTERM
+Restart=always
+RestartSec=20
+RestartSteps=5
+RestartMaxDelaySec=300
+MemoryMax=2G
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-strat-%i
+
+[Install]
+# Instances are long-running daemons enabled per-instance by the seeder
+# (systemctl --user enable --now sibyl-strat@<name>). sync_user_units.sh's
+# attempt to enable the BARE template errors harmlessly (the
+# sibyl-settle-outcomes@ precedent documents this trade-off; here instances
+# genuinely need boot enablement, so [Install] stays).
+WantedBy=default.target

@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""Oneshot: Python-challenger returns → tournament + scoreboard (Phase-4 seed wave).
+
+Two manifest-registered Python challengers, per-strategy fail-soft, exit 0:
+
+* ``vrp_harvest_paper`` (domain=options) — measurement tap over the EXISTING
+  scripts/paper_vrp.py checkpoint (data/paper_vrp_state.json): last
+  pnl_history equity per day -> sleeve NAV history -> daily returns
+  (returns_writer rails) -> options StrategyTournament round + one PSR point in
+  model_performance_series. Wiring only; the VRP paper book is untouched.
+
+* ``futures_tsmom_mop`` (domain=futures) — multi-horizon (21/63/252d)
+  Moskowitz-Ooi-Pedersen TSMOM challenger vs the vanilla single-horizon paper
+  book. PIT hypothetical: per root, signal from prices[:-1]
+  (compute_mop_signal), daily return = sign(blend) x last-day fractional
+  change; equal-weight across roots sharing the latest date; idempotent
+  by-date ledger -> one PSR point (mirrors futures_efficacy.
+  persist_futures_psr_point's calling convention: sim=True, dsr=None,
+  window_anchor = last return date).
+
+Honesty: min_observations=30 (points below the floor are REFUSED by
+persist_strategy_series_point); n_trials = the DOMAIN-scoped ACTIVE manifest
+family size (manifest.family_size — tournaments/selection are per-domain, so
+the VRP tap deflates over the options family and the MOP challenger over the
+futures family, consistent with write_options_sleeve_returns.py); ``:sim``
+discriminator via sim=True. DB acquisition via get_db() (the
+from_env-configured pool — see write_options_sleeve_returns._real_ports for
+why a bare SibylDatabase() is wrong on gmk).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from sibyl.monitoring.scoreboard import ScoreboardConfig, persist_strategy_series_point
+from sibyl.research.strategy_tournament import (
+    StrategyTournament,
+    probabilistic_sharpe_ratio,
+    score_round_for_strategy_pnl,
+)
+from sibyl.research.tournament import ChallengerSpec, default_state_path
+from sibyl.trading.futures.mop_signal import HORIZONS, compute_mop_signal
+from sibyl.trading.futures.parquet_series_fetcher import build_parquet_series_fetcher
+from sibyl.trading.sleeves.returns_writer import append_nav_point, write_returns_jsonl
+
+logger = logging.getLogger("python_strat_returns")
+
+MIN_OBSERVATIONS = 30  # canonical floor (scoring.MIN_OBSERVATIONS / futures_min_returns)
+
+VRP_MODEL_ID = "vrp_harvest_paper"
+VRP_CHECKPOINT = "data/paper_vrp_state.json"
+VRP_HISTORY = "data/sleeves/history_vrp_harvest_paper.jsonl"
+VRP_RETURNS = "data/research/options_sleeve_returns/vrp_harvest_paper.jsonl"
+
+MOP_MODEL_ID = "futures_tsmom_mop"
+MOP_ROOTS: tuple[str, ...] = ("ES", "MES", "ZN", "ZB", "VX")  # paper_futures.toml enabled_roots
+MOP_LEDGER = "data/research/futures_mop_returns.jsonl"
+
+
+# ── VRP tap ──────────────────────────────────────────────────────────────
+
+
+def vrp_nav_point(state: dict) -> tuple[str, int] | None:
+    """(date_iso, equity_cents) from the LAST pnl_history entry, or None."""
+    hist = state.get("pnl_history") or []
+    if not hist:
+        return None
+    last = hist[-1]
+    ts = str(last.get("ts") or "")
+    eq = last.get("equity_cents")
+    if len(ts) < 10 or eq is None:
+        return None
+    return ts[:10], int(eq)
+
+
+def run_vrp(*, as_of: str, db: Any, n_trials: int, checkpoint: str = VRP_CHECKPOINT) -> int:
+    """Fold today's VRP equity into the NAV history, score, persist. Returns n_obs."""
+    state = json.loads(Path(checkpoint).read_text())
+    pt = vrp_nav_point(state)
+    if pt is None:
+        logger.warning("vrp tap: no usable pnl_history in %s — point withheld", checkpoint)
+        return 0
+    date_iso, nav = pt
+    append_nav_point(Path(VRP_HISTORY), date_iso, nav)
+    n: int = write_returns_jsonl(Path(VRP_HISTORY), Path(VRP_RETURNS))
+    rr = score_round_for_strategy_pnl(
+        challenger_name=VRP_MODEL_ID,
+        as_of=as_of,
+        domain="options",
+        returns_path=VRP_RETURNS,
+        n_trials=max(1, n_trials),
+    )
+    if rr.ic is None:
+        return n  # <2 returns -> no PSR -> record nothing (no fake zero)
+    tournament = StrategyTournament(domain="options", state_path=str(default_state_path("options")))
+    if VRP_MODEL_ID not in tournament.state.challengers:
+        tournament.register_challenger(
+            ChallengerSpec(name=VRP_MODEL_ID, parent_model_id=VRP_MODEL_ID)
+        )
+    tournament.record_round(rr)
+    if db is not None:
+        persist_strategy_series_point(
+            db,
+            model_id=VRP_MODEL_ID,
+            model_version=1,
+            domain="options",
+            metric_kind="psr",
+            n_observations=rr.n_observations,
+            min_observations=MIN_OBSERVATIONS,
+            window_anchor=datetime.fromisoformat(date_iso).replace(tzinfo=UTC),
+            window_days=90,
+            sim=True,
+            psr=rr.ic,
+            low_sample=rr.n_observations < MIN_OBSERVATIONS,
+            data_root=ScoreboardConfig().data_root,
+        )
+    return n
+
+
+# ── MOP challenger ───────────────────────────────────────────────────────
+
+
+def mop_daily_return(points: list, horizons=HORIZONS) -> float | None:
+    """PIT hypothetical 1-risk-unit return for the LAST day of ``points``."""
+    if len(points) < 2:
+        return None
+    prices: list[float] = [p.adjusted_settle_cents / 100.0 for p in points]
+    sig = compute_mop_signal("family", prices[:-1], horizons)
+    prev, cur = prices[-2], prices[-1]
+    if prev <= 0:
+        return None
+    if sig.blended_strength == 0.0:
+        return 0.0  # flat book that day — a REAL flat, not a fabricated one
+    direction = 1.0 if sig.blended_strength > 0 else -1.0
+    return direction * (cur - prev) / prev
+
+
+def upsert_return_row(path: Path, date_iso: str, ret: float, n_families: int) -> None:
+    """Idempotent by-date upsert; ascending; CONTRACT.md-compatible ('return' key)."""
+    rows: dict[str, dict] = {}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+                rows[str(r["date"])] = r
+            except (ValueError, KeyError):
+                logger.warning("mop ledger: corrupt line skipped in %s", path)
+    rows[date_iso] = {"date": date_iso, "return": round(ret, 8), "n_families": n_families}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".jsonl.tmp")
+    tmp.write_text("\n".join(json.dumps(rows[d]) for d in sorted(rows)) + "\n")
+    tmp.replace(path)
+
+
+def run_mop(
+    *, db: Any, n_trials: int, roots: tuple[str, ...] = MOP_ROOTS, parquet_dir: str = "data/futures"
+) -> int:
+    """One PIT day-return across roots -> ledger -> PSR point. Returns n_obs."""
+    fetch = build_parquet_series_fetcher(Path(parquet_dir))
+    per_root: dict[str, tuple[str, float]] = {}  # root -> (date_iso, ret)
+    for root in roots:
+        series = fetch(root)
+        if not series or len(series) < 2:
+            continue
+        r = mop_daily_return(series)
+        if r is None:
+            continue
+        per_root[root] = (series[-1].observation_date.isoformat(), r)
+    if not per_root:
+        logger.warning("mop: no root produced a return (parquet missing/short) — withheld")
+        return 0
+    latest = max(d for d, _ in per_root.values())
+    todays = [r for d, r in per_root.values() if d == latest]
+    ledger = Path(MOP_LEDGER)
+    upsert_return_row(ledger, latest, sum(todays) / len(todays), len(todays))
+    rets = [json.loads(x)["return"] for x in ledger.read_text().splitlines() if x.strip()]
+    if db is not None and len(rets) >= 2:
+        persist_strategy_series_point(
+            db,
+            model_id=MOP_MODEL_ID,
+            model_version=1,
+            domain="futures",
+            metric_kind="psr",
+            n_observations=len(rets),
+            min_observations=MIN_OBSERVATIONS,
+            window_anchor=datetime.fromisoformat(latest).replace(tzinfo=UTC),
+            window_days=len(rets),
+            sim=True,
+            psr=probabilistic_sharpe_ratio(rets, n_trials=max(1, n_trials)),
+            dsr=None,  # n_trials-deflated PSR already; DSR is Phase 5
+            low_sample=len(rets) < MIN_OBSERVATIONS,
+            data_root=ScoreboardConfig().data_root,
+        )
+    return len(rets)
+
+
+# ── main ─────────────────────────────────────────────────────────────────
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--as-of", default=datetime.now(UTC).date().isoformat())
+    p.add_argument("--no-db", action="store_true", help="skip scoreboard persistence")
+    args = p.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    db = None
+    if not args.no_db:
+        try:
+            from sibyl.db import get_db
+
+            db = get_db()
+        except Exception:  # noqa: BLE001 — scoreboard tap is fail-soft off the hot path
+            logger.warning("python strat returns: DB unavailable — points skipped")
+    # DOMAIN-scoped PSR families (manifest.family_size): the selection set is
+    # per-domain/tournament — the VRP tap competes against the 11-arm options
+    # family, the lone MOP challenger against the 1-arm futures family.
+    # Fail-soft fallbacks pin today's pre-registered sizes.
+    n_trials_options, n_trials_futures = 11, 1
+    try:
+        from sibyl.trading.sleeves.manifest import family_size, load_manifest
+
+        rows = load_manifest()
+        n_trials_options = family_size(rows, domain="options")
+        n_trials_futures = family_size(rows, domain="futures")
+    except Exception:  # noqa: BLE001 — measurement oneshot, off the hot path
+        logger.warning(
+            "manifest unreadable — n_trials falls back to options=11 / futures=1", exc_info=True
+        )
+    try:
+        n = run_vrp(as_of=args.as_of, db=db, n_trials=n_trials_options)
+        logger.info("vrp: %d observations in series", n)
+    except Exception:  # noqa: BLE001 — per-strategy fail-soft (mirror options sleeves)
+        logger.warning("vrp: tap failed — point withheld today", exc_info=True)
+    try:
+        n = run_mop(db=db, n_trials=n_trials_futures)
+        logger.info("mop: %d observations in series", n)
+    except Exception:  # noqa: BLE001 — per-strategy fail-soft (mirror options sleeves)
+        logger.warning("mop: tap failed — point withheld today", exc_info=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
