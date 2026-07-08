@@ -1,0 +1,99 @@
+# Runbook — Phase-4 Seed Wave (dormant strategies → measured paper sleeves)
+
+12 pre-registered strategies (10 OCaml options arms + 2 Python challengers) at
+$10k micro size, 1/N, PSR/sim series. Pre-registration record:
+`configs/strategy_manifest.toml` (fail-closed loader
+`src/sibyl/trading/sleeves/manifest.py`). NO registry involvement; NO live
+routing; the surface stays 100% paper.
+
+## Deploy (gmk)
+
+```bash
+ssh gmk
+cd /home/sibyl/sibyl
+git pull
+scripts/sync_user_units.sh                  # installs sibyl-strat@.service + sibyl-strat-returns.{service,timer}
+./scripts/deploy-local.sh                   # smoke -> alembic upgrade heads (051) -> restarts
+cd ocaml && eval $(opam env) && dune build && cd ..   # Trade_log tap is IN the binary — rebuild REQUIRED
+systemctl --user enable --now sibyl-strat-returns.timer
+
+# Seed (dry-run first, ALWAYS):
+export PATH=$HOME/.local/bin:$PATH          # uv is not on the non-interactive PATH on gmk
+/home/sibyl/sibyl/.venv/bin/python scripts/seed_strategy_sleeves.py --dry-run
+/home/sibyl/sibyl/.venv/bin/python scripts/seed_strategy_sleeves.py
+```
+
+Notes:
+* `main.exe` + `sibyl-strat@.service` deploy TOGETHER (Type=notify needs the
+  sd_notify build — same coupling as sibyl-dx-paper.service).
+* The seeder is idempotent: re-runs re-enable units (no-op) and seed-trial
+  inserts are ON CONFLICT DO NOTHING.
+* `sync_user_units.sh` may print a harmless enable error for the BARE
+  `sibyl-strat@.service` template (instances are enabled by the seeder).
+
+## Verify (hard state, not logs)
+
+1. **12 processes**: `systemctl --user list-units 'sibyl-strat@*' --no-legend`
+   → 10 instances `active (running)`; plus `sibyl-paper-vrp` (system scope) and
+   the `sibyl-strat-returns.timer` for the 2 Python rows.
+2. **No startup halts**: `journalctl --user -u 'sibyl-strat@*' --since -15min |
+   grep -E 'HALTED|adr002'` → only `operator override engaged
+   (reason=shadow-soak)` lines; NO `Pre-flight : HALTED`.
+3. **Trade log tap live**: after the first fills,
+   `jq -r .strategy data/options_trades.jsonl | sort | uniq -c` shows the new
+   arm names.
+4. **12 isolated series accruing** (day 2+): `ls data/sleeves/history_*.jsonl`
+   → one per OCaml arm + `history_vrp_harvest_paper.jsonl`;
+   `data/research/futures_mop_returns.jsonl` accruing daily rows.
+5. **Scoreboard withholds below n=30**: `model_performance_series` has NO rows
+   for `ocaml_<arm>:sim` / `vrp_harvest_paper:sim` / `futures_tsmom_mop:sim`
+   until ~6 weeks of dailies accrue (that is the honesty gate working, not a
+   bug). Tournament state (`data/research/...state`) accrues rounds meanwhile.
+6. **n_trials**: `SELECT strategy, domain, registered_at FROM strategy_trials
+   ORDER BY trial_id` → 12 seed rows; COUNT(*) = 12.
+
+## Caveats (accepted by the settled design — document, don't "fix")
+
+* **Aggregate account-wide kill-switch is conservative and acceptable**: all
+  arms share ONE Alpaca paper account, and each engine's kill-switch reads the
+  ACCOUNT balance (checkpoint.ml `balance.total_equity_cents`) — one arm's bad
+  day can vol-trip siblings. Also `/tmp/sibyl-dx/halt.json` is SHARED: an
+  operator halt stops every arm at its next cycle read. Accepted for the seed
+  wave; per-sleeve risk isolation is a Phase-5+ concern.
+* **PSR family n_trials jumps to 10 on deploy — intended pre-registration
+  semantics**: `write_options_sleeve_returns.py` pre-registers every
+  manifest-active OCaml arm into the sleeve family (`n_trials =
+  max(1, len(states))`), so the PSR multiple-testing deflator jumps to 10 on
+  the FIRST post-deploy oneshot run, before any arm has traded. That is the
+  point: trials are counted when the hypothesis is registered, not when it
+  succeeds (anti-forking-paths). A sudden family-size jump in the series is
+  pre-registration working, not a bug. Same semantics for the PG
+  `strategy_trials` counter (12 seed rows on seed day, monotonic forever).
+* **Limit-price booking** (manifest cost_model): placements book at the signal
+  limit; a shutdown cancel-all can leave phantom entries. The mirror bias also
+  exists: a `Partially_filled` placement response books only the reported
+  partial qty and the later remainder fill is never re-observed (no OCaml
+  FillTracker polls to completion) — an under-book (trade_log.ml docstring).
+  Both directions superseded by the Phase-5 fill simulator.
+* **Deribit-free — these arms are Alpaca-only**: every seed unit runs
+  `main.exe paper-alpaca -config configs/paper_alpaca_<arm>.toml` against the
+  Alpaca paper account (US-listed equity/ETF options). No Deribit leg exists
+  in the seed wave — do not read Deribit crypto-options state (or its IV
+  plumbing) into any sleeve's results.
+* **Alpaca rate limits**: 12 engines × 60-300s ticks is within the paper
+  API budget, but a thundering restart is staggered by RestartSec=20 +
+  RandomizedDelaySec on the timers. If 429s appear in journals, stagger
+  instance starts by hand.
+* **Engine checkpoints are NOT per-strategy PnL** (shared-account equity) —
+  never build attribution on `data/dx_paper_alpaca_<arm>_checkpoint.json`;
+  the sleeve ledger (`data/sleeves/options_<arm>.json`) is the measurement SoT.
+* **Kill criteria** are manifest text, enforced by the OPERATOR for the seed
+  wave (check the scoreboard weekly); automated demotion is Phase 5.
+
+## Rollback
+
+`systemctl --user disable --now 'sibyl-strat@*'` stops the wave; sleeves/series
+freeze in place (withheld points, no fake zeros). The manifest rows stay as the
+pre-registration record — flip `status` to `excluded` with a `reason` rather
+than deleting rows. `strategy_trials` rows are NEVER deleted (the counter is
+monotonic by design).
