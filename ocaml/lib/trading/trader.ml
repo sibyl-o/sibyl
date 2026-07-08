@@ -859,7 +859,13 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                     options trade log the per-strategy sleeve ledger replays.
                     Env-gated (SIBYL_DX_TRADE_LOG) + fail-soft — a no-op in
                     every deployment that does not set the variable. *)
-                 Trade_log.append ~strategy:strategy.name ~order:filled;
+                 let book =
+                   (* W1-C: same preflight-book lookup the data-quality gate uses
+                      above — no new state through the trader. *)
+                   List.find orderbooks ~f:(fun ob ->
+                     [%compare.equal: instrument] ob.instrument sig_.instrument)
+                 in
+                 Trade_log.append ?book ~strategy:strategy.name ~order:filled ();
                  (* Record fill in monitoring metrics *)
                  Option.iter metrics ~f:(fun m ->
                    Sibyl_monitoring.Metrics.record_fill m

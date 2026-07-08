@@ -56,3 +56,17 @@ def test_ocaml_tap_line_is_idempotent(tmp_path):
     log.write_text(json.dumps(_OCAML_LINE) + "\n" + json.dumps(_OCAML_LINE) + "\n")
     states = OptionsSleeveLedger().replay(load_trade_log(log))
     assert states["vrp_harvest"].positions == {"SPY260821P00450000": -2}
+
+
+# Phase-5 W1-C: the OCaml emitter now inserts nullable bid_cents/ask_cents/quote_ts
+# between order_id and error (quote_ts = Time_float.to_string_iso8601_basic, UTC).
+_OCAML_LINE_W1C = dict(
+    _OCAML_LINE, bid_cents=180, ask_cents=190, quote_ts="2026-07-08T15:30:00.000000Z"
+)
+
+
+def test_ocaml_tap_line_with_nbbo_fields_replays(tmp_path):
+    log = tmp_path / "options_trades.jsonl"
+    log.write_text(json.dumps(_OCAML_LINE_W1C) + "\n")
+    states = OptionsSleeveLedger().replay(load_trade_log(log))
+    assert states["vrp_harvest"].positions == {"SPY260821P00450000": -2}

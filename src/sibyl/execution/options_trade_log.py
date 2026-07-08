@@ -5,6 +5,8 @@ One JSONL entry per order RESPONSE (proxy) or terminal fill confirmation
 entries with cumulative per-request_id fill tracking, so a placement entry
 ("partial", filled_quantity=0) followed by a terminal entry ("filled",
 filled_quantity=N) books exactly the N-contract increment.
+Lines carry nullable bid_cents/ask_cents/quote_ts (Phase-5 W1-C forward NBBO
+capture; null = unknown).
 """
 
 from __future__ import annotations
@@ -31,6 +33,9 @@ def append_trade_log_entry(
     filled_quantity: int,
     order_id: str,
     error: str | None = None,
+    bid_cents: int | None = None,
+    ask_cents: int | None = None,
+    quote_ts: str | None = None,
 ) -> None:
     """Append one entry; best-effort (a log failure must never break the order path)."""
     entry = {
@@ -43,6 +48,11 @@ def append_trade_log_entry(
         "fill_price_cents": fill_price_cents,
         "filled_quantity": filled_quantity,
         "order_id": order_id,
+        # Phase-5 W1-C: nullable NBBO reference at write time (forward capture —
+        # no consumer yet; null = quote honestly unknown, never fabricated).
+        "bid_cents": bid_cents,
+        "ask_cents": ask_cents,
+        "quote_ts": quote_ts,
         "error": error,
     }
     try:
