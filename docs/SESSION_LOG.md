@@ -2038,7 +2038,7 @@ Operator directive: "make sure all domains are fully wired like equities — the
 
 **New artifacts:** `src/sibyl/trading/sleeves/kill_criteria.py`, `scoreboard_pairs.strategy_paired_daily`/`PairedComparison.p_value`/`PairedComparisonConfig.block_len`, `scoreboard_metrics.circular_block_bootstrap_means`, `strategy_tournament.sharpe_moments`/`global_deflated_sharpe`, `write_options_sleeve_returns.compute_control_1n`/`write_paired_artifact`, `/api/portal/paired-vs-control`, `docs/superpowers/plans/2026-07-08-phase5-wave1-honesty-layer.md`. No new systemd units; no migrations (migration-048 dsr column finally populated).
 
-## Session 2026-07-08 — Phase-5 wave 2: booking basis, benchmarks, PBO/BH, kill consumer, ADR-023 (PR pending)
+## Session 2026-07-08 — Phase-5 wave 2: booking basis, benchmarks, PBO/BH, kill consumer, ADR-023 (#1225)
 
 **The headline.** Wave 2 closes the honesty layer's last panel-settled decisions (D1–D6) and graduates the 2026-07-04 flywheel spec into **ADR-023** — the binding record of the falsification bar ("statistically-significant paired excess over control_1n with DSR surviving the global n_trials penalty, for ≥1 fast domain — anything less is not a learning flywheel") plus the staged demotion policy, the fill-basis convention, and the benchmark discipline. Everything stays observe-only (ADR-005); fail-soft on measurement paths, fail-closed loaders.
 
