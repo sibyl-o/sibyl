@@ -12,12 +12,18 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sibyl.research.strategy_tournament import StrategyTournament, global_deflated_sharpe
+from sibyl.monitoring.scoreboard import persist_strategy_series_point
+from sibyl.research.strategy_tournament import (
+    StrategyTournament,
+    global_deflated_sharpe,
+    probabilistic_sharpe_ratio,
+)
 from sibyl.research.tournament import default_state_path
 from sibyl.trading.sleeves.options_sleeve import (
     OptionsSleeveLedger,
@@ -29,7 +35,12 @@ from sibyl.trading.sleeves.options_sleeve import (
     save_state,
 )
 from sibyl.trading.sleeves.returns_writer import append_nav_point, write_returns_jsonl
-from sibyl.trading.sleeves.scoring import persist_sleeve_point, score_sleeve
+from sibyl.trading.sleeves.scoring import (
+    MIN_OBSERVATIONS,
+    WINDOW_DAYS,
+    persist_sleeve_point,
+    score_sleeve,
+)
 
 logger = logging.getLogger("options_sleeves")
 
@@ -37,6 +48,58 @@ DEFAULT_TRADE_LOG = "data/options_trades.jsonl"
 DEFAULT_SLEEVES_DIR = "data/sleeves"
 DEFAULT_OUT_DIR = "data/research/options_sleeve_returns"
 DEFAULT_STATE_PATH = str(default_state_path("options"))
+
+# Phase-5 W1-D: the 1/N benchmark. NEVER a manifest row, NEVER a strategy_trials
+# row, NEVER a tournament challenger — it is the yardstick, not a hypothesis.
+CONTROL_MODEL_ID = "control_1n"
+
+
+def compute_control_1n(out_dir: Path, series_stems: list[str]) -> list[dict]:
+    """Equal-weight mean of per-date returns across the family, SHARED dates only.
+
+    Reads ``<out_dir>/<stem>.jsonl`` per stem (r_strategies CONTRACT shape);
+    a missing/empty series is skipped fail-soft (an arm with no returns yet is
+    simply not in the mean — its absence shrinks n_strategies, never fabricates
+    a zero). Dates present in EVERY included series form the control's dates
+    (a withheld day anywhere is withheld for the control too — a missing point,
+    never a mislabeled one). Writes ``<out_dir>/control_1n.jsonl`` atomically;
+    returns the rows written ([] -> nothing written).
+    """
+    series: list[dict[str, float]] = []
+    for stem in series_stems:
+        p = out_dir / f"{stem}.jsonl"
+        if not p.exists():
+            continue
+        by_date: dict[str, float] = {}
+        for i, line in enumerate(p.read_text().splitlines(), 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+                by_date[str(r["date"])] = float(r["return"])
+            except (ValueError, KeyError, TypeError):
+                logger.warning("control_1n: corrupt line %d in %s — skipped", i, p)
+        if by_date:
+            series.append(by_date)
+    if not series:
+        return []
+    shared = sorted(set.intersection(*(set(s) for s in series)))
+    rows = [
+        {
+            "date": d,
+            "return": round(sum(s[d] for s in series) / len(series), 8),
+            "n_strategies": len(series),
+        }
+        for d in shared
+    ]
+    if not rows:
+        return []
+    out = out_dir / f"{CONTROL_MODEL_ID}.jsonl"
+    tmp = out.with_suffix(".jsonl.tmp")
+    tmp.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    tmp.replace(out)
+    return rows
 
 
 async def run_once(
@@ -51,6 +114,7 @@ async def run_once(
     pre_registered: list[str] | None = None,
     family_size: int | None = None,
     data_root: Path = Path("data"),
+    control_stems: list[str] | None = None,
 ) -> dict[str, Any]:
     """One full pass; returns a summary dict (tested directly, ports injected)."""
     ledger = OptionsSleeveLedger(load_states(sleeves_dir))
@@ -59,6 +123,8 @@ async def run_once(
     # from day one — an untraded arm still accrues a (flat) NAV series, and the
     # PSR family below covers the PRE-REGISTERED family, not just traded arms.
     for name in pre_registered or []:
+        if name == CONTROL_MODEL_ID:
+            continue  # the benchmark is never a sleeve (W1-D double-create guard)
         states.setdefault(name, SleeveState(strategy=name))
     tournament = StrategyTournament(domain="options", state_path=state_path)
     processed: list[str] = []
@@ -117,11 +183,45 @@ async def run_once(
         ):
             points_written += 1
     tournament.compute_leaderboard()
+
+    # ── Phase-5 W1-D: control_1n — equal-weight 1/N benchmark over the family ──
+    # Excluded from n_trials BY CONSTRUCTION: not a manifest row (family_size
+    # can't count it), never registered in strategy_trials or the tournament,
+    # its own PSR uses n_trials=1 and dsr=None (a benchmark is not a hypothesis).
+    stems = control_stems if control_stems is not None else [f"ocaml_{s}" for s in sorted(states)]
+    stems = [s for s in stems if s != CONTROL_MODEL_ID]  # never inside its own mean
+    control_rows: list[dict] = []
+    try:
+        control_rows = compute_control_1n(out_dir, stems)
+        if control_rows and db is not None:
+            rets = [float(r["return"]) for r in control_rows]
+            persist_strategy_series_point(
+                db,
+                model_id=CONTROL_MODEL_ID,
+                model_version=1,
+                domain="options",
+                metric_kind="psr",
+                n_observations=len(rets),
+                min_observations=MIN_OBSERVATIONS,
+                window_anchor=datetime.fromisoformat(str(control_rows[-1]["date"])).replace(
+                    tzinfo=UTC
+                ),
+                window_days=WINDOW_DAYS,
+                sim=True,
+                psr=probabilistic_sharpe_ratio(rets, n_trials=1),
+                dsr=None,  # a control is not a trial — never deflated, never counted
+                low_sample=len(rets) < MIN_OBSERVATIONS,
+                data_root=data_root,
+            )
+    except Exception:  # noqa: BLE001 — benchmark is observe-only, never the oneshot's exit
+        logger.warning("control_1n: computation failed — control withheld today", exc_info=True)
+
     return {
         "sleeves_processed": processed,
         "sleeves_withheld": withheld,
         "rounds_scored": len(scored),
         "points_written": points_written,
+        "control_points": len(control_rows),
     }
 
 
@@ -174,6 +274,7 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     pre_registered: list[str] = []
     family: int | None = None
+    control_stems: list[str] | None = None
     try:
         from sibyl.trading.sleeves.manifest import family_size, get_active, load_manifest
 
@@ -182,6 +283,13 @@ def main() -> int:
         # DOMAIN-scoped PSR family: every ACTIVE options hypothesis (OCaml arms
         # + the Python vrp_harvest_paper tap — same tournament, same selection set).
         family = family_size(rows, domain="options")
+        # W1-D: the control averages the SAME family. OCaml arms are written by
+        # this script as ocaml_<name>.jsonl; python options arms (vrp_harvest_paper)
+        # are written by write_python_strat_returns.py into the same directory —
+        # read if present, fail-soft absent (compute_control_1n skips missing).
+        control_stems = [
+            f"ocaml_{r.name}" for r in get_active(rows, runner="ocaml", domain="options")
+        ] + [r.name for r in get_active(rows, runner="python", domain="options")]
     except Exception:  # noqa: BLE001 — measurement oneshot is fail-soft off the hot path
         logger.warning(
             "strategy manifest unreadable — sleeve family falls back to traded sleeves",
@@ -199,6 +307,7 @@ def main() -> int:
             db=db,
             pre_registered=pre_registered,
             family_size=family,
+            control_stems=control_stems,
         )
     )
     logger.info("options sleeves: %s", summary)

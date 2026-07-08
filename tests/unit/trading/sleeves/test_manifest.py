@@ -160,3 +160,11 @@ def test_checked_in_manifest_family_sizes():
     rows = load_manifest(_REPO_ROOT / DEFAULT_MANIFEST_PATH)
     assert family_size(rows, domain="options") == 11  # 10 OCaml arms + vrp_harvest_paper
     assert family_size(rows, domain="futures") == 1  # futures_tsmom_mop
+
+
+def test_control_1n_is_not_a_manifest_row_so_family_size_cannot_count_it():
+    """W1-D exclusion pin: family_size only reads manifest rows, and control_1n
+    must never appear there — the 1/N benchmark is not a hypothesis."""
+    rows = load_manifest(_REPO_ROOT / DEFAULT_MANIFEST_PATH)
+    assert "control_1n" not in {r.name for r in rows}
+    assert family_size(rows, domain="options") == 11  # unchanged by the control

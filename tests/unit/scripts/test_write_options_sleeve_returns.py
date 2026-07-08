@@ -422,3 +422,116 @@ def test_run_once_threads_global_dsr_into_persist(tmp_path, monkeypatch):
     asyncio.run(run_once(as_of="2026-07-02", **kwargs))
     asyncio.run(run_once(as_of="2026-07-03", **kwargs))
     assert captured.get("dsr") == 0.37
+
+
+def _write_series(path, dates_returns):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "\n".join(json.dumps({"date": d, "return": r}) for d, r in dates_returns) + "\n"
+    )
+
+
+def test_compute_control_1n_shared_dates_equal_weight(tmp_path):
+    from write_options_sleeve_returns import compute_control_1n
+
+    out_dir = tmp_path / "returns"
+    _write_series(
+        out_dir / "ocaml_a.jsonl",
+        [("2026-07-01", 0.01), ("2026-07-02", 0.02), ("2026-07-03", 0.03)],
+    )
+    _write_series(
+        out_dir / "ocaml_b.jsonl",
+        [("2026-07-02", -0.02), ("2026-07-03", 0.01)],  # no 07-01 -> dropped from control
+    )
+    rows = compute_control_1n(out_dir, ["ocaml_a", "ocaml_b", "vrp_harvest_paper"])
+    # vrp file absent -> fail-soft skipped; SHARED dates of a∩b only.
+    assert [r["date"] for r in rows] == ["2026-07-02", "2026-07-03"]
+    assert rows[0]["return"] == 0.0  # (0.02 + -0.02) / 2
+    assert rows[1]["return"] == 0.02  # (0.03 + 0.01) / 2
+    assert all(r["n_strategies"] == 2 for r in rows)
+    on_disk = [json.loads(x) for x in (out_dir / "control_1n.jsonl").read_text().splitlines() if x]
+    assert on_disk == rows
+
+
+def test_compute_control_1n_no_series_writes_nothing(tmp_path):
+    from write_options_sleeve_returns import compute_control_1n
+
+    out_dir = tmp_path / "returns"
+    out_dir.mkdir()
+    assert compute_control_1n(out_dir, ["ocaml_a", "ocaml_b"]) == []
+    assert not (out_dir / "control_1n.jsonl").exists()
+
+
+class _CaptureDb:
+    """Captures every execute; enough for persist_strategy_series_point."""
+
+    def __init__(self):
+        self.executed = []
+
+    def execute(self, sql, params=None):
+        self.executed.append((sql, params))
+
+
+def test_run_once_persists_control_point_with_sim_suffix_and_no_trials(tmp_path):
+    """control_1n gets a :sim PSR point once >=30 shared dates accrue, and the
+    oneshot NEVER touches strategy_trials for it (excluded from n_trials)."""
+    out_dir = tmp_path / "returns"
+    dates = []
+    from datetime import date, timedelta
+
+    d = date(2026, 3, 2)  # a Monday
+    while len(dates) < 31:
+        if d.weekday() < 5:
+            dates.append(d.isoformat())
+        d += timedelta(days=1)
+    _write_series(out_dir / "ocaml_a.jsonl", [(x, 0.001) for x in dates])
+    _write_series(out_dir / "ocaml_b.jsonl", [(x, 0.003) for x in dates])
+
+    async def _no_quotes(symbols):
+        return {}
+
+    db = _CaptureDb()
+    summary = asyncio.run(
+        run_once(
+            trade_log=tmp_path / "options_trades.jsonl",  # absent -> no trades
+            sleeves_dir=tmp_path / "sleeves",
+            out_dir=out_dir,
+            state_path=str(tmp_path / "state.json"),
+            as_of=dates[-1],
+            snapshot_fn=_no_quotes,
+            db=db,
+            control_stems=["ocaml_a", "ocaml_b"],
+            data_root=tmp_path / "data",
+        )
+    )
+    assert summary["control_points"] == 31
+    control_inserts = [
+        (sql, params)
+        for sql, params in db.executed
+        if params and str(params[0]).startswith("control_1n")
+    ]
+    assert len(control_inserts) == 1
+    sql, params = control_inserts[0]
+    assert "INSERT INTO model_performance_series" in sql
+    assert params[0] == "control_1n:sim"  # the :sim discriminator IS the identity
+    assert all("strategy_trials" not in sql for sql, _ in db.executed)  # never a trial
+
+
+def test_pre_registered_injection_never_creates_a_control_sleeve(tmp_path):
+    async def _no_quotes(symbols):
+        return {}
+
+    summary = asyncio.run(
+        run_once(
+            trade_log=tmp_path / "options_trades.jsonl",
+            sleeves_dir=tmp_path / "sleeves",
+            out_dir=tmp_path / "returns",
+            state_path=str(tmp_path / "state.json"),
+            as_of="2026-07-07",
+            snapshot_fn=_no_quotes,
+            db=None,
+            pre_registered=["dispersion", "control_1n"],  # hostile input — must be ignored
+        )
+    )
+    assert summary["sleeves_processed"] == ["dispersion"]
+    assert not (tmp_path / "sleeves" / "options_control_1n.json").exists()
