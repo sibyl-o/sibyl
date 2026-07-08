@@ -47,6 +47,11 @@ class TestCircularBlockBootstrap:
         v = np.array([1.0, 2.0, 3.0])
         means = circular_block_bootstrap_means(v, block_len=99, bootstrap_n=50, seed=3)
         assert means is not None and means.shape == (50,)
+        # BLOCK-STRUCTURE DISCRIMINATOR: with block_len >= n every replicate is
+        # one full-circle rotation of the series, so each replicate mean equals
+        # the true mean EXACTLY. An iid regression (per-element resampling)
+        # produces varying replicate means and fails this instantly.
+        assert np.allclose(means, v.mean())
 
 
 class TestDefaultBlockLen:
@@ -144,3 +149,48 @@ class TestStrategyPairedDaily:
             challenger_id="ocaml_x",
         )
         assert out.sufficient is False and out.n_matched == 0
+
+
+class TestPairedBoundaries:
+    """Reviewer-mandated regression pins on the statistical centerpiece."""
+
+    def test_identical_series_p_value_is_one(self, tmp_path):
+        """Zero-delta must count AGAINST the challenger (p == 1.0, H0: delta <= 0).
+
+        A regression from `(means <= 0)` to `(means < 0)` would report p == 0.0
+        for a do-nothing strategy — maximally significant, exactly backwards.
+        """
+        rows = _series([(f"2026-07-{d:02d}", 0.004) for d in range(1, 11)])
+        a, b = tmp_path / "a.jsonl", tmp_path / "ctrl.jsonl"
+        _write_returns(a, rows)
+        _write_returns(b, rows)
+        out = strategy_paired_daily(
+            challenger_returns_path=a,
+            control_returns_path=b,
+            challenger_id="same",
+        )
+        assert out.p_value == 1.0
+        assert out.mean_delta == 0.0
+
+    def test_non_finite_return_pair_is_dropped(self, tmp_path):
+        """A NaN return (json.loads accepts the bare literal) must drop the
+        pair, not poison mean_delta / leak literal NaN into the artifact."""
+        a, b = tmp_path / "a.jsonl", tmp_path / "ctrl.jsonl"
+        good = [(f"2026-07-{d:02d}", 0.01) for d in range(1, 6)]
+        _write_returns(a, _series(good))
+        # Control has a NaN on 07-03 (raw literal — json.loads parses it).
+        b.write_text(
+            "\n".join(
+                json.dumps({"date": d, "return": r})
+                if d != "2026-07-03"
+                else '{"date": "2026-07-03", "return": NaN}'
+                for d, r in good
+            )
+            + "\n"
+        )
+        out = strategy_paired_daily(
+            challenger_returns_path=a,
+            control_returns_path=b,
+            challenger_id="nanny",
+        )
+        assert out.n_matched == 4  # the NaN date dropped, honestly

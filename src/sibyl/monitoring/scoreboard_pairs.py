@@ -64,6 +64,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -1389,9 +1390,16 @@ def _load_daily_returns(path: Path | str) -> dict[str, float]:
             continue
         try:
             r = json.loads(line)
-            out[str(r["date"])] = float(r["return"])
+            val = float(r["return"])
         except (ValueError, KeyError, TypeError):
             continue
+        # json.loads accepts a bare NaN/Infinity literal — a non-finite return
+        # would poison mean_delta while the bootstrap silently drops it
+        # (inconsistent stats) and break strict JSON consumers of the artifact.
+        # Skip the pair; the matcher honestly reports fewer matched units.
+        if not math.isfinite(val):
+            continue
+        out[str(r["date"])] = val
     return out
 
 
