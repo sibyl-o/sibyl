@@ -42,7 +42,19 @@ def test_universe_is_single_names_only():
 
 
 def test_paper_slice_matches_iron_condor():
-    assert _cfg()["risk"]["initial_balance_cents"] == 5000000
+    """Both arms sit on the Phase-4 $10k pre-registered micro base.
+
+    Was $50k pre-seed-wave; resized 2026-07-07 so per-sleeve PSRs are
+    comparable across the seeded family (see test_seed_configs.py's
+    micro-base drift gate, which covers ALL seed configs incl. these two).
+    """
+    from sibyl.trading.sleeves.options_sleeve import CAPITAL_BASE_CENTS
+
+    assert _cfg()["risk"]["initial_balance_cents"] == CAPITAL_BASE_CENTS
+
+    with open(REPO_ROOT / "configs" / "paper_alpaca_iron_condor.toml", "rb") as f:
+        iron_condor = tomllib.load(f)
+    assert iron_condor["risk"]["initial_balance_cents"] == CAPITAL_BASE_CENTS
 
 
 DEPLOY = REPO_ROOT / "deploy" / "systemd"
