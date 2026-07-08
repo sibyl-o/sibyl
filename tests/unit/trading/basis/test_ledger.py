@@ -39,7 +39,7 @@ import pytest
 from sibyl.trading.basis.config import BasisHarvestConfig, ContractSpec
 from sibyl.trading.basis.fills import fill_pair
 from sibyl.trading.basis.ledger import BasisLedger, MtmReport, RoundTrip
-from sibyl.trading.basis.margin import MarginState, stressed_headroom_cents
+from sibyl.trading.basis.margin import MarginState, _round_half_away, stressed_headroom_cents
 from sibyl.trading.basis.planner import BasisAction, BasisOrder, BasisPosition, BasisQuote
 
 # ---------------------------------------------------------------------------
@@ -298,7 +298,7 @@ class TestMarkToMarketWorkedExample:
         )
         assert report is not None
         assert report.marks == {"MBT": 6_280_000}
-        # spot_mid = (6_190_000 + 6_191_000)//2 = 6_190_500; × 0.2 = 1_238_100.
+        # spot_mid = _round_half_away((6_190_000 + 6_191_000) / 2.0) = 6_190_500; × 0.2 = 1_238_100.
         assert report.spot_value_cents == 1_238_100
         assert report.nav_cents == 10_003_192 + 1_238_100
 
@@ -777,3 +777,163 @@ class TestApplyFillRoll:
         assert ledger.last_mark["MBT"] == 6_279_950  # new VM baseline
         assert ledger.margin.cash_cents == cash_after_open + roll_cash_delta + (-420)  # +near VM
         assert roll_cash_delta == -400  # two fee legs × 2 contracts × −100
+
+
+# ---------------------------------------------------------------------------
+# FIX 1 — capture-ratio guard: entry_gross_basis_bps <= 0 raises ValueError
+# ---------------------------------------------------------------------------
+
+
+class TestCaptureRatioGuard:
+    def test_negative_entry_gross_basis_bps_raises(self) -> None:
+        """FIX 1: negative entry_gross_basis_bps would sign-flip capture_ratio — guard it."""
+        ledger = _fresh_ledger()
+        pos = _position(entry_gross_basis_bps=-100.0)
+        ledger.realized_components_cents["MBT"] = 1_000
+        with pytest.raises(ValueError, match="entry_gross_basis_bps must be > 0"):
+            ledger.close_round_trip(pos, holding_days=30, now=NOW)
+
+    def test_zero_entry_gross_basis_bps_raises(self) -> None:
+        """Zero entry_gross_basis_bps also rejected (== is now covered by <=)."""
+        ledger = _fresh_ledger()
+        pos = _position(entry_gross_basis_bps=0.0)
+        ledger.realized_components_cents["MBT"] = 1_000
+        with pytest.raises(ValueError, match="entry_gross_basis_bps must be > 0"):
+            ledger.close_round_trip(pos, holding_days=30, now=NOW)
+
+
+# ---------------------------------------------------------------------------
+# FIX 2 — _last_mark_ts tz-normalize: naive ISO in pnl_history doesn't raise
+# ---------------------------------------------------------------------------
+
+
+class TestTzNormLastMarkTs:
+    def test_naive_pnl_history_ts_does_not_raise(self) -> None:
+        """FIX 2: naive ISO string in pnl_history + aware now must NOT raise TypeError.
+
+        Without FIX 2, _last_mark_ts returned a naive datetime; subtracting it
+        from the aware _ensure_utc(now) raised
+        ``TypeError: can't subtract offset-naive and offset-aware datetimes``.
+        """
+        ledger = _fresh_ledger()
+        ledger.margin = MarginState(
+            cash_cents=10_000_000, im_reserved_cents=0, vm_net_cumulative_cents=0
+        )
+        # Store a naive ISO string (no +00:00 suffix) — simulates legacy serialiser output.
+        naive_ts = (NOW - timedelta(hours=23)).replace(tzinfo=None)
+        ledger.pnl_history = [{"ts": naive_ts.isoformat(), "equity_cents": 10_000_000}]
+        # mark_to_market calls _accrue_interest → _last_mark_ts; must not raise.
+        report = ledger.mark_to_market([], tbill_bps=435.0, now=NOW)
+        assert report is not None
+
+
+# ---------------------------------------------------------------------------
+# FIX 3 — fractional-day interest: sub-24h gaps are not silently zeroed
+# ---------------------------------------------------------------------------
+
+
+class TestFractionalDayInterest:
+    def test_23h_gap_accrues_positive_interest(self) -> None:
+        """FIX 3: two marks ~23 h apart must accrue ~23/24 of a day's interest.
+
+        Old ``.days`` truncates to 0 for a 23 h gap; ``.total_seconds() / 86400``
+        gives 0.9583… and accrues the correct proportional amount.
+
+        Derivation (tbill 435 bps, cash 10_000_000¢, 23/24 day):
+          days        = 23 × 3600 / 86400 = 0.95833...
+          interest    = RHAFZ(10_000_000 × 0.0435 / 365 × days)
+                      = RHAFZ(1_191.780... × 0.95833...) = RHAFZ(1_142.165...) = 1_142
+        """
+        ledger = _fresh_ledger()
+        ledger.margin = MarginState(
+            cash_cents=10_000_000, im_reserved_cents=0, vm_net_cumulative_cents=0
+        )
+        prev_ts = NOW - timedelta(hours=23)
+        ledger.pnl_history = [{"ts": prev_ts.isoformat(), "equity_cents": 10_000_000}]
+        report = ledger.mark_to_market([], tbill_bps=435.0, now=NOW)
+        assert report is not None
+        delta = ledger.margin.cash_cents - 10_000_000
+        # Must be positive (not zero) and match the fractional formula exactly.
+        expected = _round_half_away(
+            10_000_000 * 435.0 / 10_000.0 * (timedelta(hours=23).total_seconds() / 86400.0) / 365.0
+        )
+        assert expected == 1_142
+        assert delta == expected
+
+    def test_same_instant_remark_accrues_zero(self) -> None:
+        """FIX 3: zero elapsed time (re-mark at exact same timestamp) → zero interest."""
+        ledger = _fresh_ledger()
+        ledger.margin = MarginState(
+            cash_cents=10_000_000, im_reserved_cents=0, vm_net_cumulative_cents=0
+        )
+        ledger.pnl_history = [{"ts": NOW.isoformat(), "equity_cents": 10_000_000}]
+        report = ledger.mark_to_market([], tbill_bps=435.0, now=NOW)
+        assert report is not None
+        assert ledger.margin.cash_cents == 10_000_000  # zero elapsed → zero interest
+
+    def test_one_day_interest_unchanged(self) -> None:
+        """FIX 3 regression: a precisely 24 h gap still yields the same integer cent result.
+
+        total_seconds() / 86400 == 1.0 for an exact 24 h gap, so RHAFZ gives
+        the same result as before and the worked-example assertion holds.
+        """
+        ledger = _fresh_ledger()
+        ledger.margin = MarginState(
+            cash_cents=10_000_000, im_reserved_cents=0, vm_net_cumulative_cents=0
+        )
+        ledger.positions = {"MBT": _position(entry_futures_cents=6_290_000)}
+        ledger.pnl_history = [
+            {"ts": (NOW - timedelta(days=1)).isoformat(), "equity_cents": 10_000_000}
+        ]
+        report = ledger.mark_to_market(
+            [_quote(prior_settlement=6_280_000)], tbill_bps=435.0, now=NOW
+        )
+        assert report is not None
+        # VM +2_000, interest +1_192 (unchanged from the original worked derivation).
+        assert ledger.margin.cash_cents == 10_003_192
+
+
+# ---------------------------------------------------------------------------
+# FIX 4 — spot_mid RHAFZ: half-cent bid+ask sum rounds up, not truncates
+# ---------------------------------------------------------------------------
+
+
+class TestSpotMidRhafz:
+    def test_odd_bid_ask_sum_rounds_up(self) -> None:
+        """FIX 4: _round_half_away at .5 rounds up; floor would truncate down.
+
+        With spot_bid=0, spot_ask=1: sum=1 → /2.0 = 0.5 → RHAFZ=1, floor=0.
+        With spot_qty_coin=1.0, spot_value: RHAFZ gives 1, floor gives 0.
+        """
+        ledger = _fresh_ledger()
+        pos_1coin = BasisPosition(
+            root="MBT",
+            expiry=EXPIRY,
+            contracts=1,
+            spot_qty_coin=1.0,
+            entry_futures_cents=100,
+            entry_spot_cents=100,
+            entry_gross_basis_bps=100.0,
+            opened_at_iso=NOW.isoformat(),
+        )
+        ledger.positions = {"MBT": pos_1coin}
+        ledger.last_mark["MBT"] = 100  # last_mark == settlement → VM = 0
+        ledger.pnl_history = [
+            {"ts": (NOW - timedelta(days=1)).isoformat(), "equity_cents": 10_000_000}
+        ]
+        # bid=0 + ask=1 → sum=1 → half-cent case
+        quote = BasisQuote(
+            root="MBT",
+            expiry=EXPIRY,
+            futures_bid_cents=100,
+            futures_ask_cents=100,
+            quote_ts=NOW,
+            spot_bid_cents=0,
+            spot_ask_cents=1,
+            open_interest=None,
+            prior_settlement_cents=100,
+        )
+        report = ledger.mark_to_market([quote], tbill_bps=0.0, now=NOW)
+        assert report is not None
+        # RHAFZ(0.5) = 1; floor(0.5) = 0. Confirms RHAFZ path, not floor.
+        assert report.spot_value_cents == 1

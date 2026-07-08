@@ -25,7 +25,7 @@ Accounting invariants (a double-count or sign slip here corrupts the PSR series)
 * VM per SHORT position: ``pnl_delta = RHAFZ((last_mark − settlement) × qty)`` —
   a short gains when the settlement mark falls.  The first mark of a freshly
   opened position uses ``entry_futures_cents`` as ``last_mark``.
-* Interest accrues on the cash balance **held over the elapsed whole days** since
+* Interest accrues on the cash balance over the **elapsed fractional days** since
   the last successful mark: idle cash earns DTB3; negative cash pays
   DTB3 + ``debit_spread_bps``.  Both integer-cent RHAFZ, 365-day count.
 
@@ -466,7 +466,7 @@ class BasisLedger:
         im_reserved = 0
         for pos in self.positions.values():
             q = quote_by_key[(pos.root, pos.expiry)]
-            spot_mid = (q.spot_bid_cents + q.spot_ask_cents) // 2
+            spot_mid = _round_half_away((q.spot_bid_cents + q.spot_ask_cents) / 2.0)
             spot_value += _round_half_away(spot_mid * pos.spot_qty_coin)
             settlement_notional = _round_half_away(marks[pos.root] * pos.spot_qty_coin)
             im_reserved += _round_half_away(settlement_notional * self.config.im_floor_fraction)
@@ -491,16 +491,19 @@ class BasisLedger:
         )
 
     def _accrue_interest(self, cash_cents: int, now: datetime, tbill_bps: float) -> int:
-        """Integer-cent interest over the whole days since the last mark.
+        """Integer-cent interest over the elapsed fractional days since the last mark.
 
         Positive cash earns DTB3; negative cash pays DTB3 + ``debit_spread_bps``.
-        Zero elapsed days ⇒ no accrual (the first mark of a series).
+        Zero or negative elapsed time ⇒ no accrual (same-instant re-mark guard).
+        Using ``total_seconds() / 86400`` instead of ``.days`` so that marks
+        arriving <24 h apart (e.g. 23 h due to scheduling drift) still accrue
+        their proportional interest rather than being silently zeroed.
         """
         prev_ts = self._last_mark_ts()
         if prev_ts is None:
             return 0
         # DB stores TIMESTAMPTZ; belt-and-braces: attach UTC if caller passes naive now.
-        days = (_ensure_utc(now) - prev_ts).days
+        days = (_ensure_utc(now) - prev_ts).total_seconds() / 86400.0
         if days <= 0 or cash_cents == 0:
             return 0
         if cash_cents > 0:
@@ -509,10 +512,15 @@ class BasisLedger:
         return -_round_half_away(abs(cash_cents) * rate / _BPS * days / _YEAR_DAYS)
 
     def _last_mark_ts(self) -> datetime | None:
-        """Timestamp of the previous MTM snapshot, or ``None`` if none yet."""
+        """Timestamp of the previous MTM snapshot, or ``None`` if none yet.
+
+        Always returns a tz-aware datetime (UTC attached if the stored ISO
+        string is naive) so that ``_accrue_interest`` can safely subtract it
+        from an aware ``now`` without a TypeError.
+        """
         if not self.pnl_history:
             return None
-        return datetime.fromisoformat(self.pnl_history[-1]["ts"])
+        return _ensure_utc(datetime.fromisoformat(self.pnl_history[-1]["ts"]))
 
     def _observed_drawdown_pct(self) -> tuple[float, float]:
         """Max and current peak-to-trough decline (percent of peak) over the full NAV series.
@@ -567,8 +575,11 @@ class BasisLedger:
         if holding_days <= 0:
             raise ValueError(f"holding_days must be positive, got {holding_days}")
         root = pos.root
-        if pos.entry_gross_basis_bps == 0:
-            raise ValueError(f"{root}: entry_gross_basis_bps is 0 — capture ratio undefined")
+        if pos.entry_gross_basis_bps <= 0:
+            raise ValueError(
+                f"{root}: entry_gross_basis_bps must be > 0 to define a capture ratio"
+                f" (got {pos.entry_gross_basis_bps})"
+            )
 
         entry_spot_notional = _round_half_away(pos.entry_spot_cents * pos.spot_qty_coin)
         if entry_spot_notional == 0:
