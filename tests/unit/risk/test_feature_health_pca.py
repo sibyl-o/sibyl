@@ -98,6 +98,30 @@ class TestPCAFeatureOrdering:
         assert isinstance(result.pca_drift_detected, bool)
 
 
+class TestPCADriftNaNSanitized:
+    def test_nan_feature_not_passed_to_detector(self):
+        """A present-but-NaN drift feature is sanitized to 0.0, not propagated.
+
+        ``features.get(f, 0.0)`` only defaults on a MISSING key; a key present
+        with a NaN value would otherwise flow into the detector and produce a
+        NaN drift score (NaN comparisons are always False → drift fails open).
+        """
+        seen: dict[str, np.ndarray] = {}
+
+        class SpyDetector:
+            def check(self, X):
+                seen["X"] = X
+                return None
+
+        checker = FeatureHealthChecker(
+            pca_detector=SpyDetector(),
+            pca_feature_names=["a", "b", "c"],
+        )
+        checker.check_features({"a": 1.0, "b": float("nan"), "c": 2.0})
+        assert "X" in seen
+        assert np.isfinite(seen["X"]).all(), "NaN feature leaked into the drift detector"
+
+
 class TestPCACheckFailsGracefully:
     def test_exception_in_detector_does_not_raise(self):
         """If PCA check fails, it should be silently ignored."""

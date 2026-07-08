@@ -27,6 +27,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -42,6 +43,45 @@ logger = logging.getLogger(__name__)
 # Default feature groups — domain plugins can override with their own.
 # Each group defines prefixes to match, minimum count, criticality, and source.
 DEFAULT_FEATURE_GROUPS: dict[str, dict] = {}
+
+
+def _is_live_value(v: float | None) -> bool:
+    """True only for a finite, non-zero feature value.
+
+    ``None``, ``NaN`` and ``+/-inf`` are all treated as *not live* — each marks
+    missing or invalid data, which is exactly what this gate exists to catch.
+    The earlier predicate ``v != 0.0 and v is not None`` silently counted NaN as
+    healthy (``float('nan') != 0.0`` is ``True``), so a mostly-NaN feature vector
+    sailed through the compression gate. Guarding on ``math.isfinite`` closes it.
+
+    Note: boolean ``True`` counts as live (finite, non-zero) and ``False`` as
+    not live, matching the pre-existing ``!= 0.0`` semantics for 0/1-encoded
+    features. ``bool(...)`` normalises the result so a ``numpy`` scalar input
+    can't leak a ``numpy.bool_`` back to the caller.
+    """
+    if v is None:
+        return False
+    try:
+        return bool(math.isfinite(v) and v != 0.0)
+    except (TypeError, ValueError, OverflowError):
+        # Non-numeric / uncoercible value leaked in — treat as not live (fail-closed).
+        return False
+
+
+def _finite_or_zero(v: float | None) -> float:
+    """Return ``v`` if it is a finite number, else ``0.0``.
+
+    Sanitises feature values before they enter the (informational) PCA/AE drift
+    detectors. ``dict.get(name, 0.0)`` only defaults on a MISSING key, so a key
+    present with a NaN/inf value would otherwise propagate a non-finite into the
+    detector and make its threshold comparison silently fail open.
+    """
+    if v is None:
+        return 0.0
+    try:
+        return v if math.isfinite(v) else 0.0
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
 
 
 @dataclass
@@ -187,7 +227,7 @@ class FeatureHealthChecker:
             HealthCheckResult with overall health status and per-group breakdown.
         """
         total = len(features)
-        nonzero = sum(1 for v in features.values() if v != 0.0 and v is not None)
+        nonzero = sum(1 for v in features.values() if _is_live_value(v))
         issues = []
         group_statuses = []
 
@@ -206,8 +246,8 @@ class FeatureHealthChecker:
         zero_ratio = 1.0 - (nonzero / total if total > 0 else 0)
         if zero_ratio > self.config.max_zero_ratio:
             issues.append(
-                f"High zero ratio: {zero_ratio:.0%} of features are zero "
-                f"(max {self.config.max_zero_ratio:.0%}). "
+                f"High zero ratio: {zero_ratio:.0%} of features are zero, null, "
+                f"or non-finite (NaN/inf) (max {self.config.max_zero_ratio:.0%}). "
                 f"Possible data pipeline failure."
             )
 
@@ -306,7 +346,7 @@ class FeatureHealthChecker:
             k: v for k, v in features.items() if any(k.startswith(p) for p in prefixes)
         }
         actual_count = len(group_features)
-        nonzero_count = sum(1 for v in group_features.values() if v != 0.0 and v is not None)
+        nonzero_count = sum(1 for v in group_features.values() if _is_live_value(v))
 
         # Determine health
         healthy = True
@@ -344,7 +384,7 @@ class FeatureHealthChecker:
 
         if self._pca_detector is None:
             return None
-        vals = [features.get(f, 0.0) for f in self._pca_feature_names]
+        vals = [_finite_or_zero(features.get(f)) for f in self._pca_feature_names]
         X = np.array(vals).reshape(1, -1)
         try:
             return self._pca_detector.check(X)
@@ -358,7 +398,7 @@ class FeatureHealthChecker:
 
         if self._ae_detector is None:
             return None
-        vals = [features.get(f, 0.0) for f in self._ae_feature_names]
+        vals = [_finite_or_zero(features.get(f)) for f in self._ae_feature_names]
         X = np.array(vals).reshape(1, -1)
         try:
             return self._ae_detector.check(X)
