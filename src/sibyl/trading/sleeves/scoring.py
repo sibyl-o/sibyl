@@ -61,8 +61,17 @@ def persist_sleeve_point(
     round_result: RoundResult,
     window_anchor: datetime,
     n_observations: int,
+    dsr: float | None = None,
+    data_root: Path = Path("data"),
 ) -> dict[str, Any] | None:
-    """One per-sleeve PSR point -> model_performance_series (sim, fail-closed)."""
+    """One per-sleeve PSR point -> model_performance_series (sim, fail-closed).
+
+    ``dsr`` (Phase-5 W1-B) = the GLOBAL-counter-deflated DSR
+    (strategy_tournament.global_deflated_sharpe over PG strategy_trials) — a
+    reported-not-gating column beside the family-deflated ``psr``. None (db
+    down / degenerate series) is stored as NULL, never fabricated. ``data_root``
+    is injectable so tests keep the rolling-ic sidecar mirror out of the repo.
+    """
     return persist_strategy_series_point(
         db,
         model_id=sleeve_model_id(strategy),
@@ -75,6 +84,7 @@ def persist_sleeve_point(
         window_days=WINDOW_DAYS,
         sim=True,
         psr=round_result.ic,
+        dsr=dsr,
         low_sample=int(n_observations) < MIN_OBSERVATIONS,
-        data_root=Path("data"),
+        data_root=data_root,
     )

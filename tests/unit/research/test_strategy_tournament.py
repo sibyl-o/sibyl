@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 
 import pytest
@@ -11,11 +12,14 @@ from sibyl.research.strategy_tournament import (
     CommodityTournament,
     FuturesTournament,
     StrategyTournament,
+    global_deflated_sharpe,
     per_period_sharpe,
     probabilistic_sharpe_ratio,
     score_round_for_hedger,
     score_round_for_strategy_pnl,
+    sharpe_moments,
 )
+from sibyl.research.tournament import deflated_sharpe_ratio
 
 
 def _edge_series(mean: float, std: float, n: int = 60) -> list[float]:
@@ -134,3 +138,67 @@ class TestRegistry:
         # A challenger must beat 0.5 + delta — i.e. demonstrate a real edge.
         t = reg.get_tournament("futures")
         assert t.baseline_ic == 0.5
+
+
+class TestSharpeMoments:
+    def test_degenerate_series_is_none(self) -> None:
+        assert sharpe_moments([]) is None
+        assert sharpe_moments([0.01]) is None
+        assert sharpe_moments([0.01, 0.01, 0.01]) is None  # zero variance
+
+    def test_psr_equals_dsr_of_the_same_moments(self) -> None:
+        # The refactor must be behavior-preserving: PSR == deflated_sharpe_ratio
+        # applied to sharpe_moments' output — one home for the moment math.
+        rets = [0.01, -0.004, 0.007, 0.002, -0.001, 0.005] * 5
+        m = sharpe_moments(rets)
+        assert m is not None
+        sharpe, skew, kurt, n = m
+        assert n == len(rets)
+        assert probabilistic_sharpe_ratio(rets, n_trials=7) == pytest.approx(
+            deflated_sharpe_ratio(sharpe, n, 7, skew=skew, kurtosis=kurt)
+        )
+
+
+class _TrialsDb:
+    """Fake exposing exactly the slice global_deflated_sharpe touches."""
+
+    def __init__(self, count):
+        self._count = count
+
+    def fetch_one_dict(self, query, params=None):
+        if isinstance(self._count, Exception):
+            raise self._count
+        return {"n": self._count}
+
+
+class TestGlobalDeflatedSharpe:
+    _RETS = [0.01, -0.004, 0.007, 0.002, -0.001, 0.005] * 10
+
+    def test_db_none_is_none(self) -> None:
+        assert global_deflated_sharpe(self._RETS, db=None) is None
+
+    def test_db_error_is_none_fail_soft(self) -> None:
+        assert global_deflated_sharpe(self._RETS, db=_TrialsDb(RuntimeError("down"))) is None
+
+    def test_zero_counter_is_none(self) -> None:
+        assert global_deflated_sharpe(self._RETS, db=_TrialsDb(0)) is None
+
+    def test_degenerate_series_is_none(self) -> None:
+        assert global_deflated_sharpe([0.01], db=_TrialsDb(12)) is None
+
+    def test_more_global_trials_lowers_dsr(self) -> None:
+        d12 = global_deflated_sharpe(self._RETS, db=_TrialsDb(12))
+        d240 = global_deflated_sharpe(self._RETS, db=_TrialsDb(240))
+        assert d12 is not None and d240 is not None
+        assert d240 < d12  # the global counter DEFLATES — more trials, less credit
+
+    def test_loads_from_returns_path(self, tmp_path) -> None:
+        p = tmp_path / "r.jsonl"
+        p.write_text(
+            "\n".join(
+                json.dumps({"date": f"2026-06-{i:02d}", "return": r})
+                for i, r in enumerate(self._RETS[:20], 1)
+            )
+            + "\n"
+        )
+        assert global_deflated_sharpe(returns_path=str(p), db=_TrialsDb(12)) is not None

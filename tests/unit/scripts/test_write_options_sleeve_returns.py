@@ -386,3 +386,39 @@ def test_pre_registered_none_preserves_old_behavior(tmp_path):
         )
     )
     assert summary["sleeves_processed"] == []
+
+
+def test_run_once_threads_global_dsr_into_persist(tmp_path, monkeypatch):
+    """run_once computes the GLOBAL-counter DSR per scored sleeve and forwards it
+    to persist_sleeve_point (dsr=None fail-soft is global_deflated_sharpe's own
+    contract, unit-tested in tests/unit/research/test_strategy_tournament.py)."""
+    import write_options_sleeve_returns as wosr
+
+    async def _no_quotes(symbols):
+        return {}
+
+    monkeypatch.setattr(wosr, "global_deflated_sharpe", lambda **kw: 0.37)
+    captured: dict[str, object] = {}
+
+    def spy_persist(db, **kw):
+        captured.update(kw)
+        return None  # refusal is fine — we only assert the forwarded kwarg
+
+    monkeypatch.setattr(wosr, "persist_sleeve_point", spy_persist)
+
+    kwargs = dict(
+        trade_log=tmp_path / "options_trades.jsonl",  # absent -> no trades
+        sleeves_dir=tmp_path / "sleeves",
+        out_dir=tmp_path / "returns",
+        state_path=str(tmp_path / "state.json"),
+        snapshot_fn=_no_quotes,
+        db=object(),  # non-None so the persist branch runs; spy intercepts first
+        pre_registered=["dispersion"],
+        data_root=tmp_path / "data",
+    )
+    # score_round_for_strategy_pnl needs >=2 daily returns to compute a PSR
+    # (per_period_sharpe needs 2 points); 3 NAV marks -> 2 returns -> a round.
+    asyncio.run(run_once(as_of="2026-07-01", **kwargs))
+    asyncio.run(run_once(as_of="2026-07-02", **kwargs))
+    asyncio.run(run_once(as_of="2026-07-03", **kwargs))
+    assert captured.get("dsr") == 0.37

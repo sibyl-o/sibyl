@@ -40,6 +40,7 @@ from typing import Any
 from sibyl.monitoring.scoreboard import ScoreboardConfig, persist_strategy_series_point
 from sibyl.research.strategy_tournament import (
     StrategyTournament,
+    global_deflated_sharpe,
     probabilistic_sharpe_ratio,
     score_round_for_strategy_pnl,
 )
@@ -104,6 +105,7 @@ def run_vrp(*, as_of: str, db: Any, n_trials: int, checkpoint: str = VRP_CHECKPO
         )
     tournament.record_round(rr)
     if db is not None:
+        dsr = global_deflated_sharpe(returns_path=VRP_RETURNS, db=db)  # W1-B: fail-soft None
         persist_strategy_series_point(
             db,
             model_id=VRP_MODEL_ID,
@@ -116,6 +118,7 @@ def run_vrp(*, as_of: str, db: Any, n_trials: int, checkpoint: str = VRP_CHECKPO
             window_days=90,
             sim=True,
             psr=rr.ic,
+            dsr=dsr,
             low_sample=rr.n_observations < MIN_OBSERVATIONS,
             data_root=ScoreboardConfig().data_root,
         )
@@ -195,7 +198,7 @@ def run_mop(
             window_days=len(rets),
             sim=True,
             psr=probabilistic_sharpe_ratio(rets, n_trials=max(1, n_trials)),
-            dsr=None,  # n_trials-deflated PSR already; DSR is Phase 5
+            dsr=global_deflated_sharpe(rets, db=db),  # W1-B: global-counter deflation
             low_sample=len(rets) < MIN_OBSERVATIONS,
             data_root=ScoreboardConfig().data_root,
         )

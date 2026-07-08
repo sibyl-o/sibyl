@@ -71,3 +71,61 @@ def test_persist_sleeve_point_below_floor_is_refused(tmp_path):
         n_observations=3,
     )
     assert out is None  # 3 < min_observations=30 → refused, never faked (ADR-021)
+
+
+def test_persist_sleeve_point_forwards_dsr_to_the_series_insert(tmp_path):
+    from datetime import UTC, datetime
+
+    from sibyl.research.strategy_tournament import score_round_for_strategy_pnl
+
+    rets = [0.001, -0.0004, 0.0007] * 12  # 36 obs — above the 30 floor
+    rr = score_round_for_strategy_pnl(
+        challenger_name="ocaml_csp",
+        as_of="2026-07-08",
+        domain="options",
+        returns=rets,
+        n_trials=5,
+    )
+    db = _FakeDb()
+    out = persist_sleeve_point(
+        db,
+        strategy="csp",
+        round_result=rr,
+        window_anchor=datetime(2026, 7, 8, tzinfo=UTC),
+        n_observations=rr.n_observations,
+        dsr=0.42,
+        data_root=tmp_path,  # sidecar mirror stays in tmp, never the repo
+    )
+    assert out is not None
+    sql, params = db.executed[0]
+    assert "INSERT INTO model_performance_series" in sql
+    # _STRATEGY_SERIES_INSERT column order: ... psr, psr_ci_low, psr_ci_high, dsr ...
+    assert params[12] == 0.42
+
+
+def test_persist_sleeve_point_dsr_defaults_to_null(tmp_path):
+    from datetime import UTC, datetime
+
+    from sibyl.research.strategy_tournament import score_round_for_strategy_pnl
+
+    rr = score_round_for_strategy_pnl(
+        challenger_name="ocaml_csp",
+        as_of="2026-07-08",
+        domain="options",
+        returns=[0.001, -0.0004, 0.0007] * 12,
+        n_trials=5,
+    )
+    db = _FakeDb()
+    assert (
+        persist_sleeve_point(
+            db,
+            strategy="csp",
+            round_result=rr,
+            window_anchor=datetime(2026, 7, 8, tzinfo=UTC),
+            n_observations=rr.n_observations,
+            data_root=tmp_path,
+        )
+        is not None
+    )
+    _, params = db.executed[0]
+    assert params[12] is None  # dsr NULL — reported-not-gating, never fabricated

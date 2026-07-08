@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sibyl.research.strategy_tournament import StrategyTournament
+from sibyl.research.strategy_tournament import StrategyTournament, global_deflated_sharpe
 from sibyl.research.tournament import default_state_path
 from sibyl.trading.sleeves.options_sleeve import (
     OptionsSleeveLedger,
@@ -50,6 +50,7 @@ async def run_once(
     db: Any,
     pre_registered: list[str] | None = None,
     family_size: int | None = None,
+    data_root: Path = Path("data"),
 ) -> dict[str, Any]:
     """One full pass; returns a summary dict (tested directly, ports injected)."""
     ledger = OptionsSleeveLedger(load_states(sleeves_dir))
@@ -101,6 +102,9 @@ async def run_once(
         )
         if rr is None or db is None:
             continue
+        # Phase-5 W1-B: GLOBAL-counter DSR beside the family-deflated PSR.
+        # global_deflated_sharpe is fail-soft (None on any failure) by contract.
+        dsr = global_deflated_sharpe(returns_path=returns_path, db=db)
         anchor = datetime.fromisoformat(as_of).replace(tzinfo=UTC)
         if persist_sleeve_point(
             db,
@@ -108,6 +112,8 @@ async def run_once(
             round_result=rr,
             window_anchor=anchor,
             n_observations=rr.n_observations,
+            dsr=dsr,
+            data_root=data_root,
         ):
             points_written += 1
     tournament.compute_leaderboard()
