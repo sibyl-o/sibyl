@@ -722,11 +722,18 @@ def test_run_once_no_kill_rows_keeps_summary_empty(tmp_path):
 def test_contiguous_block_sharpes_drops_oldest_remainder():
     from write_options_sleeve_returns import _contiguous_block_sharpes
 
+    from sibyl.research.strategy_tournament import per_period_sharpe
+
     rets = [float(i) for i in range(32)]  # 32 % 6 = 2 -> drop the 2 OLDEST
     sharpes = _contiguous_block_sharpes(rets, 6)
     assert len(sharpes) == 6
-    # first block is rets[2:7] — constant-increment block, positive sharpe
     assert all(s > 0 for s in sharpes)
+    # TRIM-DIRECTION DISCRIMINATOR (reviewer-mandated): the first block must be
+    # EXACTLY rets[2:7] = [2..6] — dropping the 2 OLDEST. A regression that
+    # drops the NEWEST instead would make block 0 = [0..4] (sharpe of a
+    # different window) and fail these exact-value pins.
+    assert sharpes[0] == per_period_sharpe([2.0, 3.0, 4.0, 5.0, 6.0])
+    assert sharpes[5] == per_period_sharpe([27.0, 28.0, 29.0, 30.0, 31.0])
 
 
 def _seed_sleeve_history(sleeves_dir, strategy, dates, start_nav=1_000_000, step=500):
