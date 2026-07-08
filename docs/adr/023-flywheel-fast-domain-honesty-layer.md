@@ -80,7 +80,7 @@ never qualifies.
   behind a fail-closed loader; the global monotonic `strategy_trials` counter
   (PG, migration 051) counts every seeded trial at registration, not at
   success — the DSR multiple-testing deflator's spine.
-- **Phase 5 — honesty layer (wave 1 #1224, wave 2 this PR — #PENDING):**
+- **Phase 5 — honesty layer (wave 1 #1224, wave 2 #1225):**
   net-of-cost sleeve NAV (per-side debit from the venue cost presets), global
   `strategy_trials`-deflated DSR beside the family-deflated PSR, NBBO forward
   capture on both trade-log writers → mid booking (D1), the control_1n
