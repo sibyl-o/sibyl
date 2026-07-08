@@ -1,7 +1,7 @@
 # Design Spec — Make the Flywheel Turn on Fast-Feedback Domains
 
 **Date:** 2026-07-04
-**Status:** DRAFT — pending operator review, then → implementation plan (and likely graduates to ADR-023)
+**Status:** GRADUATED to ADR-023 (2026-07-08) — docs/adr/023-flywheel-fast-domain-honesty-layer.md is the binding record; this spec is the design history.
 **Scope:** crypto / options / futures (fast-feedback). Equities/Festina/sports out of scope except where they share the transmission plumbing.
 **Grounded in:** 9-dimension code audit (2026-07-04) + 6/7-leg expert-panel consult.
 
