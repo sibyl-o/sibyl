@@ -19,8 +19,11 @@ Two manifest-registered Python challengers, per-strategy fail-soft, exit 0:
   window_anchor = last return date).
 
 Honesty: min_observations=30 (points below the floor are REFUSED by
-persist_strategy_series_point); n_trials = the ACTIVE manifest family size;
-``:sim`` discriminator via sim=True. DB acquisition via get_db() (the
+persist_strategy_series_point); n_trials = the DOMAIN-scoped ACTIVE manifest
+family size (manifest.family_size — tournaments/selection are per-domain, so
+the VRP tap deflates over the options family and the MOP challenger over the
+futures family, consistent with write_options_sleeve_returns.py); ``:sim``
+discriminator via sim=True. DB acquisition via get_db() (the
 from_env-configured pool — see write_options_sleeve_returns._real_ports for
 why a bare SibylDatabase() is wrong on gmk).
 """
@@ -202,17 +205,6 @@ def run_mop(
 # ── main ─────────────────────────────────────────────────────────────────
 
 
-def _family_size() -> int:
-    """ACTIVE manifest rows = the pre-registered wave family (fail-soft: 12)."""
-    try:
-        from sibyl.trading.sleeves.manifest import get_active, load_manifest
-
-        return max(1, len(get_active(load_manifest())))
-    except Exception:  # noqa: BLE001 — measurement oneshot, off the hot path
-        logger.warning("manifest unreadable — n_trials falls back to 12", exc_info=True)
-        return 12
-
-
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--as-of", default=datetime.now(UTC).date().isoformat())
@@ -227,14 +219,28 @@ def main() -> int:
             db = get_db()
         except Exception:  # noqa: BLE001 — scoreboard tap is fail-soft off the hot path
             logger.warning("python strat returns: DB unavailable — points skipped")
-    n_trials = _family_size()
+    # DOMAIN-scoped PSR families (manifest.family_size): the selection set is
+    # per-domain/tournament — the VRP tap competes against the 11-arm options
+    # family, the lone MOP challenger against the 1-arm futures family.
+    # Fail-soft fallbacks pin today's pre-registered sizes.
+    n_trials_options, n_trials_futures = 11, 1
     try:
-        n = run_vrp(as_of=args.as_of, db=db, n_trials=n_trials)
+        from sibyl.trading.sleeves.manifest import family_size, load_manifest
+
+        rows = load_manifest()
+        n_trials_options = family_size(rows, domain="options")
+        n_trials_futures = family_size(rows, domain="futures")
+    except Exception:  # noqa: BLE001 — measurement oneshot, off the hot path
+        logger.warning(
+            "manifest unreadable — n_trials falls back to options=11 / futures=1", exc_info=True
+        )
+    try:
+        n = run_vrp(as_of=args.as_of, db=db, n_trials=n_trials_options)
         logger.info("vrp: %d observations in series", n)
     except Exception:  # noqa: BLE001 — per-strategy fail-soft (mirror options sleeves)
         logger.warning("vrp: tap failed — point withheld today", exc_info=True)
     try:
-        n = run_mop(db=db, n_trials=n_trials)
+        n = run_mop(db=db, n_trials=n_trials_futures)
         logger.info("mop: %d observations in series", n)
     except Exception:  # noqa: BLE001 — per-strategy fail-soft (mirror options sleeves)
         logger.warning("mop: tap failed — point withheld today", exc_info=True)

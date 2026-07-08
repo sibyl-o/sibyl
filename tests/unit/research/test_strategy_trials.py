@@ -28,7 +28,10 @@ def test_register_seed_trial_inserts_and_returns_true():
     assert register_seed_trial(db, strategy="dispersion", domain="options") is True
     sql, params = db.calls[0]
     assert "INSERT INTO strategy_trials" in sql
-    assert "ON CONFLICT" in sql and "DO NOTHING" in sql and "RETURNING" in sql
+    # Idempotency is keyed (strategy, domain) — a same-named strategy in a
+    # DIFFERENT domain must insert (distinct trial), not silently no-op.
+    assert "ON CONFLICT (strategy, domain)" in sql
+    assert "DO NOTHING" in sql and "RETURNING" in sql
     assert params == ("dispersion", "options", SEED_REASON)
 
 

@@ -81,15 +81,25 @@ Notes:
   day can vol-trip siblings. Also `/tmp/sibyl-dx/halt.json` is SHARED: an
   operator halt stops every arm at its next cycle read. Accepted for the seed
   wave; per-sleeve risk isolation is a Phase-5+ concern.
-* **PSR family n_trials jumps to 10 on deploy — intended pre-registration
-  semantics**: `write_options_sleeve_returns.py` pre-registers every
-  manifest-active OCaml arm into the sleeve family (`n_trials =
-  max(1, len(states))`), so the PSR multiple-testing deflator jumps to 10 on
-  the FIRST post-deploy oneshot run, before any arm has traded. That is the
-  point: trials are counted when the hypothesis is registered, not when it
-  succeeds (anti-forking-paths). A sudden family-size jump in the series is
-  pre-registration working, not a bug. Same semantics for the PG
-  `strategy_trials` counter (12 seed rows on seed day, monotonic forever).
+* **Shared-account buying power is one pool**: all arms draw on ONE Alpaca
+  paper balance (~$99k), so CSP-style collateral posted by an early arm can
+  starve later arms' orders. Rejected orders are NOT booked (the trade-log tap
+  drops Rejected), so a buying-power rejection is a SILENT measurement gap,
+  not a losing trade — check `journalctl --user -u 'sibyl-strat@*'` for
+  rejection warnings during week 1.
+* **PSR family n_trials jumps to 11 on deploy — intended pre-registration
+  semantics**: the family is DOMAIN-scoped (`manifest.family_size` — the
+  active hypotheses competing in the same tournament), so both options
+  writers deflate over the 11-arm options family (10 OCaml arms +
+  `vrp_harvest_paper`) from the FIRST post-deploy oneshot run, before any arm
+  has traded (`write_options_sleeve_returns.py` uses `n_trials = max(1,
+  len(states), family_size)` — the manifest family can only RAISE the
+  deflation; the lone `futures_tsmom_mop` challenger deflates over the 1-arm
+  futures family). That is the point: trials are counted when the hypothesis
+  is registered, not when it succeeds (anti-forking-paths). A sudden
+  family-size jump in the series is pre-registration working, not a bug. Same
+  semantics for the PG `strategy_trials` counter (12 seed rows on seed day,
+  monotonic forever).
 * **Limit-price booking** (manifest cost_model): placements book at the signal
   limit; a shutdown cancel-all can leave phantom entries. The mirror bias also
   exists: a `Partially_filled` placement response books only the reported
@@ -101,10 +111,12 @@ Notes:
   Alpaca paper account (US-listed equity/ETF options). No Deribit leg exists
   in the seed wave — do not read Deribit crypto-options state (or its IV
   plumbing) into any sleeve's results.
-* **Alpaca rate limits**: 12 engines × 60-300s ticks is within the paper
-  API budget, but a thundering restart is staggered by RestartSec=20 +
-  RandomizedDelaySec on the timers. If 429s appear in journals, stagger
-  instance starts by hand.
+* **Alpaca rate limits**: the paper API budget is ≈200 req/min account-wide;
+  10 engines at 60-300s ticks are well under it in steady state, and the
+  seeder enables units SEQUENTIALLY (each waits for Type=notify readiness),
+  which naturally staggers the startup burst (RestartSec=20 +
+  RandomizedDelaySec on the timers cover restarts). If 429s appear in
+  journals, re-seed with pauses between instances.
 * **Engine checkpoints are NOT per-strategy PnL** (shared-account equity) —
   never build attribution on `data/dx_paper_alpaca_<arm>_checkpoint.json`;
   the sleeve ledger (`data/sleeves/options_<arm>.json`) is the measurement SoT.

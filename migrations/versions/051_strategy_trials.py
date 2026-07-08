@@ -14,9 +14,11 @@ Distinct from ``promotion_trial_registry`` (044: per-challenger FROZEN live-gate
 thresholds) and from the per-tournament JSON ``cumulative_trials`` (per-domain
 registration tally). This is the single global counter across all of them.
 
-Idempotent seeding: a partial unique index on ``(strategy) WHERE reason='seed'``
-lets the seeder re-run without inflating the count (first seed wins); non-seed
-reasons (Phase 5) insert freely.
+Idempotent seeding: a partial unique index on ``(strategy, domain) WHERE
+reason='seed'`` lets the seeder re-run without inflating the count (first seed
+wins). Keyed on (strategy, domain) — not strategy alone — so a same-named
+strategy seeded in a DIFFERENT domain is a distinct trial, not a silent no-op
+that would under-count n_trials. Non-seed reasons (Phase 5) insert freely.
 """
 
 from __future__ import annotations
@@ -44,7 +46,7 @@ def upgrade() -> None:
     op.execute(
         """
         CREATE UNIQUE INDEX IF NOT EXISTS ux_strategy_trials_seed
-            ON strategy_trials (strategy) WHERE reason = 'seed'
+            ON strategy_trials (strategy, domain) WHERE reason = 'seed'
         """
     )
 

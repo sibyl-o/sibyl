@@ -133,3 +133,15 @@ def get_active(
     if domain is not None:
         out = [r for r in out if r.domain == domain]
     return out
+
+
+def family_size(rows: list[ManifestRow], *, domain: str) -> int:
+    """PSR multiple-testing family size for one domain's tournament.
+
+    The family = the pre-registered ACTIVE hypotheses in the SAME
+    domain/tournament — tournaments (and thus selection) are per-domain, so
+    PSR's n_trials must deflate over the domain's selection set, regardless
+    of runner (options = 11 today: 10 OCaml arms + vrp_harvest_paper;
+    futures = 1: futures_tsmom_mop). Never below 1.
+    """
+    return max(1, len([r for r in get_active(rows) if r.domain == domain]))
