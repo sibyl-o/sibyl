@@ -1629,8 +1629,29 @@ class EquitiesFeatureExtractor:
             # C6: Filter by as_of to prevent look-ahead bias
             if as_of is not None and "date" in fundamentals.columns:
                 from sibyl.domains.equities.data.accessor import DataAccessor
+                from sibyl.domains.equities.data.pit_availability import (
+                    pit_fundamentals_enabled,
+                )
 
-                row = DataAccessor.get_latest_before(fundamentals, as_of, "date")
+                # Filter on real filing availability (acceptedDate) when enabled
+                # AND populated; otherwise the legacy period-end `date` (which
+                # leaks ~30-90 days). Backward-compatible with old parquet.
+                pit_on = pit_fundamentals_enabled()
+                has_avail = "available_date" in fundamentals.columns and bool(
+                    fundamentals["available_date"].notna().any()
+                )
+                if pit_on and not has_avail:
+                    # Toggle hazard: the flag was enabled but these fundamentals
+                    # were ingested before it, so there is no availability column
+                    # to honour. Fall back to period-end but make the (leaky)
+                    # downgrade LOUD rather than silent — the fix is a re-ingest.
+                    logger.warning(
+                        "SIBYL_PIT_FUNDAMENTALS is on but 'available_date' is "
+                        "missing/empty — fundamentals predate the flag; falling "
+                        "back to period-end (LEAKY). Re-ingest to enforce PIT."
+                    )
+                pit_col = "available_date" if (pit_on and has_avail) else "date"
+                row = DataAccessor.get_latest_before(fundamentals, as_of, pit_col)
                 fundamentals = row.to_dict() if row is not None else {}
             else:
                 fundamentals = fundamentals.sort_values("date").iloc[-1].to_dict()

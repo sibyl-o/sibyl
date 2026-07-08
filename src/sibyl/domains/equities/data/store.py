@@ -43,6 +43,10 @@ def _file_lock(path: Path) -> Iterator[None]:
 _PRICE_COLS = ["date", "open", "high", "low", "close", "volume", "vwap"]
 _FUNDAMENTAL_COLS = [
     "date",
+    # PIT availability: first NYSE session the filing's numbers were public
+    # (from the SEC acceptedDate). The PIT walker filters on this instead of
+    # the fiscal period-end `date` when SIBYL_PIT_FUNDAMENTALS is enabled.
+    "available_date",
     "pe",
     "pb",
     "ps",
