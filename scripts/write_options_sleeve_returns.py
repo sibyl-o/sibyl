@@ -22,6 +22,7 @@ from sibyl.research.tournament import default_state_path
 from sibyl.trading.sleeves.options_sleeve import (
     OptionsSleeveLedger,
     SleeveMarkUnavailable,
+    SleeveState,
     load_states,
     load_trade_log,
     mark_sleeve,
@@ -47,10 +48,16 @@ async def run_once(
     as_of: str,
     snapshot_fn,
     db: Any,
+    pre_registered: list[str] | None = None,
 ) -> dict[str, Any]:
     """One full pass; returns a summary dict (tested directly, ports injected)."""
     ledger = OptionsSleeveLedger(load_states(sleeves_dir))
     states = ledger.replay(load_trade_log(trade_log))
+    # Phase-4 pre-registration: every ACTIVE manifest arm is a live hypothesis
+    # from day one — an untraded arm still accrues a (flat) NAV series, and the
+    # PSR family below covers the PRE-REGISTERED family, not just traded arms.
+    for name in pre_registered or []:
+        states.setdefault(name, SleeveState(strategy=name))
     tournament = StrategyTournament(domain="options", state_path=state_path)
     processed: list[str] = []
     withheld: list[str] = []
@@ -154,6 +161,18 @@ def main() -> int:
     p.add_argument("--no-mark", action="store_true", help="saved-mark fallback only (no API)")
     args = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    pre_registered: list[str] = []
+    try:
+        from sibyl.trading.sleeves.manifest import get_active, load_manifest
+
+        pre_registered = [
+            r.name for r in get_active(load_manifest(), runner="ocaml", domain="options")
+        ]
+    except Exception:  # noqa: BLE001 — measurement oneshot is fail-soft off the hot path
+        logger.warning(
+            "strategy manifest unreadable — sleeve family falls back to traded sleeves",
+            exc_info=True,
+        )
     snapshot_fn, db = _real_ports(args.no_db, args.no_mark)
     summary = asyncio.run(
         run_once(
@@ -164,6 +183,7 @@ def main() -> int:
             as_of=args.as_of,
             snapshot_fn=snapshot_fn,
             db=db,
+            pre_registered=pre_registered,
         )
     )
     logger.info("options sleeves: %s", summary)
