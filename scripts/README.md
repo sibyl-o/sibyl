@@ -18,6 +18,9 @@ Utility and diagnostic scripts for development, debugging, and Polymarket wallet
 | `economics_edge_scan.py` | Live edge comparison: model prob vs Kalshi market price for economics contracts | `uv run python scripts/economics_edge_scan.py --min-edge 3` |
 | `analyze_vrp_history.py` | Historical VRP analysis from local VIX+SPY parquets (regime patterns, signal frequency) | `uv run python scripts/analyze_vrp_history.py` |
 | `paper_vrp.py` | VRP paper trading with full trade lifecycle (FIFO positions, mark-to-market, exits) | `uv run python scripts/paper_vrp.py` |
+| `seed_strategy_sleeves.py` | Fail-closed idempotent seeder for the Phase-4 strategy sleeves (manifest-gated, registers `strategy_trials`) | `uv run python scripts/seed_strategy_sleeves.py [--dry-run]` |
+| `write_python_strat_returns.py` | Daily NAV/returns tap for the Python sleeves (vrp_harvest_paper, futures_tsmom_mop) onto the sleeve rails | timer `sibyl-strat-returns` (Mon–Fri 22:30 UTC) |
+| `write_benchmark_putwrite.py` | Realized-step put-write benchmark series (reserved name `benchmark_putwrite`, never a hypothesis) | timer `sibyl-benchmark-putwrite` (Mon–Fri 22:00 UTC) |
 | `paper_economics_live.py` | Economics live paper trading (Kalshi contracts, FIFO fills, Rich display) | `uv run python scripts/paper_economics_live.py` |
 | `paper_weather_fx.py` | Weather ForecastEx paper trading | `uv run python scripts/paper_weather_fx.py` |
 | `paper_mm_kalshi.py` | Market making paper trader for Kalshi | `uv run python scripts/paper_mm_kalshi.py` |

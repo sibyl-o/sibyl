@@ -178,6 +178,11 @@ Cost is deducted from edge before sizing: `effective_edge = edge - cost_model.pe
 
 | File | Purpose |
 |------|---------|
+| `festina/` | ADR-002 Festina operating-mode subpackage (ConvictionComposite → gate → SLSQP allocator → broker); see CLAUDE.md row |
+| `sleeves/` | Phase-4/5 pre-registered paper-sleeve measurement: fail-closed `manifest.py` loader (RESERVED_NAMES), `options_sleeve.py` net-of-cost NAV ledger (NBBO-mid booking, per-side cost debit), `kill_criteria.py` observe-only evaluator (#1223/#1224/#1225) |
+| `hedging/` | Deep-hedger cross-domain glue (ADR-012): gate, promote, policy inference, registry sync |
+| `basis/` | US-legal CME cash-and-carry basis-harvest paper track (#1200) |
+| `futures/` | TSMOM + beta-overlay futures strategies (ADR-003) |
 | `strategy.py` | `TradingStrategy` ABC, `StrategyConfig`, lifecycle hooks, `update_bankroll()` for dynamic Kelly sizing |
 | `signal.py` | `Signal` dataclass: contract_id, side, quantity, price, edge, model_prob, metadata |
 | `directional.py` | `DirectionalStrategy`: domain-agnostic edge trading via DomainRegistry |

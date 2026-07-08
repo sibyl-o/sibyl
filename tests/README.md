@@ -1,14 +1,14 @@
 # Tests
 
-Test suite for Sibyl. 1375 `.py` files under `tests/` (1290 `test_*.py`) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
+Test suite for Sibyl. 1577 `.py` files under `tests/` (1488 `test_*.py`) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
 
 ## Stats
 
 ```
-~23525 Unit Tests       ████████████████████████████████████████  97%
-   720 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3%
+~26.5K Unit Tests       ████████████████████████████████████████  97%
+   722 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3%
   ─────────────────────────────────────────────────────────────────
-~24245 Total Tests      1290 `test_*.py` (1375 .py total) — collected, CI green
+~27.2K Total Tests      1488 `test_*.py` (1577 .py total) — collected, CI green
 ```
 
 ## Directory Structure
@@ -177,18 +177,18 @@ The factory functions require no external services and are used across all 4 new
 
 ## Test Count by Module
 
-| Module | Test Files | Approximate Tests |
+| Module | Test Files | Approx. `def test_` |
 |--------|:----------:|:-----------------:|
-| domains/crypto | 50 | ~1136 |
-| domains/nfl | 23 | ~474 |
-| domains/nhl | 17 | ~489 |
-| domains/mlb | 17 | ~352 |
-| domains/equities | 12 | ~370 |
-| domains/economics | 8 | ~180 |
-| domains/weather | 6 | ~296 |
-| trading | 28 | ~884 |
-| risk | 16 | ~461 |
-| execution | 20 | ~675 |
-| learning | 25 | ~580 |
-| monitoring | 21 | ~587 |
-| Other (cli, agents, markets, exchanges, etc.) | ~55 | ~1200 |
+| trading | 156 | ~2810 |
+| monitoring | 146 | ~2780 |
+| domains/crypto | 128 | ~2540 |
+| domains/equities | 126 | ~2430 |
+| learning | 109 | ~2120 |
+| execution | 92 | ~1870 |
+| risk | 38 | ~880 |
+| domains/mlb | 42 | ~800 |
+| domains/nhl | 34 | ~760 |
+| domains/weather | 36 | ~600 |
+| domains/nfl | 30 | ~570 |
+| domains/economics | 26 | ~510 |
+| Other (cli, research, agents, markets, exchanges, scripts, etc.) | ~525 | ~7000 |
