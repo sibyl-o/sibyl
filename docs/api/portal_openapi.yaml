@@ -4091,6 +4091,26 @@ paths:
             application/json:
               schema: { type: object, additionalProperties: true }
 
+  /api/portal/kill-recommendations:
+    get:
+      tags: [portal]
+      summary: Observe-only kill-criteria verdicts per strategy sleeve (Phase-5 W2)
+      description: |
+        Read-only view of data/research/kill_recommendations.json — per-sleeve
+        {strategy, kill_recommended, reasons, psr, n_obs, drawdown_cents,
+        drawdown_pct_of_base} evaluated by the 22:15 options-sleeves oneshot
+        from each arm's pre-registered typed kill criteria (manifest
+        psr_floor/kill_min_obs/max_drawdown_pct). A tripped criterion is a
+        RECOMMENDATION plus a DRY-RUN actuation log line — the machine never
+        disables sibyl-strat@ units; the operator flips the manifest row
+        (ADR-005). Observe-only; nothing gates on it.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
   /api/portal/training-status:
     get:
       tags: [portal]

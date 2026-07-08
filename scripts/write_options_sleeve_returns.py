@@ -477,6 +477,15 @@ async def run_once(
                         strategy,
                         "; ".join(verdict.reasons),
                     )
+                    # W2-F: name the exact actuation the machine WOULD take —
+                    # DRY-RUN only, forever operator-gated (ADR-005). If a
+                    # SIBYL_KILL_ENFORCE opt-in ever ships it is via ADR-023's
+                    # staged policy, never a silent flip here.
+                    logger.warning(
+                        "DRY-RUN (operator-gated, ADR-005): would disable sibyl-strat@%s — %s",
+                        strategy,
+                        "; ".join(verdict.reasons),
+                    )
             kill_path = out_dir.parent / "kill_recommendations.json"
             kill_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = kill_path.with_suffix(".json.tmp")

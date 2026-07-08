@@ -698,6 +698,74 @@ def test_run_once_kill_evaluator_is_observe_only(tmp_path):
     assert any("drawdown" in r for r in verdict["reasons"])
 
 
+def test_kill_recommendation_logs_dry_run_actuation_line(tmp_path, caplog):
+    """W2-F: the exact actuation the machine WOULD take is logged DRY-RUN —
+    and only logged; the machine never disables sibyl-strat@ units (ADR-005)."""
+    import logging
+
+    from sibyl.trading.sleeves.manifest import ManifestRow
+
+    trade_log = tmp_path / "options_trades.jsonl"
+    trade_log.write_text(
+        json.dumps(
+            {
+                "timestamp": "2026-07-01T15:00:00+00:00",
+                "request_id": "r1",
+                "strategy": "csp",
+                "underlying": "AAPL",
+                "legs": [
+                    {
+                        "symbol": "AAPL270117P00200000",
+                        "side": "sell",
+                        "qty": 1,
+                        "limit_price_cents": 300,
+                    }
+                ],
+                "status": "filled",
+                "fill_price_cents": 300,
+                "filled_quantity": 1,
+                "order_id": "o1",
+                "error": None,
+            }
+        )
+        + "\n"
+    )
+
+    class _Snap:
+        bid_price, ask_price, last_price = 24.90, 25.10, 25.00
+
+    async def blown_out(symbols):
+        return {s: _Snap() for s in symbols}
+
+    row = ManifestRow(
+        name="csp",
+        runner="ocaml",
+        domain="options",
+        status="active",
+        thesis="t",
+        benchmark="b",
+        cost_model="c",
+        min_sample=30,
+        kill_criteria="drawdown > 20% of the $10k base",
+        max_drawdown_pct=20.0,
+    )
+    with caplog.at_level(logging.WARNING):
+        summary = asyncio.run(
+            run_once(
+                trade_log=trade_log,
+                sleeves_dir=tmp_path / "sleeves",
+                out_dir=tmp_path / "returns",
+                state_path=str(tmp_path / "state.json"),
+                as_of="2026-07-01",
+                snapshot_fn=blown_out,
+                db=None,
+                kill_rows={"csp": row},
+            )
+        )
+    assert summary["kill_recommended"] == ["csp"]
+    assert "DRY-RUN (operator-gated, ADR-005): would disable sibyl-strat@csp" in caplog.text
+
+
 def test_run_once_no_kill_rows_keeps_summary_empty(tmp_path):
     async def _no_quotes(symbols):
         return {}
