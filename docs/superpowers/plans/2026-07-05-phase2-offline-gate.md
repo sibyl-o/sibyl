@@ -1,5 +1,7 @@
 # Phase 2 — Standing Offline Fail-Fast Gate (crypto directional forecast skill) Implementation Plan
 
+> **Status: HISTORICAL — shipped as PR #1207.** This is the SDD plan that built the Phase-2 gate; the merged code is the source of truth. Rescued from an untracked session worktree 2026-07-08.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Reject a distributionally-broken crypto challenger in seconds — before it burns weeks of live shadow soak — by scoring its own leakage-safe out-of-sample directional Brier skill against a climatological baseline, as a fail-closed pre-check on the live shadow-promotion path.
@@ -123,8 +125,8 @@ Expected: PASS (3 tests).
 - [ ] **Step 5: Commit**
 
 ```bash
-git -C /Users/dro/rice/sibyl/.claude/worktrees/phase2-offline-gate add src/sibyl/research/backtest_gate.py tests/unit/research/test_backtest_gate.py
-git -C /Users/dro/rice/sibyl/.claude/worktrees/phase2-offline-gate commit -F- <<'EOF'
+git -C /Users/dro/rice/sibyl/.claude/worktrees/refactored-skipping-seal add src/sibyl/research/backtest_gate.py tests/unit/research/test_backtest_gate.py
+git -C /Users/dro/rice/sibyl/.claude/worktrees/refactored-skipping-seal commit -F- <<'EOF'
 feat(gate): evaluate_delta_brier verdict for the crypto offline directional-skill gate
 EOF
 ```
@@ -244,8 +246,8 @@ Expected: PASS (2 tests).
 - [ ] **Step 5: Commit**
 
 ```bash
-git -C /Users/dro/rice/sibyl/.claude/worktrees/phase2-offline-gate add src/sibyl/domains/crypto/trainer.py tests/unit/domains/crypto/test_trainer_oos_artifact.py
-git -C /Users/dro/rice/sibyl/.claude/worktrees/phase2-offline-gate commit -F- <<'EOF'
+git -C /Users/dro/rice/sibyl/.claude/worktrees/refactored-skipping-seal add src/sibyl/domains/crypto/trainer.py tests/unit/domains/crypto/test_trainer_oos_artifact.py
+git -C /Users/dro/rice/sibyl/.claude/worktrees/refactored-skipping-seal commit -F- <<'EOF'
 feat(crypto): persist leakage-safe OOS directional predictions as offline-gate artifact
 EOF
 ```
@@ -502,8 +504,8 @@ Expected: PASS (all tests). If `get_logger` import path differs, bind to the rea
 - [ ] **Step 5: Commit**
 
 ```bash
-git -C /Users/dro/rice/sibyl/.claude/worktrees/phase2-offline-gate add src/sibyl/domains/crypto/offline_gate.py tests/unit/domains/crypto/test_offline_gate.py
-git -C /Users/dro/rice/sibyl/.claude/worktrees/phase2-offline-gate commit -F- <<'EOF'
+git -C /Users/dro/rice/sibyl/.claude/worktrees/refactored-skipping-seal add src/sibyl/domains/crypto/offline_gate.py tests/unit/domains/crypto/test_offline_gate.py
+git -C /Users/dro/rice/sibyl/.claude/worktrees/refactored-skipping-seal commit -F- <<'EOF'
 feat(crypto): offline directional-skill gate scorer (fail-closed, leakage-safe)
 EOF
 ```
@@ -637,8 +639,8 @@ Expected: PASS (5 tests).
 - [ ] **Step 5: Commit**
 
 ```bash
-git -C /Users/dro/rice/sibyl/.claude/worktrees/phase2-offline-gate add src/sibyl/autopilot/retrain_loop.py tests/unit/autopilot/test_retrain_loop_offline_gate.py
-git -C /Users/dro/rice/sibyl/.claude/worktrees/phase2-offline-gate commit -F- <<'EOF'
+git -C /Users/dro/rice/sibyl/.claude/worktrees/refactored-skipping-seal add src/sibyl/autopilot/retrain_loop.py tests/unit/autopilot/test_retrain_loop_offline_gate.py
+git -C /Users/dro/rice/sibyl/.claude/worktrees/refactored-skipping-seal commit -F- <<'EOF'
 feat(autopilot): fail-closed offline directional-skill pre-check before crypto shadow promotion
 EOF
 ```
@@ -736,8 +738,8 @@ Expected: PASS (3 tests).
 - [ ] **Step 5: Commit**
 
 ```bash
-git -C /Users/dro/rice/sibyl/.claude/worktrees/phase2-offline-gate add src/sibyl/domains/crypto/offline_gate.py src/sibyl/cli/models_cli.py src/sibyl/cli/research_cli.py tests/unit/cli/test_manual_promote_offline_gate.py
-git -C /Users/dro/rice/sibyl/.claude/worktrees/phase2-offline-gate commit -F- <<'EOF'
+git -C /Users/dro/rice/sibyl/.claude/worktrees/refactored-skipping-seal add src/sibyl/domains/crypto/offline_gate.py src/sibyl/cli/models_cli.py src/sibyl/cli/research_cli.py tests/unit/cli/test_manual_promote_offline_gate.py
+git -C /Users/dro/rice/sibyl/.claude/worktrees/refactored-skipping-seal commit -F- <<'EOF'
 feat(cli): break-glass offline-gate enforcement on manual crypto promotes
 EOF
 ```
@@ -786,8 +788,8 @@ Expected: FAIL.
 - [ ] **Step 6: Commit**
 
 ```bash
-git -C /Users/dro/rice/sibyl/.claude/worktrees/phase2-offline-gate add src/sibyl/cli/research_cli.py docs/runbooks/crypto_offline_gate.md tests/unit/cli/test_offline_gate_cli.py
-git -C /Users/dro/rice/sibyl/.claude/worktrees/phase2-offline-gate commit -F- <<'EOF'
+git -C /Users/dro/rice/sibyl/.claude/worktrees/refactored-skipping-seal add src/sibyl/cli/research_cli.py docs/runbooks/crypto_offline_gate.md tests/unit/cli/test_offline_gate_cli.py
+git -C /Users/dro/rice/sibyl/.claude/worktrees/refactored-skipping-seal commit -F- <<'EOF'
 feat(cli): sibyl research offline-gate inspection command + runbook
 EOF
 ```
