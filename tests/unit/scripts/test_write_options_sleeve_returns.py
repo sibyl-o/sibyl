@@ -65,8 +65,13 @@ def test_run_once_end_to_end(tmp_path):
     )
     assert summary["sleeves_processed"] == ["covered_call"]
     assert (tmp_path / "sleeves" / "options_covered_call.json").exists()
+
+    from sibyl.execution.strategy_cost_presets import cost_model_for
+
     hist = (tmp_path / "sleeves" / "history_covered_call.jsonl").read_text()
-    assert json.loads(hist)["nav_cents"] == 1_000_000  # 45_000 credit − 45_000 marked short
+    cost = cost_model_for("spy_option", price_cents=450).per_side_cost_cents(450) * 1 * 100
+    # 45_000 credit − cost debit − 45_000 marked short (Phase-5 W1-A: net-of-cost)
+    assert json.loads(hist)["nav_cents"] == 1_000_000 - cost
 
 
 def test_run_once_withholds_on_unmarkable(tmp_path):

@@ -5,6 +5,7 @@ from dataclasses import dataclass as _dc
 
 import pytest
 
+from sibyl.execution.strategy_cost_presets import cost_model_for
 from sibyl.trading.sleeves.options_sleeve import (
     CAPITAL_BASE_CENTS,
     OptionsSleeveLedger,
@@ -17,6 +18,14 @@ from sibyl.trading.sleeves.options_sleeve import (
     nav_cents,
     save_state,
 )
+
+
+def _opt_cost(price_cents: int, qty: int) -> int:
+    """Per-side booking debit for an OPTION leg: preset-derived, never a magic number."""
+    per_side = cost_model_for("spy_option", price_cents=price_cents).per_side_cost_cents(
+        price_cents
+    )
+    return per_side * qty * 100
 
 
 def _entry(request_id, strategy, legs, status="filled", fill_price_cents=0, filled_quantity=1):
@@ -50,7 +59,7 @@ def test_single_leg_sell_books_credit_times_multiplier():
     )
     states = OptionsSleeveLedger().replay([e])
     s = states["covered_call"]
-    assert s.cash_cents == 90_000
+    assert s.cash_cents == 90_000 - _opt_cost(450, 2)
     assert s.positions == {"AAPL260117C00230000": -2}
 
 
@@ -68,7 +77,7 @@ def test_multi_leg_books_per_leg_limit_prices():
         filled_quantity=1,
     )
     s = OptionsSleeveLedger().replay([e])["iron_condor"]
-    assert s.cash_cents == 18_000
+    assert s.cash_cents == 18_000 - _opt_cost(300, 1) - _opt_cost(120, 1)
     assert s.positions == {"AAPL260117P00200000": -1, "AAPL260117P00190000": 1}
 
 
@@ -82,7 +91,7 @@ def test_replay_is_idempotent_on_request_id():
     ledger = OptionsSleeveLedger()
     once = ledger.replay([e])
     twice = ledger.replay([e])  # same request_id again → no double book
-    assert twice["csp"].cash_cents == once["csp"].cash_cents == 30_000
+    assert twice["csp"].cash_cents == once["csp"].cash_cents == 30_000 - _opt_cost(300, 1)
 
 
 def test_non_filled_entries_are_skipped():
@@ -112,8 +121,8 @@ def test_strategies_isolate():
         fill_price_cents=300,
     )
     states = OptionsSleeveLedger().replay([e1, e2])
-    assert states["covered_call"].cash_cents == 45_000
-    assert states["csp"].cash_cents == 30_000
+    assert states["covered_call"].cash_cents == 45_000 - _opt_cost(450, 1)
+    assert states["csp"].cash_cents == 30_000 - _opt_cost(300, 1)
     assert CAPITAL_BASE_CENTS == 1_000_000
 
 
@@ -128,7 +137,7 @@ def test_partial_fill_books_filled_quantity_not_requested():
         filled_quantity=4,
     )
     s = OptionsSleeveLedger().replay([e])["csp"]
-    assert s.cash_cents == 120_000
+    assert s.cash_cents == 120_000 - _opt_cost(300, 4)
     assert s.positions == {"AAPL260117P00200000": -4}
 
 
@@ -203,11 +212,14 @@ def test_checkpoint_roundtrip(tmp_path):
 def test_golden_reconciliation_two_strategies_cent_exact(tmp_path):
     """Two strategies, shared account, multi-day — NAVs match hand arithmetic to the cent.
 
-    Hand ledger (all integer cents):
-      covered_call: sell 2 C@450 → cash +90_000; day2 mark C mid 5.00 → 50_000/ct
-                    NAV_d2 = 1_000_000 + 90_000 + (−2×50_000) = 990_000
-      csp:          sell 1 P@300 → cash +30_000; buy-to-close 1 P@fill 120 → cash −12_000
-                    NAV_d2 = 1_000_000 + 18_000 + 0 (flat)     = 1_018_000
+    Hand ledger (all integer cents; net-of-cost per Phase-5 W1-A, spy_option
+    preset: per-side debit = max(1, int(price × 0.015)) × qty × 100):
+      covered_call: sell 2 C@450 → cash +90_000 − 1_200 = +88_800;
+                    day2 mark C mid 5.00 → 50_000/ct
+                    NAV_d2 = 1_000_000 + 88_800 + (−2×50_000) = 988_800
+      csp:          sell 1 P@300 → cash +30_000 − 400;
+                    buy-to-close 1 P@fill 120 → cash −12_000 − 100
+                    NAV_d2 = 1_000_000 + 17_500 + 0 (flat)     = 1_017_500
     """
     entries = [
         _entry(
@@ -233,9 +245,12 @@ def test_golden_reconciliation_two_strategies_cent_exact(tmp_path):
     states = OptionsSleeveLedger().replay(entries)
 
     quotes = {"AAPL260117C00230000": _Snap(4.90, 5.10, 5.00)}
-    assert asyncio.run(mark_sleeve(states["covered_call"], _snap_fn(quotes))) == 990_000
+    expected_cc = 1_000_000 + (90_000 - _opt_cost(450, 2)) - 2 * 50_000
+    assert asyncio.run(mark_sleeve(states["covered_call"], _snap_fn(quotes))) == expected_cc
     assert states["csp"].positions == {}  # closed flat — no marks needed
-    assert nav_cents(states["csp"]) == 1_018_000
+    assert nav_cents(states["csp"]) == (
+        1_000_000 + 30_000 - _opt_cost(300, 1) - 12_000 - _opt_cost(120, 1)
+    )
 
 
 # --- Fix A: mid-quote precision (full precision before rounding, multiplier-aware) ---
@@ -300,7 +315,7 @@ def test_invalid_leg_price_skips_whole_entry_and_stays_unprocessed():
         filled_quantity=1,
     )
     ledger.replay([e_good])
-    assert s.cash_cents == 18_000
+    assert s.cash_cents == 18_000 - _opt_cost(300, 1) - _opt_cost(120, 1)
     assert s.positions == {"AAPL260117P00200000": -1, "AAPL260117P00190000": 1}
     assert "rB1" in s.processed
 
@@ -330,7 +345,7 @@ def test_zero_filled_quantity_partial_stays_unprocessed_then_books_on_filled():
         filled_quantity=10,
     )
     ledger.replay([e_full])
-    assert s.cash_cents == 300 * 10 * 100
+    assert s.cash_cents == 300 * 10 * 100 - _opt_cost(300, 10)
     assert s.positions == {"AAPL260117P00200000": -10}
 
 
@@ -339,7 +354,7 @@ def test_zero_filled_quantity_partial_stays_unprocessed_then_books_on_filled():
 
 def test_partial_then_filled_books_only_the_increment():
     # partial(4)@300 then filled(10)@310, single-leg sell:
-    # cash = 4*300*100 + 6*310*100 = 120_000 + 186_000 = 306_000; position -10
+    # cash = 4*300*100 + 6*310*100 = 120_000 + 186_000 = 306_000 (gross); position -10
     leg = {"symbol": "AAPL260117P00200000", "side": "sell", "qty": 10, "limit_price_cents": 300}
     e1 = _entry(
         "rD1", "csp", [dict(leg)], status="partial", fill_price_cents=300, filled_quantity=4
@@ -351,7 +366,7 @@ def test_partial_then_filled_books_only_the_increment():
     ledger.replay([e1])
     states = ledger.replay([e2])
     s = states["csp"]
-    assert s.cash_cents == 306_000
+    assert s.cash_cents == 306_000 - _opt_cost(300, 4) - _opt_cost(310, 6)
     assert s.positions == {"AAPL260117P00200000": -10}
 
 
@@ -368,7 +383,7 @@ def test_partial_then_filled_replayed_twice_is_idempotent():
     s = ledger.states["csp"]
     cash_once, pos_once = s.cash_cents, dict(s.positions)
     ledger.replay([e1, e2])  # replay BOTH again
-    assert s.cash_cents == cash_once == 306_000
+    assert s.cash_cents == cash_once == 306_000 - _opt_cost(300, 4) - _opt_cost(310, 6)
     assert s.positions == pos_once == {"AAPL260117P00200000": -10}
 
 
@@ -528,3 +543,36 @@ def test_load_trade_log_corrupt_line_is_skipped(tmp_path):
     entries = load_trade_log(p)
     assert len(entries) == 1
     assert entries[0]["request_id"] == "rJ2"
+
+
+# --- Phase-5 W1-A: net-of-cost booking (per-side debit from the cost presets) ---
+
+
+def test_booking_debits_spy_option_preset_per_side_cost():
+    e = _entry(
+        "rW1",
+        "csp",
+        [{"symbol": "AAPL260117P00200000", "side": "sell", "qty": 2, "limit_price_cents": 300}],
+        fill_price_cents=300,
+        filled_quantity=2,
+    )
+    s = OptionsSleeveLedger().replay([e])["csp"]
+    per_side = cost_model_for("spy_option", price_cents=300).per_side_cost_cents(300)
+    assert s.cash_cents == 2 * 300 * 100 - per_side * 2 * 100
+    assert per_side >= 1  # the preset floors at 1¢ — a booked leg is never free
+
+
+def test_booking_debits_us_equity_preset_for_equity_legs():
+    # Equity leg (non-OCC symbol, multiplier ×1): us_equity preset (1bp), NOT the
+    # 1.5% options half-spread — costs must be honest, not fabricated.
+    e = _entry(
+        "rW2",
+        "hedge",
+        [{"symbol": "AAPL", "side": "buy", "qty": 10, "limit_price_cents": 15_000}],
+        fill_price_cents=15_000,
+        filled_quantity=10,
+    )
+    s = OptionsSleeveLedger().replay([e])["hedge"]
+    per_side = cost_model_for("us_equity", price_cents=15_000).per_side_cost_cents(15_000)
+    assert s.cash_cents == -(15_000 * 10) - per_side * 10
+    assert s.positions == {"AAPL": 10}

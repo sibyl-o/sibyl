@@ -25,6 +25,14 @@ An entry is skipped WHOLE (never partially booked, never marked processed) if
 any leg that would be booked resolves to a non-positive price — a corrected
 later entry (same request_id, fixed price) can still book.
 
+Net-of-cost (Phase-5 W1-A): every booked leg also debits a per-side
+transaction cost from sleeve cash — option legs at the spy_option preset
+(1.5% half-spread, $0 commission), equity legs at us_equity (1bp) — via
+sibyl.execution.strategy_cost_presets.cost_model_for, scaled qty × multiplier.
+Booked entry-price fields are untouched; the NAV series (and every PSR/DSR
+downstream) is therefore net of cost. Idempotent by construction: the debit
+rides the same cumulative per-request_id increment as the notional.
+
 Sole writer of checkpoints: scripts/write_options_sleeve_returns.py (oneshot).
 """
 
@@ -37,6 +45,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
+
+from sibyl.execution.strategy_cost_presets import cost_model_for
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +67,23 @@ def is_option_symbol(symbol: str) -> bool:
 
 def _leg_multiplier(symbol: str) -> int:
     return 100 if is_option_symbol(symbol) else 1
+
+
+def _per_side_cost_cents(symbol: str, price_cents: int) -> int:
+    """Per-UNIT per-side transaction cost for one booked leg (integer cents).
+
+    Phase-5 W1-A net-of-cost booking: option legs use the ``spy_option`` preset
+    (1.5% half-spread, $0 Alpaca options commission); equity legs use
+    ``us_equity`` (1bp + PFOF drag) — applying the options half-spread to a
+    several-hundred-dollar stock leg would FABRICATE a cost no manifest row
+    pre-registered. Scaled by qty × multiplier at the booking site, exactly
+    like the notional itself.
+    """
+    if is_option_symbol(symbol):
+        return cost_model_for("spy_option", price_cents=price_cents).per_side_cost_cents(
+            price_cents
+        )
+    return cost_model_for("us_equity", price_cents=price_cents).per_side_cost_cents(price_cents)
 
 
 def _occ_expiry(symbol: str) -> date | None:
@@ -159,9 +186,15 @@ class OptionsSleeveLedger:
 
             booked_any = False
             for symbol, side, book_qty, price_cents in leg_plan:
-                notional = price_cents * book_qty * _leg_multiplier(symbol)
+                multiplier = _leg_multiplier(symbol)
+                notional = price_cents * book_qty * multiplier
                 signed_qty = book_qty if side == "buy" else -book_qty
                 state.cash_cents += -notional if side == "buy" else notional
+                # Phase-5 W1-A: per-side cost debit — the persisted NAV series
+                # (and every PSR/DSR downstream) is NET of transaction cost.
+                # Booked price fields stay as-is; only cash carries the debit.
+                cost = _per_side_cost_cents(symbol, price_cents) * book_qty * multiplier
+                state.cash_cents -= cost
                 new_qty = state.positions.get(symbol, 0) + signed_qty
                 if new_qty == 0:
                     state.positions.pop(symbol, None)
