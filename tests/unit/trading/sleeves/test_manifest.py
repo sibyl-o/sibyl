@@ -168,3 +168,64 @@ def test_control_1n_is_not_a_manifest_row_so_family_size_cannot_count_it():
     rows = load_manifest(_REPO_ROOT / DEFAULT_MANIFEST_PATH)
     assert "control_1n" not in {r.name for r in rows}
     assert family_size(rows, domain="options") == 11  # unchanged by the control
+
+
+# --- Task-4 review rider R1: reserved-name guard (control_1n collision) ---
+
+
+def test_reserved_name_control_1n_raises(tmp_path):
+    """A manifest row named control_1n would silently collide with the 1/N
+    benchmark's own scoreboard series via upsert — fail closed instead."""
+    with pytest.raises(ManifestError, match="control_1n"):
+        load_manifest(_write(tmp_path, _VALID_ROW.replace('"dispersion"', '"control_1n"')))
+
+
+# --- Phase-5 W1-F: typed kill-criteria fields (optional, fail-closed types) ---
+
+_KILL_FIELDS = "\npsr_floor = 0.2\nkill_min_obs = 60\nmax_drawdown_pct = 20.0\n"
+
+
+def test_kill_fields_parse_when_present(tmp_path):
+    rows = load_manifest(_write(tmp_path, _VALID_ROW + _KILL_FIELDS))
+    assert rows[0].psr_floor == 0.2
+    assert rows[0].kill_min_obs == 60
+    assert rows[0].max_drawdown_pct == 20.0
+
+
+def test_kill_fields_default_none_when_absent(tmp_path):
+    rows = load_manifest(_write(tmp_path, _VALID_ROW))
+    assert rows[0].psr_floor is None
+    assert rows[0].kill_min_obs is None
+    assert rows[0].max_drawdown_pct is None
+
+
+def test_kill_fields_bad_types_fail_closed(tmp_path):
+    with pytest.raises(ManifestError, match="psr_floor"):
+        load_manifest(_write(tmp_path, _VALID_ROW + '\npsr_floor = "high"\n'))
+    with pytest.raises(ManifestError, match="kill_min_obs"):
+        load_manifest(_write(tmp_path, _VALID_ROW + "\nkill_min_obs = true\n"))
+    with pytest.raises(ManifestError, match="kill_min_obs"):
+        load_manifest(_write(tmp_path, _VALID_ROW + "\nkill_min_obs = 0\n"))
+    with pytest.raises(ManifestError, match="max_drawdown_pct"):
+        load_manifest(_write(tmp_path, _VALID_ROW + "\nmax_drawdown_pct = 0\n"))
+
+
+def test_checked_in_manifest_kill_fields_backfilled():
+    """Drift gate: the 12 active rows carry typed fields matching THEIR OWN prose.
+    The two Python rows' prose has NO drawdown clause — the typed field must not
+    invent one."""
+    rows = load_manifest(_REPO_ROOT / DEFAULT_MANIFEST_PATH)
+    active = get_active(rows)
+    assert all(r.psr_floor == 0.2 for r in active)
+    assert all(r.kill_min_obs == 60 for r in active)
+    ocaml_rows = [r for r in active if r.runner == "ocaml"]
+    assert len(ocaml_rows) == 10
+    assert all(r.max_drawdown_pct == 20.0 for r in ocaml_rows)
+    python_rows = [r for r in active if r.runner == "python"]
+    assert {r.name for r in python_rows} == {"vrp_harvest_paper", "futures_tsmom_mop"}
+    assert all(r.max_drawdown_pct is None for r in python_rows)
+    excluded = [r for r in rows if r.status == "excluded"]
+    assert all(
+        r.psr_floor is None and r.kill_min_obs is None and r.max_drawdown_pct is None
+        for r in excluded
+    )

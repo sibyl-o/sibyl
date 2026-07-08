@@ -14,6 +14,7 @@ import argparse
 import asyncio
 import json
 import logging
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,8 @@ from sibyl.research.strategy_tournament import (
     probabilistic_sharpe_ratio,
 )
 from sibyl.research.tournament import default_state_path
+from sibyl.trading.sleeves.kill_criteria import evaluate_kill
+from sibyl.trading.sleeves.manifest import ManifestRow
 from sibyl.trading.sleeves.options_sleeve import (
     OptionsSleeveLedger,
     SleeveMarkUnavailable,
@@ -156,6 +159,23 @@ def write_paired_artifact(
     return payload
 
 
+def _read_nav_history(sleeves_dir: Path, strategy: str) -> list[int]:
+    """nav_cents series (ascending) from history_<strategy>.jsonl; fail-soft []."""
+    p = sleeves_dir / f"history_{strategy}.jsonl"
+    if not p.exists():
+        return []
+    out: list[int] = []
+    for line in p.read_text().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            out.append(int(json.loads(line)["nav_cents"]))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return out
+
+
 async def run_once(
     *,
     trade_log: Path,
@@ -169,6 +189,7 @@ async def run_once(
     family_size: int | None = None,
     data_root: Path = Path("data"),
     control_stems: list[str] | None = None,
+    kill_rows: dict[str, ManifestRow] | None = None,
 ) -> dict[str, Any]:
     """One full pass; returns a summary dict (tested directly, ports injected)."""
     ledger = OptionsSleeveLedger(load_states(sleeves_dir))
@@ -216,11 +237,15 @@ async def run_once(
     # count — conservative direction.
     n_trials = max(1, len(states), family_size or 0)
     points_written = 0
+    rr_by_strategy: dict[str, Any] = {}
     for strategy, returns_path in scored:
         rr = score_sleeve(
             tournament, strategy=strategy, returns_path=returns_path, as_of=as_of, n_trials=n_trials
         )
-        if rr is None or db is None:
+        if rr is None:
+            continue
+        rr_by_strategy[strategy] = rr
+        if db is None:
             continue
         # Phase-5 W1-B: GLOBAL-counter DSR beside the family-deflated PSR.
         # global_deflated_sharpe is fail-soft (None on any failure) by contract.
@@ -276,12 +301,56 @@ async def run_once(
     except Exception:  # noqa: BLE001 — observe-only artifact, never the oneshot's exit
         logger.warning("paired-vs-control artifact failed — skipped", exc_info=True)
 
+    # ── Phase-5 W1-F: structured kill criteria — OBSERVE-ONLY (ADR-005) ──
+    # A tripped criterion is logged + recorded; disabling the unit / flipping
+    # the manifest row to `excluded` is the OPERATOR's move, never this code's.
+    kill_recommended: list[str] = []
+    if kill_rows:
+        try:
+            verdicts: list[dict] = []
+            for strategy in sorted(states):
+                row = kill_rows.get(strategy)
+                if row is None:
+                    continue
+                rr = rr_by_strategy.get(strategy)
+                verdict = evaluate_kill(
+                    row,
+                    _read_nav_history(sleeves_dir, strategy),
+                    psr=rr.ic if rr is not None else None,
+                    n_obs=rr.n_observations if rr is not None else 0,
+                )
+                verdicts.append(asdict(verdict))
+                if verdict.kill_recommended:
+                    kill_recommended.append(strategy)
+                    logger.warning(
+                        "KILL RECOMMENDED (observe-only, nothing disabled): %s — %s",
+                        strategy,
+                        "; ".join(verdict.reasons),
+                    )
+            kill_path = out_dir.parent / "kill_recommendations.json"
+            kill_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = kill_path.with_suffix(".json.tmp")
+            tmp.write_text(
+                json.dumps(
+                    {
+                        "generated_at": datetime.now(UTC).isoformat(),
+                        "as_of": as_of,
+                        "verdicts": verdicts,
+                    },
+                    indent=2,
+                )
+            )
+            tmp.replace(kill_path)
+        except Exception:  # noqa: BLE001 — observe-only, never the oneshot's exit
+            logger.warning("kill-criteria evaluation failed — skipped", exc_info=True)
+
     return {
         "sleeves_processed": processed,
         "sleeves_withheld": withheld,
         "rounds_scored": len(scored),
         "points_written": points_written,
         "control_points": len(control_rows),
+        "kill_recommended": kill_recommended,
     }
 
 
@@ -335,6 +404,7 @@ def main() -> int:
     pre_registered: list[str] = []
     family: int | None = None
     control_stems: list[str] | None = None
+    kill_rows: dict[str, ManifestRow] | None = None
     try:
         from sibyl.trading.sleeves.manifest import family_size, get_active, load_manifest
 
@@ -350,6 +420,8 @@ def main() -> int:
         control_stems = [
             f"ocaml_{r.name}" for r in get_active(rows, runner="ocaml", domain="options")
         ] + [r.name for r in get_active(rows, runner="python", domain="options")]
+        # W1-F: typed kill rows for the OCaml sleeves this oneshot owns.
+        kill_rows = {r.name: r for r in get_active(rows, runner="ocaml", domain="options")}
     except Exception:  # noqa: BLE001 — measurement oneshot is fail-soft off the hot path
         logger.warning(
             "strategy manifest unreadable — sleeve family falls back to traded sleeves",
@@ -368,6 +440,7 @@ def main() -> int:
             pre_registered=pre_registered,
             family_size=family,
             control_stems=control_stems,
+            kill_rows=kill_rows,
         )
     )
     logger.info("options sleeves: %s", summary)

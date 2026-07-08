@@ -572,3 +572,143 @@ def test_run_once_writes_paired_vs_control_artifact(tmp_path):
     assert a["n_obs"] == 10 and a["published"] is False  # 10 < 30 -> recorded, not published
     assert set(a) >= {"delta_mean", "ci_low", "ci_high", "p_value", "n_obs", "block_len"}
     assert "control_1n" not in artifact["strategies"]  # never paired against itself
+
+
+# --- Task-4 review rider R2: control_1n exclusion-3 pin (self-reference guard) ---
+
+
+def test_run_once_excludes_stale_control_1n_from_its_own_stems(tmp_path):
+    """Hostile control_stems including 'control_1n' itself, with a stale
+    control_1n.jsonl already on disk from a prior run — the recomputed
+    control must be the mean of the OTHER series only, never self-referencing
+    (run_once strips CONTROL_MODEL_ID from control_stems before computing)."""
+    out_dir = tmp_path / "returns"
+    _write_series(
+        out_dir / "ocaml_a.jsonl",
+        [("2026-07-01", 0.01), ("2026-07-02", 0.02)],
+    )
+    _write_series(
+        out_dir / "ocaml_b.jsonl",
+        [("2026-07-01", 0.03), ("2026-07-02", 0.04)],
+    )
+    # stale control_1n.jsonl from a prior run — wildly different values that
+    # would corrupt the mean if the loop ever read itself back in.
+    _write_series(
+        out_dir / "control_1n.jsonl",
+        [("2026-07-01", 99.0), ("2026-07-02", 99.0)],
+    )
+
+    async def _no_quotes(symbols):
+        return {}
+
+    asyncio.run(
+        run_once(
+            trade_log=tmp_path / "options_trades.jsonl",
+            sleeves_dir=tmp_path / "sleeves",
+            out_dir=out_dir,
+            state_path=str(tmp_path / "state.json"),
+            as_of="2026-07-02",
+            snapshot_fn=_no_quotes,
+            db=None,
+            control_stems=["ocaml_a", "ocaml_b", "control_1n"],  # hostile: includes itself
+        )
+    )
+    rows = [json.loads(x) for x in (out_dir / "control_1n.jsonl").read_text().splitlines() if x]
+    assert rows[0]["return"] == 0.02  # (0.01 + 0.03) / 2 — NOT contaminated by the stale 99.0
+    assert rows[1]["return"] == 0.03  # (0.02 + 0.04) / 2
+    assert all(r["n_strategies"] == 2 for r in rows)
+
+
+# --- Phase-5 W1-F: observe-only kill-criteria evaluator ---
+
+
+def test_run_once_kill_evaluator_is_observe_only(tmp_path):
+    """A blown-out sleeve gets a RECOMMENDATION (summary key + artifact + it
+    keeps processing normally) — nothing is disabled (ADR-005)."""
+    from sibyl.trading.sleeves.manifest import ManifestRow
+
+    trade_log = tmp_path / "options_trades.jsonl"
+    trade_log.write_text(
+        json.dumps(
+            {
+                "timestamp": "2026-07-01T15:00:00+00:00",
+                "request_id": "r1",
+                "strategy": "csp",
+                "underlying": "AAPL",
+                "legs": [
+                    {
+                        "symbol": "AAPL270117P00200000",
+                        "side": "sell",
+                        "qty": 1,
+                        "limit_price_cents": 300,
+                    }
+                ],
+                "status": "filled",
+                "fill_price_cents": 300,
+                "filled_quantity": 1,
+                "order_id": "o1",
+                "error": None,
+            }
+        )
+        + "\n"
+    )
+
+    class _Snap:  # the short put blew out to $25.00 -> mark 250_000c/contract
+        bid_price, ask_price, last_price = 24.90, 25.10, 25.00
+
+    async def blown_out(symbols):
+        return {s: _Snap() for s in symbols}
+
+    row = ManifestRow(
+        name="csp",
+        runner="ocaml",
+        domain="options",
+        status="active",
+        thesis="t",
+        benchmark="b",
+        cost_model="c",
+        min_sample=30,
+        kill_criteria="PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base",
+        psr_floor=0.2,
+        kill_min_obs=60,
+        max_drawdown_pct=20.0,
+    )
+    summary = asyncio.run(
+        run_once(
+            trade_log=trade_log,
+            sleeves_dir=tmp_path / "sleeves",
+            out_dir=tmp_path / "returns",
+            state_path=str(tmp_path / "state.json"),
+            as_of="2026-07-01",
+            snapshot_fn=blown_out,
+            db=None,
+            kill_rows={"csp": row},
+        )
+    )
+    # NAV ≈ 1_000_000 + (30_000 − cost) − 250_000 ≈ 779_600 -> dd ≈ 22% of base
+    assert summary["kill_recommended"] == ["csp"]
+    assert summary["sleeves_processed"] == ["csp"]  # still processed — observe-only
+    artifact = json.loads((tmp_path / "kill_recommendations.json").read_text())
+    verdict = next(v for v in artifact["verdicts"] if v["strategy"] == "csp")
+    assert verdict["kill_recommended"] is True
+    assert any("drawdown" in r for r in verdict["reasons"])
+
+
+def test_run_once_no_kill_rows_keeps_summary_empty(tmp_path):
+    async def _no_quotes(symbols):
+        return {}
+
+    summary = asyncio.run(
+        run_once(
+            trade_log=tmp_path / "options_trades.jsonl",
+            sleeves_dir=tmp_path / "sleeves",
+            out_dir=tmp_path / "returns",
+            state_path=str(tmp_path / "state.json"),
+            as_of="2026-07-07",
+            snapshot_fn=_no_quotes,
+            db=None,
+            pre_registered=["dispersion"],
+        )
+    )
+    assert summary["kill_recommended"] == []
+    assert not (tmp_path / "kill_recommendations.json").exists()
