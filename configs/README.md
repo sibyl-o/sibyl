@@ -32,7 +32,9 @@ Paper trading configuration profiles for local development and testing. Each TOM
 > (`paper_equities_{30,60,90,120,250}d`, `paper_equities_alpaca`, `paper_equities_v8c`),
 > shadow/cohort configs (`shadow_crypto_v16b`, `paper_nfl_cohort`), and infra configs
 > (`allocation`, `architect`, `autopilot`, `supervisor`, `tournament`, `watchdog`,
-> `cross_domain_priors`, `research_sources`, etc.). Run `ls configs/*.toml` for the full list.
+> `cross_domain_priors`, `research_sources`, `strategy_manifest` — the Phase-4
+> pre-registration manifest for the 12 measured paper sleeves, fail-closed loader
+> `trading/sleeves/manifest.py`, etc.). Run `ls configs/*.toml` for the full list.
 
 ## Profile Comparison
 
