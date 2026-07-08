@@ -763,7 +763,10 @@ def test_kill_recommendation_logs_dry_run_actuation_line(tmp_path, caplog):
             )
         )
     assert summary["kill_recommended"] == ["csp"]
-    assert "DRY-RUN (operator-gated, ADR-005): would disable sibyl-strat@csp" in caplog.text
+    assert (
+        "DRY-RUN (operator-gated per ADR-005; staged policy ADR-023 §3-D4): would disable sibyl-strat@csp"
+        in caplog.text
+    )
 
 
 def test_run_once_no_kill_rows_keeps_summary_empty(tmp_path):

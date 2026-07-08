@@ -482,7 +482,8 @@ async def run_once(
                     # SIBYL_KILL_ENFORCE opt-in ever ships it is via ADR-023's
                     # staged policy, never a silent flip here.
                     logger.warning(
-                        "DRY-RUN (operator-gated, ADR-005): would disable sibyl-strat@%s — %s",
+                        "DRY-RUN (operator-gated per ADR-005; staged policy ADR-023 §3-D4): "
+                        "would disable sibyl-strat@%s — %s",
                         strategy,
                         "; ".join(verdict.reasons),
                     )
