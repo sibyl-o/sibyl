@@ -1,0 +1,19 @@
+[Unit]
+Description=Sibyl put-write benchmark series (benchmark_putwrite.jsonl for the paired-vs-benchmark artifact)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/write_benchmark_putwrite.py
+TimeoutStartSec=600
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-benchmark-putwrite
+
+[Install]
+WantedBy=default.target

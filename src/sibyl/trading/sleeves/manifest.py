@@ -29,10 +29,12 @@ VALID_STATUSES = frozenset({"active", "excluded"})
 VALID_RUNNERS = frozenset({"ocaml", "python"})
 # Must mirror sibyl.monitoring.scoreboard.STRATEGY_DOMAINS (drift-gated in tests).
 VALID_DOMAINS = frozenset({"options", "futures", "commodity"})
-# Must mirror write_options_sleeve_returns.CONTROL_MODEL_ID — the synthetic
-# 1/N benchmark series. A manifest row with this name would silently collide
-# with the control's own scoreboard series via upsert (Task-4 review rider R1).
-RESERVED_NAMES = frozenset({"control_1n"})
+# Must mirror write_options_sleeve_returns.CONTROL_MODEL_ID and
+# scripts/write_benchmark_putwrite.BENCHMARK_MODEL_ID — synthetic benchmark /
+# control series. A manifest row with one of these names would silently collide
+# with that series' returns stem and let family_size count a yardstick as a
+# hypothesis (Task-4 review rider R1; W2-B).
+RESERVED_NAMES = frozenset({"control_1n", "benchmark_putwrite"})
 
 _REQUIRED_FIELDS = (
     "name",
@@ -114,8 +116,8 @@ def load_manifest(path: Path = DEFAULT_MANIFEST_PATH) -> list[ManifestRow]:
             raise ManifestError(f"{p}: duplicate strategy name {name!r}")
         if name in RESERVED_NAMES:
             raise ManifestError(
-                f"{p}: {name!r} is reserved for the synthetic 1/N control — "
-                f"a manifest row with this name would collide with its scoreboard series"
+                f"{p}: {name!r} is reserved for a synthetic control/benchmark series — "
+                f"a manifest row with this name would collide with its returns stem"
             )
         seen.add(name)
         status = str(e["status"])
