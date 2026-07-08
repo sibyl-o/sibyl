@@ -6,19 +6,32 @@ Phase 0 of the fast-domain flywheel (see docs/superpowers/specs/
 checkpoints. Per-sleeve fail-soft: an unmarkable sleeve WITHHOLDS today's point
 (never fabricates a mark — ADR-021) but keeps its replayed checkpoint. Exit 0
 unless the trade log itself is unreadable.
+
+SOLE WRITER of data/research/tournament_state_options.json too — the 22:30
+python-strat writer keeps its own tournament_state_options_python.json (W1-G
+race fix).
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sibyl.research.strategy_tournament import StrategyTournament
+from sibyl.monitoring.scoreboard import persist_strategy_series_point
+from sibyl.research.strategy_tournament import (
+    StrategyTournament,
+    global_deflated_sharpe,
+    probabilistic_sharpe_ratio,
+)
 from sibyl.research.tournament import default_state_path
+from sibyl.trading.sleeves.kill_criteria import evaluate_kill
+from sibyl.trading.sleeves.manifest import ManifestRow
 from sibyl.trading.sleeves.options_sleeve import (
     OptionsSleeveLedger,
     SleeveMarkUnavailable,
@@ -29,7 +42,12 @@ from sibyl.trading.sleeves.options_sleeve import (
     save_state,
 )
 from sibyl.trading.sleeves.returns_writer import append_nav_point, write_returns_jsonl
-from sibyl.trading.sleeves.scoring import persist_sleeve_point, score_sleeve
+from sibyl.trading.sleeves.scoring import (
+    MIN_OBSERVATIONS,
+    WINDOW_DAYS,
+    persist_sleeve_point,
+    score_sleeve,
+)
 
 logger = logging.getLogger("options_sleeves")
 
@@ -37,6 +55,129 @@ DEFAULT_TRADE_LOG = "data/options_trades.jsonl"
 DEFAULT_SLEEVES_DIR = "data/sleeves"
 DEFAULT_OUT_DIR = "data/research/options_sleeve_returns"
 DEFAULT_STATE_PATH = str(default_state_path("options"))
+
+# Phase-5 W1-D: the 1/N benchmark. NEVER a manifest row, NEVER a strategy_trials
+# row, NEVER a tournament challenger — it is the yardstick, not a hypothesis.
+CONTROL_MODEL_ID = "control_1n"
+
+
+def compute_control_1n(out_dir: Path, series_stems: list[str]) -> list[dict]:
+    """Equal-weight mean of per-date returns across the family, SHARED dates only.
+
+    Reads ``<out_dir>/<stem>.jsonl`` per stem (r_strategies CONTRACT shape);
+    a missing/empty series is skipped fail-soft (an arm with no returns yet is
+    simply not in the mean — its absence shrinks n_strategies, never fabricates
+    a zero). Dates present in EVERY included series form the control's dates
+    (a withheld day anywhere is withheld for the control too — a missing point,
+    never a mislabeled one). Writes ``<out_dir>/control_1n.jsonl`` atomically;
+    returns the rows written ([] -> nothing written).
+    """
+    series: list[dict[str, float]] = []
+    for stem in series_stems:
+        p = out_dir / f"{stem}.jsonl"
+        if not p.exists():
+            continue
+        by_date: dict[str, float] = {}
+        for i, line in enumerate(p.read_text().splitlines(), 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+                by_date[str(r["date"])] = float(r["return"])
+            except (ValueError, KeyError, TypeError):
+                logger.warning("control_1n: corrupt line %d in %s — skipped", i, p)
+        if by_date:
+            series.append(by_date)
+    if not series:
+        return []
+    shared = sorted(set.intersection(*(set(s) for s in series)))
+    rows = [
+        {
+            "date": d,
+            "return": round(sum(s[d] for s in series) / len(series), 8),
+            "n_strategies": len(series),
+        }
+        for d in shared
+    ]
+    if not rows:
+        return []
+    out = out_dir / f"{CONTROL_MODEL_ID}.jsonl"
+    tmp = out.with_suffix(".jsonl.tmp")
+    tmp.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    tmp.replace(out)
+    return rows
+
+
+def write_paired_artifact(
+    out_dir: Path, artifact_path: Path, stems: list[str], as_of: str
+) -> dict[str, Any] | None:
+    """data/research/paired_vs_control.json — per-strategy paired delta vs control_1n.
+
+    Circular-block-bootstrap paired test (scoreboard_pairs.strategy_paired_daily).
+    Entries below the 30-obs floor are RECORDED with published=false — the
+    number exists, the claim doesn't (ADR-021). Fail-soft per strategy.
+    Returns the payload, or None when there is no control series yet.
+    """
+    control_path = out_dir / f"{CONTROL_MODEL_ID}.jsonl"
+    if not control_path.exists():
+        return None
+    from sibyl.monitoring.scoreboard_pairs import strategy_paired_daily
+
+    strategies: dict[str, Any] = {}
+    for stem in stems:
+        if stem == CONTROL_MODEL_ID:
+            continue
+        p = out_dir / f"{stem}.jsonl"
+        if not p.exists():
+            continue
+        try:
+            cmp_ = strategy_paired_daily(
+                challenger_returns_path=p,
+                control_returns_path=control_path,
+                challenger_id=stem,
+            )
+        except Exception:  # noqa: BLE001 — one bad series must not starve the artifact
+            logger.warning("paired-vs-control: %s failed — skipped", stem, exc_info=True)
+            continue
+        strategies[stem] = {
+            "delta_mean": cmp_.mean_delta,
+            "ci_low": cmp_.delta_ci_low,
+            "ci_high": cmp_.delta_ci_high,
+            "p_value": cmp_.p_value,
+            "n_obs": cmp_.n_matched,
+            "block_len": cmp_.verdict_inputs.get("block_len"),
+            "published": cmp_.n_matched >= MIN_OBSERVATIONS,
+        }
+    payload = {
+        "generated_at": datetime.now(UTC).isoformat(),
+        "as_of": as_of,
+        "control": CONTROL_MODEL_ID,
+        "min_publish_obs": MIN_OBSERVATIONS,
+        "strategies": strategies,
+    }
+    artifact_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = artifact_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, indent=2))
+    tmp.replace(artifact_path)
+    return payload
+
+
+def _read_nav_history(sleeves_dir: Path, strategy: str) -> list[int]:
+    """nav_cents series (ascending) from history_<strategy>.jsonl; fail-soft []."""
+    p = sleeves_dir / f"history_{strategy}.jsonl"
+    if not p.exists():
+        return []
+    out: list[int] = []
+    for line in p.read_text().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            out.append(int(json.loads(line)["nav_cents"]))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return out
 
 
 async def run_once(
@@ -50,6 +191,9 @@ async def run_once(
     db: Any,
     pre_registered: list[str] | None = None,
     family_size: int | None = None,
+    data_root: Path = Path("data"),
+    control_stems: list[str] | None = None,
+    kill_rows: dict[str, ManifestRow] | None = None,
 ) -> dict[str, Any]:
     """One full pass; returns a summary dict (tested directly, ports injected)."""
     ledger = OptionsSleeveLedger(load_states(sleeves_dir))
@@ -58,6 +202,8 @@ async def run_once(
     # from day one — an untraded arm still accrues a (flat) NAV series, and the
     # PSR family below covers the PRE-REGISTERED family, not just traded arms.
     for name in pre_registered or []:
+        if name == CONTROL_MODEL_ID:
+            continue  # the benchmark is never a sleeve (W1-D double-create guard)
         states.setdefault(name, SleeveState(strategy=name))
     tournament = StrategyTournament(domain="options", state_path=state_path)
     processed: list[str] = []
@@ -95,12 +241,19 @@ async def run_once(
     # count — conservative direction.
     n_trials = max(1, len(states), family_size or 0)
     points_written = 0
+    rr_by_strategy: dict[str, Any] = {}
     for strategy, returns_path in scored:
         rr = score_sleeve(
             tournament, strategy=strategy, returns_path=returns_path, as_of=as_of, n_trials=n_trials
         )
-        if rr is None or db is None:
+        if rr is None:
             continue
+        rr_by_strategy[strategy] = rr
+        if db is None:
+            continue
+        # Phase-5 W1-B: GLOBAL-counter DSR beside the family-deflated PSR.
+        # global_deflated_sharpe is fail-soft (None on any failure) by contract.
+        dsr = global_deflated_sharpe(returns_path=returns_path, db=db)
         anchor = datetime.fromisoformat(as_of).replace(tzinfo=UTC)
         if persist_sleeve_point(
             db,
@@ -108,14 +261,100 @@ async def run_once(
             round_result=rr,
             window_anchor=anchor,
             n_observations=rr.n_observations,
+            dsr=dsr,
+            data_root=data_root,
         ):
             points_written += 1
     tournament.compute_leaderboard()
+
+    # ── Phase-5 W1-D: control_1n — equal-weight 1/N benchmark over the family ──
+    # Excluded from n_trials BY CONSTRUCTION: not a manifest row (family_size
+    # can't count it), never registered in strategy_trials or the tournament,
+    # its own PSR uses n_trials=1 and dsr=None (a benchmark is not a hypothesis).
+    stems = control_stems if control_stems is not None else [f"ocaml_{s}" for s in sorted(states)]
+    stems = [s for s in stems if s != CONTROL_MODEL_ID]  # never inside its own mean
+    control_rows: list[dict] = []
+    try:
+        control_rows = compute_control_1n(out_dir, stems)
+        if control_rows and db is not None:
+            rets = [float(r["return"]) for r in control_rows]
+            persist_strategy_series_point(
+                db,
+                model_id=CONTROL_MODEL_ID,
+                model_version=1,
+                domain="options",
+                metric_kind="psr",
+                n_observations=len(rets),
+                min_observations=MIN_OBSERVATIONS,
+                window_anchor=datetime.fromisoformat(str(control_rows[-1]["date"])).replace(
+                    tzinfo=UTC
+                ),
+                window_days=WINDOW_DAYS,
+                sim=True,
+                psr=probabilistic_sharpe_ratio(rets, n_trials=1),
+                dsr=None,  # a control is not a trial — never deflated, never counted
+                low_sample=len(rets) < MIN_OBSERVATIONS,
+                data_root=data_root,
+            )
+    except Exception:  # noqa: BLE001 — benchmark is observe-only, never the oneshot's exit
+        logger.warning("control_1n: computation failed — control withheld today", exc_info=True)
+
+    # ── Phase-5 W1-E: paired-vs-control artifact (observe-only, fail-soft) ──
+    try:
+        write_paired_artifact(out_dir, out_dir.parent / "paired_vs_control.json", stems, as_of)
+    except Exception:  # noqa: BLE001 — observe-only artifact, never the oneshot's exit
+        logger.warning("paired-vs-control artifact failed — skipped", exc_info=True)
+
+    # ── Phase-5 W1-F: structured kill criteria — OBSERVE-ONLY (ADR-005) ──
+    # A tripped criterion is logged + recorded; disabling the unit / flipping
+    # the manifest row to `excluded` is the OPERATOR's move, never this code's.
+    kill_recommended: list[str] = []
+    if kill_rows:
+        try:
+            verdicts: list[dict] = []
+            for strategy in sorted(states):
+                row = kill_rows.get(strategy)
+                if row is None:
+                    continue
+                rr = rr_by_strategy.get(strategy)
+                verdict = evaluate_kill(
+                    row,
+                    _read_nav_history(sleeves_dir, strategy),
+                    psr=rr.ic if rr is not None else None,
+                    n_obs=rr.n_observations if rr is not None else 0,
+                )
+                verdicts.append(asdict(verdict))
+                if verdict.kill_recommended:
+                    kill_recommended.append(strategy)
+                    logger.warning(
+                        "KILL RECOMMENDED (observe-only, nothing disabled): %s — %s",
+                        strategy,
+                        "; ".join(verdict.reasons),
+                    )
+            kill_path = out_dir.parent / "kill_recommendations.json"
+            kill_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = kill_path.with_suffix(".json.tmp")
+            tmp.write_text(
+                json.dumps(
+                    {
+                        "generated_at": datetime.now(UTC).isoformat(),
+                        "as_of": as_of,
+                        "verdicts": verdicts,
+                    },
+                    indent=2,
+                )
+            )
+            tmp.replace(kill_path)
+        except Exception:  # noqa: BLE001 — observe-only, never the oneshot's exit
+            logger.warning("kill-criteria evaluation failed — skipped", exc_info=True)
+
     return {
         "sleeves_processed": processed,
         "sleeves_withheld": withheld,
         "rounds_scored": len(scored),
         "points_written": points_written,
+        "control_points": len(control_rows),
+        "kill_recommended": kill_recommended,
     }
 
 
@@ -168,6 +407,8 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     pre_registered: list[str] = []
     family: int | None = None
+    control_stems: list[str] | None = None
+    kill_rows: dict[str, ManifestRow] | None = None
     try:
         from sibyl.trading.sleeves.manifest import family_size, get_active, load_manifest
 
@@ -176,6 +417,15 @@ def main() -> int:
         # DOMAIN-scoped PSR family: every ACTIVE options hypothesis (OCaml arms
         # + the Python vrp_harvest_paper tap — same tournament, same selection set).
         family = family_size(rows, domain="options")
+        # W1-D: the control averages the SAME family. OCaml arms are written by
+        # this script as ocaml_<name>.jsonl; python options arms (vrp_harvest_paper)
+        # are written by write_python_strat_returns.py into the same directory —
+        # read if present, fail-soft absent (compute_control_1n skips missing).
+        control_stems = [
+            f"ocaml_{r.name}" for r in get_active(rows, runner="ocaml", domain="options")
+        ] + [r.name for r in get_active(rows, runner="python", domain="options")]
+        # W1-F: typed kill rows for the OCaml sleeves this oneshot owns.
+        kill_rows = {r.name: r for r in get_active(rows, runner="ocaml", domain="options")}
     except Exception:  # noqa: BLE001 — measurement oneshot is fail-soft off the hot path
         logger.warning(
             "strategy manifest unreadable — sleeve family falls back to traded sleeves",
@@ -193,6 +443,8 @@ def main() -> int:
             db=db,
             pre_registered=pre_registered,
             family_size=family,
+            control_stems=control_stems,
+            kill_rows=kill_rows,
         )
     )
     logger.info("options sleeves: %s", summary)

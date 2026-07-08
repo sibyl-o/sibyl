@@ -82,3 +82,20 @@ def test_upsert_return_row_is_idempotent_and_sorted(tmp_path):
     assert [r["date"] for r in rows] == ["2026-07-04", "2026-07-07"]
     assert rows[1]["return"] == 0.003
     assert all(r["n_families"] == 5 for r in rows)
+
+
+# ── tournament-state isolation (W1-G) ────────────────────────────────────
+
+
+def test_vrp_tournament_state_is_isolated_from_the_sleeves_writer():
+    """W1-G race fix: the 22:30 VRP tap must not RMW the same tournament state
+    file as the 22:15 options-sleeves oneshot (load->record->save is not atomic
+    across processes; last-writer-wins clobbered rounds). PG scoreboard stays
+    the SoT; tournament state is per-writer bookkeeping."""
+    from write_python_strat_returns import VRP_STATE_PATH
+
+    from sibyl.research.tournament import default_state_path
+
+    assert VRP_STATE_PATH == str(default_state_path("options_python"))
+    assert VRP_STATE_PATH != str(default_state_path("options"))
+    assert VRP_STATE_PATH.endswith("tournament_state_options_python.json")

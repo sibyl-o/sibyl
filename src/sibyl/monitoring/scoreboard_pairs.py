@@ -62,10 +62,13 @@ regardless of domain.
 
 from __future__ import annotations
 
+import json
 import logging
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, Protocol
 
 import numpy as np
@@ -84,6 +87,7 @@ from sibyl.monitoring.scoreboard_metrics import (
     EQUITIES_COMPOSITE_METRIC_KIND,
     EQUITIES_GATE_HORIZON_BUCKET,
     bootstrap_mean_ci,
+    circular_block_bootstrap_means,
     ranked_probability_score,
 )
 
@@ -101,6 +105,7 @@ _HIGHER_IS_BETTER: dict[str, bool] = {
     "rps": False,
     "log_loss": False,
     "calibration_mae": False,
+    "daily_return": True,
 }
 
 
@@ -125,12 +130,16 @@ class PairedComparisonConfig:
     "the challenger's delta CI clears 0" is a decidable test, not a coin flip.
     ``max_ci_halfwidth`` (optional) flags ``low_sample`` when the delta CI is wide
     even at ``n_matched >= min_n`` (underpowered despite the count).
+    ``block_len`` (Phase-5 W1-E): circular-block-bootstrap block length for
+    autocorrelated per-DATE units; None → the matcher's ``default_block_len(n)``
+    policy.
     """
 
     bootstrap_n: int = DEFAULT_BOOTSTRAP_N
     bootstrap_seed: int = DEFAULT_BOOTSTRAP_SEED
     confidence: float = DEFAULT_CONFIDENCE
     max_ci_halfwidth: float | None = None
+    block_len: int | None = None
 
 
 @dataclass(frozen=True)
@@ -169,6 +178,10 @@ class PairedComparison:
     # ``yes_prob`` — pre-fix rows whose signal_predicted_prob is SIDE-RELATIVE and
     # therefore unscoreable against actual_outcome_yes. Counted, never guessed.
     n_legacy_rows_excluded: int = 0
+    # Phase-5 W1-E (strategy matcher): one-sided p = fraction of bootstrap
+    # mean-deltas <= 0 (small = the challenger's edge over the control is
+    # unlikely to be resampling luck). None for the matchers that don't set it.
+    p_value: float | None = None
     # The minimal dict the PR-C gate scores on (mirrors the fields above).
     verdict_inputs: dict[str, Any] = field(default_factory=dict)
 
@@ -188,6 +201,7 @@ class PairedComparison:
             "mean_delta": self.mean_delta,
             "delta_ci_low": self.delta_ci_low,
             "delta_ci_high": self.delta_ci_high,
+            "p_value": self.p_value,
             "low_sample": self.low_sample,
             "sufficient": self.sufficient,
             "min_n": self.min_n,
@@ -1338,3 +1352,173 @@ def paired_comparison(
         )
 
     raise ValueError(f"paired_comparison: unknown domain {domain!r}")
+
+
+# ---------------------------------------------------------------------------
+# Phase-5 W1-E — continuous-PnL strategies: per-DATE paired daily returns
+# vs the 1/N control (file-based; the returns JSONLs are the SoT here,
+# not model_performance_series — marginal PSR rows are not pairable units).
+# ---------------------------------------------------------------------------
+
+STRATEGY_PAIRED_METRIC_KIND = "daily_return"
+STRATEGY_CONTROL_ID = "control_1n"
+_STRATEGY_MATCH_KEY = ("date",)
+
+
+def default_block_len(n: int) -> int:
+    """Panel-settled block-length policy: max(3, round(n ** (1/3)))."""
+    return max(3, round(float(n ** (1.0 / 3.0))))
+
+
+def _load_daily_returns(path: Path | str) -> dict[str, float]:
+    """{date -> return} from a returns JSONL (r_strategies CONTRACT shape).
+
+    Fail-soft {} on a missing/unreadable file; a corrupt line is skipped (the
+    matcher then honestly reports fewer matched units, never a guessed one).
+    """
+    p = Path(path)
+    if not p.exists():
+        return {}
+    out: dict[str, float] = {}
+    try:
+        lines = p.read_text().splitlines()
+    except OSError:
+        return {}
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            r = json.loads(line)
+            val = float(r["return"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        # json.loads accepts a bare NaN/Infinity literal — a non-finite return
+        # would poison mean_delta while the bootstrap silently drops it
+        # (inconsistent stats) and break strict JSON consumers of the artifact.
+        # Skip the pair; the matcher honestly reports fewer matched units.
+        if not math.isfinite(val):
+            continue
+        out[str(r["date"])] = val
+    return out
+
+
+def strategy_paired_daily(
+    *,
+    challenger_returns_path: Path | str,
+    control_returns_path: Path | str,
+    challenger_id: str,
+    control_id: str = STRATEGY_CONTROL_ID,
+    domain: str = "options",
+    min_n: int = DEFAULT_MIN_N_FOR_CI,
+    config: PairedComparisonConfig | None = None,
+) -> PairedComparison:
+    """Per-DATE paired daily-return comparison: challenger sleeve vs the 1/N control.
+
+    The unit is a shared DATE (both series emitted a return that day — a
+    withheld day on either side drops the unit, never guesses it). Delta =
+    challenger − control (higher-is-better). The mean-delta CI and the
+    one-sided p-value (fraction of bootstrap mean-deltas <= 0) come from the
+    SAME circular-block-bootstrap draws — daily returns are autocorrelated, so
+    iid resampling would understate both. block_len: ``config.block_len`` when
+    set, else ``default_block_len(n_matched)``.
+
+    ``n_matched < min_n`` → ``sufficient=False`` + ``low_sample=True`` but the
+    descriptive stats are still recorded (the artifact publishes them with
+    ``published: false``). Self-comparison (challenger_id == control_id) is
+    refused with the module's standard INSUFFICIENT shape. Observe-only:
+    nothing reads this to gate or disable anything in wave 1.
+    """
+    config = config or PairedComparisonConfig()
+    if challenger_id == control_id:
+        logger.warning("strategy_paired_daily SELF-COMPARISON refused: %s vs itself", challenger_id)
+        return _insufficient(
+            domain=domain,
+            metric_kind=STRATEGY_PAIRED_METRIC_KIND,
+            higher_is_better=True,
+            challenger_id=challenger_id,
+            challenger_version=1,
+            incumbent_id=control_id,
+            incumbent_version=1,
+            match_key=_STRATEGY_MATCH_KEY,
+            n_matched=0,
+            n_dropped=0,
+            min_n=min_n,
+            reason=SELF_COMPARISON_REASON,
+        )
+    chall = _load_daily_returns(challenger_returns_path)
+    ctrl = _load_daily_returns(control_returns_path)
+    shared = sorted(set(chall) & set(ctrl))
+    deltas = np.asarray([chall[d] - ctrl[d] for d in shared], dtype=float)
+    n_matched = int(deltas.size)
+    if n_matched < 2:
+        return _insufficient(
+            domain=domain,
+            metric_kind=STRATEGY_PAIRED_METRIC_KIND,
+            higher_is_better=True,
+            challenger_id=challenger_id,
+            challenger_version=1,
+            incumbent_id=control_id,
+            incumbent_version=1,
+            match_key=_STRATEGY_MATCH_KEY,
+            n_matched=n_matched,
+            n_dropped=0,
+            min_n=min_n,
+        )
+    block_len = config.block_len if config.block_len is not None else default_block_len(n_matched)
+    means = circular_block_bootstrap_means(
+        deltas,
+        block_len=block_len,
+        bootstrap_n=config.bootstrap_n,
+        seed=config.bootstrap_seed,
+    )
+    mean_delta = float(deltas.mean())
+    if means is None:
+        ci_low: float | None = None
+        ci_high: float | None = None
+        p_value: float | None = None
+    else:
+        alpha = 1 - config.confidence
+        ci_low = float(np.percentile(means, 100 * alpha / 2))
+        ci_high = float(np.percentile(means, 100 * (1 - alpha / 2)))
+        p_value = float((means <= 0.0).mean())
+    sufficient = n_matched >= min_n
+    low_sample = not sufficient
+    if (
+        config.max_ci_halfwidth is not None
+        and ci_low is not None
+        and ci_high is not None
+        and (ci_high - ci_low) / 2 > config.max_ci_halfwidth
+    ):
+        low_sample = True
+    verdict_inputs = {
+        "n_matched": n_matched,
+        "mean_delta": mean_delta,
+        "delta_ci_low": ci_low,
+        "delta_ci_high": ci_high,
+        "p_value": p_value,
+        "block_len": block_len,
+        "low_sample": low_sample,
+        "sufficient": sufficient,
+        "min_n": min_n,
+    }
+    return PairedComparison(
+        domain=domain,
+        metric_kind=STRATEGY_PAIRED_METRIC_KIND,
+        higher_is_better=True,
+        challenger_id=challenger_id,
+        challenger_version=1,
+        incumbent_id=control_id,
+        incumbent_version=1,
+        match_key=_STRATEGY_MATCH_KEY,
+        n_matched=n_matched,
+        n_dropped_universe_mismatch=0,
+        mean_delta=mean_delta,
+        delta_ci_low=ci_low,
+        delta_ci_high=ci_high,
+        low_sample=low_sample,
+        sufficient=sufficient,
+        min_n=min_n,
+        p_value=p_value,
+        verdict_inputs=verdict_inputs,
+    )

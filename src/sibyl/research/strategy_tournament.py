@@ -26,9 +26,11 @@ auto-decommission until one observe cycle validates them.
 from __future__ import annotations
 
 import json
+import logging
 import statistics
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from sibyl.execution.csp_executor.expectancy import ExpectancyReport, expectancy_fitness
 from sibyl.research.tournament import (
@@ -37,6 +39,8 @@ from sibyl.research.tournament import (
     Tournament,
     deflated_sharpe_ratio,
 )
+
+logger = logging.getLogger(__name__)
 
 # PSR neutral point: 0.5 = "true Sharpe > 0 with 50% probability" (a coin-flip
 # edge). A challenger must clear baseline + delta to count as real signal.
@@ -59,27 +63,87 @@ def per_period_sharpe(returns: Sequence[float]) -> float:
     return statistics.fmean(returns) / std
 
 
+def sharpe_moments(returns: Sequence[float]) -> tuple[float, float, float, int] | None:
+    """(per-period Sharpe, sample skew, sample kurtosis, n) — None if degenerate.
+
+    Phase-5 W1-B: the single home for the moment math ``probabilistic_sharpe_ratio``
+    used to carry inline. The family-deflated PSR and the GLOBAL-counter DSR must
+    feed ``deflated_sharpe_ratio`` the SAME sharpe/skew/kurtosis so the two columns
+    differ ONLY in n_trials. Kurtosis is the raw 4th moment of the z-scores
+    (Gaussian ≈ 3 — the convention deflated_sharpe_ratio's ``(kurtosis-1)/4``
+    variance term expects). Degenerate series (n < 2 or zero variance) → None.
+
+    Stdev conventions (deliberate, preserved bit-for-bit from the original
+    inline math): ``pstdev`` (population) normalizes the z-scores for
+    skew/kurtosis ONLY; the Sharpe itself comes from ``per_period_sharpe``,
+    which uses the SAMPLE stdev. Do not "fix" one to match the other.
+    """
+    n = len(returns)
+    if n < 2:
+        return None
+    mean = statistics.fmean(returns)
+    pstd = statistics.pstdev(returns)
+    if pstd <= 0:
+        return None
+    z = [(r - mean) / pstd for r in returns]
+    skew = sum(v**3 for v in z) / n
+    kurt = sum(v**4 for v in z) / n
+    return per_period_sharpe(returns), skew, kurt, n
+
+
 def probabilistic_sharpe_ratio(returns: Sequence[float], *, n_trials: int) -> float:
     """PSR ∈[0,1] for a daily-return series, penalized for ``n_trials`` selection.
 
     Carries the series' sample skew/kurtosis into the estimator variance so a
     fat-tailed strategy is penalized vs a Gaussian one of the same Sharpe.
     ``n_trials`` is the number of active challengers under test (the
-    multiple-testing count).
+    multiple-testing count). Moment math lives in :func:`sharpe_moments`
+    (shared with the global DSR).
     """
-    n = len(returns)
-    if n < 2:
+    m = sharpe_moments(returns)
+    if m is None:
         return 0.0
-    mean = statistics.fmean(returns)
-    pstd = statistics.pstdev(returns)
-    if pstd <= 0:
-        return 0.0
-    z = [(r - mean) / pstd for r in returns]
-    skew = sum(v**3 for v in z) / n
-    kurt = sum(v**4 for v in z) / n
-    return deflated_sharpe_ratio(
-        per_period_sharpe(returns), n, max(n_trials, 1), skew=skew, kurtosis=kurt
-    )
+    sharpe, skew, kurt, n = m
+    return deflated_sharpe_ratio(sharpe, n, max(n_trials, 1), skew=skew, kurtosis=kurt)
+
+
+def global_deflated_sharpe(
+    returns: Sequence[float] | None = None,
+    *,
+    returns_path: str | None = None,
+    db: Any,
+) -> float | None:
+    """GLOBAL-counter-deflated DSR for a daily-return series (Phase-5 W1-B).
+
+    n_trials = the append-only PG ``strategy_trials`` count
+    (:func:`sibyl.research.strategy_trials.current_n_trials`) — the
+    anti-forking-paths deflator over EVERY strategy ever trialled, cross-domain.
+    Sits BESIDE (never replaces) the family-deflated PSR: psr answers "beats
+    luck within its pre-registered family?", dsr answers "…after ALL our
+    trials, ever?". REPORTED, NOT GATING.
+
+    FAIL-SOFT by contract: db is None, a DB error, a zero counter, or a
+    degenerate series → None — the PSR point must never be blocked by this
+    column. ``returns`` may be passed directly or loaded from ``returns_path``
+    (the r_strategies CONTRACT jsonl shape, via ``_load_returns``).
+    """
+    if db is None:
+        return None
+    rets = list(returns) if returns is not None else _load_returns(returns_path)
+    m = sharpe_moments(rets)
+    if m is None:
+        return None
+    try:
+        from sibyl.research.strategy_trials import current_n_trials
+
+        n_trials = current_n_trials(db)
+    except Exception:  # noqa: BLE001 — measurement column, never the point's blocker
+        logger.warning("global_deflated_sharpe: strategy_trials read failed — dsr=None")
+        return None
+    if n_trials < 1:
+        return None
+    sharpe, skew, kurt, n = m
+    return deflated_sharpe_ratio(sharpe, n, n_trials, skew=skew, kurtosis=kurt)
 
 
 def _load_returns(returns_path: str | None) -> list[float]:

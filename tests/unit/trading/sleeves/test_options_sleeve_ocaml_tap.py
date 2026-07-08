@@ -7,12 +7,21 @@ Booking expectation: single-leg entry, status="filled", filled_quantity=0
 
 import json
 
+from sibyl.execution.strategy_cost_presets import cost_model_for
 from sibyl.trading.sleeves.options_sleeve import (
     CAPITAL_BASE_CENTS,
     OptionsSleeveLedger,
     load_trade_log,
     nav_cents,
 )
+
+
+def _opt_cost(price_cents: int, qty: int) -> int:
+    per_side = cost_model_for("spy_option", price_cents=price_cents).per_side_cost_cents(
+        price_cents
+    )
+    return per_side * qty * 100
+
 
 _OCAML_LINE = {
     "timestamp": "2026-07-07T15:30:00.000000Z",
@@ -34,15 +43,30 @@ def test_ocaml_tap_line_books_full_qty_at_limit(tmp_path):
     states = OptionsSleeveLedger().replay(load_trade_log(log))
     assert set(states) == {"vrp_harvest"}
     s = states["vrp_harvest"]
-    # sell 2 contracts @185c x100 multiplier -> +37_000 cents cash, -2 position
-    assert s.cash_cents == 2 * 185 * 100
+    # sell 2 contracts @185c x100 multiplier -> +37_000 cents cash − per-side cost
+    # debit (Phase-5 W1-A net-of-cost booking), -2 position
+    assert s.cash_cents == 2 * 185 * 100 - _opt_cost(185, 2)
     assert s.positions == {"SPY260821P00450000": -2}
     s.marks["SPY260821P00450000"] = 185 * 100
-    assert nav_cents(s) == CAPITAL_BASE_CENTS + 37_000 - 2 * 18_500
+    assert nav_cents(s) == CAPITAL_BASE_CENTS + 37_000 - _opt_cost(185, 2) - 2 * 18_500
 
 
 def test_ocaml_tap_line_is_idempotent(tmp_path):
     log = tmp_path / "options_trades.jsonl"
     log.write_text(json.dumps(_OCAML_LINE) + "\n" + json.dumps(_OCAML_LINE) + "\n")
+    states = OptionsSleeveLedger().replay(load_trade_log(log))
+    assert states["vrp_harvest"].positions == {"SPY260821P00450000": -2}
+
+
+# Phase-5 W1-C: the OCaml emitter now inserts nullable bid_cents/ask_cents/quote_ts
+# between order_id and error (quote_ts = Time_float.to_string_iso8601_basic, UTC).
+_OCAML_LINE_W1C = dict(
+    _OCAML_LINE, bid_cents=180, ask_cents=190, quote_ts="2026-07-08T15:30:00.000000Z"
+)
+
+
+def test_ocaml_tap_line_with_nbbo_fields_replays(tmp_path):
+    log = tmp_path / "options_trades.jsonl"
+    log.write_text(json.dumps(_OCAML_LINE_W1C) + "\n")
     states = OptionsSleeveLedger().replay(load_trade_log(log))
     assert states["vrp_harvest"].positions == {"SPY260821P00450000": -2}

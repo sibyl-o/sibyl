@@ -23,9 +23,12 @@ domain = "options"
 status = "active"
 thesis = "Index implied vol trades rich vs the vol of its constituents; short index straddle vs long single-name straddles harvests the correlation risk premium."
 benchmark = "delta-hedged short SPY straddle (Phase-5); PSR vs zero-return until then"
-cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; :sim series"
+cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
+psr_floor = 0.2
+kill_min_obs = 60
+max_drawdown_pct = 20.0
 
 [[strategy]]
 name = "gamma_scalp"
@@ -34,9 +37,12 @@ domain = "options"
 status = "active"
 thesis = "Long-gamma book on liquid names scalps realized vol against theta paid when realized > implied."
 benchmark = "long ATM straddle held to expiry (Phase-5); PSR vs zero-return until then"
-cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; :sim series"
+cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
+psr_floor = 0.2
+kill_min_obs = 60
+max_drawdown_pct = 20.0
 
 [[strategy]]
 name = "butterfly"
@@ -45,9 +51,12 @@ domain = "options"
 status = "active"
 thesis = "Short-vol defined-risk butterflies harvest the smile's body-vs-wings premium on index ETFs."
 benchmark = "short ATM iron butterfly held to expiry (Phase-5); PSR vs zero-return until then"
-cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; :sim series"
+cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
+psr_floor = 0.2
+kill_min_obs = 60
+max_drawdown_pct = 20.0
 
 [[strategy]]
 name = "collar"
@@ -56,9 +65,12 @@ domain = "options"
 status = "active"
 thesis = "Zero-cost collars on held equity monetize call skew to finance downside puts; net carry positive when skew steep."
 benchmark = "buy-and-hold underlying (Phase-5); PSR vs zero-return until then"
-cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; :sim series"
+cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
+psr_floor = 0.2
+kill_min_obs = 60
+max_drawdown_pct = 20.0
 
 [[strategy]]
 name = "protective_put"
@@ -67,9 +79,12 @@ domain = "options"
 status = "active"
 thesis = "Systematic put protection under long equity: pays in crash regimes; measurable drag otherwise — a falsifiable tail-hedge claim."
 benchmark = "buy-and-hold underlying (Phase-5); PSR vs zero-return until then"
-cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; :sim series"
+cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
+psr_floor = 0.2
+kill_min_obs = 60
+max_drawdown_pct = 20.0
 
 [[strategy]]
 name = "iron_condor"
@@ -78,9 +93,12 @@ domain = "options"
 status = "active"
 thesis = "Short OTM call spread + short OTM put spread on low-skew index ETFs harvests range premium with defined risk."
 benchmark = "CBOE-style short-strangle proxy (Phase-5); PSR vs zero-return until then"
-cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; :sim series"
+cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
+psr_floor = 0.2
+kill_min_obs = 60
+max_drawdown_pct = 20.0
 
 [[strategy]]
 name = "earnings_straddle"
@@ -89,9 +107,12 @@ domain = "options"
 status = "active"
 thesis = "Buy ATM straddles ~5 trading days pre-earnings, exit ~1 day post: implied move historically underprices realized earnings gaps on liquid single names."
 benchmark = "zero-return (event-driven long-vol; Phase-5: pre-earnings straddle index)"
-cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; :sim series"
+cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
+psr_floor = 0.2
+kill_min_obs = 60
+max_drawdown_pct = 20.0
 
 [[strategy]]
 name = "calendar_spread"
@@ -100,9 +121,12 @@ domain = "options"
 status = "active"
 thesis = "Short front-month vs long back-month at the same strike harvests term-structure contango in calm regimes."
 benchmark = "zero-return (Phase-5: matched-vega VIX-futures carry)"
-cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; :sim series"
+cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
+psr_floor = 0.2
+kill_min_obs = 60
+max_drawdown_pct = 20.0
 
 [[strategy]]
 name = "vol_arb"
@@ -111,9 +135,12 @@ domain = "options"
 status = "active"
 thesis = "SVI/SABR surface fit flags 2-sigma rich/cheap strikes; trade the mispricing, exit at 0.5 sigma; delta-hedged."
 benchmark = "delta-hedged underlying (Phase-5); PSR vs zero-return until then"
-cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; :sim series"
+cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
+psr_floor = 0.2
+kill_min_obs = 60
+max_drawdown_pct = 20.0
 
 [[strategy]]
 name = "vrp_harvest"
@@ -122,9 +149,12 @@ domain = "options"
 status = "active"
 thesis = "OCaml Vrp_strategy: sell index vol when VRP (implied - realized) is fat; premium persistence per Israelov-Nielsen."
 benchmark = "put-write index proxy (Phase-5); PSR vs zero-return until then"
-cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; :sim series"
+cost_model = "limit-price booking at signal limit; $0 Alpaca options commissions; phantom-cancel bias documented above; net-of-cost: spy_option preset (1.5% half-spread, $0 commission) debited at booking (Phase-5 W1); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or sleeve drawdown > 20% of the $10k base -> disable unit, flip row to excluded with reason"
+psr_floor = 0.2
+kill_min_obs = 60
+max_drawdown_pct = 20.0
 
 # ─── active: Python challengers (measured by scripts/write_python_strat_returns.py) ───
 
@@ -138,6 +168,8 @@ benchmark = "put-write index proxy (Phase-5); PSR vs zero-return until then"
 cost_model = "synthetic binary marked from VIX-derived mid; Kalshi-style 7% round-trip taker fee already inside the paper book (paper_vrp.py::kalshi_fee_cents); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs -> stop persisting series, flip row to excluded with reason"
+psr_floor = 0.2
+kill_min_obs = 60
 
 [[strategy]]
 name = "futures_tsmom_mop"
@@ -149,6 +181,8 @@ benchmark = "futures_paper_book:sim (vanilla 252d TSMOM PSR series, same window)
 cost_model = "frictionless hypothetical sign-of-signal returns on adjusted settles (no fills at all — weaker claim than the paper book, honestly labeled); :sim series"
 min_sample = 30
 kill_criteria = "PSR < 0.2 after 60 daily obs, or PSR persistently below futures_paper_book:sim over 90d -> stop persisting series, flip row to excluded with reason"
+psr_floor = 0.2
+kill_min_obs = 60
 
 # ─── excluded (built but NOT seeded — reasons are the pre-registered record) ───
 

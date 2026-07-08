@@ -5796,6 +5796,34 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             }
         return report
 
+    @router.get("/api/portal/paired-vs-control")
+    async def api_portal_paired_vs_control(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Phase-5 W1-E: per-strategy paired daily-return delta vs control_1n.
+
+        Read-only view of ``data/research/paired_vs_control.json`` (written
+        fail-soft by scripts/write_options_sleeve_returns.py). Entries with
+        n_obs < 30 carry ``published: false`` — recorded, not published.
+        Observe-only; never gates or mutates anything.
+        """
+        path = project_root / "data" / "research" / "paired_vs_control.json"
+        if not path.is_file():
+            return {
+                "status": "no_data",
+                "detail": (
+                    "no paired_vs_control.json yet — accrues once the options "
+                    "sleeves + control_1n have overlapping return dates"
+                ),
+                "strategies": {},
+            }
+        try:
+            payload = json.loads(path.read_text())
+        except (OSError, ValueError) as exc:  # honest error, never 500 the page
+            logger.warning("paired-vs-control: read failed: %s", exc)
+            return {"status": "error", "detail": str(exc), "strategies": {}}
+        return {"status": "ok", **payload}
+
     # -- Failed sibyl-* systemd units (audit R-P2-3) ------------------------
 
     @router.get("/api/portal/units/failed")

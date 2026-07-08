@@ -29,6 +29,10 @@ VALID_STATUSES = frozenset({"active", "excluded"})
 VALID_RUNNERS = frozenset({"ocaml", "python"})
 # Must mirror sibyl.monitoring.scoreboard.STRATEGY_DOMAINS (drift-gated in tests).
 VALID_DOMAINS = frozenset({"options", "futures", "commodity"})
+# Must mirror write_options_sleeve_returns.CONTROL_MODEL_ID — the synthetic
+# 1/N benchmark series. A manifest row with this name would silently collide
+# with the control's own scoreboard series via upsert (Task-4 review rider R1).
+RESERVED_NAMES = frozenset({"control_1n"})
 
 _REQUIRED_FIELDS = (
     "name",
@@ -61,6 +65,33 @@ class ManifestRow:
     min_sample: int
     kill_criteria: str
     reason: str = ""
+    # Phase-5 W1-F: OPTIONAL typed kill criteria (the prose stays authoritative
+    # narrative; these are the machine-evaluable subset — fail-closed types when
+    # present, None when a row's prose never pre-registered that clause).
+    psr_floor: float | None = None
+    kill_min_obs: int | None = None
+    max_drawdown_pct: float | None = None
+
+
+def _opt_positive_float(e: dict, key: str, p: Path, name: str) -> float | None:
+    if key not in e:
+        return None
+    v = e[key]
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ManifestError(f"{p}: {name}: {key} must be a number, got {v!r}")
+    f = float(v)
+    if f <= 0:
+        raise ManifestError(f"{p}: {name}: {key} must be > 0, got {f}")
+    return f
+
+
+def _opt_positive_int(e: dict, key: str, p: Path, name: str) -> int | None:
+    if key not in e:
+        return None
+    v = e[key]
+    if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+        raise ManifestError(f"{p}: {name}: {key} must be an int >= 1, got {v!r}")
+    return v
 
 
 def load_manifest(path: Path = DEFAULT_MANIFEST_PATH) -> list[ManifestRow]:
@@ -81,6 +112,11 @@ def load_manifest(path: Path = DEFAULT_MANIFEST_PATH) -> list[ManifestRow]:
             raise ManifestError(f"{p}: row {i} has an empty name")
         if name in seen:
             raise ManifestError(f"{p}: duplicate strategy name {name!r}")
+        if name in RESERVED_NAMES:
+            raise ManifestError(
+                f"{p}: {name!r} is reserved for the synthetic 1/N control — "
+                f"a manifest row with this name would collide with its scoreboard series"
+            )
         seen.add(name)
         status = str(e["status"])
         if status not in VALID_STATUSES:
@@ -115,6 +151,9 @@ def load_manifest(path: Path = DEFAULT_MANIFEST_PATH) -> list[ManifestRow]:
                 min_sample=min_sample,
                 kill_criteria=str(e["kill_criteria"]),
                 reason=reason,
+                psr_floor=_opt_positive_float(e, "psr_floor", p, name),
+                kill_min_obs=_opt_positive_int(e, "kill_min_obs", p, name),
+                max_drawdown_pct=_opt_positive_float(e, "max_drawdown_pct", p, name),
             )
         )
     return rows

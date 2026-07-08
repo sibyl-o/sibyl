@@ -43,6 +43,7 @@ __all__ = [
     "ranked_probability_score",
     "top1_hit",
     "bootstrap_mean_ci",
+    "circular_block_bootstrap_means",
     "SmallSampleConfig",
     "guard_small_sample",
     "DEFAULT_BOOTSTRAP_N",
@@ -421,3 +422,39 @@ def bootstrap_mean_ci(
         float(np.percentile(means, 100 * alpha / 2)),
         float(np.percentile(means, 100 * (1 - alpha / 2))),
     )
+
+
+def circular_block_bootstrap_means(
+    values: np.ndarray,
+    *,
+    block_len: int,
+    bootstrap_n: int = DEFAULT_BOOTSTRAP_N,
+    seed: int = DEFAULT_BOOTSTRAP_SEED,
+) -> np.ndarray | None:
+    """Bootstrap MEANS via circular block resampling (Phase-5 W1-E).
+
+    iid resampling destroys the short-range autocorrelation of daily strategy
+    returns, understating the CI. Each replicate concatenates ceil(n/block_len)
+    blocks of ``block_len`` CONSECUTIVE values starting at uniform positions,
+    wrapping around the end (circular), truncated to n, then takes the mean.
+    ``values`` MUST already be in unit (date) order — order is the signal here.
+    Returns the (bootstrap_n,) means array (callers derive CI percentiles AND
+    the one-sided p from the same draws), or None for <2 finite values /
+    block_len < 1. block_len longer than the series is clamped to n.
+    Deterministic via ``seed``.
+    """
+    v = np.asarray(values, dtype=float)
+    v = v[np.isfinite(v)]
+    n = v.size
+    if n < 2 or block_len < 1:
+        return None
+    b = min(int(block_len), n)
+    n_blocks = -(-n // b)  # ceil
+    rng = np.random.RandomState(seed)
+    offsets = np.arange(b)
+    means = np.empty(bootstrap_n)
+    for i in range(bootstrap_n):
+        starts = rng.randint(0, n, size=n_blocks)
+        take = ((starts[:, None] + offsets[None, :]) % n).ravel()[:n]
+        means[i] = v[take].mean()
+    return means

@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from sibyl.execution.fill_tracker import FillTracker
+from sibyl.execution.strategy_cost_presets import cost_model_for
 from sibyl.trading.sleeves.options_sleeve import OptionsSleeveLedger
 
 
@@ -134,7 +135,10 @@ class TestTerminalTradeLogEntry:
         states = ledger.replay([placement_entry, terminal_entry])
 
         state = states["csp"]
-        assert state.cash_cents == 450 * 4 * 100 == 180_000
+        # Net-of-cost (Phase-5 W1-A): the sell books 450 * 4 * 100 = 180_000 gross,
+        # minus the spy_option preset's per-side debit for the 4-contract fill.
+        per_side = cost_model_for("spy_option", price_cents=450).per_side_cost_cents(450)
+        assert state.cash_cents == 450 * 4 * 100 - per_side * 4 * 100 == 177_600
         assert state.positions == {"AAPL260814P00290000": -4}
 
 
