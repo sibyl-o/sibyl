@@ -6,6 +6,10 @@ Phase 0 of the fast-domain flywheel (see docs/superpowers/specs/
 checkpoints. Per-sleeve fail-soft: an unmarkable sleeve WITHHOLDS today's point
 (never fabricates a mark — ADR-021) but keeps its replayed checkpoint. Exit 0
 unless the trade log itself is unreadable.
+
+SOLE WRITER of data/research/tournament_state_options.json too — the 22:30
+python-strat writer keeps its own tournament_state_options_python.json (W1-G
+race fix).
 """
 
 from __future__ import annotations

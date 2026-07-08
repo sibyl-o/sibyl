@@ -8,6 +8,8 @@ Two manifest-registered Python challengers, per-strategy fail-soft, exit 0:
   pnl_history equity per day -> sleeve NAV history -> daily returns
   (returns_writer rails) -> options StrategyTournament round + one PSR point in
   model_performance_series. Wiring only; the VRP paper book is untouched.
+  Tournament state: OWN file (VRP_STATE_PATH — W1-G; the 22:15 sleeves oneshot
+  owns tournament_state_options.json).
 
 * ``futures_tsmom_mop`` (domain=futures) — multi-horizon (21/63/252d)
   Moskowitz-Ooi-Pedersen TSMOM challenger vs the vanilla single-horizon paper
@@ -58,6 +60,14 @@ VRP_CHECKPOINT = "data/paper_vrp_state.json"
 VRP_HISTORY = "data/sleeves/history_vrp_harvest_paper.jsonl"
 VRP_RETURNS = "data/research/options_sleeve_returns/vrp_harvest_paper.jsonl"
 
+# W1-G race fix: OWN tournament state file. The 22:15 options-sleeves oneshot
+# owns tournament_state_options.json; this 22:30 writer previously loaded->
+# recorded->saved the SAME file (non-atomic across processes — an overlapping
+# slow run clobbered the other's rounds, last-writer-wins). PG
+# model_performance_series is the SoT; tournament state is per-writer
+# bookkeeping, so a sibling file loses nothing.
+VRP_STATE_PATH = str(default_state_path("options_python"))
+
 MOP_MODEL_ID = "futures_tsmom_mop"
 MOP_ROOTS: tuple[str, ...] = ("ES", "MES", "ZN", "ZB", "VX")  # paper_futures.toml enabled_roots
 MOP_LEDGER = "data/research/futures_mop_returns.jsonl"
@@ -79,7 +89,14 @@ def vrp_nav_point(state: dict) -> tuple[str, int] | None:
     return ts[:10], int(eq)
 
 
-def run_vrp(*, as_of: str, db: Any, n_trials: int, checkpoint: str = VRP_CHECKPOINT) -> int:
+def run_vrp(
+    *,
+    as_of: str,
+    db: Any,
+    n_trials: int,
+    checkpoint: str = VRP_CHECKPOINT,
+    state_path: str = VRP_STATE_PATH,
+) -> int:
     """Fold today's VRP equity into the NAV history, score, persist. Returns n_obs."""
     state = json.loads(Path(checkpoint).read_text())
     pt = vrp_nav_point(state)
@@ -98,7 +115,7 @@ def run_vrp(*, as_of: str, db: Any, n_trials: int, checkpoint: str = VRP_CHECKPO
     )
     if rr.ic is None:
         return n  # <2 returns -> no PSR -> record nothing (no fake zero)
-    tournament = StrategyTournament(domain="options", state_path=str(default_state_path("options")))
+    tournament = StrategyTournament(domain="options", state_path=state_path)
     if VRP_MODEL_ID not in tournament.state.challengers:
         tournament.register_challenger(
             ChallengerSpec(name=VRP_MODEL_ID, parent_model_id=VRP_MODEL_ID)
