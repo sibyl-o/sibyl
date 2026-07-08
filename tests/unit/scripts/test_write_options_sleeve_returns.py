@@ -535,3 +535,40 @@ def test_pre_registered_injection_never_creates_a_control_sleeve(tmp_path):
     )
     assert summary["sleeves_processed"] == ["dispersion"]
     assert not (tmp_path / "sleeves" / "options_control_1n.json").exists()
+
+
+def test_run_once_writes_paired_vs_control_artifact(tmp_path):
+    out_dir = tmp_path / "returns"
+    dates = []
+    from datetime import date, timedelta
+
+    d = date(2026, 3, 2)
+    while len(dates) < 40:
+        if d.weekday() < 5:
+            dates.append(d.isoformat())
+        d += timedelta(days=1)
+    _write_series(out_dir / "ocaml_a.jsonl", [(x, 0.002) for x in dates])
+    _write_series(out_dir / "ocaml_b.jsonl", [(x, -0.001) for x in dates[:10]])  # short arm
+
+    async def _no_quotes(symbols):
+        return {}
+
+    asyncio.run(
+        run_once(
+            trade_log=tmp_path / "options_trades.jsonl",
+            sleeves_dir=tmp_path / "sleeves",
+            out_dir=out_dir,
+            state_path=str(tmp_path / "state.json"),
+            as_of=dates[-1],
+            snapshot_fn=_no_quotes,
+            db=None,
+            control_stems=["ocaml_a", "ocaml_b"],
+        )
+    )
+    artifact = json.loads((tmp_path / "paired_vs_control.json").read_text())
+    assert artifact["control"] == "control_1n"
+    a = artifact["strategies"]["ocaml_a"]
+    # control exists only on the 10 SHARED dates -> both arms pair on 10 units
+    assert a["n_obs"] == 10 and a["published"] is False  # 10 < 30 -> recorded, not published
+    assert set(a) >= {"delta_mean", "ci_low", "ci_high", "p_value", "n_obs", "block_len"}
+    assert "control_1n" not in artifact["strategies"]  # never paired against itself

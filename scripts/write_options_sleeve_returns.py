@@ -102,6 +102,60 @@ def compute_control_1n(out_dir: Path, series_stems: list[str]) -> list[dict]:
     return rows
 
 
+def write_paired_artifact(
+    out_dir: Path, artifact_path: Path, stems: list[str], as_of: str
+) -> dict[str, Any] | None:
+    """data/research/paired_vs_control.json — per-strategy paired delta vs control_1n.
+
+    Circular-block-bootstrap paired test (scoreboard_pairs.strategy_paired_daily).
+    Entries below the 30-obs floor are RECORDED with published=false — the
+    number exists, the claim doesn't (ADR-021). Fail-soft per strategy.
+    Returns the payload, or None when there is no control series yet.
+    """
+    control_path = out_dir / f"{CONTROL_MODEL_ID}.jsonl"
+    if not control_path.exists():
+        return None
+    from sibyl.monitoring.scoreboard_pairs import strategy_paired_daily
+
+    strategies: dict[str, Any] = {}
+    for stem in stems:
+        if stem == CONTROL_MODEL_ID:
+            continue
+        p = out_dir / f"{stem}.jsonl"
+        if not p.exists():
+            continue
+        try:
+            cmp_ = strategy_paired_daily(
+                challenger_returns_path=p,
+                control_returns_path=control_path,
+                challenger_id=stem,
+            )
+        except Exception:  # noqa: BLE001 — one bad series must not starve the artifact
+            logger.warning("paired-vs-control: %s failed — skipped", stem, exc_info=True)
+            continue
+        strategies[stem] = {
+            "delta_mean": cmp_.mean_delta,
+            "ci_low": cmp_.delta_ci_low,
+            "ci_high": cmp_.delta_ci_high,
+            "p_value": cmp_.p_value,
+            "n_obs": cmp_.n_matched,
+            "block_len": cmp_.verdict_inputs.get("block_len"),
+            "published": cmp_.n_matched >= MIN_OBSERVATIONS,
+        }
+    payload = {
+        "generated_at": datetime.now(UTC).isoformat(),
+        "as_of": as_of,
+        "control": CONTROL_MODEL_ID,
+        "min_publish_obs": MIN_OBSERVATIONS,
+        "strategies": strategies,
+    }
+    artifact_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = artifact_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, indent=2))
+    tmp.replace(artifact_path)
+    return payload
+
+
 async def run_once(
     *,
     trade_log: Path,
@@ -215,6 +269,12 @@ async def run_once(
             )
     except Exception:  # noqa: BLE001 — benchmark is observe-only, never the oneshot's exit
         logger.warning("control_1n: computation failed — control withheld today", exc_info=True)
+
+    # ── Phase-5 W1-E: paired-vs-control artifact (observe-only, fail-soft) ──
+    try:
+        write_paired_artifact(out_dir, out_dir.parent / "paired_vs_control.json", stems, as_of)
+    except Exception:  # noqa: BLE001 — observe-only artifact, never the oneshot's exit
+        logger.warning("paired-vs-control artifact failed — skipped", exc_info=True)
 
     return {
         "sleeves_processed": processed,
