@@ -2146,6 +2146,22 @@ def dispatch_stats(
     dispatch_stats_impl(window_hours, json_out)
 
 
+@dispatch_app.command("sweep-drafts")
+def dispatch_sweep_drafts(
+    stale_hours: float | None = typer.Option(
+        None, "--stale-hours", help="Override staleness threshold (default env/48h)"
+    ),
+    no_comment: bool = typer.Option(
+        False, "--no-comment", help="Report only — skip the marker-deduped PR comments"
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Output the sweep record as JSON"),
+) -> None:
+    """Escalate stale / scope-overlapping dispatch draft PRs (observe-only)."""
+    from sibyl.cli.dispatch_cli import dispatch_sweep_drafts_impl
+
+    dispatch_sweep_drafts_impl(stale_hours, no_comment, json_out)
+
+
 intake_app = typer.Typer(help="Voice / photo intake: classify and queue research tickets.")
 research_app.add_typer(intake_app, name="intake")
 

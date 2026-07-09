@@ -186,3 +186,33 @@ def dispatch_stats_impl(window_hours: int, json_out: bool) -> None:
     for status, count in sorted(s.items()):
         table.add_row(status, str(count))
     console.print(table)
+
+
+def dispatch_sweep_drafts_impl(stale_hours: float | None, no_comment: bool, json_out: bool) -> None:
+    """sibyl dispatch sweep-drafts [--stale-hours N] [--no-comment] [--json].
+
+    Observe-and-escalate only (ADR-005 asymmetry): never readies, merges, or
+    closes a draft. Exit 0 even on gh failure — a flapping timer unit would
+    just add noise to the noise this exists to remove.
+    """
+    from sibyl.dispatch.draft_sweep import sweep_drafts
+
+    record = sweep_drafts(
+        stale_hours=stale_hours,
+        comment_enabled=False if no_comment else None,
+    )
+    if json_out:
+        print(json.dumps(record))
+        return
+    if "error" in record:
+        console.print(f"[yellow]draft sweep skipped: {record['error']}[/]")
+        return
+    n_open = len(record.get("open_dispatch_drafts", []))
+    n_stale = len(record.get("stale", []))
+    n_overlap = len(record.get("overlaps", []))
+    style = "red" if (n_stale or n_overlap) else "green"
+    console.print(
+        f"[{style}]{n_open} open dispatch draft(s): {n_stale} stale, "
+        f"{n_overlap} scope overlap(s); commented on "
+        f"{len(record.get('commented', []))}[/]"
+    )
