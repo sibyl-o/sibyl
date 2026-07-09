@@ -96,6 +96,60 @@ else
     echo "  SKIP worktree-gc liveness tests (gh/jq unavailable)"
 fi
 
+echo "== hygiene-sweep reaper liveness (mtime alone must NOT reap — 2026-07-08 near-miss) =="
+if command -v jq >/dev/null 2>&1; then
+    # Compute the "stale" timestamp relative to now (>24h gate + margin) —
+    # a hardcoded absolute date breaks under clock skew. BSD then GNU date.
+    OLD_TS=$(date -v-30d +%Y%m%d%H%M 2>/dev/null || date -d '30 days ago' +%Y%m%d%H%M)
+    HYG_CASES="stale-clean live-admin stale-dirty live-registry live-cwd"
+    for n in $HYG_CASES; do
+        git -C "$TMP" worktree add -q "$TMP/.claude/worktrees/$n" -b "claude/hyg-$n" main 2>/dev/null
+    done
+    echo dirty > "$TMP/.claude/worktrees/stale-dirty/uncommitted.txt"
+    # Age every candidate's dir root AND git-admin clock past the 24h gate...
+    for n in $HYG_CASES; do
+        touch -t "$OLD_TS" "$TMP/.claude/worktrees/$n"
+        touch -t "$OLD_TS" "$TMP/.git/worktrees/$n/HEAD" "$TMP/.git/worktrees/$n/index" 2>/dev/null
+    done
+    # ...then mark live-admin live via a fresh admin index, live-registry via
+    # registration, and live-cwd via a real background process cwd'd inside
+    # (the gate that stopped the actual 2026-07-08 near-miss).
+    touch "$TMP/.git/worktrees/live-admin/index"
+    hyg_reg="$TMP/mock-hygiene-sessions.json"
+    reg_wt=$(cd "$TMP/.claude/worktrees/live-registry" && pwd -P)
+    printf '{"sessions":[{"id":"h","worktree":"%s","branch":"claude/hyg-live-registry"}]}\n' "$reg_wt" > "$hyg_reg"
+    hyg_cwd_pid=""
+    if command -v lsof >/dev/null 2>&1; then
+        ( cd "$TMP/.claude/worktrees/live-cwd" && exec sleep 60 ) & hyg_cwd_pid=$!
+    fi
+
+    hyg_dry=$( cd "$TMP" && SIBYL_SESSIONS_REGISTRY="$hyg_reg" bash "$GH/hygiene-sweep.sh" 2>&1 )
+    ck "hyg  dry: stale+clean       WOULD REAP" 0 "$(printf '%s' "$hyg_dry" | grep -q 'would reap: .*stale-clean' && echo 0 || echo 1)"
+    ck "hyg  dry: recent git-admin  SKIPPED   " 0 "$(printf '%s' "$hyg_dry" | grep -q 'skip (recent git activity): .*live-admin' && echo 0 || echo 1)"
+    ck "hyg  dry: dirty tree        SKIPPED   " 0 "$(printf '%s' "$hyg_dry" | grep -q 'skip (DIRTY.*stale-dirty' && echo 0 || echo 1)"
+    ck "hyg  dry: registered        SKIPPED   " 0 "$(printf '%s' "$hyg_dry" | grep -q 'skip (live session, registry): .*live-registry' && echo 0 || echo 1)"
+    if [[ -n "$hyg_cwd_pid" ]]; then
+        ck "hyg  dry: process cwd       SKIPPED   " 0 "$(printf '%s' "$hyg_dry" | grep -q 'skip (live session, process cwd inside): .*live-cwd' && echo 0 || echo 1)"
+    else
+        echo "  SKIP hyg process-cwd case (lsof unavailable)"
+    fi
+
+    ( cd "$TMP" && SIBYL_SESSIONS_REGISTRY="$hyg_reg" bash "$GH/hygiene-sweep.sh" --apply >/dev/null 2>&1 )
+    ck "hyg  apply: stale+clean     REAPED    " 0 "$([ ! -d "$TMP/.claude/worktrees/stale-clean" ] && echo 0 || echo 1)"
+    ck "hyg  apply: live-admin      SURVIVES  " 0 "$([ -d "$TMP/.claude/worktrees/live-admin" ] && echo 0 || echo 1)"
+    ck "hyg  apply: dirty           SURVIVES  " 0 "$([ -d "$TMP/.claude/worktrees/stale-dirty" ] && echo 0 || echo 1)"
+    ck "hyg  apply: registered      SURVIVES  " 0 "$([ -d "$TMP/.claude/worktrees/live-registry" ] && echo 0 || echo 1)"
+    if [[ -n "$hyg_cwd_pid" ]]; then
+        ck "hyg  apply: process cwd     SURVIVES  " 0 "$([ -d "$TMP/.claude/worktrees/live-cwd" ] && echo 0 || echo 1)"
+        kill "$hyg_cwd_pid" 2>/dev/null; wait "$hyg_cwd_pid" 2>/dev/null
+    fi
+    for n in live-admin stale-dirty live-registry live-cwd; do
+        git -C "$TMP" worktree remove --force "$TMP/.claude/worktrees/$n" 2>/dev/null || true
+    done
+else
+    echo "  SKIP hygiene-sweep reaper tests (jq unavailable)"
+fi
+
 echo "== pre-commit guard (_session-guard.sh) =="
 git -C "$TMP" checkout -q main
 ck "main/main      pre-commit        ALLOW" 0 "$(sg "$TMP")"
