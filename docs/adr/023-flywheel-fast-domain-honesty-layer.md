@@ -104,9 +104,11 @@ never qualifies.
   the action.
 - **D3 — BH per-run family, q=0.10:** the paired artifact annotates the
   per-run published family with BH q-values (`q_value`/`bh_significant`,
-  `bh_scope="per-run"`). The CAMPAIGN-wide FDR budget across daily runs is an
-  OPEN QUESTION — deliberately not claimed; revisit when the first family
-  member publishes as significant.
+  `bh_scope="per-run"`). The CAMPAIGN-wide FDR budget was an open question at
+  acceptance; it is now CLOSED by
+  `docs/preregistration/2026-08-19-decision-protocol.md` §2 (locked
+  2026-07-09): daily runs are monitoring-only, and BH authority exists only at
+  the pre-registered decision looks, per family per direction.
 - **D4 — staged demotion escalation:** kill criteria are (i) operator-gated
   NOW (recommendation + DRY-RUN log + `/api/portal/kill-recommendations`);
   (ii) a `SIBYL_KILL_ENFORCE=1` opt-in MAY ship only AFTER the first
