@@ -55,6 +55,14 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_CHECKPOINT_PATH = "data/paper_futures_state.json"
 DEFAULT_RETURNS_PATH = "data/futures_returns.json"
+# Wave-3 (protocol §3 Family B): dated CONTRACT-shape twin of the returns
+# series, for the MOP-vs-vanilla PAIRED comparison. Differs from the flat
+# array on gap days BY DESIGN: the PSR array keeps a frozen-gap's spanning
+# multi-day return (absolute performance is still honest over a longer
+# holding period), while the paired series WITHHOLDS it (a multi-day unit
+# date-paired against a single-day MOP return would be apples-to-oranges) —
+# the same 1-business-day rule the sleeve returns writer uses.
+DEFAULT_DATED_RETURNS_PATH = "data/research/futures_paper_book.jsonl"
 DEFAULT_LEDGER_PATH = "data/futures_daily_equity.jsonl"
 DEFAULT_PARQUET_DIR = "data/futures"
 
@@ -224,6 +232,7 @@ def write_futures_returns(
     out_path: str = DEFAULT_RETURNS_PATH,
     ledger_path: str = DEFAULT_LEDGER_PATH,
     parquet_dir: str = DEFAULT_PARQUET_DIR,
+    dated_out_path: str = DEFAULT_DATED_RETURNS_PATH,
 ) -> int:
     """Derive + persist the paper futures book's daily fractional returns.
 
@@ -260,6 +269,7 @@ def write_futures_returns(
 
     # Step 2: derive returns from the durable ledger.
     returns: list[float] = []
+    dated_rows: list[tuple[str, int]] = []
     try:
         equities: list[int] = []
         n_frozen = 0
@@ -282,6 +292,7 @@ def write_futures_returns(
                     continue
             rows.sort(key=lambda r: r[0])
             equities = [e for _, e in rows]
+            dated_rows = rows
         if n_frozen:
             logger.info(
                 "write_futures_returns: %d frozen-mark day(s) dropped from %s",
@@ -312,6 +323,30 @@ def write_futures_returns(
     except OSError:
         logger.warning("write_futures_returns: could not write %s", out_path, exc_info=True)
         return 0
+
+    # Wave-3: the dated CONTRACT-shape twin for the §3 Family-B paired
+    # comparison (MOP vs this vanilla book). Same frozen-drop rows as above;
+    # gap-spanning returns WITHHELD (see DEFAULT_DATED_RETURNS_PATH note).
+    # Fail-soft — the paired series must never break the allocation run.
+    try:
+        from sibyl.trading.sleeves.returns_writer import _business_days_between
+
+        dated = Path(dated_out_path)
+        dated.parent.mkdir(parents=True, exist_ok=True)
+        lines: list[str] = []
+        for (prev_date, prev), (cur_date, cur) in zip(dated_rows, dated_rows[1:], strict=False):
+            if prev <= 0:
+                continue
+            if _business_days_between(prev_date, cur_date) != 1:
+                continue  # gap-spanning unit — withheld from the PAIRED series
+            lines.append(json.dumps({"date": cur_date, "return": round((cur - prev) / prev, 8)}))
+        tmp = dated.with_suffix(".jsonl.tmp")
+        tmp.write_text(("\n".join(lines) + "\n") if lines else "")
+        tmp.replace(dated)
+    except Exception:  # noqa: BLE001 — paired twin is best-effort; PSR series already written
+        logger.warning(
+            "write_futures_returns: could not write dated series %s", dated_out_path, exc_info=True
+        )
 
     return len(returns)
 

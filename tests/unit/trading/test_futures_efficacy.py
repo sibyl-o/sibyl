@@ -621,3 +621,89 @@ class TestPersistFuturesPsrPoint:
         )
         assert point is not None
         assert len(db.executed) == 1
+
+
+# ── Wave-3: dated CONTRACT-shape twin for the §3 Family-B paired comparison ──
+
+
+class TestDatedReturnsTwin:
+    """write_futures_returns also emits data/research/futures_paper_book.jsonl:
+    same frozen-drop rows as the PSR array, but gap-spanning returns WITHHELD
+    (a multi-day unit date-paired against a single-day MOP return would be
+    apples-to-oranges — the sleeve returns-writer's 1-business-day rule)."""
+
+    @staticmethod
+    def _ledger(tmp_path, rows):
+        p = tmp_path / "ledger.jsonl"
+        p.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        return p
+
+    def test_dated_rows_written_contract_shape(self, tmp_path) -> None:
+        from sibyl.trading.futures_efficacy import write_futures_returns
+
+        ledger = self._ledger(
+            tmp_path,
+            [
+                {"date": "2026-07-06", "equity_cents": 100_000},  # Mon
+                {"date": "2026-07-07", "equity_cents": 101_000},  # Tue
+                {"date": "2026-07-08", "equity_cents": 100_500},  # Wed
+            ],
+        )
+        dated = tmp_path / "futures_paper_book.jsonl"
+        n = write_futures_returns(
+            checkpoint_path=str(tmp_path / "missing.json"),
+            out_path=str(tmp_path / "returns.json"),
+            ledger_path=str(ledger),
+            parquet_dir=str(tmp_path),
+            dated_out_path=str(dated),
+        )
+        assert n == 2  # flat PSR array count
+        rows = [json.loads(x) for x in dated.read_text().splitlines()]
+        assert [r["date"] for r in rows] == ["2026-07-07", "2026-07-08"]
+        assert abs(rows[0]["return"] - 0.01) < 1e-9
+
+    def test_gap_spanning_return_withheld_from_dated_only(self, tmp_path) -> None:
+        from sibyl.trading.futures_efficacy import write_futures_returns
+
+        # Tue then Thu (Wed missing): the PSR array keeps the spanning return;
+        # the dated twin withholds it.
+        ledger = self._ledger(
+            tmp_path,
+            [
+                {"date": "2026-07-07", "equity_cents": 100_000},  # Tue
+                {"date": "2026-07-09", "equity_cents": 102_000},  # Thu
+            ],
+        )
+        dated = tmp_path / "futures_paper_book.jsonl"
+        n = write_futures_returns(
+            checkpoint_path=str(tmp_path / "missing.json"),
+            out_path=str(tmp_path / "returns.json"),
+            ledger_path=str(ledger),
+            parquet_dir=str(tmp_path),
+            dated_out_path=str(dated),
+        )
+        assert n == 1  # spanning return kept in the flat array
+        assert dated.read_text() == ""  # withheld from the paired series
+
+    def test_frozen_mark_dropped_from_both(self, tmp_path) -> None:
+        from sibyl.trading.futures_efficacy import write_futures_returns
+
+        ledger = self._ledger(
+            tmp_path,
+            [
+                {"date": "2026-07-06", "equity_cents": 100_000},
+                {"date": "2026-07-07", "equity_cents": 999_999, "mark_source": "frozen"},
+                {"date": "2026-07-08", "equity_cents": 101_000},
+            ],
+        )
+        dated = tmp_path / "futures_paper_book.jsonl"
+        write_futures_returns(
+            checkpoint_path=str(tmp_path / "missing.json"),
+            out_path=str(tmp_path / "returns.json"),
+            ledger_path=str(ledger),
+            parquet_dir=str(tmp_path),
+            dated_out_path=str(dated),
+        )
+        # Mon->Wed spans 2 business days after the frozen Tue drop: dated
+        # twin withholds it; nothing references the frozen equity.
+        assert dated.read_text() == ""

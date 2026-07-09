@@ -99,3 +99,61 @@ def test_vrp_tournament_state_is_isolated_from_the_sleeves_writer():
     assert VRP_STATE_PATH == str(default_state_path("options_python"))
     assert VRP_STATE_PATH != str(default_state_path("options"))
     assert VRP_STATE_PATH.endswith("tournament_state_options_python.json")
+
+
+# ── Wave-3: MOP vs vanilla-book paired artifact (protocol §3 Family B #3) ──
+
+
+class TestFuturesPairedArtifact:
+    @staticmethod
+    def _series(path: Path, start_ret: float, n: int = 8) -> None:
+        # Contiguous business days from 2026-07-06 (Mon); simple varying returns.
+        d0 = date(2026, 7, 6)
+        rows = []
+        d = d0
+        i = 0
+        while len(rows) < n:
+            if d.weekday() < 5:
+                rows.append({"date": d.isoformat(), "return": start_ret + i * 1e-4})
+                i += 1
+            d += timedelta(days=1)
+        path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+    def test_artifact_written_with_comparison(self, tmp_path) -> None:
+        from write_python_strat_returns import write_futures_paired_artifact
+
+        mop = tmp_path / "mop.jsonl"
+        vanilla = tmp_path / "vanilla.jsonl"
+        self._series(mop, 0.001)
+        self._series(vanilla, 0.0005)
+        artifact = tmp_path / "futures_paired.json"
+        payload = write_futures_paired_artifact(
+            as_of="2026-07-16",
+            mop_path=str(mop),
+            vanilla_path=str(vanilla),
+            artifact_path=str(artifact),
+        )
+        assert payload["available"] is True
+        assert payload["informational_only"] is True  # futures ≠ fast domain
+        cmp_ = payload["comparison"]
+        assert cmp_["n_obs"] == 8
+        assert cmp_["published"] is False  # below the 30-obs floor
+        assert cmp_["p_value"] is not None
+        on_disk = json.loads(artifact.read_text())
+        assert on_disk["control"] == "futures_paper_book:sim"
+
+    def test_missing_vanilla_records_unavailable(self, tmp_path) -> None:
+        from write_python_strat_returns import write_futures_paired_artifact
+
+        mop = tmp_path / "mop.jsonl"
+        self._series(mop, 0.001)
+        artifact = tmp_path / "futures_paired.json"
+        payload = write_futures_paired_artifact(
+            as_of="2026-07-16",
+            mop_path=str(mop),
+            vanilla_path=str(tmp_path / "nope.jsonl"),
+            artifact_path=str(artifact),
+        )
+        assert payload["available"] is False
+        assert payload["comparison"] is None
+        assert artifact.exists()  # absence is recorded, never silent
