@@ -334,6 +334,8 @@ def write_futures_returns(
         dated = Path(dated_out_path)
         dated.parent.mkdir(parents=True, exist_ok=True)
         lines: list[str] = []
+        # zip(rows, rows[1:]) is the consecutive-pairs idiom: lengths differ by
+        # exactly 1 BY CONSTRUCTION, so strict=False is required, not a hole.
         for (prev_date, prev), (cur_date, cur) in zip(dated_rows, dated_rows[1:], strict=False):
             if prev <= 0:
                 continue

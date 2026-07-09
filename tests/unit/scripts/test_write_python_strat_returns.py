@@ -157,3 +157,55 @@ class TestFuturesPairedArtifact:
         assert payload["available"] is False
         assert payload["comparison"] is None
         assert artifact.exists()  # absence is recorded, never silent
+
+    def test_last_date_fields_expose_lagging_control(self, tmp_path) -> None:
+        # Panel-adopted (#1242): a stale vanilla producer stays statistically
+        # valid (shared-date pairing) but must be VISIBLE in the artifact.
+        from write_python_strat_returns import write_futures_paired_artifact
+
+        mop = tmp_path / "mop.jsonl"
+        vanilla = tmp_path / "vanilla.jsonl"
+        self._series(mop, 0.001, n=9)  # one extra day — control lags
+        self._series(vanilla, 0.0005, n=8)
+        artifact = tmp_path / "futures_paired.json"
+        payload = write_futures_paired_artifact(
+            as_of="2026-07-17",
+            mop_path=str(mop),
+            vanilla_path=str(vanilla),
+            artifact_path=str(artifact),
+        )
+        assert payload["challenger_last_date"] > payload["control_last_date"]
+        assert payload["comparison"]["n_obs"] == 8  # shared dates only
+
+    def test_comparison_exception_records_error_not_stale_artifact(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        # Panel-adopted (#1242): a mid-comparison exception must rewrite the
+        # artifact as available:false + error — never leave yesterday's file
+        # masquerading as today's.
+        import write_python_strat_returns as mod
+
+        mop = tmp_path / "mop.jsonl"
+        vanilla = tmp_path / "vanilla.jsonl"
+        self._series(mop, 0.001)
+        self._series(vanilla, 0.0005)
+        artifact = tmp_path / "futures_paired.json"
+        artifact.write_text(json.dumps({"as_of": "2026-07-15", "available": True}))
+
+        import sibyl.monitoring.scoreboard_pairs as pairs
+
+        def _boom(**_kw):
+            raise ValueError("synthetic pairing failure")
+
+        monkeypatch.setattr(pairs, "strategy_paired_daily", _boom)
+        payload = mod.write_futures_paired_artifact(
+            as_of="2026-07-16",
+            mop_path=str(mop),
+            vanilla_path=str(vanilla),
+            artifact_path=str(artifact),
+        )
+        assert payload["available"] is False
+        assert "synthetic pairing failure" in payload["error"]
+        on_disk = json.loads(artifact.read_text())
+        assert on_disk["as_of"] == "2026-07-16"  # rewritten, not stale
+        assert on_disk["available"] is False
