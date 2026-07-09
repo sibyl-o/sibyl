@@ -437,10 +437,11 @@ class _StubBacktester:
         )
 
 
-def test_run_walk_forward_returns_empty_on_timeout(monkeypatch) -> None:
-    """A timed-out crypto backtest fails soft to NO_BASELINE (empty metrics)
-    instead of comparing on a truncated partial run — and the budget it was
-    given is threaded onto the LiveBacktestConfig."""
+def test_run_walk_forward_raises_timeout_on_truncation(monkeypatch) -> None:
+    """A timed-out crypto backtest raises TimeoutError (never compares on a
+    truncated partial run) so run_once can record the distinct
+    ``backtest_timeout`` decision — and the budget it was given is threaded
+    onto the LiveBacktestConfig."""
     captured: dict[str, object] = {}
 
     def _factory(config):  # noqa: ANN001
@@ -449,14 +450,54 @@ def test_run_walk_forward_returns_empty_on_timeout(monkeypatch) -> None:
 
     monkeypatch.setattr("sibyl.backtesting.walk_forward_live.WalkForwardLiveBacktester", _factory)
 
-    metrics = _run_walk_forward(
-        domain="crypto",
-        model_dir="models/crypto_v16b",
-        backtest_window_days=180,
-        backtest_timeout_seconds=1800,
-    )
-    assert metrics == {}
+    with pytest.raises(TimeoutError, match="crypto walk-forward backtest exceeded"):
+        _run_walk_forward(
+            domain="crypto",
+            model_dir="models/crypto_v16b",
+            backtest_window_days=180,
+            backtest_timeout_seconds=1800,
+        )
     assert captured["max_runtime_seconds"] == 1800
+
+
+def test_run_once_records_backtest_timeout_and_leaves_registry(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """A backtest budget breach is a clean per-domain skip: distinct
+    ``backtest_timeout`` decision, production untouched, candidate not
+    deprecated, audit trail written — the sweep continues to other domains
+    (ported from PR #1208)."""
+    tmp_registry.register(
+        _entry("crypto_v1", "crypto", 1, tmp_path / "crypto_v1", status="production")
+    )
+
+    def fake_runner(cmd: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        tmp_registry.register(_entry("crypto_v2", "crypto", 2, tmp_path / "crypto_v2"))
+        return _make_completed(returncode=0, stdout="crypto_v2 trained")
+
+    def _raise_timeout(*a: object, **k: object) -> dict[str, float]:
+        raise TimeoutError("crypto walk-forward backtest exceeded its 1800s wall-clock budget")
+
+    cfg = AutopilotConfig(audit_path=str(audit_path))
+    outcome = run_once(
+        "crypto",
+        cfg,
+        tmp_registry,
+        train_runner=fake_runner,
+        backtest_runner=_raise_timeout,
+    )
+
+    assert outcome.decision == "backtest_timeout"
+    assert "wall-clock budget" in (outcome.reason or "")
+    # Production preserved; candidate left experimental (NOT deprecated) —
+    # retried next weekly run.
+    assert tmp_registry.get_production("crypto").model_id == "crypto_v1"
+    cand = tmp_registry.get("crypto_v2")
+    assert cand is not None
+    assert cand.status == "experimental"
+    # Audit trail recorded the skip so the operator can find starved domains.
+    last = json.loads(audit_path.read_text().splitlines()[-1])
+    assert last["decision"] == "backtest_timeout"
 
 
 def test_run_walk_forward_passes_metrics_when_not_timed_out(monkeypatch) -> None:

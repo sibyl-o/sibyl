@@ -873,18 +873,20 @@ def _run_walk_forward(
     backtester = WalkForwardLiveBacktester(bt_config)
     result = asyncio.run(backtester.run())
     if getattr(result, "timed_out", False):
-        # A slow/degenerate feed blew the wall-clock budget. Fail soft to
-        # NO_BASELINE (empty metrics) rather than comparing on a truncated,
-        # unrepresentative partial backtest — and, crucially, stop this one
-        # domain from consuming the whole `autopilot retrain --all` systemd
-        # budget and tripping a SIGTERM timeout (OPS #2146).
-        logger.warning(
-            "F11.%s: walk-forward backtest hit its %ds wall-clock budget and "
-            "was truncated; returning empty metrics (gate reports NO_BASELINE).",
-            domain,
-            backtest_timeout_seconds,
+        # A slow/degenerate feed blew the wall-clock budget. Never compare on a
+        # truncated, unrepresentative partial backtest — and, crucially, stop
+        # this one domain from consuming the whole `autopilot retrain --all`
+        # systemd budget and tripping a SIGTERM timeout (OPS #2146/#2160).
+        # Raise (rather than fail soft to empty metrics) so run_once can record
+        # a DISTINCT `backtest_timeout` audit decision — an operational skip is
+        # not a metric rejection, and the audit trail should name starved
+        # domains explicitly (ported from PR #1208).
+        msg = (
+            f"{domain} walk-forward backtest exceeded its "
+            f"{backtest_timeout_seconds}s wall-clock budget (truncated partial result)"
         )
-        return {}
+        logger.error(msg)
+        raise TimeoutError(msg)
     return _backtest_metrics_from_result(result)
 
 
@@ -1265,6 +1267,25 @@ def run_once(
             config_runner=backtest_runner,
             backtest_timeout_seconds=domain_cfg.backtest_timeout_seconds,
         )
+    except TimeoutError as exc:
+        # A per-domain budget breach is an operational skip, NOT a metric
+        # rejection (the gate never ran on a full backtest). Distinct decision
+        # so the audit trail names starved domains and one runaway can't
+        # SIGTERM the whole sweep (OPS #2146/#2160). Production is left in
+        # place; the candidate stays experimental; retried next weekly run.
+        logger.warning("Walk-forward backtest timed out for %s: %s", domain, exc)
+        outcome.decision = "backtest_timeout"
+        outcome.reason = str(exc)
+        _append_audit(
+            audit,
+            {
+                "event": "autopilot_retrain",
+                "ts": outcome.timestamp,
+                **outcome.to_dict(),
+            },
+        )
+        _log_mlflow(outcome, cand_entry, prod_entry)
+        return outcome
     except Exception as exc:  # noqa: BLE001 — backtester failure is recoverable
         logger.exception("Walk-forward backtest failed for %s", domain)
         outcome.decision = "rejected"
