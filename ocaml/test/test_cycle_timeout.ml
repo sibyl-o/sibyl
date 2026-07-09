@@ -855,6 +855,112 @@ let test_stale_cycle_order_discarded () =
       (String.is_substring log_contents ~substring:"stale_cycle_order_discarded");
     return ())
 
+(* ── inter_cycle_wait: watchdog-aware sliced sleep ──────────────────────
+   An interval >= WatchdogSec (earnings_straddle/dispersion: 300s vs the
+   sibyl-strat@ unit's WatchdogSec=300) starved WATCHDOG=1 mid-sleep and got
+   the arm SIGABRT'd every cycle. The wait must pet BETWEEN slices and stay
+   shutdown-responsive at slice granularity. *)
+
+let test_inter_cycle_wait_pets_between_slices () =
+  run_async (fun () ->
+    let pets = ref 0 in
+    let shutdown = Ivar.create () in
+    let%bind () =
+      PaperTrader.inter_cycle_wait
+        ~slice_s:0.02
+        ~notify:(fun () -> incr pets)
+        ~shutdown
+        (Time_float.Span.of_sec 0.1)
+    in
+    (* 0.1s interval / 0.02s slices = 5 completed slices = 5 pets. With the
+       pre-fix single [after interval] there would be ZERO pets in here. *)
+    Alcotest.(check int) "one pet per completed slice" 5 !pets;
+    return ())
+
+let test_inter_cycle_wait_shutdown_interrupts_slice () =
+  run_async (fun () ->
+    let pets = ref 0 in
+    let shutdown = Ivar.create () in
+    let start = Time_float.now () in
+    upon (after (sec 0.03)) (fun () -> Ivar.fill_if_empty shutdown ());
+    let%bind () =
+      PaperTrader.inter_cycle_wait
+        ~slice_s:0.5
+        ~notify:(fun () -> incr pets)
+        ~shutdown
+        (Time_float.Span.of_sec 30.0)
+    in
+    let elapsed_s = Time_float.Span.to_sec (Time_float.diff (Time_float.now ()) start) in
+    (* < 0.4s distinguishes PROMPT return (~0.03s) from a regression that only
+       notices shutdown at the slice boundary (0.5s), with CI-load margin. *)
+    Alcotest.(check bool)
+      (sprintf "returned promptly on shutdown (%.3fs)" elapsed_s)
+      true
+      Float.(elapsed_s < 0.4);
+    Alcotest.(check int) "no completed slice, no pets" 0 !pets;
+    return ())
+
+let test_inter_cycle_wait_slice_longer_than_interval () =
+  run_async (fun () ->
+    let pets = ref 0 in
+    let shutdown = Ivar.create () in
+    let%bind () =
+      PaperTrader.inter_cycle_wait
+        ~slice_s:0.5
+        ~notify:(fun () -> incr pets)
+        ~shutdown
+        (Time_float.Span.of_sec 0.03)
+    in
+    (* Float.min clamps the only slice to the interval — exactly one pet. *)
+    Alcotest.(check int) "single clamped slice, single pet" 1 !pets;
+    return ())
+
+let test_inter_cycle_wait_rejects_nonpositive_slice () =
+  run_async (fun () ->
+    let shutdown = Ivar.create () in
+    match
+      Or_error.try_with (fun () ->
+        don't_wait_for
+          (PaperTrader.inter_cycle_wait
+             ~slice_s:0.0
+             ~notify:(fun () -> ())
+             ~shutdown
+             (Time_float.Span.of_sec 1.0)))
+    with
+    | Ok () -> Alcotest.fail "slice_s = 0 must be rejected (would spin forever)"
+    | Error _ -> return ())
+
+let test_effective_slice_clamps_to_half_watchdog () =
+  (* systemd's $WATCHDOG_USEC couples the slice to the REAL watchdog window:
+     an operator lowering WatchdogSec below 2x the default slice must not
+     silently re-introduce the flap this fix removes. *)
+  Alcotest.(check (float 1e-9)) "clamped to half the window"
+    5.0
+    (PaperTrader.effective_slice_s ~slice_s:60.0 ~watchdog_usec_env:(Some "10000000"));
+  Alcotest.(check (float 1e-9)) "large window keeps the default"
+    60.0
+    (PaperTrader.effective_slice_s ~slice_s:60.0 ~watchdog_usec_env:(Some "600000000"));
+  Alcotest.(check (float 1e-9)) "absent env keeps the default"
+    60.0
+    (PaperTrader.effective_slice_s ~slice_s:60.0 ~watchdog_usec_env:None);
+  Alcotest.(check (float 1e-9)) "garbage env keeps the default"
+    60.0
+    (PaperTrader.effective_slice_s ~slice_s:60.0 ~watchdog_usec_env:(Some "banana"))
+
+let test_inter_cycle_wait_zero_interval_returns () =
+  run_async (fun () ->
+    let pets = ref 0 in
+    let shutdown = Ivar.create () in
+    let%bind () =
+      PaperTrader.inter_cycle_wait
+        ~slice_s:0.02
+        ~notify:(fun () -> incr pets)
+        ~shutdown
+        (Time_float.Span.of_sec 0.0)
+    in
+    Alcotest.(check int) "no slices, no pets" 0 !pets;
+    return ())
+
 (* ── Runner ─────────────────────────────────────────── *)
 
 let () =
@@ -900,5 +1006,19 @@ let () =
         ; Alcotest.test_case "unchanged_without_timeout" `Quick
             test_generation_unchanged_without_timeout
         ; Alcotest.test_case "stale_order_discarded" `Slow test_stale_cycle_order_discarded
+        ] )
+    ; ( "inter_cycle_wait"
+      , [ Alcotest.test_case "pets_between_slices" `Quick
+            test_inter_cycle_wait_pets_between_slices
+        ; Alcotest.test_case "shutdown_interrupts_slice" `Quick
+            test_inter_cycle_wait_shutdown_interrupts_slice
+        ; Alcotest.test_case "zero_interval_returns" `Quick
+            test_inter_cycle_wait_zero_interval_returns
+        ; Alcotest.test_case "slice_longer_than_interval" `Quick
+            test_inter_cycle_wait_slice_longer_than_interval
+        ; Alcotest.test_case "rejects_nonpositive_slice" `Quick
+            test_inter_cycle_wait_rejects_nonpositive_slice
+        ; Alcotest.test_case "effective_slice_clamps" `Quick
+            test_effective_slice_clamps_to_half_watchdog
         ] )
     ]

@@ -1165,6 +1165,67 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     let all_passed = List.for_all all_checks ~f:(fun c -> c.passed) in
     return { all_passed; checks = all_checks; total_latency_ms = total }
 
+  (** Watchdog-aware inter-cycle wait.
+
+      An [interval] >= the unit's WatchdogSec starves WATCHDOG=1 mid-sleep and
+      systemd SIGABRTs the arm EVERY cycle: earnings_straddle and dispersion
+      (tick 300s vs sibyl-strat@'s WatchdogSec=300) crash-looped 58 restarts/day
+      from first deploy (2026-07-09 diagnosis — "Started" to "Watchdog timeout"
+      was exactly 301s). Sleep in [slice_s] slices and pet between slices: a
+      deliberate sleep is progress, while a genuinely hung CYCLE is still
+      caught by the per-cycle timeout + zombie guard in the loop above, so the
+      watchdog's hang-detection contract is preserved. Shutdown stays
+      responsive at slice granularity via the same handler-releasing
+      [Deferred.choose] race as before (see the loop-tail comment). [notify]
+      is injectable for tests only. *)
+  let watchdog_slice_s = 60.0
+
+  (** The slice actually used: the module default, CLAMPED to half the
+      supervisor's real watchdog window when systemd provides it
+      ([$WATCHDOG_USEC], set iff WatchdogSec is configured). The original bug
+      was two uncoupled numbers that had to agree (tick 300s vs WatchdogSec
+      300s, nothing relating them); this closes the same footgun one level up
+      — an operator lowering WatchdogSec below 2x60s can no longer silently
+      re-introduce the flap. Unparseable / absent env → the default. *)
+  let effective_slice_s ~slice_s ~watchdog_usec_env =
+    match watchdog_usec_env with
+    | None -> slice_s
+    | Some us ->
+      (match Option.try_with (fun () -> Float.of_string us) with
+       | Some us when Float.(us > 0.) -> Float.min slice_s (us /. 1e6 /. 2.)
+       | Some _ | None -> slice_s)
+
+  let inter_cycle_wait
+    ?(slice_s = watchdog_slice_s)
+    ?(notify = fun () -> Sibyl_ipc.Sd_notify.notify "WATCHDOG=1")
+    ~(shutdown : unit Ivar.t)
+    interval
+    =
+    if Float.(slice_s <= 0.)
+    then invalid_arg "inter_cycle_wait: slice_s must be positive";
+    let slice_s =
+      effective_slice_s ~slice_s ~watchdog_usec_env:(Sys.getenv "WATCHDOG_USEC")
+    in
+    (* <= epsilon (not 0): repeated float subtraction on a non-binary-exact
+       interval/slice pair can leave a ~1e-18 remainder — that must not
+       schedule a zero-length sixth slice. *)
+    let rec go remaining_s =
+      if Float.(remaining_s <= 1e-9)
+      then return ()
+      else (
+        let this_s = Float.min slice_s remaining_s in
+        match%bind
+          Deferred.choose
+            [ Deferred.choice (after (sec this_s)) (fun () -> `Slept)
+            ; Deferred.choice (Ivar.read shutdown) (fun () -> `Shutdown) ]
+        with
+        | `Shutdown -> return ()
+        | `Slept ->
+          notify ();
+          go (remaining_s -. this_s))
+    in
+    go (Time_float.Span.to_sec interval)
+
   (** Strategy-aware trading loop with kill switch, risk checks, and checkpointing.
 
       Mirrors Sibyl's LiveTrader.run() pattern. *)
@@ -1359,13 +1420,11 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
            (async_kernel v0.17 — the 2-choice list dispatches to [choose2],
            which [remove_handler]s BOTH deferreds when one fires; verified in
            deferred1.ml:167-168 + ivar0.ml:319-337), so re-racing the
-           persistent [shutdown_requested] Ivar each cycle does NOT accumulate
-           handlers on it. *)
-        let%bind () =
-          Deferred.choose
-            [ Deferred.choice (after interval) (fun () -> ())
-            ; Deferred.choice (Ivar.read state.shutdown_requested) (fun () -> ()) ]
-        in
+           persistent [shutdown_requested] Ivar each slice does NOT accumulate
+           handlers on it. Sliced (not one [after interval]) so a tick
+           interval >= WatchdogSec keeps petting the watchdog mid-sleep —
+           see [inter_cycle_wait]. *)
+        let%bind () = inter_cycle_wait ~shutdown:state.shutdown_requested interval in
         return (`Repeat ())))
 
   (** Run one poll cycle: fetch data -> generate signals -> execute.
