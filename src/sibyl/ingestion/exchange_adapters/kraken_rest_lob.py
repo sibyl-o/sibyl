@@ -30,13 +30,23 @@ Two Kraken quirks handled here:
   (request ``XBTUSD`` → key ``XXBTZUSD``), so parsing takes the first
   non-``last`` result key and emits the *configured* symbol.
 - ``Trades`` supports a ``since`` cursor (``result.last``, nanoseconds)
-  — the poller keeps a per-symbol cursor for exact incremental reads,
-  so no trade-id dedup memory is needed (the first poll seeds from the
-  most recent trades).
+  — the poller keeps a per-symbol cursor for incremental reads. On the
+  first poll (no cursor) Kraken returns the most recent ~1000 trades;
+  ``_iter`` suppresses these to avoid re-emitting the historical backfill
+  on every daemon restart — the cursor is re-seeded silently and trade
+  emission begins from the second poll onward. A bounded per-symbol dedup
+  layer also guards against Kraken's inclusive-edge re-return of the
+  boundary trade across consecutive polls.
 
-Snapshot timestamps use wall-clock *receive* time: Kraken's Depth
-response carries only per-level last-update times, not a book-snapshot
-time, and the book was authoritatively observed at receive time.
+Two clock domains:
+
+- Book snapshot ``ts_ns``: wall-clock *receive* time. Kraken's Depth
+  response carries only per-level last-update times, not a book-snapshot
+  time — the book was authoritatively observed at receive time.
+- Trade ``ts_ns``: Kraken *exchange* time (``time_s × 1e9``). The
+  downstream ``lob_store`` groups book rows by their own ``ts_ns``
+  (receive time) and trade rows by exchange time; treat them as separate
+  clock domains when joining.
 
 Kraken's public REST rate limit is ~1 req/s per IP; the default 10 s
 cadence (2 symbols × 2 endpoints per cycle = 0.4 req/s) sits well
@@ -54,6 +64,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -71,6 +82,10 @@ KRAKEN_REST_BASE = "https://api.kraken.com"
 
 # Kraken Depth supports count 1-500.
 _MAX_REST_DEPTH = 500
+
+# Maximum fingerprints retained per symbol in the trade dedup cache.
+# Bounds memory regardless of how many polls accumulate.
+_DEDUP_MAXLEN = 5000
 
 
 def _result_payload(payload: dict[str, Any], endpoint: str) -> dict[str, Any] | None:
@@ -123,6 +138,9 @@ class KrakenRestLOBAdapter:
     _seq: int = field(default=0, init=False)
     # Per-symbol Trades `since` cursor (result.last, ns string).
     _trade_cursors: dict[str, str] = field(default_factory=dict, init=False)
+    # Per-symbol bounded dedup cache: fingerprint → None, insertion-ordered so
+    # the oldest entry can be evicted cheaply when the cache is full.
+    _trade_dedup: dict[str, OrderedDict[str, None]] = field(default_factory=dict, init=False)
 
     def __aiter__(self) -> AsyncIterator[NormalizedEvent]:
         return self._iter()
@@ -159,12 +177,26 @@ class KrakenRestLOBAdapter:
                         for evt in self.parse_depth_payload(book_payload, symbol):
                             yield evt
                         trade_params: dict[str, Any] = {"pair": symbol}
-                        cursor = self._trade_cursors.get(symbol)
-                        if cursor is not None:
-                            trade_params["since"] = cursor
+                        # Capture the cursor BEFORE the Trades call to detect the
+                        # first poll (prior_cursor is None on the first poll).
+                        prior_cursor = self._trade_cursors.get(symbol)
+                        if prior_cursor is not None:
+                            trade_params["since"] = prior_cursor
                         trade_payload = await get("/0/public/Trades", trade_params)
-                        for trade_evt in self.parse_trades_payload(trade_payload, symbol):
-                            yield trade_evt
+                        trade_events = self.parse_trades_payload(trade_payload, symbol)
+                        if prior_cursor is not None:
+                            # Second+ poll: emit newly-seen trades (dedup applied
+                            # inside parse_trades_payload).
+                            for trade_evt in trade_events:
+                                yield trade_evt
+                        # else: first poll — parse_trades_payload seeded the cursor
+                        # and pre-populated the dedup cache, but the ~1000-trade
+                        # historical backfill is suppressed here. On every daemon
+                        # restart the first poll silently re-seeds and resumes from
+                        # the latest exchange time. The small gap in coverage during
+                        # downtime is acceptable for a forward-accruing corpus;
+                        # persisting the cursor to disk across restarts is a
+                        # deferred optional follow-up.
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:  # noqa: BLE001 - poll loop must survive outages
@@ -239,8 +271,22 @@ class KrakenRestLOBAdapter:
 
         Rows are ``[price, volume, time_s, side b/s, ordertype, misc,
         trade_id]``, time-ascending. The ``result.last`` cursor is stored
-        per symbol so the next poll reads exactly the new trades — no
-        dedup memory needed.
+        per symbol so the next poll reads from the boundary trade forward.
+
+        A bounded per-symbol dedup cache (``_DEDUP_MAXLEN`` entries,
+        insertion-ordered) drops any trade whose fingerprint was already
+        seen — guarding against Kraken's inclusive-edge re-return of the
+        boundary trade across consecutive polls, and against any overlap
+        from a cursor-less first poll.
+
+        Trade ``ts_ns`` is Kraken *exchange* time (``time_s × 1e9``);
+        book snapshot ``ts_ns`` is wall-clock receive time — treat as
+        separate clock domains when joining (see module docstring).
+
+        Note: ``_iter`` suppresses the returned events on the first poll
+        (when the cursor was ``None`` before the call). This method always
+        returns all non-duplicate events it parses, regardless of whether
+        it is the first poll; the suppression is the caller's responsibility.
         """
         result = _result_payload(payload, "Trades")
         if result is None:
@@ -248,6 +294,7 @@ class KrakenRestLOBAdapter:
         records = _pair_value(result)
         if not isinstance(records, list):
             return []
+        seen = self._trade_dedup.setdefault(symbol, OrderedDict())
         out: list[NormalizedTradeEvent] = []
         for rec in records:
             if not isinstance(rec, (list, tuple)) or len(rec) < 4:
@@ -260,6 +307,23 @@ class KrakenRestLOBAdapter:
                 continue
             side = "buy" if str(rec[3]).lower() == "b" else "sell"
             trade_id = str(rec[6]) if len(rec) > 6 and rec[6] is not None else ""
+            # Fallback id is DEFENSIVE-ONLY: Kraken's REST Trades rows carry an
+            # explicit trade_id (field 7) in practice, so this path fires only on
+            # malformed/legacy rows. Include price+size+side so distinct same-ns
+            # no-id trades stay distinct; two IDENTICAL prints (same ns, price,
+            # size, side — e.g. one sweep filling two equal resting orders in one
+            # matching cycle) would still collide and drop one. Accepted: the
+            # fallback should never fire on real payloads, and a dropped print
+            # is bounded to that pathological case (panel-reviewed 2026-07-09).
+            resolved_id = trade_id or f"{symbol}-{ts_ns_trade}-{price}-{size}-{side}"
+            # Dedup fingerprint: the resolved id already encodes price+size+side
+            # for no-id trades, so it covers the inclusive-edge re-return case too.
+            fingerprint = resolved_id
+            if fingerprint in seen:
+                continue  # already emitted — drop silently
+            seen[fingerprint] = None
+            if len(seen) > _DEDUP_MAXLEN:
+                seen.popitem(last=False)  # evict oldest entry to bound memory
             out.append(
                 NormalizedTradeEvent(
                     ts_ns=ts_ns_trade,
@@ -267,11 +331,16 @@ class KrakenRestLOBAdapter:
                     price=price,
                     size=size,
                     side=side,  # type: ignore[arg-type]
-                    trade_id=trade_id or f"{symbol}-{ts_ns_trade}",
+                    trade_id=resolved_id,
                 )
             )
         last = result.get("last")
-        if isinstance(last, (str, int)) and str(last):
-            self._trade_cursors[symbol] = str(last)
+        # Accept str, int, or float (Kraken returns string in practice; guard
+        # against a float to prevent an infinite re-poll on a cursor that never
+        # advances because isinstance(float, (str, int)) is False).
+        if isinstance(last, (str, int, float)):
+            cursor_str = str(int(last)) if isinstance(last, float) else str(last)
+            if cursor_str:
+                self._trade_cursors[symbol] = cursor_str
         out.sort(key=lambda e: e.ts_ns)
         return out
