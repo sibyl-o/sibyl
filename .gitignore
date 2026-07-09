@@ -340,3 +340,7 @@ data/dispatch_draft_sweep.json
 
 # Wave-3 fill-calibration weekly report (measure-only, protocol §6)
 data/research/fill_calibration.jsonl
+
+# Wave-3 futures paired comparison (protocol §3 Family B; MOP vs vanilla book)
+data/research/futures_paper_book.jsonl
+data/research/futures_paired.json

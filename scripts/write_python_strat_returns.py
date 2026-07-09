@@ -225,6 +225,104 @@ def run_mop(
 # ── main ─────────────────────────────────────────────────────────────────
 
 
+# ── Wave-3 (protocol §3, Family B #3): MOP vs the vanilla 252d TSMOM book ──
+# The manifest pre-registered `futures_paper_book:sim` as MOP's benchmark; a
+# 1/N control over the singleton futures family would be the member itself,
+# so the benchmark PAIRED comparison is the pre-registered yardstick (the
+# put-write pattern reused). Informational at looks — futures is declared
+# NOT a fast domain and cannot trigger VALIDATED.
+FUTURES_BENCHMARK_ID = "futures_paper_book:sim"
+FUTURES_VANILLA_DATED = "data/research/futures_paper_book.jsonl"
+FUTURES_PAIRED_ARTIFACT = "data/research/futures_paired.json"
+
+
+def write_futures_paired_artifact(
+    *,
+    as_of: str,
+    mop_path: str = MOP_LEDGER,
+    vanilla_path: str = FUTURES_VANILLA_DATED,
+    artifact_path: str = FUTURES_PAIRED_ARTIFACT,
+) -> dict:
+    """Paired MOP-vs-vanilla daily deltas → atomic JSON artifact.
+
+    Mirrors the put-write benchmarks block (write_options_sleeve_returns):
+    shared-DATE units via ``strategy_paired_daily`` (circular block bootstrap,
+    one-sided p), ``published`` only at n ≥ MIN_OBSERVATIONS, no BH keys (the
+    benchmarks-family correction happens at decision looks, per protocol §2).
+    Fail-soft: a missing series records ``available: false``; an exception
+    mid-comparison records ``available: false`` + ``error`` — the artifact is
+    ALWAYS rewritten, so a failed run can never leave yesterday's file
+    masquerading as today's. ``*_last_date`` fields make a lagging producer
+    observable (the 21:45 MTM oneshot writes the vanilla twin; this pairer
+    runs at 22:30 — a stale control leg stays statistically valid via
+    shared-date pairing but must be VISIBLE, not inferred from n_obs).
+    """
+    from sibyl.monitoring.scoreboard_pairs import strategy_paired_daily
+
+    def _last_date(path: Path) -> str | None:
+        try:
+            dates = [json.loads(x).get("date") for x in path.read_text().splitlines() if x.strip()]
+            return max(d for d in dates if d) if dates else None
+        except Exception:  # noqa: BLE001 — freshness field is best-effort metadata
+            return None
+
+    mop = Path(mop_path)
+    vanilla = Path(vanilla_path)
+    payload: dict = {
+        "generated_at": datetime.now(UTC).isoformat(),
+        "as_of": as_of,
+        "control": FUTURES_BENCHMARK_ID,
+        "challenger": MOP_MODEL_ID,
+        "available": mop.exists() and vanilla.exists(),
+        "min_publish_obs": MIN_OBSERVATIONS,
+        "challenger_last_date": _last_date(mop) if mop.exists() else None,
+        "control_last_date": _last_date(vanilla) if vanilla.exists() else None,
+        "comparison": None,
+        "informational_only": True,  # futures is NOT a fast domain (protocol §3)
+    }
+    if payload["available"]:
+        try:
+            cmp_ = strategy_paired_daily(
+                challenger_returns_path=mop,
+                control_returns_path=vanilla,
+                challenger_id=MOP_MODEL_ID,
+                control_id=FUTURES_BENCHMARK_ID,
+                domain="futures",
+            )
+            payload["comparison"] = {
+                "delta_mean": cmp_.mean_delta,
+                "ci_low": cmp_.delta_ci_low,
+                "ci_high": cmp_.delta_ci_high,
+                "p_value": cmp_.p_value,
+                "n_obs": cmp_.n_matched,
+                "block_len": cmp_.verdict_inputs.get("block_len"),
+                "published": cmp_.n_matched >= MIN_OBSERVATIONS,
+            }
+        except Exception as exc:  # noqa: BLE001 — record the failure, never a stale artifact
+            logger.warning("futures paired comparison failed — recorded", exc_info=True)
+            payload["available"] = False
+            payload["error"] = f"{type(exc).__name__}: {exc}"
+    ch_last, ct_last = payload["challenger_last_date"], payload["control_last_date"]
+    if ch_last and ct_last and ct_last < ch_last:
+        logger.warning(
+            "futures paired: control series lags challenger (%s < %s) — "
+            "stale vanilla producer? Pairing stays valid (shared dates only).",
+            ct_last,
+            ch_last,
+        )
+    out = Path(artifact_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, indent=2))
+    tmp.replace(out)
+    logger.info(
+        "futures paired artifact: available=%s n=%s",
+        payload["available"],
+        (payload["comparison"] or {}).get("n_obs"),
+    )
+    return payload
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--as-of", default=datetime.now(UTC).date().isoformat())
@@ -264,6 +362,10 @@ def main() -> int:
         logger.info("mop: %d observations in series", n)
     except Exception:  # noqa: BLE001 — per-strategy fail-soft (mirror options sleeves)
         logger.warning("mop: tap failed — point withheld today", exc_info=True)
+    try:
+        write_futures_paired_artifact(as_of=args.as_of)
+    except Exception:  # noqa: BLE001 — paired artifact is measurement, off the hot path
+        logger.warning("futures paired artifact failed — skipped today", exc_info=True)
     return 0
 
 

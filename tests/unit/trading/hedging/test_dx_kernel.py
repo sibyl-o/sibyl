@@ -19,8 +19,10 @@ Run locally after ``cd ocaml && dune build``::
 from __future__ import annotations
 
 import json
+import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -159,14 +161,29 @@ def _spawn_daemon(binary, sock_path):
 
 
 @pytest.fixture
-def dx_socket(tmp_path):
+def sock_dir():
+    """A SHORT-path temp dir for Unix sockets.
+
+    pytest's tmp_path on macOS lives under /private/var/folders/… and exceeds
+    the 104-byte ``sun_path`` limit — bind fails with "File name too long".
+    Sockets (and only sockets) go here; everything else keeps using tmp_path.
+    """
+    d = Path(tempfile.mkdtemp(prefix="dxk-", dir="/tmp"))  # noqa: S108 - sun_path limit
+    try:
+        yield d
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+@pytest.fixture
+def dx_socket(sock_dir):
     """A shared ``sibyl-dx serve -socket`` daemon + a socket-mode DxKernel.
 
     Yields ``(kernel, daemon_proc, socket_path)``. The daemon is started here
     (not by the client) so socket-mode clients carry no ``_proc`` of their own.
     """
     binary = _require_binary()
-    sock_path = tmp_path / "kernel.sock"
+    sock_path = sock_dir / "kernel.sock"
     proc = _spawn_daemon(binary, sock_path)
     k = kernel.DxKernel(socket_path=sock_path)
     try:
@@ -296,11 +313,11 @@ def test_socket_concurrent_interleaved(dx_socket):
     assert proc.poll() is None  # daemon survived the concurrent load
 
 
-def test_stale_socket_rebind(tmp_path):
+def test_stale_socket_rebind(sock_dir):
     # gmk Restart=always / tmpfs reboot leaves a stale socket file behind; the
     # daemon must unlink it before binding, else the restart fails EADDRINUSE.
     binary = _require_binary()
-    sock_path = tmp_path / "kernel.sock"
+    sock_path = sock_dir / "kernel.sock"
     proc1 = _spawn_daemon(binary, sock_path)
     k1 = kernel.DxKernel(socket_path=sock_path)
     try:
@@ -322,12 +339,12 @@ def test_stale_socket_rebind(tmp_path):
         proc2.wait()
 
 
-def test_falls_back_then_recovers(tmp_path):
+def test_falls_back_then_recovers(sock_dir):
     # A client that started in spawn-fallback (daemon down) must transparently
     # re-attach to the shared socket once a daemon appears AND reap its private
     # fallback proc — the transports are mutually exclusive (no orphan).
     binary = _require_binary()
-    sock_path = tmp_path / "kernel.sock"
+    sock_path = sock_dir / "kernel.sock"
     k = kernel.DxKernel(socket_path=sock_path)
     proc = None
     try:
