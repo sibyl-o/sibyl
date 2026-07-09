@@ -1180,14 +1180,37 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       is injectable for tests only. *)
   let watchdog_slice_s = 60.0
 
+  (** The slice actually used: the module default, CLAMPED to half the
+      supervisor's real watchdog window when systemd provides it
+      ([$WATCHDOG_USEC], set iff WatchdogSec is configured). The original bug
+      was two uncoupled numbers that had to agree (tick 300s vs WatchdogSec
+      300s, nothing relating them); this closes the same footgun one level up
+      — an operator lowering WatchdogSec below 2x60s can no longer silently
+      re-introduce the flap. Unparseable / absent env → the default. *)
+  let effective_slice_s ~slice_s ~watchdog_usec_env =
+    match watchdog_usec_env with
+    | None -> slice_s
+    | Some us ->
+      (match Option.try_with (fun () -> Float.of_string us) with
+       | Some us when Float.(us > 0.) -> Float.min slice_s (us /. 1e6 /. 2.)
+       | Some _ | None -> slice_s)
+
   let inter_cycle_wait
     ?(slice_s = watchdog_slice_s)
     ?(notify = fun () -> Sibyl_ipc.Sd_notify.notify "WATCHDOG=1")
     ~(shutdown : unit Ivar.t)
     interval
     =
+    if Float.(slice_s <= 0.)
+    then invalid_arg "inter_cycle_wait: slice_s must be positive";
+    let slice_s =
+      effective_slice_s ~slice_s ~watchdog_usec_env:(Sys.getenv "WATCHDOG_USEC")
+    in
+    (* <= epsilon (not 0): repeated float subtraction on a non-binary-exact
+       interval/slice pair can leave a ~1e-18 remainder — that must not
+       schedule a zero-length sixth slice. *)
     let rec go remaining_s =
-      if Float.(remaining_s <= 0.)
+      if Float.(remaining_s <= 1e-9)
       then return ()
       else (
         let this_s = Float.min slice_s remaining_s in
