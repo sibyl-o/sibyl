@@ -101,15 +101,49 @@ fi
 # ── 5. Reap LEAKED subagent worktrees (.claude/worktrees/*) ─────────
 # The Claude Code harness creates these and is meant to GC them, but the
 # cleanup hook can leak them. worktree-gc.sh deliberately skips them (the
-# harness owns them), so reap the clearly-abandoned ones here: directory
-# mtime older than AGENT_WT_MAX_AGE_HOURS.
+# harness owns them), so reap the clearly-abandoned ones here. "Abandoned"
+# takes more than directory mtime — a worktree ROOT keeps its creation
+# mtime forever, so a multi-day LIVE session looks stale by that clock
+# (2026-07-08 near-miss: the sweep almost reaped the session running it).
+# A candidate is reaped only if it clears ALL of:
+#   * dir mtime older than the age gate (the cheap pre-filter, as before)
+#   * not in the active-sessions registry (same source as worktree-gc.sh)
+#   * no running process cwd'd inside it (lsof ground truth, ditto)
+#   * no recent git-admin activity — a live session touches the per-worktree
+#     HEAD/index on every prompt, even when the dir mtime never moves
+#   * a CLEAN tree — a cron sweep must never --force away uncommitted work;
+#     dirty leaks are surfaced loudly for manual rescue instead
 echo
 echo "── [5/6] reap leaked subagent worktrees (>${AGENT_WT_MAX_AGE_HOURS}h old) ──"
 wt_root="$MAIN/.claude/worktrees"
+registry="${SIBYL_SESSIONS_REGISTRY:-$HOME/.claude/plans/active-sessions.json}"
+age_min=$((AGENT_WT_MAX_AGE_HOURS*60))
 if [[ -d "$wt_root" ]]; then
     reaped=0
+    # One system-wide cwd snapshot for the whole loop (lsof is slow).
+    cwd_snapshot=""
+    command -v lsof >/dev/null 2>&1 && cwd_snapshot=$(lsof -d cwd 2>/dev/null || true)
     while IFS= read -r d; do
         [[ -z "$d" ]] && continue
+        if [[ -f "$registry" ]] && command -v jq >/dev/null 2>&1 \
+           && jq -e --arg wt "$d" '.sessions[]? | select(.worktree == $wt)' "$registry" >/dev/null 2>&1; then
+            echo "  skip (live session — registry): $d"; continue
+        fi
+        if [[ -n "$cwd_snapshot" ]] && grep -qF "$d" <<< "$cwd_snapshot"; then
+            echo "  skip (live session — process cwd inside): $d"; continue
+        fi
+        admin=$(git -C "$d" rev-parse --absolute-git-dir 2>/dev/null)
+        if [[ -n "$admin" && -d "$admin" ]] \
+           && find "$admin" -maxdepth 1 \( -name HEAD -o -name index \) -mmin "-$age_min" 2>/dev/null | grep -q .; then
+            echo "  skip (recent git activity): $d"; continue
+        fi
+        # --no-optional-locks: plain `git status` opportunistically REWRITES
+        # the index (stat-cache refresh), which would freshen the admin clock
+        # we just checked — a dry-run would inoculate every candidate against
+        # the next apply for another AGE window.
+        if [[ -n "$(git --no-optional-locks -C "$d" status --porcelain 2>/dev/null)" ]]; then
+            echo "  skip (DIRTY — rescue or remove manually): $d"; continue
+        fi
         if [[ $APPLY -eq 1 ]]; then
             if git -C "$MAIN" worktree remove --force "$d" 2>/dev/null; then
                 echo "  reaped: $d"; reaped=$((reaped+1))
@@ -119,7 +153,7 @@ if [[ -d "$wt_root" ]]; then
         else
             echo "  would reap: $d"
         fi
-    done < <(find "$wt_root" -mindepth 1 -maxdepth 1 -type d -mmin "+$((AGENT_WT_MAX_AGE_HOURS*60))" 2>/dev/null)
+    done < <(find "$wt_root" -mindepth 1 -maxdepth 1 -type d -mmin "+$age_min" 2>/dev/null)
     [[ $APPLY -eq 1 ]] && git -C "$MAIN" worktree prune 2>/dev/null
     [[ $reaped -eq 0 && $APPLY -eq 1 ]] && echo "  (none stale)"
 else

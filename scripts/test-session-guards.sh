@@ -96,6 +96,43 @@ else
     echo "  SKIP worktree-gc liveness tests (gh/jq unavailable)"
 fi
 
+echo "== hygiene-sweep reaper liveness (mtime alone must NOT reap — 2026-07-08 near-miss) =="
+if command -v jq >/dev/null 2>&1; then
+    OLD_TS=202601010000
+    for n in stale-clean live-admin stale-dirty live-registry; do
+        git -C "$TMP" worktree add -q "$TMP/.claude/worktrees/$n" -b "claude/hyg-$n" main 2>/dev/null
+    done
+    echo dirty > "$TMP/.claude/worktrees/stale-dirty/uncommitted.txt"
+    # Age every candidate's dir root AND git-admin clock past the 24h gate...
+    for n in stale-clean live-admin stale-dirty live-registry; do
+        touch -t "$OLD_TS" "$TMP/.claude/worktrees/$n"
+        touch -t "$OLD_TS" "$TMP/.git/worktrees/$n/HEAD" "$TMP/.git/worktrees/$n/index" 2>/dev/null
+    done
+    # ...then mark live-admin as a live session (fresh admin index) and
+    # live-registry as registered.
+    touch "$TMP/.git/worktrees/live-admin/index"
+    hyg_reg="$TMP/mock-hygiene-sessions.json"
+    reg_wt=$(cd "$TMP/.claude/worktrees/live-registry" && pwd -P)
+    printf '{"sessions":[{"id":"h","worktree":"%s","branch":"claude/hyg-live-registry"}]}\n' "$reg_wt" > "$hyg_reg"
+
+    hyg_dry=$( cd "$TMP" && SIBYL_SESSIONS_REGISTRY="$hyg_reg" bash "$GH/hygiene-sweep.sh" 2>&1 )
+    ck "hyg  dry: stale+clean       WOULD REAP" 0 "$(printf '%s' "$hyg_dry" | grep -q 'would reap: .*stale-clean' && echo 0 || echo 1)"
+    ck "hyg  dry: recent git-admin  SKIPPED   " 0 "$(printf '%s' "$hyg_dry" | grep -q 'skip (recent git activity): .*live-admin' && echo 0 || echo 1)"
+    ck "hyg  dry: dirty tree        SKIPPED   " 0 "$(printf '%s' "$hyg_dry" | grep -q 'skip (DIRTY.*stale-dirty' && echo 0 || echo 1)"
+    ck "hyg  dry: registered        SKIPPED   " 0 "$(printf '%s' "$hyg_dry" | grep -q 'skip (live session — registry): .*live-registry' && echo 0 || echo 1)"
+
+    ( cd "$TMP" && SIBYL_SESSIONS_REGISTRY="$hyg_reg" bash "$GH/hygiene-sweep.sh" --apply >/dev/null 2>&1 )
+    ck "hyg  apply: stale+clean     REAPED    " 0 "$([ ! -d "$TMP/.claude/worktrees/stale-clean" ] && echo 0 || echo 1)"
+    ck "hyg  apply: live-admin      SURVIVES  " 0 "$([ -d "$TMP/.claude/worktrees/live-admin" ] && echo 0 || echo 1)"
+    ck "hyg  apply: dirty           SURVIVES  " 0 "$([ -d "$TMP/.claude/worktrees/stale-dirty" ] && echo 0 || echo 1)"
+    ck "hyg  apply: registered      SURVIVES  " 0 "$([ -d "$TMP/.claude/worktrees/live-registry" ] && echo 0 || echo 1)"
+    for n in live-admin stale-dirty live-registry; do
+        git -C "$TMP" worktree remove --force "$TMP/.claude/worktrees/$n" 2>/dev/null || true
+    done
+else
+    echo "  SKIP hygiene-sweep reaper tests (jq unavailable)"
+fi
+
 echo "== pre-commit guard (_session-guard.sh) =="
 git -C "$TMP" checkout -q main
 ck "main/main      pre-commit        ALLOW" 0 "$(sg "$TMP")"
