@@ -54,10 +54,19 @@ def _patches(*, verdict: str, shadow: _Entry | None, production: _Entry | None =
 
 
 def _run(domain, registry, soak_cls, chat_cls, **kwargs):
+    # These tests cover the soak-gate + --force approval mechanics, NOT the
+    # ADR-021 live gate. For a live-gate domain (crypto joined the gate in #1178,
+    # equities), `_consult_live_verdict` reaches the DB via `get_db()`; patching
+    # it to raise forces the impl's documented fail-soft path (no DB → None → no
+    # override), so these stay hermetic. Without this a dev with a running devdb
+    # gets a real non-passing verdict and the promote is (correctly) refused, so
+    # the test outcome would depend on DB reachability. The live-gate override
+    # path itself is covered separately by `_run_equities`.
     with (
         patch("sibyl.models.registry.ModelRegistry", return_value=registry),
         patch("sibyl.monitoring.paper_soak.PaperSoakProgress", soak_cls),
         patch("sibyl.chat_ops.actions.ChatActions", chat_cls),
+        patch("sibyl.db.get_db", side_effect=RuntimeError("no DB in unit tests")),
     ):
         model_promote_from_shadow_impl(domain, **kwargs)
 
