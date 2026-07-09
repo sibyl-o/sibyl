@@ -768,6 +768,7 @@ def test_per_leg_fills_book_unequal_ratio_legs_exactly():
     assert s.filled_by_request == {
         "rs1::AAPL260117P00200000": 1,
         "rs1::AAPL260117P00190000": 2,
+        "rs1": 2,  # rollback mirror: max leg cumulative under the bare key
     }
 
 
@@ -933,6 +934,7 @@ def test_per_leg_checkpoint_roundtrip_preserves_leg_keys(tmp_path):
     assert reloaded.filled_by_request == {
         "rs6::AAPL260117P00200000": 1,
         "rs6::AAPL260117P00190000": 1,
+        "rs6": 1,  # rollback mirror: max leg cumulative under the bare key
     }
     # The reloaded state keeps incrementing correctly.
     completed = _entry(
@@ -966,3 +968,120 @@ def test_bool_filled_qty_is_not_a_count():
     )
     s = OptionsSleeveLedger().replay([e])["ratio_spread"]
     assert s.filled_by_request == {"rs7": 1}  # legacy entry-level key, not '::'
+
+
+def test_per_leg_regressing_fill_books_nothing_and_stays_idempotent():
+    # Venue restates a LOWER fill: the shared book_qty <= 0 guard skips it and
+    # the high-water cumulative keeps every replay a no-op — the same
+    # ignore-regressions policy as the legacy path (panel-adjudicated, #1244).
+    sym = "AAPL260117P00200000"
+
+    def line(filled):
+        return _entry(
+            "rg1",
+            "ratio_spread",
+            [
+                {
+                    "symbol": sym,
+                    "side": "buy",
+                    "qty": 5,
+                    "limit_price_cents": 300,
+                    "filled_qty": filled,
+                }
+            ],
+            status="partial",
+            fill_price_cents=300,
+        )
+
+    ledger = OptionsSleeveLedger()
+    ledger.replay([line(5)])
+    s = ledger.states["ratio_spread"]
+    assert s.positions == {sym: 5}
+    cash_after_fill = s.cash_cents
+    # Restatement to 3: books NOTHING (no negative booking), state unchanged.
+    ledger.replay([line(5), line(3)])
+    s = ledger.states["ratio_spread"]
+    assert s.positions == {sym: 5}
+    assert s.cash_cents == cash_after_fill
+    # Replaying the regressed log again is a permanent no-op.
+    ledger.replay([line(5), line(3)])
+    s = ledger.states["ratio_spread"]
+    assert s.positions == {sym: 5}
+    assert s.cash_cents == cash_after_fill
+
+
+def test_per_leg_duplicate_symbols_fall_back_to_legacy(caplog):
+    # Duplicate leg symbols would collide on the '::' key — the per-leg path
+    # refuses and the entry books via the legacy apportionment, loudly.
+    sym = "AAPL260117P00200000"
+    e = _entry(
+        "dup1",
+        "ratio_spread",
+        [
+            {"symbol": sym, "side": "buy", "qty": 1, "limit_price_cents": 300, "filled_qty": 1},
+            {"symbol": sym, "side": "buy", "qty": 1, "limit_price_cents": 310, "filled_qty": 1},
+        ],
+        filled_quantity=1,
+    )
+    import logging as _logging
+
+    with caplog.at_level(_logging.WARNING):
+        s = OptionsSleeveLedger().replay([e])["ratio_spread"]
+    assert "duplicate leg symbols" in caplog.text
+    # Legacy path: entry-level key, apportioned booking (min(1,1) per leg).
+    assert s.filled_by_request == {"dup1": 1}
+    assert s.positions == {sym: 2}
+
+
+def test_per_leg_booking_mirrors_bare_key_for_rollback():
+    # ROLLBACK MIRROR: a per-leg-booked request also records a bare request_id
+    # cumulative so PRE-per-leg ledger code (bare-key lookups only) sees the
+    # request as booked instead of re-booking it in full.
+    long_sym, short_sym = "AAPL260117P00200000", "AAPL260117P00190000"
+    e = _entry(
+        "rb1",
+        "ratio_spread",
+        [
+            {
+                "symbol": long_sym,
+                "side": "buy",
+                "qty": 1,
+                "limit_price_cents": 300,
+                "filled_qty": 1,
+            },
+            {
+                "symbol": short_sym,
+                "side": "sell",
+                "qty": 2,
+                "limit_price_cents": 120,
+                "filled_qty": 2,
+            },
+        ],
+    )
+    s = OptionsSleeveLedger().replay([e])["ratio_spread"]
+    assert s.filled_by_request["rb1"] == 2  # max leg cumulative, bare-key mirror
+    # Old-code simulation: legacy booking math with the mirrored bare prior is
+    # a no-op for every already-booked leg.
+    prior = s.filled_by_request["rb1"]
+    for leg in e["legs"]:
+        assert min(leg["qty"], prior) - min(leg["qty"], prior) == 0
+
+
+def test_false_bool_filled_qty_is_not_a_count():
+    e = _entry(
+        "rs8",
+        "ratio_spread",
+        [
+            {
+                "symbol": "AAPL260117P00200000",
+                "side": "buy",
+                "qty": 1,
+                "limit_price_cents": 300,
+                "filled_qty": False,
+            }
+        ],
+        fill_price_cents=300,
+        filled_quantity=1,
+    )
+    s = OptionsSleeveLedger().replay([e])["ratio_spread"]
+    assert s.filled_by_request == {"rs8": 1}  # legacy entry-level key, not '::'

@@ -186,6 +186,16 @@ class OptionsSleeveLedger:
                 and not isinstance(leg.get("filled_qty"), bool)
                 for leg in legs
             )
+            if per_leg_fills and len({str(leg.get("symbol") or "") for leg in legs}) != len(legs):
+                # Duplicate symbols would collide on the request_id::symbol
+                # cumulative key — never corrupt silently; the legacy path's
+                # entry-level apportionment stays well-defined.
+                logger.warning(
+                    "options sleeve: request %s has duplicate leg symbols — per-leg "
+                    "booking refused, falling back to entry-level apportionment",
+                    request_id,
+                )
+                per_leg_fills = False
 
             cum = int(e.get("filled_quantity") or 0)
             if cum <= 0 and status == "filled":
@@ -223,6 +233,10 @@ class OptionsSleeveLedger:
                     request_id,
                 )
 
+            # CRITICAL: scans the PERSISTED map, never the current line's legs.
+            # Computed from the current line, cascade step (2) would
+            # short-circuit step (3) on a legacy→per-leg transition and
+            # double-book the request (panel finding, #1244).
             request_has_leg_keys = any(
                 k.startswith(f"{request_id}::") for k in state.filled_by_request
             )
@@ -260,6 +274,12 @@ class OptionsSleeveLedger:
                 if per_leg_fills:
                     prior_leg = _leg_prior(symbol, qty)
                     cum_leg = min(qty, int(leg.get("filled_qty") or 0))
+                    # A REGRESSING fill (venue restates lower: cum_leg <
+                    # prior_leg) yields book_qty < 0 → the shared <= 0 guard
+                    # below skips it, and the high-water max() keeps replays
+                    # of the regressed line a permanent no-op — the same
+                    # ignore-regressions policy as the legacy path (which
+                    # skips on inc <= 0 and never lowers its stored prior).
                     book_qty = cum_leg - prior_leg
                     leg_cums[symbol] = max(cum_leg, prior_leg)
                 else:
@@ -310,9 +330,22 @@ class OptionsSleeveLedger:
                 if per_leg_fills:
                     # Per-leg cumulative keys (checkpoint-compatible: same flat
                     # str→int dict, '::'-separated so they can never collide
-                    # with a bare request_id).
+                    # with a bare request_id; OCC symbols are alnum, so '::'
+                    # can never appear inside a symbol either).
                     for sym, cum_leg in leg_cums.items():
                         state.filled_by_request[f"{request_id}::{sym}"] = cum_leg
+                    # ROLLBACK MIRROR (panel finding, #1244): older ledger code
+                    # only looks up the bare request_id — without it, a
+                    # rollback would see prior=0 and re-book the request in
+                    # full. Mirror the max leg cumulative: pre-PR code books
+                    # min(qty, cum) − min(qty, prior) per leg, so a max-cum
+                    # bare prior makes every already-booked leg a no-op there
+                    # (at worst it UNDER-books a later increment — the safe
+                    # direction). New code ignores this key whenever '::' keys
+                    # exist (cascade step 2).
+                    bare_mirror = max(leg_cums.values(), default=0)
+                    if bare_mirror > state.filled_by_request.get(request_id, 0):
+                        state.filled_by_request[request_id] = bare_mirror
                 else:
                     state.filled_by_request[request_id] = cum
                 state.processed.add(request_id)
