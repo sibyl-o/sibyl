@@ -94,6 +94,28 @@ class TestDefaultsAndLegacyLoad:
         assert entry.live_validated_at is None
         assert entry.live_validation_note is None
 
+    def test_dict_to_entry_null_live_validated_normalizes_to_false(self):
+        """JSON null for live_validated must normalize to bool False, not None.
+
+        FIX 2: _dict_to_entry wraps the value in bool() so that a JSON file with
+        ``"live_validated": null`` does not produce a None that would fail a PG
+        NOT NULL upsert on the next register() call.
+        """
+        d = {
+            "model_id": "crypto_v5",
+            "domain": "crypto",
+            "version": 5,
+            "path": "models/crypto_v5",
+            "status": "production",
+            "trained_at": "2026-02-19T13:00:00+00:00",
+            "registered_at": "2026-02-19T14:00:00+00:00",
+            "n_features": 33,
+            "live_validated": None,  # JSON null / explicit Python None
+        }
+        entry = _dict_to_entry(d)
+        assert entry.live_validated is False
+        assert isinstance(entry.live_validated, bool)
+
 
 # ---------------------------------------------------------------------------
 # mark_live_validated / revoke_live_validation
@@ -507,3 +529,130 @@ class TestCLI:
         assert result.exit_code == 0
         assert "Live" in result.output  # the new column header
         assert "✓" in result.output
+
+
+# ---------------------------------------------------------------------------
+# FIX 1: persist-safe mark/revoke — no split-brain on register() failure
+# ---------------------------------------------------------------------------
+
+
+class TestPersistSafeSplitBrain:
+    """mark_live_validated / revoke_live_validation must not corrupt in-memory
+    state when register() fails.
+
+    The JSON backend writes _entries[model_id] BEFORE _save_json(), so a
+    failed save would leave _entries reflecting a stamp that was never
+    persisted.  The fix: dataclasses.replace() + snapshot/restore of the
+    _entries slot.
+    """
+
+    def test_mark_persist_failure_no_split_brain(self, tmp_path):
+        """If _save_json raises, _entries must NOT reflect the new stamp."""
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry())  # succeeds — entry saved to disk
+
+        def _always_fail():
+            raise OSError("disk full")
+
+        reg._save_json = _always_fail  # instance-level patch
+
+        with pytest.raises(OSError, match="disk full"):
+            reg.mark_live_validated("equities_v7", note=_NOTE)
+
+        # In-memory _entries slot must be the original (live_validated=False).
+        entry = reg._entries.get("equities_v7")
+        assert entry is not None
+        assert entry.live_validated is False
+        assert entry.live_validated_at is None
+        assert entry.live_validation_note is None
+
+    def test_mark_persist_failure_then_retry_is_single_line(self, tmp_path):
+        """After a failed mark, a successful retry must produce exactly one note line.
+
+        Before the fix, the failed call would leave the in-memory note at
+        "validated …: <NOTE>"; the retry would then read that stale note and
+        append a *second* "validated …" line → two-line note for one successful
+        persist.  After the fix, the restore means the retry sees a blank note
+        and writes a clean single line.
+        """
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry())  # succeeds
+
+        _call = [0]
+        _original_save = reg._save_json  # capture the bound method before patching
+
+        def _fail_once():
+            _call[0] += 1
+            if _call[0] == 1:
+                raise OSError("transient failure")
+            _original_save()
+
+        reg._save_json = _fail_once
+
+        # First attempt raises.
+        with pytest.raises(OSError, match="transient failure"):
+            reg.mark_live_validated("equities_v7", note=_NOTE)
+
+        # Second attempt succeeds.
+        entry = reg.mark_live_validated("equities_v7", note=_NOTE)
+        note_lines = entry.live_validation_note.strip().split("\n")
+        assert len(note_lines) == 1, f"Expected 1 note line, got: {note_lines!r}"
+        assert note_lines[0].startswith("validated ")
+        assert _NOTE in note_lines[0]
+
+    def test_revoke_persist_failure_no_split_brain(self, tmp_path):
+        """If _save_json raises during revoke, _entries must still show validated=True."""
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry())
+        reg.mark_live_validated("equities_v7", note=_NOTE)  # succeeds
+
+        def _always_fail():
+            raise OSError("disk full")
+
+        reg._save_json = _always_fail
+
+        with pytest.raises(OSError, match="disk full"):
+            reg.revoke_live_validation("equities_v7", reason="testing revoke failure")
+
+        # Stamp must be unchanged — revoke was not persisted.
+        entry = reg._entries.get("equities_v7")
+        assert entry is not None
+        assert entry.live_validated is True
+        assert entry.live_validated_at is not None
+
+    def test_mark_pg_persist_failure_no_entries_mutation(self, tmp_path):
+        """For the PG backend, _pg_upsert raises → _entries is never touched.
+
+        The PG path of register() does not modify _entries at all, so the
+        snapshot/restore is a no-op.  Verify that _entries stays empty and a
+        subsequent get() (fresh PG query) returns the un-stamped state.
+        """
+        from unittest.mock import MagicMock
+
+        mock_db = MagicMock()
+        mock_db.execute.side_effect = RuntimeError("PG connection error")
+        mock_db.fetch_one_dict.return_value = {
+            "model_id": "equities_v7",
+            "domain": "equities",
+            "version": 7,
+            "path": "models/equities_v7",
+            "status": "production",
+            "trained_at": "2026-04-12T13:00:00+00:00",
+            "registered_at": "2026-04-12T14:00:00+00:00",
+            "n_features": 97,
+            "live_validated": False,
+            "live_validated_at": None,
+            "live_validation_note": None,
+        }
+
+        reg = ModelRegistry(path=tmp_path / "x.json", backend="pg", db=mock_db)
+        # _entries is empty — PG reads never populate it.
+
+        with pytest.raises(RuntimeError, match="PG connection error"):
+            reg.mark_live_validated("equities_v7", note=_NOTE)
+
+        # _entries must be untouched.
+        assert reg._entries.get("equities_v7") is None
+        # A fresh get() re-queries PG and returns the original (un-validated) state.
+        entry = reg.get("equities_v7")
+        assert entry.live_validated is False

@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -153,7 +153,18 @@ class ModelRegistry:
     # ── Public API ────────────────────────────────────────────────
 
     def register(self, entry: ModelEntry) -> None:
-        """Add or update a model entry."""
+        """Add or update a model entry.
+
+        Callers that re-register an EXISTING model MUST carry the live-validation
+        stamp forward, or the PG upsert's ``DO UPDATE SET`` will wipe it to
+        False/None via EXCLUDED. The three safe callers are: scan_models_dir
+        (explicitly preserves the stamp), mark_live_validated, and
+        revoke_live_validation. A bare ``ModelEntry(model_id=X, …)`` with stamp
+        fields at their default False/None values will silently un-validate the
+        model. (Restructuring the upsert to omit stamp columns from DO UPDATE SET
+        and issue a separate UPDATE in mark/revoke would remove this trap — noted
+        as a future clean-up, not done here to keep the change minimal.)
+        """
         if entry.status not in VALID_STATUSES:
             msg = f"Invalid status '{entry.status}'. Valid: {VALID_STATUSES}"
             raise ValueError(msg)
@@ -294,14 +305,42 @@ class ModelRegistry:
         if entry is None:
             msg = f"Model '{model_id}' not found in registry"
             raise KeyError(msg)
-        entry.live_validated = True
+
+        # Persist-safe mutation — ordering contract:
+        #   JSON backend: register() writes _entries[model_id] FIRST, then
+        #   _save_json(). In-place mutation of the shared _entries ref before
+        #   calling register() would leave _entries reflecting the new stamp
+        #   even if _save_json() fails → split-brain (in-memory validated, disk
+        #   not); a retry would then append a second "validated …" line onto the
+        #   un-persisted note.
+        #   PG backend: register() calls _pg_upsert() only and never touches
+        #   _entries, so there is no _entries split-brain risk on that path.
+        # Fix for both paths: build the updated entry via dataclasses.replace()
+        # (no in-place mutation of the shared ref), snapshot the current _entries
+        # slot, call register(), and restore _entries[model_id] on any exception
+        # so in-memory and on-disk state stay in agreement. For the PG backend
+        # _entries.get() returns None and the restore is a no-op — correct.
         iso_now = datetime.now(UTC).isoformat()
-        entry.live_validated_at = iso_now
         validation_line = f"validated {iso_now}: {note.strip()}"
         prior = (entry.live_validation_note or "").strip()
-        entry.live_validation_note = f"{prior}\n{validation_line}" if prior else validation_line
-        self.register(entry)
-        return entry
+        new_note = f"{prior}\n{validation_line}" if prior else validation_line
+        updated = replace(
+            entry,
+            live_validated=True,
+            live_validated_at=iso_now,
+            live_validation_note=new_note,
+        )
+        _old = self._entries.get(model_id)
+        try:
+            self.register(updated)
+        except Exception:
+            # Restore: JSON register() swaps _entries[model_id] to `updated`
+            # before _save_json() — put the original entry back so the
+            # in-memory slot matches the un-modified on-disk state.
+            if _old is not None:
+                self._entries[model_id] = _old
+            raise
+        return updated
 
     def revoke_live_validation(self, model_id: str, *, reason: str) -> ModelEntry:
         """Safe-demote: clear the live-validation stamp, preserving the audit trail.
@@ -318,13 +357,24 @@ class ModelRegistry:
         if entry is None:
             msg = f"Model '{model_id}' not found in registry"
             raise KeyError(msg)
+        # Same persist-safe pattern as mark_live_validated — see comment there.
         revocation = f"revoked {datetime.now(UTC).isoformat()}: {reason.strip()}"
         prior = (entry.live_validation_note or "").strip()
-        entry.live_validation_note = f"{prior}\n{revocation}" if prior else revocation
-        entry.live_validated = False
-        entry.live_validated_at = None
-        self.register(entry)
-        return entry
+        new_note = f"{prior}\n{revocation}" if prior else revocation
+        updated = replace(
+            entry,
+            live_validated=False,
+            live_validated_at=None,
+            live_validation_note=new_note,
+        )
+        _old = self._entries.get(model_id)
+        try:
+            self.register(updated)
+        except Exception:
+            if _old is not None:
+                self._entries[model_id] = _old
+            raise
+        return updated
 
     def compare(self, *model_ids: str) -> dict[str, dict[str, Any]]:
         """Compare metrics across models. Returns {model_id: {metric: value}}."""
@@ -399,6 +449,7 @@ class ModelRegistry:
             description = EXCLUDED.description,
             parent_version = EXCLUDED.parent_version,
             tags = EXCLUDED.tags,
+            -- Stamp columns: callers MUST carry these forward — see register() docstring.
             live_validated = EXCLUDED.live_validated,
             live_validated_at = EXCLUDED.live_validated_at,
             live_validation_note = EXCLUDED.live_validation_note
@@ -820,7 +871,9 @@ def _dict_to_entry(d: dict[str, Any]) -> ModelEntry:
         parent_version=d.get("parent_version"),
         tags=d.get("tags", []),
         # Live-validation stamp — absent in pre-050 JSON → un-validated.
-        live_validated=d.get("live_validated", False),
+        # bool() normalises JSON null (Python None) to False, matching
+        # _row_to_entry which already uses bool(row.get("live_validated", False)).
+        live_validated=bool(d.get("live_validated", False)),
         live_validated_at=d.get("live_validated_at"),
         live_validation_note=d.get("live_validation_note"),
     )
