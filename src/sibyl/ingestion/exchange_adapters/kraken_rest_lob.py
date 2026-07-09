@@ -307,11 +307,17 @@ class KrakenRestLOBAdapter:
                 continue
             side = "buy" if str(rec[3]).lower() == "b" else "sell"
             trade_id = str(rec[6]) if len(rec) > 6 and rec[6] is not None else ""
-            # Richer fallback: include price+size so two same-ns trades without
-            # an explicit id get distinct identifiers and are not confused.
-            resolved_id = trade_id or f"{symbol}-{ts_ns_trade}-{price}-{size}"
-            # Dedup fingerprint: the resolved id already encodes price+size for
-            # no-id trades, so it covers the inclusive-edge re-return case too.
+            # Fallback id is DEFENSIVE-ONLY: Kraken's REST Trades rows carry an
+            # explicit trade_id (field 7) in practice, so this path fires only on
+            # malformed/legacy rows. Include price+size+side so distinct same-ns
+            # no-id trades stay distinct; two IDENTICAL prints (same ns, price,
+            # size, side — e.g. one sweep filling two equal resting orders in one
+            # matching cycle) would still collide and drop one. Accepted: the
+            # fallback should never fire on real payloads, and a dropped print
+            # is bounded to that pathological case (panel-reviewed 2026-07-09).
+            resolved_id = trade_id or f"{symbol}-{ts_ns_trade}-{price}-{size}-{side}"
+            # Dedup fingerprint: the resolved id already encodes price+size+side
+            # for no-id trades, so it covers the inclusive-edge re-return case too.
             fingerprint = resolved_id
             if fingerprint in seen:
                 continue  # already emitted — drop silently
