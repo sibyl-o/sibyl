@@ -151,8 +151,8 @@ never qualifies.
   2026-07-09 on post-fix settlements: **kill stands**, v16b bracket layer
   still negative-skill; the shadow improved to ECE 0.043/positive skill,
   which argues the recal layer is unneeded there too).
-- **The campaign-wide FDR budget (D3) is CLOSED** by the pre-registered
-  decision protocol `docs/preregistration/2026-08-19-decision-protocol.md`
+- **The campaign-wide FDR budget (D3) is CLOSED** by
+  `docs/preregistration/2026-08-19-decision-protocol.md` §2 (decision-look discipline)
   (locked 2026-07-09, panel-ruled): decision-look discipline — daily sweeps
   are monitoring-only; BH q=0.10 applies once per dated look (2026-08-19,
   then monthly) within each family. That document also operationalizes this

@@ -10,8 +10,10 @@ that never edits §§1–8.
 statistically-significant paired excess over the 1/N control, with a DSR that
 survives the global n_trials penalty, for at least one fast domain — anything
 less is not a learning flywheel."* Panel-ruled 2026-07-09 (6-leg design
-consult; unanimous on all five questions below). ADR-023 §3-D3 named the
-campaign-wide FDR budget an open question; §2 of this document closes it.
+consult, unanimous on the five design questions; a 6-leg adversarial review of
+this document closed its evaluability and tail-direction gaps before lock).
+ADR-023 §3-D3 named the campaign-wide FDR budget an open question; §2 of this
+document closes it.
 
 **Why this exists:** the 12 pre-registered sleeves began accruing net-of-cost
 daily returns on 2026-07-09. Every analysis rule that could move a verdict is
@@ -28,13 +30,19 @@ pressure; they move only in §9, dated, forward-only, and reviewed.
   (`futures_tsmom_mop`). Seeded 2026-07-08; first daily returns 2026-07-09.
 - **Scored series:** the net-of-cost sleeve NAV/returns produced by the frozen
   booking layer (#1224/#1225: per-side cost debit is the sole spread model;
-  NBBO-mid booking for quoted single-leg lines). The booking layer is out of
-  scope for this document and MUST NOT change during the campaign except via
-  §6's amendment mechanism (cost presets) — any other booking change ends the
-  campaign and requires a new pre-registration.
+  NBBO-mid booking for quoted single-leg lines). The booking layer — meaning
+  *how fills, marks, and costs are computed into the NAV series* — MUST NOT
+  change during the campaign except via §6's preset-amendment mechanism; any
+  other booking change ends the campaign and requires a new pre-registration.
+  Stopping a sleeve's unit, or flipping its manifest row to `excluded`
+  (kill-path execution), is NOT a booking change: it stops accrual forward and
+  recomputes nothing.
 - **Publication floor:** entries below `min_observations = 30` are recorded,
   never published (ADR-023 invariant 5). At the 2026-08-19 look the sleeves
   will have ~30 observations — the floor lifts essentially AT the look.
+- **Look cutoff:** a look dated `D` includes all daily returns produced by the
+  sweeps through `D` 22:30 UTC; the look artifact is generated after that
+  accrual completes and persists the full evaluation table.
 
 ## §2 Decision-look discipline (campaign-wide FDR budget)
 
@@ -48,82 +56,129 @@ pressure; they move only in §9, dated, forward-only, and reviewed.
   no documentation claim may cite a non-look artifact. Rationale: the same ~11
   hypotheses re-tested daily on nested data makes "first day a flag crosses
   BH" a textbook optional-stopping harvest.
-- **FDR is applied once per decision look, within each family** (§3), at
-  **BH q = 0.10** over that family's published (n ≥ 30) entries. Below-floor
-  entries are excluded from the BH family; their raw p-values are reported as
-  a footnote.
+  **Exception — safety kills are never delayed:** an ADR-023 §3-D4 kill trip
+  executes on its own clock (operator-executed per ADR-005) regardless of the
+  look schedule; the look merely *incorporates* it (§4).
+- **FDR at a look:** Benjamini–Hochberg at **q = 0.10**, applied
+  **separately per family AND per test direction** (§4: the validation
+  direction and the falsification direction are distinct one-sided tests and
+  are never pooled into one BH family — pooling a sleeve's two complementary
+  p-values is incoherent). The BH family size `m` is the FROZEN membership
+  count (§3), never the count of evaluable entries: a non-evaluable member
+  (§4) enters the procedure with p = 1.0. This can only make the correction
+  more conservative.
 - **Across-look inflation is accepted and disclosed:** each look is corrected
-  per-family, not across looks. Protection against look-shopping is the
-  bounded, pre-registered look schedule itself plus the DSR trials penalty.
-  If interim (between-look) declarations are ever wanted, the only path is a
-  §9 amendment pre-registering a group-sequential boundary (O'Brien-Fleming
-  style) BEFORE the data it would apply to; K-consecutive-runs heuristics are
-  rejected.
+  per-family-per-direction, not across looks. Protection against
+  look-shopping is the bounded, pre-registered look schedule itself plus the
+  DSR trials penalty. If interim (between-look) declarations are ever wanted,
+  the only path is a §9 amendment pre-registering a group-sequential boundary
+  (O'Brien–Fleming style) BEFORE the data it would apply to;
+  K-consecutive-runs heuristics are rejected.
 
 ## §3 Families and tests at each look
 
 All paired tests use the existing machinery, unchanged:
 `monitoring/scoreboard_pairs.strategy_paired_daily` — paired daily returns on
-shared dates, circular block bootstrap (`block = max(3, round(n^(1/3)))`),
-one-sided p = fraction of bootstrap mean-deltas ≤ 0.
+shared dates, circular block bootstrap (`block = max(3, round(n^(1/3)))`).
+Tail conventions (matching the shipped implementation):
+- **validation p** = fraction of bootstrap mean-deltas **≤ 0** (small when
+  the sleeve's excess over the comparator is robustly positive);
+- **falsification p** = fraction of bootstrap mean-deltas **≥ 0** (small when
+  the excess is robustly negative).
 
-**Family A — fast-domain options (N = 11).** Each options sleeve vs
-`control_1n` (the options-family equal-weight mean; RESERVED name, never a
-sleeve, never a trial). BH q = 0.10 within the family. Family A is the ONLY
-family that can trigger VALIDATED.
+**`control_1n` (definition):** the equal-weight mean of the 11 options
+sleeves' daily net-of-cost returns on shared dates, as computed by
+`scripts/write_options_sleeve_returns.compute_control_1n` — membership frozen
+at the 11 campaign members. RESERVED name: never a sleeve, never a trial,
+never inside its own mean. If `control_1n` is degenerate (zero variance) at a
+look, each paired test degrades gracefully to a one-sample test of the
+sleeve's returns vs zero; the look artifact discloses this.
 
-**Family B — benchmarks (N = 3, informational).**
+**Family A — fast-domain options (m = 11).** Each options sleeve vs
+`control_1n`. BH q = 0.10 per direction within the family. Family A is the
+ONLY family that can trigger VALIDATED.
+
+**Family B — benchmarks (m = 3, informational).**
 1. `ocaml_vrp_harvest` vs `benchmark_putwrite` (realized-step series),
 2. `vrp_harvest_paper` vs `benchmark_putwrite`,
-3. `futures_tsmom_mop` vs `futures_paper_book:sim` (the vanilla 252d TSMOM
-   paper-book PSR series — the benchmark its manifest row pre-registered).
-   No 1/N construct exists for the futures singleton: a 1/N of one member is
-   the member. BH q = 0.10 within Family B.
+3. `futures_tsmom_mop` vs `futures_paper_book:sim` — quoting its manifest row
+   verbatim: benchmark = "futures_paper_book:sim (vanilla 252d TSMOM PSR
+   series, same window)". No 1/N control exists for the futures singleton
+   (an equal-weight mean of one member is the member itself), hence the
+   benchmark comparison.
+   Fallback: if this comparison is not wired by 2026-08-19, `futures_tsmom_mop`
+   is diagnostic-only at look 1 and Family B is m = 2 for that look; it joins
+   at 2026-09-19 (m = 3 from then).
 
 **Futures is declared NOT a fast domain** for the ADR-023 bar (weekly-cadence
 signals). Family B results are reported in full and contribute to learning,
-but cannot trigger VALIDATED. Fallback: if the futures-vs-vanilla comparison
-is not wired by 2026-08-19, `futures_tsmom_mop` is diagnostic-only at that
-look and joins Family B at 2026-09-19.
+but cannot trigger VALIDATED.
 
-**Frozen family parameters for the 2026-08-19 look:** options
-`family_size = 11`; benchmarks family = 3; global `strategy_trials = 12`.
-(§7 defers any 13th sleeve past this look.)
+**Frozen for look 1:** options family `m = 11`; benchmarks `m = 3` (or 2
+under the futures fallback above); global `strategy_trials = 12`. DSR at any
+look uses the `strategy_trials` count **as of that look date** — a
+registration after look 1 (e.g. §7's `ratio_spread`) raises the count for
+subsequent looks; it is never applied retroactively.
 
 **No slicing.** No post-hoc sub-periods, no subset selection, no
 per-instrument re-cuts at a look.
 
-## §4 Gates (per sleeve, at a look)
+## §4 Evaluability, gates, and falsification (per sleeve, at a look)
 
-- **Gate 1 — paired excess:** BH-adjusted one-sided p **< 0.10** within its
-  family (Family A for the validation question).
-- **Gate 2 — deflated significance:** **DSR ≥ 0.95**, where DSR is the
-  PSR-style probability from `research/strategy_tournament.
-  global_deflated_sharpe` (0.5 = coin-flip), deflated by the global PG
-  `strategy_trials` counter (= 12 at the first look). This is the
-  Bailey–López de Prado significance convention and the direct reading of the
-  ADR-023 phrase "DSR surviving the global n_trials penalty".
-- **PSR (family-deflated) is a reported diagnostic, never a gate** — at
-  n ≈ 30 a PSR ≥ 0.95 requirement would be unreachable even for real effects
-  and would merely guarantee CONTINUATION by construction.
-- **Falsification test (per sleeve; affirmative evidence of harm, not mere
-  absence of significance):** significantly **negative** paired excess
-  (one-sided in the opposite direction, BH-adjusted p < 0.10 within family)
-  OR an ADR-023 §3-D4 kill-criterion trip confirmed by the operator. Low
-  power alone can never falsify.
+**Evaluability.** A sleeve is **evaluable** at a look iff (i) it has ≥ 30
+paired observations on shared dates with its comparator, and (ii) its paired
+excess series has nonzero variance (a zero-trade / flat-NAV sleeve is not
+evaluable). A non-evaluable sleeve: keeps its frozen family slot (m never
+shrinks), enters both BH procedures with p = 1.0, has DSR/PSR reported as
+`degenerate/NA`, **cannot** pass any gate, and **cannot** be statistically
+falsified — it can be falsified only via the kill path below. A sleeve that
+is non-evaluable at two consecutive looks is flagged in the look artifact for
+mandatory operator review (a §9 amendment must then either grant it a dated
+runway or move it to the kill path — it may not squat in the family
+indefinitely).
+
+**Gate 1 — paired excess:** evaluable AND validation-direction BH-adjusted
+p **< 0.10** within Family A (m = 11).
+
+**Gate 2 — deflated significance:** **DSR ≥ 0.95**, computed on the sleeve's
+OWN daily net-of-cost returns (not the excess series; the relative question
+is Gate 1's job) by `research/strategy_tournament.global_deflated_sharpe` —
+a PSR-style probability (0.5 = coin-flip) evaluated against the
+expected-maximum null Sharpe implied by the global `strategy_trials` counter
+(Bailey–López de Prado convention; NOT "PSR divided by trials").
+
+**Reachability, stated plainly:** at n ≈ 30 with 12 trials, Gate 2 is
+expected to be mathematically out of reach for realistic effect sizes —
+**VALIDATED is intentionally near-impossible at look 1.** Look 1 operates as
+a falsification screen and data-quality checkpoint by construction; this is
+declared here so nobody can later argue the gate was "miscalibrated" and
+lower it mid-campaign. PSR (family-deflated) is a reported diagnostic, never
+a gate, for the same reason.
+
+**Falsification criterion (affirmative evidence of harm — low power alone can
+never falsify).** A sleeve is falsified at a look iff:
+- **(statistical path)** it is evaluable AND its falsification-direction
+  BH-adjusted p **< 0.10** within Family A (m = 11, separate BH run); OR
+- **(kill path)** its typed manifest kill criteria
+  (`trading/sleeves/kill_criteria.evaluate_kill` — deterministic, machine-
+  evaluated) tripped and the operator executed the disable per ADR-005.
+  "Operator-confirmed" means execution of the deterministic trip, not
+  discretionary classification: an operator may not falsify a sleeve whose
+  criteria did not trip, nor un-falsify one whose trip was executed. A
+  pre-look-killed sleeve keeps its family slot; its observed series through
+  the kill date (shared dates only, never forward-padded) is used for all
+  statistics, and it counts as falsified via this path.
 
 ## §5 Outcome branches at a look
 
-**Pre-declared expectation for 2026-08-19: CONTINUATION.** At n ≈ 30 against
-an internally-correlated 1/N control, power is low; this first look is
-primarily a falsification screen and a data-quality checkpoint. 2026-09-19
-(n ≈ 60) is the first serious power look, at which Diebold–Mariano tests with
-HAC standard errors become available and may be added as a diagnostic layer
-via a §9 amendment locked before that look.
+**Pre-declared expectation for 2026-08-19: CONTINUATION.** See §4
+reachability. 2026-09-19 (n ≈ 60) is the first serious power look, at which
+Diebold–Mariano tests with HAC standard errors become available and may be
+added as a diagnostic layer via a §9 amendment locked before that look.
 
 **VALIDATED** — ≥ 1 Family-A sleeve passes Gate 1 AND Gate 2.
-- The passing sleeve(s) are annotated `validated: 2026-08-19` in the manifest
-  (ordinary PR citing this protocol).
+- The passing sleeve(s) are annotated `validated: <look date>` in the
+  manifest (ordinary PR citing this protocol).
 - ADR-021/023's flywheel framing may be updated to cite the specific
   sleeve(s) and look — and nothing broader.
 - **No capital scaling.** ADR-005 asymmetry holds. Any scaling decision
@@ -132,12 +187,16 @@ via a §9 amendment locked before that look.
   look.
 
 **FALSIFIED** — EVERY Family-A sleeve individually meets the §4 falsification
-test.
+criterion (statistical path or kill path). Non-evaluable sleeves that have
+not been kill-path falsified block this branch (the verdict is then
+CONTINUATION, with the §4 two-look review obligation as the anti-squatting
+backstop).
 - The look emits the verdict artifact; the operator (never the machine, per
-  ADR-005) executes: flip falsified rows to `excluded` with reasons, stop
-  their `sibyl-strat@` units, schedule a post-mortem.
+  ADR-005) executes within 5 business days: flip falsified rows to
+  `excluded` with reasons, stop their `sibyl-strat@` units, file a
+  post-mortem.
 - The flywheel claim in ADR-021/023 references is demoted to "not supported
-  at wave-3 (2026-08-19 look)".
+  at wave-3 (<look date>)".
 - `strategy_trials` is never decremented — trials are counted, not
   un-counted. Family B continues informationally.
 
@@ -149,29 +208,36 @@ pre-declared so none can be re-narrated later:
 | C-a | pass | fail | Continue. Real excess vs control that does not yet survive the trials penalty — expected shape of an early true effect. No claim. |
 | C-b | fail | pass | Continue. Absolute performance without relative excess over 1/N — not flywheel evidence. No claim. |
 | C-c | fail | fail | Continue (unless falsified per §4). |
+| C-d | non-evaluable | — | Continue; two consecutive non-evaluable looks trigger the §4 review obligation. |
 
 All CONTINUATION sleeves keep accruing unchanged to the next look. The look's
-full table (raw p, BH-adjusted p, DSR, PSR-diagnostic, n) is persisted so the
-next look can be compared against a fixed record.
+full table (raw p both directions, BH-adjusted p both directions, DSR,
+PSR-diagnostic, n, evaluability) is persisted so the next look can be
+compared against a fixed record.
 
 ## §6 Cost-model presets (fill-simulator calibration)
 
 - **Presets are frozen as scored** for this campaign: `spy_option` 1.5%
   half-spread per side; `us_equity` 1 bp per side (manifest, #1224).
-- A **measure-only calibration harness** (to be built days 2–8; no effect on
-  scoring) accumulates observed half-spread `= (ask − bid) / 2 / mid` from the
-  placement-time NBBO captured on every trade-log line since #1224, and emits
-  a weekly per-instrument-class report: volume-weighted median observed
-  half-spread, bootstrap 95% CI, and the ratio observed/preset.
-- **Materiality trigger (pre-declared):** observed median half-spread outside
-  **[0.75×, 1.25×]** of the preset for an instrument class on **two
-  consecutive weekly reports**.
-- **Amendment mechanics:** a triggered preset change may be adopted **only at
-  a decision look**, applies **forward-only** from the following day, and the
-  historical NAV series is **never recomputed** — post-cutover trade-log
-  lines carry a `cost_regime` tag. The observed-cost numbers remain a
-  diagnostic; there is no dual-booked parallel scored series (panel 5:1
-  against dual-booking: two competing performance narratives).
+- A **measure-only calibration harness** (built during days 2–8, then running
+  **continuously** on a weekly cadence for the life of the campaign; no
+  effect on scoring) accumulates observed half-spread
+  `= (ask − bid) / 2 / mid` from the placement-time NBBO captured on every
+  trade-log line since #1224, and emits a weekly per-instrument-class report:
+  median observed half-spread, bootstrap 95% CI, and the ratio
+  observed/preset.
+- **Materiality trigger (per instrument class, pre-declared):** that class's
+  observed median half-spread outside **[0.75×, 1.25×]** of its preset on
+  **two consecutive weekly reports**. Any single class triggering suffices.
+- **Amendment mechanics (pre-authorized by this protocol):** a triggered
+  class's preset is amended at the **next decision look** to the median
+  observed half-spread over the two triggering weekly windows. The amendment
+  is recorded as a §9 entry for the audit trail but does not require
+  re-litigation — this paragraph is its authorization. It applies
+  **forward-only** from the day after the look; the historical NAV series is
+  **never recomputed**; post-cutover trade-log lines carry a `cost_regime`
+  tag. The observed-cost numbers remain a diagnostic; there is no dual-booked
+  parallel scored series.
 
 ## §7 Family-membership freeze
 
@@ -181,9 +247,11 @@ next look can be compared against a fixed record.
   booking.
 - **`ratio_spread` seeds no earlier than 2026-08-20** (the day after the
   first look), via the standard registration path: its own start date,
-  `strategy_trials` 12 → 13 at registration, options `family_size` 11 → 12
-  from its date forward, first evaluable look 2026-09-19. No other sleeve may
-  be added or removed before the first look.
+  `strategy_trials` 12 → 13 at registration, options family `m` 11 → 12 from
+  its date forward. Its first look of *membership* is 2026-09-19, at which it
+  is expected to be below the 30-observation floor (~21 trading days) and
+  therefore non-evaluable; its first *evaluable* look is expected to be
+  2026-10-19. No other sleeve may be added or removed before the first look.
 
 ## §8 Data-quality precondition
 
@@ -192,9 +260,15 @@ per-sleeve returns rows, `control_1n` row, artifact freshness, PSR/DSR series
 rows) is recorded in the ops log. A material data-quality defect discovered
 in the accrued series before a look (e.g. a booking bug, a torn checkpoint)
 is handled per ADR-023 invariant 3 — fix forward, never rewrite; if the
-defect invalidates the accrued window, the look date moves by §9 amendment
+defect invalidates the accrued window, the LOOK DATE moves by §9 amendment
 rather than the data moving.
 
 ## §9 Amendments (append-only)
+
+Each amendment is a dated entry added below by a panel-reviewed PR and must
+state: (a) effective date and forward-only cutover, (b) exact scope of
+change, (c) the §-references it modifies for future looks (never
+retroactively), (d) the panel-review record, and (e) confirmation that no
+historical data or previously persisted look table is rewritten.
 
 *(none)*
