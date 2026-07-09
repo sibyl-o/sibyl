@@ -21,9 +21,11 @@ from write_fill_calibration import (  # noqa: E402 - path insert must precede
     MIN_QUOTES,
     build_report,
     classify_line,
+    most_recent_friday,
     preset_half_spread_rel,
     run,
     usable_half_spread_rel,
+    week_seed,
 )
 
 
@@ -82,13 +84,23 @@ class TestPresetDerivation:
 
 
 class TestReport:
-    def test_below_min_sample_records_null(self) -> None:
-        lines = [_line() for _ in range(MIN_QUOTES - 1)]
-        row = build_report(lines, week_ending="2026-07-10")
-        entry = row["classes"]["spy_option"]
-        assert entry["n_quotes"] == MIN_QUOTES - 1
+    def test_empty_class_records_null(self) -> None:
+        # Only n == 0 records null — §6 specifies NO minimum-sample floor.
+        row = build_report([_line(symbol="NVDA")], week_ending="2026-07-10")
+        entry = row["classes"]["spy_option"]  # no option lines in the corpus
+        assert entry["n_quotes"] == 0
         assert entry["median_half_spread_rel"] is None
-        assert entry["breach"] is None  # no claim below the floor
+        assert entry["breach"] is None
+
+    def test_single_quote_still_measured(self) -> None:
+        # Protocol fidelity: even n=1 gets a median/ratio; n_quotes lets the
+        # decision-look reader weigh it. No silent floor.
+        assert MIN_QUOTES == 1
+        row = build_report([_line(bid=100, ask=106)], week_ending="2026-07-10")
+        entry = row["classes"]["spy_option"]
+        assert entry["n_quotes"] == 1
+        assert entry["median_half_spread_rel"] is not None
+        assert entry["breach"] is not None
 
     def test_breach_flag_matches_band(self) -> None:
         # Half-spread ≈ 2.9% >> 1.5% preset → ratio ~1.94 → breach.
@@ -106,11 +118,24 @@ class TestReport:
         assert BAND_LO <= entry["ratio_observed_over_preset"] <= BAND_HI
         assert entry["breach"] is False
 
-    def test_ci_is_deterministic(self) -> None:
-        lines = [_line(bid=100 + i, ask=110 + i) for i in range(MIN_QUOTES * 2)]
+    def test_ci_is_deterministic_per_week(self) -> None:
+        lines = [_line(bid=100 + i, ask=110 + i) for i in range(20)]
         a = build_report(lines, week_ending="2026-07-10")
         b = build_report(lines, week_ending="2026-07-10")
         assert a["classes"]["spy_option"]["ci95"] == b["classes"]["spy_option"]["ci95"]
+
+    def test_ci_seed_varies_across_weeks(self) -> None:
+        # Consecutive weeks must not share a resampling sequence (the §6
+        # trigger is two CONSECUTIVE breaches — correlated CIs would bias it).
+        assert week_seed("2026-07-10") != week_seed("2026-07-17")
+
+    def test_week_anchor_is_most_recent_friday(self) -> None:
+        from datetime import date
+
+        assert most_recent_friday(date(2026, 7, 10)) == date(2026, 7, 10)  # a Friday
+        assert most_recent_friday(date(2026, 7, 11)) == date(2026, 7, 10)  # Sat retry
+        assert most_recent_friday(date(2026, 7, 16)) == date(2026, 7, 10)  # Thu pre-fire
+        assert most_recent_friday(date(2026, 7, 17)) == date(2026, 7, 17)  # next Friday
 
     def test_empty_corpus_still_produces_row(self) -> None:
         row = build_report([], week_ending="2026-07-10")

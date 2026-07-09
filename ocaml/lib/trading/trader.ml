@@ -881,9 +881,22 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                    | Some _ -> return static_book
                    | None ->
                      if Trade_log.enabled () then
+                       (* Latency is BOUNDED: get_orderbook rides Alpaca_rest's
+                          request_with_retry -> run_attempt_with_deadline (the
+                          #1214 T2 transport hardening) — per-attempt deadline,
+                          raised exceptions converted to Error, <=3 attempts.
+                          Worst case is a few bounded seconds on a path that
+                          only runs when the tap is on AND the static lookup
+                          missed, for rare fills. *)
                        (match%map E.get_orderbook state.conn sig_.instrument with
                         | Ok ob -> Some ob
-                        | Error _ -> None)
+                        | Error e ->
+                          (* Observable failure: without this line, "lookup
+                             missed + fetch failed" is indistinguishable from
+                             "tap disabled" in a Null-NBBO postmortem. *)
+                          eprintf
+                            "[trade_log] fallback book fetch failed (non-fatal): %s\n%!" e;
+                          None)
                      else return None
                  in
                  Trade_log.append ?book ~strategy:strategy.name ~order:filled ();

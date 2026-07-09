@@ -19,7 +19,9 @@ Pre-registered contract (docs/preregistration/2026-08-19-decision-protocol.md
   ``[0.75×, 1.25×]`` of its preset on TWO CONSECUTIVE weekly reports — this
   script only FLAGS (``breach: true`` + WARNING log); any preset amendment
   happens at a decision look, forward-only, per §6;
-* below-minimum-sample classes are recorded with ``median: null`` — the
+* NO minimum-sample floor (§6 specifies none — panel-reviewed): every
+  non-empty class sample gets a median/CI/ratio and ``n_quotes`` lets the
+  decision-look reader weigh a thin week; an EMPTY class records null. The
   report row always exists, so a starved corpus is visible, never silent.
 
 Idempotent per ``week_ending`` (re-runs on the same date are no-ops). Runs
@@ -33,7 +35,7 @@ import logging
 import random
 import statistics
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -49,14 +51,36 @@ ARTIFACT_PATH = Path("data/research/fill_calibration.jsonl")
 BAND_LO = 0.75
 BAND_HI = 1.25
 
-# Below this many usable quotes a class's median is recorded as null —
-# a 2-quote median would be noise wearing a number's clothes.
-MIN_QUOTES = 10
+# Protocol fidelity (§6 specifies NO minimum-sample floor — panel-reviewed):
+# the median/CI/ratio are computed for ANY non-empty class sample and the
+# n_quotes field lets readers weigh a thin week themselves. Only n == 0
+# records null (there is literally nothing to measure).
+MIN_QUOTES = 1
 
 BOOTSTRAP_RESAMPLES = 1000
-# Deterministic bootstrap: the report must be exactly reproducible at a
-# decision look from the same corpus.
-BOOTSTRAP_SEED = 20260819
+# Deterministic per-week bootstrap: the report must be exactly reproducible
+# at a decision look from the same corpus, but consecutive weeks must not
+# share a resampling sequence (the §6 trigger is two CONSECUTIVE weekly
+# breaches — a shared seed on similar samples would correlate the CIs).
+BOOTSTRAP_BASE_SEED = 20260819
+
+
+def most_recent_friday(today: date) -> date:
+    """The timer's target day: the most recent Friday on or before ``today``.
+
+    Anchoring the row key here means a late or manually-retried run still
+    keys the SAME week — a raw run date would mislabel a Saturday retry as
+    a new week and leave the Friday-ending week missing.
+    """
+    return today - timedelta(days=(today.weekday() - 4) % 7)
+
+
+def week_seed(week_ending: str) -> int:
+    """Deterministic seed derived from the base seed + the week key."""
+    import hashlib
+
+    digest = hashlib.sha256(f"{BOOTSTRAP_BASE_SEED}:{week_ending}".encode()).hexdigest()
+    return int(digest[:8], 16)
 
 
 def preset_half_spread_rel(instrument_class: str) -> float:
@@ -69,7 +93,7 @@ def preset_half_spread_rel(instrument_class: str) -> float:
     """
     ref_cents = 1_000_000
     model = cost_model_for(instrument_class, price_cents=ref_cents)  # type: ignore[arg-type]
-    return model.per_side_cost_cents(ref_cents) / ref_cents
+    return float(model.per_side_cost_cents(ref_cents)) / ref_cents
 
 
 def classify_line(line: dict[str, Any]) -> str | None:
@@ -103,7 +127,7 @@ def usable_half_spread_rel(line: dict[str, Any]) -> float | None:
 
 
 def bootstrap_median_ci(
-    values: list[float], *, resamples: int = BOOTSTRAP_RESAMPLES, seed: int = BOOTSTRAP_SEED
+    values: list[float], *, resamples: int = BOOTSTRAP_RESAMPLES, seed: int = BOOTSTRAP_BASE_SEED
 ) -> tuple[float, float]:
     """Percentile-bootstrap 95% CI of the median (deterministic seed)."""
     rng = random.Random(seed)
@@ -143,7 +167,7 @@ def build_report(lines: list[dict[str, Any]], *, week_ending: str) -> dict[str, 
         }
         if len(values) >= MIN_QUOTES:
             med = statistics.median(values)
-            lo, hi = bootstrap_median_ci(values)
+            lo, hi = bootstrap_median_ci(values, seed=week_seed(week_ending))
             ratio = med / preset if preset > 0 else None
             entry.update(
                 median_half_spread_rel=round(med, 6),
@@ -184,7 +208,8 @@ def run(
     week_ending: str | None = None,
 ) -> dict[str, Any] | None:
     """Append this week's report row. Returns the row, or None when skipped."""
-    week_ending = week_ending or datetime.now(UTC).date().isoformat()
+    if week_ending is None:
+        week_ending = most_recent_friday(datetime.now(UTC).date()).isoformat()
     if week_ending in existing_week_endings(artifact_path):
         logger.info("fill-calibration: row for %s already exists — no-op", week_ending)
         return None
