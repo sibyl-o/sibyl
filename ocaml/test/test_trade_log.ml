@@ -47,7 +47,9 @@ let () =
         assert (String.equal (leg |> member "symbol" |> to_string) "SPY260821P00450000");
         assert (String.equal (leg |> member "side" |> to_string) "sell");
         assert (leg |> member "qty" |> to_int = 2);
-        assert (leg |> member "limit_price_cents" |> to_int = 185)
+        assert (leg |> member "limit_price_cents" |> to_int = 185);
+        (* Wave-3 ratio_spread schema: a known fill carries per-leg filled_qty. *)
+        assert (leg |> member "filled_qty" |> to_int = 2)
       | legs -> failwithf "expected 1 leg, got %d" (List.length legs) ())
    | lines -> failwithf "expected 1 line, got %d" (List.length lines) ());
   (* 2. Pending placement (async fill) logs status=filled with filled_quantity=0
@@ -61,7 +63,13 @@ let () =
      let json = Yojson.Safe.from_string line2 in
      let open Yojson.Safe.Util in
      assert (String.equal (json |> member "status" |> to_string) "filled");
-     assert (json |> member "filled_quantity" |> to_int = 0)
+     assert (json |> member "filled_quantity" |> to_int = 0);
+     (* filled_quantity=0 = unknown at ack time -> per-leg filled_qty is Null,
+        PRESERVING the Python ledger's legacy full-qty fallback (a 0 would
+        instead book nothing forever). *)
+     (match json |> member "legs" |> to_list with
+      | [ leg ] -> assert (Poly.equal (leg |> member "filled_qty") `Null)
+      | legs -> failwithf "expected 1 leg, got %d" (List.length legs) ())
    | lines -> failwithf "expected 2 lines, got %d" (List.length lines) ());
   (* 3. Rejected / Cancelled placements write NOTHING. *)
   Sibyl_trading.Trade_log.append_to ~path ~strategy:"vrp_harvest"

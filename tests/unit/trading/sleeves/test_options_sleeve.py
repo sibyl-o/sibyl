@@ -733,3 +733,236 @@ def test_entry_mid_cents_guards():
     assert _entry_mid_cents({"bid_cents": 500, "ask_cents": 400}) is None  # crossed
     assert _entry_mid_cents({"bid_cents": 0, "ask_cents": 400}) is None
     assert _entry_mid_cents({"bid_cents": -1, "ask_cents": 400}) is None
+
+
+# ── wave-3 ratio_spread prep: per-leg filled_qty schema ──────────────────────
+
+
+def test_per_leg_fills_book_unequal_ratio_legs_exactly():
+    # 1x2 ratio spread: buy 1 @300, sell 2 @120 — per-leg fills book the TRUE
+    # quantities (the legacy min(qty, cum) apportionment under-booked the 2x leg).
+    e = _entry(
+        "rs1",
+        "ratio_spread",
+        [
+            {
+                "symbol": "AAPL260117P00200000",
+                "side": "buy",
+                "qty": 1,
+                "limit_price_cents": 300,
+                "filled_qty": 1,
+            },
+            {
+                "symbol": "AAPL260117P00190000",
+                "side": "sell",
+                "qty": 2,
+                "limit_price_cents": 120,
+                "filled_qty": 2,
+            },
+        ],
+        filled_quantity=1,
+    )
+    s = OptionsSleeveLedger().replay([e])["ratio_spread"]
+    assert s.positions == {"AAPL260117P00200000": 1, "AAPL260117P00190000": -2}
+    assert s.cash_cents == (-300 * 100) + (120 * 2 * 100) - _opt_cost(300, 1) - _opt_cost(120, 2)
+    assert s.filled_by_request == {
+        "rs1::AAPL260117P00200000": 1,
+        "rs1::AAPL260117P00190000": 2,
+    }
+
+
+def test_per_leg_fills_cumulative_increments_and_idempotent():
+    long_sym, short_sym = "AAPL260117P00200000", "AAPL260117P00190000"
+
+    def line(long_filled, short_filled, status):
+        return _entry(
+            "rs2",
+            "ratio_spread",
+            [
+                {
+                    "symbol": long_sym,
+                    "side": "buy",
+                    "qty": 2,
+                    "limit_price_cents": 300,
+                    "filled_qty": long_filled,
+                },
+                {
+                    "symbol": short_sym,
+                    "side": "sell",
+                    "qty": 4,
+                    "limit_price_cents": 120,
+                    "filled_qty": short_filled,
+                },
+            ],
+            status=status,
+        )
+
+    ledger = OptionsSleeveLedger()
+    # Partial: only the short leg has filled anything yet.
+    ledger.replay([line(0, 1, "partial")])
+    s = ledger.states["ratio_spread"]
+    assert s.positions == {short_sym: -1}
+    # Completion: each leg books only its own increment.
+    ledger.replay([line(0, 1, "partial"), line(2, 4, "filled")])
+    s = ledger.states["ratio_spread"]
+    assert s.positions == {long_sym: 2, short_sym: -4}
+    # Third replay of the full log: nothing double-books.
+    cash_before = s.cash_cents
+    ledger.replay([line(0, 1, "partial"), line(2, 4, "filled")])
+    s = ledger.states["ratio_spread"]
+    assert s.positions == {long_sym: 2, short_sym: -4}
+    assert s.cash_cents == cash_before
+
+
+def test_per_leg_all_zero_fills_stay_unprocessed():
+    # A placement ack with filled_qty=0 on every leg books nothing and must
+    # NOT mark the request processed — the later real fill still books.
+    legs = [
+        {
+            "symbol": "AAPL260117P00200000",
+            "side": "buy",
+            "qty": 1,
+            "limit_price_cents": 300,
+            "filled_qty": 0,
+        }
+    ]
+    ledger = OptionsSleeveLedger()
+    ledger.replay([_entry("rs3", "ratio_spread", legs, status="partial")])
+    assert "ratio_spread" not in ledger.states or not ledger.states["ratio_spread"].positions
+    filled = [dict(legs[0], filled_qty=1)]
+    s = ledger.replay([_entry("rs3", "ratio_spread", filled, fill_price_cents=300)])["ratio_spread"]
+    assert s.positions == {"AAPL260117P00200000": 1}
+
+
+def test_mixed_null_filled_qty_falls_back_to_legacy_path():
+    # ANY null filled_qty → the whole line books via the entry-level path
+    # (mixed lines are ambiguous). Here cum=1 apportions min(qty, 1) per leg.
+    e = _entry(
+        "rs4",
+        "ratio_spread",
+        [
+            {
+                "symbol": "AAPL260117P00200000",
+                "side": "buy",
+                "qty": 1,
+                "limit_price_cents": 300,
+                "filled_qty": 1,
+            },
+            {
+                "symbol": "AAPL260117P00190000",
+                "side": "sell",
+                "qty": 2,
+                "limit_price_cents": 120,
+                "filled_qty": None,
+            },
+        ],
+        filled_quantity=1,
+    )
+    s = OptionsSleeveLedger().replay([e])["ratio_spread"]
+    # Legacy apportionment: min(1,1)=1 long, min(2,1)=1 short (under-books the 2x).
+    assert s.positions == {"AAPL260117P00200000": 1, "AAPL260117P00190000": -1}
+    assert s.filled_by_request == {"rs4": 1}
+
+
+def test_per_leg_transition_from_legacy_entry_never_double_books():
+    long_sym, short_sym = "AAPL260117P00200000", "AAPL260117P00190000"
+    legacy = _entry(
+        "rs5",
+        "ratio_spread",
+        [
+            {"symbol": long_sym, "side": "buy", "qty": 1, "limit_price_cents": 300},
+            {"symbol": short_sym, "side": "sell", "qty": 2, "limit_price_cents": 120},
+        ],
+        status="partial",
+        filled_quantity=1,
+    )
+    per_leg = _entry(
+        "rs5",
+        "ratio_spread",
+        [
+            {
+                "symbol": long_sym,
+                "side": "buy",
+                "qty": 1,
+                "limit_price_cents": 300,
+                "filled_qty": 1,
+            },
+            {
+                "symbol": short_sym,
+                "side": "sell",
+                "qty": 2,
+                "limit_price_cents": 120,
+                "filled_qty": 2,
+            },
+        ],
+    )
+    ledger = OptionsSleeveLedger()
+    ledger.replay([legacy])  # books 1 long + 1 short (apportioned)
+    s = ledger.replay([legacy, per_leg])["ratio_spread"]
+    # The per-leg line credits the legacy min(qty, entry_prior) as already
+    # booked: long adds 0 (1-1), short adds 1 (2-1). No double-book.
+    assert s.positions == {long_sym: 1, short_sym: -2}
+
+
+def test_per_leg_checkpoint_roundtrip_preserves_leg_keys(tmp_path):
+    e = _entry(
+        "rs6",
+        "ratio_spread",
+        [
+            {
+                "symbol": "AAPL260117P00200000",
+                "side": "buy",
+                "qty": 1,
+                "limit_price_cents": 300,
+                "filled_qty": 1,
+            },
+            {
+                "symbol": "AAPL260117P00190000",
+                "side": "sell",
+                "qty": 2,
+                "limit_price_cents": 120,
+                "filled_qty": 1,
+            },
+        ],
+        status="partial",
+    )
+    ledger = OptionsSleeveLedger()
+    state = ledger.replay([e])["ratio_spread"]
+    save_state(state, tmp_path)
+    reloaded = load_states(tmp_path)["ratio_spread"]
+    assert reloaded.filled_by_request == {
+        "rs6::AAPL260117P00200000": 1,
+        "rs6::AAPL260117P00190000": 1,
+    }
+    # The reloaded state keeps incrementing correctly.
+    completed = _entry(
+        "rs6",
+        "ratio_spread",
+        [
+            dict(e["legs"][0], filled_qty=1),
+            dict(e["legs"][1], filled_qty=2),
+        ],
+    )
+    s = OptionsSleeveLedger({"ratio_spread": reloaded}).replay([e, completed])["ratio_spread"]
+    assert s.positions == {"AAPL260117P00200000": 1, "AAPL260117P00190000": -2}
+
+
+def test_bool_filled_qty_is_not_a_count():
+    # JSON true must not be read as filled_qty=1 — bool falls back to legacy.
+    e = _entry(
+        "rs7",
+        "ratio_spread",
+        [
+            {
+                "symbol": "AAPL260117P00200000",
+                "side": "buy",
+                "qty": 1,
+                "limit_price_cents": 300,
+                "filled_qty": True,
+            }
+        ],
+        fill_price_cents=300,
+        filled_quantity=1,
+    )
+    s = OptionsSleeveLedger().replay([e])["ratio_spread"]
+    assert s.filled_by_request == {"rs7": 1}  # legacy entry-level key, not '::'

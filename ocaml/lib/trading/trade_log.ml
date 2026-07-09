@@ -94,6 +94,16 @@ let append_to ?book ~(path : string) ~(strategy : string)
                   ; "side", `String side
                   ; "qty", `Int order.quantity
                   ; "limit_price_cents", `Int order.price_cents
+                  ; (* Wave-3 ratio_spread schema: per-leg filled quantity.
+                       Null when the placement response reports 0 (unknown at
+                       ack time) — that PRESERVES the Python ledger's legacy
+                       full-qty fallback; a real partial/known fill emits the
+                       true per-leg count so unequal-leg combos (1x2 ratio
+                       spreads) can book per-leg instead of apportioning. *)
+                    ( "filled_qty"
+                    , if order.filled_quantity > 0
+                      then `Int order.filled_quantity
+                      else `Null )
                   ]
               ]
           ; "status", `String status
