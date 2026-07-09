@@ -29,6 +29,7 @@ def _pr_json(
     *,
     head: str | None = None,
     created: str = "2026-07-05T12:00:00Z",
+    updated: str | None = None,
     files: list[str] | None = None,
     title: str = "fix(autopilot): bound something",
 ) -> dict[str, Any]:
@@ -38,6 +39,7 @@ def _pr_json(
         "headRefName": head or f"{DISPATCH_HEAD_PREFIX}{number}-2026-07-05",
         "url": f"https://github.com/x/y/pull/{number}",
         "createdAt": created,
+        "updatedAt": updated if updated is not None else created,
         "files": [{"path": p} for p in (files or ["src/a.py"])],
     }
 
@@ -57,13 +59,25 @@ class _FakeGh:
         comments_lookup_fails: bool = False,
         comment_fails: bool = False,
         checks_by_pr: dict[int, list[dict[str, Any]]] | None = None,
+        api_files_by_pr: dict[int, list[str]] | None = None,
+        api_files_fails: bool = False,
     ) -> None:
         self.list_payload = list_payload
         self.comments_by_pr = comments_by_pr or {}
         self.comments_lookup_fails = comments_lookup_fails
         self.comment_fails = comment_fails
         self.checks_by_pr = checks_by_pr or {}
+        # Full paginated file list served to `gh api .../pulls/N/files`.
+        # Defaults to the `pr list` files payload when not overridden.
+        self.api_files_by_pr = api_files_by_pr
+        self.api_files_fails = api_files_fails
         self.calls: list[list[str]] = []
+
+    def _default_api_files(self, pr: int) -> list[str]:
+        for item in self.list_payload or []:
+            if item.get("number") == pr:
+                return [f["path"] for f in item.get("files", [])]
+        return []
 
     def __call__(self, args: list[str]) -> tuple[int, str, str]:
         self.calls.append(args)
@@ -71,6 +85,16 @@ class _FakeGh:
             if self.list_payload is None:
                 return 1, "", "boom"
             return 0, json.dumps(self.list_payload), ""
+        if args[0] == "api" and "/files" in args[1]:
+            if self.api_files_fails:
+                return 1, "", "boom"
+            pr = int(args[1].rsplit("/", 2)[-2])
+            files = (
+                self.api_files_by_pr.get(pr, [])
+                if self.api_files_by_pr is not None
+                else self._default_api_files(pr)
+            )
+            return 0, "\n".join(files) + ("\n" if files else ""), ""
         if args[:2] == ["pr", "checks"]:
             pr = int(args[2])
             return 0, json.dumps(self.checks_by_pr.get(pr, [])), ""
@@ -121,26 +145,49 @@ class TestListing:
 
 class TestOverlap:
     def test_shared_file_flags_pair(self) -> None:
-        a = DraftPR(1, "a", "h1", "u1", "2026-07-05T00:00:00Z", ("src/x.py", "tests/t.py"))
-        b = DraftPR(2, "b", "h2", "u2", "2026-07-06T00:00:00Z", ("src/x.py", "src/y.py"))
-        c = DraftPR(3, "c", "h3", "u3", "2026-07-06T00:00:00Z", ("src/z.py",))
+        t = "2026-07-05T00:00:00Z"
+        a = DraftPR(1, "a", "h1", "u1", t, t, ("src/x.py", "tests/t.py"))
+        b = DraftPR(2, "b", "h2", "u2", t, t, ("src/x.py", "src/y.py"))
+        c = DraftPR(3, "c", "h3", "u3", t, t, ("src/z.py",))
         overlaps = find_overlaps([a, b, c])
         assert overlaps == [{"pr_a": 1, "pr_b": 2, "shared_files": ["src/x.py"]}]
 
     def test_disjoint_drafts_no_overlap(self) -> None:
-        a = DraftPR(1, "a", "h1", "u1", "2026-07-05T00:00:00Z", ("src/x.py",))
-        b = DraftPR(2, "b", "h2", "u2", "2026-07-06T00:00:00Z", ("src/y.py",))
+        t = "2026-07-05T00:00:00Z"
+        a = DraftPR(1, "a", "h1", "u1", t, t, ("src/x.py",))
+        b = DraftPR(2, "b", "h2", "u2", t, t, ("src/y.py",))
         assert find_overlaps([a, b]) == []
 
 
 class TestStaleness:
     def test_age_boundary(self) -> None:
-        d = DraftPR(1, "t", "h", "u", "2026-07-07T13:10:00Z", ())
+        d = DraftPR(1, "t", "h", "u", "2026-07-07T13:10:00Z", "2026-07-07T13:10:00Z", ())
         assert d.age_hours(now=NOW) == 48.0
 
-    def test_unparseable_created_at_is_fresh(self) -> None:
-        d = DraftPR(1, "t", "h", "u", "garbage", ())
-        assert d.age_hours(now=NOW) == 0.0
+    def test_unparseable_created_at_is_none(self) -> None:
+        # None → the sweep treats it as STALE (visible), autoready refuses it.
+        d = DraftPR(1, "t", "h", "u", "garbage", "garbage", ())
+        assert d.age_hours(now=NOW) is None
+        assert d.quiet_hours(now=NOW) is None
+
+    def test_unparseable_created_at_escalated_never_autoreadied(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        monkeypatch.setenv("SIBYL_DRAFT_SWEEP_AUTOREADY", "1")
+        gh = _FakeGh(
+            [_pr_json(10, created="garbage", updated="garbage", files=["docs/note.md"])],
+            checks_by_pr={10: GREEN_CHECKS},
+        )
+        record = sweep_drafts(
+            gh_runner=gh,
+            now=NOW,
+            stale_hours=48.0,
+            comment_enabled=True,
+            artifact_path=tmp_path / "sweep.json",
+        )
+        assert record["stale"] == [10]  # visible despite the bad timestamp
+        assert gh.readied_prs() == []  # but never actuated on unreadable evidence
+        assert gh.commented_prs() == [10]
 
 
 class TestSweep:
@@ -234,7 +281,7 @@ class TestSweep:
         )
         comment_call = next(c for c in gh.calls if c[:2] == ["pr", "comment"] and c[2] == "10")
         body = comment_call[comment_call.index("--body") + 1]
-        assert "#11" in body and "Scope overlap" in body
+        assert "#11" in body and "Shares changed files" in body
 
     def test_gh_list_failure_fails_soft(self, tmp_path) -> None:
         record = sweep_drafts(
@@ -351,6 +398,85 @@ class TestSweep:
         )
         assert gh.readied_prs() == []
         assert record["autoreadied"] == []
+
+    def test_autoready_refused_on_recent_activity(self, tmp_path, monkeypatch) -> None:
+        # Created long ago (stale) but pushed/commented recently — someone is
+        # working it (or our own escalation just landed): never ready mid-work.
+        monkeypatch.setenv("SIBYL_DRAFT_SWEEP_AUTOREADY", "1")
+        gh = _FakeGh(
+            [
+                _pr_json(
+                    10,
+                    created="2026-07-01T12:00:00Z",
+                    updated="2026-07-09T12:00:00Z",
+                    files=["docs/note.md"],
+                )
+            ],
+            checks_by_pr={10: GREEN_CHECKS},
+        )
+        record = sweep_drafts(
+            gh_runner=gh,
+            now=NOW,
+            stale_hours=48.0,
+            comment_enabled=True,
+            artifact_path=tmp_path / "sweep.json",
+        )
+        assert gh.readied_prs() == []
+        assert record["stale"] == [10]  # still escalated
+        assert gh.commented_prs() == [10]
+
+    def test_autoready_classifies_full_paginated_file_list(self, tmp_path, monkeypatch) -> None:
+        # `pr list --json files` truncates ~100; an unsafe file hidden past the
+        # window must still block auto-ready (panel finding). The listing shows
+        # only a safe doc; the paginated api reveals the src file → refused.
+        monkeypatch.setenv("SIBYL_DRAFT_SWEEP_AUTOREADY", "1")
+        gh = _FakeGh(
+            [_pr_json(10, created="2026-07-05T12:00:00Z", files=["docs/note.md"])],
+            checks_by_pr={10: GREEN_CHECKS},
+            api_files_by_pr={10: ["docs/note.md", "src/sibyl/execution/live_trader.py"]},
+        )
+        record = sweep_drafts(
+            gh_runner=gh,
+            now=NOW,
+            stale_hours=48.0,
+            comment_enabled=True,
+            artifact_path=tmp_path / "sweep.json",
+        )
+        assert gh.readied_prs() == []
+        assert record["autoreadied"] == []
+
+    def test_autoready_refused_when_file_refetch_fails(self, tmp_path, monkeypatch) -> None:
+        # Fail-closed: cannot read the full file list → never actuate.
+        monkeypatch.setenv("SIBYL_DRAFT_SWEEP_AUTOREADY", "1")
+        gh = _FakeGh(
+            [_pr_json(10, created="2026-07-05T12:00:00Z", files=["docs/note.md"])],
+            checks_by_pr={10: GREEN_CHECKS},
+            api_files_fails=True,
+        )
+        record = sweep_drafts(
+            gh_runner=gh,
+            now=NOW,
+            stale_hours=48.0,
+            comment_enabled=True,
+            artifact_path=tmp_path / "sweep.json",
+        )
+        assert gh.readied_prs() == []
+        assert record["autoreadied"] == []
+
+    def test_hundred_comments_assumed_escalated(self, tmp_path) -> None:
+        # A full comments window may hide the marker off-page: assume escalated.
+        gh = _FakeGh(
+            [_pr_json(10, created="2026-07-05T12:00:00Z")],
+            comments_by_pr={10: [f"chatter {i}" for i in range(100)]},
+        )
+        sweep_drafts(
+            gh_runner=gh,
+            now=NOW,
+            stale_hours=48.0,
+            comment_enabled=True,
+            artifact_path=tmp_path / "sweep.json",
+        )
+        assert gh.commented_prs() == []
 
     def test_autoready_refused_on_no_check_evidence(self, tmp_path, monkeypatch) -> None:
         # Fail-closed: zero registered checks can never read as green.

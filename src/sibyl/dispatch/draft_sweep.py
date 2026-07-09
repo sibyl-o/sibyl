@@ -64,6 +64,24 @@ COMMENT_MARKER = "<!-- sibyl-dispatch-draft-sweep -->"
 DEFAULT_ARTIFACT_PATH = Path("data/dispatch_draft_sweep.json")
 
 
+def _hours_since(ts: str, *, now: datetime) -> float | None:
+    """Hours since an ISO timestamp; ``None`` when unparseable.
+
+    Callers choose the fail direction per use: staleness treats ``None`` as
+    STALE (an unparseable draft must stay VISIBLE — silently dropping it from
+    the sweep would re-create the exact invisibility this module exists to
+    fix), while auto-ready treats ``None`` as disqualifying (never actuate on
+    evidence you could not read).
+    """
+    try:
+        parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return max(0.0, (now - parsed).total_seconds() / 3600.0)
+
+
 @dataclass(frozen=True)
 class DraftPR:
     """One open dispatch draft, as listed from gh."""
@@ -73,14 +91,22 @@ class DraftPR:
     head: str
     url: str
     created_at: str
+    updated_at: str = ""
     files: tuple[str, ...] = field(default_factory=tuple)
 
-    def age_hours(self, *, now: datetime) -> float:
-        try:
-            created = datetime.fromisoformat(self.created_at.replace("Z", "+00:00"))
-        except ValueError:
-            return 0.0  # unparseable timestamp → treat as fresh (fail-soft)
-        return max(0.0, (now - created).total_seconds() / 3600.0)
+    def age_hours(self, *, now: datetime) -> float | None:
+        """Hours since the PR was OPENED (rot clock). None = unparseable."""
+        return _hours_since(self.created_at, now=now)
+
+    def quiet_hours(self, *, now: datetime) -> float | None:
+        """Hours since ANY activity (pushes, comments). None = unparseable.
+
+        Gates auto-ready only: a recently-touched draft is being worked (or
+        was just escalated — our own comment bumps updatedAt, which gives the
+        operator a full quiet window after the escalation before any
+        actuation).
+        """
+        return _hours_since(self.updated_at, now=now)
 
 
 def _stale_hours() -> float:
@@ -105,11 +131,14 @@ def list_dispatch_drafts(gh_runner: GhRunner) -> list[DraftPR] | None:
             "--limit",
             "100",
             "--json",
-            "number,title,headRefName,url,createdAt,files",
+            "number,title,headRefName,url,createdAt,updatedAt,files",
         ],
     )
     if not isinstance(payload, list):
         return None
+    if len(payload) >= 100:
+        # gh caps at --limit; a full page means older drafts may be invisible.
+        logger.warning("draft-sweep: pr list returned 100 rows — results may be truncated")
     drafts: list[DraftPR] = []
     for item in payload:
         if not isinstance(item, dict):
@@ -132,6 +161,7 @@ def list_dispatch_drafts(gh_runner: GhRunner) -> list[DraftPR] | None:
                 head=head,
                 url=str(item.get("url") or ""),
                 created_at=str(item.get("createdAt") or ""),
+                updated_at=str(item.get("updatedAt") or ""),
                 files=files,
             )
         )
@@ -174,6 +204,11 @@ def _already_escalated(gh_runner: GhRunner, pr_number: int) -> bool:
     if not isinstance(payload, dict):
         return True
     comments = payload.get("comments") or []
+    if len(comments) >= 100:
+        # gh's comments connection caps at ~100 without pagination; a full
+        # window means the marker could be off-page. Assume escalated rather
+        # than risk one duplicate comment per sweep, forever.
+        return True
     for c in comments:
         if isinstance(c, dict) and COMMENT_MARKER in str(c.get("body") or ""):
             return True
@@ -197,18 +232,55 @@ def _ci_fully_green(gh_runner: GhRunner, pr_number: int) -> bool:
     return all(c.is_ok for c in checks) and any(c.is_pass for c in checks)
 
 
-def _maybe_autoready(gh_runner: GhRunner, draft: DraftPR) -> bool:
-    """Opt-in: flip a stale, remote-green, safe-path draft to ready.
+def _full_changed_files(gh_runner: GhRunner, pr_number: int) -> list[str] | None:
+    """COMPLETE changed-file list via the paginated REST endpoint.
+
+    ``gh pr list --json files`` truncates the nested file connection (~100),
+    so a large PR could hide an unsafe file past the window and read as
+    safe-path (panel finding, 2026-07-09). Actuation classifies ONLY this
+    paginated list; ``None`` on any failure (caller refuses).
+    """
+    code, out, _err = gh_runner(
+        [
+            "api",
+            f"repos/{{owner}}/{{repo}}/pulls/{pr_number}/files",
+            "--paginate",
+            "--jq",
+            ".[].filename",
+        ]
+    )
+    if code != 0:
+        return None
+    return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def _maybe_autoready(
+    gh_runner: GhRunner, draft: DraftPR, *, now: datetime, quiet_hours: float
+) -> bool:
+    """Opt-in: flip a stale, QUIET, remote-green, safe-path draft to ready.
 
     The draft handoff means "local gate was red"; if remote CI is fully green
     the redness didn't reproduce, and a safe-path diff (default-deny
     classifier) carries no policy weight a human must adjudicate. Readying it
     hands the merge to the EXISTING reconcile/automerge gates — this function
     never merges. Everything else stays escalate-only.
+
+    Every gate here fails CLOSED: unparseable activity timestamp, recent
+    activity (someone is working it — including our own escalation comment,
+    which grants the operator a full quiet window before actuation), an
+    unreadable or truncated file list, non-safe-path, non-green CI.
     """
     from sibyl.dispatch.automerge import SAFE, classify_diff
 
-    if classify_diff(draft.files) != SAFE:
+    quiet = draft.quiet_hours(now=now)
+    if quiet is None or quiet < quiet_hours:
+        return False
+    # Classify the COMPLETE paginated file list, never the (possibly
+    # truncated) one from `pr list`.
+    full_files = _full_changed_files(gh_runner, draft.number)
+    if full_files is None:
+        return False
+    if classify_diff(full_files) != SAFE:
         return False
     if not _ci_fully_green(gh_runner, draft.number):
         return False
@@ -279,9 +351,17 @@ def sweep_drafts(
     drafts = list_dispatch_drafts(gh_runner)
     if drafts is None:
         logger.warning("draft-sweep: gh pr list failed — skipping this pass")
+        # A persistently-broken sweep is itself rot — make the outage visible
+        # instead of a silent daily no-op behind a green oneshot unit.
+        _notify("dispatch draft sweep could not list PRs (gh failure)", {})
         return {"error": "gh_list_failed"}
 
-    stale = [d for d in drafts if d.age_hours(now=now) >= stale_hours]
+    def _is_stale(d: DraftPR) -> bool:
+        a = d.age_hours(now=now)
+        # None (unparseable createdAt) fails STALE: the draft stays visible.
+        return a is None or a >= stale_hours
+
+    stale = [d for d in drafts if _is_stale(d)]
     overlaps = find_overlaps(drafts)
     overlap_prs = {o["pr_a"] for o in overlaps} | {o["pr_b"] for o in overlaps}
 
@@ -290,15 +370,21 @@ def sweep_drafts(
     autoready_on = _autoready_enabled()
     for d in stale:
         age_h = d.age_hours(now=now)
+        age_str = f"{age_h:.0f}h old" if age_h is not None else "UNPARSEABLE createdAt"
         logger.warning(
-            "draft-sweep: STALE dispatch draft #%d (%.0fh old%s): %s — %s",
+            "draft-sweep: STALE dispatch draft #%d (%s%s): %s — %s",
             d.number,
-            age_h,
+            age_str,
             ", OVERLAPS another open draft" if d.number in overlap_prs else "",
             d.title,
             d.url,
         )
-        if autoready_on and d.number not in overlap_prs and _maybe_autoready(gh_runner, d):
+        if (
+            autoready_on
+            and age_h is not None  # never actuate on evidence we couldn't read
+            and d.number not in overlap_prs
+            and _maybe_autoready(gh_runner, d, now=now, quiet_hours=stale_hours)
+        ):
             # No escalation comment for a draft that just left draftdom — the
             # reconcile/automerge gates own it from here.
             autoreadied.append(d.number)
@@ -312,14 +398,14 @@ def sweep_drafts(
                     if d.number in (o["pr_a"], o["pr_b"])
                 )
                 overlap_note = (
-                    "\n\n⚠️ **Scope overlap** with open dispatch draft(s) "
+                    "\n\n⚠️ **Shares changed files** with open dispatch draft(s) "
                     + ", ".join(f"#{p}" for p in partners)
-                    + " — likely the same incident re-ticketed because this "
-                    "draft never merged. Adjudicate which survives."
+                    + " — check whether this is the same incident re-ticketed "
+                    "(it usually is when the first fix never merged)."
                 )
             body = (
                 f"{COMMENT_MARKER}\n"
-                f"**Stale dispatch draft** — {age_h:.0f}h old (threshold "
+                f"**Stale dispatch draft** — {age_str} (threshold "
                 f"{stale_hours:.0f}h). Drafts are invisible to automerge and "
                 "reconcile; this fix rots while its incident can recur "
                 "(the OPS #2146→#2160 pattern). Please review → panel → "
@@ -328,6 +414,10 @@ def sweep_drafts(
             if _comment(gh_runner, d.number, body):
                 commented.append(d.number)
 
+    def _age_repr(d: DraftPR) -> float | None:
+        a = d.age_hours(now=now)
+        return round(a, 1) if a is not None else None
+
     record: dict[str, Any] = {
         "ts": now.isoformat(),
         "stale_hours_threshold": stale_hours,
@@ -335,7 +425,7 @@ def sweep_drafts(
             {
                 "number": d.number,
                 "title": d.title,
-                "age_hours": round(d.age_hours(now=now), 1),
+                "age_hours": _age_repr(d),
                 "url": d.url,
             }
             for d in drafts
@@ -351,7 +441,7 @@ def sweep_drafts(
         _notify(
             f"{len(stale)} stale dispatch draft(s), {len(overlaps)} scope overlap(s)",
             {
-                "stale": [f"#{d.number} ({d.age_hours(now=now):.0f}h) {d.title}" for d in stale],
+                "stale": [f"#{d.number} ({_age_repr(d)}h) {d.title}" for d in stale],
                 "overlaps": [
                     f"#{o['pr_a']}∩#{o['pr_b']}: {len(o['shared_files'])} files" for o in overlaps
                 ],
