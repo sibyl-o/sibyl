@@ -25,7 +25,7 @@ Accounting invariants (a double-count or sign slip here corrupts the PSR series)
 * VM per SHORT position: ``pnl_delta = RHAFZ((last_mark − settlement) × qty)`` —
   a short gains when the settlement mark falls.  The first mark of a freshly
   opened position uses ``entry_futures_cents`` as ``last_mark``.
-* Interest accrues on the cash balance **held over the elapsed whole days** since
+* Interest accrues on the cash balance over the **elapsed fractional days** since
   the last successful mark: idle cash earns DTB3; negative cash pays
   DTB3 + ``debit_spread_bps``.  Both integer-cent RHAFZ, 365-day count.
 
@@ -36,6 +36,7 @@ as ``now``.  No network, no global singletons.
 from __future__ import annotations
 
 import dataclasses
+import logging
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -45,6 +46,8 @@ from sibyl.trading.basis.config import BasisHarvestConfig
 from sibyl.trading.basis.fills import PairedFill
 from sibyl.trading.basis.margin import MarginState, _round_half_away, apply_vm_sweep
 from sibyl.trading.basis.planner import BasisAction, BasisPosition, BasisQuote
+
+_log = logging.getLogger(__name__)
 
 _YEAR_DAYS = 365.0
 _BPS = 10_000.0
@@ -349,7 +352,22 @@ class BasisLedger:
 
         if order.action is BasisAction.ROLL:
             pos = self.positions.get(root)
-            if pos is not None:
+            if pos is None:
+                # The planner never emits a ROLL without an open position.  If it
+                # arrives anyway, skip ONLY the position-dependent work (near-VM
+                # sweep + expiry/entry swap + VM baseline reset).  The cash delta
+                # (fees) already moved at the top of apply_fill, and the roll-cost
+                # record below still fires unconditionally so
+                # ``sum(roll_cost_series.fee_cents_total)`` stays reconcilable with
+                # the ledger's roll-fee cash (defense-in-depth, no behavior change
+                # vs the shipped unconditional append).
+                _log.warning(
+                    "apply_fill(ROLL): no live position for %s — skipping near-VM "
+                    "sweep and position swap; cash delta (fees) already applied, "
+                    "roll-cost record still emitted",
+                    root,
+                )
+            else:
                 far_price = fill.far_futures_price_cents  # set by fill_pair's ROLL branch
                 # Near-leg VM sweep (B1): capture the futures segment from the last
                 # daily mark to the near close fill BEFORE resetting the baseline.
@@ -368,7 +386,9 @@ class BasisLedger:
                     entry_futures_cents=far_price,
                 )
                 self.last_mark[root] = far_price  # new short → new VM baseline
-            # Roll-cost series (spec §3.5): the explicit fee cost of this roll.
+            # Roll-cost series (spec §3.5): the explicit fee cost of this roll —
+            # recorded unconditionally (even on the orphaned no-position path) so
+            # the series reconciles against the ledger's roll-fee cash.
             fee_cents_total = sum(
                 line.amount_cents for line in fill.lines if line.kind == "futures_fee"
             )
@@ -466,7 +486,7 @@ class BasisLedger:
         im_reserved = 0
         for pos in self.positions.values():
             q = quote_by_key[(pos.root, pos.expiry)]
-            spot_mid = (q.spot_bid_cents + q.spot_ask_cents) // 2
+            spot_mid = _round_half_away((q.spot_bid_cents + q.spot_ask_cents) / 2.0)
             spot_value += _round_half_away(spot_mid * pos.spot_qty_coin)
             settlement_notional = _round_half_away(marks[pos.root] * pos.spot_qty_coin)
             im_reserved += _round_half_away(settlement_notional * self.config.im_floor_fraction)
@@ -491,16 +511,19 @@ class BasisLedger:
         )
 
     def _accrue_interest(self, cash_cents: int, now: datetime, tbill_bps: float) -> int:
-        """Integer-cent interest over the whole days since the last mark.
+        """Integer-cent interest over the elapsed fractional days since the last mark.
 
         Positive cash earns DTB3; negative cash pays DTB3 + ``debit_spread_bps``.
-        Zero elapsed days ⇒ no accrual (the first mark of a series).
+        Zero or negative elapsed time ⇒ no accrual (same-instant re-mark guard).
+        Using ``total_seconds() / 86400`` instead of ``.days`` so that marks
+        arriving <24 h apart (e.g. 23 h due to scheduling drift) still accrue
+        their proportional interest rather than being silently zeroed.
         """
         prev_ts = self._last_mark_ts()
         if prev_ts is None:
             return 0
         # DB stores TIMESTAMPTZ; belt-and-braces: attach UTC if caller passes naive now.
-        days = (_ensure_utc(now) - prev_ts).days
+        days = (_ensure_utc(now) - prev_ts).total_seconds() / 86400.0
         if days <= 0 or cash_cents == 0:
             return 0
         if cash_cents > 0:
@@ -509,10 +532,15 @@ class BasisLedger:
         return -_round_half_away(abs(cash_cents) * rate / _BPS * days / _YEAR_DAYS)
 
     def _last_mark_ts(self) -> datetime | None:
-        """Timestamp of the previous MTM snapshot, or ``None`` if none yet."""
+        """Timestamp of the previous MTM snapshot, or ``None`` if none yet.
+
+        Always returns a tz-aware datetime (UTC attached if the stored ISO
+        string is naive) so that ``_accrue_interest`` can safely subtract it
+        from an aware ``now`` without a TypeError.
+        """
         if not self.pnl_history:
             return None
-        return datetime.fromisoformat(self.pnl_history[-1]["ts"])
+        return _ensure_utc(datetime.fromisoformat(self.pnl_history[-1]["ts"]))
 
     def _observed_drawdown_pct(self) -> tuple[float, float]:
         """Max and current peak-to-trough decline (percent of peak) over the full NAV series.
@@ -567,8 +595,11 @@ class BasisLedger:
         if holding_days <= 0:
             raise ValueError(f"holding_days must be positive, got {holding_days}")
         root = pos.root
-        if pos.entry_gross_basis_bps == 0:
-            raise ValueError(f"{root}: entry_gross_basis_bps is 0 — capture ratio undefined")
+        if pos.entry_gross_basis_bps <= 0:
+            raise ValueError(
+                f"{root}: entry_gross_basis_bps must be > 0 to define a capture ratio"
+                f" (got {pos.entry_gross_basis_bps})"
+            )
 
         entry_spot_notional = _round_half_away(pos.entry_spot_cents * pos.spot_qty_coin)
         if entry_spot_notional == 0:
