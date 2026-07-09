@@ -120,28 +120,55 @@ registry="${SIBYL_SESSIONS_REGISTRY:-$HOME/.claude/plans/active-sessions.json}"
 age_min=$((AGENT_WT_MAX_AGE_HOURS*60))
 if [[ -d "$wt_root" ]]; then
     reaped=0
-    # One system-wide cwd snapshot for the whole loop (lsof is slow).
+    # One system-wide cwd snapshot for the whole loop (lsof is slow). -F n
+    # emits bare 'n<path>' NAME lines — machine-readable, so the match below
+    # can be exact-path-or-descendant instead of a substring grep over
+    # columned output. Snapshot semantics: a process cd'ing in AFTER this
+    # line is missed (TOCTOU) — the registry + git-admin gates are the
+    # backstop for that window.
     cwd_snapshot=""
-    command -v lsof >/dev/null 2>&1 && cwd_snapshot=$(lsof -d cwd 2>/dev/null || true)
+    if command -v lsof >/dev/null 2>&1; then
+        cwd_snapshot=$(lsof -F n -d cwd 2>/dev/null | sed -n 's/^n//p' || true)
+    else
+        echo "  WARNING: lsof unavailable — process-cwd liveness gate disabled"
+    fi
     while IFS= read -r d; do
         [[ -z "$d" ]] && continue
+        # Canonicalize once: every comparison below (registry equality, lsof
+        # paths, git dirs) is against resolved paths; a symlinked segment in
+        # $MAIN would otherwise silently miss all of them.
+        d=$(cd "$d" && pwd -P) || { echo "  could not resolve (skipped): $d"; continue; }
         if [[ -f "$registry" ]] && command -v jq >/dev/null 2>&1 \
            && jq -e --arg wt "$d" '.sessions[]? | select(.worktree == $wt)' "$registry" >/dev/null 2>&1; then
-            echo "  skip (live session — registry): $d"; continue
+            echo "  skip (live session, registry): $d"; continue
         fi
-        if [[ -n "$cwd_snapshot" ]] && grep -qF "$d" <<< "$cwd_snapshot"; then
-            echo "  skip (live session — process cwd inside): $d"; continue
+        # Live iff some process's cwd IS the worktree or is UNDER it — never
+        # a bare substring (a live /x/foo-bar must not shield a dead /x/foo).
+        if [[ -n "$cwd_snapshot" ]] \
+           && { grep -qxF "$d" <<< "$cwd_snapshot" || grep -qF "$d/" <<< "$cwd_snapshot"; }; then
+            echo "  skip (live session, process cwd inside): $d"; continue
         fi
+        # Recent git-admin activity: a live session touches the per-worktree
+        # HEAD/index constantly. Capture-then-test (NOT `| grep -q`): under
+        # pipefail a SIGPIPE'd find would fail the pipeline and silently
+        # fall through this safety gate.
         admin=$(git -C "$d" rev-parse --absolute-git-dir 2>/dev/null)
-        if [[ -n "$admin" && -d "$admin" ]] \
-           && find "$admin" -maxdepth 1 \( -name HEAD -o -name index \) -mmin "-$age_min" 2>/dev/null | grep -q .; then
-            echo "  skip (recent git activity): $d"; continue
+        if [[ -n "$admin" && -d "$admin" ]]; then
+            recent=$(find "$admin" -maxdepth 1 \( -name HEAD -o -name index \) -mmin "-$age_min" 2>/dev/null)
+            if [[ -n "$recent" ]]; then
+                echo "  skip (recent git activity): $d"; continue
+            fi
         fi
         # --no-optional-locks: plain `git status` opportunistically REWRITES
         # the index (stat-cache refresh), which would freshen the admin clock
         # we just checked — a dry-run would inoculate every candidate against
-        # the next apply for another AGE window.
-        if [[ -n "$(git --no-optional-locks -C "$d" status --porcelain 2>/dev/null)" ]]; then
+        # the next apply for another AGE window. A FAILING status (held
+        # index.lock, corrupt worktree) is treated as live/unknown, never as
+        # clean — fail closed.
+        if ! dirty=$(git --no-optional-locks -C "$d" status --porcelain 2>/dev/null); then
+            echo "  skip (git status failed — possibly active): $d"; continue
+        fi
+        if [[ -n "$dirty" ]]; then
             echo "  skip (DIRTY — rescue or remove manually): $d"; continue
         fi
         if [[ $APPLY -eq 1 ]]; then
