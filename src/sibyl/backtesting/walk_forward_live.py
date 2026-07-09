@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -94,6 +95,16 @@ class LiveBacktestConfig:
     futures_settlement_prices: dict[tuple[str, str], int] = field(default_factory=dict)
     futures_abort_on_margin_call: bool = True
 
+    # Wall-clock budget (seconds) for the whole walk-forward day loop. ``None``
+    # or ``<= 0`` disables the bound (historical behaviour). When set and the
+    # loop exceeds it, the backtest stops early *before* starting the next day,
+    # sets ``LiveBacktestResult.timed_out = True``, and returns a partial
+    # result. Guards the autopilot-retrain systemd budget: a slow/degenerate
+    # domain (e.g. crypto with a stale/empty feed → hardcoded prices, no expiry
+    # metadata, every contract blocked) can otherwise churn for hours and
+    # SIGTERM the whole ``autopilot retrain --all`` sweep (OPS #2146).
+    max_runtime_seconds: float | None = None
+
 
 # ---------------------------------------------------------------------------
 # Result
@@ -123,6 +134,10 @@ class LiveBacktestResult:
     roll_signals_emitted: int = 0
     margin_call_events: int = 0
     futures_pipeline_aborted: bool = False
+    # True when the run stopped early because it exceeded
+    # ``LiveBacktestConfig.max_runtime_seconds`` (partial result — callers
+    # should treat the metrics as NO_BASELINE rather than a valid comparison).
+    timed_out: bool = False
 
     def summary(self) -> dict[str, Any]:
         """Return a flat dict summary suitable for printing or JSON."""
@@ -143,6 +158,7 @@ class LiveBacktestResult:
             "roll_signals_emitted": self.roll_signals_emitted,
             "margin_call_events": self.margin_call_events,
             "futures_pipeline_aborted": self.futures_pipeline_aborted,
+            "timed_out": self.timed_out,
         }
 
 
@@ -861,7 +877,30 @@ class WalkForwardLiveBacktester:
 
         prev_equity = cfg.initial_capital_cents
 
+        # Wall-clock budget: a slow/degenerate feed can otherwise churn for
+        # hours and SIGTERM the autopilot-retrain sweep (OPS #2146). Checked
+        # synchronously at the top of each day so it fires even while the
+        # per-day work is CPU-bound (an asyncio timeout can't interrupt a
+        # coroutine that never yields to the event loop).
+        budget = cfg.max_runtime_seconds
+        run_start = time.monotonic()
+        timed_out = False
+
         for day_idx, snapshot in enumerate(snapshots):
+            if budget is not None and budget > 0 and time.monotonic() - run_start > budget:
+                logger.warning(
+                    "Walk-forward backtest (%s) exceeded its %.0fs wall-clock "
+                    "budget after %d/%d days; stopping early with a partial "
+                    "result (timed_out=True). A stale/empty feed can otherwise "
+                    "churn for hours and SIGTERM the autopilot-retrain sweep.",
+                    cfg.domain,
+                    budget,
+                    day_idx,
+                    len(snapshots),
+                )
+                timed_out = True
+                break
+
             date_str = snapshot["date"]
             contracts = snapshot["contracts"]
 
@@ -1072,6 +1111,7 @@ class WalkForwardLiveBacktester:
             roll_signals_emitted=futures_result.roll_signals_emitted,
             margin_call_events=futures_result.margin_call_events,
             futures_pipeline_aborted=futures_result.futures_pipeline_aborted,
+            timed_out=timed_out,
         )
 
     def _settle_pending(
