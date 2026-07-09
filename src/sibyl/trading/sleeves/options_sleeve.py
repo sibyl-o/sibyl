@@ -25,7 +25,19 @@ a "partial" (filled 4) followed by "filled" (filled 10) books only the 6-contrac
 increment, never re-booking the first 4. Partial fills book
 min(leg.qty, cum) - min(leg.qty, prior) per leg — exact for single-leg and
 equal-qty spread legs (multi-leg spread orders fill as a unit); under-books
-(approximates) the 2x leg of ratio spreads, which are not wired yet.
+(approximates) the 2x leg of ratio spreads UNLESS the line carries per-leg
+fills (below).
+
+Per-leg fill schema (wave-3, ratio_spread prep — the sleeve itself seeds no
+earlier than Aug-20 per the pre-registration protocol §7): when EVERY leg on a
+line carries a non-null integer ``filled_qty``, booking is per-leg — each leg
+books its own cumulative increment, tracked under ``request_id::symbol`` keys
+in the SAME flat ``filled_by_request`` dict (checkpoint-compatible; '::' can
+never collide with a bare request_id). A line with ANY null ``filled_qty``
+books via the legacy entry-level path (mixed lines are ambiguous by
+construction). Schema transitions are honest: a request first booked
+entry-level treats min(qty, entry_prior) per leg as already booked; a
+pre-tracking processed request treats every leg as fully booked.
 
 An entry is skipped WHOLE (never partially booked, never marked processed) if
 any leg that would be booked resolves to a non-positive price — a corrected
@@ -164,15 +176,37 @@ class OptionsSleeveLedger:
                 continue
             state = self._states.setdefault(strategy, SleeveState(strategy=strategy))
 
+            # Wave-3 ratio_spread schema: the PER-LEG path applies only when
+            # EVERY leg carries a non-null integer ``filled_qty`` (a mixed line
+            # is ambiguous — it books via the legacy entry-level path). Unequal
+            # legs (1x2 ratio spreads) then book their true per-leg fills
+            # instead of the min(qty, cum) apportionment.
+            per_leg_fills = all(
+                isinstance(leg.get("filled_qty"), int)
+                and not isinstance(leg.get("filled_qty"), bool)
+                for leg in legs
+            )
+            if per_leg_fills and len({str(leg.get("symbol") or "") for leg in legs}) != len(legs):
+                # Duplicate symbols would collide on the request_id::symbol
+                # cumulative key — never corrupt silently; the legacy path's
+                # entry-level apportionment stays well-defined.
+                logger.warning(
+                    "options sleeve: request %s has duplicate leg symbols — per-leg "
+                    "booking refused, falling back to entry-level apportionment",
+                    request_id,
+                )
+                per_leg_fills = False
+
             cum = int(e.get("filled_quantity") or 0)
             if cum <= 0 and status == "filled":
                 cum = max(int(leg.get("qty") or 0) for leg in legs)  # legacy: no filled_quantity
             prior = state.filled_by_request.get(request_id, 0)
             if request_id in state.processed and request_id not in state.filled_by_request:
                 prior = cum  # already fully booked under the pre-tracking scheme — never re-book
-            inc = cum - prior
-            if inc <= 0:
-                continue  # idempotent: nothing new filled
+            if not per_leg_fills:
+                inc = cum - prior
+                if inc <= 0:
+                    continue  # idempotent: nothing new filled
 
             single_leg = len(legs) == 1
             # W2-A: NBBO-mid booking — SINGLE-LEG lines only. A quote on a
@@ -192,23 +226,64 @@ class OptionsSleeveLedger:
                     e.get("ask_cents"),
                 )
             qtys = {int(leg.get("qty") or 0) for leg in legs}
-            if status == "partial" and len(legs) > 1 and len(qtys) > 1:
+            if not per_leg_fills and status == "partial" and len(legs) > 1 and len(qtys) > 1:
                 logger.warning(
                     "options sleeve: request %s unequal-leg partial fill — per-leg "
-                    "apportionment approximate (ratio spreads not wired)",
+                    "apportionment approximate (line carries no per-leg filled_qty)",
                     request_id,
                 )
+
+            # CRITICAL: scans the PERSISTED map, never the current line's legs.
+            # Computed from the current line, cascade step (2) would
+            # short-circuit step (3) on a legacy→per-leg transition and
+            # double-book the request (panel finding, #1244).
+            request_has_leg_keys = any(
+                k.startswith(f"{request_id}::") for k in state.filled_by_request
+            )
+
+            def _leg_prior(symbol: str, qty: int) -> int:
+                """Per-leg booked-so-far, honest across the schema transition.
+
+                Cascade: (1) this leg's own per-leg key; (2) per-leg-tracked
+                request but a symbol never booked → 0; (3) booked ENTRY-level
+                before its lines grew per-leg ``filled_qty`` → min(qty,
+                entry_prior), exactly what the legacy apportionment booked;
+                (4) pre-tracking fully-booked request → the whole leg.
+                """
+                key = f"{request_id}::{symbol}"
+                if key in state.filled_by_request:
+                    return state.filled_by_request[key]
+                if request_has_leg_keys:
+                    return 0  # per-leg tracked; this symbol simply hasn't booked yet
+                if request_id in state.filled_by_request:
+                    return min(qty, state.filled_by_request[request_id])
+                if request_id in state.processed:
+                    return qty  # pre-tracking scheme booked the full leg
+                return 0
 
             # Resolve every bookable leg's (symbol, side, book_qty, price) BEFORE
             # booking any of them — an invalid price must skip the WHOLE entry,
             # never half-book it.
             leg_plan: list[tuple[str, str, int, int]] = []
+            leg_cums: dict[str, int] = {}  # symbol → cumulative to record post-book
             invalid_symbol = ""
             for leg in legs:
                 symbol = str(leg.get("symbol") or "")
                 side = str(leg.get("side") or "").lower()
                 qty = int(leg.get("qty") or 0)
-                book_qty = min(qty, cum) - min(qty, prior)
+                if per_leg_fills:
+                    prior_leg = _leg_prior(symbol, qty)
+                    cum_leg = min(qty, int(leg.get("filled_qty") or 0))
+                    # A REGRESSING fill (venue restates lower: cum_leg <
+                    # prior_leg) yields book_qty < 0 → the shared <= 0 guard
+                    # below skips it, and the high-water max() keeps replays
+                    # of the regressed line a permanent no-op — the same
+                    # ignore-regressions policy as the legacy path (which
+                    # skips on inc <= 0 and never lowers its stored prior).
+                    book_qty = cum_leg - prior_leg
+                    leg_cums[symbol] = max(cum_leg, prior_leg)
+                else:
+                    book_qty = min(qty, cum) - min(qty, prior)
                 if not symbol or book_qty <= 0 or side not in ("buy", "sell"):
                     continue
                 # Booking price hierarchy (W2-A): single-leg with a usable NBBO
@@ -252,7 +327,27 @@ class OptionsSleeveLedger:
                     state.positions[symbol] = new_qty
                 booked_any = True
             if booked_any:
-                state.filled_by_request[request_id] = cum
+                if per_leg_fills:
+                    # Per-leg cumulative keys (checkpoint-compatible: same flat
+                    # str→int dict, '::'-separated so they can never collide
+                    # with a bare request_id; OCC symbols are alnum, so '::'
+                    # can never appear inside a symbol either).
+                    for sym, cum_leg in leg_cums.items():
+                        state.filled_by_request[f"{request_id}::{sym}"] = cum_leg
+                    # ROLLBACK MIRROR (panel finding, #1244): older ledger code
+                    # only looks up the bare request_id — without it, a
+                    # rollback would see prior=0 and re-book the request in
+                    # full. Mirror the max leg cumulative: pre-PR code books
+                    # min(qty, cum) − min(qty, prior) per leg, so a max-cum
+                    # bare prior makes every already-booked leg a no-op there
+                    # (at worst it UNDER-books a later increment — the safe
+                    # direction). New code ignores this key whenever '::' keys
+                    # exist (cascade step 2).
+                    bare_mirror = max(leg_cums.values(), default=0)
+                    if bare_mirror > state.filled_by_request.get(request_id, 0):
+                        state.filled_by_request[request_id] = bare_mirror
+                else:
+                    state.filled_by_request[request_id] = cum
                 state.processed.add(request_id)
                 if mid_cents is not None:
                     self.legs_mid_booked += len(leg_plan)
