@@ -859,11 +859,45 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                     options trade log the per-strategy sleeve ledger replays.
                     Env-gated (SIBYL_DX_TRADE_LOG) + fail-soft — a no-op in
                     every deployment that does not set the variable. *)
-                 let book =
+                 let static_book =
                    (* W1-C: same preflight-book lookup the data-quality gate uses
                       above — no new state through the trader. *)
                    List.find orderbooks ~f:(fun ob ->
                      [%compare.equal: instrument] ob.instrument sig_.instrument)
+                 in
+                 (* Wave-3 (2026-07-09 launch guard): options signals carry the
+                    CONTRACT instrument while the subscribed books are the
+                    underlyings, so the exact-match lookup above structurally
+                    never hits for an options arm — 21h of fills logged with
+                    every NBBO field Null, starving the §6 fill-calibration
+                    corpus AND the D1 NBBO-mid booking. When the tap is enabled
+                    and the static lookup misses, fetch the TRADED instrument's
+                    book directly (Alpaca serves option snapshots); one bounded
+                    call per FILL (fills are rare), fail-soft to None — the
+                    honest-null path is unchanged. The quote is seconds
+                    post-fill; the logged quote_ts discloses exactly when. *)
+                 let%bind book =
+                   match static_book with
+                   | Some _ -> return static_book
+                   | None ->
+                     if Trade_log.enabled () then
+                       (* Latency is BOUNDED: get_orderbook rides Alpaca_rest's
+                          request_with_retry -> run_attempt_with_deadline (the
+                          #1214 T2 transport hardening) — per-attempt deadline,
+                          raised exceptions converted to Error, <=3 attempts.
+                          Worst case is a few bounded seconds on a path that
+                          only runs when the tap is on AND the static lookup
+                          missed, for rare fills. *)
+                       (match%map E.get_orderbook state.conn sig_.instrument with
+                        | Ok ob -> Some ob
+                        | Error e ->
+                          (* Observable failure: without this line, "lookup
+                             missed + fetch failed" is indistinguishable from
+                             "tap disabled" in a Null-NBBO postmortem. *)
+                          eprintf
+                            "[trade_log] fallback book fetch failed (non-fatal): %s\n%!" e;
+                          None)
+                     else return None
                  in
                  Trade_log.append ?book ~strategy:strategy.name ~order:filled ();
                  (* Record fill in monitoring metrics *)

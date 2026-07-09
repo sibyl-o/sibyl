@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly fill-preset calibration report (Fri 23:05 UTC, after the daily sleeve cycle)
+
+[Timer]
+OnCalendar=Fri 23:05 UTC
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

@@ -337,3 +337,6 @@ openclaw-workspace-state.json
 
 # Dispatch draft-rot sweep artifact (daily oneshot; observe-only record)
 data/dispatch_draft_sweep.json
+
+# Wave-3 fill-calibration weekly report (measure-only, protocol §6)
+data/research/fill_calibration.jsonl
