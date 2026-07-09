@@ -111,6 +111,12 @@ let append_to ?book ~(path : string) ~(strategy : string)
   with exn ->
     eprintf "[trade_log] append failed (non-fatal): %s\n%!" (Exn.to_string exn)
 
+(** Whether the tap is enabled (SIBYL_DX_TRADE_LOG set and non-empty).
+    Lets callers skip work that only exists to feed [append] — e.g. the
+    trader's fallback NBBO fetch — without duplicating the env logic. *)
+let enabled () : bool =
+  match Lazy.force env_path with None | Some "" -> false | Some _ -> true
+
 let append ?book ~(strategy : string)
     ~(order : Sibyl_contract.Instrument.order) () : unit =
   match Lazy.force env_path with

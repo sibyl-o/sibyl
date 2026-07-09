@@ -21,6 +21,7 @@ Utility and diagnostic scripts for development, debugging, and Polymarket wallet
 | `seed_strategy_sleeves.py` | Fail-closed idempotent seeder for the Phase-4 strategy sleeves (manifest-gated, registers `strategy_trials`) | `uv run python scripts/seed_strategy_sleeves.py [--dry-run]` |
 | `write_python_strat_returns.py` | Daily NAV/returns tap for the Python sleeves (vrp_harvest_paper, futures_tsmom_mop) onto the sleeve rails | timer `sibyl-strat-returns` (Mon–Fri 22:30 UTC) |
 | `write_benchmark_putwrite.py` | Realized-step put-write benchmark series (reserved name `benchmark_putwrite`, never a hypothesis) | timer `sibyl-benchmark-putwrite` (Mon–Fri 22:00 UTC) |
+| `write_fill_calibration.py` | Weekly fill-preset calibration report — observed NBBO half-spreads vs the frozen cost presets (protocol §6, measure-only, flag-only breach) | timer `sibyl-fill-calibration` (Fri 23:05 UTC) |
 | `paper_economics_live.py` | Economics live paper trading (Kalshi contracts, FIFO fills, Rich display) | `uv run python scripts/paper_economics_live.py` |
 | `paper_weather_fx.py` | Weather ForecastEx paper trading | `uv run python scripts/paper_weather_fx.py` |
 | `paper_mm_kalshi.py` | Market making paper trader for Kalshi | `uv run python scripts/paper_mm_kalshi.py` |
