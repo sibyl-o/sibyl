@@ -855,6 +855,62 @@ let test_stale_cycle_order_discarded () =
       (String.is_substring log_contents ~substring:"stale_cycle_order_discarded");
     return ())
 
+(* ── inter_cycle_wait: watchdog-aware sliced sleep ──────────────────────
+   An interval >= WatchdogSec (earnings_straddle/dispersion: 300s vs the
+   sibyl-strat@ unit's WatchdogSec=300) starved WATCHDOG=1 mid-sleep and got
+   the arm SIGABRT'd every cycle. The wait must pet BETWEEN slices and stay
+   shutdown-responsive at slice granularity. *)
+
+let test_inter_cycle_wait_pets_between_slices () =
+  run_async (fun () ->
+    let pets = ref 0 in
+    let shutdown = Ivar.create () in
+    let%bind () =
+      PaperTrader.inter_cycle_wait
+        ~slice_s:0.02
+        ~notify:(fun () -> incr pets)
+        ~shutdown
+        (Time_float.Span.of_sec 0.1)
+    in
+    (* 0.1s interval / 0.02s slices = 5 completed slices = 5 pets. With the
+       pre-fix single [after interval] there would be ZERO pets in here. *)
+    Alcotest.(check int) "one pet per completed slice" 5 !pets;
+    return ())
+
+let test_inter_cycle_wait_shutdown_interrupts_slice () =
+  run_async (fun () ->
+    let pets = ref 0 in
+    let shutdown = Ivar.create () in
+    let start = Time_float.now () in
+    upon (after (sec 0.03)) (fun () -> Ivar.fill_if_empty shutdown ());
+    let%bind () =
+      PaperTrader.inter_cycle_wait
+        ~slice_s:0.5
+        ~notify:(fun () -> incr pets)
+        ~shutdown
+        (Time_float.Span.of_sec 30.0)
+    in
+    let elapsed_s = Time_float.Span.to_sec (Time_float.diff (Time_float.now ()) start) in
+    Alcotest.(check bool)
+      (sprintf "returned promptly on shutdown (%.3fs)" elapsed_s)
+      true
+      Float.(elapsed_s < 5.0);
+    return ())
+
+let test_inter_cycle_wait_zero_interval_returns () =
+  run_async (fun () ->
+    let pets = ref 0 in
+    let shutdown = Ivar.create () in
+    let%bind () =
+      PaperTrader.inter_cycle_wait
+        ~slice_s:0.02
+        ~notify:(fun () -> incr pets)
+        ~shutdown
+        (Time_float.Span.of_sec 0.0)
+    in
+    Alcotest.(check int) "no slices, no pets" 0 !pets;
+    return ())
+
 (* ── Runner ─────────────────────────────────────────── *)
 
 let () =
@@ -900,5 +956,13 @@ let () =
         ; Alcotest.test_case "unchanged_without_timeout" `Quick
             test_generation_unchanged_without_timeout
         ; Alcotest.test_case "stale_order_discarded" `Slow test_stale_cycle_order_discarded
+        ] )
+    ; ( "inter_cycle_wait"
+      , [ Alcotest.test_case "pets_between_slices" `Quick
+            test_inter_cycle_wait_pets_between_slices
+        ; Alcotest.test_case "shutdown_interrupts_slice" `Quick
+            test_inter_cycle_wait_shutdown_interrupts_slice
+        ; Alcotest.test_case "zero_interval_returns" `Quick
+            test_inter_cycle_wait_zero_interval_returns
         ] )
     ]
