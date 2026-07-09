@@ -161,8 +161,13 @@ class MultiVenueRouter:
     # Signal submission
     # ------------------------------------------------------------------
 
-    async def submit_signal(self, signal: Signal) -> Order:
-        """Route signal to the best venue and submit."""
+    async def submit_signal(self, signal: Signal) -> Order | None:
+        """Route signal to the best venue and submit.
+
+        Returns ``None`` when the chosen venue's executor skips the signal via
+        its circuit breaker (a legitimate no-op — see
+        ``TradeExecutor.submit_signal``).
+        """
         self._stats["total_routes"] += 1
 
         if not self._config.use_smart_routing:
@@ -201,7 +206,23 @@ class MultiVenueRouter:
             )
 
             venue = self._venues[decision.chosen_venue]
-            return await venue.executor.submit_signal(routed_signal)
+            result = await venue.executor.submit_signal(routed_signal)
+            if result is None:
+                # Chosen venue's circuit breaker is open for this contract — a
+                # PER-VENUE block, not a global one (each venue's executor has
+                # independent CB state). Fail over to another venue rather than
+                # silently suppressing the trade (the router's whole purpose is
+                # to route around a single-venue block). Byte-for-byte this
+                # restores the pre-CB-no-op behavior, where a CB skip RAISED and
+                # the ``except`` below fell back. Returns ``None`` only when the
+                # fallback venue's CB is ALSO open (a genuine all-venue no-op).
+                logger.info(
+                    "Primary venue %s CB-open for %s; trying fallback venue",
+                    decision.chosen_venue,
+                    signal.contract_id[:20],
+                )
+                return await self._fallback_submit(signal, exclude=decision.chosen_venue)
+            return result
 
         except Exception:
             logger.warning("Multi-venue routing failed, falling back", exc_info=True)
@@ -212,7 +233,9 @@ class MultiVenueRouter:
         if not signals:
             return []
         coros = [self.submit_signal(sig) for sig in signals]
-        return list(await asyncio.gather(*coros))
+        # Drop circuit-breaker no-ops (None) — matches TradeExecutor.submit_signals,
+        # which omits CB-skipped signals from its returned list.
+        return [order for order in await asyncio.gather(*coros) if order is not None]
 
     # ------------------------------------------------------------------
     # Core routing logic
@@ -416,13 +439,33 @@ class MultiVenueRouter:
     # Fallback
     # ------------------------------------------------------------------
 
-    async def _fallback_submit(self, signal: Signal) -> Order:
-        """Submit via default venue or signal metadata."""
+    async def _fallback_submit(
+        self,
+        signal: Signal,
+        *,
+        exclude: str | None = None,
+    ) -> Order | None:
+        """Submit via default venue or signal metadata.
+
+        Returns ``None`` on a circuit-breaker no-op (see
+        ``TradeExecutor.submit_signal``).
+
+        ``exclude`` names a venue to route AROUND — set by the circuit-breaker
+        failover path so a per-venue CB block on the chosen venue is retried on
+        a DIFFERENT venue (each venue's executor has independent CB state)
+        rather than back into the same blocked executor. When ``exclude`` is the
+        only venue, the block genuinely spans every venue and ``None`` flows
+        through.
+        """
         self._stats["fallback_routes"] += 1
         venue_name = signal.metadata.get(
             "target_exchange",
             self._config.default_venue,
         )
+        if exclude is not None and venue_name == exclude:
+            # The metadata/default target is the venue we are failing over FROM;
+            # pick any other venue so the failover actually routes around it.
+            venue_name = next((n for n in self._venues if n != exclude), venue_name)
         vc = self._venues.get(venue_name)
         if vc is None:
             # Fall back to first venue

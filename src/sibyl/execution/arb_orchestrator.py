@@ -439,15 +439,26 @@ class ArbOrchestrator:
             )
 
             try:
-                await self._executor.submit_signal(exit_signal)
-                logger.warning(
-                    "Unwind submitted: %s %s %s@%d¢ (pair %s)",
-                    leg.exchange,
-                    exit_side.value,
-                    leg.contract_id[:16],
-                    exit_price,
-                    pair.pair_id[:8],
-                )
+                unwind_order = await self._executor.submit_signal(exit_signal)
+                if unwind_order is None:
+                    # Circuit breaker skipped the unwind pre-submission (no-op).
+                    # The leg is still open — surface it, don't claim success.
+                    logger.warning(
+                        "Unwind SKIPPED (circuit breaker open): %s %s %s (pair %s)",
+                        leg.exchange,
+                        exit_side.value,
+                        leg.contract_id[:16],
+                        pair.pair_id[:8],
+                    )
+                else:
+                    logger.warning(
+                        "Unwind submitted: %s %s %s@%d¢ (pair %s)",
+                        leg.exchange,
+                        exit_side.value,
+                        leg.contract_id[:16],
+                        exit_price,
+                        pair.pair_id[:8],
+                    )
             except Exception:
                 logger.exception(
                     "Failed to unwind %s leg for pair %s",
