@@ -304,3 +304,18 @@ data/research/options_sleeve_returns/
 data/research/paired_vs_control.json
 data/research/kill_recommendations.json
 data/research/pbo_scoreboard.json
+
+# gmk runtime untracked-file sweep (tidying audit 2026-07-09): S4/S5b capture
+# outputs, boot/net probes, budget state, operator .env backups, and the
+# one-off repair/reset .bak files various fixes left beside their state files.
+data/lob/
+data/s4/
+data/network_postboot.json
+data/ocaml_paper_returns.json
+data/odds_api_budget.json
+data/.yesprob_repair_*.done
+data/*.pre-mtm-reset.bak
+data/*.pre-shortfix-reset.bak
+data/paper_state*.json.bak*
+data/paper_state*_settled_contracts.json.bak*
+.env.bak*

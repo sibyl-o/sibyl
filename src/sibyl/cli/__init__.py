@@ -75,7 +75,7 @@ def _validate_exchange_credentials(exchange: str) -> None:
             console.print("[red]Missing Polymarket credentials.[/]")
             for var in missing:
                 console.print(f"  Set {var} environment variable")
-            console.print("[dim]See docs/POLYMARKET_SETUP.md for setup guide.[/]")
+            console.print("[dim]See docs/runbooks/polymarket_setup.md for setup guide.[/]")
             raise typer.Exit(1)
 
         # Validate address format

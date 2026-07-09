@@ -1,7 +1,7 @@
 """Situational-v5 features for NFL — STUB for August 2026 retrain.
 
 This module is a planned-but-not-implemented placeholder. See
-``docs/NFL_V5_RETRAIN_PLAN.md`` for the full design.
+``docs/plans/2026-05-02-nfl-v5-retrain.md`` for the full design.
 
 The intent is to mirror the NHL series-state extractor pattern:
 small, structurally-informative features the public knows but that
@@ -74,7 +74,7 @@ class SituationalV5FeatureExtractor:
         """Return all planned features as NaN (stub behaviour).
 
         Real implementations will fill these in — see
-        ``docs/NFL_V5_RETRAIN_PLAN.md`` for the per-feature spec.
+        ``docs/plans/2026-05-02-nfl-v5-retrain.md`` for the per-feature spec.
 
         Args:
             game: Game dict — home_team, away_team, season, game_date,

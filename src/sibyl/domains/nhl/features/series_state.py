@@ -127,6 +127,16 @@ class SeriesStateFeatureExtractor:
                 hs = float(row.get("home_score", 0))
                 as_ = float(row.get("away_score", 0))
             except (TypeError, ValueError):
+                logger.debug(
+                    "series_state: skipping prior row with malformed scores "
+                    "(season=%s, home=%s, away=%s, game_date=%s, home_score=%r, away_score=%r)",
+                    season,
+                    row_home,
+                    row_away,
+                    row.get("game_date"),
+                    row.get("home_score"),
+                    row.get("away_score"),
+                )
                 continue
             if hs == as_:
                 # Ties don't happen in NHL playoffs; defensive skip.

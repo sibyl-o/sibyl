@@ -1048,6 +1048,7 @@ class MLBModelTrainer:
         for combo in combos:
             override = dict(zip(keys, combo))
             fold_briers: list[float] = []
+            fold_brier_errors = 0
 
             for fold_val in fold_val_seasons:
                 # Get game IDs for this fold
@@ -1093,10 +1094,22 @@ class MLBModelTrainer:
                 try:
                     brier = brier_score_loss(y_v["home_win"], proba)
                     fold_briers.append(brier)
-                except ValueError:
-                    pass
+                except ValueError as e:
+                    fold_brier_errors += 1
+                    logger.warning(
+                        "Brier score failed for fold %d combo %s: %s",
+                        fold_val,
+                        override,
+                        e,
+                    )
 
             if not fold_briers:
+                if fold_brier_errors > 0:
+                    raise RuntimeError(
+                        f"All {fold_brier_errors} tuning folds raised ValueError "
+                        f"computing Brier score for combo {override}; refusing to "
+                        "fall back to default params silently"
+                    )
                 logger.warning(
                     "All tuning folds empty for combo %s — skipping",
                     override,

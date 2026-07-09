@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from sibyl.domains.weather.model import _safe_clamp
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.signal import Signal
 from sibyl.trading.strategy import StrategyConfig, TradingStrategy
@@ -143,7 +144,7 @@ class HRRROverrideStrategy(TradingStrategy):
         # Blend: HRRR dominates
         w = self._config.hrrr_weight
         blended_prob = w * hrrr_prob + (1.0 - w) * base_prob
-        blended_prob = max(0.01, min(0.99, blended_prob))
+        blended_prob = _safe_clamp(blended_prob)
 
         # Market price
         if market_data.yes_bid_cents is not None and market_data.yes_ask_cents is not None:
