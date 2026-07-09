@@ -319,3 +319,18 @@ data/*.pre-shortfix-reset.bak
 data/paper_state*.json.bak*
 data/paper_state*_settled_contracts.json.bak*
 .env.bak*
+
+# Sports model runtime artifacts on gmk (tidying audit 2026-07-09) — same
+# regenerable-runtime class as the crypto timestamped dirs above (ADR-011:
+# model artifacts are runtime state, borg-backed, PG registry is SoT):
+# weekly versioned sports retrains, walk-forward CV fold dirs, the mlb_v1
+# drift-guard pair (mirrors the nhl_v1 rule + rationale), the game_outcome_v2
+# strategy-fallback model dir, and OpenClaw's root workspace-state file.
+models/mlb_2026[0-9]*/
+models/nhl_2026[0-9]*/
+models/nfl_2026[0-9]*/
+models/*/fold_*/
+models/mlb_v1/feature_schema.json
+models/mlb_v1/psi_reference.npz
+models/game_outcome_v2/
+openclaw-workspace-state.json
