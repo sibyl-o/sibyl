@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily dispatch-draft rot sweep (13:10 UTC — operator's morning, before the day's merges)
+
+[Timer]
+OnCalendar=*-*-* 13:10 UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

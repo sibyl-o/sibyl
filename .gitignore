@@ -334,3 +334,6 @@ models/mlb_v1/feature_schema.json
 models/mlb_v1/psi_reference.npz
 models/game_outcome_v2/
 openclaw-workspace-state.json
+
+# Dispatch draft-rot sweep artifact (daily oneshot; observe-only record)
+data/dispatch_draft_sweep.json

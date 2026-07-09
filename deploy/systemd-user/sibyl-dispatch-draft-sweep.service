@@ -1,0 +1,19 @@
+[Unit]
+Description=Sibyl dispatch-draft rot sweep — escalate stale/overlapping draft PRs (observe-only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl dispatch sweep-drafts
+TimeoutStartSec=300
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-dispatch-draft-sweep
+
+[Install]
+WantedBy=default.target
