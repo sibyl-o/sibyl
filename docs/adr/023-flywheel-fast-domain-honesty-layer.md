@@ -104,9 +104,11 @@ never qualifies.
   the action.
 - **D3 — BH per-run family, q=0.10:** the paired artifact annotates the
   per-run published family with BH q-values (`q_value`/`bh_significant`,
-  `bh_scope="per-run"`). The CAMPAIGN-wide FDR budget across daily runs is an
-  OPEN QUESTION — deliberately not claimed; revisit when the first family
-  member publishes as significant.
+  `bh_scope="per-run"`). The CAMPAIGN-wide FDR budget was an open question at
+  acceptance; it is now CLOSED by
+  `docs/preregistration/2026-08-19-decision-protocol.md` §2 (locked
+  2026-07-09): daily runs are monitoring-only, and BH authority exists only at
+  the pre-registered decision looks, per family per direction.
 - **D4 — staged demotion escalation:** kill criteria are (i) operator-gated
   NOW (recommendation + DRY-RUN log + `/api/portal/kill-recommendations`);
   (ii) a `SIBYL_KILL_ENFORCE=1` opt-in MAY ship only AFTER the first
@@ -146,10 +148,19 @@ never qualifies.
 - **What's deferred:** the hierarchical-Bayes allocator (spec Phase 6, ≥50
   obs/arm), the bounded STRATEGY_VARIANT generator (Phase 7, only after the
   leaderboard is trustworthy), options-research signals into equities (Phase
-  8), the campaign-wide FDR budget (D3), any PBO threshold/action (D2), and
-  the Phase-3 crypto Bayesian rebuild (from scratch, R/brms, behind the
-  Phase-2 gate).
-- **Revisit triggers:** the first `bh_significant: true` publication (forces
-  the campaign-wide FDR decision); the first operator-confirmed real kill
-  (unlocks considering the D4 stage-ii opt-in); ≥30 shared observations on
-  the put-write benchmark (graduates D5 from artifact to schema candidate).
+  8), any PBO threshold/action (D2), and the Phase-3 crypto Bayesian rebuild
+  (from scratch, R/brms, behind the Phase-2 gate — pre-build ECE gate re-run
+  2026-07-09 on post-fix settlements: **kill stands**, v16b bracket layer
+  still negative-skill; the shadow improved to ECE 0.043/positive skill,
+  which argues the recal layer is unneeded there too).
+- **The campaign-wide FDR budget (D3) is CLOSED** by
+  `docs/preregistration/2026-08-19-decision-protocol.md` §2 (decision-look discipline)
+  (locked 2026-07-09, panel-ruled): decision-look discipline — daily sweeps
+  are monitoring-only; BH q=0.10 applies once per dated look (2026-08-19,
+  then monthly) within each family. That document also operationalizes this
+  ADR's §2 falsification bar into exact gates (BH-adj p<0.10 + DSR≥0.95),
+  outcome branches, the cost-preset amendment mechanics, and the
+  family-membership freeze. It is the authority for look-day decisions.
+- **Revisit triggers:** the first operator-confirmed real kill (unlocks
+  considering the D4 stage-ii opt-in); ≥30 shared observations on the
+  put-write benchmark (graduates D5 from artifact to schema candidate).
