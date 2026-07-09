@@ -186,7 +186,7 @@ git status --short | grep '??' | head -20
 ### Domain convention compliance
 ```bash
 for d in src/sibyl/domains/*/; do
-  domain=$(basename "$d"); case "$domain" in shared|__pycache__) continue;; esac
+  domain=$(basename "$d"); case "$domain" in shared|_shared|__pycache__) continue;; esac
   for f in plugin.py model.py parser.py __init__.py; do
     [ ! -f "$d$f" ] && echo "MISSING: $d$f"
   done
