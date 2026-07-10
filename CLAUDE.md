@@ -332,11 +332,11 @@ Full rationale, guard internals, escape-var detail, recovery patterns: **`docs/p
 
 When making code changes, keep these in sync:
 - **Stats lines are GENERATED — don't hand-edit them.** The numeric Stats in `CLAUDE.md` (the module-map `deploy/` row + the `~N Python src …` bullet) and `README.md` (Stats table + Deployment line) are regenerated from the live repo by `just stats-fix` (`scripts/sync_stats.py --apply`). Run it on `/sync` + the weekly hygiene sweep; `just stats` (`--check`) reports drift and fails on a missing stat anchor (a doc reformat that orphans a rule — guarded by `tests/unit/scripts/test_sync_stats.py`).
-- `MEMORY.md` "Active Context" section — update EVERY session end (what was done, commit, next steps)
+- `MEMORY.md` (auto-memory index) — one-line pointer per memory file, updated per session; cold detail offloads to Serena `handoff/_archive/` per the offload convention (never `@import`)
 - This `CLAUDE.md` — module map, key ABCs, exchange auth, dependencies, stats
 - `docs/KEY_CLASSES.md` — full class catalog with descriptions
 - `docs/SESSION_LOG.md` — implementation history and per-session changelog
-- `~/.claude/projects/-home-dro-rice-sibyl/memory/MEMORY.md` — Sibyl status, test counts, key patterns
+- `~/.claude/projects/<project-slug>/memory/MEMORY.md` (`-Users-dro-rice-sibyl` on mac, `-home-dro-rice-sibyl` on gmk) — Sibyl status, test counts, key patterns
 - Serena MCP memories — project_overview, task_completion_checklist, suggested_commands
 - `README.md` — CLI commands, architecture description, usage examples
 - `research/README.md` — research registry summary — sync against `research/categories/*.json`
