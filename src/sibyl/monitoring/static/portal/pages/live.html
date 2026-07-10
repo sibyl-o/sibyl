@@ -37,6 +37,7 @@
 <div class="widget" data-widget-id="live-health" style="margin-top:10px">
   <div class="widget-header">
     <span class="title">System health</span>
+    <span id="live-measurement-pill"></span>
     <span class="muted" id="live-health-summary">…</span>
   </div>
   <div class="widget-body" id="live-health-mount"></div>
@@ -109,6 +110,7 @@
     // pure renderXxx(). bootTape stays a websocket mount (not in the composite).
     bootComposite();
     bootTape();
+    loadMeasurementHealth();
     // Refresh the triaged health section every 30s (failed units + halts flip
     // state quickly); refresh the money hero on the same cadence.
     // visibilitychange guard: skip the interval firing when the tab is hidden
@@ -117,7 +119,7 @@
     if (App.pages.live._healthTimer) clearInterval(App.pages.live._healthTimer);
     App.pages.live._healthTimer = setInterval(() => {
       if (document.visibilityState !== "visible") return;
-      bootSystemHealth(); bootStats();
+      bootSystemHealth(); bootStats(); loadMeasurementHealth();
     }, 30_000);
     // Refresh recs on the same cadence — the recommendation_* WS events the page
     // used to subscribe to are never published, so poll instead of listening dead.
@@ -202,7 +204,7 @@
       }
       // NAV + curve from the unified endpoint (paper books + live-broker cash +
       // marked live positions). Fall back to paper-only if it's down.
-      let nav = 0, dayPnl = 0, realized = 0, sparkData = [], navDelta = "paper + live broker";
+      let nav = 0, dayPnl = 0, realized = 0, sparkData = [], navDelta = "paper + live broker", paperPct = null;
       if (navData && navData.total_nav_cents != null) {
         nav = navData.total_nav_cents;
         dayPnl = navData.day_pnl_cents || 0;
@@ -212,18 +214,26 @@
         const paperUSD = (navData.paper_equity_cents || 0) / 100;
         const liveUSD = ((navData.live_cash_cents || 0) + (navData.live_value_cents || 0)) / 100;
         navDelta = `paper ${App.fmtUSD(paperUSD)} · live ${App.fmtUSD(liveUSD)}`;
+        const navUSD = nav / 100;
+        paperPct = navUSD > 0 ? Math.round((paperUSD / navUSD) * 100) : null;
       } else {
         if (Array.isArray(trading)) for (const s of trading) nav += (s.equity_cents || 0);
         dayPnl = App.computeDayPnlCents(Array.isArray(trading) ? trading : []);
       }
       const halted = (risk.kill_switches || []).filter(k => k.active).length;
 
+      // Honesty framing (ADR-021): the hero blends paper + live and none of it
+      // is live-confirmed alpha yet (no model has passed the live-validation
+      // gate; first verdict ~2026-08-19). Say so in the subtitles so the big
+      // green numbers can't be misread as validated live performance.
       W.StatCard.render(document.querySelector("[data-stat=nav]"), {
         title: "Total NAV", value: App.fmtUSD(nav / 100), delta: navDelta, sparkData,
+        subtitle: paperPct != null ? `≈${paperPct}% paper · $0 live-confirmed alpha` : "no live-confirmed alpha yet",
       });
       W.StatCard.render(document.querySelector("[data-stat=day-pnl]"), {
         title: "Day P&L", value: App.fmtUSDDelta(dayPnl / 100),
         valueClass: dayPnl >= 0 ? "pos" : "neg",
+        subtitle: "paper + live books · not validated alpha",
       });
       W.StatCard.render(document.querySelector("[data-stat=positions]"), {
         title: "Open positions", value: posCount,
@@ -231,6 +241,7 @@
       W.StatCard.render(document.querySelector("[data-stat=realized]"), {
         title: "Realized P&L", value: App.fmtUSDDelta(realized / 100),
         valueClass: realized >= 0 ? "pos" : "neg",
+        subtitle: "paper + live books",
       });
       W.StatCard.render(document.querySelector("[data-stat=halts]"), {
         title: "Halted strategies", value: halted,
@@ -243,6 +254,40 @@
 
   function bootTape() {
     W.LiveFeed.mount(document.getElementById("live-tape"), { maxItems: 30 });
+  }
+
+  // ───────── measurement-health pill (ADR-021 scoreboard trust) ─────────
+  // Surface the buried measurement-health status on the front door. It reports
+  // whether the per-model quality series can be trusted (cardinality / re-emission
+  // / stale-open / bracket-coherence invariants). Fetched separately (not via the
+  // composite) so no route/OpenAPI change. Read-only, fail-soft: a fetch error or
+  // empty status just hides the pill (DOM-constructed — no innerHTML).
+  async function loadMeasurementHealth() {
+    const pill = document.getElementById("live-measurement-pill");
+    if (!pill) return;
+    let rep;
+    try { rep = await App.fetchJSON("/api/portal/measurement-health"); }
+    catch { rep = null; }
+    const status = String((rep && rep.status) || "").toLowerCase();
+    if (!status) {
+      // Neutral "—" rather than vanishing: an honesty pill going blank on a
+      // transient fetch blip is worse than saying it couldn't read.
+      const q = document.createElement("span");
+      q.style.cssText = "background:#2a2f38;color:#9aa4b2;padding:1px 6px;border-radius:2px;font-size:11px;margin-right:8px";
+      q.title = "measurement-health not reachable";
+      q.textContent = "measurement: —";
+      pill.replaceChildren(q);
+      return;
+    }
+    const colors = { fail: ["#7a1a1a", "#fcc"], warn: ["#665522", "#fec"], info: ["#2a2f38", "#9aa4b2"], pass: ["#1a4d1a", "#cfc"] };
+    const [bg, fg] = colors[status] || ["#2a2f38", "#9aa4b2"];
+    const failing = Array.isArray(rep.series)
+      ? rep.series.filter(s => String(s.status || "").toLowerCase() === "fail").length : 0;
+    const span = document.createElement("span");
+    span.style.cssText = `background:${bg};color:${fg};padding:1px 6px;border-radius:2px;font-size:11px;margin-right:8px`;
+    span.title = "ADR-021 scoreboard trust invariants — open Soak (g p) for detail";
+    span.textContent = `measurement: ${status.toUpperCase()}` + (failing ? ` · ${failing} failing` : "");
+    pill.replaceChildren(span);
   }
 
   // ───────── system health (triaged: incidents → services → batch) ─────────
@@ -374,7 +419,13 @@
     if (!mount) return;
     if (!mount.firstChild) App.renderLoading(mount, "loading traders…");
     try {
-      const rows = Array.isArray(data) ? data : (data.strategies || []);
+      const rawRows = Array.isArray(data) ? data : (data.strategies || []);
+      // Drop settlement-mirror ghost books (e.g. weather_v2_settled_contracts):
+      // $0-equity mirrors of a settled market that always render "fresh" and
+      // crowd out the real trading books. They're bookkeeping, not a book.
+      // Anchor to the end so a legit book merely containing "settled" isn't
+      // false-dropped from a trust panel — only true *_settled_contract(s) mirrors.
+      const rows = rawRows.filter(r => !/settled[_-]?contracts?$/i.test(String(r.label || r.domain || r.version || "")));
       const now = Date.now();
       const sampleTs = (s) => s && (s.ts || s.timestamp);
       const enriched = rows.map(r => {
