@@ -245,9 +245,11 @@
     // crypto research funnel
     const funnelCard = el("div", { cls: "pu-card" }, [
       el("div", { cls: "ct" }, [el("span", { text: "crypto research funnel" }),
-        el("span", { cls: "pu-pill mute", text: cf && cf.pending_settlement != null ? cf.pending_settlement + " pending" : "—" })]),
+        el("span", { cls: "pu-pill mute", text: cf === undefined ? "loading…" : (cf && cf.pending_settlement != null ? cf.pending_settlement + " pending" : "—") })]),
     ]);
-    if (cf && cf.total_decisions != null) {
+    if (cf === undefined) {
+      funnelCard.appendChild(el("div", { cls: "pu-sub", text: "scanning 3.2M decisions… (~20s)" }));
+    } else if (cf && cf.total_decisions != null) {
       funnelCard.appendChild(el("div", { cls: "pu-funnel" }, [
         el("div", { cls: "stg" }, [el("div", { cls: "v", text: compact(cf.total_decisions) }), el("div", { cls: "k", text: "decisions" })]),
         el("span", { cls: "arr", text: "→" }),
@@ -375,22 +377,31 @@
   }
 
   async function boot() {
-    const [ic, mh, cf, kr, pvc, nav, halts, units, fresh] = await Promise.all([
-      App.fetchJSON("/api/portal/rolling-ic").catch(() => null),
-      App.fetchJSON("/api/portal/measurement-health").catch(() => null),
-      App.fetchJSON("/api/portal/crypto-flywheel").catch(() => null),
-      App.fetchJSON("/api/portal/kill-recommendations").catch(() => null),
-      App.fetchJSON("/api/portal/paired-vs-control").catch(() => null),
-      App.fetchJSON("/api/portal/portfolio/nav?window_h=168").catch(() => null),
-      App.fetchJSON("/api/portal/halts/active").catch(() => null),
-      App.fetchJSON("/api/portal/units/failed").catch(() => null),
-      App.fetchJSON("/api/data-freshness").catch(() => null),
-    ]);
-    try { renderHero(pvc, mh); } catch (e) { console.warn("pulse hero:", e); }
-    try { renderSkill(ic); } catch (e) { console.warn("pulse skill:", e); }
-    try { renderFlywheel(cf, kr, pvc); } catch (e) { console.warn("pulse flywheel:", e); }
-    try { renderMoney(nav); } catch (e) { console.warn("pulse money:", e); }
-    try { renderOps(halts, units, fresh, mh); } catch (e) { console.warn("pulse ops:", e); }
+    // Fetch each endpoint independently and paint each section as ITS inputs
+    // arrive — crypto-flywheel takes ~19s (it scans 3.2M decisions), so an
+    // `await Promise.all([...])` blanked the whole flagship until then. Now the
+    // fast sections paint in <0.5s and the funnel fills in when it resolves.
+    const f = (ep) => App.fetchJSON(ep).catch(() => null);
+    const pIc = f("/api/portal/rolling-ic"),
+      pMh = f("/api/portal/measurement-health"),
+      pCf = f("/api/portal/crypto-flywheel"),
+      pKr = f("/api/portal/kill-recommendations"),
+      pPvc = f("/api/portal/paired-vs-control"),
+      pNav = f("/api/portal/portfolio/nav?window_h=168"),
+      pHalts = f("/api/portal/halts/active"),
+      pUnits = f("/api/portal/units/failed"),
+      pFresh = f("/api/data-freshness");
+    const run = (name, p, fn) => p.then(v => { try { fn(v); } catch (e) { console.warn("pulse " + name + ":", e); } });
+    Promise.all([pPvc, pMh]).then(([pvc, mh]) => { try { renderHero(pvc, mh); } catch (e) { console.warn("pulse hero:", e); } });
+    run("skill", pIc, renderSkill);
+    run("money", pNav, renderMoney);
+    Promise.all([pHalts, pUnits, pFresh, pMh]).then(([h, u, fr, mh]) => { try { renderOps(h, u, fr, mh); } catch (e) { console.warn("pulse ops:", e); } });
+    // Flywheel: paint kill + falsification + a funnel loading-card immediately
+    // (kr/pvc are fast); repaint with the real funnel when crypto-flywheel lands.
+    Promise.all([pKr, pPvc]).then(([kr, pvc]) => {
+      try { renderFlywheel(undefined, kr, pvc); } catch (e) { console.warn("pulse flywheel:", e); }
+      pCf.then(cf => { try { renderFlywheel(cf, kr, pvc); } catch (e) { console.warn("pulse funnel:", e); } });
+    });
   }
 
   App.pages.pulse = function (root) {
