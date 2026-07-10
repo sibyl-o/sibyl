@@ -1,0 +1,20 @@
+[Unit]
+Description=Sibyl weekly encrypted DB backup → GitHub Release assets
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/scripts/backup_db_to_github.sh
+# pg_dump of ~1 GB + upload comfortably inside 20 min; the script holds its
+# own flock so an overlapping manual run is a clean no-op.
+TimeoutStartSec=1200
+Nice=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-db-backup
+
+[Install]
+WantedBy=default.target
