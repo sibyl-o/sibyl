@@ -627,6 +627,13 @@ class NFLModelTrainer:
             "spread_uncertainty": spread_rmse,
             "total_uncertainty": total_rmse,
             "training_time_seconds": round(time.time() - start_time, 1),
+            # v5: calibration-artifact presence is metadata-visible so an
+            # uncalibrated model can never ship unnoticed again (v4 shipped
+            # with neither and paper-traded raw XGB probabilities for months).
+            "calibration_artifacts": {
+                "beta_cal": beta_cal is not None,
+                "venn_abers": venn_abers is not None,
+            },
         }
         with open(self.output_dir / "metadata.json", "w") as f:
             json.dump(metadata, f, indent=2, default=str)
@@ -686,7 +693,10 @@ class NFLModelTrainer:
             logger.info("Venn-ABERS calibrator fitted on %d samples", len(y_val))
             return cal
         except Exception:
-            logger.warning("Venn-ABERS calibration failed, skipping", exc_info=True)
+            # ERROR, not warning (v5): a silently-skipped calibrator is how a
+            # model ships trading raw uncalibrated probabilities with nobody
+            # noticing — the absence is also recorded in metadata.json.
+            logger.error("Venn-ABERS calibration FAILED — no artifact ships", exc_info=True)
             return None
 
     def _fit_beta_calibration(
@@ -706,7 +716,9 @@ class NFLModelTrainer:
             logger.info("Beta calibrator fitted on %d samples", len(y_val))
             return cal
         except Exception:
-            logger.warning("Beta calibration failed, skipping", exc_info=True)
+            # ERROR, not warning (v5): see _fit_venn_abers — absence must be
+            # loud AND metadata-visible, never a silent degrade.
+            logger.error("Beta calibration FAILED — no artifact ships", exc_info=True)
             return None
 
     def _train_three_models(

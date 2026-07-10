@@ -175,3 +175,47 @@ class TestSetModel:
         mock_model.predict_proba.return_value = [[0.5, 0.5]]
         model.set_model(mock_model)
         assert model._spread_model is mock_model
+
+
+class TestV5CalibrationPath:
+    """v5 (panel-ruled): beta calibration is the FINAL win-prob transform —
+    the 60/40 Bayesian blend is gone, so nothing uncalibrated mixes in after
+    the calibrator and the calibration guarantee holds at serving time."""
+
+    @pytest.fixture
+    def model_with_mocks(self):
+        model = NFLPredictionModel()
+        model._spread_model = MagicMock()
+        model._total_model = MagicMock()
+        model._win_prob_model = MagicMock()
+        model._feature_names = [f"feat_{i}" for i in range(382)]
+        model._spread_std = 13.5
+        model._total_std = 13.1
+        model._loaded = True
+        model._spread_model.predict.return_value = np.array([3.5])
+        model._total_model.predict.return_value = np.array([45.0])
+        model._win_prob_model.predict_proba.return_value = np.array([[0.35, 0.65]])
+        model._feature_extractor = MagicMock()
+        model._feature_extractor.extract.return_value = {f"feat_{i}": 0.0 for i in range(382)}
+        return model
+
+    def test_beta_cal_output_is_final_win_prob(self, model_with_mocks):
+        # The calibrator's output must reach the result UNMIXED — pre-v5 a
+        # 60/40 blend with an uncalibrated Bayesian posterior sat after it.
+        beta = MagicMock()
+        beta.transform.return_value = 0.7
+        model_with_mocks._beta_cal = beta
+        meta = _make_metadata("win", home_team="KC", away_team="BAL")
+        result = model_with_mocks.predict_full("KXNFL-26-WIN-KC", meta, week=5)
+        beta.transform.assert_called_once()
+        assert result["home_win_probability"] == pytest.approx(0.7, abs=1e-9)
+        assert result["probability"] == pytest.approx(0.7, abs=1e-9)
+
+    def test_no_bayesian_blend_artifacts_in_result(self, model_with_mocks):
+        meta = _make_metadata("win", home_team="KC", away_team="BAL")
+        result = model_with_mocks.predict_full("KXNFL-26-WIN-KC", meta, week=5)
+        assert "bayesian_prob" not in result
+
+    def test_model_has_no_bayesian_expert_field(self):
+        # The blend path is removed structurally, not just disabled.
+        assert not hasattr(NFLPredictionModel(), "_bayesian_expert")
