@@ -86,6 +86,10 @@ PAGES = {
     # BUY/ADD/TRIM/EXIT limit-order intents. Sits right under ★ Tomorrow.
     "recommendations": "recommendations.html",
     "live": "live.html",
+    # Pulse — the "is Sibyl working?" flagship (2026-07-10 UX audit): honest
+    # money (paper/live split + $0 live-confirmed alpha), the flywheel-skill
+    # scoreboard, and triaged ops in one screen. Additive; landing stays /live.
+    "pulse": "pulse.html",
     "strategies": "strategies.html",
     "risk": "risk.html",
     "models": "models.html",

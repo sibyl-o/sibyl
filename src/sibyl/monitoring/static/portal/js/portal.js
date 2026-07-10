@@ -34,7 +34,7 @@
   // trailing key dropped → silently mis-navigated.  Reassigned to free single-key chords:
   //   g b → paper-trading   (b was unused)
   //   g q → prs             (q was unused)
-  const G_PAGE_KEYS = { "o": "tomorrow", "e": "recommendations", "l": "live", "s": "strategies",
+  const G_PAGE_KEYS = { "y": "pulse", "o": "tomorrow", "e": "recommendations", "l": "live", "s": "strategies",
                          "r": "risk", "m": "models",
                          "k": "markets", "a": "audit", "c": "chatops", "x": "synthesis",
                          "d": "cicd", "u": "futures", "v": "risk-lens", "w": "positions", ",": "settings",
