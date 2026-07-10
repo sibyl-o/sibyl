@@ -81,6 +81,18 @@ class TestOpeningOnlyExtraction:
         f = extractor.extract(home_team="KC", away_team="BUF", season=2025, week=10)
         assert all(math.isnan(v) for v in f.values())
 
+    def test_totals_only_books_keep_the_total_consensus(
+        self, extractor: MarketFeatureExtractor, mock_db: MagicMock
+    ) -> None:
+        # Books posting a total but no spread: the spread side is honest NaN,
+        # the totals side stays REAL — one absent market must never discard
+        # the other (panel: the old row-level spread filter biased totals).
+        _game_then_lines(mock_db, (None, None, 44.5, 0.5, 3))
+        f = extractor.extract(home_team="KC", away_team="BUF", season=2025, week=10)
+        assert math.isnan(f["opening_consensus"])
+        assert f["opening_total_consensus"] == 44.5
+        assert f["opening_books_count"] == 3.0
+
     def test_defaults_are_never_zero(self, extractor: MarketFeatureExtractor) -> None:
         # 0.0 spread = "pick'em", a market statement the data never made.
         f = extractor._get_default_features()
@@ -105,6 +117,19 @@ class TestLeakageAudit:
 
         source = inspect.getsource(mf)
         assert "market_type = 'closing'" not in source
+
+    def test_runtime_executed_sql_is_opening_only(
+        self, extractor: MarketFeatureExtractor, mock_db: MagicMock
+    ) -> None:
+        # Panel: string checks on the module CONSTANT are bypassable if
+        # extract() stops using it. Assert the SQL actually EXECUTED — the
+        # second fetch_one call's query string — is opening-only.
+        _game_then_lines(mock_db, (-2.5, 0.4, 47.5, 0.8, 5))
+        extractor.extract(home_team="KC", away_team="BUF", season=2025, week=10)
+        executed = mock_db.fetch_one.call_args_list[1].args[0].lower()
+        assert "market_type = 'opening'" in executed
+        assert "closing" not in executed
+        assert "join" not in executed
 
     def test_no_closing_derived_feature_names_emitted(
         self, extractor: MarketFeatureExtractor, mock_db: MagicMock

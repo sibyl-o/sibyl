@@ -31,15 +31,35 @@ Removed (closing-derived — leakage): spread_movement, total_movement,
 spread_movement_pct, movement_direction, sharp_indicator, reverse_line_move,
 consensus_spread, spread_dispersion, total_dispersion,
 closing_vs_opening_consensus, books_count (required matched closing rows).
-A v4 model serving with those names pinned in feature_names.json receives
-NaN for them — exactly what it already received live (the defaults were NaN),
-while ``opening_consensus`` now un-starves with real values.
+
+v4 serving impact (panel-precise): for LIVE pre-close prediction the removed
+names now feed NaN — identical to what live already received (the old
+open×close JOIN was empty pre-close, so defaults always hit) — while
+``opening_consensus`` un-starves with real values, an INTENTIONAL live
+behavior change (it finally matches its training distribution). HISTORICAL
+re-extraction differs: rows that used to see real closing values now see NaN
+for the removed names — which is why the v5 promotion gate compares against
+a leakage-free v4 baseline RETRAINED with this extractor (like-for-like),
+never against v4's inflated production metrics.
+
+Data provenance (verified at source, 2026-07-10): 'opening' rows are the
+odds API's kickoff−7d historical snapshot (``odds_ingest.py`` backfill,
+``("opening", 7)``) — a genuinely pre-kick market state, never synthesized
+from closing; ``captured_at`` records the SNAPSHOT time and re-runs upsert on
+the deterministic (captured_at, game_id, bookmaker, market_type) key, so a
+book contributes one opening row, not an average of later updates. Serving
+dependency: the 15-min live scraper writes API market keys ('spreads',
+'totals'), NOT 'opening' — an upcoming game's opening rows appear only once
+the weekly in-season backfill has run inside its T−7d window (v5 ops
+checklist item; absent rows are honest NaN, never fabricated).
 
 Temporal safety: the SQL touches ``market_type = 'opening'`` rows only. The
-leakage-audit test pins this structurally (no 'closing' token in the query).
+leakage-audit tests pin this both structurally (no closing/JOIN token) and
+at runtime (the query string actually executed is asserted).
 
 Missing data is NaN, never 0.0 — a zero consensus spread asserts "pick'em",
-which is a statement, not an absence. XGBoost handles NaN natively.
+which is a statement, not an absence. XGBoost handles NaN natively (the
+trainer applies no imputer: inf→NaN then native sparsity-aware splits).
 """
 
 from __future__ import annotations
@@ -62,18 +82,22 @@ OPENING_MARKET_FEATURES = (
 )
 
 # The SQL is a module-level constant so the leakage-audit test can assert
-# structurally that no closing-line token can creep back in.
+# structurally that no closing-line token can creep back in. AVG/STDDEV skip
+# NULLs natively, so a book posting a total without a spread (or vice versa)
+# still contributes to the market it did post — a row-level
+# home_spread IS NOT NULL filter would bias the totals aggregates (panel).
 _OPENING_LINES_QUERY = """
 SELECT
     AVG(home_spread)              AS opening_consensus,
     STDDEV(home_spread)           AS opening_spread_dispersion,
     AVG(over_under)               AS opening_total_consensus,
     STDDEV(over_under)            AS opening_total_dispersion,
-    COUNT(DISTINCT bookmaker)     AS opening_books_count
+    COUNT(DISTINCT bookmaker) FILTER (
+        WHERE home_spread IS NOT NULL OR over_under IS NOT NULL
+    )                             AS opening_books_count
 FROM odds_history
 WHERE game_id = %s
   AND market_type = 'opening'
-  AND home_spread IS NOT NULL
 """
 
 
@@ -118,8 +142,11 @@ class MarketFeatureExtractor:
             return self._get_default_features()
 
         row = self.db.fetch_one(_OPENING_LINES_QUERY, (game_id_row[0],))
-        # opening_consensus is NULL when zero opening rows matched.
-        if not row or row[0] is None:
+        # Both consensuses NULL = zero opening rows for either market.
+        # (A totals-only book keeps the total consensus real while the spread
+        # side is honest NaN — never discard one market because the other is
+        # absent.)
+        if not row or (row[0] is None and row[2] is None):
             logger.debug(f"No opening lines for {game_id_row[0]}")
             return self._get_default_features()
 
@@ -133,7 +160,9 @@ class MarketFeatureExtractor:
 
         nan = float("nan")
         return {
-            "opening_consensus": float(opening_consensus),
+            "opening_consensus": (
+                float(opening_consensus) if opening_consensus is not None else nan
+            ),
             # STDDEV is NULL with a single book — honest NaN, not 0 agreement.
             "opening_spread_dispersion": (
                 float(opening_spread_dispersion) if opening_spread_dispersion is not None else nan
