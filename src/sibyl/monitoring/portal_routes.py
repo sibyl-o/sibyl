@@ -4482,21 +4482,29 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         by_domain: dict[str, int] = {}
         total_basis = 0
         oldest_reconciled: datetime | None = None
+        newest_reconciled: datetime | None = None
         for r in rows:
             by_account[r.account] = by_account.get(r.account, 0) + 1
             by_domain[r.domain] = by_domain.get(r.domain, 0) + 1
             total_basis += r.local_basis_cents
-            # Track the OLDEST broker reconcile across rows, so the dashboard can
-            # tell whether the reconcile job is alive (audit H9: the runner had no
-            # systemd unit, so a silent cron death froze the ledger while the
-            # endpoint served stale rows as current — with no age field to notice).
-            if r.broker_reconciled_ts is not None and (
-                oldest_reconciled is None or r.broker_reconciled_ts < oldest_reconciled
-            ):
-                oldest_reconciled = r.broker_reconciled_ts
+            # Track BOTH the oldest and the newest broker reconcile across rows.
+            # `reconcile_age_s` — the front-end's "is the reconcile job alive?"
+            # freshness — derives from the NEWEST: the last time the job touched
+            # ANY position is its heartbeat. Using the OLDEST (audit H9's original
+            # intent) false-trips "stale" when a single long-held / untouched
+            # position (e.g. a name the reconciler doesn't re-mark) ages past the
+            # threshold while the job ran seconds ago — a standing red alarm that
+            # trains the operator to ignore it (2026-07-10 UX audit). A genuinely
+            # dead job still trips: with no reconciles landing, the newest ages too.
+            ts_r = r.broker_reconciled_ts
+            if ts_r is not None:
+                if oldest_reconciled is None or ts_r < oldest_reconciled:
+                    oldest_reconciled = ts_r
+                if newest_reconciled is None or ts_r > newest_reconciled:
+                    newest_reconciled = ts_r
         reconcile_age_s: float | None = None
-        if oldest_reconciled is not None:
-            ts = oldest_reconciled
+        if newest_reconciled is not None:
+            ts = newest_reconciled
             if ts.tzinfo is None:
                 ts = ts.replace(tzinfo=UTC)
             reconcile_age_s = round((datetime.now(UTC) - ts).total_seconds(), 1)
@@ -4514,10 +4522,15 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "total_basis_cents": total_basis,
                 "drift_breach_count": len(drift_report.breaches),
                 "drift_breaches": [b.to_dict() for b in drift_report.breaches],
-                # Freshness of the broker-reconcile (oldest row); the front-end
-                # greys/flags the page when this exceeds the ~10-min cadence.
+                # reconcile_age_s = age of the NEWEST reconcile (job heartbeat);
+                # the front-end greys/flags the page when it exceeds the ~10-min
+                # cadence. oldest_broker_reconciled_ts stays as the secondary
+                # "stalest position" detail — one untouched name is not a dead job.
                 "oldest_broker_reconciled_ts": (
                     oldest_reconciled.isoformat() if oldest_reconciled else None
+                ),
+                "newest_broker_reconciled_ts": (
+                    newest_reconciled.isoformat() if newest_reconciled else None
                 ),
                 "reconcile_age_s": reconcile_age_s,
             },
