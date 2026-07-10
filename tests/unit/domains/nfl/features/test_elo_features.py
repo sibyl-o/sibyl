@@ -104,6 +104,15 @@ class TestReplayDiscipline:
         assert "week < %s" in executed_sql
         assert params == (2024, 2024, 7)
 
+    def test_replay_order_is_deterministic_and_preseason_free(self) -> None:
+        # Sequential Elo updates make within-week order load-bearing:
+        # kickoff + game_id tiebreakers pin it (Postgres guarantees nothing
+        # beyond the explicit ORDER BY). Preseason exhibition results must
+        # never reach ratings.
+        q = ef._COMPLETED_GAMES_QUERY
+        assert "ORDER BY season, week, kickoff, game_id" in q
+        assert "!= 'PRE'" in q
+
     def test_snapshot_cache_hits_db_once_per_asof_point(self, extractor, mock_db) -> None:
         mock_db.fetch_all.return_value = _ROWS_ONE_SEASON
         extractor.extract("KC", "BUF", 2024, 3)

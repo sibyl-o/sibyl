@@ -80,6 +80,15 @@ class TestVenue:
         assert f["is_outdoor"] == 0.0
         assert f["is_turf"] == 1.0
 
+    def test_retractable_open_is_not_outdoor(self, extractor, mock_db) -> None:
+        # 'open' is the retractable game-day decision — realized at training,
+        # unknown at serving (the #1248 skew class). Retractable venues are
+        # NOT outdoor regardless of the realized roof state (panel catch).
+        _wire(mock_db, venue=("open", "grass"))
+        assert extractor.extract("ATL", "NO", 2025, 10)["is_outdoor"] == 0.0
+        _wire(mock_db, venue=("closed", "grass"))
+        assert extractor.extract("ATL", "NO", 2025, 11)["is_outdoor"] == 0.0
+
     def test_missing_venue_row_is_nan(self, extractor, mock_db) -> None:
         mock_db.fetch_one.side_effect = [None, (8, 16), (8, 16)]
         f = extractor.extract("KC", "BUF", 2025, 10)

@@ -94,6 +94,7 @@ NFL_DIVISIONS: dict[str, str] = {
     "NYG": "NFC_E",
     "PHI": "NFC_E",
     "WAS": "NFC_E",
+    "WSH": "NFC_E",
     # NFC North
     "CHI": "NFC_N",
     "DET": "NFC_N",
@@ -113,8 +114,13 @@ NFL_DIVISIONS: dict[str, str] = {
     "STL": "NFC_W",
 }
 
-# nflfastR roof values: outdoors/open = exposed; dome/closed = covered.
-_OUTDOOR_ROOFS = frozenset({"outdoors", "open"})
+# nflfastR roof values: 'outdoors' is a STADIUM-STATIC property (fixed
+# open-air venue) and therefore serving-safe. 'open'/'closed' are the
+# RETRACTABLE-roof game-day decision (~90 min pre-kick) — realized at
+# training time but unknown at decision time, i.e. the #1248 train/serve
+# skew class (panel catch) — so retractable venues classify as NOT outdoor
+# regardless of how the roof ended up.
+_OUTDOOR_ROOFS = frozenset({"outdoors"})
 
 # Weeks in the regular season (2021+ format); the proxy's late-season ramp.
 _REGULAR_SEASON_WEEKS = 18.0

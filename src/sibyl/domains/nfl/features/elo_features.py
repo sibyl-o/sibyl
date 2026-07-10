@@ -51,14 +51,19 @@ ELO_FEATURES = (
 )
 
 # PIT-safe: completed games STRICTLY before (season, week), replay order.
+# Preseason guard is defense-in-depth (the nflverse games ingest carries
+# REG/WC/DIV/CON/SB only); kickoff + game_id tiebreakers make the sequential
+# Elo replay DETERMINISTIC within a week (panel: PostgreSQL guarantees no
+# ordering beyond the explicit ORDER BY columns).
 _COMPLETED_GAMES_QUERY = """
 SELECT season, week, home_team, away_team, home_score, away_score,
        COALESCE(game_type, 'REG') AS game_type
 FROM games
 WHERE home_score IS NOT NULL
   AND away_score IS NOT NULL
+  AND COALESCE(game_type, 'REG') != 'PRE'
   AND (season < %s OR (season = %s AND week < %s))
-ORDER BY season, week
+ORDER BY season, week, kickoff, game_id
 """
 
 
