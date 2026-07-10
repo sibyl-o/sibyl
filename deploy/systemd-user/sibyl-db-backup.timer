@@ -1,0 +1,14 @@
+[Unit]
+Description=Sibyl weekly DB backup — Sun 04:00 UTC (after the retrain window)
+
+[Timer]
+# Sunday 04:00 UTC: mlb retrain 02:00, nhl 02:30, nfl 03:00 — the dump
+# captures the freshly-retrained state and any model_performance_series /
+# strategy_trials rows the retrains produced (panel).
+OnCalendar=Sun *-*-* 04:00:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+Unit=sibyl-db-backup.service
+
+[Install]
+WantedBy=timers.target
