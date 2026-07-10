@@ -1167,6 +1167,69 @@ class TestShutdownCancellation:
         mocks["strategy"].on_stop.assert_called_once()
         assert not trader.is_running
 
+    async def test_sigterm_breaks_daily_poll_sleep(self):
+        """Regression (paper-equities SIGKILL flap): a daily-cadence trader
+        (poll_interval=86400s, like equities) must return from run() within
+        seconds of SIGTERM, not park in the poll-interval sleep until the next
+        cycle. The old bare ``asyncio.sleep(poll_interval)`` let systemd's 90s
+        TimeoutStopSec elapse → SIGKILL (status 9). The interruptible wait on
+        ``_stop_event`` breaks immediately.
+        """
+        trader, _ = _make_trader()
+        trader._config.poll_interval_seconds = 86400.0  # daily cadence, like equities
+
+        await trader.start()
+        run_task = asyncio.create_task(trader.run())
+        try:
+            # Wait until ≥1 cycle completed → run() is now parked in the
+            # interruptible poll-interval wait (not merely at the while check).
+            assert await _wait_until(lambda: trader._cycles >= 1, timeout=3.0)
+            assert not run_task.done()  # parked in the interruptible sleep
+
+            trader._handle_sigterm()  # simulate the systemd SIGTERM
+
+            # Must return well within TimeoutStopSec (90s), NOT after 86400s.
+            # With the old bare sleep this wait_for would time out (the bug).
+            await asyncio.wait_for(run_task, timeout=5.0)
+        finally:
+            if not run_task.done():
+                run_task.cancel()
+        assert not trader._running
+        assert trader._stop_event.is_set()
+        await trader.stop()
+
+    async def test_stop_sets_stop_event(self):
+        """stop() sets _stop_event so an in-flight interruptible sleep wakes."""
+        trader, _ = _make_trader()
+        await trader.start()
+        assert not trader._stop_event.is_set()
+        await trader.stop()
+        assert trader._stop_event.is_set()
+
+    async def test_run_clears_stale_stop_event_on_entry(self):
+        """run() clears _stop_event on entry so a reused instance parks in the
+        poll wait instead of busy-spinning. asyncio.Event is one-shot; a stale
+        set (from a prior stop()) would make every interruptible wait return
+        instantly."""
+        trader, _ = _make_trader()
+        trader._config.poll_interval_seconds = 86400.0
+        trader._stop_event.set()  # simulate a prior shutdown left it set
+
+        await trader.start()
+        run_task = asyncio.create_task(trader.run())
+        try:
+            assert await _wait_until(lambda: trader._cycles >= 1, timeout=3.0)
+            # Cleared on entry → parked in the wait, not spinning.
+            assert not trader._stop_event.is_set()
+            assert not run_task.done()
+
+            trader._handle_sigterm()
+            await asyncio.wait_for(run_task, timeout=5.0)
+        finally:
+            if not run_task.done():
+                run_task.cancel()
+        await trader.stop()
+
 
 # ============================================================
 # Checkpoint integration

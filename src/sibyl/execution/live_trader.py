@@ -660,6 +660,12 @@ class LiveTrader:
 
         # State
         self._running = False
+        # Set by _handle_sigterm()/stop() to break the poll loop's interruptible
+        # sleep immediately, so graceful shutdown completes within systemd's
+        # TimeoutStopSec instead of parking for a full poll_interval (equities =
+        # 86400s) and being SIGKILLed. Constructed loop-free (asyncio.Event no
+        # longer binds a loop at creation on py3.10+).
+        self._stop_event: asyncio.Event = asyncio.Event()
         self._tasks: list[asyncio.Task] = []
         self._consecutive_empty_cycles = 0
         self._transient_errors = 0  # H11: track transient error count
@@ -1188,6 +1194,7 @@ class LiveTrader:
     async def stop(self) -> None:
         """Graceful shutdown: cancel orders, save state, stop strategy."""
         self._running = False
+        self._stop_event.set()
 
         # Cancel any pending orders before shutting down
         try:
@@ -1241,6 +1248,11 @@ class LiveTrader:
         Launches background tasks for equity snapshots and reconciliation,
         then enters the poll loop until stopped.
         """
+        # asyncio.Event is one-shot; clear any prior shutdown signal so a reused
+        # instance (or a re-entered run()) parks in the poll wait instead of
+        # busy-spinning on an already-set event. If a SIGTERM arrived before
+        # run(), _running is already False and the loop below exits at once.
+        self._stop_event.clear()
         # Launch background periodic tasks
         self._tasks.append(asyncio.create_task(self._equity_snapshot_loop()))
         self._tasks.append(asyncio.create_task(self._reconciliation_loop()))
@@ -1314,7 +1326,25 @@ class LiveTrader:
                         await self._handle_kill_switch(ks_event)
 
             if self._running:
-                await asyncio.sleep(self._config.poll_interval_seconds)
+                # Interruptible poll-interval sleep: a SIGTERM (which sets
+                # _stop_event) breaks the wait at once so run() returns and the
+                # entrypoint's `finally: await stop()` shuts down within
+                # systemd's TimeoutStopSec. A bare asyncio.sleep() parks a
+                # daily-cadence trader (equities, poll_interval=86400) until the
+                # next cycle, so SIGTERM waited the full 90s TimeoutStopSec and
+                # systemd SIGKILLed it (status 9) — the flap.
+                interval = self._config.poll_interval_seconds
+                if interval <= 0:
+                    # 0 = "poll as fast as possible": yield once (matches the old
+                    # asyncio.sleep(0)); a zero-timeout wait_for would busy-spin.
+                    await asyncio.sleep(0)
+                else:
+                    # TimeoutError = the normal interval elapsed with no stop
+                    # request (asyncio.TimeoutError is its alias on 3.11+).
+                    try:
+                        await asyncio.wait_for(self._stop_event.wait(), timeout=interval)
+                    except TimeoutError:
+                        pass
 
     # ------------------------------------------------------------------
     # Poll cycle
@@ -4975,6 +5005,7 @@ class LiveTrader:
         """SIGTERM → graceful shutdown."""
         logger.info("Received SIGTERM, initiating graceful shutdown")
         self._running = False
+        self._stop_event.set()
 
     def _handle_sigusr1(self) -> None:
         """SIGUSR1 → dump stats + request config reload on next cycle."""
