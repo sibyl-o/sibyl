@@ -275,7 +275,19 @@
       else if (opts.replace) history.replaceState(null, "", "#" + hashTarget);
 
       const root = document.getElementById("page-root");
-      root.innerHTML = `<div class="page-section">Loading ${this.escapeHtml(String(page))}…</div>`;
+      // Full-page skeleton (not a bare "Loading…" line): a slow page boot
+      // (equities / tomorrow ~5-9s) now reads as "rendering" instead of a blank
+      // screen. Generic dashboard shape (stat strip + widget blocks); the page
+      // name stays visible so the operator knows what's loading. Replaced by the
+      // page's own render on boot. escapeHtml inline keeps the innerHTML lint happy.
+      root.innerHTML =
+        `<div class="page-skeleton" role="status" aria-live="polite" aria-busy="true" aria-label="Loading ${this.escapeHtml(String(page))}">` +
+          `<div class="sk-cap">Loading ${this.escapeHtml(String(page))}…</div>` +
+          `<div class="sk-strip"><div class="skeleton sk-card"></div><div class="skeleton sk-card"></div>` +
+            `<div class="skeleton sk-card"></div><div class="skeleton sk-card"></div><div class="skeleton sk-card"></div></div>` +
+          `<div class="skeleton sk-block"></div>` +
+          `<div class="sk-row"><div class="skeleton sk-block"></div><div class="skeleton sk-block"></div></div>` +
+        `</div>`;
       try {
         const res = await fetch(`/pages/${page}`, { headers: this.authHeaders() });
         if (res.status === 401) {
