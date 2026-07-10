@@ -40,7 +40,12 @@ def _quota_header_int(resp: httpx.Response, name: str) -> int | None:
 
 SPORT = "americanfootball_nfl"
 DEFAULT_BOOKMAKERS = ["draftkings", "fanduel", "betmgm", "caesars", "pinnacle"]
-DEFAULT_MARKETS = ["spreads", "totals", "h2h"]
+# spreads + totals ONLY (no h2h): live odds calls bill per market per region
+# and h2h feeds no consumer — the NFL market features read home_spread/
+# over_under only, and closing moneylines arrive free via nflverse in
+# games.home/away_moneyline. Cuts the 15-min in-season scraper's credit
+# burn by a third (see backfill_odds.DEFAULT_MARKETS for the audit trail).
+DEFAULT_MARKETS = ["spreads", "totals"]
 
 # Odds API full team name → nflreadr abbreviation
 ODDS_API_TEAM_MAP: dict[str, str] = {
