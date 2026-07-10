@@ -200,6 +200,37 @@ def test_classify_mixed_errors_is_error_not_incomplete(visual_audit_module) -> N
     assert mod.classify_page_detail(detail) == "error"
 
 
+# The nav-race string the audit harness records when a client redirect/reload
+# destroys Playwright's execution context mid-evaluate (the `live` ok→error flake).
+_NAV_RACE_ERR = (
+    "navigation failed: Page.evaluate: Execution context was destroyed, "
+    "most likely because of a navigation."
+)
+
+
+def test_classify_nav_race_only_is_incomplete(visual_audit_module) -> None:
+    """A page whose ONLY error is the harness navigation race is "incomplete"
+    (excluded from regression counting), not "error" — this is the `live`
+    ok→error flake, where /api/portal/live actually serves 200."""
+    mod = visual_audit_module
+    assert mod.classify_page_detail(_detail([_NAV_RACE_ERR])) == "incomplete"
+
+
+def test_classify_nav_race_plus_real_error_is_error(visual_audit_module) -> None:
+    """A genuine JS error alongside a nav-race is still "error" — the harness
+    filter must never mask a real regression."""
+    mod = visual_audit_module
+    detail = _detail([_NAV_RACE_ERR, "Uncaught TypeError: boom"])
+    assert mod.classify_page_detail(detail) == "error"
+
+
+def test_severity_nav_race_only_is_incomplete(visual_audit_module) -> None:
+    """PageResult.severity() rolls a nav-race-only page up to 'incomplete'."""
+    mod = visual_audit_module
+    r = mod.PageResult(page="live", url="x", page_errors=[_NAV_RACE_ERR])
+    assert r.severity() == "incomplete"
+
+
 def test_severity_incomplete_for_connection_refused(visual_audit_module) -> None:
     """PageResult.severity() rolls a connection-refused-only page up to
     "incomplete" and surfaces it through to_dict()."""

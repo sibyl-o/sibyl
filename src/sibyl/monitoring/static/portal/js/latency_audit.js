@@ -63,14 +63,17 @@
     },
 
     /* ─────── POST to /api/portal/latency-stats ─────── */
-    /* `opts.unload` marks a page-teardown flush (beforeunload / tab-hidden).
-     * Those use navigator.sendBeacon — the purpose-built, abort-proof,
-     * fire-and-forget unload API — so a navigating page can't reject the
-     * request and spew "latency flush failed: Failed to fetch" on every page
-     * load. sendBeacon can't carry our ANALYST bearer header, so on an
-     * auth-enabled deployment those last-gasp observations may be rejected;
-     * that's acceptable — the 60s periodic flush below is the authenticated
-     * primary data path. */
+    /* Both the 60s periodic flush and the page-teardown flush (`opts.unload` —
+     * beforeunload / tab-hidden) use the SAME authenticated
+     * `fetch(…, { keepalive: true })` below. `keepalive` is the standards-track
+     * successor to navigator.sendBeacon: it keeps the request alive across the
+     * unload AND lets us send the X-API-Key header, so the ANALYST-gated
+     * endpoint returns 200 instead of the 401 a header-less sendBeacon drew on
+     * every page (which the browser logs as an un-suppressible console error and
+     * which dirtied the visual audit). A navigation-abort rejection is swallowed
+     * by the benign-error filter below, so there is no console noise. The key
+     * goes in a header — never a `?api_key=` URL param — to keep it out of
+     * server/proxy access logs. */
     async flush(opts) {
       opts = opts || {};
       const observations = [];
@@ -88,23 +91,13 @@
       if (!observations.length) return;
       const payload = JSON.stringify({ observations });
 
-      if (opts.unload && typeof navigator !== "undefined" && navigator.sendBeacon) {
-        try {
-          navigator.sendBeacon(
-            "/api/portal/latency-stats",
-            new Blob([payload], { type: "application/json" }),
-          );
-          this.state.lastFlushAt = Date.now();
-        } catch (_) { /* sendBeacon does not normally throw — ignore */ }
-        return;
-      }
-
       try {
         await fetch("/api/portal/latency-stats", {
           method: "POST",
           headers: App.apiHeaders(),
           body: payload,
-          // keepalive lets the periodic flush complete even if it overlaps unload
+          // keepalive keeps BOTH the periodic and the unload-teardown flush
+          // alive across navigation (the standards-track sendBeacon successor).
           keepalive: true,
         });
         this.state.lastFlushAt = Date.now();

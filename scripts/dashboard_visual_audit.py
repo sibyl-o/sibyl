@@ -147,6 +147,12 @@ CONNECTION_REFUSED_MARKER = "ERR_CONNECTION_REFUSED"
 # string rather than a refusal string. It is a *symptom* of the refused socket,
 # not a real JS error, so it must not by itself force an "error" classification.
 NEVER_SETTLED_MARKER = "never settled"
+# Playwright raises "Execution context was destroyed, most likely because of a
+# navigation" when a client-side redirect/reload races our page.evaluate(). It
+# is the audit harness colliding with the SPA's own navigation, NOT a dashboard
+# fault — so it must not force an "error". Most common on the SPA's default
+# route (the capture loop skips the re-navigate when already settled there).
+NAV_RACE_MARKER = "Execution context was destroyed"
 
 
 def _only_connection_refused(page_errors: list[str]) -> bool:
@@ -165,6 +171,14 @@ def _is_refusal_artifact(page_error: str) -> bool:
     not a genuine JS/page error."""
     s = str(page_error)
     return CONNECTION_REFUSED_MARKER in s or NEVER_SETTLED_MARKER in s
+
+
+def _is_nav_race_artifact(page_error: str) -> bool:
+    """A page_error that is the audit harness's own navigation race (the SPA
+    redirect/reload destroying Playwright's execution context mid-evaluate),
+    not a genuine page fault. Mirrors the ``net::ERR_ABORTED`` audit-flow
+    filter in ``on_requestfailed``."""
+    return NAV_RACE_MARKER in str(page_error)
 
 
 def classify_page_detail(detail: dict[str, Any]) -> str:
@@ -191,6 +205,12 @@ def classify_page_detail(detail: dict[str, Any]) -> str:
     """
     page_errors = detail.get("page_errors") or []
     network_failures = detail.get("network_failures") or []
+    # Strip harness navigation-race artifacts first — they are the audit's own
+    # double-navigation destroying the JS context, not a page fault (mirrors the
+    # ERR_ABORTED audit-flow filter). A page whose ONLY error is a nav-race is
+    # "incomplete" (excluded from regression counting), never "error".
+    nav_race = [e for e in page_errors if _is_nav_race_artifact(e)]
+    page_errors = [e for e in page_errors if not _is_nav_race_artifact(e)]
     real_errors = [e for e in page_errors if not _is_refusal_artifact(e)]
     if real_errors:
         return "error"
@@ -201,6 +221,8 @@ def classify_page_detail(detail: dict[str, Any]) -> str:
         # Only refusal-artifact page errors (e.g. a settle timeout) but NO
         # refusal was observed → a genuine hang, not a restart. Real error.
         return "error"
+    if nav_race:
+        return "incomplete"
     return "ok"
 
 
@@ -546,8 +568,23 @@ def _capture_page(  # noqa: PLR0915 — long capture loop is clearer in one plac
             )
         except PlaywrightError:
             pass  # initial route never settled — proceed and let next wait surface it
-        # Now navigate to the target page.
-        page.evaluate(f"window.SibylPortal.navigate({json.dumps(page_name)})")
+        # Now navigate to the target page — UNLESS the SPA has ALREADY settled on
+        # it. App.init() auto-navigates to its default route on the hash-less
+        # `/?_audit=…` goto above, so for that route a re-navigate collides with
+        # the still-settling nav and destroys Playwright's execution context
+        # mid-evaluate ("Execution context was destroyed") — a harness artifact
+        # that graded the healthy `live` page a hard `error`. Ask the app which
+        # route it is on (robust if the default ever changes) rather than
+        # hard-coding it; on any read failure, fall back to navigating.
+        try:
+            current_page = page.evaluate(
+                "() => (window.SibylPortal && window.SibylPortal.state"
+                " && window.SibylPortal.state.page) || null"
+            )
+        except PlaywrightError:
+            current_page = None
+        if current_page != page_name:
+            page.evaluate(f"window.SibylPortal.navigate({json.dumps(page_name)})")
         # The navigate() call sets innerHTML to "Loading <page>…" THEN fetches.
         # First wait for it to no longer say "Loading {target_page}" — that
         # tells us our navigate fired and a render attempt completed.

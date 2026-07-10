@@ -84,6 +84,36 @@ if [ ! -d "$BASELINE_DIR" ] && [ ! -L "$BASELINE_DIR" ]; then
     exit 0
 fi
 
+# Auto-refresh a stale baseline. The baseline is written only on first-run and
+# never otherwise, so normal dashboard evolution (new pages, moved panels, a new
+# shared script) piles up as "regressions" against a frozen reference — a 23-day
+# baseline once produced a 19-line phantom-regression Telegram storm (2026-07-09).
+# Rewrite it once it ages past SIBYL_AUDIT_BASELINE_MAX_AGE_DAYS (default 14) so a
+# real regression still has a two-week window to alert before it becomes the new
+# normal. Set the var to 0 to disable.
+BASELINE_MAX_AGE_DAYS=${SIBYL_AUDIT_BASELINE_MAX_AGE_DAYS:-14}
+if [ "$BASELINE_MAX_AGE_DAYS" -gt 0 ]; then
+    # stat follows the symlink → the target run dir's mtime = when it was captured.
+    BASELINE_MTIME=$(stat -c %Y "$BASELINE_DIR" 2>/dev/null || echo "$NOW")
+    BASELINE_AGE_DAYS=$(( (NOW - BASELINE_MTIME) / 86400 ))
+    if [ "$BASELINE_AGE_DAYS" -ge "$BASELINE_MAX_AGE_DAYS" ]; then
+        echo "[$(date -u +%FT%TZ)] baseline ${BASELINE_AGE_DAYS}d old (>= ${BASELINE_MAX_AGE_DAYS}d), refreshing"
+        # Guard the write in the `if` condition (set -e-safe) and propagate a
+        # failure rather than masking it with exit 0: a silent failure would keep
+        # the stale baseline AND emit no signal, so every hour would re-attempt
+        # forever with no audit. exit 1 → the unit red-bars and is visible.
+        if SIBYL_DASHBOARD_KEY="${SIBYL_DASHBOARD_TOKEN:-${SIBYL_DASHBOARD_ADMIN_KEY:-}}" \
+            uv run --extra visual-audit python scripts/dashboard_visual_audit.py \
+            --base-url http://127.0.0.1:8271 \
+            --settle-ms 6000 \
+            --write-baseline 2>&1; then
+            exit 0
+        fi
+        echo "[$(date -u +%FT%TZ)] baseline refresh FAILED — stale baseline kept" >&2
+        exit 1
+    fi
+fi
+
 # Normal run: audit + auto-diff against baseline. Capture stderr so we
 # can extract the regression count.
 TMP_OUT=$(mktemp)
