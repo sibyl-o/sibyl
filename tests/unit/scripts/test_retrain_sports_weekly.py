@@ -129,8 +129,32 @@ def test_nhl_trains_versioned_dir_then_gates(stubbed_env):
     assert calls[1][:5] == ["run", "sibyl", "model", "auto-promote", "nhl"]
 
 
+def test_nfl_uses_season_start_year_not_calendar_year(stubbed_env):
+    """NFL v5 wiring: NFL seasons are labeled by START year (month >= 9
+    convention, matching the R ingest scripts). An offseason run (Jan-Aug)
+    must validate on the COMPLETE prior season — passing the bare calendar
+    year would fail with 'No completed games found' until mid-September.
+    """
+    result = _run("nfl", stubbed_env)
+    assert result.returncode == 0, result.stderr
+    calls = _calls(stubbed_env["log_path"])
+    assert len(calls) == 2
+    assert calls[0][:4] == ["run", "sibyl", "train", "nfl"]
+
+    now = datetime.now(UTC)
+    expected_season = now.year if now.month >= 9 else now.year - 1
+    assert calls[0][6] == "--val-season"
+    assert calls[0][7] == str(expected_season)
+    seasons = calls[0][5].split(",")
+    assert len(seasons) == 5
+    assert str(expected_season) in seasons
+    assert calls[0][9].startswith("models/nfl_")
+    assert calls[0][9] != "models/nfl_v1"
+    assert calls[1][:5] == ["run", "sibyl", "model", "auto-promote", "nfl"]
+
+
 def test_rejects_unsupported_domain(stubbed_env):
-    """Whitelisted to mlb/nhl — protects against drift later when someone
+    """Whitelisted to mlb/nhl/nfl — protects against drift later when someone
     adds e.g. nba and forgets the seasons-window assumption holds.
     """
     result = _run("nba", stubbed_env)

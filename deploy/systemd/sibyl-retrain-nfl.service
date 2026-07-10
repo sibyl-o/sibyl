@@ -1,0 +1,34 @@
+[Unit]
+Description=Sibyl weekly NFL retrain (XGBoost 3-head, versioned candidate + sports_promotion gate)
+After=network-online.target
+Wants=network-online.target
+# NOTE: no After= on the NFL ingest — sibyl-ingest-nfl.timer is USER-scope
+# and cross-scope ordering does not resolve (systemd cross-scope gotcha).
+# The Sun 03:00 slot runs well after the Tuesday ingest cadence anyway.
+
+[Service]
+Type=oneshot
+# Explicit HOME + PATH: system-scope units run with neither (audit
+# 2026-06-09 #37 — retrain_sports_weekly.sh aborts under `set -u` without
+# HOME, and uv is absent from the default PATH). User=sibyl keeps model/
+# data files non-root.
+User=sibyl
+Group=sibyl
+Environment=HOME=/home/sibyl
+Environment="PATH=/home/sibyl/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/scripts/retrain_sports_weekly.sh nfl
+
+TimeoutStartSec=1800
+MemoryMax=4G
+Nice=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/logs /home/sibyl/sibyl/models
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-retrain-nfl
+
+[Install]
+WantedBy=default.target

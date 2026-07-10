@@ -48,11 +48,11 @@ set -euo pipefail
 
 DOMAIN="${1:-}"
 if [[ -z "$DOMAIN" ]]; then
-    echo "usage: $0 <mlb|nhl>" >&2
+    echo "usage: $0 <mlb|nhl|nfl>" >&2
     exit 64
 fi
-if [[ "$DOMAIN" != "mlb" && "$DOMAIN" != "nhl" ]]; then
-    echo "unsupported domain: $DOMAIN (expected: mlb, nhl)" >&2
+if [[ "$DOMAIN" != "mlb" && "$DOMAIN" != "nhl" && "$DOMAIN" != "nfl" ]]; then
+    echo "unsupported domain: $DOMAIN (expected: mlb, nhl, nfl)" >&2
     exit 64
 fi
 
@@ -60,6 +60,16 @@ REPO="${SIBYL_REPO_DIR:-/home/sibyl/sibyl}"
 UV_BIN="${SIBYL_UV_BIN:-$HOME/.local/bin/uv}"
 TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 CURRENT_YEAR="$(date -u +%Y)"
+
+# NFL seasons span calendar years and are labeled by their START year
+# (the R ingest scripts use the same month>=9 convention). Passing the
+# bare calendar year as --val-season would fail all offseason runs
+# (Jan-Aug: zero completed games for the new label) — e.g. an August 2026
+# run must validate on the COMPLETE 2025 season, which is exactly the v5
+# gate's pre-season holdout.
+if [[ "$DOMAIN" == "nfl" && "$(date -u +%m)" -lt 9 ]]; then
+    CURRENT_YEAR="$((CURRENT_YEAR - 1))"
+fi
 TRAILING_4="$((CURRENT_YEAR - 4))"
 
 # Build seasons list: trailing 4 + current. Current year MUST be in the
