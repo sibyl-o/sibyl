@@ -786,6 +786,26 @@ table.dense .truncate {
   100% { background-position: -200% 0; }
 }
 
+/* Full-page load skeleton — shown by navigate() while a page fragment + its
+   first data fetch resolve, so a slow boot (equities / tomorrow ~5-9s) reads as
+   "rendering" instead of a blank "Loading…" screen (2026-07-10 UX audit). Reuses
+   the .skeleton shimmer; the page name stays visible so the operator knows what
+   is loading. */
+.page-skeleton { display: flex; flex-direction: column; gap: 10px; padding: 2px; }
+.page-skeleton .sk-cap { color: var(--muted); font-size: 12px; letter-spacing: .02em; margin-bottom: 2px; }
+.page-skeleton .sk-strip { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
+.page-skeleton .sk-row { display: grid; grid-template-columns: 7fr 5fr; gap: 10px; }
+.page-skeleton .sk-card { height: 92px; border-radius: 6px; }
+.page-skeleton .sk-block { height: 200px; border-radius: 6px; }
+@media (max-width: 820px) {
+  .page-skeleton .sk-strip { grid-template-columns: repeat(2, 1fr); }
+  .page-skeleton .sk-row { grid-template-columns: 1fr; }
+}
+/* Honour reduced-motion everywhere the shimmer is used. */
+@media (prefers-reduced-motion: reduce) {
+  .skeleton { animation: none; }
+}
+
 /* Connection indicator */
 .conn-dot {
   display: inline-block;
