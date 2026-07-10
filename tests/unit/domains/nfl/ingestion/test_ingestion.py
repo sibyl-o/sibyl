@@ -216,6 +216,10 @@ class TestOddsConfig:
         assert config.sport == "americanfootball_nfl"
         assert config.bookmakers == list(DEFAULT_BOOKMAKERS)
         assert config.markets == list(DEFAULT_MARKETS)
+        # Budget pin (2026-07-10): h2h must stay OUT of the default markets —
+        # it bills a third of every odds call (historical: 10 credits/market)
+        # and feeds no consumer (moneylines come free via nflverse in games).
+        assert "h2h" not in DEFAULT_MARKETS
         assert config.timeout == 30.0
 
     def test_from_env_reads_key(self, monkeypatch: pytest.MonkeyPatch):

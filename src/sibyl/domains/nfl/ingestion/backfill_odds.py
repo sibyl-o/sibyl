@@ -93,7 +93,12 @@ DEFAULT_BOOKMAKERS = [
     "bovada",
     "betonlineag",
 ]
-DEFAULT_MARKETS = ["spreads", "totals", "h2h"]
+# spreads + totals ONLY (no h2h): The Odds API bills historical snapshots at
+# 10 credits x markets x regions — h2h adds 50% cost and feeds NOTHING (the
+# NFL market features read home_spread/over_under only; closing moneylines
+# already arrive free via nflverse in games.home/away_moneyline). Verified
+# 2026-07-10: 3 markets = 30 credits/call, 2 markets = 20.
+DEFAULT_MARKETS = ["spreads", "totals"]
 
 
 def get_missing_snapshot_dates(
