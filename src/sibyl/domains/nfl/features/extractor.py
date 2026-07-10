@@ -22,12 +22,14 @@ import logging
 import time
 from typing import Any
 
+from sibyl.domains.nfl.features.elo_features import EloFeatureExtractor
 from sibyl.domains.nfl.features.market_features import MarketFeatureExtractor
 from sibyl.domains.nfl.features.opponent_features import OpponentFeatureExtractor
 from sibyl.domains.nfl.features.play_features import PlayFeatureExtractor
 from sibyl.domains.nfl.features.qbr_features import QBRFeatureExtractor
 from sibyl.domains.nfl.features.semantic_features import SemanticFeatureExtractor
 from sibyl.domains.nfl.features.situational_features import SituationalFeatureExtractor
+from sibyl.domains.nfl.features.situational_v5 import SituationalV5FeatureExtractor
 from sibyl.domains.nfl.features.synthetic_features import SyntheticFeatureExtractor
 from sibyl.domains.nfl.features.tracking_features import TrackingFeatureExtractor
 
@@ -50,6 +52,8 @@ class NFLFeatureExtractor:
         self._qbr = QBRFeatureExtractor(db)
         self._opponent = OpponentFeatureExtractor(db)
         self._situational = SituationalFeatureExtractor(db)
+        self._situational_v5 = SituationalV5FeatureExtractor(db)
+        self._elo = EloFeatureExtractor(db)
         self._market = MarketFeatureExtractor(db)
         self._synthetic = SyntheticFeatureExtractor()
         self._semantic = SemanticFeatureExtractor(db)
@@ -156,6 +160,22 @@ class NFLFeatureExtractor:
             None,
             lambda: self._situational.extract(home_team, away_team, season, week),
             "situational",
+        )
+
+        # Situational v5 features (structural: week/divisional/venue/playoff proxy)
+        self._safe_merge(
+            features,
+            None,
+            lambda: self._situational_v5.extract(home_team, away_team, season, week),
+            "situational_v5",
+        )
+
+        # Elo rating features (PIT walk-forward from the futures Elo)
+        self._safe_merge(
+            features,
+            None,
+            lambda: self._elo.extract(home_team, away_team, season, week),
+            "elo",
         )
 
         # Market features

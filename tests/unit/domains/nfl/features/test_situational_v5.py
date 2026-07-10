@@ -1,57 +1,131 @@
-"""Tests for the v5 situational extractor stub.
+"""Tests for the v5 situational extractor (implemented 2026-07-10).
 
-These tests pin the contract for the August retrain — feature names,
-return shape, NaN behaviour. When the August implementation lands,
-these tests are extended (not rewritten) with real value assertions
-once the bodies are filled in.
+The May-2026 stub pinned a 7-name contract; the implementation adjusted it
+after two build-time discoveries (see the module docstring): primetime/bye
+flags already exist in v4's situational extractor (dropped — no duplicate
+features), and weather_extreme has no serving-safe source (stays NaN until
+the forecast port; venue statics is_outdoor/is_turf ship instead).
 """
 
 from __future__ import annotations
 
 import math
-from datetime import date
+from unittest.mock import MagicMock
 
+import pytest
+
+from sibyl.domains.nfl.features import situational_v5 as sv5
 from sibyl.domains.nfl.features.situational_v5 import (
-    _PLANNED_FEATURE_NAMES,
+    SITUATIONAL_V5_FEATURES,
     SituationalV5FeatureExtractor,
 )
 
 
-class TestStubContract:
-    def test_feature_names_finalized(self) -> None:
-        ext = SituationalV5FeatureExtractor()
-        assert ext.feature_names() == list(_PLANNED_FEATURE_NAMES)
-        assert len(ext.feature_names()) == 7
+@pytest.fixture
+def mock_db() -> MagicMock:
+    return MagicMock()
 
-    def test_extract_returns_all_planned_keys(self) -> None:
-        ext = SituationalV5FeatureExtractor()
-        game = {
-            "home_team": "BUF",
-            "away_team": "MIA",
-            "season": 2026,
-            "game_date": date(2026, 9, 8),
-            "week": 1,
-        }
-        f = ext.extract(game)
-        for name in _PLANNED_FEATURE_NAMES:
-            assert name in f
 
-    def test_stub_returns_nan_for_all(self) -> None:
-        """Until August retrain, every feature should be NaN."""
-        ext = SituationalV5FeatureExtractor()
-        f = ext.extract({"home_team": "BUF", "away_team": "MIA"})
-        for name, val in f.items():
-            assert isinstance(val, float)
-            assert math.isnan(val), f"{name} should be NaN in stub but was {val}"
+@pytest.fixture
+def extractor(mock_db: MagicMock) -> SituationalV5FeatureExtractor:
+    return SituationalV5FeatureExtractor(mock_db)
 
-    def test_extract_accepts_optional_args(self) -> None:
-        """Signature must be stable — optional games_df/injury_df/weather."""
-        ext = SituationalV5FeatureExtractor()
-        # Pass all optional args; must not crash
-        f = ext.extract(
-            {"home_team": "BUF", "away_team": "MIA", "week": 8},
-            games_df=None,
-            injury_df=None,
-            weather={"temp_f": 18.0, "wind_mph": 12.0, "precip": 0.0},
-        )
-        assert len(f) == 7
+
+def _wire(mock_db: MagicMock, venue=("outdoors", "grass"), records=((8, 16), (8, 16))) -> None:
+    """fetch_one: 1st call = venue row; 2nd/3rd = home/away record rows."""
+    mock_db.fetch_one.side_effect = [venue, *records]
+
+
+class TestContract:
+    def test_exact_feature_keys(self, extractor, mock_db) -> None:
+        _wire(mock_db)
+        f = extractor.extract("KC", "BUF", 2025, 10)
+        assert set(f) == set(SITUATIONAL_V5_FEATURES)
+        assert extractor.feature_names() == list(SITUATIONAL_V5_FEATURES)
+
+    def test_week_in_season_passthrough(self, extractor, mock_db) -> None:
+        _wire(mock_db)
+        assert extractor.extract("KC", "BUF", 2025, 14)["week_in_season"] == 14.0
+
+
+class TestDivisional:
+    def test_same_division(self, extractor, mock_db) -> None:
+        _wire(mock_db)
+        assert extractor.extract("KC", "LV", 2025, 10)["is_divisional"] == 1.0
+
+    def test_cross_division(self, extractor, mock_db) -> None:
+        _wire(mock_db)
+        assert extractor.extract("KC", "BUF", 2025, 10)["is_divisional"] == 0.0
+
+    def test_historical_team_codes_resolve(self, extractor, mock_db) -> None:
+        # OAK (pre-LV) and SD (pre-LAC) are both AFC West.
+        _wire(mock_db)
+        assert extractor.extract("OAK", "SD", 2016, 10)["is_divisional"] == 1.0
+
+    def test_unknown_team_is_nan(self, extractor, mock_db) -> None:
+        _wire(mock_db)
+        assert math.isnan(extractor.extract("XX", "BUF", 2025, 10)["is_divisional"])
+
+
+class TestVenue:
+    def test_outdoor_grass(self, extractor, mock_db) -> None:
+        _wire(mock_db, venue=("outdoors", "grass"))
+        f = extractor.extract("GB", "CHI", 2025, 10)
+        assert f["is_outdoor"] == 1.0
+        assert f["is_turf"] == 0.0
+
+    def test_dome_turf(self, extractor, mock_db) -> None:
+        _wire(mock_db, venue=("dome", "fieldturf"))
+        f = extractor.extract("MIN", "DET", 2025, 10)
+        assert f["is_outdoor"] == 0.0
+        assert f["is_turf"] == 1.0
+
+    def test_missing_venue_row_is_nan(self, extractor, mock_db) -> None:
+        mock_db.fetch_one.side_effect = [None, (8, 16), (8, 16)]
+        f = extractor.extract("KC", "BUF", 2025, 10)
+        assert math.isnan(f["is_outdoor"])
+        assert math.isnan(f["is_turf"])
+
+    def test_null_columns_are_nan(self, extractor, mock_db) -> None:
+        _wire(mock_db, venue=(None, None))
+        f = extractor.extract("KC", "BUF", 2025, 10)
+        assert math.isnan(f["is_outdoor"])
+        assert math.isnan(f["is_turf"])
+
+
+class TestPlayoffProxy:
+    def test_late_season_bubble_teams_max_score(self, extractor, mock_db) -> None:
+        # Week 18, both teams .500 (bubble = 1) → (18/18)^2 × 1 = 1.0.
+        _wire(mock_db, records=((8, 16), (8, 16)))
+        assert extractor.extract("KC", "BUF", 2025, 18)["playoff_implication_score"] == 1.0
+
+    def test_decided_teams_score_zero(self, extractor, mock_db) -> None:
+        # 14-2 (.875) and 2-14 (.125): both > 0.3 from .500 → bubbles 0.
+        _wire(mock_db, records=((14, 16), (2, 16)))
+        assert extractor.extract("KC", "BUF", 2025, 18)["playoff_implication_score"] == 0.0
+
+    def test_early_season_is_near_zero(self, extractor, mock_db) -> None:
+        # Week 1, no completed games: .500 prior but (1/18)^2 ≈ 0.003.
+        _wire(mock_db, records=((0, 0), (0, 0)))
+        score = extractor.extract("KC", "BUF", 2025, 1)["playoff_implication_score"]
+        assert 0.0 < score < 0.01
+
+    def test_record_query_is_strictly_before_week(self) -> None:
+        # PIT guard: the current week's own result can never count.
+        assert "week < %s" in sv5._TEAM_RECORD_QUERY
+
+
+class TestHonesty:
+    def test_weather_extreme_is_nan_until_forecast_port(self, extractor, mock_db) -> None:
+        # plays.temp/wind are IN-GAME observations — training on them while
+        # serving NaN would recreate the #1248 train/serve-skew class.
+        _wire(mock_db)
+        assert math.isnan(extractor.extract("GB", "CHI", 2025, 15)["weather_extreme"])
+
+    def test_db_failure_degrades_to_nan_not_raise(self, extractor, mock_db) -> None:
+        mock_db.fetch_one.side_effect = RuntimeError("db down")
+        f = extractor.extract("KC", "BUF", 2025, 10)
+        assert f["week_in_season"] == 10.0  # db-free features still real
+        assert f["is_divisional"] == 0.0
+        assert math.isnan(f["is_outdoor"])
+        assert math.isnan(f["playoff_implication_score"])
