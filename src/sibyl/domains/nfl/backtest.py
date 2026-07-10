@@ -439,6 +439,10 @@ class NFLBacktester:
         metrics = trainer.train(
             seasons=all_seasons,
             val_season=test_season,
+            # Backtest folds never ship — a fold whose calibrator fit fails
+            # should still produce walk-forward metrics, not abort the sweep
+            # (the fail-closed default protects SHIPPING models only).
+            require_calibration=False,
         )
 
         logger.info("Fold %d train metrics: %s", test_season, metrics)

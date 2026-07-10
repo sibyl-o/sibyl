@@ -68,7 +68,6 @@ class NFLPredictionModel(PredictionModel):
         self._beta_cal: Any = None
         self._venn_abers: Any = None
         self._ensemble_win_prob: list[Any] = []
-        self._bayesian_expert: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
         # Phase B #22 / audit F3: predict-time drift guard. Populated by load().
         self._feature_schema: Any | None = None
@@ -161,16 +160,14 @@ class NFLPredictionModel(PredictionModel):
             if len(self._ensemble_win_prob) >= 2:
                 logger.info("Ensemble loaded: %d win_prob models", len(self._ensemble_win_prob))
 
-            # Load Bayesian expert if available
-            bayesian_dir = model_path / "bayesian"
-            if (bayesian_dir / "posterior.json").exists():
-                try:
-                    from sibyl.domains.nfl.bayesian_expert import NFLBayesianExpert
-
-                    self._bayesian_expert = NFLBayesianExpert.load(bayesian_dir)
-                    logger.info("NFL Bayesian expert loaded from %s", bayesian_dir)
-                except Exception:
-                    logger.warning("Failed to load NFL Bayesian expert", exc_info=True)
+            # NFL v5 (panel-ruled): the 60/40 Bayesian blend is REMOVED from
+            # the inference path — the 3-feature overlay was blended AFTER
+            # beta calibration, destroying the calibration guarantee, and
+            # never actually loaded in production (v4 ships no bayesian/
+            # artifact, so this is a live no-op). The rebuilt 15-20-feature
+            # partial-pooling overlay (v6) must re-enter via post-blend
+            # calibration, not this path. NFLBayesianExpert remains available
+            # for offline validation tooling.
 
             # Validate feature schema against loaded model
             _validate_feature_schema(self._win_prob_model, self._feature_names, "NFL win_prob")
@@ -211,7 +208,6 @@ class NFLPredictionModel(PredictionModel):
         self._beta_cal = None
         self._venn_abers = None
         self._ensemble_win_prob = []
-        self._bayesian_expert = None
         self._loaded = False
 
     def predict_full(
@@ -270,42 +266,21 @@ class NFLPredictionModel(PredictionModel):
             ensemble_std = None
             if len(self._ensemble_win_prob) >= 2:
                 ens_probs = [float(m.predict_proba(X)[0, 1]) for m in self._ensemble_win_prob]
-                home_win_prob = float(np.mean(ens_probs))
+                raw_win_prob = float(np.mean(ens_probs))
                 ensemble_std = float(np.std(ens_probs))
             else:
-                home_win_prob = float(self._win_prob_model.predict_proba(X)[0, 1])
+                raw_win_prob = float(self._win_prob_model.predict_proba(X)[0, 1])
+            home_win_prob = raw_win_prob
 
-            # Apply beta calibration if available.
-            # NOTE: Beta calibration is applied BEFORE the Bayesian blend.
-            # This means the calibrated XGBoost probability is blended
-            # with the raw Bayesian posterior.  Applying calibration
-            # after the blend would be more principled (calibrate the
-            # final prediction), but would require a calibration model
-            # trained on blended outputs.  The current order is a
-            # pragmatic choice that works well empirically.
+            # Beta calibration is the final STATIC transform on the win
+            # probability (v5, panel-ruled): with the 60/40 Bayesian blend
+            # removed, nothing uncalibrated mixes in behind the calibrator.
+            # The BayesianCalibrationTracker below is a separate ADAPTIVE
+            # live-drift layer — it adjusts the CONTRACT probability and is
+            # fit on live contract-settlement feedback (its own domain), a
+            # recalibration cascade rather than the blend's domain mixing.
             if self._beta_cal is not None:
                 home_win_prob = self._beta_cal.transform(home_win_prob)
-
-            # Blend with Bayesian expert if available (60/40 XGBoost/Bayesian)
-            bayesian_prob = None
-            if self._bayesian_expert is not None and self._bayesian_expert.is_fitted:
-                try:
-                    bay_features = dict(features)
-                    bay_features["_home_team"] = home_team
-                    bay_features["_away_team"] = away_team
-                    bayesian_prob = self._bayesian_expert.predict_single(
-                        bay_features,
-                        self._bayesian_expert.feature_names,
-                    )
-                    # Skip blend if Bayesian returned NaN (adapter gap).
-                    # Same fix as NHL/MLB — NaN through linear blend then
-                    # clamp pins the result to a fake "midpoint confidence".
-                    if bayesian_prob is None or math.isnan(bayesian_prob):
-                        bayesian_prob = None
-                    else:
-                        home_win_prob = 0.6 * home_win_prob + 0.4 * bayesian_prob
-                except Exception:
-                    logger.warning("NFL Bayesian prediction failed", exc_info=True)
 
             # Convert to contract probability
             prob = self._contract_probability(
@@ -319,12 +294,18 @@ class NFLPredictionModel(PredictionModel):
             if self.calibration_tracker is not None:
                 prob = self.calibration_tracker.adjusted_prob(prob)
 
-            # Conformal prediction interval from Venn-ABERS
+            # Conformal interval from Venn-ABERS — WIN contracts only, and
+            # from the RAW pre-calibration score (v5, panel-ruled): VA is
+            # fit on raw val-split ensemble scores, so (a) feeding it the
+            # beta-calibrated (or tracker-adjusted) prob is a domain shift,
+            # and (b) spread/total contract probs are CDF-transformed
+            # quantities VA never saw — those honestly get NO interval until
+            # per-market calibrators ship (v6).
             prob_lower = None
             prob_upper = None
-            if self._venn_abers is not None:
+            if self._venn_abers is not None and metadata.contract_type == "win":
                 try:
-                    prob_lower, prob_upper = self._venn_abers.predict_interval(prob)
+                    prob_lower, prob_upper = self._venn_abers.predict_interval(raw_win_prob)
                 except Exception:
                     logger.debug("Venn-ABERS interval failed", exc_info=True)
 
@@ -349,8 +330,6 @@ class NFLPredictionModel(PredictionModel):
             if ensemble_std is not None:
                 result["ensemble_std"] = round(ensemble_std, 6)
                 result["ensemble_uncertainty"] = round(ensemble_std, 6)
-            if bayesian_prob is not None:
-                result["bayesian_prob"] = round(bayesian_prob, 6)
             return result
 
         except Exception:
