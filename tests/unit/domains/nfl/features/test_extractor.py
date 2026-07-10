@@ -106,7 +106,7 @@ class TestExtractAll:
         extractor._qbr.extract = MagicMock(return_value={"qbr_total": 65.0})
         extractor._opponent.extract = MagicMock(return_value={"opp_adj_epa": 0.08})
         extractor._situational.extract = MagicMock(return_value={"is_primetime": 1.0})
-        extractor._market.extract = MagicMock(return_value={"spread_movement": 0.5})
+        extractor._market.extract = MagicMock(return_value={"opening_consensus": -2.5})
         extractor._synthetic.extract = MagicMock(return_value={"syn_qb_ol": 0.15})
         extractor._semantic.extract = MagicMock(return_value={"sem_sentiment": 0.6})
 
@@ -128,7 +128,7 @@ class TestExtractAll:
         assert "to_luck" in result
         assert "opp_adj_epa" in result
         assert "is_primetime" in result
-        assert "spread_movement" in result
+        assert "opening_consensus" in result
         assert "sem_sentiment" in result
 
         # Synthetic (derived, no prefix)
@@ -173,7 +173,7 @@ class TestExtractAll:
         extractor._qbr.extract = MagicMock(return_value={"qbr_total": 65.0})
         extractor._opponent.extract = MagicMock(return_value={"opp_adj_epa": 0.08})
         extractor._situational.extract = MagicMock(return_value={"is_primetime": 1.0})
-        extractor._market.extract = MagicMock(return_value={"spread_movement": 0.5})
+        extractor._market.extract = MagicMock(return_value={"opening_consensus": -2.5})
         extractor._synthetic.extract = MagicMock(return_value={"syn_qb_ol": 0.15})
         extractor._semantic.extract = MagicMock(return_value={"sem_sentiment": 0.6})
 
