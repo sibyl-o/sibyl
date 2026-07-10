@@ -57,10 +57,19 @@ DB_USER="${DB_USER:-sibyl}"
 command -v age >/dev/null || { echo "[db-backup] age not installed" >&2; exit 1; }
 gh auth status >/dev/null 2>&1 || { echo "[db-backup] gh not authenticated" >&2; exit 1; }
 
-# Idempotent per day: a same-day rerun is a no-op, not a duplicate release.
+# Idempotent per day — but a release is only COMPLETE with all 3 assets
+# (panel: gh uploads sequentially, so a killed run leaves a partial release
+# that a naive existence check would treat as done, silently losing the
+# week). Partial/draft leftovers are deleted and rebuilt.
 if gh release view "$TAG" --repo "$BACKUP_REPO" >/dev/null 2>&1; then
-    echo "[db-backup] $TAG already exists — no-op"
-    exit 0
+    ASSET_COUNT=$(gh release view "$TAG" --repo "$BACKUP_REPO" --json assets --jq '.assets | length')
+    IS_DRAFT=$(gh release view "$TAG" --repo "$BACKUP_REPO" --json isDraft --jq '.isDraft')
+    if [[ "$ASSET_COUNT" -eq 3 && "$IS_DRAFT" == "false" ]]; then
+        echo "[db-backup] $TAG complete (3 assets, published) — no-op"
+        exit 0
+    fi
+    echo "[db-backup] $TAG exists but is partial (assets=$ASSET_COUNT draft=$IS_DRAFT) — rebuilding" >&2
+    gh release delete "$TAG" --repo "$BACKUP_REPO" --yes --cleanup-tag
 fi
 
 echo "[db-backup] dumping $DB_NAME → $WORK_DIR"
@@ -83,19 +92,31 @@ rm -f "$DUMP" "$ROLES" # never upload or leave plaintext
 
 (cd "$WORK_DIR" && sha256sum ./*.age > "manifest_${STAMP}.sha256")
 
-echo "[db-backup] creating release $TAG on $BACKUP_REPO"
-gh release create "$TAG" --repo "$BACKUP_REPO" \
+# Draft-then-publish: the release only becomes visible/complete once all
+# three assets uploaded (panel — approximates atomicity; a mid-upload death
+# leaves a DRAFT the next run's partial-check deletes and rebuilds).
+echo "[db-backup] creating draft release $TAG on $BACKUP_REPO"
+gh release create "$TAG" --repo "$BACKUP_REPO" --draft \
     --title "sibyl DB backup ${STAMP}" \
     --notes "Encrypted weekly pg_dump (-Fc, TimescaleDB-complete). Restore: scripts/restore_db_from_github.sh in raold/sibyl. Dump: $((DUMP_BYTES / 1024 / 1024)) MiB plaintext." \
     "$WORK_DIR/sibyl_${STAMP}.dump.age" \
     "$WORK_DIR/roles_${STAMP}.sql.age" \
     "$WORK_DIR/manifest_${STAMP}.sha256"
+gh release edit "$TAG" --repo "$BACKUP_REPO" --draft=false
+echo "[db-backup] $TAG published"
 
 echo "[db-backup] pruning old releases (28d + 6 monthly keepers)"
-DELETIONS=$(gh release list --repo "$BACKUP_REPO" --limit 200 \
-    --json tagName,createdAt \
-    | python3 "$REPO_DIR/scripts/backup_retention.py")
+RELEASES_JSON=$(gh release list --repo "$BACKUP_REPO" --limit 200 --json tagName,createdAt)
+TOTAL_BACKUPS=$(echo "$RELEASES_JSON" | python3 -c "import json,sys; print(sum(1 for r in json.load(sys.stdin) if r['tagName'].startswith('backup-')))")
+DELETIONS=$(echo "$RELEASES_JSON" | python3 "$REPO_DIR/scripts/backup_retention.py")
+N_DELETE=$(echo "$DELETIONS" | grep -c . || true)
+# Defense-in-depth vs a selector bug: never delete everything.
+if (( N_DELETE >= TOTAL_BACKUPS )); then
+    echo "[db-backup] REFUSING prune: selector wants $N_DELETE of $TOTAL_BACKUPS backups — selector bug?" >&2
+    exit 1
+fi
 for tag in $DELETIONS; do
+    [[ "$tag" == backup-* ]] || continue # shell-side guard mirrors the selector's
     echo "[db-backup] deleting $tag"
     gh release delete "$tag" --repo "$BACKUP_REPO" --yes --cleanup-tag
 done

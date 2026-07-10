@@ -50,8 +50,10 @@ if [[ -n "${DB_NAME:-}" && "$TARGET_DB" == "$DB_NAME" && "$FORCE" -ne 1 ]]; then
 fi
 
 if [[ -z "$TAG" ]]; then
-    TAG=$(gh release list --repo "$BACKUP_REPO" --limit 50 --json tagName \
-        --jq '[.[] | select(.tagName | startswith("backup-"))][0].tagName')
+    # Explicit max_by(createdAt) — never trust the CLI's implicit list order
+    # (panel). Drafts (partial uploads) are excluded.
+    TAG=$(gh release list --repo "$BACKUP_REPO" --limit 50 --json tagName,createdAt,isDraft \
+        --jq '[.[] | select((.tagName | startswith("backup-")) and (.isDraft | not))] | max_by(.createdAt) | .tagName')
     [[ -n "$TAG" && "$TAG" != "null" ]] || { echo "no backup-* releases found on $BACKUP_REPO" >&2; exit 1; }
 fi
 
@@ -73,21 +75,37 @@ age -d -i "$IDENTITY" -o "${ROLES_AGE%.age}" "$ROLES_AGE"
 echo "[restore] roles file decrypted to ${ROLES_AGE%.age} — apply manually on a FRESH box (psql -f), skip if roles already exist"
 
 PSQL=(psql -h "${DB_HOST:-127.0.0.1}" -p "${DB_PORT:-5432}" -U "${DB_USER:-sibyl}")
-export PGPASSWORD="${DB_PASSWORD:-}"
+# Only export a password that exists — an empty PGPASSWORD makes libpq try
+# "" instead of falling back to trust/peer auth (panel).
+if [[ -n "${DB_PASSWORD:-}" ]]; then export PGPASSWORD="$DB_PASSWORD"; fi
 
 echo "[restore] creating $TARGET_DB + TimescaleDB pre-restore"
 "${PSQL[@]}" -d postgres -c "CREATE DATABASE ${TARGET_DB}"
 "${PSQL[@]}" -d "$TARGET_DB" -c "CREATE EXTENSION IF NOT EXISTS timescaledb"
 "${PSQL[@]}" -d "$TARGET_DB" -c "SELECT timescaledb_pre_restore()"
 
-echo "[restore] pg_restore (single-job — chunk catalogs are ordering-sensitive)"
+# Single-job by default (safe everywhere; recent TimescaleDB supports -j,
+# tune later if restore time matters). pg_restore exits NONZERO on ignorable
+# errors — notably the dump's own CREATE EXTENSION colliding with the one we
+# just created, which the official TimescaleDB restore flow expects — so we
+# tolerate the exit code and gate on the sanity checks below instead.
+echo "[restore] pg_restore (errors like 'extension already exists' are expected)"
+set +e
 pg_restore -h "${DB_HOST:-127.0.0.1}" -p "${DB_PORT:-5432}" -U "${DB_USER:-sibyl}" \
     -d "$TARGET_DB" --no-owner --no-acl "$DUMP"
+RESTORE_RC=$?
+set -e
+[[ $RESTORE_RC -eq 0 ]] || echo "[restore] pg_restore exit=$RESTORE_RC (ignorable errors present) — verifying content"
 
 "${PSQL[@]}" -d "$TARGET_DB" -c "SELECT timescaledb_post_restore()"
 
-echo "[restore] sanity: table count + a known-irreplaceable table"
-"${PSQL[@]}" -d "$TARGET_DB" -Atc "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public'"
-"${PSQL[@]}" -d "$TARGET_DB" -Atc "SELECT COUNT(*) FROM odds_history" || true
+echo "[restore] sanity gate: the restore FAILS unless real content landed"
+TABLE_COUNT=$("${PSQL[@]}" -d "$TARGET_DB" -Atc "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public'")
+echo "[restore] public tables: $TABLE_COUNT"
+if (( TABLE_COUNT < 10 )); then
+    echo "[restore] FAILED — only $TABLE_COUNT public tables restored" >&2
+    exit 1
+fi
+"${PSQL[@]}" -d "$TARGET_DB" -Atc "SELECT 'odds_history rows: ' || COUNT(*) FROM odds_history" || true
 
 echo "[restore] DONE — $TAG restored into $TARGET_DB"

@@ -90,3 +90,22 @@ class TestRetention:
             _r("backup-2026-03-15", "2026-03-15"),  # only March release → keeper
         ]
         assert select_deletions(releases, TODAY) == []
+
+    def test_total_outage_never_deletes_the_survivors(self) -> None:
+        # Panel CRITICAL, refuted-and-pinned: monthly keepers are relative to
+        # RELEASE dates, not today — if backups stop entirely, the newest 6
+        # months' keepers survive forever; the newest backup is untouchable.
+        releases = [
+            _r("backup-2025-01-05", "2025-01-05"),
+            _r("backup-2025-02-02", "2025-02-02"),
+            _r("backup-2025-03-02", "2025-03-02"),
+        ]
+        # 16+ months later, everything is ancient — all three are keepers.
+        assert select_deletions(releases, date(2026, 7, 12)) == []
+
+    def test_newest_release_is_always_kept(self) -> None:
+        # Whatever the mix, the most recent backup can never be selected.
+        releases = [_r(f"backup-2024-{m:02d}-01", f"2024-{m:02d}-01") for m in range(1, 13)]
+        deletions = select_deletions(releases, TODAY)
+        assert "backup-2024-12-01" not in deletions
+        assert len(deletions) == 6  # 12 ancient months → 6 keepers survive
