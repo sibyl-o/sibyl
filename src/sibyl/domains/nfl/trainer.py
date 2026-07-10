@@ -323,6 +323,7 @@ class NFLModelTrainer:
         tracker: Any = None,
         min_feature_importance: float = 0.0,
         tune: bool = False,
+        require_calibration: bool = True,
     ) -> dict[str, Any]:
         """Run the full training pipeline.
 
@@ -334,6 +335,10 @@ class NFLModelTrainer:
             tracker: Optional MLflow tracker for experiment logging
             min_feature_importance: Prune features below this threshold (0 = no pruning).
             tune: Run hyperparameter grid search with temporal CV.
+            require_calibration: FAIL-CLOSED (v5 default) — abort the run when
+                either calibrator fails to fit, instead of shipping a model
+                that paper-trades raw uncalibrated probabilities (v4 did, for
+                months, unnoticed). Pass False only for offline experiments.
 
         Returns:
             Dictionary with evaluation metrics
@@ -555,6 +560,16 @@ class NFLModelTrainer:
 
         # Fit beta calibration (3-param) on val_cal predictions
         beta_cal = self._fit_beta_calibration(win_probs_va, y_val_cal["home_win"].values)
+
+        if require_calibration and (beta_cal is None or venn_abers is None):
+            raise RuntimeError(
+                "Calibrator fitting failed "
+                f"(beta_cal={'ok' if beta_cal is not None else 'FAILED'}, "
+                f"venn_abers={'ok' if venn_abers is not None else 'FAILED'}) — "
+                "aborting: an uncalibrated model must never ship silently "
+                "(v5 fail-closed; pass require_calibration=False for offline "
+                "experiments)."
+            )
 
         if tune:
             metrics["tuned_params"] = best_params

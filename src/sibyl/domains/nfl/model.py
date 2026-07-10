@@ -266,15 +266,19 @@ class NFLPredictionModel(PredictionModel):
             ensemble_std = None
             if len(self._ensemble_win_prob) >= 2:
                 ens_probs = [float(m.predict_proba(X)[0, 1]) for m in self._ensemble_win_prob]
-                home_win_prob = float(np.mean(ens_probs))
+                raw_win_prob = float(np.mean(ens_probs))
                 ensemble_std = float(np.std(ens_probs))
             else:
-                home_win_prob = float(self._win_prob_model.predict_proba(X)[0, 1])
+                raw_win_prob = float(self._win_prob_model.predict_proba(X)[0, 1])
+            home_win_prob = raw_win_prob
 
-            # Beta calibration is now the FINAL transform on the win
+            # Beta calibration is the final STATIC transform on the win
             # probability (v5, panel-ruled): with the 60/40 Bayesian blend
-            # removed, nothing uncalibrated mixes in after this point, so the
-            # calibration guarantee actually holds at serving time.
+            # removed, nothing uncalibrated mixes in behind the calibrator.
+            # The BayesianCalibrationTracker below is a separate ADAPTIVE
+            # live-drift layer — it adjusts the CONTRACT probability and is
+            # fit on live contract-settlement feedback (its own domain), a
+            # recalibration cascade rather than the blend's domain mixing.
             if self._beta_cal is not None:
                 home_win_prob = self._beta_cal.transform(home_win_prob)
 
@@ -290,12 +294,18 @@ class NFLPredictionModel(PredictionModel):
             if self.calibration_tracker is not None:
                 prob = self.calibration_tracker.adjusted_prob(prob)
 
-            # Conformal prediction interval from Venn-ABERS
+            # Conformal interval from Venn-ABERS — WIN contracts only, and
+            # from the RAW pre-calibration score (v5, panel-ruled): VA is
+            # fit on raw val-split ensemble scores, so (a) feeding it the
+            # beta-calibrated (or tracker-adjusted) prob is a domain shift,
+            # and (b) spread/total contract probs are CDF-transformed
+            # quantities VA never saw — those honestly get NO interval until
+            # per-market calibrators ship (v6).
             prob_lower = None
             prob_upper = None
-            if self._venn_abers is not None:
+            if self._venn_abers is not None and metadata.contract_type == "win":
                 try:
-                    prob_lower, prob_upper = self._venn_abers.predict_interval(prob)
+                    prob_lower, prob_upper = self._venn_abers.predict_interval(raw_win_prob)
                 except Exception:
                     logger.debug("Venn-ABERS interval failed", exc_info=True)
 

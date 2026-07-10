@@ -216,6 +216,31 @@ class TestV5CalibrationPath:
         result = model_with_mocks.predict_full("KXNFL-26-WIN-KC", meta, week=5)
         assert "bayesian_prob" not in result
 
+    def test_venn_abers_interval_from_raw_score_win_contracts_only(self, model_with_mocks):
+        # VA is fit on RAW val-split scores: the interval must be computed
+        # from the raw pre-calibration win prob (0.65 here), never the
+        # beta-calibrated one (0.7) — and only for WIN contracts (spread/
+        # total probs are CDF-transformed quantities VA never saw).
+        beta = MagicMock()
+        beta.transform.return_value = 0.7
+        model_with_mocks._beta_cal = beta
+        va = MagicMock()
+        va.predict_interval.return_value = (0.6, 0.72)
+        model_with_mocks._venn_abers = va
+
+        meta = _make_metadata("win", home_team="KC", away_team="BAL")
+        result = model_with_mocks.predict_full("KXNFL-26-WIN-KC", meta, week=5)
+        va.predict_interval.assert_called_once_with(pytest.approx(0.65))
+        assert result["prob_lower"] == 0.6
+        assert result["prob_upper"] == 0.72
+
+        va.reset_mock()
+        meta = _make_metadata("spread", home_team="KC", away_team="BAL", line=-3.0)
+        result = model_with_mocks.predict_full("KXNFL-26-SPREAD-KC", meta, week=5)
+        va.predict_interval.assert_not_called()
+        assert result["prob_lower"] is None
+        assert result["prob_upper"] is None
+
     def test_model_has_no_bayesian_expert_field(self):
         # The blend path is removed structurally, not just disabled.
         assert not hasattr(NFLPredictionModel(), "_bayesian_expert")
