@@ -46,6 +46,30 @@ def stubbed_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, st
     )
     uv_stub.chmod(0o755)
 
+    # A `date` stub honoring SIBYL_TEST_DATE=YYYY-MM-DD makes the NFL
+    # season-start-year rule table-testable at fixed anchor dates (panel:
+    # deriving the expectation from the wall clock only proves the script
+    # agrees with itself). Unset → delegates to the real date. Portable
+    # across BSD/GNU because it never uses `-d`.
+    date_stub = bin_dir / "date"
+    date_stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ -n "${SIBYL_TEST_DATE:-}" ]; then\n'
+        "  Y=${SIBYL_TEST_DATE%%-*}; rest=${SIBYL_TEST_DATE#*-}\n"
+        "  M=${rest%%-*}; D=${rest#*-}\n"
+        '  for arg in "$@"; do\n'
+        '    case "$arg" in\n'
+        '      +%Y) echo "$Y"; exit 0;;\n'
+        '      +%m) echo "$M"; exit 0;;\n'
+        '      +%Y%m%d) echo "$Y$M$D"; exit 0;;\n'
+        '      +%Y-%m-%dT%H:%M:%SZ) echo "${SIBYL_TEST_DATE}T00:00:00Z"; exit 0;;\n'
+        "    esac\n"
+        "  done\n"
+        "fi\n"
+        'exec /bin/date "$@"\n'
+    )
+    date_stub.chmod(0o755)
+
     # Mimic the repo layout the script expects.
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -53,13 +77,19 @@ def stubbed_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, st
         "log_path": str(log),
         "repo": str(repo),
         "uv_bin": str(uv_stub),
+        "bin_dir": str(bin_dir),
     }
 
 
-def _run(domain: str, stubbed_env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def _run(
+    domain: str, stubbed_env: dict[str, str], *, test_date: str | None = None
+) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["SIBYL_REPO_DIR"] = stubbed_env["repo"]
     env["SIBYL_UV_BIN"] = stubbed_env["uv_bin"]
+    if test_date is not None:
+        env["SIBYL_TEST_DATE"] = test_date
+        env["PATH"] = stubbed_env["bin_dir"] + os.pathsep + env["PATH"]
     return subprocess.run(
         ["bash", str(SCRIPT), domain],
         env=env,
@@ -129,8 +159,55 @@ def test_nhl_trains_versioned_dir_then_gates(stubbed_env):
     assert calls[1][:5] == ["run", "sibyl", "model", "auto-promote", "nhl"]
 
 
+def test_nfl_uses_season_start_year_not_calendar_year(stubbed_env):
+    """NFL v5 wiring: NFL seasons are labeled by START year (month >= 9
+    convention, matching the R ingest scripts). An offseason run (Jan-Aug)
+    must validate on the COMPLETE prior season — passing the bare calendar
+    year would fail with 'No completed games found' until mid-September.
+    """
+    result = _run("nfl", stubbed_env)
+    assert result.returncode == 0, result.stderr
+    calls = _calls(stubbed_env["log_path"])
+    assert len(calls) == 2
+    assert calls[0][:4] == ["run", "sibyl", "train", "nfl"]
+
+    now = datetime.now(UTC)
+    expected_season = now.year if now.month >= 9 else now.year - 1
+    assert calls[0][6] == "--val-season"
+    assert calls[0][7] == str(expected_season)
+    seasons = calls[0][5].split(",")
+    assert len(seasons) == 5
+    assert str(expected_season) in seasons
+    assert calls[0][9].startswith("models/nfl_")
+    assert calls[0][9] != "models/nfl_v1"
+    assert calls[1][:5] == ["run", "sibyl", "model", "auto-promote", "nfl"]
+
+
+@pytest.mark.parametrize(
+    ("test_date", "expected_val"),
+    [
+        ("2026-08-15", "2025"),  # offseason: complete prior season = v5 holdout
+        ("2026-10-15", "2026"),  # in-season: rolls to the live season
+        ("2027-02-15", "2026"),  # post-Super-Bowl: freshest COMPLETE season
+        ("2027-07-15", "2026"),  # deep offseason: still the complete 2026
+    ],
+)
+def test_nfl_val_season_anchor_dates(stubbed_env, test_date, expected_val):
+    """Table-driven anchors (panel): pins the INTENDED rule at fixed dates —
+    including the post-Super-Bowl case where a mis-read of the arithmetic
+    suggested a 6-month staleness that does not exist (Feb 2027 → 2026).
+    The only true gap (Sep 1 → week-1 completion) fail-and-waits by design.
+    """
+    result = _run("nfl", stubbed_env, test_date=test_date)
+    assert result.returncode == 0, result.stderr
+    train = _calls(stubbed_env["log_path"])[0]
+    assert train[6] == "--val-season"
+    assert train[7] == expected_val
+    assert expected_val in train[5].split(",")
+
+
 def test_rejects_unsupported_domain(stubbed_env):
-    """Whitelisted to mlb/nhl — protects against drift later when someone
+    """Whitelisted to mlb/nhl/nfl — protects against drift later when someone
     adds e.g. nba and forgets the seasons-window assumption holds.
     """
     result = _run("nba", stubbed_env)

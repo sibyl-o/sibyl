@@ -1,0 +1,14 @@
+[Unit]
+Description=Sibyl weekly NFL retrain — Sun 03:00 UTC
+
+[Timer]
+# Sunday 03:00 UTC — 30 min after the nhl retrain to spread I/O (mlb 02:00,
+# nhl 02:30). Versioned candidates flow through the fail-closed
+# sports_promotion gate; a non-promoting week is a normal outcome.
+OnCalendar=Sun *-*-* 03:00:00 UTC
+Persistent=true
+RandomizedDelaySec=600
+Unit=sibyl-retrain-nfl.service
+
+[Install]
+WantedBy=timers.target

@@ -48,11 +48,11 @@ set -euo pipefail
 
 DOMAIN="${1:-}"
 if [[ -z "$DOMAIN" ]]; then
-    echo "usage: $0 <mlb|nhl>" >&2
+    echo "usage: $0 <mlb|nhl|nfl>" >&2
     exit 64
 fi
-if [[ "$DOMAIN" != "mlb" && "$DOMAIN" != "nhl" ]]; then
-    echo "unsupported domain: $DOMAIN (expected: mlb, nhl)" >&2
+if [[ "$DOMAIN" != "mlb" && "$DOMAIN" != "nhl" && "$DOMAIN" != "nfl" ]]; then
+    echo "unsupported domain: $DOMAIN (expected: mlb, nhl, nfl)" >&2
     exit 64
 fi
 
@@ -60,6 +60,26 @@ REPO="${SIBYL_REPO_DIR:-/home/sibyl/sibyl}"
 UV_BIN="${SIBYL_UV_BIN:-$HOME/.local/bin/uv}"
 TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 CURRENT_YEAR="$(date -u +%Y)"
+
+# NFL seasons span calendar years and are labeled by their START year
+# (the R ingest scripts use the same month>=9 convention). Passing the
+# bare calendar year as --val-season would fail all offseason runs
+# (Jan-Aug: zero completed games for the new label) — e.g. an August 2026
+# run must validate on the COMPLETE 2025 season, which is exactly the v5
+# gate's pre-season holdout. Post-Super-Bowl the arithmetic still lands
+# on the freshest complete season (Feb 2027: 2027-1 = 2026). The ONLY
+# gap is the ~10 days between Sep 1 and week-1 completion: that one run
+# targets a zero-game season, the trainer fails, set -e aborts pre-gate
+# (production untouched), and the next Sunday self-heals — expected,
+# fail-and-wait by design (panel-reviewed; a games-exist pre-check would
+# couple this wrapper to the DB for two noisy-but-safe runs per year).
+# 10# forces base-10: date +%m zero-pads, and a bare "08"/"09" is invalid
+# OCTAL in bash arithmetic — the comparison silently fails (=false) exactly
+# in August/September (caught by the anchor-date tests; ingest-odds-smart.sh
+# guards the same hazard).
+if [[ "$DOMAIN" == "nfl" && "$((10#$(date -u +%m)))" -lt 9 ]]; then
+    CURRENT_YEAR="$((CURRENT_YEAR - 1))"
+fi
 TRAILING_4="$((CURRENT_YEAR - 4))"
 
 # Build seasons list: trailing 4 + current. Current year MUST be in the
