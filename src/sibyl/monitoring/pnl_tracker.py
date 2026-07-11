@@ -109,8 +109,15 @@ class PnLTracker:
         self,
         initial_equity_cents: int,
         config: PnLConfig | None = None,
+        *,
+        log_flips: bool = True,
     ):
         self.config = config or PnLConfig()
+        # Replay/fold trackers (ADR-013 shadow verify) set log_flips=False so
+        # historical position-flips don't re-log a warning wall on every boot —
+        # which drowned out the one LIVE flip that mattered (2026-07-11 crypto
+        # phantom-residual incident). Live trackers keep the loud default.
+        self._log_flips = log_flips
 
         # Cash tracking
         self._initial_equity_cents = initial_equity_cents
@@ -274,7 +281,8 @@ class PnLTracker:
 
         # If we still have remaining, we flipped sides
         if remaining > 0:
-            logger.warning(
+            _flip_log = logger.warning if getattr(self, "_log_flips", True) else logger.debug
+            _flip_log(
                 "Position flip on %s: closing %d but had %d, flipping to %s with %d residual",
                 contract_id,
                 quantity,

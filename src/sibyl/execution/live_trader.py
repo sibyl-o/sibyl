@@ -477,6 +477,15 @@ class LiveTrader:
         self._trade_logger = trade_logger
         self._alert_manager = alert_manager
         self._reconciler = reconciler
+        # Cross-client mirror (positions-ledger rule): paper clients fill
+        # resting (non-IOC) orders asynchronously inside update_quote/set_price
+        # sweeps; without this listener those fills mutate the client book but
+        # never reach PnLTracker (the 2026-07-11 crypto phantom-flip incident).
+        # hasattr-gated so real exchange clients (which report fills via their
+        # own order lifecycle) are untouched.
+        for _venue_client in self._clients.values():
+            if hasattr(_venue_client, "set_fill_listener"):
+                _venue_client.set_fill_listener(self._on_sweep_fill)
 
         # TRADE approval gate (ADR-005 §"PROMOTE auto-execution
         # asymmetry" sibling). Constructed unconditionally so paper
@@ -2469,6 +2478,52 @@ class LiveTrader:
                 exc,
             )
             return True
+
+    def _on_sweep_fill(self, fill: Any, order: Order) -> None:
+        """Record a resting-order sweep fill from the paper client.
+
+        Registered via ``PaperMarketClient.set_fill_listener`` (hasattr-gated
+        in ``__init__``). Sweep fills happen INSIDE the client on
+        ``update_quote``/``set_price`` — there is no executor Order round-trip,
+        so ``_on_fill_callback`` never fires for them. Before this hook those
+        fills silently diverged the client book from the tracker (2026-07-11
+        crypto phantom-flip incident: client no×900 vs tracker no×100 → exit
+        sized from the inflated client quantity → PnLTracker flip branch minted
+        134,100¢ of phantom residuals and false-tripped the drawdown gate).
+
+        Mirrors the core bookkeeping of ``_on_fill_callback``: fill-id dedup,
+        ``record_fill``, shadow-ledger append, positions-dirty flag. Signal-
+        context extras (VPIN, alpha stamping) don't apply — a sweep fill has no
+        signal in scope; its signal-side accounting happened at placement.
+        """
+        fill_key = f"sweep:{getattr(fill, 'fill_id', '')}"
+        processed = getattr(self, "_processed_fill_ids", None)
+        if processed is None:
+            self._processed_fill_ids = set()
+            processed = self._processed_fill_ids
+        if fill_key in processed:
+            return
+        processed.add(fill_key)
+
+        self._pnl_tracker.record_fill(
+            fill.contract_id,
+            fill.side,
+            fill.price_cents,
+            fill.quantity,
+            fee_cents=getattr(fill, "fee_cents", 0),
+        )
+        # Shadow paper-ledger producer (ADR-013) — same append the placement
+        # path does, so the fold reconciles sweep fills too.
+        self._shadow_ledger_fill(order, fill.price_cents)
+        self._positions_dirty = True
+        logger.info(
+            "sweep fill recorded: %s %s %dx @%d¢ (resting order %s) — tracker mirrored",
+            fill.side.value if hasattr(fill.side, "value") else fill.side,
+            fill.contract_id,
+            fill.quantity,
+            fill.price_cents,
+            getattr(order, "order_id", "?")[:8],
+        )
 
     def _on_fill_callback(self, order: Order, signal: Signal) -> None:
         """Sync callback from executor on fill events.
