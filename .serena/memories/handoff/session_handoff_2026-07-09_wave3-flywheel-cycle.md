@@ -1,0 +1,30 @@
+# Session handoff — 2026-07-09 evening (wave-3 execution: #1239–#1245 shipped + deployed; first flywheel cycle recorded)
+
+Wave-3's build items executed end-to-end in one arc and the FIRST full flywheel measurement cycle ran tonight with launch-guard evidence recorded (protocol §8). Every PR panel-reviewed pre-merge, findings adjudicated against source; all merged + deployed to gmk same-day. All paper, no live-capital change.
+
+## Merged + deployed today (evening arc)
+- **#1240 (`bbfde938`) — decision protocol LOCKED**: `docs/preregistration/2026-08-19-decision-protocol.md`. Looks = Aug-19 then monthly 19ths (dailies monitoring-only); BH q=0.10 per family per direction at looks only; Gate 1 BH-p<0.10 + Gate 2 DSR≥0.95; evaluability (n≥30 + nonzero var; non-evaluable → p=1.0 under frozen m); preset freeze w/ [0.75×,1.25×]×2-consecutive-weekly amendment trigger; ratio_spread ≥Aug-20; futures = benchmark-vs-vanilla, NOT a fast domain. Closes ADR-023 D3 + campaign FDR.
+- **#1239 — dispatch draft-rot sweep**: `dispatch/draft_sweep.py` + 13:10 UTC daily timer (gmk-enabled); opt-in `SIBYL_DRAFT_SWEEP_AUTOREADY` (OFF).
+- **#1241 — NBBO un-starved + §6 harness**: launch guard found 21/21 trade-log lines null-NBBO (options CONTRACTS never matched subscribed UNDERLYING books). OCaml fallback `E.get_orderbook` at the fill site (gated `Trade_log.enabled()`, bounded by #1214 transport) + weekly fill-calibration harness (`scripts/write_fill_calibration.py`, Fri 23:05 UTC timer LIVE; no sample floor per §6; Friday-anchored week key; per-week bootstrap seed).
+- **#1242 — futures paired comparison (§3 Family B #3)**: dated CONTRACT twin of the vanilla book (`futures_paper_book.jsonl`; gap-spanning withheld from the PAIRED series only) + `write_futures_paired_artifact` → `futures_paired.json` (informational_only). Panel adds: `*_last_date` staleness fields; mid-comparison exception → artifact rewritten `available:false`+`error`.
+- **#1243 — watchdog crash-loop fix**: dispersion + earnings_straddle (only 300s-tick arms) SIGABRT-looped 58×/day SINCE FIRST DEPLOY — loop pets WATCHDOG=1 at tail then sleeps full tick ≥ WatchdogSec=300 → killed at exactly 301s, zero completed cycles ever (2/12 sleeves DOA). Fix `inter_cycle_wait`: 60s slices, pet between slices; hung cycles still caught by cycle-timeout + zombie guard; slice self-clamps to `$WATCHDOG_USEC/2`. **LIVE-VERIFIED**: both arms continuous past 301s, NRestarts=0, first-ever completed cycles.
+- **#1244 — per-leg `filled_qty` schema (ratio_spread §7 prep)**: OCaml legs carry `filled_qty` (Int when known, Null when ack=0 → preserves legacy full-qty fallback); ledger books per-leg only when ALL legs non-null int; `request_id::symbol` keys in the same flat checkpoint dict; bare-key ROLLBACK MIRROR (max leg cum — old code never re-books a new checkpoint); duplicate-symbol → legacy fallback + WARNING. Panel's 5-leg-consensus "regressing fills book negatives" CRITICAL **REFUTED at source** (shared `book_qty <= 0` guard after both branches) — pinned w/ test.
+- **#1245 — security lock bumps**: all 7 HIGH dependabot cleared (nltk 3.10.0, pyjwt 2.13.0, starlette 1.3.1, cryptography 49.0.0, python-multipart 0.0.32, pydantic-settings 2.14.2), per-package `uv lock --upgrade-package`. Panel MEDIUMs collapsed at source: zero direct jwt.decode/cryptography/nltk call sites (transitive via mcp/pygithub/textblob). Post-deploy: dashboard HTTP 200, textblob/nltk smoke green.
+- Drive-by: **macOS dx_kernel `sock_dir` fixture** (pytest tmp_path ~130 chars > 104-byte `sun_path` → bind "File name too long"; sockets now bind under /tmp mkdtemp).
+
+## FIRST FLYWHEEL CYCLE — launch-guard evidence (2026-07-09 22:01–22:31 UTC)
+benchmark-putwrite ✓ 22:01; sleeves ✓ 22:15 (10/10 processed, 0 withheld, rounds_scored=10, **points_written=0** — PSR refused below 30-obs floor, the honesty gate holding day-one; control_points=1; kill_recommended=[]; legs_limit_booked=20/mid=0 — corpus pre-dates #1241, mid-booking engages with next RTH fills); strat-returns ✓ 22:31 (VRP 1 obs, MOP 2 obs). **12/12 pre-registered series hold their first real return row dated 2026-07-09**; control_1n first cross-sleeve day `{-0.00429398, n_strategies: 10}`. First `futures_paired.json`: available:true, last_dates aligned 2026-07-08, n_obs=2, published:false, p=1.0, informational_only:true — per contract. First PUBLISHED PSR/p-values ~2026-08-19 by construction.
+
+## Gated remainders (NOT buildable now — do not re-open as work items)
+Kill-enforce stage ii: only after first operator-confirmed real kill + ≥30 published obs (ADR-023 §3-D4 ladder). DM/HAC: needs n>60 (~Sep). Decision-look runner: build near Aug-19 when artifact shapes are settled. ECE re-check ~Jul 20 at n≈150 (Phase-3 kill STANDS; shadow crypto_20260704_1900 improved to ECE 0.043/skill +0.027).
+
+## Watch items / next
+- Tomorrow (Fri): first natural fill-calibration timer fire 23:06 UTC (week_ending 2026-07-10); verify next RTH fill logs non-null bid/ask_cents (the #1241 fallback's live proof) + legs_mid_booked starts counting.
+- The 22:40 flywheel watcher's own PG query had a bug (`created_at` not a column on model_performance_series) — monitor-side only, expired with the watcher; use `window_anchor` if re-arming.
+- OPEN drafts for operator: #1211 (health-fixes circuit-breaker part). #1227 basis hardenings were merged 2026-07-09 (earlier arc).
+- Plan items remaining: NFL v5 prep (days 8-14); security triage DONE (#1245).
+
+## Standing constraints (unchanged)
+Paper-only; promotion operator-gated. Integer cents. Measurement fail-soft / gates fail-closed / never fabricate. Primary checkout git-READ-ONLY (worktrees; `git -C <literal-path>`). Panel ALL legs (`providers=""`; OpenAI quota-dead, accept 6/7) before ANY merge; adjudicate vs source. Single-line commits, no attribution headers. `just pre-push` before push.
+
+Prior arc same day: `mem:handoff/session_handoff_2026-07-09_panel-sweep-tidying` (Kraken dedup #1233, live_validated persist #1234, tidying batch, subagent governance incident).
