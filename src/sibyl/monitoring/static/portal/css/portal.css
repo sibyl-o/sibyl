@@ -34,6 +34,9 @@
   --confirmed: #2BD97C;
   --pnl-up: #2BD97C;
   --pnl-down: #E5534B;
+  --ink: #d0d0d8;         /* spec 2.1 neutral ladder top (alias of --text) */
+  --faint: #5a6472;       /* spec 2.1 neutral ladder bottom */
+  --warn: #E8713D;        /* alias of --warn-c for style-attr use (class .warn was taken) */
   --surf: #161b22;        /* Pulse card surface */
   --surf2: #1c232c;
   --hair: #242b34;        /* Pulse hairline */
