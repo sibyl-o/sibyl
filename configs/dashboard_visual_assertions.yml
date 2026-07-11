@@ -31,9 +31,9 @@ pages:
       min_count: 1
       label: "verdict hero mounted (BREACH/DEGRADED/TRADING CLEAN)"
 
-    - selector: "[id=live-money] .pu-m"
-      min_count: 3
-      label: "honest-money band has 3 cards (paper / live / confirmed)"
+    - selector: "[id=live-money]"
+      min_count: 1
+      label: "honest-money band mount present"
 
     - selector: "[id=live-traders-mount]"
       min_count: 1

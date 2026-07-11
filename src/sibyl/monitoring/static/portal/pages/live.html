@@ -164,6 +164,9 @@
     realized: null, spark: null, paperPct: null, paperCents: null, liveCents: null };
 
   App.pages.live = function (root) {
+    // Paint the READING hero synchronously — no section is ever silently blank
+    // (recipe rule; also what the visual audit asserts). Data repaints it.
+    renderHero();
     // A1: one composite round-trip (/api/portal/live) feeds every section's
     // pure renderXxx(). bootTape stays a websocket mount (not in the composite).
     bootComposite();
