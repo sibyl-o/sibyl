@@ -249,8 +249,15 @@
     const subtitle = document.getElementById("futures-subtitle");
     if (!subtitle) return;
     const roots = allocation.enabled_roots || [];
+    // Reviewer fix (PR #1282): keep the overlay's sizing config visible — an
+    // operator must be able to verify base capital + target vol on this page.
+    const cap = allocation.base_capital_cents != null
+      ? "$" + (allocation.base_capital_cents / 100000).toFixed(0) + "k base" : null;
+    const tv = allocation.target_vol_annualized != null
+      ? (allocation.target_vol_annualized * 100).toFixed(1) + "% target vol" : null;
+    const bits = [roots.join(" / "), cap, tv, "TSMOM + beta-hedge · 60s refresh"].filter(Boolean);
     if (roots.length > 0) {
-      subtitle.textContent = roots.join(" / ") + " · TSMOM + beta-hedge · 60s refresh";
+      subtitle.textContent = bits.join(" · ");
     }
   }
 
