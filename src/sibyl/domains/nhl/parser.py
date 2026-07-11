@@ -141,8 +141,9 @@ class NHLContractParser(ContractParser):
         """Extract (calendar year, NHL season, ISO date) from ticker date parts.
 
         NHL seasons are labeled by their END year everywhere in this codebase
-        (nhl_games.season, plugin._current_nhl_season, data fetcher): an
-        Oct-Dec game belongs to season year+1; a Jan-Jun game to season year.
+        (nhl_games.season, plugin._current_nhl_season, data fetcher): a
+        Sep-Dec game (Sep = preseason) belongs to season year+1; a Jan-Jun
+        game to season year. Jul/Aug have no NHL games (off-season).
         Minting the CALENDAR year here starved the serve path for every
         Oct-Dec game of every season — the plugin loaded end-year frames
         while extractors filtered season == calendar year → EMPTY → all 54
