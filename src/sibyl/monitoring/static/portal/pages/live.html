@@ -180,11 +180,13 @@
     if (App.pages.live._healthTimer) clearInterval(App.pages.live._healthTimer);
     App.pages.live._healthTimer = setInterval(() => {
       if (document.visibilityState !== "visible") return;
-      // B1: refresh via the composite (one SWR/server-cached round-trip) instead
-      // of bootSystemHealth()+bootStats() — the latter re-fetched the 173KB NAV
-      // 168h curve separately every 30s even though the composite already carries
-      // `nav`. bootComposite() reuses data.nav and per-section-falls-back on error.
-      bootComposite(); loadMeasurementHealth();
+      // The 30s poll re-fetches the money hero + system health. bootStats()
+      // re-requests the 168h NAV curve, but that response is browser-cached
+      // (stale-while-revalidate, see the /portfolio/nav allowlist in
+      // ops_dashboard._SecurityHeadersMiddleware), so the redundant fetch is a
+      // cache hit — no 173KB tunnel round-trip. Safety state (halts/units) is
+      // NOT SWR-cached, so this poll always shows the live kill-switch state.
+      bootSystemHealth(); bootStats(); loadMeasurementHealth();
     }, 30_000);
     // Refresh recs on the same cadence — the recommendation_* WS events the page
     // used to subscribe to are never published, so poll instead of listening dead.

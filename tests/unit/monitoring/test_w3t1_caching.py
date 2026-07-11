@@ -189,15 +189,26 @@ class TestPageFragmentETags:
 
 
 class TestApiStaleWhileRevalidate:
-    def test_api_get_has_swr(self, client):
-        """A read-only /api GET must carry private stale-while-revalidate so the
-        browser serves reloads/polls from cache instead of a cold tunnel trip."""
-        resp = client.get("/api/portal/live")
+    def test_allowlisted_api_get_has_swr(self, client):
+        """A heavy, non-safety read (measurement-health) carries private SWR so
+        the browser serves a reload/poll from cache, not a cold tunnel trip."""
+        resp = client.get("/api/portal/measurement-health")
         assert resp.status_code == 200
         cc = resp.headers.get("cache-control", "")
         assert "stale-while-revalidate" in cc, f"expected SWR in Cache-Control, got: {cc!r}"
         assert "private" in cc, f"auth-gated API data must be private, got: {cc!r}"
         assert "max-age=" in cc, f"expected max-age in Cache-Control, got: {cc!r}"
+
+    def test_safety_composite_is_not_swr(self, client):
+        """The live composite carries kill-switch / halt state (and is re-fetched
+        by the WS handler) — it must NEVER be SWR-cached, only allowlisted
+        heavy/non-safety reads are."""
+        resp = client.get("/api/portal/live")
+        assert resp.status_code == 200
+        cc = resp.headers.get("cache-control", "")
+        assert "stale-while-revalidate" not in cc, (
+            f"safety-critical composite must not carry SWR, got: {cc!r}"
+        )
 
     def test_shell_is_not_swr(self, client):
         """The shell stays no-cache — the SWR branch must not leak onto it."""
