@@ -49,8 +49,8 @@
     "#fbbf24", // amber
     "#f97316", // orange
     "#a78bfa", // purple
-    "#00d68f", // teal (portal --green)
-    "#ff3d71", // red  (portal --red)
+    "#2BD97C", // teal (portal --green)
+    "#E5534B", // red  (portal --red)
   ];
 
   var DEFAULT_THRESHOLD_COLOR = "#cc3333";
@@ -116,7 +116,7 @@
     var stroke = opts.color;
     if (!stroke) {
       // Auto-colour by trend (last vs first).
-      stroke = data[data.length - 1] >= data[0] ? "#00d68f" : "#ff3d71";
+      stroke = data[data.length - 1] >= data[0] ? "#2BD97C" : "#E5534B";
     }
     svgEl.setAttribute("viewBox", "0 0 " + w + " " + h);
     // Build the polyline with DOM ops (avoids innerHTML for SVG in some IE/Edge compat).
