@@ -204,16 +204,23 @@
     }
 
     // ── rollup verdict ──
+    const subs = [priceStatus, tsmomStatus, hedgeStatus, rollStatus];
     let verdict = "ok";
-    for (const s of [priceStatus, tsmomStatus, hedgeStatus, rollStatus]) {
+    for (const s of subs) {
       if (s === "warn" || s === "fail") {
         verdict = s === "fail" ? "fail" : "warn";
       }
     }
+    // Panel fix (PR #1282): a fully-unwired overlay (every sub-check mute) is
+    // ACCRUING, not "OK — honest and operational" — no sub-check has actually
+    // confirmed anything yet. Only claim OK when at least one check passed.
+    if (verdict === "ok" && !subs.some(s => s === "ok")) verdict = "accruing";
     const stateColor = verdict === "fail" ? "var(--breach)"
-      : verdict === "warn" ? "var(--warn)" : "var(--live)";
+      : verdict === "warn" ? "var(--warn)"
+      : verdict === "accruing" ? "var(--accrue)" : "var(--live)";
     const verdictText = verdict === "fail" ? "BREACH — overlay degraded"
       : verdict === "warn" ? "WARN — honesty or roll check"
+      : verdict === "accruing" ? "ACCRUING — overlay not yet wired"
       : "OK — overlay honest and operational";
 
     mount.replaceChildren();
