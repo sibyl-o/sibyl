@@ -1,6 +1,6 @@
 # ADR-024: NFL Promotion-Gate Rebaseline — LF-v4 Replaces Leakage-Inflated v4
 
-**Status:** Accepted (2026-07-11)
+**Status:** Accepted (executed 2026-07-11, ratified post-hoc by this ADR — solo-operator audit trail)
 **Related:** ADR-005 (autonomy asymmetry), ADR-021 (measurement-first), #1248 (closing-line leakage fix), #1264 (feature allowlist), #1251/#1252/#1253/#1263 (v5 feature + calibration + retrain campaign)
 
 ## Context
@@ -30,9 +30,10 @@ fix on its own:
    purpose.
 2. **v4 serves degraded today.** The paper trader resolves `@production` →
    `models/nfl_v4`, whose four removed features are now NaN at every
-   predict. Production is a model whose top signal was amputated after
-   training — worse than either an honest retrain of its own universe or a
-   v5.
+   predict (XGBoost routes NaN down learned default branches — defined but
+   degraded output, with the model's #1 signal amputated). No interim paper
+   trades were contaminated: NFL is off-season, so zero NFL predictions
+   were made between #1248's merge (2026-07-10) and this rebaseline.
 
 All four v5 data prerequisites landed before this decision: opening-lines
 odds backfill (244,223 rows, 92% of the 2025 holdout covered), plays-2025,
@@ -44,10 +45,11 @@ calibration (#1252).
 1. **LF-v4 (`nfl_lf4_20260711`) replaces `nfl_v4` as registry production**
    via the operator force path (`sibyl model promote --to-status production`,
    which the offline gate passes for non-crypto IDs by design). LF-v4 is
-   v4's exact surviving feature universe — its `feature_names.json`, 92
-   names of which 88 still exist — retrained under the current leakage-free
-   extractor with pruning disabled (`--min-feature-importance 0`, exact pin;
-   #1264) on the weekly-script window (seasons 2021–2025, val 2025,
+   v4's exact surviving feature universe: the trainer was fed v4's original
+   92-name `feature_names.json` and the #1264 intersect-and-warn mechanism
+   dropped the 4 no-longer-emitted names, training on exactly the 88
+   survivors with pruning disabled (`--min-feature-importance 0`, exact
+   pin) on the weekly-script window (seasons 2021–2025, val 2025,
    n_val=272).
    - This promotion **bypasses the Δ-gate deliberately**: the gate compares
      against v4's leakage-inflated numbers, which this ADR declares invalid
@@ -56,19 +58,21 @@ calibration (#1252).
      leaves an amputated model in production indefinitely.
    - LF-v4's honest val-2025 metrics — **acc 0.6360, AUC 0.6778,
      Brier 0.2254** (n_val=272, beta-cal + Venn-ABERS both fitted) — become
-     the standing gate bar. Notably the honest bar came out HIGHER than
-     v4's stored accuracy (0.636 vs 0.625): the odds backfill (92% opening
-     coverage of val-2025, which v4's era never had) more than compensated
-     for the removed leakage. The rebaseline is justified by
-     reproducibility, not by the bar's direction — and a same-window,
-     same-extractor bar that candidates can be compared against
-     like-for-like is the deliverable either way.
+     the standing gate bar. Against v4's stored numbers: accuracy higher
+     (0.636 vs 0.625), AUC flat within noise (0.6778 vs 0.6774), Brier
+     marginally worse (0.2254 vs 0.2247). No causal attribution is claimed —
+     the comparison is confounded three ways (odds backfill coverage,
+     training window 2021–2025 vs 2020–2025, 4 fewer features), which is
+     precisely why this ADR argues frozen cross-era bars are meaningless.
+     The rebaseline stands on reproducibility, not the bar's direction: a
+     same-window, same-extractor bar that candidates can be compared
+     against like-for-like is the deliverable.
 2. **v5 candidates gate against LF-v4 normally.** The first candidate
    (`nfl_20260711`: all current features incl. the 4 new v5 families,
    standard 0.005 CV pruning, same seasons/val) goes through
    `sibyl model auto-promote nfl --candidate nfl_20260711` with NO special
    treatment: Δacc ≥ +0.01 ∧ ΔAUC ≥ +0.015 ∧ Brier-not-worse ∧ n_val ≥ 100
-   vs LF-v4's honest numbers. First run: acc 0.6029, AUC 0.6720,
+   (the standard #1049 thresholds, unchanged) vs LF-v4's honest numbers. First run: acc 0.6029, AUC 0.6720,
    Brier 0.2279 → **HELD** (Δacc −0.0331, ΔAUC −0.0058, ΔBrier +0.0025).
    The CV importance pruner collapsed the 435-feature universe to 15
    survivors (the 0.005 threshold interacts badly with a 435-wide, heavily
