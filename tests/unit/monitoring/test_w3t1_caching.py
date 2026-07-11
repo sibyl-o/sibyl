@@ -184,6 +184,52 @@ class TestPageFragmentETags:
 
 
 # ---------------------------------------------------------------------------
+# B3 stale-while-revalidate on read-only /api GETs
+# ---------------------------------------------------------------------------
+
+
+class TestApiStaleWhileRevalidate:
+    def test_allowlisted_api_get_has_swr(self, client):
+        """A heavy, non-safety read (measurement-health) carries private SWR so
+        the browser serves a reload/poll from cache, not a cold tunnel trip."""
+        resp = client.get("/api/portal/measurement-health")
+        assert resp.status_code == 200
+        cc = resp.headers.get("cache-control", "")
+        assert "stale-while-revalidate" in cc, f"expected SWR in Cache-Control, got: {cc!r}"
+        assert "private" in cc, f"auth-gated API data must be private, got: {cc!r}"
+        assert "max-age=" in cc, f"expected max-age in Cache-Control, got: {cc!r}"
+
+    def test_allowlist_matches_query_variant(self, client):
+        """The allowlist is exact-path, but request.url.path excludes the query
+        string — so a NAV curve with ?window_h= still matches and gets SWR."""
+        resp = client.get("/api/portal/portfolio/nav?window_h=168")
+        assert resp.status_code == 200
+        cc = resp.headers.get("cache-control", "")
+        assert "stale-while-revalidate" in cc, f"query-param variant must match, got: {cc!r}"
+
+    def test_safety_composite_is_not_swr(self, client):
+        """The live composite carries kill-switch / halt state (and is re-fetched
+        by the WS handler) — it must NEVER be SWR-cached, only allowlisted
+        heavy/non-safety reads are."""
+        resp = client.get("/api/portal/live")
+        assert resp.status_code == 200
+        cc = resp.headers.get("cache-control", "")
+        assert "stale-while-revalidate" not in cc, (
+            f"safety-critical composite must not carry SWR, got: {cc!r}"
+        )
+
+    def test_shell_is_not_swr(self, client):
+        """The shell stays no-cache — the SWR branch must not leak onto it."""
+        cc = client.get("/").headers.get("cache-control", "")
+        assert "no-cache" in cc and "stale-while-revalidate" not in cc, f"got: {cc!r}"
+
+    def test_static_is_not_swr(self, client):
+        """Static assets stay immutable — the SWR branch must not leak onto them."""
+        cc = client.get("/static/js/portal.js").headers.get("cache-control", "")
+        assert "immutable" in cc and "stale-while-revalidate" not in cc, f"got: {cc!r}"
+
+
+# ---------------------------------------------------------------------------
 # Fingerprint content-derivation (different files → different hashes)
 # ---------------------------------------------------------------------------
 

@@ -2810,6 +2810,25 @@ def create_app(project_root: Path | None = None) -> Any:
     # script-src-elem 'self' 'unsafe-inline' is loosened slightly because
     # the dashboard ships small inline JSON-LD-ish blocks; tighten if
     # those get migrated to external files.
+    # B3 stale-while-revalidate ALLOWLIST — only heavy, non-safety-critical
+    # read endpoints. The 168h NAV curve is 173KB and re-fetched on every 30s
+    # poll; measurement-health / trades are slow DB/tape reads. All tolerate a
+    # few seconds of staleness. Deliberately EXCLUDES the live composite, halts,
+    # risk and gate endpoints (kill-switch / halt state, re-fetched by the WS
+    # handler) so safety state is never served stale.
+    #
+    # EXACT paths (not prefixes): ``request.url.path`` excludes the query string,
+    # so query-param variants (?window_h=168, ?curve=false, ?limit=) still match,
+    # while a future freshness-sensitive sibling like ``/api/trades/{id}/status``
+    # or ``/api/trades-summary`` can NEVER silently inherit SWR.
+    _SWR_API_PATHS = frozenset(
+        {
+            "/api/portal/portfolio/nav",
+            "/api/portal/measurement-health",
+            "/api/trades",
+        }
+    )
+
     class _SecurityHeadersMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request: Request, call_next):  # type: ignore[override]
             response = await call_next(request)
@@ -2867,6 +2886,24 @@ def create_app(project_root: Path | None = None) -> Any:
                 # The shell and page fragments are the BUST POINTS — must
                 # always be fresh so the browser picks up new asset hashes.
                 response.headers["Cache-Control"] = "no-cache, must-revalidate"
+            elif request.method == "GET" and response.status_code < 400 and path in _SWR_API_PATHS:
+                # B3 stale-while-revalidate — HEAVY, NON-SAFETY-CRITICAL reads
+                # only (see _SWR_API_PREFIXES). The user's OWN browser serves a
+                # reload / SPA-nav / 30s-poll from cache within the window while
+                # revalidating in the background, turning a cold ~2s tunnel
+                # round-trip into a cache hit.
+                #
+                # Deliberately an ALLOWLIST, not a blanket /api/ rule: the live
+                # composite, halts, risk and gate endpoints carry kill-switch /
+                # halt state and are re-fetched by the ``kill_switch_change`` WS
+                # handler, so they must never serve stale — they are excluded and
+                # stay fresh. ``private`` (browser-only, never CF/shared proxies —
+                # auth-gated data), GET-only (no mutating route — all are POST),
+                # ``status_code < 400`` (never cache a transient 5xx), and
+                # ``setdefault`` so a handler's own Cache-Control still wins.
+                response.headers.setdefault(
+                    "Cache-Control", "private, max-age=10, stale-while-revalidate=60"
+                )
             return response
 
     app.add_middleware(_SecurityHeadersMiddleware)
