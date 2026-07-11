@@ -82,3 +82,65 @@ class TestWatchdog:
             # stripped env — main() must still exit 0.
             with patch.dict(sys.modules, {"sibyl.monitoring.webhooks": None}):
                 assert wd.main() == 0
+
+
+class TestFlapControl:
+    """Panel round: alert on transition + hourly re-alert, not every tick;
+    one recovery notification; disabled webhooks must be loud."""
+
+    def test_no_realert_within_cooldown(self, _status_path, monkeypatch):
+        monkeypatch.setenv("SIBYL_PAPER_WATCHDOG_UNITS", "sibyl-paper-mlb")
+        with (
+            patch.object(wd.subprocess, "run", return_value=_proc("inactive\n")),
+            patch.object(wd, "_notify", return_value=True) as notify,
+        ):
+            wd.main()  # first detection → alert
+            wd.main()  # same failure 10 min later → suppressed
+            assert notify.call_count == 1
+
+    def test_changed_unhealthy_set_realerts(self, _status_path, monkeypatch):
+        monkeypatch.setenv("SIBYL_PAPER_WATCHDOG_UNITS", "sibyl-paper-mlb,sibyl-paper-nhl")
+
+        def run_first(cmd, **kw):
+            return _proc("inactive\n" if cmd[-1] == "sibyl-paper-mlb" else "active\n")
+
+        def run_second(cmd, **kw):
+            return _proc("inactive\n")  # nhl joins the outage
+
+        with patch.object(wd, "_notify", return_value=True) as notify:
+            with patch.object(wd.subprocess, "run", side_effect=run_first):
+                wd.main()
+            with patch.object(wd.subprocess, "run", side_effect=run_second):
+                wd.main()
+            assert notify.call_count == 2  # transition → immediate re-alert
+
+    def test_recovery_notifies_once(self, _status_path, monkeypatch):
+        monkeypatch.setenv("SIBYL_PAPER_WATCHDOG_UNITS", "sibyl-paper-mlb")
+        with patch.object(wd, "_notify", return_value=True):
+            with patch.object(wd.subprocess, "run", return_value=_proc("inactive\n")):
+                wd.main()
+        with (
+            patch.object(wd.subprocess, "run", return_value=_proc("active\n")),
+            patch.object(wd, "_notify_recovery") as rec,
+        ):
+            wd.main()
+            wd.main()  # second healthy tick → no repeat
+            rec.assert_called_once_with(["sibyl-paper-mlb"])
+
+    def test_disabled_webhooks_logs_error_and_returns_false(self, monkeypatch, caplog):
+        import logging as _logging
+
+        class _Cfg:
+            enabled = False
+
+        class _Notifier:
+            config = _Cfg()
+
+        fake_mod = type(sys)("sibyl.monitoring.webhooks")
+        fake_mod.WebhookNotifier = type(
+            "WebhookNotifier", (), {"from_env": classmethod(lambda cls: _Notifier())}
+        )
+        with patch.dict(sys.modules, {"sibyl.monitoring.webhooks": fake_mod}):
+            with caplog.at_level(_logging.ERROR, logger="paper_daemon_watchdog"):
+                assert wd._notify({"sibyl-paper-mlb": "inactive"}) is False
+        assert any("NO alert can be delivered" in r.message for r in caplog.records)
