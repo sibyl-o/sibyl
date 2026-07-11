@@ -418,3 +418,61 @@ class TestServeGameRowAugmentation:
             model._augment_game_from_games_df(dict(game), self._games_df())
         warnings = [r for r in caplog.records if r.levelno == _logging.WARNING]
         assert len(warnings) == 1  # first WARN, repeat demoted to DEBUG
+
+    def test_caller_day_night_never_overwritten(self):
+        # Panel round: "N" must not be a universal sentinel — a deliberate
+        # caller day_night survives even when the row disagrees.
+        model = self._model()
+        game = {
+            "home_team": "NYY",
+            "away_team": "BOS",
+            "game_date": "2026-07-11",
+            "home_starter_id": None,
+            "away_starter_id": None,
+            "day_night": "D",
+            "doubleheader": "N",
+            "game_number": 1,
+            "series_game_number": None,
+            "series_length": None,
+        }
+        model._augment_game_from_games_df(game, self._games_df())
+        assert game["day_night"] == "D"  # row says "N"; caller wins
+
+    def test_doubleheader_caller_game_number_disambiguates(self):
+        # A deliberate game_number=1 selects the PLAYED game-1 row (in-play
+        # prediction), not the unplayed game-2 row.
+        model = self._model()
+        game = {
+            "home_team": "TEX",
+            "away_team": "HOU",
+            "game_date": "2026-07-11",
+            "home_starter_id": None,
+            "away_starter_id": None,
+            "day_night": None,
+            "doubleheader": "N",
+            "game_number": 2,
+            "series_game_number": None,
+            "series_length": None,
+        }
+        model._augment_game_from_games_df(game, self._games_df())
+        assert game["home_starter_id"] == 615698  # game-2 row
+        assert game["game_number"] == 2
+
+    def test_nan_valued_field_treated_as_unset(self):
+        # Panel round: float("nan") in the game dict must count as unset
+        # (NaN != NaN would silently skip the fill).
+        model = self._model()
+        game = {
+            "home_team": "NYY",
+            "away_team": "BOS",
+            "game_date": "2026-07-11",
+            "home_starter_id": float("nan"),
+            "away_starter_id": None,
+            "day_night": None,
+            "doubleheader": "N",
+            "game_number": 1,
+            "series_game_number": None,
+            "series_length": None,
+        }
+        model._augment_game_from_games_df(game, self._games_df())
+        assert game["home_starter_id"] == 571945

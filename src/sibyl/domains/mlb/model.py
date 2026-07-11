@@ -285,15 +285,27 @@ class MLBPredictionModel(PredictionModel):
         self._loaded = False
 
     # Fields predict-time games_df lookup may fill when the caller didn't.
-    _GAME_ROW_FIELDS = (
-        "home_starter_id",
-        "away_starter_id",
-        "day_night",
-        "doubleheader",
-        "game_number",
-        "series_game_number",
-        "series_length",
-    )
+    # Per-field "caller didn't supply this" sentinels — they mirror the game
+    # dict's construction defaults in predict_full EXACTLY, so a deliberate
+    # caller value (e.g. day_night="N", game_number=2) is never overwritten.
+    _GAME_ROW_SENTINELS: dict[str, tuple[Any, ...]] = {
+        "home_starter_id": (None,),
+        "away_starter_id": (None,),
+        "day_night": (None,),
+        "doubleheader": (None, "N"),
+        "game_number": (None, 1),
+        "series_game_number": (None,),
+        "series_length": (None,),
+    }
+
+    @staticmethod
+    def _is_unset(value: Any, sentinels: tuple[Any, ...]) -> bool:
+        if value in sentinels:
+            return True
+        try:
+            return bool(pd.isna(value))
+        except (TypeError, ValueError):
+            return False
 
     def _augment_game_from_games_df(self, game: dict[str, Any], games_df: Any) -> None:
         """Fill missing game fields from the game's own mlb_games row.
@@ -322,10 +334,19 @@ class MLBPredictionModel(PredictionModel):
                 )
                 return
             if len(rows) > 1:
-                # Doubleheader: prefer unplayed rows, then earliest game.
-                unplayed = rows[rows["home_score"].isna()]
-                pool = unplayed if not unplayed.empty else rows
-                rows = pool.sort_values("game_number")
+                # Doubleheader. A deliberate caller game_number wins; else
+                # prefer the unplayed row (the upcoming game), then the
+                # earliest. Selecting BY home_score leaks nothing INTO the
+                # features — only pre-game fields are copied.
+                caller_gn = game.get("game_number")
+                if not self._is_unset(caller_gn, self._GAME_ROW_SENTINELS["game_number"]):
+                    exact = rows[rows["game_number"] == caller_gn]
+                    if not exact.empty:
+                        rows = exact
+                if len(rows) > 1:
+                    unplayed = rows[rows["home_score"].isna()]
+                    pool = unplayed if not unplayed.empty else rows
+                    rows = pool.sort_values("game_number")
                 logger.debug(
                     "MLB serve: doubleheader %s@%s %s — using game_number=%s",
                     game["away_team"],
@@ -334,10 +355,16 @@ class MLBPredictionModel(PredictionModel):
                     rows.iloc[0].get("game_number"),
                 )
             row = rows.iloc[0]
-            for field in self._GAME_ROW_FIELDS:
-                if game.get(field) in (None, "N", 1) and field in row.index:
+            for field, sentinels in self._GAME_ROW_SENTINELS.items():
+                if self._is_unset(game.get(field), sentinels) and field in row.index:
                     value = row[field]
-                    if value is not None and not (isinstance(value, float) and math.isnan(value)):
+                    try:
+                        missing = bool(pd.isna(value))
+                    except (TypeError, ValueError):
+                        missing = value is None
+                    if not missing:
+                        # Kept in the frame's dtype (starter ids = float64):
+                        # the trainer featurized from the same representation.
                         game[field] = value
             if game.get("home_starter_id") is None or game.get("away_starter_id") is None:
                 self._warn_once(
@@ -349,7 +376,16 @@ class MLBPredictionModel(PredictionModel):
                     game_date,
                 )
         except Exception:
-            logger.debug("MLB serve: game-row augmentation failed", exc_info=True)
+            # Fail-soft but never fully silent — a schema/dtype drift here
+            # would recreate the exact starvation this fix exists to end.
+            self._warn_once(
+                "augment_failed",
+                "MLB serve: game-row augmentation failed for %s@%s %s — starter features NaN",
+                game.get("away_team"),
+                game.get("home_team"),
+                game.get("game_date"),
+            )
+            logger.debug("MLB serve: augmentation traceback", exc_info=True)
 
     def _warn_once(self, key: str, msg: str, *args: Any) -> None:
         """WARN the first occurrence per key per process, DEBUG thereafter."""
