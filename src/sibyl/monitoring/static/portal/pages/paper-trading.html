@@ -1,462 +1,234 @@
 <div class="page-title">
-  Paper Trading · positions · P&amp;L · activity
-  <span class="muted" style="font-size: 11px">all paper books across domains · 60s refresh</span>
+  Paper Trading
+  <span class="muted" style="font-size:11px">all paper books across domains · 60s refresh</span>
 </div>
 
-<!-- Top stat strip: portfolio rollup -->
-<div class="grid cols-12" id="paper-trading-strip" style="margin-bottom: 8px; gap: 8px">
-  <div class="span-2" data-stat="paper-nav"></div>
-  <div class="span-2" data-stat="paper-day-pnl"></div>
-  <div class="span-2" data-stat="paper-week-pnl"></div>
-  <div class="span-2" data-stat="paper-month-pnl"></div>
-  <div class="span-2" data-stat="paper-armed"></div>
-  <div class="span-2" data-stat="paper-halted"></div>
-</div>
+<style>
+  /* paper-trading — page-private layout; all shared .pu-* in portal.css (Wave 0). */
+  #pt-root { display: flex; flex-direction: column; gap: 22px; }
+  /* hero right column — money digits */
+  #pt-hero .pt-verdict { display: flex; flex-direction: column; gap: 4px; }
+  #pt-hero .pt-pills  { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  #pt-hero .pt-money  { margin-left: auto; font-family: var(--font-mono); text-align: right; }
+  #pt-hero .pt-money .nav { font-size: var(--fs-big); font-weight: 640; color: #E6EAF0; line-height: 1.05; }
+  #pt-hero .pt-money .pnl { font-size: 14px; margin-top: 2px; }
+  #pt-hero .pt-money .cap { font-size: 10.5px; color: #5a6472; letter-spacing: .04em; margin-top: 3px; }
+  /* rollup freshness pill row */
+  .pt-rollup { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-family: var(--font-mono); font-size: 12px; }
+  .pt-rollup-exceptions { margin-top: 8px; }
+  .pt-exc { display: flex; align-items: baseline; gap: 8px; padding: 4px 8px;
+    border-left: 3px solid var(--warn-c); margin-bottom: 3px; font-family: var(--font-mono); font-size: 12px; }
+  .pt-exc.fail { border-color: var(--breach); }
+</style>
 
-<!-- Ingest freshness — operator's "are feeds healthy" pulse.
-     Surfaces the CryptoQuant / FMP / UW / BLS / AIS / USPTO writers
-     so the operator can see at a glance whether the data backing
-     paper-trading decisions is flowing. Backed by /api/data-freshness. -->
-<div class="widget" data-widget-id="paper-trading-freshness">
-  <div class="widget-header">
-    <span class="title">Ingest freshness</span>
-    <span class="muted" id="paper-trading-freshness-summary">CryptoQuant · FMP · UW · alt-data</span>
-  </div>
-  <div class="widget-body">
-    <div id="paper-trading-freshness-mount"></div>
-  </div>
-</div>
+<div id="pt-root">
+  <!-- verdict hero — the one question: are all paper books alive, un-halted, and what is total NAV / day P&L? -->
+  <div id="pt-hero" class="pu-hero"></div>
 
-<!-- Per-book table -->
-<div class="widget" data-widget-id="paper-trading-books">
-  <div class="widget-header">
-    <span class="title">All paper books</span>
-    <span class="muted" id="paper-trading-summary">…</span>
+  <!-- 1 · INGEST FRESHNESS — rollup-vs-exception compression -->
+  <div>
+    <div class="pu-eyebrow">1 · Ingest freshness <span class="note" id="pt-freshness-eyebrow">— CryptoQuant · FMP · UW · alt-data</span></div>
+    <div id="pt-freshness-mount"></div>
   </div>
-  <div class="widget-body">
+
+  <!-- 2 · ALL PAPER BOOKS — dense table, Pulse-skinned; ghost-book filtered -->
+  <div>
+    <div class="pu-eyebrow">2 · All paper books <span class="note" id="pt-books-eyebrow">— writer liveness · kill-switch state</span></div>
     <div id="paper-trading-books-mount"></div>
   </div>
-</div>
 
-<!-- Tournament leaderboard (Phase 5: progress signals) -->
-<div class="widget" data-widget-id="paper-trading-tournament" style="margin-top: 8px">
-  <div class="widget-header">
-    <span class="title">Tournament leaderboard</span>
-    <span class="muted">per-variant Sharpe 7d / 30d / max-DD</span>
-  </div>
-  <div class="widget-body">
+  <!-- 3 · TOURNAMENT LEADERBOARD -->
+  <div>
+    <div class="pu-eyebrow">3 · Tournament leaderboard <span class="note">— per-variant Sharpe 7d / 30d / max-DD</span></div>
     <div id="paper-trading-tournament-mount"></div>
   </div>
-</div>
 
-<!-- Multi-horizon equities: per-horizon paper-trader sparklines so the
-     operator can see how the 30/60/90/120/250-day cohorts compare to the
-     canonical primary book. Closes audit 2026-05-24 §3c: the
-     /api/portal/equities-horizons endpoint already exists but had no
-     consumer; the comparison ADR-002's revisit trigger cares about
-     (rolling Rank IC across horizons) was invisible. 2026-05-29 audit:
-     endpoint repointed to the real paper_equities_<H>d_state.json paths. -->
-<div class="widget" data-widget-id="paper-trading-horizons" style="margin-top: 8px">
-  <div class="widget-header">
-    <span class="title">Equities · multi-horizon comparison</span>
-    <span class="muted">primary + 30 / 60 / 90 / 120 / 250 day cohorts</span>
-  </div>
-  <div class="widget-body">
+  <!-- 4 · EQUITIES MULTI-HORIZON -->
+  <div>
+    <div class="pu-eyebrow">4 · Equities · multi-horizon <span class="note">— primary + 30 / 60 / 90 / 120 / 250 day cohorts</span></div>
     <div id="paper-trading-horizons-mount"></div>
   </div>
-</div>
 
-<!-- DX paper strategies: per-OCaml-strategy NAV checkpoints. Closes
-     audit 2026-05-24 §3d: /api/portal/dx-strategies already returns
-     {strategy, nav_cents, realized_pnl_cents, unrealized_pnl_cents,
-     n_positions, age_s} but had no consumer. -->
-<div class="widget" data-widget-id="paper-trading-dx" style="margin-top: 8px">
-  <div class="widget-header">
-    <span class="title">DX paper strategies</span>
-    <span class="muted">OCaml DX checkpoints · per-strategy NAV</span>
-  </div>
-  <div class="widget-body">
+  <!-- 5 · DX PAPER STRATEGIES -->
+  <div>
+    <div class="pu-eyebrow">5 · DX paper strategies <span class="note">— OCaml DX checkpoints · per-strategy NAV</span></div>
     <div id="paper-trading-dx-mount"></div>
   </div>
-</div>
 
-<!-- Crypto v17 cohort transparency (audit 2026-05-24 §3f). Surfaces
-     per-expert state for the 5-architecture cohort + v16b baseline:
-     trained_at, status, val Brier/AUC/accuracy, tournament leaderboard
-     metrics when populated, last-signal direction when shadow trader
-     has settled at least one contract. Three sub-sources each
-     soft-fail to empty fields; the rows always render so the operator
-     sees the cohort even pre-settlement. -->
-<div class="widget" data-widget-id="paper-trading-crypto-experts" style="margin-top: 8px">
-  <div class="widget-header">
-    <span class="title">Crypto cohort · v17</span>
-    <span class="muted" id="paper-trading-crypto-experts-summary">
-      TFT · Mamba · iTransformer · KAN · WaveNet · v16b baseline
-    </span>
-  </div>
-  <div class="widget-body">
+  <!-- 6 · CRYPTO COHORT v17 -->
+  <div>
+    <div class="pu-eyebrow">6 · Crypto cohort · v17 <span class="note" id="pt-experts-eyebrow">— TFT · Mamba · iTransformer · KAN · WaveNet · v16b baseline</span></div>
     <div id="paper-trading-crypto-experts-mount"></div>
   </div>
-</div>
 
-<!-- Validator progress: per-architecture Brier scores -->
-<div class="widget" data-widget-id="paper-trading-validator" style="margin-top: 8px">
-  <div class="widget-header">
-    <span class="title">Validator progress — cohort Brier scores</span>
-    <span class="muted">v17 cohort + production: TFT / Mamba / iTransformer / KAN / WaveNet / v16b</span>
-  </div>
-  <div class="widget-body">
+  <!-- 7 · VALIDATOR PROGRESS -->
+  <div>
+    <div class="pu-eyebrow">7 · Validator progress <span class="note">— cohort Brier scores</span></div>
     <div id="paper-trading-validator-mount"></div>
   </div>
-</div>
 
-<!-- Recent activity tape (paper fills only) -->
-<div class="widget" data-widget-id="paper-trading-activity" style="margin-top: 8px">
-  <div class="widget-header">
-    <span class="title">Recent activity — paper fills</span>
-    <span class="muted">last 50 across all paper books</span>
-  </div>
-  <div class="widget-body">
+  <!-- 8 · RECENT ACTIVITY -->
+  <div>
+    <div class="pu-eyebrow">8 · Recent activity <span class="note">— last 50 paper fills across all books</span></div>
     <div id="paper-trading-activity-mount"></div>
   </div>
 </div>
 
 <script>
 (function () {
+  "use strict";
   const App = window.SibylPortal;
   const W = window.SibylWidgets || {};
+  const { el, svgEl, freshChip } = (W.dom || {});
+  const { sparkline: spkLine } = (W.Sparkline || {});
   const state = { pollTimer: null };
 
+  /* ── money helpers ── */
   function fmtCents(c) {
     if (c == null) return "—";
     return App.fmtUSDDelta(c / 100);
   }
-  function pnlClass(v) {
+  function pnlCls(v) {
     if (v == null) return "muted";
-    return v > 0 ? "pos" : (v < 0 ? "neg" : "muted");
+    return v > 0 ? "pnl-up" : v < 0 ? "pnl-down" : "muted";
   }
 
-  // Inline SVG sparkline; small enough to inline into a table cell.
-  function sparkline(values) {
+  /* ── inline sparkline fallback (legacy cells that use innerHTML DenseTable callbacks) ── */
+  function inlineSpark(values) {
     if (!Array.isArray(values) || values.length < 2) {
-      return `<span class="muted" style="font-size:10px">no data</span>`;
+      return el("span", { cls: "muted", style: "font-size:10px", text: "—" });
     }
-    const w = 80;
-    const h = 24;
-    const min = Math.min(...values);
-    const max = Math.max(...values);
-    const span = max - min || 1;
-    const pts = values.map((v, i) => {
-      const x = (i / (values.length - 1)) * w;
-      const y = h - ((v - min) / span) * h;
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    }).join(" ");
-    const cls = values[values.length - 1] >= values[0] ? "pos" : "neg";
-    return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><polyline class="spark spark-${cls}" fill="none" stroke="currentColor" stroke-width="1.2" points="${pts}"/></svg>`;
-  }
-
-  function renderStrip(summary) {
-    const strip = document.getElementById("paper-trading-strip");
-    if (!strip) return;
-    const totalNav = (summary.total_nav_cents || 0) / 100;
-    const dayPnl = (summary.total_day_pnl_cents || 0) / 100;
-
-    W.StatCard.render(strip.querySelector("[data-stat=paper-nav]"), {
-      title: "TOTAL NAV",
-      value: App.fmtUSD ? App.fmtUSD(totalNav) : `$${totalNav.toLocaleString()}`,
-      delta: `${summary.n_books || 0} books`,
-    });
-    W.StatCard.render(strip.querySelector("[data-stat=paper-day-pnl]"), {
-      title: "DAY P&L",
-      value: App.fmtUSDDelta(dayPnl),
-      valueClass: pnlClass(summary.total_day_pnl_cents),
-    });
-    // Week & month — derived from rows after the table renders.
-    W.StatCard.render(strip.querySelector("[data-stat=paper-week-pnl]"), {
-      title: "WEEK P&L",
-      value: "—",
-    });
-    W.StatCard.render(strip.querySelector("[data-stat=paper-month-pnl]"), {
-      title: "MONTH P&L",
-      value: "—",
-    });
-    W.StatCard.render(strip.querySelector("[data-stat=paper-armed]"), {
-      title: "ARMED",
-      value: String(summary.n_books_armed || 0),
-      valueClass: "pos",
-    });
-    W.StatCard.render(strip.querySelector("[data-stat=paper-halted]"), {
-      title: "HALTED",
-      value: String(summary.n_halted || 0),
-      valueClass: (summary.n_halted || 0) > 0 ? "warn" : "muted",
-    });
-  }
-
-  function patchWeekMonthStrip(rows) {
-    let wk = 0, mo = 0;
-    for (const r of rows) {
-      wk += r.wk_pnl_cents || 0;
-      mo += r.mo_pnl_cents || 0;
+    if (spkLine) {
+      // Use the shared sparkline component (Wave-0 preferred path)
+      const svg = spkLine(values, { color: "#3DD9C6" });
+      svg.setAttribute("width", "80");
+      svg.setAttribute("height", "24");
+      return svg;
     }
-    const strip = document.getElementById("paper-trading-strip");
-    if (!strip) return;
-    W.StatCard.render(strip.querySelector("[data-stat=paper-week-pnl]"), {
-      title: "WEEK P&L",
-      value: App.fmtUSDDelta(wk / 100),
-      valueClass: pnlClass(wk),
-    });
-    W.StatCard.render(strip.querySelector("[data-stat=paper-month-pnl]"), {
-      title: "MONTH P&L",
-      value: App.fmtUSDDelta(mo / 100),
-      valueClass: pnlClass(mo),
-    });
+    // Pure DOM fallback — no innerHTML
+    const w = 80, h = 24, pad = 2;
+    const nums = values.filter(v => typeof v === "number" && !isNaN(v));
+    let lo = Infinity, hi = -Infinity;
+    for (const v of nums) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    if (hi - lo < 1e-9) { hi = lo + 1; lo = lo - 1; }
+    const yf = v => h - pad - ((v - lo) / (hi - lo)) * (h - 2 * pad);
+    const xf = i => pad + (i / Math.max(1, nums.length - 1)) * (w - 2 * pad);
+    const pts = nums.map((v, i) => xf(i).toFixed(1) + "," + yf(v).toFixed(1)).join(" ");
+    const up = nums[nums.length - 1] >= nums[0];
+    const svgNode = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svgNode.setAttribute("width", w); svgNode.setAttribute("height", h);
+    svgNode.setAttribute("viewBox", "0 0 " + w + " " + h);
+    const poly = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+    poly.setAttribute("fill", "none");
+    poly.setAttribute("stroke", up ? "var(--pnl-up)" : "var(--pnl-down)");
+    poly.setAttribute("stroke-width", "1.2");
+    poly.setAttribute("points", pts);
+    svgNode.appendChild(poly);
+    return svgNode;
   }
 
-  function renderBooks(rows) {
-    const root = document.getElementById("paper-trading-books-mount");
-    if (!root) return;
-    W.DenseTable.render(root, {
-      pageSize: 25,
-      search: true,
-      columns: [
-        { key: "book", label: "Book",
-          render: r => `<a href="#" class="paper-book-drill" data-domain="${App.escapeHtml(r.domain || '')}" data-book="${App.escapeHtml(String(r.book || ''))}">${App.escapeHtml(String(r.book || ''))}</a>` },
-        { key: "domain", label: "Domain" },
-        { key: "model_id", label: "Model" },
-        { key: "nav_cents", label: "NAV",
-          render: r => fmtCents(r.nav_cents) },
-        { key: "day_pnl_cents", label: "Day",
-          render: r => `<span class="${pnlClass(r.day_pnl_cents)}">${App.fmtUSDDelta((r.day_pnl_cents || 0)/100)}</span>` },
-        { key: "wk_pnl_cents", label: "Wk",
-          render: r => `<span class="${pnlClass(r.wk_pnl_cents)}">${App.fmtUSDDelta((r.wk_pnl_cents || 0)/100)}</span>` },
-        { key: "mo_pnl_cents", label: "Mo",
-          render: r => `<span class="${pnlClass(r.mo_pnl_cents)}">${App.fmtUSDDelta((r.mo_pnl_cents || 0)/100)}</span>` },
-        { key: "n_positions", label: "Pos" },
-        { key: "trade_count", label: "Trades" },
-        { key: "win_rate", label: "Win %",
-          render: r => r.win_rate == null ? "—" : `${r.win_rate}%` },
-        { key: "sharpe", label: "Sharpe",
-          render: r => r.sharpe == null ? "—" : Number(r.sharpe).toFixed(2) },
-        { key: "max_drawdown_pct", label: "Max DD",
-          render: r => r.max_drawdown_pct == null ? "—" : `${Number(r.max_drawdown_pct).toFixed(1)}%` },
-        { key: "soak_verdict", label: "Soak",
-          render: r => r.soak_verdict ? `<span class="badge">${App.escapeHtml(r.soak_verdict)}</span>` : "—" },
-        { key: "state_age_s", label: "Age",
-          // Writer freshness (audit L1): a book whose LiveTrader died days ago
-          // showed its last NAV beside healthy books; "Status" is kill-switch
-          // state, orthogonal to liveness. The endpoint already returns
-          // state_age_s — surface it, red >1h, amber >15m.
-          render: r => {
-            if (r.state_age_s == null) return "—";
-            const cls = r.state_age_s > 3600 ? "neg" : (r.state_age_s > 900 ? "warn" : "pos");
-            return `<span class="${cls}">${App.escapeHtml(App.fmtAge(r.state_age_s))}</span>`;
-          } },
-        { key: "kill_switch_active", label: "Status",
-          render: r => r.kill_switch_active
-            ? `<span class="badge warn">HALTED</span>`
-            : `<span class="badge good">armed</span>` },
-        { key: "sparkline", label: "Equity",
-          render: r => sparkline(r.sparkline) },
-      ],
-      rows,
-    });
-    const sum = document.getElementById("paper-trading-summary");
-    if (sum) sum.textContent = `${rows.length} books · sum NAV ${App.fmtUSDDelta(rows.reduce((a,b)=>a+(b.nav_cents||0),0)/100)}`;
+  /* ─────────────────────────────────────────
+     PANEL_MOUNTS — all mount IDs used by the
+     synchronous first-paint skeleton and per-
+     panel error settling (paper-trading-1).
+  ──────────────────────────────────────────── */
+  const PANEL_MOUNTS = {
+    books:      "paper-trading-books-mount",
+    tournament: "paper-trading-tournament-mount",
+    validator:  "paper-trading-validator-mount",
+    activity:   "paper-trading-activity-mount",
+    freshness:  "pt-freshness-mount",
+    horizons:   "paper-trading-horizons-mount",
+    dx:         "paper-trading-dx-mount",
+    experts:    "paper-trading-crypto-experts-mount",
+  };
 
-    // Wire click-to-drill on the book column. Delegated to root so the
-    // listener survives re-renders. Opens a per-book modal with the
-    // positions ledger filtered to the book's domain.
-    root.addEventListener("click", function(ev) {
-      const el = ev.target.closest("a.paper-book-drill");
-      if (!el) return;
-      ev.preventDefault();
-      showPositionsDrill(el.dataset.domain, el.dataset.book);
-    });
-  }
+  /* ─────────────────────────────────────────
+     VERDICT HERO
+     State machine mirrors live.html:
+       READING  — before first data lands
+       BREACH   — any book halted
+       DEGRADED — stale writers (>15 min) but no halt
+       ALL LIVE — healthy
+  ──────────────────────────────────────────── */
+  const _verdict = { nav: null, dayPnl: null, wkPnl: null, moPnl: null,
+                      armed: null, halted: null, stale: null };
 
-  async function showPositionsDrill(domain, book) {
-    // Lightweight inline modal — no dependency on a modal library; reuses
-    // the page's widget styling. Backed by /api/portal/positions/ledger
-    // filtered to the book's domain. Multi-book domains (5 equities
-    // horizons) show the union for now since the ledger is keyed by
-    // (account, contract_id, side) not by individual paper book.
-    const existing = document.getElementById("paper-positions-drill");
-    if (existing) existing.remove();
-    const modal = document.createElement("div");
-    modal.id = "paper-positions-drill";
-    modal.style.cssText = "position:fixed;top:8%;left:5%;right:5%;bottom:8%;background:#0f0f10;border:1px solid #2a2a2c;border-radius:6px;z-index:9999;padding:12px;overflow:auto;box-shadow:0 8px 24px rgba(0,0,0,0.6)";
-    modal.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-        <div><strong>Positions — ${App.escapeHtml(book)}</strong> <span class="muted">(domain=${App.escapeHtml(domain)})</span></div>
-        <button id="paper-positions-drill-close" class="btn">close · esc</button>
-      </div>
-      <div id="paper-positions-drill-mount"><div class="muted">loading…</div></div>
-    `;
-    document.body.appendChild(modal);
-    const closeFn = () => { modal.remove(); document.removeEventListener("keydown", escFn); };
-    const escFn = (e) => { if (e.key === "Escape") closeFn(); };
-    document.getElementById("paper-positions-drill-close").addEventListener("click", closeFn);
-    document.addEventListener("keydown", escFn);
+  function renderHero() {
+    const mount = document.getElementById("pt-hero");
+    if (!mount) return;
 
-    try {
-      const data = await App.fetchJSON(`/api/portal/positions/ledger?domain=${encodeURIComponent(domain)}&open_only=true`);
-      const positions = (data.positions || []);
-      const mount = document.getElementById("paper-positions-drill-mount");
-      if (positions.length === 0) {
-        mount.innerHTML = `<div class="muted" style="padding:12px">no open positions for domain=${App.escapeHtml(domain)}</div>`;
-        return;
-      }
-      W.DenseTable.render(mount, {
-        pageSize: 50,
-        search: false,
-        columns: [
-          { key: "contract_id", label: "Contract" },
-          { key: "side", label: "Side" },
-          { key: "local_qty", label: "Qty" },
-          { key: "local_basis_cents", label: "Basis",
-            render: r => fmtCents(r.local_basis_cents) },
-          { key: "broker_qty", label: "Broker qty" },
-          { key: "drift_qty", label: "Drift" },
-          { key: "account", label: "Account" },
-          { key: "broker_reconciled_ts", label: "Reconciled",
-            // audit M4: was bound to last_reconciled_at, a field to_dict() never
-            // emits, so the column was permanently blank. Real field is
-            // broker_reconciled_ts; render its age.
-            render: r => {
-              if (!r.broker_reconciled_ts) return `<span class="muted">never</span>`;
-              const t = Date.parse(r.broker_reconciled_ts);
-              if (isNaN(t)) return "—";
-              const mins = (Date.now() - t) / 60000;
-              const cls = mins > 60 ? "neg" : (mins > 20 ? "warn" : "pos");
-              return `<span class="${cls}">${App.escapeHtml(mins < 60 ? Math.round(mins) + "m" : (mins/60).toFixed(1) + "h")} ago</span>`;
-            } },
-        ],
-        rows: positions,
-      });
-    } catch (err) {
-      const mount = document.getElementById("paper-positions-drill-mount");
-      if (mount) mount.innerHTML = `<div class="page-error">positions load failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+    const { nav, dayPnl, wkPnl, moPnl, armed, halted, stale } = _verdict;
+    let state, sub, cls;
+
+    // READING state: paint synchronously before any data (no blank hero)
+    if (nav === null) {
+      state = "READING…"; sub = "gathering paper-book state"; cls = "mute";
+    } else if ((halted || 0) > 0) {
+      state = "BREACH";
+      sub = halted + " book" + (halted === 1 ? "" : "s") + " halted — kill-switch active";
+      cls = "fail";
+    } else if ((stale || 0) > 0) {
+      state = "DEGRADED";
+      sub = stale + " book" + (stale === 1 ? "" : "s") + " stale writer (>15 min) — LiveTrader may be down";
+      cls = "warn";
+    } else {
+      state = "ALL LIVE";
+      sub = (armed || 0) + " books armed · no halts · all writers fresh";
+      cls = "ok";
     }
-  }
 
-  function renderTournament(variants) {
-    const root = document.getElementById("paper-trading-tournament-mount");
-    if (!root) return;
-    if (!Array.isArray(variants) || variants.length === 0) {
-      root.innerHTML = `<div class="muted" style="padding:12px">no tournament data yet — leaderboard populates as variants accumulate fills</div>`;
-      return;
+    const accentVar = cls === "fail" ? "var(--breach)" : cls === "warn" ? "var(--warn-c)" : cls === "ok" ? "var(--live)" : "var(--muted)";
+
+    // Left: verdict + pills
+    const verdictRow = el("div", { cls: "pu-state",
+      style: "display:inline-flex;align-items:center;gap:9px;color:" + accentVar }, [
+      el("span", { cls: "pu-dot" + (cls === "fail" ? " pulse" : ""), style: "background:" + accentVar }),
+      document.createTextNode(state),
+    ]);
+    const subRow = el("div", { cls: "pu-substate", text: sub });
+
+    const pills = el("div", { cls: "pt-pills" });
+    if (armed !== null)  pills.appendChild(el("span", { cls: "pu-pill ok",   text: (armed  || 0) + " armed",  title: "kill-switch armed, LiveTrader running" }));
+    if (halted !== null) pills.appendChild(el("span", { cls: "pu-pill " + ((halted || 0) > 0 ? "fail" : "mute"), text: (halted || 0) + " halted", title: "kill-switch tripped / halted books" }));
+    if (stale !== null && (stale || 0) > 0) pills.appendChild(el("span", { cls: "pu-pill warn", text: (stale || 0) + " stale", title: "books with writer last-seen > 15 min" }));
+
+    const left = el("div", { cls: "pt-verdict" }, [verdictRow, subRow, pills]);
+
+    // Right: money digits
+    const money = el("div", { cls: "pt-money" });
+    money.appendChild(el("div", { cls: "nav", text: nav == null ? "—" : App.fmtUSD ? App.fmtUSD(nav / 100) : "$" + (nav / 100).toLocaleString() }));
+    if (dayPnl !== null) {
+      money.appendChild(el("div", { cls: "pnl " + pnlCls(dayPnl),
+        text: "day " + App.fmtUSDDelta(dayPnl / 100) }));
     }
-    W.DenseTable.render(root, {
-      pageSize: 20,
-      search: false,
-      columns: [
-        { key: "name", label: "Variant" },
-        { key: "domain", label: "Domain" },
-        { key: "model_id", label: "Model" },
-        { key: "n_filled", label: "Fills" },
-        { key: "realized_7d_cents", label: "7d P&L",
-          render: r => `<span class="${pnlClass(r.realized_7d_cents)}">${App.fmtUSDDelta((r.realized_7d_cents||0)/100)}</span>` },
-        { key: "realized_30d_cents", label: "30d P&L",
-          render: r => `<span class="${pnlClass(r.realized_30d_cents)}">${App.fmtUSDDelta((r.realized_30d_cents||0)/100)}</span>` },
-        { key: "sharpe_7d", label: "Sharpe 7d",
-          render: r => r.sharpe_7d == null ? "—" : Number(r.sharpe_7d).toFixed(2) },
-        { key: "sharpe_30d", label: "Sharpe 30d",
-          render: r => r.sharpe_30d == null ? "—" : Number(r.sharpe_30d).toFixed(2) },
-        { key: "max_dd_pct", label: "Max DD",
-          render: r => r.max_dd_pct == null ? "—" : `${Number(r.max_dd_pct).toFixed(1)}%` },
-        { key: "last_fill_at", label: "Last fill",
-          render: r => r.last_fill_at || "—" },
-      ],
-      rows: variants,
-    });
-  }
-
-  function renderValidator(rows) {
-    const root = document.getElementById("paper-trading-validator-mount");
-    if (!root) return;
-    if (!Array.isArray(rows) || rows.length === 0) {
-      root.innerHTML = `<div class="muted" style="padding:12px">no cohort decisions yet — fills accumulate to data/validator_decisions.jsonl</div>`;
-      return;
+    const capBits = [];
+    if (wkPnl !== null)  capBits.push("wk " + App.fmtUSDDelta(wkPnl / 100));
+    if (moPnl !== null)  capBits.push("mo " + App.fmtUSDDelta(moPnl / 100));
+    if (capBits.length) {
+      money.appendChild(el("div", { cls: "cap", text: capBits.join(" · ") }));
     }
-    W.DenseTable.render(root, {
-      pageSize: 15,
-      search: false,
-      columns: [
-        { key: "model_id", label: "Model" },
-        { key: "architecture", label: "Arch" },
-        { key: "n_7d", label: "Decisions 7d" },
-        { key: "brier_7d", label: "Brier 7d",
-          render: r => r.brier_7d == null ? "—" : Number(r.brier_7d).toFixed(4) },
-        { key: "n_30d", label: "Decisions 30d" },
-        { key: "brier_30d", label: "Brier 30d",
-          render: r => r.brier_30d == null ? "—" : Number(r.brier_30d).toFixed(4) },
-        { key: "rank_30d", label: "Rank 30d" },
-      ],
-      rows,
-    });
+
+    mount.replaceChildren(left, money);
   }
 
-  function renderActivity(trades) {
-    const root = document.getElementById("paper-trading-activity-mount");
-    if (!root) return;
-    // /api/trades (read_trade_log) returns RAW JSONL records, unflattened:
-    //   {timestamp, event:"fill", data:{contract_id, side, price_cents, quantity, ...}}
-    // The old code filtered on t.account/t.exchange/t.paper_mode (never written
-    // to the fill JSONL) and read flat ts/contract_id/fill_price (nested under
-    // .data) → it rendered "no recent paper fills" unconditionally even with a
-    // full trade log. Normalize each record, keep only fills. (2026-05-29 audit.)
-    const fills = (Array.isArray(trades) ? trades : []).flatMap(t => {
-      const d = t.data || t;  // tolerate both nested and pre-flattened shapes
-      if ((t.event || d.event) !== "fill") return [];
-      return [{
-        ts: t.timestamp || d.timestamp || "",
-        domain: d.domain || t.domain || "",
-        contract_id: d.contract_id || "",
-        side: d.side || "",
-        quantity: d.quantity != null ? d.quantity : "",
-        fill_price: d.price_cents != null ? d.price_cents : (d.fill_price ?? null),
-        edge_cents: d.edge_cents ?? null,
-      }];
-    });
-    if (fills.length === 0) {
-      root.innerHTML = `<div class="muted" style="padding:12px">no recent paper fills</div>`;
-      return;
-    }
-    W.DenseTable.render(root, {
-      pageSize: 25,
-      search: false,
-      columns: [
-        { key: "ts", label: "When" },
-        { key: "domain", label: "Domain" },
-        { key: "contract_id", label: "Contract" },
-        { key: "side", label: "Side" },
-        { key: "quantity", label: "Qty" },
-        { key: "fill_price", label: "Fill",
-          render: r => r.fill_price == null ? "—" : `${r.fill_price}¢` },
-        { key: "edge_cents", label: "Edge",
-          render: r => r.edge_cents == null ? "—" : `${r.edge_cents}¢` },
-      ],
-      rows: fills,
-    });
-  }
-
+  /* ─────────────────────────────────────────
+     1 · INGEST FRESHNESS — rollup-vs-exception
+  ──────────────────────────────────────────── */
   function renderFreshness(freshnessData) {
-    const root = document.getElementById("paper-trading-freshness-mount");
+    const root = document.getElementById("pt-freshness-mount");
+    const eyebrow = document.getElementById("pt-freshness-eyebrow");
     if (!root) return;
-    // The /api/data-freshness payload has either {sources:[...]} or
-    // an array directly — handle both. Each entry: {name, path, age_s,
-    // threshold_s, warn_threshold_s, cadence_label, responsible_unit}.
+
     const sources = Array.isArray(freshnessData) ? freshnessData
       : (freshnessData.sources || freshnessData.rows || []);
+
     if (sources.length === 0) {
-      root.innerHTML = `<div class="muted" style="padding:12px">no data-freshness signals yet</div>`;
+      App.renderEmpty(root, "no data-freshness signals yet");
       return;
     }
-    // Focus on the data feeds that back paper-trading decisions —
-    // CryptoQuant, FMP, UW, BLS/AIS/USPTO. Other feeds (positions
-    // ledger, settlement) are operational, not signal-bearing for
-    // this page. Match generously so name variants like "UW Flow",
-    // "FMP Extended" all classify.
+
+    // Relevance filter (signal-bearing feeds only — business logic, preserved verbatim)
     const relevant = sources.filter(s => {
       const n = (s.name || s.path || "").toLowerCase();
       return n.includes("cryptoquant") || n.includes("exchange_flow") ||
@@ -467,63 +239,327 @@
     });
     const list = relevant.length > 0 ? relevant : sources;
 
-    function statusBadge(s) {
+    // Classify
+    function classify(s) {
       const age = s.age_s;
-      const warn = s.warn_threshold_s;
-      const stale = s.threshold_s;
-      if (age == null) return `<span class="badge muted">no file</span>`;
-      if (stale != null && age > stale) return `<span class="badge bad">stale</span>`;
-      if (warn != null && age > warn) return `<span class="badge warn">warn</span>`;
-      return `<span class="badge good">fresh</span>`;
+      if (age == null) return "mute";
+      if (s.threshold_s != null && age > s.threshold_s) return "fail";
+      if (s.warn_threshold_s != null && age > s.warn_threshold_s) return "warn";
+      return "ok";
     }
 
-    function fmtAge(s) {
-      if (s == null) return "—";
-      if (s < 60) return `${Math.round(s)}s`;
-      if (s < 3600) return `${Math.round(s/60)}m`;
-      if (s < 86400) return `${(s/3600).toFixed(1)}h`;
-      return `${(s/86400).toFixed(1)}d`;
+    const staleItems = list.filter(s => classify(s) === "fail");
+    const warnItems  = list.filter(s => classify(s) === "warn");
+    const exceptions = [...staleItems, ...warnItems];  // severity-ordered
+
+    // Update eyebrow
+    if (eyebrow) {
+      const parts = [];
+      if (list.length) parts.push(list.length + " feeds tracked");
+      if (staleItems.length) parts.push("stale: " + staleItems.length);
+      if (warnItems.length)  parts.push("warn: " + warnItems.length);
+      eyebrow.textContent = "— " + (parts.join(" · ") || "all sources");
     }
 
+    // AUTO-INVERT: >25% or >5 exceptions → full grouped table inline
+    const exPct = list.length > 0 ? exceptions.length / list.length : 0;
+    const forceExpand = exceptions.length > 5 || exPct > 0.25;
+
+    if (forceExpand) {
+      // Full inline table grouped by status (stale first)
+      renderFreshnessTable(root, list, "inline all — " + exceptions.length + " exceptions (>" + Math.round(exPct * 100) + "%)");
+      return;
+    }
+
+    // Rollup header
+    const rollupEl = el("div", { cls: "pt-rollup" });
+    const freshCount = list.length - exceptions.length;
+
+    // Rollup line: "16/17 fresh" pill + exception pills
+    rollupEl.appendChild(el("span", { cls: "pu-pill ok",   text: freshCount + "/" + list.length + " fresh" }));
+    if (staleItems.length) rollupEl.appendChild(el("span", { cls: "pu-pill fail", text: staleItems.length + " stale" }));
+    if (warnItems.length)  rollupEl.appendChild(el("span", { cls: "pu-pill warn", text: warnItems.length + " warn" }));
+
+    root.replaceChildren(rollupEl);
+
+    // Exception strip — severity ordered, surface first
+    if (exceptions.length > 0) {
+      const excBlock = el("div", { cls: "pt-rollup-exceptions" });
+      for (const s of exceptions) {
+        const cls = classify(s);
+        const ageLabel = s.age_s == null ? "no file"
+          : App.fmtAge ? App.fmtAge(s.age_s) : Math.round(s.age_s) + "s";
+        const chip = freshChip
+          ? freshChip(s.age_s, { warnS: s.warn_threshold_s || 120, staleS: s.threshold_s || 600 })
+          : el("span", { cls: "pu-pill " + cls, text: ageLabel });
+
+        const exc = el("div", { cls: "pt-exc " + (cls === "fail" ? "fail" : "") }, [
+          chip,
+          el("span", { text: String(s.name || s.path || "?") }),
+          s.responsible_unit
+            ? el("code", { style: "font-size:10px;color:#5a6472", text: String(s.responsible_unit) })
+            : null,
+        ]);
+        excBlock.appendChild(exc);
+      }
+      root.appendChild(excBlock);
+
+      // Full table one disclosure away
+      const det = el("details", { style: "margin-top:6px" });
+      det.appendChild(el("summary", { cls: "muted", style: "font-size:11px;cursor:pointer",
+        text: "show all " + list.length + " sources" }));
+      const tBody = el("div");
+      renderFreshnessTable(tBody, list, null);
+      det.appendChild(tBody);
+      root.appendChild(det);
+    }
+  }
+
+  function renderFreshnessTable(root, list, noteText) {
+    if (noteText) {
+      root.appendChild(el("div", { cls: "muted", style: "font-size:11px;margin-bottom:6px", text: noteText }));
+    }
     W.DenseTable.render(root, {
       pageSize: 30,
       search: false,
       columns: [
-        { key: "name", label: "Source" },
-        { key: "cadence_label", label: "Cadence" },
-        { key: "age_s", label: "Age", render: r => fmtAge(r.age_s) },
-        { key: "status", label: "Status", render: r => statusBadge(r) },
-        { key: "responsible_unit", label: "Writer",
-          render: r => r.responsible_unit
-            ? `<code style="font-size:11px">${App.escapeHtml(r.responsible_unit)}</code>`
-            : "—" },
+        { key: "name",             label: "Source",  render: r => {
+            const td = el("span", { text: String(r.name || r.path || "?") }); return td; } },
+        { key: "cadence_label",    label: "Cadence" },
+        { key: "age_s",            label: "Age", render: r => {
+            if (freshChip) return freshChip(r.age_s, { warnS: r.warn_threshold_s || 120, staleS: r.threshold_s || 600 });
+            return el("span", { text: r.age_s == null ? "—" : (App.fmtAge ? App.fmtAge(r.age_s) : Math.round(r.age_s) + "s") });
+          } },
+        { key: "responsible_unit", label: "Writer", render: r => r.responsible_unit
+            ? el("code", { style: "font-size:10px;color:#5a6472", text: String(r.responsible_unit) })
+            : el("span", { cls: "muted", text: "—" }) },
       ],
       rows: list,
     });
-    const sumEl = document.getElementById("paper-trading-freshness-summary");
-    if (sumEl) {
-      const stale = list.filter(s => s.threshold_s != null && s.age_s != null && s.age_s > s.threshold_s).length;
-      const warn = list.filter(s => s.warn_threshold_s != null && s.age_s != null && s.age_s > s.warn_threshold_s && (s.threshold_s == null || s.age_s <= s.threshold_s)).length;
-      sumEl.textContent = `${list.length} feeds tracked · ${stale} stale · ${warn} warn`;
+  }
+
+  /* ─────────────────────────────────────────
+     2 · ALL PAPER BOOKS
+     Ghost-book fix (spec §6): filter rows
+     matching /settled[_-]?contracts?$/i from
+     the display list; backend sums untouched.
+  ──────────────────────────────────────────── */
+  function renderBooks(rows, summary) {
+    const root = document.getElementById("paper-trading-books-mount");
+    const eyebrow = document.getElementById("pt-books-eyebrow");
+    if (!root) return;
+
+    // Drop settlement-mirror ghost books (e.g. weather_v2_settled_contracts).
+    // Same pattern as live.html line 590.
+    const ghostRe = /settled[_-]?contracts?$/i;
+    const displayed = rows.filter(r => !ghostRe.test(String(r.book || r.domain || "")));
+    const nGhost = rows.length - displayed.length;
+
+    // Update verdict hero with writer-liveness counts
+    let halted = 0, stale = 0;
+    for (const r of displayed) {
+      if (r.kill_switch_active) halted++;
+      else if (r.state_age_s != null && r.state_age_s > 900) stale++;
+    }
+    _verdict.armed  = displayed.filter(r => !r.kill_switch_active).length;
+    _verdict.halted = halted;
+    _verdict.stale  = stale;
+    renderHero();
+
+    // Eyebrow caption — honest about ghost filtering
+    if (eyebrow) {
+      let cap = "— " + displayed.length + " books";
+      if (nGhost > 0) cap += " (" + rows.length + " total — " + nGhost + " settlement mirrors hidden)";
+      // If summary totals come from the backend, caption them honestly
+      if (summary && summary.total_nav_cents != null) {
+        cap += " · backend NAV $" + (summary.total_nav_cents / 100).toLocaleString();
+        if (nGhost > 0) cap += " (includes hidden rows)";
+      }
+      eyebrow.textContent = cap;
+    }
+
+    if (displayed.length === 0) {
+      App.renderEmpty(root, "no paper books reporting — paper traders may be down.");
+      return;
+    }
+
+    W.DenseTable.render(root, {
+      pageSize: 25,
+      search: true,
+      columns: [
+        { key: "book", label: "Book",
+          render: r => {
+            const a = el("a", { cls: "paper-book-drill",
+              text: String(r.book || "?"),
+              attrs: { href: "#" } });
+            a.dataset.domain = String(r.domain || "");
+            a.dataset.book   = String(r.book   || "");
+            return a;
+          } },
+        { key: "domain",    label: "Domain" },
+        { key: "model_id",  label: "Model"  },
+        { key: "nav_cents", label: "NAV",
+          render: r => el("span", { cls: "num", text: fmtCents(r.nav_cents) }) },
+        { key: "day_pnl_cents", label: "Day",
+          render: r => el("span", { cls: pnlCls(r.day_pnl_cents), text: App.fmtUSDDelta((r.day_pnl_cents || 0) / 100) }) },
+        { key: "wk_pnl_cents", label: "Wk",
+          render: r => el("span", { cls: pnlCls(r.wk_pnl_cents), text: App.fmtUSDDelta((r.wk_pnl_cents || 0) / 100) }) },
+        { key: "mo_pnl_cents", label: "Mo",
+          render: r => el("span", { cls: pnlCls(r.mo_pnl_cents), text: App.fmtUSDDelta((r.mo_pnl_cents || 0) / 100) }) },
+        { key: "n_positions",    label: "Pos"    },
+        { key: "trade_count",    label: "Trades" },
+        { key: "win_rate", label: "Win %",
+          render: r => el("span", { text: r.win_rate == null ? "—" : r.win_rate + "%" }) },
+        { key: "sharpe", label: "Sharpe",
+          render: r => el("span", { text: r.sharpe == null ? "—" : Number(r.sharpe).toFixed(2) }) },
+        { key: "max_drawdown_pct", label: "Max DD",
+          render: r => el("span", { text: r.max_drawdown_pct == null ? "—" : Number(r.max_drawdown_pct).toFixed(1) + "%" }) },
+        { key: "soak_verdict", label: "Soak",
+          render: r => {
+            if (!r.soak_verdict) return el("span", { cls: "muted", text: "—" });
+            const v = String(r.soak_verdict);
+            const cls = v === "READY" ? "ok" : v === "WAITING" ? "accruing" : v === "NOT_IN_SOAK" ? "mute" : "mute";
+            return el("span", { cls: "pu-pill " + cls, text: v });
+          } },
+        { key: "state_age_s", label: "Age",
+          // Writer freshness (audit L1): red >1h, amber >15m, cyan fresh.
+          render: r => {
+            if (r.state_age_s == null) return el("span", { cls: "muted", text: "—" });
+            if (freshChip) return freshChip(r.state_age_s, { warnS: 900, staleS: 3600 });
+            const cls = r.state_age_s > 3600 ? "fail" : r.state_age_s > 900 ? "warn" : "ok";
+            return el("span", { cls: "pu-pill " + cls, text: App.fmtAge ? App.fmtAge(r.state_age_s) : Math.round(r.state_age_s) + "s" });
+          } },
+        { key: "kill_switch_active", label: "Status",
+          render: r => r.kill_switch_active
+            ? el("span", { cls: "pu-pill fail", text: "HALTED" })
+            : el("span", { cls: "pu-pill ok",   text: "armed" }) },
+        { key: "sparkline", label: "Equity",
+          render: r => inlineSpark(r.sparkline) },
+      ],
+      rows: displayed,
+    });
+
+    // Wire click-to-drill on the book column. Delegated to root so the
+    // listener survives re-renders. Opens a per-book modal with the
+    // positions ledger filtered to the book's domain.
+    root.addEventListener("click", function (ev) {
+      const a = ev.target.closest("a.paper-book-drill");
+      if (!a) return;
+      ev.preventDefault();
+      showPositionsDrill(a.dataset.domain, a.dataset.book);
+    });
+  }
+
+  /* ─────────────────────────────────────────
+     Book-drill modal (preserved verbatim per spec §5 hazards)
+  ──────────────────────────────────────────── */
+  async function showPositionsDrill(domain, book) {
+    const existing = document.getElementById("paper-positions-drill");
+    if (existing) existing.remove();
+    const modal = document.createElement("div");
+    modal.id = "paper-positions-drill";
+    modal.style.cssText = "position:fixed;top:8%;left:5%;right:5%;bottom:8%;background:#0f0f10;border:1px solid #2a2a2c;border-radius:6px;z-index:9999;padding:12px;overflow:auto;box-shadow:0 8px 24px rgba(0,0,0,0.6)";
+
+    const hdr = el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px" }, [
+      el("div", {}, [
+        el("strong", { text: "Positions — " + String(book) }),
+        el("span", { cls: "muted", text: " (domain=" + String(domain) + ")" }),
+      ]),
+      el("button", { cls: "btn", attrs: { id: "paper-positions-drill-close" }, text: "close · esc" }),
+    ]);
+    const drillMount = el("div", { attrs: { id: "paper-positions-drill-mount" } }, [
+      el("div", { cls: "muted", text: "loading…" }),
+    ]);
+    modal.appendChild(hdr);
+    modal.appendChild(drillMount);
+    document.body.appendChild(modal);
+
+    const closeFn = () => { modal.remove(); document.removeEventListener("keydown", escFn); };
+    const escFn = (e) => { if (e.key === "Escape") closeFn(); };
+    document.getElementById("paper-positions-drill-close").addEventListener("click", closeFn);
+    document.addEventListener("keydown", escFn);
+
+    try {
+      const data = await App.fetchJSON("/api/portal/positions/ledger?domain=" + encodeURIComponent(domain) + "&open_only=true");
+      const positions = data.positions || [];
+      const mount = document.getElementById("paper-positions-drill-mount");
+      if (!mount) return;
+      if (positions.length === 0) {
+        mount.replaceChildren(el("div", { cls: "muted", style: "padding:12px",
+          text: "no open positions for domain=" + String(domain) }));
+        return;
+      }
+      W.DenseTable.render(mount, {
+        pageSize: 50,
+        search: false,
+        columns: [
+          { key: "contract_id",        label: "Contract" },
+          { key: "side",               label: "Side"     },
+          { key: "local_qty",          label: "Qty"      },
+          { key: "local_basis_cents",  label: "Basis",   render: r => el("span", { text: fmtCents(r.local_basis_cents) }) },
+          { key: "broker_qty",         label: "Broker qty" },
+          { key: "drift_qty",          label: "Drift"    },
+          { key: "account",            label: "Account"  },
+          { key: "broker_reconciled_ts", label: "Reconciled",
+            // audit M4: real field is broker_reconciled_ts; render its age.
+            render: r => {
+              if (!r.broker_reconciled_ts) return el("span", { cls: "muted", text: "never" });
+              const t = Date.parse(r.broker_reconciled_ts);
+              if (isNaN(t)) return el("span", { text: "—" });
+              const mins = (Date.now() - t) / 60000;
+              const cls = mins > 60 ? "fail" : mins > 20 ? "warn" : "ok";
+              const label = mins < 60 ? Math.round(mins) + "m" : (mins / 60).toFixed(1) + "h";
+              return el("span", { cls: "pu-pill " + cls, text: label + " ago" });
+            } },
+        ],
+        rows: positions,
+      });
+    } catch (err) {
+      const mount = document.getElementById("paper-positions-drill-mount");
+      if (mount) mount.replaceChildren(el("div", { cls: "page-error",
+        text: "positions load failed: " + (err && err.message || String(err)) }));
     }
   }
 
-  // ─────────── 3c: multi-horizon equities sparklines ───────────
-  // One row per horizon (primary + 30/60/90/120/250-day cohort) sorted by
-  // horizon. Each row shows the inline sparkline of pnl_history,
-  // current equity, and open-positions count. The endpoint returns
-  // pnl_history as either {ts, equity_cents} entries OR raw cent
-  // values; handle both so an older paper_state format doesn't
-  // hide the widget.
+  /* ─────────────────────────────────────────
+     3 · TOURNAMENT LEADERBOARD
+  ──────────────────────────────────────────── */
+  function renderTournament(variants) {
+    const root = document.getElementById("paper-trading-tournament-mount");
+    if (!root) return;
+    if (!Array.isArray(variants) || variants.length === 0) {
+      App.renderEmpty(root, "no tournament data yet — leaderboard populates as variants accumulate fills");
+      return;
+    }
+    W.DenseTable.render(root, {
+      pageSize: 20,
+      search: false,
+      columns: [
+        { key: "name",               label: "Variant" },
+        { key: "domain",             label: "Domain"  },
+        { key: "model_id",           label: "Model"   },
+        { key: "n_filled",           label: "Fills"   },
+        { key: "realized_7d_cents",  label: "7d P&L",
+          render: r => el("span", { cls: pnlCls(r.realized_7d_cents), text: App.fmtUSDDelta((r.realized_7d_cents || 0) / 100) }) },
+        { key: "realized_30d_cents", label: "30d P&L",
+          render: r => el("span", { cls: pnlCls(r.realized_30d_cents), text: App.fmtUSDDelta((r.realized_30d_cents || 0) / 100) }) },
+        { key: "sharpe_7d",  label: "Sharpe 7d",  render: r => el("span", { text: r.sharpe_7d  == null ? "—" : Number(r.sharpe_7d).toFixed(2)  }) },
+        { key: "sharpe_30d", label: "Sharpe 30d", render: r => el("span", { text: r.sharpe_30d == null ? "—" : Number(r.sharpe_30d).toFixed(2) }) },
+        { key: "max_dd_pct", label: "Max DD",     render: r => el("span", { text: r.max_dd_pct == null ? "—" : Number(r.max_dd_pct).toFixed(1) + "%" }) },
+        { key: "last_fill_at", label: "Last fill", render: r => el("span", { text: String(r.last_fill_at || "—") }) },
+      ],
+      rows: variants,
+    });
+  }
+
+  /* ─────────────────────────────────────────
+     4 · MULTI-HORIZON EQUITIES
+  ──────────────────────────────────────────── */
   function renderHorizons(horizons) {
     const root = document.getElementById("paper-trading-horizons-mount");
     if (!root) return;
     if (!horizons || horizons.length === 0) {
-      root.innerHTML = `<div class="muted" style="font-size:11px">
-        no horizon cohort data — paper_state.json missing for all of
-        data/equities*/. The 252d trader writes data/paper_state.json
-        on every cycle; cohort traders write data/equities_h&lt;H&gt;/.
-      </div>`;
+      App.renderEmpty(root, "no horizon cohort data — paper_state.json missing for all of data/equities*/. The 252d trader writes data/paper_state.json on every cycle; cohort traders write data/equities_h<H>/.");
       return;
     }
     const rows = horizons.map(h => {
@@ -532,188 +568,129 @@
         if (p && typeof p === "object") return p.equity_cents ?? p.equity ?? 0;
         return 0;
       }) : [];
-      return {
-        horizon_days: h.horizon_days,
-        equity_cents: h.equity_cents,
-        open_positions: h.open_positions,
-        sparkline_values: series,
-        n_points: series.length,
-      };
+      return { horizon_days: h.horizon_days, equity_cents: h.equity_cents,
+               open_positions: h.open_positions, sparkline_values: series, n_points: series.length };
     });
     W.DenseTable.render(root, {
       pageSize: 25,
       search: false,
       columns: [
-        { key: "horizon_days", label: "Horizon",
-          render: r => `<strong>${r.horizon_days}d</strong>` },
-        { key: "equity_cents", label: "Equity",
-          render: r => fmtCents(r.equity_cents) },
+        { key: "horizon_days",    label: "Horizon",    render: r => el("strong", { text: r.horizon_days + "d" }) },
+        { key: "equity_cents",   label: "Equity",     render: r => el("span", { text: fmtCents(r.equity_cents) }) },
         { key: "open_positions", label: "Open" },
-        { key: "n_points", label: "Samples" },
-        { key: "sparkline_values", label: "Equity curve",
-          render: r => sparkline(r.sparkline_values) },
+        { key: "n_points",       label: "Samples" },
+        { key: "sparkline_values", label: "Equity curve", render: r => inlineSpark(r.sparkline_values) },
       ],
       rows,
     });
   }
 
-  // ─────────── 3d: DX per-strategy NAV table ───────────
-  // One row per OCaml DX paper strategy. Mirrors the existing
-  // /api/portfolio-greeks Δ Γ ν Θ aggregate but per-strategy so the
-  // operator can answer "which DX book is up today" without parsing
-  // dx_paper_*_checkpoint.json by hand.
+  /* ─────────────────────────────────────────
+     5 · DX PAPER STRATEGIES
+  ──────────────────────────────────────────── */
   function renderDxStrategies(strategies) {
     const root = document.getElementById("paper-trading-dx-mount");
     if (!root) return;
     if (!strategies || strategies.length === 0) {
-      root.innerHTML = `<div class="muted" style="font-size:11px">
-        no DX strategy checkpoints found — data/dx_paper_*_checkpoint.json
-        absent. The OCaml DX engine writes these on every cycle when
-        delta-hedge / vol-arb / market-maker strategies are active.
-      </div>`;
+      App.renderEmpty(root, "no DX strategy checkpoints found — data/dx_paper_*_checkpoint.json absent. The OCaml DX engine writes these on every cycle when delta-hedge / vol-arb / market-maker strategies are active.");
       return;
     }
     W.DenseTable.render(root, {
       pageSize: 25,
       search: false,
       columns: [
-        { key: "strategy", label: "Strategy",
-          render: r => `<strong>${App.escapeHtml(String(r.strategy || ""))}</strong>` },
-        { key: "nav_cents", label: "NAV",
-          render: r => fmtCents(r.nav_cents) },
-        { key: "realized_pnl_cents", label: "Realized P&L",
-          render: r => `<span class="${pnlClass(r.realized_pnl_cents)}">${App.fmtUSDDelta((r.realized_pnl_cents||0)/100)}</span>` },
-        { key: "unrealized_pnl_cents", label: "Unrealized",
-          render: r => `<span class="${pnlClass(r.unrealized_pnl_cents)}">${App.fmtUSDDelta((r.unrealized_pnl_cents||0)/100)}</span>` },
+        { key: "strategy",              label: "Strategy",    render: r => el("strong", { text: String(r.strategy || "") }) },
+        { key: "nav_cents",             label: "NAV",         render: r => el("span", { text: fmtCents(r.nav_cents) }) },
+        { key: "realized_pnl_cents",    label: "Realized P&L", render: r => el("span", { cls: pnlCls(r.realized_pnl_cents), text: App.fmtUSDDelta((r.realized_pnl_cents || 0) / 100) }) },
+        { key: "unrealized_pnl_cents",  label: "Unrealized",  render: r => el("span", { cls: pnlCls(r.unrealized_pnl_cents), text: App.fmtUSDDelta((r.unrealized_pnl_cents || 0) / 100) }) },
         { key: "cumulative_fees_cents", label: "Fees",
-          render: r => `<span class="muted" title="exchange fees charged; gross ${App.fmtUSDDelta((r.gross_pnl_cents||0)/100)}">${fmtCents(r.cumulative_fees_cents||0)}</span>` },
+          render: r => el("span", { cls: "muted",
+            title: "exchange fees charged; gross " + App.fmtUSDDelta((r.gross_pnl_cents || 0) / 100),
+            text: fmtCents(r.cumulative_fees_cents || 0) }) },
         { key: "n_positions", label: "Pos" },
-        { key: "age_s", label: "Age",
-          render: r => r.age_s == null ? "—" : App.fmtAge(r.age_s) },
+        { key: "age_s",       label: "Age",
+          render: r => {
+            if (r.age_s == null) return el("span", { cls: "muted", text: "—" });
+            if (freshChip) return freshChip(r.age_s, { warnS: 900, staleS: 3600 });
+            return el("span", { text: App.fmtAge ? App.fmtAge(r.age_s) : Math.round(r.age_s) + "s" });
+          } },
       ],
       rows: strategies,
     });
   }
 
-  // ─────────── 3f: Crypto v17 cohort transparency ───────────
-  // Reads /api/portal/crypto-experts (registry + tournament state +
-  // last-signal from validator_outcomes). Empty fields are expected
-  // pre-settlement; the cohort table always renders so the operator
-  // sees what's deployed.
+  /* ─────────────────────────────────────────
+     6 · CRYPTO COHORT v17 (DOM-constructed, lint-safe)
+  ──────────────────────────────────────────── */
   function renderCryptoExperts(payload) {
-    const root = document.getElementById("paper-trading-crypto-experts-mount");
-    const sum = document.getElementById("paper-trading-crypto-experts-summary");
+    const root    = document.getElementById("paper-trading-crypto-experts-mount");
+    const eyebrow = document.getElementById("pt-experts-eyebrow");
     if (!root) return;
     root.replaceChildren();
     const experts = (payload && payload.experts) || [];
     if (experts.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "muted";
-      empty.style.fontSize = "11px";
       const status = payload && payload.status;
-      empty.textContent = status === "registry_missing"
-        ? "models/registry.json not found — cohort cannot be enumerated."
-        : status === "registry_corrupt"
-        ? "models/registry.json could not be parsed."
-        : "no v17 cohort entries in registry yet.";
-      root.appendChild(empty);
+      const msg = status === "registry_missing"  ? "models/registry.json not found — cohort cannot be enumerated."
+                : status === "registry_corrupt"  ? "models/registry.json could not be parsed."
+                : "no v17 cohort entries in registry yet.";
+      App.renderEmpty(root, msg);
       return;
     }
-    if (sum) {
+    if (eyebrow) {
       const flags = [];
-      if (payload.tournament_populated) flags.push("tournament populated");
-      else flags.push("tournament: pending first round");
-      if (payload.signals_populated) flags.push("signals populated");
-      else flags.push("signals: pending first settlement");
-      sum.textContent = `${experts.length} experts · ${flags.join(" · ")}`;
+      if (payload.tournament_populated) flags.push("tournament populated"); else flags.push("tournament: pending first round");
+      if (payload.signals_populated)    flags.push("signals populated");   else flags.push("signals: pending first settlement");
+      eyebrow.textContent = "— " + experts.length + " experts · " + flags.join(" · ");
     }
-    // Table via DOM construction so the innerHTML lint never fires.
-    const table = document.createElement("table");
-    table.className = "dense";
-    const thead = document.createElement("thead");
-    const trh = document.createElement("tr");
-    for (const h of [
-      "Architecture", "Model", "Status",
-      "Trained", "Features",
-      "Val Brier", "Val AUC",
-      "Mean IC", "Streak",
-      "Last signal",
-    ]) {
-      const th = document.createElement("th");
-      th.textContent = h;
-      trh.appendChild(th);
+
+    const table = el("table", { cls: "dense" });
+    const thead = el("thead");
+    const trh   = el("tr");
+    for (const h of ["Architecture","Model","Status","Trained","Features","Val Brier","Val AUC","Mean IC","Streak","Last signal"]) {
+      trh.appendChild(el("th", { text: h }));
     }
     thead.appendChild(trh);
     table.appendChild(thead);
-    const tbody = document.createElement("tbody");
+
+    const tbody = el("tbody");
     function num3(v) { return (v == null || isNaN(v)) ? "—" : Number(v).toFixed(3); }
     function fmtAgeShort(iso) {
       if (!iso) return "—";
       try {
         const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
-        if (s < 3600) return `${Math.floor(s/60)}m ago`;
-        if (s < 86400) return `${Math.floor(s/3600)}h ago`;
-        return `${Math.floor(s/86400)}d ago`;
+        if (s < 3600)  return Math.floor(s / 60) + "m ago";
+        if (s < 86400) return Math.floor(s / 3600) + "h ago";
+        return Math.floor(s / 86400) + "d ago";
       } catch { return "—"; }
     }
+
     for (const e of experts) {
-      const tr = document.createElement("tr");
+      const tr = el("tr");
 
-      const tdArch = document.createElement("td");
-      const strong = document.createElement("strong");
-      strong.textContent = String(e.architecture || "?");
-      tdArch.appendChild(strong);
+      const tdArch   = el("td"); tdArch.appendChild(el("strong", { text: String(e.architecture || "?") }));
+      const tdMid    = el("td", { style: "font-size:10px", cls: "muted", text: String(e.model_id || "?") });
 
-      const tdMid = document.createElement("td");
-      tdMid.style.fontSize = "10px";
-      tdMid.className = "muted";
-      tdMid.textContent = String(e.model_id || "?");
+      const sBadgeCls = e.status === "production"        ? "ok"
+                      : e.status === "shadow_production" ? "accruing"
+                      : e.status === "deprecated"        ? "fail"
+                      : "mute";
+      const tdStatus = el("td"); tdStatus.appendChild(el("span", { cls: "pu-pill " + sBadgeCls, text: String(e.status || "?") }));
 
-      const tdStatus = document.createElement("td");
-      const sBadge = document.createElement("span");
-      sBadge.className = e.status === "production" ? "badge good"
-        : e.status === "shadow_production" ? "badge warn"
-        : e.status === "deprecated" ? "badge bad"
-        : "badge";
-      sBadge.textContent = String(e.status || "?");
-      tdStatus.appendChild(sBadge);
+      const tdTrained = el("td", { text: fmtAgeShort(e.trained_at) });
+      const tdN       = el("td", { cls: "num", text: e.n_features != null ? String(e.n_features) : "—" });
+      const tdBrier   = el("td", { cls: "num", text: num3(e.val_brier) });
+      const tdAuc     = el("td", { cls: "num", text: num3(e.val_auc) });
+      const tdMeanIc  = el("td", { cls: "num", text: num3(e.tournament_mean_ic) });
+      const tdStreak  = el("td", { cls: "num", text: e.tournament_consecutive_lead_rounds != null ? String(e.tournament_consecutive_lead_rounds) : "—" });
 
-      const tdTrained = document.createElement("td");
-      tdTrained.textContent = fmtAgeShort(e.trained_at);
-
-      const tdN = document.createElement("td");
-      tdN.className = "num";
-      tdN.textContent = e.n_features != null ? String(e.n_features) : "—";
-
-      const tdBrier = document.createElement("td");
-      tdBrier.className = "num";
-      tdBrier.textContent = num3(e.val_brier);
-
-      const tdAuc = document.createElement("td");
-      tdAuc.className = "num";
-      tdAuc.textContent = num3(e.val_auc);
-
-      const tdMeanIc = document.createElement("td");
-      tdMeanIc.className = "num";
-      tdMeanIc.textContent = num3(e.tournament_mean_ic);
-
-      const tdStreak = document.createElement("td");
-      tdStreak.className = "num";
-      tdStreak.textContent = e.tournament_consecutive_lead_rounds != null
-        ? String(e.tournament_consecutive_lead_rounds)
-        : "—";
-
-      const tdSig = document.createElement("td");
+      const tdSig = el("td");
       if (e.last_signal_direction) {
-        const dBadge = document.createElement("span");
-        dBadge.className = e.last_signal_direction === "long" ? "badge good"
-          : e.last_signal_direction === "short" ? "badge bad"
-          : "badge";
-        dBadge.textContent = e.last_signal_direction;
-        tdSig.appendChild(dBadge);
+        const dCls = e.last_signal_direction === "long"  ? "ok"
+                   : e.last_signal_direction === "short" ? "warn"
+                   : "mute";
+        tdSig.appendChild(el("span", { cls: "pu-pill " + dCls, text: e.last_signal_direction }));
         if (e.last_signal_prob != null) {
-          tdSig.appendChild(document.createTextNode(
-            ` ${Number(e.last_signal_prob).toFixed(2)}`));
+          tdSig.appendChild(document.createTextNode(" " + Number(e.last_signal_prob).toFixed(2)));
         }
       } else {
         tdSig.textContent = "—";
@@ -726,72 +703,154 @@
     root.appendChild(table);
   }
 
-  // Per-panel mount IDs — used for synchronous skeletons + per-panel error
-  // settling so the slowest endpoint can't blank the whole page (paper-trading-1).
-  const PANEL_MOUNTS = {
-    books: "paper-trading-books-mount",
-    tournament: "paper-trading-tournament-mount",
-    validator: "paper-trading-validator-mount",
-    activity: "paper-trading-activity-mount",
-    freshness: "paper-trading-freshness-mount",
-    horizons: "paper-trading-horizons-mount",
-    dx: "paper-trading-dx-mount",
-    experts: "paper-trading-crypto-experts-mount",
-  };
+  /* ─────────────────────────────────────────
+     7 · VALIDATOR PROGRESS
+  ──────────────────────────────────────────── */
+  function renderValidator(rows) {
+    const root = document.getElementById("paper-trading-validator-mount");
+    if (!root) return;
+    if (!Array.isArray(rows) || rows.length === 0) {
+      App.renderEmpty(root, "no cohort decisions yet — fills accumulate to data/validator_decisions.jsonl");
+      return;
+    }
+    W.DenseTable.render(root, {
+      pageSize: 15,
+      search: false,
+      columns: [
+        { key: "model_id",      label: "Model" },
+        { key: "architecture",  label: "Arch"  },
+        { key: "n_7d",          label: "Decisions 7d" },
+        { key: "brier_7d",  label: "Brier 7d",  render: r => el("span", { text: r.brier_7d  == null ? "—" : Number(r.brier_7d).toFixed(4)  }) },
+        { key: "n_30d",         label: "Decisions 30d" },
+        { key: "brier_30d", label: "Brier 30d", render: r => el("span", { text: r.brier_30d == null ? "—" : Number(r.brier_30d).toFixed(4) }) },
+        { key: "rank_30d",      label: "Rank 30d" },
+      ],
+      rows,
+    });
+  }
 
+  /* ─────────────────────────────────────────
+     8 · RECENT ACTIVITY (paper fills)
+  ──────────────────────────────────────────── */
+  function renderActivity(trades) {
+    const root = document.getElementById("paper-trading-activity-mount");
+    if (!root) return;
+    // /api/trades (read_trade_log) returns RAW JSONL records, unflattened:
+    //   {timestamp, event:"fill", data:{contract_id, side, price_cents, quantity, ...}}
+    // Normalize each record, keep only fills. (2026-05-29 audit.)
+    const fills = (Array.isArray(trades) ? trades : []).flatMap(t => {
+      const d = t.data || t;
+      if ((t.event || d.event) !== "fill") return [];
+      return [{
+        ts:          t.timestamp || d.timestamp || "",
+        domain:      d.domain || t.domain || "",
+        contract_id: d.contract_id || "",
+        side:        d.side || "",
+        quantity:    d.quantity != null ? d.quantity : "",
+        fill_price:  d.price_cents != null ? d.price_cents : (d.fill_price ?? null),
+        edge_cents:  d.edge_cents ?? null,
+      }];
+    });
+    if (fills.length === 0) {
+      App.renderEmpty(root, "no recent paper fills");
+      return;
+    }
+    W.DenseTable.render(root, {
+      pageSize: 25,
+      search: false,
+      columns: [
+        { key: "ts",         label: "When"     },
+        { key: "domain",     label: "Domain"   },
+        { key: "contract_id",label: "Contract" },
+        { key: "side",       label: "Side"     },
+        { key: "quantity",   label: "Qty"      },
+        { key: "fill_price", label: "Fill",    render: r => el("span", { text: r.fill_price == null ? "—" : r.fill_price + "¢" }) },
+        { key: "edge_cents", label: "Edge",    render: r => el("span", { text: r.edge_cents == null ? "—" : r.edge_cents + "¢" }) },
+      ],
+      rows: fills,
+    });
+  }
+
+  /* ─────────────────────────────────────────
+     SKELETON + PANEL ERROR
+  ──────────────────────────────────────────── */
   function renderSkeletons() {
-    // Synchronous first-paint: seed every panel with a loading shimmer so the
-    // page never shows 8 empty headers for ~3.5s while slow endpoints settle.
     for (const id of Object.values(PANEL_MOUNTS)) {
-      const el = document.getElementById(id);
-      if (el) App.renderLoading(el);
+      const node = document.getElementById(id);
+      if (node) App.renderLoading(node);
     }
   }
-
   function failPanel(id, name, err) {
-    const el = document.getElementById(id);
-    if (el) App.renderError(el, `${name} failed: ${(err && err.message) || err}`);
+    const node = document.getElementById(id);
+    if (node) App.renderError(node, name + " failed: " + ((err && err.message) || err));
   }
 
+  /* ─────────────────────────────────────────
+     WEEK / MONTH P&L PATCH (from per-row data)
+  ──────────────────────────────────────────── */
+  function patchWeekMonth(rows) {
+    let wk = 0, mo = 0;
+    for (const r of rows) { wk += r.wk_pnl_cents || 0; mo += r.mo_pnl_cents || 0; }
+    _verdict.wkPnl = wk;
+    _verdict.moPnl = mo;
+    renderHero();
+  }
+
+  /* ─────────────────────────────────────────
+     LOAD (9 independent fetches, parallel)
+  ──────────────────────────────────────────── */
   async function loadPaperTrading() {
-    // Each panel fetches + renders INDEPENDENTLY (was a blocking 8-way
-    // Promise.all that left the whole page empty until the slowest settled).
-    // The strip + books share the one paper_trading fetch. A per-panel failure
-    // renders an error into THAT panel instead of a stuck skeleton.
     const jobs = [
-      App.fetchJSON("/api/portal/paper_trading").then((d) => {
-        renderStrip(d.summary || {});
-        renderBooks(d.rows || []);
-        patchWeekMonthStrip(d.rows || []);
-      }).catch((err) => failPanel(PANEL_MOUNTS.books, "paper_trading", err)),
-      App.fetchJSON("/api/tournament").then((d) => {
-        // /api/tournament returns {leaderboard, halted, promoted} (or rarely a
-        // bare list). Read .leaderboard first (.variants/.rows don't exist).
+      // paper_trading: powers strip NAV + books table + hero verdict counts
+      App.fetchJSON("/api/portal/paper_trading").then(d => {
+        const summ = d.summary || {};
+        // Seed hero from summary (before renderBooks can compute per-row counts)
+        _verdict.nav    = summ.total_nav_cents ?? null;
+        _verdict.dayPnl = summ.total_day_pnl_cents ?? null;
+        renderHero();
+
+        const rawRows = d.rows || [];
+        renderBooks(rawRows, summ);
+        patchWeekMonth(rawRows);
+      }).catch(err => failPanel(PANEL_MOUNTS.books, "paper_trading", err)),
+
+      // /api/tournament: {leaderboard, halted, promoted} or bare list
+      App.fetchJSON("/api/tournament").then(d => {
         const variants = Array.isArray(d) ? d : (d.leaderboard || d.variants || d.rows || []);
         renderTournament(variants);
-      }).catch((err) => failPanel(PANEL_MOUNTS.tournament, "tournament", err)),
+      }).catch(err => failPanel(PANEL_MOUNTS.tournament, "tournament", err)),
+
       App.fetchJSON("/api/portal/validator_progress")
-        .then((d) => renderValidator(d.rows || []))
-        .catch((err) => failPanel(PANEL_MOUNTS.validator, "validator", err)),
+        .then(d => renderValidator(d.rows || []))
+        .catch(err => failPanel(PANEL_MOUNTS.validator, "validator", err)),
+
       App.fetchJSON("/api/trades?limit=50")
-        .then((d) => renderActivity(Array.isArray(d) ? d : (d.trades || [])))
-        .catch((err) => failPanel(PANEL_MOUNTS.activity, "activity", err)),
+        .then(d => renderActivity(Array.isArray(d) ? d : (d.trades || [])))
+        .catch(err => failPanel(PANEL_MOUNTS.activity, "activity", err)),
+
       App.fetchJSON("/api/data-freshness")
-        .then((d) => renderFreshness(d))
-        .catch((err) => failPanel(PANEL_MOUNTS.freshness, "data-freshness", err)),
+        .then(d => renderFreshness(d))
+        .catch(err => failPanel(PANEL_MOUNTS.freshness, "data-freshness", err)),
+
       App.fetchJSON("/api/portal/equities-horizons")
-        .then((d) => renderHorizons(d.horizons || []))
-        .catch((err) => failPanel(PANEL_MOUNTS.horizons, "equities-horizons", err)),
+        .then(d => renderHorizons(d.horizons || []))
+        .catch(err => failPanel(PANEL_MOUNTS.horizons, "equities-horizons", err)),
+
       App.fetchJSON("/api/portal/dx-strategies")
-        .then((d) => renderDxStrategies(d.strategies || []))
-        .catch((err) => failPanel(PANEL_MOUNTS.dx, "dx-strategies", err)),
+        .then(d => renderDxStrategies(d.strategies || []))
+        .catch(err => failPanel(PANEL_MOUNTS.dx, "dx-strategies", err)),
+
       App.fetchJSON("/api/portal/crypto-experts")
-        .then((d) => renderCryptoExperts(d))
-        .catch((err) => failPanel(PANEL_MOUNTS.experts, "crypto-experts", err)),
+        .then(d => renderCryptoExperts(d))
+        .catch(err => failPanel(PANEL_MOUNTS.experts, "crypto-experts", err)),
     ];
     await Promise.allSettled(jobs);
   }
 
+  /* ─────────────────────────────────────────
+     POLLING — 60s, self-teardown keyed on
+     #paper-trading-books-mount (spec §5 hazard)
+  ──────────────────────────────────────────── */
   function startPolling() {
     if (state.pollTimer) clearInterval(state.pollTimer);
     state.pollTimer = setInterval(() => {
@@ -804,9 +863,14 @@
     }, 60000);
   }
 
+  /* ─────────────────────────────────────────
+     PAGE ENTRY POINT
+  ──────────────────────────────────────────── */
   App.pages = App.pages || {};
   App.pages["paper-trading"] = function () {
-    renderSkeletons();   // synchronous first-paint — no more 8 empty headers
+    // Synchronous: paint hero in READING state + section skeletons before any fetch.
+    renderHero();
+    renderSkeletons();
     loadPaperTrading();
     startPolling();
   };
