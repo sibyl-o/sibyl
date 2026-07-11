@@ -1,23 +1,61 @@
-<div class="page-title">Strategies · Per-strategy attribution &amp; halts</div>
+<div class="page-title">Strategies</div>
 
-<!-- Portfolio-level aggregate strip (audit 2026-05-01): operators
-     were mentally summing per-strategy P&L every visit. The strip
-     surfaces total fills, PnL 7d/30d/90d, and halted count up-front
-     so the question 'is the whole portfolio working?' has a glance
-     answer. -->
-<div class="grid cols-12" id="strategies-strip" style="margin-bottom: 8px; gap: 8px">
-  <div class="span-2" data-stat="strategies-total"></div>
-  <div class="span-2" data-stat="strategies-armed"></div>
-  <div class="span-2" data-stat="strategies-fills"></div>
-  <div class="span-2" data-stat="strategies-pnl-7d"></div>
-  <div class="span-2" data-stat="strategies-pnl-30d"></div>
-  <div class="span-2" data-stat="strategies-pnl-90d"></div>
-</div>
+<style>
+  /* strategies — page-private layout; all shared .pu-* components live in portal.css (Wave 0). */
+  #strat-root { display: flex; flex-direction: column; gap: 22px; }
 
-<div class="widget" data-widget-id="strategies-table">
-  <div class="widget-header"><span class="title">All strategies</span></div>
-  <div class="widget-body">
-    <div id="strategies-table"></div>
+  /* verdict hero — left column */
+  #strat-hero .sv-verdict { display: flex; flex-direction: column; gap: 4px; }
+  #strat-hero .sv-pills  { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+
+  /* right column — secondary stats */
+  #strat-hero .sv-stats {
+    display: flex; flex-direction: column; gap: 6px; text-align: right;
+    font-family: var(--font-mono);
+  }
+  #strat-hero .sv-stats .sv-big {
+    font-size: var(--fs-big); font-weight: 640; color: #E6EAF0; line-height: 1.05;
+    font-variant-numeric: tabular-nums;
+  }
+  #strat-hero .sv-stats .sv-cap {
+    font-size: 10.5px; color: var(--muted); letter-spacing: .04em; margin-top: 2px;
+  }
+  #strat-hero .sv-stats .sv-sub {
+    font-size: 12px; margin-top: 2px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* pill overrides for audit-contract classes (.pill.armed / .pill.halted)
+     — class names MUST stay; colors override toward Pulse pill semantics. */
+  .pill.armed  { font-family: var(--font-mono); font-size: 11px; padding: 2px 8px;
+    border-radius: 3px; white-space: nowrap;
+    color: var(--live); background: rgba(61,217,198,.1); }
+  .pill.halted { font-family: var(--font-mono); font-size: 11px; padding: 2px 8px;
+    border-radius: 3px; white-space: nowrap;
+    color: var(--breach); background: rgba(229,83,75,.12); }
+
+  /* search */
+  #strat-search { background: var(--surf); border: 1px solid var(--hair);
+    color: var(--ink); font-family: var(--font-mono); font-size: 12px;
+    padding: 5px 10px; border-radius: 4px; width: 220px; }
+  #strat-search:focus { outline: 2px solid var(--live); outline-offset: 2px; }
+</style>
+
+<div id="strat-root">
+  <!-- verdict hero: Is every strategy armed, and is the portfolio profitable this week? -->
+  <div id="strat-hero" class="pu-hero"></div>
+
+  <!-- 1 · ALL STRATEGIES — dense table with halt/resume actions -->
+  <div>
+    <div class="pu-eyebrow">1 · All strategies
+      <span class="note">— per-strategy attribution, state &amp; halts</span>
+      <input id="strat-search" type="search" placeholder="filter strategies…" aria-label="Filter strategies" style="margin-left:auto;letter-spacing:0;text-transform:none">
+    </div>
+    <div class="widget" data-widget-id="strategies-table">
+      <div class="widget-body">
+        <div id="strategies-table"></div>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -25,152 +63,269 @@
 (function () {
   const App = window.SibylPortal;
   const W = window.SibylWidgets;
+  const { el } = window.SibylWidgets.dom;
 
-  function renderStrip(strategies) {
-    const sumOptional = (key) => strategies.reduce((acc, s) => {
-      const v = s[key];
-      return v == null ? acc : acc + v;
-    }, 0);
-    const total = strategies.length;
-    const halted = strategies.filter(s => s.halted).length;
-    const armed = total - halted;
-    const totalFills = strategies.reduce((acc, s) => acc + (s.n_filled || 0), 0);
-    // Return null (→ render "—") when NO strategy reports the window, so an
-    // untracked window shows "—" rather than a fake $0.00. Paper books + Festina
-    // don't track rolling 7d/30d; only the all-time figure ("90d" key) is real.
-    const sumOrNull = (key) => {
-      const vals = strategies.map(s => s[key]).filter(v => v != null);
-      return vals.length ? vals.reduce((a, b) => a + b, 0) / 100 : null;
-    };
-    // Rolling 7d/30d windows aren't tracked for paper books (only all-time is).
-    // Some strategies still emit ``realized_7d_cents: 0`` rather than null, which
-    // made the hero read a misleading "+$0.00" while the per-row column honestly
-    // showed "—" (and while all-time is -$331). Treat an all-zero window as
-    // untracked so the hero matches the rows: "—", not a fake zero.
+  // ── hero verdict ─────────────────────────────────────────────────────────
+  // Synchronously paint a READING state before data arrives so the page is
+  // never silently blank (recipe rule §4 / visual-audit contract).
+  // Data calls renderHero() again with real values.
+  const _h = { armed: null, halted: null, pnl7d: null, total: null, fills: null };
+
+  function renderHero() {
+    const mount = document.getElementById("strat-hero");
+    if (!mount) return;
+
+    const armed = _h.armed, halted = _h.halted, pnl7d = _h.pnl7d;
+
+    // ── left: verdict ──
+    let state, sub, dotCls, accentVar;
+    if (armed == null) {
+      state   = "READING…";
+      sub     = "loading strategy state";
+      dotCls  = "mute";
+      accentVar = "var(--muted)";
+    } else if (armed === 0 && halted === 0) {
+      // Panel fix (PR #1281): zero strategies reporting is NOT "all armed" —
+      // the strategy daemon is likely down. Degraded, not falsely healthy.
+      state   = "NO STRATEGIES";
+      sub     = "0 strategies reporting — the strategy daemon may be down";
+      dotCls  = "warn";
+      accentVar = "var(--warn-c)";
+    } else if (halted > 0) {
+      state   = "HALTED";
+      sub     = halted + " of " + (armed + halted) + " strateg" + (halted === 1 ? "y" : "ies") + " halted — review required";
+      dotCls  = "fail";
+      accentVar = "var(--breach)";
+    } else {
+      state   = "ALL ARMED";
+      sub     = (armed + halted) + " strateg" + ((armed + halted) === 1 ? "y" : "ies") + " · 0 halted";
+      dotCls  = "ok";
+      accentVar = "var(--live)";
+    }
+
+    const left = el("div", { cls: "sv-verdict" }, [
+      el("div", { cls: "pu-state", style: "display:inline-flex;align-items:center;gap:9px;color:" + accentVar }, [
+        el("span", { cls: "pu-dot" + (dotCls === "fail" ? " pulse" : ""), style: "background:" + accentVar }),
+        document.createTextNode(state),
+      ]),
+      el("div", { cls: "pu-substate", text: sub }),
+    ]);
+
+    // support pills: fills count + all-time caveat
+    const pills = el("div", { cls: "sv-pills" });
+    if (_h.fills != null) {
+      pills.appendChild(el("span", { cls: "pu-pill mute",
+        text: _h.fills.toLocaleString() + " total fills" }));
+    }
+    pills.appendChild(el("span", { cls: "pu-pill mute",
+      text: "all-time P&L = survivorship-flattered",
+      title: "All-time realized P&L counts only surviving books; week P&L (7d) is the primary money signal." }));
+    left.appendChild(pills);
+
+    // ── right: money stats ──
+    // Primary: PnL 7d (demote all-time per spec "panel-revised hero").
+    // Render "not tracked" as amber accruing pill, not silent em-dash.
+    const right = el("div", { cls: "sv-stats" });
+
+    if (pnl7d == null) {
+      right.appendChild(el("div", { cls: "sv-big", text: "—" }));
+      right.appendChild(el("div", {}, [
+        el("span", { cls: "pu-pill accruing", text: "7d P&L not tracked",
+          title: "Paper books don't track rolling 7d windows; only all-time (realized_90d_cents) is real." }),
+      ]));
+    } else {
+      const pnlCls = pnl7d > 0 ? "pnl-up" : pnl7d < 0 ? "pnl-down" : "";
+      right.appendChild(el("div", { cls: "sv-big " + pnlCls, text: App.fmtUSDDelta(pnl7d) }));
+      right.appendChild(el("div", { cls: "sv-cap", text: "realized 7d" }));
+    }
+
+    if (_h.total != null) {
+      right.appendChild(el("div", { cls: "sv-sub muted",
+        text: _h.total + " strateg" + (_h.total === 1 ? "y" : "ies") }));
+    }
+
+    mount.replaceChildren(left, el("div", { cls: "pu-hero-right", style: "align-items:flex-start" }, [right]));
+  }
+
+  // ── domain inference ──────────────────────────────────────────────────────
+  const inferDomain = (name) => {
+    const n = (name || "").toLowerCase();
+    if (n.startsWith("crypto") || n === "btc" || n === "eth") return "crypto";
+    if (n.startsWith("equit") || n.includes("v7") || n === "put_write" || n === "covered_call") return "equities";
+    if (n.startsWith("nfl")) return "nfl";
+    if (n.startsWith("nhl")) return "nhl";
+    if (n.startsWith("mlb")) return "mlb";
+    if (n.startsWith("weather")) return "weather";
+    if (n.startsWith("econ")) return "economics";
+    return "—";
+  };
+
+  // ── P&L cell helpers ─────────────────────────────────────────────────────
+  // Color law: these are paper-book realized figures (not live-confirmed money),
+  // so use pnl-up/pnl-down for DIGIT DIRECTION only, per §2.1.
+  const pnlCell = (cents) => {
+    if (cents == null) return `<span class="muted">—</span>`;
+    const v = cents / 100;
+    return `<span class="${v >= 0 ? 'pnl-up' : 'pnl-down'}">${App.fmtUSDDelta(v)}</span>`;
+  };
+
+  // ── strip + table render ──────────────────────────────────────────────────
+  function renderPage(strategies) {
+    const total   = strategies.length;
+    const halted  = strategies.filter(s => s.halted).length;
+    const armed   = total - halted;
+    const fills   = strategies.reduce((acc, s) => acc + (s.n_filled || 0), 0);
+
+    // sumOrNullNonZero: treat all-zero window as untracked (paper books emit 0
+    // rather than null for the 7d window; that masked "no data" as "+$0.00"
+    // in the 2026-04-30 audit). Comments kept verbatim per spec hazard.
     const sumOrNullNonZero = (key) => {
       const vals = strategies.map(s => s[key]).filter(v => v != null);
       if (!vals.length || vals.every(v => v === 0)) return null;
       return vals.reduce((a, b) => a + b, 0) / 100;
     };
     const pnl7d = sumOrNullNonZero("realized_7d_cents");
-    const pnl30d = sumOrNullNonZero("realized_30d_cents");
-    const pnl90d = sumOrNull("realized_90d_cents");
 
-    const strip = document.getElementById("strategies-strip");
-    if (!strip) return;
-    const pnlClass = (v) => v == null ? "muted" : (v > 0 ? "pos" : (v < 0 ? "neg" : "muted"));
-    const pnlVal = (v) => v == null ? "—" : App.fmtUSDDelta(v);
+    // feed the hero verdict cache and repaint
+    _h.armed  = armed;
+    _h.halted = halted;
+    _h.pnl7d  = pnl7d;
+    _h.total  = total;
+    _h.fills  = fills;
+    renderHero();
 
-    W.StatCard.render(strip.querySelector("[data-stat=strategies-total]"), {
-      title: "STRATEGIES",
-      value: String(total),
-      delta: total === 0 ? "no data" : "tracked",
+    // table
+    const tbl = document.getElementById("strategies-table");
+    if (!tbl) return;
+
+    const rows = strategies.map(s => ({ ...s, halted_str: s.halted ? "HALTED" : "ARMED" }));
+    W.DenseTable.render(tbl, {
+      rows,
+      pageSize: 50,
+      columns: [
+        { key: "strategy", label: "Strategy" },
+        {
+          key: "domain", label: "Domain",
+          render: s => App.escapeHtml(s.domain || inferDomain(s.strategy)),
+        },
+        {
+          // AUDIT CONTRACT: render callbacks MUST produce spans with
+          // class="pill armed" or class="pill halted" — the hourly visual
+          // audit asserts min_count 5 on both. Class names are NOT changed;
+          // colors are overridden via page-private CSS above.
+          key: "halted_str", label: "State",
+          render: s => `<span class="pill ${s.halted ? 'halted' : 'armed'}">${App.escapeHtml(s.halted_str)}</span>`,
+        },
+        {
+          key: "n_filled", label: "Fills", num: true,
+          render: s => (s.n_filled != null ? s.n_filled : "—"),
+        },
+        {
+          // null = source doesn't track this rolling window (e.g. paper books).
+          // Render "—"; never "+$0.00" — that masked "no data" as "flat book"
+          // in the 2026-04-30 audit.
+          key: "realized_7d_cents", label: "PnL 7d ($)", num: true,
+          render: s => pnlCell(s.realized_7d_cents),
+        },
+        {
+          key: "realized_30d_cents", label: "PnL 30d ($)", num: true,
+          render: s => pnlCell(s.realized_30d_cents),
+        },
+        {
+          // "90d" key is actually all-time REALIZED-ONLY P&L for paper books.
+          // Demoted to secondary per spec "panel-revised hero": shown but not
+          // the primary money signal (survivorship-flattered).
+          key: "realized_90d_cents", label: "PnL all-time", num: true,
+          render: s => pnlCell(s.realized_90d_cents),
+        },
+        {
+          key: "sharpe_30d", label: "Sharpe 30d", num: true,
+          render: s => (s.sharpe_30d == null ? `<span class="muted">—</span>` : s.sharpe_30d.toFixed(2)),
+        },
+        {
+          key: "actions", label: "",
+          // Color law §2.1: action buttons are NEVER red at rest.
+          // halt button → neutral; clear button → neutral.
+          // Red only appears in ActionPanel's confirm step (owned by W.ActionPanel).
+          // Panel blocker (PR #1281): NO inline onclick — App.escapeHtml guards
+          // the HTML/attribute context but NOT the JS-string context inside
+          // onclick, so a strategy name with a `'` breaks out and executes. The
+          // portal CSP (no unsafe-inline) also blocks inline handlers. Emit a
+          // data-attribute button + a delegated listener (below) that reads the
+          // strategy from dataset (never a code context) and calls the shared global.
+          render: s => s.halted
+            ? `<button type="button" class="strat-act" data-clear="${App.escapeHtml(s.strategy)}">resume</button>`
+            : `<button type="button" class="strat-act" data-halt="${App.escapeHtml(s.strategy)}">halt</button>`,
+        },
+      ],
     });
-    W.StatCard.render(strip.querySelector("[data-stat=strategies-armed]"), {
-      title: "ARMED / HALTED",
-      value: `${armed} / ${halted}`,
-      delta: halted > 0 ? `${halted} halted — review` : "all armed",
-      valueClass: halted > 0 ? "warn" : "pos",
-    });
-    W.StatCard.render(strip.querySelector("[data-stat=strategies-fills]"), {
-      title: "TOTAL FILLS",
-      value: totalFills.toLocaleString(),
-      delta: totalFills === 0 ? "none" : "across all strategies",
-    });
-    W.StatCard.render(strip.querySelector("[data-stat=strategies-pnl-7d]"), {
-      title: "PNL 7d", value: pnlVal(pnl7d), valueClass: pnlClass(pnl7d),
-      delta: pnl7d == null ? "not tracked" : "",
-    });
-    W.StatCard.render(strip.querySelector("[data-stat=strategies-pnl-30d]"), {
-      title: "PNL 30d", value: pnlVal(pnl30d), valueClass: pnlClass(pnl30d),
-      delta: pnl30d == null ? "not tracked" : "",
-    });
-    W.StatCard.render(strip.querySelector("[data-stat=strategies-pnl-90d]"), {
-      // The "90d" key is actually all-time REALIZED-ONLY P&L for paper books —
-      // a different axis than the Live/Positions "Day P&L" (which is a
-      // realized+unrealized equity delta over one NY-day). They legitimately
-      // differ; the "realized only" delta keeps them from being read as equal.
-      title: "PNL all-time", value: pnlVal(pnl90d), valueClass: pnlClass(pnl90d),
-      delta: pnl90d == null ? "" : "realized only",
-    });
+
+    // Delegated action listener (CSP-safe replacement for inline onclick).
+    // Reads the strategy from data-halt/data-clear (a plain string, never a
+    // code context) and calls the shared globals. Idempotent across re-entry.
+    const oldActs = tbl._stratActHandler;
+    if (oldActs) tbl.removeEventListener("click", oldActs);
+    const actHandler = (ev) => {
+      const btn = ev.target.closest(".strat-act");
+      if (!btn) return;
+      if (btn.dataset.halt != null) window.__sibylHalt(btn.dataset.halt);
+      else if (btn.dataset.clear != null) window.__sibylClearHalt(btn.dataset.clear);
+    };
+    tbl._stratActHandler = actHandler;
+    tbl.addEventListener("click", actHandler);
+
+    // wire search filter
+    const searchEl = document.getElementById("strat-search");
+    if (searchEl) {
+      // remove old listener if re-entering the page
+      const oldHandler = searchEl._stratHandler;
+      if (oldHandler) searchEl.removeEventListener("input", oldHandler);
+      const handler = () => {
+        const q = searchEl.value.toLowerCase();
+        tbl.querySelectorAll("tbody tr").forEach(tr => {
+          const txt = tr.textContent.toLowerCase();
+          tr.style.display = txt.includes(q) ? "" : "none";
+        });
+      };
+      searchEl._stratHandler = handler;
+      searchEl.addEventListener("input", handler);
+    }
   }
 
+  // ── page entry-point ─────────────────────────────────────────────────────
   App.pages.strategies = async function (root) {
+    // Paint READING synchronously — never silently blank.
+    renderHero();
+
     const tbl = document.getElementById("strategies-table");
     try {
+      App.renderLoading(tbl, "loading strategies…");
       const data = await App.fetchJSON("/api/strategies");
       const strategies = data.strategies || [];
-      renderStrip(strategies);
-      const rows = strategies.map(s => ({
-        ...s,
-        halted_str: s.halted ? "HALTED" : "ARMED",
-      }));
-      // Field names align with StrategyPnL.to_dict() in
-      // src/sibyl/monitoring/strategy_attribution.py — there is no
-      // `domain` or `n_trades_7d` field; use n_filled as the fill count
-      // and infer domain by strategy-name prefix where unambiguous.
-      const inferDomain = (name) => {
-        const n = (name || "").toLowerCase();
-        if (n.startsWith("crypto") || n === "btc" || n === "eth") return "crypto";
-        if (n.startsWith("equit") || n.includes("v7") || n === "put_write" || n === "covered_call") return "equities";
-        if (n.startsWith("nfl")) return "nfl";
-        if (n.startsWith("nhl")) return "nhl";
-        if (n.startsWith("mlb")) return "mlb";
-        if (n.startsWith("weather")) return "weather";
-        if (n.startsWith("econ")) return "economics";
-        return "—";
-      };
-      W.DenseTable.render(tbl, {
-        rows,
-        pageSize: 50,
-        columns: [
-          { key: "strategy", label: "Strategy" },
-          { key: "domain", label: "Domain", render: s => App.escapeHtml(s.domain || inferDomain(s.strategy)) },
-          { key: "halted_str", label: "State", render: s => `<span class="pill ${s.halted ? 'halted' : 'armed'}">${App.escapeHtml(s.halted_str)}</span>` },
-          { key: "n_filled", label: "Fills", num: true,
-            render: s => (s.n_filled != null ? s.n_filled : "—") },
-          { key: "realized_7d_cents", label: "PnL 7d ($)", num: true,
-            render: s => {
-              // null = source doesn't track this rolling window (e.g. paper
-              // books). Render "—", never "+$0.00" — that masked "no data"
-              // as "flat book" in the 2026-04-30 audit.
-              if (s.realized_7d_cents == null) return `<span class="muted">—</span>`;
-              const v = s.realized_7d_cents / 100;
-              return `<span class="${v >= 0 ? 'pos' : 'neg'}">${App.fmtUSDDelta(v)}</span>`;
-            } },
-          { key: "realized_30d_cents", label: "PnL 30d ($)", num: true,
-            render: s => {
-              if (s.realized_30d_cents == null) return `<span class="muted">—</span>`;
-              const v = s.realized_30d_cents / 100;
-              return `<span class="${v >= 0 ? 'pos' : 'neg'}">${App.fmtUSDDelta(v)}</span>`;
-            } },
-          { key: "realized_90d_cents", label: "PnL all-time", num: true,
-            render: s => {
-              if (s.realized_90d_cents == null) return `<span class="muted">—</span>`;
-              const v = s.realized_90d_cents / 100;
-              return `<span class="${v >= 0 ? 'pos' : 'neg'}">${App.fmtUSDDelta(v)}</span>`;
-            } },
-          { key: "sharpe_30d", label: "Sharpe 30d", num: true,
-            render: s => (s.sharpe_30d == null ? `<span class="muted">—</span>` : s.sharpe_30d.toFixed(2)) },
-          { key: "actions", label: "",
-            render: s => s.halted
-              ? `<button class="success" onclick="window.__sibylClearHalt('${App.escapeHtml(s.strategy)}')">resume</button>`
-              : `<button class="danger" onclick="window.__sibylHalt('${App.escapeHtml(s.strategy)}')">halt</button>`
-          },
-        ],
-      });
+
+      if (!strategies.length) {
+        App.renderEmpty(tbl, "no strategies reporting — the strategy daemon may be down.");
+        _h.armed = 0; _h.halted = 0; _h.total = 0; _h.fills = 0; _h.pnl7d = null;
+        renderHero();
+        return;
+      }
+
+      renderPage(strategies);
     } catch (err) {
-      tbl.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
+      App.renderError(tbl, String(err));
     }
   };
 
-  window.__sibylHalt = async function (strategy) {
+  // ── global action handlers ───────────────────────────────────────────────
+  // Defined with `|| (...)` so they are SHARED across settings + strategies pages
+  // without double-defining. Do NOT rename or redefine unconditionally.
+  window.__sibylHalt = window.__sibylHalt || async function (strategy) {
     const reason = window.prompt("Halt reason for " + strategy + ":", "manual_halt_via_portal");
     if (reason === null) return;
     await W.ActionPanel.callApi("/api/portal/halt-strategy", { strategy, reason }, null);
     App.navigate("strategies");
   };
-  window.__sibylClearHalt = async function (strategy) {
+  window.__sibylClearHalt = window.__sibylClearHalt || async function (strategy) {
     if (!W.ActionPanel.confirm("Clear halt for " + strategy + "?")) return;
     await W.ActionPanel.callApi("/api/portal/clear-killswitch", { strategy }, null);
     App.navigate("strategies");
