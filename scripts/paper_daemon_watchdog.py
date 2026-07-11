@@ -108,7 +108,8 @@ REALERT_SECONDS = int(os.environ.get("SIBYL_PAPER_WATCHDOG_REALERT_S", "3600"))
 
 def _previous_status() -> dict:
     try:
-        return json.loads(STATUS_PATH.read_text())
+        loaded = json.loads(STATUS_PATH.read_text())
+        return loaded if isinstance(loaded, dict) else {}
     except Exception:  # noqa: BLE001 — SAFETY: missing/corrupt state = fresh start
         return {}
 
