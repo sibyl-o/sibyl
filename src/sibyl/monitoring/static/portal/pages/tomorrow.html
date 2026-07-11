@@ -350,6 +350,12 @@
       verdictText = haltCount + " halt" + (haltCount === 1 ? "" : "s") + " active";
       verdictColor = "var(--breach)";
       subText = "trading is blocked — clear halts before the session opens";
+    } else if (festStale) {
+      // Panel ruling 2026-07-11: stale Festina (the primary production strategy's
+      // composite) degrades the verdict — candidates may be teed up on stale data.
+      verdictText = oppCount + " candidate" + (oppCount === 1 ? "" : "s") + " teed up (stale)";
+      verdictColor = "var(--warn)";
+      subText = "no halts, but the Festina composite is stale — verify before the session opens";
     } else {
       verdictText = oppCount + " candidate" + (oppCount === 1 ? "" : "s") + " teed up";
       verdictColor = "var(--live)";
@@ -371,7 +377,9 @@
     }
 
     // Festina age tile
-    const festAge = st.age_days != null ? fmtDur(st.age_days * 86400) : "—";
+    const festAge = st.age_days != null ? fmtDur(st.age_days * 86400)
+      : (fest.error || st.probe_error || (fest.latest && fest.latest.run_id != null)) ? "—"
+      : "no run";
     const festColor = festStale ? "var(--warn)" : "var(--live)";
     tilesEl.appendChild(mkTile("Festina age", festAge, festColor));
 
