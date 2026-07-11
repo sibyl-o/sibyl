@@ -209,16 +209,16 @@ class TestPredictionContextWithDB:
 
         expected_keys = {
             "games_df",
-            "pitching_df",
-            "batting_df",
             "rosters_df",
             "standings_df",
-            "statcast_df",
             "game_pitching_df",
             "game_batting_df",
         }
         for key in expected_keys:
             assert key in ctx, f"Missing context key: {key}"
+        # ADR-025: season-cumulative frames are no longer queried.
+        for gone in ("pitching_df", "batting_df", "statcast_df"):
+            assert gone not in ctx
         assert ctx["season"] == 2026
 
     def test_no_live_weather_at_serve(self) -> None:

@@ -209,10 +209,20 @@ class TestMLBFeatureExtractor:
     def test_leaky_cumulative_families_stay_removed(self, sample_game, pitching_df, batting_df):
         # ADR-025: even when the season-cumulative frames are SUPPLIED, no
         # leaky feature may be emitted — the frames have no date column, so
-        # any consumer is a look-ahead by construction.
+        # any consumer is a look-ahead by construction. Supplying them also
+        # raises a DeprecationWarning for straggler callers.
         ext = MLBFeatureExtractor()
-        features = ext.extract(sample_game, pitching_df=pitching_df, batting_df=batting_df)
+        with pytest.warns(DeprecationWarning, match="ADR-025"):
+            features = ext.extract(sample_game, pitching_df=pitching_df, batting_df=batting_df)
         for name in (
+            "home_starter_fip",
+            "home_starter_k9",
+            "away_bullpen_era",
+            "home_team_slg",
+            "home_team_avg",
+            "home_team_iso",
+            "starter_fip_diff",
+            "starter_k9_diff",
             "home_starter_era",
             "starter_era_diff",
             "home_bullpen_era",

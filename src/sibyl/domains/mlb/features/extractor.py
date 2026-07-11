@@ -114,6 +114,17 @@ class MLBFeatureExtractor:
             Dict mapping feature_name -> float | None. Missing features
             (due to extractor failure or absent data) are NaN.
         """
+        if pitching_df is not None or batting_df is not None or statcast_df is not None:
+            import warnings
+
+            warnings.warn(
+                "pitching_df/batting_df/statcast_df are ignored (ADR-025 "
+                "leakage removal — the season-cumulative extractors were "
+                "deleted). Remove them from the caller.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+
         features: dict[str, float | None] = {}
 
         features.update(
