@@ -32,7 +32,12 @@ log_dir = "logs/trading"
 [domains.mlb]
 enabled = true
 model_dir = "@production"    # follow registry production MLB model (sports_promotion gate auto-promotes; was pinned models/mlb_v2)
-bayesian_blend = 0.4              # 60% XGBoost + 40% Bayesian expert
+# ADR-025: blend OFF — the Bayesian posterior's fixed effects were trained on
+# the removed leaky season-cumulative family; blending leak-fitted
+# coefficients into the honest rebaseline would reintroduce the bias. Also
+# makes gate-object == deployed-object (the #1049 gate scores XGB+beta-cal).
+# Revisit as an iteration candidate once an honest posterior re-fit ships.
+bayesian_blend = 0.0
 
 [trader]
 mode = "paper"
