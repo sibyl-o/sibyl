@@ -30,6 +30,7 @@ from sibyl.domains.nfl.features.qbr_features import QBRFeatureExtractor
 from sibyl.domains.nfl.features.semantic_features import SemanticFeatureExtractor
 from sibyl.domains.nfl.features.situational_features import SituationalFeatureExtractor
 from sibyl.domains.nfl.features.situational_v5 import SituationalV5FeatureExtractor
+from sibyl.domains.nfl.features.snap_continuity import SnapContinuityFeatureExtractor
 from sibyl.domains.nfl.features.synthetic_features import SyntheticFeatureExtractor
 from sibyl.domains.nfl.features.tracking_features import TrackingFeatureExtractor
 
@@ -54,6 +55,7 @@ class NFLFeatureExtractor:
         self._situational = SituationalFeatureExtractor(db)
         self._situational_v5 = SituationalV5FeatureExtractor(db)
         self._elo = EloFeatureExtractor(db)
+        self._snap = SnapContinuityFeatureExtractor(db)
         self._market = MarketFeatureExtractor(db)
         self._synthetic = SyntheticFeatureExtractor()
         self._semantic = SemanticFeatureExtractor(db)
@@ -176,6 +178,14 @@ class NFLFeatureExtractor:
             None,
             lambda: self._elo.extract(home_team, away_team, season, week),
             "elo",
+        )
+
+        # Snap-count continuity features (roster/usage stability + QB streak)
+        self._safe_merge(
+            features,
+            None,
+            lambda: self._snap.extract(home_team, away_team, season, week),
+            "snap_continuity",
         )
 
         # Market features
