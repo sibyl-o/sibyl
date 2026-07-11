@@ -1,110 +1,131 @@
-<div class="page-title">
-  ChatOps · Pending <span id="chatops-pending-count" class="badge">…</span> ·
-  Recent 24h <span id="chatops-recent-count" class="badge">…</span> ·
-  <span class="muted">live + 30s fallback</span>
-</div>
+<div class="page-title">ChatOps</div>
 
-<!-- Aggregate strip (audit 2026-05-01): the pending/recent badges in
-     the title give totals but the operator can't see breakdown by
-     kind or whether anything has been stuck pending too long.
-     Strip surfaces: pending count + kind, auto-resolution rate,
-     stuck-pending count, halt rate, intake volume. -->
-<div class="grid cols-12" id="chatops-strip" style="margin-bottom: 8px; gap: 8px">
-  <div class="span-2" data-stat="chatops-pending"></div>
-  <div class="span-3" data-stat="chatops-stuck"></div>
-  <div class="span-2" data-stat="chatops-auto-rate"></div>
-  <div class="span-3" data-stat="chatops-halts"></div>
-  <div class="span-2" data-stat="chatops-intake"></div>
-</div>
+<style>
+  /* chatops — page-private layout; shared .pu-* components live in portal.css (Wave 0).
+     Queue/control page (spec §3): the hero is the pending-action count + primary
+     state ("N awaiting verdict · M stuck"); controls lead, prose trails. */
+  #chatops-root { display: flex; flex-direction: column; gap: 22px; }
 
-<div class="grid cols-12">
-  <!-- Row 1: Pending approvals + action stats -->
-  <div class="span-7">
+  /* verdict hero: pending as the big number, stuck>5m + expired-unactioned as
+     the alarming supporting stats. Auth/actor state is not shown here (it lives
+     in the POST body only) — no shell badge needed. */
+  #chatops-hero .co-left { display: flex; flex-direction: column; gap: 4px; }
+  #chatops-hero .co-pills { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  #chatops-hero .co-supp { display: flex; gap: 26px; align-items: flex-start; font-family: var(--font-mono); }
+  #chatops-hero .co-supp .s { text-align: right; }
+  #chatops-hero .co-supp .s .n { font-size: 22px; font-weight: 640; font-variant-numeric: tabular-nums; }
+  #chatops-hero .co-supp .s .k { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: #5a6472; margin-top: 3px; }
+  #chatops-hero .co-supp .s.alarm .n { color: var(--warn-c); }
+  #chatops-hero .co-supp .s.breach .n { color: var(--breach); }
+  #chatops-hero .co-supp .s.calm .n { color: var(--muted); }
+
+  /* 24h-by-kind matrix — Pulse-skinned, scannable. Status cells carry the pill
+     ladder (color never sole signal: the count IS the label). */
+  .co-matrix { width: 100%; border-collapse: collapse; font-family: var(--font-mono); font-size: 12px; }
+  .co-matrix th { text-align: right; color: #5a6472; font-size: 10px; letter-spacing: .08em; text-transform: uppercase;
+    padding: 5px 10px; border-bottom: 1px solid var(--hair); font-weight: 500; }
+  .co-matrix th.k { text-align: left; }
+  .co-matrix td { padding: 5px 10px; border-bottom: 1px solid #1a1f27; text-align: right; font-variant-numeric: tabular-nums; }
+  .co-matrix td.k { text-align: left; color: #E6EAF0; }
+  .co-matrix tr:hover { background: var(--row-hover); }
+  .co-matrix .cell-pending  { color: var(--accrue); }
+  .co-matrix .cell-confirmed { color: var(--live); }
+  .co-matrix .cell-consumed { color: var(--muted); }
+  .co-matrix .cell-denied   { color: var(--muted); }
+  .co-matrix .cell-expired  { color: var(--warn-c); }
+  .co-matrix .cell-zero     { color: #3a4048; }
+
+  /* ops-detail strip: 2-up cards for the lower-priority telemetry. */
+  .co-ops2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  @media (max-width: 900px) { .co-ops2 { grid-template-columns: 1fr; } }
+</style>
+
+<div id="chatops-root">
+  <!-- verdict hero — the one question: is anything awaiting my verdict right now,
+       and has anything actionable been stuck pending or expired unactioned? -->
+  <div id="chatops-hero" class="pu-hero"></div>
+
+  <!-- 1 · PENDING APPROVALS — the queue; approve/deny lead. -->
+  <div>
+    <div class="pu-eyebrow">1 · Pending approvals
+      <span class="note" id="chatops-pending-meta">— awaiting operator verdict</span>
+    </div>
     <div class="widget" data-widget-id="chatops-pending">
-      <div class="widget-header">
-        <span class="title">Pending Approvals</span>
-        <span class="muted" id="chatops-pending-meta"></span>
-      </div>
       <div class="widget-body" id="chatops-pending-mount"></div>
     </div>
   </div>
-  <div class="span-5">
+
+  <!-- 2 · LAST-24H BY KIND — the HALT/GATE/TRADE/PROMOTE/DEPRECATE matrix. -->
+  <div>
+    <div class="pu-eyebrow">2 · Last 24h by kind
+      <span class="note">— actionable verdicts × status · pending=accruing · expired=warn</span>
+    </div>
     <div class="widget" data-widget-id="chatops-stats">
-      <div class="widget-header"><span class="title">Last 24h by kind</span></div>
       <div class="widget-body" id="chatops-stats-mount"></div>
     </div>
   </div>
 
-  <!-- Row 2: Recent verdicts — actionable (HALT/GATE/TRADE/PROMOTE/DEPRECATE)
-       split from informational ALERTs so expiring ALERTs don't bury an
-       unactioned HALT/GATE in one all-expired table. -->
-  <div class="span-12">
+  <!-- 3 · RECENT VERDICTS — actionable rows, status pills. -->
+  <div>
+    <div class="pu-eyebrow">3 · Recent verdicts
+      <span class="note" id="chatops-recent-meta">— HALT/GATE/TRADE/PROMOTE/DEPRECATE, last 24h</span>
+    </div>
     <div class="widget" data-widget-id="chatops-recent">
-      <div class="widget-header">
-        <span class="title">Recent Verdicts (24h)</span>
-        <span class="muted" id="chatops-recent-meta"></span>
-      </div>
       <div class="widget-body" id="chatops-recent-mount"></div>
     </div>
   </div>
-  <div class="span-12">
+
+  <!-- 4 · RECENT ALERTS — informational; payload PARSED, never raw JSON (spec §6). -->
+  <div>
+    <div class="pu-eyebrow">4 · Recent alerts
+      <span class="note">— action-optional · ALERT kind</span>
+    </div>
     <div class="widget" data-widget-id="chatops-recent-alerts">
-      <div class="widget-header">
-        <span class="title">Recent Alerts (informational)</span>
-        <span class="muted">action-optional · ALERT kind</span>
-      </div>
       <div class="widget-body" id="chatops-recent-alerts-mount"></div>
     </div>
   </div>
 
-  <!-- Row 3: Intake + scrapers -->
-  <div class="span-6">
-    <div class="widget" data-widget-id="chatops-intake">
-      <div class="widget-header">
-        <span class="title">Intake</span>
-        <span class="muted">voice · photo · last 7d</span>
+  <!-- 5 · INTAKE + SCRAPERS -->
+  <div>
+    <div class="pu-eyebrow">5 · Intake &amp; scrapers <span class="note">— voice · photo · Playwright via OpenClaw</span></div>
+    <div class="co-ops2">
+      <div class="widget" data-widget-id="chatops-intake">
+        <div class="widget-header">
+          <span class="title">Intake</span>
+          <span class="muted">voice · photo · last 7d</span>
+        </div>
+        <div class="widget-body" id="chatops-intake-mount"></div>
       </div>
-      <div class="widget-body" id="chatops-intake-mount"></div>
-    </div>
-  </div>
-  <div class="span-6">
-    <div class="widget" data-widget-id="chatops-scrapers">
-      <div class="widget-header">
-        <span class="title">Scraper Catalog</span>
-        <span class="muted">Playwright via OpenClaw</span>
+      <div class="widget" data-widget-id="chatops-scrapers">
+        <div class="widget-header">
+          <span class="title">Scraper catalog</span>
+          <span class="muted">Playwright via OpenClaw</span>
+        </div>
+        <div class="widget-body" id="chatops-scrapers-mount"></div>
       </div>
-      <div class="widget-body" id="chatops-scrapers-mount"></div>
     </div>
   </div>
 
-  <!-- Row 4: Recent digests -->
-  <div class="span-12">
+  <!-- 6 · DIGESTS -->
+  <div>
+    <div class="pu-eyebrow">6 · Recent digests <span class="note">— operator briefs, last 7d</span></div>
     <div class="widget" data-widget-id="chatops-digests">
-      <div class="widget-header">
-        <span class="title">Recent Digests (last 7d)</span>
-      </div>
       <div class="widget-body" id="chatops-digests-mount"></div>
     </div>
   </div>
 
-  <!-- Row 5: Auto-actions (last 7d) — flywheel telemetry -->
-  <div class="span-12">
+  <!-- 7 · AUTO-ACTIONS — flywheel telemetry -->
+  <div>
+    <div class="pu-eyebrow">7 · Auto-actions <span class="note">— anomaly subscriber + tournament auto-promote, last 7d</span></div>
     <div class="widget" data-widget-id="chatops-auto-actions">
-      <div class="widget-header">
-        <span class="title">Auto-actions (last 7d)</span>
-        <span class="muted">anomaly subscriber + tournament auto-promote</span>
-      </div>
       <div class="widget-body" id="chatops-auto-actions-mount"></div>
     </div>
   </div>
 
-  <!-- Row 6: Cross-side lessons (last 7d) — Mac↔gmk knowledge loop -->
-  <div class="span-12">
+  <!-- 8 · CROSS-SIDE LESSONS — Mac↔gmk knowledge loop -->
+  <div>
+    <div class="pu-eyebrow">8 · Cross-side lessons <span class="note">— mac sessions · gmk routines · auto:* · synthesis, last 7d</span></div>
     <div class="widget" data-widget-id="chatops-lessons">
-      <div class="widget-header">
-        <span class="title">Cross-side Lessons (last 7d)</span>
-        <span class="muted">mac sessions · gmk routines · auto:* events · synthesis</span>
-      </div>
       <div class="widget-body">
         <div id="chatops-lessons-synthesis-mount"></div>
         <div id="chatops-lessons-table-mount" style="margin-top:8px"></div>
@@ -117,6 +138,7 @@
 (function () {
   const App = window.SibylPortal;
   const W = window.SibylWidgets;
+  const { el } = window.SibylWidgets.dom;
 
   // Per-page state — survives across renders, reset on each chatops mount.
   const state = {
@@ -127,10 +149,17 @@
   // Actionable verdict kinds: HALT/GATE/TRADE/PROMOTE/DEPRECATE require (or
   // recorded) an operator/auto decision. ALERT is informational — action is
   // optional, so expiring ALERTs must NOT inflate the "all expired" impression
-  // or bury an unactioned HALT/GATE. Shared by renderStats (24h-by-kind table)
+  // or bury an unactioned HALT/GATE. Shared by renderStats (24h-by-kind matrix)
   // and renderRecent (actionable-vs-informational feed split).
   const ACTIONABLE_KINDS = ["HALT", "GATE", "TRADE", "PROMOTE", "DEPRECATE"];
   const isActionableKind = k => ACTIONABLE_KINDS.includes(k);
+
+  const STUCK_MINUTES = 5;
+
+  // Hero cross-section cache: pending + recent arrive in different render calls
+  // (composite dispatch), so the verdict fuses them here. Read-only snapshot,
+  // never authoritative for a section — only drives the top-of-page verdict.
+  const _hero = { pending: null, stuck: null, stuckHalt: null, expired: null };
 
   // ── Helpers ────────────────────────────────────────────────────────
 
@@ -147,154 +176,259 @@
     return `${Math.floor(h / 24)}d`;
   }
 
+  // Parse the action payload into a meaningful single-line summary. NEVER dumps
+  // raw JSON into a cell (spec §6 — the chatops raw-JSON defect): the payload
+  // shape varies (a HALT carries {details:{note}}, a TRADE carries {ticker,
+  // notional_usd}, a PROMOTE carries {domain,model}, an ALERT carries a nested
+  // {details:{...}}), so we extract the meaningful field defensively and, as a
+  // last resort, summarize key=value pairs — a truncated JSON string is a bug,
+  // not a summary. Returns a plain string (escaped by the DenseTable render
+  // callback that consumes it via App.escapeHtml).
   function payloadSummary(p) {
-    if (!p) return "";
-    if (p.reason) return App.escapeHtml(String(p.reason));
-    if (p.ticker) {
-      const extra = p.notional_usd ? ` · $${Number(p.notional_usd).toLocaleString()}` : "";
-      return `${App.escapeHtml(p.ticker)}${extra}`;
+    if (p == null) return "";
+    if (typeof p === "string") return p;
+    if (typeof p !== "object") return String(p);
+    // The interesting field is sometimes nested one level under details/data/
+    // payload (the ALERT wrapper shape) — flatten one level before extracting.
+    const inner = (p.details && typeof p.details === "object") ? p.details
+      : (p.data && typeof p.data === "object") ? p.data
+      : (p.payload && typeof p.payload === "object") ? p.payload
+      : null;
+    // 1) A human note/reason/message is the best summary — check both levels.
+    const note = firstStr(p.note, p.reason, p.message,
+      inner && inner.note, inner && inner.reason, inner && inner.message);
+    if (note) return truncate(note, 140);
+    // 2) A trade-shaped payload → ticker (+ notional when present).
+    const ticker = firstStr(p.ticker, inner && inner.ticker);
+    if (ticker) {
+      const notional = num(p.notional_usd, inner && inner.notional_usd);
+      return ticker + (notional != null ? ` · $${notional.toLocaleString()}` : "");
     }
-    if (p.model) return `model=${App.escapeHtml(p.model)}`;
-    // Generic fallback
-    return App.escapeHtml(JSON.stringify(p).slice(0, 60));
+    // 3) A model/domain-shaped payload (PROMOTE/DEPRECATE) → domain=… model=…
+    const domain = firstStr(p.domain, inner && inner.domain);
+    const model = firstStr(p.model, p.model_id, inner && inner.model, inner && inner.model_id);
+    const md = [];
+    if (domain) md.push("domain=" + domain);
+    if (model) md.push("model=" + model);
+    if (md.length) return md.join(" · ");
+    // 4) Defensive fallback: summarize the first few SCALAR key=value pairs
+    // (skip nested objects/arrays) — a compact, readable digest, never raw JSON.
+    return kvSummary(inner || p);
   }
 
+  // First non-empty string among the args (ignores non-strings / blanks).
+  function firstStr(...vals) {
+    for (const v of vals) {
+      if (typeof v === "string" && v.trim() !== "") return v.trim();
+    }
+    return null;
+  }
+  // First finite number among the args.
+  function num(...vals) {
+    for (const v of vals) {
+      const n = Number(v);
+      if (v != null && !isNaN(n)) return n;
+    }
+    return null;
+  }
+  function truncate(s, n) {
+    s = String(s);
+    return s.length > n ? s.slice(0, n - 1) + "…" : s;
+  }
+  // Compact key=value digest of an object's scalar fields — the last-resort
+  // summary when no known shape matched. Skips nested objects/arrays so we never
+  // stringify a subtree (that was the raw-JSON leak). Empty object → "—".
+  function kvSummary(obj) {
+    if (!obj || typeof obj !== "object") return "—";
+    const parts = [];
+    for (const k of Object.keys(obj)) {
+      const v = obj[k];
+      if (v == null) continue;
+      const t = typeof v;
+      if (t === "object") continue; // never recurse into a subtree
+      let sv = String(v);
+      if (sv.length > 40) sv = sv.slice(0, 39) + "…";
+      parts.push(k + "=" + sv);
+      if (parts.length >= 4) break;
+    }
+    return parts.length ? parts.join(" · ") : "—";
+  }
+
+  // Status → pill class (spec color law): pending=accruing, confirmed=ok(cyan),
+  // consumed=mute, denied=mute, expired=warn for an actionable kind else mute.
+  function statusPillClass(status, kind) {
+    switch (status) {
+      case "pending": return "accruing";
+      case "confirmed": return "ok";
+      case "consumed": return "mute";
+      case "denied": return "mute";
+      case "expired": return isActionableKind(kind) ? "warn" : "mute";
+      default: return "mute";
+    }
+  }
+
+  // ── Approve/Deny — CSP-safe delegated action flow (strategies-page pattern) ──
+  // Buttons render with data-action-id + data-verdict attributes (no inline
+  // onclick — CSP forbids inline handlers); a single delegated listener on the
+  // mount root handles clicks. The POST flow (confirm → resolve with actor from
+  // localStorage) is preserved verbatim from the pre-Pulse page.
   function approveBtn(actionId, verdict) {
-    const cls = verdict === "confirm" ? "primary" : "danger";
+    // Destructive controls render NEUTRAL at rest (spec §2.1) — the confirm()
+    // step carries the explicit label; deny is not red at rest.
     const label = verdict === "confirm" ? "Approve" : "Deny";
-    return `<button class="${cls} chatops-btn"
-              data-action-id="${actionId}"
-              data-verdict="${verdict}">${label}</button>`;
+    // No .primary/.danger class at rest — base `button` styling is neutral; the
+    // confirm() dialog carries the explicit label (destructive-neutral rule).
+    return `<button class="chatops-btn" data-action-id="${App.escapeHtml(String(actionId))}"`
+      + ` data-verdict="${App.escapeHtml(verdict)}">${App.escapeHtml(label)}</button>`;
   }
 
   function bindResolveButtons(root) {
-    root.querySelectorAll(".chatops-btn").forEach(btn => {
-      if (btn.dataset.bound === "1") return;
-      btn.dataset.bound = "1";
-      btn.addEventListener("click", async () => {
-        const aid = parseInt(btn.dataset.actionId, 10);
-        const verdict = btn.dataset.verdict;
-        if (!W.ActionPanel.confirm(`${verdict === "confirm" ? "Approve" : "Deny"} action ${aid}?`)) return;
-        const result = await W.ActionPanel.callApi(
-          `/api/portal/chatops/actions/${aid}/resolve`,
-          { verdict, actor: localStorage.getItem("sibyl-actor") || "" },
-          btn,
-        );
-        if (result && result.ok) {
-          // Optimistic refresh — WS event will also re-fetch
-          loadPending();
-          loadRecent();
-        }
-      });
+    if (!root || root.dataset.resolveBound === "1") return;
+    root.dataset.resolveBound = "1";
+    // Delegated: one listener on the mount survives DenseTable re-renders (which
+    // replace innerHTML on each poll) — no per-button rebinding, no leak.
+    root.addEventListener("click", async (ev) => {
+      const btn = ev.target.closest(".chatops-btn");
+      if (!btn || !root.contains(btn)) return;
+      const aid = parseInt(btn.dataset.actionId, 10);
+      const verdict = btn.dataset.verdict;
+      if (isNaN(aid) || !verdict) return;
+      if (!W.ActionPanel.confirm(`${verdict === "confirm" ? "Approve" : "Deny"} action ${aid}?`)) return;
+      const result = await W.ActionPanel.callApi(
+        `/api/portal/chatops/actions/${aid}/resolve`,
+        { verdict, actor: localStorage.getItem("sibyl-actor") || "" },
+        btn,
+      );
+      if (result && result.ok) {
+        // Optimistic refresh — WS event will also re-fetch.
+        loadStrip();
+        loadPending();
+        loadRecent();
+      }
     });
+  }
+
+  // ── Hero verdict ───────────────────────────────────────────────────
+  // Queue/control hero (spec §3): pending count is the big number; stuck>5m and
+  // actionable-expired are the alarming supporting stats. A genuine stuck HALT is
+  // a breach (red); a non-HALT stuck / expired-actionable is warn (amber); an
+  // empty queue with nothing stuck is calm (cyan). Paints synchronously in
+  // READING before data (recipe rule; the visual audit asserts it).
+  function renderHero() {
+    const mount = document.getElementById("chatops-hero");
+    if (!mount) return;
+    const pending = _hero.pending, stuck = _hero.stuck, expired = _hero.expired;
+    let state_, sub, cls, dotCls, big, dotPulse = false;
+
+    if (pending == null) {
+      state_ = "READING…"; sub = "gathering pending queue + recent verdicts";
+      cls = "mute"; dotCls = "mute"; big = "—";
+    } else {
+      big = String(pending);
+      if (_hero.stuckHalt) {
+        state_ = "STUCK HALT"; cls = "fail"; dotCls = "fail"; dotPulse = true;
+        sub = `${stuck} action${stuck === 1 ? "" : "s"} stuck >${STUCK_MINUTES}m incl. a HALT — clear the queue now`;
+      } else if ((stuck || 0) > 0 || (expired || 0) > 0) {
+        state_ = pending > 0 ? "AWAITING VERDICT" : "NEEDS EYES"; cls = "warn"; dotCls = "warn";
+        const bits = [];
+        if (stuck) bits.push(`${stuck} stuck >${STUCK_MINUTES}m`);
+        if (expired) bits.push(`${expired} actionable expired unactioned`);
+        sub = bits.join(" · ");
+      } else if (pending > 0) {
+        state_ = "AWAITING VERDICT"; cls = "accruing"; dotCls = "accruing";
+        sub = `${pending} pending · none stuck · nothing expired unactioned`;
+      } else {
+        state_ = "ALL CLEAR"; cls = "ok"; dotCls = "ok";
+        sub = "queue empty · nothing stuck · nothing expired unactioned";
+      }
+    }
+
+    const accentVar = cls === "fail" ? "var(--breach)" : cls === "warn" ? "var(--warn-c)"
+      : cls === "accrue" || cls === "accruing" ? "var(--accrue)" : cls === "ok" ? "var(--live)" : "var(--muted)";
+
+    // left column — the verdict state + honesty pills.
+    const left = el("div", { cls: "co-left" }, [
+      el("div", { cls: "pu-state", style: "display:inline-flex;align-items:center;gap:9px;color:" + accentVar }, [
+        el("span", { cls: "pu-dot" + (dotPulse ? " pulse" : ""), style: "background:" + accentVar }),
+        document.createTextNode(state_),
+      ]),
+      el("div", { cls: "pu-substate", text: sub }),
+    ]);
+    const pills = el("div", { cls: "co-pills" });
+    pills.appendChild(el("span", { cls: "pu-pill mute", text: "OpenClaw × Telegram approval substrate",
+      title: "ChatActions PG queue — operator/auto verdicts flow through here" }));
+    left.appendChild(pills);
+
+    // right column — pending big-number + the two alarming supporting stats.
+    const supp = el("div", { cls: "co-supp" });
+    supp.appendChild(el("div", { cls: "s" }, [
+      el("div", { cls: "n", style: "color:" + accentVar, text: big }),
+      el("div", { cls: "k", text: "pending" }),
+    ]));
+    supp.appendChild(el("div", { cls: "s " + (_hero.stuckHalt ? "breach" : (stuck ? "alarm" : "calm")) }, [
+      el("div", { cls: "n", text: stuck == null ? "—" : String(stuck) }),
+      el("div", { cls: "k", text: "stuck >" + STUCK_MINUTES + "m" }),
+    ]));
+    supp.appendChild(el("div", { cls: "s " + (expired ? "alarm" : "calm") }, [
+      el("div", { cls: "n", text: expired == null ? "—" : String(expired) }),
+      el("div", { cls: "k", text: "expired unactioned" }),
+    ]));
+
+    mount.replaceChildren(left, el("div", { cls: "pu-hero-right", style: "align-items:flex-start" }, [supp]));
   }
 
   // ── Pane loaders ───────────────────────────────────────────────────
 
   async function loadStrip() {
-    // Aggregate strip — pull pending + recent in parallel and compute
-    // operational counters: stuck pending (>5 min), auto-resolution
-    // rate (consumed / total), halt count (last 24h), intake volume.
-    const strip = document.getElementById("chatops-strip");
-    if (!strip) return;
+    // Hero feed — pull pending + recent in parallel and compute the verdict
+    // counters: pending count + stuck>5m (incl. whether a HALT is stuck) and
+    // actionable-expired-unactioned. Voice/photo intake no longer feeds the hero
+    // (queue/control hero is verdict-first), but the parallel fetch is dropped.
+    const hero = document.getElementById("chatops-hero");
+    if (!hero) return;
     try {
-      const [pendingResp, recentResp, voiceResp, photoResp] = await Promise.all([
+      const [pendingResp, recentResp] = await Promise.all([
         App.fetchJSON("/api/portal/chatops/actions?status=pending&limit=200"),
         App.fetchJSON("/api/portal/chatops/actions?status=recent&limit=500"),
-        App.fetchJSON("/api/portal/chatops/intake/voice?days=7&limit=200").catch(() => ({items: []})),
-        App.fetchJSON("/api/portal/chatops/intake/photo?days=7&limit=200").catch(() => ({items: []})),
       ]);
-      renderStrip(pendingResp, recentResp, voiceResp, photoResp);
+      renderStrip(pendingResp, recentResp);
     } catch (err) {
-      // Soft-fail: leave the strip empty rather than crashing the page.
+      // Soft-fail: leave the hero in its last state rather than crashing.
       console.warn("chatops strip:", err);
     }
   }
 
-  function renderStrip(pendingResp, recentResp, voiceResp, photoResp) {
-    const strip = document.getElementById("chatops-strip");
-    if (!strip) return;
-    {
-      const pending = pendingResp.actions || [];
-      const recent = recentResp.actions || [];
-      const now = Date.now();
-      const stuckMinutes = 5;
-      const stuck = pending.filter(a => {
-        const t = a.requested_at ? new Date(a.requested_at).getTime() : 0;
-        return t > 0 && (now - t) > stuckMinutes * 60 * 1000;
-      }).length;
+  function renderStrip(pendingResp, recentResp) {
+    const pending = pendingResp.actions || [];
+    const recent = recentResp.actions || [];
+    const now = Date.now();
 
-      // Pending breakdown by kind
-      const pendingByKind = {};
-      pending.forEach(a => { pendingByKind[a.kind] = (pendingByKind[a.kind] || 0) + 1; });
-      const pendingBreakdown = Object.entries(pendingByKind)
-        .sort((a,b) => b[1] - a[1])
-        .map(([k,n]) => `${k} ${n}`)
-        .join(" · ") || "no pending";
+    const stuckRows = pending.filter(a => {
+      const t = a.requested_at ? new Date(a.requested_at).getTime() : 0;
+      return t > 0 && (now - t) > STUCK_MINUTES * 60 * 1000;
+    });
+    const stuckHalt = stuckRows.some(a => a.kind === "HALT");
 
-      // Auto-resolution rate: consumed (auto) / total resolved
-      const resolved = recent.filter(a => a.status !== "pending");
-      const consumed = resolved.filter(a => a.status === "consumed").length;
-      const autoPct = resolved.length > 0 ? (consumed / resolved.length * 100).toFixed(0) : "—";
+    // actionable verdicts that EXPIRED unactioned in the recent window — the
+    // alarming "we let something time out" signal. Informational ALERTs expiring
+    // are expected and excluded.
+    const expired = recent.filter(a => a.status === "expired" && isActionableKind(a.kind)).length;
 
-      // Halts in last 24h — the "recent" list is the most-recent-N rows with NO
-      // time filter, so counting HALTs over it reported ALL-TIME halts under a
-      // "24h" label (80 vs the real ~9). Filter by requested_at < 24h ago.
-      const _since24h = Date.now() - 24 * 3600 * 1000;
-      const _within24h = a => {
-        const t = Date.parse(a.requested_at || a.created_at || "");
-        return !isNaN(t) && t >= _since24h;
-      };
-      const halts = recent.filter(a => a.kind === "HALT" && _within24h(a)).length;
-
-      // Intake volume (voice + photo, last 7d)
-      const voice = (voiceResp.items || []).length;
-      const photo = (photoResp.items || []).length;
-      const intakeTotal = voice + photo;
-
-      W.StatCard.render(strip.querySelector("[data-stat=chatops-pending]"), {
-        title: "PENDING",
-        value: String(pending.length),
-        delta: pending.length > 0 ? "awaiting verdict" : "queue clear",
-        valueClass: pending.length > 0 ? "warn" : "pos",
-      });
-      W.StatCard.render(strip.querySelector("[data-stat=chatops-stuck]"), {
-        title: `STUCK >${stuckMinutes}m`,
-        value: String(stuck),
-        delta: pendingBreakdown,
-        valueClass: stuck > 0 ? "neg" : "muted",
-      });
-      W.StatCard.render(strip.querySelector("[data-stat=chatops-auto-rate]"), {
-        title: "AUTO-RESOLVED",
-        value: autoPct === "—" ? "—" : `${autoPct}%`,
-        // 500 is the recent FETCH LIMIT, not a 24h window (unlike HALTS, which
-        // applies a real _within24h filter). Label it truthfully so operators
-        // don't read this as a 24h auto-resolution rate.
-        delta: `${consumed}/${resolved.length} · last 500 resolved`,
-        valueClass: "info",
-      });
-      W.StatCard.render(strip.querySelector("[data-stat=chatops-halts]"), {
-        title: "HALTS 24h",
-        value: String(halts),
-        delta: halts > 0 ? "review HALT reasons" : "no halts fired",
-        valueClass: halts > 0 ? "warn" : "muted",
-      });
-      W.StatCard.render(strip.querySelector("[data-stat=chatops-intake]"), {
-        title: "INTAKE 7d",
-        value: String(intakeTotal),
-        delta: `${voice}v · ${photo}p`,
-      });
-    }
+    _hero.pending = pending.length;
+    _hero.stuck = stuckRows.length;
+    _hero.stuckHalt = stuckHalt;
+    _hero.expired = expired;
+    renderHero();
   }
 
   async function loadPending() {
     const root = document.getElementById("chatops-pending-mount");
     if (!root) return;
+    if (!root.firstChild) App.renderLoading(root, "loading pending queue…");
     try {
-      // chatops-xhr-dupe-fanout: fetch each stream at the MAX limit any consumer
-      // needs (pending=200, set by loadStrip) so the shared URL coalesces with
-      // loadStrip's identical request via the App.fetchJSON cache, then slice
-      // client-side to this panel's display count (was a 2nd limit=100 XHR).
+      // chatops-xhr-dupe-fanout: fetch at the MAX limit any consumer needs
+      // (pending=200) so the shared URL coalesces with loadStrip's identical
+      // request via the App.fetchJSON cache, then slice client-side.
       const data = await App.fetchJSON("/api/portal/chatops/actions?status=pending&limit=200");
       renderPending(data);
     } catch (err) {
@@ -305,34 +439,45 @@
   function renderPending(data) {
     const root = document.getElementById("chatops-pending-mount");
     if (!root) return;
-    {
-      const rows = (data.actions || []).slice(0, 100).map(a => ({
-        ...a,
-        age: ageString(a.requested_at),
-        ttl: ageString(a.expires_at),
-        summary: payloadSummary(a.payload),
-      }));
-      W.DenseTable.render(root, {
-        pageSize: 25,
-        search: rows.length > 10,
-        columns: [
-          { key: "kind", label: "Kind" },
-          { key: "action_id", label: "ID", num: true },
-          { key: "age", label: "Age" },
-          { key: "ttl", label: "Expires" },
-          { key: "summary", label: "Payload",
-            render: r => r.summary },
-          { key: "_buttons", label: "",
-            render: r => approveBtn(r.action_id, "confirm") + " " + approveBtn(r.action_id, "deny") },
-        ],
-        rows,
-      });
-      bindResolveButtons(root);
-      const counter = document.getElementById("chatops-pending-count");
-      if (counter) counter.textContent = String(rows.length);
-      const meta = document.getElementById("chatops-pending-meta");
-      if (meta) meta.textContent = rows.length === 0 ? "(none)" : "";
+    const rows = (data.actions || []).slice(0, 100).map(a => ({
+      ...a,
+      age: ageString(a.requested_at),
+      ttl: ageString(a.expires_at),
+      summary: payloadSummary(a.payload),
+    }));
+    const meta = document.getElementById("chatops-pending-meta");
+    if (rows.length === 0) {
+      // Distinct "good empty" (EMPTY-04): operator can tell "nothing to do" from
+      // "load failed".
+      App.renderEmpty(root, "✓ queue clear — no actions awaiting your verdict.");
+      if (meta) meta.textContent = "— queue clear";
+      return;
     }
+    if (meta) meta.textContent = `— ${rows.length} awaiting verdict`;
+    W.DenseTable.render(root, {
+      pageSize: 25,
+      search: rows.length > 10,
+      columns: [
+        { key: "kind", label: "Kind",
+          render: r => `<span class="pu-pill ${isActionableKind(r.kind) ? "accruing" : "mute"}">${App.escapeHtml(String(r.kind || "?"))}</span>` },
+        { key: "action_id", label: "ID", num: true },
+        { key: "age", label: "Age",
+          render: r => `<span class="pu-pill ${r.stuck_flag ? "warn" : "mute"}">${App.escapeHtml(r.age)}</span>` },
+        { key: "ttl", label: "Expires" },
+        { key: "summary", label: "Payload",
+          render: r => `<span class="truncate" title="${App.escapeHtml(r.summary)}">${App.escapeHtml(r.summary)}</span>` },
+        { key: "_buttons", label: "",
+          render: r => approveBtn(r.action_id, "confirm") + " " + approveBtn(r.action_id, "deny") },
+      ],
+      rows: rows.map(r => ({
+        ...r,
+        stuck_flag: (() => {
+          const t = r.requested_at ? new Date(r.requested_at).getTime() : 0;
+          return t > 0 && (Date.now() - t) > STUCK_MINUTES * 60 * 1000;
+        })(),
+      })),
+    });
+    bindResolveButtons(root);
   }
 
   async function loadRecent() {
@@ -351,75 +496,72 @@
     const root = document.getElementById("chatops-recent-mount");
     const alertsRoot = document.getElementById("chatops-recent-alerts-mount");
     if (!root) return;
-    {
-      const isAuto = a => {
-        // ADR-005 §"PROMOTE auto-execution asymmetry": auto:tournament
-        // and supervisor-deploy rows are post-hoc audit, NOT pending
-        // work. Mark them visually so operators don't misread the
-        // Recent table as a queue.
-        if (a.consumed_outcome && a.consumed_outcome.auto_executed) return true;
-        if (typeof a.resolved_by === "string" && a.resolved_by.startsWith("auto:")) return true;
-        return false;
-      };
-      const allRows = (data.actions || []).slice(0, 50).map(a => ({
-        ...a,
-        age: ageString(a.resolved_at || a.requested_at),
-        verdict: a.status,
-        actor: a.resolved_by || "—",
-        auto: isAuto(a),
-        summary: payloadSummary(a.payload),
-      }));
-      // Partition: actionable (HALT/GATE/TRADE/PROMOTE/DEPRECATE) vs
-      // informational ALERTs (anything not actionable). Action-optional ALERTs
-      // expiring should not inflate an "everything expired" read or bury an
-      // unactioned HALT/GATE — keep them in their own sub-section.
-      const actionableRows = allRows.filter(r => isActionableKind(r.kind));
-      const alertRows = allRows.filter(r => !isActionableKind(r.kind));
-      const actionableExpired = actionableRows.filter(r => r.status === "expired").length;
+    const isAuto = a => {
+      // ADR-005 §"PROMOTE auto-execution asymmetry": auto:tournament and
+      // supervisor-deploy rows are post-hoc audit, NOT pending work. Mark them
+      // visually so operators don't misread the Recent table as a queue.
+      if (a.consumed_outcome && a.consumed_outcome.auto_executed) return true;
+      if (typeof a.resolved_by === "string" && a.resolved_by.startsWith("auto:")) return true;
+      return false;
+    };
+    const allRows = (data.actions || []).slice(0, 50).map(a => ({
+      ...a,
+      age: ageString(a.resolved_at || a.requested_at),
+      verdict: a.status,
+      actor: a.resolved_by || "—",
+      auto: isAuto(a),
+      summary: payloadSummary(a.payload),
+    }));
+    // Partition: actionable (HALT/GATE/TRADE/PROMOTE/DEPRECATE) vs informational
+    // ALERTs. Action-optional ALERTs expiring should not inflate an "everything
+    // expired" read or bury an unactioned HALT/GATE — own sub-section (§4).
+    const actionableRows = allRows.filter(r => isActionableKind(r.kind));
+    const alertRows = allRows.filter(r => !isActionableKind(r.kind));
+    const actionableExpired = actionableRows.filter(r => r.status === "expired").length;
 
-      const recentColumns = [
-        { key: "kind", label: "Kind",
-          render: r => r.auto
-            ? `${App.escapeHtml(r.kind)} <span class="badge" style="background:#3a5a40;color:#fff" title="auto-executed (ADR-005): post-hoc audit, not a pending approval">AUTO</span>`
-            : App.escapeHtml(r.kind) },
-        { key: "action_id", label: "ID", num: true },
-        { key: "verdict", label: "Status",
-          render: r => `<span class="badge ${r.status}">${App.escapeHtml(r.status)}</span>` },
-        { key: "age", label: "Age" },
-        { key: "actor", label: "Resolved by",
-          render: r => App.escapeHtml(r.actor) },
-        { key: "summary", label: "Payload",
-          render: r => r.summary },
-      ];
+    // Status pill maps onto the color ladder (spec §6 / color law): a raw
+    // class-suffixed <span class="badge {status}"> becomes a labeled pill.
+    const recentColumns = [
+      { key: "kind", label: "Kind",
+        render: r => r.auto
+          ? `${App.escapeHtml(String(r.kind))} <span class="pu-pill mute" title="auto-executed (ADR-005): post-hoc audit, not a pending approval">AUTO</span>`
+          : App.escapeHtml(String(r.kind)) },
+      { key: "action_id", label: "ID", num: true },
+      { key: "verdict", label: "Status",
+        render: r => `<span class="pu-pill ${statusPillClass(r.status, r.kind)}">${App.escapeHtml(String(r.status))}</span>` },
+      { key: "age", label: "Age" },
+      { key: "actor", label: "Resolved by",
+        render: r => App.escapeHtml(String(r.actor)) },
+      { key: "summary", label: "Payload",
+        render: r => `<span class="truncate" title="${App.escapeHtml(r.summary)}">${App.escapeHtml(r.summary)}</span>` },
+    ];
 
+    const recentMeta = document.getElementById("chatops-recent-meta");
+    if (actionableRows.length === 0) {
+      App.renderEmpty(root, "No actionable verdicts (HALT/GATE/TRADE/PROMOTE/DEPRECATE) in the recent window.");
+    } else {
       W.DenseTable.render(root, {
         pageSize: 25,
         search: actionableRows.length > 10,
         columns: recentColumns,
         rows: actionableRows,
       });
+    }
+    if (recentMeta) {
+      recentMeta.textContent = `— ${actionableRows.length} actionable · ${alertRows.length} alerts`
+        + (actionableExpired > 0 ? ` · ${actionableExpired} expired unactioned` : "");
+    }
 
-      if (alertsRoot) {
-        if (alertRows.length === 0) {
-          App.renderEmpty(alertsRoot, "No informational alerts in the recent window.");
-        } else {
-          W.DenseTable.render(alertsRoot, {
-            pageSize: 25,
-            search: alertRows.length > 10,
-            columns: recentColumns,
-            rows: alertRows,
-          });
-        }
-      }
-
-      // Title badge stays the all-rows count (pending/recent header semantics);
-      // the meta line surfaces the actionable split + expired counter.
-      const counter = document.getElementById("chatops-recent-count");
-      if (counter) counter.textContent = String(allRows.length);
-      const meta = document.getElementById("chatops-recent-meta");
-      if (meta) {
-        meta.textContent = `${actionableRows.length} actionable · ${alertRows.length} alerts`
-          + (actionableExpired > 0 ? ` · ${actionableExpired} actionable expired` : "");
+    if (alertsRoot) {
+      if (alertRows.length === 0) {
+        App.renderEmpty(alertsRoot, "No informational alerts in the recent window.");
+      } else {
+        W.DenseTable.render(alertsRoot, {
+          pageSize: 25,
+          search: alertRows.length > 10,
+          columns: recentColumns,
+          rows: alertRows,
+        });
       }
     }
   }
@@ -429,7 +571,7 @@
     if (!root) return;
     try {
       // recent stream at max limit 500 (coalesces with loadStrip/loadRecent);
-      // slice to the original 200-row window before the 24h filter (behavior-preserving).
+      // slice to the original 200-row window before the 24h filter.
       const data = await App.fetchJSON("/api/portal/chatops/actions?status=recent&limit=500");
       renderStats(data);
     } catch (err) {
@@ -437,47 +579,51 @@
     }
   }
 
+  // 24h-by-kind matrix — DOM-built (no innerHTML sink), status cells carry the
+  // pill-ladder color (pending=accrue, confirmed=cyan, expired=warn, denied/
+  // consumed=mute, zero=faint). Static kind rows so an empty kind never
+  // renumbers the grid (spec §3 static-numbering, applied to the matrix).
   function renderStats(data) {
     const root = document.getElementById("chatops-stats-mount");
     if (!root) return;
-    {
-      const counts = {};
-      // "LAST 24H BY KIND" must actually be 24h — the recent list has no time
-      // filter, so an unfiltered count reported all-time rows under a 24h label.
-      const since24h = Date.now() - 24 * 3600 * 1000;
-      (data.actions || [])
-        .slice(0, 200)
-        .filter(a => {
-          const t = Date.parse(a.requested_at || a.created_at || "");
-          return !isNaN(t) && t >= since24h;
-        })
-        .forEach(a => {
-          const key = `${a.kind}:${a.status}`;
-          counts[key] = (counts[key] || 0) + 1;
-        });
-      const kinds = ACTIONABLE_KINDS;
-      const statuses = ["pending", "confirmed", "denied", "expired", "consumed"];
-      let html = `<table class="dense"><thead><tr><th>Kind</th>`;
-      statuses.forEach(s => { html += `<th class="num">${s}</th>`; });
-      html += `</tr></thead><tbody>`;
-      kinds.forEach(k => {
-        html += `<tr><td>${k}</td>`;
-        statuses.forEach(s => {
-          const n = counts[`${k}:${s}`] || 0;
-          html += `<td class="num">${n || ""}</td>`;
-        });
-        html += `</tr>`;
+    const counts = {};
+    // "LAST 24H BY KIND" must actually be 24h — the recent list has no time
+    // filter, so an unfiltered count reported all-time rows under a 24h label.
+    const since24h = Date.now() - 24 * 3600 * 1000;
+    (data.actions || [])
+      .slice(0, 200)
+      .filter(a => {
+        const t = Date.parse(a.requested_at || a.created_at || "");
+        return !isNaN(t) && t >= since24h;
+      })
+      .forEach(a => {
+        const key = `${a.kind}:${a.status}`;
+        counts[key] = (counts[key] || 0) + 1;
       });
-      html += `</tbody></table>`;
-      root.innerHTML = html;
-    }
+    const statuses = ["pending", "confirmed", "denied", "expired", "consumed"];
+
+    const thead = el("thead", {}, [el("tr", {}, [
+      el("th", { cls: "k", text: "Kind" }),
+      ...statuses.map(s => el("th", { text: s })),
+    ])]);
+    const tbody = el("tbody", {}, ACTIONABLE_KINDS.map(k =>
+      el("tr", {}, [
+        el("td", { cls: "k", text: k }),
+        ...statuses.map(s => {
+          const n = counts[`${k}:${s}`] || 0;
+          const cls = n === 0 ? "cell-zero" : "cell-" + s;
+          return el("td", { cls: cls, text: n === 0 ? "·" : String(n) });
+        }),
+      ])
+    ));
+    root.replaceChildren(el("table", { cls: "co-matrix" }, [thead, tbody]));
   }
 
   async function loadIntake() {
     const root = document.getElementById("chatops-intake-mount");
     if (!root) return;
     try {
-      // intake at max limit 200 (loadStrip) → coalesces; slice each to this panel's 20.
+      // intake at max limit 200 (loadStrip legacy) → coalesces; slice each to 20.
       const [voice, photo] = await Promise.all([
         App.fetchJSON("/api/portal/chatops/intake/voice?days=7&limit=200"),
         App.fetchJSON("/api/portal/chatops/intake/photo?days=7&limit=200"),
@@ -491,40 +637,39 @@
   function renderIntake(voice, photo) {
     const root = document.getElementById("chatops-intake-mount");
     if (!root) return;
-    {
-      const rows = [
-        ...(voice.items || []).slice(0, 20).map(i => ({
-          source: "voice",
-          ts: i._ts || i.fetched_at || "",
-          summary: App.escapeHtml((i.transcript || i.kind || i._filename || "").slice(0, 120)),
-          ticket: i.ticket_id ? `#${i.ticket_id}` : "",
-        })),
-        ...(photo.items || []).slice(0, 20).map(i => ({
-          source: "photo",
-          ts: i._ts || i.fetched_at || "",
-          summary: App.escapeHtml(((i.key_claims && i.key_claims.join("; ")) || i.ocr_text || i._filename || "").slice(0, 120)),
-          ticket: i.ticket_id ? `#${i.ticket_id}` : "",
-        })),
-      ];
-      rows.sort((a, b) => (b.ts || "").localeCompare(a.ts || ""));
-      if (rows.length === 0) {
-        App.renderEmpty(root, "No voice or photo intakes in the last 7 days.");
-        return;
-      }
-      W.DenseTable.render(root, {
-        pageSize: 15,
-        search: rows.length > 8,
-        columns: [
-          { key: "source", label: "Type" },
-          { key: "ts", label: "When",
-            render: r => ageString(r.ts) },
-          { key: "summary", label: "Content",
-            render: r => r.summary },
-          { key: "ticket", label: "Ticket" },
-        ],
-        rows,
-      });
+    const rows = [
+      ...(voice.items || []).slice(0, 20).map(i => ({
+        source: "voice",
+        ts: i._ts || i.fetched_at || "",
+        summary: App.escapeHtml((i.transcript || i.kind || i._filename || "").slice(0, 120)),
+        ticket: i.ticket_id ? `#${i.ticket_id}` : "",
+      })),
+      ...(photo.items || []).slice(0, 20).map(i => ({
+        source: "photo",
+        ts: i._ts || i.fetched_at || "",
+        summary: App.escapeHtml(((i.key_claims && i.key_claims.join("; ")) || i.ocr_text || i._filename || "").slice(0, 120)),
+        ticket: i.ticket_id ? `#${i.ticket_id}` : "",
+      })),
+    ];
+    rows.sort((a, b) => (b.ts || "").localeCompare(a.ts || ""));
+    if (rows.length === 0) {
+      App.renderEmpty(root, "No voice or photo intakes in the last 7 days.");
+      return;
     }
+    W.DenseTable.render(root, {
+      pageSize: 15,
+      search: rows.length > 8,
+      columns: [
+        { key: "source", label: "Type",
+          render: r => `<span class="pu-pill mute">${App.escapeHtml(r.source)}</span>` },
+        { key: "ts", label: "When",
+          render: r => ageString(r.ts) },
+        { key: "summary", label: "Content",
+          render: r => r.summary },
+        { key: "ticket", label: "Ticket" },
+      ],
+      rows,
+    });
   }
 
   async function loadScrapers() {
@@ -541,49 +686,54 @@
   function renderScrapers(data) {
     const root = document.getElementById("chatops-scrapers-mount");
     if (!root) return;
-    {
-      const rows = (data.scrapers || []).map(s => ({
-        ...s,
-        last_run: ageString(s.last_run_ts),
-      }));
-      W.DenseTable.render(root, {
-        pageSize: 15,
-        search: rows.length > 8,
-        columns: [
-          { key: "name", label: "Source" },
-          { key: "last_run", label: "Last Run" },
-          { key: "output_count", label: "Files", num: true },
-          { key: "_actions", label: "",
-            render: r => `
-              <button class="chatops-scrape-view" data-source="${App.escapeHtml(r.name)}">View</button>
-              <button class="chatops-scrape-run primary" data-source="${App.escapeHtml(r.name)}">Run Now</button>
-            `},
-        ],
-        rows,
-      });
-      // Bind View / Run buttons
-      root.querySelectorAll(".chatops-scrape-view").forEach(btn => {
-        btn.addEventListener("click", async () => {
-          const source = btn.dataset.source;
-          await openScrapeViewer(source);
-        });
-      });
-      root.querySelectorAll(".chatops-scrape-run").forEach(btn => {
-        btn.addEventListener("click", async () => {
-          const source = btn.dataset.source;
-          if (!W.ActionPanel.confirm(`Run scraper "${source}" now? Rate-limited to 1/5min.`)) return;
-          const result = await W.ActionPanel.callApi(
-            `/api/portal/chatops/scrapers/${encodeURIComponent(source)}/run`,
-            {},
-            btn,
-          );
-          if (result && result.ok) {
-            // Refresh after the scrape returns
-            loadScrapers();
-          }
-        });
-      });
+    const rows = (data.scrapers || []).map(s => ({
+      ...s,
+      last_run: ageString(s.last_run_ts),
+    }));
+    if (rows.length === 0) {
+      App.renderEmpty(root, "No scrapers registered.");
+      return;
     }
+    W.DenseTable.render(root, {
+      pageSize: 15,
+      search: rows.length > 8,
+      columns: [
+        { key: "name", label: "Source" },
+        { key: "last_run", label: "Last Run" },
+        { key: "output_count", label: "Files", num: true },
+        { key: "_actions", label: "",
+          render: r => ``
+            + `<button class="chatops-scrape-view" data-source="${App.escapeHtml(r.name)}">View</button> `
+            + `<button class="chatops-scrape-run" data-source="${App.escapeHtml(r.name)}">Run Now</button>` },
+      ],
+      rows,
+    });
+    // Delegated View / Run listeners (CSP-safe; one listener per mount, survives
+    // re-render). View opens the scrape-viewer popup; Run POSTs (rate-limited).
+    bindScraperButtons(root);
+  }
+
+  function bindScraperButtons(root) {
+    if (!root || root.dataset.scrapeBound === "1") return;
+    root.dataset.scrapeBound = "1";
+    root.addEventListener("click", async (ev) => {
+      const viewBtn = ev.target.closest(".chatops-scrape-view");
+      if (viewBtn && root.contains(viewBtn)) {
+        await openScrapeViewer(viewBtn.dataset.source);
+        return;
+      }
+      const runBtn = ev.target.closest(".chatops-scrape-run");
+      if (runBtn && root.contains(runBtn)) {
+        const source = runBtn.dataset.source;
+        if (!W.ActionPanel.confirm(`Run scraper "${source}" now? Rate-limited to 1/5min.`)) return;
+        const result = await W.ActionPanel.callApi(
+          `/api/portal/chatops/scrapers/${encodeURIComponent(source)}/run`,
+          {},
+          runBtn,
+        );
+        if (result && result.ok) loadScrapers();
+      }
+    });
   }
 
   async function openScrapeViewer(source) {
@@ -619,8 +769,8 @@
   }
 
   // Lazily fetch + inject one digest's full body when its <details> opens.
-  // Composite-boot digests are body-omitted (metadata + has_body), so the
-  // body is loaded on demand from the still-standalone /digests route.
+  // Composite-boot digests are body-omitted (metadata + has_body), so the body
+  // is loaded on demand from the still-standalone /digests route.
   const _digestCache = new Map();
   async function fillDigestBody(filename, pre) {
     if (!filename || !pre) return;
@@ -644,59 +794,53 @@
     }
   }
 
+  // DOM-built (no innerHTML sink): a <details> per digest with lazy body load.
   function renderDigests(data) {
     const root = document.getElementById("chatops-digests-mount");
     if (!root) return;
-    {
-      const items = data.digests || [];
-      if (items.length === 0) {
-        root.innerHTML = `<div class="muted" style="font-size:11px">
-          No daily digests in the last 7 days. They land in
-          <code>data/llm_reports/operator_brief_&lt;date&gt;.md</code>.
-        </div>`;
-        return;
-      }
-      // A digest may arrive with inline content (standalone /digests route)
-      // or body-omitted with a has_body flag (composite boot). When the body
-      // is present we render it directly; otherwise we lazy-load on expand.
-      root.innerHTML = items.map((d, i) => {
-        const hasInline = typeof d.content === "string";
-        return `
-        <details ${i === 0 ? "open" : ""} style="margin-bottom:6px;border:1px solid var(--border, #333);padding:4px 8px"
-                 data-digest-file="${App.escapeHtml(String(d.filename))}">
-          <summary>
-            <strong>${App.escapeHtml(String(d.filename))}</strong>
-            <span class="muted">· ${App.escapeHtml(String(d.ts || ""))} · ${App.escapeHtml(String(d.size_bytes))}b</span>
-          </summary>
-          <pre class="chatops-digest-body" data-loaded="${hasInline ? "1" : ""}"
-               style="white-space:pre-wrap;font-size:11px;margin-top:8px">${App.escapeHtml(String(hasInline ? d.content : (d.has_body ? "(loading…)" : "(empty)")))}</pre>
-        </details>`;
-      }).join("");
-      // Wire lazy body-load for any body-omitted digest.
-      root.querySelectorAll("details[data-digest-file]").forEach(det => {
-        const pre = det.querySelector(".chatops-digest-body");
-        if (!pre || pre.dataset.loaded === "1") return;
-        const filename = det.getAttribute("data-digest-file");
-        const load = () => fillDigestBody(filename, pre);
-        det.addEventListener("toggle", () => { if (det.open) load(); });
-        if (det.open) load();
-      });
+    const items = data.digests || [];
+    if (items.length === 0) {
+      App.renderEmpty(root, "No daily digests in the last 7 days. They land in data/llm_reports/operator_brief_<date>.md.");
+      return;
     }
+    // A digest may arrive with inline content (standalone /digests route) or
+    // body-omitted with a has_body flag (composite boot). When the body is
+    // present we render it directly; otherwise we lazy-load on expand.
+    const kids = items.map((d, i) => {
+      const hasInline = typeof d.content === "string";
+      const pre = el("pre", { cls: "chatops-digest-body",
+        style: "white-space:pre-wrap;font-size:11px;margin-top:8px",
+        text: hasInline ? d.content : (d.has_body ? "(loading…)" : "(empty)") });
+      if (hasInline) pre.dataset.loaded = "1";
+      const det = el("details", {
+        style: "margin-bottom:6px;border:1px solid var(--hair);border-radius:5px;padding:4px 8px",
+        attrs: i === 0 ? { open: "" } : {} }, [
+        el("summary", {}, [
+          el("strong", { text: String(d.filename) }),
+          el("span", { cls: "muted", text: ` · ${String(d.ts || "")} · ${String(d.size_bytes)}b` }),
+        ]),
+        pre,
+      ]);
+      det.dataset.digestFile = String(d.filename);
+      // Lazy body-load for any body-omitted digest.
+      if (!hasInline) {
+        const load = () => fillDigestBody(String(d.filename), pre);
+        det.addEventListener("toggle", () => { if (det.open) load(); });
+        if (i === 0) load();
+      }
+      return det;
+    });
+    root.replaceChildren(...kids);
   }
 
   async function loadAutoActions() {
-    // Flywheel telemetry: surface auto:* actor entries from the audit
-    // trail so the operator can see what the anomaly subscriber and
-    // tournament auto-promote did this week without reading JSONL.
+    // Flywheel telemetry: surface auto:* actor entries from the lessons store so
+    // the operator can see what the anomaly subscriber and tournament auto-promote
+    // did this week without reading JSONL.
     const root = document.getElementById("chatops-auto-actions-mount");
     if (!root) return;
     try {
-      // Auto-action telemetry lives in the lessons store under auto:* sources
-      // (anomaly subscriber, tournament auto-promote, positions-reconcile,
-      // weekly synthesizer) — the flywheel writes lessons, NOT audit-trail
-      // OPERATOR_OVERRIDE rows (of which there are 0), so this panel was
-      // permanently empty while the flywheel was busy. 2026-06-03 fix.
-      // lessons at max limit 500 (loadLessons) → coalesces; slice to the original 200.
+      // lessons at max limit 500 (loadLessons) → coalesces; slice to 200.
       const data = await App.fetchJSON("/api/portal/lessons?days=7&limit=500");
       renderAutoActions(data);
     } catch (err) {
@@ -707,51 +851,45 @@
   function renderAutoActions(data) {
     const root = document.getElementById("chatops-auto-actions-mount");
     if (!root) return;
-    {
-      const events = (data.lessons || []).slice(0, 200).filter(l => {
-        const src = l.source || "";
-        return typeof src === "string" && src.startsWith("auto");
-      });
-      if (events.length === 0) {
-        root.innerHTML = `<div class="muted" style="font-size:11px">
-          No auto-actions in the last 7 days. The anomaly subscriber,
-          tournament auto-promote, and reconcile loop populate this as
-          their gates fire.
-        </div>`;
-        return;
-      }
-      const rows = events.map(l => ({
-        ts: l.created_at || "",
-        actor: l.source || "—",
-        override_type: l.kind || "—",
-        target: l.domain || "—",
-        reason: l.summary || "",
-      }));
-      W.DenseTable.render(root, {
-        pageSize: 25,
-        search: rows.length > 8,
-        columns: [
-          { key: "ts", label: "When",
-            render: r => ageString(r.ts) },
-          { key: "actor", label: "Actor",
-            render: r => `<span class="badge">${App.escapeHtml(r.actor)}</span>` },
-          { key: "override_type", label: "Type",
-            render: r => App.escapeHtml(r.override_type) },
-          { key: "target", label: "Target",
-            render: r => App.escapeHtml(String(r.target)) },
-          { key: "reason", label: "Reason",
-            render: r => App.escapeHtml(r.reason).slice(0, 120) },
-        ],
-        rows,
-      });
+    const events = (data.lessons || []).slice(0, 200).filter(l => {
+      const src = l.source || "";
+      return typeof src === "string" && src.startsWith("auto");
+    });
+    if (events.length === 0) {
+      App.renderEmpty(root, "No auto-actions in the last 7 days. The anomaly subscriber, tournament auto-promote, and reconcile loop populate this as their gates fire.");
+      return;
     }
+    const rows = events.map(l => ({
+      ts: l.created_at || "",
+      actor: l.source || "—",
+      override_type: l.kind || "—",
+      target: l.domain || "—",
+      reason: l.summary || "",
+    }));
+    W.DenseTable.render(root, {
+      pageSize: 25,
+      search: rows.length > 8,
+      columns: [
+        { key: "ts", label: "When",
+          render: r => ageString(r.ts) },
+        { key: "actor", label: "Actor",
+          render: r => `<span class="pu-pill mute">${App.escapeHtml(r.actor)}</span>` },
+        { key: "override_type", label: "Type",
+          render: r => App.escapeHtml(r.override_type) },
+        { key: "target", label: "Target",
+          render: r => App.escapeHtml(String(r.target)) },
+        { key: "reason", label: "Reason",
+          render: r => App.escapeHtml(r.reason).slice(0, 120) },
+      ],
+      rows,
+    });
   }
 
   async function loadLessons() {
     // Cross-side lessons widget. Pulls 7d of rows once and renders two
-    // sub-sections: (1) synthesis summaries with drill-through to their
-    // source lessons (looked up client-side from the same 7d window),
-    // (2) a searchable DenseTable of every kind for ad-hoc filtering.
+    // sub-sections: (1) synthesis summaries with drill-through to their source
+    // lessons (looked up client-side from the same 7d window), (2) a searchable
+    // DenseTable of every kind for ad-hoc filtering.
     const synthRoot = document.getElementById("chatops-lessons-synthesis-mount");
     const tableRoot = document.getElementById("chatops-lessons-table-mount");
     if (!synthRoot || !tableRoot) return;
@@ -760,139 +898,129 @@
       renderLessons(data);
     } catch (err) {
       App.renderError(synthRoot, "lessons load failed");
-      tableRoot.innerHTML = "";
+      tableRoot.replaceChildren();
     }
+  }
+
+  // Synthesis sub-section is DOM-built (no innerHTML sink) — a <details> per
+  // synthesis lesson with patterns/hypotheses/source-lesson drill-through.
+  function renderSynthCard(s, i, byId) {
+    const detail = s.detail || {};
+    const links = s.links || {};
+    const srcIds = Array.isArray(links.source_lesson_ids) ? links.source_lesson_ids : [];
+    const patterns = Array.isArray(detail.patterns) ? detail.patterns : [];
+    const hypos = Array.isArray(detail.hypotheses) ? detail.hypotheses : [];
+
+    const kids = [];
+    kids.push(el("summary", {}, [
+      el("span", { cls: "pu-pill mute", text: "synthesis" }),
+      document.createTextNode(" "),
+      el("strong", { text: s.summary || "(no summary)" }),
+      el("span", { cls: "muted", text: ` · ${s.source || ""} · ${ageString(s.created_at)} ago` }),
+    ]));
+
+    if (patterns.length) {
+      kids.push(el("div", { style: "margin-top:6px" }, [el("strong", { text: "Patterns:" })]));
+      kids.push(el("ul", { style: "margin:2px 0 4px 18px;font-size:11px" },
+        patterns.slice(0, 8).map(p => {
+          // weekly_lessons_synthesis emits patterns as objects {kind,headline,…},
+          // not strings — extract a label (never render "[object Object]").
+          const t = typeof p === "string" ? p : (p.headline || p.summary || kvSummary(p));
+          return el("li", { text: String(t) });
+        })));
+    }
+    if (hypos.length) {
+      kids.push(el("div", {}, [el("strong", { text: "Auto-enqueued hypotheses:" })]));
+      kids.push(el("ul", { style: "margin:2px 0 4px 18px;font-size:11px" },
+        hypos.slice(0, 8).map(h => {
+          const t = typeof h === "string" ? h : (h.title || h.summary || kvSummary(h));
+          return el("li", { text: String(t) });
+        })));
+    }
+
+    // Drill-through: source lessons resolvable from this page's 7d window.
+    const resolvedSources = srcIds.map(id => byId.get(id)).filter(l => l !== undefined);
+    const missingCount = srcIds.length - resolvedSources.length;
+    if (resolvedSources.length || missingCount) {
+      kids.push(el("div", {}, [el("strong", {
+        text: `Source lessons (${resolvedSources.length}${missingCount ? ` + ${missingCount} outside window` : ""}):` })]));
+      const tbl = el("table", { style: "font-size:11px;width:100%;border-collapse:collapse;margin-top:2px" }, [
+        el("tbody", {}, resolvedSources.slice(0, 25).map(l => el("tr", {}, [
+          el("td", { style: "padding:1px 6px;color:var(--muted);white-space:nowrap", text: ageString(l.created_at) }),
+          el("td", { style: "padding:1px 6px;white-space:nowrap" }, [el("span", { cls: "pu-pill mute", text: String(l.source || "") })]),
+          el("td", { style: "padding:1px 6px", text: String(l.summary || "").slice(0, 140) }),
+        ]))),
+      ]);
+      kids.push(tbl);
+    }
+
+    return el("details", {
+      style: "margin-bottom:6px;border:1px solid var(--hair);border-radius:5px;padding:4px 8px",
+      attrs: i === 0 ? { open: "" } : {} }, kids);
   }
 
   function renderLessons(data) {
     const synthRoot = document.getElementById("chatops-lessons-synthesis-mount");
     const tableRoot = document.getElementById("chatops-lessons-table-mount");
     if (!synthRoot || !tableRoot) return;
-    {
-      const lessons = data.lessons || [];
-      if (lessons.length === 0) {
-        synthRoot.innerHTML = `<div class="muted" style="font-size:11px">
-          No lessons in the last 7d. Mac sessions and gmk routines populate
-          this on completion; <code>13-weekly-lessons-synthesis</code>
-          aggregates them every Sun 12:00 UTC.
-        </div>`;
-        tableRoot.innerHTML = "";
-        return;
-      }
-
-      // Index by id for O(1) drill-through.
-      const byId = new Map(lessons.map(l => [l.id, l]));
-
-      // ── Synthesis sub-section ────────────────────────────────────
-      const synth = lessons.filter(l => l.kind === "synthesis");
-      if (synth.length === 0) {
-        synthRoot.innerHTML = `<div class="muted" style="font-size:11px">
-          No synthesis lessons yet. Sun 12:00 UTC fires the synthesizer
-          when there are ≥ 5 source lessons in the prior week.
-        </div>`;
-      } else {
-        synthRoot.innerHTML = synth.map((s, i) => {
-          const detail = s.detail || {};
-          const links = s.links || {};
-          const srcIds = Array.isArray(links.source_lesson_ids) ? links.source_lesson_ids : [];
-          const patterns = Array.isArray(detail.patterns) ? detail.patterns : [];
-          const hypos = Array.isArray(detail.hypotheses) ? detail.hypotheses : [];
-
-          const patternsHtml = patterns.length === 0 ? "" : `
-            <div style="margin-top:6px"><strong>Patterns:</strong></div>
-            <ul style="margin:2px 0 4px 18px;font-size:11px">
-              ${patterns.slice(0, 8).map(p => {
-                // weekly_lessons_synthesis emits patterns as objects
-                // {kind, headline, ...}, not strings — extract a label
-                // (mirrors the hypotheses block below) so we don't render
-                // "[object Object]".
-                const t = typeof p === "string" ? p : (p.headline || p.summary || JSON.stringify(p).slice(0, 80));
-                return `<li>${App.escapeHtml(String(t))}</li>`;
-              }).join("")}
-            </ul>`;
-          const hyposHtml = hypos.length === 0 ? "" : `
-            <div><strong>Auto-enqueued hypotheses:</strong></div>
-            <ul style="margin:2px 0 4px 18px;font-size:11px">
-              ${hypos.slice(0, 8).map(h => {
-                const t = typeof h === "string" ? h : (h.title || h.summary || JSON.stringify(h).slice(0, 80));
-                return `<li>${App.escapeHtml(String(t))}</li>`;
-              }).join("")}
-            </ul>`;
-
-          // Drill-through: list the source lessons we resolved from this
-          // page's 7d window. Sources outside the window can't be linked
-          // (would need a per-id lookup endpoint to fix that).
-          const resolvedSources = srcIds
-            .map(id => byId.get(id))
-            .filter(l => l !== undefined);
-          const missingCount = srcIds.length - resolvedSources.length;
-          const sourcesHtml = resolvedSources.length === 0 && missingCount === 0 ? "" : `
-            <div><strong>Source lessons (${resolvedSources.length}${missingCount ? ` + ${missingCount} outside window` : ""}):</strong></div>
-            <table style="font-size:11px;width:100%;border-collapse:collapse;margin-top:2px">
-              ${resolvedSources.slice(0, 25).map(l => `
-                <tr>
-                  <td style="padding:1px 6px;color:var(--muted, #888);white-space:nowrap">
-                    ${ageString(l.created_at)}
-                  </td>
-                  <td style="padding:1px 6px;white-space:nowrap">
-                    <span class="badge">${App.escapeHtml(l.source || "")}</span>
-                  </td>
-                  <td style="padding:1px 6px">${App.escapeHtml(l.summary || "").slice(0, 140)}</td>
-                </tr>`).join("")}
-            </table>`;
-
-          return `
-            <details ${i === 0 ? "open" : ""} style="margin-bottom:6px;border:1px solid var(--border, #333);padding:4px 8px">
-              <summary>
-                <span class="badge">synthesis</span>
-                <strong>${App.escapeHtml(s.summary || "(no summary)")}</strong>
-                <span class="muted">· ${App.escapeHtml(s.source || "")} · ${ageString(s.created_at)} ago</span>
-              </summary>
-              ${patternsHtml}${hyposHtml}${sourcesHtml}
-            </details>`;
-        }).join("");
-      }
-
-      // ── Full table sub-section ────────────────────────────────────
-      const rows = lessons.map(l => ({
-        ts: l.created_at || "",
-        source: l.source || "—",
-        kind: l.kind || "—",
-        domain: l.domain || "—",
-        summary: l.summary || "",
-        confidence: l.confidence,
-      }));
-      W.DenseTable.render(tableRoot, {
-        pageSize: 25,
-        search: rows.length > 8,
-        columns: [
-          { key: "ts", label: "When",
-            render: r => ageString(r.ts) },
-          { key: "source", label: "Source",
-            render: r => `<span class="badge">${App.escapeHtml(r.source)}</span>` },
-          { key: "kind", label: "Kind",
-            render: r => App.escapeHtml(r.kind) },
-          { key: "domain", label: "Domain",
-            render: r => App.escapeHtml(r.domain) },
-          { key: "summary", label: "Summary",
-            render: r => App.escapeHtml(r.summary).slice(0, 160) },
-          { key: "confidence", label: "Conf",
-            render: r => r.confidence == null ? "—" : Number(r.confidence).toFixed(2) },
-        ],
-        rows,
-      });
+    const lessons = data.lessons || [];
+    if (lessons.length === 0) {
+      App.renderEmpty(synthRoot, "No lessons in the last 7d. Mac sessions and gmk routines populate this on completion; 13-weekly-lessons-synthesis aggregates them every Sun 12:00 UTC.");
+      tableRoot.replaceChildren();
+      return;
     }
+
+    // Index by id for O(1) drill-through.
+    const byId = new Map(lessons.map(l => [l.id, l]));
+
+    // ── Synthesis sub-section ────────────────────────────────────
+    const synth = lessons.filter(l => l.kind === "synthesis");
+    if (synth.length === 0) {
+      App.renderEmpty(synthRoot, "No synthesis lessons yet. Sun 12:00 UTC fires the synthesizer when there are ≥ 5 source lessons in the prior week.");
+    } else {
+      synthRoot.replaceChildren(...synth.map((s, i) => renderSynthCard(s, i, byId)));
+    }
+
+    // ── Full table sub-section ────────────────────────────────────
+    const rows = lessons.map(l => ({
+      ts: l.created_at || "",
+      source: l.source || "—",
+      kind: l.kind || "—",
+      domain: l.domain || "—",
+      summary: l.summary || "",
+      confidence: l.confidence,
+    }));
+    W.DenseTable.render(tableRoot, {
+      pageSize: 25,
+      search: rows.length > 8,
+      columns: [
+        { key: "ts", label: "When",
+          render: r => ageString(r.ts) },
+        { key: "source", label: "Source",
+          render: r => `<span class="pu-pill mute">${App.escapeHtml(r.source)}</span>` },
+        { key: "kind", label: "Kind",
+          render: r => App.escapeHtml(r.kind) },
+        { key: "domain", label: "Domain",
+          render: r => App.escapeHtml(r.domain) },
+        { key: "summary", label: "Summary",
+          render: r => App.escapeHtml(r.summary).slice(0, 160) },
+        { key: "confidence", label: "Conf",
+          render: r => r.confidence == null ? "—" : Number(r.confidence).toFixed(2) },
+      ],
+      rows,
+    });
   }
 
   // ── Composite boot ─────────────────────────────────────────────────
 
   async function bootComposite() {
-    // One round-trip that folds the 9 individual boot loaders into a single
+    // One round-trip that folds the individual boot loaders into a single
     // /api/portal/chatops/overview fetch, then dispatches each section to the
-    // existing render code. Per-section error (or a missing section) falls
-    // back to that section's individual loader; a total fetch failure falls
-    // back to ALL of them. The 30s poll + WS handlers still call the
-    // individual load*() functions, so this is purely a boot fast-path.
+    // existing render code. Per-section error (or a missing section) falls back
+    // to that section's individual loader; a total fetch failure falls back to
+    // ALL of them. The 30s poll + WS handlers still call the individual load*()
+    // functions, so this is purely a boot fast-path. render*() accept BOTH the
+    // composite payloads and standalone responses (unchanged contract).
     let data;
     try {
       data = await App.fetchJSON("/api/portal/chatops/overview");
@@ -905,12 +1033,10 @@
 
     const ok = (s) => data && data[s] && !data[s].error;
 
-    // Strip + 24h stats need pending + recent together; render from the
-    // composite when BOTH are clean, else fall back to their own loaders.
+    // Hero + 24h matrix need pending + recent together; render from the composite
+    // when BOTH are clean, else fall back to their own loaders.
     if (ok("pending") && ok("recent")) {
-      try {
-        renderStrip(data.pending, data.recent, data.voice || {items: []}, data.photo || {items: []});
-      } catch (e) { console.warn("renderStrip:", e); loadStrip(); }
+      try { renderStrip(data.pending, data.recent); } catch (e) { console.warn("renderStrip:", e); loadStrip(); }
     } else {
       loadStrip();
     }
@@ -974,7 +1100,9 @@
   function startPolling() {
     if (state.pollTimer) clearInterval(state.pollTimer);
     state.pollTimer = setInterval(() => {
-      // Only poll when this page is active in the DOM.
+      // Self-teardown: only poll while this page is active in the DOM. The mount
+      // id (#chatops-pending-mount) is the teardown sentinel — renaming/removing
+      // it breaks teardown and leaks the interval.
       if (!document.getElementById("chatops-pending-mount")) {
         clearInterval(state.pollTimer);
         state.pollTimer = null;
@@ -989,10 +1117,14 @@
 
   // ── Entry point ───────────────────────────────────────────────────
 
+  App.pages = App.pages || {};
   App.pages.chatops = function () {
-    // Boot via the single /api/portal/chatops/overview composite (A3); each
-    // section soft-falls-back to its individual loader. The 30s poll + WS
-    // handlers below continue to call the individual load*() functions.
+    // Paint the READING hero synchronously — no section is ever silently blank
+    // (recipe rule; also what the visual audit asserts). Data repaints it.
+    renderHero();
+    // Boot via the single /api/portal/chatops/overview composite; each section
+    // soft-falls-back to its individual loader. The 30s poll + WS handlers below
+    // continue to call the individual load*() functions.
     bootComposite();
     ensureWsHandlers();
     startPolling();
