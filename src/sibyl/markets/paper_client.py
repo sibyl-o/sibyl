@@ -35,6 +35,8 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from sibyl.execution.trade_executor import CostModel
 
 from sibyl.markets.base import (
@@ -400,6 +402,24 @@ class PaperMarketClient(MarketClient):
             "spread_cents": spread,
         }
 
+    def set_fill_listener(self, listener: Callable[[Fill, Order], None] | None) -> None:
+        """Register a callback fired for every resting-order sweep fill.
+
+        The 2026-07-11 crypto incident: resting (non-IOC) orders fill
+        asynchronously inside this client on quote updates, but callers of
+        ``update_quote``/``set_price`` discarded the returned fills — so those
+        fills mutated the CLIENT book without ever reaching
+        ``PnLTracker.record_fill``. The books diverged (client no×900 vs
+        tracker no×100), exit sizing read the inflated client quantity, and the
+        tracker's flip branch minted phantom opposite-side residuals.
+
+        The listener closes that gap at the SOURCE (positions-ledger rule:
+        every write site emits a ledger event) — no call site can drop a sweep
+        fill again. ``LiveTrader`` wires this hasattr-gated (the cross-client
+        mirror pattern); real exchange clients simply lack the method.
+        """
+        self._fill_listener = listener
+
     def _sweep_resting_orders(self, contract_id: str, market: SimulatedMarket) -> list[Fill]:
         """Re-check resting orders against the (updated) book; return new fills."""
         triggered_fills: list[Fill] = []
@@ -412,6 +432,19 @@ class PaperMarketClient(MarketClient):
 
             fills = self._try_fill_order(order, market)
             triggered_fills.extend(fills)
+            listener = getattr(self, "_fill_listener", None)
+            if listener is not None:
+                for fill in fills:
+                    try:
+                        listener(fill, order)
+                    except Exception:  # noqa: BLE001 — a listener error must never break a quote update
+                        logger.error(
+                            "fill listener failed for sweep fill %s on %s — "
+                            "LEDGER MAY DIVERGE from client book",
+                            fill.fill_id[:8],
+                            contract_id,
+                            exc_info=True,
+                        )
 
             if order.is_active:
                 remaining_order_ids.append(order_id)

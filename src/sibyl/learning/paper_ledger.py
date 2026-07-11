@@ -270,7 +270,10 @@ def fold_to_tracker(events: list[LedgerEvent], initial_equity_cents: int) -> PnL
     ``settle_contract`` derives the favorable/unfavorable payout exactly as
     live.
     """
-    tracker = PnLTracker(initial_equity_cents=initial_equity_cents)
+    # log_flips=False: this is a REPLAY of history, not live order flow — the
+    # flip warnings already fired live. Re-logging them at every boot-time fold
+    # buried the one live flip that mattered (2026-07-11 crypto incident).
+    tracker = PnLTracker(initial_equity_cents=initial_equity_cents, log_flips=False)
     for ev in events:
         if ev.event_type == "fill":
             try:
