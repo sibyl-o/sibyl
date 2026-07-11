@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 from sibyl.cache import TTLCache
 
@@ -61,27 +61,41 @@ class SingleFlightTTL:
 
         Callers MUST treat the result as immutable (see the module contract).
         """
-        cached = self._cache.get(key)
-        if cached is not None:
-            return cached  # fast path — synchronous, no await, no lock
+        # Values are stored wrapped in a 1-tuple so a *hit* is never bare
+        # ``None`` — this lets a loader legitimately cache ``None``/falsy values
+        # without every subsequent read mistaking the stored ``None`` for a miss
+        # (``TTLCache.get`` returns ``None`` for both miss and stored-``None``).
+        wrapped = self._cache.get(key)
+        if wrapped is not None:
+            return cast(T, wrapped[0])  # fast path — synchronous, no await, no lock
 
         # No await between the miss-check above and the flight-insert below, so
         # under the single-threaded event loop this section is atomic: the first
         # miss wins the flight, every concurrent miss coalesces onto it.
         flight = self._flights.get(key)
         if flight is not None:
-            return await flight
+            return cast(T, await flight)
 
         loop = asyncio.get_running_loop()
         flight = loop.create_future()
         self._flights[key] = flight
         try:
             result = await loader()
-            self._cache.set(key, result)
-            flight.set_result(result)
+            self._cache.set(key, (result,))
+            if not flight.done():
+                flight.set_result(result)
             return result
+        except asyncio.CancelledError:
+            # The owning request was cancelled (client disconnect / timeout).
+            # Cancel the flight rather than orphan it — waiters awaiting it must
+            # not hang forever. A cancelled future re-raises CancelledError to
+            # every waiter (and never triggers a "never retrieved" warning).
+            if not flight.done():
+                flight.cancel()
+            raise
         except Exception as exc:  # noqa: BLE001 — propagate to all waiters, cache nothing
-            flight.set_exception(exc)
+            if not flight.done():
+                flight.set_exception(exc)
             raise
         finally:
             self._flights.pop(key, None)

@@ -95,6 +95,53 @@ async def test_concurrent_waiters_all_see_the_exception():
 
 
 @pytest.mark.asyncio
+async def test_none_value_is_cached_not_recomputed():
+    """A loader that legitimately returns None must be a cache HIT next time
+    (values are wrapped so stored-None is distinguishable from a miss)."""
+    calls = 0
+
+    async def loader():
+        nonlocal calls
+        calls += 1
+        return None
+
+    sf = SingleFlightTTL(ttl_seconds=60.0)
+    assert await sf.get_or_load("k", loader) is None
+    assert await sf.get_or_load("k", loader) is None
+    assert calls == 1, "stored None must not be mistaken for a miss and recomputed"
+
+
+@pytest.mark.asyncio
+async def test_owner_cancellation_does_not_hang_waiters():
+    """If the flight owner's task is cancelled mid-load, a coalesced waiter must
+    be released (with CancelledError) — never left hanging on a dead future."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def slow():
+        nonlocal calls
+        calls += 1
+        started.set()
+        await release.wait()  # owner is cancelled while parked here
+        return {"v": 1}
+
+    sf = SingleFlightTTL(ttl_seconds=60.0)
+    owner = asyncio.create_task(sf.get_or_load("k", slow))
+    await started.wait()
+    waiter = asyncio.create_task(sf.get_or_load("k", slow))
+    await asyncio.sleep(0.01)  # let the waiter coalesce onto the in-flight future
+    owner.cancel()
+
+    # The waiter must resolve promptly (TimeoutError here would prove a hang).
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(waiter, timeout=1.0)
+    with pytest.raises(asyncio.CancelledError):
+        await owner
+    assert calls == 1, "single-flight: only the owner ran the loader"
+
+
+@pytest.mark.asyncio
 async def test_clear_drops_cache():
     calls = 0
 
