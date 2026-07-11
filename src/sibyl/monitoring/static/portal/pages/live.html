@@ -198,6 +198,9 @@
   // Called by navigate() when leaving the Live page. Prevents timer and
   // listener accumulation across repeated Live→OtherPage→Live navigations.
   App.pages.live.teardown = function () {
+    // Reset the verdict cache so a Live->X->Live re-entry starts in READING
+    // instead of replaying the prior visit's fused verdict (panel note).
+    _verdict.halts = null; _verdict.tripped = null; _verdict.services = null;
     if (App.pages.live._healthTimer) { clearInterval(App.pages.live._healthTimer); App.pages.live._healthTimer = null; }
     if (App.pages.live._recsTimer) { clearInterval(App.pages.live._recsTimer); App.pages.live._recsTimer = null; }
     if (App.pages.live._ksHandler) { App.off("kill_switch_change", App.pages.live._ksHandler); App.pages.live._ksHandler = null; }
@@ -256,7 +259,10 @@
     if (!mount) return;
     const halts = _verdict.halts, tripped = _verdict.tripped, services = _verdict.services;
     let state, sub, cls, dotCls;
-    if (halts == null && tripped == null) {
+    // Panel blocker (PR #1273 review): must be || — with && a partial payload
+    // (health resolved, gates in flight) short-circuits past READING and can
+    // render TRADING CLEAN while a tripped gate is still loading.
+    if (halts == null || tripped == null) {
       state = "READING…"; sub = "gathering halts + risk-gate state"; cls = "mute"; dotCls = "mute";
     } else if ((halts || 0) > 0 || (tripped || 0) > 0) {
       const bits = [];
