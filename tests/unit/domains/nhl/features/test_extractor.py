@@ -192,11 +192,13 @@ class TestNHLFeatureExtractorExtract:
         assert math.isnan(features["opening_line"])
         assert math.isnan(features["implied_home_prob"])
 
-    def test_goaltending_wired_correctly(self, sample_game, goalie_df):
+    def test_goaltending_cumulative_fallback_stays_removed(self, sample_game, goalie_df):
+        # ADR-025: goalie_df (season-cumulative, no date column) must never
+        # produce values — only the strict-before PIT path may.
         ext = NHLFeatureExtractor()
         features = ext.extract(sample_game, goalie_df=goalie_df)
-        assert features["home_starter_sv_pct"] == pytest.approx(0.920)
-        assert features["away_starter_sv_pct"] == pytest.approx(0.915)
+        assert math.isnan(features["home_starter_sv_pct"])
+        assert math.isnan(features["away_starter_sv_pct"])
 
     def test_offense_wired_correctly(self, sample_game, games_df, skater_df):
         ext = NHLFeatureExtractor()
@@ -326,3 +328,26 @@ class TestNHLFeatureExtractorSafeMerge:
         ]
         # Allow some missing but majority should be non-NaN
         assert len(nan_core) < len(core) * 0.5, f"Too many NaN core features: {nan_core}"
+
+
+class TestLeakyUnionAbsence:
+    def test_no_leaky_key_from_any_extractor(self, sample_game, games_df, skater_df, goalie_df):
+        """Panel round: cross-extractor union pin — none of the 9 removed
+        leak-fed names may re-emerge from ANY sub-extractor."""
+        ext = NHLFeatureExtractor()
+        features = ext.extract(
+            sample_game, games_df=games_df, skater_df=skater_df, goalie_df=goalie_df
+        )
+        removed = {
+            "home_pp_pct",
+            "away_pp_pct",
+            "home_pp_goals_per_game",
+            "away_pp_goals_per_game",
+            "pp_pct_diff",
+            "home_pk_pct",
+            "away_pk_pct",
+            "home_team_plus_minus",
+            "away_team_plus_minus",
+        }
+        assert not (removed & set(features)), removed & set(features)
+        assert not (removed & set(ext.feature_names())), removed & set(ext.feature_names())

@@ -99,17 +99,10 @@ class GoaltendingFeatureExtractor:
                 away_sid,
                 nan,
             )
-        elif goalie_df is not None and not goalie_df.empty:
-            self._extract_from_goalie_df(
-                features,
-                goalie_df,
-                season,
-                home_team,
-                away_team,
-                home_sid,
-                away_sid,
-                nan,
-            )
+        # Season-cumulative goalie_df FALLBACK removed (ADR-025): a fallback
+        # to nhl_goalie_stats (no date column) fed an October game the
+        # goalie's full-season SV%/GAA including future games. Honest
+        # absence (NaN) beats a leak-fed fallback.
 
         return features
 

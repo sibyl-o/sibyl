@@ -72,7 +72,13 @@ class NHLPredictionModel(PredictionModel):
         futures   — 0.5 (uniform prior, no trained model)
     """
 
-    def __init__(self, model_dir: str = "", db: Any = None, bayesian_blend: float = 0.4) -> None:
+    # ADR-025: blend default 0.4 → 0.0 — the NHL Bayesian posterior was
+    # trained in the leaky-feature era (season-cumulative skater/goalie
+    # families, now removed) and its goalie random intercepts are starter-id
+    # starved at serve anyway. 0.0 also makes the #1049 gate's evaluated
+    # object (XGB+beta-cal) exactly the deployed object. Re-enable only via
+    # an honest posterior re-fit as a gated iteration candidate.
+    def __init__(self, model_dir: str = "", db: Any = None, bayesian_blend: float = 0.0) -> None:
         self._model_dir = model_dir
         self._db = db
         # 0.0 = XGBoost only, 1.0 = Bayes only. Default 0.4 preserves the

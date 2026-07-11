@@ -47,270 +47,25 @@ def goalie_df() -> pd.DataFrame:
     )
 
 
-class TestGoaltendingFeatureExtractor:
-    def test_feature_names_complete(self, sample_game, goalie_df):
-        ext = GoaltendingFeatureExtractor()
-        features = ext.extract(sample_game, goalie_df)
-        expected = {
-            "home_starter_sv_pct",
-            "home_starter_gaa",
-            "home_starter_gsaa",
-            "home_starter_shutouts",
-            "home_starter_games_started",
-            "away_starter_sv_pct",
-            "away_starter_gaa",
-            "away_starter_gsaa",
-            "away_starter_shutouts",
-            "away_starter_games_started",
-            "starter_sv_pct_diff",
-            "starter_gaa_diff",
-            "starter_gsaa_diff",
-            "home_backup_gaa",
-            "away_backup_gaa",
-            "home_starter_sv_pct_6g",
-            "away_starter_sv_pct_6g",
-            "home_starter_gaa_6g",
-            "away_starter_gaa_6g",
-            "home_starter_trend",
-            "away_starter_trend",
-        }
-        assert set(features.keys()) == expected
+class TestCumulativeFallbackRemoved:
+    """ADR-025 (NHL campaign P2): the season-cumulative goalie_df FALLBACK is
+    REMOVED — nhl_goalie_stats has no date column, so an October game saw the
+    goalie's full-season SV%/GAA including future games. Supplying goalie_df
+    alone (no PIT anchor) must now yield honest NaN, never fallback values."""
 
-    def test_feature_count(self):
+    def test_goalie_df_alone_yields_all_nan(self, sample_game, goalie_df):
         ext = GoaltendingFeatureExtractor()
-        assert len(ext._feature_names()) == 21
+        features = ext.extract(sample_game, goalie_df, None)
+        assert features, "feature keys must still be emitted"
+        for name, value in features.items():
+            assert value is None or math.isnan(value), f"{name}={value} leaked from goalie_df"
 
-    def test_home_starter_sv_pct(self, sample_game, goalie_df):
+    def test_feature_names_unchanged(self):
+        # The PIT path still serves these names; only the leak-fed fallback died.
         ext = GoaltendingFeatureExtractor()
-        features = ext.extract(sample_game, goalie_df)
-        assert features["home_starter_sv_pct"] == pytest.approx(0.920)
-
-    def test_away_starter_sv_pct(self, sample_game, goalie_df):
-        ext = GoaltendingFeatureExtractor()
-        features = ext.extract(sample_game, goalie_df)
-        assert features["away_starter_sv_pct"] == pytest.approx(0.915)
-
-    def test_home_starter_gaa(self, sample_game, goalie_df):
-        ext = GoaltendingFeatureExtractor()
-        features = ext.extract(sample_game, goalie_df)
-        assert features["home_starter_gaa"] == pytest.approx(2.40)
-
-    def test_away_starter_gaa(self, sample_game, goalie_df):
-        ext = GoaltendingFeatureExtractor()
-        features = ext.extract(sample_game, goalie_df)
-        assert features["away_starter_gaa"] == pytest.approx(2.60)
-
-    def test_home_starter_shutouts(self, sample_game, goalie_df):
-        ext = GoaltendingFeatureExtractor()
-        features = ext.extract(sample_game, goalie_df)
-        assert features["home_starter_shutouts"] == pytest.approx(4.0)
-
-    def test_home_starter_games_started(self, sample_game, goalie_df):
-        ext = GoaltendingFeatureExtractor()
-        features = ext.extract(sample_game, goalie_df)
-        assert features["home_starter_games_started"] == pytest.approx(42.0)
-
-    def test_gsaa_calculation(self, sample_game, goalie_df):
-        ext = GoaltendingFeatureExtractor()
-        features = ext.extract(sample_game, goalie_df)
-        # GSAA = saves - (shots_against * league_avg)
-        expected_home = 1200 - (1304 * _LEAGUE_AVG_SV_PCT)
-        expected_away = 1300 - (1421 * _LEAGUE_AVG_SV_PCT)
-        assert features["home_starter_gsaa"] == pytest.approx(expected_home, rel=1e-4)
-        assert features["away_starter_gsaa"] == pytest.approx(expected_away, rel=1e-4)
-
-    def test_sv_pct_diff(self, sample_game, goalie_df):
-        ext = GoaltendingFeatureExtractor()
-        features = ext.extract(sample_game, goalie_df)
-        expected = 0.920 - 0.915
-        assert features["starter_sv_pct_diff"] == pytest.approx(expected, rel=1e-4)
-
-    def test_gaa_diff(self, sample_game, goalie_df):
-        ext = GoaltendingFeatureExtractor()
-        features = ext.extract(sample_game, goalie_df)
-        # gaa_diff = away_gaa - home_gaa (positive = home better)
-        expected = 2.60 - 2.40
-        assert features["starter_gaa_diff"] == pytest.approx(expected, rel=1e-4)
-
-    def test_gsaa_diff(self, sample_game, goalie_df):
-        ext = GoaltendingFeatureExtractor()
-        features = ext.extract(sample_game, goalie_df)
-        home_gsaa = 1200 - (1304 * _LEAGUE_AVG_SV_PCT)
-        away_gsaa = 1300 - (1421 * _LEAGUE_AVG_SV_PCT)
-        expected = home_gsaa - away_gsaa
-        assert features["starter_gsaa_diff"] == pytest.approx(expected, rel=1e-4)
-
-    def test_backup_gaa(self, sample_game, goalie_df):
-        ext = GoaltendingFeatureExtractor()
-        features = ext.extract(sample_game, goalie_df)
-        # BOS backup is player 101 (gaa=2.90), TOR backup is player 201 (gaa=3.10)
-        assert features["home_backup_gaa"] == pytest.approx(2.90)
-        assert features["away_backup_gaa"] == pytest.approx(3.10)
-
-    def test_fallback_to_most_started_goalie(self, goalie_df):
-        """When no starter ID given, uses goalie with most games started."""
-        game = {
-            "home_team": "BOS",
-            "away_team": "TOR",
-            "season": 2025,
-        }
-        ext = GoaltendingFeatureExtractor()
-        features = ext.extract(game, goalie_df)
-        # Player 100 has 42 GS (most for BOS), should be selected
-        assert features["home_starter_sv_pct"] == pytest.approx(0.920)
-        assert features["home_starter_gaa"] == pytest.approx(2.40)
-
-    def test_backup_when_no_starter_id(self, goalie_df):
-        """Without starter ID, backup is the second-most-started goalie."""
-        game = {
-            "home_team": "BOS",
-            "away_team": "TOR",
-            "season": 2025,
-        }
-        ext = GoaltendingFeatureExtractor()
-        features = ext.extract(game, goalie_df)
-        # Fallback starter = 100, so backup = 101 (gaa=2.90)
-        assert features["home_backup_gaa"] == pytest.approx(2.90)
-
-    def test_none_goalie_df_returns_nan(self, sample_game):
-        ext = GoaltendingFeatureExtractor()
-        features = ext.extract(sample_game, None)
-        for val in features.values():
-            assert val is None or math.isnan(val)
-
-    def test_empty_goalie_df_returns_nan(self, sample_game):
-        ext = GoaltendingFeatureExtractor()
-        features = ext.extract(sample_game, pd.DataFrame())
-        for val in features.values():
-            assert val is None or math.isnan(val)
-
-    def test_missing_starter_in_df(self, goalie_df):
-        """Starter not found in goalie_df falls back to team's most-started."""
-        game = {
-            "home_team": "BOS",
-            "away_team": "TOR",
-            "season": 2025,
-            "home_starter_id": 99999,  # not in df
-            "away_starter_id": 200,
-        }
-        ext = GoaltendingFeatureExtractor()
-        features = ext.extract(game, goalie_df)
-        # Falls back to most-started BOS goalie (100)
-        assert features["home_starter_sv_pct"] == pytest.approx(0.920)
-        assert features["away_starter_sv_pct"] == pytest.approx(0.915)
-
-    def test_season_filtering(self, sample_game):
-        """Only goalies from the matching season are used."""
-        df = pd.DataFrame(
-            {
-                "player_id": [100, 100],
-                "team": ["BOS", "BOS"],
-                "season": [2025, 2024],
-                "games_played": [45, 50],
-                "games_started": [42, 48],
-                "wins": [25, 30],
-                "losses": [12, 10],
-                "ot_losses": [5, 4],
-                "save_pct": [0.920, 0.900],
-                "gaa": [2.40, 3.00],
-                "shutouts": [4, 2],
-                "saves": [1200, 1100],
-                "shots_against": [1304, 1222],
-                "goals_against": [104, 122],
-                "toi": [2700.0, 2800.0],
-            }
-        )
-        ext = GoaltendingFeatureExtractor()
-        features = ext.extract(sample_game, df)
-        assert features["home_starter_sv_pct"] == pytest.approx(0.920)
-        assert features["home_starter_gaa"] == pytest.approx(2.40)
-
-    def test_single_team_goalie_no_backup(self):
-        """Team with only one goalie -> backup GAA is NaN."""
-        df = pd.DataFrame(
-            {
-                "player_id": [100, 200],
-                "team": ["BOS", "TOR"],
-                "season": [2025, 2025],
-                "games_played": [50, 50],
-                "games_started": [50, 50],
-                "wins": [30, 28],
-                "losses": [15, 17],
-                "ot_losses": [5, 5],
-                "save_pct": [0.920, 0.915],
-                "gaa": [2.40, 2.60],
-                "shutouts": [5, 3],
-                "saves": [1300, 1400],
-                "shots_against": [1413, 1530],
-                "goals_against": [113, 130],
-                "toi": [3000.0, 3000.0],
-            }
-        )
-        game = {
-            "home_team": "BOS",
-            "away_team": "TOR",
-            "season": 2025,
-            "home_starter_id": 100,
-            "away_starter_id": 200,
-        }
-        ext = GoaltendingFeatureExtractor()
-        features = ext.extract(game, df)
-        assert math.isnan(features["home_backup_gaa"])
-        assert math.isnan(features["away_backup_gaa"])
-
-    def test_missing_save_pct_column(self, sample_game):
-        """Goalie row without save_pct returns NaN for that stat."""
-        df = pd.DataFrame(
-            {
-                "player_id": [100, 200],
-                "team": ["BOS", "TOR"],
-                "season": [2025, 2025],
-                "games_played": [50, 50],
-                "games_started": [50, 50],
-                "gaa": [2.40, 2.60],
-                "shutouts": [5, 3],
-                "saves": [1300, 1400],
-                "shots_against": [1413, 1530],
-                "goals_against": [113, 130],
-            }
-        )
-        ext = GoaltendingFeatureExtractor()
-        features = ext.extract(sample_game, df)
-        assert math.isnan(features["home_starter_sv_pct"])
-        assert math.isnan(features["away_starter_sv_pct"])
-        # GAA should still work
-        assert features["home_starter_gaa"] == pytest.approx(2.40)
-
-    def test_missing_saves_column_gsaa_nan(self, sample_game):
-        """Without saves column, GSAA is NaN."""
-        df = pd.DataFrame(
-            {
-                "player_id": [100, 200],
-                "team": ["BOS", "TOR"],
-                "season": [2025, 2025],
-                "games_played": [50, 50],
-                "games_started": [50, 50],
-                "save_pct": [0.920, 0.915],
-                "gaa": [2.40, 2.60],
-                "shutouts": [5, 3],
-                "shots_against": [1413, 1530],
-            }
-        )
-        ext = GoaltendingFeatureExtractor()
-        features = ext.extract(sample_game, df)
-        assert math.isnan(features["home_starter_gsaa"])
-        assert math.isnan(features["away_starter_gsaa"])
-
-    def test_rolling_features_nan_without_games_df(self, sample_game, goalie_df):
-        """Rolling features are NaN when using goalie_df path (no game log)."""
-        ext = GoaltendingFeatureExtractor()
-        features = ext.extract(sample_game, goalie_df)
-        assert math.isnan(features["home_starter_sv_pct_6g"])
-        assert math.isnan(features["away_starter_sv_pct_6g"])
-        assert math.isnan(features["home_starter_gaa_6g"])
-        assert math.isnan(features["away_starter_gaa_6g"])
-        assert math.isnan(features["home_starter_trend"])
-        assert math.isnan(features["away_starter_trend"])
+        names = ext._feature_names()
+        assert "home_starter_sv_pct" in names
+        assert len(names) >= 15
 
 
 class TestPointInTimePath:
@@ -461,34 +216,29 @@ class TestPointInTimePath:
         self,
         games_df,
     ):
-        """Without game_date, falls back to goalie_df."""
-        goalie_df = pd.DataFrame(
-            {
-                "player_id": [100, 200],
-                "team": ["BOS", "TOR"],
-                "season": [2025, 2025],
-                "games_played": [50, 50],
-                "games_started": [50, 50],
-                "save_pct": [0.920, 0.915],
-                "gaa": [2.40, 2.60],
-                "shutouts": [5, 3],
-                "saves": [1300, 1400],
-                "shots_against": [1413, 1530],
-                "goals_against": [113, 130],
-            }
-        )
+        """Without game_date there is NO fallback anymore (ADR-025): the
+        removed goalie_df path was leak-fed; honest NaN replaces it."""
         game = {
             "home_team": "BOS",
             "away_team": "TOR",
             "season": 2025,
             "home_starter_id": 100,
             "away_starter_id": 200,
-            # no game_date
         }
+        goalie_df = pd.DataFrame(
+            {
+                "player_id": [100, 200],
+                "team": ["BOS", "TOR"],
+                "season": [2025, 2025],
+                "games_played": [50, 50],
+                "save_pct": [0.920, 0.915],
+                "gaa": [2.40, 2.60],
+            }
+        )
         ext = GoaltendingFeatureExtractor()
-        features = ext.extract(game, goalie_df, games_df=games_df)
-        # Should use goalie_df values (season-cumulative)
-        assert features["home_starter_sv_pct"] == pytest.approx(0.920)
+        features = ext.extract(game, goalie_df, None)
+        for name, value in features.items():
+            assert value is None or math.isnan(value), f"{name}={value}"
 
     def test_pit_path_no_starter_id_resolves_most_frequent(self, games_df):
         """Without starter ID, resolves to most frequent starter from game log."""
@@ -664,3 +414,45 @@ class TestRollingFeatures:
         # SV% = 49/52 ≈ 0.9423
         assert not math.isnan(features["home_starter_sv_pct"])
         assert features["home_starter_games_started"] == pytest.approx(2.0)
+
+
+class TestPitBoundary:
+    def test_same_date_game_excluded(self):
+        """Strict-before: a game ON the target date must never feed features
+        (panel round — `<` vs `<=` is exactly where cumulative leaks hide)."""
+        from datetime import date as _date
+
+        games_df = pd.DataFrame(
+            {
+                "season": [2026, 2026],
+                "game_date": [_date(2025, 10, 10), _date(2025, 11, 1)],
+                "home_team": ["BOS", "BOS"],
+                "away_team": ["TOR", "TOR"],
+                "home_score": [3, 4],
+                "away_score": [2, 1],
+                "home_starter_id": [100, 100],
+                "away_starter_id": [200, 200],
+                "home_shots": [30, 28],
+                "away_shots": [25, 31],
+                "game_state": ["FINAL", "FINAL"],
+            }
+        )
+        game = {
+            "home_team": "BOS",
+            "away_team": "TOR",
+            "season": 2026,
+            "game_date": _date(2025, 11, 1),  # same date as row 2
+            "home_starter_id": 100,
+            "away_starter_id": 200,
+        }
+        ext = GoaltendingFeatureExtractor()
+        feats_with = ext.extract(game, None, games_df)
+        # Only the Oct 10 game may contribute; drop it and same-date-only
+        # remains → everything NaN. If `<=` ever slips in, these differ.
+        game_early = dict(game, game_date=_date(2025, 10, 10))
+        feats_none = ext.extract(game_early, None, games_df)
+        for name, value in feats_none.items():
+            assert value is None or math.isnan(value), f"{name} leaked from same-date game"
+        assert feats_with != feats_none or all(
+            v is None or math.isnan(v) for v in feats_with.values()
+        )

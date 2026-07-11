@@ -103,15 +103,13 @@ class TestDefenseFeatureExtractor:
     def test_feature_names_complete(self, sample_game, games_df, skater_df):
         ext = DefenseFeatureExtractor()
         features = ext.extract(sample_game, games_df, skater_df)
+        # ADR-025: the season-cumulative PK/plus-minus family is REMOVED —
+        # nhl_skater_stats has no date column (look-ahead by construction).
         expected = {
             "home_ga_per_game",
             "away_ga_per_game",
             "home_sa_per_game",
             "away_sa_per_game",
-            "home_pk_pct",
-            "away_pk_pct",
-            "home_team_plus_minus",
-            "away_team_plus_minus",
             "ga_per_game_diff",
             "sa_per_game_diff",
         }
@@ -119,7 +117,7 @@ class TestDefenseFeatureExtractor:
 
     def test_feature_count(self):
         ext = DefenseFeatureExtractor()
-        assert len(ext._feature_names()) == 10
+        assert len(ext._feature_names()) == 6
 
     def test_home_ga_per_game(self, sample_game, games_df, skater_df):
         ext = DefenseFeatureExtractor()
@@ -167,22 +165,14 @@ class TestDefenseFeatureExtractor:
         # 26.0 - 29.0 = -3.0
         assert features["sa_per_game_diff"] == pytest.approx(-3.0)
 
-    def test_team_plus_minus(self, sample_game, games_df, skater_df):
+    def test_leaky_pk_pm_family_stays_removed(self, sample_game, games_df, skater_df):
+        # ADR-025: even when skater_df is SUPPLIED, no PK/plus-minus feature
+        # may be emitted (3 of nhl_v1's top-4 importances were this leak).
         ext = DefenseFeatureExtractor()
         features = ext.extract(sample_game, games_df, skater_df)
-        # BOS: 15 + 10 = 25
-        assert features["home_team_plus_minus"] == pytest.approx(25.0)
-        # TOR: 20 + (-5) = 15
-        assert features["away_team_plus_minus"] == pytest.approx(15.0)
-
-    def test_pk_pct_computed(self, sample_game, games_df, skater_df):
-        """PK% should be a float in [0, 1]."""
-        ext = DefenseFeatureExtractor()
-        features = ext.extract(sample_game, games_df, skater_df)
-        assert not math.isnan(features["home_pk_pct"])
-        assert 0.0 <= features["home_pk_pct"] <= 1.0
-        assert not math.isnan(features["away_pk_pct"])
-        assert 0.0 <= features["away_pk_pct"] <= 1.0
+        for name in ("home_pk_pct", "away_pk_pct", "home_team_plus_minus", "away_team_plus_minus"):
+            assert name not in features, name
+            assert name not in ext._feature_names(), name
 
     def test_none_games_df_returns_nan(self, sample_game, skater_df):
         ext = DefenseFeatureExtractor()
@@ -190,13 +180,12 @@ class TestDefenseFeatureExtractor:
         assert math.isnan(features["home_ga_per_game"])
         assert math.isnan(features["away_ga_per_game"])
 
-    def test_none_skater_df_returns_nan_for_pm(self, sample_game, games_df):
+    def test_none_skater_df_harmless(self, sample_game, games_df):
         ext = DefenseFeatureExtractor()
         features = ext.extract(sample_game, games_df, None)
-        assert math.isnan(features["home_team_plus_minus"])
-        assert math.isnan(features["away_team_plus_minus"])
-        # GA should still be computed from games_df
+        # GA still computed from games_df; no PK/PM keys exist (ADR-025).
         assert not math.isnan(features["home_ga_per_game"])
+        assert "home_team_plus_minus" not in features
 
     def test_empty_games_df(self, sample_game, skater_df):
         ext = DefenseFeatureExtractor()
@@ -267,24 +256,8 @@ class TestDefenseFeatureExtractor:
         features = ext.extract(sample_game, df, skater_df)
         assert features["home_ga_per_game"] == pytest.approx(2.0)
 
-    def test_missing_plus_minus_column(self, sample_game, games_df):
-        """Skater df without plus_minus returns NaN for that feature."""
-        sk = pd.DataFrame(
-            {
-                "player_id": [10, 20],
-                "team": ["BOS", "BOS"],
-                "season": [2025, 2025],
-                "pp_goals": [8, 5],
-                "games_played": [60, 58],
-            }
-        )
-        ext = DefenseFeatureExtractor()
-        features = ext.extract(sample_game, games_df, sk)
-        assert math.isnan(features["home_team_plus_minus"])
-
-    def test_pk_pct_nan_when_no_skater_and_no_ga(self, sample_game):
-        """PK% requires both GA (from games_df) and skater data."""
+    def test_no_frames_yields_no_leaky_keys(self, sample_game):
         ext = DefenseFeatureExtractor()
         features = ext.extract(sample_game, None, None)
-        assert math.isnan(features["home_pk_pct"])
-        assert math.isnan(features["away_pk_pct"])
+        assert "home_pk_pct" not in features
+        assert "home_team_plus_minus" not in features

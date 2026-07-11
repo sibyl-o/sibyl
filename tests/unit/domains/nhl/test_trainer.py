@@ -250,8 +250,9 @@ class TestQuerySupportingData:
         db = MockDB()
         trainer = NHLModelTrainer(db=db)
         supporting = trainer._query_supporting_data([2025])
-        assert "goalie_df" in supporting
-        assert "skater_df" in supporting
+        # ADR-025: season-cumulative frames no longer queried at all.
+        assert "goalie_df" not in supporting
+        assert "skater_df" not in supporting
         assert "rosters_df" in supporting
         assert "standings_df" in supporting
 
@@ -283,9 +284,9 @@ class TestQuerySupportingData:
         trainer = NHLModelTrainer(db=db)
         supporting = trainer._query_supporting_data([2025])
 
-        # 4 total keys, 1 failed -> 3 non-empty + 1 empty
+        # 2 total keys (ADR-025 removed goalie/skater), 1 failed -> 1 non-empty
         non_empty = sum(1 for v in supporting.values() if len(v) > 0)
-        assert non_empty == 3
+        assert non_empty == 1
 
 
 # ---------------------------------------------------------------------------
