@@ -330,7 +330,7 @@
           s.text = orig.textContent;
           orig.parentNode.replaceChild(s, orig);
         });
-        const PULSE_MIGRATED = new Set(["pulse"]);
+        const PULSE_MIGRATED = new Set(["pulse", "live", "tomorrow", "risk", "promotion"]);
         if (!PULSE_MIGRATED.has(page)) {
           const t = document.querySelector("#page-root .page-title");
           if (t && !t.querySelector(".pre-pulse-chip")) {
