@@ -117,50 +117,12 @@ class OffenseFeatureExtractor:
             if not pd.isna(h_gf) and not pd.isna(a_gf):
                 features["gf_per_game_diff"] = h_gf - a_gf
 
-        # --- Power play from skater_df ---
-        if skater_df is not None and not skater_df.empty:
-            sk = skater_df.copy()
-            if season is not None and "season" in sk.columns:
-                sk = sk[sk["season"] == season]
-
-            def _pp_stats(team: str) -> tuple[float, float]:
-                """Return (pp_pct, pp_goals_per_game) for a team.
-
-                Uses season-cumulative skater stats, not per-game data.
-                This means PP% reflects full-season performance up to the
-                current date, not recent form.  For recency weighting,
-                a rolling window over game-level PP data would be needed.
-                """
-                team_sk = sk[sk["team"] == team]
-                if team_sk.empty:
-                    return nan, nan
-                has_pp = "pp_goals" in team_sk.columns
-                pp_goals = float(team_sk["pp_goals"].fillna(0).sum()) if has_pp else nan
-                if pd.isna(pp_goals):
-                    return nan, nan
-
-                # Estimate games played from max individual games_played
-                has_gp = "games_played" in team_sk.columns
-                gp = float(team_sk["games_played"].max()) if has_gp else nan
-                if pd.isna(gp) or gp <= 0:
-                    return nan, nan
-
-                pp_goals_pg = pp_goals / gp
-                # PP%: pp_goals / (gp * approx PP opps per game)
-                pp_pct = pp_goals / (gp * _PP_OPPS_PER_GAME)
-
-                return pp_pct, pp_goals_pg
-
-            h_pp_pct, h_pp_pg = _pp_stats(home_team)
-            a_pp_pct, a_pp_pg = _pp_stats(away_team)
-
-            features["home_pp_pct"] = h_pp_pct
-            features["away_pp_pct"] = a_pp_pct
-            features["home_pp_goals_per_game"] = h_pp_pg
-            features["away_pp_goals_per_game"] = a_pp_pg
-
-            if not pd.isna(h_pp_pct) and not pd.isna(a_pp_pct):
-                features["pp_pct_diff"] = h_pp_pct - a_pp_pct
+        # Season-cumulative skater_df block REMOVED (NHL campaign P2,
+        # ADR-025): nhl_skater_stats has NO date column — an October training
+        # game saw the team's FULL-season PP/plus-minus including future
+        # games (3 of nhl_v1's top-4 importance features were this leak).
+        # Honest per-game substrate does not exist yet; these features are
+        # gone until a game-log ingest ships (gated iteration candidate).
 
         return features
 
@@ -168,14 +130,9 @@ class OffenseFeatureExtractor:
         return [
             "home_gf_per_game",
             "away_gf_per_game",
-            "home_pp_pct",
-            "away_pp_pct",
             "home_shots_per_game",
             "away_shots_per_game",
             "home_shooting_pct",
             "away_shooting_pct",
-            "home_pp_goals_per_game",
-            "away_pp_goals_per_game",
             "gf_per_game_diff",
-            "pp_pct_diff",
         ]

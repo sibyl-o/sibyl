@@ -194,8 +194,6 @@ class TestPredictionContextWithDB:
 
         expected_keys = {
             "games_df",
-            "goalie_df",
-            "skater_df",
             "rosters_df",
             "standings_df",
         }
@@ -274,7 +272,7 @@ class TestPredictionContextWithDB:
         ctx = plugin.get_prediction_context(meta)
 
         # Should have all keys with empty DataFrames
-        for key in ("games_df", "goalie_df", "skater_df", "rosters_df", "standings_df"):
+        for key in ("games_df", "rosters_df", "standings_df"):
             assert key in ctx
             assert isinstance(ctx[key], pd.DataFrame)
             assert ctx[key].empty

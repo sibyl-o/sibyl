@@ -93,8 +93,11 @@ class NHLModelTrainer:
     ) -> dict[str, pd.DataFrame]:
         """Query all supporting DataFrames needed for feature extraction.
 
-        Known limitation: goalie_df and skater_df are season-cumulative
-        aggregates with no date column. This means a model training on
+        ADR-025: the season-cumulative frames (nhl_goalie_stats /
+        nhl_skater_stats — no date column, look-ahead by construction) are
+        no longer queried; their feature blocks were removed. Honest
+        replacements require a game-log ingest (gated iteration candidate).
+
         October games may see a goalie's full-season SV%/GAA (including
         future games). In production inference, live stats are naturally
         point-in-time. Fixing requires schema migration to add
@@ -103,8 +106,6 @@ class NHLModelTrainer:
         result: dict[str, pd.DataFrame] = {}
 
         queries = {
-            "goalie_df": "SELECT * FROM nhl_goalie_stats WHERE season = ANY(%s)",
-            "skater_df": "SELECT * FROM nhl_skater_stats WHERE season = ANY(%s)",
             "rosters_df": "SELECT * FROM nhl_rosters WHERE season = ANY(%s)",
             "standings_df": "SELECT * FROM nhl_standings WHERE season = ANY(%s)",
         }
@@ -154,8 +155,6 @@ class NHLModelTrainer:
                 features = thread_local.extractor.extract(
                     game,
                     games_df=_filtered,
-                    goalie_df=supporting.get("goalie_df"),
-                    skater_df=supporting.get("skater_df"),
                     rosters_df=supporting.get("rosters_df"),
                     standings_df=supporting.get("standings_df"),
                 )

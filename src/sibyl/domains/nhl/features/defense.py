@@ -115,63 +115,12 @@ class DefenseFeatureExtractor:
             if not pd.isna(h_sa) and not pd.isna(a_sa):
                 features["sa_per_game_diff"] = a_sa - h_sa  # positive = home better
 
-        # --- PK% and team plus/minus from skater_df ---
-        if skater_df is not None and not skater_df.empty:
-            sk = skater_df.copy()
-            if season is not None and "season" in sk.columns:
-                sk = sk[sk["season"] == season]
-
-            def _pk_pct(team: str) -> float | None:
-                """Estimate penalty kill percentage.
-
-                PK% = 1.0 - (opponent PP goals allowed per game / baseline).
-                We approximate opponent PP goals from the GA that come on the
-                PP. Since we don't have direct PK data, we use:
-                PK% ~ 1.0 - (opp_pp_goals_per_game / baseline_rate).
-                """
-                team_sk = sk[sk["team"] == team]
-                if team_sk.empty:
-                    return nan
-                # Opponent PP goals: look at PP goals scored *against* this team.
-                # Approximate via league average minus team's relative strength.
-                # Since we only have team-level pp_goals (for the team), we
-                # estimate opponent pp success from games_df goals-against data.
-                # For a simpler proxy, use 1.0 - (opp_pp_goals_per_game / 0.20)
-                # where opp_pp_goals_per_game is estimated from the GA rate.
-                has_gp = "games_played" in team_sk.columns
-                gp = float(team_sk["games_played"].max()) if has_gp else nan
-                if pd.isna(gp) or gp <= 0:
-                    return nan
-
-                # Use opponent PP goals: sum pp_goals from other teams' skaters
-                # against this team is not directly available, so use team GA.
-                # GA per game already computed above — use it as proxy for
-                # opponent scoring including PP.
-                key = "home_ga_per_game" if team == home_team else "away_ga_per_game"
-                h_ga_val = features.get(key)
-                if h_ga_val is None or pd.isna(h_ga_val):
-                    return nan
-
-                # NHL C2: Estimate PP goals against per game (~20% of all GA)
-                # then compute PK% as 1 - (pp_ga / pp_opportunities)
-                # League avg: ~3.0 PP opp/game, ~22% PP success = ~0.66 PP GA/game
-                opp_pp_gpg = h_ga_val * 0.20
-                _pp_opp_per_game = 3.0  # league average PP opportunities per game
-                pk = 1.0 - (opp_pp_gpg / _pp_opp_per_game) if _pp_opp_per_game > 0 else nan
-                return max(0.0, min(1.0, pk))
-
-            def _team_plus_minus(team: str) -> float | None:
-                """Sum of all skater plus/minus for the team."""
-                team_sk = sk[sk["team"] == team]
-                if team_sk.empty or "plus_minus" not in team_sk.columns:
-                    return nan
-                pm = team_sk["plus_minus"].fillna(0).sum()
-                return float(pm)
-
-            features["home_pk_pct"] = _pk_pct(home_team)
-            features["away_pk_pct"] = _pk_pct(away_team)
-            features["home_team_plus_minus"] = _team_plus_minus(home_team)
-            features["away_team_plus_minus"] = _team_plus_minus(away_team)
+        # Season-cumulative skater_df block REMOVED (NHL campaign P2,
+        # ADR-025): nhl_skater_stats has NO date column — an October training
+        # game saw the team's FULL-season PP/plus-minus including future
+        # games (3 of nhl_v1's top-4 importance features were this leak).
+        # Honest per-game substrate does not exist yet; these features are
+        # gone until a game-log ingest ships (gated iteration candidate).
 
         return features
 
@@ -181,10 +130,6 @@ class DefenseFeatureExtractor:
             "away_ga_per_game",
             "home_sa_per_game",
             "away_sa_per_game",
-            "home_pk_pct",
-            "away_pk_pct",
-            "home_team_plus_minus",
-            "away_team_plus_minus",
             "ga_per_game_diff",
             "sa_per_game_diff",
         ]

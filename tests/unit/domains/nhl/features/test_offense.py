@@ -107,25 +107,22 @@ class TestOffenseFeatureExtractor:
     def test_feature_names_complete(self, sample_game, games_df, skater_df):
         ext = OffenseFeatureExtractor()
         features = ext.extract(sample_game, games_df, skater_df)
+        # ADR-025: the season-cumulative PP family (pp_pct/pp_goals_per_game/
+        # pp_pct_diff) is REMOVED — nhl_skater_stats has no date column.
         expected = {
             "home_gf_per_game",
             "away_gf_per_game",
-            "home_pp_pct",
-            "away_pp_pct",
             "home_shots_per_game",
             "away_shots_per_game",
             "home_shooting_pct",
             "away_shooting_pct",
-            "home_pp_goals_per_game",
-            "away_pp_goals_per_game",
             "gf_per_game_diff",
-            "pp_pct_diff",
         }
         assert set(features.keys()) == expected
 
     def test_feature_count(self):
         ext = OffenseFeatureExtractor()
-        assert len(ext._feature_names()) == 12
+        assert len(ext._feature_names()) == 7
 
     def test_home_gf_per_game(self, sample_game, games_df, skater_df):
         ext = OffenseFeatureExtractor()
@@ -163,25 +160,20 @@ class TestOffenseFeatureExtractor:
         # home - away = 2.5 - 3.5 = -1.0
         assert features["gf_per_game_diff"] == pytest.approx(-1.0)
 
-    def test_pp_pct(self, sample_game, games_df, skater_df):
+    def test_leaky_pp_family_stays_removed(self, sample_game, games_df, skater_df):
+        # ADR-025: even when skater_df is SUPPLIED, no PP feature may be
+        # emitted — the frame is season-cumulative (look-ahead by construction).
         ext = OffenseFeatureExtractor()
         features = ext.extract(sample_game, games_df, skater_df)
-        # BOS: pp_goals = 8+5=13, max gp = 60, pp_pct = 13/(60*3.5)
-        expected_home = 13.0 / (60 * 3.5)
-        assert features["home_pp_pct"] == pytest.approx(expected_home, rel=1e-4)
-
-    def test_pp_goals_per_game(self, sample_game, games_df, skater_df):
-        ext = OffenseFeatureExtractor()
-        features = ext.extract(sample_game, games_df, skater_df)
-        # BOS: pp_goals=13, gp=60 -> 13/60
-        assert features["home_pp_goals_per_game"] == pytest.approx(13.0 / 60.0, rel=1e-4)
-
-    def test_pp_pct_diff(self, sample_game, games_df, skater_df):
-        ext = OffenseFeatureExtractor()
-        features = ext.extract(sample_game, games_df, skater_df)
-        h_pp = 13.0 / (60 * 3.5)
-        a_pp = 14.0 / (62 * 3.5)
-        assert features["pp_pct_diff"] == pytest.approx(h_pp - a_pp, rel=1e-4)
+        for name in (
+            "home_pp_pct",
+            "away_pp_pct",
+            "home_pp_goals_per_game",
+            "away_pp_goals_per_game",
+            "pp_pct_diff",
+        ):
+            assert name not in features, name
+            assert name not in ext._feature_names(), name
 
     def test_none_games_df_returns_nan(self, sample_game, skater_df):
         ext = OffenseFeatureExtractor()
@@ -189,13 +181,12 @@ class TestOffenseFeatureExtractor:
         assert math.isnan(features["home_gf_per_game"])
         assert math.isnan(features["home_shots_per_game"])
 
-    def test_none_skater_df_returns_nan_for_pp(self, sample_game, games_df):
+    def test_none_skater_df_harmless(self, sample_game, games_df):
         ext = OffenseFeatureExtractor()
         features = ext.extract(sample_game, games_df, None)
-        assert math.isnan(features["home_pp_pct"])
-        assert math.isnan(features["away_pp_pct"])
-        # GF should still be computed from games_df
+        # GF still computed from games_df; no PP keys exist at all (ADR-025).
         assert not math.isnan(features["home_gf_per_game"])
+        assert "home_pp_pct" not in features
 
     def test_empty_games_df(self, sample_game, skater_df):
         ext = OffenseFeatureExtractor()

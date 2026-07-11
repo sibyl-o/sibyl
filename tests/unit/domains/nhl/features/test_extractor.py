@@ -192,11 +192,13 @@ class TestNHLFeatureExtractorExtract:
         assert math.isnan(features["opening_line"])
         assert math.isnan(features["implied_home_prob"])
 
-    def test_goaltending_wired_correctly(self, sample_game, goalie_df):
+    def test_goaltending_cumulative_fallback_stays_removed(self, sample_game, goalie_df):
+        # ADR-025: goalie_df (season-cumulative, no date column) must never
+        # produce values — only the strict-before PIT path may.
         ext = NHLFeatureExtractor()
         features = ext.extract(sample_game, goalie_df=goalie_df)
-        assert features["home_starter_sv_pct"] == pytest.approx(0.920)
-        assert features["away_starter_sv_pct"] == pytest.approx(0.915)
+        assert math.isnan(features["home_starter_sv_pct"])
+        assert math.isnan(features["away_starter_sv_pct"])
 
     def test_offense_wired_correctly(self, sample_game, games_df, skater_df):
         ext = NHLFeatureExtractor()

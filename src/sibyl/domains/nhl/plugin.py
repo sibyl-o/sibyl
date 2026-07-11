@@ -126,8 +126,7 @@ class NHLDomainPlugin(DomainPlugin):
 
         queries = {
             "games_df": "SELECT * FROM nhl_games WHERE season = ANY(%s)",
-            "goalie_df": "SELECT * FROM nhl_goalie_stats WHERE season = ANY(%s)",
-            "skater_df": "SELECT * FROM nhl_skater_stats WHERE season = ANY(%s)",
+            # ADR-025: goalie_df/skater_df (season-cumulative) no longer queried.
             "rosters_df": "SELECT * FROM nhl_rosters WHERE season = ANY(%s)",
             "standings_df": "SELECT * FROM nhl_standings WHERE season = ANY(%s)",
         }
