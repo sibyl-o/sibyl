@@ -153,18 +153,14 @@ class MLBDomainPlugin(DomainPlugin):
                 logger.warning("Failed to query %s for inference context", key)
                 result[key] = pd.DataFrame()
 
-        # Populate live weather for today's games
-        try:
-            from sibyl.domains.mlb.features.weather import WeatherFeatureExtractor
-
-            games_df = result.get("games_df")
-            if games_df is not None and not games_df.empty and "home_team" in games_df.columns:
-                teams = list(games_df["home_team"].unique())
-                wx = WeatherFeatureExtractor()
-                result["weather_df"] = wx.fetch_today_weather(teams)
-        except Exception:
-            logger.warning("Failed to fetch live weather for inference")
-            result.setdefault("weather_df", pd.DataFrame())
+        # Weather is deliberately NOT fetched at serve (MLB campaign P0):
+        # the trainer never passes weather_df, so open-air weather features
+        # are NaN in every training row — feeding REAL values at serve is
+        # train/serve skew (the model never learned those splits). Dome
+        # constants come from park metadata inside the extractor and are
+        # unaffected. Re-enable only together with a training-side
+        # historical-weather pipeline (fetch_historical_weather is written
+        # but unwired), so train and serve see the same distribution.
 
         self._cached_context = result
         self._cache_time = now
