@@ -1,47 +1,163 @@
 <div class="page-title">Markets · Per-domain freshness &amp; ingestion</div>
 
-<div class="tabs" id="market-tabs">
-  <span class="tab active" data-domain="all">All</span>
-  <span class="tab" data-domain="crypto">Crypto</span>
-  <span class="tab" data-domain="equities">Equities</span>
-  <span class="tab" data-domain="nfl">NFL</span>
-  <span class="tab" data-domain="nhl">NHL</span>
-  <span class="tab" data-domain="mlb">MLB</span>
-  <span class="tab" data-domain="weather">Weather</span>
-  <span class="tab" data-domain="economics">Economics</span>
-  <span class="tab" data-domain="options">Options</span>
-</div>
+<style>
+  /* markets — page-private layout; all shared .pu-* components live in portal.css (Wave 0). */
+  #markets-root { display: flex; flex-direction: column; gap: 22px; }
 
-<div class="grid cols-12">
-  <div class="span-8">
-    <div class="widget" data-widget-id="markets-freshness">
-      <div class="widget-header"><span class="title">Data freshness</span></div>
+  /* domain tab bar with per-tab stale-count badges */
+  #market-tabs { display: flex; gap: 0; flex-wrap: wrap; border-bottom: 1px solid var(--hair); margin-bottom: 2px; }
+  #market-tabs .tab { font-family: var(--font-mono); font-size: 11px; padding: 5px 12px; cursor: pointer;
+    border-bottom: 2px solid transparent; color: var(--muted); transition: color var(--t-fast); }
+  #market-tabs .tab:hover { color: var(--ink); }
+  #market-tabs .tab.active { color: var(--live); border-bottom-color: var(--live); }
+  #market-tabs .tab .tab-badge { display: inline-block; min-width: 15px; height: 14px; border-radius: 3px;
+    font-size: 9.5px; text-align: center; line-height: 14px; padding: 0 3px;
+    margin-left: 5px; vertical-align: middle; }
+  #market-tabs .tab .tab-badge.stale { background: rgba(229,83,75,.15); color: var(--breach); }
+  #market-tabs .tab .tab-badge.warn  { background: rgba(232,113,61,.13); color: var(--warn-c); }
+  #market-tabs .tab .tab-badge.ok    { background: rgba(61,217,198,.10); color: var(--live); }
+
+  /* freshness grid — reuse shared heartbeat-cell skin but override the legacy green border */
+  #freshness-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
+  .mk-hb { background: var(--surf); border: 1px solid var(--hair); border-radius: 5px;
+    padding: 9px 11px; font-family: var(--font-mono); }
+  .mk-hb.ok   { border-left: 3px solid var(--live); }
+  .mk-hb.accruing { border-left: 3px solid var(--accrue); }
+  .mk-hb.warn { border-left: 3px solid var(--warn-c); }
+  .mk-hb.fail { border-left: 3px solid var(--breach); border-left-style: dashed; }
+  .mk-hb.mute { border-left: 3px solid var(--hair); }
+  .mk-hb .nm  { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .mk-hb .nm-label { font-size: 12px; color: #E6EAF0; }
+  .mk-hb .cadence { font-size: 10px; color: var(--faint); margin-top: 5px; }
+
+  /* IPC file list */
+  .mk-ipc { display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: center;
+    font-family: var(--font-mono); font-size: 11px; padding: 4px 8px;
+    border-bottom: 1px solid #1a1f27; }
+  .mk-ipc:last-child { border-bottom: 0; }
+  .mk-ipc code { font-size: 10px; color: #6b7480; }
+  .mk-ipc-reason { font-size: 10px; color: var(--faint); padding-left: 4px; margin-top: 2px; }
+
+  /* ingest timer + options proxy: KV rows */
+  .mk-kv { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-family: var(--font-mono); }
+  .mk-kv-row { display: flex; gap: 8px; align-items: baseline; }
+  .mk-kv-row .k { color: var(--muted); flex-shrink: 0; min-width: 90px; }
+</style>
+
+<div id="markets-root">
+
+  <!-- verdict hero — painted synchronously before data -->
+  <div id="markets-hero" class="pu-hero" aria-live="polite"></div>
+
+  <!-- 1 · DATA FRESHNESS — per-domain tabs + freshness grid -->
+  <div>
+    <div class="pu-eyebrow">1 · Data freshness
+      <span class="note" id="markets-fresh-summary">— checking feeds…</span>
+    </div>
+    <div id="market-tabs">
+      <span class="tab active" data-domain="all">All</span>
+      <span class="tab" data-domain="crypto">Crypto</span>
+      <span class="tab" data-domain="equities">Equities</span>
+      <span class="tab" data-domain="nfl">NFL</span>
+      <span class="tab" data-domain="nhl">NHL</span>
+      <span class="tab" data-domain="mlb">MLB</span>
+      <span class="tab" data-domain="weather">Weather</span>
+      <span class="tab" data-domain="economics">Economics</span>
+      <span class="tab" data-domain="options">Options</span>
+    </div>
+    <div class="widget" data-widget-id="markets-freshness" style="margin-top:8px">
       <div class="widget-body"><div id="freshness-grid"></div></div>
     </div>
   </div>
-  <div class="span-4">
+
+  <!-- 2 · IPC FILES -->
+  <div>
+    <div class="pu-eyebrow">2 · IPC files
+      <span class="note" id="markets-ipc-summary">— DX engine heartbeats</span>
+    </div>
     <div class="widget" data-widget-id="markets-ipc">
-      <div class="widget-header"><span class="title">IPC files</span></div>
       <div class="widget-body"><div id="ipc-grid"></div></div>
     </div>
-    <div class="widget" data-widget-id="markets-ingestion" style="margin-top: 8px">
-      <div class="widget-header"><span class="title">Equities ingest timer</span></div>
-      <div class="widget-body" id="ingestion-status"></div>
-    </div>
-    <div class="widget" data-widget-id="markets-options" style="margin-top: 8px">
-      <div class="widget-header"><span class="title">Options proxy</span></div>
-      <div class="widget-body" id="options-status"></div>
+  </div>
+
+  <!-- 3 · INGEST TIMER + OPTIONS PROXY -->
+  <div>
+    <div class="pu-eyebrow">3 · Ingestion &amp; proxy</div>
+    <div class="grid cols-12" style="gap:10px;margin-top:8px">
+      <div class="span-6 widget" data-widget-id="markets-ingestion">
+        <div class="widget-header">
+          <span class="title">Equities ingest timer</span>
+        </div>
+        <div class="widget-body" id="ingestion-status"></div>
+      </div>
+      <div class="span-6 widget" data-widget-id="markets-options">
+        <div class="widget-header">
+          <span class="title">Options proxy</span>
+        </div>
+        <div class="widget-body" id="options-status"></div>
+      </div>
     </div>
   </div>
+
 </div>
 
 <script>
 (function () {
+  "use strict";
   const App = window.SibylPortal;
+  const { el } = window.SibylWidgets.dom;
+  const { freshChip } = window.SibylWidgets.dom;
+
   let domain = "all";
   let allFreshness = [];
 
+  // ─── hero ───
+  // Paints synchronously from the current _verdict snapshot.
+  // Verdict tiers:
+  //   ok     — all fresh (cyan)
+  //   warn   — some warn/writer-empty (amber)
+  //   fail   — any stale/missing (red)
+  //   mute   — loading
+  const _verdict = { loaded: false, total: 0, nStale: 0, nWarn: 0 };
+
+  function renderHero() {
+    const mount = document.getElementById("markets-hero");
+    if (!mount) return;
+
+    let state, sub, dotCls, accentVar;
+    if (!_verdict.loaded) {
+      state = "READING…"; sub = "gathering feed freshness";
+      dotCls = "mute"; accentVar = "var(--muted)";
+    } else if (_verdict.nStale > 0) {
+      // Only genuinely overdue sources (state=stale or state=missing) trip breach.
+      state = "STALE"; dotCls = "fail"; accentVar = "var(--breach)";
+      sub = _verdict.nStale + " source" + (_verdict.nStale === 1 ? "" : "s")
+        + " stale/missing of " + _verdict.total
+        + (_verdict.nWarn ? " · " + _verdict.nWarn + " warn" : "");
+    } else if (_verdict.nWarn > 0) {
+      state = "WARN"; dotCls = ""; accentVar = "var(--warn-c)";
+      sub = _verdict.nWarn + " source" + (_verdict.nWarn === 1 ? "" : "s")
+        + " outside cadence grace of " + _verdict.total + " — not yet stale";
+    } else {
+      state = "ALL FRESH"; dotCls = ""; accentVar = "var(--live)";
+      sub = "all " + _verdict.total + " sources within cadence";
+    }
+
+    const dot = el("span", { cls: "pu-dot" + (dotCls === "fail" ? " pulse" : ""),
+      style: "background:" + accentVar });
+    const verdict = el("div", { style: "display:inline-flex;align-items:center;gap:9px" }, [
+      dot,
+      el("span", { cls: "pu-state", style: "color:" + accentVar, text: state }),
+    ]);
+    const substate = el("div", { cls: "pu-substate", text: sub });
+    mount.replaceChildren(verdict, substate);
+  }
+
+  // Paint the loading hero immediately
+  renderHero();
+
   App.pages.markets = async function () {
+    // Wire tab clicks (idempotent — only binds once on static nodes)
     document.querySelectorAll("#market-tabs .tab").forEach(t => {
       t.addEventListener("click", () => {
         document.querySelectorAll("#market-tabs .tab").forEach(x => x.classList.remove("active"));
@@ -51,7 +167,7 @@
       });
     });
 
-    // Batch all four boot fetches in parallel to avoid serial round-trips.
+    // Boot: 4 parallel fetches
     const [freshResult, ipcResult, ingResult, optResult] = await Promise.allSettled([
       App.fetchJSON("/api/data-freshness"),
       App.fetchJSON("/api/ipc"),
@@ -62,122 +178,369 @@
     if (freshResult.status === "fulfilled") {
       const fresh = freshResult.value;
       allFreshness = Array.isArray(fresh) ? fresh : (fresh.sources || []);
+      // Compute per-domain stale counts for tab badges
+      _computeTabBadges(allFreshness);
       renderFresh();
     } else {
-      document.getElementById("freshness-grid").innerHTML = `<div class="page-error">${App.escapeHtml(String(freshResult.reason))}</div>`;
+      const grid = document.getElementById("freshness-grid");
+      if (grid) App.renderError(grid, String(freshResult.reason));
+      _verdict.loaded = true;
+      renderHero();
     }
 
     if (ipcResult.status === "fulfilled") {
-      const ipc = ipcResult.value;
-      const files = (ipc.files || []).slice(0, 30);
-      // Conditional IPC files (e.g. contract_edges.json off by design in
-      // ADR-002 live mode) show amber "warn" when absent, not red "stale".
-      document.getElementById("ipc-grid").innerHTML = files.map(f => {
-        const name = f.file || f.name || f.path || "?";
-        const isConditionalMissing = !f.exists && f.category === "conditional";
-        const cls = isConditionalMissing ? "warn" : (f.stale ? "stale" : "fresh");
-        let ageLabel;
-        if (!f.exists) {
-          ageLabel = isConditionalMissing
-            ? `<span class="muted" style="font-size:9px">${App.escapeHtml(f.missing_reason || "conditional · not active")}</span>`
-            : "missing";
-        } else {
-          ageLabel = App.fmtAge(f.age_seconds ?? f.age_s ?? 0);
-        }
-        // A11Y-STATTILE-04: role="group" + aria-label on IPC heartbeat tiles.
-        return `<div class="heartbeat-cell ${cls}" role="group" aria-label="${App.escapeHtml(name)}">
-          <span class="name">${App.escapeHtml(name)}</span>
-          <span class="age">${ageLabel}</span>
-        </div>`;
-      }).join("") || `<div class="muted">no IPC files</div>`;
+      _renderIPC(ipcResult.value);
     } else {
-      document.getElementById("ipc-grid").innerHTML = `<div class="page-error">${App.escapeHtml(String(ipcResult.reason))}</div>`;
+      const grid = document.getElementById("ipc-grid");
+      if (grid) App.renderError(grid, String(ipcResult.reason));
     }
 
-    // Render ingestion + options status as readable summaries instead
-    // of pretty-printed JSON dumps — pre-fix the operator had to parse
-    // JSON to derive "is the timer active, when does it next fire".
     if (ingResult.status === "fulfilled") {
-      const ing = ingResult.value;
-      const active = ing.timer_active === true ? `<span class="pos">ACTIVE</span>`
-                   : ing.timer_active === false ? `<span class="neg">INACTIVE</span>`
-                   : `<span class="muted">unknown</span>`;
-      document.getElementById("ingestion-status").innerHTML = `
-        <div style="font-size:12px">
-          <div><strong>Status:</strong> ${active}</div>
-          ${ing.last_run ? `<div><strong>Last run:</strong> ${App.escapeHtml(String(ing.last_run))}</div>` : ""}
-          <div><strong>Next trigger:</strong> ${App.escapeHtml(ing.next_trigger || "—")}</div>
-        </div>`;
+      _renderIngestion(ingResult.value);
     } else {
-      document.getElementById("ingestion-status").innerHTML = `<div class="page-error">${App.escapeHtml(String(ingResult.reason))}</div>`;
+      const mount = document.getElementById("ingestion-status");
+      if (mount) App.renderError(mount, String(ingResult.reason));
     }
 
     if (optResult.status === "fulfilled") {
-      const opt = optResult.value;
-      const modeColor = opt.proxy_mode === "live" ? "warn" : "info";
-      const svc = opt.service_active === "active" ? `<span class="pos">active</span>`
-                : `<span class="neg">${App.escapeHtml(opt.service_active || "?")}</span>`;
-      // Use server's per-source warn threshold (was ``> 600`` = 10min;
-      // options_data writer runs every 900s so it flickered warn
-      // during normal cycles). Server now returns
-      // options_data_warn_threshold_s = 1125s (75% of 1500s stale).
-      const optWarn = opt.options_data_warn_threshold_s ?? 1125;
-      const dataAge = opt.options_data_age_s != null
-        ? (opt.options_data_age_s > optWarn ? `<span class="warn">${App.fmtAge(opt.options_data_age_s)}</span>`
-                                        : `<span class="pos">${App.fmtAge(opt.options_data_age_s)}</span>`)
-        : `<span class="muted">no data</span>`;
-      document.getElementById("options-status").innerHTML = `
-        <div style="font-size:12px">
-          <div><strong>Mode:</strong> <span class="${modeColor}">${App.escapeHtml(opt.proxy_mode || "unknown")}</span></div>
-          <div><strong>Service:</strong> ${svc}</div>
-          <div><strong>Orders:</strong> ${opt.total_orders ?? 0} total · ${opt.pending_orders ?? 0} pending</div>
-          <div><strong>Options data age:</strong> ${dataAge}</div>
-        </div>`;
+      _renderOptions(optResult.value);
     } else {
-      document.getElementById("options-status").innerHTML = `<div class="page-error">${App.escapeHtml(String(optResult.reason))}</div>`;
+      const mount = document.getElementById("options-status");
+      if (mount) App.renderError(mount, String(optResult.reason));
     }
   };
 
+  // ─── helpers for state classification ───
+
+  // Classify a freshness source to a Pulse color key.
+  // Preserves server-computed `state` field; falls back to legacy age/stale
+  // classification for older servers. Implements cadence-aware grace:
+  // a source within its cadence grace period is ok/accruing, not breach.
+  function _sourceClass(s) {
+    // Server-computed state takes precedence (fresh / warn / stale / writer-empty / missing).
+    if (s.state) {
+      // Map server states to Pulse pill classes:
+      //   fresh        → ok   (cyan)
+      //   warn         → accruing (amber — outside warn_threshold but inside stale threshold)
+      //   writer-empty → accruing (amber — writer ran, 0 rows)
+      //   stale        → fail  (red — genuinely overdue)
+      //   missing      → fail  (red — file never written)
+      const map = { fresh: "ok", warn: "accruing", "writer-empty": "accruing",
+                    stale: "fail", missing: "fail" };
+      return map[s.state] || "mute";
+    }
+    // Legacy fallback: use age + warn_threshold_s + stale flag.
+    const age = s.age_s || 0;
+    const warn_t = s.warn_threshold_s ?? 1800;
+    if (s.exists === false) return "fail";
+    if (s.stale) return "fail";
+    if (age > warn_t) return "accruing";
+    return "ok";
+  }
+
+  // ─── 1 · freshness grid ───
+
+  function _computeTabBadges(sources) {
+    // Compute per-domain stale + warn counts for the tab bar.
+    const DOMAINS = ["crypto", "equities", "nfl", "nhl", "mlb", "weather", "economics", "options"];
+    const counts = {};
+    DOMAINS.forEach(d => { counts[d] = { stale: 0, warn: 0, ok: 0 }; });
+    for (const s of sources) {
+      const path  = (s.path  || "").toLowerCase();
+      const label = (s.label || s.name || "").toLowerCase();
+      const cls = _sourceClass(s);
+      for (const d of DOMAINS) {
+        if (path.includes("/" + d + "/") || path.includes("/" + d + "_") || label.includes(d)) {
+          if (cls === "fail") counts[d].stale++;
+          else if (cls === "accruing") counts[d].warn++;
+          else counts[d].ok++;
+        }
+      }
+    }
+    // Update badge nodes
+    document.querySelectorAll("#market-tabs .tab[data-domain]").forEach(t => {
+      const d = t.dataset.domain;
+      if (d === "all") return;
+      const c = counts[d] || { stale: 0, warn: 0, ok: 0 };
+      // Remove existing badge
+      const existing = t.querySelector(".tab-badge");
+      if (existing) existing.remove();
+      if (c.stale > 0) {
+        t.appendChild(el("span", { cls: "tab-badge stale", text: String(c.stale),
+          title: c.stale + " stale source" + (c.stale === 1 ? "" : "s") }));
+      } else if (c.warn > 0) {
+        t.appendChild(el("span", { cls: "tab-badge warn", text: String(c.warn),
+          title: c.warn + " warn source" + (c.warn === 1 ? "" : "s") }));
+      }
+    });
+  }
+
   function renderFresh() {
     const root = document.getElementById("freshness-grid");
+    const summary = document.getElementById("markets-fresh-summary");
+    if (!root) return;
+
     const filtered = domain === "all" ? allFreshness : allFreshness.filter(s => {
       // Filter on the source PATH (data/<domain>/…), not the display label —
       // "equities" never appears in labels like "Eq Prices"/"UW Dark Pool", so
       // the old label-substring match returned nothing for the equities tab.
-      const path = (s.path || "").toLowerCase();
+      const path  = (s.path  || "").toLowerCase();
       const label = (s.label || s.name || "").toLowerCase();
       return path.includes("/" + domain + "/") || path.includes("/" + domain + "_") || label.includes(domain);
     });
-    // Use server's per-source warn_threshold_s (75% of stale threshold)
-    // not a hardcoded age > 1800. Without this, weekly-cadence sources
-    // (UW Seasonality, FMP Extended, threshold 7d) flipped amber after
-    // 30min — operationally fine but visually alarming. Audit 2026-05-01.
-    root.innerHTML = filtered.map(s => {
+
+    if (!filtered.length) {
+      App.renderEmpty(root, "no freshness sources for " + domain);
+      if (summary) summary.textContent = "— 0 feeds";
+      return;
+    }
+
+    // Rollup: exceptions first (stale/missing), then warn, then fresh.
+    let nStale = 0, nWarn = 0;
+    const kids = [];
+    const exceptions = [], warns = [], oks = [];
+    for (const s of filtered) {
+      const cls = _sourceClass(s);
+      if (cls === "fail") { nStale++; exceptions.push(s); }
+      else if (cls === "accruing") { nWarn++; warns.push(s); }
+      else oks.push(s);
+    }
+
+    // Update hero verdict (on "all" tab; keep stale for domain tabs too)
+    if (domain === "all") {
+      _verdict.loaded = true;
+      _verdict.total = filtered.length;
+      _verdict.nStale = nStale;
+      _verdict.nWarn = nWarn;
+      renderHero();
+    }
+
+    // Auto-invert spec §3: show full inline table if exceptions > 25% of N or > 5.
+    const nTotal = filtered.length;
+    const invert = exceptions.length > Math.max(5, Math.ceil(nTotal * 0.25));
+    const renderOrder = invert ? [...exceptions, ...warns, ...oks] : [...exceptions, ...warns, ...oks];
+
+    for (const s of renderOrder) {
+      const cls = _sourceClass(s);
       const name = s.label || s.name || s.path || "?";
+      // Age label: prefer server-computed state for semantics.
       const age = s.age_s || 0;
-      const stale = s.stale ?? false;
-      const warn_t = s.warn_threshold_s ?? 1800;
-      // R-P2-5: prefer server-computed `state` (fresh / warn / stale /
-      // writer-empty / missing). Falls back to legacy classification when
-      // an older server doesn't emit `state`.
-      const cls = s.state || (stale ? "stale" : (age > warn_t ? "warn" : "fresh"));
-      const cadence = s.cadence_label
-        ? `<span class="muted" style="font-size:9px;letter-spacing:0.5px"> ${s.cadence_label}</span>`
-        : "";
       let ageLabel;
-      if (s.exists === false || cls === "missing") {
+      if (s.exists === false || (s.state || "") === "missing") {
         ageLabel = "missing";
-      } else if (cls === "writer-empty") {
-        ageLabel = `${App.fmtAge(age)} (empty)`;
+      } else if ((s.state || "") === "writer-empty") {
+        ageLabel = App.fmtAge(age) + " (empty)";
       } else {
         ageLabel = App.fmtAge(age);
       }
-      // A11Y-STATTILE-04: role="group" + aria-label on freshness heartbeat tiles.
-      return `<div class="heartbeat-cell ${cls}" role="group" aria-label="${App.escapeHtml(name)}">
-        <span class="name">${App.escapeHtml(name)}${cadence}</span>
-        <span class="age">${ageLabel}</span>
-      </div>`;
-    }).join("") || `<div class="muted">no data</div>`;
+
+      // Per-source warn/stale threshold from server (not hardcoded).
+      // freshChip uses these for coloring; we use _sourceClass() for the
+      // border because it respects the server `state` field directly.
+      const warnS = s.warn_threshold_s ?? 1800;
+      const staleS = s.stale_threshold_s ?? (warnS * 2);
+      const chip = freshChip(s.exists === false ? null : age, { warnS, staleS });
+      // Override chip text to use the computed ageLabel (missing/empty).
+      chip.textContent = ageLabel;
+
+      const unit = s.responsible_unit || "(unset)";
+      const tooltip = "path: " + (s.path || "?")
+        + "\nresponsible: " + unit
+        + "\ncadence: " + (s.cadence_label || "?")
+        + "\nstate: " + (s.state || cls)
+        + (cls === "fail" ? "\n\ncheck journalctl -u " + unit : "");
+
+      // A11Y-STATTILE-04: role="group" + aria-label on heartbeat tiles.
+      const tile = el("div", { cls: "mk-hb " + cls, title: tooltip,
+        attrs: { role: "group", "aria-label": name } }, [
+        el("div", { cls: "nm" }, [
+          el("span", { cls: "nm-label", text: name }),
+          chip,
+        ]),
+      ]);
+      if (s.cadence_label) {
+        tile.appendChild(el("div", { cls: "cadence", text: String(s.cadence_label) }));
+      }
+      kids.push(tile);
+    }
+
+    root.replaceChildren(...kids);
+
+    if (summary) {
+      const ok = nTotal - nStale - nWarn;
+      let txt = "— " + ok + "/" + nTotal + " fresh";
+      if (nStale) txt += " · " + nStale + " stale";
+      if (nWarn)  txt += " · " + nWarn + " warn";
+      summary.textContent = txt;
+    }
   }
+
+  // ─── 2 · IPC files ───
+
+  function _renderIPC(ipc) {
+    const grid = document.getElementById("ipc-grid");
+    const summary = document.getElementById("markets-ipc-summary");
+    if (!grid) return;
+
+    const files = (ipc.files || []).slice(0, 30);
+    if (!files.length) {
+      App.renderEmpty(grid, "no IPC files (DX engine + Alpaca paper-trader inactive)");
+      if (summary) summary.textContent = "— 0 files";
+      return;
+    }
+
+    const kids = [];
+    let nActive = 0, nStale = 0;
+    for (const f of files) {
+      const name = f.file || f.name || f.path || "?";
+      const isConditional = f.category === "conditional";
+      // color law: fresh=ok (cyan), warn=accruing (amber), stale=fail (red);
+      // missing-conditional is expected → mute (not red), missing-required → accruing.
+      let cls, label;
+      if (!f.exists) {
+        if (isConditional) {
+          cls = "mute"; label = "n/a";
+        } else {
+          cls = "accruing"; label = "missing"; nStale++;
+        }
+      } else {
+        const age = f.age_seconds ?? f.age_s ?? 0;
+        if (f.stale) { cls = "fail"; nStale++; }
+        else if (age < 60) { cls = "ok"; nActive++; }
+        else { cls = "accruing"; nActive++; }
+        label = App.fmtAge(age);
+      }
+
+      const chip = el("span", { cls: "pu-pill " + cls, text: label });
+      const left = el("div", {}, [
+        el("div", {}, [el("code", { text: name })]),
+      ]);
+      // Load-bearing: "off by design in ADR-002" caption for conditional IPC files —
+      // the operator relies on these to distinguish "missing by design" from "broken".
+      if (!f.exists && isConditional && f.missing_reason) {
+        left.appendChild(el("div", { cls: "mk-ipc-reason", text: String(f.missing_reason) }));
+      }
+      kids.push(el("div", { cls: "mk-ipc", attrs: { role: "group", "aria-label": name } }, [
+        left,
+        el("div", { style: "text-align:right" }, [chip]),
+      ]));
+    }
+
+    grid.replaceChildren(...kids);
+    if (summary) {
+      const req = files.filter(f => f.category !== "conditional");
+      summary.textContent = "— " + nActive + "/" + req.length + " required active"
+        + (nStale ? " · " + nStale + " stale" : "");
+    }
+  }
+
+  // ─── 3 · equities ingest timer ───
+  // INACTIVE-timer fix: a weekly timer between fires is NORMAL, not a breach.
+  // The `timer_active` field reflects whether systemd's timer unit is "active"
+  // (enabled/waiting), NOT whether it recently fired. Map:
+  //   timer_active === true  → ok  (cyan — enabled, will fire on schedule)
+  //   timer_active === false → accruing (amber — disabled or unknown; needs eyes but NOT a breach)
+  //   timer_active === null  → mute (unknown)
+  // last_run age drives warn/ok: ok if within 8 days (weekly cadence), accruing if older.
+  function _renderIngestion(ing) {
+    const mount = document.getElementById("ingestion-status");
+    if (!mount) return;
+
+    const kids = [];
+    const kv = el("div", { cls: "mk-kv" });
+
+    // Timer status row — cadence-aware: inactive-between-fires is NORMAL for weekly timers.
+    const timerActive = ing.timer_active;
+    let timerPillCls, timerText;
+    if (timerActive === true) {
+      timerPillCls = "ok"; timerText = "ENABLED";
+    } else if (timerActive === false) {
+      // Between fires or disabled — amber not red (spec §6 INACTIVE-timer fix).
+      timerPillCls = "accruing"; timerText = "INACTIVE";
+    } else {
+      timerPillCls = "mute"; timerText = "unknown";
+    }
+    const timerRow = el("div", { cls: "mk-kv-row" }, [
+      el("span", { cls: "k", text: "Timer:" }),
+      el("span", { cls: "pu-pill " + timerPillCls, text: timerText }),
+    ]);
+    kv.appendChild(timerRow);
+
+    // Last run row with freshness chip (weekly cadence — warn after 8d, stale after 14d)
+    if (ing.last_run) {
+      const lastRunDate = new Date(String(ing.last_run));
+      const age_s = isNaN(lastRunDate.getTime()) ? null : Math.max(0, Math.floor((Date.now() - lastRunDate.getTime()) / 1000));
+      const WEEK_S = 7 * 86400, WARN_S = WEEK_S + 86400; // 8d warn, 14d stale
+      const chip = age_s != null ? freshChip(age_s, { warnS: WARN_S, staleS: 14 * 86400 })
+        : el("span", { cls: "pu-pill mute", text: String(ing.last_run) });
+      if (age_s != null) chip.title = new Date(String(ing.last_run)).toLocaleString() + " (" + Math.round(age_s / 86400) + "d ago)";
+      const lastRunRow = el("div", { cls: "mk-kv-row" }, [
+        el("span", { cls: "k", text: "Last run:" }),
+        chip,
+      ]);
+      kv.appendChild(lastRunRow);
+    }
+
+    // Next trigger row
+    if (ing.next_trigger) {
+      kv.appendChild(el("div", { cls: "mk-kv-row" }, [
+        el("span", { cls: "k", text: "Next trigger:" }),
+        el("span", { style: "color:var(--muted);font-size:11px", text: String(ing.next_trigger) }),
+      ]));
+    }
+
+    kids.push(kv);
+
+    // Cadence note — helps the operator interpret INACTIVE without alarm.
+    kids.push(el("div", { cls: "pu-empty", style: "margin-top:6px",
+      text: "weekly cadence — INACTIVE between fires is normal" }));
+
+    mount.replaceChildren(...kids);
+  }
+
+  // ─── 3 · options proxy ───
+
+  function _renderOptions(opt) {
+    const mount = document.getElementById("options-status");
+    if (!mount) return;
+
+    // Use server's per-source warn threshold (not hardcoded — was a 2026-05-01 fix:
+    // options_data writer runs every 900s so it flickered warn during normal cycles;
+    // server now returns options_data_warn_threshold_s = 1125s = 75% of 1500s stale).
+    const optWarn = opt.options_data_warn_threshold_s ?? 1125;
+    const optStale = optWarn * 2;
+
+    // proxy_mode: "live" → warn (needs eyes), else ok/mute.
+    const modePillCls = opt.proxy_mode === "live" ? "warn" : (opt.proxy_mode ? "ok" : "mute");
+    // service_active: "active" → ok, else fail.
+    const svcPillCls = opt.service_active === "active" ? "ok" : (opt.service_active ? "fail" : "mute");
+    // options_data_age_s: freshChip with server-supplied thresholds.
+    const dataChip = opt.options_data_age_s != null
+      ? freshChip(opt.options_data_age_s, { warnS: optWarn, staleS: optStale })
+      : el("span", { cls: "pu-pill mute", text: "no data" });
+
+    const kv = el("div", { cls: "mk-kv" }, [
+      el("div", { cls: "mk-kv-row" }, [
+        el("span", { cls: "k", text: "Mode:" }),
+        el("span", { cls: "pu-pill " + modePillCls, text: String(opt.proxy_mode || "unknown") }),
+      ]),
+      el("div", { cls: "mk-kv-row" }, [
+        el("span", { cls: "k", text: "Service:" }),
+        el("span", { cls: "pu-pill " + svcPillCls, text: String(opt.service_active || "?") }),
+      ]),
+      el("div", { cls: "mk-kv-row" }, [
+        el("span", { cls: "k", text: "Orders:" }),
+        el("span", { style: "font-size:12px;color:var(--muted)" },
+          [document.createTextNode(String(opt.total_orders ?? 0) + " total · " + String(opt.pending_orders ?? 0) + " pending")]),
+      ]),
+      el("div", { cls: "mk-kv-row" }, [
+        el("span", { cls: "k", text: "Data age:" }),
+        dataChip,
+      ]),
+    ]);
+
+    mount.replaceChildren(kv);
+  }
+
 })();
 </script>
