@@ -204,11 +204,12 @@
         ? ((r.max_stress_loss_cents || 0) / r.portfolio_value_cents * 100).toFixed(1) + "%"
         : "—";
       // We don't have a hard threshold to breach here, so this is informational (neutral)
-      checks.push({ label: "Stress", value: stressPct, note: r.worst_scenario || "", status: "ok" });
+      // No threshold exposed -> informational: mute, never cyan (cyan implies a judged pass)
+      checks.push({ label: "Stress", value: stressPct, note: r.worst_scenario || "", status: "mute" });
 
       // VaR: informational number — no limit available so neutral ink, never red
       const varVal = r.var_95_cents > 0 ? fmtCents(r.var_95_cents) : "—";
-      checks.push({ label: "VaR-95", value: varVal, note: "99 " + (r.var_99_cents > 0 ? fmtCents(r.var_99_cents) : "—"), status: "ok" });
+      checks.push({ label: "VaR-95", value: varVal, note: "99 " + (r.var_99_cents > 0 ? fmtCents(r.var_99_cents) : "—"), status: "mute" });
 
       // Concentration: has a real threshold (20%)
       const concPct = r.concentration_pct != null ? r.concentration_pct : null;
@@ -241,12 +242,14 @@
     // Data freshness: staleness of backing paper_*_state.json files (audit H7)
     if (s && s.data_age_s != null) {
       const ageS = s.data_age_s;
-      const freshStatus = ageS > 86400 ? "breach" : ageS > 3600 ? "warn" : "ok";
+      // Panel ruling 2026-07-11: staleness trips no gate here — warn max, never
+      // breach (a red "envelope exceeded" for stale plumbing is a false alarm).
+      const freshStatus = ageS > 3600 ? "warn" : "ok";
       degrade(freshStatus);
       checks.push({
         label: "Data age",
         value: App.fmtAge(ageS) + " ago",
-        note: freshStatus === "ok" ? "fresh" : freshStatus === "warn" ? ">1h" : ">24h",
+        note: freshStatus === "ok" ? "fresh" : ageS > 86400 ? ">24h — plumbing trust, not a trading breach" : ">1h",
         status: freshStatus,
       });
     }
@@ -268,10 +271,10 @@
     const statusCls = verdict.status === "breach" ? "fail" : verdict.status === "warn" ? "warn" : "ok";
 
     /* Left: verdict */
+    const stateColor = verdict.status === "breach" ? "var(--breach)"
+      : verdict.status === "warn" ? "var(--warn)" : "var(--live)";
     const left = el("div", {}, [
-      el("div", { cls: "pu-state" }, [
-        pill(statusCls, verdict.label),
-      ]),
+      el("div", { cls: "pu-state", text: verdict.label, style: "color:" + stateColor }),
       el("div", { cls: "pu-substate", text: "Is any book currently outside its risk envelope?" }),
     ]);
 
