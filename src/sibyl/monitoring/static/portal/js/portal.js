@@ -254,6 +254,10 @@
       });
     },
 
+    // Wave 0 (spec §4 blast-radius): pages migrated to the Pulse design
+    // system. Unmigrated pages get a muted "pre-pulse" chip beside their
+    // title so mixed-era color semantics are self-identifying. Each wave
+    // page PR adds its slug; the set (and chip) disappear at Wave 4 end.
     async navigate(page, opts) {
       opts = opts || {};
       // Capture the outgoing page BEFORE we overwrite state so teardown runs
@@ -326,6 +330,17 @@
           s.text = orig.textContent;
           orig.parentNode.replaceChild(s, orig);
         });
+        const PULSE_MIGRATED = new Set(["pulse"]);
+        if (!PULSE_MIGRATED.has(page)) {
+          const t = document.querySelector("#page-root .page-title");
+          if (t && !t.querySelector(".pre-pulse-chip")) {
+            const chip = document.createElement("span");
+            chip.className = "pre-pulse-chip";
+            chip.textContent = "pre-pulse";
+            chip.title = "This page has not been migrated to the Pulse design system yet — legacy color semantics apply.";
+            t.appendChild(chip);
+          }
+        }
         this.bootPage(page, opts.sub || null);
         // A11Y-SKIPLINK-07: move focus to #page-root after each SPA route
         // change so keyboard users aren't stranded at their last focus

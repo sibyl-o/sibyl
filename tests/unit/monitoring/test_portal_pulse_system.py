@@ -95,3 +95,20 @@ class TestSparkModule:
     def test_threshold_line_uses_breach_hue(self):
         js = _read("js/widgets/spark.js")
         assert "#E5534B" in js  # threshold dash stays breach-red
+
+
+class TestShell:
+    def test_pulse_migrated_set_exists(self):
+        js = _read("js/portal.js")
+        assert "PULSE_MIGRATED" in js
+        assert '"pulse"' in js.split("PULSE_MIGRATED", 1)[1][:200]
+
+    def test_navigate_injects_pre_pulse_chip(self):
+        js = _read("js/portal.js")
+        assert "pre-pulse-chip" in js
+
+    def test_sidebar_group_labels_eyebrowed(self):
+        css = _read("css/portal.css")
+        # group labels adopt the eyebrow letterspacing treatment
+        seg = css.split(".nav-group-label", 1)[1].split("}", 1)[0]
+        assert "letter-spacing: 0.16em" in seg
