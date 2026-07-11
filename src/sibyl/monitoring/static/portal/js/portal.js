@@ -337,6 +337,9 @@
             const chip = document.createElement("span");
             chip.className = "pre-pulse-chip";
             chip.textContent = "pre-pulse";
+            // aria-hidden: a visual-era marker only — keep it out of the
+            // accessible heading name (screen readers shouldn't hear it).
+            chip.setAttribute("aria-hidden", "true");
             chip.title = "This page has not been migrated to the Pulse design system yet — legacy color semantics apply.";
             t.appendChild(chip);
           }

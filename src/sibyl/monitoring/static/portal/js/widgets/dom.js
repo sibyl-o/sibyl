@@ -42,7 +42,7 @@
     const cls = (ageSeconds == null || isNaN(ageSeconds)) ? "mute"
       : ageSeconds < warnS ? "ok" : ageSeconds < staleS ? "accruing" : "fail";
     return el("span", { cls: "pu-pill " + cls, text: label,
-      title: ageSeconds == null ? "no timestamp" : Math.round(ageSeconds) + "s old" });
+      title: (ageSeconds == null || isNaN(ageSeconds)) ? "no timestamp" : Math.round(ageSeconds) + "s old" });
   }
 
   window.SibylWidgets.dom = { el: el, svgEl: svgEl, freshChip: freshChip };
