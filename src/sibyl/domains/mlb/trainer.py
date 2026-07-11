@@ -123,6 +123,14 @@ class MLBModelTrainer:
         queries = {
             "rosters_df": "SELECT * FROM mlb_rosters WHERE season = ANY(%s)",
             "standings_df": "SELECT * FROM mlb_standings WHERE season = ANY(%s)",
+            # Opening-line snapshots (mlb_odds_history, 10:30Z daily). Same
+            # frame shape the serve path queries — train/serve parity by
+            # construction (ADR-025 market candidate).
+            "odds_df": (
+                "SELECT captured_at::date AS captured_date, event_id, commence_time, "
+                "home_team, away_team, market_type, home_ml, away_ml, over_under "
+                "FROM mlb_odds_history WHERE EXTRACT(year FROM captured_at) = ANY(%s)"
+            ),
         }
 
         for key, sql in queries.items():
@@ -217,6 +225,7 @@ class MLBModelTrainer:
                 features = thread_local.extractor.extract(
                     game,
                     games_df=_filtered,
+                    odds_df=supporting.get("odds_df"),
                     rosters_df=supporting.get("rosters_df"),
                     standings_df=supporting.get("standings_df"),
                     game_pitching_df=supporting.get("game_pitching_df"),

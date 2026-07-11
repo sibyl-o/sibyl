@@ -101,7 +101,7 @@ class TestMLBFeatureExtractor:
         assert "home_field" in features  # situational
         assert "home_win_streak" in features  # momentum
         assert "home_il_count" in features  # injuries
-        assert "opening_line" in features  # market
+        assert "opening_consensus" in features  # market (ADR-025 opening-only)
         assert "home_days_rest" in features  # rest
         assert "park_factor_runs" in features  # park
 
@@ -203,8 +203,8 @@ class TestMLBFeatureExtractor:
     def test_market_nan_without_odds(self, sample_game):
         ext = MLBFeatureExtractor()
         features = ext.extract(sample_game, odds_df=None)
-        assert math.isnan(features["opening_line"])
-        assert math.isnan(features["implied_home_prob"])
+        assert math.isnan(features["opening_consensus"])
+        assert math.isnan(features["opening_books_count"])
 
     def test_leaky_cumulative_families_stay_removed(self, sample_game, pitching_df, batting_df):
         # ADR-025: even when the season-cumulative frames are SUPPLIED, no

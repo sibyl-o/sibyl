@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import argparse
 import logging
-from datetime import date
+from datetime import UTC, date
 
 from sibyl.domains.mlb.db import MLBDatabase
 from sibyl.domains.mlb.ingestion.odds_backfill import MLBOddsBackfiller
@@ -24,13 +24,24 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--start", required=True, type=date.fromisoformat)
-    ap.add_argument("--end", required=True, type=date.fromisoformat)
+    ap.add_argument("--start", type=date.fromisoformat)
+    ap.add_argument("--end", type=date.fromisoformat)
+    ap.add_argument("--today", action="store_true", help="capture today's snapshot only")
     ap.add_argument("--max-credits", type=int, default=None)
     args = ap.parse_args()
 
+    if args.today:
+        from datetime import datetime
+
+        today = datetime.now(UTC).date()
+        start = end = today
+    elif args.start and args.end:
+        start, end = args.start, args.end
+    else:
+        ap.error("provide --today or both --start and --end")
+
     backfiller = MLBOddsBackfiller(db=MLBDatabase())
-    result = backfiller.backfill(args.start, args.end, max_credits=args.max_credits)
+    result = backfiller.backfill(start, end, max_credits=args.max_credits)
     print(
         f"DONE days={result['days_captured']} rows={result['rows_stored']} "
         f"spent={result['credits_spent']} remaining={result['credits_remaining']}"
