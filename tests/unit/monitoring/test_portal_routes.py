@@ -147,8 +147,12 @@ class TestShellAndPages:
         assert r.status_code == 200
         body = r.text
         for el_id in (
-            # Pre-redesign mounts (kept for stat strip + runs + log).
-            "cicd-strip",
+            # Pulse redesign (2026-07-11, Wave 3): the flat stat strip
+            # (#cicd-strip) is superseded by the composite-verdict hero
+            # (#cicd-hero) per the verdict-first design law — its headline
+            # rolled up into the verdict, its detail redistributed into the
+            # dense sections below. Runs + log mounts are kept.
+            "cicd-hero",
             "cicd-runs-mount",
             "cicd-log-mount",
             # Redesign mounts (8-runner grid, sparklines, drill modal).
