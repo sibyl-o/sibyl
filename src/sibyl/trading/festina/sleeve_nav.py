@@ -163,7 +163,11 @@ class FestinaSleeveLedger:
                 # programming error (a NameError/ImportError must surface, not hide).
                 pass
         else:
-            tracker = PnLTracker(initial_equity_cents=max(int(initial_capital_cents), 1))
+            # log_flips=False: this replays historical fills (same rationale as
+            # paper_ledger.fold_to_tracker) — flips already warned when live.
+            tracker = PnLTracker(
+                initial_equity_cents=max(int(initial_capital_cents), 1), log_flips=False
+            )
             booked = {}
         return cls(tracker, booked, path, saved_marks)
 

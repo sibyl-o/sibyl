@@ -103,6 +103,65 @@ class TestSweepFillListener:
         assert tracker.position_quantity(cid) == client_pos[cid].quantity == 300
 
 
+class TestMirrorFailureContainment:
+    """Panel-mandated (PR #1267 review): a failed mirror = live divergence =
+    kill switch, not a log line."""
+
+    def _stub_trader(self, tracker):
+        """Minimal object carrying exactly the attrs _on_sweep_fill touches."""
+        from types import SimpleNamespace
+
+        from sibyl.execution.live_trader import LiveTrader
+
+        trips: list[str] = []
+        stub = SimpleNamespace(
+            _pnl_tracker=tracker,
+            _risk_manager=SimpleNamespace(
+                kill_switch=SimpleNamespace(trigger=lambda reason: trips.append(reason))
+            ),
+            _shadow_ledger_fill=lambda order, price, quantity=None: None,
+            _positions_dirty=False,
+            _processed_fill_ids=set(),
+        )
+        return stub, trips, LiveTrader._on_sweep_fill
+
+    def _fill_and_order(self):
+        from types import SimpleNamespace
+
+        fill = SimpleNamespace(
+            fill_id="f-1",
+            contract_id="KXTEST-1",
+            side=Side.NO,
+            price_cents=27,
+            quantity=100,
+            fee_cents=0,
+        )
+        order = SimpleNamespace(order_id="o-1", filled_quantity=100)
+        return fill, order
+
+    def test_record_fill_failure_trips_kill_switch(self):
+        class _BoomTracker:
+            def record_fill(self, *a, **k):
+                raise RuntimeError("tracker exploded")
+
+        stub, trips, fn = self._stub_trader(_BoomTracker())
+        fill, order = self._fill_and_order()
+        fn(stub, fill, order)  # must NOT raise (quote path stays alive)...
+        assert trips, "...but the kill switch MUST trip on mirror failure"
+        assert "divergence" in trips[0]
+
+    def test_happy_path_records_and_flags_dirty(self):
+        tracker = PnLTracker(initial_equity_cents=1_000_000)
+        stub, trips, fn = self._stub_trader(tracker)
+        fill, order = self._fill_and_order()
+        fn(stub, fill, order)
+        assert not trips
+        assert stub._positions_dirty is True
+        assert tracker.position_quantity("KXTEST-1") == 100
+        fn(stub, fill, order)  # same fill_id → dedup, no double-record
+        assert tracker.position_quantity("KXTEST-1") == 100
+
+
 class TestQuietFold:
     def test_fold_replay_logs_flips_at_debug(self, caplog):
         """A log_flips=False tracker demotes the flip warning to DEBUG —

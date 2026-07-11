@@ -954,8 +954,14 @@ class LiveTrader:
                 logger.debug("foreign-contract alert failed", exc_info=True)
         return True
 
-    def _shadow_ledger_fill(self, order: Any, fill_price: int) -> None:
+    def _shadow_ledger_fill(self, order: Any, fill_price: int, quantity: int | None = None) -> None:
         """Append a fill to the shadow paper-ledger event log.
+
+        ``quantity``: the INCREMENTAL fill quantity. Defaults to
+        ``order.filled_quantity`` (the placement path, where the order fills
+        once and cumulative == incremental); the sweep path passes
+        ``fill.quantity`` explicitly so a future partial fill can never
+        fold-diverge the shadow ledger from ``record_fill``.
 
         ADR-013 phase 2: gated behind ``SIBYL_PAPER_LEDGER_SHADOW=1`` and
         fully fail-soft — the append-only log runs ALONGSIDE the authoritative
@@ -988,7 +994,7 @@ class LiveTrader:
                     event_type="fill",
                     contract_id=order.contract_id,
                     side=side,
-                    quantity=order.filled_quantity,
+                    quantity=quantity if quantity is not None else order.filled_quantity,
                     price_cents=fill_price,
                     fee_cents=getattr(order, "fee_cents", 0),
                     occurred_at=occurred,
@@ -2496,7 +2502,16 @@ class LiveTrader:
         context extras (VPIN, alpha stamping) don't apply — a sweep fill has no
         signal in scope; its signal-side accounting happened at placement.
         """
-        fill_key = f"sweep:{getattr(fill, 'fill_id', '')}"
+        # Dedup key: fill_id is uuid4 from the paper client; if it is ever
+        # absent, fall back to a composite instead of the collapsing "sweep:"
+        # (an empty-key collapse would silently drop every later sweep fill —
+        # the incident's failure mode wearing a different hat).
+        fill_id = getattr(fill, "fill_id", None)
+        fill_key = (
+            f"sweep:{fill_id}"
+            if fill_id
+            else f"sweep:{getattr(order, 'order_id', '?')}:{getattr(order, 'filled_quantity', 0)}"
+        )
         processed = getattr(self, "_processed_fill_ids", None)
         if processed is None:
             self._processed_fill_ids = set()
@@ -2504,17 +2519,47 @@ class LiveTrader:
         if fill_key in processed:
             return
         processed.add(fill_key)
+        # Same bounded-cache prune as _on_fill_callback — a sweep-only book
+        # (no placement fills) must not grow the shared set unboundedly.
+        max_cache = getattr(self, "_max_fill_id_cache", 10_000)
+        if len(processed) > max_cache:
+            ordered = list(processed)
+            self._processed_fill_ids = set(ordered[max_cache // 2 :])
 
-        self._pnl_tracker.record_fill(
-            fill.contract_id,
-            fill.side,
-            fill.price_cents,
-            fill.quantity,
-            fee_cents=getattr(fill, "fee_cents", 0),
-        )
+        try:
+            self._pnl_tracker.record_fill(
+                fill.contract_id,
+                fill.side,
+                fill.price_cents,
+                fill.quantity,
+                fee_cents=getattr(fill, "fee_cents", 0),
+            )
+        except Exception:
+            # Panel-mandated containment (PR #1267 review): the client book has
+            # ALREADY committed this fill — a failed mirror means the ledger is
+            # diverged RIGHT NOW, which is the incident class itself. A log
+            # line does not stop trading against a poisoned tracker; the kill
+            # switch does. (A bare re-raise would vanish into the quote path's
+            # own fail-soft catches at debug level — strictly worse.)
+            logger.critical(
+                "sweep-fill mirror FAILED for %s on %s — client book and PnL ledger "
+                "are now DIVERGED; tripping kill switch",
+                fill_key,
+                fill.contract_id,
+                exc_info=True,
+            )
+            try:
+                self._risk_manager.kill_switch.trigger(
+                    "sweep-fill ledger mirror failed — client/tracker divergence"
+                )
+            except Exception:
+                logger.critical("kill-switch trigger failed after mirror failure", exc_info=True)
+            return
         # Shadow paper-ledger producer (ADR-013) — same append the placement
-        # path does, so the fold reconciles sweep fills too.
-        self._shadow_ledger_fill(order, fill.price_cents)
+        # path does, so the fold reconciles sweep fills too. Quantity passed
+        # EXPLICITLY (fill.quantity, the increment) — order.filled_quantity is
+        # cumulative and would fold-diverge if partial fills ever land.
+        self._shadow_ledger_fill(order, fill.price_cents, quantity=fill.quantity)
         self._positions_dirty = True
         logger.info(
             "sweep fill recorded: %s %s %dx @%d¢ (resting order %s) — tracker mirrored",
