@@ -2816,10 +2816,17 @@ def create_app(project_root: Path | None = None) -> Any:
     # few seconds of staleness. Deliberately EXCLUDES the live composite, halts,
     # risk and gate endpoints (kill-switch / halt state, re-fetched by the WS
     # handler) so safety state is never served stale.
-    _SWR_API_PREFIXES = (
-        "/api/portal/portfolio/nav",
-        "/api/portal/measurement-health",
-        "/api/trades",
+    #
+    # EXACT paths (not prefixes): ``request.url.path`` excludes the query string,
+    # so query-param variants (?window_h=168, ?curve=false, ?limit=) still match,
+    # while a future freshness-sensitive sibling like ``/api/trades/{id}/status``
+    # or ``/api/trades-summary`` can NEVER silently inherit SWR.
+    _SWR_API_PATHS = frozenset(
+        {
+            "/api/portal/portfolio/nav",
+            "/api/portal/measurement-health",
+            "/api/trades",
+        }
     )
 
     class _SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -2879,11 +2886,7 @@ def create_app(project_root: Path | None = None) -> Any:
                 # The shell and page fragments are the BUST POINTS — must
                 # always be fresh so the browser picks up new asset hashes.
                 response.headers["Cache-Control"] = "no-cache, must-revalidate"
-            elif (
-                request.method == "GET"
-                and response.status_code < 400
-                and path.startswith(_SWR_API_PREFIXES)
-            ):
+            elif request.method == "GET" and response.status_code < 400 and path in _SWR_API_PATHS:
                 # B3 stale-while-revalidate — HEAVY, NON-SAFETY-CRITICAL reads
                 # only (see _SWR_API_PREFIXES). The user's OWN browser serves a
                 # reload / SPA-nav / 30s-poll from cache within the window while

@@ -199,6 +199,14 @@ class TestApiStaleWhileRevalidate:
         assert "private" in cc, f"auth-gated API data must be private, got: {cc!r}"
         assert "max-age=" in cc, f"expected max-age in Cache-Control, got: {cc!r}"
 
+    def test_allowlist_matches_query_variant(self, client):
+        """The allowlist is exact-path, but request.url.path excludes the query
+        string — so a NAV curve with ?window_h= still matches and gets SWR."""
+        resp = client.get("/api/portal/portfolio/nav?window_h=168")
+        assert resp.status_code == 200
+        cc = resp.headers.get("cache-control", "")
+        assert "stale-while-revalidate" in cc, f"query-param variant must match, got: {cc!r}"
+
     def test_safety_composite_is_not_swr(self, client):
         """The live composite carries kill-switch / halt state (and is re-fetched
         by the WS handler) — it must NEVER be SWR-cached, only allowlisted
