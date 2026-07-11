@@ -108,23 +108,21 @@ class MLBModelTrainer:
     ) -> dict[str, pd.DataFrame]:
         """Query all supporting DataFrames needed for feature extraction.
 
-        Returns a dict of DataFrames keyed by name (pitching_df, batting_df,
-        rosters_df, standings_df).  These are passed to each
+        Returns a dict of DataFrames keyed by name (rosters_df,
+        standings_df).  These are passed to each
         MLBFeatureExtractor.extract() call.
 
-        Known limitation: pitching_df and batting_df are season-cumulative
-        aggregates with no date column. For point-in-time features, use
-        game-level boxscore data via _query_game_level_data() instead.
-        The rolling extractor computes leakage-free stats from game-level data.
+        ADR-025: the season-cumulative frames (mlb_pitching_stats,
+        mlb_batting_stats, mlb_statcast — no date column, look-ahead by
+        construction) are no longer queried; their extractors were removed.
+        The rolling extractor computes the honest strict-before family from
+        game-level boxscore data via _query_game_level_data().
         """
         result: dict[str, pd.DataFrame] = {}
 
         queries = {
-            "pitching_df": "SELECT * FROM mlb_pitching_stats WHERE season = ANY(%s)",
-            "batting_df": "SELECT * FROM mlb_batting_stats WHERE season = ANY(%s)",
             "rosters_df": "SELECT * FROM mlb_rosters WHERE season = ANY(%s)",
             "standings_df": "SELECT * FROM mlb_standings WHERE season = ANY(%s)",
-            "statcast_df": "SELECT * FROM mlb_statcast WHERE season = ANY(%s)",
         }
 
         for key, sql in queries.items():
@@ -219,9 +217,6 @@ class MLBModelTrainer:
                 features = thread_local.extractor.extract(
                     game,
                     games_df=_filtered,
-                    pitching_df=supporting.get("pitching_df"),
-                    batting_df=supporting.get("batting_df"),
-                    statcast_df=supporting.get("statcast_df"),
                     rosters_df=supporting.get("rosters_df"),
                     standings_df=supporting.get("standings_df"),
                     game_pitching_df=supporting.get("game_pitching_df"),

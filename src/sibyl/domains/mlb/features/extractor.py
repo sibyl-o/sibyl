@@ -32,13 +32,11 @@ from typing import Any
 
 import pandas as pd
 
-from sibyl.domains.mlb.features.batting import BattingFeatureExtractor
 from sibyl.domains.mlb.features.glicko import Glicko2FeatureExtractor
 from sibyl.domains.mlb.features.injuries import InjuryFeatureExtractor
 from sibyl.domains.mlb.features.market import MarketFeatureExtractor
 from sibyl.domains.mlb.features.momentum import MomentumFeatureExtractor
 from sibyl.domains.mlb.features.park import ParkExtractor
-from sibyl.domains.mlb.features.pitching import PitchingFeatureExtractor
 from sibyl.domains.mlb.features.platoon import PlatoonFeatureExtractor
 from sibyl.domains.mlb.features.rest import RestExtractor
 from sibyl.domains.mlb.features.rolling import RollingFeatureExtractor
@@ -63,8 +61,13 @@ class MLBFeatureExtractor:
 
     def __init__(self, db: Any = None) -> None:
         self._db = db
-        self._pitching = PitchingFeatureExtractor()
-        self._batting = BattingFeatureExtractor()
+        # pitching/batting season-cumulative extractors REMOVED (MLB campaign
+        # P1, ADR-025): mlb_pitching_stats/mlb_batting_stats have no date
+        # column, so every training row saw the game's own stats plus FUTURE
+        # games (the trainer docstring admitted it; starter_era_diff was the
+        # model's #1 feature). Their honest strict-before twins live in
+        # rolling.py (starter_era_14g/30g, team_ops_14g/30g, ...) computed
+        # from the per-game mlb_game_pitching/mlb_game_batting tables.
         self._rolling = RollingFeatureExtractor()
         self._glicko = Glicko2FeatureExtractor()
         self._weather = WeatherFeatureExtractor()
@@ -111,26 +114,19 @@ class MLBFeatureExtractor:
             Dict mapping feature_name -> float | None. Missing features
             (due to extractor failure or absent data) are NaN.
         """
+        if pitching_df is not None or batting_df is not None or statcast_df is not None:
+            import warnings
+
+            warnings.warn(
+                "pitching_df/batting_df/statcast_df are ignored (ADR-025 "
+                "leakage removal — the season-cumulative extractors were "
+                "deleted). Remove them from the caller.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+
         features: dict[str, float | None] = {}
 
-        features.update(
-            self._safe_merge(
-                "pitching",
-                self._pitching.extract,
-                game,
-                pitching_df,
-                statcast_df,
-            )
-        )
-        features.update(
-            self._safe_merge(
-                "batting",
-                self._batting.extract,
-                game,
-                batting_df,
-                statcast_df,
-            )
-        )
         features.update(
             self._safe_merge(
                 "rolling",
@@ -285,8 +281,6 @@ class MLBFeatureExtractor:
     def _empty_features(self) -> dict[str, None]:
         """Return all feature names mapped to None (canonical name source)."""
         all_names: list[str] = []
-        all_names.extend(self._pitching._feature_names())
-        all_names.extend(self._batting._feature_names())
         all_names.extend(self._rolling._feature_names())
         all_names.extend(self._glicko._feature_names())
         all_names.extend(self._weather._feature_names())

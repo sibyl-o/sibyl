@@ -54,7 +54,7 @@ Contract ID ──▶ MLBContractParser (6 regex patterns)
 | `RESTFeatureExtractor` | 8 | REST days, travel distance, back-to-back |
 | `ParkExtractor` | 5 | Park factors (HR, H, 2B, 3B, BB) |
 
-All sub-extractors receive pre-queried DataFrames (not per-game DB queries). `_safe_merge()` isolates failures -- NaN features instead of crash. v3 uses game-level boxscore tables (`mlb_game_pitching`, `mlb_game_batting`) for leakage-free rolling features.
+All sub-extractors receive pre-queried DataFrames (not per-game DB queries). `_safe_merge()` isolates failures -- NaN features instead of crash. **ADR-025 (2026-07-11): the season-cumulative pitching/batting extractors were REMOVED** — `mlb_pitching_stats`/`mlb_batting_stats` have no date column, so training rows saw the game's own row + future games (starter_era_diff was the #1 feature by importance). The honest strict-before family lives in `rolling.py` (starter_era_14g/30g, team_ops_14g/30g, ...) computed from the per-game boxscore tables (`mlb_game_pitching`, `mlb_game_batting`), refreshed daily via `--include-boxscores`.
 
 ## Contract Parser Patterns (6)
 

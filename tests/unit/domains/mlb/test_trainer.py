@@ -172,11 +172,12 @@ class TestQuerySupportingData:
         db = MockDB()
         trainer = MLBModelTrainer(db=db)
         supporting = trainer._query_supporting_data([2023])
-        assert "pitching_df" in supporting
-        assert "batting_df" in supporting
         assert "rosters_df" in supporting
         assert "standings_df" in supporting
-        assert "statcast_df" in supporting
+        # ADR-025: season-cumulative frames are no longer queried at all.
+        assert "pitching_df" not in supporting
+        assert "batting_df" not in supporting
+        assert "statcast_df" not in supporting
 
     def test_handles_query_failure(self):
         from sibyl.domains.mlb.trainer import MLBModelTrainer

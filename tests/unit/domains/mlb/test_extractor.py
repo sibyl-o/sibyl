@@ -92,9 +92,12 @@ class TestMLBFeatureExtractor:
             batting_df=batting_df,
             rosters_df=rosters_df,
         )
-        # Spot-check one feature from each group
-        assert "home_starter_era" in features  # pitching
-        assert "home_team_ops" in features  # batting
+        # Spot-check one feature from each group. The season-cumulative
+        # pitching/batting families are REMOVED (ADR-025 leakage fix) — pin
+        # their absence so a re-wire can't slip back in silently.
+        assert "home_starter_era" not in features  # leaky family removed
+        assert "home_team_ops" not in features  # leaky family removed
+        assert "home_starter_era_14g" in ext.feature_names()  # honest twin
         assert "home_field" in features  # situational
         assert "home_win_streak" in features  # momentum
         assert "home_il_count" in features  # injuries
@@ -108,10 +111,12 @@ class TestMLBFeatureExtractor:
         assert names == sorted(names)
 
     def test_feature_names_count(self):
-        """Should have ~151 features across all 12 groups."""
+        """~103 features across 10 groups (leaky pitching/batting removed, ADR-025)."""
         ext = MLBFeatureExtractor()
         names = ext.feature_names()
-        assert len(names) >= 140, f"Expected >=140 features, got {len(names)}"
+        assert len(names) >= 95, f"Expected >=95 features, got {len(names)}"
+        assert "home_starter_era" not in names
+        assert "home_team_ops" not in names
 
     def test_core_feature_names_excludes_supplementary(self):
         ext = MLBFeatureExtractor()
@@ -146,18 +151,18 @@ class TestMLBFeatureExtractor:
         """A sub-extractor crash should not propagate — other groups still run."""
         ext = MLBFeatureExtractor()
 
-        # Poison the pitching extractor to always raise
+        # Poison the rolling extractor to always raise
         def bad_extract(*args, **kwargs):
             raise RuntimeError("intentional test failure")
 
-        ext._pitching.extract = bad_extract
+        ext._rolling.extract = bad_extract
 
         features = ext.extract(
             sample_game,
-            pitching_df=pd.DataFrame({"x": [1]}),
+            game_pitching_df=pd.DataFrame({"x": [1]}),
         )
-        # Pitching features should be absent (safe_merge returned {})
-        assert "home_starter_era" not in features
+        # Rolling features should be absent (safe_merge returned {})
+        assert "home_starter_era_14g" not in features
         # But situational should still be present (home_field always 1.0)
         assert features.get("home_field") == 1.0
 
@@ -201,17 +206,31 @@ class TestMLBFeatureExtractor:
         assert math.isnan(features["opening_line"])
         assert math.isnan(features["implied_home_prob"])
 
-    def test_pitching_wired_correctly(self, sample_game, pitching_df):
+    def test_leaky_cumulative_families_stay_removed(self, sample_game, pitching_df, batting_df):
+        # ADR-025: even when the season-cumulative frames are SUPPLIED, no
+        # leaky feature may be emitted — the frames have no date column, so
+        # any consumer is a look-ahead by construction. Supplying them also
+        # raises a DeprecationWarning for straggler callers.
         ext = MLBFeatureExtractor()
-        features = ext.extract(sample_game, pitching_df=pitching_df)
-        assert features["home_starter_era"] == pytest.approx(3.50)
-        assert features["away_starter_era"] == pytest.approx(2.80)
-
-    def test_batting_wired_correctly(self, sample_game, batting_df):
-        ext = MLBFeatureExtractor()
-        features = ext.extract(sample_game, batting_df=batting_df)
-        assert features["home_team_ops"] == pytest.approx(0.900)
-        assert features["away_team_ops"] == pytest.approx(0.925)
+        with pytest.warns(DeprecationWarning, match="ADR-025"):
+            features = ext.extract(sample_game, pitching_df=pitching_df, batting_df=batting_df)
+        for name in (
+            "home_starter_fip",
+            "home_starter_k9",
+            "away_bullpen_era",
+            "home_team_slg",
+            "home_team_avg",
+            "home_team_iso",
+            "starter_fip_diff",
+            "starter_k9_diff",
+            "home_starter_era",
+            "starter_era_diff",
+            "home_bullpen_era",
+            "home_team_ops",
+            "home_team_obp",
+            "home_starter_whiff_pct",
+        ):
+            assert name not in features, name
 
     def test_injuries_wired_correctly(self, sample_game, rosters_df):
         ext = MLBFeatureExtractor()

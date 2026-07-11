@@ -132,13 +132,12 @@ class MLBDomainPlugin(DomainPlugin):
         ):
             return self._cached_context
 
+        # ADR-025: the season-cumulative frames (pitching_df/batting_df/
+        # statcast_df) are gone — their extractors were leak-fed and removed.
         queries = {
             "games_df": "SELECT * FROM mlb_games WHERE season = ANY(%s)",
-            "pitching_df": "SELECT * FROM mlb_pitching_stats WHERE season = ANY(%s)",
-            "batting_df": "SELECT * FROM mlb_batting_stats WHERE season = ANY(%s)",
             "rosters_df": "SELECT * FROM mlb_rosters WHERE season = ANY(%s)",
             "standings_df": "SELECT * FROM mlb_standings WHERE season = ANY(%s)",
-            "statcast_df": "SELECT * FROM mlb_statcast WHERE season = ANY(%s)",
             "game_pitching_df": "SELECT * FROM mlb_game_pitching WHERE season = ANY(%s)",
             "game_batting_df": "SELECT * FROM mlb_game_batting WHERE season = ANY(%s)",
         }
