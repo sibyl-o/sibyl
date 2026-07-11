@@ -42,7 +42,9 @@
     font-family: var(--font-mono); font-size: 28px; font-weight: 640; letter-spacing: .01em;
     color: var(--muted); line-height: 1;
   }
-  .promo-hero-verdict.has-ready { color: var(--live); }
+  /* ADVISE-READY = passed live-validation gate -> reserved --confirmed green
+     (spec 2.1 second clause; panel ruling 2026-07-11). Cyan stays everyday-healthy. */
+  .promo-hero-verdict.has-ready { color: var(--confirmed); }
   .promo-hero-sub {
     font-family: var(--font-mono); font-size: 12px; color: #5a6472; margin-top: 5px;
   }
@@ -63,7 +65,7 @@
     background: var(--surf); border: 1px solid var(--hair); border-left-width: 3px;
     border-radius: 5px; padding: 13px 14px;
   }
-  .promo-cand-tile.tile-ready  { border-left-color: var(--live); }
+  .promo-cand-tile.tile-ready  { border-left-color: var(--confirmed); }
   .promo-cand-tile.tile-hold   { border-left-color: var(--accrue); }
   .promo-cand-tile.tile-block  { border-left-color: var(--breach); }
   .promo-cand-tile.tile-unkn   { border-left-color: #5a6472; }
@@ -208,7 +210,7 @@
     return "tile-unkn";
   }
   function headlinePillCls(h) {
-    if (h === "ADVISE-READY") return "ok";
+    if (h === "ADVISE-READY") return "confirmed"; // passed live gate = the scarce-green case
     if (h === "BLOCK") return "fail";
     if (h === "ADVISE-HOLD") return "accruing";
     return "mute";
@@ -243,7 +245,7 @@
     if (!verdict || !sub || !statsMount) return;
 
     if (ready > 0) {
-      verdict.textContent = ready + (ready === 1 ? " ADVISE-READY" : " ADVISE-READY");
+      verdict.textContent = ready + " ADVISE-READY";
       verdict.className = "promo-hero-verdict has-ready";
       sub.textContent = blocked + " blocked · " + holds + " hold · " + cands.length + " total challengers";
     } else if (cands.length === 0) {
