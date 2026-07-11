@@ -137,14 +137,25 @@ class NHLContractParser(ContractParser):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _parse_game_date(yy: str, mon_str: str, dd: str) -> tuple[int, str]:
-        """Extract year and ISO date string from ticker date components."""
+    def _parse_game_date(yy: str, mon_str: str, dd: str) -> tuple[int, int, str]:
+        """Extract (calendar year, NHL season, ISO date) from ticker date parts.
+
+        NHL seasons are labeled by their END year everywhere in this codebase
+        (nhl_games.season, plugin._current_nhl_season, data fetcher): a
+        Sep-Dec game (Sep = preseason) belongs to season year+1; a Jan-Jun
+        game to season year. Jul/Aug have no NHL games (off-season).
+        Minting the CALENDAR year here starved the serve path for every
+        Oct-Dec game of every season — the plugin loaded end-year frames
+        while extractors filtered season == calendar year → EMPTY → all 54
+        features NaN (MLB/NHL campaign P0 showstopper).
+        """
         year = 2000 + int(yy)
         month = _MONTH_MAP.get(mon_str.upper(), 1)
-        return year, f"{year}-{month:02d}-{int(dd):02d}"
+        season = year + 1 if month >= 9 else year
+        return year, season, f"{year}-{month:02d}-{int(dd):02d}"
 
     def _parse_game_moneyline(self, m: re.Match[str], raw_id: str) -> ContractMetadata:
-        year, game_date = self._parse_game_date(m.group(1), m.group(2), m.group(3))
+        year, season, game_date = self._parse_game_date(m.group(1), m.group(2), m.group(3))
         away = m.group(4).upper()
         home = m.group(5).upper()
         team = m.group(6).upper()
@@ -156,7 +167,7 @@ class NHLContractParser(ContractParser):
                 "team": team,
                 "home_team": home,
                 "away_team": away,
-                "season": year,
+                "season": season,
                 "game_date": game_date,
                 "is_home": team == home,
                 "game_key": f"{year}-{m.group(2).upper()}{int(m.group(3)):02d}-{away}{home}",
@@ -164,7 +175,7 @@ class NHLContractParser(ContractParser):
         )
 
     def _parse_game_puck_line(self, m: re.Match[str], raw_id: str) -> ContractMetadata:
-        year, game_date = self._parse_game_date(m.group(1), m.group(2), m.group(3))
+        year, season, game_date = self._parse_game_date(m.group(1), m.group(2), m.group(3))
         away = m.group(4).upper()
         home = m.group(5).upper()
         team = m.group(6).upper()
@@ -178,7 +189,7 @@ class NHLContractParser(ContractParser):
                 "home_team": home,
                 "away_team": away,
                 "line": line,
-                "season": year,
+                "season": season,
                 "game_date": game_date,
                 "is_home": team == home,
                 "game_key": f"{year}-{m.group(2).upper()}{int(m.group(3)):02d}-{away}{home}",
@@ -186,7 +197,7 @@ class NHLContractParser(ContractParser):
         )
 
     def _parse_game_total(self, m: re.Match[str], raw_id: str) -> ContractMetadata:
-        year, game_date = self._parse_game_date(m.group(1), m.group(2), m.group(3))
+        year, season, game_date = self._parse_game_date(m.group(1), m.group(2), m.group(3))
         away = m.group(4).upper()
         home = m.group(5).upper()
         direction_char = m.group(6).upper()
@@ -200,7 +211,7 @@ class NHLContractParser(ContractParser):
                 "away_team": away,
                 "line": line,
                 "direction": "over" if direction_char == "O" else "under",
-                "season": year,
+                "season": season,
                 "game_date": game_date,
                 "game_key": f"{year}-{m.group(2).upper()}{int(m.group(3)):02d}-{away}{home}",
             },

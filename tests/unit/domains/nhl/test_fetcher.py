@@ -916,3 +916,46 @@ class TestGetMethod:
             f = NHLFetcher()
             f._get("/v1/test", params={"foo": "bar"})
             mock_client.get.assert_called_once_with("/v1/test", params={"foo": "bar"})
+
+
+class TestScoreResponseSeasonFallback:
+    """P0 regression: the api_season-missing fallback was a no-op ternary
+    (both branches returned .year) — every Sep-Dec game that hit it got
+    mislabeled with the calendar year instead of the season END year."""
+
+    @staticmethod
+    def _raw(date_str: str) -> dict:
+        return {
+            "games": [
+                {
+                    "id": 2026020001,
+                    # NO "season" key → exercises the fallback branch
+                    "homeTeam": {"abbrev": "TOR", "score": 3},
+                    "awayTeam": {"abbrev": "BOS", "score": 2},
+                    "gameType": 2,
+                    "gameState": "OFF",
+                }
+            ]
+        }
+
+    def test_october_fallback_is_end_year(self) -> None:
+        fetcher = NHLFetcher()
+        games = fetcher._parse_score_response(self._raw("2026-10-15"), "2026-10-15")
+        assert games[0]["season"] == 2027
+
+    def test_september_preseason_fallback_is_end_year(self) -> None:
+        fetcher = NHLFetcher()
+        games = fetcher._parse_score_response(self._raw("2026-09-28"), "2026-09-28")
+        assert games[0]["season"] == 2027
+
+    def test_january_fallback_is_same_year(self) -> None:
+        fetcher = NHLFetcher()
+        games = fetcher._parse_score_response(self._raw("2027-01-15"), "2027-01-15")
+        assert games[0]["season"] == 2027
+
+    def test_api_season_field_still_wins(self) -> None:
+        fetcher = NHLFetcher()
+        raw = self._raw("2026-10-15")
+        raw["games"][0]["season"] = 20262027
+        games = fetcher._parse_score_response(raw, "2026-10-15")
+        assert games[0]["season"] == 2027
