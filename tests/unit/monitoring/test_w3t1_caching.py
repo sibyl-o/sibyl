@@ -144,6 +144,34 @@ class TestStaticAssetCacheControl:
 
 
 # ---------------------------------------------------------------------------
+# Static assets must not carry the CSRF Set-Cookie (Cloudflare edge-cache)
+# ---------------------------------------------------------------------------
+
+
+class TestStaticNoCsrfCookie:
+    def test_static_asset_has_no_set_cookie(self, client):
+        """A Set-Cookie on a static asset forces Cloudflare cf-cache-status:
+        BYPASS on otherwise-immutable, fingerprinted assets — so static
+        responses must carry NO Set-Cookie at all."""
+        resp = client.get("/static/js/portal.js")
+        assert resp.status_code == 200
+        set_cookie_headers = [v for k, v in resp.headers.items() if k.lower() == "set-cookie"]
+        assert not set_cookie_headers, (
+            f"static asset carries Set-Cookie (blocks CF edge caching): {set_cookie_headers!r}"
+        )
+
+    def test_shell_still_sets_csrf_cookie(self, client):
+        """Non-static GETs (the shell here) must still seed the CSRF cookie so
+        the client can echo it as a header on mutating requests."""
+        resp = client.get("/")
+        assert resp.status_code == 200
+        set_cookie = " ".join(v for k, v in resp.headers.items() if k.lower() == "set-cookie")
+        assert "sibyl-csrf" in set_cookie, (
+            f"shell must still set the CSRF cookie, got: {set_cookie!r}"
+        )
+
+
+# ---------------------------------------------------------------------------
 # Page fragment ETags (GET /pages/<name>)
 # ---------------------------------------------------------------------------
 

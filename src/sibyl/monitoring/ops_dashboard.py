@@ -2974,17 +2974,26 @@ def create_app(project_root: Path | None = None) -> Any:
                     )
 
             response = await call_next(request)
-            # Always (re-)set the cookie so a fresh client picks it up
-            # on its first GET. Idempotent: if the same value is already
-            # set, browsers no-op the duplicate Set-Cookie header.
-            response.set_cookie(
-                key=_CSRF_COOKIE_NAME,
-                value=_CSRF_TOKEN,
-                httponly=False,  # JS must read it to echo as header
-                samesite="strict",
-                secure=False,  # local dev is HTTP; CF Tunnel handles HTTPS
-                path="/",
-            )
+            # (Re-)set the cookie so a fresh client picks it up on its first
+            # non-static GET (the shell / a page / an API read). Idempotent:
+            # a duplicate Set-Cookie with the same value is a browser no-op.
+            #
+            # But NEVER attach it to /static/ responses: Cloudflare refuses to
+            # edge-cache any response carrying a Set-Cookie header (it assumes
+            # per-user state), so this one cookie was single-handedly forcing
+            # cf-cache-status: BYPASS on every immutable, fingerprinted asset.
+            # Static assets never need the token (only mutating XHRs echo it,
+            # and the client already holds it from the shell), so skipping them
+            # unblocks edge caching with zero CSRF impact.
+            if not path.startswith("/static/"):
+                response.set_cookie(
+                    key=_CSRF_COOKIE_NAME,
+                    value=_CSRF_TOKEN,
+                    httponly=False,  # JS must read it to echo as header
+                    samesite="strict",
+                    secure=False,  # local dev is HTTP; CF Tunnel handles HTTPS
+                    path="/",
+                )
             return response
 
     app.add_middleware(_CsrfMiddleware)
