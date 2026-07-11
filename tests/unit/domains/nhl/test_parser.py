@@ -274,3 +274,68 @@ class TestParserOrdering:
         meta = parser.parse("KXNHLGAME-26JAN15BOSTOR-TOTAL-O6.5")
         assert meta is not None
         assert meta.contract_type == "total"
+
+
+class TestSeasonEndYearLabeling:
+    """P0 showstopper regression (MLB/NHL campaign): the parser minted
+    season = CALENDAR year, but the DB labels NHL seasons by END year —
+    the serve context loaded end-year frames while extractors filtered
+    season == calendar year → EMPTY → all 54 features NaN for every
+    Oct-Dec game of every season. Never caught because no test used an
+    Oct-Dec ticker."""
+
+    @pytest.fixture
+    def parser(self) -> NHLContractParser:
+        return NHLContractParser()
+
+    def test_october_game_is_next_end_year(self, parser: NHLContractParser) -> None:
+        meta = parser.parse("KXNHLGAME-26OCT15BOSTOR-TOR")
+        assert meta is not None
+        assert meta.extra["season"] == 2027  # 2026-27 season
+        assert meta.extra["game_date"] == "2026-10-15"
+
+    def test_december_game_is_next_end_year(self, parser: NHLContractParser) -> None:
+        meta = parser.parse("KXNHLGAME-26DEC31BOSTOR-TOR")
+        assert meta is not None
+        assert meta.extra["season"] == 2027
+
+    def test_september_preseason_is_next_end_year(self, parser: NHLContractParser) -> None:
+        # Matches plugin._current_nhl_season (month >= 9 → year + 1).
+        meta = parser.parse("KXNHLGAME-26SEP30BOSTOR-TOR")
+        assert meta is not None
+        assert meta.extra["season"] == 2027
+
+    def test_january_game_is_same_end_year(self, parser: NHLContractParser) -> None:
+        meta = parser.parse("KXNHLGAME-27JAN15BOSTOR-TOR")
+        assert meta is not None
+        assert meta.extra["season"] == 2027  # same 2026-27 season
+
+    def test_june_playoff_game_is_same_end_year(self, parser: NHLContractParser) -> None:
+        meta = parser.parse("KXNHLGAME-27JUN05BOSTOR-TOR")
+        assert meta is not None
+        assert meta.extra["season"] == 2027
+
+    def test_puck_line_and_total_share_the_rule(self, parser: NHLContractParser) -> None:
+        pl = parser.parse("KXNHLSPREAD-26OCT15BOSTOR-TOR1.5")
+        tot = parser.parse("KXNHLTOTAL-26OCT15BOSTOR-O5.5")
+        for meta in (pl, tot):
+            if meta is not None:  # pattern coverage varies; season rule must not
+                assert meta.extra["season"] == 2027
+
+    def test_futures_unchanged(self, parser: NHLContractParser) -> None:
+        # Cup futures tickers already carry the season END year directly.
+        meta = parser.parse("KXSTANLEYCUP-27-TOR")
+        if meta is not None:
+            assert meta.extra["season"] == 2027
+
+    def test_matches_plugin_current_season_convention(self) -> None:
+        # The parser's rule and the plugin's serve-context rule must agree,
+        # or extractors filter to EMPTY frames again.
+        from datetime import datetime
+
+        parser = NHLContractParser()
+        meta = parser.parse("KXNHLGAME-26OCT15BOSTOR-TOR")
+        assert meta is not None
+        now = datetime(2026, 10, 15)
+        expected = now.year + 1 if now.month >= 9 else now.year
+        assert meta.extra["season"] == expected

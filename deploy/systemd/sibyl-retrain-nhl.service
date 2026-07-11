@@ -17,7 +17,9 @@ EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/scripts/retrain_sports_weekly.sh nhl
 
-TimeoutStartSec=1800
+# 7200 matches MLB: 1800 false-killed the mlb retrain mid-extraction
+# (Result=timeout/SIGTERM) — NHL is one feature-set growth from the same.
+TimeoutStartSec=7200
 MemoryMax=4G
 Nice=10
 NoNewPrivileges=yes

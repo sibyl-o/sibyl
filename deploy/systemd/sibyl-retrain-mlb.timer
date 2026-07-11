@@ -6,9 +6,10 @@ Description=Sibyl weekly MLB retrain — Sun 02:00 UTC
 # have settled but before Monday paper traders fire. Staggered 30 min
 # before nhl retrain to spread I/O.
 #
-# Phase 1: registers the trained candidate as experimental. Operator
-# reviews and manually promotes via:
-#   uv run sibyl model promote mlb_v<N> --to production
+# Phase 2 (#1049): after each retrain the script runs the sports_promotion
+# auto-promote gate (Δacc/ΔAUC/Brier thresholds); manual promote remains the
+# operator override:
+#   uv run sibyl model promote <model_id> --to-status production
 OnCalendar=Sun *-*-* 02:00:00 UTC
 Persistent=true
 RandomizedDelaySec=600

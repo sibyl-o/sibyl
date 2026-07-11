@@ -11,7 +11,7 @@ Wants=network-online.target
 # before this weekly Sun 02:00 UTC retrain. (Contrast sibyl-retrain-nhl.service,
 # whose sibyl-ingest-nhl.service IS system-scope, so its After= resolves.)
 # Failure here is non-fatal — production mlb_v1 stays in place until the
-# operator manually promotes a candidate (Phase 2 will gate this).
+# operator manually promotes a candidate (gated by sports_promotion #1049).
 
 [Service]
 Type=oneshot

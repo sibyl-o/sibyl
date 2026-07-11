@@ -212,7 +212,10 @@ class NHLFetcher:
             if api_season:
                 end_year = int(str(api_season)[4:])
             else:
-                end_year = game_date.year if game_date.month >= 10 else game_date.year
+                # Season END year: Oct-Dec games belong to season year+1
+                # (was a no-op ternary — both branches returned .year,
+                # mislabeling every Oct-Dec game this fallback ever touched).
+                end_year = game_date.year + 1 if game_date.month >= 9 else game_date.year
 
             game_type_raw = g.get("gameType", 2)
             game_type = {2: "R", 3: "P", 1: "PR"}.get(int(game_type_raw), "R")

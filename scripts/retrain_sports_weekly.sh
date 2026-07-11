@@ -77,6 +77,11 @@ CURRENT_YEAR="$(date -u +%Y)"
 # OCTAL in bash arithmetic — the comparison silently fails (=false) exactly
 # in August/September (caught by the anchor-date tests; ingest-odds-smart.sh
 # guards the same hazard).
+# MLB off-season window (documented 2026-07-11): MLB seasons are calendar-year
+# and start late March, so every Sunday run Jan..late-Mar passes a --val-season
+# with zero completed games -> temporal split raises "Validation set is empty"
+# -> set -e aborts pre-gate. Same fail-and-wait class as the NFL Sep gap, just
+# ~13 weeks long; the first post-Opening-Day Sunday self-heals.
 if [[ "$DOMAIN" == "nfl" && "$((10#$(date -u +%m)))" -lt 9 ]]; then
     CURRENT_YEAR="$((CURRENT_YEAR - 1))"
 fi
