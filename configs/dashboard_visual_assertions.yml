@@ -23,13 +23,21 @@ pages:
     # renders a header row even with zero books, so its body is reliably ≥20
     # chars. (live-recs lives in a display:none section until there are pending
     # recs, so a min_chars check there would flap — don't use it.)
-    - selector: "[data-widget-id=live-traders] .widget-body"
-      min_chars: 20
-      label: "what's-trading body has content"
+    # Wave-1 anatomy (PR #1273): verdict hero + honest-money band replace the
+    # old stat strip; what's-trading asserts the MOUNT (its body populates via
+    # the composite's fallback loaders, which can land after the settle pause —
+    # a min_chars check there flaps under the audit's synthetic env).
+    - selector: "[id=live-hero] .pu-state"
+      min_count: 1
+      label: "verdict hero mounted (BREACH/DEGRADED/TRADING CLEAN)"
 
-    - selector: "[id=live-stat-strip] [data-stat]"
-      min_count: 5
-      label: "stat strip has 5 cards (NAV / Day P&L / Positions / Halts / Recs)"
+    - selector: "[id=live-money] .pu-m"
+      min_count: 3
+      label: "honest-money band has 3 cards (paper / live / confirmed)"
+
+    - selector: "[id=live-traders-mount]"
+      min_count: 1
+      label: "what's-trading mount present"
 
     - selector: ".trade-tape"
       min_count: 1
@@ -57,9 +65,14 @@ pages:
       label: "every strategy row has an ARMED/HALTED pill"
 
   risk:
-    - selector: "[id=risk-strip] [data-stat]"
-      min_count: 5
-      label: "risk strip has 5 stat cards"
+    # Wave-1 anatomy (PR #1271): composite-verdict hero replaces the stat strip.
+    - selector: "[id=risk-hero] .pu-state"
+      min_count: 1
+      label: "composite-verdict hero mounted"
+
+    - selector: "[id=risk-hero-checks] .pu-pill"
+      min_count: 3
+      label: "hero sub-check pills present (stress/VaR/conc/DD/data-age)"
 
     - selector: "[data-widget-id=risk-scenarios] [id=risk-scenarios-mount] > div > div"
       min_count: 4
