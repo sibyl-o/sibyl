@@ -125,12 +125,14 @@
 
   async function loadAndRender() {
     let payload = null;
+    let fetchErr = false;
     try {
       payload = await App.fetchJSON("/api/portal/prs");
     } catch (err) {
       console.warn("prs payload:", err);
+      fetchErr = true;
     }
-    bootHero(payload);
+    bootHero(payload, fetchErr);
     bootStrip(payload);
     bootTiles(payload);
     bootTable(payload);
@@ -168,13 +170,21 @@
   //   FLEET CLEAR (cyan) — no ci_red, no mergeable_blocked, open ≥ 1
   //   BREACH (red)      — ci_red > 0 or mergeable_blocked > 0
   //   QUEUE EMPTY (mute) — open_count === 0, nothing to merge
-  function bootHero(p) {
+  function bootHero(p, fetchErr) {
     const mount = document.getElementById("prs-hero");
     if (!mount) return;
 
     let state, sub, accentVar, pillCls;
 
-    if (!p || !p.summary) {
+    if (fetchErr) {
+      // Panel fix (PR #1289): a NETWORK fetch failure must not sit in READING
+      // forever — surface it distinctly (the backend-reported gh error below
+      // only fires when a payload actually arrived).
+      state = "FETCH ERROR";
+      sub = "could not reach /api/portal/prs — will retry";
+      accentVar = "var(--warn-c)";
+      pillCls = "warn";
+    } else if (!p || !p.summary) {
       // Synchronous loading state — paints before data arrives
       state = "READING…";
       sub = "fetching PR fleet state";
