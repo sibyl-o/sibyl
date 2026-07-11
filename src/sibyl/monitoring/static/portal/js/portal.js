@@ -330,7 +330,7 @@
           s.text = orig.textContent;
           orig.parentNode.replaceChild(s, orig);
         });
-        const PULSE_MIGRATED = new Set(["pulse", "live", "tomorrow", "risk", "promotion"]);
+        const PULSE_MIGRATED = new Set(["pulse", "live", "tomorrow", "risk", "promotion", "festina", "paper-trading", "positions", "futures", "strategies", "recommendations"]);
         if (!PULSE_MIGRATED.has(page)) {
           const t = document.querySelector("#page-root .page-title");
           if (t && !t.querySelector(".pre-pulse-chip")) {
