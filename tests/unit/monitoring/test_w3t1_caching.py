@@ -184,6 +184,33 @@ class TestPageFragmentETags:
 
 
 # ---------------------------------------------------------------------------
+# B3 stale-while-revalidate on read-only /api GETs
+# ---------------------------------------------------------------------------
+
+
+class TestApiStaleWhileRevalidate:
+    def test_api_get_has_swr(self, client):
+        """A read-only /api GET must carry private stale-while-revalidate so the
+        browser serves reloads/polls from cache instead of a cold tunnel trip."""
+        resp = client.get("/api/portal/live")
+        assert resp.status_code == 200
+        cc = resp.headers.get("cache-control", "")
+        assert "stale-while-revalidate" in cc, f"expected SWR in Cache-Control, got: {cc!r}"
+        assert "private" in cc, f"auth-gated API data must be private, got: {cc!r}"
+        assert "max-age=" in cc, f"expected max-age in Cache-Control, got: {cc!r}"
+
+    def test_shell_is_not_swr(self, client):
+        """The shell stays no-cache — the SWR branch must not leak onto it."""
+        cc = client.get("/").headers.get("cache-control", "")
+        assert "no-cache" in cc and "stale-while-revalidate" not in cc, f"got: {cc!r}"
+
+    def test_static_is_not_swr(self, client):
+        """Static assets stay immutable — the SWR branch must not leak onto them."""
+        cc = client.get("/static/js/portal.js").headers.get("cache-control", "")
+        assert "immutable" in cc and "stale-while-revalidate" not in cc, f"got: {cc!r}"
+
+
+# ---------------------------------------------------------------------------
 # Fingerprint content-derivation (different files → different hashes)
 # ---------------------------------------------------------------------------
 

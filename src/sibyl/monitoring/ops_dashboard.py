@@ -2867,6 +2867,20 @@ def create_app(project_root: Path | None = None) -> Any:
                 # The shell and page fragments are the BUST POINTS — must
                 # always be fresh so the browser picks up new asset hashes.
                 response.headers["Cache-Control"] = "no-cache, must-revalidate"
+            elif request.method == "GET" and path.startswith("/api/"):
+                # B3 stale-while-revalidate: read-only dashboard data. Let the
+                # user's OWN browser serve a repeat request (reload / SPA nav /
+                # 30s poll) instantly from cache within the window while
+                # revalidating in the background — turning a cold ~2s tunnel
+                # round-trip into a cache hit. ``private`` so ONLY the browser
+                # caches, never CF/shared proxies (these responses are auth-gated,
+                # and CF Access bypasses the edge anyway). GET-only, so no mutating
+                # route (halt / clear-killswitch / chatops actions — all POST) is
+                # ever cached; ``setdefault`` so a handler that set its own
+                # Cache-Control (e.g. an explicit no-store) still wins.
+                response.headers.setdefault(
+                    "Cache-Control", "private, max-age=10, stale-while-revalidate=60"
+                )
             return response
 
     app.add_middleware(_SecurityHeadersMiddleware)

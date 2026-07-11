@@ -180,7 +180,11 @@
     if (App.pages.live._healthTimer) clearInterval(App.pages.live._healthTimer);
     App.pages.live._healthTimer = setInterval(() => {
       if (document.visibilityState !== "visible") return;
-      bootSystemHealth(); bootStats(); loadMeasurementHealth();
+      // B1: refresh via the composite (one SWR/server-cached round-trip) instead
+      // of bootSystemHealth()+bootStats() — the latter re-fetched the 173KB NAV
+      // 168h curve separately every 30s even though the composite already carries
+      // `nav`. bootComposite() reuses data.nav and per-section-falls-back on error.
+      bootComposite(); loadMeasurementHealth();
     }, 30_000);
     // Refresh recs on the same cadence — the recommendation_* WS events the page
     // used to subscribe to are never published, so poll instead of listening dead.
