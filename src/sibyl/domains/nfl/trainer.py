@@ -324,6 +324,7 @@ class NFLModelTrainer:
         min_feature_importance: float = 0.0,
         tune: bool = False,
         require_calibration: bool = True,
+        feature_allowlist: list[str] | None = None,
     ) -> dict[str, Any]:
         """Run the full training pipeline.
 
@@ -339,6 +340,11 @@ class NFLModelTrainer:
                 either calibrator fails to fit, instead of shipping a model
                 that paper-trades raw uncalibrated probabilities (v4 did, for
                 months, unnoticed). Pass False only for offline experiments.
+            feature_allowlist: Restrict the training universe to these feature
+                names BEFORE pruning (ADR-024 LF-v4 rebaseline: retrain a
+                predecessor's exact feature set under the current leakage-free
+                extractor). Names the extractor no longer emits are dropped
+                with a warning; an allowlist matching nothing is an error.
 
         Returns:
             Dictionary with evaluation metrics
@@ -376,6 +382,36 @@ class NFLModelTrainer:
         # (filling missing ERA with 0.0 would mean "best pitcher ever").
         X_train = X_train.replace([np.inf, -np.inf], np.nan)
         X_val = X_val.replace([np.inf, -np.inf], np.nan)
+
+        # Optional pinned feature universe, applied before the 3-way split so
+        # val_cal inherits it and before pruning so the CV pruner only sees
+        # allowed columns. Extraction-order is preserved (deterministic).
+        if feature_allowlist is not None:
+            allowed_set = set(feature_allowlist)
+            allowed = [c for c in X_train.columns if c in allowed_set]
+            if not allowed:
+                raise ValueError(
+                    "feature_allowlist matched no extracted features — wrong file or stale names"
+                )
+            missing = sorted(allowed_set - set(X_train.columns))
+            if missing:
+                logger.warning(
+                    "feature_allowlist: %d name(s) not emitted by the current "
+                    "extractor, dropped: %s",
+                    len(missing),
+                    missing,
+                )
+            n_excluded = len(X_train.columns) - len(allowed)
+            X_train = X_train[allowed]
+            X_val = X_val[allowed]
+            logger.info(
+                "feature_allowlist: kept %d of %d unique requested features "
+                "(%d not emitted; %d extractor features excluded by the pin)",
+                len(allowed),
+                len(allowed_set),
+                len(missing),
+                n_excluded,
+            )
 
         # 3-way split: val → val_eval (60%) for metrics, val_cal (40%) for calibration
         # Prevents calibration data leakage (calibrator must not see eval data).

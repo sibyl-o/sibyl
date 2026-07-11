@@ -520,6 +520,83 @@ class TestBrierModelSelection:
 
 
 @pytest.mark.slow
+class TestFeatureAllowlist:
+    """feature_allowlist pins the training universe (ADR-024 LF-v4 rebaseline)."""
+
+    @pytest.fixture(autouse=True)
+    def _seed_global_rng(self):
+        np.random.seed(0)
+
+    @staticmethod
+    def _synthetic_run(mock_db, tmp_path, allowlist):
+        # Alternating-win construction (see TestTrainPipeline) keeps every
+        # contiguous sub-split two-class.
+        n_games = 20
+        rng_scores = np.random.RandomState(7)
+        home_scores = rng_scores.randint(14, 35, n_games)
+        away_scores = home_scores.copy()
+        for i in range(n_games):
+            away_scores[i] = home_scores[i] - 3 if i % 2 == 0 else home_scores[i] + 3
+        games_df = pd.DataFrame(
+            {
+                "game_id": [f"g{i}" for i in range(n_games)],
+                "season": [2023] * 15 + [2024] * 5,
+                "week": list(range(1, 16)) + list(range(1, 6)),
+                "home_team": ["KC"] * n_games,
+                "away_team": ["DEN"] * n_games,
+                "home_score": home_scores,
+                "away_score": away_scores,
+            }
+        )
+        mock_db.fetch_dataframe.return_value = games_df
+
+        n_features = 5
+        rng = np.random.RandomState(42)
+        features_data = {f"feat_{i}": rng.randn(n_games) for i in range(n_features)}
+        feature_idx = [0]
+
+        def mock_extract(home, away, season, week):
+            idx = feature_idx[0]
+            feature_idx[0] += 1
+            return {f"feat_{i}": features_data[f"feat_{i}"][idx] for i in range(n_features)}
+
+        trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
+        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+            mock_instance = MockExtractor.return_value
+            mock_instance.extract.side_effect = mock_extract
+            mock_instance.clear_cache = MagicMock()
+            trainer.train(
+                seasons=[2023, 2024],
+                val_season=2024,
+                feature_allowlist=allowlist,
+            )
+
+    def test_allowlist_restricts_trained_features(self, mock_db, tmp_path):
+        self._synthetic_run(mock_db, tmp_path, ["feat_0", "feat_2"])
+        with open(tmp_path / "feature_names.json") as f:
+            names = json.load(f)
+        # Extraction order preserved, universe pinned.
+        assert names == ["feat_0", "feat_2"]
+
+    def test_allowlist_ghost_names_dropped_not_fabricated(self, mock_db, tmp_path):
+        # A predecessor's removed (leaky) features must be dropped from the
+        # universe — never materialized as NaN columns.
+        self._synthetic_run(mock_db, tmp_path, ["feat_1", "consensus_spread"])
+        with open(tmp_path / "feature_names.json") as f:
+            names = json.load(f)
+        assert names == ["feat_1"]
+
+    def test_allowlist_matching_nothing_raises(self, mock_db, tmp_path):
+        with pytest.raises(ValueError, match="feature_allowlist matched no"):
+            self._synthetic_run(mock_db, tmp_path, ["ghost_a", "ghost_b"])
+
+    def test_no_allowlist_is_unrestricted(self, mock_db, tmp_path):
+        self._synthetic_run(mock_db, tmp_path, None)
+        with open(tmp_path / "feature_names.json") as f:
+            names = json.load(f)
+        assert len(names) == 5
+
+
 class TestESCarveOut:
     """Verify early-stopping data is carved from training, not from val."""
 

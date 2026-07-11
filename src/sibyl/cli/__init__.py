@@ -619,7 +619,19 @@ def train(
     feature_allowlist_file: str | None = typer.Option(
         None,
         "--feature-allowlist-file",
-        help="Path to feature allowlist file (equities, one feature per line)",
+        help=(
+            "Path to feature allowlist file (equities: one feature per line; "
+            "nfl: JSON array or one per line, e.g. a model dir's feature_names.json)"
+        ),
+    ),
+    min_feature_importance: float = typer.Option(
+        0.005,
+        "--min-feature-importance",
+        help=(
+            "CV importance-pruning threshold (nfl only; 0 disables pruning — "
+            "required for an exact feature-allowlist pin, e.g. the ADR-024 "
+            "LF-v4 rebaseline)"
+        ),
     ),
     bayesian: bool = typer.Option(
         False,
@@ -761,6 +773,7 @@ def train(
         rank_normalize=rank_normalize,
         use_meta_features=use_meta_features,
         use_mev_features=use_mev_features,
+        min_feature_importance=min_feature_importance,
         horizons=horizons,
     )
 
