@@ -84,6 +84,13 @@
       sub     = "loading strategy state";
       dotCls  = "mute";
       accentVar = "var(--muted)";
+    } else if (armed === 0 && halted === 0) {
+      // Panel fix (PR #1281): zero strategies reporting is NOT "all armed" —
+      // the strategy daemon is likely down. Degraded, not falsely healthy.
+      state   = "NO STRATEGIES";
+      sub     = "0 strategies reporting — the strategy daemon may be down";
+      dotCls  = "warn";
+      accentVar = "var(--warn-c)";
     } else if (halted > 0) {
       state   = "HALTED";
       sub     = halted + " of " + (armed + halted) + " strateg" + (halted === 1 ? "y" : "ies") + " halted — review required";
@@ -240,12 +247,32 @@
           // Color law §2.1: action buttons are NEVER red at rest.
           // halt button → neutral; clear button → neutral.
           // Red only appears in ActionPanel's confirm step (owned by W.ActionPanel).
+          // Panel blocker (PR #1281): NO inline onclick — App.escapeHtml guards
+          // the HTML/attribute context but NOT the JS-string context inside
+          // onclick, so a strategy name with a `'` breaks out and executes. The
+          // portal CSP (no unsafe-inline) also blocks inline handlers. Emit a
+          // data-attribute button + a delegated listener (below) that reads the
+          // strategy from dataset (never a code context) and calls the shared global.
           render: s => s.halted
-            ? `<button onclick="window.__sibylClearHalt('${App.escapeHtml(s.strategy)}')">resume</button>`
-            : `<button onclick="window.__sibylHalt('${App.escapeHtml(s.strategy)}')">halt</button>`,
+            ? `<button type="button" class="strat-act" data-clear="${App.escapeHtml(s.strategy)}">resume</button>`
+            : `<button type="button" class="strat-act" data-halt="${App.escapeHtml(s.strategy)}">halt</button>`,
         },
       ],
     });
+
+    // Delegated action listener (CSP-safe replacement for inline onclick).
+    // Reads the strategy from data-halt/data-clear (a plain string, never a
+    // code context) and calls the shared globals. Idempotent across re-entry.
+    const oldActs = tbl._stratActHandler;
+    if (oldActs) tbl.removeEventListener("click", oldActs);
+    const actHandler = (ev) => {
+      const btn = ev.target.closest(".strat-act");
+      if (!btn) return;
+      if (btn.dataset.halt != null) window.__sibylHalt(btn.dataset.halt);
+      else if (btn.dataset.clear != null) window.__sibylClearHalt(btn.dataset.clear);
+    };
+    tbl._stratActHandler = actHandler;
+    tbl.addEventListener("click", actHandler);
 
     // wire search filter
     const searchEl = document.getElementById("strat-search");
