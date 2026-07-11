@@ -77,55 +77,131 @@ class TestParsing:
 
 
 class TestBackfillLoop:
-    def _bf(self, remaining=1000):
+    @staticmethod
+    def _db(done_days=(), game_days=None):
+        """Mock MLBDatabase: dispatch fetch_dataframe by query text."""
+        db = MagicMock()
+
+        def fetch_dataframe(query, params=None):
+            if "mlb_odds_backfill_days" in query:
+                return pd.DataFrame({"day": list(done_days)})
+            if "mlb_games" in query:
+                if game_days is None:
+                    return pd.DataFrame({"game_date": []})  # None-path via empty
+                return pd.DataFrame({"game_date": list(game_days)})
+            return pd.DataFrame()
+
+        db.fetch_dataframe.side_effect = fetch_dataframe
+        return db
+
+    def _bf(self, done_days=(), game_days=None):
         bf = MLBOddsBackfiller(MLBOddsBackfillConfig(api_key="k", credit_floor=50))
-        bf.db = MagicMock()
-        bf.db.fetch_dataframe.return_value = pd.DataFrame({"d": []})
+        bf.db = self._db(done_days, game_days)
         return bf
 
-    def test_resumable_skips_captured_days(self):
-        bf = self._bf()
-        bf.db.fetch_dataframe.return_value = pd.DataFrame({"d": [date(2026, 7, 1)]})
-        with patch.object(bf, "fetch_snapshot", return_value=[]) as fetch:
+    def test_resumable_skips_ledgered_days(self):
+        days = [date(2026, 7, 1), date(2026, 7, 2)]
+        bf = self._bf(done_days=[date(2026, 7, 1)], game_days=days)
+        with (
+            patch.object(bf, "preflight_credits"),
+            patch.object(bf, "fetch_snapshot", return_value=[]) as fetch,
+        ):
             bf.backfill(date(2026, 7, 1), date(2026, 7, 2))
-            fetch.assert_called_once()  # only Jul 2; Jul 1 skipped
+            fetch.assert_called_once()  # only Jul 2; Jul 1 in the ledger
+
+    def test_dark_days_never_billed(self):
+        # Panel round: the API bills FULL price for empty snapshots — the
+        # All-Star break alone would waste ~80 credits without this filter.
+        game_days = [date(2026, 7, 1), date(2026, 7, 4)]
+        bf = self._bf(game_days=game_days)
+        with (
+            patch.object(bf, "preflight_credits"),
+            patch.object(bf, "fetch_snapshot", return_value=[]) as fetch,
+        ):
+            result = bf.backfill(date(2026, 7, 1), date(2026, 7, 4))
+            assert fetch.call_count == 2  # Jul 2-3 dark, skipped pre-HTTP
+            assert result["days_skipped_dark"] == 2
+
+    def test_completed_day_lands_in_ledger(self):
+        days = [date(2026, 7, 1)]
+        bf = self._bf(game_days=days)
+        with (
+            patch.object(bf, "preflight_credits"),
+            patch.object(bf, "fetch_snapshot", return_value=[_event()]),
+        ):
+            result = bf.backfill(date(2026, 7, 1), date(2026, 7, 1))
+            assert result["days_captured"] == 1
+            # DDL mentions the ledger table too — count only INSERTs.
+            ledger_calls = [
+                c
+                for c in bf.db.execute.call_args_list
+                if "INSERT INTO mlb_odds_backfill_days" in str(c.args[0])
+            ]
+            assert len(ledger_calls) == 1
 
     def test_run_budget_stops(self):
-        bf = self._bf()
-        with patch.object(bf, "fetch_snapshot", return_value=[]):
+        days = [date(2026, 7, d) for d in range(1, 11)]
+        bf = self._bf(game_days=days)
+        with (
+            patch.object(bf, "preflight_credits"),
+            patch.object(bf, "fetch_snapshot", return_value=[]),
+        ):
             result = bf.backfill(date(2026, 7, 1), date(2026, 7, 10), max_credits=45)
             assert result["days_captured"] == 2  # 40 spent; 3rd would exceed 45
-            assert result["credits_spent"] == 40
+            assert result["stop_reason"] == "run_budget"
 
     def test_credit_floor_stops(self):
-        bf = self._bf()
+        days = [date(2026, 7, d) for d in range(1, 11)]
+        bf = self._bf(game_days=days)
 
         def fetch(day):
             bf.credits_remaining = 60  # next call would land below floor 50
             return []
 
-        with patch.object(bf, "fetch_snapshot", side_effect=fetch):
+        with (
+            patch.object(bf, "preflight_credits"),
+            patch.object(bf, "fetch_snapshot", side_effect=fetch),
+        ):
             result = bf.backfill(date(2026, 7, 1), date(2026, 7, 10))
-            # first call runs (remaining unknown), second sees 60-20 < 50 → stop
             assert result["days_captured"] == 1
+            assert result["stop_reason"] == "credit_floor"
+
+    @staticmethod
+    def _http_error(code):
+        import httpx
+
+        resp = httpx.Response(code, request=httpx.Request("GET", "http://x"))
+        return httpx.HTTPStatusError(str(code), request=resp.request, response=resp)
 
     def test_auth_rejection_stops_run(self):
-        import httpx
-
-        bf = self._bf()
-        resp = httpx.Response(401, request=httpx.Request("GET", "http://x"))
-        err = httpx.HTTPStatusError("401", request=resp.request, response=resp)
-        with patch.object(bf, "fetch_snapshot", side_effect=err):
+        days = [date(2026, 7, d) for d in range(1, 11)]
+        bf = self._bf(game_days=days)
+        with (
+            patch.object(bf, "preflight_credits"),
+            patch.object(bf, "fetch_snapshot", side_effect=self._http_error(401)),
+        ):
             result = bf.backfill(date(2026, 7, 1), date(2026, 7, 10))
             assert result["days_captured"] == 0
+            assert result["stop_reason"] == "auth"
 
-    def test_transient_failure_skips_day_and_continues(self):
-        import httpx
+    def test_server_error_stops_run_not_skip_storm(self):
+        # Panel round (Gemini CRITICAL): a systematic 5xx outage must END
+        # the run — skip-and-continue would blast through the whole range.
+        days = [date(2026, 7, d) for d in range(1, 11)]
+        bf = self._bf(game_days=days)
+        with (
+            patch.object(bf, "preflight_credits"),
+            patch.object(bf, "fetch_snapshot", side_effect=self._http_error(500)),
+            patch("sibyl.domains.mlb.ingestion.odds_backfill.time.sleep"),
+        ):
+            result = bf.backfill(date(2026, 7, 1), date(2026, 7, 10))
+            assert result["days_captured"] == 0
+            assert result["stop_reason"] == "server_error"
 
-        bf = self._bf()
-        resp = httpx.Response(500, request=httpx.Request("GET", "http://x"))
-        err = httpx.HTTPStatusError("500", request=resp.request, response=resp)
-        calls = iter([err, []])
+    def test_422_skips_single_day_and_continues(self):
+        days = [date(2026, 7, 1), date(2026, 7, 2)]
+        bf = self._bf(game_days=days)
+        calls = iter([self._http_error(422), []])
 
         def fetch(day):
             item = next(calls)
@@ -133,6 +209,28 @@ class TestBackfillLoop:
                 raise item
             return item
 
-        with patch.object(bf, "fetch_snapshot", side_effect=fetch):
+        with (
+            patch.object(bf, "preflight_credits"),
+            patch.object(bf, "fetch_snapshot", side_effect=fetch),
+        ):
             result = bf.backfill(date(2026, 7, 1), date(2026, 7, 2))
-            assert result["days_captured"] == 1  # day 1 failed, day 2 captured
+            assert result["days_captured"] == 1  # day 1 rejected, day 2 captured
+
+    def test_rate_limit_retries_same_day(self):
+        days = [date(2026, 7, 1)]
+        bf = self._bf(game_days=days)
+        calls = iter([self._http_error(429), []])
+
+        def fetch(day):
+            item = next(calls)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        with (
+            patch.object(bf, "preflight_credits"),
+            patch.object(bf, "fetch_snapshot", side_effect=fetch),
+            patch("sibyl.domains.mlb.ingestion.odds_backfill.time.sleep"),
+        ):
+            result = bf.backfill(date(2026, 7, 1), date(2026, 7, 1))
+            assert result["days_captured"] == 1  # same day succeeded on retry

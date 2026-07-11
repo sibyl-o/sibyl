@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -55,11 +56,20 @@ CREATE TABLE IF NOT EXISTS mlb_odds_history (
   over_price    DOUBLE PRECISION,
   under_price   DOUBLE PRECISION,
   last_update   TIMESTAMPTZ,
-  snapshot_label TEXT NOT NULL DEFAULT 'opening',
+  snapshot_label TEXT NOT NULL DEFAULT '1030z',
   game_id       TEXT,
   PRIMARY KEY (captured_at, event_id, bookmaker, market_type)
 );
 CREATE INDEX IF NOT EXISTS idx_mlb_odds_commence ON mlb_odds_history(commence_time);
+-- Completion ledger: a day is DONE only when its full fetch+store committed.
+-- (Presence of odds rows is NOT a completion signal — a crash mid-store
+-- would otherwise leave a partial day marked done forever.)
+CREATE TABLE IF NOT EXISTS mlb_odds_backfill_days (
+  day          DATE PRIMARY KEY,
+  captured_at  TIMESTAMPTZ NOT NULL,
+  events       INTEGER NOT NULL,
+  rows_stored  INTEGER NOT NULL
+);
 """
 
 
@@ -94,15 +104,36 @@ class MLBOddsBackfiller:
             self.db.execute(_TABLE_DDL)
 
     def days_already_captured(self) -> set[date]:
+        """Completed days per the LEDGER (not odds-row presence — a crash
+        mid-store must not mask a partial day as done). fetch_dataframe is
+        MLBDatabase's query method — never assume fetch_all/fetch_one exist
+        (the routing_health phantom-method bug, ADR-025)."""
         if self.db is None:
             return set()
-        # fetch_dataframe is MLBDatabase's query method — do NOT assume
-        # fetch_all/fetch_one exist (the routing_health phantom-method bug,
-        # ADR-025, was exactly that assumption).
-        df = self.db.fetch_dataframe("SELECT DISTINCT captured_at::date AS d FROM mlb_odds_history")
+        df = self.db.fetch_dataframe("SELECT day FROM mlb_odds_backfill_days")
         if df is None or len(df) == 0:
             return set()
-        return {d if isinstance(d, date) else d.date() for d in df["d"]}
+        return {d if isinstance(d, date) else d.date() for d in df["day"]}
+
+    def scheduled_game_days(self, start: date, end: date) -> set[date] | None:
+        """Days with at least one scheduled game per mlb_games — the API
+        bills the FULL snapshot cost for EMPTY days (All-Star break, dark
+        days), so never call it when the schedule says no games. Returns
+        None when the schedule is unavailable (fail-open: better to bill
+        than to silently skip real days)."""
+        if self.db is None:
+            return None
+        try:
+            df = self.db.fetch_dataframe(
+                "SELECT DISTINCT game_date FROM mlb_games WHERE game_date BETWEEN %s AND %s",
+                (start, end),
+            )
+        except Exception:  # noqa: BLE001 — SAFETY: fail-open to capture
+            logger.warning("schedule query failed — capturing all days", exc_info=True)
+            return None
+        if df is None or len(df) == 0:
+            return None
+        return {d if isinstance(d, date) else d.date() for d in df["game_date"]}
 
     def snapshot_ts(self, day: date) -> str:
         return datetime(
@@ -124,11 +155,30 @@ class MLBOddsBackfiller:
         resp = httpx.get(url, params=params, timeout=self.config.timeout)
         remaining = resp.headers.get("x-requests-remaining")
         if remaining is not None:
-            self.credits_remaining = int(float(remaining))
+            try:
+                self.credits_remaining = int(float(remaining))
+            except (TypeError, ValueError):
+                logger.warning("malformed x-requests-remaining header: %r", remaining)
         resp.raise_for_status()
         payload = resp.json()
         data = payload.get("data", [])
         return data if isinstance(data, list) else []
+
+    def preflight_credits(self) -> None:
+        """Initialize credits_remaining from the FREE /v4/sports endpoint so
+        the floor guard protects call #1 too (otherwise the first paid call
+        runs unguarded)."""
+        try:
+            resp = httpx.get(
+                f"{ODDS_API_BASE}/sports/",
+                params={"apiKey": self.config.api_key},
+                timeout=self.config.timeout,
+            )
+            remaining = resp.headers.get("x-requests-remaining")
+            if remaining is not None:
+                self.credits_remaining = int(float(remaining))
+        except Exception:  # noqa: BLE001 — SAFETY: preflight is best-effort
+            logger.warning("credit preflight failed — first call runs unguarded")
 
     def parse_rows(self, events: list[dict[str, Any]], captured_at: str) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -152,7 +202,7 @@ class MLBOddsBackfiller:
                         "over_price": None,
                         "under_price": None,
                         "last_update": market.get("last_update"),
-                        "snapshot_label": "opening",
+                        "snapshot_label": "1030z",
                         "game_id": None,
                     }
                     for outcome in market.get("outcomes", []):
@@ -191,65 +241,129 @@ class MLBOddsBackfiller:
             ON CONFLICT (captured_at, event_id, bookmaker, market_type)
             DO NOTHING
         """
-        for row in rows:
-            self.db.execute(query, row)
+        # One transaction per day: a crash mid-day must not strand a
+        # partial capture behind the completion ledger.
+        self.db.execute_many_dicts(query, rows)
         return len(rows)
 
-    def backfill(self, start: date, end: date, max_credits: int | None = None) -> dict[str, int]:
-        """Capture one opening snapshot per day in [start, end], oldest first.
+    def mark_day_done(self, day: date, captured_at: str, events: int, rows: int) -> None:
+        if self.db is None:
+            return
+        self.db.execute(
+            """INSERT INTO mlb_odds_backfill_days (day, captured_at, events, rows_stored)
+               VALUES (%s, %s, %s, %s) ON CONFLICT (day) DO NOTHING""",
+            (day, captured_at, events, rows),
+        )
 
-        Stops when (a) the API's live remaining balance would fall below
-        ``credit_floor``, or (b) ``max_credits`` for THIS run is exhausted.
-        Days already captured are skipped (resumable).
+    def backfill(self, start: date, end: date, max_credits: int | None = None) -> dict[str, int]:
+        """Capture one 10:30Z snapshot per SCHEDULED game day in [start, end].
+
+        Ordering oldest-first; ledger-resumable; never calls the API for a
+        day the mlb_games schedule says is empty (the API bills full price
+        for empty snapshots — All-Star break alone would waste ~80 credits).
+
+        Stop conditions: 401/403 (dead key) ends the RUN; 429 retries the
+        SAME day (bounded, honoring Retry-After); 5xx/timeouts retry once
+        then end the RUN (a systematic outage must not skip-storm through
+        the remaining range); 404/422 skips the day (bad snapshot request).
         """
         self.ensure_table()
+        self.preflight_credits()
         done = self.days_already_captured()
+        game_days = self.scheduled_game_days(start, end)
         cost = self.config.cost_per_snapshot
         spent = 0
         days_captured = 0
+        days_skipped_dark = 0
         rows_stored = 0
+        stop_reason = "range_complete"
         day = start
         while day <= end:
             if day in done:
                 day += timedelta(days=1)
                 continue
+            if game_days is not None and day not in game_days:
+                days_skipped_dark += 1
+                day += timedelta(days=1)
+                continue
             if max_credits is not None and spent + cost > max_credits:
-                logger.info("run budget reached (%d spent) — stopping at %s", spent, day)
+                stop_reason = "run_budget"
                 break
             if self.credits_remaining is not None and (
                 self.credits_remaining - cost < self.config.credit_floor
             ):
-                logger.info(
-                    "credit floor reached (remaining=%d, floor=%d) — stopping",
-                    self.credits_remaining,
-                    self.config.credit_floor,
-                )
+                stop_reason = "credit_floor"
                 break
-            try:
-                events = self.fetch_snapshot(day)
-            except httpx.HTTPStatusError as exc:
-                if exc.response.status_code == 401:
-                    logger.error("plan/auth rejection — stopping: %s", exc)
+
+            events: list[dict[str, Any]] | None = None
+            attempts = 0
+            while attempts < 3:
+                attempts += 1
+                try:
+                    events = self.fetch_snapshot(day)
                     break
-                logger.warning("snapshot %s failed (%s) — skipping day", day, exc)
-                day += timedelta(days=1)
-                continue
-            rows = self.parse_rows(events, self.snapshot_ts(day))
-            rows_stored += self.store_rows(rows)
+                except httpx.HTTPStatusError as exc:
+                    code = exc.response.status_code
+                    if code in (401, 403):
+                        logger.error("key rejected (%d) — stopping run", code)
+                        stop_reason = "auth"
+                        break
+                    if code == 429:
+                        retry_after = float(exc.response.headers.get("retry-after", 5))
+                        logger.warning("rate limited — sleeping %.0fs", retry_after)
+                        time.sleep(min(retry_after, 60.0))
+                        continue
+                    if code in (404, 422):
+                        logger.warning("snapshot %s rejected (%d) — skipping day", day, code)
+                        stop_reason = "skip_day"
+                        break
+                    # 5xx: one retry, then end the run (no skip-storm).
+                    if attempts >= 2:
+                        logger.error("server error (%d) persists — stopping run", code)
+                        stop_reason = "server_error"
+                        break
+                    time.sleep(5.0)
+                except httpx.HTTPError as exc:
+                    if attempts >= 2:
+                        logger.error("transport error persists (%s) — stopping run", exc)
+                        stop_reason = "transport_error"
+                        break
+                    time.sleep(5.0)
+
+            if stop_reason in ("auth", "server_error", "transport_error"):
+                break
+            if events is None:
+                if stop_reason == "skip_day":
+                    stop_reason = "range_complete"
+                    day += timedelta(days=1)
+                    continue
+                stop_reason = "retry_exhausted"
+                break
+
+            captured_at = self.snapshot_ts(day)
+            n_rows = self.store_rows(self.parse_rows(events, captured_at))
+            self.mark_day_done(day, captured_at, len(events), n_rows)
+            rows_stored += n_rows
             spent += cost
             days_captured += 1
+            if not events:
+                logger.warning("scheduled day %s returned ZERO events (billed %d)", day, cost)
             logger.info(
                 "captured %s: %d events, %d rows (spent=%d, remaining=%s)",
                 day,
                 len(events),
-                len(rows),
+                n_rows,
                 spent,
                 self.credits_remaining,
             )
             day += timedelta(days=1)
         return {
             "days_captured": days_captured,
+            "days_skipped_dark": days_skipped_dark,
             "rows_stored": rows_stored,
             "credits_spent": spent,
-            "credits_remaining": self.credits_remaining or -1,
+            "credits_remaining": self.credits_remaining
+            if self.credits_remaining is not None
+            else -1,
+            "stop_reason": stop_reason,  # type: ignore[dict-item]
         }
