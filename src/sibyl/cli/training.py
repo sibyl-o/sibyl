@@ -1126,6 +1126,7 @@ def train_impl(
     rank_normalize: bool = False,
     use_meta_features: bool = False,
     use_mev_features: bool = False,
+    min_feature_importance: float = 0.005,
     horizons: str | None = None,
 ) -> None:
     """Implementation of the 'train' command."""
@@ -1369,11 +1370,21 @@ def train_impl(
     # model dir's feature_names.json) or one name per line.
     nfl_allowlist: list[str] | None = None
     if feature_allowlist_file:
-        raw = Path(feature_allowlist_file).read_text()
-        allow_parsed: Any
         try:
-            allow_parsed = json.loads(raw)
-        except json.JSONDecodeError:
+            raw = Path(feature_allowlist_file).read_text()
+        except OSError as exc:
+            console.print(f"[red]Cannot read --feature-allowlist-file: {exc}[/]")
+            raise typer.Exit(1) from exc
+        allow_parsed: Any
+        if raw.lstrip()[:1] in ("[", "{"):
+            # Looks like JSON — a syntax error here must surface, not fall
+            # back to line-parsing the broken JSON into garbage names.
+            try:
+                allow_parsed = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                console.print(f"[red]Invalid JSON in --feature-allowlist-file: {exc}[/]")
+                raise typer.Exit(1) from exc
+        else:
             allow_parsed = [line.strip() for line in raw.splitlines() if line.strip()]
         if (
             not isinstance(allow_parsed, list)
@@ -1385,7 +1396,11 @@ def train_impl(
                 "strings or one feature name per line[/]"
             )
             raise typer.Exit(1)
-        nfl_allowlist = allow_parsed
+        # Normalize: strip whitespace, drop empties, dedupe order-preserving.
+        nfl_allowlist = list(dict.fromkeys(n.strip() for n in allow_parsed if n.strip()))
+        if not nfl_allowlist:
+            console.print("[red]--feature-allowlist-file contains no feature names[/]")
+            raise typer.Exit(1)
         console.print(
             f"Feature allowlist: [cyan]{len(nfl_allowlist)}[/] names from {feature_allowlist_file}"
         )
@@ -1411,7 +1426,7 @@ def train_impl(
                         val_season=val_season,
                         progress_cb=progress_cb,
                         tune=tune,
-                        min_feature_importance=0.005,
+                        min_feature_importance=min_feature_importance,
                         tracker=tracker,
                         feature_allowlist=nfl_allowlist,
                     )
@@ -1421,7 +1436,7 @@ def train_impl(
                     val_season=val_season,
                     progress_cb=progress_cb,
                     tune=tune,
-                    min_feature_importance=0.005,
+                    min_feature_importance=min_feature_importance,
                     feature_allowlist=nfl_allowlist,
                 )
         except Exception as e:

@@ -401,12 +401,16 @@ class NFLModelTrainer:
                     len(missing),
                     missing,
                 )
+            n_excluded = len(X_train.columns) - len(allowed)
             X_train = X_train[allowed]
             X_val = X_val[allowed]
             logger.info(
-                "feature_allowlist: restricted to %d of %d requested features",
+                "feature_allowlist: kept %d of %d unique requested features "
+                "(%d not emitted; %d extractor features excluded by the pin)",
                 len(allowed),
-                len(feature_allowlist),
+                len(allowed_set),
+                len(missing),
+                n_excluded,
             )
 
         # 3-way split: val → val_eval (60%) for metrics, val_cal (40%) for calibration
