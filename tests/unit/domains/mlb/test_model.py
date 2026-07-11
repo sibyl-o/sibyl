@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pandas as pd
 import pytest
 
 from sibyl.domains.base import ContractMetadata
@@ -285,3 +286,193 @@ class TestUnload:
         assert model._spread_model is None
         assert model._total_model is None
         assert model._feature_names is None
+
+
+class TestServeGameRowAugmentation:
+    """P0 serve-starvation fix: predict-time games_df lookup fills the game
+    fields the trainer had (starter ids, day_night, series state) but the
+    serve context never supplied — 16 features incl. #1 starter_era_diff
+    were structurally NaN at every live predict."""
+
+    @staticmethod
+    def _games_df():
+        return pd.DataFrame(
+            {
+                "game_date": ["2026-07-11", "2026-07-11", "2026-07-11"],
+                "home_team": ["TEX", "TEX", "NYY"],
+                "away_team": ["HOU", "HOU", "BOS"],
+                "home_score": [5.0, None, None],  # game 1 of the DH played
+                "away_score": [3.0, None, None],
+                "home_starter_id": [677958, 615698, 571945],
+                "away_starter_id": [663567, 686613, 693645],
+                "day_night": ["D", "N", "N"],
+                "doubleheader": ["Y", "Y", "N"],
+                "game_number": [1, 2, 1],
+                "series_game_number": [2, 3, 1],
+                "series_length": [4, 4, 3],
+            }
+        )
+
+    def _model(self):
+        return MLBPredictionModel(model_dir="")
+
+    def test_fills_starters_and_situational_fields(self):
+        model = self._model()
+        game = {
+            "home_team": "NYY",
+            "away_team": "BOS",
+            "game_date": "2026-07-11",
+            "home_starter_id": None,
+            "away_starter_id": None,
+            "day_night": None,
+            "doubleheader": "N",
+            "game_number": 1,
+            "series_game_number": None,
+            "series_length": None,
+        }
+        model._augment_game_from_games_df(game, self._games_df())
+        assert game["home_starter_id"] == 571945
+        assert game["away_starter_id"] == 693645
+        assert game["day_night"] == "N"
+        assert game["series_game_number"] == 1
+        assert game["series_length"] == 3
+
+    def test_caller_context_wins(self):
+        model = self._model()
+        game = {
+            "home_team": "NYY",
+            "away_team": "BOS",
+            "game_date": "2026-07-11",
+            "home_starter_id": 999999,  # caller-supplied
+            "away_starter_id": None,
+            "day_night": None,
+            "doubleheader": "N",
+            "game_number": 1,
+            "series_game_number": None,
+            "series_length": None,
+        }
+        model._augment_game_from_games_df(game, self._games_df())
+        assert game["home_starter_id"] == 999999
+        assert game["away_starter_id"] == 693645
+
+    def test_doubleheader_prefers_unplayed_row(self):
+        model = self._model()
+        game = {
+            "home_team": "TEX",
+            "away_team": "HOU",
+            "game_date": "2026-07-11",
+            "home_starter_id": None,
+            "away_starter_id": None,
+            "day_night": None,
+            "doubleheader": "N",
+            "game_number": 1,
+            "series_game_number": None,
+            "series_length": None,
+        }
+        model._augment_game_from_games_df(game, self._games_df())
+        # Game 1 already played (scores present) → the unplayed game-2 row.
+        assert game["home_starter_id"] == 615698
+        assert game["day_night"] == "N"
+
+    def test_no_matching_row_is_fail_soft(self):
+        model = self._model()
+        game = {
+            "home_team": "SEA",
+            "away_team": "TBR",
+            "game_date": "2026-07-11",
+            "home_starter_id": None,
+            "away_starter_id": None,
+            "day_night": None,
+            "doubleheader": "N",
+            "game_number": 1,
+            "series_game_number": None,
+            "series_length": None,
+        }
+        model._augment_game_from_games_df(game, self._games_df())
+        assert game["home_starter_id"] is None  # unchanged, no raise
+
+    def test_empty_or_missing_games_df_is_noop(self):
+        model = self._model()
+        game = {"home_team": "NYY", "away_team": "BOS", "game_date": "2026-07-11"}
+        model._augment_game_from_games_df(dict(game), None)
+        model._augment_game_from_games_df(dict(game), pd.DataFrame())
+
+    def test_warn_once_then_debug(self, caplog):
+        import logging as _logging
+
+        model = self._model()
+        game = {
+            "home_team": "SEA",
+            "away_team": "TBR",
+            "game_date": "2026-07-11",
+            "home_starter_id": None,
+            "away_starter_id": None,
+            "day_night": None,
+            "doubleheader": "N",
+            "game_number": 1,
+            "series_game_number": None,
+            "series_length": None,
+        }
+        with caplog.at_level(_logging.WARNING, logger="sibyl.domains.mlb.model"):
+            model._augment_game_from_games_df(dict(game), self._games_df())
+            model._augment_game_from_games_df(dict(game), self._games_df())
+        warnings = [r for r in caplog.records if r.levelno == _logging.WARNING]
+        assert len(warnings) == 1  # first WARN, repeat demoted to DEBUG
+
+    def test_caller_day_night_never_overwritten(self):
+        # Panel round: "N" must not be a universal sentinel — a deliberate
+        # caller day_night survives even when the row disagrees.
+        model = self._model()
+        game = {
+            "home_team": "NYY",
+            "away_team": "BOS",
+            "game_date": "2026-07-11",
+            "home_starter_id": None,
+            "away_starter_id": None,
+            "day_night": "D",
+            "doubleheader": "N",
+            "game_number": 1,
+            "series_game_number": None,
+            "series_length": None,
+        }
+        model._augment_game_from_games_df(game, self._games_df())
+        assert game["day_night"] == "D"  # row says "N"; caller wins
+
+    def test_doubleheader_caller_game_number_disambiguates(self):
+        # A deliberate game_number=1 selects the PLAYED game-1 row (in-play
+        # prediction), not the unplayed game-2 row.
+        model = self._model()
+        game = {
+            "home_team": "TEX",
+            "away_team": "HOU",
+            "game_date": "2026-07-11",
+            "home_starter_id": None,
+            "away_starter_id": None,
+            "day_night": None,
+            "doubleheader": "N",
+            "game_number": 2,
+            "series_game_number": None,
+            "series_length": None,
+        }
+        model._augment_game_from_games_df(game, self._games_df())
+        assert game["home_starter_id"] == 615698  # game-2 row
+        assert game["game_number"] == 2
+
+    def test_nan_valued_field_treated_as_unset(self):
+        # Panel round: float("nan") in the game dict must count as unset
+        # (NaN != NaN would silently skip the fill).
+        model = self._model()
+        game = {
+            "home_team": "NYY",
+            "away_team": "BOS",
+            "game_date": "2026-07-11",
+            "home_starter_id": float("nan"),
+            "away_starter_id": None,
+            "day_night": None,
+            "doubleheader": "N",
+            "game_number": 1,
+            "series_game_number": None,
+            "series_length": None,
+        }
+        model._augment_game_from_games_df(game, self._games_df())
+        assert game["home_starter_id"] == 571945

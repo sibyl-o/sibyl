@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from sibyl.domains.mlb.features.extractor import MLBFeatureExtractor
 
 import numpy as np
+import pandas as pd
 
 from sibyl.domains.base import ContractMetadata, PredictionModel, _validate_feature_schema
 from sibyl.learning.calibration import BayesianCalibrationTracker
@@ -119,6 +120,7 @@ class MLBPredictionModel(PredictionModel):
         # Phase B #22 / audit F3: predict-time drift guard.
         self._feature_schema: Any | None = None
         self._schema_warn_seen: set[str] = set()
+        self._serve_warn_seen: set[str] = set()
 
     def load(self) -> None:
         """Load XGBoost model artifacts from model_dir.
@@ -282,6 +284,117 @@ class MLBPredictionModel(PredictionModel):
         self._bayesian_expert = None
         self._loaded = False
 
+    # Fields predict-time games_df lookup may fill when the caller didn't.
+    # Per-field "caller didn't supply this" sentinels — they mirror the game
+    # dict's construction defaults in predict_full EXACTLY, so a deliberate
+    # caller value (e.g. day_night="N", game_number=2) is never overwritten.
+    _GAME_ROW_SENTINELS: dict[str, tuple[Any, ...]] = {
+        "home_starter_id": (None,),
+        "away_starter_id": (None,),
+        "day_night": (None,),
+        "doubleheader": (None, "N"),
+        "game_number": (None, 1),
+        "series_game_number": (None,),
+        "series_length": (None,),
+    }
+
+    @staticmethod
+    def _is_unset(value: Any, sentinels: tuple[Any, ...]) -> bool:
+        if value in sentinels:
+            return True
+        try:
+            return bool(pd.isna(value))
+        except (TypeError, ValueError):
+            return False
+
+    def _augment_game_from_games_df(self, game: dict[str, Any], games_df: Any) -> None:
+        """Fill missing game fields from the game's own mlb_games row.
+
+        Matches on (game_date, home_team, away_team). Doubleheaders yield two
+        rows — prefer the unplayed one, then the lower game_number (game 2 of
+        a twin bill may resolve to game 1's row; logged at debug). Fail-soft:
+        on any error the game dict is left as built.
+        """
+        if games_df is None or len(games_df) == 0 or not game.get("game_date"):
+            return
+        try:
+            game_date = pd.to_datetime(game["game_date"]).date()
+            rows = games_df[
+                (pd.to_datetime(games_df["game_date"]).dt.date == game_date)
+                & (games_df["home_team"] == game["home_team"])
+                & (games_df["away_team"] == game["away_team"])
+            ]
+            if rows.empty:
+                self._warn_once(
+                    "no_game_row",
+                    "MLB serve: no mlb_games row for %s@%s %s — starter features will be NaN",
+                    game["away_team"],
+                    game["home_team"],
+                    game_date,
+                )
+                return
+            if len(rows) > 1:
+                # Doubleheader. A deliberate caller game_number wins; else
+                # prefer the unplayed row (the upcoming game), then the
+                # earliest. Selecting BY home_score leaks nothing INTO the
+                # features — only pre-game fields are copied.
+                caller_gn = game.get("game_number")
+                if not self._is_unset(caller_gn, self._GAME_ROW_SENTINELS["game_number"]):
+                    exact = rows[rows["game_number"] == caller_gn]
+                    if not exact.empty:
+                        rows = exact
+                if len(rows) > 1:
+                    unplayed = rows[rows["home_score"].isna()]
+                    pool = unplayed if not unplayed.empty else rows
+                    rows = pool.sort_values("game_number")
+                logger.debug(
+                    "MLB serve: doubleheader %s@%s %s — using game_number=%s",
+                    game["away_team"],
+                    game["home_team"],
+                    game_date,
+                    rows.iloc[0].get("game_number"),
+                )
+            row = rows.iloc[0]
+            for field, sentinels in self._GAME_ROW_SENTINELS.items():
+                if self._is_unset(game.get(field), sentinels) and field in row.index:
+                    value = row[field]
+                    try:
+                        missing = bool(pd.isna(value))
+                    except (TypeError, ValueError):
+                        missing = value is None
+                    if not missing:
+                        # Kept in the frame's dtype (starter ids = float64):
+                        # the trainer featurized from the same representation.
+                        game[field] = value
+            if game.get("home_starter_id") is None or game.get("away_starter_id") is None:
+                self._warn_once(
+                    "no_starters",
+                    "MLB serve: mlb_games row for %s@%s %s carries no starter "
+                    "ids — 16 starter features NaN for this game",
+                    game["away_team"],
+                    game["home_team"],
+                    game_date,
+                )
+        except Exception:
+            # Fail-soft but never fully silent — a schema/dtype drift here
+            # would recreate the exact starvation this fix exists to end.
+            self._warn_once(
+                "augment_failed",
+                "MLB serve: game-row augmentation failed for %s@%s %s — starter features NaN",
+                game.get("away_team"),
+                game.get("home_team"),
+                game.get("game_date"),
+            )
+            logger.debug("MLB serve: augmentation traceback", exc_info=True)
+
+    def _warn_once(self, key: str, msg: str, *args: Any) -> None:
+        """WARN the first occurrence per key per process, DEBUG thereafter."""
+        if key not in self._serve_warn_seen:
+            self._serve_warn_seen.add(key)
+            logger.warning(msg, *args)
+        else:
+            logger.debug(msg, *args)
+
     def predict_full(
         self, contract_id: str, metadata: ContractMetadata, **context: Any
     ) -> dict[str, Any]:
@@ -313,6 +426,15 @@ class MLBPredictionModel(PredictionModel):
             "series_game_number": context.get("series_game_number"),
             "series_length": context.get("series_length"),
         }
+
+        # Serve-starvation fix (MLB campaign P0): the trainer featurizes each
+        # game from its mlb_games row (real starter ids, day_night, series
+        # state), but the serve context never supplied them — 16 of the
+        # model's features incl. #1 starter_era_diff were structurally NaN at
+        # every live predict. games_df is ALREADY in the serve context and
+        # today's unplayed rows carry announced probable starters, so fill
+        # the gaps from the game's own row (caller-supplied context wins).
+        self._augment_game_from_games_df(game, context.get("games_df"))
 
         # Feature extraction: requires a NON-EMPTY games_df + team identifiers.
         # `is not None` alone is not enough — pd.DataFrame() is not None, so an
@@ -400,6 +522,15 @@ class MLBPredictionModel(PredictionModel):
                 # masquerades as an "uninformative 50%" prediction across
                 # the entire scan. Same fix as NHL model.py.
                 if bayesian_prob is None or math.isnan(bayesian_prob):
+                    # P0 blend visibility: this skip used to be fully silent —
+                    # the 0.4-weight Bayesian leg could no-op across an entire
+                    # scan with nothing in the logs.
+                    self._warn_once(
+                        "bayesian_nan_skip",
+                        "MLB Bayesian blend skipped (NaN prediction) for %s — "
+                        "adapter could not supply required features",
+                        contract_id,
+                    )
                     bayesian_prob = None
                 else:
                     w = self._bayesian_blend

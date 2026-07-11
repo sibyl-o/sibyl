@@ -198,7 +198,7 @@ class TestPredictionContextWithDB:
     """Tests for the DataFrame-populating get_prediction_context."""
 
     def test_get_prediction_context_with_db(self) -> None:
-        """When DB is available, context includes all 8 DataFrame keys + weather."""
+        """When DB is available, context includes all 8 DataFrame keys."""
         plugin = MLBDomainPlugin(config={"season": 2026})
         mock_db = MagicMock()
         mock_db.fetch_dataframe.return_value = pd.DataFrame({"home_team": ["NYY"]})
@@ -216,11 +216,23 @@ class TestPredictionContextWithDB:
             "statcast_df",
             "game_pitching_df",
             "game_batting_df",
-            "weather_df",
         }
         for key in expected_keys:
             assert key in ctx, f"Missing context key: {key}"
         assert ctx["season"] == 2026
+
+    def test_no_live_weather_at_serve(self) -> None:
+        """Serve context must NOT fetch live weather (train/serve skew, P0):
+        the trainer never passes weather_df, so open-air weather features are
+        NaN in every training row — real values at serve feed splits the
+        model never learned."""
+        plugin = MLBDomainPlugin(config={"season": 2026})
+        mock_db = MagicMock()
+        mock_db.fetch_dataframe.return_value = pd.DataFrame({"home_team": ["NYY"]})
+        plugin._db = mock_db
+
+        ctx = plugin.get_prediction_context(_make_meta())
+        assert "weather_df" not in ctx
 
     def test_get_prediction_context_caching(self) -> None:
         """Second call within TTL uses cache (DB not hit again)."""
