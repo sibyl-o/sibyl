@@ -1,52 +1,84 @@
-<div class="page-title">
-  Futures · ADR-003 production layer
-  <span class="muted" style="font-size: 11px" id="futures-subtitle">
+<div class="page-title">Futures · ADR-003 production layer
+  <span class="muted" style="font-size:11px; font-weight:normal" id="futures-subtitle">
     TSMOM + beta-hedge · 60s refresh
   </span>
 </div>
 
-<!-- Top stat strip: allocation snapshot -->
-<div class="grid cols-12" id="futures-strip" style="margin-bottom: 8px; gap: 8px">
-  <div class="span-3" data-stat="futures-base-capital"></div>
-  <div class="span-3" data-stat="futures-open-contracts"></div>
-  <div class="span-3" data-stat="futures-roots"></div>
-  <div class="span-3" data-stat="futures-target-vol"></div>
-</div>
+<style>
+  /* Futures page — private layout tokens */
+  #futures-root { display: flex; flex-direction: column; gap: 20px; }
+  /* hero sub-checks pill row */
+  #futures-hero-checks { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  /* synthetic honesty band */
+  #futures-synthetic-band {
+    display: none;
+    padding: 8px 12px;
+    border-radius: 4px;
+    border: 1px solid rgba(232,163,61,0.35);
+    background: rgba(232,163,61,0.07);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--accrue);
+    letter-spacing: .01em;
+  }
+  /* side-by-side for positions + beta hedge */
+  #futures-upper-grid { display: grid; grid-template-columns: 7fr 5fr; gap: 8px; }
+  @media (max-width: 900px) { #futures-upper-grid { grid-template-columns: 1fr; } }
+</style>
 
-<div class="grid cols-12">
-  <!-- Active positions -->
-  <div class="span-7">
-    <div class="widget" data-widget-id="futures-positions">
-      <div class="widget-header">
-        <span class="title">Active positions</span>
-        <span class="muted" id="futures-positions-summary">paper book</span>
-        <span class="warn" id="futures-positions-synthetic-note"
-              style="font-size:11px; display:none"></span>
-      </div>
-      <div class="widget-body">
-        <div id="futures-positions-mount"></div>
-      </div>
+<div id="futures-root">
+
+  <!-- HERO: composite-verdict — paints synchronously then fills from data -->
+  <div id="futures-hero" class="pu-hero">
+    <div>
+      <div class="pu-state" style="color:var(--muted)">READING…</div>
+      <div class="pu-substate">Is the ADR-003 futures overlay honest and operational right now?</div>
     </div>
   </div>
 
-  <!-- Beta hedge ratio -->
-  <div class="span-5">
-    <div class="widget" data-widget-id="futures-beta-hedge">
-      <div class="widget-header">
-        <span class="title">Equity-index beta hedge</span>
-        <span class="muted">target hedge contracts to neutralize equity book</span>
+  <!-- ⚠ SYNTHETIC BOOK HONESTY BAND — load-bearing, never softened -->
+  <div id="futures-synthetic-band">
+    ⚠ SYNTHETIC 50¢ PAPER BOOK — FUTURES PRICE FEED NOT WIRED (PRICES NOT REAL)
+  </div>
+
+  <!-- 1 · ACTIVE POSITIONS + BETA HEDGE -->
+  <div>
+    <div class="pu-eyebrow">1 · Active positions + beta hedge
+      <span class="note">— open contracts &amp; equity-index neutralisation</span>
+    </div>
+    <div id="futures-upper-grid" style="margin-top:8px">
+
+      <!-- positions -->
+      <div class="widget" data-widget-id="futures-positions">
+        <div class="widget-header">
+          <span class="title">Active positions</span>
+          <span class="muted" id="futures-positions-summary">paper book</span>
+        </div>
+        <div class="widget-body">
+          <div id="futures-positions-mount"></div>
+        </div>
       </div>
-      <div class="widget-body">
-        <div id="futures-beta-hedge-mount"></div>
+
+      <!-- beta hedge -->
+      <div class="widget" data-widget-id="futures-beta-hedge">
+        <div class="widget-header">
+          <span class="title">Equity-index beta hedge</span>
+          <span class="muted">target contracts to neutralise equity book</span>
+        </div>
+        <div class="widget-body">
+          <div id="futures-beta-hedge-mount"></div>
+        </div>
       </div>
+
     </div>
   </div>
-</div>
 
-<div class="grid cols-12" style="margin-top: 8px">
-  <!-- TSMOM signals -->
-  <div class="span-7">
-    <div class="widget" data-widget-id="futures-tsmom">
+  <!-- 2 · TSMOM SIGNALS -->
+  <div>
+    <div class="pu-eyebrow">2 · TSMOM signals per root
+      <span class="note">— trend-following direction &amp; lookback</span>
+    </div>
+    <div class="widget" data-widget-id="futures-tsmom" style="margin-top:8px">
       <div class="widget-header">
         <span class="title">TSMOM signals · per root</span>
         <span class="muted" id="futures-tsmom-ts">latest cycle</span>
@@ -57,9 +89,12 @@
     </div>
   </div>
 
-  <!-- Roll calendar -->
-  <div class="span-5">
-    <div class="widget" data-widget-id="futures-roll">
+  <!-- 3 · CME ROLL CALENDAR -->
+  <div>
+    <div class="pu-eyebrow">3 · CME roll calendar
+      <span class="note">— days to last-trading-day · front month · ≤3d = act now</span>
+    </div>
+    <div class="widget" data-widget-id="futures-roll" style="margin-top:8px">
       <div class="widget-header">
         <span class="title">CME roll calendar</span>
         <span class="muted">days to last-trading-day · front month</span>
@@ -69,69 +104,174 @@
       </div>
     </div>
   </div>
+
 </div>
 
 <script>
 (function () {
+  "use strict";
   const App = window.SibylPortal;
   const W = window.SibylWidgets || {};
   const state = { pollTimer: null };
 
+  /* Wave-0 shared DOM builders */
+  const { el } = W.dom || {};
+
   function fmtCents(c) {
     if (c == null) return "—";
-    return App.fmtUSDDelta ? App.fmtUSDDelta(c / 100) : `$${(c/100).toLocaleString()}`;
+    return App.fmtUSDDelta ? App.fmtUSDDelta(c / 100) : "$" + (c / 100).toLocaleString();
   }
 
-  // ─────────── stat strip ───────────
-  function renderStrip(allocation) {
-    const strip = document.getElementById("futures-strip");
-    if (!strip) return;
-    const base = allocation.base_capital_cents;
-    W.StatCard.render(strip.querySelector("[data-stat=futures-base-capital]"), {
-      title: "BASE CAPITAL",
-      value: base == null ? "—" : fmtCents(base),
-      delta: "configured",
-    });
-    W.StatCard.render(strip.querySelector("[data-stat=futures-open-contracts]"), {
-      title: "OPEN CONTRACTS",
-      value: String(allocation.realized_open_contracts ?? 0),
-      delta: `${allocation.realized_open_positions ?? 0} positions`,
-    });
-    const roots = allocation.enabled_roots || [];
-    W.StatCard.render(strip.querySelector("[data-stat=futures-roots]"), {
-      title: "ENABLED ROOTS",
-      value: String(roots.length),
-      delta: roots.join(" "),
-    });
-    // Drive page subtitle from live enabled_roots so it can't drift from
-    // configs/paper_futures.toml (FUT-1 audit 2026-06-21).
-    const subtitle = document.getElementById("futures-subtitle");
-    if (subtitle && roots.length > 0) {
-      subtitle.textContent =
-        roots.join(" / ") + " · TSMOM + beta-hedge · 60s refresh";
+  /* pill(status, …children) → <span class="pu-pill {status}">…</span>
+   * status: ok | warn | accruing | fail | mute
+   * Uses el() (DOM-safe, no innerHTML) */
+  function pill(status, labelText, valueText, noteText) {
+    const sp = el("span", { cls: "pu-pill " + status });
+    sp.appendChild(el("span", { text: labelText + " " }));
+    if (valueText != null) sp.appendChild(el("strong", { text: valueText }));
+    if (noteText) sp.appendChild(el("span", { cls: "note", text: " · " + noteText }));
+    return sp;
+  }
+
+  // ─────────── hero ───────────
+  // Paints synchronously with READING state; updated from data in bootHero().
+  function bootHero(data) {
+    const mount = document.getElementById("futures-hero");
+    if (!mount) return;
+
+    const positions = data.positions || [];
+    const bh = data.beta_hedge || {};
+    const tsmom = data.tsmom || {};
+    const roll = data.roll_calendar || [];
+    const alloc = data.allocation || {};
+
+    // ── sub-check 1: real prices (not synthetic) ──
+    const anySynthetic = positions.some(p => p && p.synthetic_pricing);
+    const priceStatus = anySynthetic ? "warn" : "ok";
+    const priceLabel = anySynthetic ? "SYNTHETIC PRICES" : "real prices";
+
+    // ── sub-check 2: live TSMOM signals ──
+    let tsmomStatus = "mute";
+    let tsmomLabel = "TSMOM no writer";
+    if (tsmom.status === "writer_not_wired") {
+      tsmomStatus = "mute";
+      tsmomLabel = "TSMOM not wired";
+    } else if (tsmom.status === "error") {
+      tsmomStatus = "warn";
+      tsmomLabel = "TSMOM error";
+    } else if (tsmom.by_root && Object.keys(tsmom.by_root).length > 0) {
+      tsmomStatus = "ok";
+      tsmomLabel = "TSMOM live";
+    } else {
+      tsmomStatus = "accruing";
+      tsmomLabel = "TSMOM empty";
     }
-    const tv = allocation.target_vol_annualized;
-    W.StatCard.render(strip.querySelector("[data-stat=futures-target-vol]"), {
-      title: "TARGET VOL",
-      value: tv == null ? "—" : `${(tv * 100).toFixed(1)}%`,
-      delta: "annualized",
-    });
+
+    // ── sub-check 3: hedge sized ──
+    let hedgeStatus = "mute";
+    let hedgeLabel = "hedge not wired";
+    if (bh.status === "writer_not_wired") {
+      hedgeStatus = "mute";
+      hedgeLabel = "hedge not wired";
+    } else if (bh.status === "error") {
+      hedgeStatus = "warn";
+      hedgeLabel = "hedge error";
+    } else if (bh.target_hedge_quantity != null) {
+      hedgeStatus = "ok";
+      hedgeLabel = "hedge sized";
+    }
+    const hedgeQty = (bh.target_hedge_quantity != null)
+      ? String(bh.target_hedge_quantity) + " cts short"
+      : null;
+
+    // ── sub-check 4: no roll ≤3d ──
+    let rollStatus = "ok";
+    let rollLabel = "no roll ≤3d";
+    let rollNote = null;
+    if (roll.length > 0) {
+      const minDays = Math.min(...roll.map(r => r.days_to_roll != null ? r.days_to_roll : 999));
+      if (minDays <= 3) {
+        rollStatus = "warn";
+        rollLabel = "roll ≤3d";
+        rollNote = minDays + "d";
+      } else {
+        rollLabel = "roll ok";
+        rollNote = minDays + "d min";
+      }
+    } else {
+      rollStatus = "mute";
+      rollLabel = "roll calendar unavailable";
+    }
+
+    // ── rollup verdict ──
+    const subs = [priceStatus, tsmomStatus, hedgeStatus, rollStatus];
+    let verdict = "ok";
+    for (const s of subs) {
+      if (s === "warn" || s === "fail") {
+        verdict = s === "fail" ? "fail" : "warn";
+      }
+    }
+    // Panel fix (PR #1282): a fully-unwired overlay (every sub-check mute) is
+    // ACCRUING, not "OK — honest and operational" — no sub-check has actually
+    // confirmed anything yet. Only claim OK when at least one check passed.
+    if (verdict === "ok" && !subs.some(s => s === "ok")) verdict = "accruing";
+    const stateColor = verdict === "fail" ? "var(--breach)"
+      : verdict === "warn" ? "var(--warn)"
+      : verdict === "accruing" ? "var(--accrue)" : "var(--live)";
+    const verdictText = verdict === "fail" ? "BREACH — overlay degraded"
+      : verdict === "warn" ? "WARN — honesty or roll check"
+      : verdict === "accruing" ? "ACCRUING — overlay not yet wired"
+      : "OK — overlay honest and operational";
+
+    mount.replaceChildren();
+
+    const left = el("div", {}, [
+      el("div", { cls: "pu-state", style: "color:" + stateColor, text: verdictText }),
+      el("div", { cls: "pu-substate", text: "Is the ADR-003 futures overlay honest and operational right now?" }),
+    ]);
+
+    const checksDiv = el("div", { attrs: { id: "futures-hero-checks" } });
+    checksDiv.appendChild(pill(priceStatus, anySynthetic ? "prices" : "prices", priceLabel));
+    checksDiv.appendChild(pill(tsmomStatus, "TSMOM", tsmomLabel));
+    checksDiv.appendChild(pill(hedgeStatus, "hedge", hedgeLabel, hedgeQty));
+    checksDiv.appendChild(pill(rollStatus, "roll", rollLabel, rollNote));
+
+    const right = el("div", { cls: "pu-hero-right" }, [checksDiv]);
+    mount.appendChild(left);
+    mount.appendChild(right);
   }
 
-  // ─────────── positions ───────────
+  // ─────────── synthetic honesty band ───────────
+  // Load-bearing: always visible when any position is synthetic.
+  // Styled as warn/accruing band; NEVER softened or deleted.
+  function renderSyntheticBand(positions) {
+    const band = document.getElementById("futures-synthetic-band");
+    if (!band) return;
+    const anySynthetic = (positions || []).some(p => p && p.synthetic_pricing);
+    band.style.display = anySynthetic ? "" : "none";
+  }
+
+  // ─────────── subtitle (FUT-1 audit invariant — can't drift from config) ───────────
+  function renderSubtitle(allocation) {
+    const subtitle = document.getElementById("futures-subtitle");
+    if (!subtitle) return;
+    const roots = allocation.enabled_roots || [];
+    // Reviewer fix (PR #1282): keep the overlay's sizing config visible — an
+    // operator must be able to verify base capital + target vol on this page.
+    const cap = allocation.base_capital_cents != null
+      ? "$" + (allocation.base_capital_cents / 100000).toFixed(0) + "k base" : null;
+    const tv = allocation.target_vol_annualized != null
+      ? (allocation.target_vol_annualized * 100).toFixed(1) + "% target vol" : null;
+    const bits = [roots.join(" / "), cap, tv, "TSMOM + beta-hedge · 60s refresh"].filter(Boolean);
+    if (roots.length > 0) {
+      subtitle.textContent = bits.join(" · ");
+    }
+  }
+
+  // ─────────── 1a: positions ───────────
   function renderPositions(positions) {
     const root = document.getElementById("futures-positions-mount");
     if (!root) return;
-    // Amber header note when any position is on the synthetic 50¢ paper
-    // book (futures price feed not yet wired — avg-entry/P&L are fictional).
-    const note = document.getElementById("futures-positions-synthetic-note");
-    const anySynthetic = (positions || []).some(p => p && p.synthetic_pricing);
-    if (note) {
-      note.textContent = anySynthetic
-        ? "⚠ synthetic 50¢ paper book — futures price feed not wired (prices not real)"
-        : "";
-      note.style.display = anySynthetic ? "" : "none";
-    }
     if (!positions || positions.length === 0) {
       root.innerHTML = `<div class="muted" style="font-size:11px">
         no open futures positions — data/paper_futures_state.json absent
@@ -149,7 +289,7 @@
         { key: "contract_id", label: "Contract",
           render: r => `<strong>${App.escapeHtml(r.contract_id)}</strong>` },
         { key: "side", label: "Side",
-          render: r => `<span class="badge">${App.escapeHtml(r.side)}</span>` },
+          render: r => `<span class="pu-pill mute">${App.escapeHtml(r.side)}</span>` },
         { key: "quantity", label: "Qty", num: true },
         { key: "avg_entry_cents", label: "Avg entry",
           render: r => r.synthetic_pricing
@@ -163,15 +303,13 @@
     if (sum) sum.textContent = `${positions.length} contracts open`;
   }
 
-  // ─────────── beta hedge ───────────
+  // ─────────── 1b: beta hedge ───────────
   function renderBetaHedge(bh) {
     const root = document.getElementById("futures-beta-hedge-mount");
     if (!root) return;
     if (!bh || bh.status === "writer_not_wired") {
       root.innerHTML = `<div class="muted" style="font-size:11px">
-        ${App.escapeHtml(bh && bh.detail
-          ? bh.detail
-          : "Beta-hedge writer not wired yet.")}
+        ${App.escapeHtml(bh && bh.detail ? bh.detail : "Beta-hedge writer not wired yet.")}
       </div>`;
       return;
     }
@@ -179,16 +317,13 @@
       root.innerHTML = `<div class="page-error">beta-hedge read failed: ${App.escapeHtml(bh.detail || "?")}</div>`;
       return;
     }
-    // Pre-compute raw string values; escape inline at the
-    // interpolation site so the innerHTML lint detects the escape
-    // (it pattern-matches `${App.escapeHtml(...)}` literally and
-    // doesn't trace pre-escaped variables — see scripts/check_innerhtml_escapes.py).
+    // Pre-compute raw string values; escape inline at interpolation site so the
+    // innerHTML lint detects the escape (pattern-matches `${App.escapeHtml(...)}` —
+    // does not trace pre-escaped variables — see scripts/check_innerhtml_escapes.py).
     const dollarBetaText = bh.dollar_beta_cents == null
-      ? "—"
-      : fmtCents(bh.dollar_beta_cents);
+      ? "—" : fmtCents(bh.dollar_beta_cents);
     const targetText = bh.target_hedge_quantity == null
-      ? "—"
-      : String(bh.target_hedge_quantity);
+      ? "—" : String(bh.target_hedge_quantity);
     const tsText = bh.computed_at ? `computed ${bh.computed_at}` : "";
     const root_ = bh.hedge_root || "?";
     const front = bh.front_month || "?";
@@ -196,22 +331,21 @@
       <table class="dense">
         <tr><th>Dollar beta of equity book</th><td>${App.escapeHtml(String(dollarBetaText))}</td></tr>
         <tr><th>Hedge instrument</th><td>${App.escapeHtml(root_)} · front=${App.escapeHtml(front)}</td></tr>
-        <tr><th>Target contracts (short)</th><td><strong>${App.escapeHtml(String(targetText))}</strong></td></tr>
+        <tr><th>Target contracts (short)</th>
+            <td><strong style="font-size:16px;font-family:var(--font-mono)">${App.escapeHtml(String(targetText))}</strong></td></tr>
       </table>
       <div class="muted" style="font-size:10px; margin-top:6px">${App.escapeHtml(String(tsText))}</div>
     `;
   }
 
-  // ─────────── tsmom ───────────
+  // ─────────── 2: TSMOM ───────────
   function renderTsmom(tsmom) {
     const root = document.getElementById("futures-tsmom-mount");
     const tsEl = document.getElementById("futures-tsmom-ts");
     if (!root) return;
     if (!tsmom || tsmom.status === "writer_not_wired") {
       root.innerHTML = `<div class="muted" style="font-size:11px">
-        ${App.escapeHtml(tsmom && tsmom.detail
-          ? tsmom.detail
-          : "TSMOM signal writer not wired yet.")}
+        ${App.escapeHtml(tsmom && tsmom.detail ? tsmom.detail : "TSMOM signal writer not wired yet.")}
       </div>`;
       if (tsEl) tsEl.textContent = "writer not wired";
       return;
@@ -240,7 +374,8 @@
         { key: "root", label: "Root",
           render: r => `<strong>${App.escapeHtml(r.root)}</strong>` },
         { key: "direction", label: "Direction",
-          render: r => `<span class="badge">${App.escapeHtml(String(r.direction))}</span>` },
+          // mute: direction is informational, not a status verdict
+          render: r => `<span class="pu-pill mute">${App.escapeHtml(String(r.direction))}</span>` },
         { key: "tsmom_return", label: "Return (lookback)",
           render: r => r.tsmom_return == null ? "—"
             : `${(r.tsmom_return * 100).toFixed(2)}%` },
@@ -251,7 +386,7 @@
     });
   }
 
-  // ─────────── roll calendar ───────────
+  // ─────────── 3: roll calendar ───────────
   function renderRoll(rows) {
     const root = document.getElementById("futures-roll-mount");
     if (!root) return;
@@ -262,11 +397,14 @@
       </div>`;
       return;
     }
-    function dttClass(d) {
-      if (d == null) return "muted";
-      if (d <= 3) return "neg";   // imminent roll
-      if (d <= 14) return "warn"; // upcoming
-      return "pos";
+    // Color law:
+    //   ≤3d = warn-orange (actionable roll window, needs attention this shift)
+    //   otherwise = neutral / muted (roll distance is not a status — healthy or not-yet)
+    //   "pos" (green) REMOVED: roll distance is not confirmed money.
+    function dttPillStatus(d) {
+      if (d == null) return "mute";
+      if (d <= 3) return "warn";   // ≤3d: act now
+      return "mute";               // neutral — not yet actionable
     }
     W.DenseTable.render(root, {
       pageSize: 25,
@@ -281,7 +419,7 @@
         { key: "days_to_roll", label: "Days",
           render: r => r.days_to_roll == null
             ? "—"
-            : `<span class="${dttClass(r.days_to_roll)}">${r.days_to_roll}</span>` },
+            : `<span class="pu-pill ${dttPillStatus(r.days_to_roll)}">${r.days_to_roll}d</span>` },
         { key: "exchange", label: "Exch" },
       ],
       rows,
@@ -292,7 +430,10 @@
   async function loadFutures() {
     try {
       const data = await App.fetchJSON("/api/portal/futures");
-      renderStrip(data.allocation || {});
+      const alloc = data.allocation || {};
+      renderSubtitle(alloc);
+      renderSyntheticBand(data.positions || []);
+      bootHero(data);
       renderPositions(data.positions || []);
       renderBetaHedge(data.beta_hedge || {});
       renderTsmom(data.tsmom || {});
