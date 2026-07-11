@@ -1,91 +1,146 @@
-<div class="page-title">
-  Recommended Actions
-  <span class="muted" style="font-size: 11px">
-    Festina conviction worklist · display-only · place limits in Public yourself
-  </span>
-</div>
+<div class="page-title">Recommendations</div>
 
-<!-- Display-only banner: this page never routes an order. -->
-<div class="widget" style="margin-bottom: 8px; border-left: 3px solid var(--accent, #d8a657)">
-  <div class="widget-body" style="font-size: 12px; line-height: 1.5">
-    <strong>Display-only.</strong> Review and place these as limit orders in
-    Public yourself — nothing here is routed or executed. Conviction is a
-    cross-sectional <strong>RANK</strong> (LightGBM LambdaRank), not a
-    probability or expected return; the only meaningful order is conviction
-    DESC, with acceleration as the secondary "is it strengthening?" axis.
-    Prices are <strong>reference marks</strong> (~10-min Public reconcile) —
-    confirm the live quote before placing.
+<style>
+  /* recommendations — page-private layout; shared .pu-* live in portal.css (Wave 0). */
+  #rec-root { display: flex; flex-direction: column; gap: 22px; }
+
+  /* Hero: queue/control anatomy — actionable count is the big number. */
+  #rec-hero { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+  #rec-hero .rh-verdict { display: flex; flex-direction: column; gap: 5px; min-width: 0; flex: 1; }
+  #rec-hero .rh-big { font-family: var(--font-mono); font-size: var(--fs-big, 30px); font-weight: 640;
+    line-height: 1.05; }
+  #rec-hero .rh-label { font-family: var(--font-mono); font-size: 12px; color: var(--muted);
+    letter-spacing: .04em; text-transform: uppercase; margin-top: 1px; }
+  #rec-hero .rh-pills { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  #rec-hero .rh-stats { margin-left: auto; text-align: right; font-family: var(--font-mono); }
+  #rec-hero .rh-stats .rs-line { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  #rec-hero .rh-stats .rs-line strong { color: #E6EAF0; }
+
+  /* Display-only caption band: first-class, not a wall of prose. */
+  #rec-caption { border-left: 3px solid var(--accrue); background: rgba(232,163,61,.06);
+    padding: 10px 14px; border-radius: 0 5px 5px 0; }
+  #rec-caption .cap-head { font-family: var(--font-mono); font-size: 11.5px; font-weight: 700;
+    color: var(--accrue); letter-spacing: .04em; margin-bottom: 5px; }
+  #rec-caption .cap-body { font-size: 11.5px; line-height: 1.6; color: var(--muted); }
+  #rec-caption .cap-body strong { color: #E6EAF0; }
+
+  /* Controls strip: compact, leads the section. */
+  #rec-controls { display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap;
+    background: var(--surf); border: 1px solid var(--hair); border-radius: 5px; padding: 10px 14px; }
+  #rec-controls label { font-family: var(--font-mono); font-size: 11px; display: flex;
+    flex-direction: column; gap: 3px; }
+  #rec-controls .ctl-key { color: var(--muted); letter-spacing: .04em; text-transform: uppercase;
+    font-size: 10px; }
+  #rec-controls input[type=number] { background: var(--bg-2, #1a1f27); border: 1px solid var(--hair);
+    color: #E6EAF0; font-family: var(--font-mono); font-size: 12px; padding: 4px 6px;
+    border-radius: 3px; width: 110px; }
+  #rec-controls input[type=number]:focus-visible { outline: 2px solid var(--live); outline-offset: 1px; }
+  #rec-controls #rec-refresh { align-self: flex-end; margin-bottom: 0; }
+  #rec-controls #rec-status { font-family: var(--font-mono); font-size: 10.5px; color: var(--faint, #5a6472);
+    align-self: flex-end; margin-left: auto; }
+
+  /* Errors box: DOM-constructed, XSS-safe — keep the same construction method. */
+  #rec-errors .page-error { font-family: var(--font-mono); font-size: 11px; }
+
+  /* Worklist widget */
+  #rec-worklist-widget { background: var(--surf, #111419); border: 1px solid var(--hair); border-radius: 5px; }
+  #rec-worklist-header { padding: 10px 14px; border-bottom: 1px solid var(--hair);
+    display: flex; align-items: center; gap: 8px; }
+  #rec-worklist-header .wh-title { font-family: var(--font-mono); font-size: 12px; color: #E6EAF0;
+    font-weight: 600; flex: 1; }
+  #rec-worklist-header #rec-worklist-summary { font-family: var(--font-mono); font-size: 11px;
+    color: var(--muted); }
+  #rec-worklist-body { padding: 12px 14px; }
+</style>
+
+<div id="rec-root">
+
+  <!-- Hero: the one question for a queue/control page — how many + how fresh? -->
+  <div id="rec-hero" class="pu-hero">
+    <div class="rh-verdict">
+      <div class="rh-big" id="rec-hero-count">—</div>
+      <div class="rh-label">orders to place</div>
+      <div class="rh-pills" id="rec-hero-pills"></div>
+    </div>
+    <div class="rh-stats" id="rec-hero-stats"></div>
   </div>
-</div>
 
-<!-- Controls: capital + discount %. Re-fetch on change. -->
-<div class="widget" style="margin-bottom: 8px">
-  <div class="widget-body" style="display: flex; gap: 16px; align-items: flex-end; flex-wrap: wrap">
-    <label style="font-size: 11px">
-      <div class="muted">Capital ($)</div>
-      <input type="number" id="rec-capital" value="5000" min="1" step="500"
-             style="width: 120px; margin-top: 2px" />
-    </label>
-    <label style="font-size: 11px">
-      <div class="muted">Discount (%)</div>
-      <input type="number" id="rec-discount" value="2.0" min="0" max="50" step="0.5"
-             style="width: 90px; margin-top: 2px" />
-    </label>
-    <button id="rec-refresh" class="btn" style="margin-bottom: 1px">Recompute</button>
-    <span class="muted" id="rec-status" style="font-size: 11px"></span>
+  <!-- Display-only ADR caption band — load-bearing, never softened. -->
+  <div id="rec-caption">
+    <div class="cap-head">DISPLAY-ONLY — REVIEW AND PLACE THESE AS LIMIT ORDERS IN PUBLIC YOURSELF</div>
+    <div class="cap-body">
+      Nothing here is routed or executed. Conviction is a cross-sectional
+      <strong>RANK</strong> (LightGBM LambdaRank), not a probability or expected
+      return; the only meaningful order is conviction DESC, with acceleration as
+      the secondary "is it strengthening?" axis.
+      Prices are <strong>reference marks</strong> (~10-min Public reconcile) —
+      confirm the live quote before placing.
+    </div>
   </div>
-</div>
 
-<!-- Stat strip -->
-<div class="grid cols-12" id="rec-strip" style="margin-bottom: 8px; gap: 8px">
-  <div class="span-3" data-stat="rec-run-age"></div>
-  <div class="span-3" data-stat="rec-actionable"></div>
-  <div class="span-3" data-stat="rec-scored"></div>
-  <div class="span-3" data-stat="rec-prices"></div>
-</div>
+  <!-- 1 · Controls + Worklist -->
+  <div>
+    <div class="pu-eyebrow">1 · Worklist <span class="note">— ranked by conviction · place as limit orders in Public</span></div>
 
-<!-- Errors row (soft-failed sub-reads). -->
-<div id="rec-errors" style="margin-bottom: 8px"></div>
+    <!-- Controls strip: capital + discount inputs + Recompute. Leads the section. -->
+    <div id="rec-controls" style="margin-bottom: 10px">
+      <label>
+        <span class="ctl-key">Capital ($)</span>
+        <input type="number" id="rec-capital" value="5000" min="1" step="500" />
+      </label>
+      <label>
+        <span class="ctl-key">Discount (%)</span>
+        <input type="number" id="rec-discount" value="2.0" min="0" max="50" step="0.5" />
+      </label>
+      <button id="rec-refresh" class="btn">Recompute</button>
+      <span id="rec-status"></span>
+    </div>
 
-<!-- Prominent ranked worklist. -->
-<div class="grid cols-12">
-  <div class="span-12">
-    <div class="widget" data-widget-id="rec-worklist">
-      <div class="widget-header">
-        <span class="title">Worklist · ranked by conviction</span>
-        <span class="muted" id="rec-worklist-summary">latest Festina run</span>
+    <!-- Errors row (soft-failed sub-reads). DOM-constructed — never innerHTML. -->
+    <div id="rec-errors" style="margin-bottom: 8px"></div>
+
+    <!-- Worklist table -->
+    <div id="rec-worklist-widget">
+      <div id="rec-worklist-header">
+        <span class="wh-title">Conviction worklist</span>
+        <span id="rec-worklist-summary">latest Festina run</span>
       </div>
-      <div class="widget-body">
+      <div id="rec-worklist-body">
         <div id="rec-worklist-mount"></div>
       </div>
     </div>
   </div>
+
 </div>
 
 <script>
 (function () {
+  "use strict";
   const App = window.SibylPortal;
   const W = window.SibylWidgets || {};
+  const { el, freshChip } = window.SibylWidgets.dom || {};
   const state = { pollTimer: null };
 
+  // ─────────── formatting helpers ───────────
   function fmtCents(c) {
     if (c == null) return "—";
-    return App.fmtUSD ? App.fmtUSD(c / 100) : `$${(c / 100).toFixed(2)}`;
+    return App.fmtUSD ? App.fmtUSD(c / 100) : "$" + (c / 100).toFixed(2);
   }
 
   function fmtCentsPlain(c) {
     // Plain dollar price (limit column) — no k/M abbreviation so a $182.34
     // limit renders exactly, not "$0.2k".
     if (c == null) return "—";
-    return `$${(c / 100).toFixed(2)}`;
+    return "$" + (c / 100).toFixed(2);
   }
 
-  // Action badge classes: BUY/ADD green (additive), TRIM amber, EXIT red,
-  // HOLD/REBALANCE neutral. Returns a CSS class the dense table renders.
+  // Action chip class — color law: BUY=cyan(ok), HOLD=mute, EXIT/TRIM=warn-orange.
+  // Green is RESERVED for live-confirmed money; BUY on a display-only
+  // recommendations page is an instruction, not a fill confirmation.
   function actionClass(action) {
-    if (action === "BUY" || action === "ADD") return "pos";
+    if (action === "BUY" || action === "ADD") return "ok";
     if (action === "TRIM") return "warn";
-    if (action === "EXIT") return "neg";
+    if (action === "EXIT") return "warn";
     return "muted";
   }
 
@@ -98,51 +153,82 @@
 
   function trendClass(accel) {
     if (accel == null) return "muted";
-    if (accel > 1e-6) return "pos";
-    if (accel < -1e-6) return "neg";
+    if (accel > 1e-6) return "pnl-up";
+    if (accel < -1e-6) return "pnl-down";
     return "muted";
   }
 
-  // ─────────── stat strip ───────────
-  function renderStrip(header) {
-    const strip = document.getElementById("rec-strip");
-    if (!strip) return;
-    const ageH = header.age_hours;
-    const ageText = ageH == null ? "—" : `${ageH.toFixed(1)}h ago`;
-    // Surface the run date alongside the age so an old run reads honestly.
-    const runDate = header.run_at ? String(header.run_at).slice(0, 10) : null;
-    const runDelta = runDate ? `${runDate} · ${ageText}` : ageText;
-    W.StatCard.render(strip.querySelector("[data-stat=rec-run-age]"), {
-      title: "LATEST RUN",
-      value: header.run_id == null ? "no run" : `#${header.run_id}`,
-      delta: runDelta,
-      // Stale → red; merely aging (>24h, sub-stale) → amber; fresh → neutral.
-      valueClass: header.stale ? "neg" : (ageH != null && ageH > 24 ? "warn" : ""),
-    });
-    W.StatCard.render(strip.querySelector("[data-stat=rec-actionable]"), {
-      title: "ACTIONABLE",
-      value: String(header.n_actionable ?? 0),
-      delta: "orders to place",
-    });
-    W.StatCard.render(strip.querySelector("[data-stat=rec-scored]"), {
-      title: "SCORED",
-      value: String(header.n_scored ?? 0),
-      delta: verdictSummary(header.verdict_counts || {}),
-    });
-    const ageS = header.positions_age_s;
-    W.StatCard.render(strip.querySelector("[data-stat=rec-prices]"), {
-      title: header.prices_are_reference ? "MARKS (REFERENCE)" : "PRICES",
-      value: ageS == null ? "—" : (App.fmtAge ? App.fmtAge(ageS) : `${Math.floor(ageS)}s`),
-      delta: "Public reconcile age",
-    });
-  }
+  // ─────────── hero ───────────
+  // Paints synchronously from the header fields. Called once on load and once
+  // after each successful fetch so the hero reflects the latest data.
+  function renderHero(header) {
+    header = header || {};
+    const countEl = document.getElementById("rec-hero-count");
+    const pillsEl = document.getElementById("rec-hero-pills");
+    const statsEl = document.getElementById("rec-hero-stats");
+    if (!countEl) return;
 
-  function verdictSummary(counts) {
-    const parts = [];
+    const n = header.n_actionable;
+    const ageH = header.age_hours;
+    const stale = !!header.stale;
+
+    // Actionable count + freshness color
+    const countColor = stale ? "var(--breach)"
+      : (ageH != null && ageH > 24 ? "var(--warn-c)"
+      : ageH != null ? "var(--live)"
+      : "var(--muted)");
+    countEl.textContent = String(n ?? "—");
+    countEl.style.color = countColor;
+
+    // Pill row: freshness chip + verdict breakdown pills
+    pillsEl.replaceChildren();
+    // Run freshness pill (using freshChip semantics adapted to hours)
+    const ageS = ageH != null ? ageH * 3600 : null;
+    // warn at 24h (86400s), stale at 48h (172800s) — but respect the stale flag
+    const freshnessChip = (function () {
+      if (ageS == null) return el("span", { cls: "pu-pill mute", text: "no run" });
+      const cls = stale ? "fail" : (ageH > 24 ? "accruing" : "ok");
+      const label = ageH.toFixed(1) + "h ago";
+      const runDate = header.run_at ? String(header.run_at).slice(0, 10) : null;
+      const titleStr = runDate ? runDate + " · " + label : label;
+      return el("span", { cls: "pu-pill " + cls, text: label, title: titleStr });
+    })();
+    pillsEl.appendChild(freshnessChip);
+
+    // Verdict counts pills (HOLD/WATCH/TRIM/EXIT)
+    const counts = header.verdict_counts || {};
     for (const k of ["HOLD", "WATCH", "TRIM", "EXIT"]) {
-      if (counts[k]) parts.push(`${counts[k]} ${k}`);
+      if (counts[k]) {
+        // Panel fix (PR #1284): WATCH = accruing (needs monitoring), per the
+        // semantic ladder; HOLD stays mute (neutral); EXIT/TRIM warn-orange.
+        const vcls = (k === "EXIT" || k === "TRIM") ? "warn" : (k === "WATCH" ? "accruing" : "mute");
+        pillsEl.appendChild(el("span", { cls: "pu-pill " + vcls, text: counts[k] + " " + k }));
+      }
     }
-    return parts.join(" · ") || "—";
+
+    // Run # + marks-reference age as right-hand stats
+    statsEl.replaceChildren();
+    if (header.run_id != null) {
+      const runLine = el("div", { cls: "rs-line" });
+      runLine.appendChild(el("span", { text: "run " }));
+      runLine.appendChild(el("strong", { text: "#" + String(header.run_id) }));
+      statsEl.appendChild(runLine);
+    }
+    const posAgeS = header.positions_age_s;
+    if (posAgeS != null) {
+      const ageLabel = App.fmtAge ? App.fmtAge(posAgeS) : Math.floor(posAgeS) + "s";
+      const pricesKey = header.prices_are_reference ? "marks" : "prices";
+      const ageLine = el("div", { cls: "rs-line" });
+      ageLine.appendChild(el("span", { text: pricesKey + " " }));
+      // freshChip semantics for marks age: warn=2min, stale=10min
+      ageLine.appendChild(freshChip(posAgeS, { warnS: 120, staleS: 600 }));
+      statsEl.appendChild(ageLine);
+    }
+    // SCORED · ACTIONABLE summary line
+    const scoredLine = el("div", { cls: "rs-line" });
+    scoredLine.appendChild(el("strong", { text: String(header.n_scored ?? "—") }));
+    scoredLine.appendChild(el("span", { text: " scored" }));
+    statsEl.appendChild(scoredLine);
   }
 
   // ─────────── errors ───────────
@@ -163,7 +249,7 @@
     box.appendChild(head);
     keys.forEach((k, i) => {
       const line = document.createElement("span");
-      line.textContent = `${k}: ${errors[k]}`;
+      line.textContent = k + ": " + errors[k];
       box.appendChild(line);
       if (i < keys.length - 1) box.appendChild(document.createElement("br"));
     });
@@ -181,7 +267,7 @@
       return;
     }
     if (sum) {
-      sum.textContent = `${rows.length} scored · ${header.n_actionable ?? 0} actionable`;
+      sum.textContent = (rows.length) + " scored · " + (header.n_actionable ?? 0) + " actionable";
     }
     // Normalize the conviction BAR width across this run's actual composite
     // range (narrow range → bars otherwise all look identical). Computed once
@@ -203,7 +289,7 @@
       search: true,
       columns: [
         { key: "action", label: "Action",
-          render: r => `<span class="badge ${actionClass(r.action)}">${App.escapeHtml(String(r.action || "HOLD"))}</span>` },
+          render: r => `<span class="pu-pill ${actionClass(r.action)}">${App.escapeHtml(String(r.action || "HOLD"))}</span>` },
         { key: "ticker", label: "Ticker",
           render: r => `<strong>${App.escapeHtml(String(r.ticker))}</strong>` },
         { key: "composite", label: "Conviction",
@@ -213,7 +299,7 @@
           sortKey: r => r.acceleration || 0,
           render: r => `<span class="${trendClass(r.acceleration)}">${trendArrow(r.acceleration)}</span>` },
         { key: "side", label: "Side",
-          render: r => r.side ? `<span class="badge">${App.escapeHtml(String(r.side))}</span>` : "—" },
+          render: r => r.side ? `<span class="pu-pill mute">${App.escapeHtml(String(r.side))}</span>` : "—" },
         { key: "limit_market_cents", label: "Limit (mkt)", num: true,
           sortKey: r => r.limit_market_cents || 0,
           // "≈" flags a stale score-fallback price (not a ~10-min reconcile mark).
@@ -232,7 +318,7 @@
           render: r => r.notional_cents == null ? "—" : fmtCents(Math.abs(r.notional_cents)) },
         { key: "target_weight", label: "Target %", num: true,
           sortKey: r => r.target_weight || 0,
-          render: r => r.target_weight == null ? "—" : `${(r.target_weight * 100).toFixed(1)}%` },
+          render: r => r.target_weight == null ? "—" : (r.target_weight * 100).toFixed(1) + "%" },
         { key: "current_shares", label: "You hold",
           render: r => holdCell(r) },
       ],
@@ -243,7 +329,8 @@
   // Conviction rendered as a bar (width normalized over this run's composite
   // range so a narrow range still differentiates names) + the TRUE numeric
   // value. When min==max (single name / flat run), show a half bar to avoid
-  // div-by-zero.
+  // div-by-zero. Bar fill is cyan (neutral/informational) — NOT green
+  // (reserved for live-confirmed money per the Pulse color law).
   function convictionBar(c, domainMin, domainMax) {
     const v = c == null ? 0 : c;
     let frac;
@@ -257,7 +344,7 @@
     const width = App.escapeHtml(String(pct.toFixed(1)));
     return `<div style="display:flex;align-items:center;gap:6px">
       <div style="flex:1;height:8px;background:var(--bg-2,#2a2a2a);border-radius:2px;overflow:hidden">
-        <div style="height:100%;width:${width}%;background:var(--accent,#7daea3)"></div>
+        <div style="height:100%;width:${width}%;background:var(--live,#3DD9C6);opacity:0.6"></div>
       </div>
       <span style="font-variant-numeric:tabular-nums;min-width:42px">${label}</span>
     </div>`;
@@ -295,11 +382,11 @@
       const url = `/api/portal/festina/worklist?capital=${encodeURIComponent(cap)}&discount_pct=${encodeURIComponent(disc)}`;
       const data = await App.fetchJSON(url);
       const header = data.header || {};
-      renderStrip(header);
+      renderHero(header);
       renderErrors(data.errors || {});
       renderWorklist(data.rows || [], header);
       if (status) {
-        const gen = header.generated_at ? `updated ${header.generated_at}` : "";
+        const gen = header.generated_at ? "updated " + header.generated_at : "";
         status.textContent = gen;
       }
     } catch (err) {
@@ -332,6 +419,8 @@
 
   App.pages = App.pages || {};
   App.pages.recommendations = function () {
+    // Paint hero synchronously in LOADING state so the page is never blank
+    renderHero({});
     wireControls();
     loadWorklist();
     startPolling();
