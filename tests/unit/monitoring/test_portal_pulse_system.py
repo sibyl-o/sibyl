@@ -112,3 +112,19 @@ class TestShell:
         # group labels adopt the eyebrow letterspacing treatment
         seg = css.split(".nav-group-label", 1)[1].split("}", 1)[0]
         assert "letter-spacing: 0.16em" in seg
+
+
+class TestPulseDogfood:
+    def test_pulse_no_local_builder_copies(self):
+        page = _read("pages/pulse.html")
+        for local in ("function el(", "function svgEl(", "function sparkline(", "function rail("):
+            assert local not in page, f"pulse.html still defines local {local}"
+        assert "SibylWidgets.dom" in page
+        assert "SibylWidgets.Sparkline" in page
+
+    def test_pulse_scoped_css_deduplicated(self):
+        page = _read("pages/pulse.html")
+        # the de-scoped shared classes must no longer be redefined locally
+        for dup in (".pu-pill {", ".pu-tile {", ".pu-hero {", ".pu-track {",
+                    ".pu-card {", ".pu-money {", ".pu-ops {"):
+            assert ("#pulse-root " + dup) not in page, f"duplicated shared CSS: {dup}"
