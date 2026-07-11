@@ -118,7 +118,7 @@
   "use strict";
   const App = window.SibylPortal;
   const W = window.SibylWidgets || {};
-  const { el, freshChip } = window.SibylWidgets.dom;
+  const { el, freshChip } = window.SibylWidgets.dom || {};
   const state = { pollTimer: null };
 
   // ─────────── formatting helpers ───────────
@@ -153,8 +153,8 @@
 
   function trendClass(accel) {
     if (accel == null) return "muted";
-    if (accel > 1e-6) return "pos";
-    if (accel < -1e-6) return "neg";
+    if (accel > 1e-6) return "pnl-up";
+    if (accel < -1e-6) return "pnl-down";
     return "muted";
   }
 
