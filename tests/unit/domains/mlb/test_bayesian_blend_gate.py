@@ -67,9 +67,11 @@ def test_mlb_default_blend_is_zero():
     assert MLBPredictionModel()._bayesian_blend == 0.0
 
 
-def test_nhl_default_blend_is_point_four_and_configurable():
-    assert NHLPredictionModel()._bayesian_blend == 0.4
-    assert NHLPredictionModel(bayesian_blend=0.0)._bayesian_blend == 0.0
+def test_nhl_default_blend_is_zero_and_configurable():
+    # ADR-025: default 0.4 → 0.0 — the NHL posterior was trained in the
+    # leaky-feature era; re-enable only via an honest re-fit candidate.
+    assert NHLPredictionModel()._bayesian_blend == 0.0
+    assert NHLPredictionModel(bayesian_blend=0.4)._bayesian_blend == 0.4
 
 
 def test_blend_zero_with_expert_equals_no_expert():
