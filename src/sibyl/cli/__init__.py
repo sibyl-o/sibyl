@@ -619,7 +619,10 @@ def train(
     feature_allowlist_file: str | None = typer.Option(
         None,
         "--feature-allowlist-file",
-        help="Path to feature allowlist file (equities, one feature per line)",
+        help=(
+            "Path to feature allowlist file (equities: one feature per line; "
+            "nfl: JSON array or one per line, e.g. a model dir's feature_names.json)"
+        ),
     ),
     bayesian: bool = typer.Option(
         False,

@@ -1365,6 +1365,31 @@ def train_impl(
 
     trainer = NFLModelTrainer(db=database, output_dir=output_dir)
 
+    # NFL allowlist (ADR-024 LF-v4 rebaseline): JSON array (a predecessor
+    # model dir's feature_names.json) or one name per line.
+    nfl_allowlist: list[str] | None = None
+    if feature_allowlist_file:
+        raw = Path(feature_allowlist_file).read_text()
+        allow_parsed: Any
+        try:
+            allow_parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            allow_parsed = [line.strip() for line in raw.splitlines() if line.strip()]
+        if (
+            not isinstance(allow_parsed, list)
+            or not allow_parsed
+            or not all(isinstance(n, str) for n in allow_parsed)
+        ):
+            console.print(
+                "[red]--feature-allowlist-file must be a JSON array of "
+                "strings or one feature name per line[/]"
+            )
+            raise typer.Exit(1)
+        nfl_allowlist = allow_parsed
+        console.print(
+            f"Feature allowlist: [cyan]{len(nfl_allowlist)}[/] names from {feature_allowlist_file}"
+        )
+
     from rich.progress import Progress
 
     with Progress(console=console) as progress:
@@ -1388,6 +1413,7 @@ def train_impl(
                         tune=tune,
                         min_feature_importance=0.005,
                         tracker=tracker,
+                        feature_allowlist=nfl_allowlist,
                     )
             else:
                 metrics = trainer.train(
@@ -1396,6 +1422,7 @@ def train_impl(
                     progress_cb=progress_cb,
                     tune=tune,
                     min_feature_importance=0.005,
+                    feature_allowlist=nfl_allowlist,
                 )
         except Exception as e:
             console.print(f"[red]Training failed: {e}[/]")
