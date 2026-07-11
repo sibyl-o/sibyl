@@ -199,7 +199,9 @@
     const counts = header.verdict_counts || {};
     for (const k of ["HOLD", "WATCH", "TRIM", "EXIT"]) {
       if (counts[k]) {
-        const vcls = (k === "EXIT" || k === "TRIM") ? "warn" : "mute";
+        // Panel fix (PR #1284): WATCH = accruing (needs monitoring), per the
+        // semantic ladder; HOLD stays mute (neutral); EXIT/TRIM warn-orange.
+        const vcls = (k === "EXIT" || k === "TRIM") ? "warn" : (k === "WATCH" ? "accruing" : "mute");
         pillsEl.appendChild(el("span", { cls: "pu-pill " + vcls, text: counts[k] + " " + k }));
       }
     }
