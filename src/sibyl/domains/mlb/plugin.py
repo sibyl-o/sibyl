@@ -203,7 +203,11 @@ class MLBDomainPlugin(DomainPlugin):
             self._routing_health_cache = (False, "mlb_db_missing")
         else:
             try:
-                self._db.fetch_one("SELECT 1")
+                # MLBDatabase has no fetch_one — this probe threw
+                # AttributeError since it shipped, reporting a healthy DB as
+                # mlb_db_unhealthy on every check (found during the ADR-025
+                # rollout; pre-existing, non-blocking for paper trading).
+                self._db.fetch_dataframe("SELECT 1")
                 self._routing_health_cache = (True, None)
             except Exception as exc:  # noqa: BLE001
                 self._routing_health_cache = (False, f"mlb_db_unhealthy:{type(exc).__name__}")
