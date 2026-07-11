@@ -17,7 +17,7 @@
 ## Known biases (pre-registered, documented)
 Limit/mid booking has phantom-entry (over-book) + partial-remainder (under-book) skews — Phase-5 fill sim wave-3; put-write benchmark magnitudes approximate (underlying backtest's internal sizing look-ahead), dates honest; benchmark realized-step understates intra-period vol (never PSR-scored, so no claim).
 
-## Wave-3 backlog
-Preset calibration vs accrued NBBO spreads; DM/HAC at n>60; ratio_spread per-leg fill schema; campaign-wide FDR budget; kill stage ii; futures 1/N control.
+## Wave-3 — SHIPPED 2026-07-09 (#1240–#1244)
+Decision protocol LOCKED (`docs/preregistration/2026-08-19-decision-protocol.md` — closes campaign FDR + ADR-023 D3); preset calibration harness live (`write_fill_calibration.py`, Fri 23:05 UTC, measure-only, no floor) fed by the un-starved NBBO capture (#1241 fallback book fetch — 21/21 lines had been null); futures MOP-vs-vanilla paired artifact (`futures_paired.json`, informational-only — the pre-registered benchmark comparison, NOT 1/N: a 1/N over the singleton futures family is the member itself); ratio_spread per-leg `filled_qty` schema (#1244, `request_id::symbol` keys + rollback bare-key mirror); watchdog sliced inter-cycle wait (#1243 — the 300s arms were DOA since first deploy). First full cycle recorded 2026-07-09: 12/12 first returns, control_1n day 1, points_written=0 (floor holding). GATED remainders (not buildable): kill stage ii (first operator-confirmed kill + ≥30 pub obs), DM/HAC (n>60 ~Sep), decision-look runner (build near Aug-19).
 
-Related: `mem:handoff/session_handoff` (the shipping session), ADR-021 (measurement-first framing), ADR-005 (promotion asymmetry).
+Related: `mem:handoff/session_handoff_2026-07-09_panel-sweep-tidying` (the shipping session), ADR-021 (measurement-first framing), ADR-005 (promotion asymmetry).
