@@ -276,7 +276,7 @@
     ]);
 
     /* Right: sub-check pills */
-    const checksDiv = el("div", { attr: { id: "risk-hero-checks" } });
+    const checksDiv = el("div", { attrs: { id: "risk-hero-checks" } });
     for (const ck of verdict.checks) {
       const ckPill = el("span", { cls: "pu-pill " + ck.status });
       ckPill.appendChild(el("span", { text: ck.label + " " }));
@@ -516,7 +516,7 @@
         const dd = peak > 0 ? (eq - peak) / peak : 0;
         return [t, dd];
       });
-      const chartDiv = el("div", { attr: { id: "risk-dd-chart-mount" } });
+      const chartDiv = el("div", { attrs: { id: "risk-dd-chart-mount" } });
       chartDiv.style.marginBottom = "8px";
       mount.appendChild(chartDiv);
       W.LineChart.render(chartDiv, {
