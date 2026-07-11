@@ -207,3 +207,33 @@ class TestExtract:
         ext = MarketFeatureExtractor()
         f = ext.extract(_game(number=3), df)
         assert math.isnan(f["opening_consensus"])
+
+
+class TestPitGuard:
+    def test_underway_event_excluded(self):
+        # Panel round (3-leg CRITICAL): international openers (Tokyo/Seoul)
+        # start before 10:30Z — a snapshot at/after first pitch is closing/
+        # live data. Such events must be honest NaN.
+        df = _odds_df([_h2h(commence="2026-07-11T09:10:00Z")])  # pre-snapshot pitch
+        ext = MarketFeatureExtractor()
+        f = ext.extract(_game(), df)
+        assert math.isnan(f["opening_consensus"])
+
+    def test_post_snapshot_event_included(self):
+        df = _odds_df([_h2h(commence="2026-07-11T17:05:00Z")])
+        ext = MarketFeatureExtractor()
+        f = ext.extract(_game(), df)
+        assert not math.isnan(f["opening_consensus"])
+
+    def test_doubleheader_identical_starts_is_nan(self):
+        # Identical scheduled starts: commence-time rank cannot honestly
+        # disambiguate the twin bill.
+        df = _odds_df(
+            [
+                _h2h(event="a", commence="2026-07-11T17:05:00Z"),
+                _h2h(event="b", commence="2026-07-11T17:05:00Z"),
+            ]
+        )
+        ext = MarketFeatureExtractor()
+        f = ext.extract(_game(number=1), df)
+        assert math.isnan(f["opening_consensus"])

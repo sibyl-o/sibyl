@@ -29,6 +29,11 @@ import math
 
 import pandas as pd
 
+from sibyl.domains.mlb.ingestion.odds_backfill import (
+    SNAPSHOT_HOUR_UTC,
+    SNAPSHOT_MINUTE_UTC,
+)
+
 logger = logging.getLogger(__name__)
 
 #: The exact feature names this extractor emits (opening-only).
@@ -132,11 +137,29 @@ class MarketFeatureExtractor:
             if rows.empty:
                 return features
 
+            # PIT guard (panel round): the 10:30Z premise fails for
+            # international openers (Tokyo/Seoul first pitch ~09:00-10:00Z)
+            # — a snapshot at/after first pitch is closing/live data, not an
+            # opening line. Drop any event already underway at the snapshot
+            # instant; honest NaN beats leaked marquee games.
+            snapshot_instant = pd.Timestamp(target_date, tz="UTC") + pd.Timedelta(
+                hours=SNAPSHOT_HOUR_UTC, minutes=SNAPSHOT_MINUTE_UTC
+            )
+            commence = pd.to_datetime(rows["commence_time"], utc=True)
+            rows = rows[commence > snapshot_instant]
+            if rows.empty:
+                return features
+
             event_ids = list(rows["event_id"].unique())
             if len(event_ids) > 1:
                 # Doubleheader: rank the snapshot's events by commence_time
                 # and match the game_number the P0 serve fix supplies.
-                order = rows.groupby("event_id")["commence_time"].min().sort_values().index.tolist()
+                starts = rows.groupby("event_id")["commence_time"].min().sort_values()
+                if starts.duplicated().any():
+                    # Twin bill with identical scheduled starts — commence-
+                    # time rank cannot honestly disambiguate. NaN.
+                    return features
+                order = starts.index.tolist()
                 try:
                     idx = int(game.get("game_number") or 1) - 1
                     if idx < 0:
