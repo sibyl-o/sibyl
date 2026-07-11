@@ -62,3 +62,20 @@ class TestTokens:
         css = _read("css/portal.css")
         good = css.split(".badge.good", 1)[1].split("}", 1)[0]
         assert "--live" in good, ".badge.good must use var(--live), not green"
+
+
+class TestDomModule:
+    def test_dom_js_registers_namespace(self):
+        js = _read("js/widgets/dom.js")
+        assert "window.SibylWidgets.dom" in js
+        for fn in ("function el(", "function svgEl(", "function freshChip("):
+            assert fn in js, f"dom.js missing {fn}"
+        # lint-safe: builders must not use innerHTML
+        assert "innerHTML" not in js
+
+    def test_dom_js_loaded_before_spark_and_widgets(self):
+        html = _read("index.html")
+        i_dom = html.index("js/widgets/dom.js")
+        i_spark = html.index("js/widgets/spark.js")
+        i_stat = html.index("js/widgets/stat-card.js")
+        assert i_dom < i_spark < i_stat
