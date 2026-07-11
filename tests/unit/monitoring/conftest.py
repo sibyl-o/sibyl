@@ -179,17 +179,23 @@ def _reset_portal_hot_caches():
     the next.
     """
     try:
+        from sibyl.monitoring import decision_support as _ds
         from sibyl.monitoring import portal_routes as _pr
 
         _pr._reset_nav_cache()
         _pr._reset_worklist_cache()
+        _pr._reset_live_composite_cache()
+        _ds._reset_units_cache()
     except Exception:
         pass
     yield
     try:
+        from sibyl.monitoring import decision_support as _ds
         from sibyl.monitoring import portal_routes as _pr
 
         _pr._reset_nav_cache()
         _pr._reset_worklist_cache()
+        _pr._reset_live_composite_cache()
+        _ds._reset_units_cache()
     except Exception:
         pass

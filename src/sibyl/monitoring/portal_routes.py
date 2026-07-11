@@ -912,6 +912,7 @@ def summarize_audit_trail(
 # async subprocess on the cold path).
 
 from sibyl.cache import TTLCache as _TTLCache  # noqa: E402
+from sibyl.monitoring.cache_helpers import SingleFlightTTL as _SingleFlightTTL  # noqa: E402
 
 _FESTINA_WEIGHTS_CACHE: _TTLCache[str, dict[str, Any]] = _TTLCache(ttl_seconds=300.0)
 
@@ -1625,6 +1626,23 @@ def _reset_worklist_cache() -> None:
     """Test helper — drop the worklist cache (and the cohort sub-cache)."""
     _WORKLIST_CACHE.clear()
     _FESTINA_COHORT_CACHE.clear()
+
+
+# /api/portal/live composite — 5s TTL + single-flight coalescing.
+#
+# The 12-section composite is read-only monitoring where seconds-stale is
+# acceptable.  Memoising it collapses the page-load burst + 30s poll + every
+# concurrent tab/operator into ONE origin computation per 5s window, and the
+# parallel fan-out inside the loader bounds a cache-miss to ~max(sub-read)
+# instead of the sum.  Role-blind key "live" is safe: the payload is
+# role-invariant at a single Role.ANALYST floor with no query params (see the
+# SingleFlightTTL contract).
+_LIVE_COMPOSITE = _SingleFlightTTL(ttl_seconds=5.0)
+
+
+def _reset_live_composite_cache() -> None:
+    """Test helper — drop the /api/portal/live composite cache."""
+    _LIVE_COMPOSITE.clear()
 
 
 def _get_festina_cohort_item() -> dict[str, Any] | None:
@@ -8355,6 +8373,25 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         dict and is logged; the response never 500s. The client falls
         back to the individual endpoints per-section on error.
         """
+        # 5s TTL + single-flight: collapse the page-load burst + 30s poll +
+        # every concurrent tab into ONE origin computation per window.
+        return await _LIVE_COMPOSITE.get_or_load("live", _build_live_payload)
+
+    async def _build_live_payload() -> dict[str, Any]:
+        """Assemble the 12-section Live composite with a bounded-parallel fan-out.
+
+        Extracted from ``api_portal_live`` so it can be memoised + single-flighted
+        by ``_LIVE_COMPOSITE``.  The 12 sub-reads are INDEPENDENT and each keeps
+        its own try/except, so one failure degrades only that section — but they
+        now run CONCURRENTLY under a ``Semaphore(4)`` (≤ the 5-connection PG pool,
+        leaving one free), turning the latency from the *sum* of the reads into
+        ~the *max*.  Every loader resolves its target at call time (per-call
+        imports for the ``ops_dashboard``/``decision_support`` symbols, bare-name
+        lambdas for the module-local helpers + reader methods) so a monkeypatched
+        producer is still picked up.  ``generated_at`` is computed HERE and never
+        mutated after ``get_or_load`` returns — the cached payload is shared and
+        must stay immutable (see ``SingleFlightTTL``).
+        """
         result: dict[str, Any] = {
             "generated_at": datetime.now(UTC).isoformat(),
             "trading": None,
@@ -8370,110 +8407,87 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             "halts_active": None,
             "units_failed": None,
         }
+        sem = asyncio.Semaphore(4)
 
-        # 1. Trading books + registry status badges.
-        try:
+        async def _section(key: str, loader: Any, on_err: Any) -> None:
+            async with sem:
+                try:
+                    result[key] = await asyncio.to_thread(loader)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("live: %s read failed: %s", key, exc)
+                    result[key] = on_err(exc)
+
+        # Loaders whose target must be re-resolved per call so monkeypatch works.
+        def _load_trading() -> Any:
             from sibyl.monitoring.ops_dashboard import _read_trading_with_status
 
-            result["trading"] = await asyncio.to_thread(_read_trading_with_status, reader)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("live: trading read failed: %s", exc)
-            result["trading"] = {"states": [], "error": _safe_error(exc)}
+            return _read_trading_with_status(reader)
 
-        # 2. Portfolio-level Greeks (OCaml DX IPC file).
-        try:
+        def _load_greeks() -> Any:
             from sibyl.monitoring.ops_dashboard import _read_portfolio_greeks
 
-            result["portfolio_greeks"] = await asyncio.to_thread(_read_portfolio_greeks, reader)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("live: portfolio_greeks read failed: %s", exc)
-            result["portfolio_greeks"] = {"status": "corrupt", "error": _safe_error(exc)}
+            return _read_portfolio_greeks(reader)
 
-        # 3. Risk-state snapshot.
-        try:
-            result["risk"] = await asyncio.to_thread(reader.read_risk_state)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("live: risk read failed: %s", exc)
-            result["risk"] = {"error": _safe_error(exc)}
-
-        # 4. IPC heartbeat status.
-        try:
-            result["ipc"] = await asyncio.to_thread(reader.read_ipc_status)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("live: ipc read failed: %s", exc)
-            result["ipc"] = {"error": _safe_error(exc)}
-
-        # 5. Data freshness.
-        try:
-            result["data_freshness"] = await asyncio.to_thread(reader.read_data_freshness)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("live: data_freshness read failed: %s", exc)
-            result["data_freshness"] = {"error": _safe_error(exc)}
-
-        # 6. IBKR gateway connectivity.
-        try:
+        def _load_ibkr() -> Any:
             from sibyl.monitoring.ops_dashboard import _read_ibkr_status
 
-            result["ibkr_status"] = await asyncio.to_thread(_read_ibkr_status)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("live: ibkr_status read failed: %s", exc)
-            result["ibkr_status"] = {"state": "unknown", "error": _safe_error(exc)}
+            return _read_ibkr_status()
 
-        # 7. Whole-book NAV + 168h curve (match live.html boot params).
-        try:
-            result["nav"] = await asyncio.to_thread(
-                _read_portfolio_nav, reader, window_h=168, curve=True
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("live: nav read failed: %s", exc)
-            result["nav"] = {"error": _safe_error(exc)}
-
-        # 8. OCaml DX live values.
-        try:
-            result["dx_live"] = await asyncio.to_thread(_read_dx_live)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("live: dx_live read failed: %s", exc)
-            result["dx_live"] = {"error": _safe_error(exc)}
-
-        # 9. Risk-gate per-layer state.
-        try:
-            result["risk_gates"] = await asyncio.to_thread(_read_risk_gates, project_root)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("live: risk_gates read failed: %s", exc)
-            result["risk_gates"] = {"layers": [], "error": _safe_error(exc)}
-
-        # 10. Pending recommendation queue.
-        try:
-            result["recommendations"] = await asyncio.to_thread(
-                _read_recommendations, "pending", 50
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("live: recommendations read failed: %s", exc)
-            result["recommendations"] = {
-                "count": 0,
-                "recommendations": [],
-                "error": _safe_error(exc),
-            }
-
-        # 11. Active halts. The whole assembly is offloaded — list_active_halts
-        # globs data/kill_switches/*.halted and runs a synchronous PG trip
-        # lookup, so it must NOT run inline on the event loop.
-        try:
-            result["halts_active"] = await asyncio.to_thread(_collect_active_halts, reader)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("live: halts_active read failed: %s", exc)
-            result["halts_active"] = {"halts": [], "count": 0, "error": _safe_error(exc)}
-
-        # 12. Failed sibyl-* systemd units.
-        try:
+        def _load_units() -> Any:
+            # list_active_halts-style offload; the systemctl scan is itself
+            # memoised (15s) in decision_support so a cold composite miss does
+            # not pay the subprocess-timeout ceiling.
             from sibyl.monitoring.decision_support import list_failed_units
 
-            units = [u.to_dict() for u in await asyncio.to_thread(list_failed_units)]
-            result["units_failed"] = {"units": units, "count": len(units)}
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("live: units_failed read failed: %s", exc)
-            result["units_failed"] = {"units": [], "count": 0, "error": _safe_error(exc)}
+            units = [u.to_dict() for u in list_failed_units()]
+            return {"units": units, "count": len(units)}
 
+        await asyncio.gather(
+            _section("trading", _load_trading, lambda e: {"states": [], "error": _safe_error(e)}),
+            _section(
+                "portfolio_greeks",
+                _load_greeks,
+                lambda e: {"status": "corrupt", "error": _safe_error(e)},
+            ),
+            _section("risk", lambda: reader.read_risk_state(), lambda e: {"error": _safe_error(e)}),
+            _section("ipc", lambda: reader.read_ipc_status(), lambda e: {"error": _safe_error(e)}),
+            _section(
+                "data_freshness",
+                lambda: reader.read_data_freshness(),
+                lambda e: {"error": _safe_error(e)},
+            ),
+            _section(
+                "ibkr_status",
+                _load_ibkr,
+                lambda e: {"state": "unknown", "error": _safe_error(e)},
+            ),
+            _section(
+                "nav",
+                lambda: _read_portfolio_nav(reader, window_h=168, curve=True),
+                lambda e: {"error": _safe_error(e)},
+            ),
+            _section("dx_live", lambda: _read_dx_live(), lambda e: {"error": _safe_error(e)}),
+            _section(
+                "risk_gates",
+                lambda: _read_risk_gates(project_root),
+                lambda e: {"layers": [], "error": _safe_error(e)},
+            ),
+            _section(
+                "recommendations",
+                lambda: _read_recommendations("pending", 50),
+                lambda e: {"count": 0, "recommendations": [], "error": _safe_error(e)},
+            ),
+            _section(
+                "halts_active",
+                lambda: _collect_active_halts(reader),
+                lambda e: {"halts": [], "count": 0, "error": _safe_error(e)},
+            ),
+            _section(
+                "units_failed",
+                _load_units,
+                lambda e: {"units": [], "count": 0, "error": _safe_error(e)},
+            ),
+        )
         return result
 
     # -- /festina composite boot (A2) ---------------------------------------

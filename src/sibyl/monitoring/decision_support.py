@@ -34,6 +34,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from sibyl.cache import TTLCache
+
 logger = logging.getLogger(__name__)
 
 
@@ -545,7 +547,34 @@ def _systemctl_show(unit: str, scope_args: list[str]) -> dict[str, str]:
     return out
 
 
+# Failed-unit state changes at most second-to-second and each uncached scan
+# spawns two ``systemctl`` subprocesses at ``timeout=10`` (up to 20 s cold).
+# A 15 s TTL bounds that worst case so a cold ``/api/portal/live`` miss never
+# pays the subprocess ceiling. Singleton key — the scan has no parameters.
+_UNITS_CACHE: TTLCache[str, list[FailedUnit]] = TTLCache(ttl_seconds=15.0)
+
+
+def _reset_units_cache() -> None:
+    """Test helper — drop the failed-units cache."""
+    _UNITS_CACHE.clear()
+
+
 def list_failed_units() -> list[FailedUnit]:
+    """Return all sibyl-* systemd units currently in the failed state (15 s cached).
+
+    Thin memoising wrapper over :func:`_list_failed_units_uncached`; see there
+    for the scan semantics. The cache bounds the cold-miss cost of the two
+    ``systemctl`` subprocess calls (empty list is a valid cached value).
+    """
+    hit = _UNITS_CACHE.get("all")
+    if hit is not None:
+        return hit
+    units = _list_failed_units_uncached()
+    _UNITS_CACHE.set("all", units)
+    return units
+
+
+def _list_failed_units_uncached() -> list[FailedUnit]:
     """Return all sibyl-* systemd units currently in the failed state.
 
     Scans both ``--user`` and system scope; merges results. Filters to
