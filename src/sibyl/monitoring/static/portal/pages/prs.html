@@ -1,28 +1,82 @@
 <div class="page-title">PRs · Open pull-request fleet</div>
 
 <!--
-  PR-fleet portal page (Tier-1 audit, 2026-05-21). Operator-centric view
+  PR-fleet portal page (Pulse Wave-3 migration, 2026-07-11). Operator-centric view
   for steering 10–20 simultaneous PRs. The sibling /cicd page is run-
   centric (what just ran?); /prs is PR-centric (what should I merge /
   unblock / draft?). Shares widget primitives + auth gate.
 
-  Sections:
-    1. Stat strip — open count, CI green/red/pending, mergeable, stale, drafts
-    2. Recent PRs table — glyph col, draft glyph, CI rollup, mergeable,
-       title, branch (with stacked-onto indicator), author, updated, +/-
-    3. Drill modal — per-PR check matrix, latest reviews, file-diff,
-       ↗ Open + ↻ Merge (ADMIN)
+  Verdict page layout (spec §3):
+    0 · verdict hero  — "fleet clear to merge?" one question, answered at a glance
+    1 · OPEN PRs       — dense table: per-PR CI status + mergeable + age
+
+  Hazards preserved:
+  - Polling teardown keyed on #prs-strip (not #prs-mount) — do NOT rename
+  - 60s setInterval stored in module-level _prsRefreshId, skips while modal open
+  - Modal: backdrop._wired idempotency, Escape doc-level listener, aria-hidden
+  - Merge button: canMerge gate + state machine + 1500ms close + 5000ms reset
+  - POST /api/portal/prs/{n}/merge — confirm() dialog, irrevocable
+  - Event delegation: table click on #prs-mount root; re-attached per render
+  - Second lazy fetch: modal GET /api/portal/prs/{n}
+  - innerHTML: headerLines + bodyExcerpt are grandfathered in baseline; all
+    DenseTable render callbacks use inline ${App.escapeHtml(...)} (never grow)
 -->
 
-<div class="stat-strip" id="prs-strip"></div>
+<style>
+  /* prs — page-private layout; all shared .pu-* components live in portal.css (Wave 0). */
+  #prs-root { display: flex; flex-direction: column; gap: 22px; }
 
-<div class="grid cols-12" style="margin-top: 8px">
-  <div class="span-12 widget" data-widget-id="prs-table">
-    <div class="widget-header">
-      <span class="title">Open PRs</span>
-      <span class="muted" id="prs-summary"></span>
+  /* verdict hero — left column */
+  #prs-hero .ph-verdict { display: flex; flex-direction: column; gap: 4px; }
+  #prs-hero .ph-pills { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+
+  /* hero right — mergeable big-number */
+  #prs-hero .ph-count { text-align: right; font-family: var(--font-mono); }
+  #prs-hero .ph-count .big { font-size: var(--fs-big, 28px); font-weight: 640; color: #E6EAF0; line-height: 1.05; }
+  #prs-hero .ph-count .lbl { font-size: 11px; color: #5a6472; letter-spacing: .04em; margin-top: 3px; }
+
+  /* supporting stat tiles (3-up below hero) */
+  .prs-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  @media (max-width: 900px) { .prs-tiles { grid-template-columns: 1fr; } }
+  .prs-tile { background: var(--surf); border: 1px solid var(--hair); border-radius: 5px; padding: 11px 12px;
+    font-family: var(--font-mono); }
+  .prs-tile .th { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 7px; }
+  .prs-tile .nm { font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase; color: #5a6472; }
+  .prs-tile .big { font-size: 22px; font-weight: 640; color: #E6EAF0; line-height: 1.1; }
+  .prs-tile .sub { font-size: 10.5px; color: #5a6472; margin-top: 4px; }
+
+  /* CI segmented bar (green | red | pending) */
+  .prs-ci-bar { height: 6px; border-radius: 3px; overflow: hidden; background: #0e1219;
+    border: 1px solid var(--hair); display: flex; margin-top: 8px; }
+  .prs-ci-bar .seg-ok { background: var(--live); }
+  .prs-ci-bar .seg-fail { background: var(--breach); }
+  .prs-ci-bar .seg-pend { background: var(--accrue); }
+  .prs-ci-bar .seg-none { background: #1a2030; flex: 1; }
+
+  /* stacked PR row indicator */
+  .prs-row-stacked { border-left: 2px solid var(--accrue) !important; }
+  .prs-stacked-marker { font-size: 10px; margin-right: 4px; }
+</style>
+
+<div id="prs-root">
+  <!-- verdict hero — "Is the PR fleet clear to merge?" -->
+  <div id="prs-hero" class="pu-hero"></div>
+
+  <!-- sentinel div — polling teardown checks document.getElementById("prs-strip") -->
+  <div id="prs-strip" style="display:none"></div>
+
+  <!-- 1 · OPEN PRs — supporting tiles + dense table -->
+  <div>
+    <div class="pu-eyebrow">1 · Open PRs <span class="note" id="prs-summary">—</span></div>
+
+    <!-- stat tiles: CI rollup, stale, drafts -->
+    <div class="prs-tiles" id="prs-tiles"></div>
+
+    <div style="margin-top:12px">
+      <div class="widget" data-widget-id="prs-table">
+        <div class="widget-body" id="prs-mount"></div>
+      </div>
     </div>
-    <div class="widget-body" id="prs-mount"></div>
   </div>
 </div>
 
@@ -45,6 +99,7 @@
 (function () {
   const App = window.SibylPortal;
   const W = window.SibylWidgets;
+  const { el } = window.SibylWidgets.dom;
 
   // CI-rollup glyph (col 1 of the table) — mirrors the /cicd page's
   // status glyph vocabulary so the operator's eye reads both pages the
@@ -70,16 +125,22 @@
 
   async function loadAndRender() {
     let payload = null;
+    let fetchErr = false;
     try {
       payload = await App.fetchJSON("/api/portal/prs");
     } catch (err) {
       console.warn("prs payload:", err);
+      fetchErr = true;
     }
+    bootHero(payload, fetchErr);
     bootStrip(payload);
+    bootTiles(payload);
     bootTable(payload);
   }
 
   App.pages.prs = async function (root) {
+    // Paint the hero synchronously — explicit READING state before data arrives
+    bootHero(null);
     await loadAndRender();
     bootModal();
 
@@ -88,6 +149,7 @@
       _prsRefreshId = null;
     }
     _prsRefreshId = setInterval(() => {
+      // Polling teardown: self-cancels when #prs-strip disappears on page nav
       const stillMounted = document.getElementById("prs-strip");
       if (!stillMounted) {
         clearInterval(_prsRefreshId);
@@ -100,80 +162,221 @@
     }, REFRESH_MS);
   };
 
-  // ── Stat strip ───────────────────────────────────────────────────────
-  function bootStrip(p) {
-    const strip = document.getElementById("prs-strip");
-    strip.innerHTML = ["open", "ci", "mergeable", "stale", "drafts"].map(k =>
-      `<div data-stat="${k}"></div>`).join("");
+  // ── Verdict hero ─────────────────────────────────────────────────────
+  // Answers: "Is the PR fleet clear to merge — how many open PRs are green +
+  // mergeable, and is anything red or conflicting blocking the pipeline?"
+  // Verdict tiers (color law §2.1):
+  //   READING (mute)    — synchronous paint while data is in-flight
+  //   FLEET CLEAR (cyan) — no ci_red, no mergeable_blocked, open ≥ 1
+  //   BREACH (red)      — ci_red > 0 or mergeable_blocked > 0
+  //   QUEUE EMPTY (mute) — open_count === 0, nothing to merge
+  function bootHero(p, fetchErr) {
+    const mount = document.getElementById("prs-hero");
+    if (!mount) return;
 
-    const s = (p && p.summary) || { open_count: 0, ci_green: 0, ci_red: 0, ci_pending: 0,
-                                     mergeable_clean: 0, mergeable_blocked: 0,
-                                     stale_count: 0, drafts_count: 0 };
+    let state, sub, accentVar, pillCls;
+
+    if (fetchErr) {
+      // Panel fix (PR #1289): a NETWORK fetch failure must not sit in READING
+      // forever — surface it distinctly (the backend-reported gh error below
+      // only fires when a payload actually arrived).
+      state = "FETCH ERROR";
+      sub = "could not reach /api/portal/prs — will retry";
+      accentVar = "var(--warn-c)";
+      pillCls = "warn";
+    } else if (!p || !p.summary) {
+      // Synchronous loading state — paints before data arrives
+      state = "READING…";
+      sub = "fetching PR fleet state";
+      accentVar = "var(--muted)";
+      pillCls = "mute";
+    } else {
+      const s = p.summary;
+      const errors = (p && p.errors) || [];
+      const ghFailed = errors.some(e => /^gh pr list:/.test(e));
+
+      if (ghFailed) {
+        state = "FETCH ERROR";
+        sub = "gh pr list failed — check GitHub token";
+        accentVar = "var(--warn-c)";
+        pillCls = "warn";
+      } else if (s.open_count === 0) {
+        state = "QUEUE EMPTY";
+        sub = "no open PRs — pipeline clear";
+        accentVar = "var(--muted)";
+        pillCls = "mute";
+      } else if (s.ci_red > 0 || s.mergeable_blocked > 0) {
+        const bits = [];
+        if (s.ci_red > 0) bits.push(s.ci_red + " CI red");
+        if (s.mergeable_blocked > 0) bits.push(s.mergeable_blocked + " conflicting");
+        state = "BREACH";
+        sub = bits.join(" · ") + " — pipeline blocked";
+        accentVar = "var(--breach)";
+        pillCls = "fail";
+      } else {
+        state = "FLEET CLEAR";
+        const readyCount = s.mergeable_clean || 0;
+        sub = readyCount > 0
+          ? readyCount + " PR" + (readyCount === 1 ? "" : "s") + " ready to merge · no CI red"
+          : "no conflicts · CI pending or in flight";
+        accentVar = "var(--live)";
+        pillCls = "ok";
+      }
+    }
+
+    // Left column: verdict state + sub-line + supporting pills
+    const dot = el("span", { cls: "pu-dot", style: "background:" + accentVar });
+    const stateNode = el("div", {
+      cls: "pu-state",
+      style: "display:inline-flex;align-items:center;gap:9px;color:" + accentVar,
+    }, [dot, document.createTextNode(state)]);
+    const subNode = el("div", { cls: "pu-substate", text: sub });
+    const left = el("div", { cls: "ph-verdict" }, [stateNode, subNode]);
+
+    // Supporting pills below the verdict line
+    const pills = el("div", { cls: "ph-pills" });
+    if (p && p.summary) {
+      const s = p.summary;
+      const ci_pending = s.ci_pending || 0;
+      if (ci_pending > 0) {
+        pills.appendChild(el("span", {
+          cls: "pu-pill accruing",
+          text: ci_pending + " CI pending",
+          title: "checks still in flight",
+        }));
+      }
+      const stale = s.stale_count || 0;
+      if (stale > 0) {
+        pills.appendChild(el("span", {
+          cls: "pu-pill warn",
+          text: stale + " stale >3d",
+          title: "PRs with no activity in over 3 days",
+        }));
+      }
+      const drafts = s.drafts_count || 0;
+      if (drafts > 0) {
+        pills.appendChild(el("span", {
+          cls: "pu-pill mute",
+          text: drafts + " draft",
+          title: "draft PRs — not yet ready for merge",
+        }));
+      }
+    }
+    left.appendChild(pills);
+
+    // Right column: mergeable big-number
+    let bigText = "—", lblText = "mergeable";
+    if (p && p.summary) {
+      const s = p.summary;
+      const errors = (p && p.errors) || [];
+      const ghFailed = errors.some(e => /^gh pr list:/.test(e));
+      if (ghFailed) {
+        bigText = "?"; lblText = "fetch failed";
+      } else {
+        bigText = (s.mergeable_clean || 0) + " / " + (s.open_count || 0);
+        lblText = "mergeable · open";
+      }
+    }
+    const right = el("div", { cls: "pu-hero-right", style: "align-items:flex-start" }, [
+      el("div", { cls: "ph-count" }, [
+        el("div", { cls: "big", text: bigText }),
+        el("div", { cls: "lbl", text: lblText }),
+      ]),
+    ]);
+
+    mount.replaceChildren(left, right);
+  }
+
+  // ── Sentinel strip (polling teardown anchor) ──────────────────────────
+  // The setInterval self-cancels when document.getElementById("prs-strip")
+  // returns null — i.e. when the page unmounts on navigation. This div must
+  // remain in the DOM for as long as the page is active and disappear when
+  // the SPA navigates away. It carries no visual content.
+  function bootStrip(p) {
+    // Keep the hidden sentinel populated so teardown works correctly.
+    // (No visual rendering — visual stats moved to tiles and hero.)
+    const strip = document.getElementById("prs-strip");
+    if (strip) strip.setAttribute("data-loaded", p ? "1" : "0");
+  }
+
+  // ── Supporting stat tiles ─────────────────────────────────────────────
+  function bootTiles(p) {
+    const mount = document.getElementById("prs-tiles");
+    if (!mount) return;
+
+    const s = (p && p.summary) || {
+      open_count: 0, ci_green: 0, ci_red: 0, ci_pending: 0,
+      mergeable_clean: 0, mergeable_blocked: 0,
+      stale_count: 0, drafts_count: 0,
+    };
     const errors = (p && p.errors) || [];
     const ghFailed = errors.some(e => /^gh pr list:/.test(e));
 
-    W.StatCard.render(strip.querySelector("[data-stat=open]"), {
-      title: "Open PRs",
-      value: ghFailed ? "?" : s.open_count.toString(),
-      valueClass: ghFailed ? "warn" : s.open_count === 0 ? "muted" : "pos",
-      subtitle: ghFailed ? "fetch failed" :
-                s.drafts_count > 0 ? `${s.open_count - s.drafts_count} ready · ${s.drafts_count} draft` :
-                "all ready",
-    });
-
-    // CI rollup tile combines the three CI states.
+    // CI STATUS tile — segmented bar (green | red | pending | none)
     const ciTotal = s.ci_green + s.ci_red + s.ci_pending;
-    let ciVal, ciCls, ciSub;
-    if (ghFailed) { ciVal = "?"; ciCls = "warn"; ciSub = "no data"; }
-    else if (ciTotal === 0) { ciVal = "—"; ciCls = "muted"; ciSub = "no CI yet"; }
-    else {
-      ciVal = `${s.ci_green}/${ciTotal}`;
-      ciCls = s.ci_red > 0 ? "neg" : s.ci_pending > 0 ? "warn" : "pos";
-      const parts = [];
-      if (s.ci_pending > 0) parts.push(`${s.ci_pending} pending`);
-      if (s.ci_red > 0) parts.push(`${s.ci_red} red`);
-      ciSub = parts.join(" · ") || "all green";
+    let ciPill;
+    if (ghFailed) {
+      ciPill = el("span", { cls: "pu-pill warn", text: "no data" });
+    } else if (ciTotal === 0) {
+      ciPill = el("span", { cls: "pu-pill mute", text: "no CI yet" });
+    } else if (s.ci_red > 0) {
+      ciPill = el("span", { cls: "pu-pill fail", text: s.ci_red + " red" });
+    } else if (s.ci_pending > 0) {
+      ciPill = el("span", { cls: "pu-pill accruing", text: s.ci_pending + " pending" });
+    } else {
+      ciPill = el("span", { cls: "pu-pill ok", text: "all green" });
     }
-    W.StatCard.render(strip.querySelector("[data-stat=ci]"), {
-      title: "CI status", value: ciVal, valueClass: ciCls, subtitle: ciSub,
-    });
 
-    // Strip hero uses gh's `mergeable` tri-state (MERGEABLE/CONFLICTING/UNKNOWN)
-    // which resolves much more readily than mergeStateStatus (CLEAN/DIRTY/…/
-    // UNKNOWN). mergeStateStatus stays UNKNOWN until GitHub forces a recompute
-    // on push/visit, so it would always read "0 clean" for a PR GitHub hasn't
-    // recently visited. The simpler `mergeable` boolean resolves on every gh
-    // pr list call. When still genuinely UNKNOWN, label "unknown" (not the
-    // misleading "computing…").
-    const prsArr = (p && p.prs) || [];
-    const unknownCount = prsArr.filter(r => r.mergeable === "UNKNOWN").length;
-    const allUnknown = prsArr.length > 0 && unknownCount === prsArr.length;
-    W.StatCard.render(strip.querySelector("[data-stat=mergeable]"), {
-      title: "Mergeable",
-      value: ghFailed ? "?" : s.mergeable_clean.toString(),
-      valueClass: ghFailed ? "warn" :
-                  s.mergeable_clean > 0 ? "pos" :
-                  s.mergeable_blocked > 0 ? "neg" : "muted",
-      subtitle: ghFailed ? "no data" :
-                allUnknown ? "unknown" :
-                s.mergeable_blocked > 0 ? `${s.mergeable_blocked} conflicting` :
-                s.open_count === 0 ? "no open PRs" :
-                "all clear",
-    });
+    const ciBar = el("div", { cls: "prs-ci-bar" });
+    if (ciTotal > 0) {
+      const gPct = Math.round((s.ci_green / ciTotal) * 100);
+      const rPct = Math.round((s.ci_red   / ciTotal) * 100);
+      const pPct = Math.round((s.ci_pending / ciTotal) * 100);
+      if (gPct > 0) ciBar.appendChild(el("span", { cls: "seg-ok", style: "width:" + gPct + "%" }));
+      if (rPct > 0) ciBar.appendChild(el("span", { cls: "seg-fail", style: "width:" + rPct + "%" }));
+      if (pPct > 0) ciBar.appendChild(el("span", { cls: "seg-pend", style: "width:" + pPct + "%" }));
+    } else {
+      ciBar.appendChild(el("span", { cls: "seg-none" }));
+    }
 
-    W.StatCard.render(strip.querySelector("[data-stat=stale]"), {
-      title: "Stale",
-      value: ghFailed ? "?" : s.stale_count.toString(),
-      valueClass: ghFailed ? "warn" : s.stale_count === 0 ? "muted" : "warn",
-      subtitle: ghFailed ? "no data" : "no activity >3d",
-    });
+    const ciValText = ghFailed ? "?" : ciTotal === 0 ? "—" : s.ci_green + "/" + ciTotal;
+    const ciTile = el("div", { cls: "prs-tile" }, [
+      el("div", { cls: "th" }, [
+        el("span", { cls: "nm", text: "CI Status" }),
+        ciPill,
+      ]),
+      el("div", { cls: "big", text: ciValText }),
+      ciBar,
+      el("div", { cls: "sub", text: ghFailed ? "fetch failed" : "green / total checks" }),
+    ]);
 
-    W.StatCard.render(strip.querySelector("[data-stat=drafts]"), {
-      title: "Drafts",
-      value: ghFailed ? "?" : s.drafts_count.toString(),
-      valueClass: "muted",
-      subtitle: ghFailed ? "no data" : "not-yet-ready",
+    // STALE tile
+    const staleVal = ghFailed ? "?" : s.stale_count.toString();
+    const stalePill = el("span", {
+      cls: "pu-pill " + (ghFailed ? "warn" : s.stale_count === 0 ? "mute" : "warn"),
+      text: ghFailed ? "no data" : s.stale_count === 0 ? "fresh" : "stale",
     });
+    const staleTile = el("div", { cls: "prs-tile" }, [
+      el("div", { cls: "th" }, [
+        el("span", { cls: "nm", text: "Stale" }),
+        stalePill,
+      ]),
+      el("div", { cls: "big", text: staleVal }),
+      el("div", { cls: "sub", text: ghFailed ? "no data" : "no activity >3d" }),
+    ]);
+
+    // DRAFTS tile
+    const draftsVal = ghFailed ? "?" : s.drafts_count.toString();
+    const draftsTile = el("div", { cls: "prs-tile" }, [
+      el("div", { cls: "th" }, [
+        el("span", { cls: "nm", text: "Drafts" }),
+        el("span", { cls: "pu-pill mute", text: "not ready" }),
+      ]),
+      el("div", { cls: "big", text: draftsVal }),
+      el("div", { cls: "sub", text: ghFailed ? "no data" : "not-yet-ready PRs" }),
+    ]);
+
+    mount.replaceChildren(ciTile, staleTile, draftsTile);
   }
 
   // ── Recent PRs table ─────────────────────────────────────────────────
@@ -183,8 +386,17 @@
     const allPrs = (p && p.prs) || [];
     if (!allPrs.length) {
       const errors = (p && p.errors) || [];
-      root.innerHTML = `<div class="muted" style="padding:12px">No open PRs.${errors.length ? `<br><span class="warn">errors:</span> ${App.escapeHtml(errors.join("; "))}` : ""}</div>`;
-      summary.textContent = "";
+      // Empty/error state — DOM-built safe wrapper, inline escapeHtml for errors suffix
+      root.replaceChildren();
+      const msg = el("div", { cls: "muted", style: "padding:12px" });
+      msg.textContent = "No open PRs.";
+      if (errors.length) {
+        const errSpan = el("span", { cls: "warn" });
+        errSpan.innerHTML = "<br>errors: " + App.escapeHtml(errors.join("; "));
+        msg.appendChild(errSpan);
+      }
+      root.appendChild(msg);
+      if (summary) summary.textContent = "";
       return;
     }
     // Already sorted server-side (non-draft → fail-first → clean-first
@@ -192,9 +404,11 @@
     const prs = allPrs.slice(0, 25);
     const stacked = prs.filter(p => p.parent_pr_number != null).length;
     const sparseHint = allPrs.length === 1 ? " · fleet quiet" : "";
-    summary.textContent = stacked > 0
-      ? `${prs.length} of ${allPrs.length} · ${stacked} stacked${sparseHint}`
-      : `${prs.length} of ${allPrs.length}${sparseHint}`;
+    if (summary) {
+      summary.textContent = stacked > 0
+        ? `${prs.length} of ${allPrs.length} · ${stacked} stacked${sparseHint}`
+        : `${prs.length} of ${allPrs.length}${sparseHint}`;
+    }
 
     W.DenseTable.render(root, {
       rows: prs,
