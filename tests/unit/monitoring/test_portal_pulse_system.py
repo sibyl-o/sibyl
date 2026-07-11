@@ -121,6 +121,8 @@ class TestPulseDogfood:
             assert local not in page, f"pulse.html still defines local {local}"
         assert "SibylWidgets.dom" in page
         assert "SibylWidgets.Sparkline" in page
+        # spec §2.1: accruing (expected immaturity) is a distinct pill state from warn
+        assert '"accruing"' in page or "pu-pill accruing" in page
 
     def test_pulse_scoped_css_deduplicated(self):
         page = _read("pages/pulse.html")

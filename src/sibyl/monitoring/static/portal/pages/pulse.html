@@ -72,8 +72,8 @@
       let chip, chipCls, accent = "#3DD9C6";
       if (status === "not_tracked") { chip = "NO WRITER"; chipCls = "mute"; accent = "#5a6472"; }
       else if (status === "error") { chip = "INFRA"; chipCls = "fail"; accent = "#E5534B"; }
-      else if (status === "no_data") { chip = "MATURING"; chipCls = "warn"; accent = "#E8A33D"; }
-      else if (!mature) { chip = "ACCRUING " + n + "/30"; chipCls = "warn"; accent = "#E8A33D"; }
+      else if (status === "no_data") { chip = "MATURING"; chipCls = "accruing"; accent = "#E8A33D"; }
+      else if (!mature) { chip = "ACCRUING " + n + "/30"; chipCls = "accruing"; accent = "#E8A33D"; }
       else if (belowTrigger) { chip = "BELOW FLOOR"; chipCls = "fail"; accent = "#E5534B"; }
       else { chip = "TRACKING"; chipCls = "ok"; accent = "#3DD9C6"; }
 
@@ -163,7 +163,7 @@
     // falsification bar (paired vs control_1n)
     const fCard = el("div", { cls: "pu-card" }, [
       el("div", { cls: "ct" }, [el("span", { text: "falsification bar · vs 1/N" }),
-        el("span", { cls: "pu-pill warn", text: "accruing" })]),
+        el("span", { cls: "pu-pill accruing", text: "accruing" })]),
     ]);
     if (pvc && pvc.strategies) {
       const strat = pvc.strategies;
