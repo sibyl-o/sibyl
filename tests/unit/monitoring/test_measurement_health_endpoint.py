@@ -181,3 +181,50 @@ def test_endpoint_fail_soft_when_db_unavailable(
     body = r.json()
     assert body["degraded"] is True
     assert body["series"] == []
+
+
+def test_transient_skips_error_is_not_cached(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A degraded report (signal_settle_skips read failed) must NOT be memoised
+    by the 30s cache — the next request retries and self-heals. A *health*
+    endpoint must reflect the current state, not a pinned transient error.
+    """
+    ledger = [
+        {
+            "domain": "nfl",
+            "contract_id": "C1",
+            "model_id": "nfl_v3",
+            "model_version": 3,
+            "settled_at": _NOW,
+            "event_ticker": None,
+            "is_backtest": False,
+        }
+    ]
+    monkeypatch.setattr(
+        "sibyl.monitoring.measurement_health._get_db",
+        lambda: _FakeDb([_series_row()], ledger),
+    )
+    calls = {"n": 0}
+
+    def _flaky_skips(_root: Any) -> dict[str, Any]:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("transient checkpoint read blip")
+        return {"books": [], "by_reason": {}, "total": 0}
+
+    monkeypatch.setattr(
+        "sibyl.monitoring.measurement_health.collect_signal_settle_skips", _flaky_skips
+    )
+    client = _make_client(project_root, monkeypatch)
+
+    r1 = client.get("/api/portal/measurement-health")
+    assert r1.status_code == 200
+    assert r1.json()["signal_settle_skips"].get("error"), "1st call surfaces the soft-fail"
+
+    r2 = client.get("/api/portal/measurement-health")
+    assert r2.status_code == 200
+    assert not r2.json()["signal_settle_skips"].get("error"), (
+        "degraded report must not be cached — the retry self-heals"
+    )
+    assert calls["n"] == 2, "second request re-ran the loader (not served from cache)"

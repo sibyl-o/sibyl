@@ -1645,6 +1645,33 @@ def _reset_live_composite_cache() -> None:
     _LIVE_COMPOSITE.clear()
 
 
+# /api/portal/measurement-health — 30s TTL + single-flight. ~6.5s uncached
+# (ledger/series DB scan + per-book checkpoint reads); the invariants change on
+# a settlement cadence, so 30s-stale is fine. Role-invariant, no query params →
+# the constant "measurement-health" key is safe (SingleFlightTTL contract).
+_MEASUREMENT_HEALTH_CACHE = _SingleFlightTTL(ttl_seconds=30.0)
+
+
+def _reset_measurement_health_cache() -> None:
+    """Test helper — drop the measurement-health cache."""
+    _MEASUREMENT_HEALTH_CACHE.clear()
+
+
+class _MeasurementHealthDegraded(Exception):
+    """Carries a soft-fail measurement-health report that must NOT be cached.
+
+    ``SingleFlightTTL`` only skips caching when the loader *raises*. A health
+    endpoint that swallowed its own DB error into an ``{error}`` dict would let
+    a transient blip be served for the full 30s TTL (masking recovery). The
+    loader raises this instead so the degraded report is returned to the caller
+    but never memoised — the next request retries.
+    """
+
+    def __init__(self, report: dict[str, Any]) -> None:
+        super().__init__("measurement-health degraded")
+        self.report = report
+
+
 def _get_festina_cohort_item() -> dict[str, Any] | None:
     """Return a worklist item dict if a Festina cohort has matured, else None.
 
@@ -5806,21 +5833,34 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
         Display-only — never mutates the ledger/series and never touches a
         trade/risk path. Fail-soft: a DB/query error degrades to ``{error}``.
+        Memoised (30s single-flight) — the ~6.5s DB scan is re-run at most once
+        per window instead of on every page load + poll + concurrent tab. A
+        DEGRADED report (any section carrying an ``error``) is returned but never
+        cached, so a transient DB blip self-heals on the next request.
         """
-        from sibyl.monitoring.measurement_health import (
-            collect_signal_settle_skips,
-            measurement_health,
-        )
-
         try:
-            report = measurement_health().to_dict()
-        except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
-            logger.warning("measurement-health report failed: %s", exc)
-            report = {"error": _safe_error(exc), "status": "info", "series": []}
+            return await _MEASUREMENT_HEALTH_CACHE.get_or_load(
+                "measurement-health", _build_measurement_health
+            )
+        except _MeasurementHealthDegraded as degraded:
+            return degraded.report
+
+    async def _build_measurement_health() -> dict[str, Any]:
+        """Assemble the measurement-health report (extracted for caching).
+
+        Raises :class:`_MeasurementHealthDegraded` if any section errored so the
+        soft-fail payload is returned to the caller but not memoised.
+        """
+        from sibyl.monitoring.measurement_health import collect_signal_settle_skips
+
+        report = await asyncio.to_thread(_measurement_health_report)
+
         # Independent soft-fail: a broken checkpoint read must not blank the
         # DB-derived report (and vice versa).
         try:
-            report["signal_settle_skips"] = collect_signal_settle_skips(project_root)
+            report["signal_settle_skips"] = await asyncio.to_thread(
+                collect_signal_settle_skips, project_root
+            )
         except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
             logger.warning("signal-settle skips read failed: %s", exc)
             report["signal_settle_skips"] = {
@@ -5829,7 +5869,24 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "total": 0,
                 "error": _safe_error(exc),
             }
+
+        # Never cache a degraded report (core scan OR skips read failed) — a
+        # transient error must not be pinned for the whole TTL on a *health*
+        # endpoint. The soft-fail body is still returned via the route handler.
+        if report.get("error") or report.get("signal_settle_skips", {}).get("error"):
+            raise _MeasurementHealthDegraded(report)
         return report
+
+    def _measurement_health_report() -> dict[str, Any]:
+        # Per-call import so a monkeypatched ``measurement_health`` is picked up
+        # (mirrors the /api/portal/live loader convention).
+        from sibyl.monitoring.measurement_health import measurement_health
+
+        try:
+            return measurement_health().to_dict()
+        except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
+            logger.warning("measurement-health report failed: %s", exc)
+            return {"error": _safe_error(exc), "status": "info", "series": []}
 
     @router.get("/api/portal/paired-vs-control")
     async def api_portal_paired_vs_control(
