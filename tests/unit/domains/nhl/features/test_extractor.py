@@ -328,3 +328,26 @@ class TestNHLFeatureExtractorSafeMerge:
         ]
         # Allow some missing but majority should be non-NaN
         assert len(nan_core) < len(core) * 0.5, f"Too many NaN core features: {nan_core}"
+
+
+class TestLeakyUnionAbsence:
+    def test_no_leaky_key_from_any_extractor(self, sample_game, games_df, skater_df, goalie_df):
+        """Panel round: cross-extractor union pin — none of the 9 removed
+        leak-fed names may re-emerge from ANY sub-extractor."""
+        ext = NHLFeatureExtractor()
+        features = ext.extract(
+            sample_game, games_df=games_df, skater_df=skater_df, goalie_df=goalie_df
+        )
+        removed = {
+            "home_pp_pct",
+            "away_pp_pct",
+            "home_pp_goals_per_game",
+            "away_pp_goals_per_game",
+            "pp_pct_diff",
+            "home_pk_pct",
+            "away_pk_pct",
+            "home_team_plus_minus",
+            "away_team_plus_minus",
+        }
+        assert not (removed & set(features)), removed & set(features)
+        assert not (removed & set(ext.feature_names())), removed & set(ext.feature_names())

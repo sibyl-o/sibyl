@@ -414,3 +414,45 @@ class TestRollingFeatures:
         # SV% = 49/52 ≈ 0.9423
         assert not math.isnan(features["home_starter_sv_pct"])
         assert features["home_starter_games_started"] == pytest.approx(2.0)
+
+
+class TestPitBoundary:
+    def test_same_date_game_excluded(self):
+        """Strict-before: a game ON the target date must never feed features
+        (panel round — `<` vs `<=` is exactly where cumulative leaks hide)."""
+        from datetime import date as _date
+
+        games_df = pd.DataFrame(
+            {
+                "season": [2026, 2026],
+                "game_date": [_date(2025, 10, 10), _date(2025, 11, 1)],
+                "home_team": ["BOS", "BOS"],
+                "away_team": ["TOR", "TOR"],
+                "home_score": [3, 4],
+                "away_score": [2, 1],
+                "home_starter_id": [100, 100],
+                "away_starter_id": [200, 200],
+                "home_shots": [30, 28],
+                "away_shots": [25, 31],
+                "game_state": ["FINAL", "FINAL"],
+            }
+        )
+        game = {
+            "home_team": "BOS",
+            "away_team": "TOR",
+            "season": 2026,
+            "game_date": _date(2025, 11, 1),  # same date as row 2
+            "home_starter_id": 100,
+            "away_starter_id": 200,
+        }
+        ext = GoaltendingFeatureExtractor()
+        feats_with = ext.extract(game, None, games_df)
+        # Only the Oct 10 game may contribute; drop it and same-date-only
+        # remains → everything NaN. If `<=` ever slips in, these differ.
+        game_early = dict(game, game_date=_date(2025, 10, 10))
+        feats_none = ext.extract(game_early, None, games_df)
+        for name, value in feats_none.items():
+            assert value is None or math.isnan(value), f"{name} leaked from same-date game"
+        assert feats_with != feats_none or all(
+            v is None or math.isnan(v) for v in feats_with.values()
+        )
