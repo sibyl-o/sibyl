@@ -22,13 +22,47 @@
   --border-hi: #3a3a48;
   --text: #d0d0d8;
   --muted: #9a9aa8;
-  --green: #00d68f;
-  --red: #ff3d71;
-  --amber: #ffaa00;
-  --blue: #3b82f6;
+  /* ── Pulse semantic tokens (Wave 0, spec §2.1) ─────────────────────
+   * cyan = healthy/live · amber = accruing (expected immaturity, form-
+   * paired with a rail) · orange = warn (needs eyes this shift, labeled
+   * pill) · red = BREACH ONLY · green = RESERVED (live-confirmed money /
+   * passed gates) · --pnl-* = signed DIGITS only, never pills/fills. */
+  --live: #3DD9C6;
+  --accrue: #E8A33D;
+  --warn-c: #E8713D;      /* -c suffix: .warn class name already taken */
+  --breach: #E5534B;
+  --confirmed: #2BD97C;
+  --pnl-up: #2BD97C;
+  --pnl-down: #E5534B;
+  --surf: #161b22;        /* Pulse card surface */
+  --surf2: #1c232c;
+  --hair: #242b34;        /* Pulse hairline */
+
+  /* Legacy names re-pointed to Pulse hues (spec §2.1: names survive the
+   * migration so unmigrated pages keep resolving; removed in the final
+   * cleanup PR). --green now = the reserved/confirmed green.  */
+  --green: #2BD97C;
+  --red: #E5534B;
+  --amber: #E8A33D;
+  --blue: #3DD9C6;
   --row-hover: #1d1d26;
   --selected: #2a2a3a;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+
+  /* type scale jumps (spec §2.2) */
+  --fs-big: 30px;
+  --fs-verdict: 20px;
+  --fs-section: 13px;
+
+  /* motion (spec §2.6) + layering (spec §2.8) */
+  --t-fast: 120ms;
+  --t-data: 250ms;
+  --z-base: 0;
+  --z-sticky: 100;
+  --z-dropdown: 200;
+  --z-overlay: 300;
+  --z-modal: 400;
+  --z-toast: 500;
 
   --font-ui: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
@@ -406,10 +440,10 @@ code, pre {
  * `class="muted"` then adds `neg`/`warn` on staleness). Equal specificity →
  * source order decides; muted-last used to silently swallow the red/amber state. */
 .muted { color: var(--muted); }
-.pos { color: var(--green); }
-.neg { color: var(--red); }
-.warn { color: var(--amber); }
-.info { color: var(--blue); }
+.pos { color: var(--pnl-up); }
+.neg { color: var(--pnl-down); }
+.warn { color: var(--warn-c); }
+.info { color: var(--live); }
 
 /* Status badges — chip when combined with .badge; color-only when bare.
  * Usage: <span class="badge bad">STALE</span>  → red chip
@@ -428,14 +462,14 @@ code, pre {
   background: rgba(112, 112, 128, 0.15);
   color: var(--muted);
 }
-.badge.bad  { background: rgba(255, 61, 113, 0.15); color: var(--red); }
-.badge.good { background: rgba(0, 214, 143, 0.15); color: var(--green); }
-.badge.warn { background: rgba(255, 170, 0, 0.15); color: var(--amber); }
-.badge.pos  { background: rgba(0, 214, 143, 0.15); color: var(--green); }
-.badge.neg  { background: rgba(255, 61, 113, 0.15); color: var(--red); }
+.badge.bad  { background: rgba(229, 83, 75, 0.15); color: var(--breach); }
+.badge.good { background: rgba(61, 217, 198, 0.12); color: var(--live); }
+.badge.warn { background: rgba(232, 113, 61, 0.14); color: var(--warn-c); }
+.badge.pos  { background: rgba(43, 217, 124, 0.13); color: var(--pnl-up); }
+.badge.neg  { background: rgba(229, 83, 75, 0.15); color: var(--pnl-down); }
 /* Bare color-only helpers — no chip background */
-.bad  { color: var(--red); }
-.good { color: var(--green); }
+.bad  { color: var(--pnl-down); }
+.good { color: var(--pnl-up); }
 
 .pulse-update {
   animation: pulse-update 0.4s ease-out;
@@ -894,3 +928,110 @@ table.dense .truncate {
   top: 4px;
   left: 4px;
 }
+
+/* ═════════ Pulse design system (Wave 0, spec §2) ═════════
+ * Shared component vocabulary for redesigned pages. Additive — nothing
+ * above this banner changed geometry. Pages opt in class-by-class. */
+
+/* verdict hero */
+.pu-hero { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap;
+  background: linear-gradient(#12161d, #0f1319); border: 1px solid var(--hair);
+  border-radius: 6px; padding: 18px 20px; }
+.pu-state { font-family: var(--font-mono); font-size: 26px; font-weight: 640; letter-spacing: .02em; }
+.pu-substate { font-family: var(--font-mono); font-size: 13px; color: var(--muted); margin-top: 3px; }
+.pu-hero-right { margin-left: auto; display: flex; align-items: center; gap: 18px; }
+.pu-cd { text-align: right; font-family: var(--font-mono); }
+.pu-cd .big { font-size: 26px; font-weight: 640; color: var(--live); }
+.pu-cd .lbl { font-size: 11px; color: #5a6472; letter-spacing: .04em; }
+.pu-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accrue); display: inline-block; }
+@media (prefers-reduced-motion: no-preference) { .pu-dot.pulse { animation: pu-pulse 2.4s ease-out infinite; } }
+@keyframes pu-pulse { 0% { box-shadow: 0 0 0 0 rgba(232,163,61,.5); } 70% { box-shadow: 0 0 0 7px rgba(232,163,61,0); } 100% { box-shadow: 0 0 0 0 rgba(232,163,61,0); } }
+
+/* numbered eyebrow */
+.pu-eyebrow { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .16em;
+  text-transform: uppercase; color: #5a6472; margin: 6px 0 10px; display: flex; align-items: center; gap: 10px; }
+.pu-eyebrow::after { content: ""; flex: 1; height: 1px; background: var(--hair); }
+.pu-eyebrow .note { letter-spacing: 0; text-transform: none; font-size: 11px; color: var(--muted); }
+
+/* status pill — label always required (color never sole signal) */
+.pu-pill { font-family: var(--font-mono); font-size: 11px; padding: 2px 8px; border-radius: 3px; white-space: nowrap; }
+.pu-pill.ok { color: var(--live); background: rgba(61,217,198,.1); }
+.pu-pill.warn { color: var(--warn-c); background: rgba(232,113,61,.13); }
+.pu-pill.accruing { color: var(--accrue); background: rgba(232,163,61,.12); }
+.pu-pill.fail { color: var(--breach); background: rgba(229,83,75,.12); }
+.pu-pill.mute { color: var(--muted); background: rgba(139,147,163,.1); }
+.pu-pill.confirmed { color: var(--confirmed); background: rgba(43,217,124,.1); }
+
+/* tile + grids */
+.pu-sm { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+@media (max-width: 1000px) { .pu-sm { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 600px) { .pu-sm { grid-template-columns: 1fr; } }
+.pu-tile { background: var(--surf); border: 1px solid var(--hair); border-radius: 5px; padding: 11px 12px; }
+.pu-tile.alarm { border-left: 2px solid var(--breach); }
+.pu-tile .th { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+.pu-tile .nm { font-family: var(--font-mono); font-size: 12px; color: #E6EAF0; }
+.pu-tile .nm small { color: #5a6472; }
+.pu-tile svg { display: block; width: 100%; height: 44px; }
+.pu-tile .cap { font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); margin-top: 6px; display: flex; justify-content: space-between; gap: 6px; }
+
+/* maturity rail */
+.pu-rail { margin-top: 7px; }
+.pu-track { height: 5px; border-radius: 3px; background: #0e1219; border: 1px solid var(--hair); overflow: hidden; }
+.pu-track > i { display: block; height: 100%; background: linear-gradient(90deg, #8a6626, var(--accrue)); }
+.pu-track.done > i { background: linear-gradient(90deg, #2a8e84, var(--live)); }
+
+/* cards / strips */
+.pu-strip { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 12px; }
+@media (max-width: 900px) { .pu-strip { grid-template-columns: 1fr; } }
+.pu-card { background: var(--surf); border: 1px solid var(--hair); border-radius: 5px; padding: 13px 14px; }
+.pu-card .ct { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase;
+  color: #5a6472; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
+.pu-funnel { display: flex; align-items: center; gap: 6px; font-family: var(--font-mono); }
+.pu-funnel .stg { text-align: center; }
+.pu-funnel .stg .v { font-size: 18px; font-weight: 640; color: var(--live); }
+.pu-funnel .stg .k { font-size: 9.5px; color: #5a6472; text-transform: uppercase; letter-spacing: .06em; }
+.pu-funnel .arr { color: #5a6472; font-size: 13px; }
+.pu-caveat { font-size: 11px; color: var(--accrue); margin-top: 9px; line-height: 1.4; }
+.pu-big { font-family: var(--font-mono); font-size: 24px; font-weight: 640; }
+.pu-sub { font-size: 11.5px; color: var(--muted); margin-top: 4px; line-height: 1.4; }
+.pu-empty { color: #5a6472; font-family: var(--font-mono); font-size: 11.5px; padding: 8px 2px; }
+
+/* honest money */
+.pu-money { display: grid; grid-template-columns: 1fr 1fr 1.3fr; gap: 10px; }
+@media (max-width: 900px) { .pu-money { grid-template-columns: 1fr; } }
+.pu-m { border: 1px solid var(--hair); border-radius: 5px; padding: 13px 14px; }
+.pu-m.ghost { background: repeating-linear-gradient(45deg, #12151b, #12151b 6px, #10131a 6px, #10131a 12px);
+  border-style: dashed; border-color: var(--hair); }
+.pu-m.anchor { background: rgba(61,217,198,.05); border-color: #2a8e84; }
+.pu-m .lbl { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: #5a6472; }
+.pu-m .val { font-family: var(--font-mono); font-size: 22px; margin-top: 6px; }
+.pu-m.ghost .val { color: var(--muted); }
+.pu-m.anchor .val { color: var(--live); font-size: var(--fs-big); font-weight: 640; }
+.pu-m .note { font-size: 11px; color: #5a6472; margin-top: 6px; line-height: 1.4; }
+
+/* ops strip */
+.pu-ops { display: flex; gap: 0; border: 1px solid var(--hair); border-radius: 5px; overflow: hidden;
+  font-family: var(--font-mono); font-size: 12px; flex-wrap: wrap; }
+.pu-ops > div { padding: 11px 15px; flex: 1; min-width: 150px; display: flex; align-items: center; gap: 8px;
+  border-right: 1px solid var(--hair); }
+.pu-ops > div:last-child { border-right: 0; }
+.pu-ops .n { font-weight: 640; }
+
+/* directional digits (spec §2.1: DIGITS ONLY, never a pill/fill) */
+.pnl-up { color: var(--pnl-up); }
+.pnl-down { color: var(--pnl-down); }
+
+/* interaction states (spec §2.5) — opt-in via .pu-focusable */
+.pu-focusable:focus-visible { outline: 2px solid var(--live); outline-offset: 2px; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 2px solid var(--live); outline-offset: 2px; }
+
+/* data-tick flash (spec §2.6) — cyan-tinted, never green */
+.pu-tick { animation: pu-tick var(--t-data) ease-out; }
+@keyframes pu-tick { 0% { background-color: rgba(61,217,198,.14); } 100% { background-color: transparent; } }
+@media (prefers-reduced-motion: reduce) { .pu-tick, .pu-dot.pulse { animation: none; } }
+
+/* unmigrated-page marker (spec §4 blast-radius) */
+.pre-pulse-chip { font-family: var(--font-mono); font-size: 9.5px; letter-spacing: .08em;
+  text-transform: uppercase; color: #5a6472; border: 1px solid var(--hair); border-radius: 3px;
+  padding: 1px 5px; margin-left: 8px; vertical-align: 2px; }

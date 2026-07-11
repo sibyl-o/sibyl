@@ -1,0 +1,64 @@
+"""Content contracts for the Pulse Wave-0 design system (spec 2026-07-10).
+
+These are static-file contracts, not behavior tests — the portal has no JS
+test runner, so we pin the load-bearing facts: tokens exist, legacy geometry
+is untouched, shared modules register the right names, and pulse.html no
+longer carries private copies of the shared helpers.
+"""
+
+from pathlib import Path
+
+PORTAL = Path("src/sibyl/monitoring/static/portal")
+
+
+def _read(rel: str) -> str:
+    return (PORTAL / rel).read_text(encoding="utf-8")
+
+
+class TestTokens:
+    def test_semantic_tokens_defined(self):
+        css = _read("css/portal.css")
+        for token in (
+            "--live: #3DD9C6", "--accrue: #E8A33D", "--warn-c: #E8713D",
+            "--breach: #E5534B", "--confirmed: #2BD97C",
+            "--pnl-up: #2BD97C", "--pnl-down: #E5534B",
+            "--surf: #161b22", "--hair: #242b34",
+            "--fs-big:", "--fs-verdict:", "--fs-section:",
+            "--t-fast: 120ms", "--t-data: 250ms",
+            "--z-sticky: 100", "--z-modal: 400", "--z-toast: 500",
+        ):
+            assert token in css, f"missing token {token!r}"
+
+    def test_legacy_token_names_survive(self):
+        """Unmigrated pages reference --green/--red/--amber/--blue by name;
+        the names must keep resolving (values re-pointed to Pulse hues)."""
+        css = _read("css/portal.css")
+        for name in ("--green:", "--red:", "--amber:", "--blue:"):
+            assert name in css, f"legacy token {name!r} removed too early"
+
+    def test_legacy_geometry_frozen(self):
+        """Wave-0 blast-radius rule: color/type only on legacy shared
+        classes — the geometry lines must stay byte-identical."""
+        css = _read("css/portal.css")
+        assert "padding: 1px 6px;" in css          # .badge
+        assert "grid-template-rows: 32px 1fr;" in css  # .app-shell
+
+    def test_pulse_component_classes_shared(self):
+        css = _read("css/portal.css")
+        for cls in (".pu-hero", ".pu-eyebrow", ".pu-tile", ".pu-pill",
+                    ".pu-track", ".pu-big", ".pu-card", ".pu-money",
+                    ".pu-empty", ".pnl-up", ".pnl-down", ".pu-focusable"):
+            assert cls in css, f"missing shared class {cls}"
+
+    def test_status_pill_states(self):
+        css = _read("css/portal.css")
+        for state in (".pu-pill.ok", ".pu-pill.warn", ".pu-pill.fail",
+                      ".pu-pill.mute", ".pu-pill.accruing"):
+            assert state in css, f"missing pill state {state}"
+
+    def test_healthy_badge_is_cyan_not_green(self):
+        """Color law: a status *pill* that says healthy renders cyan.
+        .badge.good re-points to --live; green stays reserved."""
+        css = _read("css/portal.css")
+        good = css.split(".badge.good", 1)[1].split("}", 1)[0]
+        assert "--live" in good, ".badge.good must use var(--live), not green"
