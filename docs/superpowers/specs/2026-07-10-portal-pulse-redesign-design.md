@@ -24,8 +24,10 @@ pages migrate wave by wave.
 |---|---|---|
 | `--live` (cyan) | `#3DD9C6` | healthy / live / working — the everyday "good" |
 | `--accrue` (amber) | `#E8A33D` | accruing / immature / warn — "not ripe yet", never "danger" |
+| `--warn` (orange) | `#E8713D` | needs attention this shift — degraded, stale-beyond-grace, approaching a limit. Always a labeled pill, never color-alone |
 | `--breach` (red) | `#E5534B` | breach ONLY — halts, kills, tripped limits, measurement FAIL. Never decoration, never informational, never an action button |
 | `--confirmed` (green) | `#2BD97C` | RESERVED: live-confirmed money and passed live-validation gates. Scarcity is the point (ADR-021 honesty as color) |
+| `--pnl-up` / `--pnl-down` | `#2BD97C` / `#E5534B` | DIGITS ONLY: signed money/percent direction on numbers. Never a pill, chip, or fill — form carries the confirmed-green distinction |
 | `--ink` / `--muted` / `--faint` | `#d0d0d8` / `#8b93a3` / `#5a6472` | neutral text ladder on `#0a0a0e` ground |
 
 Legacy tokens (`--green`, `--red`, `--amber`, `--blue`) remain as aliases during migration so
@@ -35,7 +37,19 @@ Derived rules:
 - **Maturity drives color, not the metric.** An immature bad metric renders amber (accruing), not
   red — the Pulse mlb rule (IC −0.073 below trigger but n=20<30 ⇒ amber), implemented once in the
   shared pill/tile logic.
-- **Action buttons are never red.** `halt`/`deny` render neutral with a red *confirm* state only.
+- **Accruing ≠ warn (cry-wolf guard, panel 2026-07-11).** `--accrue` marks *expected* immaturity and
+  always renders form-paired with its maturity rail / `n/N` count; `--warn` marks
+  needs-attention-this-shift and always renders as a labeled pill. In an ADR-021 world much of the
+  portal is legitimately accruing — hue + form separation keeps amber sprawl from burying a real warning.
+- **Directional money is not status.** Signed P&L digits use `--pnl-up`/`--pnl-down` (trading
+  instinct preserved); a green *pill or fill* still means only live-confirmed.
+- **Color is never the sole signal.** Every status pill carries a text label; confirmed-green
+  additionally carries a distinct glyph (`✓$`). Cyan/green are near-identical under deuteranopia —
+  form redundancy is mandatory, not optional.
+- **Action buttons are never red at rest.** Destructive controls (`halt`/`deny`) render neutral;
+  the *confirm* step carries the red border + explicit label ("confirm halt").
+- **A tripped gate is a breach.** Staleness/feature-health that actually trips a gate renders red;
+  staleness within grace renders `--warn` or `--accrue` by cadence.
 - Registry `production` is not a live-validation claim (ADR-021) ⇒ production pills are cyan, not green.
 
 ### 2.2 Typography
@@ -54,16 +68,62 @@ dense** (18px table rows). Density where you scan, air where you orient.
 
 verdict hero · numbered eyebrow (`1 · SECTION — subtitle question`) · tile · status pill
 (`ok/warn/fail/mute/accruing`) · sparkline · maturity rail (`n/N` accrual) · big-number stat ·
-money card (ghosted-paper vs real vs reserved-green) · Pulse-skinned dense table · explicit
-empty-state and error-state renders (see §5 audit blind spot).
+money card (ghosted-paper vs real vs reserved-green) · Pulse-skinned dense table · shared
+`W.Empty` / `W.Error` / `W.Freshness` (age→color chip) / `W.Tooltip` (truncated-cell full value) —
+explicit empty-state and error-state renders everywhere (see §5 audit blind spot).
+
+### 2.5 Interaction states (panel addition 2026-07-11)
+
+Every interactive component defines: hover (`--row-hover` step), focus-visible (`--focus-ring`:
+2px solid cyan outline, 2px offset — visible on the dark ground), active/pressed, disabled
+(opacity .45, no pointer). Table rows get hover highlight + keyboard row focus. Destructive
+pattern per §2.1: neutral at rest → red-bordered explicit confirm.
+
+### 2.6 Motion & data-update choreography
+
+Tokens: `--t-fast` 120ms (hover/focus) · `--t-data` 250ms (value transitions) · mount = 0 (no
+entrance animation). Poll updates never shift layout; a changed value flashes its cell background
+(cyan-tinted, never green) fading ~300ms; a breach pill may pulse once on appearance. All motion
+suppressed under `prefers-reduced-motion`.
+
+### 2.7 Formatting contract
+
+- **Numbers:** the existing `App.fmtUSD/fmtUSDDelta/fmtPct/fmtAge` are the single source — extend,
+  never fork. Numerics right-aligned in tables, `tnum` everywhere, signed values always signed.
+- **Time:** timestamps render absolute in NY-market time; staleness/ages render relative
+  (`fmtAge`) with the absolute in `title`. Never a raw ISO string in UI text.
+- **Truncation:** ids/hashes middle-truncate (`abcd…1234`) with tooltip full value; payload JSON is
+  never rendered raw — parse and summarize (the chatops rule).
+
+### 2.8 Layering ladder
+
+`--z-base` 0 · `--z-sticky` 100 (table headers) · `--z-dropdown` 200 · `--z-overlay` 300 ·
+`--z-modal` 400 · `--z-toast` 500. No magic z-index numbers outside tokens.
 
 ## 3 · Page anatomy contract
 
-Every page answers **one question in its hero**, then unpacks in numbered eyebrow sections:
-`verdict hero → 1 · [primary] → 2 · [secondary] → ops/detail strip`. Dense tables live inside
-numbered sections, Pulse-skinned but scannable. Rollup-vs-exception rule: N-row status listings
-compress to a rollup + surfaced exceptions ("16/17 fresh · stale: UW Dark Pool"), with the full
-table one disclosure away.
+Four page types (panel-revised 2026-07-11) — the contract is a default with named variants, not a
+mandate forced onto every surface:
+
+- **Verdict page** (default, most pages): ONE question in the hero → numbered eyebrow sections →
+  detail. `verdict hero → 1 · [primary] → 2 · [secondary] → ops/detail strip`.
+- **Composite-verdict page** (futures, risk, cicd): the hero shows one rollup verdict plus a row of
+  2–4 sub-check pills; sections unpack each check.
+- **Queue/control page** (chatops, settings, recommendations): the hero is the pending-action count
+  + primary state ("3 awaiting verdict · 0 stuck"); controls lead, prose trails. Auth state lives
+  in a shell badge, never a page hero.
+- **Feed page** (synthesis, audit): a compact verdict strip (freshness / zero-events) + the
+  feed/log dominates; numbered sections optional. Lesson prose may use the UI face — the one
+  sanctioned non-mono data surface.
+
+Rules that bind all four:
+- **Static numbering.** An empty section renders its `W.Empty` state — sections below it never
+  renumber (spatial memory is an operator asset).
+- **Rollup-vs-exception** with teeth: N-row status listings compress to a rollup + exceptions,
+  severity-ordered with a magnitude hint ("stale: UW Dark Pool · 1.6d"), full table one disclosure
+  away. **Auto-invert:** when exceptions exceed 25% of N (or 5 items), the section renders the full
+  grouped table inline — never hide blast radius behind a click during an incident.
+- Dense tables live inside numbered sections, Pulse-skinned but scannable (18px rows).
 
 The per-page hero questions and data sources (all computable from existing fetches — verified
 against every page's current endpoints) are in **Appendix A**.
@@ -80,6 +140,16 @@ against every page's current endpoints) are in **Appendix A**.
 | `js/widgets/stat-card.js`, `table.js` | Pulse skin — propagates to the 19 consuming pages |
 | `index.html` shell | sidebar/topbar reskin: eyebrow-style group labels, active states, spacing |
 | `pages/pulse.html` | refactored to consume the shared system (dogfood; deletes local copies) |
+
+**Wave-0 blast-radius rules (panel addition 2026-07-11):** Wave 0 is additive-first — new
+tokens/classes/components land alongside legacy. Restyling of legacy shared classes
+(`.widget`/`.badge`/`table.dense`) is color-and-type only, **zero geometry changes** (padding, row
+height, box metrics), so unmigrated layouts cannot break. At Wave-0 deploy, screenshot-diff all 22
+pages against the pre-Wave-0 baseline and triage before Wave 1 starts. After Wave 0 merges, the
+shared-component API freezes: any later shared change is its own PR + full-portal screenshot
+regression, never smuggled into a page PR. Unmigrated pages self-identify with a muted `pre-pulse`
+chip beside the page title (one shared line in `navigate()`, removed per page as waves land).
+Rollback path: each page is one PR — `git revert` + redeploy, minutes.
 
 ### Waves 1–4 — page migration recipe (one PR per page)
 
@@ -118,8 +188,11 @@ migrated page** → visual-audit `--write-baseline` re-baseline.
 - Visual-audit blind spot (found 2026-07-10): the hourly audit classifies a page whose sections
   render empty as "ok" (it only sees JS/network errors). Redesigned pages therefore must render
   explicit empty/error states; a follow-up may add content assertions to the audit.
-- Accessibility: focus states on all interactive elements, `prefers-reduced-motion` honoured
-  (already in the skeleton loader), contrast ≥ WCAG AA for `--muted` on ground.
+- Accessibility: focus states on all interactive elements (§2.5), `prefers-reduced-motion`
+  honoured (already in the skeleton loader), contrast ≥ WCAG AA for `--muted` on ground, and the
+  §2.1 color-never-sole-signal mandate (labels/glyphs on every pill).
+- Each page PR body includes that page's Appendix-A action-flow checklist, each flow verified
+  post-migration; panel review checks the checklist against the diff.
 
 ## 6 · Inspection findings (2026-07-10 traversal — 22 pages live on gmk + 22 code briefs)
 
@@ -215,7 +288,7 @@ data the page already fetches), info-viz opportunities, and hazards to preserve.
 
 ### cicd  ·  980 loc  ·  complexity: high
 
-**Hero answers:** Is main green right now — and if not, which workflow broke it and is the runner pool healthy enough to re-run it?
+**Hero answers:** (composite-verdict variant, panel-trimmed) Is main green right now — and if not, which workflow broke it? Runner-pool health demotes to section 1.
 
 **Info-viz:**
 - Verdict hero: main-green status + last main run (recent_runs filtered headBranch==main, skipping skipped/cancelled) already computed in bootStrip — promote to a big-number/status-pill hero with the workflow name + relative age
@@ -231,7 +304,7 @@ data the page already fetches), info-viz opportunities, and hazards to preserve.
 
 ### festina  ·  1105 loc  ·  complexity: medium
 
-**Hero answers:** Did the weekly conviction composite fire on cadence, and is the Festina shadow book profitable since inception?
+**Hero answers:** (panel-revised) Did the weekly conviction composite fire on cadence this week? Since-inception shadow P&L demotes to the section-1 big-number.
 
 **Hero data (existing):** /api/portal/festina composite: `details.staleness.{is_stale,age_days,threshold_days,probe_error}` + `details.latest.{run_id,run_at,n_tickers}` for cadence, and `shadow_pnl.{profitable,cumulative_excess_cents,n_rows,series}` for the money half — all already fetched in one round-trip by bootComposite()
 
@@ -249,7 +322,7 @@ data the page already fetches), info-viz opportunities, and hazards to preserve.
 
 ### futures  ·  325 loc  ·  complexity: low
 
-**Hero answers:** Is the ADR-003 futures overlay running honestly right now — real (non-synthetic) prices, live TSMOM signals, hedge sized, and no roll within 3 days?
+**Hero answers:** (composite-verdict variant) Is the futures overlay honest and operational right now? — one rollup verdict + four sub-check pills: real prices · live TSMOM · hedge sized · no roll ≤3d.
 
 **Hero data (existing):** /api/portal/futures — positions[].synthetic_pricing (honesty flag), tsmom.status + tsmom.ts (signal freshness), beta_hedge.status + target_hedge_quantity (hedge sized), min(roll_calendar[].days_to_roll) (roll imminence), allocation.realized_open_contracts
 
@@ -317,7 +390,7 @@ data the page already fetches), info-viz opportunities, and hazards to preserve.
 
 ### paper-soak  ·  359 loc  ·  complexity: low
 
-**Hero answers:** Is any domain promotion-ready under the ADR-004 gate right now — and can I trust the measurement pipeline that says so?
+**Hero answers:** (panel-inverted, per ADR-021) Can I trust the measurement pipeline right now? — then, given that trust: is any domain ADR-004 promotion-ready? An untrusted pipeline makes the promotion answer meaningless, so trust gates the verdict.
 
 **Hero data (existing):** /api/portal/paper_soak → domains[].gate_verdict (READY / READY_FOR_APPROVAL count, already computed in loadSoak's readyCount), cross-checked with /api/portal/measurement-health → top-level `status` (pass/warn/fail) for the trust caveat
 
@@ -371,7 +444,7 @@ data the page already fetches), info-viz opportunities, and hazards to preserve.
 
 ### promotion  ·  463 loc  ·  complexity: low
 
-**Hero answers:** Is any shadow challenger ADVISE-READY to promote right now — and how many "passes" would we expect by chance alone?
+**Hero answers:** (panel-revised) Is any shadow challenger ADVISE-READY to promote right now? Expected-by-chance demotes to the mandatory calibration stat leading section 1.
 
 **Hero data (existing):** /api/portal/promotion-candidates: candidates[].headline (ADVISE-READY/ADVISE-HOLD/BLOCK counts) + familywise.expected_false_passes / n_challengers / confidence / note — exactly what the current 4-card stat strip computes client-side today.
 
@@ -441,7 +514,7 @@ data the page already fetches), info-viz opportunities, and hazards to preserve.
 
 ### risk-lens  ·  273 loc  ·  complexity: low
 
-**Hero answers:** Is the options book making money for the reasons we intend (theta carry), and is anything armed or fat-tailed enough to de-lever?
+**Hero answers:** (panel-revised, actionable-first) Does anything need de-levering right now — armed feature-drift or fat-tail exposure? Theta-carry intent attribution demotes to section 1.
 
 **Info-viz:**
 - Verdict hero big-number: total_pnl_cents with theta-share breakdown — pnl_attribution.total_pnl_cents, components.{theta,delta,gamma,vega,residual}, n_days already fetched
@@ -457,7 +530,7 @@ data the page already fetches), info-viz opportunities, and hazards to preserve.
 
 ### settings  ·  303 loc  ·  complexity: medium
 
-**Hero answers:** Am I authenticated as ADMIN and is anything manually halted right now?
+**Hero answers:** (queue/control variant, panel-revised) Is anything manually halted or overridden right now — and what can I release? Auth state moves to a shell badge, never this hero.
 
 **Hero data (existing):** localStorage['sibyl-api-key'] (presence/length, client-side) + /api/strategies -> strategies[].halted (halted/total count) + /api/audit-trail?overrides_only=true&limit=1 -> events[0].timestamp/reason for last operator action — exactly the three stats the existing settings-strip already computes
 
@@ -493,7 +566,7 @@ data the page already fetches), info-viz opportunities, and hazards to preserve.
 
 ### strategies  ·  179 loc  ·  complexity: low
 
-**Hero answers:** Is every strategy armed and is the portfolio net-positive all-time — i.e. "0 halted, total realized P&L $X across N strategies / M fills"?
+**Hero answers:** (panel-revised) Is every strategy armed, and is the portfolio profitable this week? All-time realized (a survivorship-flattered number) demotes to a secondary stat.
 
 **Hero data (existing):** /api/strategies → strategies[] fields: halted (halted count), realized_90d_cents (all-time realized P&L, summed), n_filled, strategy count — all already computed in renderStrip() today
 
@@ -511,7 +584,7 @@ data the page already fetches), info-viz opportunities, and hazards to preserve.
 
 ### synthesis  ·  247 loc  ·  complexity: low
 
-**Hero answers:** Is the lessons flywheel still distilling — when did the last synthesis lesson land, and what did it say?
+**Hero answers:** (feed variant, panel-revised) What is the latest synthesis lesson, when did it land, and does it require operator action? Hero = freshness + latest headline; lesson prose dominates below.
 
 **Hero data (existing):** /api/portal/lessons?days=30&kind=synthesis&limit=20 — lessons[0].created_at (freshness vs daily 10:30 EDT / weekly Sun cadence), lessons[0].summary + source; supporting volume from /api/portal/lessons?days=14&limit=1000 total count
 
