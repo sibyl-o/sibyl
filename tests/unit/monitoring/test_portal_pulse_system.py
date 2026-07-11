@@ -79,3 +79,19 @@ class TestDomModule:
         i_spark = html.index("js/widgets/spark.js")
         i_stat = html.index("js/widgets/stat-card.js")
         assert i_dom < i_spark < i_stat
+
+
+class TestSparkModule:
+    def test_spark_js_registers_namespace(self):
+        js = _read("js/widgets/spark.js")
+        assert "window.SibylWidgets.Sparkline" in js
+        assert "function sparkline(" in js and "function rail(" in js
+        assert "innerHTML" not in js
+
+    def test_spark_does_not_shadow_linechart(self):
+        js = _read("js/widgets/spark.js")
+        assert "SibylWidgets.Spark =" not in js  # line-chart.js owns .Spark
+
+    def test_threshold_line_uses_breach_hue(self):
+        js = _read("js/widgets/spark.js")
+        assert "#E5534B" in js  # threshold dash stays breach-red
