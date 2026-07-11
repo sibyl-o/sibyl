@@ -16,12 +16,24 @@ from sibyl.domains.nhl.plugin import NHLDomainPlugin
 
 
 class _OkDB:
+    # Both probe styles: NFL uses fetch_one (NFLDatabase has it); MLB/NHL use
+    # fetch_dataframe (their DB classes never had fetch_one — the old stub
+    # pinned the PHANTOM method, which is exactly how the broken probes
+    # shipped: the stub was more permissive than the real interface).
     def fetch_one(self, _query):
         return (1,)
+
+    def fetch_dataframe(self, _query, _params=None):
+        import pandas as pd
+
+        return pd.DataFrame({"?column?": [1]})
 
 
 class _BadDB:
     def fetch_one(self, _query):
+        raise RuntimeError("connection refused")
+
+    def fetch_dataframe(self, _query, _params=None):
         raise RuntimeError("connection refused")
 
 

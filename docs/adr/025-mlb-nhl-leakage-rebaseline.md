@@ -123,10 +123,14 @@ pre-merge ("HIGH if the tables were significantly behind").
   missed it, CI caught it); manual gmk registry mutations must source
   `/etc/sibyl/env` (ADR-024 gotcha, re-confirmed).
 - Found during rollout (fixed in this PR): `MLBDomainPlugin.routing_health`
-  called a `fetch_one` method that never existed on MLBDatabase — the probe
-  threw AttributeError on every check since it shipped, reporting a healthy
-  DB as `mlb_db_unhealthy` (pre-existing; non-blocking for paper trading,
-  but any future consumer gating on routing_health would have false-tripped).
+  AND `NHLDomainPlugin.routing_health` called a `fetch_one` method that
+  never existed on their DB classes — both probes threw AttributeError on
+  every check since they shipped, reporting healthy DBs as unhealthy
+  (pre-existing; non-blocking for paper trading, but any future consumer
+  gating on routing_health would have false-tripped). NFL's probe was fine
+  (NFLDatabase has fetch_one). Root cause in the TEST: the routing-health
+  stub defined the phantom `fetch_one`, making the mock MORE permissive
+  than the real interface — stub methods must mirror the real class.
   Fix verified: `fetch_dataframe` is MLBDatabase's query method (the probe
   discards the return — try/except only, so the DataFrame return type is
   irrelevant); post-deploy journal shows the preflight warning gone.
