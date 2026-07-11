@@ -45,9 +45,11 @@ fictional-bar anti-pattern, recurring exactly as predicted.
    - **NHL: `nhl_honest_20260711`** — seasons 2022–2026, val 2026 (the
      completed 2025-26 season), n_val=1312, both calibrators fitted:
      **acc 0.5733, AUC 0.6167, Brier 0.2422**. vs nhl_v1's leak-era bar:
-     ΔAUC −3.7pts — BELOW the pre-committed 5pt escalation trigger, so the
-     game-log ingest remains an iteration candidate, not an emergency.
-     `nhl_v1` → deprecated; paper-nhl verified resolving the new model.
+     ΔAUC −3.7pts (0.6540 → 0.6167) — BELOW the pre-committed 5pt
+     escalation trigger, so the game-log ingest remains an iteration
+     candidate, not an emergency. `nhl_v1` → deprecated; paper-nhl verified
+     resolving the new model (registry flip confirmed; first live games
+     ~Oct 7 — no production verification until then).
    - **MLB: `mlb_honest2_20260711`** — seasons 2022–2026, val 2026 (in-season through
      Jul 11), n_val=1414, both calibrators fitted: **acc 0.5406,
      AUC 0.5311, Brier 0.2518** — after the 2026 boxscore backfill
@@ -61,8 +63,11 @@ fictional-bar anti-pattern, recurring exactly as predicted.
 4. **The weekly retrain timers (already enabled) now gate against
    truthful bars.** MLB additionally gets the live-secondary check: any
    gate-passing candidate must not regress live Brier over ~100–200
-   settled (~12-15/day) before it sticks — rollback signal per the
-   campaign plan.
+   settled (~12-15/day) before it sticks — anchor: the candidate's live
+   Brier over its first ~100 settled vs the incumbent's live Brier over the
+   preceding same-length window, tolerance +0.01 (operator-discretionary
+   until codified). NHL gets the same check once ≥100 settled games exist
+   after the Oct 7 opener; until then the weekly gate alone governs.
 
 ## The third starvation layer (round-1 rebaseline invalidated)
 
@@ -102,9 +107,14 @@ pre-merge ("HIGH if the tables were significantly behind").
   end-to-end for mlb/nhl (it was already enabled — now it gates against
   reality).
 - Live-measurement continuity: the MLB starved-era baseline (n=380 settled,
-  Brier 0.1642, hit 0.9816, Jun 29–Jul 7, traded-contract selection) is the
-  before-anchor; the post-fix window accrues under the new model ids so the
-  scoreboard separates the eras cleanly.
+  Brier 0.1642, hit 0.9816, Jun 29–Jul 7) is the before-anchor; the
+  post-fix window accrues under the new model ids so the scoreboard
+  separates the eras cleanly. NOTE: those numbers reflect TRADED-CONTRACT
+  SELECTION (the starved model still produced real probabilities via
+  XGBoost NaN default-branches and traded mostly extreme-priced NO
+  contracts — 98% hit on cheap NOs is selection, not model skill); they
+  must never be read as starved-model quality nor compared against
+  validation Brier.
 - Operator gotchas recorded: the LIVE MLB paper config is
   `/etc/sibyl/paper-mlb.toml` (HYPHEN — separate from the repo's
   `configs/paper_mlb.toml`; blend=0.0 must be deployed there explicitly);
@@ -117,6 +127,9 @@ pre-merge ("HIGH if the tables were significantly behind").
   threw AttributeError on every check since it shipped, reporting a healthy
   DB as `mlb_db_unhealthy` (pre-existing; non-blocking for paper trading,
   but any future consumer gating on routing_health would have false-tripped).
+  Fix verified: `fetch_dataframe` is MLBDatabase's query method (the probe
+  discards the return — try/except only, so the DataFrame return type is
+  irrelevant); post-deploy journal shows the preflight warning gone.
 - Anti-pattern tally: this is the second and third instance of the
   metadata-frozen-gate + leakage-fix rebaseline (ADR-024 predicted
   recurrence). If a fourth domain grows a same-game/cumulative feature
