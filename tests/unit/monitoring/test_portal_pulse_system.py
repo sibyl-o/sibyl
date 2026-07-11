@@ -88,6 +88,12 @@ class TestTokens:
         css = _read("css/portal.css")
         good = css.split(".badge.good", 1)[1].split("}", 1)[0]
         assert "--live" in good, ".badge.good must use var(--live), not green"
+        # final-review regression guards: no old-palette hexes in shared widget JS,
+        # and the active filter chip must not render white-on-cyan (contrast).
+        lc = _read("js/widgets/line-chart.js")
+        assert "#00d68f" not in lc and "#ff3d71" not in lc
+        chip_active = css.split(".chip.active", 1)[1].split("}", 1)[0]
+        assert "color: white" not in chip_active
 
 
 class TestDomModule:
