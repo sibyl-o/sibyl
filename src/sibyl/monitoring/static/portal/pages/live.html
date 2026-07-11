@@ -1,94 +1,143 @@
 <div class="page-title">Live</div>
 
-<!-- ───────── 1 · MONEY HERO ─────────
-     The page now LEADS with the book, not a wall of ops failures. Total NAV
-     (paper + live broker), Day P&L, positions, realized, and the halt count. -->
-<div class="stat-strip" id="live-stat-strip">
-  <div data-stat="nav"></div>
-  <div data-stat="day-pnl"></div>
-  <div data-stat="positions"></div>
-  <div data-stat="realized"></div>
-  <div data-stat="halts"></div>
-</div>
+<style>
+  /* live — page-private layout; all shared .pu-* components live in portal.css (Wave 0). */
+  #live-root { display: flex; flex-direction: column; gap: 22px; }
+  /* verdict hero left column: the one-question answer + honesty pills */
+  #live-hero .lv-verdict { display: flex; flex-direction: column; gap: 4px; }
+  #live-hero .lv-pills { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  #live-hero .lv-money { text-align: right; font-family: var(--font-mono); }
+  #live-hero .lv-money .nav { font-size: var(--fs-big); font-weight: 640; color: #E6EAF0; line-height: 1.05; }
+  #live-hero .lv-money .pnl { font-size: 14px; margin-top: 2px; }
+  #live-hero .lv-money .cap { font-size: 10.5px; color: #5a6472; letter-spacing: .04em; margin-top: 3px; }
+  #live-hero .lv-money svg { display: block; width: 200px; height: 40px; margin-top: 6px; margin-left: auto; }
+  /* what's-trading rollup table — Pulse-skinned, scannable 18px rows */
+  .lv-books { width: 100%; border-collapse: collapse; font-family: var(--font-mono); font-size: 12px; }
+  .lv-books th { text-align: left; color: #5a6472; font-size: 10px; letter-spacing: .08em; text-transform: uppercase;
+    padding: 4px 8px; border-bottom: 1px solid var(--hair); font-weight: 500; }
+  .lv-books td { padding: 5px 8px; border-bottom: 1px solid #1a1f27; }
+  .lv-books td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .lv-books tr:hover { background: var(--row-hover); }
+  /* triaged system-health blocks */
+  .lv-inc { border-left: 3px solid var(--breach); padding: 6px 8px; margin-bottom: 4px; background: rgba(229,83,75,.06);
+    font-family: var(--font-mono); font-size: 12px; }
+  .lv-inc .hdr { display: flex; align-items: center; gap: 8px; }
+  .lv-inc ul { margin: 3px 0 0 14px; padding: 0; font-size: 11px; color: var(--muted); }
+  .lv-svc { border-left: 3px solid var(--warn-c); padding: 5px 8px; margin-bottom: 3px;
+    font-family: var(--font-mono); font-size: 12px; }
+  .lv-svc .hdr { display: flex; align-items: center; gap: 8px; }
+  .lv-svc code, .lv-batch code { font-size: 10px; color: #6b7480; }
+  .lv-eyelabel { font-size: 10px; letter-spacing: .12em; color: #5a6472; margin: 4px 0; }
+  /* risk-gate + freshness grids reuse the shared pill; keep dense */
+  .lv-gategrid, .lv-hbgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; }
+  .lv-gate, .lv-hb { background: var(--surf); border: 1px solid var(--hair); border-radius: 5px; padding: 9px 11px;
+    font-family: var(--font-mono); }
+  .lv-gate.breach { border-left: 2px solid var(--breach); }
+  .lv-gate .nm, .lv-hb .nm { font-size: 12px; color: #E6EAF0; display: flex; justify-content: space-between;
+    align-items: center; gap: 8px; }
+  .lv-gate .meta, .lv-hb .meta { font-size: 10px; color: #5a6472; margin-top: 5px; }
+  /* live-infra 2-up cards */
+  .lv-infra { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  @media (max-width: 900px) { .lv-infra { grid-template-columns: 1fr; } }
+  .lv-greeks { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .lv-greeks .g { background: var(--surf); border: 1px solid var(--hair); border-radius: 5px; padding: 8px 10px; }
+  .lv-greeks .g .k { font-size: 10px; color: #5a6472; }
+  .lv-greeks .g .v { font-family: var(--font-mono); font-size: 18px; color: #E6EAF0; margin-top: 2px; }
+  .lv-ipc { display: grid; grid-template-columns: 1fr 60px; gap: 6px; font-family: var(--font-mono);
+    font-size: 11px; padding: 3px 8px; border-bottom: 1px solid #1a1f27; align-items: center; }
+</style>
 
-<!-- ───────── 2 · WHAT'S TRADING + RECENT FILLS ───────── -->
-<div class="grid cols-12" style="margin-top:10px;gap:8px">
-  <div class="span-7 widget" data-widget-id="live-traders">
-    <div class="widget-header">
-      <span class="title">What's trading</span>
-      <span class="muted" id="live-traders-summary"></span>
-    </div>
-    <div class="widget-body" id="live-traders-mount"></div>
-  </div>
-  <div class="span-5 widget" data-widget-id="live-fills">
-    <div class="widget-header">
-      <span class="title">Recent fills</span>
-      <span class="muted">last trades across books</span>
-    </div>
-    <div class="widget-body"><div id="live-tape"></div></div>
-  </div>
-</div>
+<div id="live-root">
+  <!-- verdict hero — the one question: is the book making money and trading cleanly right now? -->
+  <div id="live-hero" class="pu-hero"></div>
 
-<!-- ───────── 3 · SYSTEM HEALTH (triaged) ─────────
-     One section, severity-triaged: real trading incidents (kill-switch halts)
-     first, then genuine service failures, then batch-job noise collapsed. This
-     replaces the old worklist / active-halts / failed-units / handler-errors
-     stack that buried a 5-day Futures halt under nightly-backup noise. -->
-<div class="widget" data-widget-id="live-health" style="margin-top:10px">
-  <div class="widget-header">
-    <span class="title">System health</span>
-    <span id="live-measurement-pill"></span>
-    <span class="muted" id="live-health-summary">…</span>
+  <!-- 1 · THE BOOK — honest money split (paper ghosted · live real · live-confirmed alpha anchor) -->
+  <div>
+    <div class="pu-eyebrow">1 · The book <span class="note">— total NAV, split paper vs live · never blended</span></div>
+    <div id="live-money" class="pu-money"></div>
   </div>
-  <div class="widget-body" id="live-health-mount"></div>
-</div>
 
-<!-- ───────── 4 · LIVE INFRA ───────── -->
-<div class="grid cols-12" style="margin-top:10px;gap:8px">
-  <div class="span-6 widget" data-widget-id="live-portfolio-greeks">
-    <div class="widget-header">
-      <span class="title">Portfolio Greeks</span>
-      <span class="muted" id="live-greeks-summary">live Δ Γ ν Θ from OCaml DX</span>
+  <!-- 2 · WHAT'S TRADING + recent fills -->
+  <div>
+    <div class="pu-eyebrow">2 · What's trading <span class="note" id="live-traders-summary">— books alive &amp; writing</span></div>
+    <div class="grid cols-12" style="gap:10px">
+      <div class="span-7 widget" data-widget-id="live-traders">
+        <div class="widget-body" id="live-traders-mount"></div>
+      </div>
+      <div class="span-5 widget" data-widget-id="live-fills">
+        <div class="widget-header">
+          <span class="title">Recent fills</span>
+          <span class="muted">last trades across books</span>
+        </div>
+        <div class="widget-body"><div id="live-tape"></div></div>
+      </div>
     </div>
-    <div class="widget-body" id="live-greeks-mount"></div>
   </div>
-  <div class="span-6 widget" data-widget-id="live-dx-live">
-    <div class="widget-header">
-      <span class="title">Vol regime · contract edges</span>
-      <span class="muted" id="live-dx-live-summary">OCaml DX top edges</span>
-    </div>
-    <div class="widget-body" id="live-dx-live-mount"></div>
-  </div>
-</div>
-<div class="grid cols-12" style="margin-top:8px;gap:8px">
-  <div class="span-7 widget" data-widget-id="live-ipc-feeds">
-    <div class="widget-header">
-      <span class="title">DX / Alpaca feeds</span>
-      <span class="muted" id="live-ipc-summary"></span>
-    </div>
-    <div class="widget-body" id="live-ipc-mount"></div>
-  </div>
-  <div class="span-5 widget" data-widget-id="live-broker-status">
-    <div class="widget-header">
-      <span class="title">Broker connectivity</span>
-      <span class="muted" id="live-broker-summary"></span>
-    </div>
-    <div class="widget-body" id="live-broker-mount"></div>
-  </div>
-</div>
 
-<!-- ───────── 5 · RISK GATES + DATA FRESHNESS ───────── -->
-<div class="page-section">Risk gates</div>
-<div class="gates" id="live-risk-gates"></div>
+  <!-- 3 · SYSTEM HEALTH (triaged: incidents → services → batch) -->
+  <div>
+    <div class="pu-eyebrow">3 · System health
+      <span class="note" id="live-health-summary">…</span>
+      <span id="live-measurement-pill" style="margin-left:auto"></span>
+    </div>
+    <div class="widget" data-widget-id="live-health">
+      <div class="widget-body" id="live-health-mount"></div>
+    </div>
+  </div>
 
-<div class="page-section">Data freshness</div>
-<div class="heartbeats" id="live-heartbeats"></div>
+  <!-- 4 · RISK GATES -->
+  <div>
+    <div class="pu-eyebrow">4 · Risk gates <span class="note" id="live-gates-summary">— 6-layer hierarchy · tripped = breach</span></div>
+    <div class="lv-gategrid" id="live-risk-gates"></div>
+  </div>
 
-<!-- ───────── 6 · PENDING RECOMMENDATIONS (hidden when none) ───────── -->
-<div id="live-recs-section" style="margin-top:10px; display:none">
-  <div class="widget" data-widget-id="live-recs">
-    <div class="widget-header"><span class="title">Pending recommendations</span></div>
-    <div class="widget-body"><div id="live-recs-table"></div></div>
+  <!-- 5 · DATA FRESHNESS -->
+  <div>
+    <div class="pu-eyebrow">5 · Data freshness <span class="note" id="live-hb-summary">— feeds behind the models</span></div>
+    <div class="lv-hbgrid" id="live-heartbeats"></div>
+  </div>
+
+  <!-- 6 · LIVE INFRA (Greeks · vol regime + edges · IPC feeds · broker) -->
+  <div>
+    <div class="pu-eyebrow">6 · Live infra <span class="note">— OCaml DX · IPC feeds · broker link</span></div>
+    <div class="lv-infra">
+      <div class="widget" data-widget-id="live-portfolio-greeks">
+        <div class="widget-header">
+          <span class="title">Portfolio Greeks</span>
+          <span class="muted" id="live-greeks-summary">live Δ Γ ν Θ from OCaml DX</span>
+        </div>
+        <div class="widget-body" id="live-greeks-mount"></div>
+      </div>
+      <div class="widget" data-widget-id="live-dx-live">
+        <div class="widget-header">
+          <span class="title">Vol regime · contract edges</span>
+          <span class="muted" id="live-dx-live-summary">OCaml DX top edges</span>
+        </div>
+        <div class="widget-body" id="live-dx-live-mount"></div>
+      </div>
+      <div class="widget" data-widget-id="live-ipc-feeds">
+        <div class="widget-header">
+          <span class="title">DX / Alpaca feeds</span>
+          <span class="muted" id="live-ipc-summary"></span>
+        </div>
+        <div class="widget-body" id="live-ipc-mount"></div>
+      </div>
+      <div class="widget" data-widget-id="live-broker-status">
+        <div class="widget-header">
+          <span class="title">Broker connectivity</span>
+          <span class="muted" id="live-broker-summary"></span>
+        </div>
+        <div class="widget-body" id="live-broker-mount"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 7 · PENDING RECOMMENDATIONS (hidden when none) -->
+  <div id="live-recs-section" style="display:none">
+    <div class="pu-eyebrow">7 · Pending recommendations <span class="note">— awaiting operator verdict</span></div>
+    <div class="widget" data-widget-id="live-recs">
+      <div class="widget-body"><div id="live-recs-table"></div></div>
+    </div>
   </div>
 </div>
 
@@ -96,6 +145,8 @@
 (function () {
   const App = window.SibylPortal;
   const W = window.SibylWidgets;
+  const { el, svgEl } = window.SibylWidgets.dom;
+  const { sparkline } = window.SibylWidgets.Sparkline;
 
   const fmtAge = (s) => {
     if (s == null) return "?";
@@ -104,6 +155,13 @@
     if (s < 86400) return Math.floor(s / 3600) + "h";
     return Math.floor(s / 86400) + "d";
   };
+  const fmtUSDc = (c) => (c == null || isNaN(c) ? "—" : App.fmtUSD(c / 100));
+
+  // Cross-section cache so the hero verdict can fuse halts + risk-gates + units
+  // that arrive in different render calls. Read-only snapshot, never authoritative
+  // for the individual sections — it only drives the top-of-page verdict pill.
+  const _verdict = { halts: null, tripped: null, services: null, nav: null, dayPnl: null,
+    realized: null, spark: null, paperPct: null, paperCents: null, liveCents: null };
 
   App.pages.live = function (root) {
     // A1: one composite round-trip (/api/portal/live) feeds every section's
@@ -140,6 +198,9 @@
   // Called by navigate() when leaving the Live page. Prevents timer and
   // listener accumulation across repeated Live→OtherPage→Live navigations.
   App.pages.live.teardown = function () {
+    // Reset the verdict cache so a Live->X->Live re-entry starts in READING
+    // instead of replaying the prior visit's fused verdict (panel note).
+    _verdict.halts = null; _verdict.tripped = null; _verdict.services = null;
     if (App.pages.live._healthTimer) { clearInterval(App.pages.live._healthTimer); App.pages.live._healthTimer = null; }
     if (App.pages.live._recsTimer) { clearInterval(App.pages.live._recsTimer); App.pages.live._recsTimer = null; }
     if (App.pages.live._ksHandler) { App.off("kill_switch_change", App.pages.live._ksHandler); App.pages.live._ksHandler = null; }
@@ -183,6 +244,82 @@
     if (bad("recommendations")) loadRecs(); else renderRecs(data.recommendations);
   }
 
+  // ───────── hero verdict ─────────
+  // Fuses the money hero (NAV + day P&L) with the trading-cleanliness signals
+  // (active halts, tripped risk gates, down services). One question:
+  // "is the book making money and trading cleanly right now?"
+  // Verdict tiers by severity:
+  //   BREACH  (red)   — any active halt OR any tripped risk gate.
+  //   DEGRADED(orange)— no breach but a genuine service is down.
+  //   TRADING CLEAN(cyan) — nothing halted/tripped/down.
+  // All three signals are honest: a green *pill* is never used (ADR-021 —
+  // none of this NAV is live-confirmed alpha), so "clean" renders cyan.
+  function renderHero() {
+    const mount = document.getElementById("live-hero");
+    if (!mount) return;
+    const halts = _verdict.halts, tripped = _verdict.tripped, services = _verdict.services;
+    let state, sub, cls, dotCls;
+    // Panel blocker (PR #1273 review): must be || — with && a partial payload
+    // (health resolved, gates in flight) short-circuits past READING and can
+    // render TRADING CLEAN while a tripped gate is still loading.
+    if (halts == null || tripped == null) {
+      state = "READING…"; sub = "gathering halts + risk-gate state"; cls = "mute"; dotCls = "mute";
+    } else if ((halts || 0) > 0 || (tripped || 0) > 0) {
+      const bits = [];
+      if (halts) bits.push(halts + " halt" + (halts === 1 ? "" : "s"));
+      if (tripped) bits.push(tripped + " gate" + (tripped === 1 ? "" : "s") + " tripped");
+      state = "BREACH"; sub = bits.join(" · ") + " — trading is NOT clean"; cls = "fail"; dotCls = "fail";
+    } else if ((services || 0) > 0) {
+      state = "DEGRADED"; sub = services + " service" + (services === 1 ? "" : "s") + " down — book unhalted, infra needs eyes";
+      cls = "warn"; dotCls = "warn";
+    } else {
+      state = "TRADING CLEAN"; sub = "no halts · no tripped gates · services up"; cls = "ok"; dotCls = "ok";
+    }
+
+    // left column — the verdict + honesty pills (paper share / live-confirmed alpha).
+    // Verdict at .pu-state scale (26px); semantic color inline so we don't inherit
+    // .pu-pill's 11px. Color law: red=breach, orange=degraded, cyan=clean, grey=reading.
+    const accentVar = cls === "fail" ? "var(--breach)" : cls === "warn" ? "var(--warn-c)" : cls === "ok" ? "var(--live)" : "var(--muted)";
+    const left = el("div", { cls: "lv-verdict" }, [
+      el("div", { cls: "pu-state", style: "display:inline-flex;align-items:center;gap:9px;color:" + accentVar }, [
+        el("span", { cls: "pu-dot" + (dotCls === "fail" ? " pulse" : ""), style: "background:" + accentVar }),
+        document.createTextNode(state),
+      ]),
+      el("div", { cls: "pu-substate", text: sub }),
+    ]);
+    // Honesty pills (ADR-021): the hero blends paper + live and none of it is
+    // live-confirmed alpha yet (first verdict ~2026-08-19). First-class pills so
+    // the big number can't be misread as validated live performance.
+    const pills = el("div", { cls: "lv-pills" });
+    if (_verdict.paperPct != null) {
+      pills.appendChild(el("span", { cls: "pu-pill mute", text: "≈" + _verdict.paperPct + "% paper",
+        title: "share of NAV that is simulated paper capital, not real money" }));
+    }
+    pills.appendChild(el("span", { cls: "pu-pill mute", text: "$0 live-confirmed alpha",
+      title: "ADR-021: no model has passed the live-validation gate — first verdict ~2026-08-19" }));
+    left.appendChild(pills);
+
+    // right column — the money card: NAV big-number, day P&L digits, curve
+    const money = el("div", { cls: "lv-money" });
+    money.appendChild(el("div", { cls: "nav", text: _verdict.nav == null ? "—" : fmtUSDc(_verdict.nav) }));
+    if (_verdict.dayPnl != null) {
+      money.appendChild(el("div", { cls: "pnl " + (_verdict.dayPnl >= 0 ? "pnl-up" : "pnl-down"),
+        text: "day " + App.fmtUSDDelta(_verdict.dayPnl / 100) }));
+    }
+    const capBits = [];
+    if (_verdict.paperCents != null) capBits.push("paper " + fmtUSDc(_verdict.paperCents));
+    if (_verdict.liveCents != null) capBits.push("live " + fmtUSDc(_verdict.liveCents));
+    if (_verdict.realized != null) capBits.push("realized " + App.fmtUSDDelta(_verdict.realized / 100));
+    money.appendChild(el("div", { cls: "cap", text: capBits.length ? capBits.join(" · ") : "paper + live broker" }));
+    if (Array.isArray(_verdict.spark) && _verdict.spark.length) {
+      money.appendChild(sparkline(_verdict.spark, { color: "#3DD9C6" }));
+    }
+
+    // The measurement-health pill lives in the section-3 eyebrow (a single
+    // #live-measurement-pill node); the hero does NOT duplicate that id.
+    mount.replaceChildren(left, el("div", { cls: "pu-hero-right", style: "align-items:flex-start" }, [money]));
+  }
+
   // ───────── money hero ─────────
   // loadStats(): fetch the 4 sources, then renderStats(). bootStats keeps its
   // name for the 30s poll + kill-switch handler.
@@ -204,52 +341,70 @@
       }
       // NAV + curve from the unified endpoint (paper books + live-broker cash +
       // marked live positions). Fall back to paper-only if it's down.
-      let nav = 0, dayPnl = 0, realized = 0, sparkData = [], navDelta = "paper + live broker", paperPct = null;
+      let nav = 0, dayPnl = 0, realized = 0, sparkData = [], paperPct = null;
+      let paperCents = null, liveCents = null;
       if (navData && navData.total_nav_cents != null) {
         nav = navData.total_nav_cents;
         dayPnl = navData.day_pnl_cents || 0;
         realized = navData.realized_pnl_cents || 0;
         posCount += (navData.n_live_positions || 0);
         sparkData = (Array.isArray(navData.curve) ? navData.curve : []).map(p => (p.nav_cents || 0) / 100);
-        const paperUSD = (navData.paper_equity_cents || 0) / 100;
-        const liveUSD = ((navData.live_cash_cents || 0) + (navData.live_value_cents || 0)) / 100;
-        navDelta = `paper ${App.fmtUSD(paperUSD)} · live ${App.fmtUSD(liveUSD)}`;
-        const navUSD = nav / 100;
-        paperPct = navUSD > 0 ? Math.round((paperUSD / navUSD) * 100) : null;
+        paperCents = navData.paper_equity_cents || 0;
+        liveCents = (navData.live_cash_cents || 0) + (navData.live_value_cents || 0);
+        paperPct = nav > 0 ? Math.round((paperCents / nav) * 100) : null;
       } else {
         if (Array.isArray(trading)) for (const s of trading) nav += (s.equity_cents || 0);
         dayPnl = App.computeDayPnlCents(Array.isArray(trading) ? trading : []);
       }
-      const halted = (risk.kill_switches || []).filter(k => k.active).length;
-
-      // Honesty framing (ADR-021): the hero blends paper + live and none of it
-      // is live-confirmed alpha yet (no model has passed the live-validation
-      // gate; first verdict ~2026-08-19). Say so in the subtitles so the big
-      // green numbers can't be misread as validated live performance.
-      W.StatCard.render(document.querySelector("[data-stat=nav]"), {
-        title: "Total NAV", value: App.fmtUSD(nav / 100), delta: navDelta, sparkData,
-        subtitle: paperPct != null ? `≈${paperPct}% paper · $0 live-confirmed alpha` : "no live-confirmed alpha yet",
-      });
-      W.StatCard.render(document.querySelector("[data-stat=day-pnl]"), {
-        title: "Day P&L", value: App.fmtUSDDelta(dayPnl / 100),
-        valueClass: dayPnl >= 0 ? "pos" : "neg",
-        subtitle: "paper + live books · not validated alpha",
-      });
-      W.StatCard.render(document.querySelector("[data-stat=positions]"), {
-        title: "Open positions", value: posCount,
-      });
-      W.StatCard.render(document.querySelector("[data-stat=realized]"), {
-        title: "Realized P&L", value: App.fmtUSDDelta(realized / 100),
-        valueClass: realized >= 0 ? "pos" : "neg",
-        subtitle: "paper + live books",
-      });
-      W.StatCard.render(document.querySelector("[data-stat=halts]"), {
-        title: "Halted strategies", value: halted,
-        valueClass: halted > 0 ? "warn" : "muted",
-      });
+      // Snapshot for the hero verdict — the MONEY half only. The trading-clean
+      // half (active halts, tripped gates, down services) is owned exclusively by
+      // renderSystemHealth (halts_active) and renderGates so the verdict pill
+      // always agrees with the incidents/gates sections shown below it; this path
+      // deliberately does NOT feed _verdict.halts (the /api/risk kill_switches
+      // count and /api/portal/halts/active can legitimately disagree).
+      _verdict.nav = nav; _verdict.dayPnl = dayPnl; _verdict.realized = realized;
+      _verdict.spark = sparkData; _verdict.paperPct = paperPct;
+      _verdict.paperCents = paperCents; _verdict.liveCents = liveCents;
+      // money-split section render + hero repaint.
+      renderMoney({ nav, paperCents, liveCents, dayPnl, realized, sparkData, paperPct, posCount, nBooks: navData && navData.n_paper_books });
+      renderHero();
     } catch (err) {
       console.warn("live stats err:", err);
     }
+  }
+
+  // ───────── 1 · THE BOOK — honest money split ─────────
+  // Paper NAV (ghosted, simulated) · Live NAV (real capital) · Live-confirmed
+  // alpha P&L (the $0-by-construction anchor). Mirrors the Pulse money law:
+  // paper is ghosted so it can't be read as performance; green is reserved and
+  // never used on a fill/pill here — only the anchor label carries cyan.
+  function renderMoney(m) {
+    const mount = document.getElementById("live-money");
+    if (!mount) return;
+    if (m == null || m.nav == null) {
+      mount.replaceChildren(el("div", { cls: "pu-empty", text: "portfolio/nav unavailable — book totals will populate when the NAV endpoint responds." }));
+      return;
+    }
+    const kids = [];
+    // Paper — ghosted, simulated.
+    kids.push(el("div", { cls: "pu-m ghost" }, [
+      el("div", { cls: "lbl", text: "Paper NAV · simulated" }),
+      el("div", { cls: "val", text: m.paperCents == null ? fmtUSDc(m.nav) : fmtUSDc(m.paperCents) }),
+      el("div", { cls: "note", text: (m.nBooks ? m.nBooks + " paper books · " : "") + "exploratory, ghosted so it can't be read as performance" }),
+    ]));
+    // Live — real capital.
+    kids.push(el("div", { cls: "pu-m" }, [
+      el("div", { cls: "lbl", text: "Live NAV · real capital" }),
+      el("div", { cls: "val", style: "color:#E6EAF0", text: m.liveCents == null ? "—" : fmtUSDc(m.liveCents) }),
+      el("div", { cls: "note", text: (m.posCount != null ? m.posCount + " open positions · " : "") + "day " + App.fmtUSDDelta((m.dayPnl || 0) / 100) + " · realized " + App.fmtUSDDelta((m.realized || 0) / 100) }),
+    ]));
+    // Live-confirmed alpha — the load-bearing $0 anchor.
+    kids.push(el("div", { cls: "pu-m anchor" }, [
+      el("div", { cls: "lbl", style: "color:#3DD9C6", text: "Live-confirmed alpha P&L" }),
+      el("div", { cls: "val", text: "$0" }),
+      el("div", { cls: "note", text: "$0 by construction (ADR-021) — no model has passed the live-validation gate. Shown big because the honesty is in showing it." }),
+    ]));
+    mount.replaceChildren(...kids);
   }
 
   function bootTape() {
@@ -261,7 +416,7 @@
   // whether the per-model quality series can be trusted (cardinality / re-emission
   // / stale-open / bracket-coherence invariants). Fetched separately (not via the
   // composite) so no route/OpenAPI change. Read-only, fail-soft: a fetch error or
-  // empty status just hides the pill (DOM-constructed — no innerHTML).
+  // empty status shows a neutral "—" rather than vanishing. DOM-constructed.
   async function loadMeasurementHealth() {
     const pill = document.getElementById("live-measurement-pill");
     if (!pill) return;
@@ -270,27 +425,21 @@
     catch { rep = null; }
     const status = String((rep && rep.status) || "").toLowerCase();
     if (!status) {
-      // Neutral "—" rather than vanishing: an honesty pill going blank on a
-      // transient fetch blip is worse than saying it couldn't read.
-      const q = document.createElement("span");
-      q.style.cssText = "background:#2a2f38;color:#9aa4b2;padding:1px 6px;border-radius:2px;font-size:11px;margin-right:8px";
-      q.title = "measurement-health not reachable";
-      q.textContent = "measurement: —";
-      pill.replaceChildren(q);
+      // Neutral "measurement: —" rather than vanishing: an honesty pill going
+      // blank on a transient fetch blip is worse than saying it couldn't read.
+      pill.replaceChildren(el("span", { cls: "pu-pill mute", text: "measurement: —",
+        title: "measurement-health not reachable" }));
       return;
     }
-    const colors = { fail: ["#7a1a1a", "#fcc"], warn: ["#665522", "#fec"], info: ["#2a2f38", "#9aa4b2"], pass: ["#1a4d1a", "#cfc"] };
-    const [bg, fg] = colors[status] || ["#2a2f38", "#9aa4b2"];
+    const cls = status === "fail" ? "fail" : status === "warn" ? "warn" : status === "pass" ? "ok" : "mute";
     const failing = Array.isArray(rep.series)
       ? rep.series.filter(s => String(s.status || "").toLowerCase() === "fail").length : 0;
-    const span = document.createElement("span");
-    span.style.cssText = `background:${bg};color:${fg};padding:1px 6px;border-radius:2px;font-size:11px;margin-right:8px`;
-    span.title = "ADR-021 scoreboard trust invariants — open Soak (g p) for detail";
-    span.textContent = `measurement: ${status.toUpperCase()}` + (failing ? ` · ${failing} failing` : "");
-    pill.replaceChildren(span);
+    pill.replaceChildren(el("span", { cls: "pu-pill " + cls,
+      text: "measurement: " + status.toUpperCase() + (failing ? " · " + failing + " failing" : ""),
+      title: "ADR-021 scoreboard trust invariants — plumbing trust, not a trading breach. Open Soak (g p) for detail." }));
   }
 
-  // ───────── system health (triaged: incidents → services → batch) ─────────
+  // ───────── 3 · system health (triaged: incidents → services → batch) ─────────
   function bootSystemHealth() { return loadSystemHealth(); }
   async function loadSystemHealth() {
     const mount = document.getElementById("live-health-mount");
@@ -320,9 +469,16 @@
       const services = failed.filter(u => !BATCH.test(u.unit || ""));
       const batch = failed.filter(u => BATCH.test(u.unit || ""));
 
-      summary.textContent =
-        `${incidents.length} incident${incidents.length === 1 ? "" : "s"} · ` +
-        `${services.length} service · ${batch.length} batch`;
+      // feed the hero verdict: active halts + down services.
+      _verdict.halts = incidents.length;
+      _verdict.services = services.length;
+      renderHero();
+
+      if (summary) {
+        summary.textContent = "— " +
+          `${incidents.length} incident${incidents.length === 1 ? "" : "s"} · ` +
+          `${services.length} service · ${batch.length} batch`;
+      }
 
       if (incidents.length === 0 && services.length === 0 && batch.length === 0) {
         // Distinct "good empty" via App.renderEmpty (EMPTY-04):
@@ -335,61 +491,64 @@
 
       // — Trading incidents (kill-switch halts) — red, prominent, actionable.
       if (incidents.length) {
-        blocks.push(`<div style="font-size:11px;color:#888;margin:2px 0 4px">🔴 TRADING INCIDENTS</div>`);
+        blocks.push(el("div", { cls: "lv-eyelabel", style: "color:var(--breach)", text: "TRADING INCIDENTS" }));
         for (const h of incidents) {
-          const recov = (h.recovery_checklist || []).length
-            ? `<ul style="margin:3px 0 0 14px;padding:0;font-size:11px;color:#aaa">${h.recovery_checklist.map(s => `<li>${App.escapeHtml(s)}</li>`).join("")}</ul>`
-            : "";
-          blocks.push(`
-            <div style="border-left:3px solid #d04848;padding:6px 8px;margin-bottom:4px;background:rgba(208,72,72,0.06)">
-              <div style="display:flex;align-items:center;gap:8px;font-size:12px">
-                <strong style="color:#e06a6a">${App.escapeHtml(h.strategy)}</strong>
-                <span class="muted" style="font-size:11px">${App.escapeHtml(h.layer || h.halt_type || "")}</span>
-                <span style="flex:1">${App.escapeHtml(h.reason || "—")}</span>
-                <span class="muted" style="font-size:11px">${fmtAge(h.age_s)} ago</span>
-                <button class="danger" data-clear-strategy="${App.escapeHtml(h.strategy)}" style="font-size:11px;padding:2px 8px">clear</button>
-              </div>${recov}
-            </div>`);
+          const hdr = el("div", { cls: "hdr" }, [
+            el("strong", { style: "color:var(--breach)", text: String(h.strategy || "?") }),
+            el("span", { cls: "muted", style: "font-size:11px", text: String(h.layer || h.halt_type || "") }),
+            el("span", { style: "flex:1", text: String(h.reason || "—") }),
+            el("span", { cls: "muted", style: "font-size:11px", text: fmtAge(h.age_s) + " ago" }),
+          ]);
+          const btn = el("button", { cls: "danger", style: "font-size:11px;padding:2px 8px", text: "clear" });
+          btn.dataset.clearStrategy = String(h.strategy || "");
+          hdr.appendChild(btn);
+          const inc = el("div", { cls: "lv-inc" }, [hdr]);
+          if ((h.recovery_checklist || []).length) {
+            inc.appendChild(el("ul", {}, h.recovery_checklist.map(s => el("li", { text: String(s) }))));
+          }
+          blocks.push(inc);
         }
       }
 
       // — Service failures — amber, shown (genuine sibyl services down).
       if (services.length) {
-        blocks.push(`<div style="font-size:11px;color:#888;margin:6px 0 4px">🟠 SERVICE FAILURES</div>`);
+        blocks.push(el("div", { cls: "lv-eyelabel", style: "color:var(--warn-c)", text: "SERVICE FAILURES" }));
         for (const u of services) {
-          const exit = u.exit_code != null ? ` · exit ${u.exit_code}` : "";
+          const exit = u.exit_code != null ? " · exit " + u.exit_code : "";
           // The dashboard can't stream journal from the browser — give the
           // operator the exact command to see WHY it failed (copy-paste).
-          const jctl = `journalctl ${u.scope === "user" ? "--user " : ""}-u ${u.unit} --no-pager -n 50`;
-          blocks.push(`
-            <div style="border-left:3px solid #d4a843;padding:5px 8px;margin-bottom:3px;font-size:12px">
-              <div style="display:flex;align-items:center;gap:8px">
-                <strong style="color:#d4a843">${App.escapeHtml(u.unit)}</strong>
-                <span class="muted" style="font-size:11px">${App.escapeHtml(u.scope || "")}</span>
-                <span style="flex:1">${App.escapeHtml(u.description || "—")}</span>
-                <span class="muted" style="font-size:11px">${App.escapeHtml(u.result || "failed")}${exit} · ${fmtAge(u.age_s)} ago</span>
-              </div>
-              <div style="font-size:10px;color:#888;margin-top:2px"><code>${App.escapeHtml(jctl)}</code></div>
-            </div>`);
+          const jctl = "journalctl " + (u.scope === "user" ? "--user " : "") + "-u " + u.unit + " --no-pager -n 50";
+          blocks.push(el("div", { cls: "lv-svc" }, [
+            el("div", { cls: "hdr" }, [
+              el("strong", { style: "color:var(--warn-c)", text: String(u.unit || "?") }),
+              el("span", { cls: "muted", style: "font-size:11px", text: String(u.scope || "") }),
+              el("span", { style: "flex:1", text: String(u.description || "—") }),
+              el("span", { cls: "muted", style: "font-size:11px", text: String(u.result || "failed") + exit + " · " + fmtAge(u.age_s) + " ago" }),
+            ]),
+            el("div", { style: "font-size:10px;margin-top:2px" }, [el("code", { text: jctl })]),
+          ]));
         }
       }
 
       // — Batch health — collapsed; nightly jobs failing isn't a trading event.
       if (batch.length) {
-        blocks.push(`
-          <details style="margin-top:6px">
-            <summary class="muted" style="font-size:11px;cursor:pointer">🟡 ${batch.length} batch job${batch.length === 1 ? "" : "s"} failed (nightly/oneshot)</summary>
-            <div style="margin-top:4px">
-              ${batch.map(u => `<div style="font-size:11px;padding:3px 8px;color:#999;border-left:2px solid #555">
-                <strong>${App.escapeHtml(u.unit)}</strong>
-                <span class="muted">· ${App.escapeHtml(u.result || "failed")}${u.exit_code != null ? " exit " + u.exit_code : ""} · ${fmtAge(u.age_s)} ago</span>
-                <div style="font-size:10px;color:#777;margin-top:1px"><code>${App.escapeHtml(`journalctl ${u.scope === "user" ? "--user " : ""}-u ${u.unit} --no-pager -n 50`)}</code></div>
-              </div>`).join("")}
-            </div>
-          </details>`);
+        const det = el("details", { cls: "lv-batch", style: "margin-top:6px" });
+        det.appendChild(el("summary", { cls: "muted", style: "font-size:11px;cursor:pointer",
+          text: batch.length + " batch job" + (batch.length === 1 ? "" : "s") + " failed (nightly/oneshot)" }));
+        const body = el("div", { style: "margin-top:4px" });
+        for (const u of batch) {
+          const jctl = "journalctl " + (u.scope === "user" ? "--user " : "") + "-u " + u.unit + " --no-pager -n 50";
+          body.appendChild(el("div", { style: "font-size:11px;padding:3px 8px;color:#999;border-left:2px solid #555;font-family:var(--font-mono)" }, [
+            el("strong", { text: String(u.unit || "?") }),
+            el("span", { cls: "muted", text: " · " + String(u.result || "failed") + (u.exit_code != null ? " exit " + u.exit_code : "") + " · " + fmtAge(u.age_s) + " ago" }),
+            el("div", { style: "font-size:10px;margin-top:1px" }, [el("code", { text: jctl })]),
+          ]));
+        }
+        det.appendChild(body);
+        blocks.push(det);
       }
 
-      mount.innerHTML = blocks.join("");
+      mount.replaceChildren(...blocks);
 
       // Wire the clear-halt buttons (operator-override, audit-logged).
       mount.querySelectorAll("button[data-clear-strategy]").forEach(btn => {
@@ -406,7 +565,7 @@
     }
   }
 
-  // ───────── what's trading ─────────
+  // ───────── 2 · what's trading (rollup + exceptions) ─────────
   function bootTraders() { return loadTraders(); }
   async function loadTraders() {
     const mount = document.getElementById("live-traders-mount");
@@ -426,6 +585,11 @@
       // Anchor to the end so a legit book merely containing "settled" isn't
       // false-dropped from a trust panel — only true *_settled_contract(s) mirrors.
       const rows = rawRows.filter(r => !/settled[_-]?contracts?$/i.test(String(r.label || r.domain || r.version || "")));
+      if (!rows.length) {
+        App.renderEmpty(mount, "no trading books reporting — paper/live traders may be down.");
+        if (summary) summary.textContent = "— 0 books";
+        return;
+      }
       const now = Date.now();
       const sampleTs = (s) => s && (s.ts || s.timestamp);
       const enriched = rows.map(r => {
@@ -443,22 +607,70 @@
       enriched.sort((a, b) => (a.age_s ?? 1e12) - (b.age_s ?? 1e12));
       const live = enriched.filter(e => e.age_s != null && e.age_s < 3600).length;
       const stale = enriched.filter(e => e.age_s == null || e.age_s >= 86400).length;
-      summary.textContent = `${live} live · ${stale} stale · ${enriched.length} books`;
-      const header = `<div style="display:grid;grid-template-columns:140px 64px 88px 56px 64px 1fr;gap:6px;font-size:11px;padding:4px 8px;color:#888;border-bottom:1px solid #333">
-          <div>book</div><div>age</div><div>equity</div><div>pos</div><div>trades</div><div></div></div>`;
-      mount.innerHTML = header + enriched.map(e => {
-          const ageBg = e.age_s == null ? "#444" : e.age_s < 3600 ? "#1a4d1a" : e.age_s < 86400 ? "#665522" : "#7a1a1a";
-          const ageColor = e.age_s == null ? "#bbb" : e.age_s < 3600 ? "#cfc" : e.age_s < 86400 ? "#fec" : "#fcc";
-          const haltBadge = e.ks ? '<span style="background:#7a1a1a;color:#fcc;padding:1px 4px;border-radius:2px;font-size:10px;font-weight:bold">HALT</span>' : '';
-          return `<div style="display:grid;grid-template-columns:140px 64px 88px 56px 64px 1fr;gap:6px;font-size:12px;padding:4px 8px;border-bottom:1px solid #222">
-            <div><strong>${App.escapeHtml(e.label)}</strong></div>
-            <div><span style="background:${ageBg};color:${ageColor};padding:1px 6px;border-radius:2px;font-size:11px">${e.age_s == null ? "—" : fmtAge(e.age_s)}</span></div>
-            <div>${e.equity_cents != null ? App.fmtUSD(e.equity_cents / 100) : "—"}</div>
-            <div>${e.pos != null ? e.pos : "—"}</div>
-            <div>${e.trades != null ? e.trades : "—"}</div>
-            <div>${haltBadge}</div>
-          </div>`;
-        }).join("");
+      // exceptions = halted OR stale (age >=24h / no timestamp) books.
+      const isException = (e) => e.ks || e.age_s == null || e.age_s >= 86400;
+      const exceptions = enriched.filter(isException);
+      const nBooks = enriched.length;
+      if (summary) summary.textContent = `— ${live} live · ${stale} stale · ${enriched.length} books`;
+
+      // Rollup-vs-exception (spec §3): default to a rollup line + the exception
+      // rows, full book table one disclosure away. AUTO-INVERT to the full table
+      // inline when exceptions exceed 25% of N (or 5 items) — never hide blast
+      // radius behind a click during an incident.
+      const invert = exceptions.length > 0 &&
+        (exceptions.length > Math.max(5, Math.ceil(nBooks * 0.25)));
+      const bookTable = (list) => {
+        const tbl = el("table", { cls: "lv-books" });
+        const thead = el("thead", {}, [el("tr", {}, [
+          el("th", { text: "book" }), el("th", { text: "age" }),
+          el("th", { text: "equity" }), el("th", { text: "pos" }),
+          el("th", { text: "trades" }), el("th", { text: "" }),
+        ])]);
+        const tbody = el("tbody");
+        for (const e of list) {
+          const ageCls = e.age_s == null ? "mute" : e.age_s < 3600 ? "ok" : e.age_s < 86400 ? "accruing" : "fail";
+          const ageChip = el("span", { cls: "pu-pill " + ageCls, text: e.age_s == null ? "—" : fmtAge(e.age_s) });
+          const haltCell = el("td", {});
+          if (e.ks) haltCell.appendChild(el("span", { cls: "pu-pill fail", text: "HALT" }));
+          tbody.appendChild(el("tr", {}, [
+            el("td", {}, [el("strong", { text: String(e.label) })]),
+            el("td", {}, [ageChip]),
+            el("td", { cls: "num", text: e.equity_cents != null ? fmtUSDc(e.equity_cents) : "—" }),
+            el("td", { cls: "num", text: e.pos != null ? String(e.pos) : "—" }),
+            el("td", { cls: "num", text: e.trades != null ? String(e.trades) : "—" }),
+            haltCell,
+          ]));
+        }
+        tbl.append(thead, tbody);
+        return tbl;
+      };
+
+      const kids = [];
+      // rollup summary line
+      const rollupCls = exceptions.length ? (enriched.some(e => e.ks) ? "fail" : "accruing") : "ok";
+      const rollupTxt = exceptions.length
+        ? `${live}/${nBooks} live · ${exceptions.length} need eyes`
+        : `all ${nBooks} books live & writing`;
+      kids.push(el("div", { style: "margin-bottom:8px" }, [
+        el("span", { cls: "pu-pill " + rollupCls, text: rollupTxt }),
+      ]));
+
+      if (invert || exceptions.length === 0) {
+        // full table inline (auto-inverted during a wide incident, or trivially
+        // when there are no exceptions and the book set is the whole story).
+        kids.push(bookTable(enriched));
+      } else {
+        // exceptions first (severity: halted before stale), full table disclosed.
+        exceptions.sort((a, b) => (b.ks ? 1 : 0) - (a.ks ? 1 : 0));
+        kids.push(el("div", { cls: "lv-eyelabel", text: "NEEDS EYES" }));
+        kids.push(bookTable(exceptions));
+        const det = el("details", { style: "margin-top:8px" });
+        det.appendChild(el("summary", { cls: "muted", style: "font-size:11px;cursor:pointer;font-family:var(--font-mono)",
+          text: "all " + nBooks + " books" }));
+        det.appendChild(bookTable(enriched));
+        kids.push(det);
+      }
+      mount.replaceChildren(...kids);
     } catch (err) {
       App.renderError(mount, String(err));
     }
@@ -478,13 +690,15 @@
     const summary = document.getElementById("live-broker-summary");
     if (!mount) return;
     if (!data) {
-      mount.innerHTML = `<div class="muted">probe state unavailable</div>`;
+      App.renderEmpty(mount, "probe state unavailable");
       if (summary) summary.textContent = "—";
       return;
     }
     try {
       const state = String(data.state || "unknown").toLowerCase();
-      const dotColor = ({ green: "#22c55e", yellow: "#eab308", red: "#ef4444", stale: "#94a3b8", unknown: "#64748b" })[state] || "#64748b";
+      // color law: green=up, yellow=warn, red=down/breach, grey=stale/unknown.
+      const dotColor = ({ green: "#3DD9C6", yellow: "#E8A33D", red: "#E5534B", stale: "#8b93a3", unknown: "#5a6472" })[state] || "#5a6472";
+      const pillCls = ({ green: "ok", yellow: "warn", red: "fail", stale: "mute", unknown: "mute" })[state] || "mute";
       // "last ok": time-of-day alone is ambiguous once the outage spans a
       // day boundary (a 3-day-old success rendered as "11:14:31 PM" —
       // audit 2026-06-09 F#51). Include the date when older than 24h.
@@ -498,18 +712,22 @@
       const failsCell = data.down_duration_s != null
         ? `down ${App.fmtAge(data.down_duration_s)} (${fails} fails)`
         : `fails: ${fails}`;
-      mount.innerHTML = `
-        <div style="display:flex;gap:18px;flex-wrap:wrap;align-items:baseline;font-size:12px">
-          <div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${dotColor};margin-right:6px"></span>IBKR <strong>${state}</strong></div>
-          <div class="muted">accts: ${App.escapeHtml(accounts)}</div>
-          <div class="muted">probe: ${ageS}</div>
-          <div class="muted">last ok: ${last}</div>
-          <div class="muted">${App.escapeHtml(failsCell)}</div>
-        </div>
-        ${data.last_error ? `<div class="muted" style="margin-top:4px;font-size:11px">last error: ${App.escapeHtml(String(data.last_error))}</div>` : ""}`;
+      const dot = el("span", { style: "display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;background:" + dotColor });
+      const rows = el("div", { style: "display:flex;gap:18px;flex-wrap:wrap;align-items:baseline;font-size:12px;font-family:var(--font-mono)" }, [
+        el("div", {}, [dot, document.createTextNode("IBKR "), el("span", { cls: "pu-pill " + pillCls, text: state })]),
+        el("div", { cls: "muted", text: "accts: " + accounts }),
+        el("div", { cls: "muted", text: "probe: " + ageS }),
+        el("div", { cls: "muted", text: "last ok: " + last }),
+        el("div", { cls: "muted", text: failsCell }),
+      ]);
+      const kids = [rows];
+      if (data.last_error) {
+        kids.push(el("div", { cls: "muted", style: "margin-top:4px;font-size:11px", text: "last error: " + String(data.last_error) }));
+      }
+      mount.replaceChildren(...kids);
       if (summary) summary.textContent = `${data.host || "?"}:${data.port || "?"} · ${state}`;
     } catch (e) {
-      mount.innerHTML = `<div class="muted">probe state unavailable</div>`;
+      App.renderEmpty(mount, "probe state unavailable");
       if (summary) summary.textContent = "—";
     }
   }
@@ -532,27 +750,28 @@
     if (!mount) return;
     try {
       const status = data.status || "missing";
-      function setBadge() {
+      function setBadge(cls) {
         if (!summary) return;
-        summary.replaceChildren(Object.assign(document.createElement("span"), { className: "badge", textContent: String(status) }));
+        summary.replaceChildren(el("span", { cls: "pu-pill " + (cls || "mute"), text: String(status) }));
       }
       if (status === "missing" || status === "corrupt") {
-        mount.innerHTML = `<div class="muted" style="font-size:11px">OCaml DX greeks IPC absent/corrupt — portfolio_greeks.json not being written. Populates when the DX engine cycles.</div>`;
-        setBadge();
+        App.renderEmpty(mount, "OCaml DX greeks IPC absent/corrupt — portfolio_greeks.json not being written. Populates when the DX engine cycles.");
+        setBadge("mute");
         return;
       }
       const fmt = v => (v == null ? "—" : Number(v).toFixed(2));
       const nOpts = data.n_options_positions ?? 0, nEq = data.n_equity_positions ?? 0;
       const ageS = data.age_s != null ? App.fmtAge(data.age_s) : "—";
-      mount.innerHTML = `
-        <div class="grid cols-4" style="gap:8px">
-          <div class="stat-card"><div class="muted" style="font-size:10px">Δ DELTA</div><div style="font-size:18px"><strong>${App.escapeHtml(String(fmt(data.net_delta)))}</strong></div></div>
-          <div class="stat-card"><div class="muted" style="font-size:10px">Γ GAMMA</div><div style="font-size:18px"><strong>${App.escapeHtml(String(fmt(data.net_gamma)))}</strong></div></div>
-          <div class="stat-card"><div class="muted" style="font-size:10px">ν VEGA</div><div style="font-size:18px"><strong>${App.escapeHtml(String(fmt(data.net_vega)))}</strong></div></div>
-          <div class="stat-card"><div class="muted" style="font-size:10px">Θ THETA</div><div style="font-size:18px"><strong>${App.escapeHtml(String(fmt(data.net_theta)))}</strong></div></div>
-        </div>
-        <div class="muted" style="font-size:10px;margin-top:6px">${App.escapeHtml(String(nOpts))} option · ${App.escapeHtml(String(nEq))} equity · ${App.escapeHtml(String(ageS))} ago</div>`;
-      setBadge();
+      const cell = (k, v) => el("div", { cls: "g" }, [
+        el("div", { cls: "k", text: k }), el("div", { cls: "v", text: fmt(v) })]);
+      const grid = el("div", { cls: "lv-greeks" }, [
+        cell("Δ DELTA", data.net_delta), cell("Γ GAMMA", data.net_gamma),
+        cell("ν VEGA", data.net_vega), cell("Θ THETA", data.net_theta),
+      ]);
+      const meta = el("div", { cls: "muted", style: "font-size:10px;margin-top:6px",
+        text: nOpts + " option · " + nEq + " equity · " + ageS + " ago" });
+      mount.replaceChildren(grid, meta);
+      setBadge("ok");
     } catch (err) {
       App.renderError(mount, "greeks read failed: " + String(err.message || err));
       if (summary) summary.textContent = "—";
@@ -587,45 +806,38 @@
         if (edges.all_illiquid) parts.push("shadow · 0 OI");
         summary.textContent = parts.join(" · ");
       }
-      mount.innerHTML = `
-        <div style="margin-bottom:6px">Vol regime: <span id="dx-live-regime-cell">—</span></div>
-        <table class="dense"><thead><tr><th>Contract</th><th>Domain</th><th>Edge</th></tr></thead>
-        <tbody id="dx-live-edges-body"></tbody></table>`;
-      const regimeCell = document.getElementById("dx-live-regime-cell");
-      if (regimeCell) {
-        if (regimeStatus === "ok") {
-          const strong = document.createElement("strong");
-          strong.textContent = String(vr.regime || "—");
-          regimeCell.replaceChildren(strong);
-          if (vr.classification) {
-            const span = document.createElement("span");
-            span.className = "muted"; span.textContent = ` (${vr.classification})`;
-            regimeCell.appendChild(span);
-          }
-        } else {
-          const span = document.createElement("span");
-          span.className = "muted"; span.textContent = String(regimeStatus);
-          regimeCell.replaceChildren(span);
+      // Vol-regime line.
+      const regimeLine = el("div", { style: "margin-bottom:6px;font-family:var(--font-mono);font-size:12px" }, [
+        document.createTextNode("Vol regime: "),
+      ]);
+      if (regimeStatus === "ok") {
+        regimeLine.appendChild(el("strong", { text: String(vr.regime || "—") }));
+        if (vr.classification) {
+          regimeLine.appendChild(el("span", { cls: "muted", text: " (" + vr.classification + ")" }));
+        }
+      } else {
+        regimeLine.appendChild(el("span", { cls: "pu-pill mute", text: String(regimeStatus) }));
+      }
+      // Edges table.
+      const tbl = el("table", { cls: "dense" }, [
+        el("thead", {}, [el("tr", {}, [el("th", { text: "Contract" }), el("th", { text: "Domain" }), el("th", { text: "Edge" })])]),
+      ]);
+      const tbody = el("tbody");
+      if (topEdges.length === 0) {
+        const td = el("td", { cls: "muted", style: "font-size:10px", text: String(edgesStatus) });
+        td.colSpan = 3;
+        tbody.appendChild(el("tr", {}, [td]));
+      } else {
+        for (const e of topEdges) {
+          tbody.appendChild(el("tr", {}, [
+            el("td", { text: String(e.contract_id || "?") }),
+            el("td", { text: String(e.domain || "—") }),
+            el("td", { cls: "num", text: e.edge_cents != null ? e.edge_cents + "¢" : "—" }),
+          ]));
         }
       }
-      const edgesBody = document.getElementById("dx-live-edges-body");
-      if (edgesBody) {
-        edgesBody.replaceChildren();
-        if (topEdges.length === 0) {
-          const tr = document.createElement("tr"), td = document.createElement("td");
-          td.colSpan = 3; td.className = "muted"; td.style.fontSize = "10px"; td.textContent = String(edgesStatus);
-          tr.appendChild(td); edgesBody.appendChild(tr);
-        } else {
-          for (const e of topEdges) {
-            const tr = document.createElement("tr");
-            const tdC = document.createElement("td"); tdC.textContent = String(e.contract_id || "?");
-            const tdD = document.createElement("td"); tdD.textContent = String(e.domain || "—");
-            const tdE = document.createElement("td"); tdE.className = "num";
-            tdE.textContent = e.edge_cents != null ? `${e.edge_cents}¢` : "—";
-            tr.append(tdC, tdD, tdE); edgesBody.appendChild(tr);
-          }
-        }
-      }
+      tbl.appendChild(tbody);
+      mount.replaceChildren(regimeLine, tbl);
     } catch (err) {
       App.renderError(mount, "dx-live read failed: " + String(err.message || err));
       if (summary) summary.textContent = "—";
@@ -648,20 +860,27 @@
     if (!mount) return;
     try {
       const files = data.files || [];
-      mount.innerHTML = files.length === 0
-        ? `<div class="muted" style="padding:8px;font-size:11px">no IPC files (DX engine + Alpaca paper-trader inactive)</div>`
-        : files.map(f => {
-            const age = f.age_seconds, stale = f.stale, isConditional = f.category === "conditional";
-            const bg = !f.exists ? (isConditional ? "#2a2a2a" : "#444") : stale ? "#7a1a1a" : age != null && age < 60 ? "#1a4d1a" : "#665522";
-            const fg = !f.exists ? (isConditional ? "#888" : "#bbb") : stale ? "#fcc" : age != null && age < 60 ? "#cfc" : "#fec";
-            const label = f.exists ? fmtAge(age) : (isConditional ? "n/a" : "missing");
-            const reasonLine = !f.exists && isConditional && f.missing_reason
-              ? `<div class="muted" style="font-size:10px;padding-left:6px;color:#666">${App.escapeHtml(f.missing_reason)}</div>` : "";
-            return `<div style="display:grid;grid-template-columns:1fr 60px;gap:6px;font-size:11px;padding:3px 8px;border-bottom:1px solid #222">
-              <div><code>${App.escapeHtml(f.file)}</code>${reasonLine}</div>
-              <div style="text-align:right"><span style="background:${bg};color:${fg};padding:1px 6px;border-radius:2px">${label}</span></div>
-            </div>`;
-          }).join("");
+      if (files.length === 0) {
+        App.renderEmpty(mount, "no IPC files (DX engine + Alpaca paper-trader inactive)");
+      } else {
+        const kids = files.map(f => {
+          const age = f.age_seconds, stale = f.stale, isConditional = f.category === "conditional";
+          // color law: fresh=cyan(ok), warn=amber(accruing), stale=red(fail);
+          // missing-conditional is expected → mute, missing-required → warn.
+          const cls = !f.exists ? (isConditional ? "mute" : "warn")
+            : stale ? "fail" : (age != null && age < 60 ? "ok" : "accruing");
+          const label = f.exists ? fmtAge(age) : (isConditional ? "n/a" : "missing");
+          const left = el("div", {}, [el("code", { text: String(f.file) })]);
+          if (!f.exists && isConditional && f.missing_reason) {
+            left.appendChild(el("div", { cls: "muted", style: "font-size:10px;padding-left:6px;color:#666", text: String(f.missing_reason) }));
+          }
+          return el("div", { cls: "lv-ipc" }, [
+            left,
+            el("div", { style: "text-align:right" }, [el("span", { cls: "pu-pill " + cls, text: label })]),
+          ]);
+        });
+        mount.replaceChildren(...kids);
+      }
       if (summary) {
         const required = files.filter(f => f.category !== "conditional");
         const reqActive = required.filter(f => f.exists && !f.stale).length;
@@ -673,7 +892,7 @@
     }
   }
 
-  // ───────── risk gates ─────────
+  // ───────── 4 · risk gates ─────────
   function bootGates() { return loadGates(); }
   async function loadGates() {
     const root = document.getElementById("live-risk-gates");
@@ -685,27 +904,49 @@
   }
   function renderGates(data) {
     const root = document.getElementById("live-risk-gates");
+    const summary = document.getElementById("live-gates-summary");
     if (!root) return;
     try {
-      root.innerHTML = (data.layers || []).map(l => {
+      const layers = data.layers || [];
+      if (!layers.length) {
+        App.renderEmpty(root, "no risk-gate telemetry — layers will populate when the risk manager reports.");
+        _verdict.tripped = 0; renderHero();
+        return;
+      }
+      let tripped = 0;
+      const kids = layers.map(l => {
         // status: ok | tripped | no-data (fall back to the legacy boolean).
         const status = l.status || (l.currently_tripped ? "tripped" : "ok");
-        const cls = status === "tripped" ? "tripped" : (status === "no-data" ? "nodata" : "healthy");
+        if (status === "tripped") tripped++;
+        // color law: tripped = the legit BREACH red; no-data = mute; ok = cyan.
+        const pillCls = status === "tripped" ? "fail" : (status === "no-data" ? "mute" : "ok");
         const label = status === "tripped" ? "TRIPPED" : (status === "no-data" ? "NO DATA" : "OK");
         // A11Y-STATTILE-04: role="group" + aria-label so screen readers
         // announce the gate tile as a named group (e.g. "KillSwitch group").
-        return `<div class="gate ${cls}" role="group" aria-label="${App.escapeHtml(l.name)}">
-          <div class="gate-name">${App.escapeHtml(l.name)}</div>
-          <div class="gate-state">${label}</div>
-          <div class="gate-meta">${l.trips_recent || 0} historical · ${l.last_trip_ts ? App.fmtAge((Date.now() - new Date(l.last_trip_ts).getTime()) / 1000) + " ago" : "never"}</div>
-        </div>`;
-      }).join("");
+        const meta = (l.trips_recent || 0) + " historical · " +
+          (l.last_trip_ts ? App.fmtAge((Date.now() - new Date(l.last_trip_ts).getTime()) / 1000) + " ago" : "never");
+        return el("div", { cls: "lv-gate" + (status === "tripped" ? " breach" : ""),
+          attrs: { role: "group", "aria-label": String(l.name || "") } }, [
+          el("div", { cls: "nm" }, [
+            el("span", { text: String(l.name || "?") }),
+            el("span", { cls: "pu-pill " + pillCls, text: label }),
+          ]),
+          el("div", { cls: "meta", text: meta }),
+        ]);
+      });
+      root.replaceChildren(...kids);
+      // feed the hero verdict: tripped gate count.
+      _verdict.tripped = tripped;
+      renderHero();
+      if (summary) summary.textContent = tripped
+        ? `— ${tripped} of ${layers.length} tripped · BREACH`
+        : `— all ${layers.length} gates clear`;
     } catch (err) {
       App.renderError(root, String(err));
     }
   }
 
-  // ───────── data freshness heartbeats ─────────
+  // ───────── 5 · data freshness heartbeats ─────────
   function bootHeartbeats() { return loadHeartbeats(); }
   async function loadHeartbeats() {
     const root = document.getElementById("live-heartbeats");
@@ -717,15 +958,28 @@
   }
   function renderHeartbeats(data) {
     const root = document.getElementById("live-heartbeats");
+    const summary = document.getElementById("live-hb-summary");
     if (!root) return;
     try {
       const sources = Array.isArray(data.sources) ? data.sources : (Array.isArray(data) ? data : []);
-      root.innerHTML = sources.map(s => {
+      if (!sources.length) {
+        App.renderEmpty(root, "no data-freshness sources reporting.");
+        if (summary) summary.textContent = "— 0 feeds";
+        return;
+      }
+      let nStale = 0, nWarn = 0;
+      const kids = sources.map(s => {
         const name = s.label || s.name || s.source || s.path || "?";
         const age = s.age_s || s.age_seconds || 0;
         const stale = !!s.stale, warn_t = s.warn_threshold_s ?? 1800;
         const cls = s.state || (stale ? "stale" : (age > warn_t ? "warn" : "fresh"));
-        const cadence = s.cadence_label ? `<span class="muted" style="font-size:9px;letter-spacing:0.5px">${App.escapeHtml(s.cadence_label)}</span>` : "";
+        // color law: fresh=cyan(ok), warn=amber(accruing per cadence), stale/missing
+        // =red(fail) only when truly breached, writer-empty=amber(accruing).
+        const pillCls = (cls === "stale" || cls === "missing") ? "fail"
+          : (cls === "warn") ? "accruing"
+          : (cls === "writer-empty") ? "accruing" : "ok";
+        if (cls === "stale" || cls === "missing") nStale++;
+        else if (cls === "warn" || cls === "writer-empty") nWarn++;
         let ageLabel;
         if (s.exists === false || cls === "missing") ageLabel = "missing";
         else if (cls === "writer-empty") ageLabel = `${App.fmtAge(age)} (empty)`;
@@ -735,16 +989,27 @@
         if (cls === "writer-empty") tooltip += `\n\nwriter ran but produced 0 rows — likely upstream outage; check journalctl -u ${unit}`;
         else if (cls === "missing") tooltip += "\n\nfile never written — first-run state or deletion.";
         // A11Y-STATTILE-04: role="group" + aria-label on heartbeat tiles.
-        return `<div class="heartbeat-cell ${cls}" title="${App.escapeHtml(tooltip)}" role="group" aria-label="${App.escapeHtml(name)}">
-          <span class="name">${App.escapeHtml(name)} ${cadence}</span>
-          <span class="age">${ageLabel}</span></div>`;
-      }).join("");
+        const nm = el("div", { cls: "nm" }, [
+          el("span", { text: String(name) }),
+          el("span", { cls: "pu-pill " + pillCls, text: ageLabel }),
+        ]);
+        const cell = el("div", { cls: "lv-hb", title: tooltip, attrs: { role: "group", "aria-label": String(name) } }, [nm]);
+        if (s.cadence_label) {
+          cell.appendChild(el("div", { cls: "meta", text: String(s.cadence_label) }));
+        }
+        return cell;
+      });
+      root.replaceChildren(...kids);
+      if (summary) {
+        const ok = Math.max(0, sources.length - nStale - nWarn);
+        summary.textContent = `— ${ok}/${sources.length} fresh` + (nStale ? ` · ${nStale} stale` : "") + (nWarn ? ` · ${nWarn} warn` : "");
+      }
     } catch (err) {
       App.renderError(root, String(err));
     }
   }
 
-  // ───────── pending recommendations (hidden when none) ─────────
+  // ───────── 7 · pending recommendations (hidden when none) ─────────
   function bootRecs() { return loadRecs(); }
   async function loadRecs() {
     const root = document.getElementById("live-recs-table");
@@ -766,9 +1031,9 @@
         rows: recs, pageSize: 25,
         columns: [
           { key: "request_id", label: "ID", render: r => `<span class="muted">${App.escapeHtml(r.request_id.slice(-8))}</span>` },
-          { key: "strategy", label: "Strategy", render: r => `<span class="pill ${r.strategy}">${App.escapeHtml(r.strategy)}</span>` },
+          { key: "strategy", label: "Strategy", render: r => `<span class="pu-pill mute">${App.escapeHtml(r.strategy)}</span>` },
           { key: "ticker", label: "Ticker" },
-          { key: "side", label: "Side", render: r => `<span class="${r.side.startsWith('BUY') ? 'pos' : 'neg'}">${App.escapeHtml(r.side)}</span>` },
+          { key: "side", label: "Side", render: r => `<span class="${r.side.startsWith('BUY') ? 'pnl-up' : 'pnl-down'}">${App.escapeHtml(r.side)}</span>` },
           { key: "qty", label: "Qty", num: true },
           { key: "est_price", label: "Est$", num: true, render: r => "$" + (r.est_price || 0).toFixed(2) },
           { key: "confidence", label: "Conf", num: true, render: r => ((r.confidence || 0) * 100).toFixed(0) + "%" },
