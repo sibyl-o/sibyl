@@ -1,167 +1,178 @@
-<div class="page-title">
-  Festina · Weekly conviction composite (ADR-002)
-  <span class="muted" style="font-size:11px" id="festina-cadence-badge">…</span>
-</div>
+<div class="page-title">Festina</div>
 
-<!-- Audit R-FEST-1: prominent red banner when the staleness probe says
-     the last run is past its weekly + grace window. The existing Staleness
-     stat card surfaces the same condition but reads as muted muted-warn —
-     easy to miss on a busy page. A weekly cadence missing one cycle is
-     load-bearing (means autonomous learning loop is paused for the week);
-     banner makes that impossible to scroll past. Hidden when fresh. -->
-<div
-  id="festina-overdue-banner"
-  class="banner banner-warn"
-  style="display:none; margin: 4px 0 8px 0; padding: 8px 12px; background:#2e1414; border-left:3px solid #ef4444; color:#f1b0b0; font-size:12px"
-></div>
+<style>
+  /* festina — page-private layout; all shared .pu-* components live in portal.css (Wave 0). */
+  #festina-root { display: flex; flex-direction: column; gap: 22px; }
+  /* verdict hero left column: the cadence answer + honesty pills */
+  #festina-hero .ft-verdict { display: flex; flex-direction: column; gap: 4px; }
+  #festina-hero .ft-pills { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  #festina-hero .ft-cd { text-align: right; font-family: var(--font-mono); }
+  #festina-hero .ft-cd .big { font-size: var(--fs-big); font-weight: 640; color: var(--live); line-height: 1.05; }
+  #festina-hero .ft-cd .lbl { font-size: 10.5px; color: #5a6472; letter-spacing: .04em; margin-top: 3px; }
+  /* overdue banner — a real breach (weekly loop paused), styled per §2.1 (labeled, red border) */
+  #festina-overdue-banner { border-left: 3px solid var(--breach); background: rgba(229,83,75,.06);
+    padding: 8px 12px; font-family: var(--font-mono); font-size: 12px; color: #f1b0b0; border-radius: 4px; }
+  #festina-overdue-banner code { color: #d9a0a0; font-size: 11px; }
+  /* section-1 money card — shadow/paper P&L is NOT live-confirmed: never green fill */
+  .ft-money { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 10px; }
+  @media (max-width: 900px) { .ft-money { grid-template-columns: 1fr; } }
+  .ft-m { border: 1px solid var(--hair); border-radius: 5px; padding: 13px 14px; font-family: var(--font-mono); }
+  .ft-m.shadow { background: repeating-linear-gradient(45deg, #12151b, #12151b 6px, #10131a 6px, #10131a 12px);
+    border-style: dashed; }
+  .ft-m .lbl { font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: #5a6472; }
+  .ft-m .val { font-size: var(--fs-big); font-weight: 640; margin-top: 6px; line-height: 1.05; }
+  .ft-m .note { font-size: 10.5px; color: #5a6472; margin-top: 6px; line-height: 1.4; }
+  .ft-m svg { display: block; width: 100%; height: 40px; margin-top: 8px; }
+  /* OCaml DX outputs strip */
+  .ft-dx { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  @media (max-width: 700px) { .ft-dx { grid-template-columns: 1fr; } }
+  .ft-dxc { background: var(--surf); border: 1px solid var(--hair); border-radius: 5px; padding: 9px 11px;
+    font-family: var(--font-mono); }
+  .ft-dxc .k { font-size: 10px; color: #5a6472; letter-spacing: .06em; text-transform: uppercase; }
+  .ft-dxc .v { font-size: 20px; color: #E6EAF0; margin-top: 3px; }
+  .ft-dxc .m { font-size: 10px; color: #5a6472; margin-top: 5px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .ft-dxc .cav { font-size: 9.5px; color: var(--accrue); margin-top: 5px; line-height: 1.35; }
+  /* verdict distribution bar (gem, reskinned) */
+  .ft-vbar { display: flex; width: 100%; border-radius: 4px; overflow: hidden; margin-bottom: 10px; height: 26px; }
+  .ft-vbar > div { display: flex; align-items: center; justify-content: center; font-family: var(--font-mono);
+    font-size: 11px; color: #0a0a0e; font-weight: 640; }
+  /* ES Bates soak strip */
+  .ft-soak { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; padding: 4px 0; }
+  @media (max-width: 900px) { .ft-soak { grid-template-columns: repeat(2, 1fr); } }
+  .ft-soak .cell { font-family: var(--font-mono); }
+  .ft-soak .cell .k { font-size: 10px; color: #5a6472; letter-spacing: .04em; }
+  .ft-soak .cell .v { font-size: 18px; font-weight: 600; margin-top: 3px; }
+  .ft-soak .cell .sub { font-size: 10px; color: #5a6472; margin-top: 3px; }
+  .ft-hint { color: #8b93a3; font-family: var(--font-mono); font-size: 11.5px; padding: 8px 2px; line-height: 1.5; }
+  .ft-hint code { color: #b7bdca; font-size: 11px; }
+</style>
 
-<!-- Row 1: stat strip with last-run + verdict + cadence countdown -->
-<div class="stat-strip" id="festina-strip">
-  <div data-stat="last-run"></div>
-  <div data-stat="tickers"></div>
-  <div data-stat="next-run"></div>
-  <div data-stat="staleness"></div>
-</div>
+<div id="festina-root" class="festina-root">
+  <!-- verdict hero — the one question: did the weekly conviction composite fire on cadence this week? -->
+  <div id="festina-hero" class="pu-hero"></div>
 
-<!-- Row 1.25 — Festina P&L (audit H6, 2026-06-01). /api/portal/festina/shadow-pnl
-     was live + correct but no page consumed it, so the single endpoint that
-     answers "is Festina (the canonical primary strategy) profitable?" was dark.
-     Cumulative benchmark-relative excess over matured composite-cohort trades. -->
-<div class="widget" data-widget-id="festina-shadow-pnl" style="margin-bottom: 8px">
-  <div class="widget-header">
-    <span class="title">Festina P&amp;L · is the strategy profitable?</span>
-    <span class="badge muted" id="festina-pnl-badge">…</span>
-  </div>
-  <div class="widget-body" id="festina-shadow-pnl-mount"></div>
-</div>
+  <!-- overdue banner — hidden when fresh; a weekly cadence miss pauses the learning loop -->
+  <div id="festina-overdue-banner" style="display:none"></div>
 
-<!-- Row 1.5 — OCaml DX outputs strip (audit 2026-05-24 §3b).
-     festina_writer.ml writes data/festina/{vol_term,vrp,stress_headroom}.json
-     every cycle; this surfaces the latest values so the operator can
-     see them inline with the conviction composite. Per CLAUDE.md §OCaml,
-     vrp + stress_headroom are sign-honest proxies until the realized-vol
-     feed lands (caveat rendered in the strip header). -->
-<div class="widget" data-widget-id="festina-dx-outputs" style="margin-bottom: 8px">
-  <div class="widget-header">
-    <span class="title">OCaml DX outputs · latest cycle</span>
-    <span class="muted" id="festina-dx-outputs-summary">
-      vol_term · vrp · stress_headroom (vrp + stress_headroom are sign-honest proxies)
-    </span>
-  </div>
-  <div class="widget-body" id="festina-dx-outputs-mount"></div>
-</div>
-
-<!-- Row 2: verdict distribution + composite IC trend -->
-<div class="grid cols-12">
-  <div class="span-5">
-    <div class="widget" data-widget-id="festina-verdicts">
-      <div class="widget-header"><span class="title">Verdict distribution (latest run)</span></div>
-      <div class="widget-body" id="festina-verdicts-mount"></div>
+  <!-- 1 · IS THE STRATEGY PROFITABLE? — since-inception shadow P&L (demoted big-number) -->
+  <div>
+    <div class="pu-eyebrow">1 · Is the strategy profitable?
+      <span class="note">— benchmark-relative excess over matured composite-cohort trades · shadow, not live-confirmed</span>
+      <span id="festina-pnl-badge" style="margin-left:auto"></span>
+    </div>
+    <div class="widget" data-widget-id="festina-shadow-pnl">
+      <div class="widget-body" id="festina-shadow-pnl-mount"></div>
     </div>
   </div>
-  <div class="span-7">
-    <div class="widget" data-widget-id="festina-trend">
-      <div class="widget-header">
-        <span class="title">Composite IC trend</span>
-        <span class="muted">last 8 runs · realized vs forward returns</span>
+
+  <!-- 2 · OCAML DX OUTPUTS -->
+  <div>
+    <div class="pu-eyebrow">2 · OCaml DX outputs
+      <span class="note" id="festina-dx-outputs-summary">— latest cycle · vrp + stress_headroom are sign-honest proxies</span>
+    </div>
+    <div class="widget" data-widget-id="festina-dx-outputs">
+      <div class="widget-body" id="festina-dx-outputs-mount"></div>
+    </div>
+  </div>
+
+  <!-- 3 · WHAT DID THE COMPOSITE DECIDE? — verdict distribution (gem) + IC trend -->
+  <div>
+    <div class="pu-eyebrow">3 · What did the composite decide?
+      <span class="note">— latest run verdicts · composite IC vs the ADR-002 0.08 trigger</span>
+    </div>
+    <div class="grid cols-12">
+      <div class="span-5">
+        <div class="widget" data-widget-id="festina-verdicts">
+          <div class="widget-header"><span class="title">Verdict distribution (latest run)</span></div>
+          <div class="widget-body" id="festina-verdicts-mount"></div>
+        </div>
       </div>
-      <div class="widget-body" id="festina-trend-mount"></div>
+      <div class="span-7">
+        <div class="widget" data-widget-id="festina-trend">
+          <div class="widget-header">
+            <span class="title">Composite IC trend</span>
+            <span class="muted">last 8 runs · realized vs forward returns</span>
+          </div>
+          <div class="widget-body" id="festina-trend-mount"></div>
+        </div>
+      </div>
     </div>
   </div>
-</div>
 
-<!-- Row 2.5: Conviction distribution histogram — gate line + distribution shape.
-     Addresses the dormant-book incident class (2026-06-19): when composites
-     collapse below min_conviction the book silently empties. This chart makes
-     the gate geometry visible so the operator can see how many names clear the
-     threshold at a glance. -->
-<div class="grid cols-12">
-  <div class="span-12">
+  <!-- 4 · HOW MANY NAMES CLEAR THE GATE? — conviction histogram (gem) -->
+  <div>
+    <div class="pu-eyebrow">4 · How many names clear the gate?
+      <span class="note" id="festina-conviction-summary">— min_conviction gate · addresses the dormant-book incident class</span>
+    </div>
     <div class="widget" data-widget-id="festina-conviction-dist">
-      <div class="widget-header">
-        <span class="title">Conviction distribution · gate line</span>
-        <span class="muted" id="festina-conviction-summary">min_conviction gate · addresses dormant-book incident class</span>
-      </div>
       <div class="widget-body" id="festina-conviction-mount"></div>
     </div>
   </div>
-</div>
 
-<!-- Row 3: top HOLDs and top EXITs side-by-side — actionable lists -->
-<div class="grid cols-12">
-  <div class="span-6">
-    <div class="widget" data-widget-id="festina-holds">
-      <div class="widget-header">
-        <span class="title">Top HOLD convictions</span>
-        <span class="muted">strongest buys/keeps for next execute fire</span>
-      </div>
-      <div class="widget-body" id="festina-holds-mount"></div>
+  <!-- 5 · WHAT'S THE BOOK BUYING AND SELLING? — top holds / exits + movers -->
+  <div>
+    <div class="pu-eyebrow">5 · What's the book buying and selling?
+      <span class="note">— strongest convictions for the next execute fire</span>
     </div>
-  </div>
-  <div class="span-6">
-    <div class="widget" data-widget-id="festina-exits">
-      <div class="widget-header">
-        <span class="title">Top EXIT convictions</span>
-        <span class="muted">strongest sells / reduce</span>
+    <div class="grid cols-12">
+      <div class="span-6">
+        <div class="widget" data-widget-id="festina-holds">
+          <div class="widget-header">
+            <span class="title">Top HOLD convictions</span>
+            <span class="muted">strongest buys / keeps</span>
+          </div>
+          <div class="widget-body" id="festina-holds-mount"></div>
+        </div>
       </div>
-      <div class="widget-body" id="festina-exits-mount"></div>
+      <div class="span-6">
+        <div class="widget" data-widget-id="festina-exits">
+          <div class="widget-header">
+            <span class="title">Top EXIT convictions</span>
+            <span class="muted">strongest sells / reduce</span>
+          </div>
+          <div class="widget-body" id="festina-exits-mount"></div>
+        </div>
+      </div>
     </div>
-  </div>
-</div>
-
-<!-- Row 3.5: Top Movers Since Last Run — directional change detection.
-     Widget hidden when no prior run exists (first-ever Festina run). -->
-<div class="grid cols-12">
-  <div class="span-12">
-    <div class="widget" data-widget-id="festina-movers" id="festina-movers-widget" style="display:none">
+    <!-- movers hidden when no prior run exists (first-ever Festina run); slot preserved -->
+    <div class="widget" data-widget-id="festina-movers" id="festina-movers-widget" style="display:none; margin-top:10px">
       <div class="widget-header">
-        <span class="title">Top Movers Since Last Run</span>
+        <span class="title">Top movers since last run</span>
         <span class="muted" id="festina-movers-summary">delta from previous run</span>
       </div>
       <div class="widget-body" id="festina-movers-mount"></div>
     </div>
   </div>
-</div>
 
-<!-- Row 4: source IC table (autofit empirical) + configured priors -->
-<div class="grid cols-12">
-  <div class="span-12">
+  <!-- 6 · WHICH SOURCES ARE PULLING THEIR WEIGHT? — priors vs empirical IC + revalidations + ES soak -->
+  <div>
+    <div class="pu-eyebrow">6 · Which sources are pulling their weight?
+      <span class="note">— configured priors vs empirical IC · empirical column matures ~90d after 1st run</span>
+    </div>
     <div class="widget" data-widget-id="festina-sources">
-      <div class="widget-header">
-        <span class="title">Per-source weights — configured priors vs empirical IC</span>
-        <span class="muted">empirical column populates ~90d after 1st run</span>
-      </div>
       <div class="widget-body" id="festina-sources-mount"></div>
     </div>
-  </div>
-</div>
-
-<!-- Row 5: model-revalidation verdicts (Stream 7d / ADR-002 §5.1) -->
-<div class="grid cols-12">
-  <div class="span-12">
-    <div class="widget" data-widget-id="festina-revalidations">
-      <div class="widget-header">
-        <span class="title">Equities revalidation gate — latest verdicts</span>
-        <span class="muted">PASS≥0.111 · WARN [0.08, 0.111) · HALT &lt; 0.08</span>
+    <div class="grid cols-12" style="margin-top:10px">
+      <div class="span-12">
+        <div class="widget" data-widget-id="festina-revalidations">
+          <div class="widget-header">
+            <span class="title">Equities revalidation gate — latest verdicts</span>
+            <span class="muted">PASS &ge; 0.111 · WARN [0.08, 0.111) · HALT &lt; 0.08</span>
+          </div>
+          <div class="widget-body" id="festina-revalidations-mount"></div>
+        </div>
       </div>
-      <div class="widget-body" id="festina-revalidations-mount"></div>
     </div>
-  </div>
-</div>
-
-<!-- Row 6: ES Bates shadow-soak comparison (FU2 PR-4 substrate, #390).
-     Renders only when es_stress_headroom.json has been written (i.e.,
-     SIBYL_FESTINA_ES_BATES_ENABLED=1 is set on sibyl-dx-festina-writer
-     AND OCaml has run at least once). Otherwise shows a soak-pending
-     hint so the operator sees the path forward without an empty panel. -->
-<div class="grid cols-12">
-  <div class="span-12">
-    <div class="widget" data-widget-id="festina-es-stress-soak" id="festina-es-stress-soak-widget">
-      <div class="widget-header">
-        <span class="title">ES Bates shadow soak — equity vs ES stress_headroom side-by-side</span>
-        <span class="muted">7-day soak gate per docs/runbooks/es_bates_shadow_soak.md</span>
+    <div class="grid cols-12" style="margin-top:10px">
+      <div class="span-12">
+        <div class="widget" data-widget-id="festina-es-stress-soak" id="festina-es-stress-soak-widget">
+          <div class="widget-header">
+            <span class="title">ES Bates shadow soak — equity vs ES stress_headroom</span>
+            <span class="muted">7-day soak gate per docs/runbooks/es_bates_shadow_soak.md</span>
+          </div>
+          <div class="widget-body" id="festina-es-stress-soak-mount"></div>
+        </div>
       </div>
-      <div class="widget-body" id="festina-es-stress-soak-mount"></div>
     </div>
   </div>
 </div>
@@ -170,6 +181,8 @@
 (function () {
   const App = window.SibylPortal;
   const W = window.SibylWidgets;
+  const { el, svgEl, freshChip } = window.SibylWidgets.dom;
+  const { sparkline, rail } = window.SibylWidgets.Sparkline;
 
   function fmtAge(seconds) {
     if (seconds == null) return "—";
@@ -182,35 +195,39 @@
     const d = Math.floor(h / 24);
     return d + "d " + (h % 24) + "h";
   }
+  // composite value → signed digit span (§2.1: DIGITS carry direction, cyan/amber never used on numbers).
   function fmtComposite(v) {
     if (v == null) return "—";
     const n = Number(v);
-    const cls = n >= 0 ? "pos" : "neg";
+    const cls = n >= 0 ? "pnl-up" : "pnl-down";
     return `<span class="${cls}">${n >= 0 ? "+" : ""}${n.toFixed(3)}</span>`;
   }
 
+  // Cross-section snapshot so the hero verdict can render synchronously and
+  // repaint once the composite details arrive. Read-only for the hero.
+  const _hero = { staleness: null, latest: null, nextSec: null, overrideRate: null };
+
   App.pages.festina = async function () {
+    // Paint the READING hero synchronously — no section is ever silently blank
+    // (recipe rule; the visual audit asserts a mounted title/festina container).
+    renderHero();
     // A2 single boot: one /api/portal/festina round-trip feeds the
     // details + shadow_pnl renderers; per-section error or total failure
     // falls back to the individual loaders. The OCaml-outputs,
-    // revalidations and ES-soak panels keep their own independent
-    // fetches (they are not part of the composite).
+    // revalidations and ES-soak panels keep their own independent fetches.
     await bootComposite();
     bootDxOutputs();
-    // Stream 7d — revalidation verdicts have their own endpoint so the
-    // panel renders even if /api/portal/festina/details is degraded.
-    // Failure to fetch surfaces as the "no data" state, not a hard
-    // page error.
+    // Stream 7d — revalidation verdicts have their own endpoint so the panel
+    // renders even if /api/portal/festina/details is degraded. A fetch failure
+    // surfaces as the "no data" state, not a hard page error.
     try {
       const reval = await App.fetchJSON("/api/festina/revalidations?limit=10");
       bootRevalidations(reval);
     } catch (err) {
       bootRevalidations({ revalidations: [], error: String(err) });
     }
-    // FU2 PR-4 substrate: ES Bates soak comparison. Same fail-soft
-    // pattern as revalidations — endpoint may 503 if dashboard auth
-    // is down; we render the "no data" state rather than blowing up
-    // the whole page.
+    // FU2 PR-4 substrate: ES Bates soak comparison. Same fail-soft pattern —
+    // endpoint may 503; we render the "no data" state rather than blowing up.
     try {
       const soak = await App.fetchJSON("/api/portal/festina/es-stress-soak");
       bootEsStressSoak(soak);
@@ -220,30 +237,23 @@
   };
 
   // ────────────── A2 composite boot ──────────────
-  // One fetch /api/portal/festina → dispatch to renderDetails +
-  // renderShadowPnl. A degraded section (its own `error` key) or a missing
-  // section falls back to the standalone loader so the panel still renders.
-  // A total fetch failure falls back to BOTH loaders (the prior behaviour).
+  // One fetch /api/portal/festina → dispatch to renderDetails + renderShadowPnl.
+  // A degraded section (its own `error` key) or a missing section falls back to
+  // the standalone loader. A total fetch failure falls back to BOTH loaders.
   async function bootComposite() {
     let data = null;
     try {
       data = await App.fetchJSON("/api/portal/festina");
     } catch (err) {
-      // Total failure — fall back to the individual loaders so each
-      // panel still tries its own endpoint (preserves prior behaviour).
       await loadDetails();
       await loadShadowPnl();
       return;
     }
-    // Details — dispatch the composite section, else fall back.
     if (data && data.details && !data.details.error) {
       renderDetails(data.details);
     } else {
       await loadDetails();
     }
-    // Shadow P&L — the composite section carries its own `error` field on
-    // a backend failure, which renderShadowPnl surfaces. A missing section
-    // falls back to the standalone fetch.
     if (data && data.shadow_pnl) {
       renderShadowPnl(data.shadow_pnl);
     } else {
@@ -251,24 +261,28 @@
     }
   }
 
-  // Thin standalone loader for the details surface — fetches
-  // /api/portal/festina/details and dispatches to renderDetails. Used on
-  // the composite fallback path and available for any future refresh.
+  // Thin standalone loader for the details surface (composite-fallback path).
   async function loadDetails() {
     let data = null;
     try {
       data = await App.fetchJSON("/api/portal/festina/details");
     } catch (err) {
-      App.renderError(document.getElementById("festina-strip"), String(err));
+      // Hero stays in READING; surface the failure in the verdict-dist mount.
+      const mount = document.getElementById("festina-verdicts-mount");
+      if (mount) App.renderError(mount, "festina details unavailable — " + String(err));
       return;
     }
     renderDetails(data);
   }
 
-  // Render every details-driven panel from one details payload. Matches the
-  // prior inline sequence exactly.
+  // Render every details-driven panel from one details payload.
   function renderDetails(data) {
-    bootStrip(data);
+    _hero.staleness = data.staleness || {};
+    _hero.latest = data.latest || {};
+    _hero.nextSec = data.next_cadence_in_seconds;
+    _hero.overrideRate = data.override_rate_30d;
+    renderHero();
+    bootOverdueBanner(data);
     bootVerdicts(data);
     bootTrend(data);
     bootConvictionDist(data);
@@ -278,16 +292,106 @@
     bootSources(data);
   }
 
-  // ────────────── Festina P&L (audit H6) ──────────────
+  // ────────────── verdict hero ──────────────
+  // The one question: "Did the weekly conviction composite fire on cadence
+  // this week?" Fuses staleness (details.staleness) with the latest run.
+  // Verdict tiers by severity (color law §2.1):
+  //   BREACH   (red)   — stale probe says the weekly run missed its window.
+  //   NO PROBE (amber) — probe itself failed: we can't tell (accruing-amber, not red).
+  //   ON CADENCE (cyan)— last run inside the weekly + grace window.
+  //   READING  (grey)  — details not yet fetched.
+  function renderHero() {
+    const mount = document.getElementById("festina-hero");
+    if (!mount) return;
+    const stale = _hero.staleness;
+    const latest = _hero.latest || {};
+    let state, sub, accentVar, dotPulse = false;
+    if (stale == null) {
+      state = "READING…"; sub = "gathering last-run + staleness state";
+      accentVar = "var(--muted)";
+    } else if (stale.probe_error) {
+      state = "PROBE FAILED";
+      sub = "can't verify cadence — " + (stale.message || "staleness probe unavailable");
+      accentVar = "var(--accrue)";
+    } else if (stale.is_stale) {
+      const ageLabel = stale.age_days != null ? stale.age_days.toFixed(1) + "d" : "unknown";
+      const thr = stale.threshold_days != null ? stale.threshold_days + "d" : "the weekly window";
+      state = "OVERDUE";
+      sub = "last run " + ageLabel + " old (stale at >" + thr + ") — the learning loop is paused this week";
+      accentVar = "var(--breach)"; dotPulse = true;
+    } else {
+      const ageLabel = stale.age_days != null ? stale.age_days.toFixed(1) + "d ago" : "recently";
+      state = "ON CADENCE";
+      sub = "composite fired " + ageLabel + " · verdicts on this page are current";
+      accentVar = "var(--live)";
+    }
+
+    // left column — the verdict + honesty pills.
+    const left = el("div", { cls: "ft-verdict" }, [
+      el("div", { cls: "pu-state", style: "display:inline-flex;align-items:center;gap:9px;color:" + accentVar }, [
+        el("span", { cls: "pu-dot" + (dotPulse ? " pulse" : ""), style: "background:" + accentVar }),
+        document.createTextNode(state),
+      ]),
+      el("div", { cls: "pu-substate", text: sub }),
+    ]);
+    // Honesty pills (ADR-021): the composite drives a paper/shadow book — none
+    // of its P&L is live-confirmed alpha. First-class pills so cadence-green
+    // can't be misread as validated performance.
+    const pills = el("div", { cls: "ft-pills" });
+    if (latest.run_id != null) {
+      pills.appendChild(el("span", { cls: "pu-pill mute", text: "run #" + latest.run_id,
+        title: "latest Festina composite run id" }));
+    }
+    if (latest.n_tickers != null) {
+      pills.appendChild(el("span", { cls: "pu-pill mute", text: latest.n_tickers + " tickers scored" }));
+    }
+    if (_hero.overrideRate != null) {
+      pills.appendChild(el("span", { cls: "pu-pill mute", text: "override " + (_hero.overrideRate * 100).toFixed(0) + "% / 30d",
+        title: "operator-override rate over the last 30 runs" }));
+    }
+    pills.appendChild(el("span", { cls: "pu-pill mute", text: "shadow book · $0 live-confirmed",
+      title: "ADR-021: the Festina composite runs a shadow/paper book — no live-validation gate passed" }));
+    left.appendChild(pills);
+
+    // right column — cadence countdown to the next weekly run.
+    const nextSec = _hero.nextSec;
+    const right = el("div", { cls: "pu-hero-right", style: "align-items:flex-start" }, [
+      el("div", { cls: "ft-cd" }, [
+        el("div", { cls: "big", text: nextSec != null ? fmtAge(nextSec) : "—" }),
+        el("div", { cls: "lbl", text: "to next run · Tue 09:00 ET" }),
+      ]),
+    ]);
+    mount.replaceChildren(left, right);
+  }
+
+  // Overdue banner — hidden when fresh or when the probe itself failed (quiet
+  // on probe_error to avoid crying wolf when we genuinely can't tell). DOM-built.
+  function bootOverdueBanner(data) {
+    const banner = document.getElementById("festina-overdue-banner");
+    if (!banner) return;
+    const stale = data.staleness || {};
+    if (stale.is_stale && !stale.probe_error) {
+      const ageLabel = stale.age_days != null ? stale.age_days.toFixed(1) + " days" : "unknown duration";
+      const thresholdLabel = stale.threshold_days != null ? stale.threshold_days + "d" : "the weekly cadence + grace window";
+      banner.replaceChildren(
+        el("strong", { text: "OVERDUE — Festina last run is " + ageLabel + " old. " }),
+        document.createTextNode("Threshold: " + thresholdLabel + ". The weekly conviction composite has not refreshed; verdicts on this page are from the prior cycle. Check "),
+        el("code", { text: "sibyl-festina-run.timer" }),
+        document.createTextNode(" and "),
+        el("code", { text: "journalctl --user -u sibyl-festina-run.service" }),
+        document.createTextNode("."),
+      );
+      banner.style.display = "";
+    } else {
+      banner.style.display = "none";
+    }
+  }
+
+  // ────────────── section 1 · Festina P&L (audit H6) ──────────────
   // /api/portal/festina/shadow-pnl → cumulative benchmark-relative excess over
-  // matured composite-cohort trades + a green/red profitable badge. DOM-built
-  // (textContent) so the innerHTML-escape lint never sees a string template.
-  //
-  // Split into renderShadowPnl(data) + thin loadShadowPnl() (A2) so the
-  // /api/portal/festina composite can feed the same renderer without a
-  // second fetch. The composite path passes its `shadow_pnl` section
-  // straight to renderShadowPnl; loadShadowPnl is the standalone fetcher
-  // used on the per-section fallback (and any future refresh/poll).
+  // matured composite-cohort trades. DOM-built (money card). Color law: shadow
+  // P&L is NOT live-confirmed money, so the cumulative digit uses pnl-up/down
+  // (direction) but the card carries no green fill and the badge is amber/cyan.
   async function loadShadowPnl() {
     const mount = document.getElementById("festina-shadow-pnl-mount");
     if (!mount) return;
@@ -295,12 +399,8 @@
     try {
       data = await App.fetchJSON("/api/portal/festina/shadow-pnl?horizon=90&limit=180");
     } catch (err) {
-      mount.replaceChildren();
-      const d = document.createElement("div");
-      d.className = "muted";
-      d.style.fontSize = "11px";
-      d.textContent = "shadow-pnl unavailable: " + (err.message || String(err));
-      mount.appendChild(d);
+      mount.replaceChildren(el("div", { cls: "pu-empty",
+        text: "shadow-pnl unavailable: " + (err.message || String(err)) }));
       return;
     }
     renderShadowPnl(data);
@@ -310,67 +410,70 @@
     const mount = document.getElementById("festina-shadow-pnl-mount");
     const badge = document.getElementById("festina-pnl-badge");
     if (!mount) return;
-    // The endpoint returns HTTP 200 with an `error` field on a backend failure
-    // (e.g. DB unreachable), so the try/catch above won't fire. Surface it
-    // instead of rendering a benign "$0.00 / no matured trades" over a broken
-    // read — the operator must be able to tell real-zero from broken.
+    // The endpoint returns HTTP 200 with an `error` field on a backend failure,
+    // so surface it explicitly — the operator must tell real-zero from broken.
     if (data && data.error) {
-      mount.replaceChildren();
-      const d = document.createElement("div");
-      d.className = "page-error";
-      d.style.fontSize = "11px";
-      d.textContent = "shadow-pnl backend error: " + data.error;
-      mount.appendChild(d);
-      if (badge) { badge.className = "badge neg"; badge.textContent = "ERROR"; }
+      mount.replaceChildren(el("div", { cls: "pu-empty", style: "color:var(--breach)",
+        text: "shadow-pnl backend error: " + data.error }));
+      if (badge) { badge.className = "pu-pill fail"; badge.textContent = "ERROR"; }
       return;
     }
     const series = data.series || [];
     const cum = data.cumulative_excess_cents || 0;
     const prof = data.profitable;
+    const nRows = data.n_rows != null ? data.n_rows : series.length;
+    // Badge: profitable/underwater carry directional colour via pnl digits; the
+    // "no matured trades" state is accruing-amber (immature, not a warning).
     if (badge) {
-      badge.className = "badge " + (prof === true ? "pos" : prof === false ? "neg" : "muted");
-      badge.textContent =
-        prof === true ? "PROFITABLE" : prof === false ? "UNDERWATER" : "no matured trades yet";
+      if (prof === true) { badge.className = "pu-pill ok"; badge.textContent = "PROFITABLE (shadow)"; }
+      else if (prof === false) { badge.className = "pu-pill accruing"; badge.textContent = "UNDERWATER (shadow)"; }
+      else { badge.className = "pu-pill accruing"; badge.textContent = "NO MATURED TRADES YET"; }
+      badge.title = "shadow/paper composite-cohort excess vs the equities_v7 baseline — not live-confirmed alpha";
     }
     const spark = series.map((p) => (p.cumulative_pnl_cents || 0) / 100);
     const last = series.length ? series[series.length - 1] : null;
-    mount.replaceChildren();
-    const strip = document.createElement("div");
-    strip.className = "stat-strip";
-    const c1 = document.createElement("div");
-    const c2 = document.createElement("div");
-    const c3 = document.createElement("div");
-    strip.appendChild(c1);
-    strip.appendChild(c2);
-    strip.appendChild(c3);
-    mount.appendChild(strip);
-    W.StatCard.render(c1, {
-      title: "CUMULATIVE EXCESS P&L",
-      value: App.fmtUSDDelta(cum / 100),
-      valueClass: cum >= 0 ? "pos" : "neg",
-      sparkData: spark,
-    });
-    W.StatCard.render(c2, {
-      title: "MATURED TRADES",
-      value: String(data.n_rows ?? series.length),
-      delta: `${data.horizon_days || 90}d horizon`,
-    });
-    W.StatCard.render(c3, {
-      title: "LATEST ENTRY",
-      value: last ? last.ticker : "—",
-      delta: last ? last.entry_date : "no trades",
-    });
+
+    const grid = el("div", { cls: "ft-money" });
+
+    // Card A — cumulative excess big-number (the demoted since-inception figure).
+    const cumCls = cum >= 0 ? "pnl-up" : "pnl-down";
+    const cardA = el("div", { cls: "ft-m shadow" }, [
+      el("div", { cls: "lbl", text: "Cumulative excess P&L · since inception" }),
+      el("div", { cls: "val " + cumCls, text: App.fmtUSDDelta(cum / 100) }),
+      el("div", { cls: "note", text: "benchmark-relative · shadow book, ghosted so it can't read as live performance" }),
+    ]);
+    if (spark.length) cardA.appendChild(sparkline(spark, { color: "#E8A33D" }));
+    grid.appendChild(cardA);
+
+    // Card B — matured trades with a maturity rail (n/N accrual toward a soak floor).
+    // 30-trade floor mirrors the pulse falsification floor; the accruing framing
+    // is honest (empirical excess only means something once cohorts mature).
+    const MATURE_FLOOR = 30;
+    const cardB = el("div", { cls: "ft-m" }, [
+      el("div", { cls: "lbl", text: "Matured trades" }),
+      el("div", { cls: "val", style: "color:#E6EAF0", text: String(nRows) }),
+      el("div", { cls: "note", text: (data.horizon_days || 90) + "d horizon · empirical excess is accruing until the cohort matures" }),
+    ]);
+    cardB.appendChild(rail(nRows, MATURE_FLOOR, { done: nRows >= MATURE_FLOOR }));
+    grid.appendChild(cardB);
+
+    // Card C — latest entry.
+    const cardC = el("div", { cls: "ft-m" }, [
+      el("div", { cls: "lbl", text: "Latest entry" }),
+      el("div", { cls: "val", style: "color:#E6EAF0; font-size:20px", text: last ? last.ticker : "—" }),
+      el("div", { cls: "note", text: last ? (last.entry_date || "") : "no matured trades yet" }),
+    ]);
+    grid.appendChild(cardC);
+
+    mount.replaceChildren(grid);
   }
 
-  // ────────────── 3b: OCaml DX outputs strip ──────────────
-  // Reads /api/portal/festina/ocaml-outputs (added this PR — see below).
-  // The three values vol_term / vrp / stress_headroom are written by
-  // ocaml/lib/trading/festina_writer.ml every cycle; pre-fix the
-  // dashboard surfaced their freshness but not their values.
-  //
-  // Per CLAUDE.md OCaml section, vrp + stress_headroom are sign-honest
-  // proxies until the realized-vol feed lands. Caveat lives in the
-  // widget header (rendered HTML, not data) so it can't be missed.
+  // ────────────── section 2 · OCaml DX outputs strip ──────────────
+  // /api/portal/festina/ocaml-outputs → vol_term / vrp / stress_headroom, written
+  // by ocaml/lib/trading/festina_writer.ml every cycle. Per CLAUDE.md OCaml
+  // section, vrp + stress_headroom are SIGN-HONEST PROXIES until the realized-vol
+  // feed lands — that caveat is load-bearing honesty and is rendered per cell +
+  // in the section note. Freshness via the shared W.Freshness chip (freshChip).
   async function bootDxOutputs() {
     const mount = document.getElementById("festina-dx-outputs-mount");
     if (!mount) return;
@@ -379,85 +482,50 @@
       const vt = data.vol_term || {};
       const vrp = data.vrp || {};
       const sh = data.stress_headroom || {};
-      // DOM-builder: keeps every text node escaped via .textContent
-      // so the innerHTML-escape lint never sees a string-built HTML
-      // template here. Lint pattern-matches inline App.escapeHtml(...)
-      // and doesn't trace pre-escaped values; using textContent sidesteps
-      // the whole sink class.
+
       function buildCell(title, payload, valueKey, caveat) {
         const status = payload.status || "missing";
         const value = payload[valueKey];
-        const valueText = (status === "ok" && value != null)
-          ? Number(value).toFixed(4) : "—";
-        const ageText = payload.age_s != null ? App.fmtAge(payload.age_s) : "—";
-        const card = document.createElement("div");
-        card.className = "stat-card";
-        card.style.padding = "6px 10px";
+        const valueText = (status === "ok" && value != null) ? Number(value).toFixed(4) : "—";
+        const ageS = payload.age_s;
 
-        const titleEl = document.createElement("div");
-        titleEl.className = "muted";
-        titleEl.style.fontSize = "10px";
-        titleEl.style.letterSpacing = "0.5px";
-        titleEl.textContent = title;
-
-        const valueEl = document.createElement("div");
-        valueEl.style.fontSize = "18px";
-        const strong = document.createElement("strong");
-        strong.textContent = valueText;
-        valueEl.appendChild(strong);
-
-        const metaEl = document.createElement("div");
-        metaEl.className = "muted";
-        metaEl.style.fontSize = "10px";
-        const badge = document.createElement("span");
-        badge.className = status === "ok" ? "badge good" : "badge warn";
-        badge.textContent = status;
-        metaEl.append(badge, document.createTextNode(` · ${ageText}`));
-        // Shadow mode reports a cross-sectional mean over n_scores tickers,
-        // not a single book-level scalar — label it so the number isn't
-        // misread as a production scalar.
+        const meta = el("div", { cls: "m" }, [
+          // status pill: ok = cyan (healthy), else warn (labeled, needs eyes).
+          el("span", { cls: "pu-pill " + (status === "ok" ? "ok" : "warn"), text: status }),
+          // freshness chip: age → colored pill (ok/accruing/fail by age band).
+          freshChip(ageS, { warnS: 6 * 3600, staleS: 26 * 3600 }),
+        ]);
+        // Shadow mode reports a cross-sectional mean over n_scores tickers, not a
+        // single book-level scalar — label it so the number isn't misread.
         if (payload.n_scores != null) {
-          metaEl.append(document.createTextNode(` · x̄ of ${payload.n_scores}`));
+          meta.appendChild(el("span", { text: "x̄ of " + payload.n_scores }));
         }
-
-        card.append(titleEl, valueEl, metaEl);
-
-        if (caveat) {
-          const caveatEl = document.createElement("div");
-          caveatEl.className = "muted";
-          caveatEl.style.fontSize = "9px";
-          caveatEl.style.marginTop = "4px";
-          caveatEl.textContent = caveat;
-          card.appendChild(caveatEl);
-        }
-        return card;
+        const kids = [
+          el("div", { cls: "k", text: title }),
+          el("div", { cls: "v", text: valueText }),
+          meta,
+        ];
+        if (caveat) kids.push(el("div", { cls: "cav", text: caveat }));
+        return el("div", { cls: "ft-dxc" }, kids);
       }
-      const grid = document.createElement("div");
-      grid.className = "grid cols-3";
-      grid.style.gap = "8px";
-      grid.append(
-        buildCell("VOL TERM", vt, "value", "ATM term-structure slope, OCaml"),
-        buildCell("VRP", vrp, "value", "realized − implied variance (OCaml SVI)"),
-        buildCell("STRESS HEADROOM", sh, "value", "realized-tail headroom (OCaml SVI)"),
-      );
+
+      const grid = el("div", { cls: "ft-dx" }, [
+        buildCell("Vol term", vt, "value", "ATM term-structure slope, OCaml SVI"),
+        buildCell("VRP", vrp, "value", "realized − implied variance · sign-honest proxy"),
+        buildCell("Stress headroom", sh, "value", "realized-tail headroom · sign-honest proxy"),
+      ]);
       mount.replaceChildren(grid);
+
       const sum = document.getElementById("festina-dx-outputs-summary");
       if (sum) {
         const allOk = [vt.status, vrp.status, sh.status].every(s => s === "ok");
-        const badgeClass = allOk ? "badge good" : "badge warn";
-        const badgeText = allOk ? "all 3 fresh" : "writers stale or missing";
-        // Direct DOM construction — keeps the innerHTML lint
-        // pattern-matcher happy (no string-built HTML with non-inline
-        // escapes). Replaces "vol_term · vrp · stress_headroom · {badge}
-        // (vrp + stress_headroom are sign-honest proxies)".
+        // healthy = cyan chip (not green); stale/missing = labeled warn pill.
         sum.replaceChildren(
-          document.createTextNode("vol_term · vrp · stress_headroom · "),
-          Object.assign(document.createElement("span"), { className: badgeClass, textContent: badgeText }),
-          document.createTextNode(" "),
-          Object.assign(document.createElement("span"), {
-            className: "muted",
-            textContent: "(vrp + stress_headroom are sign-honest proxies)",
-          }),
+          document.createTextNode("— latest cycle · "),
+          el("span", { cls: "pu-pill " + (allOk ? "ok" : "warn"),
+            text: allOk ? "writers fresh" : "writers stale or missing" }),
+          document.createTextNode(" · "),
+          el("span", { text: "vrp + stress_headroom are sign-honest proxies" }),
         );
       }
     } catch (err) {
@@ -465,88 +533,13 @@
     }
   }
 
-  function bootStrip(data) {
-    const strip = document.getElementById("festina-strip");
-    const latest = data.latest || {};
-    const stale = data.staleness || {};
-    const lastRunAt = latest.run_at;
-    const runAge = lastRunAt ? (Date.now() - new Date(lastRunAt).getTime()) / 1000 : null;
-
-    // Audit R-FEST-1: red overdue banner. Show when staleness probe
-    // reports is_stale=true (last run older than configured threshold,
-    // typically 10 days = weekly cadence + 3 days grace). Hidden when
-    // fresh or when the probe itself failed (probe_error renders via
-    // the staleness stat card already; banner stays quiet to avoid
-    // crying wolf when we genuinely can't tell).
-    const banner = document.getElementById("festina-overdue-banner");
-    if (banner) {
-      if (stale.is_stale && !stale.probe_error) {
-        const ageLabel = stale.age_days != null ? `${stale.age_days.toFixed(1)} days` : "unknown duration";
-        const thresholdLabel = stale.threshold_days != null ? `${stale.threshold_days}d` : "the weekly cadence + grace window";
-        banner.innerHTML = `<strong>OVERDUE — Festina last run is ${App.escapeHtml(ageLabel)} old.</strong>
-          Threshold: ${App.escapeHtml(thresholdLabel)}. The weekly conviction composite has not refreshed; verdicts on this page are from the prior cycle. Check <code>sibyl-festina-run.timer</code> and <code>journalctl --user -u sibyl-festina-run.service</code>.`;
-        banner.style.display = "";
-      } else {
-        banner.style.display = "none";
-      }
-    }
-
-    // probe_error=True must render distinctly from "fresh". Without
-    // this, a DB outage on the staleness probe rendered as muted
-    // "—" looking healthy when actually we couldn't verify anything.
-    // Audit 2026-05-01.
-    const stalenessClass = stale.probe_error
-      ? "warn"
-      : (stale.is_stale ? "warn" : "info");
-    W.StatCard.render(strip.querySelector("[data-stat=last-run]"), {
-      title: "Last run",
-      value: latest.run_id != null ? `#${latest.run_id}` : "—",
-      delta: lastRunAt ? `${fmtAge(runAge)} ago` : "never",
-      valueClass: stalenessClass,
-    });
-    W.StatCard.render(strip.querySelector("[data-stat=tickers]"), {
-      title: "Tickers scored",
-      value: latest.n_tickers != null ? latest.n_tickers : "—",
-      delta: latest.n_sources != null ? `${latest.n_sources} sources fired` : "",
-    });
-    const nextSec = data.next_cadence_in_seconds;
-    W.StatCard.render(strip.querySelector("[data-stat=next-run]"), {
-      title: "Next run",
-      value: nextSec != null ? fmtAge(nextSec) : "—",
-      delta: "Tue 09:00 ET",
-      valueClass: nextSec != null && nextSec < 86400 ? "info" : "muted",
-    });
-    // Staleness card: surface the threshold inline so the operator
-    // sees '0.5d / threshold 10d' not just '0.5d' (had to read source
-    // to know what 'stale' means). probe_error renders warn (= 'we
-    // can't tell') so DB outages don't masquerade as 'data is fine'.
-    const thresholdLabel = stale.threshold_days != null
-      ? `stale at >${stale.threshold_days}d`
-      : "";
-    const stalenessDelta = stale.probe_error
-      ? `probe failed — ${stale.message || "DB outage"}`
-      : (stale.message || thresholdLabel || "");
-    W.StatCard.render(strip.querySelector("[data-stat=staleness]"), {
-      title: "Staleness",
-      value: stale.age_days != null ? `${stale.age_days.toFixed(1)}d` : "?",
-      delta: stalenessDelta,
-      valueClass: stale.probe_error
-        ? "warn"
-        : (stale.is_stale ? "warn" : "muted"),
-    });
-
-    // Cadence badge in title
-    const badge = document.getElementById("festina-cadence-badge");
-    if (badge) {
-      const overrideRate = data.override_rate_30d;
-      badge.textContent = overrideRate != null
-        ? `· override rate ${(overrideRate * 100).toFixed(0)}% (last 30 runs)`
-        : "";
-    }
-  }
-
+  // ────────────── section 3a · verdict distribution (gem, reskinned) ──────────────
+  // Stacked horizontal bar + dense table. Pulse-skinned: HOLD/WATCH/TRIM/EXIT
+  // map to the semantic ladder (cyan → amber → orange → red) so the bar reads
+  // as an intensity gradient, not decoration. DOM-built (no innerHTML sink).
   function bootVerdicts(data) {
     const root = document.getElementById("festina-verdicts-mount");
+    if (!root) return;
     const v = data.verdict_distribution || {};
     const order = ["HOLD", "WATCH", "TRIM", "EXIT"];
     const total = Object.values(v).reduce((a, b) => a + b, 0);
@@ -554,76 +547,75 @@
       App.renderEmpty(root, "no verdicts in latest run");
       return;
     }
-    // Stacked horizontal bar — each verdict as a coloured segment.
-    const colors = { HOLD: "#3aa86b", WATCH: "#d4a843", TRIM: "#e07a3a", EXIT: "#d04848" };
-    const segments = order.map(verdict => {
+    // Semantic verdict ladder: HOLD healthy (cyan), WATCH accruing (amber),
+    // TRIM needs-attention (orange), EXIT breach-severity (red).
+    const colorVar = { HOLD: "var(--live)", WATCH: "var(--accrue)", TRIM: "var(--warn-c)", EXIT: "var(--breach)" };
+
+    const bar = el("div", { cls: "ft-vbar" });
+    order.forEach(verdict => {
       const n = v[verdict] || 0;
-      const pct = total ? (n / total * 100).toFixed(1) : 0;
-      return n > 0 ? `<div style="background:${colors[verdict]};color:#fff;padding:4px 8px;text-align:center;font-size:11px;flex:${n}" title="${verdict}: ${n} (${pct}%)">${verdict} ${n}</div>` : "";
-    }).filter(Boolean).join("");
-    root.innerHTML = `
-      <div style="display:flex;width:100%;border-radius:3px;overflow:hidden;margin-bottom:8px">${segments}</div>
-      <table class="dense" style="width:100%;font-size:11px">
-        <thead><tr><th>Verdict</th><th>Count</th><th>%</th></tr></thead>
-        <tbody>
-          ${order.map(verdict => {
-            const n = v[verdict] || 0;
-            const pct = total ? (n / total * 100).toFixed(1) : "0.0";
-            return `<tr>
-              <td><span style="color:${colors[verdict]};font-weight:bold">${verdict}</span></td>
-              <td style="text-align:right">${n}</td>
-              <td style="text-align:right" class="muted">${pct}%</td>
-            </tr>`;
-          }).join("")}
-          <tr style="border-top:1px solid var(--border, #333)">
-            <td><strong>Total</strong></td>
-            <td style="text-align:right"><strong>${total}</strong></td>
-            <td></td>
-          </tr>
-        </tbody>
-      </table>`;
+      if (n <= 0) return;
+      const pct = (n / total * 100).toFixed(1);
+      bar.appendChild(el("div", {
+        style: "background:" + colorVar[verdict] + ";flex:" + n,
+        title: verdict + ": " + n + " (" + pct + "%)",
+        text: verdict + " " + n,
+      }));
+    });
+
+    const tbody = el("tbody");
+    order.forEach(verdict => {
+      const n = v[verdict] || 0;
+      const pct = (n / total * 100).toFixed(1);
+      tbody.appendChild(el("tr", {}, [
+        el("td", {}, [el("span", { style: "color:" + colorVar[verdict] + ";font-weight:640", text: verdict })]),
+        el("td", { style: "text-align:right", text: String(n) }),
+        el("td", { cls: "muted", style: "text-align:right", text: pct + "%" }),
+      ]));
+    });
+    tbody.appendChild(el("tr", { style: "border-top:1px solid var(--hair)" }, [
+      el("td", {}, [el("strong", { text: "Total" })]),
+      el("td", { style: "text-align:right" }, [el("strong", { text: String(total) })]),
+      el("td", {}),
+    ]));
+    const table = el("table", { cls: "dense", style: "width:100%;font-size:11px" }, [
+      el("thead", {}, [el("tr", {}, [
+        el("th", { text: "Verdict" }),
+        el("th", { style: "text-align:right", text: "Count" }),
+        el("th", { style: "text-align:right", text: "%" }),
+      ])]),
+      tbody,
+    ]);
+    root.replaceChildren(bar, table);
   }
 
+  // ────────────── section 3b · composite IC trend ──────────────
   function bootTrend(data) {
     const root = document.getElementById("festina-trend-mount");
+    if (!root) return;
     const trend = (data.composite_trend || []).slice().reverse();  // oldest → newest
     if (trend.length === 0) {
-      root.innerHTML = `<div class="muted" style="font-size:11px">
-        festina_composite_stats has no rows. Populated by the Festina IC backtest job
-        once cohorts mature past 90d. As of 2026-04-29 the table is empty by design
-        (first run only 9d ago).
-      </div>`;
+      root.replaceChildren(el("div", { cls: "ft-hint",
+        text: "festina_composite_stats has no rows yet. Populated by the Festina IC backtest job once cohorts mature past 90d — empty by design on a fresh book." }));
       return;
     }
-
-    // IC line chart with ADR-002 kill-trigger threshold at 0.08.
-    const chartDiv = document.createElement("div");
-    chartDiv.style.marginBottom = "8px";
+    // IC line chart with the ADR-002 kill-trigger threshold at 0.08.
+    const chartDiv = el("div", { style: "margin-bottom:8px" });
     root.replaceChildren(chartDiv);
     const icPoints = trend
       .map(p => [Date.parse(p.run_at), p.rank_ic != null ? p.rank_ic : NaN])
       .filter(p => !isNaN(p[1]));
     if (icPoints.length >= 2) {
       W.LineChart.render(chartDiv, {
-        series: [{
-          points: icPoints,
-          color: "#4a9eff",
-          label: "Composite IC",
-        }],
-        threshold: {
-          value: 0.08,
-          color: "#cc3333",
-          label: "ADR-002 trigger 0.08",
-        },
+        series: [{ points: icPoints, color: "#3DD9C6", label: "Composite IC" }],
+        threshold: { value: 0.08, color: "#E5534B", label: "ADR-002 trigger 0.08" },
         height: 140,
         formatY: v => v.toFixed(3),
       });
     } else {
-      chartDiv.innerHTML = `<div class="muted" style="font-size:11px;padding:6px">insufficient IC points for chart</div>`;
+      chartDiv.replaceChildren(el("div", { cls: "ft-hint", text: "insufficient IC points for chart" }));
     }
-
-    // Table below the chart — keep for exact value reference.
-    const tableDiv = document.createElement("div");
+    const tableDiv = el("div");
     root.appendChild(tableDiv);
     W.DenseTable.render(tableDiv, {
       rows: trend,
@@ -640,12 +632,16 @@
         { key: "n_tickers", label: "N", num: true },
         { key: "mean_excess", label: "Mean excess", num: true,
           render: r => r.mean_excess != null
-            ? `<span class="${r.mean_excess >= 0 ? 'pos' : 'neg'}">${(r.mean_excess * 100).toFixed(2)}%</span>`
+            ? `<span class="${r.mean_excess >= 0 ? 'pnl-up' : 'pnl-down'}">${(r.mean_excess * 100).toFixed(2)}%</span>`
             : "—" },
       ],
     });
   }
 
+  // ────────────── section 4 · conviction distribution (gem, reskinned) ──────────────
+  // Hand-built SVG histogram with a computed gate-line x-position. Reskinned to
+  // the color law: above-gate bars cyan (clearing = healthy), below-gate muted,
+  // gate line amber (a threshold, not a breach). Built via DOM/svgEl (no sink).
   function bootConvictionDist(data) {
     const mount = document.getElementById("festina-conviction-mount");
     const summary = document.getElementById("festina-conviction-summary");
@@ -653,184 +649,119 @@
     const buckets = data.conviction_distribution || [];
     const minConviction = data.min_conviction;
     if (buckets.length === 0) {
-      while (mount.firstChild) mount.removeChild(mount.firstChild);
-      const msg = document.createElement("div");
-      msg.className = "muted";
-      msg.style.fontSize = "11px";
-      msg.textContent = "no conviction data";
-      mount.appendChild(msg);
+      App.renderEmpty(mount, "no conviction data");
       return;
     }
-    const NS = "http://www.w3.org/2000/svg";
     const maxCount = Math.max(...buckets.map(b => b.count), 1);
     const BAR_H = 60;
     const barW = Math.floor(400 / buckets.length);
     const svgH = BAR_H + 30;
     const svgW = barW * buckets.length + 2;
 
-    // Gate marker x-position (pixels from left edge)
     const rangeSpan = buckets[buckets.length - 1].hi - buckets[0].lo;
     const gateX = (minConviction != null && rangeSpan > 0)
       ? Math.round(((minConviction - buckets[0].lo) / rangeSpan) * svgW)
       : null;
 
-    // Build SVG via DOM (CSP-safe, no innerHTML interpolation).
-    const svg = document.createElementNS(NS, "svg");
-    svg.setAttribute("viewBox", "0 0 " + svgW + " " + svgH);
-    svg.setAttribute("style", "width:100%;max-width:600px;height:" + svgH + "px;display:block");
-    svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
+    const svg = svgEl("svg", {
+      viewBox: "0 0 " + svgW + " " + svgH,
+      style: "width:100%;max-width:600px;height:" + svgH + "px;display:block",
+      preserveAspectRatio: "xMidYMid meet",
+    });
 
-    // Bars
     buckets.forEach((b, i) => {
       const h = maxCount > 0 ? Math.round((b.count / maxCount) * BAR_H) : 0;
       const x = i * barW + 1;
       const y = BAR_H - h;
       const isAboveGate = minConviction != null && b.lo >= minConviction;
-      const fill = isAboveGate ? "#3aa86b" : "#5b8bd6";
-      const rect = document.createElementNS(NS, "rect");
-      rect.setAttribute("x", x);
-      rect.setAttribute("y", y);
-      rect.setAttribute("width", barW - 1);
-      rect.setAttribute("height", h);
-      rect.setAttribute("fill", fill);
-      rect.setAttribute("opacity", "0.8");
-      const titleEl = document.createElementNS(NS, "title");
+      // above gate = cyan (names that clear = healthy); below = muted faint.
+      const fill = isAboveGate ? "#3DD9C6" : "#3a4453";
+      const rect = svgEl("rect", {
+        x: x, y: y, width: barW - 1, height: h, fill: fill, opacity: "0.85",
+      });
+      const titleEl = svgEl("title", {});
       titleEl.textContent = "[" + b.lo.toFixed(2) + ", " + b.hi.toFixed(2) + "): " + b.count;
       rect.appendChild(titleEl);
       svg.appendChild(rect);
     });
 
-    // Gate line + label
     if (gateX != null) {
-      const line = document.createElementNS(NS, "line");
-      line.setAttribute("x1", gateX);
-      line.setAttribute("y1", 0);
-      line.setAttribute("x2", gateX);
-      line.setAttribute("y2", BAR_H);
-      line.setAttribute("stroke", "#fbbf24");
-      line.setAttribute("stroke-width", "2");
-      line.setAttribute("stroke-dasharray", "3,2");
-      svg.appendChild(line);
-      const gateLabel = document.createElementNS(NS, "text");
-      gateLabel.setAttribute("x", gateX + 2);
-      gateLabel.setAttribute("y", 10);
-      gateLabel.setAttribute("fill", "#fbbf24");
-      gateLabel.setAttribute("font-size", "9");
+      svg.appendChild(svgEl("line", {
+        x1: gateX, y1: 0, x2: gateX, y2: BAR_H,
+        stroke: "#E8A33D", "stroke-width": "2", "stroke-dasharray": "3,2",
+      }));
+      const gateLabel = svgEl("text", { x: gateX + 2, y: 10, fill: "#E8A33D", "font-size": "9" });
       gateLabel.textContent = minConviction.toFixed(2);
       svg.appendChild(gateLabel);
     }
 
-    // X-axis labels
-    const xLabelDefs = [
+    [
       { x: 1, anchor: "start", text: "-1.0" },
       { x: Math.round(svgW / 2), anchor: "middle", text: "0.0" },
       { x: svgW - 1, anchor: "end", text: "+1.0" },
-    ];
-    xLabelDefs.forEach(def => {
-      const t = document.createElementNS(NS, "text");
-      t.setAttribute("x", def.x);
-      t.setAttribute("y", svgH - 4);
-      t.setAttribute("font-size", "9");
-      t.setAttribute("fill", "#888");
+    ].forEach(def => {
+      const t = svgEl("text", { x: def.x, y: svgH - 4, "font-size": "9", fill: "#5a6472" });
       if (def.anchor !== "start") t.setAttribute("text-anchor", def.anchor);
       t.textContent = def.text;
       svg.appendChild(t);
     });
 
-    // Wrapper div + legend
-    const wrapper = document.createElement("div");
-    wrapper.style.cssText = "padding:6px 8px";
-    wrapper.appendChild(svg);
-
-    const legend = document.createElement("div");
-    legend.style.cssText = "font-size:10px;margin-top:4px";
-
-    const aboveSpan = document.createElement("span");
-    aboveSpan.style.color = "#3aa86b";
-    aboveSpan.textContent = "■";
-    legend.appendChild(aboveSpan);
-    legend.appendChild(document.createTextNode(" above gate"));
-
-    const belowSpan = document.createElement("span");
-    belowSpan.style.cssText = "color:#5b8bd6;margin-left:8px";
-    belowSpan.textContent = "■";
-    legend.appendChild(belowSpan);
-    legend.appendChild(document.createTextNode(" below gate"));
-
+    const legend = el("div", { style: "font-size:10px;margin-top:4px;font-family:var(--font-mono)" }, [
+      el("span", { style: "color:#3DD9C6", text: "■" }),
+      document.createTextNode(" above gate"),
+      el("span", { style: "color:#3a4453;margin-left:8px", text: "■" }),
+      document.createTextNode(" below gate"),
+    ]);
     if (minConviction != null) {
-      const mcSpan = document.createElement("span");
-      mcSpan.style.cssText = "color:#fbbf24;margin-left:8px";
-      mcSpan.textContent = "— min_conviction=" + minConviction.toFixed(2);
-      legend.appendChild(mcSpan);
+      legend.appendChild(el("span", { style: "color:#E8A33D;margin-left:8px",
+        text: "— min_conviction=" + minConviction.toFixed(2) }));
     }
-    wrapper.appendChild(legend);
-
-    if (mount.replaceChildren) {
-      mount.replaceChildren(wrapper);
-    } else {
-      while (mount.firstChild) mount.removeChild(mount.firstChild);
-      mount.appendChild(wrapper);
-    }
+    mount.replaceChildren(el("div", { style: "padding:6px 8px" }, [svg, legend]));
 
     if (summary) {
       const total = buckets.reduce((a, b) => a + b.count, 0);
       const above = buckets.filter(b => minConviction != null && b.lo >= minConviction).reduce((a, b) => a + b.count, 0);
-      summary.textContent = total + " names · " + above + " above gate (" + (minConviction != null ? minConviction.toFixed(2) : "?") + ")";
+      summary.textContent = "— " + total + " names · " + above + " above gate ("
+        + (minConviction != null ? minConviction.toFixed(2) : "?") + ")";
     }
+  }
+
+  // ────────────── section 5 · top holds / exits ──────────────
+  // W4-5.4: the Accel column is structurally zero (producer-side gap); omit it
+  // when no row carries a non-zero acceleration so the table has no dead column.
+  function convictionColumns(rows) {
+    const cols = [
+      { key: "ticker", label: "Ticker",
+        render: r => `<strong>${App.escapeHtml(r.ticker)}</strong>` },
+      { key: "composite", label: "Composite", num: true,
+        render: r => fmtComposite(r.composite) },
+    ];
+    if (rows.some(r => r.acceleration)) {
+      cols.push({ key: "acceleration", label: "Accel", num: true, render: r => fmtComposite(r.acceleration) });
+    }
+    return cols;
   }
 
   function bootHolds(data) {
     const root = document.getElementById("festina-holds-mount");
+    if (!root) return;
     const holds = data.top_holds || [];
     if (holds.length === 0) {
       App.renderEmpty(root, "no HOLD verdicts in latest run");
       return;
     }
-    // W4-5.4: the Accel column is structurally zero (producer-side gap).
-    // Omit it entirely when no row carries a non-zero acceleration so the
-    // table doesn't show a dead all-"—"/"+0.000" column.
-    const columns = [
-      { key: "ticker", label: "Ticker",
-        render: r => `<strong>${App.escapeHtml(r.ticker)}</strong>` },
-      { key: "composite", label: "Composite", num: true,
-        render: r => fmtComposite(r.composite) },
-    ];
-    if (holds.some(r => r.acceleration)) {
-      columns.push({ key: "acceleration", label: "Accel", num: true,
-        render: r => fmtComposite(r.acceleration) });
-    }
-    W.DenseTable.render(root, {
-      rows: holds,
-      pageSize: 10,
-      columns: columns,
-    });
+    W.DenseTable.render(root, { rows: holds, pageSize: 10, columns: convictionColumns(holds) });
   }
 
   function bootExits(data) {
     const root = document.getElementById("festina-exits-mount");
+    if (!root) return;
     const exits = data.top_exits || [];
     if (exits.length === 0) {
       App.renderEmpty(root, "no EXIT verdicts in latest run");
       return;
     }
-    // W4-5.4: the Accel column is structurally zero (producer-side gap).
-    // Omit it entirely when no row carries a non-zero acceleration so the
-    // table doesn't show a dead all-"—"/"+0.000" column.
-    const columns = [
-      { key: "ticker", label: "Ticker",
-        render: r => `<strong>${App.escapeHtml(r.ticker)}</strong>` },
-      { key: "composite", label: "Composite", num: true,
-        render: r => fmtComposite(r.composite) },
-    ];
-    if (exits.some(r => r.acceleration)) {
-      columns.push({ key: "acceleration", label: "Accel", num: true,
-        render: r => fmtComposite(r.acceleration) });
-    }
-    W.DenseTable.render(root, {
-      rows: exits,
-      pageSize: 10,
-      columns: columns,
-    });
+    W.DenseTable.render(root, { rows: exits, pageSize: 10, columns: convictionColumns(exits) });
   }
 
   function bootMovers(data) {
@@ -849,9 +780,8 @@
     summary.textContent =
       `vs run #${prevId} · ${movers.length} biggest moves · `
       + `${verdictChanges} verdict change${verdictChanges === 1 ? "" : "s"}`;
-    const verdictColor = {
-      HOLD: "#3aa86b", WATCH: "#d4a843", TRIM: "#e07a3a", EXIT: "#d04848",
-    };
+    // Semantic verdict ladder (matches the distribution bar).
+    const verdictColor = { HOLD: "#3DD9C6", WATCH: "#E8A33D", TRIM: "#E8713D", EXIT: "#E5534B" };
     W.DenseTable.render(root, {
       rows: movers,
       pageSize: 10,
@@ -859,11 +789,11 @@
         { key: "ticker", label: "Ticker",
           render: r => `<strong>${App.escapeHtml(r.ticker)}</strong>` },
         { key: "verdict_prev", label: "Prev",
-          render: r => `<span style="color:${verdictColor[r.verdict_prev] || '#888'};font-size:11px">${App.escapeHtml(r.verdict_prev)}</span>` },
+          render: r => `<span style="color:${verdictColor[r.verdict_prev] || '#5a6472'};font-size:11px">${App.escapeHtml(r.verdict_prev)}</span>` },
         { key: "verdict_now", label: "Now",
           render: r => {
             const arrow = r.verdict_changed ? " →" : "";
-            return `<span style="color:${verdictColor[r.verdict_now] || '#888'};font-size:11px;${r.verdict_changed ? 'font-weight:bold' : ''}">${App.escapeHtml(r.verdict_now)}${arrow}</span>`;
+            return `<span style="color:${verdictColor[r.verdict_now] || '#5a6472'};font-size:11px;${r.verdict_changed ? 'font-weight:bold' : ''}">${App.escapeHtml(r.verdict_now)}${arrow}</span>`;
           } },
         { key: "composite_prev", label: "Prev composite", num: true,
           render: r => fmtComposite(r.composite_prev) },
@@ -871,65 +801,54 @@
           render: r => fmtComposite(r.composite_now) },
         { key: "delta", label: "Δ", num: true,
           render: r => {
-            const cls = r.delta >= 0 ? "pos" : "neg";
+            const cls = r.delta >= 0 ? "pnl-up" : "pnl-down";
             return `<span class="${cls}" style="font-weight:bold">${r.delta >= 0 ? "+" : ""}${r.delta.toFixed(3)}</span>`;
           } },
       ],
     });
   }
 
+  // ────────────── section 6a · per-source weights ──────────────
   function bootSources(data) {
     const root = document.getElementById("festina-sources-mount");
+    if (!root) return;
     const priors = data.configured_weights || [];
     const empirical = data.source_stats || [];
-    // Degraded-state hint: configured_weights is populated by the
-    // `sibyl festina weights` subprocess in the dashboard backend.  If it
-    // returned nothing (subprocess failure, missing __main__, etc.) surface
-    // a legible warning rather than silently rendering all "—" prior cells.
+    root.replaceChildren();
+    // Degraded-state hint: configured_weights comes from the `sibyl festina
+    // weights` subprocess. If it returned nothing, surface a legible warning.
     if (priors.length === 0 && empirical.length > 0) {
-      root.insertAdjacentHTML("afterbegin",
-        `<div class="alert alert-warn" style="font-size:11px;margin-bottom:6px">
-          ⚠ Prior weights unavailable — <code>sibyl festina weights</code> returned no data.
-          Prior weight column will show <strong>—</strong> for all sources.
-         </div>`);
-    } else if (priors.length === 0 && empirical.length === 0) {
-      // Full empty case handled below; skip duplicate banner.
+      root.appendChild(el("div", { cls: "ft-hint", style: "color:var(--warn-c);margin-bottom:6px" }, [
+        document.createTextNode("⚠ Prior weights unavailable — "),
+        el("code", { text: "sibyl festina weights" }),
+        document.createTextNode(" returned no data. The prior column will show — for all sources."),
+      ]));
     }
-    // Merge by source name. Configured priors are ALWAYS shown even
-    // when empirical hasn't populated yet (empirical column = "—").
+    // Merge by source name. Configured priors are ALWAYS shown even when
+    // empirical hasn't populated yet (empirical column = "—").
     const empBySource = Object.fromEntries(empirical.map(e => [e.source, e]));
     const rows = priors.map(p => {
       const e = empBySource[p.source] || {};
-      return {
-        source: p.source,
-        prior: p.prior,
-        n_obs: e.n_observations,
-        n_per: e.n_periods,
-        mean_ic: e.mean_ic,
-        ic_ir: e.ic_ir,
-        refit_at: e.refit_at,
-      };
+      return { source: p.source, prior: p.prior, n_obs: e.n_observations, n_per: e.n_periods,
+        mean_ic: e.mean_ic, ic_ir: e.ic_ir, refit_at: e.refit_at };
     });
-    // Add empirical-only rows (a source that has stats but is no longer
-    // in the prior config — historical interest).
     for (const e of empirical) {
       if (!rows.find(r => r.source === e.source)) {
-        rows.push({
-          source: e.source,
-          prior: null,
-          n_obs: e.n_observations,
-          n_per: e.n_periods,
-          mean_ic: e.mean_ic,
-          ic_ir: e.ic_ir,
-          refit_at: e.refit_at,
-        });
+        rows.push({ source: e.source, prior: null, n_obs: e.n_observations, n_per: e.n_periods,
+          mean_ic: e.mean_ic, ic_ir: e.ic_ir, refit_at: e.refit_at });
       }
     }
     if (rows.length === 0) {
       App.renderEmpty(root, "no source weights or stats available");
       return;
     }
-    W.DenseTable.render(root, {
+    // Empirical maturity floor — the empirical IC only carries signal after
+    // ~90d of periods; render a rail instead of a bare "—" so an operator can
+    // see how far each source is from a trustworthy empirical read (accruing).
+    const EMP_FLOOR = 12;  // ~12 weekly periods ≈ 90d
+    const tableDiv = el("div");
+    root.appendChild(tableDiv);
+    W.DenseTable.render(tableDiv, {
       rows,
       pageSize: 20,
       columns: [
@@ -942,39 +861,45 @@
         { key: "ic_ir", label: "IR", num: true,
           render: r => r.ic_ir != null ? r.ic_ir.toFixed(2) : `<span class="muted">—</span>` },
         { key: "n_per", label: "N periods", num: true,
-          render: r => r.n_per != null ? r.n_per : `<span class="muted">—</span>` },
+          render: r => {
+            if (r.n_per == null) return `<span class="muted">—</span>`;
+            const mature = r.n_per >= EMP_FLOOR;
+            const cls = mature ? "ok" : "accruing";
+            const label = mature ? String(r.n_per) : r.n_per + "/" + EMP_FLOOR;
+            return `<span class="pu-pill ${cls}" title="empirical IC matures at ~${EMP_FLOOR} periods">${label}</span>`;
+          } },
         { key: "refit_at", label: "Last refit",
           render: r => r.refit_at ? r.refit_at.slice(0, 10) : `<span class="muted">never</span>` },
       ],
     });
-    // Below the table, surface the policy + min_sources knobs.
+    // Below the table, surface the policy + min_sources knobs (DOM-built).
     if (data.min_sources != null || data.missing_source_policy) {
-      root.insertAdjacentHTML("beforeend", `
-        <div class="muted" style="font-size:10px;margin-top:6px">
-          min_sources=${data.min_sources ?? "?"} ·
-          policy=${App.escapeHtml(data.missing_source_policy || "?")} ·
-          halflife_days=${data.halflife_days ?? "?"}
-        </div>`);
+      root.appendChild(el("div", { cls: "muted", style: "font-size:10px;margin-top:6px;font-family:var(--font-mono)",
+        text: "min_sources=" + (data.min_sources != null ? data.min_sources : "?")
+          + " · policy=" + (data.missing_source_policy || "?")
+          + " · halflife_days=" + (data.halflife_days != null ? data.halflife_days : "?") }));
     }
   }
 
+  // ────────────── section 6b · revalidations ──────────────
   function bootRevalidations(data) {
     const root = document.getElementById("festina-revalidations-mount");
     if (!root) return;
     const rows = (data && data.revalidations) || [];
     if (data && data.error) {
-      // Show degraded-read state explicitly so a DB outage doesn't
-      // masquerade as "everything healthy / no rows yet".
       App.renderError(root, "revalidations endpoint failed — " + data.error);
       return;
     }
     if (rows.length === 0) {
-      // Empty is the expected first-run state. Surface the operator
-      // hint so a fresh deploy doesn't look broken.
-      root.innerHTML = `<div class="muted" style="font-size:11px">no revalidations recorded yet · run <code>sibyl equities revalidate --use-existing --tag &lt;tag&gt;</code> to seed the first verdict</div>`;
+      root.replaceChildren(el("div", { cls: "ft-hint" }, [
+        document.createTextNode("no revalidations recorded yet · run "),
+        el("code", { text: "sibyl equities revalidate --use-existing --tag <tag>" }),
+        document.createTextNode(" to seed the first verdict"),
+      ]));
       return;
     }
-    const verdictColor = { PASS: "#3aa86b", WARN: "#d4a843", HALT: "#d04848" };
+    // PASS healthy (cyan), WARN accruing (amber), HALT breach (red).
+    const verdictColor = { PASS: "#3DD9C6", WARN: "#E8A33D", HALT: "#E5534B" };
     W.DenseTable.render(root, {
       rows,
       pageSize: 10,
@@ -984,7 +909,7 @@
         { key: "model_id", label: "Model",
           render: r => `<strong>${App.escapeHtml(r.model_id)}</strong>` },
         { key: "verdict", label: "Verdict",
-          render: r => `<span style="color:${verdictColor[r.verdict] || '#888'};font-weight:bold">${App.escapeHtml(r.verdict)}</span>` },
+          render: r => `<span style="color:${verdictColor[r.verdict] || '#5a6472'};font-weight:bold">${App.escapeHtml(r.verdict)}</span>` },
         { key: "new_ic", label: "IC", num: true,
           render: r => r.new_ic != null ? r.new_ic.toFixed(4) : "—" },
         { key: "new_ic_ir", label: "IR", num: true,
@@ -997,23 +922,10 @@
     });
   }
 
-  // FU2 PR-4 substrate (#390): ES Bates shadow soak renderer.
-  //
-  // Endpoint shape:
-  //   { equity: {as_of, source, scores, file_mtime} | null,
-  //     es:     {as_of, source, scores, file_mtime} | null,
-  //     es_enabled: bool,
-  //     equity_mean: float | null, es_mean: float | null,
-  //     sign_agreement: bool | null,
-  //     magnitude_ratio: float | null,
-  //     error: string  (only present on fetch failure) }
-  //
-  // Renders one of 3 states:
-  //   (1) fetch error            → muted error stripe
-  //   (2) es_enabled = false     → "soak pending" hint
-  //   (3) both artifacts present → side-by-side stat strip with
-  //       sign + magnitude verdict against the runbook criteria
-  //       (sign match + magnitude within 3× → "ready to flip").
+  // ────────────── section 6c · ES Bates shadow soak ──────────────
+  // Three states: (1) fetch/backend error → error box; (2) es_enabled=false →
+  // soak-pending hint; (3) both artifacts present → side-by-side strip with the
+  // runbook verdict. DOM-built throughout (no innerHTML sink).
   function bootEsStressSoak(data) {
     const mount = document.getElementById("festina-es-stress-soak-mount");
     if (!mount) return;
@@ -1022,84 +934,69 @@
       return;
     }
     if (!data || !data.es_enabled) {
-      mount.innerHTML = `
-        <div class="muted" style="padding:8px 12px">
-          Soak not yet writing — set <code>SIBYL_FESTINA_ES_BATES_ENABLED=1</code>
-          on <code>sibyl-dx-festina-writer.service</code> and wait for the next
-          daily cycle. See <code>docs/runbooks/es_bates_shadow_soak.md</code>.
-        </div>`;
+      mount.replaceChildren(el("div", { cls: "ft-hint" }, [
+        document.createTextNode("Soak not yet writing — set "),
+        el("code", { text: "SIBYL_FESTINA_ES_BATES_ENABLED=1" }),
+        document.createTextNode(" on "),
+        el("code", { text: "sibyl-dx-festina-writer.service" }),
+        document.createTextNode(" and wait for the next daily cycle. See "),
+        el("code", { text: "docs/runbooks/es_bates_shadow_soak.md" }),
+        document.createTextNode("."),
+      ]));
       return;
     }
 
     const eqMean = data.equity_mean;
     const esMean = data.es_mean;
     const signOk = data.sign_agreement;
-    const ratio  = data.magnitude_ratio;
+    const ratio = data.magnitude_ratio;
 
-    // Runbook gate: sign matches AND magnitude within 3× → ready to flip
-    // the flag. Encode here so the operator sees the verdict, not the raw
-    // numbers. ratio null = at least one side is zero/absent — treat as
-    // not-ready rather than passing by default.
+    // Runbook gate: sign matches AND magnitude within 3× → ready to flip. ratio
+    // null = at least one side zero/absent → not-ready rather than passing.
     const ratioOk = ratio != null && ratio >= (1 / 3) && ratio <= 3;
     const ready = signOk === true && ratioOk;
-    const verdictClass = ready ? "pos" : (signOk === false ? "neg" : "muted");
-    const verdictLabel = ready
-      ? "READY — sign matches, magnitude within 3×"
-      : signOk === false
-        ? "SIGN MISMATCH — not ready"
-        : "AWAITING DATA";
+    // ready = cyan (healthy); sign mismatch = orange warn (needs eyes); awaiting = accruing amber.
+    const verdictColor = ready ? "var(--live)" : (signOk === false ? "var(--warn-c)" : "var(--accrue)");
+    const verdictLabel = ready ? "READY — sign matches, magnitude within 3×"
+      : signOk === false ? "SIGN MISMATCH — not ready" : "AWAITING DATA";
 
-    // Formatters return plain strings — color/class is applied to the
-    // wrapping <div> by the renderer below. Avoids returning HTML from
-    // the formatters, which would defeat App.escapeHtml.
     function fmtNum(n) {
       if (n == null) return "—";
-      const v = Number(n);
-      return (v >= 0 ? "+" : "") + v.toFixed(4);
-    }
-    function fmtRatio(r) {
-      if (r == null) return "—";
-      return Number(r).toFixed(2) + "×";
+      const val = Number(n);
+      return (val >= 0 ? "+" : "") + val.toFixed(4);
     }
     function fmtMtime(t) {
       if (!t) return "—";
-      const ageSec = Math.max(0, Date.now() / 1000 - t);
-      return fmtAge(ageSec) + " ago";
+      return fmtAge(Math.max(0, Date.now() / 1000 - t)) + " ago";
     }
-    const eqClass = eqMean == null ? "muted" : (eqMean >= 0 ? "pos" : "neg");
-    const esClass = esMean == null ? "muted" : (esMean >= 0 ? "pos" : "neg");
-    const signClass = signOk == null ? "muted" : (signOk ? "pos" : "neg");
+    // signed headroom means use directional pnl digits; sign/ratio/verdict are status.
+    const eqCls = eqMean == null ? "muted" : (eqMean >= 0 ? "pnl-up" : "pnl-down");
+    const esCls = esMean == null ? "muted" : (esMean >= 0 ? "pnl-up" : "pnl-down");
+    const signColor = signOk == null ? "var(--muted)" : (signOk ? "var(--live)" : "var(--breach)");
     const signText = signOk == null ? "—" : (signOk ? "yes" : "no");
-    const eqMtime = fmtMtime((data.equity || {}).file_mtime);
-    const esMtime = fmtMtime((data.es || {}).file_mtime);
 
-    mount.innerHTML = `
-      <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:8px;padding:8px">
-        <div>
-          <div class="muted" style="font-size:11px">Equity mean headroom</div>
-          <div class="${App.escapeHtml(eqClass)}" style="font-size:18px;font-weight:600">${App.escapeHtml(fmtNum(eqMean))}</div>
-          <div class="muted" style="font-size:10px">file ${App.escapeHtml(eqMtime)}</div>
-        </div>
-        <div>
-          <div class="muted" style="font-size:11px">ES mean headroom</div>
-          <div class="${App.escapeHtml(esClass)}" style="font-size:18px;font-weight:600">${App.escapeHtml(fmtNum(esMean))}</div>
-          <div class="muted" style="font-size:10px">file ${App.escapeHtml(esMtime)}</div>
-        </div>
-        <div>
-          <div class="muted" style="font-size:11px">Sign agreement</div>
-          <div class="${App.escapeHtml(signClass)}" style="font-size:18px;font-weight:600">${App.escapeHtml(signText)}</div>
-        </div>
-        <div>
-          <div class="muted" style="font-size:11px">|ES| / |equity|</div>
-          <div class="${App.escapeHtml(ratioOk ? "pos" : "muted")}" style="font-size:18px;font-weight:600">${App.escapeHtml(fmtRatio(ratio))}</div>
-          <div class="muted" style="font-size:10px">within 3× target</div>
-        </div>
-        <div>
-          <div class="muted" style="font-size:11px">Soak verdict</div>
-          <div class="${App.escapeHtml(verdictClass)}" style="font-size:13px;font-weight:600">${App.escapeHtml(verdictLabel)}</div>
-        </div>
-      </div>
-    `;
+    function cell(k, valueEl, sub) {
+      const kids = [el("div", { cls: "k", text: k }), valueEl];
+      if (sub) kids.push(el("div", { cls: "sub", text: sub }));
+      return el("div", { cls: "cell" }, kids);
+    }
+    const grid = el("div", { cls: "ft-soak" }, [
+      cell("Equity mean headroom",
+        el("div", { cls: "v " + eqCls, text: fmtNum(eqMean) }),
+        "file " + fmtMtime((data.equity || {}).file_mtime)),
+      cell("ES mean headroom",
+        el("div", { cls: "v " + esCls, text: fmtNum(esMean) }),
+        "file " + fmtMtime((data.es || {}).file_mtime)),
+      cell("Sign agreement",
+        el("div", { cls: "v", style: "color:" + signColor, text: signText }), null),
+      cell("|ES| / |equity|",
+        el("div", { cls: "v", style: "color:" + (ratioOk ? "var(--live)" : "var(--muted)"),
+          text: ratio == null ? "—" : Number(ratio).toFixed(2) + "×" }),
+        "within 3× target"),
+      cell("Soak verdict",
+        el("div", { cls: "v", style: "font-size:13px;color:" + verdictColor, text: verdictLabel }), null),
+    ]);
+    mount.replaceChildren(grid);
   }
 })();
 </script>
