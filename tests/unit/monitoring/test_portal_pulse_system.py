@@ -19,13 +19,23 @@ class TestTokens:
     def test_semantic_tokens_defined(self):
         css = _read("css/portal.css")
         for token in (
-            "--live: #3DD9C6", "--accrue: #E8A33D", "--warn-c: #E8713D",
-            "--breach: #E5534B", "--confirmed: #2BD97C",
-            "--pnl-up: #2BD97C", "--pnl-down: #E5534B",
-            "--surf: #161b22", "--hair: #242b34",
-            "--fs-big:", "--fs-verdict:", "--fs-section:",
-            "--t-fast: 120ms", "--t-data: 250ms",
-            "--z-sticky: 100", "--z-modal: 400", "--z-toast: 500",
+            "--live: #3DD9C6",
+            "--accrue: #E8A33D",
+            "--warn-c: #E8713D",
+            "--breach: #E5534B",
+            "--confirmed: #2BD97C",
+            "--pnl-up: #2BD97C",
+            "--pnl-down: #E5534B",
+            "--surf: #161b22",
+            "--hair: #242b34",
+            "--fs-big:",
+            "--fs-verdict:",
+            "--fs-section:",
+            "--t-fast: 120ms",
+            "--t-data: 250ms",
+            "--z-sticky: 100",
+            "--z-modal: 400",
+            "--z-toast: 500",
         ):
             assert token in css, f"missing token {token!r}"
 
@@ -40,20 +50,36 @@ class TestTokens:
         """Wave-0 blast-radius rule: color/type only on legacy shared
         classes — the geometry lines must stay byte-identical."""
         css = _read("css/portal.css")
-        assert "padding: 1px 6px;" in css          # .badge
+        assert "padding: 1px 6px;" in css  # .badge
         assert "grid-template-rows: 32px 1fr;" in css  # .app-shell
 
     def test_pulse_component_classes_shared(self):
         css = _read("css/portal.css")
-        for cls in (".pu-hero", ".pu-eyebrow", ".pu-tile", ".pu-pill",
-                    ".pu-track", ".pu-big", ".pu-card", ".pu-money",
-                    ".pu-empty", ".pnl-up", ".pnl-down", ".pu-focusable"):
+        for cls in (
+            ".pu-hero",
+            ".pu-eyebrow",
+            ".pu-tile",
+            ".pu-pill",
+            ".pu-track",
+            ".pu-big",
+            ".pu-card",
+            ".pu-money",
+            ".pu-empty",
+            ".pnl-up",
+            ".pnl-down",
+            ".pu-focusable",
+        ):
             assert cls in css, f"missing shared class {cls}"
 
     def test_status_pill_states(self):
         css = _read("css/portal.css")
-        for state in (".pu-pill.ok", ".pu-pill.warn", ".pu-pill.fail",
-                      ".pu-pill.mute", ".pu-pill.accruing"):
+        for state in (
+            ".pu-pill.ok",
+            ".pu-pill.warn",
+            ".pu-pill.fail",
+            ".pu-pill.mute",
+            ".pu-pill.accruing",
+        ):
             assert state in css, f"missing pill state {state}"
 
     def test_healthy_badge_is_cyan_not_green(self):
@@ -127,6 +153,13 @@ class TestPulseDogfood:
     def test_pulse_scoped_css_deduplicated(self):
         page = _read("pages/pulse.html")
         # the de-scoped shared classes must no longer be redefined locally
-        for dup in (".pu-pill {", ".pu-tile {", ".pu-hero {", ".pu-track {",
-                    ".pu-card {", ".pu-money {", ".pu-ops {"):
+        for dup in (
+            ".pu-pill {",
+            ".pu-tile {",
+            ".pu-hero {",
+            ".pu-track {",
+            ".pu-card {",
+            ".pu-money {",
+            ".pu-ops {",
+        ):
             assert ("#pulse-root " + dup) not in page, f"duplicated shared CSS: {dup}"
