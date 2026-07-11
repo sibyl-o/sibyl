@@ -277,7 +277,9 @@
 
   // Render every details-driven panel from one details payload.
   function renderDetails(data) {
-    _hero.staleness = data.staleness || {};
+    // Panel blocker (PR #1287): null must STAY null — `|| {}` slipped past the
+      // READING guard and rendered a confident "ON CADENCE" with no staleness data.
+      _hero.staleness = data.staleness || null;
     _hero.latest = data.latest || {};
     _hero.nextSec = data.next_cadence_in_seconds;
     _hero.overrideRate = data.override_rate_30d;
@@ -972,7 +974,7 @@
     // signed headroom means use directional pnl digits; sign/ratio/verdict are status.
     const eqCls = eqMean == null ? "muted" : (eqMean >= 0 ? "pnl-up" : "pnl-down");
     const esCls = esMean == null ? "muted" : (esMean >= 0 ? "pnl-up" : "pnl-down");
-    const signColor = signOk == null ? "var(--muted)" : (signOk ? "var(--live)" : "var(--breach)");
+    const signColor = signOk == null ? "var(--muted)" : (signOk ? "var(--live)" : "var(--warn-c)"); // sign mismatch = needs-eyes orange, not breach
     const signText = signOk == null ? "—" : (signOk ? "yes" : "no");
 
     function cell(k, valueEl, sub) {
