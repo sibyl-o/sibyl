@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the paper-daemon watchdog every 10 minutes
+
+[Timer]
+OnCalendar=*:00/10
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

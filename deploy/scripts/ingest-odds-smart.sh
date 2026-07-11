@@ -33,10 +33,26 @@ DOW=$(date '+%u')             # 1=Mon ... 7=Sun
 HOUR=$((10#$(date '+%H')))    # 0-23
 MINUTE=$((10#$(date '+%M')))  # 0-59
 
-# --- Off-season check (Mar-Aug = months 3-8) ---
-if [ "$MONTH" -ge 3 ] && [ "$MONTH" -le 8 ]; then
+# --- Off-season handling ---
+# Mar-May: schedule not out / no lines posted — skip entirely.
+# Jun-Aug: bookmakers post lookahead lines for the UPCOMING season after the
+# schedule release — capture ONCE A WEEK (Mon 12:xx UTC) so the earliest
+# available snapshot becomes each game's opening line (the v5 market-feature
+# family trains on openings; #1248/#1258). Cost: 1 call x 2 markets weekly —
+# trivial within the paid 20K/month plan (ODDS_API_MONTHLY_LIMIT).
+if [ "$MONTH" -ge 3 ] && [ "$MONTH" -le 5 ]; then
     log "Off-season (month=$MONTH) — skipping"
     exit 0
+fi
+if [ "$MONTH" -ge 6 ] && [ "$MONTH" -le 8 ]; then
+    if [ "$DOW" -ne 1 ] || [ "$HOUR" -ne 12 ] || [ "$MINUTE" -gt 14 ]; then
+        log "Summer lookahead mode (month=$MONTH) — weekly Mon 12:00 cycle only, skipping"
+        exit 0
+    fi
+    log "Summer lookahead capture (month=$MONTH) — running weekly odds ingestion"
+    SEASON=$(($(date '+%Y')))
+    log "Ingesting lookahead odds: season=$SEASON week=1"
+    exec "$SIBYL_BIN" ingest nfl odds --season "$SEASON" --week 1
 fi
 
 # --- Game day detection ---

@@ -1,0 +1,14 @@
+[Unit]
+Description=Sibyl paper-daemon watchdog (alerts on stopped paper traders)
+# Born from 2026-07-07: sibyl-paper-mlb DISABLED mid-season, dark 4 days,
+# unrecoverable live-measurement gap. Checks a hardcoded expected list —
+# a wrongly disabled unit is exactly the failure mode that must alert.
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/sibyl
+EnvironmentFile=-/etc/sibyl/env
+ExecStart=%h/sibyl/.venv/bin/python scripts/paper_daemon_watchdog.py
+
+[Install]
+WantedBy=default.target
