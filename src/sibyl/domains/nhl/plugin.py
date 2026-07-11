@@ -172,7 +172,10 @@ class NHLDomainPlugin(DomainPlugin):
             self._routing_health_cache = (False, "nhl_db_missing")
         else:
             try:
-                self._db.fetch_one("SELECT 1")
+                # NHLDatabase has no fetch_one — same phantom-method bug as
+                # the MLB probe (ADR-025): AttributeError on every check,
+                # healthy DB reported as nhl_db_unhealthy.
+                self._db.fetch_dataframe("SELECT 1")
                 self._routing_health_cache = (True, None)
             except Exception as exc:  # noqa: BLE001
                 self._routing_health_cache = (False, f"nhl_db_unhealthy:{type(exc).__name__}")
