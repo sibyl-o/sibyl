@@ -1,10 +1,11 @@
 """Snap-count continuity features for NFL (v5, panel family #4).
 
-The snap_counts table (nflreadr, 2016+ on gmk, 253K rows) was ingested but
-read by ZERO extractors. This closes that gap with the panel-approved
-continuity family — roster/usage stability signals that serve the v5 plan's
-backup-QB under-shading thesis: markets over-shade a team toward its "true"
-rating when the players actually taking the snaps changed.
+The snap_counts table (nflreadr/PFR, 2016+, REG + playoff games — PFR
+publishes no preseason snaps) was ingested but read by ZERO extractors.
+This closes that gap with the panel-approved continuity family —
+roster/usage stability signals that serve the v5 plan's backup-QB
+under-shading thesis: markets over-shade a team toward its "true" rating
+when the players actually taking the snaps changed.
 
 Features (6 — 3 per team, home_/away_ prefixed by this extractor itself so
 the orchestrator merges them unprefixed like other matchup extractors):
@@ -17,7 +18,8 @@ the orchestrator merges them unprefixed like other matchup extractors):
   signal.
 - ``{side}_qb_starts_continuity`` — consecutive completed games (counting
   back from the most recent) with the SAME top-offense-snap QB
-  (pfr_player_id). A fresh backup = 1. NaN with no prior games.
+  (pfr_player_id). A fresh backup = 1. NaN with no prior games or when the
+  most recent game has no QB row (unknown starter).
 
 Point-in-time discipline: one query per team over ``season = s AND week < w``
 (strictly before — the game's own snaps can never reach its own features).
@@ -65,14 +67,17 @@ ORDER BY week
 
 
 def _overlap_continuity(last: dict[str, int], prev: dict[str, int]) -> float:
-    """Share-weighted usage overlap of two games' snap distributions, [0, 1]."""
+    """Share-weighted usage overlap of two games' snap distributions, [0, 1].
+
+    Either side empty means MISSING data (e.g. no position-tagged OL rows for
+    one game), not zero continuity — NaN, never a fabricated 0.0.
+    """
     total_last = sum(last.values())
     total_prev = sum(prev.values())
-    denom = max(total_last, total_prev)
-    if denom <= 0:
+    if total_last <= 0 or total_prev <= 0:
         return float("nan")
     shared = sum(min(n, prev.get(p, 0)) for p, n in last.items())
-    return shared / denom
+    return shared / max(total_last, total_prev)
 
 
 class SnapContinuityFeatureExtractor:
@@ -111,8 +116,12 @@ class SnapContinuityFeatureExtractor:
             by_week[wk][pid] = snaps
             if pos in _OL_POSITIONS:
                 ol_by_week[wk][pid] = snaps
-            if pos == "QB" and snaps > qb_by_week.get(wk, (0, ""))[0]:
-                qb_by_week[wk] = (snaps, pid)
+            if pos == "QB":
+                # Deterministic winner: most snaps, ties to the smaller
+                # pfr_player_id (within-week row order is DB-dependent).
+                cur_snaps, cur_pid = qb_by_week.get(wk, (0, ""))
+                if snaps > cur_snaps or (snaps == cur_snaps and (not cur_pid or pid < cur_pid)):
+                    qb_by_week[wk] = (snaps, pid)
 
         weeks = sorted(by_week)
 
@@ -124,15 +133,17 @@ class SnapContinuityFeatureExtractor:
         else:
             cont = ol_cont = nan
 
-        # QB streak: consecutive most-recent games with the same starter.
-        qb_weeks = sorted(qb_by_week)
-        if not qb_weeks:
+        # QB streak: consecutive most-recent games with the same starter,
+        # walked over ALL completed games — a game with no QB row breaks the
+        # streak (unknown starter) rather than being silently bridged, and an
+        # unknown CURRENT starter is NaN, not a fabricated count.
+        if weeks[-1] not in qb_by_week:
             qb_streak = nan
         else:
-            current_qb = qb_by_week[qb_weeks[-1]][1]
+            current_qb = qb_by_week[weeks[-1]][1]
             streak = 0
-            for wk in reversed(qb_weeks):
-                if qb_by_week[wk][1] != current_qb:
+            for wk in reversed(weeks):
+                if wk not in qb_by_week or qb_by_week[wk][1] != current_qb:
                     break
                 streak += 1
             qb_streak = float(streak)

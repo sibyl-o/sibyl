@@ -125,6 +125,58 @@ class TestContinuityValues:
         assert math.isnan(f["home_ol_continuity"])
         assert f["home_qb_starts_continuity"] == 1.0
 
+    def test_qb_snap_tie_breaks_deterministically(self, extractor, mock_db) -> None:
+        # Panel finding (6-leg consensus): within-week row order is
+        # DB-dependent, so a snap tie must resolve by pfr_player_id — the
+        # SAME winner regardless of which row arrives first.
+        tie_rows = [
+            (1, "QB-B", "QB", 30),
+            (1, "QB-A", "QB", 30),
+            (2, "QB-A", "QB", 60),
+        ]
+        mock_db.fetch_all.side_effect = [tie_rows, list(reversed(tie_rows))]
+        f = extractor.extract("KC", "BUF", 2024, 3)
+        # QB-A wins the wk1 tie both times → streak 2 on both sides.
+        assert f["home_qb_starts_continuity"] == 2.0
+        assert f["away_qb_starts_continuity"] == 2.0
+
+    def test_ol_missing_one_week_is_nan_not_zero(self, extractor, mock_db) -> None:
+        # Panel finding: an empty OL week means MISSING position data, not
+        # total churn — 0.0 would be a fabricated max-churn signal.
+        rows = [
+            (1, "QB-A", "QB", 60),  # wk1 has no OL rows
+            (2, "QB-A", "QB", 60),
+            (2, "T-B", "T", 60),
+        ]
+        mock_db.fetch_all.side_effect = [rows, []]
+        f = extractor.extract("KC", "BUF", 2024, 3)
+        assert math.isnan(f["home_ol_continuity"])
+        # Overall usage overlap is real data: 60 shared / max(120, 60).
+        assert f["home_snap_continuity"] == pytest.approx(0.5)
+
+    def test_qb_gap_breaks_streak_instead_of_bridging(self, extractor, mock_db) -> None:
+        # Panel finding: a completed game with no QB row is an UNKNOWN
+        # starter — it must break the streak, not be silently skipped.
+        rows = [
+            (1, "QB-A", "QB", 60),
+            (2, "RB-R", "RB", 60),  # game played, no QB row
+            (3, "QB-A", "QB", 60),
+        ]
+        mock_db.fetch_all.side_effect = [rows, []]
+        f = extractor.extract("KC", "BUF", 2024, 4)
+        assert f["home_qb_starts_continuity"] == 1.0
+
+    def test_unknown_current_starter_is_nan(self, extractor, mock_db) -> None:
+        # Most recent game has no QB row: the current starter is unknown,
+        # so the streak is honest NaN, not a count anchored to a stale QB.
+        rows = [
+            (1, "QB-A", "QB", 60),
+            (2, "RB-R", "RB", 60),  # most recent game, no QB row
+        ]
+        mock_db.fetch_all.side_effect = [rows, []]
+        f = extractor.extract("KC", "BUF", 2024, 3)
+        assert math.isnan(f["home_qb_starts_continuity"])
+
     def test_identical_lineups_are_perfect_continuity(self, extractor, mock_db) -> None:
         rows = [
             (1, "QB-A", "QB", 60),
