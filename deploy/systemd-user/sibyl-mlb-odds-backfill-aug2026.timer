@@ -1,0 +1,12 @@
+[Unit]
+Description=Fire the 2025 MLB odds backfill once on 2026-08-11 (day after the ~Aug 10 credit reset)
+
+[Timer]
+# A fully-dated OnCalendar matches exactly once and never again — a
+# self-retiring one-shot. Persistent=true so a powered-off gmk on the day
+# still runs it at next boot.
+OnCalendar=2026-08-11 12:00:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

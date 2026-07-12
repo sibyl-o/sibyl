@@ -1,0 +1,24 @@
+[Unit]
+Description=One-shot MLB 2025-odds backfill after the ~Aug 10 credit reset (operator scheduled 2026-07-12)
+# Finishes the 2025 season the July run stopped at the 50-credit floor:
+# May 24 – Sep 28 2025 (~128 game days ≈ 2,560 credits of the fresh 20K).
+# The backfiller is resumable (mlb_odds_backfill_days ledger), dark-day
+# filtered, and floor-guarded (credit_floor=50 + preflight) — if the reset
+# hasn't landed yet it stops safely at the floor and the NEXT retry is a
+# manual `systemctl --user start sibyl-mlb-odds-backfill-aug2026`.
+# NO retrain chaining needed: market features are already wired into the
+# weekly MLB retrain (#1302 → mlb_20260712), so the first Saturday retrain
+# after this backfill re-evaluates the market-feature candidate against the
+# gate with ~doubled odds-covered train rows automatically.
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/sibyl
+EnvironmentFile=-/etc/sibyl/env
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl (postmortem 2026-05-13 #14)"; exit 1; }'
+ExecStart=%h/sibyl/.venv/bin/python scripts/backfill_mlb_odds.py --start 2025-05-24 --end 2025-09-28 --max-credits 2800
+# ~128 snapshots at API pace — give it room.
+TimeoutStartSec=7200
+
+[Install]
+WantedBy=default.target
