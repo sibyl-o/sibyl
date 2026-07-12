@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly v17 signal watch (Mon 06:30 UTC — flips to READY when the latency-honest medium-horizon train set exists)
+
+[Timer]
+OnCalendar=Mon 06:30 UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
