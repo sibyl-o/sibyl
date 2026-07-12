@@ -3482,6 +3482,12 @@ class LiveTrader:
         positions are removed from the tracker and their P&L is realized.
         """
         if self._contract_settler is None:
+            if not getattr(self, "_no_settler_warned", False):
+                self._no_settler_warned = True
+                logger.info(
+                    "settle: no contract settler wired for this domain — "
+                    "open positions will never settle from this process"
+                )
             return
 
         position_ids = self._pnl_tracker.open_position_ids
