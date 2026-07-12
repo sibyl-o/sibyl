@@ -186,6 +186,7 @@ def _reset_portal_hot_caches():
         _pr._reset_worklist_cache()
         _pr._reset_live_composite_cache()
         _pr._reset_measurement_health_cache()
+        _pr._reset_crypto_flywheel_cache()
         _ds._reset_units_cache()
     except Exception:
         pass
@@ -198,6 +199,7 @@ def _reset_portal_hot_caches():
         _pr._reset_worklist_cache()
         _pr._reset_live_composite_cache()
         _pr._reset_measurement_health_cache()
+        _pr._reset_crypto_flywheel_cache()
         _ds._reset_units_cache()
     except Exception:
         pass
