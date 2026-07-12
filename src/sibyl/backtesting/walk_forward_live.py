@@ -315,9 +315,25 @@ def _load_crypto_data(data_dir: str, start_date: str, end_date: str) -> list[dic
             asset_col = candidate
             break
 
+    # Collapse to ONE row per (asset, calendar date). This function fabricates a
+    # DAILY "will <asset> close higher tomorrow?" contract, but the parquet feed can
+    # be sub-daily and/or span several stored intervals: the glob above pulls in ALL
+    # of data/crypto/*.parquet (e.g. BTC_1d.parquet + BTC_1h.parquet + BTC_5m.parquet)
+    # and concatenates them. Without this collapse, every intraday / extra-interval
+    # bar becomes a DUPLICATE ``BT-crypto-{asset}-{date}`` contract, so the day loop
+    # re-runs the heavy crypto model dozens-to-hundreds of times per day on the same
+    # logical daily contract. That inflates a single day's work past the per-day
+    # wall-clock budget check (which only fires at day boundaries) and SIGTERMs the
+    # autopilot-retrain sweep (OPS #2201, a recurrence of the #2146/#2160 class the
+    # per-day budget was meant to bound). ``df`` is already sorted ascending by date,
+    # so ``keep="last"`` takes the latest bar of each day (closest to the daily close).
+    df = df.assign(_cal_date=df[date_col].dt.date)
+    dedupe_keys = ["_cal_date"] + ([asset_col] if asset_col else [])
+    df = df.drop_duplicates(subset=dedupe_keys, keep="last")
+
     # Group by date and generate daily snapshots
     snapshots: list[dict[str, Any]] = []
-    grouped = df.groupby(df[date_col].dt.date)
+    grouped = df.groupby("_cal_date")
 
     dates_sorted = sorted(grouped.groups.keys())
     for i, date in enumerate(dates_sorted):
