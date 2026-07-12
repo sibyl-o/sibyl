@@ -4,6 +4,15 @@
 > horizons as work lands. Design rationale: `docs/superpowers/specs/2026-06-15-v1-roadmap-design.md`.
 > Release mechanics: `docs/RELEASE.md`. Gate docs: `docs/adr/006-v1.0-ga-readiness.md`
 > (v1.0, met) and `docs/adr/019-v2-ga-readiness.md` (v2, forthcoming).
+>
+> **Status (2026-07-12):** in-tree `1.0.1-dev`; only `v1.0.0` is tagged. We are
+> **mid-v1.1**, and v1.1 grew: the ADR-021 audit (2026-06-28) found the flywheel
+> earns **$0 by construction** because its *measurement* half was starved, so the
+> whole July arc has been building honest measurement (ADR-021 scoreboard/ledger +
+> ADR-023 fast-domain honesty layer). The first full measurement cycle recorded
+> **2026-07-09**; the first *published* pre-registered statistical verdicts land
+> **~2026-08-19** (`docs/preregistration/2026-08-19-decision-protocol.md`, #1240) —
+> that date, not any code merge, is the real v1.1 exit gate.
 
 ## How to read this
 
@@ -115,8 +124,57 @@ scorer — honest evaluation is prerequisite to the entire DL line.*
   the stale v8c machinery** (overlaps the double-fire cleanup). `MIN_PROMOTE_IC`
   re-pin is a future step gated on ≥8 adjusted rounds, **not** the current blocker.
 
-**Exit:** the tournament's scoring is leak-honest, and the flywheel produces ≥1
-merit-based auto-promotion end-to-end on prod.
+**Measurement-first foundation — the July 2026 arc (ADR-021 + ADR-023).** *The
+integrity block above fixed the *scorer*; the July audit found the deeper problem —
+there was nothing honest to score.* A flywheel audit + 7-model panel (ADR-021,
+2026-06-28) established that the loop earns **$0 by construction**: its *actuation*
+half auto-promotes a `shadow_production` label no live-order path reads, and its
+*measurement* half couldn't even attribute a settlement to the model that produced
+the prediction (`SettlementEvent` carried no model identity; per-domain streams
+were starved). "Finish the flywheel" (above) built the *generative* machinery; this
+is the *measurement* machinery that makes any of it trustworthy — and it is the true
+body of v1.1.
+- ✅ **Provenance keystone (#1115)** — `learning/alpha_event_ledger.py` (migration
+  039) finally ties a *settlement* back to the `(model_id, model_version)` that made
+  the *prediction*: `record_prediction` stamps identity at decision time (incl.
+  unfilled WATCH/HOLD), `mark_settled` back-fills on resolve (replay-deduped,
+  gross-vs-net honest).
+- ✅ **Longitudinal scoreboard (#1118/#1122)** — `monitoring/scoreboard.py`
+  computes per-`(model,version)` quality series off the ledger: binary
+  Brier/log-loss/ECE/rank-IC for nfl/mlb/nhl + crypto event-level RPS, with
+  bootstrap CIs, persisted to `model_performance_series` (the live-validation SoT
+  that CLAUDE.md's *training* metrics are NOT). `measurement_health.py` adds
+  observe-only cardinality/re-emission/accounting/freshness invariants.
+- ✅ **Fast-domain honesty layer for crypto (ADR-023, #1199–#1226).** Per-strategy
+  options **sleeve-NAV attribution** (`trading/sleeves/`, so dx-paper strategies
+  sharing one Alpaca account get individual PSR series); an in-process
+  **`ShadowForecaster`** (`execution/shadow_forecaster.py`) that scores a domain's
+  `shadow_production` model on production's *own* tick/context under its own
+  identity, enabling `scoreboard_pairs.py::crypto_paired_comparison_ledger`'s
+  perfect same-tick paired RPS — wired into `live_confirmation`'s **mandatory** gate
+  (#1205; `live_gate_mode` BOUND `mandatory`). 12 pre-registered strategy sleeves
+  live with a `control_1n` 1/N falsification backstop, circular-block-bootstrap
+  paired tests + per-run **BH-FDR**, an observe-only PBO sidecar, and structured
+  (operator-gated) kill criteria.
+- ✅ **Pre-registration protocol LOCKED (#1240,
+  `docs/preregistration/2026-08-19-decision-protocol.md`).** BH q=0.10 per family
+  per direction at an **Aug-19** look + monthly looks; Gate1 BH-p<0.10 + Gate2
+  DSR≥0.95; preset freeze with a bounded amendment window. **This converts "does any
+  of this have edge?" from a feeling into a pre-committed, multiple-testing-aware
+  go/no-go.**
+- 🟡 **First full measurement cycle recorded 2026-07-09** — 12/12 sleeve series
+  wrote their first real return rows; `control_1n` logged day 1; `points_written=0`
+  (the 30-observation PSR floor correctly holding). **First *published* PSR/p-values
+  land ~2026-08-19** by construction — the floor lifts, not sooner.
+
+**Exit (revised — the July arc reframed it):** v1.1 exits when the flywheel's
+*measurement* is trustworthy — i.e. the pre-registered **2026-08-19** decision
+produces at least one honest, multiple-testing-aware verdict on a real strategy/
+model series — **and** the flywheel has produced ≥1 merit-based auto-promotion
+end-to-end on prod. The scorer is now leak-honest (integrity block) and the
+generative loop closes (flywheel-finish); what remains is the *evidence* only Aug-19
+can supply. You cannot promote a DL expert (v1.3+) on a `$0`-by-construction
+measurement — this rung is the foundation everything above it stands on.
 
 ### v1.2 — Make the §5 gate honest · blast: substrate (keystone, right-sized) — ✅ SHIPPED 2026-06-17
 - ✅ **Diversity measure** — `evaluate_adr005_preconditions` now requires the
@@ -134,7 +192,9 @@ merit-based auto-promotion end-to-end on prod.
 - **Surfaced v1.4 prerequisite (NOT v1.2):** genuinely **decorrelate the cohort**
   (different seeds / feature-subsets / objectives, or replace collapsed members)
   until mean pairwise corr < 0.95. Until then the DirichletStacker re-enable
-  (v1.4) stays correctly blocked.
+  (v1.4) stays correctly blocked. **⏳ Still open (2026-07-12) — this is the single
+  highest-leverage *modeling* blocker on the whole DL alpha ladder; the July arc was
+  measurement, not cohort retraining, so the 0.987 collapse is unchanged.**
 - **Exit:** ✅ §5 passes on a *diversity-enforced* basis (the gate is honest); it
   now reports the truth (cohort not yet diverse) instead of a false pass.
 
@@ -180,12 +240,18 @@ v3 = real money. Two halves, both required:
 
 ## Now / Next / Later
 
-- **Now** — v1.1: the integrity block (survivorship, purge, uniqueness, cumulative
-  trials) + flywheel finish. *Highest priority in the whole plan: it makes every
-  downstream promotion trustworthy.*
-- **Next** — v1.2 (cohort honesty) + the highest-leverage challenger-backlog items
-  that sit on the live money path (covariance-aware Festina sizing, μ-shrinkage,
-  the closed TCA loop, VaR backtesting, LLM self-consistency).
+- **Now** — v1.1, in its *measurement* phase. The integrity block + flywheel-finish
+  shipped (June); the honest-measurement substrate shipped (July: ADR-021 scoreboard/
+  ledger + ADR-023 fast-domain honesty layer). What's live is *accrual* — the series
+  are filling toward the 30-obs floor. The gating event is the **2026-08-19**
+  pre-registered decision: the first multiple-testing-aware read on whether anything
+  has real edge. Nothing downstream is trustworthy to promote until it lands.
+- **Next** — (a) **decorrelate the v17 DL cohort** (the 0.987 collapse; the one
+  modeling blocker gating the whole DL alpha ladder — see v1.2/v1.4); (b) the
+  highest-leverage challenger-backlog items on the live money path (covariance-aware
+  Festina sizing, μ-shrinkage, the closed TCA loop, VaR backtesting, LLM
+  self-consistency); (c) after Aug-19, **v1.3 (the learned hedge)** — the
+  lowest-blast-radius DL rung to light up first.
 - **Later** — v1.3–v1.5; the DDT allocator (v2-era); foundation-model-as-stacker-slot;
   the remaining backlog; the consciously-skipped list stays skipped unless a trigger fires.
 
