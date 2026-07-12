@@ -462,7 +462,7 @@ def _load_crypto_data(data_dir: str, start_date: str, end_date: str) -> list[dic
             # (mid_price_cents: 1-99). For crypto spot, we fabricate binary
             # contracts: "will BTC close higher tomorrow?"
             # Look ahead to next date for outcome
-            outcome_yes: bool | None = None
+            outcome_yes = None
             if i + 1 < len(dates_sorted):
                 next_date = dates_sorted[i + 1]
                 next_group = grouped.get_group(next_date)
