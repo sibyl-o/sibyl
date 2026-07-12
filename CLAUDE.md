@@ -121,7 +121,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/orchestration/` | Prefect/flow orchestration entrypoints (`flows.py`). |
 | `src/sibyl/tracking/` | MLflow experiment-tracking hook (`mlflow_hook.py`). |
 | `src/sibyl/compat/` | Copy-on-write guard (`cow_guard.py`) — defensive shared-state isolation. |
-| `deploy/` | 446 systemd units (231 system + 215 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
+| `deploy/` | 448 systemd units (231 system + 217 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
 
 ## Key ABCs & Hierarchies
 
@@ -266,7 +266,7 @@ NFL ingestion via nflreadr R scripts (`ingest_{pbp,current_season,tracking,injur
 
 > Counts drift fast — treat as a snapshot. Audit history, production-hardening enumeration, and infra growth detail live in `docs/SESSION_LOG.md`; load-bearing hardening internals in `docs/KEY_CLASSES.md`.
 
-- ~1189 Python src + 50 R + 7 SQL + 6 Stan + 249 OCaml + 446 deploy units, ~397K LOC src, 51 alembic migrations (incl. 039 `alpha_event_ledger`/`model_performance_series` + 040 scoreboard RPS + 046 `weather_crps_scoreboard` + 048 strategy PSR/expectancy columns — the ADR-021 measurement scoreboard, now spanning forecast-skill AND strategy-PnL paradigms)
+- ~1191 Python src + 50 R + 7 SQL + 6 Stan + 249 OCaml + 448 deploy units, ~398K LOC src, 51 alembic migrations (incl. 039 `alpha_event_ledger`/`model_performance_series` + 040 scoreboard RPS + 046 `weather_crps_scoreboard` + 048 strategy PSR/expectancy columns — the ADR-021 measurement scoreboard, now spanning forecast-skill AND strategy-PnL paradigms)
 - ~26.5K unit (collected) + 722 integration tests, CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR/ForecastEx, Public.com (primary, SDK-wrapped), Tradier (equities+options, sandbox/live), Bybit (standalone — crypto perp/LOB capture)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
