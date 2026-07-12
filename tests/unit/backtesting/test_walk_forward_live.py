@@ -477,3 +477,122 @@ class TestLoadData:
         # Should not crash, just return empty for nonexistent
         result = _load_data("politics", "", "2026-01-01", "2026-02-01")
         assert result == []
+
+
+# ── crypto PIT price context (OPS #2146: retrain-leg starvation) ─────────────
+
+
+class TestCryptoDailyLoader:
+    @staticmethod
+    def _write_daily(tmp_path, asset: str, n_days: int = 10, start: str = "2026-01-01"):
+        import numpy as np
+        import pandas as pd
+
+        dates = pd.date_range(start, periods=n_days, freq="D", tz="UTC")
+        df = pd.DataFrame(
+            {
+                "date": dates,
+                "open": np.linspace(100, 110, n_days),
+                "high": np.linspace(101, 111, n_days),
+                "low": np.linspace(99, 109, n_days),
+                "close": np.linspace(100, 110, n_days),
+                "volume": np.full(n_days, 1000.0),
+            }
+        )
+        df.to_parquet(tmp_path / f"{asset}_1d.parquet")
+        return df
+
+    def test_one_contract_per_asset_per_day(self, tmp_path):
+        """The pre-fix loader concatenated EVERY parquet (5m/1h bars, funding,
+        IV) — hundreds of duplicate contracts per day with NaN spot prices,
+        which is what churned the autopilot crypto leg for hours. Daily
+        frames → exactly one contract per asset per day."""
+        import pandas as pd
+
+        self._write_daily(tmp_path, "BTC")
+        self._write_daily(tmp_path, "ETH")
+        # Noise the old loader would have swallowed: intraday + non-OHLCV.
+        pd.DataFrame(
+            {
+                "date": pd.date_range("2026-01-01", periods=100, freq="h", tz="UTC"),
+                "close": range(100),
+            }
+        ).to_parquet(tmp_path / "BTC_1h.parquet")
+        pd.DataFrame(
+            {
+                "date": pd.date_range("2026-01-01", periods=5, freq="D", tz="UTC"),
+                "funding_rate": [0.01] * 5,
+            }
+        ).to_parquet(tmp_path / "BTC_funding.parquet")
+
+        from sibyl.backtesting.walk_forward_live import _load_crypto_data
+
+        snaps = _load_crypto_data(str(tmp_path), "2026-01-02", "2026-01-05")
+        assert len(snaps) == 4
+        for s in snaps:
+            assets = sorted(c["asset"] for c in s["contracts"])
+            assert assets == ["BTC", "ETH"]  # one each — no intraday dupes
+            for c in s["contracts"]:
+                assert c["spot_price"] > 0
+
+    def test_frames_keep_full_history_for_context(self, tmp_path):
+        self._write_daily(tmp_path, "BTC", n_days=30, start="2025-12-01")
+        from sibyl.backtesting.walk_forward_live import _load_crypto_price_frames
+
+        frames = _load_crypto_price_frames(str(tmp_path))
+        assert set(frames) == {"BTC"}
+        # No date filtering: day-1 features need pre-start history.
+        assert len(frames["BTC"]) == 30
+
+
+class TestBacktestPluginPitContext:
+    def _plugin_with_frames(self, tmp_path, n_days: int = 20):
+        import numpy as np
+        import pandas as pd
+
+        from sibyl.backtesting.walk_forward_live import _BacktestPlugin, _FixedProbModel
+
+        dates = pd.date_range("2026-01-01", periods=n_days, freq="D", tz="UTC")
+        df = pd.DataFrame(
+            {"date": dates, "close": np.linspace(100.0, 100.0 + n_days - 1, n_days)}
+        )
+        plugin = _BacktestPlugin(_FixedProbModel(), domain_name="crypto")
+        plugin.set_price_frames({"BTC": df})
+        return plugin
+
+    def _meta(self, cid: str):
+        from sibyl.backtesting.walk_forward_live import _BacktestParser
+
+        return _BacktestParser().parse(cid)
+
+    def test_parser_extracts_asset_into_extra(self):
+        meta = self._meta("BT-crypto-ETH-2026-01-14")
+        assert meta.extra["asset"] == "ETH"
+
+    def test_context_is_point_in_time(self, tmp_path):
+        """The load-bearing property: a prediction on day D must never see a
+        bar after D — wiring the LIVE price service here would leak future
+        prices into the walk-forward."""
+        from datetime import date
+
+        plugin = self._plugin_with_frames(tmp_path)
+        plugin.set_current_day(date(2026, 1, 10))
+        ctx = plugin.get_prediction_context(self._meta("BT-crypto-BTC-2026-01-10"))
+        assert not ctx["prices"].empty
+        assert ctx["prices"]["date"].dt.date.max() == date(2026, 1, 10)
+        # Spot = that day's close (109.0 on the linspace), not the latest bar.
+        assert ctx["spot_price"] == 109.0
+        assert ctx["as_of"].date() == date(2026, 1, 10)
+
+    def test_context_empty_before_first_bar(self, tmp_path):
+        from datetime import date
+
+        plugin = self._plugin_with_frames(tmp_path)
+        plugin.set_current_day(date(2025, 12, 25))
+        assert plugin.get_prediction_context(self._meta("BT-crypto-BTC-2025-12-25")) == {}
+
+    def test_context_empty_without_frames_or_day(self, tmp_path):
+        from sibyl.backtesting.walk_forward_live import _BacktestPlugin, _FixedProbModel
+
+        plugin = _BacktestPlugin(_FixedProbModel(), domain_name="crypto")
+        assert plugin.get_prediction_context(self._meta("BT-crypto-BTC-2026-01-10")) == {}
