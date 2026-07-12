@@ -17,7 +17,7 @@
 | 6 | Are backed-up secrets current? | **PROVEN** | `env.backup-only` refresh now `ExecStartPre=+` in both backup units; verified live (Jun-9-stale → current, CONTENT-IDENTICAL) |
 | 7 | Are both repos encrypted at rest? | **PROVEN** | repokey (BLAKE2b) on TrueNAS + external — a stolen USB drive exposes nothing without the passphrase |
 | 8 | Can secrets be recovered from scratch? | **OPERATOR-CONFIRM** | see checklist below — borg passphrase + age key custody live OUTSIDE the box by design |
-| 9 | Does a house-level event (fire/theft/surge) leave a copy? | **ACCEPTED-RISK (open)** | gmk + TrueNAS + USB drive share one building. True offsite (borgbase/rsync.net remote repo, or rotated off-premise drive) is an operator decision — see "Offsite gap" |
+| 9 | Does a house-level event (fire/theft/surge) leave a copy? | **ACCEPTED-RISK (operator, 2026-07-12)** | gmk + TrueNAS + USB share one building. Operator accepted the risk until v3. NOTE what this means precisely: GitHub (no LFS) holds ALL code/docs/configs — the system is rebuildable — but the PG database (the Aug-19 evidence base), `data/` (incl. `validator_outcomes.jsonl`), and `models/` are gitignored runtime state and exist ONLY in-building. A house-level event loses the measurement campaign, settled history, and trained models, not the software. Revisit trigger: v3 pre-condition, or any live-capital step |
 | 10 | Code + docs survive? | **PROVEN** | GitHub is the code SoT (private repo); runtime state is gitignored by design and covered by #1-#6 |
 
 **RPO** (max data loss): ≤24h for DB/models/data (daily backups); ≤1 day for secrets (mirror refreshes every backup).
@@ -39,6 +39,12 @@ All three copies share one building. Options (operator to choose):
 1. **Remote borg repo** (borgbase / rsync.net / any ssh host) — third `sibyl-borg-backup-offsite` unit, same script, `BORG_REPO` override; encrypted client-side so the host is untrusted. ~minutes/day of upload after the first seed.
 2. **Rotated off-premise drive** — a second USB drive swapped weekly and stored elsewhere; zero new services, but discipline-dependent (RPO = rotation cadence).
 3. **Accept the risk** until v3 (live capital) forces the pre-condition — record the acceptance here.
+
+**DECISION (2026-07-12): option 3 — risk accepted by the operator.** Basis: code/docs
+are safe on GitHub (verified: no LFS in use; nothing binary-critical tracked), so a
+house-level event costs the runtime evidence (PG + `data/` + `models/`) but not the
+system. Revisit at the v3 pre-condition or any earlier live-capital step; options 1-2
+above remain the pre-scoped implementations when that trigger fires.
 
 ## Drill cadence & how to re-verify
 
