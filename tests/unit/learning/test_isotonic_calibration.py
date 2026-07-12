@@ -74,3 +74,19 @@ def test_empty_fit_raises():
 
     with pytest.raises(ValueError):
         IsotonicCalibrator().fit([], [])
+
+
+def test_single_unique_prob_maps_to_base_rate_not_identity():
+    # all inputs are the same prob; the calibrated value is the empirical base
+    # rate at that prob (0.5), NOT the identity input (0.3).
+    cal = IsotonicCalibrator()
+    cal.fit([0.3, 0.3, 0.3, 0.3], [1, 0, 1, 0])
+    assert abs(cal.transform(0.3) - 0.5) < 1e-6
+    assert abs(cal.transform(0.9) - 0.5) < 1e-6  # constant everywhere
+
+
+def test_single_class_labels_maps_to_that_class_not_identity():
+    # all-zero labels => everything calibrates to ~0, not the identity input.
+    cal = IsotonicCalibrator()
+    cal.fit([0.1, 0.3, 0.5, 0.7], [0, 0, 0, 0])
+    assert cal.transform(0.5) < 1e-6

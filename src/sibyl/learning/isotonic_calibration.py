@@ -69,9 +69,17 @@ class IsotonicCalibrator:
         # step function; interp over them reproduces ir.predict exactly.
         xs = np.asarray(ir.X_thresholds_, dtype=np.float64)
         ys = np.asarray(ir.y_thresholds_, dtype=np.float64)
-        if xs.size < 2:  # degenerate (single unique prob) — fall back to identity
-            logger.warning("isotonic fit collapsed to <2 breakpoints; using identity")
-            self.x_thresholds, self.y_thresholds = [0.0, 1.0], [0.0, 1.0]
+        if xs.size < 2:
+            # Degenerate: a single unique input probability (or single-class
+            # labels). sklearn's fitted map is the CONSTANT ys[0] (the empirical
+            # event rate), NOT the identity — mapping to identity would throw
+            # away the one thing we learned (the base rate at that prob) and
+            # leave the model miscalibrated. Reproduce the constant.
+            const = float(ys[0]) if ys.size else 0.5
+            logger.warning(
+                "isotonic fit collapsed to a single breakpoint; using constant %.4f", const
+            )
+            self.x_thresholds, self.y_thresholds = [0.0, 1.0], [const, const]
             return
         self.x_thresholds = [float(v) for v in xs]
         self.y_thresholds = [float(v) for v in ys]

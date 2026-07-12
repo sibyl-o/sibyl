@@ -6,16 +6,18 @@ found the v17 cohort has real rank signal (3/5 members rank-IC-significant) but
 negative Brier-skill — a CALIBRATION problem. This script proves the fix
 offline, honestly:
 
-  per member, sorted by settle time:
-    fit an IsotonicCalibrator on the first ``split_frac`` (train),
-    apply it to the held-out remainder,
-    compare Brier-skill BEFORE vs AFTER on the held-out set (block-bootstrap CI).
+  per member, POINT-IN-TIME by ``decided_at`` (see _decision_time_split — a
+  ``settled_at`` split is confounded because contracts settle 1d/7d/30d after
+  the decision):
+    fit an IsotonicCalibrator on the earlier decisions (outcomes known by the
+      cutoff), apply it to the later-decided held-out,
+    report the ABSOLUTE Brier-skill CI (does the recalibrated model beat
+      climatology?) AND the PAIRED lift CI (does recalibration help at all?),
+    plus the held-out rank-IC (the monotone-invariant ranking signal).
 
-Because isotonic is a monotone transform, rank-IC is (near-)preserved; because
-the cohort's rank-IC is positive, the held-out Brier-skill is expected to rise
-and clear zero. No production model or serve path is touched; fitted calibrators
-are optionally written to ``models/<model_id>/isotonic_recal.json`` for the
-Phase-2 serve-path wiring.
+No production model or serve path is touched; fitted calibrators are optionally
+written to ``models/<model_id>/isotonic_recal.json`` for the Phase-2 serve-path
+wiring.
 
 Usage:
   uv run python scripts/recalibrate_crypto_cohort.py \
@@ -46,22 +48,39 @@ _diag_spec.loader.exec_module(_diag)
 load_outcomes = _diag.load_outcomes
 
 
-def _settle_key(row: dict[str, Any]) -> str:
-    return str(row.get("settled_at") or "")
+def _key(row: dict[str, Any], field: str) -> str:
+    return str(row.get(field) or "")
 
 
-def _temporal_split(
+def _decision_time_split(
     rows: list[dict[str, Any]], *, split_frac: float
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Time-ordered split — fit on the earlier fraction, evaluate on the later.
+    """POINT-IN-TIME split on DECISION time, not settlement time.
 
-    A temporal (not random) split is the honest test: it measures whether a
-    calibrator fit on the past generalises forward, exactly as a deployed
-    recalibrator must.
+    Crypto contracts settle 1d/7d/30d AFTER the decision, so ``settled_at``
+    ordering != decision ordering — a settled_at split interleaves decision
+    regimes across horizons and makes the held-out set a horizon-skewed,
+    regime-concentrated subset (panel finding, 2026-07-12). This split instead
+    orders by ``decided_at`` and, crucially, respects OUTCOME LATENCY:
+
+      cutoff        = the decided_at at the split_frac-th decision.
+      train         = decisions BEFORE the cutoff whose outcome is already known
+                      by the cutoff (settled_at <= cutoff). The "gap" — decided
+                      before but settled after the cutoff — is DROPPED, because a
+                      deployed recalibrator at ``cutoff`` cannot use an outcome it
+                      does not yet have.
+      held-out      = decisions made AT/AFTER the cutoff (a clean forward window).
     """
-    ordered = sorted(rows, key=_settle_key)
-    n_train = int(len(ordered) * split_frac)
-    return ordered[:n_train], ordered[n_train:]
+    ordered = sorted(rows, key=lambda r: _key(r, "decided_at"))
+    cutoff_i = int(len(ordered) * split_frac)
+    if cutoff_i <= 0 or cutoff_i >= len(ordered):
+        return [], []
+    cutoff = _key(ordered[cutoff_i], "decided_at")
+    train = [
+        r for r in ordered if _key(r, "decided_at") < cutoff and _key(r, "settled_at") <= cutoff
+    ]
+    held = [r for r in ordered if _key(r, "decided_at") >= cutoff]
+    return train, held
 
 
 def _pairs(rows: list[dict[str, Any]]) -> tuple[list[float], list[int]]:
@@ -70,11 +89,51 @@ def _pairs(rows: list[dict[str, Any]]) -> tuple[list[float], list[int]]:
     return p, y
 
 
+def _paired_diff_ci(
+    recal: list[float],
+    raw: list[float],
+    y: list[int],
+    *,
+    block: int,
+    n_boot: int,
+    seed: int,
+) -> tuple[float, float]:
+    """95% CI of the PAIRED Brier-skill lift (after − before) on the SAME held-out
+    set, resampling contiguous blocks. Answers "does recalibration help?" —
+    distinct from "is the recalibrated model better than climatology" (the
+    absolute CI). Isotonic can help (positive lift) even when the model stays
+    sub-climatology (negative absolute skill)."""
+    import numpy as np
+
+    rc = np.asarray(recal, dtype=np.float64)
+    rw = np.asarray(raw, dtype=np.float64)
+    yy = np.asarray(y, dtype=np.int64)
+    n = rc.size
+    if n == 0 or block <= 0 or block > n:
+        return (float("nan"), float("nan"))
+    rng = np.random.default_rng(seed)
+    n_blocks = int(np.ceil(n / block))
+    max_start = n - block
+    vals: list[float] = []
+    for _ in range(n_boot):
+        starts = rng.integers(0, max_start + 1, size=n_blocks)
+        idx = np.concatenate([np.arange(s, s + block) for s in starts])[:n]
+        d = sv.brier_skill(rc[idx].tolist(), yy[idx].tolist()) - sv.brier_skill(
+            rw[idx].tolist(), yy[idx].tolist()
+        )
+        if not np.isnan(d):
+            vals.append(d)
+    if len(vals) < max(1, n_boot // 2):
+        return (float("nan"), float("nan"))
+    lo, hi = np.percentile(vals, [2.5, 97.5])
+    return (float(lo), float(hi))
+
+
 def recalibrate_member(
     rows: list[dict[str, Any]], *, split_frac: float, block: int, n_boot: int, seed: int
 ) -> dict[str, Any]:
-    """Fit isotonic on the train split, re-measure Brier-skill on held-out."""
-    train, held = _temporal_split(rows, split_frac=split_frac)
+    """Fit isotonic on the decision-time train split, re-measure on held-out."""
+    train, held = _decision_time_split(rows, split_frac=split_frac)
     ptr, ytr = _pairs(train)
     phe, yhe = _pairs(held)
     if len(ptr) < max(2, block) or len(phe) < max(2, block):
@@ -89,6 +148,7 @@ def recalibrate_member(
     after_lo, after_hi = sv.block_bootstrap_ci(
         recal, yhe, block=block, n_boot=n_boot, seed=seed, stat=sv.brier_skill
     )
+    diff_lo, diff_hi = _paired_diff_ci(recal, phe, yhe, block=block, n_boot=n_boot, seed=seed)
     return {
         "insufficient": False,
         "n_train": len(ptr),
@@ -96,8 +156,14 @@ def recalibrate_member(
         "brier_skill_before": before,
         "brier_skill_after": after,
         "brier_skill_after_ci": [after_lo, after_hi],
-        "rank_ic_before": sv.rank_ic(phe, yhe),
-        "rank_ic_after": sv.rank_ic(recal, yhe),
+        "brier_skill_lift_ci": [diff_lo, diff_hi],
+        # rank-IC is a monotone-invariant ranking measure; report it on the RAW
+        # held-out probs (the recalibrated value only differs by clip-induced ties
+        # and is not a meaningful recalibration effect).
+        "rank_ic": sv.rank_ic(phe, yhe),
+        # does recalibration help (paired lift CI clears 0)?
+        "recal_helps": diff_lo is not None and not (diff_lo != diff_lo) and diff_lo > 0,
+        # is the recalibrated model absolutely skilled (clears climatology)?
         "flip_positive": after > 0 and (after_lo is not None and after_lo > 0),
         "calibrator": cal,
     }
@@ -123,21 +189,27 @@ def recalibrate_cohort(
 
 def _render(result: dict[str, dict[str, Any]]) -> str:
     lines = [
-        "# Crypto v17 recalibration proof (isotonic, held-out)",
+        "# Crypto v17 recalibration proof (isotonic, decision-time held-out)",
         "",
-        "| member | n_eval | Brier-skill before | Brier-skill after | after 95% CI"
-        " | rank-IC before→after | flips +? |",
-        "|---|---|---|---|---|---|---|",
+        "Split on `decided_at` with outcome-latency (train = outcome known by the"
+        " cutoff). `recal helps` = paired Brier-skill lift CI clears 0;"
+        " `abs skill+` = recalibrated model beats climatology (CI clears 0).",
+        "",
+        "| member | n_eval | Brier-skill before | after | after 95% CI"
+        " | lift 95% CI | recal helps | abs skill+ | rank-IC (held) |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for m, r in result.items():
         if r.get("insufficient"):
-            lines.append(f"| {m} | {r.get('n_eval', 0)} | — | — | — | — | insufficient |")
+            lines.append(f"| {m} | {r.get('n_eval', 0)} | — | — | — | — | — | — | insufficient |")
             continue
         ci = r["brier_skill_after_ci"]
+        lc = r["brier_skill_lift_ci"]
         lines.append(
             f"| {m} | {r['n_eval']} | {r['brier_skill_before']:+.4f} | "
             f"{r['brier_skill_after']:+.4f} | [{ci[0]:.4f}, {ci[1]:.4f}] | "
-            f"{r['rank_ic_before']:+.3f}→{r['rank_ic_after']:+.3f} | {r['flip_positive']} |"
+            f"[{lc[0]:.4f}, {lc[1]:.4f}] | {r['recal_helps']} | {r['flip_positive']} | "
+            f"{r['rank_ic']:+.3f} |"
         )
     return "\n".join(lines) + "\n"
 
@@ -178,9 +250,12 @@ def main() -> None:
     dump = {m: {k: v for k, v in r.items() if k != "calibrator"} for m, r in result.items()}
     out.with_suffix(".json").write_text(json.dumps(dump, indent=2, default=str))
     out.with_suffix(".md").write_text(_render(result))
+    n_helps = sum(1 for r in result.values() if r.get("recal_helps"))
     n_flip = sum(1 for r in result.values() if r.get("flip_positive"))
     print(
-        f"members flipping Brier-skill positive: {n_flip}/{len(result)} -> {out.with_suffix('.md')}"
+        f"recalibration helps (paired lift CI>0): {n_helps}/{len(result)}; "
+        f"members clearing climatology (abs skill CI>0): {n_flip}/{len(result)} "
+        f"-> {out.with_suffix('.md')}"
     )
 
 
