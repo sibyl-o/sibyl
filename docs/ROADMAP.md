@@ -189,12 +189,23 @@ measurement — this rung is the foundation everything above it stands on.
   (TFT/Mamba/iTransformer/KAN/WaveNet) is **0.987** mean pairwise correlation —
   five different architectures collapsed to near-identical predictions. So §5
   **correctly HOLDS**: stacking 5 copies of one signal gains nothing.
-- **Surfaced v1.4 prerequisite (NOT v1.2):** genuinely **decorrelate the cohort**
-  (different seeds / feature-subsets / objectives, or replace collapsed members)
-  until mean pairwise corr < 0.95. Until then the DirichletStacker re-enable
-  (v1.4) stays correctly blocked. **⏳ Still open (2026-07-12) — this is the single
-  highest-leverage *modeling* blocker on the whole DL alpha ladder; the July arc was
-  measurement, not cohort retraining, so the 0.987 collapse is unchanged.**
+- **Surfaced v1.4 prerequisite — REFRAMED by measurement (2026-07-12).** The
+  original read was "decorrelate the cohort until mean pairwise corr < 0.95." A
+  signal-viability diagnostic (`scripts/diagnose_crypto_cohort_signal.py`, plan
+  `docs/superpowers/plans/2026-07-12-crypto-v17-signal-viability.md`) run on
+  523,800 real settled shadow rows says the blocker is **not** decorrelation and
+  **not** absence of signal — it is **calibration**. Verdict:
+  `RECALIBRATABLE_SIGNAL`. Every member has *negative* Brier-skill, but **3 of 5
+  have statistically-significant positive rank-IC at Bonferroni α=0.01** (mamba
+  +0.173 CI[0.133,0.229]/AUC 0.609; itransformer +0.120; wavenet +0.081). The
+  cohort *ranks* contracts with real signal but on the wrong probability scale —
+  e.g. mamba serves a mean prob 0.067 vs a 0.295 base rate. So the DirichletStacker
+  re-enable (v1.4) is blocked by **miscalibration, recoverable via recalibration**,
+  not by five-copies-of-one-signal redundancy. **⏳ Open v1.4 prerequisite: recalibrate
+  the cohort (why are served probs miscalibrated despite `cohort_training`'s
+  BetaCalibrator? refit, re-measure Brier-skill), then re-assess diversity — 0.987
+  correlation among genuinely-skilled-but-miscalibrated members may itself relax once
+  the scale is fixed.**
 - **Exit:** ✅ §5 passes on a *diversity-enforced* basis (the gate is honest); it
   now reports the truth (cohort not yet diverse) instead of a false pass.
 
@@ -246,12 +257,14 @@ v3 = real money. Two halves, both required:
   are filling toward the 30-obs floor. The gating event is the **2026-08-19**
   pre-registered decision: the first multiple-testing-aware read on whether anything
   has real edge. Nothing downstream is trustworthy to promote until it lands.
-- **Next** — (a) **decorrelate the v17 DL cohort** (the 0.987 collapse; the one
-  modeling blocker gating the whole DL alpha ladder — see v1.2/v1.4); (b) the
-  highest-leverage challenger-backlog items on the live money path (covariance-aware
-  Festina sizing, μ-shrinkage, the closed TCA loop, VaR backtesting, LLM
-  self-consistency); (c) after Aug-19, **v1.3 (the learned hedge)** — the
-  lowest-blast-radius DL rung to light up first.
+- **Next** — (a) **recalibrate the v17 DL cohort** (NOT decorrelate — the
+  2026-07-12 diagnostic proved the cohort has real rank signal, AUC up to 0.61,
+  destroyed by a broken probability scale; see v1.2/v1.4). First step: find why the
+  served probs are miscalibrated despite `cohort_training`'s BetaCalibrator, refit,
+  re-measure Brier-skill; (b) the highest-leverage challenger-backlog items on the
+  live money path (covariance-aware Festina sizing, μ-shrinkage, the closed TCA loop,
+  VaR backtesting, LLM self-consistency); (c) after Aug-19, **v1.3 (the learned
+  hedge)** — the lowest-blast-radius DL rung to light up first.
 - **Later** — v1.3–v1.5; the DDT allocator (v2-era); foundation-model-as-stacker-slot;
   the remaining backlog; the consciously-skipped list stays skipped unless a trigger fires.
 

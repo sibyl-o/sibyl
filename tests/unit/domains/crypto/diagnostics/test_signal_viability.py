@@ -100,3 +100,17 @@ def test_reliability_curve_monotone_for_calibrated():
     curve = sv.reliability_curve(probs, outcomes, bins=2)
     # low bin observed freq < high bin observed freq
     assert curve[0][1] < curve[-1][1]
+
+
+def test_rank_ic_is_calibration_free():
+    # perfectly RANKED but severely miscalibrated (all preds near 0): rank-IC is
+    # strongly positive even though Brier-skill is negative. This is the whole
+    # reason rank-IC exists — Brier alone would call this "no signal".
+    outcomes = [0] * 20 + [1] * 20
+    probs = [0.001 * i for i in range(40)]  # monotonic with outcomes, but ~0
+    assert sv.rank_ic(probs, outcomes) > 0.8
+    assert sv.brier_skill(probs, outcomes) < 0.0
+
+
+def test_rank_ic_nan_on_constant_predictions():
+    assert math.isnan(sv.rank_ic([0.5, 0.5, 0.5], [1, 0, 1]))
