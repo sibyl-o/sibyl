@@ -77,7 +77,7 @@ Seven domains route through a shared plugin architecture. Each domain implements
 |--------|----------------|-------|------------|
 | NFL | `KXNFL-*`, `KXSB-*` + 8 more | XGBoost 5-seed ensemble + Elo + MC futures simulator (v4, 92 features, 62.5% holdout acc, AUC 0.677 — promoted 2026-06-21) | nflfastR → PostgreSQL |
 | Crypto | `KXBTC*`, `KXETH*` + Polymarket tokens | XGBoost + 12-expert DirichletStacker (v16b, 53/104 features, 84.5% acc, 0.934 AUC) | Binance/Deribit/FRED/CoinMetrics → Parquet |
-| Economics | `KXCPI*`, `KXGDP*`, `KXRATE*`, `KXPAY*`, `KXFEDDECISION` | Rule-based + Bayesian R/Stan (v3, 15 features from 26 FRED series, Rhat 1.003) | FRED API |
+| Economics | `KXCPI*`, `KXGDP*`, `KXRATE*`, `KXPAY*`, `KXFEDDECISION` | Rule-based + Bayesian R/Stan (v3, 83 extracted features → 15 consumed by the Bayesian model, from 26 FRED series, Rhat 1.003) | FRED API |
 | MLB | `KXMLB-*` | XGBoost win/spread/total + 12 sub-extractors (~151 features incl. Glicko-2/Statcast/platoon) | MLB Stats API → PostgreSQL |
 | NHL | `KXNHLGAME-*`, `KXNHL-*` | XGBoost + NHLFuturesModel (Elo + 10k MC bracket for Cup/conf/div) (~80 features) | NHL Stats API → PostgreSQL |
 | Weather | `KXHIGH-*`, `KXLOW-*`, `KXSNOW-*` | Bias-corrected GFS-Ensemble (42 features, 31-member) + 6 strategies | Open-Meteo + NWS + GFS Ensemble |

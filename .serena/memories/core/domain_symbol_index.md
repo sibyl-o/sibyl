@@ -37,7 +37,7 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | `EconomicsDomainPlugin` | `domains/economics/plugin.py` | FRED data injection |
 | `EconomicsContractParser` | `domains/economics/parser.py` | 10 contract prefixes |
 | `EconomicsPredictionModel` | `domains/economics/model.py` | Rule-based + Bayesian 50/50 hybrid |
-| `EconomicsFeatureExtractor` | `domains/economics/features.py` | 65 features (32 trainable + 25 runtime) |
+| `EconomicsFeatureExtractor` | `domains/economics/features.py` | 83 features (extractor output; 15 consumed by the production Bayesian v3 model) from 26 FRED series |
 | `EconomicsBayesianExpert` | `domains/economics/bayesian/` | v3 production: 15 features, Rhat 1.004 |
 | `EconomicsBacktester` | `domains/economics/backtest.py` | Historical FOMC/CPI replay |
 | `FOMCRoBERTaAnalyzer` | `domains/economics/fomc_roberta.py` | Transformer + keyword sentiment |

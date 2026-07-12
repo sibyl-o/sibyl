@@ -4,7 +4,7 @@ Extracts features from FRED macro data, nowcast estimates, consensus data,
 FedWatch probabilities, LLM-analyzed Fed statements, and economic calendar
 events for predicting Fed rate decisions, CPI readings, GDP, and payrolls.
 
-Feature groups (71 total):
+Feature groups (83 extracted; the production Bayesian v3 model consumes 15 of them):
     - Rates (5): fed_funds_rate, yield_10y, yield_2y, yield_curve, rate_momentum
     - Volatility (3): vix, vix_change_7d, vix_level (categorical)
     - Calendar (4): days_to_fomc, is_fomc_week, days_to_cpi, post_fomc_hours
@@ -32,6 +32,13 @@ Feature groups (71 total):
     - Crypto Vol (4): crypto_btc_vol_zscore, crypto_regime_conviction,
                        crypto_vol_spillover, crypto_fear_greed
     - Analyst Aggregate (2): equity_eps_revision_aggregate, equity_analyst_dispersion
+    - Inflation Regime (4): inflation_regime, cpi_mom_2m_direction,
+                             stock_bond_corr_60d, hy_oas_spread_zscore_1yr
+    - Cat6 Yield/Calendar (4): fomc_pre_drift_24h, tnote_2y_roc_12m,
+                                market_price_of_risk, lei_proxy
+    - KOL Stress (8): mortgage_rate_30y, mortgage_rate_change_12w, housing_starts_yoy,
+                       building_permits_yoy, months_supply_housing, wti_crude_level,
+                       wti_crude_roc_20d, housing_energy_stress_composite
 """
 
 from __future__ import annotations
