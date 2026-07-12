@@ -7223,9 +7223,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     # rows are all-null, or it hasn't written at all — e.g.
                     # nhl off-season after a rebaseline) — awaiting_data beats
                     # showing the old era's series as if it were current skill.
-                    _metric = (
-                        "crps" if d_crps_values else "rps" if d_rps_values else "rank_ic"
-                    )
+                    _metric = "crps" if d_crps_values else "rps" if d_rps_values else "rank_ic"
                     domains[d] = {
                         "status": "awaiting_data",
                         "metric": _metric,
