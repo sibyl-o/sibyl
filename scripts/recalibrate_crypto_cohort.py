@@ -52,6 +52,38 @@ def _key(row: dict[str, Any], field: str) -> str:
     return str(row.get(field) or "")
 
 
+def horizon_days(row: dict[str, Any]) -> int | None:
+    """Contract tenor in whole days = settled_at − decided_at.
+
+    This is the days-to-expiry at decision time — the real horizon the model
+    faced. Returns None when either timestamp is missing/unparseable.
+    """
+    from datetime import datetime
+
+    d, s = row.get("decided_at"), row.get("settled_at")
+    if not d or not s:
+        return None
+    try:
+        return int((datetime.fromisoformat(str(s)) - datetime.fromisoformat(str(d))).days)
+    except (ValueError, TypeError):
+        return None
+
+
+def horizon_bucket(row: dict[str, Any]) -> str:
+    """Coarse tenor bucket. The v17 label grid mixes 1d/7d/30d expiries scanned
+    at varying lead times, so realized tenors cluster ~0-1 / 3-8 / 14-15 days —
+    bucket into short / medium / long to test whether signal is horizon-specific.
+    """
+    d = horizon_days(row)
+    if d is None:
+        return "unknown"
+    if d <= 2:
+        return "short(≤2d)"
+    if d <= 8:
+        return "medium(3-8d)"
+    return "long(≥9d)"
+
+
 def _decision_time_split(
     rows: list[dict[str, Any]], *, split_frac: float
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -138,6 +170,17 @@ def recalibrate_member(
     phe, yhe = _pairs(held)
     if len(ptr) < max(2, block) or len(phe) < max(2, block):
         return {"insufficient": True, "n_train": len(ptr), "n_eval": len(phe)}
+    if len(set(ptr)) < 10:
+        # Degenerate predictor (e.g. mamba: 86% of probs are exactly 0.000).
+        # Isotonic has almost no distinct x-values to fit, so it overfits the
+        # train and blows up on held-out (mamba-medium Brier-skill −0.58). Flag
+        # rather than produce a garbage calibrator.
+        return {
+            "degenerate": True,
+            "n_train": len(ptr),
+            "n_eval": len(phe),
+            "n_unique_train_probs": len(set(ptr)),
+        }
 
     cal = IsotonicCalibrator()
     cal.fit(ptr, ytr)
@@ -187,6 +230,60 @@ def recalibrate_cohort(
     return out
 
 
+def recalibrate_by_horizon(
+    outcomes: list[dict[str, Any]],
+    *,
+    members: list[str],
+    split_frac: float,
+    block: int,
+    n_boot: int,
+    seed: int,
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Per (member, horizon-bucket) recalibration re-measure.
+
+    Tests whether the v17 signal is HORIZON-SPECIFIC: if a short-tenor slice has
+    materially stronger rank-IC that clears the Brier bar after its own isotonic
+    calibrator, a per-horizon model/calibrator is worth building; if every bucket
+    is uniformly weak, per-horizon separation doesn't rescue it.
+    """
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for m in members:
+        rows = [r for r in outcomes if r["model_id"] == m]
+        by_bucket: dict[str, list[dict[str, Any]]] = {}
+        for r in rows:
+            by_bucket.setdefault(horizon_bucket(r), []).append(r)
+        out[m] = {
+            b: recalibrate_member(br, split_frac=split_frac, block=block, n_boot=n_boot, seed=seed)
+            for b, br in sorted(by_bucket.items())
+        }
+    return out
+
+
+def _render_horizon(result: dict[str, dict[str, dict[str, Any]]]) -> str:
+    lines = [
+        "# Crypto v17 per-horizon recalibration (isotonic, decision-time held-out)",
+        "",
+        "Does the signal concentrate in a tenor bucket that clears the Brier bar?",
+        "",
+        "| member | horizon | n_eval | rank-IC (held) | Brier-skill after | after 95% CI"
+        " | recal helps | abs skill+ |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for m, buckets in result.items():
+        for b, r in buckets.items():
+            if r.get("insufficient") or r.get("degenerate"):
+                why = "degenerate" if r.get("degenerate") else "insufficient"
+                lines.append(f"| {m} | {b} | {r.get('n_eval', 0)} | — | — | — | — | {why} |")
+                continue
+            ci = r["brier_skill_after_ci"]
+            lines.append(
+                f"| {m} | {b} | {r['n_eval']} | {r['rank_ic']:+.3f} | "
+                f"{r['brier_skill_after']:+.4f} | [{ci[0]:.4f}, {ci[1]:.4f}] | "
+                f"{r['recal_helps']} | {r['flip_positive']} |"
+            )
+    return "\n".join(lines) + "\n"
+
+
 def _render(result: dict[str, dict[str, Any]]) -> str:
     lines = [
         "# Crypto v17 recalibration proof (isotonic, decision-time held-out)",
@@ -200,8 +297,9 @@ def _render(result: dict[str, dict[str, Any]]) -> str:
         "|---|---|---|---|---|---|---|---|---|",
     ]
     for m, r in result.items():
-        if r.get("insufficient"):
-            lines.append(f"| {m} | {r.get('n_eval', 0)} | — | — | — | — | — | — | insufficient |")
+        if r.get("insufficient") or r.get("degenerate"):
+            why = "degenerate" if r.get("degenerate") else "insufficient"
+            lines.append(f"| {m} | {r.get('n_eval', 0)} | — | — | — | — | — | — | {why} |")
             continue
         ci = r["brier_skill_after_ci"]
         lc = r["brier_skill_lift_ci"]
@@ -224,9 +322,41 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=17)
     ap.add_argument("--save-calibrators", action="store_true")
     ap.add_argument("--models-root", default="models")
+    ap.add_argument(
+        "--per-horizon",
+        action="store_true",
+        help="break the re-measure down by contract tenor bucket (short/medium/long)",
+    )
     args = ap.parse_args()
 
     rows = load_outcomes(args.outcomes)
+
+    if args.per_horizon:
+        hz = recalibrate_by_horizon(
+            rows,
+            members=list(COHORT_MEMBERS),
+            split_frac=args.split_frac,
+            block=args.block,
+            n_boot=args.n_boot,
+            seed=args.seed,
+        )
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        dump = {
+            m: {b: {k: v for k, v in r.items() if k != "calibrator"} for b, r in buckets.items()}
+            for m, buckets in hz.items()
+        }
+        out.with_suffix(".json").write_text(json.dumps(dump, indent=2, default=str))
+        out.with_suffix(".md").write_text(_render_horizon(hz))
+        n_cells = sum(
+            1 for buckets in hz.values() for r in buckets.values() if r.get("flip_positive")
+        )
+        print(
+            f"per-horizon (member,bucket) cells clearing climatology: {n_cells} "
+            f"-> {out.with_suffix('.md')}"
+        )
+        return
+
     result = recalibrate_cohort(
         rows,
         members=list(COHORT_MEMBERS),
