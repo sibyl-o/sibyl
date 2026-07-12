@@ -21,7 +21,7 @@
     // appendChild throw: a single string/number kid otherwise kills the
     // caller's whole render pass ("parameter 1 is not of type 'Node'" —
     // the 2026-07-12 tomorrow-page blank). Text-node coercion keeps the
-    // safe-by-construction escaping semantics (never innerHTML).
+    // safe-by-construction escaping semantics (never raw HTML insertion).
     (kids || []).forEach(c => {
       if (c) n.appendChild(c instanceof Node ? c : document.createTextNode(String(c)));
     });
