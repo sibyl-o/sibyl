@@ -19,7 +19,7 @@
 
 </div>
 
-Sibyl is a domain-agnostic prediction market and equity trading system supporting seven domains via a plugin architecture and six exchanges (Kalshi, Public.com, IBKR, Alpaca, Kraken, Polymarket) via an exchange abstraction layer. An OCaml derivatives engine (Sibyl-DX) handles options pricing, Greeks, and vol-arb strategies via file-based IPC.
+Sibyl is a domain-agnostic prediction market and equity trading system supporting seven domains via a plugin architecture and eight exchanges (Kalshi, Public.com, IBKR, Alpaca, Kraken, Polymarket, Tradier, plus standalone Bybit for crypto LOB capture) via an exchange abstraction layer. An OCaml derivatives engine (Sibyl-DX) handles options pricing, Greeks, and vol-arb strategies via file-based IPC.
 
 **Status:** **Equities v7** (LightGBM LambdaRank, Rank IC=0.139) under the **Festina** weekly discipline is the canonical production strategy; six other domains run autonomous paper-trading flywheels. Latest release **v1.0.0** (2026-06-15) — the **v1.0 GA cut** ([ADR-006](docs/adr/006-v1.0-ga-readiness.md), all 12 criteria met).
 
@@ -590,7 +590,7 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) + futures plugin (ADR-003) |
 | Research items | 408 (across 22 categories) |
 | Trained models | 240+ registered (PG registry is source of truth, ADR-011; 7 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL v4 + MLB v2 + NHL v1 + Weather v2; 1 shadow: Equities v8_use_meta_features IC=0.158/IR=1.221/PBO=0.0 soaking vs v7; v8c demoted). Retention policy: `models/CLEANUP_POLICY.md` |
-| Exchanges | Kalshi, Public.com (primary equities brokerage), IBKR (bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk), Alpaca, Kraken, Polymarket (waitlist) |
+| Exchanges | Kalshi, Public.com (primary equities brokerage), IBKR (bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk), Alpaca, Kraken, Polymarket (waitlist), Tradier (equities+options, sandbox/live), Bybit (standalone — crypto perp/LOB capture) |
 | Systemd units | 446 (231 system-scope + 215 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
 | Audit-trail events | 9 types (SIGNAL/RISK_CHECK/ORDER_SENT/ORDER_FILL/ORDER_REJECTED/SETTLEMENT/KILL_SWITCH/OPERATOR_OVERRIDE/MARKET_SNAPSHOT) |
 | Latest release | **v1.0.0** (2026-06-15) — v1.0 GA cut per ADR-006 (all 12 mechanical criteria met) |
