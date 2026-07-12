@@ -4397,8 +4397,32 @@ def _make_mlb_settler(db=None):
         return _MLB_KALSHI_TO_DB.get(team, team)
 
     def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
+        from datetime import UTC as _UTC
+        from datetime import date as _date
+        from datetime import datetime as _datetime
+        from datetime import timedelta as _timedelta
+
         settlements: list[tuple[str, bool]] = []
         n = {"attempted": 0, "parsed": 0, "matched": 0, "final": 0, "ambiguous": 0}
+        # Kalshi-fallback pool: contracts the DB path cannot resolve (split
+        # doubleheaders, unmatched games, mapping defects) whose game is old
+        # enough that Kalshi has CERTAINLY settled the market. Kalshi's
+        # ``result`` is authoritative for the contract regardless of our
+        # parse, so this is safe even for the defect classes — but only past
+        # the grace window, so an in-flight game is never queried.
+        _stale_cutoff = _datetime.now(_UTC).date() - _timedelta(days=2)
+        kalshi_fallback: list[str] = []
+
+        def _stale(game_date_raw) -> bool:
+            try:
+                d = (
+                    game_date_raw
+                    if isinstance(game_date_raw, _date)
+                    else _date.fromisoformat(str(game_date_raw))
+                )
+            except (TypeError, ValueError):
+                return False
+            return d <= _stale_cutoff
 
         for cid in position_ids:
             n["attempted"] += 1
@@ -4431,6 +4455,8 @@ def _make_mlb_settler(db=None):
                         home_db,
                         cid,
                     )
+                    if _stale(game_date):
+                        kalshi_fallback.append(cid)
                     continue
 
                 # Exact-date match: KXMLBGAME tickers encode the game start
@@ -4445,6 +4471,8 @@ def _make_mlb_settler(db=None):
                     (game_date, home_db, away_db),
                 )
                 if not rows:
+                    if _stale(game_date):
+                        kalshi_fallback.append(cid)
                     continue
                 n["matched"] += 1
 
@@ -4455,6 +4483,8 @@ def _make_mlb_settler(db=None):
                 if len(rows) > 1 and not all(
                     st == "Final" and hs is not None and as_ is not None for hs, as_, st in rows
                 ):
+                    if _stale(game_date):
+                        kalshi_fallback.append(cid)
                     continue
                 finals = [
                     (int(hs), int(as_))
@@ -4462,16 +4492,23 @@ def _make_mlb_settler(db=None):
                     if st == "Final" and hs is not None and as_ is not None and int(hs) != int(as_)
                 ]
                 if not finals:
+                    if _stale(game_date):
+                        kalshi_fallback.append(cid)
                     continue
                 n["final"] += 1
                 outcomes = {hs > as_ for hs, as_ in finals}
                 if len(outcomes) > 1:
-                    # Doubleheader split — never guess a settlement.
+                    # Doubleheader split — the two games disagree and the
+                    # date+teams key cannot say which one this contract is.
+                    # Never guess from the DB; a stale hold goes to the
+                    # Kalshi-authoritative fallback below instead.
                     n["ambiguous"] += 1
                     logger.warning(
                         "mlb settler: ambiguous doubleheader outcomes for %s — holding",
                         cid,
                     )
+                    if _stale(game_date):
+                        kalshi_fallback.append(cid)
                     continue
 
                 home_won = outcomes.pop()
@@ -4483,16 +4520,37 @@ def _make_mlb_settler(db=None):
                 logger.warning("mlb_settler query failed for %s", cid, exc_info=True)
                 continue
 
+        # Kalshi-authoritative fallback for stale unresolvable holds
+        # (2026-07-12 follow-up): the exchange's own ``result`` settles what
+        # the DB path structurally cannot — a split doubleheader (which twin
+        # is this contract?), a game missing from mlb_games, or a team-code
+        # defect. Fail-soft: unreadable Kalshi (no creds / network / aged-out
+        # market) leaves the position held, exactly as before.
+        n_fallback_resolved = 0
+        if kalshi_fallback:
+            results = _kalshi_results_sync(kalshi_fallback)
+            for cid, res in results.items():
+                if res in ("yes", "no"):
+                    settlements.append((cid, res == "yes"))
+                    n_fallback_resolved += 1
+            logger.info(
+                "mlb settler: kalshi fallback resolved %d/%d stale holds",
+                n_fallback_resolved,
+                len(kalshi_fallback),
+            )
+
         if n["attempted"]:
             # One aggregate line per sweep — the 2026-07-06..12 freeze was
             # invisible because every per-contract miss was a bare continue.
             logger.info(
-                "mlb settler: attempted=%d parsed=%d matched=%d final=%d ambiguous=%d settled=%d",
+                "mlb settler: attempted=%d parsed=%d matched=%d final=%d ambiguous=%d "
+                "kalshi_fallback=%d settled=%d",
                 n["attempted"],
                 n["parsed"],
                 n["matched"],
                 n["final"],
                 n["ambiguous"],
+                n_fallback_resolved,
                 len(settlements),
             )
         return settlements
