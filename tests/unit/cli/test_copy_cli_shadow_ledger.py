@@ -238,9 +238,7 @@ def test_restore_copy_adopts_ledger_fold_under_canonical_gate(
     assert copy_cli._restore_copy_realized_cents(p) == 16053
 
 
-def test_restore_copy_adopts_downward_under_gate_too(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
-):
+def test_restore_copy_adopts_downward_under_gate_too(tmp_path, monkeypatch: pytest.MonkeyPatch):
     """A LOSING exit lost in the crash window must also reconcile under the
     gate — fold wins in both directions, not a max()."""
     import json
@@ -286,9 +284,7 @@ def test_restore_copy_keeps_checkpoint_without_gate(
     assert any("keeping the checkpoint" in r.message for r in caplog.records)
 
 
-def test_restore_copy_keeps_checkpoint_when_ledger_empty(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
-):
+def test_restore_copy_keeps_checkpoint_when_ledger_empty(tmp_path, monkeypatch: pytest.MonkeyPatch):
     """PG down / shadow never enabled → empty log → checkpoint stands (fail-soft)."""
     import json
 
@@ -300,9 +296,7 @@ def test_restore_copy_keeps_checkpoint_when_ledger_empty(
     assert copy_cli._restore_copy_realized_cents(p) == 777
 
 
-def test_restore_copy_reconcile_failsoft_on_ledger_error(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
-):
+def test_restore_copy_reconcile_failsoft_on_ledger_error(tmp_path, monkeypatch: pytest.MonkeyPatch):
     import json
 
     import sibyl.learning.paper_ledger as pl
