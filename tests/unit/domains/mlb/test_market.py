@@ -1,4 +1,10 @@
-"""Tests for MLB MarketFeatureExtractor."""
+"""Tests for the MLB opening-line market extractor (ADR-025 candidate).
+
+Contract: opening-only features from the same-day 10:30Z snapshot
+(PIT-safe by construction, train/serve parity); API-name → abbreviation
+mapping complete; doubleheaders resolved by commence_time rank vs
+game_number; honest NaN everywhere else.
+"""
 
 from __future__ import annotations
 
@@ -7,170 +13,227 @@ import math
 import pandas as pd
 import pytest
 
-from sibyl.domains.mlb.features.market import MarketFeatureExtractor, _american_to_prob
+from sibyl.domains.mlb.features.market import (
+    ABBR_TO_API_NAMES,
+    OPENING_MARKET_FEATURES,
+    MarketFeatureExtractor,
+    _american_to_prob,
+    _devig_home_prob,
+)
+
+# The 30 abbreviations verified against mlb_games on gmk (2026-07-12).
+_DB_ABBREVS = [
+    "ARI",
+    "ATL",
+    "BAL",
+    "BOS",
+    "CHC",
+    "CIN",
+    "CLE",
+    "COL",
+    "CWS",
+    "DET",
+    "HOU",
+    "KCR",
+    "LAA",
+    "LAD",
+    "MIA",
+    "MIL",
+    "MIN",
+    "NYM",
+    "NYY",
+    "OAK",
+    "PHI",
+    "PIT",
+    "SDP",
+    "SEA",
+    "SFG",
+    "STL",
+    "TBR",
+    "TEX",
+    "TOR",
+    "WSN",
+]
 
 
-class TestAmericanToProb:
-    def test_negative_odds(self):
-        # -150 → 150/250 = 0.60
-        assert _american_to_prob(-150) == pytest.approx(150 / 250)
-
-    def test_positive_odds(self):
-        # +130 → 100/230
-        assert _american_to_prob(130) == pytest.approx(100 / 230)
-
-    def test_even_odds(self):
-        # +100 → 100/200 = 0.50
-        assert _american_to_prob(100) == pytest.approx(0.5)
-
-    def test_zero_odds(self):
-        assert _american_to_prob(0) is None
+def _odds_df(rows):
+    return pd.DataFrame(rows)
 
 
-@pytest.fixture()
-def sample_odds_df() -> pd.DataFrame:
-    return pd.DataFrame(
-        {
-            "game_id": [1001],
-            "home_team": ["NYY"],
-            "away_team": ["BOS"],
-            "season": [2025],
-            "open_ml": [-130.0],
-            "current_ml": [-150.0],
-            "open_total": [8.5],
-            "current_total": [9.0],
-        }
-    )
-
-
-@pytest.fixture()
-def sample_game() -> dict:
+def _h2h(
+    date="2026-07-11",
+    event="ev1",
+    book="draftkings",
+    home_ml=-145,
+    away_ml=125,
+    home="New York Yankees",
+    away="Boston Red Sox",
+    commence="2026-07-11T23:05:00Z",
+):
     return {
-        "game_id": 1001,
-        "home_team": "NYY",
-        "away_team": "BOS",
-        "season": 2025,
+        "captured_date": date,
+        "event_id": event,
+        "commence_time": commence,
+        "home_team": home,
+        "away_team": away,
+        "market_type": "h2h",
+        "home_ml": home_ml,
+        "away_ml": away_ml,
+        "over_under": None,
     }
 
 
-class TestMarketFeatureExtractor:
-    def test_feature_names_complete(self, sample_odds_df, sample_game):
+def _total(
+    date="2026-07-11",
+    event="ev1",
+    book="draftkings",
+    total=8.5,
+    home="New York Yankees",
+    away="Boston Red Sox",
+    commence="2026-07-11T23:05:00Z",
+):
+    return {
+        "captured_date": date,
+        "event_id": event,
+        "commence_time": commence,
+        "home_team": home,
+        "away_team": away,
+        "market_type": "totals",
+        "home_ml": None,
+        "away_ml": None,
+        "over_under": total,
+    }
+
+
+def _game(home="NYY", away="BOS", date="2026-07-11", number=1):
+    return {"home_team": home, "away_team": away, "game_date": date, "game_number": number}
+
+
+class TestTeamMapping:
+    def test_every_db_abbreviation_mapped(self):
+        assert set(ABBR_TO_API_NAMES) == set(_DB_ABBREVS)
+
+    def test_both_athletics_eras_map_to_oak(self):
+        assert {"Athletics", "Oakland Athletics"} <= ABBR_TO_API_NAMES["OAK"]
+
+    def test_api_names_unique_across_teams(self):
+        seen: set[str] = set()
+        for names in ABBR_TO_API_NAMES.values():
+            assert not (names & seen)
+            seen |= names
+
+
+class TestDevig:
+    def test_american_to_prob(self):
+        assert _american_to_prob(-145) == pytest.approx(145 / 245)
+        assert _american_to_prob(125) == pytest.approx(100 / 225)
+        assert _american_to_prob(0) is None
+        assert _american_to_prob(None) is None
+
+    def test_pairwise_devig(self):
+        ph, pa = 145 / 245, 100 / 225
+        assert _devig_home_prob(-145, 125) == pytest.approx(ph / (ph + pa))
+        assert _devig_home_prob(None, 125) is None
+
+
+class TestExtract:
+    def test_feature_names_are_opening_only(self):
         ext = MarketFeatureExtractor()
-        features = ext.extract(sample_game, sample_odds_df)
-        assert set(features.keys()) == {
+        assert tuple(ext._feature_names()) == OPENING_MARKET_FEATURES
+        for legacy in (
             "opening_line",
             "current_line",
             "line_movement",
-            "line_movement_pct",
-            "opening_total",
-            "current_total",
-            "total_movement",
             "implied_home_prob",
-        }
+            "total_movement",
+        ):
+            assert legacy not in ext._feature_names()
 
-    def test_opening_line(self, sample_odds_df, sample_game):
+    def test_no_odds_all_nan(self):
         ext = MarketFeatureExtractor()
-        features = ext.extract(sample_game, sample_odds_df)
-        assert features["opening_line"] == pytest.approx(-130.0)
+        features = ext.extract(_game(), None)
+        assert all(math.isnan(v) for v in features.values())
 
-    def test_current_line(self, sample_odds_df, sample_game):
-        ext = MarketFeatureExtractor()
-        features = ext.extract(sample_game, sample_odds_df)
-        assert features["current_line"] == pytest.approx(-150.0)
-
-    def test_line_movement(self, sample_odds_df, sample_game):
-        ext = MarketFeatureExtractor()
-        features = ext.extract(sample_game, sample_odds_df)
-        # current - opening = -150 - (-130) = -20
-        assert features["line_movement"] == pytest.approx(-20.0)
-
-    def test_line_movement_pct(self, sample_odds_df, sample_game):
-        ext = MarketFeatureExtractor()
-        features = ext.extract(sample_game, sample_odds_df)
-        # -20 / |-130| = -20/130
-        assert features["line_movement_pct"] == pytest.approx(-20 / 130)
-
-    def test_opening_total(self, sample_odds_df, sample_game):
-        ext = MarketFeatureExtractor()
-        features = ext.extract(sample_game, sample_odds_df)
-        assert features["opening_total"] == pytest.approx(8.5)
-
-    def test_current_total(self, sample_odds_df, sample_game):
-        ext = MarketFeatureExtractor()
-        features = ext.extract(sample_game, sample_odds_df)
-        assert features["current_total"] == pytest.approx(9.0)
-
-    def test_total_movement(self, sample_odds_df, sample_game):
-        ext = MarketFeatureExtractor()
-        features = ext.extract(sample_game, sample_odds_df)
-        assert features["total_movement"] == pytest.approx(0.5)
-
-    def test_implied_home_prob(self, sample_odds_df, sample_game):
-        ext = MarketFeatureExtractor()
-        features = ext.extract(sample_game, sample_odds_df)
-        # -150 → 150/250 = 0.60
-        assert features["implied_home_prob"] == pytest.approx(150 / 250)
-
-    def test_none_odds_df_returns_all_nan(self, sample_game):
-        ext = MarketFeatureExtractor()
-        features = ext.extract(sample_game, None)
-        for val in features.values():
-            assert val is None or math.isnan(val)
-
-    def test_empty_odds_df_returns_all_nan(self, sample_game):
-        ext = MarketFeatureExtractor()
-        features = ext.extract(sample_game, pd.DataFrame())
-        for val in features.values():
-            assert val is None or math.isnan(val)
-
-    def test_fallback_matching_by_team(self):
-        """When game_id is absent, match by home_team + away_team + season."""
-        odds = pd.DataFrame(
-            {
-                "home_team": ["NYY"],
-                "away_team": ["BOS"],
-                "season": [2025],
-                "open_ml": [-110.0],
-                "current_ml": [-115.0],
-                "open_total": [8.0],
-                "current_total": [8.0],
-            }
-        )
-        game = {"home_team": "NYY", "away_team": "BOS", "season": 2025}
-        ext = MarketFeatureExtractor()
-        features = ext.extract(game, odds)
-        assert features["opening_line"] == pytest.approx(-110.0)
-
-    def test_game_not_in_odds_returns_nan(self, sample_game):
-        odds = pd.DataFrame(
-            {
-                "game_id": [9999],
-                "home_team": ["LAD"],
-                "away_team": ["SFG"],
-                "season": [2025],
-                "open_ml": [-120.0],
-                "current_ml": [-125.0],
-                "open_total": [8.5],
-                "current_total": [8.5],
-            }
+    def test_consensus_across_books(self):
+        df = _odds_df(
+            [
+                _h2h(book="draftkings", home_ml=-145, away_ml=125),
+                {**_h2h(home_ml=-150, away_ml=130), "event_id": "ev1"},
+                _total(total=8.5),
+                {**_total(total=9.0), "event_id": "ev1"},
+            ]
         )
         ext = MarketFeatureExtractor()
-        features = ext.extract(sample_game, odds)
-        for val in features.values():
-            assert val is None or math.isnan(val)
+        f = ext.extract(_game(), df)
+        p1 = _devig_home_prob(-145, 125)
+        p2 = _devig_home_prob(-150, 130)
+        assert f["opening_consensus"] == pytest.approx((p1 + p2) / 2)
+        assert f["opening_books_count"] == 2.0
+        assert f["opening_total_consensus"] == pytest.approx(8.75)
+        assert f["opening_ml_dispersion"] > 0
 
-    def test_positive_moneyline_implied_prob(self):
-        odds = pd.DataFrame(
-            {
-                "game_id": [1],
-                "open_ml": [130.0],
-                "current_ml": [120.0],
-                "open_total": [9.0],
-                "current_total": [9.0],
-            }
-        )
-        game = {"game_id": 1}
+    def test_only_same_day_snapshot_used(self):
+        # PIT: a prior-day snapshot for the same matchup must not leak in.
+        df = _odds_df([_h2h(date="2026-07-10", home_ml=-200, away_ml=170)])
         ext = MarketFeatureExtractor()
-        features = ext.extract(game, odds)
-        # current +120 → 100/220
-        assert features["implied_home_prob"] == pytest.approx(100 / 220)
+        f = ext.extract(_game(date="2026-07-11"), df)
+        assert math.isnan(f["opening_consensus"])
+
+    def test_unmapped_team_is_nan(self):
+        ext = MarketFeatureExtractor()
+        f = ext.extract(_game(home="XXX"), _odds_df([_h2h()]))
+        assert math.isnan(f["opening_consensus"])
+
+    def test_doubleheader_ranked_by_commence_time(self):
+        df = _odds_df(
+            [
+                _h2h(event="late", commence="2026-07-11T23:05:00Z", home_ml=-160, away_ml=140),
+                _h2h(event="early", commence="2026-07-11T17:05:00Z", home_ml=-120, away_ml=100),
+            ]
+        )
+        ext = MarketFeatureExtractor()
+        f1 = ext.extract(_game(number=1), df)
+        f2 = ext.extract(_game(number=2), df)
+        assert f1["opening_consensus"] == pytest.approx(_devig_home_prob(-120, 100))
+        assert f2["opening_consensus"] == pytest.approx(_devig_home_prob(-160, 140))
+
+    def test_doubleheader_out_of_range_game_number_is_nan(self):
+        df = _odds_df(
+            [
+                _h2h(event="a", commence="2026-07-11T17:05:00Z"),
+                _h2h(event="b", commence="2026-07-11T23:05:00Z"),
+            ]
+        )
+        ext = MarketFeatureExtractor()
+        f = ext.extract(_game(number=3), df)
+        assert math.isnan(f["opening_consensus"])
+
+
+class TestPitGuard:
+    def test_underway_event_excluded(self):
+        # Panel round (3-leg CRITICAL): international openers (Tokyo/Seoul)
+        # start before 10:30Z — a snapshot at/after first pitch is closing/
+        # live data. Such events must be honest NaN.
+        df = _odds_df([_h2h(commence="2026-07-11T09:10:00Z")])  # pre-snapshot pitch
+        ext = MarketFeatureExtractor()
+        f = ext.extract(_game(), df)
+        assert math.isnan(f["opening_consensus"])
+
+    def test_post_snapshot_event_included(self):
+        df = _odds_df([_h2h(commence="2026-07-11T17:05:00Z")])
+        ext = MarketFeatureExtractor()
+        f = ext.extract(_game(), df)
+        assert not math.isnan(f["opening_consensus"])
+
+    def test_doubleheader_identical_starts_is_nan(self):
+        # Identical scheduled starts: commence-time rank cannot honestly
+        # disambiguate the twin bill.
+        df = _odds_df(
+            [
+                _h2h(event="a", commence="2026-07-11T17:05:00Z"),
+                _h2h(event="b", commence="2026-07-11T17:05:00Z"),
+            ]
+        )
+        ext = MarketFeatureExtractor()
+        f = ext.extract(_game(number=1), df)
+        assert math.isnan(f["opening_consensus"])

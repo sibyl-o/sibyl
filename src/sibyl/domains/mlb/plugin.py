@@ -140,6 +140,13 @@ class MLBDomainPlugin(DomainPlugin):
             "standings_df": "SELECT * FROM mlb_standings WHERE season = ANY(%s)",
             "game_pitching_df": "SELECT * FROM mlb_game_pitching WHERE season = ANY(%s)",
             "game_batting_df": "SELECT * FROM mlb_game_batting WHERE season = ANY(%s)",
+            # Opening-line snapshots — same query the trainer uses
+            # (train/serve parity; daily forward capture keeps today fresh).
+            "odds_df": (
+                "SELECT captured_at::date AS captured_date, event_id, commence_time, "
+                "home_team, away_team, market_type, home_ml, away_ml, over_under "
+                "FROM mlb_odds_history WHERE EXTRACT(year FROM captured_at) = ANY(%s)"
+            ),
         }
 
         result: dict[str, Any] = {"_season": season}

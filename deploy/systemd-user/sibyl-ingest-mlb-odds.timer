@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily MLB opening-odds capture at 10:40 UTC (snapshot instant is 10:30Z)
+
+[Timer]
+OnCalendar=*-*-* 10:40:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target
