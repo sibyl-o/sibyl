@@ -266,10 +266,24 @@ def _soak_one_book(
         return {"book": state_path.name, "domain": domain, "ok": True, "skipped": f"read: {exc}"}
 
     # A residual snapshot (equities Alpaca, copy book) persists only a realized
-    # total — NOT a PnLTracker checkpoint (no cash_cents/fills_fifo) — so it
-    # gets the realized-only fold compare (ADR-013 phase 3).
+    # total — NOT a PnLTracker checkpoint — so it gets the realized-only fold
+    # compare (ADR-013 phase 3). Discriminator sharpened 2026-07-12 (panel
+    # round): a residual book's hand-rolled state dict can LOOK like a tracker
+    # (the vrp book carries cash_cents/day_start_equity_cents keys while its
+    # cash never moves — equity = initial + realized + unrealized), which
+    # mis-routed it to the full fold and pinned the soak red at exactly
+    # -realized (the vrp −105c of 2026-07-10..12, realized agreeing exactly).
+    # ``cumulative_fees_cents`` is written UNCONDITIONALLY by
+    # PnLTracker.save_checkpoint and absent from every hand-rolled residual
+    # dict, so its presence is the true "this file was written by a
+    # PnLTracker" signature. Deliberately NOT event-content routing — a
+    # freshly-seeded real tracker's log is all-adjustment too, and hiding its
+    # cash compare would be a real-drift blind spot.
     is_tracker_ckpt = (
-        isinstance(raw, dict) and "cash_cents" in raw and "day_start_equity_cents" in raw
+        isinstance(raw, dict)
+        and "cash_cents" in raw
+        and "day_start_equity_cents" in raw
+        and "cumulative_fees_cents" in raw
     )
     if not is_tracker_ckpt and isinstance(raw, dict) and "realized_pnl_cents" in raw:
         ok, detail = fold_realized_matches(

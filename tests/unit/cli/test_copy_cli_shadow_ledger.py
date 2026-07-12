@@ -210,3 +210,102 @@ def test_persist_sequence_keeps_checkpoint_at_running_realized(tmp_path):
         )
         # A restart at THIS instant restores the exact running total — no drift.
         assert copy_cli._restore_copy_realized_cents(p) == running
+
+
+# ───────── boot-time ledger→checkpoint reconciliation (2026-07-12) ─────────
+
+
+def test_restore_copy_adopts_ledger_fold_under_canonical_gate(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+):
+    """The +350c drift shape: an exit's adjustment reached the append-only
+    ledger but the checkpoint flush was lost (SIGKILL window). Under the
+    phase-5 cutover gate the ledger's fold wins at boot."""
+    import json
+    from datetime import UTC, datetime
+
+    import sibyl.learning.paper_ledger as pl
+
+    monkeypatch.setenv("SIBYL_PAPER_LEDGER_CANONICAL", "1")
+    p = tmp_path / "paper_copy_trader_state.json"
+    p.write_text(json.dumps({"realized_pnl_cents": 15703}))
+    ts = datetime(2026, 7, 9, tzinfo=UTC)
+    events = [
+        pl.LedgerEvent("copy", "adjustment", "0xaaa", "", 0, 0, ts, "k1", realized_pnl_cents=15703),
+        pl.LedgerEvent("copy", "adjustment", "0xbbb", "", 0, 0, ts, "k2", realized_pnl_cents=350),
+    ]
+    monkeypatch.setattr(pl, "load_events", lambda *a, **k: events)
+    assert copy_cli._restore_copy_realized_cents(p) == 16053
+
+
+def test_restore_copy_adopts_downward_under_gate_too(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    """A LOSING exit lost in the crash window must also reconcile under the
+    gate — fold wins in both directions, not a max()."""
+    import json
+    from datetime import UTC, datetime
+
+    import sibyl.learning.paper_ledger as pl
+
+    monkeypatch.setenv("SIBYL_PAPER_LEDGER_CANONICAL", "1")
+    p = tmp_path / "paper_copy_trader_state.json"
+    p.write_text(json.dumps({"realized_pnl_cents": 500}))
+    ts = datetime(2026, 7, 9, tzinfo=UTC)
+    events = [
+        pl.LedgerEvent("copy", "adjustment", "0xaaa", "", 0, 0, ts, "k1", realized_pnl_cents=500),
+        pl.LedgerEvent("copy", "adjustment", "0xbbb", "", 0, 0, ts, "k2", realized_pnl_cents=-120),
+    ]
+    monkeypatch.setattr(pl, "load_events", lambda *a, **k: events)
+    assert copy_cli._restore_copy_realized_cents(p) == 380
+
+
+def test_restore_copy_keeps_checkpoint_without_gate(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """ADR-013: checkpoints stay canonical until the phase-5 cutover. Un-gated,
+    a mismatch is a loud WARNING, never a silent authority inversion — an
+    unseeded/truncated ledger must not clobber a real baseline at boot."""
+    import json
+    import logging as _logging
+    from datetime import UTC, datetime
+
+    import sibyl.learning.paper_ledger as pl
+
+    monkeypatch.delenv("SIBYL_PAPER_LEDGER_CANONICAL", raising=False)
+    p = tmp_path / "paper_copy_trader_state.json"
+    p.write_text(json.dumps({"realized_pnl_cents": 15703}))
+    ts = datetime(2026, 7, 9, tzinfo=UTC)
+    # Unseeded-ledger shape: only the post-crash exit, no baseline.
+    events = [
+        pl.LedgerEvent("copy", "adjustment", "0xbbb", "", 0, 0, ts, "k2", realized_pnl_cents=350),
+    ]
+    monkeypatch.setattr(pl, "load_events", lambda *a, **k: events)
+    with caplog.at_level(_logging.WARNING, logger="copy_trader"):
+        assert copy_cli._restore_copy_realized_cents(p) == 15703
+    assert any("keeping the checkpoint" in r.message for r in caplog.records)
+
+
+def test_restore_copy_keeps_checkpoint_when_ledger_empty(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    """PG down / shadow never enabled → empty log → checkpoint stands (fail-soft)."""
+    import json
+
+    import sibyl.learning.paper_ledger as pl
+
+    p = tmp_path / "paper_copy_trader_state.json"
+    p.write_text(json.dumps({"realized_pnl_cents": 777}))
+    monkeypatch.setattr(pl, "load_events", lambda *a, **k: [])
+    assert copy_cli._restore_copy_realized_cents(p) == 777
+
+
+def test_restore_copy_reconcile_failsoft_on_ledger_error(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    import json
+
+    import sibyl.learning.paper_ledger as pl
+
+    p = tmp_path / "paper_copy_trader_state.json"
+    p.write_text(json.dumps({"realized_pnl_cents": 42}))
+
+    def _boom(*a, **k):
+        raise RuntimeError("pg exploded")
+
+    monkeypatch.setattr(pl, "load_events", _boom)
+    assert copy_cli._restore_copy_realized_cents(p) == 42
