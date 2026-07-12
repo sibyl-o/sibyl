@@ -64,6 +64,9 @@ def test_crypto_flywheel_is_cached(client, monkeypatch: pytest.MonkeyPatch):
 
     r1 = client.get("/api/portal/crypto-flywheel")
     assert r1.status_code == 200 and r1.json().get("ok") is True
+    # The freshness stamp lets the widget show the snapshot's age rather than
+    # implying a real-time read of a value that can be up to 5 min cached.
+    assert r1.json().get("generated_at"), "response carries a generated_at freshness stamp"
     r2 = client.get("/api/portal/crypto-flywheel")
     assert r2.status_code == 200 and r2.json().get("ok") is True
     assert calls["n"] == 1, "the expensive scorer must run once, then serve from cache"

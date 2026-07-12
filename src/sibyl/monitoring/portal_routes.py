@@ -4902,7 +4902,14 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
     async def _build_crypto_flywheel() -> dict[str, Any]:
         """Run the ~30s ``compute_flywheel_status`` in a worker thread so it never
-        blocks the event loop; raises on failure so the cache skips it."""
+        blocks the event loop; raises on failure so the cache skips it.
+
+        Everything CPU — the scorer, the JSONL walk, AND ``to_dict()`` — runs
+        inside the one ``to_thread`` call so nothing lands back on the loop.
+        ``generated_at`` stamps when the (up-to-5-min-cached) snapshot was
+        computed, so the pulse widget can show its age rather than implying
+        real-time freshness.
+        """
         from datetime import UTC, datetime
 
         from sibyl.domains.crypto.flywheel_status import compute_flywheel_status
@@ -4914,12 +4921,14 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             "crypto_kan_v17",
             "crypto_wavenet_v17",
         ]
-        status = await asyncio.to_thread(
-            compute_flywheel_status,
-            model_ids=model_ids,
-            as_of=datetime.now(tz=UTC).isoformat(),
-        )
-        return status.to_dict()
+
+        def _compute() -> dict[str, Any]:
+            as_of = datetime.now(tz=UTC).isoformat()
+            payload = compute_flywheel_status(model_ids=model_ids, as_of=as_of).to_dict()
+            payload["generated_at"] = as_of
+            return payload
+
+        return await asyncio.to_thread(_compute)
 
     @router.get("/api/portal/cicd")
     async def api_portal_cicd(
