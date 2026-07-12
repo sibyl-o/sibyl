@@ -86,8 +86,9 @@ failed" — the diagnostic that finally discriminated was an `ExecStartPre` echo
 # monthly (2nd Sunday) automatic; manual re-run:
 sudo systemctl start sibyl-borg-restore-drill.service          # TrueNAS repo
 sudo systemctl start sibyl-borg-restore-drill-external.service # USB repo
-sudo systemctl start sibyl-borg-restore-drill-offsite.service  # borgbase repo (4th Sunday; ~6.5GB download)
-journalctl -u sibyl-borg-restore-drill --since "-30 min" | grep -E "PASSED|FAILED"
+sudo systemctl start sibyl-borg-restore-drill-offsite.service  # borgbase repo (4th Sunday; ~6.75GB download)
+# NOTE the glob — a bare `-u sibyl-borg-restore-drill` matches ONLY the TrueNAS unit
+journalctl -u 'sibyl-borg-restore-drill*' --since "-30 min" | grep -E "PASSED|FAILED"
 # a PASS is only trustworthy on the post-#1321 script (sentinels print real counts)
 ```
 
