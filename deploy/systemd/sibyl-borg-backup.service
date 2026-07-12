@@ -20,6 +20,13 @@ Environment=BORG_CACHE_DIR=/home/sibyl/backups/borg-cache
 # so it aborts. This env var auto-confirms first access for unencrypted repos.
 Environment=BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes
 ExecStartPre=/bin/mkdir -p /home/sibyl/backups/borg-config /home/sibyl/backups/borg-cache
+# Refresh the root-only secrets mirror the archive actually carries. This
+# sync originally lived only in the RETIRED legacy `sibyl-backup` unit, so
+# env.backup-only silently froze at 2026-06-09 while /etc/sibyl/env moved on
+# (found in the 2026-07-12 DR audit — a restore would have got month-old
+# creds). The `+` prefix runs outside the sandbox: ProtectSystem=full makes
+# /etc read-only for the service itself.
+ExecStartPre=+/usr/bin/install -m 0600 -o root -g root /etc/sibyl/env /etc/sibyl/env.backup-only
 ExecStart=/bin/bash /home/sibyl/sibyl/scripts/borg_backup.sh
 TimeoutStartSec=3600
 # Be a polite background job.

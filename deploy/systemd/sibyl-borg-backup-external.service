@@ -26,6 +26,10 @@ Environment=BORG_CONFIG_DIR=/mnt/sibyl-external/borg-config
 Environment=BORG_CACHE_DIR=/mnt/sibyl-external/borg-cache
 Environment=BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes
 ExecStartPre=/bin/mkdir -p /mnt/sibyl-external/borg-config /mnt/sibyl-external/borg-cache
+# Refresh the root-only secrets mirror (see sibyl-borg-backup.service — the
+# sync was lost when the legacy sibyl-backup unit retired; 2026-07-12 DR
+# audit). `+` = run outside the sandbox (ProtectSystem=full).
+ExecStartPre=+/usr/bin/install -m 0600 -o root -g root /etc/sibyl/env /etc/sibyl/env.backup-only
 ExecStart=/bin/bash /home/sibyl/sibyl/scripts/borg_backup.sh
 TimeoutStartSec=3600
 # Be a polite background job — same nice-level as the TrueNAS unit.

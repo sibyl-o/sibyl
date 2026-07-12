@@ -50,7 +50,16 @@ STATUS="passed"
 FAIL_REASON=""
 
 cleanup() {
+    rc=$?
     set +e
+    # STATUS defaults to "passed", so an UNEXPECTED abort (set -u unbound
+    # variable, a failing command outside the guarded ifs) would reach this
+    # trap with rc!=0 and still emit a backup_drill_passed lessons row — a
+    # false-pass vector (panel catch, 2026-07-12). Fail-closed instead.
+    if [ "$rc" -ne 0 ] && [ "$STATUS" = "passed" ]; then
+        STATUS="failed"
+        FAIL_REASON="unexpected exit (rc=$rc) before an explicit verdict"
+    fi
     echo
     echo "── cleanup ──"
     docker rm -f "$DRILL_CONTAINER" 2>/dev/null
@@ -170,18 +179,37 @@ docker run -d --rm --name "$DRILL_CONTAINER" \
     -e POSTGRES_DB=sibyl_drill \
     timescale/timescaledb:latest-pg16 >/dev/null
 
-# Wait up to 30s for ready
-for i in $(seq 1 30); do
-    if docker exec "$DRILL_CONTAINER" pg_isready -U postgres >/dev/null 2>&1; then
-        echo "✓ postgres ready after ${i}s"
+# Wait for the REAL server (up to 90s). The postgres/timescale entrypoint
+# runs a TEMPORARY server during initdb — listening on the unix socket —
+# shuts it down, then starts the final server. pg_isready (and psql)
+# succeed against the temp server too, so a bare probe can "pass" right
+# before the shutdown window; every later step then hits "database system
+# is shutting down" / socket-gone errors. That is exactly how the
+# 2026-07-12 drills FALSE-PASSED (restore + all three sentinels failed on
+# connection; verdict still said PASSED). Discriminator: the entrypoint
+# logs "PostgreSQL init process complete" exactly once, after which the
+# final server is the only one left — require that line AND a live query.
+# NOTE: the init-complete line only prints when initdb RUNS — true here by
+# construction (docker run --rm, no volume mount → fresh PGDATA every drill).
+# If a persistent volume is ever added, this gate false-FAILS loudly (never
+# false-passes) — replace the discriminator in the same change.
+# grep WITHOUT -q: under pipefail, -q exits at first match and can SIGPIPE
+# docker logs (rc 141) → the pipeline "fails" despite the match (panel catch).
+READY=false
+for i in $(seq 1 90); do
+    if docker logs "$DRILL_CONTAINER" 2>&1 | grep "PostgreSQL init process complete" >/dev/null \
+        && docker exec "$DRILL_CONTAINER" psql -U postgres -d sibyl_drill \
+            -tA -c "SELECT 1" >/dev/null 2>&1; then
+        echo "✓ postgres (real server, post-init) ready after ${i}s"
+        READY=true
         break
     fi
     sleep 1
 done
 
-if ! docker exec "$DRILL_CONTAINER" pg_isready -U postgres >/dev/null 2>&1; then
+if ! $READY; then
     STATUS="failed"
-    FAIL_REASON="throwaway postgres never became ready"
+    FAIL_REASON="throwaway postgres never became ready (init-complete + SELECT 1)"
     exit 1
 fi
 
@@ -204,8 +232,8 @@ echo "── restoring full dump ──"
 # here are non-fatal by design (a pre_restore miss just produces the error
 # storm the 100-ceiling catches; the sentinel queries are the real verdict)
 # but they are LOGGED, not swallowed — a silent setup failure was panel-
-# flagged as undebuggable. The pg_isready loop above guarantees the server
-# is accepting connections before these run.
+# flagged as undebuggable. The init-complete readiness gate above guarantees
+# the FINAL server (not initdb's temporary one) is accepting connections.
 docker exec "$DRILL_CONTAINER" psql -U postgres -d sibyl_drill \
     -c "CREATE EXTENSION IF NOT EXISTS timescaledb;" >/dev/null \
     || echo "⚠ CREATE EXTENSION timescaledb failed (continuing — ceiling/sentinels decide)"
@@ -218,6 +246,21 @@ RESTORE_LOG=$(docker exec -i "$DRILL_CONTAINER" \
 docker exec "$DRILL_CONTAINER" psql -U postgres -d sibyl_drill \
     -c "SELECT timescaledb_post_restore();" >/dev/null \
     || echo "⚠ timescaledb_post_restore() failed — timescale catalog may be inconsistent in the drill copy"
+# A CONNECTION failure (or a truncated/unreadable dump) is categorically
+# different from schema noise: it means the restore never ran at all. The
+# 2026-07-12 false-pass counted "connection to server ... failed" as ONE
+# error — comfortably under the ceiling — and declared the restore fine.
+# Anchored to pg_restore's own error prefix; printf (not echo) so a log
+# starting with '-' can't be eaten as an echo flag.
+if printf '%s\n' "$RESTORE_LOG" | grep -E \
+    "^pg_restore: error: (connection to server .* failed|could not connect|could not read from input file|unsupported version)" \
+    >/dev/null; then
+    STATUS="failed"
+    FAIL_REASON="pg_restore could not CONNECT / read the dump — the restore never ran"
+    echo "✗ pg_restore hard failure:"
+    printf '%s\n' "$RESTORE_LOG" | head -5
+    exit 1
+fi
 restore_errors=$(echo "$RESTORE_LOG" | grep -c "^pg_restore: error" || true)
 # Ceiling at 100. With the timescale image + pre/post_restore the expected
 # error count is ~0-5 (extension version-skew catalog notes only). The
@@ -245,12 +288,23 @@ EXPECT_NONZERO=(true false false)  # only first guaranteed nonzero — others ma
 
 for i in "${!QUERIES[@]}"; do
     Q="${QUERIES[$i]}"
-    RESULT=$(docker exec "$DRILL_CONTAINER" psql -U postgres -d sibyl_drill \
-        -tA -c "$Q" 2>&1 || echo "ERROR")
-    echo "    $Q → $RESULT"
-    if [ "$RESULT" = "ERROR" ]; then
+    # Capture the exit code DIRECTLY. The old `$(... || echo "ERROR")`
+    # appended ERROR to the captured stderr text, so the `= "ERROR"`
+    # equality never matched a real failure — the 2026-07-12 false-pass:
+    # all three sentinels errored on connection, verdict said passed.
+    if ! RESULT=$(docker exec "$DRILL_CONTAINER" psql -U postgres -d sibyl_drill \
+        -tA -c "$Q" 2>&1); then
+        echo "    $Q → $RESULT"
         STATUS="failed"
         FAIL_REASON="sentinel query errored: $Q"
+        exit 1
+    fi
+    echo "    $Q → $RESULT"
+    # A sentinel COUNT(*) must be a bare integer; anything else (warnings,
+    # empty output, connection text that somehow exited 0) is a failure.
+    if ! [[ "$RESULT" =~ ^[0-9]+$ ]]; then
+        STATUS="failed"
+        FAIL_REASON="sentinel returned non-numeric: $Q → $RESULT"
         exit 1
     fi
     if "${EXPECT_NONZERO[$i]}" && [ "$RESULT" = "0" ]; then
