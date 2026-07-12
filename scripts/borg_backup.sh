@@ -88,6 +88,12 @@ run_borg() {
 # That bug silently routed the "external USB" backup to TrueNAS, leaving the
 # second-copy repo stale.
 _BORG_REPO_PRESET="${BORG_REPO:-}"
+# Same preservation for BORG_RSH: borg.env carries the TrueNAS deploy key
+# (`ssh -i /etc/sibyl/.ssh-borg/id_ed25519`), which clobbered the offsite
+# unit's borgbase key + pinned known-hosts on every run — the identical bug
+# class as the BORG_REPO note above, rediscovered 2026-07-12 for the offsite
+# repo ("Host key verification failed" while every out-of-script probe passed).
+_BORG_RSH_PRESET="${BORG_RSH:-}"
 
 ENV_FILE="${SIBYL_BORG_ENV:-/etc/sibyl/borg.env}"
 if [ -f "$ENV_FILE" ]; then
@@ -101,6 +107,10 @@ fi
 # `BORG_REPO=... borg_backup.sh`) wins over borg.env's value.
 if [ -n "$_BORG_REPO_PRESET" ]; then
     BORG_REPO="$_BORG_REPO_PRESET"
+fi
+if [ -n "$_BORG_RSH_PRESET" ]; then
+    BORG_RSH="$_BORG_RSH_PRESET"
+    export BORG_RSH
 fi
 BORG_REPO="${BORG_REPO:-/home/sibyl/backups/borg-repo}"
 BACKUP_SIZE_WARN_GB="${BACKUP_SIZE_WARN_GB:-45}"

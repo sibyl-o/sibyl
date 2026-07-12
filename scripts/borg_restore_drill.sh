@@ -105,9 +105,14 @@ fi
 # different repo than the TrueNAS canonical one without forking the
 # script. BORG_PASSPHRASE still comes from the file.
 PRE_BORG_REPO="${BORG_REPO:-}"
+# Preserve BORG_RSH the same way — borg.env carries the TrueNAS deploy key,
+# which would clobber the offsite drill's borgbase key + pinned known-hosts
+# (same bug class as the BORG_REPO clobber; 2026-07-12).
+PRE_BORG_RSH="${BORG_RSH:-}"
 # shellcheck disable=SC1091
 set -a; source /etc/sibyl/borg.env; set +a
 if [ -n "$PRE_BORG_REPO" ]; then BORG_REPO="$PRE_BORG_REPO"; fi
+if [ -n "$PRE_BORG_RSH" ]; then BORG_RSH="$PRE_BORG_RSH"; export BORG_RSH; fi
 echo "✓ borg env loaded (repo=$BORG_REPO${TAG:+, tag=$TAG})"
 
 # ─── 2. Pick latest archive ────────────────────────────────────────────────

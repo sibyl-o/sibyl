@@ -20,7 +20,7 @@ EnvironmentFile=/etc/sibyl/borg-offsite.env
 # Drill-specific local cache so it doesn't poison the backup cache.
 Environment=BORG_CONFIG_DIR=/home/sibyl/backups/borg-offsite-drill-config
 Environment=BORG_CACHE_DIR=/home/sibyl/backups/borg-offsite-drill-cache
-Environment=BORG_RSH=ssh -i /root/.ssh/id_ed25519_borg_offsite -oStrictHostKeyChecking=accept-new -oUserKnownHostsFile=/home/sibyl/backups/borg-offsite-known_hosts
+# BORG_RSH lives in /etc/sibyl/borg-offsite.env (see backup unit comment).
 Environment=BORG_DRILL_TAG=offsite
 ExecStart=/bin/bash /home/sibyl/sibyl/scripts/borg_restore_drill.sh
 # borg check --verify-data decrypts+verifies chunks CLIENT-side: a full
