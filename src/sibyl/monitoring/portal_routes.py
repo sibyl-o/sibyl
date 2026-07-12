@@ -7040,10 +7040,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 | set(_sb_cfg.scalar_bracket_domains)
                 | set(_sb_cfg.crps_domains)
             )
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("rolling-ic: scoreboard config unavailable: %s", exc)
             wired_domains = set()
         # Production-model ids for the era filter below (fail-soft — a dead
-        # registry just disables the filter's registry preference).
+        # registry just disables the filter entirely; see the filter comment).
         prod_model_ids: dict[str, str] = {}
         try:
             from sibyl.models.registry import ModelRegistry as _Registry
@@ -7055,8 +7056,9 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 except Exception:  # noqa: BLE001
                     continue
                 if _prod is not None:
-                    prod_model_ids[_rd] = _prod.model_id
-        except Exception:  # noqa: BLE001
+                    prod_model_ids[_rd] = str(_prod.model_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("rolling-ic: model registry unavailable: %s", exc)
             prod_model_ids = {}
         for d in sidecar_domains:
             sidecar = project_root / "data" / d / "rolling_ic.jsonl"
@@ -7153,6 +7155,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                             "units": row.get("units"),
                             "metric": row.get("metric"),
                             "n_events": row.get("n_events"),
+                            "model_id": row.get("model_id"),
                         }
                     )
                 elif row.get("metric_kind") == "rps":
@@ -7174,6 +7177,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                             "rps": rps_val,
                             "metric_kind": "rps",
                             "n_incomplete_events": d_incomplete,
+                            "model_id": row.get("model_id"),
                         }
                     )
                 else:
@@ -7192,17 +7196,80 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                             "model_id": row.get("model_id"),
                         }
                     )
+            # Era filter (Pulse repair 2026-07-12, panel round 2): after a
+            # model rotation (e.g. mlb_v1 → mlb_honest2 rebaseline, ADR-025)
+            # the sidecar holds BOTH eras' points — plotting them as one
+            # series blends a deprecated leak-era model into the current
+            # model's skill reading. Applies to EVERY metric kind (rps/crps
+            # rotate too). The filter runs ONLY when the registry names a
+            # production model for the domain: any newest-writing heuristic
+            # is unsafe because one settlement sweep appends a line PER model
+            # (intra-sweep order is arbitrary), so with no registry guidance
+            # we show everything and surface the model count instead of
+            # guessing. Legacy files with no model_id anywhere are untouched.
+            # Withheld points are COUNTED, never silently dropped. Unlabeled
+            # (model_id-less) rows in an otherwise-labeled file are counted
+            # as stale — they cannot be attributed to the production era.
+            n_stale_model_points = 0
+            active_model: str | None = None
+            n_models_in_series = len(set(d_models_seen))
+            _prod_id = prod_model_ids.get(d)
+            if _prod_id is not None and d_models_seen:
+                active_model = _prod_id
+                kept = [p for p in d_series if p.get("model_id") == active_model]
+                n_stale_model_points = len(d_series) - len(kept)
+                if not kept and n_stale_model_points:
+                    # The production model has no plottable points yet (its
+                    # rows are all-null, or it hasn't written at all — e.g.
+                    # nhl off-season after a rebaseline) — awaiting_data beats
+                    # showing the old era's series as if it were current skill.
+                    _metric = (
+                        "crps" if d_crps_values else "rps" if d_rps_values else "rank_ic"
+                    )
+                    domains[d] = {
+                        "status": "awaiting_data",
+                        "metric": _metric,
+                        "orientation": (
+                            "higher_is_better" if _metric == "rank_ic" else "lower_is_better"
+                        ),
+                        "detail": (
+                            f"production model {active_model} has no plottable "
+                            f"points yet; {n_stale_model_points} point(s) from "
+                            "prior model era(s) withheld (era mixing)."
+                        ),
+                        "series": [],
+                        "n_points": 0,
+                        "active_model": active_model,
+                        "n_stale_model_points": n_stale_model_points,
+                        "n_models_in_series": n_models_in_series,
+                        "latest_rank_ic": None,
+                        "below_trigger_now": None,
+                    }
+                    continue
+                d_series = kept
+                d_ic_values = [p["rank_ic"] for p in d_series if "rank_ic" in p]
+                d_rps_values = [p["rps"] for p in d_series if "rps" in p]
+                d_crps_values = [p["crps"] for p in d_series if "crps" in p]
             is_rps = bool(d_rps_values) and not d_ic_values
             is_crps = bool(d_crps_values) and not d_ic_values and not d_rps_values
             if is_crps:
+                # Units from the KEPT rows (last non-null) — the pre-filter
+                # accumulator could reflect a withheld era's units.
+                kept_units = next(
+                    (p.get("units") for p in reversed(d_series) if p.get("units")),
+                    d_crps_units,
+                )
                 domains[d] = {
                     "status": "ok",
                     "metric": "crps",
                     "orientation": "lower_is_better",
-                    "units": d_crps_units,
+                    "units": kept_units,
                     "series": d_series,
                     "n_points": len(d_series),
                     "latest_crps": d_crps_values[-1],
+                    "active_model": active_model,
+                    "n_stale_model_points": n_stale_model_points,
+                    "n_models_in_series": n_models_in_series,
                     # CRPS is in the metric's own units — no IC trigger, no IC.
                     "latest_rank_ic": None,
                     "below_trigger_now": None,
@@ -7217,6 +7284,9 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     "series": d_series,
                     "n_points": len(d_series),
                     "latest_rps": d_latest_rps,
+                    "active_model": active_model,
+                    "n_stale_model_points": n_stale_model_points,
+                    "n_models_in_series": n_models_in_series,
                     # Void-exclusion (panel review): partitions excluded as
                     # incomplete in the latest window — a never-settled leg keeps
                     # its event excluded perpetually. Visible, not silent.
@@ -7227,45 +7297,6 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     "below_trigger_now": None,
                 }
             else:
-                # Era filter (Pulse repair 2026-07-12): after a model rotation
-                # (e.g. mlb_v1 → mlb_honest2 rebaseline, ADR-025) the sidecar
-                # holds BOTH eras' points — plotting them as one series blends
-                # a deprecated leak-era model into the current model's skill
-                # reading. Keep only the ACTIVE era: the registry's production
-                # model if it appears in the file, else the newest-writing
-                # model. Legacy files with no model_id anywhere are left
-                # untouched (nothing to filter on). Withheld points are
-                # COUNTED, not silently dropped.
-                n_stale_model_points = 0
-                active_model: str | None = None
-                if d_models_seen:
-                    prod_id = prod_model_ids.get(d)
-                    active_model = prod_id if prod_id in d_models_seen else d_models_seen[-1]
-                    kept = [p for p in d_series if p.get("model_id") == active_model]
-                    n_stale_model_points = len(d_series) - len(kept)
-                    d_series = kept
-                    d_ic_values = [p["rank_ic"] for p in d_series]
-                if not d_series and n_stale_model_points:
-                    # The active model is writing (rows exist) but has no
-                    # plottable IC yet — awaiting_data beats showing the old
-                    # era's series as if it were current skill.
-                    domains[d] = {
-                        "status": "awaiting_data",
-                        "metric": "rank_ic",
-                        "orientation": "higher_is_better",
-                        "detail": (
-                            f"production model {active_model} has no rank-IC "
-                            f"points yet; {n_stale_model_points} point(s) from "
-                            "prior model era(s) withheld (era mixing)."
-                        ),
-                        "series": [],
-                        "n_points": 0,
-                        "active_model": active_model,
-                        "n_stale_model_points": n_stale_model_points,
-                        "latest_rank_ic": None,
-                        "below_trigger_now": None,
-                    }
-                    continue
                 d_latest = d_ic_values[-1] if d_ic_values else None
                 d_below_runs = sum(1 for v in d_ic_values if v < ADR_002_TRIGGER)
                 domains[d] = {
@@ -7276,6 +7307,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     "n_points": len(d_series),
                     "active_model": active_model,
                     "n_stale_model_points": n_stale_model_points,
+                    "n_models_in_series": n_models_in_series,
                     "latest_rank_ic": d_latest,
                     "below_trigger_runs": d_below_runs,
                     "below_trigger_now": (d_latest is not None and d_latest < ADR_002_TRIGGER),

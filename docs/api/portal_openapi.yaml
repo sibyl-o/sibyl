@@ -2455,14 +2455,20 @@ paths:
         exists, no settled window yet — instead of `not_tracked`. (2) Weather
         CRPS ladder lines (`metric_kind` = `"crps"`, plotted value in `value`,
         metric `units`, lower=better) surface as `metric` = `"crps"` with
-        `latest_crps` + `units`. (3) Era filter: rank-IC series are filtered
-        to the ACTIVE model era (registry production model if present in the
-        file, else the newest-writing model) so a deprecated model's points
-        never blend into the current model's skill reading — withheld points
-        are counted in `n_stale_model_points` and the era named in
-        `active_model`; if the active era has no plottable IC yet the domain
-        reports `awaiting_data` rather than showing the stale era. Legacy
-        sidecars with no `model_id` on any line are left unfiltered.
+        `latest_crps` + `units`. (3) Era filter (metric-agnostic — applies to
+        rank-IC, RPS and CRPS series alike): after a model rotation the series
+        is filtered to the registry's PRODUCTION model era so a deprecated
+        model's points never blend into the current model's skill reading —
+        withheld points are counted in `n_stale_model_points` and the era
+        named in `active_model`; if the production era has no plottable
+        points yet (nulls only, or not yet writing — e.g. an off-season
+        rebaseline) the domain reports `awaiting_data` rather than showing
+        the stale era. When the registry names NO production model the filter
+        disables (one settlement sweep appends a line PER model, so any
+        newest-writing heuristic is unsafe) and everything is shown with the
+        mixing surfaced via `n_models_in_series`. Legacy sidecars with no
+        `model_id` on any line are left unfiltered; unlabeled rows in an
+        otherwise-labeled file are counted as stale.
       parameters:
         - in: query
           name: days

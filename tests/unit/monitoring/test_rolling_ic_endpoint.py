@@ -388,11 +388,14 @@ def test_era_filter_keeps_only_production_model_points(
     assert [p["rank_ic"] for p in mlb["series"]] == [pytest.approx(0.05)]
 
 
-def test_era_filter_falls_back_to_newest_writing_model(
+def test_era_filter_disabled_without_registry_guidance(
     client, project_root, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No registry production entry (or a production id absent from the file)
-    → the newest-writing model is the active era (fail-soft, never a 500)."""
+    """Panel round 2: with no registry production entry there is NO safe
+    heuristic for the active era (one settlement sweep appends a line PER
+    model, so file order is arbitrary) — the filter must disable and show
+    everything, surfacing the model count instead of guessing. Hiding the
+    correct era behind a wrong guess would be worse than visible mixing."""
     from datetime import UTC, datetime, timedelta
 
     _patched_db(monkeypatch, [])
@@ -417,9 +420,118 @@ def test_era_filter_falls_back_to_newest_writing_model(
 
     nhl = client.get("/api/portal/rolling-ic?days=365").json()["domains"]["nhl"]
     assert nhl["status"] == "ok"
-    assert nhl["active_model"] == "nhl_honest"
-    assert nhl["n_points"] == 1
-    assert nhl["n_stale_model_points"] == 1
+    assert nhl["active_model"] is None
+    assert nhl["n_points"] == 2  # nothing hidden
+    assert nhl["n_stale_model_points"] == 0
+    # The mixing is visible, not silent.
+    assert nhl["n_models_in_series"] == 2
+
+
+def test_era_filter_production_absent_from_file_reports_awaiting(
+    client, project_root, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The nhl off-season shape: production rotated to a rebaselined model
+    (ADR-025) that won't settle a game until October, so the sidecar holds
+    ONLY deprecated-era points. Plotting them as current skill is the era
+    lie — awaiting_data with the withheld count is the honest report."""
+    from datetime import UTC, datetime, timedelta
+
+    _patched_db(monkeypatch, [])
+    _stub_registry(monkeypatch, {"nhl": "nhl_honest_20260711"})
+    now = datetime.now(UTC)
+    _write_sidecar(
+        project_root,
+        "nhl",
+        [
+            {
+                "computed_at": (now - timedelta(days=40)).isoformat(),
+                "rank_ic": 0.20,
+                "model_id": "nhl_v1",
+            },
+            {
+                "computed_at": (now - timedelta(days=30)).isoformat(),
+                "rank_ic": 0.18,
+                "model_id": "nhl_v1",
+            },
+        ],
+    )
+
+    nhl = client.get("/api/portal/rolling-ic?days=365").json()["domains"]["nhl"]
+    assert nhl["status"] == "awaiting_data"
+    assert nhl["active_model"] == "nhl_honest_20260711"
+    assert nhl["series"] == []
+    assert nhl["n_stale_model_points"] == 2
+
+
+def test_era_filter_counts_unlabeled_rows_as_stale(
+    client, project_root, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pin the mixed-file behavior: once the filter is active (registry knows
+    production AND labeled rows exist), model_id-less legacy rows cannot be
+    attributed to the production era — withheld and COUNTED, not guessed."""
+    from datetime import UTC, datetime, timedelta
+
+    _patched_db(monkeypatch, [])
+    _stub_registry(monkeypatch, {"mlb": "mlb_honest2"})
+    now = datetime.now(UTC)
+    _write_sidecar(
+        project_root,
+        "mlb",
+        [
+            {"computed_at": (now - timedelta(days=8)).isoformat(), "rank_ic": 0.22},
+            {
+                "computed_at": (now - timedelta(days=1)).isoformat(),
+                "rank_ic": 0.06,
+                "model_id": "mlb_honest2",
+            },
+        ],
+    )
+
+    mlb = client.get("/api/portal/rolling-ic?days=365").json()["domains"]["mlb"]
+    assert mlb["status"] == "ok"
+    assert mlb["n_points"] == 1
+    assert mlb["n_stale_model_points"] == 1
+    assert mlb["latest_rank_ic"] == pytest.approx(0.06)
+
+
+def test_era_filter_applies_to_rps_series(
+    client, project_root, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Panel round 2: the era filter is metric-agnostic — a crypto (RPS)
+    rotation must not blend eras either."""
+    from datetime import UTC, datetime, timedelta
+
+    _patched_db(monkeypatch, [])
+    _stub_registry(monkeypatch, {"crypto": "crypto_v17"})
+    now = datetime.now(UTC)
+    _write_sidecar(
+        project_root,
+        "crypto",
+        [
+            {
+                "computed_at": (now - timedelta(days=3)).isoformat(),
+                "metric_kind": "rps",
+                "rps": 0.30,
+                "rank_ic": None,
+                "model_id": "crypto_v16b",
+            },
+            {
+                "computed_at": (now - timedelta(days=1)).isoformat(),
+                "metric_kind": "rps",
+                "rps": 0.07,
+                "rank_ic": None,
+                "model_id": "crypto_v17",
+            },
+        ],
+    )
+
+    crypto = client.get("/api/portal/rolling-ic?days=365").json()["domains"]["crypto"]
+    assert crypto["status"] == "ok"
+    assert crypto["metric"] == "rps"
+    assert crypto["active_model"] == "crypto_v17"
+    assert crypto["n_points"] == 1
+    assert crypto["n_stale_model_points"] == 1
+    assert crypto["latest_rps"] == pytest.approx(0.07)
 
 
 def test_era_filter_awaiting_when_production_has_no_ic_yet(
@@ -471,6 +583,7 @@ def test_weather_crps_sidecar_surfaced_on_own_orientation(
     from datetime import UTC, datetime, timedelta
 
     _patched_db(monkeypatch, [])
+    _stub_registry(monkeypatch, {"weather": "weather_v2"})  # hermetic era filter
     now = datetime.now(UTC)
     _write_sidecar(
         project_root,
