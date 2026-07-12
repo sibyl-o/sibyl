@@ -164,7 +164,7 @@
             // built node is escaped by construction. Per-node listeners do
             // NOT survive serialization — interactive cells must keep
             // using event delegation on the table root (they already do).
-            if (v && typeof v === "object" && typeof v.outerHTML === "string") v = v.outerHTML;
+            if (v instanceof Element) v = v.outerHTML;
             return `<td class="${cls}">${v}</td>`;
           }).join("")}
         </tr>

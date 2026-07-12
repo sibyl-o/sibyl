@@ -388,13 +388,15 @@
 
     // Update verdict hero with writer-liveness counts (market-closed-aware:
     // equities books idling within the closed-market grace are counted as
-    // idleClosed, not stale — see staleThresholdS).
+    // idleClosed, not stale — see staleThresholdS). Market state hoisted so
+    // one render pass can't straddle an open/close boundary mid-loop.
+    const mktClosed = usMarketClosed();
     let halted = 0, stale = 0, idleClosed = 0;
     for (const r of displayed) {
       if (r.kill_switch_active) { halted++; continue; }
-      if (r.state_age_s == null) continue;
-      if (r.state_age_s > staleThresholdS(r)) stale++;
-      else if (r.state_age_s > 900) idleClosed++;
+      if (typeof r.state_age_s !== "number") continue;
+      if (r.state_age_s > (r.domain === "equities" && mktClosed ? 7200 : 900)) stale++;
+      else if (r.domain === "equities" && mktClosed && r.state_age_s > 900) idleClosed++;
     }
     _verdict.armed  = displayed.filter(r => !r.kill_switch_active).length;
     _verdict.halted = halted;
