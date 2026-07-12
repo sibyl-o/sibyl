@@ -75,12 +75,12 @@ Seven domains route through a shared plugin architecture. Each domain implements
 
 | Domain | Parser Patterns | Model | Data Source |
 |--------|----------------|-------|------------|
-| NFL | `KXNFL-*`, `KXSB-*` + 8 more | XGBoost 5-seed ensemble + Elo + MC futures simulator (v3, 418 features, 61.8% acc) | nflfastR → PostgreSQL |
+| NFL | `KXNFL-*`, `KXSB-*` + 8 more | XGBoost 5-seed ensemble + Elo + MC futures simulator (v4, 92 features, 62.5% holdout acc, AUC 0.677 — promoted 2026-06-21) | nflfastR → PostgreSQL |
 | Crypto | `KXBTC*`, `KXETH*` + Polymarket tokens | XGBoost + 12-expert DirichletStacker (v16b, 53/104 features, 84.5% acc, 0.934 AUC) | Binance/Deribit/FRED/CoinMetrics → Parquet |
 | Economics | `KXCPI*`, `KXGDP*`, `KXRATE*`, `KXPAY*`, `KXFEDDECISION` | Rule-based + Bayesian R/Stan (v3, 15 features from 26 FRED series, Rhat 1.003) | FRED API |
-| MLB | `KXMLB-*` | XGBoost win/spread/total + 12 sub-extractors (80 features incl. Glicko-2/Statcast/platoon) | MLB Stats API → PostgreSQL |
-| NHL | `KXNHLGAME-*`, `KXNHL-*` | XGBoost + NHLFuturesModel (Elo + 10k MC bracket for Cup/conf/div) (54 features) | NHL Stats API → PostgreSQL |
-| Weather | `KXHIGH-*`, `KXLOW-*`, `KXSNOW-*` | Bias-corrected GFS-Ensemble (34 features, 31-member) + 6 strategies | Open-Meteo + NWS + GFS Ensemble |
+| MLB | `KXMLB-*` | XGBoost win/spread/total + 12 sub-extractors (~151 features incl. Glicko-2/Statcast/platoon) | MLB Stats API → PostgreSQL |
+| NHL | `KXNHLGAME-*`, `KXNHL-*` | XGBoost + NHLFuturesModel (Elo + 10k MC bracket for Cup/conf/div) (~80 features) | NHL Stats API → PostgreSQL |
+| Weather | `KXHIGH-*`, `KXLOW-*`, `KXSNOW-*` | Bias-corrected GFS-Ensemble (42 features, 31-member) + 6 strategies | Open-Meteo + NWS + GFS Ensemble |
 | Equities | Stock tickers (S&P 500) | **LightGBM LambdaRank** cross-sectional (v7, IC=0.139, IR=1.056, 97/497 features) + Claude LLM analyst | Polygon + FMP + SEC EDGAR + UW → Parquet |
 
 ### Exchange Abstraction
@@ -110,6 +110,8 @@ Seven domains route through a shared plugin architecture. Each domain implements
      MultiVenueRouter
        N-venue domain-aware routing with APY carry
 ```
+
+Plus **`TradierClient`** (Bearer-token, US equities + options, sandbox/live) — also a `MarketClient` subclass. **`BybitClient`** is a *standalone* client (not a `MarketClient` subclass) that feeds the crypto funding-harvest strategy from perp/LOB capture.
 
 ### Strategy Layer
 
