@@ -86,3 +86,29 @@ def block_bootstrap_ci(
         vals.append(stat(p[idx].tolist(), y[idx].tolist()))
     lo, hi = np.percentile(vals, [2.5, 97.5])
     return (float(lo), float(hi))
+
+
+def reliability_curve(
+    probs: list[float], outcomes: list[int], *, bins: int = 10
+) -> list[tuple[float, float, int]]:
+    p = np.asarray(probs, dtype=np.float64)
+    y = np.asarray(outcomes, dtype=np.float64)
+    edges = np.linspace(0.0, 1.0, bins + 1)
+    out: list[tuple[float, float, int]] = []
+    for i in range(bins):
+        lo, hi = edges[i], edges[i + 1]
+        mask = (p >= lo) & (p < hi) if i < bins - 1 else (p >= lo) & (p <= hi)
+        if not mask.any():
+            continue
+        out.append((float(p[mask].mean()), float(y[mask].mean()), int(mask.sum())))
+    return out
+
+
+def flip_test(probs: list[float], outcomes: list[int]) -> dict[str, object]:
+    raw = brier(probs, outcomes)
+    flipped = brier([1.0 - x for x in probs], outcomes)
+    return {
+        "brier_raw": raw,
+        "brier_flipped": flipped,
+        "polarity_inverted": bool(flipped < raw - 1e-9),
+    }

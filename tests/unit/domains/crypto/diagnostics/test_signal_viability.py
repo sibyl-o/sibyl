@@ -48,3 +48,23 @@ def test_block_bootstrap_ci_brackets_point_estimate():
     point = sv.brier_skill(probs, outcomes)
     assert lo <= point <= hi
     assert lo > 0.0  # strong-skill CI excludes zero
+
+
+def test_flip_test_detects_inverted_polarity():
+    from sibyl.domains.crypto.diagnostics import signal_viability as sv
+
+    outcomes = [1, 1, 1, 0, 0, 0]
+    probs = [0.1, 0.2, 0.0, 0.9, 0.8, 1.0]  # confidently backwards
+    res = sv.flip_test(probs, outcomes)
+    assert res["brier_flipped"] < res["brier_raw"]
+    assert res["polarity_inverted"] is True
+
+
+def test_reliability_curve_monotone_for_calibrated():
+    from sibyl.domains.crypto.diagnostics import signal_viability as sv
+
+    probs = [0.05] * 20 + [0.95] * 20
+    outcomes = [0] * 19 + [1] + [1] * 19 + [0]
+    curve = sv.reliability_curve(probs, outcomes, bins=2)
+    # low bin observed freq < high bin observed freq
+    assert curve[0][1] < curve[-1][1]

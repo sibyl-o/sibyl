@@ -100,12 +100,16 @@ def _member_report(
     lo, hi = sv.block_bootstrap_ci(
         pp, yy, block=block, n_boot=n_boot, seed=seed, stat=sv.brier_skill
     )
+    flip = sv.flip_test(pp, yy)
+    reliability = sv.reliability_curve(pp, yy)
     return {
         "n": len(paired),
         "distribution": dist.__dict__,
         "brier": sv.brier(pp, yy),
         "brier_skill": skill,
         "ci": [lo, hi],
+        "flip": flip,
+        "reliability": reliability,
         "insufficient": False,
     }
 
@@ -148,9 +152,13 @@ def diagnose(
         verdict = "BROKEN_CALIBRATION"
     else:
         verdict = "NO_SIGNAL"
+    any_polarity_inverted = any(
+        per_member[m].get("flip", {}).get("polarity_inverted") is True for m in members
+    )
     return {
         "verdict": verdict,
         "all_members_near_constant": all_constant,
+        "any_polarity_inverted": any_polarity_inverted,
         "members": per_member,
         "members_by_horizon": per_member_horizon,
         "n_members": len(members),
@@ -163,18 +171,22 @@ def _render_md(result: dict[str, Any]) -> str:
         "",
         f"**Verdict: `{result['verdict']}`**  ",
         f"all members near-constant: `{result['all_members_near_constant']}`",
+        f"**any polarity inverted:** `{result.get('any_polarity_inverted')}`",
         "",
-        "| member | n | pred std | dead-zone frac | near-const | Brier-skill | 95% CI |",
-        "|---|---|---|---|---|---|---|",
+        "| member | n | pred std | dead-zone frac | near-const"
+        " | Brier-skill | 95% CI | polarity inverted |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for m, rep in result["members"].items():
         d = rep["distribution"]
         skill = rep.get("brier_skill")
         ci = rep.get("ci", [None, None])
+        polarity = rep.get("flip", {}).get("polarity_inverted")
+        pol_str = "-" if polarity is None else str(polarity)
         lines.append(
             f"| {m} | {rep['n']} | {d['std']:.4f} | {d['frac_in_dead_zone']:.2f} | "
             f"{d['near_constant']} | {skill if skill is None else f'{skill:+.4f}'} | "
-            f"[{ci[0]}, {ci[1]}] |"
+            f"[{ci[0]}, {ci[1]}] | {pol_str} |"
         )
     return "\n".join(lines) + "\n"
 
