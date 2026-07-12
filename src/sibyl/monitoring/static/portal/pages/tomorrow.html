@@ -483,11 +483,17 @@
     function kvRow(label, ...kids) {
       const row = el("div");
       row.appendChild(el("span", { cls: "muted", text: label + ": " }));
-      for (const k of kids) row.appendChild(typeof k === "string" ? document.createTextNode(k) : k);
+      // Coerce by Node-ness, not typeof-string: a NUMBER kid (run_id=92) fed
+      // raw to appendChild throws "parameter 1 is not of type 'Node'" — and
+      // because loadAll() renders every section in ONE try, that single kid
+      // blanked the whole page into "Load failed" (2026-07-12).
+      for (const k of kids) {
+        row.appendChild(k instanceof Node ? k : document.createTextNode(String(k)));
+      }
       return row;
     }
 
-    kvGrid.appendChild(kvRow("Last run", latest.run_id || "—"));
+    kvGrid.appendChild(kvRow("Last run", latest.run_id != null ? String(latest.run_id) : "—"));
     kvGrid.appendChild(kvRow("At", latest.run_at || "—"));
     kvGrid.appendChild(kvRow("Tickers", latest.n_tickers != null ? String(latest.n_tickers) : "—"));
 
