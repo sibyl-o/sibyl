@@ -152,7 +152,33 @@
        ALL LIVE — healthy
   ──────────────────────────────────────────── */
   const _verdict = { nav: null, dayPnl: null, wkPnl: null, moPnl: null,
-                      armed: null, halted: null, stale: null };
+                      armed: null, halted: null, stale: null, idleClosed: 0 };
+
+  /* US-equities market-closed grace: the equities paper daemons idle to an
+   * ~hourly heartbeat outside market hours (observed 50-55 min on a Sunday),
+   * so the flat 15-min writer threshold cried "DEGRADED — LiveTrader may be
+   * down" every weekend/evening (2026-07-12). When the US market is closed,
+   * equities books get a 2h threshold instead — a genuinely dead daemon
+   * still surfaces within 2h, every other domain keeps the tight 15-min
+   * bound, and closed-market equities idling is reported honestly as idle,
+   * not as an outage. Market holidays are not modeled (a holiday Monday may
+   * briefly re-alarm — accepted). */
+  function usMarketClosed() {
+    try {
+      const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/New_York", weekday: "short", hour: "numeric",
+        minute: "numeric", hour12: false,
+      }).formatToParts(new Date());
+      const get = t => (parts.find(p => p.type === t) || {}).value;
+      const wd = get("weekday");
+      if (wd === "Sat" || wd === "Sun") return true;
+      const mins = parseInt(get("hour"), 10) * 60 + parseInt(get("minute"), 10);
+      return mins < 9 * 60 + 30 || mins >= 16 * 60;
+    } catch (e) { return false; }  // fail toward the strict threshold
+  }
+  function staleThresholdS(row) {
+    return (row.domain === "equities" && usMarketClosed()) ? 7200 : 900;
+  }
 
   function renderHero() {
     const mount = document.getElementById("pt-hero");
@@ -170,11 +196,16 @@
       cls = "fail";
     } else if ((stale || 0) > 0) {
       state = "DEGRADED";
-      sub = stale + " book" + (stale === 1 ? "" : "s") + " stale writer (>15 min) — LiveTrader may be down";
+      sub = stale + " book" + (stale === 1 ? "" : "s") + " stale writer — LiveTrader may be down";
       cls = "warn";
     } else {
       state = "ALL LIVE";
       sub = (armed || 0) + " books armed · no halts · all writers fresh";
+      if ((_verdict.idleClosed || 0) > 0) {
+        sub = (armed || 0) + " books armed · no halts · " + _verdict.idleClosed
+          + " equities book" + (_verdict.idleClosed === 1 ? "" : "s")
+          + " idle (market closed) · rest fresh";
+      }
       cls = "ok";
     }
 
@@ -355,15 +386,22 @@
     const displayed = rows.filter(r => !ghostRe.test(String(r.book || r.domain || "")));
     const nGhost = rows.length - displayed.length;
 
-    // Update verdict hero with writer-liveness counts
-    let halted = 0, stale = 0;
+    // Update verdict hero with writer-liveness counts (market-closed-aware:
+    // equities books idling within the closed-market grace are counted as
+    // idleClosed, not stale — see staleThresholdS). Market state hoisted so
+    // one render pass can't straddle an open/close boundary mid-loop.
+    const mktClosed = usMarketClosed();
+    let halted = 0, stale = 0, idleClosed = 0;
     for (const r of displayed) {
-      if (r.kill_switch_active) halted++;
-      else if (r.state_age_s != null && r.state_age_s > 900) stale++;
+      if (r.kill_switch_active) { halted++; continue; }
+      if (typeof r.state_age_s !== "number") continue;
+      if (r.state_age_s > (r.domain === "equities" && mktClosed ? 7200 : 900)) stale++;
+      else if (r.domain === "equities" && mktClosed && r.state_age_s > 900) idleClosed++;
     }
     _verdict.armed  = displayed.filter(r => !r.kill_switch_active).length;
     _verdict.halted = halted;
     _verdict.stale  = stale;
+    _verdict.idleClosed = idleClosed;
     renderHero();
 
     // Eyebrow caption — honest about ghost filtering
@@ -425,7 +463,7 @@
           // Writer freshness (audit L1): red >1h, amber >15m, cyan fresh.
           render: r => {
             if (r.state_age_s == null) return el("span", { cls: "muted", text: "—" });
-            if (freshChip) return freshChip(r.state_age_s, { warnS: 900, staleS: 3600 });
+            if (freshChip) return freshChip(r.state_age_s, { warnS: 900, staleS: Math.max(3600, staleThresholdS(r)) });
             const cls = r.state_age_s > 3600 ? "fail" : r.state_age_s > 900 ? "warn" : "ok";
             return el("span", { cls: "pu-pill " + cls, text: App.fmtAge ? App.fmtAge(r.state_age_s) : Math.round(r.state_age_s) + "s" });
           } },

@@ -154,7 +154,17 @@
             const cls = c.num ? "num" : "";
             // Custom render functions are trusted (defined statically in
             // page JS); the default branch escapes to block stored XSS.
-            const v = c.render ? c.render(r) : escapeHtml(r[c.key]);
+            let v = c.render ? c.render(r) : escapeHtml(r[c.key]);
+            // Node-returning render callbacks (the Pulse-migration cell
+            // convention: el()/textContent construction) serialize via
+            // outerHTML — interpolating a Node into this row template
+            // otherwise stringifies to "[object HTMLSpanElement]" (and an
+            // anchor to its href), which is what blanked every money cell
+            // on paper-trading (2026-07-12). outerHTML of a textContent-
+            // built node is escaped by construction. Per-node listeners do
+            // NOT survive serialization — interactive cells must keep
+            // using event delegation on the table root (they already do).
+            if (v instanceof Element) v = v.outerHTML;
             return `<td class="${cls}">${v}</td>`;
           }).join("")}
         </tr>
