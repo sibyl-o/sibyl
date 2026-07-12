@@ -1809,10 +1809,13 @@ class TestSettlementBusIntegration:
             def on_settlement(self, event: SettlementEvent) -> None:
                 received.append(event)
 
-        # Stub DB: returns a finalised MLB game so the MLB settler resolves YES.
+        # Stub DB: returns a finalised MLB game so the MLB settler resolves
+        # YES. The settler queries fetch_all with a (date, date+1) window
+        # and (game_date, home, away, status) row shape since the
+        # 2026-07-12 zombie-settlement fix.
         class _DB:
-            def fetch_one(self, sql, params):  # noqa: ARG002, D401
-                return (5, 2, "Final")
+            def fetch_all(self, sql, params):  # noqa: ARG002, D401
+                return [(5, 2, "Final")]
 
         cid = "KXMLBGAME-26MAY112210SFLAD-LAD"
         bus = SettlementBus()

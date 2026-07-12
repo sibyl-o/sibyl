@@ -24,50 +24,115 @@ from sibyl.cli import factory as factory_mod
 
 
 class _StubDB:
-    """Minimal stand-in for ``SibylDatabase`` exposing only fetch_one."""
+    """Stand-in for ``SibylDatabase``. Mirrors the REAL interface (both
+    fetch_one and fetch_all exist on SibylDatabase) — a stub exposing a
+    method the real class lacks is how the routing_health phantom-method
+    bug shipped (ADR-025)."""
 
-    def __init__(self, row=None, *, raise_exc: Exception | None = None) -> None:
-        self._row = row
+    def __init__(self, rows=None, row=None, *, raise_exc: Exception | None = None) -> None:
+        self._rows = rows if rows is not None else ([] if row is None else [row])
         self._raise = raise_exc
         self.calls: list[tuple[str, tuple]] = []
 
-    def fetch_one(self, sql, params):  # noqa: D401 — match db.SibylDatabase
+    def fetch_all(self, sql, params):
         self.calls.append((sql, params))
         if self._raise is not None:
             raise self._raise
-        return self._row
+        return self._rows
+
+    def fetch_one(self, sql, params):
+        self.calls.append((sql, params))
+        if self._raise is not None:
+            raise self._raise
+        return self._rows[0] if self._rows else None
 
 
 class TestMLBSettler:
+    # Rows are (home_score, away_score, status) via fetch_all, EXACT ticker
+    # date only: KXMLBGAME tickers encode the UTC start, mlb_games stores
+    # the UTC date — identical by construction (panel round + empirical
+    # verification 2026-07-12; a date window would import wrong-game
+    # vectors from consecutive-day series).
+
     def test_settles_completed_game_home_winner(self):
         # KXMLBGAME-26MAY112210SFLAD-LAD → LAD home, SF away, betting on LAD.
-        # Score 5-2 LAD wins → favorable=True.
-        db = _StubDB(row=(5, 2, "Final"))
+        db = _StubDB(rows=[(5, 2, "Final")])
         settle = factory_mod._make_mlb_settler(db=db)
         cid = "KXMLBGAME-26MAY112210SFLAD-LAD"
-        result = settle({cid})
-        assert result == [(cid, True)]
+        assert settle({cid}) == [(cid, True)]
 
     def test_settles_completed_game_away_winner_picked_home(self):
-        # Same game, betting on home (LAD). Score 2-5 → away won, favorable=False.
-        db = _StubDB(row=(2, 5, "Final"))
+        db = _StubDB(rows=[(2, 5, "Final")])
         settle = factory_mod._make_mlb_settler(db=db)
         cid = "KXMLBGAME-26MAY112210SFLAD-LAD"
         assert settle({cid}) == [(cid, False)]
 
+    def test_divergent_kalshi_codes_map_to_db_codes(self):
+        # THE zombie class behind the 2026-07-06..12 freeze: Kalshi AZ/SF/
+        # SD/KC/TB/WSH vs BR-style ARI/SFG/SDP/KCR/TBR/WSN — the query must
+        # carry the DB codes or the position NEVER settles.
+        db = _StubDB(rows=[(3, 5, "Final")])
+        settle = factory_mod._make_mlb_settler(db=db)
+        cid = "KXMLBGAME-26JUN231945AZSTL-AZ"  # AZ away @ STL home, bet AZ
+        assert settle({cid}) == [(cid, True)]  # away won 5-3
+        sql, params = db.calls[0]
+        assert "STL" in params and "ARI" in params  # AZ → ARI mapped
+        assert "AZ" not in params
+        assert "game_date = %s" in sql  # exact date, no window
+
+    def test_query_uses_exact_ticker_date(self):
+        db = _StubDB(rows=[(5, 2, "Final")])
+        settle = factory_mod._make_mlb_settler(db=db)
+        settle({"KXMLBGAME-26MAY112210SFLAD-LAD"})
+        sql, params = db.calls[0]
+        assert "game_date = %s" in sql
+        assert "2026-05-11" in [str(x) for x in params]
+
+    def test_doubleheader_split_never_guesses(self):
+        db = _StubDB(rows=[(5, 2, "Final"), (1, 3, "Final")])
+        settle = factory_mod._make_mlb_settler(db=db)
+        assert settle({"KXMLBGAME-26MAY112210SFLAD-LAD"}) == []
+
+    def test_doubleheader_agreeing_outcomes_settle(self):
+        # Same winner in both games — a WIN contract pays identically.
+        db = _StubDB(rows=[(5, 2, "Final"), (4, 1, "Final")])
+        settle = factory_mod._make_mlb_settler(db=db)
+        cid = "KXMLBGAME-26MAY112210SFLAD-LAD"
+        assert settle({cid}) == [(cid, True)]
+
+    def test_doubleheader_with_nonfinal_sibling_waits(self):
+        # The non-Final sibling could be the contract's game — never settle
+        # against only the finished one (panel round).
+        db = _StubDB(rows=[(5, 2, "Final"), (None, None, "In Progress")])
+        settle = factory_mod._make_mlb_settler(db=db)
+        assert settle({"KXMLBGAME-26MAY112210SFLAD-LAD"}) == []
+
+    def test_unknown_contract_team_guard_exists(self):
+        # A parse/mapping defect must hold, never settle False (panel round).
+        import inspect
+
+        src = inspect.getsource(factory_mod._make_mlb_settler)
+        assert "team_db not in (home_db, away_db)" in src
+
+    def test_string_scores_cast_to_int(self):
+        # '10' > '2' is False for strings — scores compare numerically.
+        db = _StubDB(rows=[("10", "2", "Final")])
+        settle = factory_mod._make_mlb_settler(db=db)
+        cid = "KXMLBGAME-26MAY112210SFLAD-LAD"
+        assert settle({cid}) == [(cid, True)]
+
     def test_skips_unfinished_game(self):
-        db = _StubDB(row=(3, 3, "In Progress"))
+        db = _StubDB(rows=[(3, 3, "In Progress")])
         settle = factory_mod._make_mlb_settler(db=db)
         assert settle({"KXMLBGAME-26MAY112210SFLAD-LAD"}) == []
 
     def test_skips_tied_game(self):
-        db = _StubDB(row=(4, 4, "Final"))
+        db = _StubDB(rows=[(4, 4, "Final")])
         settle = factory_mod._make_mlb_settler(db=db)
         assert settle({"KXMLBGAME-26MAY112210SFLAD-LAD"}) == []
 
     def test_skips_legacy_win_contract_without_date(self):
-        # KXMLB-26-WIN-NYY parses but has no game_date — settler must skip.
-        db = _StubDB(row=None)
+        db = _StubDB(rows=[])
         settle = factory_mod._make_mlb_settler(db=db)
         assert settle({"KXMLB-26-WIN-NYY"}) == []
 
@@ -78,6 +143,14 @@ class TestMLBSettler:
             result = settle({"KXMLBGAME-26MAY112210SFLAD-LAD"})
         assert result == []
         assert any("mlb_settler query failed" in r.message for r in caplog.records)
+
+    def test_sweep_emits_aggregate_observability_line(self, caplog):
+        # The freeze was invisible because every miss was a bare continue.
+        db = _StubDB(rows=[])
+        settle = factory_mod._make_mlb_settler(db=db)
+        with caplog.at_level("INFO"):
+            settle({"KXMLBGAME-26MAY112210SFLAD-LAD"})
+        assert any("mlb settler: attempted=1" in r.message for r in caplog.records)
 
 
 # ---------------------------------------------------------------------
