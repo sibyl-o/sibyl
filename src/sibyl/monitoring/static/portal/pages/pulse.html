@@ -62,6 +62,8 @@
       const status = String(d.status || "unknown");
       // metric is the source of truth (equities omits it → rank_ic, per the route).
       const isRps = d.metric === "rps";
+      const isCrps = d.metric === "crps";
+      const lowerBetter = isRps || isCrps;
       // n_points can be absent on an ok series → fall back to series length so a
       // live-but-unreported count doesn't read as a starved "0/30".
       const n = (typeof d.n_points === "number") ? d.n_points
@@ -71,37 +73,49 @@
       // maturity drives colour: red ONLY when a real breach AND matured.
       let chip, chipCls, accent = "#3DD9C6";
       if (status === "not_tracked") { chip = "NO WRITER"; chipCls = "mute"; accent = "#5a6472"; }
+      else if (status === "awaiting_data") { chip = "WIRED · AWAITING"; chipCls = "accruing"; accent = "#E8A33D"; }
       else if (status === "error") { chip = "INFRA"; chipCls = "fail"; accent = "#E5534B"; }
       else if (status === "no_data") { chip = "MATURING"; chipCls = "accruing"; accent = "#E8A33D"; }
       else if (!mature) { chip = "ACCRUING " + n + "/30"; chipCls = "accruing"; accent = "#E8A33D"; }
       else if (belowTrigger) { chip = "BELOW FLOOR"; chipCls = "fail"; accent = "#E5534B"; }
       else { chip = "TRACKING"; chipCls = "ok"; accent = "#3DD9C6"; }
 
+      const metricLabel = isRps ? "· RPS ↓" : isCrps ? "· CRPS ↓" : "· rank-IC ↑";
       const th = el("div", { cls: "th" }, [
         el("span", { cls: "nm" }, [
           document.createTextNode(dk + " "),
-          el("small", { text: isRps ? "· RPS ↓" : "· rank-IC ↑" }),
+          el("small", { text: metricLabel }),
         ]),
         el("span", { cls: "pu-pill " + chipCls, text: chip }),
       ]);
 
       const kids = [th];
       if (status === "ok" && Array.isArray(d.series) && d.series.length) {
-        const vals = d.series.map(p => isRps ? p.rps : p.rank_ic).filter(v => typeof v === "number");
-        kids.push(sparkline(vals, { color: accent, threshold: isRps ? null : trigger }));
-        const latest = isRps ? d.latest_rps : d.latest_rank_ic;
+        const vals = d.series.map(p => isRps ? p.rps : isCrps ? p.crps : p.rank_ic)
+          .filter(v => typeof v === "number");
+        kids.push(sparkline(vals, { color: accent, threshold: lowerBetter ? null : trigger }));
+        const latest = isRps ? d.latest_rps : isCrps ? d.latest_crps : d.latest_rank_ic;
         const latStr = latest == null ? "—" : latest.toFixed(3);
         const right = isRps
           ? (d.latest_n_incomplete_events ? d.latest_n_incomplete_events + " incompl." : "live")
+          : isCrps ? (d.units || "live")
           : (belowTrigger ? "below " + trigger : "n=" + n);
+        const prefix = isRps ? "RPS " : isCrps ? "CRPS " : "IC ";
         kids.push(el("div", { cls: "cap" }, [
-          el("span", { text: (isRps ? "RPS " : "IC ") + latStr }),
+          el("span", { text: prefix + latStr }),
           el("span", { text: right }),
         ]));
         kids.push(rail(n, 30, { done: mature && !belowTrigger }));
+        // Era-filter visibility: points from a prior (deprecated) model era
+        // are withheld server-side — say so instead of silently shrinking n.
+        if (d.n_stale_model_points) {
+          const stale = d.n_stale_model_points + " prior-era point(s) withheld";
+          kids.push(el("div", { cls: "pu-sub", text: stale, title: stale }));
+        }
       } else {
         const msg = status === "no_data" ? (d.maturity_note || "warming up — first point maturing")
           : status === "not_tracked" ? (d.detail || "no writer yet")
+          : status === "awaiting_data" ? (d.detail || "writer wired — awaiting first settled points")
           : status === "error" ? (d.detail || "read failed")
           : "no data";
         kids.push(el("div", { cls: "pu-sub", text: msg, title: msg }));
