@@ -15,7 +15,16 @@
 
 set -uo pipefail
 
-REPO=/home/sibyl/sibyl
+# Test/portability seams — every one defaults to the production hardcode, so a
+# systemd run (which sets none of these) is byte-identical. SIBYL_DRILL_REPO is
+# the checkout that `cd` + the _lib_lessons.sh source target; SIBYL_DRILL_HOME
+# is the scratch/log root (DRILL_DIR + LOGFILE hang off it); SIBYL_BORG_ENV is
+# the borg env file (mirrors scripts/borg_backup.sh). These let the hermetic
+# unit test (tests/unit/scripts/test_borg_restore_drill_shell.py) drive the
+# verdict logic without touching /home/sibyl, /etc, or a real borg/docker.
+REPO="${SIBYL_DRILL_REPO:-/home/sibyl/sibyl}"
+DRILL_HOME="${SIBYL_DRILL_HOME:-/home/sibyl}"
+BORG_ENV_FILE="${SIBYL_BORG_ENV:-/etc/sibyl/borg.env}"
 DRILL_DATE=$(date -u +%F)
 # BORG_DRILL_TAG (e.g. "external") suffixes the throwaway dir, container,
 # log filename, and lessons rows so the TrueNAS drill and external-USB
@@ -26,9 +35,9 @@ TAG_SFX=""
 [ -n "$TAG" ] && TAG_SFX="-$TAG"
 # /tmp is a 2.7G partition on gmk; a sibyl archive is ~2.6G original.
 # Use /home (790G) to avoid space-exhaustion mid-extract. F12 fix.
-DRILL_DIR=/home/sibyl/borg-drill-${DRILL_DATE}${TAG_SFX}
+DRILL_DIR=$DRILL_HOME/borg-drill-${DRILL_DATE}${TAG_SFX}
 DRILL_CONTAINER=pg-drill-${DRILL_DATE}${TAG_SFX}
-LOGFILE=/home/sibyl/claude-routines/logs/borg-drill-${DRILL_DATE}${TAG_SFX}.log
+LOGFILE=$DRILL_HOME/claude-routines/logs/borg-drill-${DRILL_DATE}${TAG_SFX}.log
 
 mkdir -p "$(dirname "$LOGFILE")"
 exec > >(tee -a "$LOGFILE") 2>&1
@@ -94,10 +103,10 @@ for bin in borg jq docker; do
 done
 echo "✓ tools available: borg, jq, docker"
 
-if [ ! -r /etc/sibyl/borg.env ]; then
+if [ ! -r "$BORG_ENV_FILE" ]; then
     STATUS="failed"
-    FAIL_REASON="/etc/sibyl/borg.env unreadable"
-    echo "✗ /etc/sibyl/borg.env not readable; aborting"
+    FAIL_REASON="$BORG_ENV_FILE unreadable"
+    echo "✗ $BORG_ENV_FILE not readable; aborting"
     exit 1
 fi
 # Preserve a pre-set BORG_REPO (set by the unit's Environment= override)
@@ -110,7 +119,7 @@ PRE_BORG_REPO="${BORG_REPO:-}"
 # (same bug class as the BORG_REPO clobber; 2026-07-12).
 PRE_BORG_RSH="${BORG_RSH:-}"
 # shellcheck disable=SC1091
-set -a; source /etc/sibyl/borg.env; set +a
+set -a; source "$BORG_ENV_FILE"; set +a
 if [ -n "$PRE_BORG_REPO" ]; then BORG_REPO="$PRE_BORG_REPO"; fi
 if [ -n "$PRE_BORG_RSH" ]; then BORG_RSH="$PRE_BORG_RSH"; export BORG_RSH; fi
 echo "✓ borg env loaded (repo=$BORG_REPO${TAG:+, tag=$TAG})"
