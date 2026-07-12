@@ -82,7 +82,7 @@ DIGEST=$(timeout 240 claude -p \
     # $DIGEST keeps whatever partial output the CLI produced before dying —
     # log its tail so the failure mode (timeout vs auth vs MCP error) is
     # diagnosable from the journal instead of a bare one-liner.
-    log "claude CLI failed (timeout or error); output tail: $(printf '%s' "$DIGEST" | tail -c 400)"
+    log "claude CLI failed (timeout or error); output tail: $(printf '%s' "$DIGEST" | tail -c 400 | tr '\n' ' ')"
     exit 1
 }
 

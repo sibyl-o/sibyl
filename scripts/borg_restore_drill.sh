@@ -160,7 +160,10 @@ echo "── starting throwaway postgres container ──"
 # TimescaleDB and restoring it into an extension-less postgres produced
 # thousands of catalog errors (3852 on 2026-07-11 — the whole timescale
 # internal schema fails), blowing the 100-error sanity ceiling every run.
-# The image matches the restore-comment contract below.
+# Tag DELIBERATELY mirrors docker-compose.yml's db image (latest-pg16, the
+# production contract) — pinning the drill to a different semver than prod
+# would reintroduce skew from the other side. If prod ever pins, pin here
+# in the same PR.
 docker run -d --rm --name "$DRILL_CONTAINER" \
     -e POSTGRES_USER=postgres \
     -e POSTGRES_PASSWORD=drill \
@@ -197,18 +200,24 @@ fi
 echo
 echo "── restoring full dump ──"
 # TimescaleDB restore protocol: pre_restore() relaxes the catalog so the
-# dump's timescale internals load, post_restore() re-validates. Fail-soft
-# (`|| true`): if the extension is somehow absent we degrade to the old
-# plain-restore behavior and the sentinel queries still give the verdict.
+# dump's timescale internals load, post_restore() re-validates. Failures
+# here are non-fatal by design (a pre_restore miss just produces the error
+# storm the 100-ceiling catches; the sentinel queries are the real verdict)
+# but they are LOGGED, not swallowed — a silent setup failure was panel-
+# flagged as undebuggable. The pg_isready loop above guarantees the server
+# is accepting connections before these run.
 docker exec "$DRILL_CONTAINER" psql -U postgres -d sibyl_drill \
-    -c "CREATE EXTENSION IF NOT EXISTS timescaledb;" >/dev/null 2>&1 || true
+    -c "CREATE EXTENSION IF NOT EXISTS timescaledb;" >/dev/null \
+    || echo "⚠ CREATE EXTENSION timescaledb failed (continuing — ceiling/sentinels decide)"
 docker exec "$DRILL_CONTAINER" psql -U postgres -d sibyl_drill \
-    -c "SELECT timescaledb_pre_restore();" >/dev/null 2>&1 || true
+    -c "SELECT timescaledb_pre_restore();" >/dev/null \
+    || echo "⚠ timescaledb_pre_restore() failed (continuing — ceiling/sentinels decide)"
 RESTORE_LOG=$(docker exec -i "$DRILL_CONTAINER" \
     pg_restore -U postgres -d sibyl_drill --no-owner --no-acl \
     < "$DRILL_DIR/$DUMP" 2>&1) || true
 docker exec "$DRILL_CONTAINER" psql -U postgres -d sibyl_drill \
-    -c "SELECT timescaledb_post_restore();" >/dev/null 2>&1 || true
+    -c "SELECT timescaledb_post_restore();" >/dev/null \
+    || echo "⚠ timescaledb_post_restore() failed — timescale catalog may be inconsistent in the drill copy"
 restore_errors=$(echo "$RESTORE_LOG" | grep -c "^pg_restore: error" || true)
 # Ceiling at 100. With the timescale image + pre/post_restore the expected
 # error count is ~0-5 (extension version-skew catalog notes only). The
