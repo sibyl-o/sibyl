@@ -21,9 +21,11 @@ EnvironmentFile=/etc/sibyl/borg-offsite.env
 # with the TrueNAS or external caches.
 Environment=BORG_CONFIG_DIR=/home/sibyl/backups/borg-offsite-config
 Environment=BORG_CACHE_DIR=/home/sibyl/backups/borg-offsite-cache
-# Dedicated deploy key + pinned-on-first-use host key in a writable path
-# (ProtectHome=read-only would block ~/.ssh/known_hosts writes).
-Environment=BORG_RSH=ssh -i /root/.ssh/id_ed25519_borg_offsite -oStrictHostKeyChecking=accept-new -oUserKnownHostsFile=/home/sibyl/backups/borg-offsite-known_hosts
+# BORG_RSH (dedicated deploy key + pinned host-key file) lives in
+# /etc/sibyl/borg-offsite.env, NOT here: borg.env defines its own BORG_RSH
+# (the TrueNAS key) and EnvironmentFile= overrides Environment= on this
+# systemd — only the later env file reliably wins. The backup/drill scripts
+# additionally preserve a pre-set BORG_RSH across their own borg.env source.
 ExecStartPre=/bin/mkdir -p /home/sibyl/backups/borg-offsite-config /home/sibyl/backups/borg-offsite-cache
 # Refresh the root-only secrets mirror (see sibyl-borg-backup.service).
 ExecStartPre=+/usr/bin/install -m 0600 -o root -g root /etc/sibyl/env /etc/sibyl/env.backup-only

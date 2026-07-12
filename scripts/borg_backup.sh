@@ -88,6 +88,12 @@ run_borg() {
 # That bug silently routed the "external USB" backup to TrueNAS, leaving the
 # second-copy repo stale.
 _BORG_REPO_PRESET="${BORG_REPO:-}"
+# Same preservation for BORG_RSH: borg.env carries the TrueNAS deploy key
+# (`ssh -i /etc/sibyl/.ssh-borg/id_ed25519`), which clobbered the offsite
+# unit's borgbase key + pinned known-hosts on every run — the identical bug
+# class as the BORG_REPO note above, rediscovered 2026-07-12 for the offsite
+# repo ("Host key verification failed" while every out-of-script probe passed).
+_BORG_RSH_PRESET="${BORG_RSH:-}"
 
 ENV_FILE="${SIBYL_BORG_ENV:-/etc/sibyl/borg.env}"
 if [ -f "$ENV_FILE" ]; then
@@ -102,9 +108,19 @@ fi
 if [ -n "$_BORG_REPO_PRESET" ]; then
     BORG_REPO="$_BORG_REPO_PRESET"
 fi
+if [ -n "$_BORG_RSH_PRESET" ]; then
+    BORG_RSH="$_BORG_RSH_PRESET"
+fi
 BORG_REPO="${BORG_REPO:-/home/sibyl/backups/borg-repo}"
 BACKUP_SIZE_WARN_GB="${BACKUP_SIZE_WARN_GB:-45}"
 export BORG_REPO
+# borg.env sets vars WITHOUT `export` and is sourced with a bare `.` — under
+# systemd EnvironmentFile= exports everything anyway, but a manual run would
+# leave BORG_RSH un-exported (borg falls back to plain `ssh`, wrong key).
+# Same reason BORG_REPO/BORG_PASSPHRASE get explicit exports here.
+if [ -n "${BORG_RSH:-}" ]; then
+    export BORG_RSH
+fi
 
 # BORG_PASSPHRASE is required for encrypted repos. For `--encryption=none`
 # repos (operator choice), set BORG_UNENCRYPTED=1 in /etc/sibyl/borg.env to
