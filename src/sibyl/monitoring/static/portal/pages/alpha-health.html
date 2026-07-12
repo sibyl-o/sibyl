@@ -374,6 +374,13 @@
           span.className = "muted";
           span.textContent = "not tracked";
           tdStatus.appendChild(span);
+        } else if (d.status === "awaiting_data") {
+          // Writer is wired (ADR-021 scoreboard) — no settled points yet.
+          const span = document.createElement("span");
+          span.className = "muted";
+          span.textContent = "wired · awaiting data";
+          span.title = d.detail || "";
+          tdStatus.appendChild(span);
         } else if (isRps && d.status === "ok") {
           // RPS has no ADR-002 0.08 trigger (that's a Rank IC concept). Show the
           // metric + orientation honestly rather than an above/below-trigger badge.

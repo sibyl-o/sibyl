@@ -7025,19 +7025,64 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         except OSError:
             discovered = []
         sidecar_domains = list(baseline) + [d for d in discovered if d not in baseline]
+        # Wired-vs-unwired split (Pulse repair 2026-07-12): a missing sidecar
+        # for a domain the ADR-021 scoreboard is LIVE for means "writer wired,
+        # no settled window has produced a point yet" — conflating that with
+        # `not_tracked` ("no writer exists") made off-season domains and
+        # genuinely-unwired domains indistinguishable. Fail-soft: an import
+        # error keeps the legacy behavior for every domain.
+        try:
+            from sibyl.monitoring.scoreboard import ScoreboardConfig as _SbCfg
+
+            _sb_cfg = _SbCfg()
+            wired_domains = (
+                set(_sb_cfg.domains)
+                | set(_sb_cfg.scalar_bracket_domains)
+                | set(_sb_cfg.crps_domains)
+            )
+        except Exception:  # noqa: BLE001
+            wired_domains = set()
+        # Production-model ids for the era filter below (fail-soft — a dead
+        # registry just disables the filter's registry preference).
+        prod_model_ids: dict[str, str] = {}
+        try:
+            from sibyl.models.registry import ModelRegistry as _Registry
+
+            _reg = _Registry()
+            for _rd in sidecar_domains:
+                try:
+                    _prod = _reg.get_production(_rd)
+                except Exception:  # noqa: BLE001
+                    continue
+                if _prod is not None:
+                    prod_model_ids[_rd] = _prod.model_id
+        except Exception:  # noqa: BLE001
+            prod_model_ids = {}
         for d in sidecar_domains:
             sidecar = project_root / "data" / d / "rolling_ic.jsonl"
             if not sidecar.is_file():
-                domains[d] = {
-                    "status": "not_tracked",
-                    "detail": (
-                        f"{d} domain doesn't persist a rolling Rank IC "
-                        f"series yet (expected at data/{d}/rolling_ic.jsonl). "
-                        "Add a per-domain settlement-consumer writer to "
-                        "enable this widget."
-                    ),
-                    "series": [],
-                }
+                if d in wired_domains:
+                    domains[d] = {
+                        "status": "awaiting_data",
+                        "detail": (
+                            f"{d} scoreboard writer is wired (ADR-021) — no "
+                            "settled window has produced a series point yet; "
+                            f"first settlements create data/{d}/rolling_ic.jsonl "
+                            "automatically."
+                        ),
+                        "series": [],
+                    }
+                else:
+                    domains[d] = {
+                        "status": "not_tracked",
+                        "detail": (
+                            f"{d} domain doesn't persist a rolling Rank IC "
+                            f"series yet (expected at data/{d}/rolling_ic.jsonl). "
+                            "Add a per-domain settlement-consumer writer to "
+                            "enable this widget."
+                        ),
+                        "series": [],
+                    }
                 continue
             try:
                 raw_lines = [line for line in sidecar.read_text().splitlines() if line.strip()]
@@ -7057,7 +7102,14 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             # apply to RPS.
             d_ic_values: list[float] = []
             d_rps_values: list[float] = []
+            d_crps_values: list[float] = []
             d_series: list[dict[str, Any]] = []
+            d_crps_units: str | None = None
+            # Every model id seen on ANY in-window row (including rows whose
+            # metric value is null, e.g. a fresh model's first windows before
+            # rank_ic is computable) — the era filter below needs to know a new
+            # production model is WRITING even before it has plottable points.
+            d_models_seen: list[str] = []
             for line in raw_lines:
                 try:
                     row = json.loads(line)
@@ -7076,7 +7128,34 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     continue
                 if ts_dt < cutoff_dt:
                     continue
-                if row.get("metric_kind") == "rps":
+                row_model = row.get("model_id")
+                if row_model:
+                    d_models_seen.append(str(row_model))
+                if row.get("metric_kind") == "crps":
+                    # Weather CRPS ladder series (#52-weather): the plotted
+                    # value is `value` (metric units, LOWER is better) — like
+                    # RPS it must never land on the rank_ic axis, and the
+                    # ADR-002 trigger does not apply.
+                    crps_raw = row.get("value")
+                    if crps_raw is None:
+                        continue
+                    try:
+                        crps_val = float(crps_raw)
+                    except (TypeError, ValueError):
+                        continue
+                    d_crps_values.append(crps_val)
+                    d_crps_units = row.get("units") or d_crps_units
+                    d_series.append(
+                        {
+                            "run_at": ts_dt.isoformat(),
+                            "crps": crps_val,
+                            "metric_kind": "crps",
+                            "units": row.get("units"),
+                            "metric": row.get("metric"),
+                            "n_events": row.get("n_events"),
+                        }
+                    )
+                elif row.get("metric_kind") == "rps":
                     rps_raw = row.get("rps")
                     if rps_raw is None:
                         continue
@@ -7106,9 +7185,29 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     except (TypeError, ValueError):
                         continue
                     d_ic_values.append(rank_ic_val)
-                    d_series.append({"run_at": ts_dt.isoformat(), "rank_ic": rank_ic_val})
+                    d_series.append(
+                        {
+                            "run_at": ts_dt.isoformat(),
+                            "rank_ic": rank_ic_val,
+                            "model_id": row.get("model_id"),
+                        }
+                    )
             is_rps = bool(d_rps_values) and not d_ic_values
-            if is_rps:
+            is_crps = bool(d_crps_values) and not d_ic_values and not d_rps_values
+            if is_crps:
+                domains[d] = {
+                    "status": "ok",
+                    "metric": "crps",
+                    "orientation": "lower_is_better",
+                    "units": d_crps_units,
+                    "series": d_series,
+                    "n_points": len(d_series),
+                    "latest_crps": d_crps_values[-1],
+                    # CRPS is in the metric's own units — no IC trigger, no IC.
+                    "latest_rank_ic": None,
+                    "below_trigger_now": None,
+                }
+            elif is_rps:
                 d_latest_rps = d_rps_values[-1] if d_rps_values else None
                 latest_incomplete = d_series[-1].get("n_incomplete_events") if d_series else None
                 domains[d] = {
@@ -7128,6 +7227,45 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     "below_trigger_now": None,
                 }
             else:
+                # Era filter (Pulse repair 2026-07-12): after a model rotation
+                # (e.g. mlb_v1 → mlb_honest2 rebaseline, ADR-025) the sidecar
+                # holds BOTH eras' points — plotting them as one series blends
+                # a deprecated leak-era model into the current model's skill
+                # reading. Keep only the ACTIVE era: the registry's production
+                # model if it appears in the file, else the newest-writing
+                # model. Legacy files with no model_id anywhere are left
+                # untouched (nothing to filter on). Withheld points are
+                # COUNTED, not silently dropped.
+                n_stale_model_points = 0
+                active_model: str | None = None
+                if d_models_seen:
+                    prod_id = prod_model_ids.get(d)
+                    active_model = prod_id if prod_id in d_models_seen else d_models_seen[-1]
+                    kept = [p for p in d_series if p.get("model_id") == active_model]
+                    n_stale_model_points = len(d_series) - len(kept)
+                    d_series = kept
+                    d_ic_values = [p["rank_ic"] for p in d_series]
+                if not d_series and n_stale_model_points:
+                    # The active model is writing (rows exist) but has no
+                    # plottable IC yet — awaiting_data beats showing the old
+                    # era's series as if it were current skill.
+                    domains[d] = {
+                        "status": "awaiting_data",
+                        "metric": "rank_ic",
+                        "orientation": "higher_is_better",
+                        "detail": (
+                            f"production model {active_model} has no rank-IC "
+                            f"points yet; {n_stale_model_points} point(s) from "
+                            "prior model era(s) withheld (era mixing)."
+                        ),
+                        "series": [],
+                        "n_points": 0,
+                        "active_model": active_model,
+                        "n_stale_model_points": n_stale_model_points,
+                        "latest_rank_ic": None,
+                        "below_trigger_now": None,
+                    }
+                    continue
                 d_latest = d_ic_values[-1] if d_ic_values else None
                 d_below_runs = sum(1 for v in d_ic_values if v < ADR_002_TRIGGER)
                 domains[d] = {
@@ -7136,6 +7274,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     "orientation": "higher_is_better",
                     "series": d_series,
                     "n_points": len(d_series),
+                    "active_model": active_model,
+                    "n_stale_model_points": n_stale_model_points,
                     "latest_rank_ic": d_latest,
                     "below_trigger_runs": d_below_runs,
                     "below_trigger_now": (d_latest is not None and d_latest < ADR_002_TRIGGER),
