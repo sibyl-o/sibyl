@@ -81,3 +81,18 @@ def test_diagnose_mixed_when_one_member_skilled_and_another_inverted():
     )
     assert out["any_polarity_inverted"] is True
     assert out["verdict"] == "MIXED_SIGNAL_REVIEW_BROKEN"
+
+
+def test_diagnose_recalibratable_when_ranked_but_miscalibrated():
+    # A member that RANKS contracts well but predicts on a compressed near-zero
+    # scale (bad Brier, positive rank-IC) — the real crypto v17 case. The
+    # verdict must be RECALIBRATABLE_SIGNAL, not NO_SIGNAL / BROKEN_CALIBRATION.
+    rows = []
+    for i in range(120):
+        y = 1 if (i % 4 == 0) else 0  # base rate 0.25
+        p = 0.02 + 0.06 * y + 0.0001 * i  # ranks y, but severely under-predicts
+        rows.append(_row("crypto_tft_v17", f"KXBTC-{i}", p, y))
+    out = diag.diagnose(rows, members=["crypto_tft_v17"], block=10, n_boot=400, seed=4)
+    assert out["any_rank_signal"] is True
+    assert out["members"]["crypto_tft_v17"]["brier_skill"] < 0  # Brier says "broken"
+    assert out["verdict"] == "RECALIBRATABLE_SIGNAL"

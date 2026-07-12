@@ -136,3 +136,27 @@ def flip_test(probs: list[float], outcomes: list[int]) -> dict[str, object]:
         "brier_flipped": flipped,
         "polarity_inverted": bool(flipped < raw - 1e-9),
     }
+
+
+def rank_ic(probs: list[float], outcomes: list[int]) -> float:
+    """Spearman rank-IC of predictions vs outcomes — a CALIBRATION-FREE skill
+    measure.
+
+    Brier-skill conflates *ranking* skill with *calibration*: a model that
+    orders contracts perfectly but on the wrong probability scale scores a
+    NEGATIVE Brier-skill despite having real, recoverable signal (recalibration
+    fixes it). rank-IC ignores the scale and measures only whether higher
+    predictions correspond to more YES outcomes. Positive rank-IC with negative
+    Brier-skill is the signature of a *miscalibrated-but-skillful* model —
+    which is exactly the crypto v17 cohort as measured 2026-07-12.
+
+    Returns NaN when either series has no variance (undefined correlation).
+    """
+    from scipy.stats import spearmanr
+
+    p = np.asarray(probs, dtype=np.float64)
+    y = np.asarray(outcomes, dtype=np.float64)
+    if p.size < 2 or float(p.std()) == 0.0 or float(y.std()) == 0.0:
+        return float("nan")
+    rho = spearmanr(p, y).statistic
+    return float(rho) if rho is not None else float("nan")

@@ -111,6 +111,12 @@ def _member_report(
     lo, hi = sv.block_bootstrap_ci(
         pp, yy, block=block, n_boot=n_boot, seed=seed, stat=sv.brier_skill, alpha=alpha
     )
+    # rank-IC is CALIBRATION-FREE: it detects signal that Brier-skill misses
+    # when a model ranks well but is on the wrong probability scale.
+    ric = sv.rank_ic(pp, yy)
+    ric_lo, ric_hi = sv.block_bootstrap_ci(
+        pp, yy, block=block, n_boot=n_boot, seed=seed, stat=sv.rank_ic, alpha=alpha
+    )
     flip = sv.flip_test(pp, yy)
     reliability = sv.reliability_curve(pp, yy)
     return {
@@ -119,6 +125,8 @@ def _member_report(
         "brier": sv.brier(pp, yy),
         "brier_skill": skill,
         "ci": [lo, hi],
+        "rank_ic": ric,
+        "rank_ic_ci": [ric_lo, ric_hi],
         "flip": flip,
         "reliability": reliability,
         "insufficient": False,
@@ -137,6 +145,7 @@ def diagnose(
     per_member_horizon: dict[str, Any] = {}
     any_positive = False
     any_broken = False
+    any_rank_signal = False
     all_constant = True
     # Bonferroni: the member-level CI that gates the verdict is computed at a
     # family-wise alpha so a single lucky member out of N cannot fire
@@ -158,6 +167,9 @@ def diagnose(
                 any_positive = True
             if hi is not None and not math.isnan(hi) and hi < 0:
                 any_broken = True
+            ric_lo = rep["rank_ic_ci"][0]
+            if ric_lo is not None and not math.isnan(ric_lo) and ric_lo > 0:
+                any_rank_signal = True
         # per-horizon slice (diagnostic; nominal 0.05)
         by_h: dict[str, list[dict[str, Any]]] = {}
         for r in mrows:
@@ -182,6 +194,12 @@ def diagnose(
         verdict = "MIXED_SIGNAL_REVIEW_BROKEN"
     elif any_positive:
         verdict = "POSSIBLE_SIGNAL"
+    elif any_rank_signal:
+        # Negative/insignificant Brier-skill BUT a positive rank-IC CI: the
+        # cohort ranks contracts with real signal but on the wrong probability
+        # scale. The fix is RECALIBRATION, not decorrelation and not target
+        # reformulation. This is the measured crypto v17 case (2026-07-12).
+        verdict = "RECALIBRATABLE_SIGNAL"
     elif broken:
         verdict = "BROKEN_CALIBRATION"
     else:
@@ -194,6 +212,7 @@ def diagnose(
         "verdict": verdict,
         "all_members_near_constant": all_constant,
         "any_polarity_inverted": any_polarity_inverted,
+        "any_rank_signal": any_rank_signal,
         "member_ci_alpha": member_alpha,
         "horizon_coverage": horizon_coverage,
         "members": per_member,
@@ -209,23 +228,26 @@ def _render_md(result: dict[str, Any]) -> str:
         f"**Verdict: `{result['verdict']}`**  ",
         f"all members near-constant: `{result['all_members_near_constant']}`  ",
         f"**any polarity inverted:** `{result.get('any_polarity_inverted')}`  ",
+        f"**any rank signal (calibration-free):** `{result.get('any_rank_signal')}`  ",
         f"member-CI alpha (Bonferroni): `{result.get('member_ci_alpha')}`  ",
         f"horizon coverage (non-'other'): `{result.get('horizon_coverage')}`",
         "",
-        "| member | n | pred std | dead-zone frac | near-const"
-        " | Brier-skill | adj CI | polarity inverted |",
+        "| member | n | pred std | Brier-skill | adj CI"
+        " | rank-IC | rank-IC adj CI | polarity inverted |",
         "|---|---|---|---|---|---|---|---|",
     ]
     for m, rep in result["members"].items():
         d = rep["distribution"]
         skill = rep.get("brier_skill")
         ci = rep.get("ci", [None, None])
+        ric = rep.get("rank_ic")
+        ric_ci = rep.get("rank_ic_ci", [None, None])
         polarity = rep.get("flip", {}).get("polarity_inverted")
         pol_str = "-" if polarity is None else str(polarity)
         lines.append(
-            f"| {m} | {rep['n']} | {d['std']:.4f} | {d['frac_in_dead_zone']:.2f} | "
-            f"{d['near_constant']} | {skill if skill is None else f'{skill:+.4f}'} | "
-            f"[{ci[0]}, {ci[1]}] | {pol_str} |"
+            f"| {m} | {rep['n']} | {d['std']:.4f} | "
+            f"{skill if skill is None else f'{skill:+.4f}'} | [{ci[0]}, {ci[1]}] | "
+            f"{ric if ric is None else f'{ric:+.4f}'} | [{ric_ci[0]}, {ric_ci[1]}] | {pol_str} |"
         )
     return "\n".join(lines) + "\n"
 
