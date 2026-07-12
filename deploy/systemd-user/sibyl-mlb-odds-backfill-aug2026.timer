@@ -1,11 +1,16 @@
 [Unit]
-Description=Fire the 2025 MLB odds backfill once on 2026-08-11 (day after the ~Aug 10 credit reset)
+Description=Fire the 2025 MLB odds backfill daily Aug 11-19 2026 (self-retiring retry window after the ~Aug 10 credit reset)
 
 [Timer]
-# A fully-dated OnCalendar matches exactly once and never again — a
-# self-retiring one-shot. Persistent=true so a powered-off gmk on the day
-# still runs it at next boot.
-OnCalendar=2026-08-11 12:00:00 UTC
+# Panel round (2026-07-12): a single fully-dated fire has NO retry if the
+# service fails after firing (late credit reset stopping at the floor, a
+# transient 5xx run-stop, a timeout). A bounded DAILY window instead: the
+# backfiller's completion ledger (mlb_odds_backfill_days) makes re-runs
+# idempotent — completed days are skipped PRE-HTTP (≈0 credits), so once
+# the range finishes every remaining fire is a cheap no-op, and after
+# Aug 19 the fully-dated range never matches again (self-retiring).
+# Syntax validated on gmk: systemd-analyze calendar '2026-08-11..19 12:00:00 UTC'.
+OnCalendar=2026-08-11..19 12:00:00 UTC
 Persistent=true
 
 [Install]

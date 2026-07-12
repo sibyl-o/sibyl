@@ -36,7 +36,6 @@ import logging
 import math
 import time
 from dataclasses import dataclass, field
-from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -243,6 +242,16 @@ class _BacktestPlugin(DomainPlugin):
         self._current_day = day
 
     def get_prediction_context(self, metadata: ContractMetadata) -> dict[str, Any]:
+        """PIT price context for the current backtest day.
+
+        DECISION-INSTANT SEMANTICS (panel round, 2026-07-12): the replayed
+        decision happens AT day-D's close — the fabricated contract's
+        reference price IS day-D's close (``outcome_yes`` compares day-D+1's
+        close against it), so day-D's completed bar is definitionally known
+        at decision time and the ``<=`` slice is NOT look-ahead. What must
+        never appear is the OUTCOME bar (D+1) — the slice excludes it by
+        construction, and the invariant is pinned by test.
+        """
         if not self._price_frames or self._current_day is None:
             return {}
         asset = (metadata.extra or {}).get("asset") or "BTC"
@@ -253,16 +262,14 @@ class _BacktestPlugin(DomainPlugin):
         cut = df[df["date"].dt.date <= self._current_day].tail(_BT_CONTEXT_LOOKBACK_BARS)
         if cut.empty:
             return {}
-        from datetime import datetime as _dt
-        from datetime import time as _time
-
         spot = float(cut["close"].iloc[-1])
         return {
             "prices": cut,
-            # The day's own timestamp, NOT wall-clock now() — the extractor
-            # computes windows relative to as_of, so a live timestamp would
-            # break the replay's point-in-time framing.
-            "as_of": _dt.combine(self._current_day, _time(0, 0), tzinfo=UTC),
+            # The LAST INCLUDED BAR's own timestamp, NOT wall-clock now() —
+            # the extractor computes windows relative to as_of, so a live
+            # timestamp would break the replay's point-in-time framing, and
+            # a midnight-of-D stamp would ambiguously read as start-of-day.
+            "as_of": cut["date"].iloc[-1].to_pydatetime(),
             "spot_price": spot,
         }
 

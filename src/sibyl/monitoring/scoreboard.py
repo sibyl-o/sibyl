@@ -1737,20 +1737,32 @@ class ScoreboardSubscriber:
         # Excluded rows are COUNTED into health below, never silently dropped.
         prefix = _BINARY_GAME_TICKER_PREFIXES.get(domain)
         n_non_game = 0
+        excluded_sample: list[str] = []
         if prefix:
             game_rows = [r for r in rows if str(r.get("contract_id") or "").startswith(prefix)]
             n_non_game = len(rows) - len(game_rows)
-            rows = game_rows
             if n_non_game:
+                # Sample of WHAT was excluded, not just how many (panel round):
+                # a count spike from a new legit ticker scheme must be
+                # diagnosable from the health dict without a ledger query.
+                excluded_sample = sorted(
+                    {
+                        str(r.get("contract_id") or "")
+                        for r in rows
+                        if not str(r.get("contract_id") or "").startswith(prefix)
+                    }
+                )[:5]
                 logger.warning(
                     "scoreboard %s v%s domain=%s: excluded %d non-game ledger row(s) "
-                    "(ticker not %s*) from the game series",
+                    "(ticker not %s*) from the game series; sample=%s",
                     model_id,
                     model_version,
                     domain,
                     n_non_game,
                     prefix,
+                    excluded_sample,
                 )
+            rows = game_rows
         # Collapse paper-daemon re-emissions to ONE settled row per contract (the
         # earliest/decision-time ``predicted_at``) BEFORE counting/scoring. Without
         # this, a held bet's many re-emitted settled rows each count as an
@@ -1793,6 +1805,8 @@ class ScoreboardSubscriber:
         result.health["scoreboard_skipped_backtest"] = self.skipped_backtest
         if prefix:
             result.health["non_game_rows_excluded"] = n_non_game
+            if excluded_sample:
+                result.health["non_game_excluded_sample"] = excluded_sample
         if self._ledger is not None:
             result.health["ledger_skipped_missing_identity"] = getattr(
                 self._ledger, "skipped_missing_identity", None
