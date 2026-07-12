@@ -110,11 +110,17 @@ if [ -n "$_BORG_REPO_PRESET" ]; then
 fi
 if [ -n "$_BORG_RSH_PRESET" ]; then
     BORG_RSH="$_BORG_RSH_PRESET"
-    export BORG_RSH
 fi
 BORG_REPO="${BORG_REPO:-/home/sibyl/backups/borg-repo}"
 BACKUP_SIZE_WARN_GB="${BACKUP_SIZE_WARN_GB:-45}"
 export BORG_REPO
+# borg.env sets vars WITHOUT `export` and is sourced with a bare `.` — under
+# systemd EnvironmentFile= exports everything anyway, but a manual run would
+# leave BORG_RSH un-exported (borg falls back to plain `ssh`, wrong key).
+# Same reason BORG_REPO/BORG_PASSPHRASE get explicit exports here.
+if [ -n "${BORG_RSH:-}" ]; then
+    export BORG_RSH
+fi
 
 # BORG_PASSPHRASE is required for encrypted repos. For `--encryption=none`
 # repos (operator choice), set BORG_UNENCRYPTED=1 in /etc/sibyl/borg.env to
