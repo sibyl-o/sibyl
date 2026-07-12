@@ -177,14 +177,27 @@ class _BacktestParser(ContractParser):
         return contract_id.startswith(self._prefix)
 
     def parse(self, contract_id: str) -> ContractMetadata:
-        # Parse domain info from contract ID: BT-{domain}-{details}
-        parts = contract_id.split("-", 2)
+        # Parse domain info from contract ID: BT-{domain}-{asset}-{details}
+        parts = contract_id.split("-", 3)
         domain = parts[1] if len(parts) > 1 else "backtest"
+        # Asset rides in extra so domain models that key on it (crypto:
+        # metadata.extra["asset"] selects the OHLCV frame) resolve the right
+        # instrument instead of defaulting to BTC for every contract.
+        extra: dict[str, Any] = {}
+        if len(parts) > 2 and parts[2]:
+            extra["asset"] = parts[2]
         return ContractMetadata(
             domain=domain,
             contract_type="binary",
             raw_id=contract_id,
+            extra=extra,
         )
+
+
+# Bars of daily OHLCV handed to the model per prediction. Mirrors the
+# production price service's time-based sizing (longest feature window is
+# ~90 calendar days — ret_90d, amihud_illiquidity_60d — plus margin).
+_BT_CONTEXT_LOOKBACK_BARS = 120
 
 
 class _BacktestPlugin(DomainPlugin):
@@ -192,12 +205,23 @@ class _BacktestPlugin(DomainPlugin):
 
     Uses a simple prefix parser (BT-*) so the backtest can fabricate
     contract IDs that route through the production strategy pipeline.
+
+    Point-in-time price context (OPS #2146 root cause): in production the
+    crypto plugin's ``get_prediction_context`` supplies the OHLCV ``prices``
+    frame the ML path REQUIRES — without it every backtest predict logged
+    ``_predict_ml: no price data`` and quality-gated to should_trade=False,
+    so the autopilot's crypto walk-forward evaluated NOTHING while churning
+    for hours. The backtester now hands this plugin the per-asset daily
+    frames plus the current backtest day, and the context is sliced
+    STRICTLY ≤ that day — the live price service would leak future bars.
     """
 
     def __init__(self, model: PredictionModel, domain_name: str = "backtest") -> None:
         self._model = model
         self._domain_name = domain_name
         self._parser = _BacktestParser(prefix="BT-")
+        self._price_frames: dict[str, Any] = {}
+        self._current_day: Any = None  # datetime.date of the snapshot being replayed
 
     @property
     def name(self) -> str:
@@ -208,6 +232,46 @@ class _BacktestPlugin(DomainPlugin):
 
     def get_parser(self) -> ContractParser:
         return self._parser
+
+    def set_price_frames(self, frames: dict[str, Any] | None) -> None:
+        """Full-history per-asset daily OHLCV frames (loaded once per run)."""
+        self._price_frames = frames or {}
+
+    def set_current_day(self, day: Any) -> None:
+        """Advance the PIT cutoff to the snapshot day being replayed."""
+        self._current_day = day
+
+    def get_prediction_context(self, metadata: ContractMetadata) -> dict[str, Any]:
+        """PIT price context for the current backtest day.
+
+        DECISION-INSTANT SEMANTICS (panel round, 2026-07-12): the replayed
+        decision happens AT day-D's close — the fabricated contract's
+        reference price IS day-D's close (``outcome_yes`` compares day-D+1's
+        close against it), so day-D's completed bar is definitionally known
+        at decision time and the ``<=`` slice is NOT look-ahead. What must
+        never appear is the OUTCOME bar (D+1) — the slice excludes it by
+        construction, and the invariant is pinned by test.
+        """
+        if not self._price_frames or self._current_day is None:
+            return {}
+        asset = (metadata.extra or {}).get("asset") or "BTC"
+        df = self._price_frames.get(asset)
+        if df is None or getattr(df, "empty", True):
+            return {}
+        # PIT slice: bars up to and including the current backtest day only.
+        cut = df[df["date"].dt.date <= self._current_day].tail(_BT_CONTEXT_LOOKBACK_BARS)
+        if cut.empty:
+            return {}
+        spot = float(cut["close"].iloc[-1])
+        return {
+            "prices": cut,
+            # The LAST INCLUDED BAR's own timestamp, NOT wall-clock now() —
+            # the extractor computes windows relative to as_of, so a live
+            # timestamp would break the replay's point-in-time framing, and
+            # a midnight-of-D stamp would ambiguously read as start-of-day.
+            "as_of": cut["date"].iloc[-1].to_pydatetime(),
+            "spot_price": spot,
+        }
 
 
 class _FixedProbModel(PredictionModel):
@@ -235,13 +299,86 @@ class _FixedProbModel(PredictionModel):
 # ---------------------------------------------------------------------------
 
 
+def _load_crypto_price_frames(data_dir: str) -> dict[str, Any]:
+    """Load per-asset DAILY OHLCV frames from the CryptoDataStore layout.
+
+    Only ``{ASSET}_1d.parquet`` files qualify — the store keeps 5m/1h bars,
+    funding/OI/IV series and training artifacts in the same directory, and
+    concatenating everything (the pre-fix behaviour) minted hundreds of
+    duplicate contracts per day (every intraday bar became one) plus NaN
+    spot prices from the non-OHLCV frames. Asset comes from the FILENAME —
+    the frames carry no asset column.
+
+    Frames are returned FULL-HISTORY (no date filtering): the prediction
+    context needs bars from before the backtest start so day-1 features
+    (ret_90d, …) aren't NaN.
+    """
+    import pandas as pd
+
+    frames: dict[str, Any] = {}
+    data_path = Path(data_dir)
+    if not data_path.exists():
+        return frames
+    for pf in sorted(data_path.glob("*_1d.parquet")):
+        asset = pf.stem.removesuffix("_1d").upper()
+        try:
+            df = pd.read_parquet(pf)
+        except Exception:
+            logger.debug("Failed to read %s", pf, exc_info=True)
+            continue
+        date_col = next(
+            (c for c in ("date", "timestamp", "Date", "time", "datetime") if c in df.columns),
+            None,
+        )
+        if date_col is None or "close" not in df.columns:
+            continue
+        df = df.copy()
+        df["date"] = pd.to_datetime(df[date_col], utc=True, errors="coerce")
+        df = df.dropna(subset=["date", "close"]).sort_values("date").reset_index(drop=True)
+        if not df.empty:
+            frames[asset] = df
+    return frames
+
+
 def _load_crypto_data(data_dir: str, start_date: str, end_date: str) -> list[dict[str, Any]]:
     """Load crypto OHLCV data from parquet and return daily snapshots.
 
     Each snapshot contains contract-like entries with prices and outcomes.
     Returns list of dicts: {date, contracts: [{id, mid_price, outcome_yes}]}
+
+    Prefers the per-asset daily frames (one contract per asset per day —
+    the honest unit of a "will it close higher tomorrow?" replay). Falls
+    back to the legacy concat-everything path only when no ``*_1d.parquet``
+    exists (generic domains reuse this loader on arbitrary parquet dirs).
     """
     import pandas as pd
+
+    daily = _load_crypto_price_frames(data_dir)
+    if daily:
+        start_d = pd.Timestamp(start_date, tz="UTC").date()
+        end_d = pd.Timestamp(end_date, tz="UTC").date()
+        # date → asset → (close, next_close)
+        by_date: dict[Any, list[dict[str, Any]]] = {}
+        for asset, df in daily.items():
+            dates = df["date"].dt.date
+            closes = df["close"].astype(float)
+            for i in range(len(df)):
+                d = dates.iloc[i]
+                if d < start_d or d > end_d:
+                    continue
+                outcome_yes: bool | None = None
+                if i + 1 < len(df):
+                    outcome_yes = float(closes.iloc[i + 1]) > float(closes.iloc[i])
+                by_date.setdefault(d, []).append(
+                    {
+                        "contract_id": f"BT-crypto-{asset}-{d}",
+                        "asset": asset,
+                        "spot_price": float(closes.iloc[i]),
+                        "mid_price_cents": 50,
+                        "outcome_yes": outcome_yes,
+                    }
+                )
+        return [{"date": str(d), "contracts": by_date[d]} for d in sorted(by_date.keys())]
 
     data_path = Path(data_dir)
     if not data_path.exists():
@@ -332,7 +469,7 @@ def _load_crypto_data(data_dir: str, start_date: str, end_date: str) -> list[dic
             # (mid_price_cents: 1-99). For crypto spot, we fabricate binary
             # contracts: "will BTC close higher tomorrow?"
             # Look ahead to next date for outcome
-            outcome_yes: bool | None = None
+            outcome_yes = None
             if i + 1 < len(dates_sorted):
                 next_date = dates_sorted[i + 1]
                 next_group = grouped.get_group(next_date)
@@ -638,6 +775,9 @@ class WalkForwardLiveBacktester:
         self._pnl_tracker: PnLTracker | None = None
         self._settlement_bus: SettlementBus | None = None
         self._registry: DomainRegistry | None = None
+        # The backtest plugin — held so run() can feed it the PIT price
+        # frames + advance its current-day cutoff (crypto ML context).
+        self._plugin: _BacktestPlugin | None = None
 
         # Outcome tracking: contract_id -> outcome_yes (resolved at next day)
         self._pending_outcomes: dict[str, bool] = {}
@@ -678,6 +818,7 @@ class WalkForwardLiveBacktester:
         # 2. Domain registry with the real model
         registry = DomainRegistry()
         plugin = _BacktestPlugin(model, domain_name=cfg.domain)
+        self._plugin = plugin
         registry.register(plugin)
 
         # 3. Strategy (same as production DirectionalStrategy)
@@ -865,6 +1006,19 @@ class WalkForwardLiveBacktester:
         executor.on_fill = self._on_fill_callback
         await strategy.on_start()
 
+        # PIT price context for the crypto ML path (OPS #2146): hand the
+        # plugin the full-history daily frames once; the per-day loop below
+        # advances its cutoff so every prediction sees only past bars.
+        if cfg.domain == "crypto" and self._plugin is not None:
+            frames = _load_crypto_price_frames(cfg.data_dir or "data/crypto")
+            self._plugin.set_price_frames(frames)
+            if not frames:
+                logger.warning(
+                    "crypto backtest: no *_1d.parquet frames in %s — the ML "
+                    "path will run without price context (BS-baseline only)",
+                    cfg.data_dir or "data/crypto",
+                )
+
         # Tracking
         equity_curve: list[tuple[str, int]] = []
         total_signals_generated = 0
@@ -906,6 +1060,15 @@ class WalkForwardLiveBacktester:
 
             if not contracts:
                 continue
+
+            # Advance the plugin's PIT cutoff to today (crypto ML context).
+            if self._plugin is not None:
+                from datetime import date as _pit_date
+
+                try:
+                    self._plugin.set_current_day(_pit_date.fromisoformat(date_str))
+                except ValueError:
+                    pass
 
             # Step 1: Settle any pending contracts from previous days
             self._settle_pending(client, pnl, bus)

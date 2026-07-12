@@ -593,3 +593,64 @@ class TestReconcileOnBoot:
         out = reconcile_on_boot("crypto", ckpt, db=db)
         assert out is not ckpt
         assert out.realized_pnl_cents == 100
+
+
+# ── reconcile_realized_checkpoint — shared residual-book boot reconcile ──────
+
+
+class TestReconcileRealizedCheckpoint:
+    @staticmethod
+    def _events(*pnls: int):
+        from datetime import UTC, datetime
+
+        from sibyl.learning.paper_ledger import LedgerEvent
+
+        ts = datetime(2026, 7, 9, tzinfo=UTC)
+        return [
+            LedgerEvent("vrp", "adjustment", f"C{i}", "", 0, 0, ts, f"k{i}", realized_pnl_cents=p)
+            for i, p in enumerate(pnls)
+        ]
+
+    def test_adopts_fold_under_canonical_gate(self, monkeypatch):
+        import sibyl.learning.paper_ledger as pl
+
+        monkeypatch.setenv("SIBYL_PAPER_LEDGER_CANONICAL", "1")
+        monkeypatch.setattr(pl, "load_events", lambda *a, **k: self._events(500, -120))
+        assert pl.reconcile_realized_checkpoint("vrp", 500) == 380
+
+    def test_keeps_checkpoint_without_gate(self, monkeypatch, caplog):
+        import logging as _logging
+
+        import sibyl.learning.paper_ledger as pl
+
+        monkeypatch.delenv("SIBYL_PAPER_LEDGER_CANONICAL", raising=False)
+        monkeypatch.setattr(pl, "load_events", lambda *a, **k: self._events(500, -120))
+        with caplog.at_level(_logging.WARNING):
+            assert pl.reconcile_realized_checkpoint("vrp", 500) == 500
+        assert any("keeping the checkpoint" in r.message for r in caplog.records)
+
+    def test_match_is_silent(self, monkeypatch, caplog):
+        import logging as _logging
+
+        import sibyl.learning.paper_ledger as pl
+
+        monkeypatch.setattr(pl, "load_events", lambda *a, **k: self._events(380))
+        with caplog.at_level(_logging.WARNING):
+            assert pl.reconcile_realized_checkpoint("vrp", 380) == 380
+        assert not caplog.records
+
+    def test_empty_log_keeps_checkpoint(self, monkeypatch):
+        import sibyl.learning.paper_ledger as pl
+
+        monkeypatch.setenv("SIBYL_PAPER_LEDGER_CANONICAL", "1")
+        monkeypatch.setattr(pl, "load_events", lambda *a, **k: [])
+        assert pl.reconcile_realized_checkpoint("vrp", 777) == 777
+
+    def test_failsoft_on_ledger_error(self, monkeypatch):
+        import sibyl.learning.paper_ledger as pl
+
+        def _boom(*a, **k):
+            raise RuntimeError("pg down")
+
+        monkeypatch.setattr(pl, "load_events", _boom)
+        assert pl.reconcile_realized_checkpoint("vrp", 42) == 42

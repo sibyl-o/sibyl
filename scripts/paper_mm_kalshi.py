@@ -132,6 +132,18 @@ class PaperMMTrader:
                     state.get("quotes_generated", 0),
                     state.get("total_fills", 0),
                 )
+                # Boot reconcile vs the append-only ledger (shared residual-
+                # book protection, 2026-07-12). Gated + fail-soft inside the
+                # helper; ledger domain matches the shadow producer's
+                # ``mm_<domain>``.
+                try:
+                    from sibyl.learning.paper_ledger import reconcile_realized_checkpoint
+
+                    state["realized_pnl_cents"] = reconcile_realized_checkpoint(
+                        f"mm_{self._domain}", int(state.get("realized_pnl_cents") or 0)
+                    )
+                except Exception:  # noqa: BLE001 — reconcile must never block boot
+                    logger.debug("mm boot reconcile skipped", exc_info=True)
                 return state
             except Exception:
                 pass

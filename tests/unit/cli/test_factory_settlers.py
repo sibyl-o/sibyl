@@ -15,6 +15,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pandas as pd
+import pytest
 
 from sibyl.cli import factory as factory_mod
 
@@ -53,6 +54,17 @@ class TestMLBSettler:
     # the UTC date — identical by construction (panel round + empirical
     # verification 2026-07-12; a date window would import wrong-game
     # vectors from consecutive-day series).
+
+    @pytest.fixture(autouse=True)
+    def _kalshi_unreachable(self, monkeypatch):
+        """Default: the Kalshi-fallback batch resolves NOTHING (as when creds
+        are absent) — every hold-path test keeps its pre-fallback semantics.
+        Fallback tests override with an explicit stub."""
+        monkeypatch.setattr(
+            factory_mod,
+            "_kalshi_results_sync",
+            lambda cids: dict.fromkeys(cids, None),
+        )
 
     def test_settles_completed_game_home_winner(self):
         # KXMLBGAME-26MAY112210SFLAD-LAD → LAD home, SF away, betting on LAD.
@@ -151,6 +163,60 @@ class TestMLBSettler:
         with caplog.at_level("INFO"):
             settle({"KXMLBGAME-26MAY112210SFLAD-LAD"})
         assert any("mlb settler: attempted=1" in r.message for r in caplog.records)
+
+    # ── Kalshi-authoritative fallback for stale unresolvable holds ──────
+
+    def test_kalshi_fallback_resolves_stale_split_doubleheader(self, monkeypatch, caplog):
+        """The SF@COL Jul-5 shape: a real twin bill with DISAGREEING outcomes
+        is structurally unresolvable from date+teams — the exchange's own
+        result settles it once the game is safely in the past."""
+        db = _StubDB(rows=[(5, 2, "Final"), (1, 3, "Final")])
+        called: list[list[str]] = []
+
+        def _stub(cids):
+            called.append(list(cids))
+            return dict.fromkeys(cids, "yes")
+
+        monkeypatch.setattr(factory_mod, "_kalshi_results_sync", _stub)
+        settle = factory_mod._make_mlb_settler(db=db)
+        cid = "KXMLBGAME-26MAY112210SFLAD-LAD"
+        with caplog.at_level("INFO"):
+            assert settle({cid}) == [(cid, True)]
+        assert called == [[cid]]
+        assert any("kalshi fallback resolved 1/1" in r.message for r in caplog.records)
+
+    def test_kalshi_fallback_resolves_stale_unmatched_game(self, monkeypatch):
+        """A game missing from mlb_games (ingest gap) must not hold forever."""
+        db = _StubDB(rows=[])
+        monkeypatch.setattr(
+            factory_mod, "_kalshi_results_sync", lambda cids: dict.fromkeys(cids, "no")
+        )
+        settle = factory_mod._make_mlb_settler(db=db)
+        cid = "KXMLBGAME-26MAY112210SFLAD-LAD"
+        assert settle({cid}) == [(cid, False)]
+
+    def test_kalshi_fallback_never_queries_recent_games(self, monkeypatch):
+        """The grace window: an in-flight/last-night game must never hit the
+        Kalshi fallback — its DB row simply isn't Final yet."""
+        called: list[list[str]] = []
+        monkeypatch.setattr(
+            factory_mod,
+            "_kalshi_results_sync",
+            lambda cids: called.append(list(cids)) or dict.fromkeys(cids, "yes"),
+        )
+        today = datetime.now(UTC).strftime("%y%b%d").upper()
+        cid = f"KXMLBGAME-{today}1945SFLAD-LAD"
+        db = _StubDB(rows=[(5, 2, "Final"), (1, 3, "Final")])  # split DH, but TODAY
+        settle = factory_mod._make_mlb_settler(db=db)
+        assert settle({cid}) == []
+        assert called == []
+
+    def test_kalshi_unreachable_keeps_holding(self):
+        """No creds / network / aged-out market → the hold stays a hold
+        (the autouse stub returns None for every contract)."""
+        db = _StubDB(rows=[(5, 2, "Final"), (1, 3, "Final")])
+        settle = factory_mod._make_mlb_settler(db=db)
+        assert settle({"KXMLBGAME-26MAY112210SFLAD-LAD"}) == []
 
 
 # ---------------------------------------------------------------------

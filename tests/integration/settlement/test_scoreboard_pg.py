@@ -37,10 +37,10 @@ _MODEL_ID = "nfl_p2_integ_scoreboard"
 _VERSION = 1
 # probs [.7,.6,.4,.3], outcomes [Y,Y,N,N] → Brier = 0.125, hit-rate = 1.0.
 _FIXTURE = [
-    ("KXNFLP2INTEG-0", 0.7, 60, True, 400),
-    ("KXNFLP2INTEG-1", 0.6, 55, True, 300),
-    ("KXNFLP2INTEG-2", 0.4, 45, False, 100),
-    ("KXNFLP2INTEG-3", 0.3, 40, False, 50),
+    ("KXNFLGAME-P2INTEG-0", 0.7, 60, True, 400),
+    ("KXNFLGAME-P2INTEG-1", 0.6, 55, True, 300),
+    ("KXNFLGAME-P2INTEG-2", 0.4, 45, False, 100),
+    ("KXNFLGAME-P2INTEG-3", 0.3, 40, False, 50),
 ]
 
 
@@ -305,7 +305,7 @@ def test_single_settlement_visible_through_bus(db, tmp_path):
             (_MODEL_ID_SINGLE, _VERSION),
         )
         sig = Signal(
-            contract_id="KXNFLP2SINGLE-0",
+            contract_id="KXNFLGAME-P2SINGLE-0",
             side=Side.YES,
             quantity=10,
             price_cents=60,

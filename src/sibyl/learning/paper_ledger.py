@@ -35,6 +35,7 @@ Design:
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, replace
 from datetime import datetime
 
@@ -522,6 +523,66 @@ def fold_realized_matches(
     if not ok:
         logger.warning("paper_ledger realized-only fold MISMATCH: %s", detail)
     return ok, detail
+
+
+def reconcile_realized_checkpoint(
+    domain: str,
+    checkpoint_realized_cents: int,
+    *,
+    account: str = "paper",
+    db: object | None = None,
+    log_name: str | None = None,
+) -> int:
+    """Boot-time ledger↔checkpoint reconcile for RESIDUAL (realized-only) books.
+
+    The residual-book producers (copy, vrp, mm_*) append the realized
+    adjustment to the ledger and then flush their checkpoint — a SIGKILL in
+    that window loses the flush while the ledger keeps the event, and the
+    checkpoint mis-states realized forever (the copy +350c of 2026-07-09).
+    Both stores can miss events (``append_event`` is fail-soft on PG-down,
+    the flush is lost on SIGKILL), so which one wins is an AUTHORITY
+    question: per ADR-013 checkpoints stay canonical until the phase-5
+    cutover, and adoption of the ledger's fold is gated behind
+    ``SIBYL_PAPER_LEDGER_CANONICAL=1`` (the same gate as
+    :func:`reconcile_on_boot`). Un-gated, a mismatch logs a loud WARNING and
+    the checkpoint stands — the soak stays the alarm, nothing is silently
+    rewritten. Empty log / PG-down returns the checkpoint (fail-soft; shadow
+    never enabled ⇒ no-op).
+
+    Returns the realized total the book should boot with.
+    """
+    log = logging.getLogger(log_name or f"paper_{domain}")
+    try:
+        events = load_events(domain, account=account, db=db)
+        if not events:
+            return checkpoint_realized_cents
+        folded_realized = fold_to_tracker(events, 0).realized_pnl_cents
+        if folded_realized == checkpoint_realized_cents:
+            return checkpoint_realized_cents
+        if os.environ.get("SIBYL_PAPER_LEDGER_CANONICAL") == "1":
+            log.warning(
+                "%s realized checkpoint %dc != ledger fold %dc over %d events — "
+                "ADOPTING the ledger (SIBYL_PAPER_LEDGER_CANONICAL=1; a lost "
+                "checkpoint flush cannot mis-state realized anymore)",
+                domain,
+                checkpoint_realized_cents,
+                folded_realized,
+                len(events),
+            )
+            return folded_realized
+        log.warning(
+            "%s realized checkpoint %dc != ledger fold %dc over %d events — "
+            "keeping the checkpoint (ledger not canonical; set "
+            "SIBYL_PAPER_LEDGER_CANONICAL=1 to adopt the fold at boot, or "
+            "correct the state file once after verifying the ledger)",
+            domain,
+            checkpoint_realized_cents,
+            folded_realized,
+            len(events),
+        )
+    except Exception:  # noqa: BLE001 — reconcile is best-effort; checkpoint is the fallback
+        log.warning("%s boot reconcile skipped (ledger unreadable)", domain, exc_info=True)
+    return checkpoint_realized_cents
 
 
 def reconcile_on_boot(
