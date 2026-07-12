@@ -1,0 +1,46 @@
+[Unit]
+Description=Sibyl borgbackup snapshot to the OFFSITE repo (house-level-event layer; 2026-07-12 DR audit)
+Documentation=file:///home/sibyl/sibyl/docs/runbooks/disaster-recovery-scorecard.md
+After=docker.service network-online.target
+Wants=network-online.target
+# Inert until the operator config exists (created at offsite-account setup:
+# a one-line file `BORG_REPO=ssh://...` — see the DR scorecard's offsite
+# section). Lets this unit ship + enable before the account is ready.
+ConditionPathExists=/etc/sibyl/borg-offsite.env
+ConditionACPower=true
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+# borg.env supplies BORG_PASSPHRASE (same key custody as the other repos);
+# borg-offsite.env is listed SECOND so its BORG_REPO overrides borg.env's
+# (systemd: later EnvironmentFile settings override earlier ones).
+EnvironmentFile=/etc/sibyl/borg.env
+EnvironmentFile=/etc/sibyl/borg-offsite.env
+# Local cache/config per-repo so the offsite chunk cache never collides
+# with the TrueNAS or external caches.
+Environment=BORG_CONFIG_DIR=/home/sibyl/backups/borg-offsite-config
+Environment=BORG_CACHE_DIR=/home/sibyl/backups/borg-offsite-cache
+# Dedicated deploy key + pinned-on-first-use host key in a writable path
+# (ProtectHome=read-only would block ~/.ssh/known_hosts writes).
+Environment=BORG_RSH=ssh -i /root/.ssh/id_ed25519_borg_offsite -oStrictHostKeyChecking=accept-new -oUserKnownHostsFile=/home/sibyl/backups/borg-offsite-known_hosts
+ExecStartPre=/bin/mkdir -p /home/sibyl/backups/borg-offsite-config /home/sibyl/backups/borg-offsite-cache
+# Refresh the root-only secrets mirror (see sibyl-borg-backup.service).
+ExecStartPre=+/usr/bin/install -m 0600 -o root -g root /etc/sibyl/env /etc/sibyl/env.backup-only
+ExecStart=/bin/bash /home/sibyl/sibyl/scripts/borg_backup.sh
+# First seed pushes the full deduped set (~10GB) over home upload — hours.
+# Daily incrementals are minutes. 6h ceiling covers the seed.
+TimeoutStartSec=21600
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+NoNewPrivileges=true
+PrivateTmp=false
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/home/sibyl/backups /var/log /tmp /home/sibyl/sibyl/data/logs
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

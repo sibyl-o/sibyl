@@ -1,0 +1,10 @@
+[Unit]
+Description=Monthly offsite restore drill (4th Sunday — TrueNAS drills 2nd Sunday, external 3rd)
+
+[Timer]
+OnCalendar=Sun *-*-22..28 04:00:00 UTC
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

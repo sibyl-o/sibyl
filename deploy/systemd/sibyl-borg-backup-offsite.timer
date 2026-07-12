@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily offsite borg backup (05:30, after the TrueNAS 03:30 and external 04:30 runs)
+
+[Timer]
+OnCalendar=*-*-* 05:30:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
