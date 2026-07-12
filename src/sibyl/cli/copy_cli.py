@@ -29,7 +29,6 @@ def _shadow_ledger_copy_realized(token_id: str, realized_pnl_cents: int) -> None
     Gated behind ``SIBYL_PAPER_LEDGER_SHADOW=1``, fail-soft — never affects the
     trading loop.
     """
-    import os
 
     if os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") != "1":
         return

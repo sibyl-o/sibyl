@@ -371,9 +371,7 @@ def _load_crypto_data(data_dir: str, start_date: str, end_date: str) -> list[dic
                         "outcome_yes": outcome_yes,
                     }
                 )
-        return [
-            {"date": str(d), "contracts": by_date[d]} for d in sorted(by_date.keys())
-        ]
+        return [{"date": str(d), "contracts": by_date[d]} for d in sorted(by_date.keys())]
 
     data_path = Path(data_dir)
     if not data_path.exists():

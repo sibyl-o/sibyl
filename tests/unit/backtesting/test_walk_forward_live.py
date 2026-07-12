@@ -553,9 +553,7 @@ class TestBacktestPluginPitContext:
         from sibyl.backtesting.walk_forward_live import _BacktestPlugin, _FixedProbModel
 
         dates = pd.date_range("2026-01-01", periods=n_days, freq="D", tz="UTC")
-        df = pd.DataFrame(
-            {"date": dates, "close": np.linspace(100.0, 100.0 + n_days - 1, n_days)}
-        )
+        df = pd.DataFrame({"date": dates, "close": np.linspace(100.0, 100.0 + n_days - 1, n_days)})
         plugin = _BacktestPlugin(_FixedProbModel(), domain_name="crypto")
         plugin.set_price_frames({"BTC": df})
         return plugin
