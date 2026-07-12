@@ -820,3 +820,93 @@ def test_corrupt_checkpoint_with_realized_cents_typo_not_foreign(
     assert "skipped" in crypto and "missing keys" in crypto["skipped"]
     assert soak.main(["--json", "--no-webhook"]) == 0
     assert soak.main(["--json", "--no-webhook", "--require-all"]) == 1
+
+
+# ───── residual-book routing by event content (vrp −105c fix, 2026-07-12) ─────
+
+
+def _write_vrp_residual_lookalike(data_dir: Path, realized_pnl_cents: int) -> None:
+    """The VRP book's real schema: tracker-LOOKALIKE keys (cash_cents +
+    day_start_equity_cents present) but cash NEVER moves — it is a residual
+    book (equity = initial + realized + unrealized) whose producer appends
+    only 'adjustment' events."""
+    import json
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "paper_vrp_state.json").write_text(
+        json.dumps(
+            {
+                "cash_cents": 500_000,
+                "day_start_equity_cents": 500_000,
+                "initial_equity_cents": 500_000,
+                "equity_cents": 500_000 + realized_pnl_cents,
+                "realized_pnl_cents": realized_pnl_cents,
+                "unrealized_pnl_cents": 0,
+                "positions": {},
+                "pnl_history": [],
+            }
+        )
+    )
+
+
+def test_soak_vrp_lookalike_routed_realized_only(tmp_path: Path):
+    """The 2026-07-10..12 red: vrp state has cash_cents keys so the shape
+    sniff routed it to the FULL tracker fold, which debits cash on the
+    adjustments the live book (by design) never mirrors into cash — pinned
+    red at Δcash=-realized while realized agreed exactly. All-adjustment
+    events + persisted realized ⇒ realized-only compare."""
+    data = tmp_path / "data"
+    _write_vrp_residual_lookalike(data, -105)
+    db = _FakeDB()
+    append_event(
+        LedgerEvent("vrp", "adjustment", "VIX-1", "", 0, 0, TS, "v1", realized_pnl_cents=-60),
+        db=db,
+    )
+    append_event(
+        LedgerEvent("vrp", "adjustment", "VIX-2", "", 0, 0, TS, "v2", realized_pnl_cents=-45),
+        db=db,
+    )
+    results = soak.run_soak(data, tolerance_cents=5, db=db)
+    vrp = next(r for r in results if r["domain"] == "vrp")
+    assert vrp["ok"] is True
+    assert vrp["fold_realized_cents"] == -105
+    assert vrp["live_realized_cents"] == -105
+    # Realized-only compare: cash is out of scope for a residual book.
+    assert vrp["cash_delta_cents"] == 0
+
+
+def test_soak_vrp_lookalike_still_detects_realized_drift(tmp_path: Path):
+    """The rerouted compare must still catch REAL drift (realized mismatch)."""
+    data = tmp_path / "data"
+    _write_vrp_residual_lookalike(data, -105)
+    db = _FakeDB()
+    append_event(  # ledger says -60 only; book claims -105
+        LedgerEvent("vrp", "adjustment", "VIX-1", "", 0, 0, TS, "v1", realized_pnl_cents=-60),
+        db=db,
+    )
+    results = soak.run_soak(data, tolerance_cents=5, db=db)
+    vrp = next(r for r in results if r["domain"] == "vrp")
+    assert vrp["ok"] is False
+    assert vrp["realized_delta_cents"] == -60 - (-105)
+
+
+def test_soak_tracker_book_with_fills_keeps_full_fold(tmp_path: Path):
+    """A REAL tracker book (fill/settlement events) must never be rerouted —
+    cash drift on it stays a caught failure."""
+    data = tmp_path / "data"
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("X", Side.YES, 60, 10)
+    _write_checkpoint(data, "crypto", live)
+    db = _FakeDB()
+    # Mixed content: one fill + one adjustment — NOT adjustment-only.
+    append_event(LedgerEvent("crypto", "fill", "X", "yes", 10, 60, TS, "k1"), db=db)
+    append_event(
+        LedgerEvent("crypto", "adjustment", "X", "", 0, 0, TS, "k2", realized_pnl_cents=999),
+        db=db,
+    )
+    results = soak.run_soak(data, tolerance_cents=5, db=db)
+    crypto = next(r for r in results if r["domain"] == "crypto")
+    # Full fold ran (cash compared) and the bogus adjustment shows up as drift.
+    assert crypto["ok"] is False
+    assert crypto["cash_delta_cents"] != 0 or crypto["realized_delta_cents"] != 0
+    assert "fold_cash_cents" in crypto
