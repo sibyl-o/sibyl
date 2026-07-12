@@ -69,14 +69,20 @@ Output ONLY the 5 lines. No preamble, no commentary, no trailing notes.'
 
 # Ask Claude. Run from /tmp so the working dir's CLAUDE.md doesn't auto-load
 # (saves ~19k tokens of cache_creation per call).
-DIGEST=$(timeout 120 claude -p \
+# timeout 240: the MCP-tool gathering loop legitimately runs 2-4 min when the
+# portal is cold (observed expiries at 120 on 2026-07-11); the unit's
+# TimeoutStartSec=420 stays above this so systemd never SIGTERMs first.
+DIGEST=$(timeout 240 claude -p \
     --output-format json \
     --model haiku \
     --mcp-config "$MCP_CONFIG" \
     --allowed-tools 'mcp__sibyl__*' \
     --system-prompt 'You are a tight, no-fluff morning ops digest writer for Sibyl. Output exactly the 5 lines requested, nothing else. Use the MCP tools to gather facts; do not hallucinate numbers.' \
     "$PROMPT" 2>&1) || {
-    log "claude CLI failed (timeout or error)"
+    # $DIGEST keeps whatever partial output the CLI produced before dying —
+    # log its tail so the failure mode (timeout vs auth vs MCP error) is
+    # diagnosable from the journal instead of a bare one-liner.
+    log "claude CLI failed (timeout or error); output tail: $(printf '%s' "$DIGEST" | tail -c 400)"
     exit 1
 }
 

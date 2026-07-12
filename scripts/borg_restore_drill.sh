@@ -156,11 +156,16 @@ cd "$REPO"
 # ─── 5. Spin throwaway postgres + restore schema ───────────────────────────
 echo
 echo "── starting throwaway postgres container ──"
+# timescale/timescaledb, NOT plain postgres: the production dump is from
+# TimescaleDB and restoring it into an extension-less postgres produced
+# thousands of catalog errors (3852 on 2026-07-11 — the whole timescale
+# internal schema fails), blowing the 100-error sanity ceiling every run.
+# The image matches the restore-comment contract below.
 docker run -d --rm --name "$DRILL_CONTAINER" \
     -e POSTGRES_USER=postgres \
     -e POSTGRES_PASSWORD=drill \
     -e POSTGRES_DB=sibyl_drill \
-    postgres:16-alpine >/dev/null
+    timescale/timescaledb:latest-pg16 >/dev/null
 
 # Wait up to 30s for ready
 for i in $(seq 1 30); do
@@ -191,14 +196,25 @@ fi
 # the dump is restorable for our purposes.
 echo
 echo "── restoring full dump ──"
+# TimescaleDB restore protocol: pre_restore() relaxes the catalog so the
+# dump's timescale internals load, post_restore() re-validates. Fail-soft
+# (`|| true`): if the extension is somehow absent we degrade to the old
+# plain-restore behavior and the sentinel queries still give the verdict.
+docker exec "$DRILL_CONTAINER" psql -U postgres -d sibyl_drill \
+    -c "CREATE EXTENSION IF NOT EXISTS timescaledb;" >/dev/null 2>&1 || true
+docker exec "$DRILL_CONTAINER" psql -U postgres -d sibyl_drill \
+    -c "SELECT timescaledb_pre_restore();" >/dev/null 2>&1 || true
 RESTORE_LOG=$(docker exec -i "$DRILL_CONTAINER" \
     pg_restore -U postgres -d sibyl_drill --no-owner --no-acl \
     < "$DRILL_DIR/$DUMP" 2>&1) || true
+docker exec "$DRILL_CONTAINER" psql -U postgres -d sibyl_drill \
+    -c "SELECT timescaledb_post_restore();" >/dev/null 2>&1 || true
 restore_errors=$(echo "$RESTORE_LOG" | grep -c "^pg_restore: error" || true)
-# Ceiling at 100. Empirically: a plain postgres:16 (no timescale) sees
-# ~30 errors from the dump's timescale extension / schema setup; the
-# sibyl-relevant tables restore fine despite these. If errors spike
-# past 100 something materially different is happening — fail loud.
+# Ceiling at 100. With the timescale image + pre/post_restore the expected
+# error count is ~0-5 (extension version-skew catalog notes only). The
+# ceiling stays where it was — it exists to catch "materially different"
+# failures (e.g. the 3852-error extension-less restore of 2026-07-11),
+# not to be tuned upward until red turns green.
 if [ "$restore_errors" -gt 100 ]; then
     STATUS="failed"
     FAIL_REASON="pg_restore reported $restore_errors errors (sanity ceiling=100)"

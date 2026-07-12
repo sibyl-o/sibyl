@@ -9,4 +9,7 @@ EnvironmentFile=/etc/sibyl/env
 Environment=PATH=/home/sibyl/.nvm/versions/node/v24.15.0/bin:/home/sibyl/sibyl/.venv/bin:/home/sibyl/.local/bin:/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/scripts/daily_ops_digest.sh
-TimeoutStartSec=300
+# Above the script's internal `timeout 240` on the claude call (plus Telegram
+# ship time) so the script's own timeout always fires first and logs the
+# output tail — a systemd SIGTERM loses the diagnostic.
+TimeoutStartSec=420
