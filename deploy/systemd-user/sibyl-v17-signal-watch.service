@@ -1,0 +1,21 @@
+[Unit]
+Description=Sibyl v17 signal watch — weekly re-measure of the crypto cohort as settled history accrues (observe-only; #1314-#1318 data-gate)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/v17_signal_watch.py
+# three passes over the growing validator_outcomes.jsonl + bootstrap CIs
+TimeoutStartSec=1800
+MemoryMax=4G
+Nice=10
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-v17-signal-watch
+
+[Install]
+WantedBy=default.target
