@@ -39,6 +39,38 @@ def test_brier_skill_negative_when_worse_than_constant():
     assert sv.brier_skill(probs, outcomes) < 0.0
 
 
+def test_brier_skill_single_class_is_nan_not_zero():
+    # single-class window => constant-benchmark variance is 0 => skill UNDEFINED.
+    # Must be NaN (not 0.0) so block_bootstrap_ci drops the replicate.
+    assert math.isnan(sv.brier_skill([0.3, 0.7, 0.5], [1, 1, 1]))
+
+
+def test_block_bootstrap_ci_is_non_circular_and_handles_nan_replicates():
+    # A near-degenerate stream (mostly one class) yields many all-one-class
+    # resamples => NaN skill replicates; the CI must still return finite bounds
+    # from the surviving replicates (or NaN if too few), never crash.
+    outcomes = [1] * 40 + [0] * 2
+    probs = [0.6] * 42
+    lo, hi = sv.block_bootstrap_ci(
+        probs, outcomes, block=5, n_boot=300, seed=3, stat=sv.brier_skill
+    )
+    # both finite-or-both-nan; never one-sided garbage
+    assert (math.isnan(lo) and math.isnan(hi)) or (lo <= hi)
+
+
+def test_block_bootstrap_ci_alpha_widens_the_band():
+    outcomes = [1, 0] * 60
+    probs = [0.8, 0.2] * 60
+    lo95, hi95 = sv.block_bootstrap_ci(
+        probs, outcomes, block=5, n_boot=400, seed=9, stat=sv.brier_skill, alpha=0.05
+    )
+    lo99, hi99 = sv.block_bootstrap_ci(
+        probs, outcomes, block=5, n_boot=400, seed=9, stat=sv.brier_skill, alpha=0.01
+    )
+    # a smaller alpha (99% CI) is at least as wide as the 95% CI
+    assert lo99 <= lo95 + 1e-9 and hi99 >= hi95 - 1e-9
+
+
 def test_block_bootstrap_ci_brackets_point_estimate():
     outcomes = [1, 0] * 50
     probs = [0.9, 0.1] * 50  # strong skill

@@ -4,14 +4,19 @@ Reads the settlement logs the shadow cohort already produces and answers:
 is there any per-member skill to preserve, or is the 0.987 correlation a
 symptom of near-constant / anti-calibrated predictors on a weak target?
 
-Verdict logic:
-  NO_SIGNAL          — no member's Brier-skill CI clears 0, or all members
-                       are near-constant.
-  BROKEN_CALIBRATION — at least one member has a Brier WORSE than the
-                       constant base-rate benchmark by a CI-significant
-                       margin (negative skill, CI upper bound < 0): points
-                       at a label-sign / calibration bug, not just no signal.
-  POSSIBLE_SIGNAL    — at least one member's Brier-skill CI lower bound > 0.
+Verdict logic (member-level Brier-skill CIs use a Bonferroni family-wise alpha
+= 0.05 / n_members, so a single lucky member cannot fire POSSIBLE_SIGNAL — the
+5-member multiple-comparison trap):
+  NO_SIGNAL                 — no member's adjusted Brier-skill CI clears 0, OR
+                              every member is near-constant (a degenerate cohort
+                              has no signal to preserve regardless of a lucky CI).
+  BROKEN_CALIBRATION        — a member's adjusted CI upper bound < 0, OR a member
+                              is polarity-inverted (a label-sign/calibration bug,
+                              not just no signal).
+  POSSIBLE_SIGNAL           — a member's adjusted CI lower bound > 0, none broken.
+  MIXED_SIGNAL_REVIEW_BROKEN— both hold: one member has skill AND another is
+                              broken/inverted. The broken member must be removed
+                              before decorrelation (decorrelation can't fix it).
 
 Usage:
   uv run python scripts/diagnose_crypto_cohort_signal.py \
@@ -23,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -50,7 +56,12 @@ def load_outcomes(path: str) -> list[dict[str, Any]]:
             if r.get("model_id") not in members:
                 continue
             prob = r.get("signal_predicted_prob")
-            if not isinstance(prob, (int, float)):
+            # bool is an int subclass — reject legacy True/False rows (ADR-021
+            # #24) that would otherwise coerce to 1.0/0.0 and corrupt Brier.
+            # Also require a finite probability in [0, 1].
+            if isinstance(prob, bool) or not isinstance(prob, (int, float)):
+                continue
+            if not math.isfinite(float(prob)) or not (0.0 <= float(prob) <= 1.0):
                 continue
             rows.append(r)
     return rows
@@ -76,7 +87,7 @@ def horizon_of(contract_id: str) -> str:
 
 
 def _member_report(
-    rows: list[dict[str, Any]], *, block: int, n_boot: int, seed: int
+    rows: list[dict[str, Any]], *, block: int, n_boot: int, seed: int, alpha: float = 0.05
 ) -> dict[str, Any]:
     probs = [float(r["signal_predicted_prob"]) for r in rows]
     # align: only rows with a settled outcome contribute to skill
@@ -98,7 +109,7 @@ def _member_report(
     yy = [b for _, b in paired]
     skill = sv.brier_skill(pp, yy)
     lo, hi = sv.block_bootstrap_ci(
-        pp, yy, block=block, n_boot=n_boot, seed=seed, stat=sv.brier_skill
+        pp, yy, block=block, n_boot=n_boot, seed=seed, stat=sv.brier_skill, alpha=alpha
     )
     flip = sv.flip_test(pp, yy)
     reliability = sv.reliability_curve(pp, yy)
@@ -127,38 +138,64 @@ def diagnose(
     any_positive = False
     any_broken = False
     all_constant = True
+    # Bonferroni: the member-level CI that gates the verdict is computed at a
+    # family-wise alpha so a single lucky member out of N cannot fire
+    # POSSIBLE_SIGNAL (the 5-member multiple-comparison trap). Per-horizon
+    # slices are DIAGNOSTIC only (they never touch any_positive/any_broken), so
+    # they keep the nominal 0.05 for display.
+    member_alpha = 0.05 / max(1, len(members))
+    n_other = 0
+    n_total = 0
     for m in members:
         mrows = [r for r in outcomes if r["model_id"] == m]
-        rep = _member_report(mrows, block=block, n_boot=n_boot, seed=seed)
+        rep = _member_report(mrows, block=block, n_boot=n_boot, seed=seed, alpha=member_alpha)
         per_member[m] = rep
         if not rep["distribution"]["near_constant"]:
             all_constant = False
         if not rep.get("insufficient"):
             lo, hi = rep["ci"]
-            if lo is not None and lo > 0:
+            if lo is not None and not math.isnan(lo) and lo > 0:
                 any_positive = True
-            if hi is not None and hi < 0:
+            if hi is not None and not math.isnan(hi) and hi < 0:
                 any_broken = True
-        # per-horizon slice
+        # per-horizon slice (diagnostic; nominal 0.05)
         by_h: dict[str, list[dict[str, Any]]] = {}
         for r in mrows:
-            by_h.setdefault(horizon_of(r["contract_id"]), []).append(r)
+            h = horizon_of(r["contract_id"])
+            by_h.setdefault(h, []).append(r)
+            n_total += 1
+            if h == "other":
+                n_other += 1
         per_member_horizon[m] = {
             h: _member_report(hr, block=block, n_boot=n_boot, seed=seed) for h, hr in by_h.items()
         }
-    if any_positive:
-        verdict = "POSSIBLE_SIGNAL"
-    elif any_broken:
-        verdict = "BROKEN_CALIBRATION"
-    else:
-        verdict = "NO_SIGNAL"
     any_polarity_inverted = any(
         per_member[m].get("flip", {}).get("polarity_inverted") is True for m in members
     )
+    # A polarity-inverted member is broken regardless of its CI.
+    broken = any_broken or any_polarity_inverted
+    if all_constant:
+        # A cohort where every member is near-constant has no signal to
+        # preserve; a lucky CI on a degenerate predictor is spurious.
+        verdict = "NO_SIGNAL"
+    elif any_positive and broken:
+        verdict = "MIXED_SIGNAL_REVIEW_BROKEN"
+    elif any_positive:
+        verdict = "POSSIBLE_SIGNAL"
+    elif broken:
+        verdict = "BROKEN_CALIBRATION"
+    else:
+        verdict = "NO_SIGNAL"
+    # horizon coverage: fraction of rows the substring heuristic could NOT
+    # bucket. If high, the per-horizon slice is unreliable (contract_id format
+    # doesn't match) — the caller warns and the top-level verdict is unaffected.
+    horizon_coverage = 1.0 - (n_other / n_total) if n_total else 1.0
     return {
         "verdict": verdict,
         "all_members_near_constant": all_constant,
         "any_polarity_inverted": any_polarity_inverted,
+        "member_ci_alpha": member_alpha,
+        "horizon_coverage": horizon_coverage,
         "members": per_member,
         "members_by_horizon": per_member_horizon,
         "n_members": len(members),
@@ -170,11 +207,13 @@ def _render_md(result: dict[str, Any]) -> str:
         "# Crypto v17 signal-viability diagnosis",
         "",
         f"**Verdict: `{result['verdict']}`**  ",
-        f"all members near-constant: `{result['all_members_near_constant']}`",
-        f"**any polarity inverted:** `{result.get('any_polarity_inverted')}`",
+        f"all members near-constant: `{result['all_members_near_constant']}`  ",
+        f"**any polarity inverted:** `{result.get('any_polarity_inverted')}`  ",
+        f"member-CI alpha (Bonferroni): `{result.get('member_ci_alpha')}`  ",
+        f"horizon coverage (non-'other'): `{result.get('horizon_coverage')}`",
         "",
         "| member | n | pred std | dead-zone frac | near-const"
-        " | Brier-skill | 95% CI | polarity inverted |",
+        " | Brier-skill | adj CI | polarity inverted |",
         "|---|---|---|---|---|---|---|---|",
     ]
     for m, rep in result["members"].items():
@@ -222,6 +261,14 @@ def main() -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.with_suffix(".json").write_text(json.dumps(result, indent=2, default=str))
     out.with_suffix(".md").write_text(_render_md(result))
+    coverage = result.get("horizon_coverage", 1.0)
+    if isinstance(coverage, (int, float)) and coverage < 0.5:
+        print(
+            f"WARNING: horizon coverage {coverage:.0%} — the contract_id substring "
+            "heuristic bucketed most rows to 'other'; the per-horizon slice is "
+            "UNRELIABLE (verify the real contract_id format). Top-level verdict is "
+            "unaffected (horizons do not gate it)."
+        )
     print(f"verdict={result['verdict']} -> {out.with_suffix('.md')}")
 
 

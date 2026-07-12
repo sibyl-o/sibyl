@@ -48,3 +48,36 @@ def test_diagnose_reports_no_signal_on_near_constant(tmp_path):
     )
     assert out["verdict"] == "NO_SIGNAL"
     assert out["members"]["crypto_tft_v17"]["distribution"]["near_constant"] is True
+
+
+def test_load_outcomes_rejects_bool_probs(tmp_path):
+    # bool is an int subclass — a legacy True/False prob row (ADR-021 #24) must
+    # be dropped, not coerced to 1.0/0.0.
+    f = tmp_path / "o.jsonl"
+    lines = [
+        _row("crypto_tft_v17", "KXBTC-1", 0.5, 1),
+        {**_row("crypto_tft_v17", "KXBTC-2", 0.6, 0), "signal_predicted_prob": True},
+        {**_row("crypto_tft_v17", "KXBTC-3", 0.6, 0), "signal_predicted_prob": 1.5},  # out of range
+    ]
+    f.write_text("\n".join(json.dumps(r) for r in lines))
+    rows = diag.load_outcomes(str(f))
+    assert [r["contract_id"] for r in rows] == ["KXBTC-1"]
+
+
+def test_diagnose_mixed_when_one_member_skilled_and_another_inverted():
+    # member A genuinely skilled; member B confidently backwards (polarity
+    # inverted). Verdict must surface BOTH, not hide the broken member.
+    rows = []
+    for i in range(80):
+        y = i % 2
+        rows.append(_row("crypto_tft_v17", f"KXBTC-A{i}", 0.85 if y else 0.15, y))  # skilled
+        rows.append(_row("crypto_mamba_v17", f"KXBTC-B{i}", 0.15 if y else 0.85, y))  # inverted
+    out = diag.diagnose(
+        rows,
+        members=["crypto_tft_v17", "crypto_mamba_v17"],
+        block=5,
+        n_boot=300,
+        seed=2,
+    )
+    assert out["any_polarity_inverted"] is True
+    assert out["verdict"] == "MIXED_SIGNAL_REVIEW_BROKEN"
