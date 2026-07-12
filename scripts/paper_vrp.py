@@ -344,6 +344,18 @@ class VRPPaperTrader:
                     state.get("trade_count", 0),
                     len(state.get("positions", {})),
                 )
+                # Boot reconcile vs the append-only ledger (shared residual-
+                # book protection, 2026-07-12): a SIGKILL between the shadow
+                # append and the checkpoint flush otherwise mis-states
+                # realized forever. Gated + fail-soft inside the helper.
+                try:
+                    from sibyl.learning.paper_ledger import reconcile_realized_checkpoint
+
+                    state["realized_pnl_cents"] = reconcile_realized_checkpoint(
+                        "vrp", int(state.get("realized_pnl_cents") or 0)
+                    )
+                except Exception:  # noqa: BLE001 — reconcile must never block boot
+                    logger.debug("vrp boot reconcile skipped", exc_info=True)
                 return state
             except Exception:
                 logger.warning("Failed to load checkpoint, starting fresh")
