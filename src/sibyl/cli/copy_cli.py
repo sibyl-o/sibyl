@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -70,14 +71,21 @@ def _restore_copy_realized_cents(state_path: Path) -> int:
     (fresh start). This keeps the tracker consistent with the append-only
     ``paper_ledger_events`` log the shadow soak folds against.
 
-    Boot-time ledger→checkpoint reconciliation (2026-07-12): the exit path
-    appends the realized adjustment to the ledger BEFORE flushing the
-    checkpoint, so a SIGKILL in that window loses the flush while the ledger
-    keeps the event — the checkpoint then understates realized forever (the
-    +350c copy drift of 2026-07-09..11). The ledger is append-only,
-    idempotency-keyed, and authoritative (ADR-013), so when it holds events
-    and disagrees with the checkpoint, adopt the ledger's fold. PG-down or
-    empty log keeps the checkpoint (fail-soft, shadow never enabled ⇒ no-op).
+    Boot-time ledger↔checkpoint reconciliation (2026-07-12, panel round): the
+    exit path appends the realized adjustment to the ledger BEFORE flushing
+    the checkpoint, so a SIGKILL in that window loses the flush while the
+    ledger keeps the event — the checkpoint then understates realized forever
+    (the +350c copy drift of 2026-07-09..11). Both stores can miss events
+    (``append_event`` is fail-soft on PG-down, the flush is lost on SIGKILL),
+    so which one wins is an AUTHORITY question, and per ADR-013 checkpoints
+    stay canonical until the phase-5 cutover: adoption of the ledger's fold is
+    gated behind ``SIBYL_PAPER_LEDGER_CANONICAL=1`` (the same gate as
+    ``paper_ledger.reconcile_on_boot``). Un-gated, a mismatch logs a loud
+    WARNING and keeps the checkpoint — the soak stays the alarm, nothing is
+    silently rewritten. When adoption fires, the first heartbeat's
+    ``_persist_copy_state`` writes the adopted value back to disk, healing
+    the file. Empty log / PG-down keeps the checkpoint (fail-soft; shadow
+    never enabled ⇒ no-op).
     """
     checkpoint = 0
     try:
@@ -88,21 +96,36 @@ def _restore_copy_realized_cents(state_path: Path) -> int:
     try:
         from sibyl.learning.paper_ledger import fold_to_tracker, load_events
 
+        # account='paper' matches the producer (_shadow_ledger_copy_realized
+        # appends with the default paper account) — the copy book has no live
+        # account variant.
         events = load_events("copy", account="paper")
         if events:
             folded_realized = fold_to_tracker(events, 0).realized_pnl_cents
             if folded_realized != checkpoint:
+                if os.environ.get("SIBYL_PAPER_LEDGER_CANONICAL") == "1":
+                    logging.getLogger("copy_trader").warning(
+                        "copy realized checkpoint %dc != ledger fold %dc over %d "
+                        "events — ADOPTING the ledger (SIBYL_PAPER_LEDGER_CANONICAL=1; "
+                        "a lost checkpoint flush cannot understate realized anymore)",
+                        checkpoint,
+                        folded_realized,
+                        len(events),
+                    )
+                    return folded_realized
                 logging.getLogger("copy_trader").warning(
                     "copy realized checkpoint %dc != ledger fold %dc over %d events "
-                    "— adopting the ledger (boot reconcile; a lost checkpoint flush "
-                    "cannot understate realized anymore)",
+                    "— keeping the checkpoint (ledger not canonical; set "
+                    "SIBYL_PAPER_LEDGER_CANONICAL=1 to adopt the fold at boot, or "
+                    "correct the state file once after verifying the ledger)",
                     checkpoint,
                     folded_realized,
                     len(events),
                 )
-                return folded_realized
     except Exception:  # noqa: BLE001 — reconcile is best-effort; checkpoint is the fallback
-        logging.getLogger("copy_trader").debug("copy boot reconcile skipped", exc_info=True)
+        logging.getLogger("copy_trader").warning(
+            "copy boot reconcile skipped (ledger unreadable)", exc_info=True
+        )
     return checkpoint
 
 
@@ -647,12 +670,11 @@ def copy_run_impl(
                                 # must survive a restart before the next 60s flush,
                                 # else the checkpoint drifts below the ledger. A
                                 # crash in the tiny window between the ledger append
-                                # above and this write loses this flush, but the
-                                # boot-time ledger→checkpoint reconciliation in
-                                # _restore_copy_realized_cents adopts the ledger's
-                                # fold on the next start (2026-07-12), so the
-                                # checkpoint can no longer understate realized
-                                # across restarts.
+                                # above and this write loses this flush; the boot
+                                # reconcile in _restore_copy_realized_cents detects
+                                # the mismatch on the next start (2026-07-12) —
+                                # WARNING + keep checkpoint by default, adopt the
+                                # ledger's fold under SIBYL_PAPER_LEDGER_CANONICAL=1.
                                 _persist_copy_state()
 
                     now = _time.monotonic()

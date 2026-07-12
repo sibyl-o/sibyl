@@ -850,11 +850,13 @@ def _write_vrp_residual_lookalike(data_dir: Path, realized_pnl_cents: int) -> No
 
 
 def test_soak_vrp_lookalike_routed_realized_only(tmp_path: Path):
-    """The 2026-07-10..12 red: vrp state has cash_cents keys so the shape
+    """The 2026-07-10..12 red: vrp state has cash_cents keys so the old shape
     sniff routed it to the FULL tracker fold, which debits cash on the
     adjustments the live book (by design) never mirrors into cash — pinned
-    red at Δcash=-realized while realized agreed exactly. All-adjustment
-    events + persisted realized ⇒ realized-only compare."""
+    red at Δcash=-realized while realized agreed exactly. The sharpened
+    discriminator (``cumulative_fees_cents``, written unconditionally by
+    PnLTracker.save_checkpoint and absent from hand-rolled residual dicts)
+    routes it realized-only."""
     data = tmp_path / "data"
     _write_vrp_residual_lookalike(data, -105)
     db = _FakeDB()
@@ -910,3 +912,36 @@ def test_soak_tracker_book_with_fills_keeps_full_fold(tmp_path: Path):
     assert crypto["ok"] is False
     assert crypto["cash_delta_cents"] != 0 or crypto["realized_delta_cents"] != 0
     assert "fold_cash_cents" in crypto
+
+
+def test_soak_seeded_tracker_all_adjustment_log_keeps_full_fold(tmp_path: Path):
+    """Panel anti-regression (the reason routing is by CHECKPOINT SHAPE, not
+    event content): a freshly-seeded REAL tracker with no open lots seeds as
+    ONE adjustment — an all-adjustment log. Its cash compare must stay live;
+    a cash-only corruption in that window has to be caught."""
+    data = tmp_path / "data"
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("X", Side.YES, 60, 10)
+    live.record_fill("X", Side.NO, 30, 10)  # flat book, realized +100
+    _write_checkpoint(data, "crypto", live)
+
+    db = _FakeDB()
+    seeded = seed_events_from_tracker("crypto", live, TS)
+    assert seeded and all(e.event_type == "adjustment" for e in seeded)  # the trap shape
+    for ev in seeded:
+        append_event(ev, db=db)
+
+    # Corrupt ONLY cash in the checkpoint — realized stays consistent.
+    import json
+
+    ckpt = data / "paper_crypto_state.json"
+    raw = json.loads(ckpt.read_text())
+    raw["cash_cents"] = raw["cash_cents"] - 777
+    ckpt.write_text(json.dumps(raw))
+
+    results = soak.run_soak(data, tolerance_cents=5, db=db)
+    crypto = next(r for r in results if r["domain"] == "crypto")
+    # Full fold ran (shape says tracker) and the cash corruption is CAUGHT.
+    assert "fold_cash_cents" in crypto
+    assert crypto["ok"] is False
+    assert crypto["cash_delta_cents"] == 777
