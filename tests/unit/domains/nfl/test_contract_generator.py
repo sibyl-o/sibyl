@@ -206,7 +206,7 @@ class TestGenerateNFLContracts:
     async def test_skips_unparseable_tickers(self, mock_client: MagicMock) -> None:
         mock_client.get_events = AsyncMock(
             side_effect=[
-                [_make_event("KXNFL-26WK10KCBAL")],
+                [_make_event("KXNFLGAME-26SEP08KCBAL")],
                 [],
                 [],
                 [],
@@ -217,15 +217,40 @@ class TestGenerateNFLContracts:
         )
         mock_client.get_markets = AsyncMock(
             return_value=[
-                _make_market("KXNFL-26-WIN-KC", event_ticker="KXNFL-26WK10KCBAL"),
-                _make_market("KXNFL-INVALID-FORMAT", event_ticker="KXNFL-26WK10KCBAL"),
+                _make_market("KXNFLGAME-26SEP08KCBAL-KC", event_ticker="KXNFLGAME-26SEP08KCBAL"),
+                _make_market("KXNFL-INVALID-FORMAT", event_ticker="KXNFLGAME-26SEP08KCBAL"),
             ]
         )
 
         contracts = await generate_nfl_contracts(mock_client)
 
         assert len(contracts) == 1
-        assert "KXNFL-26-WIN-KC" in contracts
+        assert "KXNFLGAME-26SEP08KCBAL-KC" in contracts
+
+    @pytest.mark.asyncio
+    async def test_legacy_season_win_is_futures_not_a_game(self, mock_client: MagicMock) -> None:
+        """The 6,265-row ledger contamination class (2026-07-12): legacy
+        KXNFL-{YY}-WIN-{TEAM} parses as 'win' but is a SEASON market — no
+        opponent, no game date. The game leg must NOT emit it; it rides
+        behind the explicit include_futures opt-in."""
+        events = [
+            [_make_event("KXNFL-26")],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+        ]
+        mock_client.get_events = AsyncMock(side_effect=events)
+        mock_client.get_markets = AsyncMock(
+            return_value=[_make_market("KXNFL-26-WIN-KC", event_ticker="KXNFL-26")]
+        )
+        assert await generate_nfl_contracts(mock_client) == []
+
+        mock_client.get_events = AsyncMock(side_effect=events)
+        contracts = await generate_nfl_contracts(mock_client, include_futures=True)
+        assert contracts == ["KXNFL-26-WIN-KC"]
 
     @pytest.mark.asyncio
     async def test_no_events_returns_empty(self, mock_client: MagicMock) -> None:

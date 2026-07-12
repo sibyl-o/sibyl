@@ -898,3 +898,33 @@ def test_rescore_binary_series_skips_scalar_and_crps_domains(tmp_path):
     result = sub.rescore_binary_series()  # cfg.domains = ("nfl", "mlb") only
 
     assert result["keys"] == 1  # only the mlb (binary) key, crypto excluded
+
+
+def test_binary_series_excludes_non_game_tickers(tmp_path):
+    """Game-ticker guard (2026-07-12): the off-season NFL sweep recorded
+    season-futures predictions (legacy KXNFL-{YY}-WIN-{TEAM}) under the GAME
+    model — when those settle they must not blend into the game Brier/IC
+    series. Excluded rows are counted into health, never silently dropped."""
+    db = LedgerScoreboardFakeDb()
+    cfg = ScoreboardConfig(bootstrap_n=50, data_root=tmp_path)
+    ledger = AlphaEventLedger(db=db)
+    scoreboard = ScoreboardSubscriber(db=db, config=cfg)
+
+    game = _signal("KXNFLGAME-26SEP08KCBAL-KC", 0.7, 60)
+    futures = _signal("KXNFL-26-WIN-KC", 0.9, 30)
+    ledger.record_prediction(game, market_price_cents=60)
+    ledger.record_prediction(futures, market_price_cents=30)
+
+    ev_f = _settlement(futures, outcome=True, pnl=700)
+    ledger.on_settlement(ev_f)
+    scoreboard.on_settlement(ev_f)
+    # Futures-only cohort → zero game rows → no series point at all.
+    assert scoreboard.computed == 0
+
+    ev_g = _settlement(game, outcome=True, pnl=400)
+    ledger.on_settlement(ev_g)
+    scoreboard.on_settlement(ev_g)
+    res = scoreboard.last_result
+    assert res is not None
+    assert res.signal.n == 1  # only the game contract scored
+    assert res.health["non_game_rows_excluded"] == 1

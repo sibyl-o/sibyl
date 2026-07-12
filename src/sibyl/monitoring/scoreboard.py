@@ -1002,6 +1002,18 @@ def scalar_bracket_sidecar_record(result: ScalarBracketResult) -> dict[str, Any]
 # the in-memory unit FakeDbs — which return every row and substring-match the query
 # instead of executing it — keep deduping; the substring ``FROM alpha_event_ledger``
 # is preserved so those fakes still match.
+# Binary game domains score GAME contracts only (2026-07-12): each domain's
+# dated game series. Season/franchise futures (Super Bowl, Cup, pennants,
+# legacy KXNFL-{YY}-WIN season markets) are a DIFFERENT bet class predicted
+# months out — blending them into the game model's Brier/IC corrupts the
+# series the promotion gates read. Rows excluded by this guard are counted
+# into the result's health dict, never silently dropped.
+_BINARY_GAME_TICKER_PREFIXES: dict[str, str] = {
+    "nfl": "KXNFLGAME-",
+    "mlb": "KXMLBGAME-",
+    "nhl": "KXNHLGAME-",
+}
+
 _LEDGER_SELECT = (
     "SELECT predicted_prob, outcome, side_known, market_price_cents, edge_cents, "
     "gross_pnl_cents, cost_cents, realized_pnl_cents, contract_id, predicted_at, "
@@ -1717,6 +1729,28 @@ class ScoreboardSubscriber:
             _LEDGER_SELECT,
             (model_id, model_version, domain, cutoff),
         )
+        # Game-ticker guard (2026-07-12): the binary game domains' series score
+        # GAME contracts only. The off-season NFL sweep recorded 6,265
+        # season-futures predictions (legacy ``KXNFL-{YY}-WIN-{TEAM}``, no
+        # opponent/date) under the GAME model — when those settle (~Jan 2027)
+        # they'd blend a different bet class into the model's game Brier/IC.
+        # Excluded rows are COUNTED into health below, never silently dropped.
+        prefix = _BINARY_GAME_TICKER_PREFIXES.get(domain)
+        n_non_game = 0
+        if prefix:
+            game_rows = [r for r in rows if str(r.get("contract_id") or "").startswith(prefix)]
+            n_non_game = len(rows) - len(game_rows)
+            rows = game_rows
+            if n_non_game:
+                logger.warning(
+                    "scoreboard %s v%s domain=%s: excluded %d non-game ledger row(s) "
+                    "(ticker not %s*) from the game series",
+                    model_id,
+                    model_version,
+                    domain,
+                    n_non_game,
+                    prefix,
+                )
         # Collapse paper-daemon re-emissions to ONE settled row per contract (the
         # earliest/decision-time ``predicted_at``) BEFORE counting/scoring. Without
         # this, a held bet's many re-emitted settled rows each count as an
@@ -1757,6 +1791,8 @@ class ScoreboardSubscriber:
         result.health["window_days"] = self._config.window_days
         result.health["scoreboard_skipped_no_identity"] = self.skipped_no_identity
         result.health["scoreboard_skipped_backtest"] = self.skipped_backtest
+        if prefix:
+            result.health["non_game_rows_excluded"] = n_non_game
         if self._ledger is not None:
             result.health["ledger_skipped_missing_identity"] = getattr(
                 self._ledger, "skipped_missing_identity", None
