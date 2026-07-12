@@ -4402,69 +4402,86 @@ def _make_mlb_settler(db=None):
 
         for cid in position_ids:
             n["attempted"] += 1
-            meta = parser.parse(cid)
-            if meta is None or meta.contract_type != "win":
-                continue
-            extra = meta.extra
-            # Only KXMLBGAME contracts carry game_date + home/away; the
-            # legacy KXMLB-{YY}-WIN-{TEAM} form lacks the date, so we
-            # cannot mechanically resolve which game just settled.
-            game_date = extra.get("game_date")
-            home_raw = extra.get("home_team")
-            away_raw = extra.get("away_team")
-            team_raw = extra.get("team")
-            if not game_date or not home_raw or not away_raw or not team_raw:
-                continue
-            n["parsed"] += 1
-
-            home_db = _kalshi_to_db(home_raw)
-            away_db = _kalshi_to_db(away_raw)
-            team_db = _kalshi_to_db(team_raw)
-
-            # game_date tolerance: mlb_games stores the UTC calendar date
-            # (fetcher takes .date() of the UTC gameDate), so an ET night
-            # game starting >= 00:00 UTC lands one day AFTER the Kalshi
-            # ticker's date. Prefer the exact-date rows; fall back to +1.
             try:
+                meta = parser.parse(cid)
+                if meta is None or meta.contract_type != "win":
+                    continue
+                extra = meta.extra
+                # Only KXMLBGAME contracts carry game_date + home/away; the
+                # legacy KXMLB-{YY}-WIN-{TEAM} form lacks the date, so we
+                # cannot mechanically resolve which game just settled.
+                game_date = extra.get("game_date")
+                home_raw = extra.get("home_team")
+                away_raw = extra.get("away_team")
+                team_raw = extra.get("team")
+                if not game_date or not home_raw or not away_raw or not team_raw:
+                    continue
+                n["parsed"] += 1
+
+                home_db = _kalshi_to_db(home_raw)
+                away_db = _kalshi_to_db(away_raw)
+                team_db = _kalshi_to_db(team_raw)
+                if team_db not in (home_db, away_db):
+                    # A mapping/parse defect must never default to a LOSS
+                    # settlement (team_won would evaluate False).
+                    logger.warning(
+                        "mlb settler: contract team %s not in matchup %s@%s for %s",
+                        team_db,
+                        away_db,
+                        home_db,
+                        cid,
+                    )
+                    continue
+
+                # Exact-date match: KXMLBGAME tickers encode the game start
+                # in UTC (parser docstring) and mlb_games.game_date is the
+                # UTC calendar date — identical by construction. A date
+                # WINDOW here would import wrong-game vectors from
+                # consecutive-day series (panel round 2026-07-12; verified
+                # empirically: a 20:40 ticker settled exact-date pre-freeze).
                 rows = database.fetch_all(
-                    "SELECT game_date, home_score, away_score, status "
-                    "FROM mlb_games "
-                    "WHERE game_date IN (%s, %s::date + 1) "
-                    "AND home_team = %s AND away_team = %s "
-                    "ORDER BY game_date",
-                    (game_date, game_date, home_db, away_db),
+                    "SELECT home_score, away_score, status FROM mlb_games "
+                    "WHERE game_date = %s AND home_team = %s AND away_team = %s",
+                    (game_date, home_db, away_db),
                 )
+                if not rows:
+                    continue
+                n["matched"] += 1
+
+                # Doubleheader safety: with >1 candidate row settle only
+                # when EVERY game is Final AND all outcomes agree (a WIN
+                # contract pays identically then). Any non-Final sibling
+                # could be the contract's game — wait for it.
+                if len(rows) > 1 and not all(
+                    st == "Final" and hs is not None and as_ is not None for hs, as_, st in rows
+                ):
+                    continue
+                finals = [
+                    (int(hs), int(as_))
+                    for hs, as_, st in rows
+                    if st == "Final" and hs is not None and as_ is not None and int(hs) != int(as_)
+                ]
+                if not finals:
+                    continue
+                n["final"] += 1
+                outcomes = {hs > as_ for hs, as_ in finals}
+                if len(outcomes) > 1:
+                    # Doubleheader split — never guess a settlement.
+                    n["ambiguous"] += 1
+                    logger.warning(
+                        "mlb settler: ambiguous doubleheader outcomes for %s — holding",
+                        cid,
+                    )
+                    continue
+
+                home_won = outcomes.pop()
+                team_won = (team_db == home_db and home_won) or (
+                    team_db == away_db and not home_won
+                )
+                settlements.append((cid, team_won))
             except Exception:
                 logger.warning("mlb_settler query failed for %s", cid, exc_info=True)
                 continue
-            if not rows:
-                continue
-            exact = [r for r in rows if str(r[0]) == str(game_date)]
-            # Prefer exact-date rows; else the +1-shifted candidates. If the
-            # pool holds multiple games (doubleheader / date-shift overlap),
-            # the outcomes-agreement check below refuses to guess — for a
-            # WIN contract, identical winners settle identically anyway.
-            pool = exact if exact else rows
-            n["matched"] += 1
-
-            finals = [
-                (hs, as_)
-                for _, hs, as_, status in pool
-                if status == "Final" and hs is not None and as_ is not None and hs != as_
-            ]
-            if not finals:
-                continue
-            n["final"] += 1
-            outcomes = {hs > as_ for hs, as_ in finals}
-            if len(outcomes) > 1:
-                # Multiple candidate games disagree (doubleheader split /
-                # date-shift ambiguity) — never guess a settlement.
-                n["ambiguous"] += 1
-                continue
-
-            home_won = outcomes.pop()
-            team_won = (team_db == home_db and home_won) or (team_db == away_db and not home_won)
-            settlements.append((cid, team_won))
 
         if n["attempted"]:
             # One aggregate line per sweep — the 2026-07-06..12 freeze was

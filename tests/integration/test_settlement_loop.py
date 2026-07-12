@@ -354,7 +354,7 @@ class TestPerDomainSettlerEmitsEvent:
             # (game_date, home, away, status) rows via fetch_all since the
             # 2026-07-12 zombie-settlement fix.
             def fetch_all(self, sql, params):  # noqa: ARG002, D401
-                return [("2026-05-11", 5, 2, "Final")]
+                return [(5, 2, "Final")]
 
         settle = fmod._make_mlb_settler(db=_DB())
         bus = SettlementBus()

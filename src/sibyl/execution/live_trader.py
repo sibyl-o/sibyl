@@ -3484,7 +3484,7 @@ class LiveTrader:
         if self._contract_settler is None:
             if not getattr(self, "_no_settler_warned", False):
                 self._no_settler_warned = True
-                logger.info(
+                logger.warning(
                     "settle: no contract settler wired for this domain — "
                     "open positions will never settle from this process"
                 )

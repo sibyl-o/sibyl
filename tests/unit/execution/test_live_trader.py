@@ -1815,7 +1815,7 @@ class TestSettlementBusIntegration:
         # 2026-07-12 zombie-settlement fix.
         class _DB:
             def fetch_all(self, sql, params):  # noqa: ARG002, D401
-                return [("2026-05-11", 5, 2, "Final")]
+                return [(5, 2, "Final")]
 
         cid = "KXMLBGAME-26MAY112210SFLAD-LAD"
         bus = SettlementBus()
