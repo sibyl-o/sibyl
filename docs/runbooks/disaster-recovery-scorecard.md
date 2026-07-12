@@ -17,7 +17,7 @@
 | 6 | Are backed-up secrets current? | **PROVEN** | `env.backup-only` refresh now `ExecStartPre=+` in both backup units; verified live (Jun-9-stale → current, CONTENT-IDENTICAL) |
 | 7 | Are both repos encrypted at rest? | **PROVEN** | repokey (BLAKE2b) on TrueNAS + external — a stolen USB drive exposes nothing without the passphrase |
 | 8 | Can secrets be recovered from scratch? | **OPERATOR-CONFIRM** | see checklist below — borg passphrase + age key custody live OUTSIDE the box by design |
-| 9 | Does a house-level event (fire/theft/surge) leave a copy? | **SEEDED (2026-07-12) — flips PROVEN at first offsite drill (Jul 26)** | Remote borg repo at borgbase, repokey-BLAKE2b (host untrusted). First seed VERIFIED same day: archive `sibyl-2026-07-12T21:46:58`, 12.97 GB original → 6.75 GB deduplicated, confirmed via client-side `borg list`/`info`. Timers live: daily 05:30 backup + 4th-Sunday drill. Activation surfaced a 3-layer BORG_RSH clobber — see "Offsite gap" postscript |
+| 9 | Does a house-level event (fire/theft/surge) leave a copy? | **PROVEN** | Remote borg repo at borgbase, repokey-BLAKE2b (host untrusted). Seeded AND drill-passed same day (2026-07-12): archive `sibyl-2026-07-12T21:46:58` (12.97 GB → 6.75 GB deduplicated) downloaded + decrypted in full (`borg check --verify-data`), restored into throwaway PG, sentinels returned real data (73 tables / 1,266 sibyl_events / 11,286 lessons). Timers live: daily 05:30 backup + 4th-Sunday drill. Activation surfaced a 3-layer BORG_RSH clobber — see "Offsite gap" postscript |
 | 10 | Code + docs survive? | **PROVEN** | GitHub is the code SoT (private repo); runtime state is gitignored by design and covered by #1-#6 |
 
 **RPO** (max data loss): ≤24h for DB/models/data (daily backups); ≤1 day for secrets (mirror refreshes every backup).
@@ -61,9 +61,11 @@ encryption, and 2GiB single-file caps.) Wiring is deployed INERT; to activate:
    ```
    Then flip item 9 to PROVEN after the first offsite drill passes (4th Sunday).
 
-**ACTIVATED (2026-07-12):** borgbase repo `ssh://io1io3o3@io1io3o3.repo.borgbase.com/./repo`
-(Repository ID `923dbda434e06d…`), first seed verified, both timers enabled. Getting the
-seed to run surfaced a **3-layer BORG_RSH clobber** worth knowing about:
+**ACTIVATED + PROVEN (2026-07-12):** borgbase repo `ssh://io1io3o3@io1io3o3.repo.borgbase.com/./repo`
+(Repository ID `923dbda434e06d…`), first seed verified, both timers enabled, and the
+first offsite restore drill PASSED the same day (manual fire; the timed one recurs
+4th Sundays). Getting the seed to run surfaced a **3-layer BORG_RSH clobber** worth
+knowing about:
 1. `Environment=BORG_RSH=ssh -i …` with unquoted spaces is SPLIT by systemd into
    multiple assignments ("Invalid environment assignment, ignoring") — quote it, or
    better, don't put it there at all (see 2).
@@ -84,6 +86,7 @@ failed" — the diagnostic that finally discriminated was an `ExecStartPre` echo
 # monthly (2nd Sunday) automatic; manual re-run:
 sudo systemctl start sibyl-borg-restore-drill.service          # TrueNAS repo
 sudo systemctl start sibyl-borg-restore-drill-external.service # USB repo
+sudo systemctl start sibyl-borg-restore-drill-offsite.service  # borgbase repo (4th Sunday; ~6.5GB download)
 journalctl -u sibyl-borg-restore-drill --since "-30 min" | grep -E "PASSED|FAILED"
 # a PASS is only trustworthy on the post-#1321 script (sentinels print real counts)
 ```
