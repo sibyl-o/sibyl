@@ -261,3 +261,53 @@ def test_bounded_set_evicts_fifo_and_preserves_membership():
     s.add("e")  # evict oldest ("c"), not "b"
     assert "c" not in s
     assert "b" in s and "e" in s and len(s) == 3
+
+
+# ── Observability: a fetched-but-zero-scored cohort must NOT be silent ────────
+# (2026-07-13) Weather sat at "settled but unscored" for 355 events with no
+# visible reason because the health counters were only logged after the persist
+# that n_events==0 never reaches. This asserts the pre-return warning fires and
+# names the incoherence — the real live root cause (model emits a non-monotone
+# exceedance CDF, e.g. P(high>93.5) > P(high>91.5)).
+
+
+def _incoherent_ladder() -> list[tuple[str, float, bool]]:
+    # Non-monotone exceedance probs: T79 (higher threshold) has a HIGHER
+    # exceedance prob than T75 — impossible for a real CDF, so the scorer
+    # rejects the event as incoherent → n_events=0.
+    return [
+        ("KXHIGHNY-26JUN29-T75", 0.30, True),
+        ("KXHIGHNY-26JUN29-T79", 0.80, True),
+        ("KXHIGHNY-26JUN29-T83", 0.10, False),
+    ]
+
+
+def test_crps_zero_scored_cohort_logs_health_not_silent(tmp_path, caplog):
+    import logging
+
+    db = WeatherLedgerFakeDb()
+    cfg = ScoreboardConfig(crps_domains=("weather",), data_root=tmp_path)
+    ledger = AlphaEventLedger(db=db)
+    scoreboard = ScoreboardSubscriber(db=db, config=cfg)
+    sigs: dict[str, Signal] = {}
+    for cid, prob, _o in _incoherent_ladder():
+        sig = _signal(cid, prob)
+        sigs[cid] = sig
+        ledger.record_prediction(
+            sig,
+            market_price_cents=sig.price_cents,
+            event_ticker=scalar_bracket_event_id(cid),
+            horizon_bucket="all",
+        )
+    with caplog.at_level(logging.WARNING, logger="sibyl.monitoring.scoreboard"):
+        for cid, _prob, outcome in _incoherent_ladder():
+            ev = _settlement(sigs[cid], outcome=outcome, realized=80.5)
+            ledger.mark_settled(ev)
+            scoreboard.on_settlement(ev)
+
+    # No series row written for an incoherent (unscoreable) event.
+    assert db.series == []
+    # But the drop is NOT silent — a warning names the health counters.
+    msgs = [r.message for r in caplog.records if "scoreboard crps" in r.message]
+    assert msgs, "zero-scored crps cohort must emit a warning, not return silently"
+    assert any("incoherent=" in m and "scored 0 event" in m for m in msgs)
