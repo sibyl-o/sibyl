@@ -271,4 +271,58 @@ change, (c) the §-references it modifies for future looks (never
 retroactively), (d) the panel-review record, and (e) confirmation that no
 historical data or previously persisted look table is rewritten.
 
-*(none)*
+### 2026-07-13 — Crypto scalar-bracket Σp partition-validity firewall
+
+Pre-declares a data-quality gate on the crypto RPS families
+(`crypto_paired_comparison_ledger`, wired into the mandatory `live_confirmation`
+gate). This is a §9-only amendment; §§1–8 are unchanged.
+
+**What the gate is.** A crypto event is scored by a per-event Ranked Probability
+Score over a mutually-exclusive scalar-bracket *partition*: the per-bracket YES
+probabilities of one settled event must sum to 1 (exactly one bracket settles
+YES). Two pre-registered rules:
+
+- **Grouping** — partitions are formed per `(event_ticker, model_id,
+  model_version)`, never across models. A crypto event carries legs from
+  production directional/ensemble AND the ADR-023 shadow forecaster; summing
+  across identities is not a partition.
+- **Σp firewall** — `PARTITION_SUM_TOL = 0.01`
+  (`scoreboard_metrics.partition_sum_coherent`). A partition with `|Σp − 1| >
+  0.01` (or a non-finite / non-positive sum, or `< 2` brackets) is **DROPPED**,
+  never scored and **never renormalized** — scoring it would let
+  `ranked_probability_score`'s internal `p / total` fabricate a distribution the
+  model never emitted (an ADR-021 honest-or-empty violation). A sibling of the
+  existing `n_yes != 1` completeness gate.
+
+**Observability.** In the rolled-up scoreboard the drop is tallied in
+`health['n_uncalibrated_events']`. In the paired `live_confirmation` path a
+dropped partition simply un-pairs the event (intersection pairing): a one-sided
+drop folds into `n_dropped_universe_mismatch`, a both-sided drop leaves the event
+outside the pairing universe — the paired path has no dedicated uncalibrated
+counter, so the pre-declared coverage figure below (not a gate-time tally) is the
+audit anchor for the attrition.
+
+**Pre-declared coverage consequence (declared before the look, not discovered
+after).** As of 2026-07-13 the crypto model emits per-bracket probabilities
+independently and does not normalize the partition: of 720 settled scoreable
+partitions only ~11 pass the ε=0.01 firewall (~56 at 0.05, ~287 at 0.10). The
+looser `[0.80, 1.25]` band of the observe-only `measurement_health` coherence
+chip is a SEPARATE, coarser tripwire (it catches gross Σp≈2–800 model-mixing /
+re-emission bloat, not ε-level un-normalization) and is NOT the scoreability
+gate — a partition can read amber on that chip yet be dropped here. Until the
+model-side partition-normalization + tail-calibration fix lands (tracked
+separately, out of scope here), the crypto RPS family will be **under-powered or
+empty** at the first look and is reported INSUFFICIENT rather than scored on
+rescaled inputs. This bounds which families are evaluable; it does NOT move the
+look date (§8).
+
+(a) **Effective** 2026-07-13, forward-only, every look from 2026-08-19 onward.
+(b) **Scope** the grouping + firewall + coverage declaration above. (c)
+**Modifies** nothing in §§1–8 — it adds a §9 evaluability gate to the crypto RPS
+families and leans on §8's fix-forward discipline; no change to any §1–§7 test or
+threshold. (d) **Panel review** two `panel_consult` rounds (2026-07-13) confirmed
+drop-not-renormalize as the honest handling (measurement-side renormalization
+would fabricate a forecast the model never emitted), plus a 5-lens +
+adversarial-verify diff review; the implementing PR carries both. (e) **No
+historical rewrite** the firewall changes which future partitions are scored; no
+persisted look table or accrued series row is altered.

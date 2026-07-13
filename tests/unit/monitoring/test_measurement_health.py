@@ -744,7 +744,7 @@ def test_bracket_coherence_query_dedups_reemissions() -> None:
     from sibyl.monitoring.measurement_health import _BRACKET_COHERENCE_SELECT
 
     q = " ".join(_BRACKET_COHERENCE_SELECT.split())
-    assert "DISTINCT ON (domain, event_ticker, contract_id)" in q
+    assert "DISTINCT ON (domain, event_ticker, model_id, model_version, contract_id)" in q
     assert "predicted_at ASC" in q  # earliest = decision-time
     # prediction_id (unique, NOT-NULL) is the total-ordering tiebreaker so the
     # DISTINCT ON winner is deterministic across planner runs (no flaky verdict).
@@ -752,3 +752,9 @@ def test_bracket_coherence_query_dedups_reemissions() -> None:
     # NULL contract_ids must be excluded so they can't collapse into one
     # synthetic leg and distort the per-event Σp / n_legs.
     assert "contract_id IS NOT NULL" in q
+    # P0 (2026-07-13): a crypto event carries legs from MULTIPLE models
+    # (production directional/ensemble + the ADR-023 shadow_forecaster). Summing
+    # across them builds a Frankenstein partition that can't sum to 1, so the Σp
+    # must be taken PER (model_id, model_version) — the same key the RPS scorer +
+    # paired comparator use.
+    assert "GROUP BY domain, event_ticker, model_id, model_version" in q

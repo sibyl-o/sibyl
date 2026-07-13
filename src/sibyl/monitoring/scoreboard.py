@@ -78,6 +78,7 @@ from sibyl.monitoring.scoreboard_metrics import (
     expected_calibration_error,
     guard_small_sample,
     log_loss,
+    partition_sum_coherent,
     rank_ic,
     ranked_probability_score,
     top1_hit,
@@ -703,6 +704,7 @@ def compute_scalar_bracket_scoreboard(
     diag_out: list[float] = []
     scored_eids: list[str] = []  # event ids that scored complete (subscriber dedup)
     n_incomplete = 0
+    n_uncalibrated = 0  # complete partitions dropped because Σp is not ~1 (P0b firewall)
     n_brackets_scored = 0
     n_market_ineligible = 0  # model-scored events excluded from the market baseline
 
@@ -727,6 +729,18 @@ def compute_scalar_bracket_scoreboard(
             continue
         if any(b.get("predicted_prob") is None for b in brows):
             n_incomplete += 1
+            continue
+
+        # (3b) partition-sum firewall (P0b): a mutually-exclusive partition's YES
+        # probabilities must sum to ~1. ``ranked_probability_score`` renormalizes
+        # internally (``p / total``), so a Σp=1.55 partition would be silently
+        # rescaled into a fake distribution and score a NUMBER that is not a real
+        # RPS. Drop it (counted, never scored, never renormalized) — the honest
+        # move under ADR-021. Tracked SEPARATELY from ``n_incomplete`` so a rising
+        # un-calibrated rate is distinguishable from a rising void/incomplete rate.
+        part_probs = np.asarray([float(b["predicted_prob"]) for b in brows], dtype=float)
+        if not partition_sum_coherent(part_probs):
+            n_uncalibrated += 1
             continue
 
         # (4) order by price, score.
@@ -789,6 +803,12 @@ def compute_scalar_bracket_scoreboard(
     health = {
         "n_events": n_events,
         "n_incomplete_events": n_incomplete,
+        # Complete partitions dropped by the Σp≈1 firewall (P0b) — the crypto model
+        # emits per-bracket probabilities that don't sum to 1 (an un-normalized
+        # partition), so scoring them would renormalize a distribution the model
+        # never emitted. Surfaced so the un-calibrated rate drives the model-side
+        # normalization fix, and is not mistaken for void/incomplete exclusions.
+        "n_uncalibrated_events": n_uncalibrated,
         "n_brackets_scored": n_brackets_scored,
         # Market-baseline eligibility (migration 049): model-scored events whose
         # partition carried a NULL or exact-50-placeholder market price on any
@@ -2042,9 +2062,11 @@ class ScoreboardSubscriber:
         self.computed += 1
         self.last_scalar_result = result
         n_incomplete = int(result.health.get("n_incomplete_events") or 0)
+        n_uncalibrated = int(result.health.get("n_uncalibrated_events") or 0)
         logger.info(
             "scoreboard %s v%s domain=%s: RPS n_events=%d rps=%s top1=%s (baseline=%s) "
-            "brier_diag=%s n_incomplete=%d market_rps=%s rps_skill=%s n_market_events=%d",
+            "brier_diag=%s n_incomplete=%d n_uncalibrated=%d market_rps=%s rps_skill=%s "
+            "n_market_events=%d",
             model_id,
             model_version,
             domain,
@@ -2054,6 +2076,7 @@ class ScoreboardSubscriber:
             _fmt(result.top1_baseline),
             _fmt(result.brier),
             n_incomplete,
+            n_uncalibrated,
             _fmt(result.market_rps),
             _fmt(result.rps_skill),
             result.n_market_events,

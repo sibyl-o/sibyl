@@ -429,25 +429,37 @@ _BRACKET_PARTITION_DOMAINS: frozenset[str] = frozenset({"crypto"})
 _COHERENT_SUM_LOW = 0.80
 _COHERENT_SUM_HIGH = 1.25
 
-# Per (domain, event) recorded-probability SUM over the brackets of one event, for
-# events with >=2 recorded brackets (a partition). Read-only; the Python side
+# Per (domain, event, MODEL) recorded-probability SUM over the brackets of one
+# event, for partitions with >=2 recorded brackets. Read-only; the Python side
 # aggregates per-domain + assigns status (so the tolerance stays out of SQL and the
 # check is unit-testable with a fake row list).
-# Dedup to ONE row per (event, contract) at decision-time BEFORE summing the
+# Dedup to ONE row per (event, MODEL, contract) at decision-time BEFORE summing the
 # partition (2026-07-13): the crypto record-path re-emits every bracket each
 # poll cycle (#1133 bloat), so a naive SUM(predicted_prob) GROUP BY event_ticker
 # counted a 10-bracket partition ~6-80x over and reported Σp=17-806 for a
 # partition that, deduped, sums to ~1.066 (coherent) — a false systemic-FAIL
 # that reddened the whole measurement hero. The inner DISTINCT ON mirrors the
-# scoring path's #1133 dedup (earliest predicted_at per contract), so the Σp
-# the coherence check judges is the SAME calibrated partition the RPS scorer
-# uses. HAVING >= 2 distinct brackets keeps a lone-leg event out (not a
-# partition to judge).
+# scoring path's #1133 dedup (earliest predicted_at per contract).
+# GROUP BY MODEL too (P0, 2026-07-13): a crypto event carries legs from MULTIPLE
+# identities — production `directional`/`signal_ensemble` (crypto_v16b) AND the
+# ADR-023 in-process `shadow_forecaster` (a distinct model_id) — all under one
+# event_ticker. Summing across them builds a Frankenstein partition (model A's
+# leg 1 + model B's leg 2) that can't sum to 1. The RPS scorer + the paired
+# comparator BOTH key per (model_id, model_version); this groups the check on the
+# SAME KEY they score (401/614 crypto events are multi-model; per-model grouping
+# moved 338->462 partitions into the [0.80,1.25] band). NOTE the TOLERANCE still
+# differs on purpose: this check is a coarse observe-only tripwire on the loose
+# _COHERENT_SUM_LOW/HIGH band (catches gross Σp≈2-800 mixing / re-emission bloat),
+# NOT the scorer's tight ε=0.01 partition-validity firewall
+# (scoreboard_metrics.partition_sum_coherent). So a partition can read pass/warn
+# HERE yet be DROPPED by the scorer — a coherence verdict is not a scoreability
+# guarantee. HAVING >= 2 distinct brackets keeps a lone-leg event out.
 _BRACKET_COHERENCE_SELECT = (
-    "SELECT domain, event_ticker, SUM(predicted_prob) AS sum_p, COUNT(*) AS n_legs "
+    "SELECT domain, event_ticker, model_id, model_version, "
+    "SUM(predicted_prob) AS sum_p, COUNT(*) AS n_legs "
     "FROM ("
-    "  SELECT DISTINCT ON (domain, event_ticker, contract_id) "
-    "    domain, event_ticker, contract_id, predicted_prob "
+    "  SELECT DISTINCT ON (domain, event_ticker, model_id, model_version, contract_id) "
+    "    domain, event_ticker, model_id, model_version, contract_id, predicted_prob "
     "  FROM alpha_event_ledger "
     "  WHERE COALESCE(is_backtest, FALSE) = FALSE AND event_ticker IS NOT NULL "
     "  AND contract_id IS NOT NULL AND predicted_prob IS NOT NULL "
@@ -456,9 +468,10 @@ _BRACKET_COHERENCE_SELECT = (
     # non-deterministic winner, making the coherence verdict flaky across planner
     # runs. NULL contract_ids are excluded above so they can't collapse into one
     # synthetic leg and distort the per-event Σp / n_legs.
-    "  ORDER BY domain, event_ticker, contract_id, predicted_at ASC, prediction_id ASC"
+    "  ORDER BY domain, event_ticker, model_id, model_version, contract_id, "
+    "  predicted_at ASC, prediction_id ASC"
     ") d "
-    "GROUP BY domain, event_ticker HAVING COUNT(*) >= 2"
+    "GROUP BY domain, event_ticker, model_id, model_version HAVING COUNT(*) >= 2"
 )
 
 

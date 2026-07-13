@@ -88,6 +88,7 @@ from sibyl.monitoring.scoreboard_metrics import (
     EQUITIES_GATE_HORIZON_BUCKET,
     bootstrap_mean_ci,
     circular_block_bootstrap_means,
+    partition_sum_coherent,
     ranked_probability_score,
 )
 
@@ -801,6 +802,14 @@ def _crypto_ledger_scoreable_events(
 
         brows.sort(key=_bracket_sort_key)
         probs = np.asarray([float(b["predicted_prob"]) for b in brows], dtype=float)
+        # Partition-sum firewall (P0b) — sibling to the ``n_yes != 1`` gate above,
+        # applied here TOO so the gate's data path matches the rolled-up scoreboard.
+        # An un-normalized partition (Σp≉1) is simply absent from this identity's
+        # scored set, so the caller's intersection-pairing naturally UNPAIRS the
+        # event (it can never be scored for one identity but not the other) — the
+        # firewall preserves the paired symmetry for free rather than half-scoring.
+        if not partition_sum_coherent(probs):
+            continue
         realized_idx = next(i for i, b in enumerate(brows) if _to_bool(b.get("outcome")))
         rps = ranked_probability_score(probs, realized_idx)
         if rps is None:
