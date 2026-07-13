@@ -294,8 +294,9 @@ def returns_from_nav_history(lookback_days: int = 365) -> list[float]:
     by_day: dict[str, int] = {}
     for s in snaps:  # oldest-first → last write per calendar day wins
         ts = s.get("ts")
-        if ts:
-            by_day[ts[:10]] = int(s["nav_cents"])
+        nav_cents = s.get("nav_cents")
+        if ts and nav_cents is not None:  # skip a malformed row, don't crash the watch
+            by_day[ts[:10]] = int(nav_cents)
     equity: list[int | float] = [by_day[d] for d in sorted(by_day)]
     return PortfolioRiskAnalyzer.equity_to_returns(equity)
 
@@ -310,10 +311,16 @@ def var_backtest_payload(
 ) -> dict:
     """Build the JSON-ready artifact dict for the nightly watch.
 
-    Returns an INSUFFICIENT_DATA payload (no exception) when there are too few
-    daily returns to form even one out-of-sample forecast (``len <= window``);
-    otherwise scores via :func:`backtest_var` and flattens the report. Pure —
-    all IO/DB lives in the driver script."""
+    Always delegates to :func:`backtest_var` — it already returns a full report
+    with ``verdict="INSUFFICIENT_DATA"`` when the out-of-sample forecast count
+    (``len(returns) − window``) is below ``min_forecasts`` (incl. len ≤ window →
+    zero forecasts), so every verdict yields the SAME flat payload shape (no
+    crash, no thin/fat divergence). A synthesized ``reason`` is added on the
+    insufficient path. Pure — all IO/DB lives in the driver script.
+
+    ``base`` is merged LAST so its metadata keys always win even if
+    ``VarBacktestReport`` ever grows a colliding field."""
+    rep = backtest_var(returns, confidence=confidence, window=window, min_forecasts=min_forecasts)
     base = {
         "generated_at": generated_at,
         "confidence": confidence,
@@ -321,15 +328,13 @@ def var_backtest_payload(
         "min_forecasts": min_forecasts,
         "n_returns": len(returns),
     }
-    if len(returns) <= window:
-        return {
-            **base,
-            "verdict": "INSUFFICIENT_DATA",
-            "reason": f"only {len(returns)} daily returns (need > window={window})",
-            "n_obs": 0,
-        }
-    rep = backtest_var(returns, confidence=confidence, window=window, min_forecasts=min_forecasts)
-    return {**base, **asdict(rep), "summary_line": rep.summary_line()}
+    payload = {**asdict(rep), **base, "summary_line": rep.summary_line()}
+    if rep.verdict == "INSUFFICIENT_DATA":
+        payload["reason"] = (
+            f"only {rep.n_obs} out-of-sample forecasts from {len(returns)} daily "
+            f"returns (need >= {min_forecasts}; window={window})"
+        )
+    return payload
 
 
 __all__ = [

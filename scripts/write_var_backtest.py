@@ -60,7 +60,7 @@ def render_md(payload: dict) -> str:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "VaR/CVaR backtest watch").splitlines()[0])
     ap.add_argument("--confidence", type=float, default=0.95)
     ap.add_argument("--window", type=int, default=60, help="trailing window per forecast")
     ap.add_argument("--lookback-days", type=int, default=365, help="NAV span (days)")
@@ -80,7 +80,12 @@ def main() -> int:
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "var_backtest_latest.json").write_text(json.dumps(payload, indent=2) + "\n")
+    # JSON first so a formatting slip in the MD can never lose the machine artifact.
+    # default=float is belt-and-suspenders: var_backtest.py is stdlib-math-only
+    # (no numpy), but coerces any stray non-native float rather than raising.
+    (out_dir / "var_backtest_latest.json").write_text(
+        json.dumps(payload, indent=2, default=float) + "\n"
+    )
     (out_dir / "var_backtest_latest.md").write_text(render_md(payload))
 
     line = payload.get("summary_line") or (

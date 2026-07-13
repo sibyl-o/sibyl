@@ -181,18 +181,44 @@ def test_summary_line_shape():
     assert "kupiec_p=" in line and "es_ratio=" in line
 
 
-def test_payload_insufficient_data_no_exception():
+def test_payload_below_window_insufficient_full_shape():
+    import json
+
     from sibyl.risk.var_backtest import var_backtest_payload
 
-    # fewer returns than the window → INSUFFICIENT_DATA, not a crash
+    # fewer returns than the window → zero forecasts → INSUFFICIENT_DATA, not a crash
     payload = var_backtest_payload(
         [0.001] * 10, confidence=0.95, window=60, generated_at="2026-07-13T05:35:00+00:00"
     )
     assert payload["verdict"] == "INSUFFICIENT_DATA"
     assert payload["n_returns"] == 10
     assert payload["n_obs"] == 0
-    assert "only 10 daily returns" in payload["reason"]
+    assert "reason" in payload
     assert payload["generated_at"] == "2026-07-13T05:35:00+00:00"
+    # SAME flat shape as a scored payload (report fields present) + JSON-serializable
+    assert "kupiec_p" in payload and "cc_p" in payload and "summary_line" in payload
+    json.dumps(payload, default=float)
+
+
+def test_payload_middle_band_below_min_forecasts_no_crash():
+    import json
+
+    from sibyl.risk.var_backtest import var_backtest_payload
+
+    # window < len < window + min_forecasts: 70 returns, window 60 → 10 forecasts < 30.
+    # The old `len <= window` guard missed this band; must still be INSUFFICIENT_DATA,
+    # not a crash or a misleading OK/MISCALIBRATED verdict.
+    payload = var_backtest_payload(
+        [0.001] * 70,
+        confidence=0.95,
+        window=60,
+        min_forecasts=30,
+        generated_at="2026-07-13T05:35:00+00:00",
+    )
+    assert payload["verdict"] == "INSUFFICIENT_DATA"
+    assert payload["n_obs"] == 10  # 70 - 60 forecasts, below min_forecasts=30
+    assert "reason" in payload
+    json.dumps(payload, default=float)
 
 
 def test_payload_scored_flattens_report():
