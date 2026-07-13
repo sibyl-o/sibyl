@@ -483,13 +483,11 @@ class TestStarvationGuard:
     honest confidence=0.0, not a fake-confident neutral that trades real capital."""
 
     def _loaded_model(self, monkeypatch, feature_dict):
-        import pandas as pd
-
         from sibyl.domains.mlb import model as mlb_model
 
         m = mlb_model.MLBPredictionModel()
         m._loaded = True
-        m._feature_names = ["f%d" % i for i in range(10)]
+        m._feature_names = [f"f{i}" for i in range(10)]
         # a fake win-prob model that WOULD emit a fake-confident ~0.51 if reached
         import numpy as np
 
@@ -518,8 +516,12 @@ class TestStarvationGuard:
         )
         import pandas as pd
 
-        ctx = {"home_team": "BOS", "away_team": "NYY", "game_date": "2026-07-13",
-               "games_df": pd.DataFrame({"game_date": ["2026-07-01"]})}
+        ctx = {
+            "home_team": "BOS",
+            "away_team": "NYY",
+            "game_date": "2026-07-13",
+            "games_df": pd.DataFrame({"game_date": ["2026-07-01"]}),
+        }
         return model.predict_full(meta.raw_id, meta, **ctx)
 
     def test_starved_vector_yields_zero_confidence(self, monkeypatch):
@@ -531,7 +533,7 @@ class TestStarvationGuard:
 
     def test_healthy_vector_keeps_real_confidence(self, monkeypatch):
         # all 10 features present → 0% NaN → NOT starved → real (non-zero) conf.
-        healthy = {"f%d" % i: 1.0 for i in range(10)}
+        healthy = {f"f{i}": 1.0 for i in range(10)}
         model = self._loaded_model(monkeypatch, healthy)
         result = self._predict(model)
         assert result["confidence"] > 0.0
