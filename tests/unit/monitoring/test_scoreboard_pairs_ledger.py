@@ -206,6 +206,25 @@ def test_correct_pairing_excludes_unpaired_events():
     assert res.mean_delta == pytest.approx(0.0)
 
 
+def test_uncalibrated_partition_unpairs_the_event():
+    # P0b Σp firewall in the gate's data path: if ONE identity's partition for an
+    # event is un-normalized (Σp≉1), that event is absent from its scored set, so
+    # the intersection-pairing UNPAIRS it (never half-scored). This preserves the
+    # paired symmetry for free — an event uncalibrated for EITHER side is dropped
+    # from the pair, not scored on the coherent side alone.
+    chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
+    rows_by_identity = {
+        # Challenger's E1 sums to 1.65 (un-normalized) → dropped for challenger.
+        chal_id: _event("E1", probs=(0.85, 0.5, 0.3)) + _event("E2"),
+        inc_id: _event("E1") + _event("E2"),  # incumbent's E1 is coherent (Σ=1.0)
+    }
+    res = _pair(rows_by_identity, challenger=chal_id, incumbent=inc_id, min_n=1)
+    assert isinstance(res, PairedComparison)
+    assert res.n_matched == 1  # only E2 pairs; E1 uncalibrated for challenger
+    assert res.n_dropped_universe_mismatch == 1  # E1 becomes incumbent-only
+    assert res.verdict_inputs["n_incumbent_only_events"] == 1
+
+
 def test_incomplete_bracket_set_excluded_from_pairing():
     # Incumbent's E1 has an unsettled bracket (outcome=None) — an INCOMPLETE
     # partition per compute_scalar_bracket_scoreboard's own gate — so it must
@@ -417,8 +436,15 @@ def test_identical_bracket_sets_still_pair():
 def test_composition_mismatch_counts_alongside_one_sided_events():
     # Mixed drop reasons aggregate into n_dropped_universe_mismatch while the
     # per-reason split stays readable in verdict_inputs.
+    # partial_e2 keeps its two remaining brackets summing to ~1 (the dropped
+    # bracket carried ~0 mass) so it PASSES the Σp firewall and reaches the
+    # composition check — isolating the composition-mismatch reason from the
+    # un-calibrated-partition reason (an un-normalized partial would instead be
+    # firewalled and counted as one-sided).
     chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
-    partial_e2 = [r for r in _event("E2") if r["contract_id"] != "E2-2"]
+    partial_e2 = [
+        r for r in _event("E2", probs=(0.3, 0.7, 0.0), realized=1) if r["contract_id"] != "E2-2"
+    ]
     rows_by_identity = {
         chal_id: _event("E1") + _event("E2") + _event("E3"),  # E3 chal-only
         inc_id: _event("E1") + partial_e2,  # E2 composition-mismatched

@@ -378,6 +378,42 @@ def ranked_probability_score(probs_ordered: np.ndarray, realized_idx: int) -> fl
     return float(np.sum((cdf_pred[:-1] - cdf_obs[:-1]) ** 2) / (m - 1))
 
 
+# Σp tolerance for a valid scalar-bracket PARTITION. A mutually-exclusive
+# partition's per-bracket YES probabilities must sum to 1 (exactly one settles
+# YES); a true partition is off 1 only by float/rounding, so 0.01 is generous.
+# This is the "caller should pre-normalize + gate" gate that
+# ``ranked_probability_score`` documents but does not enforce: its internal
+# ``p / total`` renormalization silently rescales an un-normalized ladder into a
+# fake distribution, so scoring a Σp=1.55 partition yields a NUMBER that is not a
+# real RPS. Callers gate on ``partition_sum_coherent`` BEFORE scoring and DROP
+# (never renormalize) an incoherent partition — renormalizing at score time would
+# fabricate a forecast the model never emitted (ADR-021 honest-or-empty). The
+# tolerance is PRE-REGISTERED (docs/preregistration/2026-08-19-decision-protocol.md)
+# so it cannot be tuned to the data after the fact.
+PARTITION_SUM_TOL = 0.01
+
+
+def partition_sum_coherent(
+    probs: np.ndarray,
+    *,
+    tol: float = PARTITION_SUM_TOL,
+) -> bool:
+    """True iff ``probs`` is a valid partition — finite, positive, Σ within ``tol`` of 1.
+
+    The firewall the crypto scalar-bracket RPS scorers gate on before scoring, a
+    sibling to the ``n_yes != 1`` completeness gate. A partition failing this is
+    DROPPED (counted, never scored, never renormalized): its RPS would be computed
+    on a rescaled distribution the model did not emit.
+    """
+    p = np.asarray(probs, dtype=float)
+    if p.size < 2:
+        return False
+    total = float(p.sum())
+    if not np.isfinite(total) or total <= 0:
+        return False
+    return abs(total - 1.0) <= tol
+
+
 def top1_hit(probs_ordered: np.ndarray, realized_idx: int) -> float | None:
     """1.0 if the argmax-probability bracket is the one that settled, else 0.0.
 
