@@ -2,32 +2,167 @@
 
 A gate-passing sports candidate that was auto-promoted (``sports_promotion``)
 must not regress LIVE Brier before it sticks: its Brier over the first
-~100–200 settled ledger events is compared against the incumbent's Brier over
-the preceding same-length window, tolerance +0.01 (candidate may be at most
-0.01 WORSE). MLB mandatory now; NHL joins once >=100 settled games exist after
-the Oct-7 opener. The verdict is operator-discretionary input, not an
-automatic demotion — this module only reports.
+~100–200 settled GAMES is compared against the incumbent's Brier over the
+preceding same-length window, tolerance +0.01 (candidate may be at most 0.01
+WORSE). MLB mandatory now; NHL joins once >=100 settled games exist after the
+Oct-7 opener. The verdict is operator-discretionary input, not an automatic
+demotion — this module only reports.
 
-Windowing convention (documented, not in the ADR text): the boundary is the
-candidate's FIRST settled_at; the incumbent's window is its last N settlements
-strictly BEFORE that boundary. The incumbent keeps settling pre-promotion
-predictions after the promotion, so anchoring on the candidate's first
-settlement (not the promotion timestamp, which the registry does not durably
-record) keeps both windows adjacent and non-overlapping in settlement time.
+Two data hazards this module defends against, both found live in the MLB
+alpha-event ledger (2026-07-12) and both able to silently invert the verdict:
+
+1. **Repeated re-scoring** — the paper trader re-predicts each contract every
+   cycle, so one game carries dozens of correlated rows. Scoring per-row
+   inflates n and weights games by re-prediction count. ``reduce_pregame_events``
+   collapses to ONE row per game.
+
+2. **Non-forecasts (lookahead)** — the ledger also holds "predictions" made
+   AFTER the game started, and even after it settled (a 2026-07-12 backfill
+   burst re-scored already-decided June/early-July markets). Those are not
+   forecasts and would corrupt Brier. ``reduce_pregame_events`` keeps only rows
+   with ``predicted_at < game_start`` (the game start is parsed from the Kalshi
+   ticker, ET), and returns the count it dropped so the operator sees it.
+
+Windowing (documented, not in the ADR text): both windows are anchored on the
+GAME's scheduled start (parsed from the ticker), not settled_at (scrambled by
+backfill bursts) and not predicted_at (an artifact of the re-scan cadence). The
+boundary is the candidate's first live game_start; the incumbent's window is
+its last N games that started before that boundary. A clean production handover
+(incumbent stops, candidate starts) makes these adjacent and non-overlapping.
 
 Driven by ``scripts/check_mlb_live_secondary.py``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import re
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
-__all__ = ["LiveSecondaryVerdict", "brier", "evaluate_live_secondary"]
+__all__ = [
+    "LiveSecondaryVerdict",
+    "PregameEvent",
+    "brier",
+    "build_windows",
+    "evaluate_live_secondary",
+    "mlb_game_start_utc",
+    "reduce_pregame_events",
+]
 
 #: ADR-025 §4 constants — change only with an ADR amendment.
 DEFAULT_N_TARGET = 100
 DEFAULT_TOLERANCE = 0.01
+
+#: Kalshi MLB game tickers embed the scheduled start in ET as
+#: ``KXMLBGAME-<YY><MON><DD><HHMM><AWAY><HOME>`` (e.g. KXMLBGAME-26JUL121410LAAMIN
+#: = 2026-07-12 14:10 ET). 12:15 UTC would be 08:15 ET, which MLB never plays —
+#: the embedded time is ET.
+_MLB_TICKER_RE = re.compile(r"^KXMLBGAME-(\d{2})([A-Z]{3})(\d{2})(\d{2})(\d{2})")
+_MONTHS = {
+    "JAN": 1,
+    "FEB": 2,
+    "MAR": 3,
+    "APR": 4,
+    "MAY": 5,
+    "JUN": 6,
+    "JUL": 7,
+    "AUG": 8,
+    "SEP": 9,
+    "OCT": 10,
+    "NOV": 11,
+    "DEC": 12,
+}
+_ET = ZoneInfo("America/New_York")
+
+
+def mlb_game_start_utc(event_ticker: str | None) -> datetime | None:
+    """Parse an MLB Kalshi ticker's scheduled start (ET) → tz-aware UTC.
+    Returns None if the ticker is absent or does not match the expected shape."""
+    if not event_ticker:
+        return None
+    m = _MLB_TICKER_RE.match(event_ticker)
+    if m is None:
+        return None
+    yy, mon, dd, hh, mm = m.groups()
+    month = _MONTHS.get(mon)
+    if month is None:
+        return None
+    try:
+        local = datetime(2000 + int(yy), month, int(dd), int(hh), int(mm), tzinfo=_ET)
+    except ValueError:
+        return None
+    return local.astimezone(UTC)
+
+
+@dataclass(frozen=True)
+class PregameEvent:
+    event: str
+    prob: float
+    outcome: bool
+    predicted_at: datetime
+    game_start: datetime
+
+
+def reduce_pregame_events(
+    rows: Iterable[tuple[str | None, float, bool, datetime]],
+) -> tuple[list[PregameEvent], int, int]:
+    """Collapse ledger rows to one pre-game forecast per game.
+
+    ``rows``: (event_ticker, predicted_prob, outcome, predicted_at). Rows whose
+    ``predicted_at`` is at/after the game's start are DROPPED as non-forecasts
+    (in-play or post-settlement); rows with an unparseable ticker are dropped
+    too. Among the surviving pre-game rows for a game, the LAST one (max
+    predicted_at) — the model's final committed forecast — represents the game.
+
+    Returns ``(events_sorted_by_game_start, n_nonforecast_dropped,
+    n_unparseable_dropped)``.
+    """
+    by_event: dict[str, PregameEvent] = {}
+    n_nonforecast = 0
+    n_unparseable = 0
+    for ticker, prob, outcome, predicted_at in rows:
+        game_start = mlb_game_start_utc(ticker)
+        if game_start is None:
+            n_unparseable += 1
+            continue
+        if predicted_at >= game_start:
+            n_nonforecast += 1
+            continue
+        assert ticker is not None  # game_start parsed => ticker present
+        prior = by_event.get(ticker)
+        if prior is None or predicted_at > prior.predicted_at:
+            by_event[ticker] = PregameEvent(
+                event=ticker,
+                prob=float(prob),
+                outcome=bool(outcome),
+                predicted_at=predicted_at,
+                game_start=game_start,
+            )
+    events = sorted(by_event.values(), key=lambda e: (e.game_start, e.event))
+    return events, n_nonforecast, n_unparseable
+
+
+def build_windows(
+    candidate: Sequence[PregameEvent],
+    incumbent: Sequence[PregameEvent],
+    n_target: int,
+) -> tuple[list[tuple[float, bool]], list[tuple[float, bool]]]:
+    """Candidate = its first n_target games by game_start. Incumbent = its
+    latest n_target games that STARTED before the candidate's first game
+    (chronological). Both inputs must be sorted by game_start ascending
+    (``reduce_pregame_events`` guarantees this). No game appears in both."""
+    if not candidate:
+        return [], [(e.prob, e.outcome) for e in incumbent[-n_target:]]
+    boundary = candidate[0].game_start
+    cand_window = candidate[:n_target]
+    inc_before = [e for e in incumbent if e.game_start < boundary]
+    inc_window = inc_before[-n_target:]
+    return (
+        [(e.prob, e.outcome) for e in cand_window],
+        [(e.prob, e.outcome) for e in inc_window],
+    )
 
 
 @dataclass(frozen=True)

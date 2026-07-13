@@ -6,13 +6,15 @@ against the incumbent's Brier over the preceding same-length window (tolerance
 +0.01 — candidate may be at most 0.01 worse). Read-only; the verdict is
 operator input, not an automatic demotion.
 
-"Game", not "row": the MLB paper trader re-scores each contract every cycle,
-so the ledger holds many correlated rows per event (dozens for one game). This
-check collapses to ONE representative row per game (the final prediction before
-settlement) so n reflects the ADR's "~12-15/day settled" games, not the raw
-re-prediction count. Both windows are anchored on prediction time (a clean
-production handover makes predicted_at contemporaneous; settled_at is scrambled
-by backfill bursts).
+Two ledger hazards are filtered (see sibyl.autopilot.live_secondary):
+  1. re-scoring — one game has dozens of correlated rows → collapse to one
+     pre-game forecast per game;
+  2. non-forecasts — rows "predicted" at/after game start (incl. a 2026-07-12
+     backfill burst that re-scored already-SETTLED June/July markets) are
+     dropped, since scoring a known outcome is lookahead.
+The game start is parsed from the Kalshi ticker (ET). Both windows are anchored
+on that game start, not settled_at (scrambled by backfill) or predicted_at
+(a re-scan-cadence artifact). Dropped-row counts are reported.
 
 Run on gmk (needs /etc/sibyl/env for PG):
     set -a; . /etc/sibyl/env; set +a
@@ -37,7 +39,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from sibyl.autopilot.live_secondary import (  # noqa: E402
     DEFAULT_N_TARGET,
     DEFAULT_TOLERANCE,
+    build_windows,
     evaluate_live_secondary,
+    reduce_pregame_events,
 )
 
 
@@ -118,77 +122,42 @@ def _resolve_models(db, domain: str, candidate: str | None, incumbent: str | Non
     return (candidate, cand_ver), (incumbent, inc_ver)
 
 
-# One representative row per GAME. The MLB paper trader re-scores each contract
-# every cycle, so the ledger holds many correlated rows per event (e.g. 42 rows
-# for one game); scoring per-row would (a) inflate n far past the ADR's
-# "~12-15/day settled" games and (b) weight games by how often they were
-# re-predicted. DISTINCT ON collapses to the LAST prediction per event (the
-# model's final committed forecast before settlement). Deterministic
-# tiebreakers make the window reproducible across runs.
-_PER_EVENT_CTE = """
-    SELECT DISTINCT ON (COALESCE(event_ticker, contract_id))
-        COALESCE(event_ticker, contract_id) AS evt,
-        predicted_prob AS p, outcome AS y, predicted_at
-    FROM alpha_event_ledger
-    WHERE domain = %s AND model_id = %s AND model_version = %s AND NOT is_backtest
-        AND outcome IS NOT NULL AND settled_at IS NOT NULL
-        {extra}
-    ORDER BY COALESCE(event_ticker, contract_id), predicted_at DESC, contract_id DESC
-"""
-
-
-def _raw_row_count(db, domain, model_id, version, extra_sql="", extra_params=()):
-    row = db.fetch_one_dict(
-        "SELECT COUNT(*) AS n FROM alpha_event_ledger "
-        "WHERE domain = %s AND model_id = %s AND model_version = %s AND NOT is_backtest "
-        "AND outcome IS NOT NULL AND settled_at IS NOT NULL " + extra_sql,
-        (domain, model_id, version, *extra_params),
+def _fetch_settled_rows(db, domain, model_id, version):
+    """All settled, non-backtest ledger rows for a (model_id, version), as
+    (event_ticker, predicted_prob, outcome, predicted_at) tuples. Bounded by a
+    model's lifetime; the pure reduce_pregame_events collapses re-scores and
+    drops non-forecasts."""
+    rows = db.fetch_all_dicts(
+        "SELECT event_ticker, predicted_prob AS p, outcome AS y, predicted_at "
+        "FROM alpha_event_ledger "
+        "WHERE domain = %s AND model_id = %s AND model_version = %s "
+        "AND NOT is_backtest AND outcome IS NOT NULL AND settled_at IS NOT NULL",
+        (domain, model_id, version),
     )
-    return int(row["n"]) if row else 0
+    return [(r["event_ticker"], r["p"], r["y"], r["predicted_at"]) for r in rows]
 
 
 def _fetch_windows(db, domain, candidate, incumbent, n_target):
-    """Both windows are ONE representative row per game, anchored on
-    prediction time (a clean production handover — the incumbent stops
-    predicting when deprecated, the candidate starts when promoted — so
-    predicted_at gives adjacent, contemporaneous windows; settled_at would be
-    scrambled by backfill bursts).
+    """Fetch + reduce both sides to pre-game, per-game forecasts, then window.
 
-    Candidate: its first n_target games by predicted_at (the games it called
-    first that have since settled). Incumbent: its last n_target games
-    predicted before the candidate's first prediction. Returns
-    (cand_pairs, inc_pairs, boundary, cand_raw_rows, inc_raw_rows).
+    Returns (cand_pairs, inc_pairs, boundary_game_start, cand_stats, inc_stats)
+    where *_stats = (n_raw_rows, n_games, n_nonforecast_dropped,
+    n_unparseable_dropped). The drop counts surface the lookahead
+    contamination + any ticker-parse gaps to the operator.
     """
     cand_id, cand_ver = candidate
     inc_id, inc_ver = incumbent
 
-    boundary_row = db.fetch_one_dict(
-        "SELECT MIN(predicted_at) AS first_pred FROM alpha_event_ledger "
-        "WHERE domain = %s AND model_id = %s AND model_version = %s AND NOT is_backtest",
-        (domain, cand_id, cand_ver),
-    )
-    boundary = boundary_row["first_pred"] if boundary_row else None
-    if boundary is None:
-        return [], [], None, 0, 0
+    cand_raw = _fetch_settled_rows(db, domain, cand_id, cand_ver)
+    inc_raw = _fetch_settled_rows(db, domain, inc_id, inc_ver)
+    cand_events, cand_nf, cand_unp = reduce_pregame_events(cand_raw)
+    inc_events, inc_nf, inc_unp = reduce_pregame_events(inc_raw)
 
-    cand_rows = db.fetch_all_dicts(
-        f"WITH per_event AS ({_PER_EVENT_CTE.format(extra='')}) "
-        "SELECT p, y FROM per_event ORDER BY predicted_at ASC, evt ASC LIMIT %s",
-        (domain, cand_id, cand_ver, n_target),
-    )
-    inc_rows = db.fetch_all_dicts(
-        f"WITH per_event AS ({_PER_EVENT_CTE.format(extra='AND predicted_at < %s')}) "
-        "SELECT p, y FROM per_event ORDER BY predicted_at DESC, evt DESC LIMIT %s",
-        (domain, inc_id, inc_ver, boundary, n_target),
-    )
-    inc_rows.reverse()  # back to chronological
-
-    cand_raw = _raw_row_count(db, domain, cand_id, cand_ver)
-    inc_raw = _raw_row_count(db, domain, inc_id, inc_ver, "AND predicted_at < %s", (boundary,))
-
-    cand = [(float(r["p"]), bool(r["y"])) for r in cand_rows]
-    inc = [(float(r["p"]), bool(r["y"])) for r in inc_rows]
-    return cand, inc, boundary, cand_raw, inc_raw
+    cand_pairs, inc_pairs = build_windows(cand_events, inc_events, n_target)
+    boundary = cand_events[0].game_start if cand_events else None
+    cand_stats = (len(cand_raw), len(cand_events), cand_nf, cand_unp)
+    inc_stats = (len(inc_raw), len(inc_events), inc_nf, inc_unp)
+    return cand_pairs, inc_pairs, boundary, cand_stats, inc_stats
 
 
 def main() -> int:
@@ -203,24 +172,34 @@ def main() -> int:
 
     db = _open_db()
     candidate, incumbent = _resolve_models(db, args.domain, args.candidate, args.incumbent)
-    cand, inc, boundary, cand_raw, inc_raw = _fetch_windows(
+    cand, inc, boundary, cand_stats, inc_stats = _fetch_windows(
         db, args.domain, candidate, incumbent, args.n_target
     )
     verdict = evaluate_live_secondary(cand, inc, n_target=args.n_target, tolerance=args.tolerance)
 
     cand_id, cand_ver = candidate
     inc_id, inc_ver = incumbent
+    c_rows, c_games, c_nf, c_unp = cand_stats
+    i_rows, i_games, i_nf, i_unp = inc_stats
     print(f"ADR-025 live-secondary check — domain={args.domain}")
     print(
-        f"  candidate: {cand_id} v{cand_ver} — {len(cand)} settled GAMES "
-        f"(from {cand_raw} ledger rows; one final prediction per game)"
+        f"  candidate: {cand_id} v{cand_ver} — {c_games} pre-game forecast GAMES "
+        f"(from {c_rows} settled rows; dropped {c_nf} non-forecast "
+        f"[in-play/post-settle], {c_unp} unparseable-ticker)"
     )
     print(
-        f"  incumbent: {inc_id} v{inc_ver} — {len(inc)} settled GAMES "
-        f"predicted before boundary (from {inc_raw} ledger rows)"
+        f"  incumbent: {inc_id} v{inc_ver} — {i_games} pre-game forecast GAMES "
+        f"(from {i_rows} settled rows; dropped {i_nf} non-forecast, "
+        f"{i_unp} unparseable-ticker)"
     )
-    print(f"  boundary (candidate's first predicted_at): {boundary}")
-    print(f"  compared over {verdict.n_compared} games (Brier per game)")
+    print(f"  boundary (candidate's first live game start, UTC): {boundary}")
+    print(f"  compared over {verdict.n_compared} games (Brier per game, pre-game only)")
+    if c_nf or i_nf:
+        print(
+            f"  ⚠ {c_nf + i_nf} ledger rows were non-forecasts (predicted at/after "
+            "game start — a paper-trader backfill re-scored already-settled markets); "
+            "excluded so they can't corrupt Brier. Worth a data-quality look."
+        )
     print(f"  VERDICT: {verdict.verdict}")
     print(f"  {verdict.reason}")
 
@@ -231,10 +210,16 @@ def main() -> int:
             "candidate_version": cand_ver,
             "incumbent": inc_id,
             "incumbent_version": inc_ver,
-            "candidate_raw_rows": cand_raw,
-            "incumbent_raw_rows": inc_raw,
+            "candidate_rows_settled": c_rows,
+            "candidate_games_pregame": c_games,
+            "candidate_nonforecast_dropped": c_nf,
+            "candidate_unparseable_dropped": c_unp,
+            "incumbent_rows_settled": i_rows,
+            "incumbent_games_pregame": i_games,
+            "incumbent_nonforecast_dropped": i_nf,
+            "incumbent_unparseable_dropped": i_unp,
             "unit": "game",
-            "boundary": str(boundary) if boundary else None,
+            "boundary_game_start_utc": str(boundary) if boundary else None,
         }
         Path(args.json).write_text(json.dumps(payload, indent=2) + "\n")
         print(f"  json → {args.json}")

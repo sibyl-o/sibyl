@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from sibyl.autopilot.live_secondary import (
     LiveSecondaryVerdict,
+    PregameEvent,
     brier,
+    build_windows,
     evaluate_live_secondary,
+    mlb_game_start_utc,
+    reduce_pregame_events,
 )
+
+
+def _utc(y, mo, d, h, mi):
+    return datetime(y, mo, d, h, mi, tzinfo=UTC)
 
 
 def _pairs(probs_outcomes: list[tuple[float, bool]]) -> list[tuple[float, bool]]:
@@ -95,3 +105,84 @@ class TestEvaluateLiveSecondary:
         assert d["verdict"] == "PASS"
         assert isinstance(d["delta"], float)
         assert LiveSecondaryVerdict(**d) == v
+
+
+class TestMlbGameStartUtc:
+    def test_parses_et_to_utc_edt(self):
+        # 2026-07-12 14:10 ET (EDT = UTC-4) -> 18:10 UTC
+        gs = mlb_game_start_utc("KXMLBGAME-26JUL121410LAAMIN")
+        assert gs == _utc(2026, 7, 12, 18, 10)
+
+    def test_none_on_missing(self):
+        assert mlb_game_start_utc(None) is None
+        assert mlb_game_start_utc("") is None
+
+    def test_none_on_non_mlb_or_malformed(self):
+        assert mlb_game_start_utc("KXNHLGAME-26JUL121410XYZ") is None
+        assert mlb_game_start_utc("KXMLBGAME-26XXX121410AB") is None  # bad month
+        assert mlb_game_start_utc("KXMLBGAME-shortish") is None
+
+
+class TestReducePregameEvents:
+    def test_drops_nonforecast_and_dedups_to_last_pregame(self):
+        # game starts 2026-07-12 18:10 UTC
+        t = "KXMLBGAME-26JUL121410LAAMIN"
+        rows = [
+            (t, 0.4, True, _utc(2026, 7, 12, 12, 0)),  # pre-game, early
+            (t, 0.6, True, _utc(2026, 7, 12, 17, 0)),  # pre-game, LAST -> kept
+            (t, 0.9, True, _utc(2026, 7, 12, 19, 0)),  # in-play -> dropped
+        ]
+        events, n_nf, n_unp = reduce_pregame_events(rows)
+        assert n_nf == 1 and n_unp == 0
+        assert len(events) == 1
+        assert events[0].prob == 0.6  # the last PRE-game prediction
+
+    def test_post_settlement_backfill_is_dropped(self):
+        # a June-30 game "predicted" on July-12 (game_start far in the past)
+        t = "KXMLBGAME-26JUN302140SFAZ"  # 2026-06-30 21:40 ET
+        rows = [(t, 0.5, False, _utc(2026, 7, 12, 12, 44))]
+        events, n_nf, n_unp = reduce_pregame_events(rows)
+        assert events == [] and n_nf == 1 and n_unp == 0
+
+    def test_unparseable_counted(self):
+        rows = [("GARBAGE-TICKER", 0.5, True, _utc(2026, 7, 12, 12, 0))]
+        events, n_nf, n_unp = reduce_pregame_events(rows)
+        assert events == [] and n_nf == 0 and n_unp == 1
+
+    def test_sorted_by_game_start(self):
+        early = "KXMLBGAME-26JUL121200AABB"  # 12:00 ET
+        late = "KXMLBGAME-26JUL121600CCDD"  # 16:00 ET
+        rows = [
+            (late, 0.5, True, _utc(2026, 7, 12, 15, 0)),
+            (early, 0.5, True, _utc(2026, 7, 12, 11, 0)),
+        ]
+        events, _, _ = reduce_pregame_events(rows)
+        assert [e.event for e in events] == [early, late]
+
+
+def _ev(ticker, prob, outcome, gs_hour):
+    gs = _utc(2026, 7, 12, gs_hour, 0)
+    return PregameEvent(ticker, prob, outcome, gs, gs)
+
+
+class TestBuildWindows:
+    def test_candidate_first_incumbent_preceding_nonoverlapping(self):
+        # candidate games start at hours 10, 11; incumbent at 8, 9 (before), 12 (after)
+        cand = [_ev("c10", 1.0, True, 10), _ev("c11", 0.0, False, 11)]
+        inc = [_ev("i8", 0.5, True, 8), _ev("i9", 0.5, False, 9), _ev("i12", 0.5, True, 12)]
+        cw, iw = build_windows(cand, inc, n_target=100)
+        assert cw == [(1.0, True), (0.0, False)]
+        # only incumbent games BEFORE the candidate's first (hour 10) qualify
+        assert iw == [(0.5, True), (0.5, False)]
+
+    def test_incumbent_keeps_latest_n_before_boundary(self):
+        cand = [_ev("c10", 1.0, True, 10)]
+        inc = [_ev("i6", 0.1, True, 6), _ev("i7", 0.2, True, 7), _ev("i8", 0.3, True, 8)]
+        cw, iw = build_windows(cand, inc, n_target=2)
+        # latest 2 before hour 10, chronological
+        assert iw == [(0.2, True), (0.3, True)]
+
+    def test_empty_candidate(self):
+        cw, iw = build_windows([], [_ev("i8", 0.5, True, 8)], n_target=100)
+        assert cw == []
+        assert iw == [(0.5, True)]
