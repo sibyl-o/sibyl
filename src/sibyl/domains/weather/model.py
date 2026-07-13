@@ -561,7 +561,20 @@ class WeatherPredictionModel(PredictionModel):
         # weather CRPS ladder incoherent (the scorer's own B-leg flip then produced a
         # non-monotone exceedance ladder → every event rejected, zero CRPS rows).
         default_direction = "T" if contract_type == "daily_high" else "B"
-        direction = str(metadata.extra.get("direction") or default_direction).upper()
+        raw_direction = metadata.extra.get("direction")
+        direction = str(raw_direction or default_direction).upper()
+        if direction not in ("T", "B"):
+            # A malformed direction must never SILENTLY return the canonical side
+            # (that was the whole class of bug this fixes). Fail loud, fall back to
+            # the metric-natural side (behaviour-preserving), and surface the parse.
+            logger.warning(
+                "weather: unrecognized contract direction %r for %s; "
+                "falling back to metric-natural %s",
+                raw_direction,
+                contract_id,
+                default_direction,
+            )
+            direction = default_direction
         if contract_type == "daily_high" and direction == "B":
             probability = 1.0 - probability  # YES = high <= threshold
         elif contract_type == "daily_low" and direction == "T":

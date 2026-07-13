@@ -221,6 +221,50 @@ class TestContractDirection:
         # forecast low 15 < threshold 20 → P(low>20) is LOW (the flip of P(low<20)).
         assert result["probability"] < 0.5
 
+    @pytest.mark.parametrize(
+        ("contract_type", "direction", "forecast_key", "forecast", "expect_high"),
+        [
+            # forecast is FAR on the YES side, so P(YES) must be > 0.5 (expect_high),
+            # or FAR on the NO side, so P(YES) < 0.5. One row per (metric × direction).
+            ("daily_high", "T", "forecast_high_f", 50.0, True),  # high>>35 → above YES
+            ("daily_high", "B", "forecast_high_f", 50.0, False),  # high>>35 → below NO
+            ("daily_low", "B", "forecast_low_f", 10.0, True),  # low<<20 → below YES
+            ("daily_low", "T", "forecast_low_f", 10.0, False),  # low<<20 → above NO
+        ],
+    )
+    def test_direction_matrix(
+        self,
+        model: WeatherPredictionModel,
+        contract_type: str,
+        direction: str,
+        forecast_key: str,
+        forecast: float,
+        expect_high: bool,
+    ) -> None:
+        thr = 35 if contract_type == "daily_high" else 20
+        meta = _meta(city="CHI", threshold=thr, contract_type=contract_type)
+        meta.extra["direction"] = direction
+        result = model.predict_full("KX-26JAN15-CHI", meta, **{forecast_key: forecast})
+        if expect_high:
+            assert result["probability"] > 0.5
+        else:
+            assert result["probability"] < 0.5
+
+    def test_malformed_direction_falls_back_to_metric_natural(
+        self,
+        model: WeatherPredictionModel,
+    ) -> None:
+        """A garbage direction must not silently return the canonical side unflagged.
+
+        It falls back to the metric-natural side (== old behaviour) — for daily_high
+        that is above (T), so no flip: same as the default-direction case.
+        """
+        meta = _meta(city="CHI", threshold=35)
+        meta.extra["direction"] = "GARBAGE"
+        result = model.predict_full("KXHIGH-26JAN15-CHI-X35", meta, forecast_high_f=42.0)
+        # Falls back to daily_high default (T) → P(high>35) high, unchanged.
+        assert result["probability"] > 0.5
+
 
 # -------------------------------------------------------------------
 # TestDailyLowPrediction
