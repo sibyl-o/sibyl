@@ -181,7 +181,22 @@ _PRE_GATE_RECORD_DOMAINS = _CRPS_FORECAST_DOMAINS | frozenset({"crypto"})
 # recording fires per scan cycle AND the legacy post-approval record call still runs
 # for approved signals — the same seen-set dedups both, so an approved crypto signal
 # never double-writes.
-_RECORD_ONCE_DOMAINS = _PRE_GATE_RECORD_DOMAINS | frozenset({"economics"})
+#
+# The sports domains (mlb/nfl/nhl) join here for the SAME reason (2026-07-13): they
+# record POST-approval (not pre-gate), but the approved-signal record call fires every
+# 30s poll cycle for each still-open contract, and `predicted_at=now()` in the natural
+# key meant each contract wrote 10-30 duplicate now()-stamped rows (the 07-11/12 MLB
+# lookahead-contamination burst). This is the flood stopgap; it does NOT fix the deeper
+# "predicted after game start" validity problem — a game-start guard is the root fix.
+#
+# Keying `_forecast_seen` on contract_id alone is CORRECT for this ledger (not a coarse
+# collision hazard): the alpha_event_ledger is a FORECAST-skill ledger where ADR-021
+# wants exactly ONE decision-time row per contract; Kalshi sports contract_ids are
+# side-specific (…-LAA ≠ …-SEA), so opposite sides never collide; sports paper books run
+# a single @production model, so no cross-model collision; and EXIT/TRIM position
+# lifecycle is tracked in `_signal_registry`/PnLTracker, NOT here — an EXIT reaching this
+# path would only re-record the same forecast, which record-once rightly suppresses.
+_RECORD_ONCE_DOMAINS = _PRE_GATE_RECORD_DOMAINS | frozenset({"economics", "mlb", "nfl", "nhl"})
 
 # ADR-021 #44 crypto-void (2026-06-29): scalar-bracket domains whose recorded
 # predictions are settled from Kalshi's AUTHORITATIVE public result (read-only, no

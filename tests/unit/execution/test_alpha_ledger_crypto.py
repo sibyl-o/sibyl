@@ -297,8 +297,12 @@ def test_record_alpha_prediction_weather_still_records_once():
     assert len(db.rows) == 1
 
 
-def test_record_alpha_prediction_mlb_still_records_per_cycle():
-    # mlb is NOT in _RECORD_ONCE_DOMAINS — per-cycle recording is unchanged.
+def test_record_alpha_prediction_mlb_records_once_per_contract():
+    # 2026-07-13 flood fix: mlb (and nfl/nhl) joined _RECORD_ONCE_DOMAINS. The
+    # approved-signal record call fires every 30s poll cycle, and predicted_at=now()
+    # in the ledger natural key meant each contract wrote 10-30 duplicate now()-stamped
+    # rows (the 07-11/12 MLB lookahead-contamination burst). Now dedups to ONE row per
+    # contract, like economics.
     db = _FakeLedgerDb()
     lt = _make_trader(
         db,
@@ -310,7 +314,44 @@ def test_record_alpha_prediction_mlb_still_records_per_cycle():
     cid = "KXMLBGAME-26JUN302140LAASEA-LAA"
     lt._record_alpha_prediction(_sig(cid, domain="mlb"))
     lt._record_alpha_prediction(_sig(cid, domain="mlb"))
-    assert len(db.rows) == 2
+    assert len(db.rows) == 1
+    assert cid in lt._forecast_seen
+
+
+def test_record_alpha_prediction_nfl_nhl_record_once_per_contract():
+    # Same flood fix covers the other two sports (latent until their seasons open).
+    for domain, mid, cid in (
+        ("nfl", "nfl_lf4", "KXNFLGAME-26SEP07-KCBAL-KC"),
+        ("nhl", "nhl_v1", "KXNHLGAME-26OCT07-BOSTOR-BOS"),
+    ):
+        db = _FakeLedgerDb()
+        lt = _make_trader(
+            db,
+            tournament_model_id="",
+            production_model_id=mid,
+            model_cache={mid: (1, f"models/{mid}")},
+            ledger_domain=domain,
+        )
+        lt._record_alpha_prediction(_sig(cid, domain=domain))
+        lt._record_alpha_prediction(_sig(cid, domain=domain))
+        assert len(db.rows) == 1, f"{domain} should record once per contract"
+
+
+def test_record_alpha_prediction_mlb_distinct_contracts_still_record():
+    # Record-once is PER CONTRACT, not per domain — two DIFFERENT mlb contracts (e.g.
+    # both sides of a game, which are side-specific Kalshi ids) must each record.
+    # Guards against the seen-set becoming a domain-wide kill-switch.
+    db = _FakeLedgerDb()
+    lt = _make_trader(
+        db,
+        tournament_model_id="",
+        production_model_id="mlb_v1",
+        model_cache={"mlb_v1": (1, "models/mlb_v1")},
+        ledger_domain="mlb",
+    )
+    lt._record_alpha_prediction(_sig("KXMLBGAME-26JUN302140LAASEA-LAA", domain="mlb"))
+    lt._record_alpha_prediction(_sig("KXMLBGAME-26JUN302140LAASEA-SEA", domain="mlb"))
+    assert len(db.rows) == 2  # distinct contract_ids → distinct rows
 
 
 def test_record_alpha_prediction_uses_production_model_id_for_binary_mlb():
