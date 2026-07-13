@@ -670,6 +670,32 @@ class TestBenignNoFixGapSuppression:
         sub._enqueue_gap_ticket.assert_not_called()
         assert sub.benign_no_fix_count == 0
 
+    def test_mlb_drawdown_no_diff_suppressed_by_curated_playbook(self, tmp_repo, artifact_dir):
+        # OPS #2215: an mlb drawdown trip the LLM can't auto-fix must NOT mint a
+        # kill_switch_no_playbook gap ticket — the curated baseline makes
+        # `playbooks` non-empty, hitting KSI's suppression branch. PG is forced
+        # dry so the *real* curated fallback (not a mock) is the path exercised.
+        sub, _, _ = _make_subscriber(
+            repo=tmp_repo,
+            artifact_dir=artifact_dir,
+            llm_response="Root cause: correct halt of a losing book; no code fix.\n",
+        )
+        sub._enqueue_gap_ticket = MagicMock()
+        with patch(
+            "sibyl.learning.playbook_store.PlaybookStore", side_effect=RuntimeError("no pg")
+        ):
+            result = sub.handle(
+                trip_id=1360,
+                payload=_trip_payload(reason="drawdown", domain="mlb"),
+                domain="mlb",
+            )
+        assert result.status == "investigation_only"
+        assert result.note == "no_diff_block"
+        # Curated baseline found → gap ticket suppressed, and it is NOT counted as
+        # a benign-reason skip (drawdown ∉ BENIGN_NO_FIX_REASONS).
+        sub._enqueue_gap_ticket.assert_not_called()
+        assert sub.benign_no_fix_count == 0
+
     def test_benign_reason_with_clean_diff_still_opens_pr(self, tmp_repo, artifact_dir):
         # The skip is scoped to the no-diff path: if the LLM *does* produce a
         # valid fix for a benign-class trip, the PR path is unaffected.
