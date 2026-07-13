@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from sibyl.execution.live_trader import (
+    _GAME_START_GUARDED_DOMAINS,
     _LEDGER_DOMAINS,
     LiveTrader,
     _crypto_horizon_bucket,
@@ -44,6 +45,11 @@ def _sig(cid: str, *, domain: str = "crypto", created: datetime | None = None) -
         metadata={},
         created_at=created or datetime.now(UTC),
     )
+
+
+# A pre-game decision time for the JUN30 21:40 ET (= JUL 1 01:40 UTC) test contract,
+# so recording-behavior tests pass the PR-C game-start guard (a genuine forecast).
+_PREGAME = datetime(2026, 6, 30, 12, 0, tzinfo=UTC)
 
 
 # ── Gate constant ───────────────────────────────────────────────────────────
@@ -157,6 +163,11 @@ def _make_trader(
     lt._alpha_ledger = AlphaEventLedger(db=db)
     lt._signal_registry = {}
     lt._forecast_seen = set()  # record-once dedup for _RECORD_ONCE_DOMAINS
+    # PR-C game-start guard state (set in __init__, but this uses __new__)
+    lt._game_start_cache = {}
+    lt._record_skipped_game_started = {}
+    lt._record_skipped_no_game_start = {}
+    lt._skipped_contracts_logged = set()
     return lt
 
 
@@ -312,8 +323,8 @@ def test_record_alpha_prediction_mlb_records_once_per_contract():
         ledger_domain="mlb",
     )
     cid = "KXMLBGAME-26JUN302140LAASEA-LAA"
-    lt._record_alpha_prediction(_sig(cid, domain="mlb"))
-    lt._record_alpha_prediction(_sig(cid, domain="mlb"))
+    lt._record_alpha_prediction(_sig(cid, domain="mlb", created=_PREGAME))
+    lt._record_alpha_prediction(_sig(cid, domain="mlb", created=_PREGAME))
     assert len(db.rows) == 1
     assert cid in lt._forecast_seen
 
@@ -349,8 +360,12 @@ def test_record_alpha_prediction_mlb_distinct_contracts_still_record():
         model_cache={"mlb_v1": (1, "models/mlb_v1")},
         ledger_domain="mlb",
     )
-    lt._record_alpha_prediction(_sig("KXMLBGAME-26JUN302140LAASEA-LAA", domain="mlb"))
-    lt._record_alpha_prediction(_sig("KXMLBGAME-26JUN302140LAASEA-SEA", domain="mlb"))
+    lt._record_alpha_prediction(
+        _sig("KXMLBGAME-26JUN302140LAASEA-LAA", domain="mlb", created=_PREGAME)
+    )
+    lt._record_alpha_prediction(
+        _sig("KXMLBGAME-26JUN302140LAASEA-SEA", domain="mlb", created=_PREGAME)
+    )
     assert len(db.rows) == 2  # distinct contract_ids → distinct rows
 
 
@@ -365,7 +380,7 @@ def test_record_alpha_prediction_uses_production_model_id_for_binary_mlb():
         production_model_id="mlb_v1",
         model_cache={"mlb_v1": (1, "models/mlb_v1")},
     )
-    sig = _sig("KXMLBGAME-26JUN302140LAASEA-LAA", domain="mlb")
+    sig = _sig("KXMLBGAME-26JUN302140LAASEA-LAA", domain="mlb", created=_PREGAME)
 
     lt._record_alpha_prediction(sig)
 
@@ -398,7 +413,7 @@ def test_record_alpha_prediction_resolves_empty_domain_for_single_domain_book():
         model_cache={"mlb_v1": (1, "models/mlb_v1")},
         ledger_domain="mlb",  # process-level domain for the single-domain mlb book
     )
-    sig = _sig("KXMLBGAME-26JUN302140LAASEA-LAA", domain="")  # empty domain!
+    sig = _sig("KXMLBGAME-26JUN302140LAASEA-LAA", domain="", created=_PREGAME)  # empty domain!
 
     lt._record_alpha_prediction(sig)
 
@@ -568,3 +583,90 @@ async def test_ensemble_no_side_signal_records_yes_prob_end_to_end():
     # not the blended bet-side confidence 0.65.
     assert row["predicted_prob"] == pytest.approx(0.35)
     assert row["predicted_prob"] == pytest.approx(1.0 - sig.model_prob)
+
+
+# ── Producer-side game-start guard (PR-C) ────────────────────────────────────
+
+# KXMLBGAME-26JUL121410LAAMIN → 2026-07-12 14:10 ET (EDT) = 18:10 UTC first pitch.
+_MLB_GAME = "KXMLBGAME-26JUL121410LAAMIN"
+
+
+def _mlb_trader(db):
+    return _make_trader(
+        db,
+        tournament_model_id="",
+        production_model_id="mlb_v1",
+        model_cache={"mlb_v1": (1, "models/mlb_v1")},
+        ledger_domain="mlb",
+    )
+
+
+def test_game_start_guard_scope_is_mlb_only():
+    # nfl/nhl join only once their game-start resolvers land (DB kickoff / ingestion).
+    assert _GAME_START_GUARDED_DOMAINS == frozenset({"mlb"})
+
+
+def test_pregame_mlb_prediction_is_recorded():
+    db = _FakeLedgerDb()
+    lt = _mlb_trader(db)
+    # predicted 12:00 UTC, well before the 18:10 UTC first pitch → genuine forecast
+    lt._record_alpha_prediction(
+        _sig(_MLB_GAME, domain="mlb", created=datetime(2026, 7, 12, 12, 0, tzinfo=UTC))
+    )
+    assert len(db.rows) == 1
+    assert not lt._record_skipped_game_started
+
+
+def test_post_start_mlb_prediction_is_dropped():
+    db = _FakeLedgerDb()
+    lt = _mlb_trader(db)
+    # predicted 19:00 UTC, AFTER the 18:10 UTC first pitch → lookahead, dropped
+    lt._record_alpha_prediction(
+        _sig(_MLB_GAME, domain="mlb", created=datetime(2026, 7, 12, 19, 0, tzinfo=UTC))
+    )
+    assert len(db.rows) == 0
+    assert lt._record_skipped_game_started["mlb"] == 1
+    # not added to _forecast_seen (never recorded) → would re-skip next cycle
+    assert _MLB_GAME not in lt._forecast_seen
+
+
+def test_unparseable_ticker_fails_closed():
+    db = _FakeLedgerDb()
+    lt = _mlb_trader(db)
+    lt._record_alpha_prediction(
+        _sig("GARBAGE-TICKER", domain="mlb", created=datetime(2026, 7, 12, 12, 0, tzinfo=UTC))
+    )
+    assert len(db.rows) == 0  # fail-closed: unresolvable start → skip, not record
+    assert lt._record_skipped_no_game_start["mlb"] == 1
+
+
+def test_game_start_resolution_is_cached():
+    db = _FakeLedgerDb()
+    lt = _mlb_trader(db)
+    lt._record_alpha_prediction(
+        _sig(_MLB_GAME, domain="mlb", created=datetime(2026, 7, 12, 19, 0, tzinfo=UTC))
+    )
+    assert ("mlb", _MLB_GAME) in lt._game_start_cache
+    assert lt._game_start_cache[("mlb", _MLB_GAME)] == datetime(2026, 7, 12, 18, 10, tzinfo=UTC)
+
+
+def test_game_start_cache_key_is_domain_scoped():
+    # Same contract_id under two domains must NOT collide: mlb resolves to a real
+    # start, a domain with no resolver resolves to None (fail-closed). Guards the
+    # nfl/nhl-join future where a colliding id would otherwise poison the cache.
+    lt = _mlb_trader(_FakeLedgerDb())
+    assert lt._resolve_game_start_utc("mlb", _MLB_GAME) == datetime(2026, 7, 12, 18, 10, tzinfo=UTC)
+    # "nfl" is guarded-domain-shaped but has no resolver branch yet → None, and it
+    # does not clobber the cached mlb value under the same contract_id.
+    assert lt._resolve_game_start_utc("nfl", _MLB_GAME) is None
+    assert lt._game_start_cache[("mlb", _MLB_GAME)] is not None
+    assert lt._game_start_cache[("nfl", _MLB_GAME)] is None
+
+
+def test_missing_resolver_fails_closed(caplog):
+    # A domain added to the guarded set before its resolver lands must LOUDLY
+    # fail-closed (log an error + return None), never silently drop records.
+    lt = _mlb_trader(_FakeLedgerDb())
+    with caplog.at_level("ERROR"):
+        assert lt._resolve_game_start_utc("nfl", "KXNFLGAME-FAKE") is None
+    assert "no resolver" in caplog.text
