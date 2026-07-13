@@ -77,6 +77,11 @@ def main() -> int:
     report = evaluate_ece_regate(prod_stats, shadow_stats, n_floor=args.n_floor)
 
     print(f"ADR-023 ECE re-gate recheck — since predicted_at >= {args.since}")
+    print(
+        "  (skill = climatology variance − Brier, a signed difference — NOT a "
+        "[0,1] skill ratio; metric is per-row to match the recorded gate, "
+        "n_floor is on distinct settled events)"
+    )
     for label, s in (("production", prod_stats), ("shadow", shadow_stats)):
         if s is None:
             continue
