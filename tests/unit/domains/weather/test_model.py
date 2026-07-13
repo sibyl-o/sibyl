@@ -168,6 +168,61 @@ class TestDailyHighPrediction:
 
 
 # -------------------------------------------------------------------
+# TestContractDirection (W-a: apply parsed T/B direction, not just metric)
+# -------------------------------------------------------------------
+
+
+class TestContractDirection:
+    """The parsed T/B direction — not the high/low metric — decides P(YES).
+
+    A Kalshi high-temp market lists both an above (T) and a below (B) contract on
+    the same threshold. Before this fix predict_full branched only on the metric
+    (daily_high→P(high>thr)), so every below (B) contract recorded the inverted
+    (exceedance) probability as its YES prob.
+    """
+
+    def test_above_and_below_are_complementary_sides(
+        self,
+        model: WeatherPredictionModel,
+    ) -> None:
+        """T(above) and B(below) on the same event are complementary → sum to 1."""
+        above = _meta(city="CHI", threshold=35)  # no direction → daily_high default T
+        below = _meta(city="CHI", threshold=35)
+        below.extra["direction"] = "B"
+        r_above = model.predict_full("KXHIGHCHI-26JAN15-T35", above, forecast_high_f=42.0)
+        r_below = model.predict_full("KXHIGHCHI-26JAN15-B35", below, forecast_high_f=42.0)
+        # Forecast 42 vs threshold 35: above is likely, below is unlikely.
+        assert r_above["probability"] > 0.5
+        assert r_below["probability"] < 0.5
+        # P(high>35) + P(high<=35) == 1 for the same fitted distribution.
+        assert r_above["probability"] + r_below["probability"] == pytest.approx(
+            1.0, abs=1e-9
+        )
+
+    def test_daily_high_default_direction_unchanged(
+        self,
+        model: WeatherPredictionModel,
+    ) -> None:
+        """No direction key on a daily_high contract → above (T), behaviour preserved."""
+        meta = _meta(city="CHI", threshold=35)
+        result = model.predict_full(
+            "KXHIGH-26JAN15-CHI-T35", meta, forecast_high_f=42.0
+        )
+        assert result["probability"] > 0.5  # unchanged: still P(high>35)
+
+    def test_daily_low_above_direction_flips(
+        self,
+        model: WeatherPredictionModel,
+    ) -> None:
+        """daily_low + T(above): YES = low > threshold, the complement of the below side."""
+        meta = _meta(city="CHI", threshold=20, contract_type="daily_low")
+        meta.extra["direction"] = "T"
+        result = model.predict_full("KXLOW-26JAN15-CHI-T20", meta, forecast_low_f=15.0)
+        # forecast low 15 < threshold 20 → P(low>20) is LOW (the flip of P(low<20)).
+        assert result["probability"] < 0.5
+
+
+# -------------------------------------------------------------------
 # TestDailyLowPrediction
 # -------------------------------------------------------------------
 

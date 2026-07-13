@@ -549,6 +549,24 @@ class WeatherPredictionModel(PredictionModel):
             except Exception:
                 logger.warning("Weather Bayesian prediction failed", exc_info=True)
 
+        # Apply the contract DIRECTION (T=above / B=below). `probability` above is
+        # the metric's canonical side: P(high > threshold) for daily_high and
+        # P(low < threshold) for daily_low. But a Kalshi high/low market lists BOTH
+        # an above (T) and a below (B) contract on the same metric+threshold, so the
+        # parsed direction — not the metric — decides which side settles YES. Absent
+        # a direction (legacy T-only tickers), default to the metric's natural side
+        # so behaviour is unchanged (daily_high→T, daily_low→B). Without this flip,
+        # every below (B) high-temp contract recorded P(high>thr) as its YES prob —
+        # inverted (below-legs Brier 0.65 vs above-legs 0.09) — which also drove the
+        # weather CRPS ladder incoherent (the scorer's own B-leg flip then produced a
+        # non-monotone exceedance ladder → every event rejected, zero CRPS rows).
+        default_direction = "T" if contract_type == "daily_high" else "B"
+        direction = str(metadata.extra.get("direction") or default_direction).upper()
+        if contract_type == "daily_high" and direction == "B":
+            probability = 1.0 - probability  # YES = high <= threshold
+        elif contract_type == "daily_low" and direction == "T":
+            probability = 1.0 - probability  # YES = low >= threshold
+
         # Clamp to valid range
         probability = _safe_clamp(probability)
 
