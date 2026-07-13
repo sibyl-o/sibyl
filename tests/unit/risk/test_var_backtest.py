@@ -179,3 +179,36 @@ def test_summary_line_shape():
     line = rep.summary_line()
     assert line.startswith("var_backtest=MISCALIBRATED conf=0.95 window=60 n=60")
     assert "kupiec_p=" in line and "es_ratio=" in line
+
+
+def test_payload_insufficient_data_no_exception():
+    from sibyl.risk.var_backtest import var_backtest_payload
+
+    # fewer returns than the window → INSUFFICIENT_DATA, not a crash
+    payload = var_backtest_payload(
+        [0.001] * 10, confidence=0.95, window=60, generated_at="2026-07-13T05:35:00+00:00"
+    )
+    assert payload["verdict"] == "INSUFFICIENT_DATA"
+    assert payload["n_returns"] == 10
+    assert payload["n_obs"] == 0
+    assert "only 10 daily returns" in payload["reason"]
+    assert payload["generated_at"] == "2026-07-13T05:35:00+00:00"
+
+
+def test_payload_scored_flattens_report():
+    from sibyl.risk.var_backtest import var_backtest_payload
+
+    payload = var_backtest_payload(
+        [0.001] * 60 + [-0.01] * 60,
+        confidence=0.95,
+        window=60,
+        generated_at="2026-07-13T05:35:00+00:00",
+    )
+    assert payload["verdict"] in {"OK", "MISCALIBRATED", "INSUFFICIENT_DATA"}
+    assert payload["n_obs"] == 60
+    assert "kupiec_p" in payload and "cc_p" in payload and "es_ratio" in payload
+    assert payload["summary_line"].startswith("var_backtest=")
+    # JSON-serializable (the driver writes it verbatim)
+    import json
+
+    json.dumps(payload)

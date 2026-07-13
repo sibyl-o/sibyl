@@ -1,0 +1,21 @@
+[Unit]
+Description=Sibyl VaR/CVaR backtest — nightly score of the risk ladder's tail forecasts vs realized NAV returns (observe-only, ADR-021)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/write_var_backtest.py
+# rolls one historical-sim VaR/ES forecast per day over the trailing NAV curve
+TimeoutStartSec=600
+MemoryMax=2G
+Nice=10
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-var-backtest
+
+[Install]
+WantedBy=default.target
