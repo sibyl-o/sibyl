@@ -734,3 +734,15 @@ def test_report_crps_uses_event_denominator() -> None:
     s = report.series[0]
     card = next(c for c in s.checks if c.name == "cardinality")
     assert card.status == "pass"  # 13 series obs <= 13 distinct events
+
+
+def test_bracket_coherence_query_dedups_reemissions() -> None:
+    # 2026-07-13: the crypto record-path re-emits every bracket per poll cycle,
+    # so the Σp must be taken over DISTINCT contracts (earliest predicted_at),
+    # not raw re-emitted rows — else a coherent Σp≈1 partition reads as Σp=806
+    # and false-FAILs the whole measurement hero. Pin the dedup into the query.
+    from sibyl.monitoring.measurement_health import _BRACKET_COHERENCE_SELECT
+
+    q = " ".join(_BRACKET_COHERENCE_SELECT.split())
+    assert "DISTINCT ON (domain, event_ticker, contract_id)" in q
+    assert "predicted_at ASC" in q  # earliest = decision-time

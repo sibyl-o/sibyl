@@ -433,11 +433,26 @@ _COHERENT_SUM_HIGH = 1.25
 # events with >=2 recorded brackets (a partition). Read-only; the Python side
 # aggregates per-domain + assigns status (so the tolerance stays out of SQL and the
 # check is unit-testable with a fake row list).
+# Dedup to ONE row per (event, contract) at decision-time BEFORE summing the
+# partition (2026-07-13): the crypto record-path re-emits every bracket each
+# poll cycle (#1133 bloat), so a naive SUM(predicted_prob) GROUP BY event_ticker
+# counted a 10-bracket partition ~6-80x over and reported Σp=17-806 for a
+# partition that, deduped, sums to ~1.066 (coherent) — a false systemic-FAIL
+# that reddened the whole measurement hero. The inner DISTINCT ON mirrors the
+# scoring path's #1133 dedup (earliest predicted_at per contract), so the Σp
+# the coherence check judges is the SAME calibrated partition the RPS scorer
+# uses. HAVING >= 2 distinct brackets keeps a lone-leg event out (not a
+# partition to judge).
 _BRACKET_COHERENCE_SELECT = (
     "SELECT domain, event_ticker, SUM(predicted_prob) AS sum_p, COUNT(*) AS n_legs "
-    "FROM alpha_event_ledger "
-    "WHERE COALESCE(is_backtest, FALSE) = FALSE AND event_ticker IS NOT NULL "
-    "AND predicted_prob IS NOT NULL "
+    "FROM ("
+    "  SELECT DISTINCT ON (domain, event_ticker, contract_id) "
+    "    domain, event_ticker, contract_id, predicted_prob "
+    "  FROM alpha_event_ledger "
+    "  WHERE COALESCE(is_backtest, FALSE) = FALSE AND event_ticker IS NOT NULL "
+    "  AND predicted_prob IS NOT NULL "
+    "  ORDER BY domain, event_ticker, contract_id, predicted_at ASC"
+    ") d "
     "GROUP BY domain, event_ticker HAVING COUNT(*) >= 2"
 )
 
