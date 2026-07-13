@@ -198,6 +198,24 @@ _PRE_GATE_RECORD_DOMAINS = _CRPS_FORECAST_DOMAINS | frozenset({"crypto"})
 # path would only re-record the same forecast, which record-once rightly suppresses.
 _RECORD_ONCE_DOMAINS = _PRE_GATE_RECORD_DOMAINS | frozenset({"economics", "mlb", "nfl", "nhl"})
 
+# Domains whose alpha-ledger recording is GUARDED against lookahead: a prediction
+# whose decision time is at/after the game's scheduled start is a non-forecast and
+# is dropped (fail-closed) rather than recorded (the MLB 07-11/12 burst root fix,
+# PR-C). ONLY domains whose game START is reliably resolvable belong here:
+#   - mlb: parsed from the Kalshi ticker (ET→UTC) — enabled now.
+#   - nfl: available from the `games.kickoff` timestamptz — joins once the cached
+#     DB resolver lands (PR-C2, before the Sep NFL season).
+#   - nhl: game start is NOT persisted anywhere (games table is date-only) — joins
+#     only after game-time ingestion (Oct season runway).
+# A domain NOT in this set records unguarded (crypto/weather have no game-start
+# concept). Fail-CLOSED within the set: an unresolvable start time skips + counts,
+# rather than silently re-admitting the bug.
+_GAME_START_GUARDED_DOMAINS = frozenset({"mlb"})
+
+# Cache sentinel: distinguishes "not yet resolved" from a resolved None (a contract
+# whose game start genuinely can't be determined) so a None result is still cached.
+_UNSET = object()
+
 # ADR-021 #44 crypto-void (2026-06-29): scalar-bracket domains whose recorded
 # predictions are settled from Kalshi's AUTHORITATIVE public result (read-only, no
 # auth) on the measurement channel — the paper position-settler can't read Kalshi
@@ -758,6 +776,14 @@ class LiveTrader:
         self._cycle_max_quote_age_s: float | None = None
         self._foreign_contracts_blocked = 0  # ADR-013 cross-domain guard
         self._api_errors = 0
+        # Producer-side game-start guard (MLB lookahead-contamination PR-C,
+        # 2026-07-13): a sports prediction made AT/AFTER first pitch is not a
+        # forecast and must never reach the alpha ledger (the 07-11/12 MLB burst).
+        # Per-contract resolved game start is cached so the every-cycle re-skip of an
+        # already-started contract doesn't re-resolve (or re-hit the DB, for NFL).
+        self._game_start_cache: dict[str, datetime | None] = {}
+        self._record_skipped_game_started: dict[str, int] = {}  # domain -> count
+        self._record_skipped_no_game_start: dict[str, int] = {}  # domain -> count
 
     def set_shadow_forecaster(self, forecaster: Any) -> None:
         """Attach the Phase-1 ``ShadowForecaster`` sidecar (ADR-023 Option B).
@@ -4785,6 +4811,34 @@ class LiveTrader:
             }
         )
 
+    def _resolve_game_start_utc(self, domain: str, contract_id: str):
+        """The game's scheduled start (tz-aware UTC), or None if unresolvable.
+
+        Cached per contract_id (the guard re-checks an already-started contract every
+        cycle because it's never recorded, so we must not re-resolve each time). MLB
+        parses it from the Kalshi ticker; NFL/NHL join when their resolvers land."""
+        cached = self._game_start_cache.get(contract_id, _UNSET)
+        if cached is not _UNSET:
+            return cached
+        game_start = None
+        if domain == "mlb":
+            from sibyl.autopilot.live_secondary import mlb_game_start_utc
+
+            game_start = mlb_game_start_utc(contract_id)
+        self._game_start_cache[contract_id] = game_start
+        return game_start
+
+    def _bump_skip(self, counter: dict, domain: str, signal: Any) -> None:
+        """Increment a per-domain skip counter; log the FIRST skip per domain at INFO
+        (repeats stay silent), mirroring the _signal_settle_skips convention."""
+        if domain not in counter:
+            logger.info(
+                "alpha-record skipped (game-start guard): domain=%s contract=%s",
+                domain,
+                getattr(signal, "contract_id", "?"),
+            )
+        counter[domain] = counter.get(domain, 0) + 1
+
     def _record_alpha_prediction(self, signal: Any) -> None:
         """Record an open alpha_event_ledger row for a prediction (ADR-021).
 
@@ -4825,6 +4879,26 @@ class LiveTrader:
             # successful write below, so a failed write retries next cycle.
             if domain in _RECORD_ONCE_DOMAINS and signal.contract_id in self._forecast_seen:
                 return
+            # Producer-side game-start guard (PR-C): drop a sports prediction whose
+            # decision time is at/after first pitch — it's a non-forecast (the MLB
+            # 07-11/12 lookahead burst). Runs before recording, so a skipped contract
+            # is never added to _forecast_seen and would re-skip next cycle — hence the
+            # per-contract cache in _resolve_game_start_utc. predicted_at here is the
+            # value record_prediction will stamp (signal.created_at, else now()).
+            if domain in _GAME_START_GUARDED_DOMAINS:
+                game_start = self._resolve_game_start_utc(domain, signal.contract_id)
+                predicted_at = getattr(signal, "created_at", None) or datetime.now(UTC)
+                if predicted_at.tzinfo is None:
+                    predicted_at = predicted_at.replace(tzinfo=UTC)
+                if game_start is None:
+                    # fail-closed: an EXPECTED-resolvable start that didn't parse is
+                    # suspicious — skip + count (loud if it ever spikes) rather than
+                    # silently re-admit lookahead.
+                    self._bump_skip(self._record_skipped_no_game_start, domain, signal)
+                    return
+                if predicted_at >= game_start:
+                    self._bump_skip(self._record_skipped_game_started, domain, signal)
+                    return
             # model_id source, in priority order: the tournament id (which ALSO
             # arms the validator-outcome/flywheel bridge — crypto/nfl set it), then
             # the @production-resolved id (scoreboard-scoped; sports paper configs
@@ -4984,6 +5058,16 @@ class LiveTrader:
             "signals_blocked": self._signals_blocked,
             "signals_blocked_band": self._signals_blocked_band,
             "api_errors": self._api_errors,
+            "record_skipped_game_started": (
+                dict(self._record_skipped_game_started)
+                if self._record_skipped_game_started
+                else None
+            ),
+            "record_skipped_no_game_start": (
+                dict(self._record_skipped_no_game_start)
+                if self._record_skipped_no_game_start
+                else None
+            ),
             "equity_cents": pnl["total_equity_cents"],
             "cash_cents": pnl["cash_cents"],
             "realized_pnl_cents": pnl["realized_pnl_cents"],
