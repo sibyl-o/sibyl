@@ -668,3 +668,69 @@ def test_bracket_coherence_ignores_non_partition_domains() -> None:
     # with rows that would look incoherent.
     out = _build_bracket_coherence(_coh_rows("nfl", [1.9, 1.9]))
     assert all(c.domain != "nfl" for c in out)
+
+
+def test_cardinality_na_for_non_ledger_series() -> None:
+    # A non-ledger-backed series (expected_distinct=None) must NOT run the
+    # n>distinct comparison — it emits INFO, never FAIL. This is the
+    # evaluate_series_invariants side of the equities composite_rank_ic fix.
+    checks, _ = _eval(n=298, expected_distinct=None, cardinality_unit="n/a")
+    assert _status(checks, "cardinality") == "info"
+
+
+def test_report_composite_rank_ic_no_spurious_fail() -> None:
+    # The 2026-07-13 misfire: equities composite_rank_ic is dual-written straight
+    # into model_performance_series (festina-sourced), so alpha_event_ledger holds
+    # ZERO equities rows. The ledger cardinality cross-check (series n=298 universe
+    # names vs 0 ledger contracts) MUST NOT fire — it painted Pulse/Live/Risk red.
+    series = [
+        _series_row(
+            model_id="equities_v7",
+            model_version=7,
+            domain="equities",
+            metric_kind="composite_rank_ic",
+            n=298,
+            computed_at=_NOW,
+            rank_ic=0.12,
+        )
+    ]
+    report = measurement_health(FakeDb(series_rows=series, ledger_rows=[]))
+    s = report.series[0]
+    assert s.distinct_contracts == 0
+    card = next(c for c in s.checks if c.name == "cardinality")
+    assert card.status == "info"  # N/A, NOT a spurious fail
+    # the whole report must not go red on this non-ledger series alone
+    assert report.status != "fail"
+
+
+def test_report_crps_uses_event_denominator() -> None:
+    # crps (weather) IS ledger-backed but the unit is EVENTS, not contracts.
+    # A weather crps series n=13 with 13 distinct settled events → PASS (not a
+    # FAIL from cross-checking against distinct_contracts).
+    series = [
+        _series_row(
+            model_id="weather_v2",
+            model_version=2,
+            domain="weather",
+            metric_kind="crps",
+            n=13,
+            computed_at=_NOW,
+            crps=2.4,
+        )
+    ]
+    # 13 distinct events (each with several settled legs sharing an event_ticker).
+    ledger = [
+        _ledger_row(
+            domain="weather",
+            contract_id=f"KXHIGHDEN-{i}-T{80 + j}",
+            model_id="weather_v2",
+            model_version=2,
+            event_ticker=f"WX:DAILY_HIGH:2026-07-{i:02d}:DEN",
+        )
+        for i in range(1, 14)
+        for j in range(3)
+    ]
+    report = measurement_health(FakeDb(series_rows=series, ledger_rows=ledger))
+    s = report.series[0]
+    card = next(c for c in s.checks if c.name == "cardinality")
+    assert card.status == "pass"  # 13 series obs <= 13 distinct events
