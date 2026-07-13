@@ -105,16 +105,32 @@ class PregameEvent:
     game_start: datetime
 
 
+def _to_utc(dt: datetime) -> datetime:
+    """Normalize a ledger timestamp to tz-aware UTC. The ``predicted_at`` column
+    is ``TIMESTAMPTZ`` (psycopg2 → aware), but fail LOUD on a naive value rather
+    than guess a zone and silently miscompare against the aware game_start."""
+    if dt.tzinfo is None:
+        raise ValueError(f"predicted_at must be tz-aware (TIMESTAMPTZ); got naive {dt!r}")
+    return dt.astimezone(UTC)
+
+
 def reduce_pregame_events(
     rows: Iterable[tuple[str | None, float, bool, datetime]],
 ) -> tuple[list[PregameEvent], int, int]:
     """Collapse ledger rows to one pre-game forecast per game.
 
     ``rows``: (event_ticker, predicted_prob, outcome, predicted_at). Rows whose
-    ``predicted_at`` is at/after the game's start are DROPPED as non-forecasts
-    (in-play or post-settlement); rows with an unparseable ticker are dropped
-    too. Among the surviving pre-game rows for a game, the LAST one (max
-    predicted_at) — the model's final committed forecast — represents the game.
+    ``predicted_at`` is at/after the game's SCHEDULED start are DROPPED as
+    non-forecasts (in-play or post-settlement); rows with an unparseable ticker
+    are dropped too. Among the surviving pre-game rows for a game, the LAST one
+    (max predicted_at) — the model's final committed forecast — represents the
+    game.
+
+    Conservative bias (intentional): the game start is the ticker's SCHEDULED
+    first pitch, so a forecast made during a rain delay (after scheduled start,
+    before actual start) is dropped. Safe direction — never keeps lookahead.
+    For determinism on tied predicted_at within a game, pass ``rows`` in a
+    deterministic order (the driver script orders by predicted_at, contract_id).
 
     Returns ``(events_sorted_by_game_start, n_nonforecast_dropped,
     n_unparseable_dropped)``.
@@ -127,17 +143,18 @@ def reduce_pregame_events(
         if game_start is None:
             n_unparseable += 1
             continue
-        if predicted_at >= game_start:
+        predicted_utc = _to_utc(predicted_at)
+        if predicted_utc >= game_start:
             n_nonforecast += 1
             continue
         assert ticker is not None  # game_start parsed => ticker present
         prior = by_event.get(ticker)
-        if prior is None or predicted_at > prior.predicted_at:
+        if prior is None or predicted_utc > prior.predicted_at:
             by_event[ticker] = PregameEvent(
                 event=ticker,
                 prob=float(prob),
                 outcome=bool(outcome),
-                predicted_at=predicted_at,
+                predicted_at=predicted_utc,
                 game_start=game_start,
             )
     events = sorted(by_event.values(), key=lambda e: (e.game_start, e.event))
@@ -152,9 +169,17 @@ def build_windows(
     """Candidate = its first n_target games by game_start. Incumbent = its
     latest n_target games that STARTED before the candidate's first game
     (chronological). Both inputs must be sorted by game_start ascending
-    (``reduce_pregame_events`` guarantees this). No game appears in both."""
+    (``reduce_pregame_events`` guarantees this). No game appears in both.
+
+    The two windows are DIFFERENT, non-overlapping game sets (candidate's first
+    vs incumbent's last-before-boundary), so the Brier delta reflects model
+    skill AND any temporal/market drift between the periods — a same-game A/B is
+    structurally impossible across a production handover. An empty candidate
+    yields empty windows (nothing to compare)."""
+    if n_target <= 0:
+        raise ValueError(f"n_target must be positive, got {n_target}")
     if not candidate:
-        return [], [(e.prob, e.outcome) for e in incumbent[-n_target:]]
+        return [], []
     boundary = candidate[0].game_start
     cand_window = candidate[:n_target]
     inc_before = [e for e in incumbent if e.game_start < boundary]

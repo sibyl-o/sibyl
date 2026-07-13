@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import pytest
+
 from sibyl.autopilot.live_secondary import (
     LiveSecondaryVerdict,
     PregameEvent,
@@ -149,6 +151,28 @@ class TestReducePregameEvents:
         events, n_nf, n_unp = reduce_pregame_events(rows)
         assert events == [] and n_nf == 0 and n_unp == 1
 
+    def test_predicted_exactly_at_start_is_dropped(self):
+        # game starts 2026-07-12 18:10 UTC; predicting AT the start second is not pre-game
+        t = "KXMLBGAME-26JUL121410LAAMIN"
+        rows = [(t, 0.5, True, _utc(2026, 7, 12, 18, 10))]
+        events, n_nf, n_unp = reduce_pregame_events(rows)
+        assert events == [] and n_nf == 1
+
+    def test_naive_predicted_at_raises(self):
+        t = "KXMLBGAME-26JUL121410LAAMIN"
+        naive = datetime(2026, 7, 12, 12, 0)  # no tzinfo
+        with pytest.raises(ValueError, match="tz-aware"):
+            reduce_pregame_events([(t, 0.5, True, naive)])
+
+    def test_non_utc_aware_normalized(self):
+        # a pre-game ET-aware predicted_at is normalized, not rejected
+        from zoneinfo import ZoneInfo
+
+        t = "KXMLBGAME-26JUL121410LAAMIN"  # 18:10 UTC start
+        et = datetime(2026, 7, 12, 12, 0, tzinfo=ZoneInfo("America/New_York"))  # 16:00 UTC
+        events, n_nf, _ = reduce_pregame_events([(t, 0.5, True, et)])
+        assert len(events) == 1 and n_nf == 0
+
     def test_sorted_by_game_start(self):
         early = "KXMLBGAME-26JUL121200AABB"  # 12:00 ET
         late = "KXMLBGAME-26JUL121600CCDD"  # 16:00 ET
@@ -182,7 +206,12 @@ class TestBuildWindows:
         # latest 2 before hour 10, chronological
         assert iw == [(0.2, True), (0.3, True)]
 
-    def test_empty_candidate(self):
+    def test_empty_candidate_yields_empty_windows(self):
+        # no candidate → nothing to compare; incumbent window is NOT returned
         cw, iw = build_windows([], [_ev("i8", 0.5, True, 8)], n_target=100)
         assert cw == []
-        assert iw == [(0.5, True)]
+        assert iw == []
+
+    def test_nonpositive_n_target_raises(self):
+        with pytest.raises(ValueError, match="positive"):
+            build_windows([_ev("c10", 1.0, True, 10)], [], n_target=0)

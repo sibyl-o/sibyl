@@ -131,7 +131,10 @@ def _fetch_settled_rows(db, domain, model_id, version):
         "SELECT event_ticker, predicted_prob AS p, outcome AS y, predicted_at "
         "FROM alpha_event_ledger "
         "WHERE domain = %s AND model_id = %s AND model_version = %s "
-        "AND NOT is_backtest AND outcome IS NOT NULL AND settled_at IS NOT NULL",
+        "AND NOT is_backtest AND outcome IS NOT NULL AND settled_at IS NOT NULL "
+        # deterministic order → reduce_pregame_events' tie-break on equal
+        # predicted_at within a game is reproducible run-to-run
+        "ORDER BY predicted_at ASC, contract_id ASC",
         (domain, model_id, version),
     )
     return [(r["event_ticker"], r["p"], r["y"], r["predicted_at"]) for r in rows]
@@ -194,6 +197,10 @@ def main() -> int:
     )
     print(f"  boundary (candidate's first live game start, UTC): {boundary}")
     print(f"  compared over {verdict.n_compared} games (Brier per game, pre-game only)")
+    print(
+        "  note: candidate & incumbent windows are DIFFERENT game sets (first-N vs "
+        "preceding-N across the handover) — delta reflects skill + market drift"
+    )
     if c_nf or i_nf:
         print(
             f"  ⚠ {c_nf + i_nf} ledger rows were non-forecasts (predicted at/after "
