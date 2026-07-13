@@ -1025,6 +1025,9 @@ _LEDGER_SELECT = (
     "WHERE model_id = %s AND model_version = %s AND domain = %s "
     "AND settled_at IS NOT NULL "
     "AND COALESCE(is_backtest, FALSE) = FALSE "
+    # migration 052: lookahead-contaminated rows (predicted_at >= game_start,
+    # the MLB 07-11/12 burst) are flagged out of measurement without deletion.
+    "AND NOT COALESCE(quarantined, FALSE) "
     "AND settled_at >= %s "
     "ORDER BY contract_id, predicted_at ASC"
     ") d ORDER BY settled_at ASC"
@@ -1036,7 +1039,8 @@ _LEDGER_SELECT = (
 _DISTINCT_BINARY_KEYS_SELECT = (
     "SELECT DISTINCT model_id, model_version, domain FROM alpha_event_ledger "
     "WHERE domain = ANY(%s) AND settled_at IS NOT NULL "
-    "AND COALESCE(is_backtest, FALSE) = FALSE"
+    "AND COALESCE(is_backtest, FALSE) = FALSE "
+    "AND NOT COALESCE(quarantined, FALSE)"  # migration 052 (see _LEDGER_SELECT)
 )
 
 # Idempotent-on-the-settlement-set longitudinal series (ADR-021 Phase-2 entry
@@ -1102,10 +1106,14 @@ _SCALAR_LEDGER_SELECT = (
     "FROM alpha_event_ledger "
     "WHERE model_id = %s AND model_version = %s AND domain = %s "
     "AND COALESCE(is_backtest, FALSE) = FALSE "
+    "AND NOT COALESCE(quarantined, FALSE) "  # migration 052 (see _LEDGER_SELECT)
     "AND event_ticker IN ("
     "  SELECT event_ticker FROM alpha_event_ledger "
     "  WHERE model_id = %s AND model_version = %s AND domain = %s "
     "  AND settled_at IS NOT NULL AND COALESCE(is_backtest, FALSE) = FALSE "
+    # migration 052: exclude quarantined rows from the recency ranking too, or a
+    # contaminated row's settled_at could claim a top-N slot the outer query then drops.
+    "  AND NOT COALESCE(quarantined, FALSE) "
     "  AND event_ticker IS NOT NULL "
     "  GROUP BY event_ticker ORDER BY max(settled_at) DESC LIMIT %s"
     ") "
@@ -1169,10 +1177,14 @@ _CRPS_LEDGER_SELECT = (
     "FROM alpha_event_ledger "
     "WHERE model_id = %s AND model_version = %s AND domain = %s "
     "AND COALESCE(is_backtest, FALSE) = FALSE "
+    "AND NOT COALESCE(quarantined, FALSE) "  # migration 052 (see _LEDGER_SELECT)
     "AND event_ticker IN ("
     "  SELECT event_ticker FROM alpha_event_ledger "
     "  WHERE model_id = %s AND model_version = %s AND domain = %s "
     "  AND settled_at IS NOT NULL AND COALESCE(is_backtest, FALSE) = FALSE "
+    # migration 052: exclude quarantined rows from the recency ranking too, or a
+    # contaminated row's settled_at could claim a top-N slot the outer query then drops.
+    "  AND NOT COALESCE(quarantined, FALSE) "
     "  AND event_ticker IS NOT NULL "
     "  GROUP BY event_ticker ORDER BY max(settled_at) DESC LIMIT %s"
     ") "
