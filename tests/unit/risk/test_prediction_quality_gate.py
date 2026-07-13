@@ -36,6 +36,33 @@ class TestPredictionQualityGate:
         result = gate.check({"probability": 0.50, "should_trade": False})
         assert result.passed
 
+    # -- Confidence floor (2026-07-13 fake-confidence backstop) --
+
+    def test_blocks_zero_confidence(self):
+        # conf=0 is the model reporting no information (starved / no-edge stub).
+        gate = self._gate()
+        result = gate.check({"probability": 0.51, "confidence": 0.0, "model_type": "mlb"})
+        assert not result.passed
+        assert "confidence" in result.reason
+
+    def test_blocks_none_confidence(self):
+        gate = self._gate()
+        result = gate.check({"probability": 0.51, "confidence": None, "model_type": "mlb"})
+        assert not result.passed
+
+    def test_passes_real_confidence(self):
+        # A legit ~50/50 sports call WITH real confidence must still trade — the
+        # gate floor only catches conf~0, not a genuine near-even prediction.
+        gate = self._gate()
+        result = gate.check({"probability": 0.51, "confidence": 0.55, "model_type": "mlb"})
+        assert result.passed
+
+    def test_confidence_check_skipped_when_absent(self):
+        # Back-compat: a prediction with no confidence key is unaffected.
+        gate = self._gate()
+        result = gate.check({"probability": 0.70, "model_type": "crypto_ml"})
+        assert result.passed
+
     # -- Data freshness --
 
     def test_stale_critical_data_blocks(self):

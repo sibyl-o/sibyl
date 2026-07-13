@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.domains.base import ContractMetadata, PredictionModel, _validate_feature_schema
+from sibyl.domains.shared.starvation_guard import STARVED_NAN_RATIO as _STARVED_NAN_RATIO
+from sibyl.domains.shared.starvation_guard import is_starved as _feat_is_starved
 from sibyl.learning.calibration import BayesianCalibrationTracker
 
 logger = logging.getLogger(__name__)
@@ -72,6 +74,7 @@ class NFLPredictionModel(PredictionModel):
         # Phase B #22 / audit F3: predict-time drift guard. Populated by load().
         self._feature_schema: Any | None = None
         self._schema_warn_seen: set[str] = set()
+        self._starvation_warned_count: int = 0
         # roadmap B2: feature-drift monitor (PSI). None until load() finds a
         # psi_reference.npz from the trainer; fail-soft (drift_scale → 1.0).
         self._psi_monitor: Any = None
@@ -257,6 +260,30 @@ class NFLPredictionModel(PredictionModel):
                 [[features.get(col, float("nan")) for col in feature_cols]],
                 dtype=np.float32,
             )
+
+            # Starvation guard (2026-07-13): a mostly-NaN vector makes XGBoost
+            # emit a ~0.5 prob while confidence (below) is a static ~0.55 —
+            # a fake-confident neutral that trades real capital and evades the
+            # conf~0 tripwire (the MLB $75-bleed class). Return the honest
+            # conf=0 stub so the conf<=0 guard fires. See starvation_guard.py.
+            _starved, _nan_ratio = _feat_is_starved(X)
+            if _starved:
+                if self._starvation_warned_count == 0:
+                    logger.warning(
+                        "NFL model %s: feature vector %.0f%% NaN (> %.0f%% "
+                        "starvation floor) — honest conf=0 stub, no trade.",
+                        self._model_dir,
+                        _nan_ratio * 100,
+                        _STARVED_NAN_RATIO * 100,
+                    )
+                else:
+                    logger.debug(
+                        "NFL model starved: %.0f%% NaN (>%.0f%%)",
+                        _nan_ratio * 100,
+                        _STARVED_NAN_RATIO * 100,
+                    )
+                self._starvation_warned_count += 1
+                return {"probability": 0.5, "confidence": 0.0}
 
             # Run inference
             home_spread = float(self._spread_model.predict(X)[0])

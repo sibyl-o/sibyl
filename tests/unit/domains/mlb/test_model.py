@@ -476,3 +476,62 @@ class TestServeGameRowAugmentation:
         }
         model._augment_game_from_games_df(game, self._games_df())
         assert game["home_starter_id"] == 571945
+
+
+class TestStarvationGuard:
+    """The 2026-07-13 fake-confidence fix: a mostly-NaN feature vector must yield
+    honest confidence=0.0, not a fake-confident neutral that trades real capital."""
+
+    def _loaded_model(self, monkeypatch, feature_dict):
+        import pandas as pd
+
+        from sibyl.domains.mlb import model as mlb_model
+
+        m = mlb_model.MLBPredictionModel()
+        m._loaded = True
+        m._feature_names = ["f%d" % i for i in range(10)]
+        # a fake win-prob model that WOULD emit a fake-confident ~0.51 if reached
+        import numpy as np
+
+        class _FakeXGB:
+            def predict_proba(self, X):
+                return np.array([[0.49, 0.51]])
+
+            def predict(self, X):
+                return np.array([0.0])
+
+        m._win_prob_model = _FakeXGB()
+        m._spread_model = _FakeXGB()
+        m._total_model = _FakeXGB()
+        m._spread_std = 4.5  # → fake confidence max(0.1, 1-4.5/10)=0.55 if extracted
+        monkeypatch.setattr(m, "_extract_features", lambda game, ctx: dict(feature_dict))
+        return m
+
+    def _predict(self, model):
+        from sibyl.domains.base import ContractMetadata
+
+        meta = ContractMetadata(
+            domain="mlb",
+            contract_type="win",
+            raw_id="KXMLBGAME-26JUL131945NYYBOS-NYY",
+            extra={"home_team": "BOS", "away_team": "NYY", "game_date": "2026-07-13"},
+        )
+        import pandas as pd
+
+        ctx = {"home_team": "BOS", "away_team": "NYY", "game_date": "2026-07-13",
+               "games_df": pd.DataFrame({"game_date": ["2026-07-01"]})}
+        return model.predict_full(meta.raw_id, meta, **ctx)
+
+    def test_starved_vector_yields_zero_confidence(self, monkeypatch):
+        # 1 of 10 features present → 90% NaN → starved → honest conf=0.0.
+        model = self._loaded_model(monkeypatch, {"f0": 1.0})
+        result = self._predict(model)
+        assert result["confidence"] == 0.0
+        assert result["probability"] == 0.5  # no-edge stub, not fake 0.51
+
+    def test_healthy_vector_keeps_real_confidence(self, monkeypatch):
+        # all 10 features present → 0% NaN → NOT starved → real (non-zero) conf.
+        healthy = {"f%d" % i: 1.0 for i in range(10)}
+        model = self._loaded_model(monkeypatch, healthy)
+        result = self._predict(model)
+        assert result["confidence"] > 0.0
