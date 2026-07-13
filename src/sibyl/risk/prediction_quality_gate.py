@@ -132,15 +132,26 @@ class PredictionQualityGate:
         # Check 1b: Confidence floor (2026-07-13). conf<=floor == the model has
         # no information — a starved/uninformed prediction that is negative-EV to
         # trade. Backstop to the model-side honest-confidence guard. Only fires on
-        # a prediction that carries an explicit confidence key.
+        # a prediction that carries an explicit confidence key. Cross-domain
+        # invariant: any prediction carrying a confidence key and intended to
+        # trade MUST have confidence > floor; zero/negative/NaN/non-numeric means
+        # "do not trade". FAIL-CLOSED (panel 2026-07-13): a non-numeric or NaN
+        # confidence is MORE uninformed than 0.0, so it is BLOCKED, never allowed
+        # to raise past the gate's fail-open wrapper into the trade path.
         if "confidence" in prediction:
+            import math
+
             checks_run += 1
             confidence = prediction.get("confidence")
-            if confidence is None or float(confidence) <= self.config.min_confidence:
+            try:
+                conf_val = float(confidence) if confidence is not None else float("nan")
+            except (TypeError, ValueError):
+                conf_val = float("nan")
+            if math.isnan(conf_val) or conf_val <= self.config.min_confidence:
                 checks_failed += 1
                 reasons.append(
-                    f"confidence={confidence} <= floor {self.config.min_confidence} "
-                    "(uninformed / starved prediction)"
+                    f"confidence={confidence!r} not > floor {self.config.min_confidence} "
+                    "(uninformed / starved / malformed prediction)"
                 )
                 details["confidence_floor"] = "BLOCKED"
             else:

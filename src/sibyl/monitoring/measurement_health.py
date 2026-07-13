@@ -985,12 +985,13 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
             # cardinality check is INFO/N-A instead of a spurious FAIL — the
             # ledger holds zero rows for those series by construction.
             _mk = row.get("metric_kind")
-            if _mk in ("rps", "crps"):
-                expected_distinct, cardinality_unit = distinct_events, "events"
+            if _mk not in _LEDGER_BACKED_METRIC_KINDS:
+                # composite_rank_ic, psr, expectancy, … — no ledger to cross-check.
+                expected_distinct, cardinality_unit = None, "n/a"
             elif _mk == "brier":
                 expected_distinct, cardinality_unit = distinct_contracts, "contracts"
-            else:
-                expected_distinct, cardinality_unit = None, "n/a"
+            else:  # rps / crps — event-unit ledger-backed
+                expected_distinct, cardinality_unit = distinct_events, "events"
 
             checks, reemission_ratio = evaluate_series_invariants(
                 domain=dom,

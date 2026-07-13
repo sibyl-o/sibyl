@@ -24,16 +24,43 @@ changes nothing today; it defuses the recurring serve-starvation landmine
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any
 
 import numpy as np
 
-# Fraction of NaN feature entries above which a single-row feature vector is
-# treated as STARVED (the model reports honest conf=0 instead of fake-confident
-# neutral). 0.30 mirrors the model's own NaN-tolerance convention. Env-override
-# for rollback without a deploy.
-STARVED_NAN_RATIO: float = float(os.environ.get("SIBYL_MODEL_STARVED_NAN_RATIO", "0.30"))
+logger = logging.getLogger(__name__)
+
+_DEFAULT_STARVED_NAN_RATIO = 0.30
+_ENV_VAR = "SIBYL_MODEL_STARVED_NAN_RATIO"
+
+
+def _current_threshold() -> float:
+    """Resolve the starvation threshold from the env at CALL time.
+
+    Read live (not bound at import) so a no-deploy rollback — ``export
+    SIBYL_MODEL_STARVED_NAN_RATIO=1.0`` — takes effect on the next prediction
+    without a full module-reload chain (panel 2026-07-13). A malformed env
+    value (typo) logs a warning and falls back to the default instead of
+    crashing process startup.
+    """
+    raw = os.environ.get(_ENV_VAR)
+    if raw is None:
+        return _DEFAULT_STARVED_NAN_RATIO
+    try:
+        return float(raw)
+    except ValueError:
+        logger.warning(
+            "invalid %s=%r — using default %s", _ENV_VAR, raw, _DEFAULT_STARVED_NAN_RATIO
+        )
+        return _DEFAULT_STARVED_NAN_RATIO
+
+
+# Snapshot at import for the LOG MESSAGES only (models render "> N% floor").
+# The actual gate decision uses ``_current_threshold()`` at call time, so a
+# rollback env change is respected without re-import.
+STARVED_NAN_RATIO: float = _current_threshold()
 
 
 def feature_vector_nan_ratio(x: Any) -> float:
@@ -50,11 +77,15 @@ def feature_vector_nan_ratio(x: Any) -> float:
     return float(np.isnan(a).mean()) if a.size else 1.0
 
 
-def is_starved(x: Any, *, threshold: float = STARVED_NAN_RATIO) -> tuple[bool, float]:
+def is_starved(x: Any, *, threshold: float | None = None) -> tuple[bool, float]:
     """``(starved, nan_ratio)`` for a single-row feature matrix.
 
     ``starved`` is True when the NaN ratio strictly EXCEEDS ``threshold`` — a
-    vector exactly at the threshold is given the benefit of the doubt.
+    vector exactly at the threshold is given the benefit of the doubt. When
+    ``threshold`` is None (the model call path) it is resolved from the env at
+    CALL time so a rollback takes effect without a re-import.
     """
+    if threshold is None:
+        threshold = _current_threshold()
     ratio = feature_vector_nan_ratio(x)
     return ratio > threshold, ratio

@@ -47,19 +47,23 @@ def test_non_numeric_fails_safe_to_starved():
     assert is_starved("garbage") == (True, 1.0)
 
 
-def test_threshold_env_override(monkeypatch):
-    # The env override is a no-deploy rollback (set to 1.0 to disable the guard).
-    import importlib
-
-    monkeypatch.setenv("SIBYL_MODEL_STARVED_NAN_RATIO", "1.0")
+def test_threshold_env_override_at_call_time(monkeypatch):
+    # No-deploy rollback: setting the env to 1.0 disables the guard on the NEXT
+    # call, with NO module reload — is_starved resolves the threshold live.
     import sibyl.domains.shared.starvation_guard as sg
 
-    importlib.reload(sg)
-    try:
-        assert sg.STARVED_NAN_RATIO == 1.0
-        # even an all-NaN vector is not "starved" when the guard is disabled
-        # (ratio 1.0 is not strictly > threshold 1.0).
-        assert sg.is_starved(np.full((1, 4), np.nan))[0] is False
-    finally:
-        monkeypatch.delenv("SIBYL_MODEL_STARVED_NAN_RATIO", raising=False)
-        importlib.reload(sg)
+    x = np.full((1, 4), np.nan)  # 100% NaN — starved under the 0.30 default
+    assert sg.is_starved(x)[0] is True
+    monkeypatch.setenv("SIBYL_MODEL_STARVED_NAN_RATIO", "1.0")
+    # ratio 1.0 is not strictly > threshold 1.0 → not starved (guard disabled)
+    assert sg.is_starved(x)[0] is False
+
+
+def test_invalid_env_falls_back_to_default(monkeypatch):
+    # A typo'd env value must NOT crash — falls back to the default threshold.
+    import sibyl.domains.shared.starvation_guard as sg
+
+    monkeypatch.setenv("SIBYL_MODEL_STARVED_NAN_RATIO", "not-a-number")
+    assert sg._current_threshold() == sg._DEFAULT_STARVED_NAN_RATIO
+    # guard still functions on the default (all-NaN is starved)
+    assert sg.is_starved(np.full((1, 4), np.nan))[0] is True

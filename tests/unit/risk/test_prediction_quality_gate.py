@@ -50,6 +50,20 @@ class TestPredictionQualityGate:
         result = gate.check({"probability": 0.51, "confidence": None, "model_type": "mlb"})
         assert not result.passed
 
+    def test_blocks_nan_confidence(self):
+        # A NaN confidence is MORE uninformed than 0.0 — must block, not slip
+        # through (float('nan') <= floor is False, so this is the fail-closed path).
+        gate = self._gate()
+        result = gate.check({"probability": 0.51, "confidence": float("nan"), "model_type": "mlb"})
+        assert not result.passed
+
+    def test_blocks_non_numeric_confidence(self):
+        # A malformed (non-numeric) confidence must block, never raise past the
+        # gate's fail-open wrapper into the trade path.
+        gate = self._gate()
+        result = gate.check({"probability": 0.51, "confidence": "N/A", "model_type": "mlb"})
+        assert not result.passed
+
     def test_passes_real_confidence(self):
         # A legit ~50/50 sports call WITH real confidence must still trade — the
         # gate floor only catches conf~0, not a genuine near-even prediction.

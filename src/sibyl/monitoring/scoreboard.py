@@ -2194,11 +2194,11 @@ class ScoreboardSubscriber:
             # coherence is a scoped follow-up — NOT rushed, since scoring an
             # incoherent CDF would publish WRONG CRPS (worse than empty).
             if rows:
-                h = result.health
+                h = result.health or {}
                 logger.warning(
                     "scoreboard crps: %s v%s %s/%s fetched %d ledger row(s) but "
-                    "scored 0 event(s) (n_events=%d < min_observations=%d) — no "
-                    "point written. health: incoherent=%s incomplete=%s "
+                    "scored %d event(s) (< min_observations=%d) — no point "
+                    "written. health: incoherent=%s incomplete=%s "
                     "unparseable_rows=%s legs_scored=%s. (incoherent = model CDF "
                     "non-monotone; see the 2026-07-13 weather-CRPS follow-up)",
                     model_id,
