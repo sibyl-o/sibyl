@@ -189,20 +189,31 @@ a non-regression check on a second season that played NO role in selection:**
 
 ## §7 Results (append at sweep time — do not edit §§1–6)
 
-**Primary sweep (val 2025):**
+**Primary sweep (val 2025)** — run 2026-07-13, fit 2021–2024 / holdout 2025
+(272 games), all defaults per §2. Incumbent `nfl_lf4_20260711`: acc 0.6360 /
+auc 0.6778 / brier 0.2254.
 
-| model_id | min_feat_imp | n_features | win_acc | win_auc | win_brier | Δacc | ΔAUC | ΔBrier | gate | notes |
-|----------|-------------|-----------|---------|---------|-----------|------|------|--------|------|-------|
-| _(pending sweep)_ | | | | | | | | | | |
+| model_id | min_feat_imp | n_features | win_acc | win_auc | win_brier | Δacc | ΔAUC | ΔBrier | gate |
+|----------|-------------|-----------|---------|---------|-----------|------|------|--------|------|
+| nfl_v5sweep_mfi0050_2025val | 0.005 | 15 | 0.6029 | 0.6720 | 0.2279 | −0.0331 | −0.0058 | +0.0025 | **HELD** |
+| nfl_v5sweep_mfi0020_2025val | 0.002 | 183 | 0.5735 | 0.6036 | 0.2426 | −0.0625 | −0.0742 | +0.0172 | **HELD** |
+| nfl_v5sweep_mfi0010_2025val | 0.001 | 208 | 0.5809 | 0.6249 | 0.2399 | −0.0551 | −0.0529 | +0.0145 | **HELD** |
+| nfl_v5sweep_mfi0005_2025val | 0.0005 | 212 | 0.5846 | 0.6255 | 0.2374 | −0.0514 | −0.0523 | +0.0120 | **HELD** |
+| nfl_v5sweep_mfi0000_2025val | 0.0 | 435 | 0.5919 | 0.6352 | 0.2374 | −0.0441 | −0.0426 | +0.0120 | **HELD** |
 
-**§5b confirmation (val 2024, winner threshold vs 0.005 default):**
+All five gate-fail (verdicts from `sibyl model auto-promote nfl --candidate <id>
+--dry-run` vs the frozen incumbent). Every candidate is worse than `nfl_lf4` on
+BOTH acc and AUC — the v5 feature families degrade the model, and heavier
+pruning recovers toward but never reaches the 88-feature LF-v4 baseline (the
+15-feature mfi=0.005 is closest at −0.0058 AUC, still negative). No point clears
++0.015 AUC / +0.01 acc, so the gate-passer set `G` is **empty**.
 
-| min_feat_imp | win_auc (val 2024) | Δwin_auc vs 0.005-default | non-regression (≥0)? |
-|-------------|-------------------|--------------------------|----------------------|
-| _(pending — only if a §5 winner exists)_ | | | |
+**§5b confirmation (val 2024):** NOT RUN — §5 selected NONE (empty gate-passer
+set), so there is no winner to confirm.
 
-**Selection:** _(pending)_ — winner model_id (§5 + §5b passed) or
-**NONE (keep nfl_lf4_20260711)**.
+**Selection: NONE — keep `nfl_lf4_20260711` (promote nothing).** This is the
+§4 pre-committed fail-closed outcome: the v5 pruner sweep produced no candidate
+that beats the incumbent at any threshold. The goalposts did not move.
 
 ---
 
