@@ -48,7 +48,11 @@ class TestNFLModelWithCalibrator:
         model._spread_model = mock_xgb
         model._total_model = mock_xgb
         model._win_prob_model = mock_xgb
-        model._feature_names = []
+        # A real (non-starved) feature vector so the starvation guard does not
+        # short-circuit to the conf=0 stub — this test exercises the venn-abers
+        # interval path, which is only reached on a genuine prediction.
+        model._feature_names = ["f0", "f1", "f2"]
+        model._get_features = lambda *a, **k: {"f0": 1.0, "f1": 2.0, "f2": 3.0}
         model._loaded = True
         model._venn_abers = _make_calibrator()
 

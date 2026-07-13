@@ -73,6 +73,21 @@ REEMISSION_RATIO_WARN = 2.0
 # (The reverse — n far BELOW distinct — is window-confounded, so not checked here.)
 CARDINALITY_EXCESS_SLACK = 1
 
+# Metric families whose series ``n`` IS a count of ledger-settled predictions, so
+# the #1133 cardinality cross-check (series n <= distinct settled units) is
+# meaningful: ``brier`` (binary IC/Brier, one obs per settled CONTRACT), ``rps``
+# and ``crps`` (scalar-bracket / weather-ladder, one obs per settled EVENT). Every
+# OTHER metric_kind is NOT ledger-backed — ``composite_rank_ic`` is dual-written
+# straight into model_performance_series from festina_composite_stats (equities
+# has ZERO alpha_event_ledger rows; its n = the scored universe size per rebalance),
+# and the strategy-PnL family (``psr``/``expectancy``/``cvar_reduction``) counts
+# trading days/trades, not ledger predictions. For those the ledger cross-check is
+# structurally N/A: applying it produced the equities_v7 spurious FAIL (series
+# n=298 universe names vs 0 equities ledger contracts) that painted the Pulse/Live/
+# Risk heroes red (2026-07-13). Routed to ``expected_distinct=None`` → cardinality
+# emits INFO, not a bogus FAIL.
+_LEDGER_BACKED_METRIC_KINDS = frozenset({"brier", "rps", "crps"})
+
 # Minimum settled observations before a series point is treated as trustworthy.
 # Below this the maturity check is INFO ("not enough data yet"), never WARN/FAIL.
 MIN_OBSERVATIONS_TRUSTWORTHY = 30
@@ -640,7 +655,10 @@ def evaluate_series_invariants(
             InvariantCheck(
                 "cardinality",
                 "info",
-                "no distinct-count available to cross-check series n yet.",
+                "series n is not cross-checkable against ledger settled-prediction "
+                "counts here — either a non-ledger-backed series family "
+                "(composite_rank_ic / strategy-PnL, scored outside alpha_event_ledger) "
+                "or no settled predictions in the ledger yet.",
             )
         )
 
@@ -959,12 +977,21 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
             metric_value, ci_low, ci_high = _metric_for_kind(row)
             n = _n_for_kind(row)
             staleness = _staleness_hours(row.get("computed_at"), now)
-            # Cardinality unit: RPS scores one obs per EVENT (many brackets share
-            # an event_ticker), binary/IC one obs per CONTRACT.
-            if row.get("metric_kind") == "rps":
-                expected_distinct, cardinality_unit = distinct_events, "events"
-            else:
+            # Cardinality unit routing (2026-07-13): the ledger cross-check only
+            # applies to LEDGER-BACKED series (see _LEDGER_BACKED_METRIC_KINDS).
+            # RPS/CRPS score one obs per EVENT (many legs share an event_ticker);
+            # binary/IC (brier) one obs per CONTRACT. A non-ledger-backed kind
+            # (composite_rank_ic, psr, …) gets expected_distinct=None so the
+            # cardinality check is INFO/N-A instead of a spurious FAIL — the
+            # ledger holds zero rows for those series by construction.
+            _mk = row.get("metric_kind")
+            if _mk not in _LEDGER_BACKED_METRIC_KINDS:
+                # composite_rank_ic, psr, expectancy, … — no ledger to cross-check.
+                expected_distinct, cardinality_unit = None, "n/a"
+            elif _mk == "brier":
                 expected_distinct, cardinality_unit = distinct_contracts, "contracts"
+            else:  # rps / crps — event-unit ledger-backed
+                expected_distinct, cardinality_unit = distinct_events, "events"
 
             checks, reemission_ratio = evaluate_series_invariants(
                 domain=dom,

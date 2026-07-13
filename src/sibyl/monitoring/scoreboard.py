@@ -2180,6 +2180,39 @@ class ScoreboardSubscriber:
             n_bins=self._config.n_bins,
         )
         if result.n_events < self._config.min_observations:
+            # OBSERVABILITY (2026-07-13): this early-return is why weather sat at
+            # "settled but unscored" for 355 events with NO visible reason — the
+            # diagnostic health counters were only logged AFTER the persist below,
+            # which is never reached when n_events==0. Surface them HERE so a
+            # zero-scored cohort is never silent again. Confirmed root cause: the
+            # weather model emits an INCOHERENT exceedance CDF across the ladder
+            # (e.g. P(high>93.5)=0.62 > P(high>91.5)=0.32 — impossible), so
+            # compute_weather_crps_scoreboard correctly rejects every event as
+            # n_incoherent. The per-leg OUTCOMES are coherent (B=below/T=above,
+            # verified against realized_value); it is the model's per-contract
+            # PROBABILITIES that are non-monotone. Fixing the model's CDF
+            # coherence is a scoped follow-up — NOT rushed, since scoring an
+            # incoherent CDF would publish WRONG CRPS (worse than empty).
+            if rows:
+                h = result.health or {}
+                logger.warning(
+                    "scoreboard crps: %s v%s %s/%s fetched %d ledger row(s) but "
+                    "scored %d event(s) (< min_observations=%d) — no point "
+                    "written. health: incoherent=%s incomplete=%s "
+                    "unparseable_rows=%s legs_scored=%s. (incoherent = model CDF "
+                    "non-monotone; see the 2026-07-13 weather-CRPS follow-up)",
+                    model_id,
+                    model_version,
+                    domain,
+                    metric,
+                    len(rows),
+                    result.n_events,
+                    self._config.min_observations,
+                    h.get("n_incoherent_events"),
+                    h.get("n_incomplete_events"),
+                    h.get("n_unparseable_rows"),
+                    h.get("n_legs_scored"),
+                )
             return  # no complete coherent ladder for this family yet.
 
         scored = {str(s) for s in (result.health.get("scored_event_ids") or ())}
