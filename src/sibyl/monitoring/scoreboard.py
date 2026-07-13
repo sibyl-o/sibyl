@@ -2050,9 +2050,11 @@ class ScoreboardSubscriber:
         self.computed += 1
         self.last_scalar_result = result
         n_incomplete = int(result.health.get("n_incomplete_events") or 0)
+        n_uncalibrated = int(result.health.get("n_uncalibrated_events") or 0)
         logger.info(
             "scoreboard %s v%s domain=%s: RPS n_events=%d rps=%s top1=%s (baseline=%s) "
-            "brier_diag=%s n_incomplete=%d market_rps=%s rps_skill=%s n_market_events=%d",
+            "brier_diag=%s n_incomplete=%d n_uncalibrated=%d market_rps=%s rps_skill=%s "
+            "n_market_events=%d",
             model_id,
             model_version,
             domain,
@@ -2062,6 +2064,7 @@ class ScoreboardSubscriber:
             _fmt(result.top1_baseline),
             _fmt(result.brier),
             n_incomplete,
+            n_uncalibrated,
             _fmt(result.market_rps),
             _fmt(result.rps_skill),
             result.n_market_events,

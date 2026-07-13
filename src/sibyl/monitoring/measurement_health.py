@@ -445,10 +445,15 @@ _COHERENT_SUM_HIGH = 1.25
 # ADR-023 in-process `shadow_forecaster` (a distinct model_id) — all under one
 # event_ticker. Summing across them builds a Frankenstein partition (model A's
 # leg 1 + model B's leg 2) that can't sum to 1. The RPS scorer + the paired
-# comparator BOTH key per (model_id, model_version); this makes the coherence
-# check judge the SAME per-model partition they score (401/614 crypto events are
-# multi-model; per-model grouping moved 338->462 partitions to Σp=1.00). HAVING
-# >= 2 distinct brackets keeps a lone-leg event out (not a partition to judge).
+# comparator BOTH key per (model_id, model_version); this groups the check on the
+# SAME KEY they score (401/614 crypto events are multi-model; per-model grouping
+# moved 338->462 partitions into the [0.80,1.25] band). NOTE the TOLERANCE still
+# differs on purpose: this check is a coarse observe-only tripwire on the loose
+# _COHERENT_SUM_LOW/HIGH band (catches gross Σp≈2-800 mixing / re-emission bloat),
+# NOT the scorer's tight ε=0.01 partition-validity firewall
+# (scoreboard_metrics.partition_sum_coherent). So a partition can read pass/warn
+# HERE yet be DROPPED by the scorer — a coherence verdict is not a scoreability
+# guarantee. HAVING >= 2 distinct brackets keeps a lone-leg event out.
 _BRACKET_COHERENCE_SELECT = (
     "SELECT domain, event_ticker, model_id, model_version, "
     "SUM(predicted_prob) AS sum_p, COUNT(*) AS n_legs "
