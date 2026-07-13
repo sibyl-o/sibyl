@@ -1440,17 +1440,9 @@ def var_backtest(
             console.print(f"[red]could not read returns from {returns_file}: {exc}[/]")
             raise typer.Exit(code=2) from exc
     elif from_pnl_history:
-        from sibyl.monitoring.risk_analytics import PortfolioRiskAnalyzer
-        from sibyl.positions import nav
+        from sibyl.risk.var_backtest import returns_from_nav_history
 
-        snaps = nav.history(window_h=lookback_days * 24, limit=1_000_000)
-        by_day: dict[str, int] = {}
-        for s in snaps:  # oldest-first → last write per calendar day wins
-            ts = s.get("ts")
-            if ts:
-                by_day[ts[:10]] = int(s["nav_cents"])
-        equity: list[int | float] = [by_day[d] for d in sorted(by_day)]
-        returns = PortfolioRiskAnalyzer.equity_to_returns(equity)
+        returns = returns_from_nav_history(lookback_days)
     else:
         console.print("[red]provide --returns-file or --from-pnl-history[/]")
         raise typer.Exit(code=2)

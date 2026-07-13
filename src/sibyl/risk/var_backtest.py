@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 
 @dataclass(frozen=True)
@@ -280,6 +280,63 @@ def backtest_var(
     )
 
 
+def returns_from_nav_history(lookback_days: int = 365) -> list[float]:
+    """Daily return fractions from the recorded NAV curve
+    (``portfolio_nav_history``), resampled to the last NAV per calendar day.
+
+    Shared by the ``sibyl monitor var-backtest --from-pnl-history`` CLI and the
+    nightly ``sibyl-var-backtest`` watch so both score the IDENTICAL series.
+    Imports the DB-backed helpers lazily (keeps this module import-light)."""
+    from sibyl.monitoring.risk_analytics import PortfolioRiskAnalyzer
+    from sibyl.positions import nav
+
+    snaps = nav.history(window_h=lookback_days * 24, limit=1_000_000)
+    by_day: dict[str, int] = {}
+    for s in snaps:  # oldest-first → last write per calendar day wins
+        ts = s.get("ts")
+        nav_cents = s.get("nav_cents")
+        if ts and nav_cents is not None:  # skip a malformed row, don't crash the watch
+            by_day[ts[:10]] = int(nav_cents)
+    equity: list[int | float] = [by_day[d] for d in sorted(by_day)]
+    return PortfolioRiskAnalyzer.equity_to_returns(equity)
+
+
+def var_backtest_payload(
+    returns: Sequence[float],
+    *,
+    confidence: float = 0.95,
+    window: int = 60,
+    min_forecasts: int = 30,
+    generated_at: str,
+) -> dict:
+    """Build the JSON-ready artifact dict for the nightly watch.
+
+    Always delegates to :func:`backtest_var` — it already returns a full report
+    with ``verdict="INSUFFICIENT_DATA"`` when the out-of-sample forecast count
+    (``len(returns) − window``) is below ``min_forecasts`` (incl. len ≤ window →
+    zero forecasts), so every verdict yields the SAME flat payload shape (no
+    crash, no thin/fat divergence). A synthesized ``reason`` is added on the
+    insufficient path. Pure — all IO/DB lives in the driver script.
+
+    ``base`` is merged LAST so its metadata keys always win even if
+    ``VarBacktestReport`` ever grows a colliding field."""
+    rep = backtest_var(returns, confidence=confidence, window=window, min_forecasts=min_forecasts)
+    base = {
+        "generated_at": generated_at,
+        "confidence": confidence,
+        "window": window,
+        "min_forecasts": min_forecasts,
+        "n_returns": len(returns),
+    }
+    payload = {**asdict(rep), **base, "summary_line": rep.summary_line()}
+    if rep.verdict == "INSUFFICIENT_DATA":
+        payload["reason"] = (
+            f"only {rep.n_obs} out-of-sample forecasts from {len(returns)} daily "
+            f"returns (need >= {min_forecasts}; window={window})"
+        )
+    return payload
+
+
 __all__ = [
     "Forecast",
     "VarBacktestReport",
@@ -288,5 +345,7 @@ __all__ = [
     "es_exceedance_ratio",
     "historical_var_es",
     "kupiec_pof",
+    "returns_from_nav_history",
     "rolling_forecasts",
+    "var_backtest_payload",
 ]
