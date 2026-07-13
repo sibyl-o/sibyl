@@ -450,8 +450,13 @@ _BRACKET_COHERENCE_SELECT = (
     "    domain, event_ticker, contract_id, predicted_prob "
     "  FROM alpha_event_ledger "
     "  WHERE COALESCE(is_backtest, FALSE) = FALSE AND event_ticker IS NOT NULL "
-    "  AND predicted_prob IS NOT NULL "
-    "  ORDER BY domain, event_ticker, contract_id, predicted_at ASC"
+    "  AND contract_id IS NOT NULL AND predicted_prob IS NOT NULL "
+    # prediction_id (NOT-NULL uuid) is the total-ordering tiebreaker: without it
+    # two rows sharing (contract_id, predicted_at) let DISTINCT ON pick a
+    # non-deterministic winner, making the coherence verdict flaky across planner
+    # runs. NULL contract_ids are excluded above so they can't collapse into one
+    # synthetic leg and distort the per-event Σp / n_legs.
+    "  ORDER BY domain, event_ticker, contract_id, predicted_at ASC, prediction_id ASC"
     ") d "
     "GROUP BY domain, event_ticker HAVING COUNT(*) >= 2"
 )

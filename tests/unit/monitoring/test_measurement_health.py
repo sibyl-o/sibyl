@@ -746,3 +746,9 @@ def test_bracket_coherence_query_dedups_reemissions() -> None:
     q = " ".join(_BRACKET_COHERENCE_SELECT.split())
     assert "DISTINCT ON (domain, event_ticker, contract_id)" in q
     assert "predicted_at ASC" in q  # earliest = decision-time
+    # prediction_id (unique, NOT-NULL) is the total-ordering tiebreaker so the
+    # DISTINCT ON winner is deterministic across planner runs (no flaky verdict).
+    assert "predicted_at ASC, prediction_id ASC" in q
+    # NULL contract_ids must be excluded so they can't collapse into one
+    # synthetic leg and distort the per-event Σp / n_legs.
+    assert "contract_id IS NOT NULL" in q
