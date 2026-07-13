@@ -781,9 +781,10 @@ class LiveTrader:
         # forecast and must never reach the alpha ledger (the 07-11/12 MLB burst).
         # Per-contract resolved game start is cached so the every-cycle re-skip of an
         # already-started contract doesn't re-resolve (or re-hit the DB, for NFL).
-        self._game_start_cache: dict[str, datetime | None] = {}
+        self._game_start_cache: dict[tuple[str, str], datetime | None] = {}
         self._record_skipped_game_started: dict[str, int] = {}  # domain -> count
         self._record_skipped_no_game_start: dict[str, int] = {}  # domain -> count
+        self._skipped_contracts_logged: set[str] = set()  # per-contract log dedup
 
     def set_shadow_forecaster(self, forecaster: Any) -> None:
         """Attach the Phase-1 ``ShadowForecaster`` sidecar (ADR-023 Option B).
@@ -4817,25 +4818,49 @@ class LiveTrader:
         Cached per contract_id (the guard re-checks an already-started contract every
         cycle because it's never recorded, so we must not re-resolve each time). MLB
         parses it from the Kalshi ticker; NFL/NHL join when their resolvers land."""
-        cached = self._game_start_cache.get(contract_id, _UNSET)
+        key = (domain, contract_id)  # keyed by domain too: nfl/nhl join later
+        cached = self._game_start_cache.get(key, _UNSET)
         if cached is not _UNSET:
             return cached
         game_start = None
         if domain == "mlb":
+            # Lazy import breaks a circular dep (live_secondary imports from the
+            # execution layer). Runs only on a cache MISS, so ~once per contract.
             from sibyl.autopilot.live_secondary import mlb_game_start_utc
 
             game_start = mlb_game_start_utc(contract_id)
-        self._game_start_cache[contract_id] = game_start
+        else:
+            # A domain is in _GAME_START_GUARDED_DOMAINS but has no resolver here:
+            # a wiring mistake (e.g. adding "nfl" to the set before its resolver
+            # lands) that would fail-closed and SILENTLY drop every record for it.
+            # Make it loud rather than a mysteriously-empty ledger.
+            logger.error(
+                "game-start guard enabled for domain=%s but no resolver — dropping "
+                "its alpha records; add a resolver branch to _resolve_game_start_utc",
+                domain,
+            )
+        # Bound the cache (season-scale is only a few thousand contracts, but the
+        # daemon runs for weeks): re-resolving after a clear is deterministic + cheap.
+        if len(self._game_start_cache) > 8192:
+            self._game_start_cache.clear()
+            self._skipped_contracts_logged.clear()
+        self._game_start_cache[key] = game_start
         return game_start
 
-    def _bump_skip(self, counter: dict, domain: str, signal: Any) -> None:
-        """Increment a per-domain skip counter; log the FIRST skip per domain at INFO
-        (repeats stay silent), mirroring the _signal_settle_skips convention."""
-        if domain not in counter:
-            logger.info(
-                "alpha-record skipped (game-start guard): domain=%s contract=%s",
+    def _bump_skip(self, counter: dict, domain: str, signal: Any, reason: str) -> None:
+        """Increment a per-domain skip counter; log each unique contract ONCE so a
+        spike (e.g. a ticker-format regression) shows WHICH contracts, not just a
+        count. A missing/unparseable start ('no-game-start') is a failure mode → WARN;
+        a genuine post-start drop is routine → INFO."""
+        contract_id = getattr(signal, "contract_id", "?")
+        if contract_id not in self._skipped_contracts_logged:
+            self._skipped_contracts_logged.add(contract_id)
+            emit = logger.warning if reason == "no-game-start" else logger.info
+            emit(
+                "alpha-record skipped (game-start guard, %s): domain=%s contract=%s",
+                reason,
                 domain,
-                getattr(signal, "contract_id", "?"),
+                contract_id,
             )
         counter[domain] = counter.get(domain, 0) + 1
 
@@ -4894,10 +4919,12 @@ class LiveTrader:
                     # fail-closed: an EXPECTED-resolvable start that didn't parse is
                     # suspicious — skip + count (loud if it ever spikes) rather than
                     # silently re-admit lookahead.
-                    self._bump_skip(self._record_skipped_no_game_start, domain, signal)
+                    self._bump_skip(
+                        self._record_skipped_no_game_start, domain, signal, "no-game-start"
+                    )
                     return
                 if predicted_at >= game_start:
-                    self._bump_skip(self._record_skipped_game_started, domain, signal)
+                    self._bump_skip(self._record_skipped_game_started, domain, signal, "post-start")
                     return
             # model_id source, in priority order: the tournament id (which ALSO
             # arms the validator-outcome/flywheel bridge — crypto/nfl set it), then

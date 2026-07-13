@@ -167,6 +167,7 @@ def _make_trader(
     lt._game_start_cache = {}
     lt._record_skipped_game_started = {}
     lt._record_skipped_no_game_start = {}
+    lt._skipped_contracts_logged = set()
     return lt
 
 
@@ -645,5 +646,27 @@ def test_game_start_resolution_is_cached():
     lt._record_alpha_prediction(
         _sig(_MLB_GAME, domain="mlb", created=datetime(2026, 7, 12, 19, 0, tzinfo=UTC))
     )
-    assert _MLB_GAME in lt._game_start_cache
-    assert lt._game_start_cache[_MLB_GAME] == datetime(2026, 7, 12, 18, 10, tzinfo=UTC)
+    assert ("mlb", _MLB_GAME) in lt._game_start_cache
+    assert lt._game_start_cache[("mlb", _MLB_GAME)] == datetime(2026, 7, 12, 18, 10, tzinfo=UTC)
+
+
+def test_game_start_cache_key_is_domain_scoped():
+    # Same contract_id under two domains must NOT collide: mlb resolves to a real
+    # start, a domain with no resolver resolves to None (fail-closed). Guards the
+    # nfl/nhl-join future where a colliding id would otherwise poison the cache.
+    lt = _mlb_trader(_FakeLedgerDb())
+    assert lt._resolve_game_start_utc("mlb", _MLB_GAME) == datetime(2026, 7, 12, 18, 10, tzinfo=UTC)
+    # "nfl" is guarded-domain-shaped but has no resolver branch yet → None, and it
+    # does not clobber the cached mlb value under the same contract_id.
+    assert lt._resolve_game_start_utc("nfl", _MLB_GAME) is None
+    assert lt._game_start_cache[("mlb", _MLB_GAME)] is not None
+    assert lt._game_start_cache[("nfl", _MLB_GAME)] is None
+
+
+def test_missing_resolver_fails_closed(caplog):
+    # A domain added to the guarded set before its resolver lands must LOUDLY
+    # fail-closed (log an error + return None), never silently drop records.
+    lt = _mlb_trader(_FakeLedgerDb())
+    with caplog.at_level("ERROR"):
+        assert lt._resolve_game_start_utc("nfl", "KXNFLGAME-FAKE") is None
+    assert "no resolver" in caplog.text
