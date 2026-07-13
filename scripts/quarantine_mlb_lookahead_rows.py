@@ -127,8 +127,10 @@ def main() -> int:
     if to_quarantine:
         db.execute(
             "UPDATE alpha_event_ledger SET quarantined = TRUE, quarantine_reason = %s "
-            "WHERE prediction_id = ANY(%s)",
-            (_REASON, to_quarantine),
+            # prediction_id is UUID; fetch_all_dicts returns it as str, so cast the
+            # text array or psycopg2 sends `uuid = text` (no such operator).
+            "WHERE prediction_id = ANY(%s::uuid[])",
+            (_REASON, [str(p) for p in to_quarantine]),
         )
         print(f"  flagged {len(to_quarantine)} rows quarantined")
     else:
