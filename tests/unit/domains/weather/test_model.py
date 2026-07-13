@@ -195,9 +195,7 @@ class TestContractDirection:
         assert r_above["probability"] > 0.5
         assert r_below["probability"] < 0.5
         # P(high>35) + P(high<=35) == 1 for the same fitted distribution.
-        assert r_above["probability"] + r_below["probability"] == pytest.approx(
-            1.0, abs=1e-9
-        )
+        assert r_above["probability"] + r_below["probability"] == pytest.approx(1.0, abs=1e-9)
 
     def test_daily_high_default_direction_unchanged(
         self,
@@ -205,9 +203,7 @@ class TestContractDirection:
     ) -> None:
         """No direction key on a daily_high contract → above (T), behaviour preserved."""
         meta = _meta(city="CHI", threshold=35)
-        result = model.predict_full(
-            "KXHIGH-26JAN15-CHI-T35", meta, forecast_high_f=42.0
-        )
+        result = model.predict_full("KXHIGH-26JAN15-CHI-T35", meta, forecast_high_f=42.0)
         assert result["probability"] > 0.5  # unchanged: still P(high>35)
 
     def test_daily_low_above_direction_flips(
