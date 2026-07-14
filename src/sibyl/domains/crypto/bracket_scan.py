@@ -183,6 +183,33 @@ def get_scanned_market(contract_id: str) -> dict[str, Any] | None:
     return _SCANNED_MARKETS.get(contract_id)
 
 
+def scanned_event_ladder(event_ticker: str) -> list[dict[str, Any]]:
+    """All scanned bracket markets for one event — the ladder that gets RECORDED.
+
+    P1a scores the coherent partition (``event_ladder.band_probabilities``) over
+    this set, which is exactly what the alpha ledger records (the strategy scores
+    the scanned contracts). A COMPLETE bounded ladder — both tails plus contiguous
+    ``between`` brackets, i.e. an event whose full partition fits under
+    ``DEFAULT_CAP_BETWEEN_PER_ASSET`` betweens — telescopes to ~1 and passes the
+    Σp firewall. An event whose full ladder exceeds the trade cap keeps a GAP
+    between the capped betweens and the tails, so its recorded partition telescopes
+    to <1 and stays dropped (that is P1b: record the full ladder for scoring). The
+    cache is fresh at PREDICT time (the production scan registers it each cycle),
+    so the coherent probs are computed then and recorded; the RPS scorer later
+    reads the already-coherent recorded values. Empty when the event isn't scanned
+    (caller falls back to the per-contract path).
+    """
+    from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+
+    return [
+        m
+        for m in _SCANNED_MARKETS.values()
+        if m.get("strike_type") in ("greater", "less", "between")
+        and m.get("ticker")
+        and scalar_bracket_event_id(str(m["ticker"])) == event_ticker
+    ]
+
+
 def clear_scanned_markets() -> None:
     """Drop the cache (test isolation + explicit reset)."""
     global _SCANNED_MARKETS

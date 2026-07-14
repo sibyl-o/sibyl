@@ -18,6 +18,8 @@ import logging
 import math
 import os
 import time
+from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,6 +33,15 @@ from sibyl.learning.calibration import BayesianCalibrationTracker
 from sibyl.log_config import log_timing
 
 logger = logging.getLogger(__name__)
+
+
+class _PAboveUnavailable(Exception):
+    """A scalar-bracket boundary's P(S>b) could not be scored (P1a Option B).
+
+    Raised inside the ``_p_above_provider`` closure so ``_coherent_partition_for_event``
+    drops the WHOLE event to the per-contract fallback rather than telescoping a
+    coherent partition over a poisoned/missing boundary.
+    """
 
 
 @dataclass(frozen=True)
@@ -330,6 +341,16 @@ class CryptoPredictionModel(PredictionModel):
         }
         self._r = risk_free_rate
         self._interval = interval
+        # P1a Option B: per-scan-cycle memo of the coherent scalar-bracket
+        # partition, keyed (event_ticker, spot, vol, tte) so every leg of one event
+        # reads the IDENTICAL telescoping ladder (the snapshot-consistency invariant).
+        # BOUNDED LRU (spot moves each cycle → keys would grow unbounded → OOM in the
+        # long-lived daemon); only SUCCESSFUL partitions are cached so a transient
+        # failure retries next cycle instead of freezing the event on the fallback.
+        self._ladder_cache: OrderedDict[tuple[str, float, float, float], dict[str, Any]] = (
+            OrderedDict()
+        )
+        self._ladder_cache_max = 512
         self._loaded = False
         self._xgb_model: Any = None
         self._feature_names: list[str] = []
@@ -930,6 +951,131 @@ class CryptoPredictionModel(PredictionModel):
             logger.debug("%s prediction failed", spec.name, exc_info=True)
             return None
 
+    def _raw_p_above(
+        self,
+        *,
+        strike: float,
+        base_metadata: ContractMetadata,
+        context: dict[str, Any],
+    ) -> float | None:
+        """The model's OWN P(S > strike) at an arbitrary boundary (P1a Option B).
+
+        Audited PURE (2026-07-13): crypto_v16b consumes ZERO per-contract-live-state
+        features — only moneyness / norm_distance / tte_days vary with the strike,
+        and the extractor reads ``current_price`` from the context's prices df (NOT
+        the contract). So synthesizing a ``price_above`` contract at ``strike`` and
+        running the UNCHANGED ``_predict_ml`` path sweeps exactly the 3 strike
+        features and holds the other ~50 event-constant — byte-identical to how the
+        trainer built each row (it varies only strike per timestamp). For a
+        ``price_above`` contract ``_predict_ml`` returns P(S>strike) directly (no
+        NO-side flip). Returns ``None`` on failure (caller falls back). Note:
+        strikes beyond ±15% of spot are extrapolation — XGBoost saturates flat and
+        the downstream PAVA still guarantees monotonicity, so far-tail values are
+        low-confidence, not catastrophic.
+        """
+        try:
+            extra = dict(base_metadata.extra)
+            extra["strike"] = float(strike)
+            synth = ContractMetadata(
+                domain="crypto",
+                contract_type="price_above",
+                raw_id=f"_pabove_{extra.get('asset', 'BTC')}_{strike:g}",
+                extra=extra,
+            )
+            result = self._predict_ml(synth, **context)
+        except Exception:  # noqa: BLE001 — never block; caller falls back
+            logger.debug("crypto _raw_p_above failed at strike %s", strike, exc_info=True)
+            return None
+        if result is None:
+            return None
+        prob = result.get("probability")
+        if prob is None:
+            return None
+        prob = float(prob)
+        # NaN would slip through the clip (NaN < 0 is False) into a NaN partition
+        # AND make an unretrievable NaN cache key — treat it as a scoring failure.
+        return None if math.isnan(prob) else prob
+
+    def _p_above_provider(
+        self,
+        *,
+        base_metadata: ContractMetadata,
+        context: dict[str, Any],
+    ) -> Callable[[float], float]:
+        """A memoized ``p_above(b) -> P(S > b)`` over ONE (spot,vol,tte) snapshot.
+
+        Closes over ``context`` (the event's shared feature state) so every boundary
+        of the event is scored on the identical snapshot — the load-bearing
+        telescoping invariant. Output clipped to ``[0, 1]`` BEFORE the downstream
+        PAVA (which assumes bounded input); a failed boundary raises
+        ``_PAboveUnavailable`` so ``_coherent_partition_for_event`` drops the whole
+        event to fallback rather than telescoping over a poisoned ladder.
+        """
+        cache: dict[float, float] = {}
+
+        def p_above(b: float) -> float:
+            hit = cache.get(b)
+            if hit is not None:
+                return hit
+            raw = self._raw_p_above(strike=b, base_metadata=base_metadata, context=context)
+            if raw is None:
+                raise _PAboveUnavailable(b)
+            v = 0.0 if raw < 0.0 else (1.0 if raw > 1.0 else raw)
+            cache[b] = v
+            return v
+
+        return p_above
+
+    def _coherent_partition_for_event(
+        self,
+        *,
+        event_ticker: str,
+        spot: float,
+        vol: float,
+        tte: float,
+        base_metadata: ContractMetadata,
+        context: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Coherent per-ticker partition over one event's RECORDED ladder (P1a).
+
+        Memoized on ``(event_ticker, spot, vol, tte)`` so every leg of the event in
+        one scan cycle reads the IDENTICAL telescoping partition. Returns
+        ``{"probs": {ticker: P(YES)}, "prob_sum", "n_violations", "boundaries"}`` or
+        ``None`` (caller falls back to the per-contract path). Fail-soft: a missing
+        boundary (``_PAboveUnavailable``) or any error drops the whole event.
+        """
+        key = (event_ticker, round(spot, 2), round(vol, 6), round(tte, 6))
+        cached = self._ladder_cache.get(key)
+        if cached is not None:
+            self._ladder_cache.move_to_end(key)  # LRU touch
+            return cached
+        result: dict[str, Any] | None = None
+        try:
+            from sibyl.domains.crypto.bracket_scan import scanned_event_ladder
+            from sibyl.domains.crypto.event_ladder import band_probabilities
+
+            markets = scanned_event_ladder(event_ticker)
+            if len(markets) >= 2:
+                p_above = self._p_above_provider(base_metadata=base_metadata, context=context)
+                ladder = band_probabilities(markets, p_above)
+                result = {
+                    "probs": ladder.probs,
+                    "prob_sum": ladder.prob_sum,
+                    "n_violations": ladder.n_violations,
+                    "boundaries": ladder.boundaries,
+                }
+        except _PAboveUnavailable:
+            logger.debug("crypto coherent partition unavailable for %s", event_ticker)
+        except Exception:  # noqa: BLE001 — never block; caller falls back
+            logger.debug("crypto coherent partition failed for %s", event_ticker, exc_info=True)
+        # Cache SUCCESS only (a transient failure retries next cycle, never freezes);
+        # bounded LRU so the daemon can't grow it without limit as spot moves.
+        if result is not None:
+            self._ladder_cache[key] = result
+            if len(self._ladder_cache) > self._ladder_cache_max:
+                self._ladder_cache.popitem(last=False)  # evict oldest
+        return result
+
     def predict_full(
         self, contract_id: str, metadata: ContractMetadata, **context: Any
     ) -> dict[str, Any]:
@@ -952,6 +1098,64 @@ class CryptoPredictionModel(PredictionModel):
                     self._spot_prices[asset],
                     _DEFAULT_PRICES_DATE,
                 )
+
+        # P1a Option B (2026-07-13): EVENT-AWARE coherent partition. Score the
+        # whole event's recorded ladder ONCE through the model's own P(S>b) +
+        # event_ladder.band_probabilities (PAVA isotonic → telescopes to ~1), so
+        # the per-bracket P(YES) form a valid partition the Σp firewall admits —
+        # instead of the incoherent per-contract split (lognormal `between` +
+        # discriminative `tail`, Σp≈1.55). Applies to ANY scalar-bracket leg whose
+        # event is in the scan cache with a complete bounded ladder; anything else
+        # (un-scanned, gapped >cap ladder, missing tail) falls through UNCHANGED and
+        # is honestly dropped by the firewall (P1b covers those). Fail-soft.
+        if metadata.contract_type in ("price_between", "price_above", "price_below"):
+            # Whole branch guarded: scalar_bracket_event_id / _time_to_expiry /
+            # extra/context access could raise, and this runs on the paper trade
+            # path — an escape here would break production. Any failure falls soft
+            # to the per-contract path below.
+            try:
+                from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+
+                _event = scalar_bracket_event_id(contract_id)
+                _asset = metadata.extra.get("asset", "BTC")
+                _spot = self._spot_prices.get(_asset, 0.0)
+                if _event and _spot > 0:
+                    # Robust vol: `context.get() or ...` would swallow a legit 0.0
+                    # AND let a NaN through (NaN is truthy). Take the context vol
+                    # only when it's a finite positive number, else the asset default.
+                    _raw_vol = context.get("implied_vol") if isinstance(context, dict) else None
+                    _vol = (
+                        float(_raw_vol)
+                        if isinstance(_raw_vol, (int, float)) and _raw_vol > 0
+                        else self._vols.get(_asset, DEFAULT_BTC_VOL)
+                    )
+                    _partition = self._coherent_partition_for_event(
+                        event_ticker=_event,
+                        spot=_spot,
+                        vol=float(_vol),
+                        tte=self._time_to_expiry(metadata),
+                        base_metadata=metadata,
+                        context=context,
+                    )
+                    if _partition is not None and contract_id in _partition["probs"]:
+                        _p = _partition["probs"][contract_id]
+                        _p = 1e-6 if _p < 1e-6 else (1.0 - 1e-6 if _p > 1.0 - 1e-6 else _p)
+                        _nb = max(1, len(_partition["boundaries"]))
+                        return {
+                            "probability": _p,
+                            "confidence": max(0.1, 1.0 - _partition["n_violations"] / _nb),
+                            "model_type": "crypto_coherent_ladder",
+                            "band_prob_method": "xgb_pava",
+                            "asset": _asset,
+                            "spot": _spot,
+                            "coherent_prob_sum": round(_partition["prob_sum"], 4),
+                            "coherent_n_violations": _partition["n_violations"],
+                        }
+            except Exception:  # noqa: BLE001 — fail-soft; never break the trade path
+                logger.debug(
+                    "crypto coherent-partition branch failed for %s", contract_id, exc_info=True
+                )
+            # fall through (fail-soft): un-scanned / incomplete event → per-contract.
 
         # Scalar-bracket (between) contracts answer P(floor <= S <= cap), NOT a
         # single threshold. The XGBoost / options-implied / stacker machinery
