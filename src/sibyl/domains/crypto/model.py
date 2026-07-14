@@ -1097,6 +1097,23 @@ class CryptoPredictionModel(PredictionModel):
                 self._ladder_cache.popitem(last=False)  # evict oldest
         return result
 
+    def latest_partition(self, event_ticker: str) -> dict[str, float] | None:
+        """The freshest cached coherent partition ``{ticker: P(YES)}`` for an event.
+
+        Reads ``self._ladder_cache`` (populated by ``_coherent_partition_for_event``
+        when any leg of the event was scored this cycle) and returns the ``probs``
+        dict for ALL brackets of the freshest snapshot — the record-only full-ladder
+        pass writes exactly these. ``None`` when the event was not scored this cycle
+        (cold memo) — the caller records nothing (never force-computes). Freshest =
+        last-inserted matching key (OrderedDict insertion order; the coherent-branch
+        caches on success, so the newest snapshot is last).
+        """
+        latest: dict[str, float] | None = None
+        for key, val in self._ladder_cache.items():  # insertion order → last match is freshest
+            if key[0] == event_ticker and val is not None:
+                latest = val.get("probs")
+        return latest
+
     def predict_full(
         self, contract_id: str, metadata: ContractMetadata, **context: Any
     ) -> dict[str, Any]:

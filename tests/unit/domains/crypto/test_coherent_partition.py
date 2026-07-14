@@ -325,3 +325,19 @@ def test_near_money_bracket_gets_substantive_mass(model):
     assert res["band_prob_method"] == "lognormal_ladder"
     assert res["probability"] > 0.1  # substantive, not clamp-floored (was 0.01 live)
     bracket_scan.clear_scanned_markets()
+
+
+def test_latest_partition_returns_full_ladder_after_warm(model):
+    bracket_scan.clear_scanned_markets()
+    bracket_scan.register_scanned_markets(_markets())  # the full ladder
+    # warm the memo by scoring ONE leg
+    model.predict_full(f"{_EVENT}-B60000", _meta(f"{_EVENT}-B60000", floor=60000.0, cap=60500.0))
+    probs = model.latest_partition(_EVENT)
+    assert probs is not None
+    assert set(probs) == {m["ticker"] for m in _markets()}  # ALL brackets, not just the queried one
+    assert abs(sum(probs.values()) - 1.0) <= 0.01  # telescopes
+    bracket_scan.clear_scanned_markets()
+
+
+def test_latest_partition_none_when_cold(model):
+    assert model.latest_partition("KXBTC-NEVER") is None
