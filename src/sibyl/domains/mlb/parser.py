@@ -30,8 +30,15 @@ Usage:
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 from sibyl.domains.base import ContractMetadata, ContractParser
+
+# Kalshi MLB tickers encode the scheduled first pitch in ET (DST-aware); the same
+# zone the canonical guard primitive (autopilot.live_secondary.mlb_game_start_utc)
+# uses, so the two agree byte-for-byte on a given ticker.
+_ET = ZoneInfo("America/New_York")
 
 # All prefixes that identify MLB contracts on Kalshi.
 MLB_PREFIX = "KXMLB"
@@ -56,7 +63,7 @@ _MONTH_MAP: dict[str, int] = {
 # Game-level moneyline (KXMLBGAME series)
 # ---------------------------------------------------------------------------
 # Example: KXMLBGAME-26MAY112210SFLAD-SF
-#   26 MAY 11 22:10 UTC, away=SF, home=LAD, contract is YES on SF.
+#   26 MAY 11 22:10 ET (first pitch, ET — NOT UTC), away=SF, home=LAD, YES on SF.
 # The away+home block is variable length (each team is 2 or 3 chars). We
 # disambiguate via the suffix team — see _split_away_home below.
 _GAME_ML_PATTERN = re.compile(
@@ -118,6 +125,15 @@ class MLBContractParser(ContractParser):
                 return None
             away, home = split
             game_date = f"{year}-{month:02d}-{day:02d}"
+            # The ticker's HH:MM is ET, not UTC. Convert to a FULL UTC start (not a
+            # lossy HH:MM): astimezone carries the date rollover a late game crossing
+            # UTC midnight causes (e.g. 20:10 ET → 00:10 UTC next day), which a
+            # time-of-day-only value silently drops. Was mislabeled "game_time_utc".
+            try:
+                start_utc = datetime(year, month, day, hour, minute, tzinfo=_ET).astimezone(UTC)
+                game_start_utc: str | None = start_utc.isoformat()
+            except ValueError:
+                game_start_utc = None
             return ContractMetadata(
                 domain="mlb",
                 contract_type="win",  # game moneyline reuses MLB model's "win" path
@@ -128,7 +144,7 @@ class MLBContractParser(ContractParser):
                     "away_team": away,
                     "season": year,
                     "game_date": game_date,
-                    "game_time_utc": f"{hour:02d}:{minute:02d}",
+                    "game_start_utc": game_start_utc,  # full tz-aware UTC ISO-8601
                     "is_home": team == home,
                     "game_key": f"{year}-{m.group(2).upper()}{day:02d}-{away}{home}",
                 },

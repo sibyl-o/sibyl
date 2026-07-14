@@ -273,7 +273,7 @@ class MLBOpportunityScanner:
             reference_prob=ref_prob,
         )
 
-        starts_at = self._parse_starts_at(extras.get("game_date"), extras.get("game_time_utc"))
+        starts_at = self._parse_starts_at(extras.get("game_date"), extras.get("game_start_utc"))
         closes_at = self._parse_expiry(market.get("expiration_time"))
         title = self._title(meta, extras)
         op_status = self._opp_status(extras, starts_at)
@@ -461,7 +461,19 @@ class MLBOpportunityScanner:
         return [today.year, today.year - 1]
 
     @staticmethod
-    def _parse_starts_at(game_date: Any, game_time_utc: str | None) -> datetime | None:
+    def _parse_starts_at(game_date: Any, game_start_utc: str | None) -> datetime | None:
+        # Prefer the full tz-aware UTC start the parser resolves for KXMLBGAME
+        # (correct ET→UTC incl. the date rollover of a late game). Fall back to the
+        # bare game_date (midnight UTC) for MLB tickers that carry no time.
+        if game_start_utc:
+            try:
+                dt = datetime.fromisoformat(game_start_utc)
+                return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+            except (ValueError, TypeError):
+                # The parser only ever emits a valid ISO string or None, so this is
+                # pure defense — but log it so a future schema drift is traceable
+                # instead of silently degrading to the game_date fallback.
+                logger.debug("unparseable game_start_utc %r; falling back", game_start_utc)
         if game_date is None:
             return None
         try:
@@ -469,13 +481,6 @@ class MLBOpportunityScanner:
             if ts is None or pd.isna(ts):
                 return None
             dt = ts.to_pydatetime()
-            # Add UTC time-of-day if the parser captured it (KXMLBGAME does).
-            if game_time_utc:
-                try:
-                    h, m = game_time_utc.split(":")
-                    dt = dt.replace(hour=int(h), minute=int(m))
-                except (ValueError, AttributeError):
-                    pass
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=UTC)
             assert isinstance(dt, datetime)
