@@ -926,6 +926,155 @@ def test_open_forecast_rows_for_domain_fail_soft_on_no_db():
     assert led.open_forecast_rows_for_domain("weather") == []
 
 
+class _PagingFakeDb:
+    """Emulates the REAL Postgres shape of ``_OPEN_FORECAST_DOMAIN_SELECT`` /
+    ``_OPEN_FORECAST_DOMAIN_SELECT_PAGE`` (DISTINCT ON dedup + cursor pagination) over
+    an in-memory row list, so the pagination test below exercises the actual
+    two-query pagination CONTRACT (routing on query text, cursor semantics) rather
+    than a naive fake that would paper over a non-paginating implementation by
+    returning everything on one call regardless of ``LIMIT``.
+    """
+
+    _COLS = (
+        "contract_id",
+        "prediction_id",
+        "model_id",
+        "model_version",
+        "regime_id",
+        "predicted_at",
+        "predicted_prob",
+        "event_ticker",
+    )
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self._rows = rows
+
+    def _deduped(self, domain: str) -> list[dict[str, Any]]:
+        open_rows = [
+            r
+            for r in self._rows
+            if r["domain"] == domain
+            and r["settled_at"] is None
+            and not r["is_backtest"]
+            and r["model_id"]
+            and r["model_version"] is not None
+        ]
+        # DISTINCT ON (contract_id, model_id, model_version) ORDER BY ..., predicted_at
+        # ASC → earliest predicted_at wins per identity (mirrors the inner subquery).
+        by_identity: dict[tuple[Any, Any, Any], dict[str, Any]] = {}
+        for r in sorted(
+            open_rows,
+            key=lambda r: (r["contract_id"], r["model_id"], r["model_version"], r["predicted_at"]),
+        ):
+            key = (r["contract_id"], r["model_id"], r["model_version"])
+            by_identity.setdefault(key, r)
+        return sorted(by_identity.values(), key=lambda r: (r["predicted_at"], r["prediction_id"]))
+
+    def fetch_all_dicts(
+        self, query: str, params: tuple[Any, ...] | None = None
+    ) -> list[dict[str, Any]]:
+        params = params or ()
+        q = query.strip()
+        assert "DISTINCT ON (contract_id, model_id, model_version)" in q
+        if "WHERE (predicted_at, prediction_id) > (%s, %s)" in q:
+            domain, cur_at, cur_pid, limit = params
+            rows = [
+                r
+                for r in self._deduped(domain)
+                if (r["predicted_at"], r["prediction_id"]) > (cur_at, cur_pid)
+            ]
+        else:
+            domain, limit = params
+            rows = self._deduped(domain)
+        return [{c: r[c] for c in self._COLS} for r in rows[:limit]]
+
+
+def test_open_forecast_rows_for_domain_paginates_past_a_single_page():
+    # P1b (task #4): one crypto event can record up to ~188 brackets. With
+    # N_concurrent_events x 2 identities (production + shadow) the open-row count
+    # routinely exceeds a single fixed-LIMIT page — a single un-paginated SELECT
+    # silently drops every identity past the page boundary, and a dropped bracket
+    # means its event's scalar-bracket partition never completes (the scorer drops
+    # the whole event). Seeds 12 distinct (contract_id, model_id, model_version)
+    # identities — 2 events x 2 identities x 3 brackets each — and forces a small
+    # page size (limit=5, well under 12) so a correct implementation MUST issue
+    # multiple pages to return them all.
+    from datetime import UTC, datetime, timedelta
+
+    from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+    base = datetime(2026, 7, 14, 12, 0, tzinfo=UTC)
+    seeded: list[dict[str, Any]] = []
+    i = 0
+    for event in ("KXBTC-26JUL1412", "KXETH-26JUL1412"):
+        for model_id, model_version in (("crypto_v16b", 1), ("crypto_v17_shadow", 2)):
+            for bracket in range(3):
+                seeded.append(
+                    {
+                        "domain": "crypto",
+                        "contract_id": f"{event}-B{bracket}",
+                        "prediction_id": f"pid_{i}",
+                        "model_id": model_id,
+                        "model_version": model_version,
+                        "regime_id": None,
+                        "predicted_at": base + timedelta(seconds=i),
+                        "predicted_prob": 0.1,
+                        "event_ticker": event,
+                        "settled_at": None,
+                        "is_backtest": False,
+                    }
+                )
+                i += 1
+    assert len(seeded) == 12  # > the forced page size (5) below
+
+    db = _PagingFakeDb(seeded)
+    rows = AlphaEventLedger(db=db).open_forecast_rows_for_domain("crypto", limit=5)
+
+    assert len(rows) == 12  # every seeded identity — not a truncated 5-row page
+    assert {r["prediction_id"] for r in rows} == {r["prediction_id"] for r in seeded}
+    assert len({r["prediction_id"] for r in rows}) == 12  # no duplicates from pagination
+
+
+def test_open_forecast_rows_for_domain_single_short_page_makes_one_call():
+    # The common case (backlog fits in one page) must not issue a spurious second
+    # round-trip: a short first page (< limit) should terminate the loop immediately.
+    from datetime import UTC, datetime
+
+    from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+    t = datetime(2026, 7, 14, 12, 0, tzinfo=UTC)
+    seeded = [
+        {
+            "domain": "crypto",
+            "contract_id": f"KXBTC-26JUL1412-B{i}",
+            "prediction_id": f"pid_{i}",
+            "model_id": "crypto_v16b",
+            "model_version": 1,
+            "regime_id": None,
+            "predicted_at": t,
+            "predicted_prob": 0.1,
+            "event_ticker": "KXBTC-26JUL1412",
+            "settled_at": None,
+            "is_backtest": False,
+        }
+        for i in range(3)
+    ]
+
+    class _CountingPagingFakeDb(_PagingFakeDb):
+        def __init__(self, rows: list[dict[str, Any]]) -> None:
+            super().__init__(rows)
+            self.calls = 0
+
+        def fetch_all_dicts(self, query, params=None):
+            self.calls += 1
+            return super().fetch_all_dicts(query, params)
+
+    db = _CountingPagingFakeDb(seeded)
+    rows = AlphaEventLedger(db=db).open_forecast_rows_for_domain("crypto", limit=500)
+    assert len(rows) == 3
+    assert db.calls == 1
+
+
 def test_position_settle_upgrades_forecast_settled_row():
     # Panel landmine (re-key review, 2026-07-01): the domain-scoped forecast sweep can
     # settle a contract another book holds as a POSITION (observe-only: pnl=0,
