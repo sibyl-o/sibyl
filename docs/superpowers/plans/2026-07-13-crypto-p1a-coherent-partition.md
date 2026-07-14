@@ -1,161 +1,144 @@
 # Crypto P1a — Coherent Scalar-Bracket Partition (Option B) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+>
+> **Revision 2 (2026-07-13):** hardened after a 7-leg expert-panel review of Rev 1. Changes: Task 1 now LEADS with a feature-purity audit (unanimous CRITICAL — synthetic-strike feature poisoning); Task 6 baseline corrected from the wrong `1/M` to the true uniform RPS `(M²−1)/(6M)` + a skill score + a beat-current-v16b check; the Task-3 memo key gains `vol`; a `[0,1]` clip is added before PAVA; the recorded clamp becomes a micro-clamp with renormalize-at-sizing; Task 2 sources the CANONICAL settlement ladder; provenance enriched.
 
 **Goal:** Make `CryptoPredictionModel.predict_full` emit a **coherent** scalar-bracket partition (per-event bracket P(YES) sum to ~1) derived from the model's OWN P(S>b) signal, isotonic-regularized via the existing `event_ladder.band_probabilities`, so the crypto RPS gate (Σp≈0.01 firewall) admits complete ladders instead of dropping ~98% of them.
 
-**Architecture:** Today `predict_full` scores each bracket leg independently and splits the partition across two distributions — `price_between` → BS lognormal band; tails (`price_above`/`price_below`) → the discriminative XGBoost P(S>K). Two distributions under one event ⇒ Σp≠1. **Option B (panel-unanimous, docs/ panel record 2026-07-13):** evaluate the model's OWN P(S>b) at every event boundary, PAVA-regularize (already done inside `band_probabilities`), read each bracket off the telescoping ladder. Coherent by construction; PAVA preserves the model's (possibly poor) calibration so RPS honestly scores v16b — never substitute a lognormal/SVI density under v16b's identity (that was rejected Option A). Both ledger writers (`directional`/`signal_ensemble` and the in-process `shadow_forecaster`) call this same `predict_full`, so fixing it fixes both, each under its own identity.
+**Architecture:** Today `predict_full` splits the partition across two distributions — `price_between` → BS lognormal band; tails (`price_above`/`price_below`) → the discriminative XGBoost P(S>K). Two distributions under one event ⇒ Σp≠1. **Option B (panel-unanimous):** evaluate the model's OWN P(S>b) at every event boundary, PAVA-regularize (inside `band_probabilities`), read each bracket off the telescoping ladder. Coherent by construction; PAVA preserves v16b's (possibly poor) calibration so RPS honestly scores it — never substitute a lognormal/SVI density under v16b's identity (rejected Option A). Both ledger writers (`directional`/`signal_ensemble` and the in-process `shadow_forecaster`) call this same `predict_full`, so fixing it fixes both under their own identities.
 
-**Tech Stack:** Python; `src/sibyl/domains/crypto/{model.py, event_ladder.py, bracket_scan.py}`; existing `band_probabilities`/PAVA; XGBoost predict path.
+**Tech Stack:** Python; `src/sibyl/domains/crypto/{model.py, event_ladder.py, bracket_scan.py, features/extractor.py}`; existing `band_probabilities`/PAVA; XGBoost predict path.
 
 ## Global Constraints
 
-- **Fail-soft, never block the trade path.** Any failure to assemble the event or build `p_above` falls back to the CURRENT per-contract behaviour (the event then stays incoherent and is dropped by the firewall — honestly INSUFFICIENT). No exception escapes `predict_full`.
-- **One `(spot, vol, tte)` snapshot per event.** All boundaries of one event MUST use the identical spot/vol/tte or the ladder stops telescoping. The current `_predict_between` per-contract vol pick is the anti-pattern to avoid.
-- **Honest provenance.** Every coherently-scored bracket result carries `band_prob_method="xgb_pava"` (vs the legacy `"crypto_band"`/ML method), so the paired comparison and scoreboard can see the partition was model-signal + isotonic-projected, not a substituted density.
-- **Scope split.** P1a fixes events with a COMPLETE bounded ladder (the ~154 OVER events, Σp≈2.1 → ~1). Events missing a tail (the ~112 UNDER events, Σp≈0.18) telescope to <1 and stay dropped — that is **P1b** (recording completeness), out of scope here.
-- **Observe/paper only** ($0 live, ADR-021 honest-or-empty). Coherent ≠ calibrated: the firewall admits ANY telescoping partition, so the acceptance test is RPS on settled events + Σp, not Σp alone.
-- **No new registry version.** This changes how `crypto_v16b`'s partition is DERIVED, under the same model_id/version; the RPS series continues under the existing identity (provenance stamp distinguishes method).
+- **Fail-soft, never block the trade path.** Any failure (feature impurity guard trips, event un-assemblable, `p_above` raises) falls back to the CURRENT per-contract behaviour; the event then stays incoherent and is dropped by the firewall (honestly INSUFFICIENT). No exception escapes `predict_full`.
+- **`p_above` must be a PURE function of `(asset, spot, vol, tte, strike)` + strike-independent global context.** It may NOT depend on any per-contract live state (order book, volume, open interest, contract_id, listing time). This is the #1 correctness prerequisite (Task 1); if the extractor mixes contract-state into the score, the coherent partition is coherent-but-poisoned.
+- **One `(spot, vol, tte)` snapshot per event.** All boundaries of one event MUST use the identical spot/vol/tte or the ladder stops telescoping. The memo key includes ALL of `(event, spot, vol, tte)`.
+- **Validity clip before PAVA, micro-clamp on record, renormalize at sizing.** Raw `p_above` is clipped to `[0,1]` before PAVA (PAVA assumes bounded input). The RECORDED forecast_prob is micro-clamped to `[1e-6, 1-1e-6]` (avoids `log(0)` in Brier/log-loss) — NOT the old `[0.01,0.99]` trading floor. Any per-leg floor at Kelly/sizing is followed by a RENORMALIZE so the sized book still sums to 1.
+- **Score the CANONICAL settlement ladder, trade a subset.** `band_probabilities` runs over the full bounded event ladder (one `less`, all `between`, one `greater` — the canonical Kalshi settlement brackets), and ALL legs are recorded. `select_event_ladder`'s `cap_between` is a downstream TRADE filter only, applied after probabilities exist; it never restricts what is scored/recorded.
+- **Honest provenance.** Every coherently-scored result carries `band_prob_method="xgb_pava"` + the snapshot `(spot,vol,tte,ts)` + the boundary list + `pava_n_violations` + (on fallback) `fallback_reason`.
+- **Scope split.** P1a fixes events with a COMPLETE bounded ladder (~154 OVER events, Σp≈2.1→~1). Events missing a tail (~112 UNDER, Σp≈0.18) telescope to <1 and stay dropped — that is **P1b** (recording completeness), out of scope here.
+- **Observe/paper only** ($0 live, ADR-021). Coherent ≠ calibrated: the acceptance test is the Task-6 RPS SKILL score on settled events, not Σp.
+- **No new registry version.** Same `crypto_v16b` identity; the provenance stamp distinguishes the derivation method.
 
 ---
 
 ## File Structure
 
-- Modify `src/sibyl/domains/crypto/model.py` — add `_p_above_provider(...)`, `_coherent_partition_for_event(...)`, an event-cache field, and the event-aware branch + snapshot in `predict_full`; drop the recorded-prob clamp.
-- Reuse (no change) `src/sibyl/domains/crypto/event_ladder.py::band_probabilities` / `pav_non_increasing` / `LadderResult`.
-- Reuse `src/sibyl/domains/crypto/bracket_scan.py` — read the scanned event's full ladder (all tails + betweens, pre trade-cap) via `_SCANNED_MARKETS` / a small accessor.
+- Modify `model.py` — `_raw_p_above` (shared, pure), `_p_above_provider`, `_coherent_partition_for_event`, `self._ladder_cache`, the event-aware `predict_full` branch + snapshot, micro-clamp on record.
+- Possibly modify `features/extractor.py` — a `boundary_features(spot, vol, tte, strike, ctx)` path if the audit (Task 1 Step 0) finds the full extractor is not strike-pure.
+- Reuse `event_ladder.py::band_probabilities` (no change).
+- Modify `bracket_scan.py` — `canonical_event_ladder(event_ticker)` accessor (full, pre-cap).
 - Tests: `tests/unit/domains/crypto/test_coherent_partition.py` (new).
 
 ---
 
-### Task 1: Strike-parameterizable `p_above(b)` from the model's own signal
+### Task 1: Pure, strike-parameterizable `p_above(b)` — AUDIT FIRST
 
-**Files:**
-- Modify: `src/sibyl/domains/crypto/model.py` (new method `_p_above_provider`)
-- Test: `tests/unit/domains/crypto/test_coherent_partition.py`
+**Files:** Modify `model.py` (+ maybe `features/extractor.py`); Test `tests/unit/domains/crypto/test_coherent_partition.py`.
 
 **Interfaces:**
-- Produces: `_p_above_provider(self, *, asset, spot, vol, tte, context) -> Callable[[float], float]` — returns `p_above(b) = P(S > b)` in `[1e-4, 1-1e-4]`, evaluating the model's OWN discriminative P(S>K) at strike `b`. Non-monotone output is allowed (PAVA corrects it downstream). Memoizes per `b` within the returned closure.
+- Produces: `_raw_p_above(self, *, asset, spot, vol, tte, strike, context) -> float | None` — the model's OWN P(S>strike) in `[0,1]`, PURE in the audited sense, `None` on failure.
+- Produces: `_p_above_provider(self, *, asset, spot, vol, tte, context) -> Callable[[float], float]` — closes over one snapshot; `p_above(b)` calls `_raw_p_above`, clips to `[0,1]`, memoizes per `b`.
 
-**Mechanism (the crux):** for a boundary `b`, build a synthetic `price_above` `ContractMetadata` at strike `b` for `asset` and call the model's raw P(S>K) computation — the value `_predict_ml` produces BEFORE the `price_below` inversion and the `[0.01,0.99]` clamp. Extract that raw path into a helper `_raw_p_above(strike, asset, spot, vol, tte, context) -> float | None` so both the tail path and the provider share it (no logic fork). Return `None` on any failure; the provider then raises a sentinel that the caller (Task 3) catches to fall back.
-
-- [ ] **Step 1: Write the failing test** — a monotone source telescopes, a non-monotone source is PAVA-fixed and still telescopes.
-
-```python
-def test_p_above_provider_telescopes_via_band_probabilities():
-    from sibyl.domains.crypto.event_ladder import band_probabilities
-    model = _loaded_stub_model()  # xgb stub returning a fixed P(S>K) shape by strike
-    p_above = model._p_above_provider(asset="BTC", spot=60000, vol=0.6, tte=0.02, context={})
-    markets = _full_ladder_markets("KXBTC-26JUL0323")  # less + 6 between + greater
-    res = band_probabilities(markets, p_above)
-    assert abs(res.prob_sum - 1.0) <= 0.01           # telescopes
-    assert all(0.0 <= p <= 1.0 for p in res.probabilities.values())
-```
-
-- [ ] **Step 2: Run it — FAIL** (`_p_above_provider` undefined).
-- [ ] **Step 3: Implement `_raw_p_above` (extract from `_predict_ml`) + `_p_above_provider`.** The provider closes over one `(spot, vol, tte)` snapshot; `p_above(b)` builds the synthetic strike-`b` metadata, calls `_raw_p_above`, clamps to `[1e-4, 1-1e-4]`, memoizes in a local dict.
-- [ ] **Step 4: Run tests — PASS.**
-- [ ] **Step 5: Commit** `feat(crypto): strike-parameterizable p_above from the model's own P(S>b)`.
-
-**RISK (call out in the PR):** re-running feature extraction per boundary (~10/event) may be slow; memoize per event+snapshot and, if profiling shows it, split strike-independent features (extract once) from strike-dependent (moneyness) in a follow-up — NOT in this task.
+- [ ] **Step 0 (BLOCKING — the panel's unanimous CRITICAL): feature-purity audit.** Enumerate every feature the XGBoost path consumes for a tail (`price_above`) contract. Classify each as (a) derivable from `(asset, spot, vol, tte, strike)` + strike-independent global context (macro/on-chain/time), or (b) per-contract live state (order book, volume, OI, contract_id, listing/expiry-of-that-contract). Write the classification into the PR. **Decision gate:** if ANY (b) feature has non-trivial importance, `_raw_p_above` must NOT synthesize a `ContractMetadata` and re-run the monolithic extractor; instead compute only (a) directly and impute (b) to the training-set default/mean the model was trained to treat as missing. If (b) features dominate importance, STOP — Option B is infeasible for interior strikes and the honest outcome is crypto-INSUFFICIENT + escalate to P2 (dist_model). Record the decision.
+- [ ] **Step 1: failing test** — `_raw_p_above` is invariant to per-contract state: two calls with identical `(asset,spot,vol,tte,strike)` but different injected contract-state context return the SAME value (proves purity). Plus a monotone-ish shape test (P(S>low) ≥ P(S>high) on average, though non-monotonicity is allowed).
+- [ ] **Step 2: run — FAIL.**
+- [ ] **Step 3: implement** `_raw_p_above` (the audited pure path) + `_p_above_provider` (clip to `[0,1]`, memoize).
+- [ ] **Step 4: telescoping test** — feed the provider to `band_probabilities` over a full stub ladder; `abs(prob_sum − 1) ≤ 0.01`; all probs in `[0,1]`.
+- [ ] **Step 5: commit** `feat(crypto): pure strike-parameterizable p_above (audited) for coherent partition`.
 
 ---
 
-### Task 2: Assemble the full scored ladder for an event
+### Task 2: Canonical (full, pre-cap) event ladder
 
-**Files:**
-- Modify: `src/sibyl/domains/crypto/bracket_scan.py` (add `scanned_event_markets(event_ticker) -> list[dict]`)
-- Test: `tests/unit/domains/crypto/test_coherent_partition.py`
+**Files:** Modify `bracket_scan.py`; Test.
 
 **Interfaces:**
-- Produces: `scanned_event_markets(event_ticker: str) -> list[dict]` — all scanned market dicts (strike_type/floor_strike/cap_strike/ticker/event_ticker) for the event, **before** the `select_event_ladder` trade-cap, so the ladder is the complete bounded partition (one `less`, all `between`, one `greater`). Empty list ⇒ event not scanned ⇒ caller falls back.
+- Produces: `canonical_event_ladder(event_ticker) -> list[dict]` — ALL scanned market dicts for the event (one `less`, all `between`, one `greater`), BEFORE `select_event_ladder`'s trade cap, so the partition is the full bounded settlement ladder. Empty ⇒ not scanned ⇒ caller falls back.
 
-- [ ] **Step 1: Write the failing test** — assembling a scanned event returns the full bounded ladder (tails present), and a contiguous boundary set.
-- [ ] **Step 2: Run — FAIL.**
-- [ ] **Step 3: Implement** — `[m for m in _SCANNED_MARKETS.values() if scalar_bracket_event_id(m["ticker"]) == event_ticker]` (reuse `scalar_bracket_event_id` from `exchanges/kalshi/dedup.py`), filtered to `strike_type in {greater,less,between}`.
-- [ ] **Step 4: Run — PASS.**
-- [ ] **Step 5: Commit** `feat(crypto): scanned_event_markets accessor for full-ladder scoring`.
+- [ ] **Step 1: failing test** — returns the full bounded ladder (both tails present, contiguous betweens); is a SUPERSET of `select_event_ladder(...)`.
+- [ ] **Step 2: run — FAIL.**
+- [ ] **Step 3: implement** — `[m for m in _SCANNED_MARKETS.values() if scalar_bracket_event_id(m["ticker"]) == event_ticker and m["strike_type"] in {"greater","less","between"}]`; assert the boundary set is contiguous or log `ladder_gap`.
+- [ ] **Step 4: run — PASS.**
+- [ ] **Step 5: commit** `feat(crypto): canonical_event_ladder (full pre-cap settlement ladder)`.
 
 ---
 
-### Task 3: Event-aware `predict_full` with one snapshot + memoized ladder
+### Task 3: Event-aware `predict_full`, one snapshot, memoized on (event, spot, vol, tte)
 
-**Files:**
-- Modify: `src/sibyl/domains/crypto/model.py` (`predict_full` branch + `_coherent_partition_for_event`; add `self._ladder_cache`)
-- Test: `tests/unit/domains/crypto/test_coherent_partition.py`
+**Files:** Modify `model.py`; Test.
 
 **Interfaces:**
-- Consumes: Task 1 `_p_above_provider`, Task 2 `scanned_event_markets`, `band_probabilities`.
-- Produces: `_coherent_partition_for_event(self, event_ticker, asset, spot, vol, tte, context) -> dict[str, float] | None` — `{ticker: coherent P(YES)}` over the full ladder, or `None` (fall back). Memoized on `self._ladder_cache` keyed `(event_ticker, round(spot), round(tte, 6))` so every sibling leg in one scan cycle reads the IDENTICAL partition.
+- Consumes: Task 1 `_p_above_provider`, Task 2 `canonical_event_ladder`, `band_probabilities`.
+- Produces: `_coherent_partition_for_event(self, event_ticker, asset, spot, vol, tte, context) -> dict[str,float] | None`, memoized on `self._ladder_cache` keyed `(event_ticker, round(spot,2), round(vol,6), round(tte,6))` — **`vol` in the key** (panel HIGH: omitting it returns a stale partition on a vol move).
 
-- [ ] **Step 1: Write the failing test** — `predict_full` on any bracket leg of a scanned event returns the leg's coherent prob; summing all legs' probs of the event ≈ 1; a `price_below`/`less` deep-ITM tail returns ~0.99, the far `greater` tail ~0.01 (calibrated by the coherent ladder, not the 0.846 garbage).
-
-```python
-def test_predict_full_bracket_leg_is_coherent_and_tails_calibrated():
-    model = _loaded_stub_model(); _register_scanned_event(model, "KXBTC-26JUL0323", spot=62450)
-    probs = {t: model.predict_full(t, _meta(t), spot_price=62450)["probability"]
-             for t in _event_tickers("KXBTC-26JUL0323")}
-    assert abs(sum(probs.values()) - 1.0) <= 0.01
-    assert probs["KXBTC-26JUL0323-T50700"] < 0.02        # deep-OTM less tail ~0
-```
-
-- [ ] **Step 2: Run — FAIL.**
-- [ ] **Step 3: Implement.** In `predict_full`, after the spot sync, BEFORE the `price_between` early-return: if `metadata.contract_type in {price_between, price_above, price_below}` AND `scanned_event_markets(event_ticker)` is non-empty (≥2), pick ONE snapshot (`spot=self._spot_prices[asset]`, `vol=` ATM/event vol via the SAME priority `_predict_between` uses but resolved ONCE per event, `tte=_time_to_expiry(metadata)`), call `_coherent_partition_for_event`, and if it returns a dict containing this contract's ticker, return `{probability: probs[ticker], confidence: <from n_violations>, model_type: "crypto_coherent_ladder", band_prob_method: "xgb_pava", should_trade: ...}`. On `None` or missing ticker, fall through to the existing per-contract code (unchanged).
-- [ ] **Step 4: Run — PASS** (+ the full monitoring/crypto suites unaffected).
-- [ ] **Step 5: Commit** `feat(crypto): event-aware coherent partition in predict_full (Option B)`.
-
-**RISK:** vol MUST be resolved once per event; assert in the test that two legs of one event that individually would pick different vols still get the same partition (snapshot-consistent).
+- [ ] **Step 1: failing test** — (a) every bracket leg of a scanned event returns its coherent prob and the event's legs sum to ~1; (b) a deep-ITM `less` tail returns ~0.99 and the far `greater` ~0.01 (calibrated by the ladder, not 0.846); (c) **snapshot consistency**: two legs of one event that would individually pick different vols get the SAME partition (one snapshot); (d) a vol change misses the cache and rebuilds.
+- [ ] **Step 2: run — FAIL.**
+- [ ] **Step 3: implement.** In `predict_full`, after spot sync, BEFORE the `price_between` early-return: if `metadata.contract_type in {price_between, price_above, price_below}` AND `canonical_event_ladder(event)≥2`: resolve ONE `(spot, vol, tte)` for the event (vol via the same priority `_predict_between` uses, resolved ONCE), call `_coherent_partition_for_event`; if it returns a dict containing this ticker, return `{probability: probs[ticker], confidence: f(pava_n_violations), model_type: "crypto_coherent_ladder", band_prob_method: "xgb_pava", ...}`. On `None`/missing ticker → fall through to current code unchanged (fail-soft).
+- [ ] **Step 4: run — PASS** (+ full crypto/monitoring suites unaffected).
+- [ ] **Step 5: commit** `feat(crypto): event-aware coherent partition in predict_full (Option B)`.
 
 ---
 
-### Task 4: Honest provenance stamp onto the ledger
+### Task 4: Enriched, honest provenance onto the ledger
 
-**Files:**
-- Modify: `src/sibyl/domains/crypto/model.py` (result dict) + verify `execution/crypto_bracket_fields.py` / the record path forwards `band_prob_method` into `Signal.metadata`.
-- Test: `tests/unit/domains/crypto/test_coherent_partition.py` + a record-path assertion.
+**Files:** Modify `model.py` (result dict) + verify `execution/crypto_bracket_fields.py`/record path forwards the fields; Test (record-path assertion).
 
-- [ ] **Step 1: Write the failing test** — a coherently-scored contract's result carries `band_prob_method="xgb_pava"`; a non-scanned (fallback) contract does NOT.
-- [ ] **Step 2: Run — FAIL.**
-- [ ] **Step 3: Implement** — stamp `band_prob_method` in the Task-3 result; confirm it reaches the alpha-ledger row (metadata passthrough; add the field to the forwarded keys if dropped).
-- [ ] **Step 4: Run — PASS.**
-- [ ] **Step 5: Commit** `feat(crypto): stamp band_prob_method=xgb_pava provenance`.
+- [ ] **Step 1: failing test** — a coherent result carries `band_prob_method="xgb_pava"`, the snapshot `(spot,vol,tte,ts)`, `boundaries`, `pava_n_violations`; a fallback result carries `fallback_reason` and NOT `xgb_pava`.
+- [ ] **Step 2: run — FAIL.**
+- [ ] **Step 3: implement** the stamp; confirm passthrough to the alpha-ledger row (add the keys to the forwarded set if dropped).
+- [ ] **Step 4: run — PASS.**
+- [ ] **Step 5: commit** `feat(crypto): enriched band_prob provenance (method/snapshot/boundaries/violations)`.
 
 ---
 
-### Task 5: Drop the per-bracket clamp on the RECORDED probability
+### Task 5: Micro-clamp on record + renormalize at sizing (NOT a bare clamp-drop)
 
-**Files:**
-- Modify: `src/sibyl/domains/crypto/model.py` (the coherent-ladder result path; keep the trade-safe `[0.01,0.99]` clamp ONLY at Kelly/sizing point-of-use, not on the recorded forecast_prob)
-- Test: `tests/unit/domains/crypto/test_coherent_partition.py`
+**Files:** Modify `model.py` (coherent path) + the crypto sizing/Kelly consumer; Test.
 
-**Interfaces:**
-- Consumes: Task 3 result.
+**Interfaces:** Consumes Task 3 result.
 
-- [ ] **Step 1: Write the failing test** — a coherent partition with a genuine far-OTM bracket at 0.003 records 0.003 (NOT floored to 0.01), and the event still telescopes to ~1 (the clamp was the second Σp-inflation source).
-- [ ] **Step 2: Run — FAIL** (current code floors to 0.01).
-- [ ] **Step 3: Implement** — the coherent-ladder path returns the unclamped `band_probabilities` value (already `[1e-4, 1-1e-4]` bounded inside `event_ladder`); ensure no downstream `max(0.01, min(0.99, ...))` re-floors the RECORDED prob. Sizing/Kelly consumers keep their own clamp.
-- [ ] **Step 4: Run — PASS.**
-- [ ] **Step 5: Commit** `fix(crypto): don't floor recorded far-OTM bracket probs (Σp inflation)`.
+- [ ] **Step 1: failing tests** — (a) a genuine far-OTM bracket at 0.003 records 0.003 (not floored to 0.01) and the event still telescopes to ~1; (b) a bracket that PAVA flattens to exactly 0 records `1e-6` (NOT 0 — proves the micro-clamp prevents `log(0)`); (c) after the sizing floor is applied to a leg, the SIZED vector is renormalized to sum to 1 (independent per-leg flooring must not break Σ=1).
+- [ ] **Step 2: run — FAIL.**
+- [ ] **Step 3: implement** — coherent path records `min(max(p, 1e-6), 1-1e-6)`; scope this to `band_prob_method=="xgb_pava"`. At the Kelly/sizing consumer, floor-then-renormalize (shared helper). Remove the old `[0.01,0.99]` from the RECORD path only.
+- [ ] **Step 4: run — PASS.**
+- [ ] **Step 5: commit** `fix(crypto): micro-clamp recorded bracket probs + renormalize sized book`.
 
 ---
 
-### Task 6: Coverage + acceptance verification (live-DB, not just unit)
+### Task 6: Live-DB coverage + RPS-SKILL honesty gate (corrected baseline)
 
-**Files:**
-- Add: `scripts/verify_crypto_partition_coverage.py` (one-shot: recompute recent settled events through the new path, report Σp-pass-rate + RPS).
+**Files:** Add `scripts/verify_crypto_partition_coverage.py`.
 
-- [ ] **Step 1:** script recomputes the last-N settled crypto events' partitions through the new `predict_full`, reports (a) fraction with |Σp−1|≤0.01 (target: the ~154 complete-ladder events now pass, up from ~11), (b) mean RPS on those settled events (the SEMANTIC check — a coherent-but-garbage partition would show here), (c) tail calibration on a spot-check event (the ETH 0.846 tail → ~0).
-- [ ] **Step 2:** run on gmk read-replica; PASTE the numbers into the PR. If RPS is not materially better than the `1/M` baseline, STOP — coherence without skill means P1a delivered a valid-but-useless partition and the gate should stay INSUFFICIENT pending dist_model (P2), not be populated with noise.
-- [ ] **Step 3: Commit** `chore(crypto): partition coverage+RPS verification script`.
+- [ ] **Step 1:** the script recomputes the last-N settled crypto events through the new `predict_full` and reports, PER EVENT with `M` = that event's canonical bracket count:
+  - **Coverage**: fraction with `|Σp−1| ≤ 0.01` (target: the ~154 complete-ladder events now pass, up from ~11).
+  - **RPS skill (the ship gate)**: `RPS_uniform = (M²−1)/(6M)` per event (NOT `1/M`); `skill = 1 − RPS_model/RPS_uniform`; report mean skill + its SEM. SHIP requires `mean_skill − 1.96·SEM > 0` over `N ≥ 30` settled events.
+  - **Beat-current check**: also score the CURRENT (pre-P1a, normalized-to-1) v16b partition's RPS on the same events; the new path must beat it (else the architectural change bought nothing).
+  - **Tail spot-check**: the ETH 0.846 `less` tail → ~0 on a named event.
+  - **Traded-subset diagnostic** (secondary, not a gate): RPS over just the `select_event_ladder` traded legs, so a good full-ladder RPS that hides poor near-money skill is visible.
+- [ ] **Step 2:** run on gmk read-replica; PASTE all numbers into the PR.
+  - If the RPS-skill gate FAILS (coherent-but-no-skill), STOP: keep crypto INSUFFICIENT at the first look and escalate to **P2** (score native `dist_model` as a parallel identity). Do NOT populate the gate with coherent noise.
+- [ ] **Step 3: commit** `chore(crypto): partition coverage + RPS-skill verification script`.
 
 ---
 
-## Sequencing / ship decision (per panel)
+### Task 7: PAVA / ladder edge-case tests (fail-soft proof)
 
-Ship P1a only if Task 6 shows (a) the complete-ladder events now pass the firewall AND (b) RPS beats the `1/M` baseline on settled events. If RPS is at/worse-than baseline, the honest outcome is: keep crypto INSUFFICIENT at the first look and pursue **P2** (score the native distributional `dist_model` as a parallel identity) — do NOT populate the gate with coherent noise. P1b (record both tails for the UNDER events) is a separate follow-up regardless.
+**Files:** Test only.
+
+- [ ] Single-boundary event (binary partition); all-equal raw `p_above` (flat → one bracket gets the mass, still sums to 1); duplicate boundaries (one `T` + one `B` at the same strike); extreme `p_above` (all ~0 / all ~1); an un-scanned event (fall-soft to current path). Each returns a VALID partition or falls back — never raises. Commit `test(crypto): coherent-partition edge cases`.
+
+---
+
+## Sequencing / ship decision
+
+Order: **Task 2 → Task 1 (audit-first) → Task 5 → Task 3 → Task 4 → Task 7 → Task 6** (build the ladder + pure provider + clamp policy before the integration that depends on all three; verify last). Ship P1a only if Task 6's RPS-skill gate passes AND it beats current-v16b. Otherwise crypto stays honestly INSUFFICIENT and P2 (dist_model) is the path. P1b (record both tails for UNDER events) is a separate follow-up regardless.
 
 ## Self-Review notes
-- Every task fails-soft to the current path (Global Constraint 1) — no task can break live crypto paper trading.
-- The p_above source is the model's own signal (Option B), never lognormal/SVI-under-v16b (rejected Option A) — Task 1 uses `_raw_p_above`, not `lognormal_p_above`.
-- Snapshot consistency is enforced in Task 3 and tested; the clamp-drop is isolated in Task 5 so its Σp effect is measurable.
-- Task 6 is the honesty gate: coherence is necessary-not-sufficient; RPS on settled events is the real acceptance test.
+- The panel's unanimous CRITICAL (feature poisoning) is now a BLOCKING Step 0 with a stop-gate, not a perf follow-up.
+- Baseline math corrected: uniform RPS is `(M²−1)/(6M)`, gate is a skill score with a CI margin + N≥30 + beat-current-v16b.
+- `vol` added to the memo key; `[0,1]` clip before PAVA; micro-clamp (not `[0.01,0.99]` nor bare-drop) on record + renormalize at sizing.
+- Full CANONICAL ladder is scored+recorded; the trade cap is a downstream filter only (no record/settle mismatch); traded-subset RPS reported as a diagnostic.
+- Every task fails-soft; no task can break live crypto paper trading.
