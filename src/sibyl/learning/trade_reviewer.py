@@ -179,7 +179,10 @@ class ClaudeTradeReviewer:
                 if ctx:
                     context_block = f"\nAdditional context:\n{ctx[:500]}\n"
             except Exception:
-                pass
+                # Enriching the prompt with extra context is best-effort — a failing
+                # context_fn must not block the review — but log it (don't swallow
+                # silently) so a broken callback is diagnosable.
+                logger.debug("trade_reviewer context_fn failed", exc_info=True)
 
         prompt = _REVIEW_PROMPT.format(
             contract_id=event.contract_id,
