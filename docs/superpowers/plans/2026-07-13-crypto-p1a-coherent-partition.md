@@ -142,3 +142,36 @@ Order: **Task 2 → Task 1 (audit-first) → Task 5 → Task 3 → Task 4 → Ta
 - `vol` added to the memo key; `[0,1]` clip before PAVA; micro-clamp (not `[0.01,0.99]` nor bare-drop) on record + renormalize at sizing.
 - Full CANONICAL ladder is scored+recorded; the trade cap is a downstream filter only (no record/settle mismatch); traded-subset RPS reported as a diagnostic.
 - Every task fails-soft; no task can break live crypto paper trading.
+
+---
+
+## Forward plan (Rev 3 — after the 7-leg panel consult + gmk substrate check, 2026-07-14)
+
+**Core BUILT + proven** (branch `claude/crypto-p1a-plan-20260713`): event-aware coherent partition in `predict_full` (`_raw_p_above` reuses `_predict_ml` at a synthetic strike → `_p_above_provider` → `_coherent_partition_for_event` via `band_probabilities` PAVA → telescopes to ~1), micro-clamp on record, `band_prob_method=xgb_pava` provenance, fail-soft. 7/7 new tests incl. tail-earned-not-clamped; 102 crypto tests no-regress.
+
+**Substrate check (gmk, live):**
+- Crypto records robustly: ~1400–2000 rows/day, 26–48 events/day. Substrate healthy.
+- **212 scoreable settled events in 7 days** (n_yes=1, avg 9.9 legs, 198 with both tails) vs 1 zero-YES → ample coverage; P1a converts these incoherent→coherent so the gate accrues fast.
+- Crypto paper is `SIBYL_TRADE_APPROVAL_MODE=observe` → **no executed trades**, so the `predict_full` change is EFFECTIVELY record-only (mitigates the panel's #1 deploy-safety concern).
+
+**Panel corrections adopted:**
+1. **Record-only for the gate, not traded.** Mitigated here by observe-mode. IF crypto ever goes live, the coherent partition MUST become a record-only side-channel (distinct method/identity, one reader = the gate table) with trading on the legacy path until the soak validates skill.
+2. **The Σp firewall validates COHERENCE, not SKILL.** A telescoping-but-uncalibrated partition passes the firewall and still accrues garbage RPS. Skill is measured by RPS on settled events, forward-only.
+3. **Don't smuggle a skill prior from the unit tests** — they prove the partition is VALID, not GOOD. The soak from deploy onward is the FIRST skill measurement.
+
+**Pre-registered Aug-19 decision framework (freeze NOW, per panel consensus):**
+- **Model/code FREEZE** for the soak: model version + isotonic fit + `predict_full` commit immutable; any change restarts N. Stamp `model_version` + `code_commit` on every scored row.
+- **N_min ≈ 100** settled events passing the Σp firewall (GLM floor 30–50 if accrual is thin; power-analyze δ against uniform variance). N < N_min at Aug-19 → INSUFFICIENT, extension date pre-set with the SAME criteria (no goalpost-moving).
+- **Primary gate:** mean per-event RPS beats the uniform climatology `(M²−1)/(6M)` by margin δ, one-sided paired test (Wilcoxon), α=0.05.
+- **Secondary DIAGNOSTIC (not a gate criterion — GLM):** vs the pre-P1a normalized-v16b RPS, on the common event set. Explains a result; doesn't decide it.
+- **Tail-calibration sub-score** alongside RPS (reliability/PIT on the extreme brackets) — a coherent-but-miscalibrated tail must be visible, not hidden behind a passing firewall.
+- Ship→INSUFFICIENT→revert logic: beat-uniform-with-power → evaluable; no-margin → stay INSUFFICIENT (that's "no skill on this construction," not a bug); RPS worse-than-uniform + broken tail-calibration → revert (construction defect).
+
+**Remaining work, ranked:**
+1. **Rebase onto latest origin/main + green CI** (an env-flaky `test_embedding_similarity` transformers-download test is pre-existing/unrelated) + adversarial diff review → merge → **deploy observe-only** (starts the soak clock; every day deferred is N lost).
+2. **Post-deploy real-data verify** (the mechanism check that needs the live model): the daemon's recorded crypto partition now telescopes + stamps xgb_pava, and the ETH `less` tail calibrates to ~0 on the REAL model (not the stub).
+3. **P1b — full canonical ladder recording** (record untraded far brackets as `tradable=false` scoring-only, same `band_probabilities` path). Panel: HIGH-priority-before-Aug-19 for coverage — un-drops gapped/UNDER events IF far-tail scores are earned (not clamped); gate must emit the tail sub-score.
+4. **Settlement 0-YES follow-up:** the daemon logs many "0 YES across N brackets — skipping" events (the settling price maps to no recorded bracket, or a tail-settlement/mapping bug — likely the string-fallback `B`→`less` mislabel, P2). Investigate — it loses coverage.
+5. **P2 — `dist_model` (native quantile-CDF) as a PARALLEL record-only scored identity.** After Aug-19 (or before as a second side-channel with a FAMILY-WISE multiple-testing correction pre-registered — do NOT silently add + cherry-pick the winner). The architecturally-right distributional model; P1a proves the gate mechanics + a directional-derived candidate.
+
+**Traps to hold (panel):** model/code freeze; tail-calibration ≠ RPS; single-reader invariant on the scored partition; bracket-index alignment (scored grid == settle grid); micro-clamp→renormalize ordering; report N_attempted/N_scored/N_dropped split; pre-register the extension rule + any P1b/P2 protocol amendment before a data look.
