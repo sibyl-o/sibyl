@@ -1075,6 +1075,77 @@ def test_open_forecast_rows_for_domain_single_short_page_makes_one_call():
     assert db.calls == 1
 
 
+def test_open_forecast_rows_for_domain_tiebreak_across_page_boundary():
+    # Regression for the pagination cursor's SECOND key (prediction_id). The cursor is
+    # keyset ``(predicted_at, prediction_id)``, not predicted_at alone — because a group
+    # of rows sharing ONE predicted_at can STRADDLE a page boundary. A predicted_at-only
+    # cursor would either SKIP the same-timestamp rows after the boundary (WHERE
+    # predicted_at > cursor_at drops the ties) or DUPLICATE the boundary row (WHERE >=).
+    # This seeds a 3-row tie group (all sharing predicted_at T, distinct prediction_ids,
+    # distinct identities) positioned at rows N-1/N/N+1 for page size N=4, so the
+    # page-1/page-2 split falls in the MIDDLE of the tie group, then asserts every row is
+    # returned EXACTLY once.
+    from datetime import UTC, datetime, timedelta
+
+    from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+    base = datetime(2026, 7, 14, 12, 0, tzinfo=UTC)
+    tie_at = base + timedelta(seconds=3)  # the shared predicted_at of the straddle group
+    # Row i's predicted_at: 0,1,2 distinct+early; 3,4,5 all == tie_at (the tie group);
+    # 6 later. With page size 4 the boundary falls between idx 3 and idx 4 — i.e. inside
+    # the tie group. prediction_ids are zero-padded so their string order (pid_03 <
+    # pid_04 < pid_05) is deterministic, matching the outer ORDER BY tie-break.
+    times = [
+        base,
+        base + timedelta(seconds=1),
+        base + timedelta(seconds=2),
+        tie_at,
+        tie_at,
+        tie_at,
+        base + timedelta(seconds=4),
+    ]
+    seeded = [
+        {
+            "domain": "crypto",
+            "contract_id": f"KXBTC-26JUL1412-B{i}",  # distinct identity per row → no dedup collapse
+            "prediction_id": f"pid_{i:02d}",
+            "model_id": "crypto_v16b",
+            "model_version": 1,
+            "regime_id": None,
+            "predicted_at": times[i],
+            "predicted_prob": 0.1,
+            "event_ticker": "KXBTC-26JUL1412",
+            "settled_at": None,
+            "is_backtest": False,
+        }
+        for i in range(7)
+    ]
+    # Sanity: the three tie rows share one predicted_at and straddle the page-4 boundary.
+    assert sum(1 for r in seeded if r["predicted_at"] == tie_at) == 3
+
+    class _CountingPagingFakeDb(_PagingFakeDb):
+        def __init__(self, rows: list[dict[str, Any]]) -> None:
+            super().__init__(rows)
+            self.calls = 0
+
+        def fetch_all_dicts(self, query, params=None):
+            self.calls += 1
+            return super().fetch_all_dicts(query, params)
+
+    db = _CountingPagingFakeDb(seeded)
+    rows = AlphaEventLedger(db=db).open_forecast_rows_for_domain("crypto", limit=4)
+
+    returned = [r["prediction_id"] for r in rows]
+    assert len(returned) == 7  # every row (no tie-group row skipped)
+    assert set(returned) == {r["prediction_id"] for r in seeded}
+    assert len(set(returned)) == 7  # no boundary row duplicated
+    # Exactly two pages: a full first page (4) then a short second page (3). An
+    # under-advancing cursor would still (eventually) return the right rows but via more
+    # pages — this pins the page count so that regression is caught (mirrors the
+    # short-page test's db.calls assertion).
+    assert db.calls == 2
+
+
 def test_position_settle_upgrades_forecast_settled_row():
     # Panel landmine (re-key review, 2026-07-01): the domain-scoped forecast sweep can
     # settle a contract another book holds as a POSITION (observe-only: pnl=0,
