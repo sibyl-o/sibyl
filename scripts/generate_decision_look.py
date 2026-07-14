@@ -23,11 +23,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import math
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger("generate_decision_look")
 
 from sibyl.monitoring.scoreboard_pairs import strategy_paired_daily
 from sibyl.research.backtest_gate import benjamini_hochberg
@@ -44,6 +47,15 @@ DEFAULT_OUT_DIR = Path("data/research")
 MIN_OBS = 30  # §4 evaluability floor (ADR-023 invariant 5)
 BH_Q = 0.10  # §4 Gate 1 / falsification-path threshold
 DSR_GATE = 0.95  # §4 Gate 2
+
+# Family B — benchmarks (§3, m=3, INFORMATIONAL: reported in full, contribute to
+# learning, but can NEVER trigger VALIDATED). No BH, no gates, no verdict impact.
+PUTWRITE_BENCHMARK = "benchmark_putwrite"  # lives alongside the sleeves in returns_dir
+PUTWRITE_ARMS = ("ocaml_vrp_harvest", "vrp_harvest_paper")  # §3 B-1, B-2
+FUTURES_CHALLENGER = "futures_tsmom_mop"  # §3 B-3
+FUTURES_BENCHMARK_ID = "futures_paper_book:sim"  # the :sim discriminator names the series
+FUTURES_CHALLENGER_FILE = "futures_mop_returns.jsonl"  # in returns_dir.parent (data/research)
+FUTURES_BENCHMARK_FILE = "futures_paper_book.jsonl"
 
 
 def sleeve_stem(row: ManifestRow) -> str:
@@ -208,6 +220,121 @@ def classify_look(rows: list[SleeveRow]) -> tuple[str, str]:
 
 
 @dataclass
+class BenchmarkRow:
+    """One Family-B benchmark comparison (informational; no gates, no verdict)."""
+
+    challenger: str
+    benchmark: str
+    available: bool
+    n_obs: int = 0
+    evaluable: bool = False
+    mean_delta: float | None = None
+    validation_p: float | None = None
+    falsification_p: float | None = None
+    diagnostic_only: bool = False  # §3 futures fallback (series not wired at this look)
+
+
+def compute_benchmark_row(
+    *,
+    challenger_path: Path,
+    benchmark_path: Path,
+    challenger_id: str,
+    benchmark_id: str,
+    min_obs: int = MIN_OBS,
+) -> BenchmarkRow:
+    """Informational paired comparison vs a Family-B benchmark. Same primitive as
+    Family A, but NO BH / gates / falsification — §3 forbids Family B from triggering
+    VALIDATED. A missing series → available=False (never fabricated)."""
+    if not challenger_path.exists() or not benchmark_path.exists():
+        return BenchmarkRow(challenger=challenger_id, benchmark=benchmark_id, available=False)
+    try:
+        # benchmark_id is a reporting label only — the SERIES come from the explicit
+        # paths; strategy_paired_daily never path-constructs from control_id. Family B
+        # is informational, so a degenerate series fails SOFT to available=False and
+        # must NEVER crash the verdict-bearing look (Family A, in contrast, fails loud).
+        cmp_ = strategy_paired_daily(
+            challenger_returns_path=challenger_path,
+            control_returns_path=benchmark_path,
+            challenger_id=challenger_id,
+            control_id=benchmark_id,
+        )
+    except Exception:  # noqa: BLE001 — informational family, never block the look
+        logger.warning(
+            "family-B comparison %s vs %s failed — reported unavailable",
+            challenger_id,
+            benchmark_id,
+            exc_info=True,
+        )
+        return BenchmarkRow(challenger=challenger_id, benchmark=benchmark_id, available=False)
+    n = cmp_.n_matched
+    excess_var = cmp_.verdict_inputs.get("excess_variance")
+    return BenchmarkRow(
+        challenger=challenger_id,
+        benchmark=benchmark_id,
+        available=True,
+        n_obs=n,
+        evaluable=(n >= min_obs) and (excess_var is not None and excess_var > 0.0),
+        mean_delta=cmp_.mean_delta,
+        validation_p=cmp_.p_value,
+        falsification_p=cmp_.verdict_inputs.get("falsification_p"),
+    )
+
+
+def compute_family_b(
+    returns_dir: Path,
+    *,
+    futures_challenger_path: Path | None = None,
+    futures_benchmark_path: Path | None = None,
+    min_obs: int = MIN_OBS,
+) -> tuple[list[BenchmarkRow], int, str]:
+    """§3 Family B: (rows, m_family_b, note). The two put-write arms live alongside the
+    sleeves; the futures singleton compares against its own PSR benchmark (in
+    returns_dir.parent by default). §3 FALLBACK: if the futures series is not wired,
+    futures_tsmom_mop is diagnostic-only and m drops to 2 for this look."""
+    pw = returns_dir / f"{PUTWRITE_BENCHMARK}.jsonl"
+    rows = [
+        compute_benchmark_row(
+            challenger_path=returns_dir / f"{arm}.jsonl",
+            benchmark_path=pw,
+            challenger_id=arm,
+            benchmark_id=PUTWRITE_BENCHMARK,
+            min_obs=min_obs,
+        )
+        for arm in PUTWRITE_ARMS
+    ]
+    fut_c = futures_challenger_path or (returns_dir.parent / FUTURES_CHALLENGER_FILE)
+    fut_b = futures_benchmark_path or (returns_dir.parent / FUTURES_BENCHMARK_FILE)
+    note = ""
+    if fut_c.exists() and fut_b.exists():
+        rows.append(
+            compute_benchmark_row(
+                challenger_path=fut_c,
+                benchmark_path=fut_b,
+                challenger_id=FUTURES_CHALLENGER,
+                benchmark_id=FUTURES_BENCHMARK_ID,
+                min_obs=min_obs,
+            )
+        )
+        m = 3
+    else:
+        rows.append(
+            BenchmarkRow(
+                challenger=FUTURES_CHALLENGER,
+                benchmark=FUTURES_BENCHMARK_ID,
+                available=False,
+                diagnostic_only=True,
+            )
+        )
+        m = 2
+        note = "§3 fallback: futures comparison not wired → diagnostic-only, Family B m=2"
+        # Surface it loudly: §3 sanctions the m=2 fallback at look 1, but a missing
+        # futures series at a LATER look is a §8 data-quality defect the operator must
+        # handle (move the look date) — never let it degrade to m=2 silently.
+        logger.warning("family-B futures fallback fired (missing %s / %s) — %s", fut_c, fut_b, note)
+    return rows, m, note
+
+
+@dataclass
 class DecisionLook:
     look_date: str
     generated_at: str
@@ -218,8 +345,10 @@ class DecisionLook:
     min_obs: int
     verdict: str
     verdict_reason: str
+    m_family_b: int = 0
     family_a: list[dict[str, Any]] = field(default_factory=list)
     family_a_stems: list[str] = field(default_factory=list)
+    family_b: list[dict[str, Any]] = field(default_factory=list)
     notes: str = ""
 
 
@@ -258,11 +387,17 @@ def generate_decision_look(
     apply_gates_and_branches(sleeve_rows, bh_q=bh_q, dsr_gate=dsr_gate)
     verdict, reason = classify_look(sleeve_rows)
 
+    bench_rows, m_b, fb_note = compute_family_b(returns_dir, min_obs=min_obs)
+
+    notes = "Family B is informational (§3): reported in full, cannot trigger VALIDATED."
+    if fb_note:
+        notes += " " + fb_note
     return DecisionLook(
         look_date=look_date,
         generated_at=datetime.now(UTC).isoformat(),
         n_trials=n_trials,
         m_family_a=len(sleeve_rows),
+        m_family_b=m_b,
         bh_q=bh_q,
         dsr_gate=dsr_gate,
         min_obs=min_obs,
@@ -270,7 +405,8 @@ def generate_decision_look(
         verdict_reason=reason,
         family_a=[asdict(r) for r in sleeve_rows],
         family_a_stems=stems,
-        notes="Family A only; Family B benchmarks are informational (§3) and not yet wired here.",
+        family_b=[asdict(r) for r in bench_rows],
+        notes=notes,
     )
 
 
@@ -336,14 +472,26 @@ def main() -> int:
 
     print(
         f"DECISION_LOOK {args.look_date}: {look.verdict} "
-        f"(m={look.m_family_a}, n_trials={look.n_trials}) → {out_path}",
+        f"(A m={look.m_family_a}, B m={look.m_family_b}, n_trials={look.n_trials}) → {out_path}",
         flush=True,
     )
     print(f"  {look.verdict_reason}", flush=True)
+    print("  Family A (verdict-bearing):", flush=True)
     for r in look.family_a:
         print(
-            f"  {r['stem']:<26} n={r['n_obs']:<3} eval={str(r['evaluable']):<5} "
+            f"    {r['stem']:<26} n={r['n_obs']:<3} eval={str(r['evaluable']):<5} "
             f"branch={r['branch']}",
+            flush=True,
+        )
+    print("  Family B (informational — cannot trigger VALIDATED):", flush=True)
+    for r in look.family_b:
+        tag = (
+            "diagnostic-only"
+            if r["diagnostic_only"]
+            else ("eval" if r["evaluable"] else "non-eval")
+        )
+        print(
+            f"    {r['challenger']:<20} vs {r['benchmark']:<24} n={r['n_obs']:<3} {tag}",
             flush=True,
         )
     return 0
