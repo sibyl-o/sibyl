@@ -1,9 +1,12 @@
-"""P1a — event-aware coherent scalar-bracket partition (Option B).
+"""P1a — event-aware coherent scalar-bracket partition.
 
-The model's own P(S>b), evaluated at every event boundary and run through
-event_ladder.band_probabilities (PAVA isotonic), must telescope to ~1 so the
-per-bracket P(YES) form a valid partition the Σp firewall admits — replacing the
-incoherent per-contract split (lognormal `between` + discriminative `tail`).
+2026-07-14 provider revision: the partition's p_above is now LOGNORMAL
+(event_ladder.lognormal_p_above — monotone + strike-sensitive by construction),
+not the XGB boundary sweep: live rows proved the sweep flat in the boundary
+(~0.18 across a 46%-of-spot range), which PAVA telescoped into a coherent-sum
+but DEGENERATE partition (0.82 in a 1¢ bottom tail). The XGB sweep
+(_raw_p_above/_p_above_provider) is benched, not deleted. Every leg of an event
+still reads ONE memoized telescoping partition whose Σp≈1 the firewall admits.
 """
 
 from __future__ import annotations
@@ -59,7 +62,7 @@ def _survival(strike: float, *, center: float = _SPOT, scale: float = 400.0) -> 
 def model() -> CryptoPredictionModel:
     mdl = CryptoPredictionModel()
     mdl._loaded = True
-    mdl._spot_prices["BTC"] = _SPOT
+    mdl.set_spot_price("BTC", _SPOT)  # public setter: marks LIVE provenance
 
     # Stub the discriminative P(S>K) with a monotone survival by the metadata strike.
     def _stub_ml(metadata, **_ctx):
@@ -95,7 +98,7 @@ def test_event_partition_telescopes_to_one(model):
     for m in _markets():
         meta = _meta(m["ticker"], floor=m.get("floor_strike"), cap=m.get("cap_strike"))
         res = model.predict_full(m["ticker"], meta)
-        assert res["band_prob_method"] == "xgb_pava"  # took the coherent path
+        assert res["band_prob_method"] == "lognormal_ladder"  # took the coherent path
         probs[m["ticker"]] = res["probability"]
     # The whole event's recorded ladder telescopes to ~1 (the Σp firewall admits it).
     assert abs(sum(probs.values()) - 1.0) <= 0.01
@@ -122,11 +125,12 @@ def test_unscanned_event_falls_through(model):
     res = model.predict_full(
         f"{_EVENT}-B60000", _meta(f"{_EVENT}-B60000", floor=60000.0, cap=60500.0)
     )
-    assert res.get("band_prob_method") != "xgb_pava"
+    assert res.get("band_prob_method") != "lognormal_ladder"
 
 
 def test_p_above_provider_is_monotone_input_ok(model):
-    # The provider clips raw P(S>b) into [0,1] and memoizes.
+    # The BENCHED XGB provider (kept for a future strike-sensitive retrain) still
+    # clips raw P(S>b) into [0,1] and memoizes.
     meta = _meta(f"{_EVENT}-B60000", floor=60000.0, cap=60500.0)
     p_above = model._p_above_provider(base_metadata=meta, context={})
     lo, hi = p_above(59000.0), p_above(63000.0)
@@ -134,19 +138,19 @@ def test_p_above_provider_is_monotone_input_ok(model):
 
 
 def test_far_tail_is_earned_model_output_not_a_clamp(model):
-    # GLM-critical: the deep-OTM tail must be ~0 because the MODEL's survival
-    # says so (telescoped), NOT because of a numeric floor. With spot=61000, the
-    # `less` tail (S<=60000) YES-prob = 1 - P(S>60000); the survival at 60000 is
-    # ~0.92, so the less tail should be ~0.08 — the earned value, well above the
-    # 1e-6 micro-clamp floor. A far-below `less` boundary drives it toward ~0.
+    # The tails must be EARNED from the lognormal survival (telescoped), NOT a
+    # numeric floor: less = 1 - N(d2 @ 60000), greater = N(d2 @ 62000) for the
+    # same (spot, vol, tte) snapshot the branch uses.
+    from sibyl.domains.crypto.event_ladder import lognormal_p_above
+    from sibyl.domains.crypto.model import DEFAULT_BTC_VOL
+
     bracket_scan.clear_scanned_markets()
     bracket_scan.register_scanned_markets(_markets())
     res_less = model.predict_full(f"{_EVENT}-L", _meta(f"{_EVENT}-L", cap=_BOUNDS[0]))
     res_greater = model.predict_full(f"{_EVENT}-G", _meta(f"{_EVENT}-G", floor=_BOUNDS[-1]))
-    # less tail = 1 - survival(60000); greater tail = survival(62000). Both EARNED
-    # from the model's survival, and NOT pinned at the 1e-6 floor.
-    assert res_less["probability"] == pytest.approx(1.0 - _survival(_BOUNDS[0]), abs=1e-6)
-    assert res_greater["probability"] == pytest.approx(_survival(_BOUNDS[-1]), abs=1e-6)
+    pa = lognormal_p_above(_SPOT, model._vols.get("BTC", DEFAULT_BTC_VOL), 0.02)
+    assert res_less["probability"] == pytest.approx(1.0 - pa(_BOUNDS[0]), abs=1e-6)
+    assert res_greater["probability"] == pytest.approx(pa(_BOUNDS[-1]), abs=1e-6)
     assert res_greater["probability"] > 1e-6  # earned, not floored
     bracket_scan.clear_scanned_markets()
 
@@ -176,16 +180,17 @@ def test_single_boundary_event_does_not_raise(model):
     bracket_scan.clear_scanned_markets()
 
 
-def test_p_above_failure_falls_soft(model):
-    # If the model's P(S>b) returns None at any boundary, the WHOLE event drops to
-    # the per-contract fallback (never a partially-poisoned partition).
+def test_ml_failure_does_not_drop_partition(model):
+    # Provider revision consequence: the partition is lognormal, so an ML failure
+    # (previously fatal to the whole event under the XGB sweep) must NOT drop the
+    # coherent path — measurement no longer depends on the classifier.
     bracket_scan.clear_scanned_markets()
     bracket_scan.register_scanned_markets(_markets())
     model._predict_ml = lambda *a, **k: None  # type: ignore[assignment]
     res = model.predict_full(
         f"{_EVENT}-B60000", _meta(f"{_EVENT}-B60000", floor=60000.0, cap=60500.0)
     )
-    assert res.get("band_prob_method") != "xgb_pava"  # fell through, no coherent stamp
+    assert res["band_prob_method"] == "lognormal_ladder"  # coherent path held
     bracket_scan.clear_scanned_markets()
 
 
@@ -206,41 +211,117 @@ def test_coherent_branch_never_raises_out_of_predict_full(model):
     res = model.predict_full(
         f"{_EVENT}-B60000", _meta(f"{_EVENT}-B60000", floor=60000.0, cap=60500.0)
     )
-    assert res.get("band_prob_method") != "xgb_pava"
+    assert res.get("band_prob_method") != "lognormal_ladder"
     assert "probability" in res
     bracket_scan.clear_scanned_markets()
 
 
-def test_failed_partition_is_not_cached_so_it_retries(model):
+def test_failed_partition_is_not_cached_so_it_retries(model, monkeypatch):
     # A transient failure must NOT freeze the event on the fallback: None results
-    # are never cached, so a later cycle retries.
+    # are never cached, so a later cycle retries. Failure now comes from the
+    # ladder machinery itself (the partition no longer touches _predict_ml).
     bracket_scan.clear_scanned_markets()
     bracket_scan.register_scanned_markets(_markets())
-    model._predict_ml = lambda *a, **k: None  # type: ignore[assignment]  # force failure
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("transient scan failure")
+
+    monkeypatch.setattr(bracket_scan, "scanned_event_ladder", _boom)
     model.predict_full(f"{_EVENT}-B60000", _meta(f"{_EVENT}-B60000", floor=60000.0, cap=60500.0))
     assert len(model._ladder_cache) == 0  # nothing cached on failure
-    # Now the model recovers → the SAME event scores coherently (retry works).
-    model._predict_ml = lambda metadata, **_ctx: {
-        "probability": _survival(float(metadata.extra["strike"]))
-    }  # type: ignore[assignment]
+    monkeypatch.undo()  # scan recovers → the SAME event scores coherently (retry works)
     res = model.predict_full(
         f"{_EVENT}-B60000", _meta(f"{_EVENT}-B60000", floor=60000.0, cap=60500.0)
     )
-    assert res["band_prob_method"] == "xgb_pava"
+    assert res["band_prob_method"] == "lognormal_ladder"
     assert len(model._ladder_cache) == 1  # success now cached
     bracket_scan.clear_scanned_markets()
 
 
-def test_nan_p_above_drops_event_to_fallback(model):
-    # A NaN P(S>b) must drop the whole event (never a NaN probability).
+def test_nan_context_vol_never_poisons_partition(model):
+    # A NaN implied_vol in context must fall to the asset default (NaN > 0 is
+    # False), never producing a NaN probability from the lognormal ladder.
     bracket_scan.clear_scanned_markets()
     bracket_scan.register_scanned_markets(_markets())
-    model._predict_ml = lambda *a, **k: {"probability": float("nan")}  # type: ignore[assignment]
     res = model.predict_full(
-        f"{_EVENT}-B60000", _meta(f"{_EVENT}-B60000", floor=60000.0, cap=60500.0)
+        f"{_EVENT}-B60000",
+        _meta(f"{_EVENT}-B60000", floor=60000.0, cap=60500.0),
+        implied_vol=float("nan"),
     )
-    assert res.get("band_prob_method") != "xgb_pava"  # dropped, no NaN emitted
+    assert res["band_prob_method"] == "lognormal_ladder"
     import math as _m
 
     assert not _m.isnan(res["probability"])
+    bracket_scan.clear_scanned_markets()
+
+
+def test_far_below_tail_is_near_zero_not_degenerate(model):
+    # THE live-bug regression (event KXETH-26JUL1418): a bottom tail ~45% below
+    # spot was recorded at 0.822 under the flat XGB sweep. Under the lognormal
+    # ladder it must be ~0 — the partition may never dump its mass into a
+    # far-OTM tail the market prices at 1¢.
+    far_event = "KXBTC-26JUL0399"
+    markets = [
+        {
+            "ticker": f"{far_event}-L",
+            "strike_type": "less",
+            "cap_strike": 30000.0,  # ~50% below spot
+            "event_ticker": far_event,
+        },
+        {
+            "ticker": f"{far_event}-B",
+            "strike_type": "between",
+            "floor_strike": 30000.0,
+            "cap_strike": 61000.0,
+            "event_ticker": far_event,
+        },
+        {
+            "ticker": f"{far_event}-G",
+            "strike_type": "greater",
+            "floor_strike": 61000.0,
+            "event_ticker": far_event,
+        },
+    ]
+    bracket_scan.clear_scanned_markets()
+    bracket_scan.register_scanned_markets(markets)
+    res = model.predict_full(f"{far_event}-L", _meta(f"{far_event}-L", cap=30000.0))
+    assert res["band_prob_method"] == "lognormal_ladder"
+    assert res["probability"] < 0.01  # ≈0, NOT 0.82
+    bracket_scan.clear_scanned_markets()
+
+
+def test_stale_default_spot_skips_partition(model):
+    # Spot-freshness guard (provenance-based): an asset that has never received a
+    # LIVE spot must not get a coherent ladder centred on the ctor default — the
+    # branch falls through to the per-contract path (whose rows the Σp firewall
+    # honestly drops). A live update via context restores the coherent path.
+    bracket_scan.clear_scanned_markets()
+    bracket_scan.register_scanned_markets(_markets())
+    model._spot_live_assets.clear()  # simulate: never received a live spot
+    res = model.predict_full(
+        f"{_EVENT}-B60000", _meta(f"{_EVENT}-B60000", floor=60000.0, cap=60500.0)
+    )
+    assert res.get("band_prob_method") != "lognormal_ladder"
+    # a live spot arriving via context re-enables the coherent path
+    res2 = model.predict_full(
+        f"{_EVENT}-B60000",
+        _meta(f"{_EVENT}-B60000", floor=60000.0, cap=60500.0),
+        spot_price=_SPOT,
+    )
+    assert res2["band_prob_method"] == "lognormal_ladder"
+    bracket_scan.clear_scanned_markets()
+
+
+def test_near_money_bracket_gets_substantive_mass(model):
+    # The other half of the live bug: near-money brackets were pinned at the 0.01
+    # clamp while the market priced them at 70¢. The live events are HOURLY —
+    # at a short tte the lognormal ladder must give the bracket at spot real mass.
+    model._time_to_expiry = lambda *_a, **_k: 0.001  # type: ignore[assignment]  # ≈9h
+    bracket_scan.clear_scanned_markets()
+    bracket_scan.register_scanned_markets(_markets())
+    res = model.predict_full(
+        f"{_EVENT}-B61000", _meta(f"{_EVENT}-B61000", floor=61000.0, cap=61500.0)
+    )
+    assert res["band_prob_method"] == "lognormal_ladder"
+    assert res["probability"] > 0.1  # substantive, not clamp-floored (was 0.01 live)
     bracket_scan.clear_scanned_markets()
