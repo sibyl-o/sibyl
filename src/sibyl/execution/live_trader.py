@@ -5361,16 +5361,22 @@ class LiveTrader:
                         )
                         self._record_alpha_prediction(sig)
                 else:
-                    logger.debug(
-                        "crypto full-ladder: cold event %s (no production partition)",
+                    # LOUD (panel): a silent production-half dropout would starve the
+                    # paired comparator's production leg while the shadow leg accrues.
+                    logger.warning(
+                        "crypto full-ladder: %s has no warm production partition; "
+                        "production half NOT recorded this cycle",
                         event_ticker,
                     )
 
             # --- Shadow identity: its own warm partition, record-only ---
+            # Pass the SAME snapshot production stamped, so all rows of BOTH
+            # identities' partitions share ONE predicted_at (the paired
+            # comparator's `since` predicate can never bisect a partition).
             shadow = getattr(self, "_shadow_forecaster", None)
             if shadow is not None:
                 try:
-                    shadow.record_event_ladder(event_ticker)
+                    shadow.record_event_ladder(event_ticker, snapshot=snapshot)
                 except Exception:
                     logger.debug(
                         "crypto full-ladder: shadow record_event_ladder raised for %s",

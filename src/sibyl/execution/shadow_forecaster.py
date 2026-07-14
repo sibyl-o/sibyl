@@ -409,7 +409,7 @@ class ShadowForecaster:
             logger.warning("shadow_forecaster.warm failed", contract_id=contract_id, exc_info=True)
             self.errors += 1
 
-    def record_event_ladder(self, event_ticker: str) -> int:
+    def record_event_ladder(self, event_ticker: str, snapshot: datetime | None = None) -> int:
         """Record one ``record_only=True`` ledger row per bracket of
         ``event_ticker``'s freshest cached partition.
 
@@ -419,6 +419,16 @@ class ShadowForecaster:
         nothing, never force-compute" (this method has no ``context`` to
         predict from even if it wanted to; ``warm()``, or a strategy's own
         ``predict_full`` call for crypto, is what warms the memo).
+
+        ``snapshot`` (P1b hardening): the single decision-time timestamp stamped
+        as ``created_at`` on EVERY synthesized bracket signal. The caller
+        (``LiveTrader._record_crypto_full_ladders``) passes the SAME snapshot it
+        used for the production identity's rows, so all rows of BOTH identities'
+        partitions share ONE ``predicted_at`` — the paired comparator's ``since``
+        predicate can never bisect a partition, and the single-snapshot invariant
+        is literally true across identities. Default ``None`` -> ``now()``
+        computed ONCE at method entry, so even the standalone path is
+        single-snapshot per event, never per-bracket.
 
         Geometry for each bracket ticker is resolved EXACTLY the way the
         directional.py/hybrid.py seam resolves it for a single contract in
@@ -445,6 +455,11 @@ class ShadowForecaster:
         shadow loaded, or total failure).
         """
         try:
+            # ONE snapshot for the whole ladder, resolved at method entry — never
+            # per-bracket (a per-bracket now() would split one partition's
+            # predicted_at across rows).
+            snap = snapshot if snapshot is not None else datetime.now(UTC)
+
             model = self._model
             entry = self._entry
             if model is None or entry is None:
@@ -465,7 +480,7 @@ class ShadowForecaster:
                     continue
                 try:
                     forecast_prob = float(p_yes)
-                    geom = SimpleNamespace(contract_id=ticker, created_at=datetime.now(UTC))
+                    geom = SimpleNamespace(contract_id=ticker, created_at=snap)
                     (
                         leg_event_ticker,
                         strike_type,
@@ -489,6 +504,7 @@ class ShadowForecaster:
                         strategy="shadow_forecaster",
                         domain=self.domain,
                         metadata={"forecast_prob": forecast_prob},
+                        created_at=snap,  # ONE predicted_at across the whole ladder
                     )
                     mint_signal_provenance(
                         sig,

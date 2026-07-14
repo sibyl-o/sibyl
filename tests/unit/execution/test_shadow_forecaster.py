@@ -15,6 +15,7 @@ state at record time.
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import UTC, datetime
 from typing import Any
 
 import pandas as pd
@@ -810,6 +811,49 @@ def test_record_event_ladder_cold_memo_records_nothing():
     assert ledger.calls == []
     assert fc._seen == set()
     assert fc.recorded == 0
+
+
+def test_record_event_ladder_explicit_snapshot_stamps_every_created_at():
+    # P1b hardening: the caller (LiveTrader._record_crypto_full_ladders) passes the
+    # SAME snapshot it stamped on the production identity's rows — every synthesized
+    # shadow bracket signal must carry it verbatim, so all rows of BOTH identities'
+    # partitions share ONE predicted_at and the paired comparator's `since`
+    # predicate can never bisect a partition.
+    ledger = _FakeLedger()
+    partition = {
+        f"{_LADDER_EVENT}-L": 0.1,
+        f"{_LADDER_EVENT}-B60000": 0.6,
+        f"{_LADDER_EVENT}-G": 0.3,
+    }
+    model = _FakeModel(latest_partition_result=partition)
+    fc = _forecaster(ledger, entry=_entry(), model=model)
+    ts = datetime(2026, 7, 5, 12, 34, 56, tzinfo=UTC)
+
+    count = fc.record_event_ladder(_LADDER_EVENT, snapshot=ts)
+
+    assert count == 3
+    created_ats = [s.created_at for s in ledger.calls]
+    assert set(created_ats) == {ts}  # every row carries the caller's snapshot
+    assert len(set(created_ats)) == 1
+
+
+def test_record_event_ladder_default_snapshot_is_single_method_entry_timestamp():
+    # Default (snapshot=None): ONE now() computed at method entry — never a fresh
+    # per-bracket now(), which would split one partition's predicted_at across rows.
+    ledger = _FakeLedger()
+    partition = {
+        f"{_LADDER_EVENT}-L": 0.1,
+        f"{_LADDER_EVENT}-B60000": 0.6,
+        f"{_LADDER_EVENT}-G": 0.3,
+    }
+    model = _FakeModel(latest_partition_result=partition)
+    fc = _forecaster(ledger, entry=_entry(), model=model)
+
+    count = fc.record_event_ladder(_LADDER_EVENT)
+
+    assert count == 3
+    created_ats = [s.created_at for s in ledger.calls]
+    assert len(set(created_ats)) == 1  # single snapshot even on the default path
 
 
 def test_record_event_ladder_with_no_model_loaded_is_idle_not_error():

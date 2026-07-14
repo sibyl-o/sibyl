@@ -100,16 +100,19 @@ class _FakeRegistry:
 
 
 class _FakeShadow:
-    """Shadow forecaster stand-in; records which events ``record_event_ladder`` saw."""
+    """Shadow forecaster stand-in; records which events ``record_event_ladder`` saw
+    and the ``snapshot`` kwarg each call carried (the P1b cross-identity invariant)."""
 
     domain = "crypto"
 
     def __init__(self, *, raises: bool = False) -> None:
         self.ladder_calls: list[str] = []
+        self.snapshots: list[Any] = []
         self._raises = raises
 
-    def record_event_ladder(self, event_ticker: str) -> int:
+    def record_event_ladder(self, event_ticker: str, snapshot: Any = None) -> int:
         self.ladder_calls.append(event_ticker)
+        self.snapshots.append(snapshot)
         if self._raises:
             raise RuntimeError("boom: shadow record_event_ladder")
         return len(_BRACKETS)
@@ -179,6 +182,12 @@ def test_full_ladder_records_all_brackets_record_only_single_snapshot():
     assert {r["event_ticker"] for r in db.rows} == {_EVENT}
     # Shadow identity recorded exactly once for the event.
     assert shadow.ladder_calls == [_EVENT]
+    # CROSS-IDENTITY SNAPSHOT (P1b hardening): the shadow was handed the SAME
+    # snapshot object production stamped, so both identities' partitions share
+    # ONE predicted_at (the paired comparator's `since` predicate can never
+    # bisect a partition).
+    assert shadow.snapshots == [db.rows[0]["predicted_at"]]
+    assert {r["predicted_at"] for r in db.rows} == {shadow.snapshots[0]}
     # Production read the freshest cached partition (never force-computed twice).
     assert model.calls == [_EVENT]
 
@@ -193,6 +202,7 @@ def test_full_ladder_cold_event_records_nothing_for_production_but_completes():
 
     assert db.rows == []  # no production rows for a cold event
     assert shadow.ladder_calls == [_EVENT]  # shadow still attempted (its own memo)
+    assert shadow.snapshots[0] is not None  # …and still handed the cycle snapshot
 
 
 def test_full_ladder_latest_partition_raise_does_not_propagate():
