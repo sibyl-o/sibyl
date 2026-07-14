@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily worktree-drift check (06:15 UTC — flags uncommitted tracked-file edits on the prod checkout)
+
+[Timer]
+OnCalendar=*-*-* 06:15:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

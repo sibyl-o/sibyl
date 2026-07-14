@@ -1,0 +1,18 @@
+[Unit]
+Description=Sibyl worktree-drift tripwire — flag uncommitted tracked-file edits on the prod checkout (prod diverging from main; observe-only)
+Documentation=file:/home/sibyl/sibyl/scripts/check_worktree_drift.sh
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/bin/bash /home/sibyl/sibyl/scripts/check_worktree_drift.sh
+TimeoutStartSec=60
+Nice=15
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-worktree-drift
+
+# No [Install]: this oneshot is triggered ONLY by sibyl-worktree-drift.timer
+# (enable the timer, not the service) — it must not run at boot/login.
