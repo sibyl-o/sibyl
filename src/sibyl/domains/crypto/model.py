@@ -1104,12 +1104,18 @@ class CryptoPredictionModel(PredictionModel):
         when any leg of the event was scored this cycle) and returns the ``probs``
         dict for ALL brackets of the freshest snapshot — the record-only full-ladder
         pass writes exactly these. ``None`` when the event was not scored this cycle
-        (cold memo) — the caller records nothing (never force-computes). Freshest =
-        last-inserted matching key (OrderedDict insertion order; the coherent-branch
-        caches on success, so the newest snapshot is last).
+        (cold memo) — the caller records nothing (never force-computes).
+
+        Freshest = last-touched matching key. ``_ladder_cache`` is ACCESS-ordered
+        (LRU: ``_coherent_partition_for_event`` ``move_to_end``\\s every cache HIT and
+        appends every new success), so the most-recently-used entry is last. That is
+        the correct "freshest" basis: an exact key match on a hit means the touched
+        entry's cached probs ARE valid for the (spot, vol, tte) state that touched it,
+        so "last-touched" coincides with "freshest / correct-basis" (no stale-snapshot
+        return → no mixed-basis partition).
         """
         latest: dict[str, float] | None = None
-        for key, val in self._ladder_cache.items():  # insertion order → last match is freshest
+        for key, val in self._ladder_cache.items():  # access order (LRU) → last match is freshest
             if key[0] == event_ticker and val is not None:
                 latest = val.get("probs")
         return latest
