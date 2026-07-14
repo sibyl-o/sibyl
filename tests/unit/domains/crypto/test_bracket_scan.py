@@ -198,6 +198,26 @@ class TestScan:
         finally:
             clear_scanned_markets()
 
+    @pytest.mark.asyncio
+    async def test_register_full_preserves_cache_on_total_scan_failure(self):
+        # A transient total scan failure (every series errors) must NOT wipe the
+        # scoring cache — an empty replace would starve predict_full's coherent
+        # path. Preserve the last good geometry snapshot instead.
+        clear_scanned_markets()
+        try:
+            register_scanned_markets(_ladder("KXBTC-26JUN0213"))  # last good snapshot
+            before = scanned_event_ladder("KXBTC-26JUN0213")
+            assert before  # cache is populated
+            client = _FakeClient({}, fail=("KXBTC",))  # every series down
+            out = await scan_crypto_bracket_markets(
+                client, ("BTC",), {"BTC": 63450.0}, register_full=True
+            )
+            assert out == []  # nothing traded
+            after = scanned_event_ladder("KXBTC-26JUN0213")
+            assert len(after) == len(before)  # cache PRESERVED, not wiped
+        finally:
+            clear_scanned_markets()
+
 
 class TestScanSync:
     def test_sync_wrapper_closes_client_in_loop(self):

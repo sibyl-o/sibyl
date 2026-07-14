@@ -121,10 +121,23 @@ async def scan_crypto_bracket_markets(
         ladder = select_event_ladder(markets, spot.get(asset.upper()), cap_between=cap_between)
         out.extend(ladder)
     if register_full:
-        # Publish ALL open events' ladders for coherent SCORING (not just the
-        # capped soonest one that's TRADED). register_scanned_markets(replace=True)
-        # swaps the cache wholesale so stale events age out each refresh.
-        register_scanned_markets(full)
+        if full:
+            # Publish ALL open events' ladders for coherent SCORING (not just the
+            # capped soonest one that's TRADED). replace=True (explicit — the
+            # wholesale swap is load-bearing) ages stale/settled events out each
+            # refresh so the cache never accumulates.
+            register_scanned_markets(full, replace=True)
+            logger.debug(
+                "crypto scan registered %d markets for scoring (%d traded)", len(full), len(out)
+            )
+        else:
+            # Total scan failure (every series errored / no bracket geometry) → an
+            # empty `full` would WIPE the scoring cache and starve predict_full's
+            # coherent path until the next good scan. Preserve the last good
+            # snapshot instead: bracket boundaries are fixed per event, so a stale
+            # snapshot stays correct for any still-open event, and this can't touch
+            # trading (the returned traded ladder is independent of the cache).
+            logger.warning("crypto scan produced 0 scoring markets; preserving existing cache")
     return out
 
 
