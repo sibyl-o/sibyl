@@ -18,6 +18,7 @@ import logging
 import math
 import os
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -343,7 +344,13 @@ class CryptoPredictionModel(PredictionModel):
         # P1a Option B: per-scan-cycle memo of the coherent scalar-bracket
         # partition, keyed (event_ticker, spot, vol, tte) so every leg of one event
         # reads the IDENTICAL telescoping ladder (the snapshot-consistency invariant).
-        self._ladder_cache: dict[tuple[str, float, float, float], dict[str, Any] | None] = {}
+        # BOUNDED LRU (spot moves each cycle → keys would grow unbounded → OOM in the
+        # long-lived daemon); only SUCCESSFUL partitions are cached so a transient
+        # failure retries next cycle instead of freezing the event on the fallback.
+        self._ladder_cache: OrderedDict[tuple[str, float, float, float], dict[str, Any]] = (
+            OrderedDict()
+        )
+        self._ladder_cache_max = 512
         self._loaded = False
         self._xgb_model: Any = None
         self._feature_names: list[str] = []
@@ -982,7 +989,12 @@ class CryptoPredictionModel(PredictionModel):
         if result is None:
             return None
         prob = result.get("probability")
-        return None if prob is None else float(prob)
+        if prob is None:
+            return None
+        prob = float(prob)
+        # NaN would slip through the clip (NaN < 0 is False) into a NaN partition
+        # AND make an unretrievable NaN cache key — treat it as a scoring failure.
+        return None if math.isnan(prob) else prob
 
     def _p_above_provider(
         self,
@@ -1033,8 +1045,10 @@ class CryptoPredictionModel(PredictionModel):
         boundary (``_PAboveUnavailable``) or any error drops the whole event.
         """
         key = (event_ticker, round(spot, 2), round(vol, 6), round(tte, 6))
-        if key in self._ladder_cache:
-            return self._ladder_cache[key]
+        cached = self._ladder_cache.get(key)
+        if cached is not None:
+            self._ladder_cache.move_to_end(key)  # LRU touch
+            return cached
         result: dict[str, Any] | None = None
         try:
             from sibyl.domains.crypto.bracket_scan import scanned_event_ladder
@@ -1054,7 +1068,12 @@ class CryptoPredictionModel(PredictionModel):
             logger.debug("crypto coherent partition unavailable for %s", event_ticker)
         except Exception:  # noqa: BLE001 — never block; caller falls back
             logger.debug("crypto coherent partition failed for %s", event_ticker, exc_info=True)
-        self._ladder_cache[key] = result
+        # Cache SUCCESS only (a transient failure retries next cycle, never freezes);
+        # bounded LRU so the daemon can't grow it without limit as spot moves.
+        if result is not None:
+            self._ladder_cache[key] = result
+            if len(self._ladder_cache) > self._ladder_cache_max:
+                self._ladder_cache.popitem(last=False)  # evict oldest
         return result
 
     def predict_full(
@@ -1090,35 +1109,52 @@ class CryptoPredictionModel(PredictionModel):
         # (un-scanned, gapped >cap ladder, missing tail) falls through UNCHANGED and
         # is honestly dropped by the firewall (P1b covers those). Fail-soft.
         if metadata.contract_type in ("price_between", "price_above", "price_below"):
-            from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+            # Whole branch guarded: scalar_bracket_event_id / _time_to_expiry /
+            # extra/context access could raise, and this runs on the paper trade
+            # path — an escape here would break production. Any failure falls soft
+            # to the per-contract path below.
+            try:
+                from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
 
-            _event = scalar_bracket_event_id(contract_id)
-            _asset = metadata.extra.get("asset", "BTC")
-            _spot = self._spot_prices.get(_asset, 0.0)
-            if _event and _spot > 0:
-                _vol = context.get("implied_vol") or self._vols.get(_asset, DEFAULT_BTC_VOL)
-                _partition = self._coherent_partition_for_event(
-                    event_ticker=_event,
-                    spot=_spot,
-                    vol=float(_vol),
-                    tte=self._time_to_expiry(metadata),
-                    base_metadata=metadata,
-                    context=context,
+                _event = scalar_bracket_event_id(contract_id)
+                _asset = metadata.extra.get("asset", "BTC")
+                _spot = self._spot_prices.get(_asset, 0.0)
+                if _event and _spot > 0:
+                    # Robust vol: `context.get() or ...` would swallow a legit 0.0
+                    # AND let a NaN through (NaN is truthy). Take the context vol
+                    # only when it's a finite positive number, else the asset default.
+                    _raw_vol = context.get("implied_vol") if isinstance(context, dict) else None
+                    _vol = (
+                        float(_raw_vol)
+                        if isinstance(_raw_vol, (int, float)) and _raw_vol > 0
+                        else self._vols.get(_asset, DEFAULT_BTC_VOL)
+                    )
+                    _partition = self._coherent_partition_for_event(
+                        event_ticker=_event,
+                        spot=_spot,
+                        vol=float(_vol),
+                        tte=self._time_to_expiry(metadata),
+                        base_metadata=metadata,
+                        context=context,
+                    )
+                    if _partition is not None and contract_id in _partition["probs"]:
+                        _p = _partition["probs"][contract_id]
+                        _p = 1e-6 if _p < 1e-6 else (1.0 - 1e-6 if _p > 1.0 - 1e-6 else _p)
+                        _nb = max(1, len(_partition["boundaries"]))
+                        return {
+                            "probability": _p,
+                            "confidence": max(0.1, 1.0 - _partition["n_violations"] / _nb),
+                            "model_type": "crypto_coherent_ladder",
+                            "band_prob_method": "xgb_pava",
+                            "asset": _asset,
+                            "spot": _spot,
+                            "coherent_prob_sum": round(_partition["prob_sum"], 4),
+                            "coherent_n_violations": _partition["n_violations"],
+                        }
+            except Exception:  # noqa: BLE001 — fail-soft; never break the trade path
+                logger.debug(
+                    "crypto coherent-partition branch failed for %s", contract_id, exc_info=True
                 )
-                if _partition is not None and contract_id in _partition["probs"]:
-                    _p = _partition["probs"][contract_id]
-                    _p = 1e-6 if _p < 1e-6 else (1.0 - 1e-6 if _p > 1.0 - 1e-6 else _p)
-                    _nb = max(1, len(_partition["boundaries"]))
-                    return {
-                        "probability": _p,
-                        "confidence": max(0.1, 1.0 - _partition["n_violations"] / _nb),
-                        "model_type": "crypto_coherent_ladder",
-                        "band_prob_method": "xgb_pava",
-                        "asset": _asset,
-                        "spot": _spot,
-                        "coherent_prob_sum": round(_partition["prob_sum"], 4),
-                        "coherent_n_violations": _partition["n_violations"],
-                    }
             # fall through (fail-soft): un-scanned / incomplete event → per-contract.
 
         # Scalar-bracket (between) contracts answer P(floor <= S <= cap), NOT a

@@ -187,3 +187,60 @@ def test_p_above_failure_falls_soft(model):
     )
     assert res.get("band_prob_method") != "xgb_pava"  # fell through, no coherent stamp
     bracket_scan.clear_scanned_markets()
+
+
+def test_coherent_branch_never_raises_out_of_predict_full(model):
+    # Ship-blocker fix: the coherent branch runs code (scalar_bracket_event_id,
+    # the partition build) in predict_full's frame — an exception there must NOT
+    # escape (it's on the paper trade path). Break something ONLY the coherent
+    # branch uses (the partition builder) so the exception can only come from that
+    # branch, and assert predict_full falls soft to the per-contract path.
+    bracket_scan.clear_scanned_markets()
+    bracket_scan.register_scanned_markets(_markets())
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("boom")
+
+    model._coherent_partition_for_event = _boom  # type: ignore[assignment]
+    # Must NOT raise; falls soft to the per-contract (lognormal) path.
+    res = model.predict_full(
+        f"{_EVENT}-B60000", _meta(f"{_EVENT}-B60000", floor=60000.0, cap=60500.0)
+    )
+    assert res.get("band_prob_method") != "xgb_pava"
+    assert "probability" in res
+    bracket_scan.clear_scanned_markets()
+
+
+def test_failed_partition_is_not_cached_so_it_retries(model):
+    # A transient failure must NOT freeze the event on the fallback: None results
+    # are never cached, so a later cycle retries.
+    bracket_scan.clear_scanned_markets()
+    bracket_scan.register_scanned_markets(_markets())
+    model._predict_ml = lambda *a, **k: None  # type: ignore[assignment]  # force failure
+    model.predict_full(f"{_EVENT}-B60000", _meta(f"{_EVENT}-B60000", floor=60000.0, cap=60500.0))
+    assert len(model._ladder_cache) == 0  # nothing cached on failure
+    # Now the model recovers → the SAME event scores coherently (retry works).
+    model._predict_ml = lambda metadata, **_ctx: {
+        "probability": _survival(float(metadata.extra["strike"]))
+    }  # type: ignore[assignment]
+    res = model.predict_full(
+        f"{_EVENT}-B60000", _meta(f"{_EVENT}-B60000", floor=60000.0, cap=60500.0)
+    )
+    assert res["band_prob_method"] == "xgb_pava"
+    assert len(model._ladder_cache) == 1  # success now cached
+    bracket_scan.clear_scanned_markets()
+
+
+def test_nan_p_above_drops_event_to_fallback(model):
+    # A NaN P(S>b) must drop the whole event (never a NaN probability).
+    bracket_scan.clear_scanned_markets()
+    bracket_scan.register_scanned_markets(_markets())
+    model._predict_ml = lambda *a, **k: {"probability": float("nan")}  # type: ignore[assignment]
+    res = model.predict_full(
+        f"{_EVENT}-B60000", _meta(f"{_EVENT}-B60000", floor=60000.0, cap=60500.0)
+    )
+    assert res.get("band_prob_method") != "xgb_pava"  # dropped, no NaN emitted
+    import math as _m
+
+    assert not _m.isnan(res["probability"])
+    bracket_scan.clear_scanned_markets()
