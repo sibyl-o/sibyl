@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""Generate the pre-registered wave-3 DECISION LOOK verdict.
+
+Protocol: ``docs/preregistration/2026-08-19-decision-protocol.md`` (§3-§5).
+This is the dated, decision-authoritative monthly look — DISTINCT from the daily
+``paired_vs_control.json`` which §2 declares monitoring-only. It composes the
+shipped primitives, unchanged:
+  - ``monitoring.scoreboard_pairs.strategy_paired_daily`` — paired daily returns
+    vs ``control_1n``, circular-block bootstrap → validation_p (means ≤ 0) and its
+    mirror falsification_p (means ≥ 0);
+  - ``research.backtest_gate.benjamini_hochberg`` — BH q=0.10, run SEPARATELY per
+    direction over the FROZEN Family-A membership (m; non-evaluable enter at p=1.0);
+  - ``research.strategy_tournament.deflated_sharpe_ratio`` — Gate 2 DSR on the
+    sleeve's OWN net-of-cost returns with the global ``strategy_trials`` count;
+  - manifest kill states (from ``kill_recommendations.json``) — the §4 kill path.
+
+Then renders §5: VALIDATED / FALSIFIED / CONTINUATION (+ per-sleeve C-a/b/c/d) and
+persists the full look table. READ-ONLY over the frozen returns series — never
+mutates a sleeve or the control.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from sibyl.monitoring.scoreboard_pairs import strategy_paired_daily
+from sibyl.research.backtest_gate import benjamini_hochberg
+from sibyl.research.strategy_tournament import (
+    deflated_sharpe_ratio,
+    probabilistic_sharpe_ratio,
+    sharpe_moments,
+)
+from sibyl.trading.sleeves.manifest import ManifestRow, load_manifest
+
+CONTROL_STEM = "control_1n"
+DEFAULT_RETURNS_DIR = Path("data/research/options_sleeve_returns")
+DEFAULT_OUT_DIR = Path("data/research")
+MIN_OBS = 30  # §4 evaluability floor (ADR-023 invariant 5)
+BH_Q = 0.10  # §4 Gate 1 / falsification-path threshold
+DSR_GATE = 0.95  # §4 Gate 2
+
+
+def sleeve_stem(row: ManifestRow) -> str:
+    """Returns-file stem for a manifest row (OCaml arms carry the ``ocaml_`` prefix
+    their trade-log tag uses; other runners use the bare name)."""
+    return f"ocaml_{row.name}" if row.runner == "ocaml" else row.name
+
+
+def _load_returns(path: Path) -> dict[str, float]:
+    """{date -> return} from a returns JSONL (fail-soft; skips corrupt/non-finite)."""
+    if not path.exists():
+        return {}
+    out: dict[str, float] = {}
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            r = json.loads(line)
+            val = float(r["return"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if math.isfinite(val):
+            out[str(r["date"])] = val
+    return out
+
+
+@dataclass
+class SleeveRow:
+    """One Family-A sleeve's look row (persisted verbatim into the look table)."""
+
+    stem: str
+    n_obs: int
+    evaluable: bool
+    mean_delta: float | None
+    validation_p: float | None
+    falsification_p: float | None
+    validation_q: float | None = None
+    falsification_q: float | None = None
+    dsr: float | None = None
+    psr_diagnostic: float | None = None
+    killed: bool = False
+    gate1_excess: bool = False  # BH validation q < 0.10 AND evaluable
+    gate2_deflated: bool = False  # DSR ≥ 0.95
+    falsified: bool = False  # falsification BH q < 0.10 (evaluable) OR kill path
+    branch: str = "PENDING"  # VALIDATED / FALSIFIED / C-a / C-b / C-c / C-d
+
+
+def compute_sleeve_row(
+    stem: str,
+    *,
+    returns_dir: Path,
+    control_path: Path,
+    n_trials: int,
+    killed: bool,
+    min_obs: int = MIN_OBS,
+) -> SleeveRow:
+    """Per-sleeve stats BEFORE the family-level BH pass. Evaluability = ≥min_obs
+    paired obs on shared dates AND nonzero-variance paired-excess series (§4)."""
+    path = returns_dir / f"{stem}.jsonl"
+    cmp_ = strategy_paired_daily(
+        challenger_returns_path=path,
+        control_returns_path=control_path,
+        challenger_id=stem,
+    )
+    n = cmp_.n_matched
+    val_p = cmp_.p_value
+    fal_p = cmp_.verdict_inputs.get("falsification_p")
+    # §4(ii) nonzero-variance of the paired-excess series — read from the SAME
+    # strategy_paired_daily computation as n (one authoritative source; no local
+    # reload that could drift from the primitive's matching).
+    excess_var = cmp_.verdict_inputs.get("excess_variance")
+    evaluable = (n >= min_obs) and (excess_var is not None and excess_var > 0.0)
+
+    # Gate 2 DSR + PSR-diagnostic on the sleeve's OWN net-of-cost returns (§4:
+    # "not the excess series"). deflated_sharpe_ratio is exactly what
+    # global_deflated_sharpe wraps once strategy_trials → n_trials is resolved.
+    own = [v for _d, v in sorted(_load_returns(path).items())]
+    dsr: float | None = None
+    psr: float | None = None
+    moments = sharpe_moments(own)
+    if moments is not None and n_trials >= 1:
+        sharpe, skew, kurt, nn = moments
+        dsr = deflated_sharpe_ratio(sharpe, nn, n_trials, skew=skew, kurtosis=kurt)
+        psr = probabilistic_sharpe_ratio(own, n_trials=n_trials)
+
+    return SleeveRow(
+        stem=stem,
+        n_obs=n,
+        evaluable=evaluable,
+        mean_delta=cmp_.mean_delta,
+        validation_p=val_p,
+        falsification_p=fal_p,
+        dsr=dsr,
+        psr_diagnostic=psr,
+        killed=killed,
+        # §4: a non-evaluable sleeve cannot pass ANY gate — enforce in the data model.
+        gate2_deflated=(evaluable and dsr is not None and dsr >= DSR_GATE),
+    )
+
+
+def _bh_direction(rows: list[SleeveRow], *, which: str, q: float) -> dict[str, float]:
+    """BH q-values over the FROZEN family (§3 m frozen): a non-evaluable sleeve
+    enters at p=1.0 (§4 — m never shrinks). Returns {stem: q}. `which` ∈
+    {validation, falsification}."""
+    pvals: dict[str, float] = {}
+    for r in rows:
+        p = r.validation_p if which == "validation" else r.falsification_p
+        # Non-evaluable OR missing p → enters at p=1.0 (cannot pass, never shrinks m).
+        pvals[r.stem] = 1.0 if (not r.evaluable or p is None) else float(p)
+    _sig, qvalues = benjamini_hochberg(pvals, q=q)
+    return qvalues
+
+
+def apply_gates_and_branches(
+    rows: list[SleeveRow], *, bh_q: float = BH_Q, dsr_gate: float = DSR_GATE
+) -> None:
+    """Fill BH q's, gates, falsified flags, and each sleeve's §5 sub-branch in place.
+    Both BH runs use the frozen m = len(rows) (never the evaluable count)."""
+    val_q = _bh_direction(rows, which="validation", q=bh_q)
+    fal_q = _bh_direction(rows, which="falsification", q=bh_q)
+    for r in rows:
+        r.validation_q = val_q.get(r.stem)
+        r.falsification_q = fal_q.get(r.stem)
+        r.gate1_excess = r.evaluable and r.validation_q is not None and r.validation_q < bh_q
+        # falsified: statistical path (evaluable AND falsification BH q < 0.10) OR kill path
+        stat_falsified = r.evaluable and r.falsification_q is not None and r.falsification_q < bh_q
+        r.falsified = bool(stat_falsified or r.killed)
+        if r.killed:
+            # Kill path (§4): an operator-executed kill IS falsification — a killed
+            # sleeve can never validate the campaign, checked before the gates.
+            r.branch = "FALSIFIED"
+        elif r.gate1_excess and r.gate2_deflated:
+            r.branch = "VALIDATED"
+        elif r.falsified:
+            r.branch = "FALSIFIED"
+        elif not r.evaluable:
+            r.branch = "C-d"  # non-evaluable
+        elif r.gate1_excess and not r.gate2_deflated:
+            r.branch = "C-a"  # real excess, not yet deflation-significant
+        elif (not r.gate1_excess) and r.gate2_deflated:
+            r.branch = "C-b"  # absolute perf without relative excess
+        else:
+            r.branch = "C-c"  # neither gate
+
+
+def classify_look(rows: list[SleeveRow]) -> tuple[str, str]:
+    """§5 campaign verdict from the per-sleeve branches. Returns (verdict, reason)."""
+    validated = [r.stem for r in rows if r.branch == "VALIDATED"]
+    if validated:
+        return "VALIDATED", f"Family-A sleeve(s) passed Gate 1 AND Gate 2: {validated}"
+    # FALSIFIED requires EVERY sleeve individually falsified. A non-evaluable sleeve
+    # that was NOT kill-path falsified BLOCKS this branch → CONTINUATION (§5).
+    blockers = [r.stem for r in rows if not r.falsified]
+    if not blockers:
+        return "FALSIFIED", "every Family-A sleeve individually falsified"
+    non_eval_blockers = [r.stem for r in rows if (not r.falsified and not r.evaluable)]
+    reason = "CONTINUATION (expected at look 1: VALIDATED near-impossible at n≈30, §4)"
+    if non_eval_blockers:
+        reason += f"; non-evaluable non-killed sleeves block FALSIFIED: {non_eval_blockers}"
+    return "CONTINUATION", reason
+
+
+@dataclass
+class DecisionLook:
+    look_date: str
+    generated_at: str
+    n_trials: int
+    m_family_a: int
+    bh_q: float
+    dsr_gate: float
+    min_obs: int
+    verdict: str
+    verdict_reason: str
+    family_a: list[dict[str, Any]] = field(default_factory=list)
+    family_a_stems: list[str] = field(default_factory=list)
+    notes: str = ""
+
+
+def generate_decision_look(
+    *,
+    look_date: str,
+    returns_dir: Path = DEFAULT_RETURNS_DIR,
+    manifest_path: Path | None = None,
+    n_trials: int,
+    kill_states: dict[str, bool] | None = None,
+    min_obs: int = MIN_OBS,
+    bh_q: float = BH_Q,
+    dsr_gate: float = DSR_GATE,
+) -> DecisionLook:
+    """Compute the full §3-§5 look. `kill_states[stem]=True` marks a §4 kill-path
+    falsification (from the daily kill_recommendations pipeline). n_trials is the
+    global strategy_trials count as of the look date (frozen 12 at look 1, §3)."""
+    rows_manifest = load_manifest(manifest_path) if manifest_path is not None else load_manifest()
+    # Family A = active options-domain sleeves (m frozen at the look; §3).
+    family_a_rows = [r for r in rows_manifest if r.domain == "options" and r.status == "active"]
+    stems = [sleeve_stem(r) for r in family_a_rows]
+    kill_states = kill_states or {}
+    control_path = returns_dir / f"{CONTROL_STEM}.jsonl"
+
+    sleeve_rows = [
+        compute_sleeve_row(
+            stem,
+            returns_dir=returns_dir,
+            control_path=control_path,
+            n_trials=n_trials,
+            killed=bool(kill_states.get(stem, False)),
+            min_obs=min_obs,
+        )
+        for stem in stems
+    ]
+    apply_gates_and_branches(sleeve_rows, bh_q=bh_q, dsr_gate=dsr_gate)
+    verdict, reason = classify_look(sleeve_rows)
+
+    return DecisionLook(
+        look_date=look_date,
+        generated_at=datetime.now(UTC).isoformat(),
+        n_trials=n_trials,
+        m_family_a=len(sleeve_rows),
+        bh_q=bh_q,
+        dsr_gate=dsr_gate,
+        min_obs=min_obs,
+        verdict=verdict,
+        verdict_reason=reason,
+        family_a=[asdict(r) for r in sleeve_rows],
+        family_a_stems=stems,
+        notes="Family A only; Family B benchmarks are informational (§3) and not yet wired here.",
+    )
+
+
+def _load_kill_states(kill_path: Path) -> dict[str, bool]:
+    """Read stem→killed from a kill_recommendations.json (the daily evaluate_kill
+    artifact). Fail-soft to no kills (a missing file must not fabricate a kill)."""
+    if not kill_path.exists():
+        return {}
+    try:
+        payload = json.loads(kill_path.read_text())
+    except (OSError, ValueError):
+        return {}
+    states: dict[str, bool] = {}
+    for stem, entry in (payload.get("strategies") or {}).items():
+        if isinstance(entry, dict):
+            states[stem] = bool(entry.get("kill") or entry.get("recommend_kill"))
+    return states
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--look-date", required=True, help="the look date, YYYY-MM-DD")
+    ap.add_argument("--returns-dir", type=Path, default=DEFAULT_RETURNS_DIR)
+    ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
+    ap.add_argument(
+        "--n-trials",
+        type=int,
+        default=None,
+        help="global strategy_trials count (default: read from PG; 12 at look 1)",
+    )
+    ap.add_argument(
+        "--kill-recommendations",
+        type=Path,
+        default=None,
+        help="path to kill_recommendations.json for the §4 kill path",
+    )
+    args = ap.parse_args()
+
+    n_trials = args.n_trials
+    if n_trials is None:
+        try:
+            from sibyl.db import SibylDatabase
+            from sibyl.research.strategy_trials import current_n_trials
+
+            n_trials = current_n_trials(SibylDatabase())
+        except Exception as exc:  # noqa: BLE001 — dry-run must not require PG
+            print(f"WARN: strategy_trials read failed ({exc}); pass --n-trials", flush=True)
+            return 2
+
+    kill_path = args.kill_recommendations or (args.returns_dir.parent / "kill_recommendations.json")
+    look = generate_decision_look(
+        look_date=args.look_date,
+        returns_dir=args.returns_dir,
+        n_trials=n_trials,
+        kill_states=_load_kill_states(kill_path),
+    )
+
+    out_path = args.out_dir / f"decision_look_{args.look_date}.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(asdict(look), indent=2))
+    tmp.replace(out_path)
+
+    print(
+        f"DECISION_LOOK {args.look_date}: {look.verdict} "
+        f"(m={look.m_family_a}, n_trials={look.n_trials}) → {out_path}",
+        flush=True,
+    )
+    print(f"  {look.verdict_reason}", flush=True)
+    for r in look.family_a:
+        print(
+            f"  {r['stem']:<26} n={r['n_obs']:<3} eval={str(r['evaluable']):<5} "
+            f"branch={r['branch']}",
+            flush=True,
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
