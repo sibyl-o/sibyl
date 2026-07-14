@@ -15,7 +15,7 @@ Usage:
 from __future__ import annotations
 
 import logging
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 import httpx
@@ -231,11 +231,24 @@ class NHLFetcher:
             home_sog = home_node.get("sog")
             away_sog = away_node.get("sog")
 
+            # Scheduled puck drop: the API's startTimeUTC is a full UTC instant (e.g.
+            # "2026-01-16T00:00:00Z" — note it can be the day AFTER the ET gameDate).
+            # Persisting it lets the producer-side game-start guard drop post-start
+            # NHL predictions (was previously unavailable → the guard couldn't cover NHL).
+            start_raw = g.get("startTimeUTC")
+            game_start_utc: datetime | None = None
+            if start_raw:
+                try:
+                    game_start_utc = datetime.fromisoformat(str(start_raw).replace("Z", "+00:00"))
+                except (ValueError, TypeError):
+                    game_start_utc = None
+
             games.append(
                 {
                     "game_id": game_id,
                     "season": end_year,
                     "game_date": game_date,
+                    "game_start_utc": game_start_utc,
                     "home_team": home_abbr,
                     "away_team": away_abbr,
                     "home_score": home_score,

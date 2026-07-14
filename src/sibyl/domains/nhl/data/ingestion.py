@@ -146,18 +146,22 @@ class NHLIngestion:
 
         query = """
             INSERT INTO nhl_games (
-                game_id, season, game_date, home_team, away_team,
+                game_id, season, game_date, game_start_utc, home_team, away_team,
                 home_score, away_score, venue, game_type, game_state,
                 period, home_starter_id, away_starter_id,
                 home_shots, away_shots
             ) VALUES (
-                %(game_id)s, %(season)s, %(game_date)s, %(home_team)s,
+                %(game_id)s, %(season)s, %(game_date)s, %(game_start_utc)s, %(home_team)s,
                 %(away_team)s, %(home_score)s, %(away_score)s, %(venue)s,
                 %(game_type)s, %(game_state)s, %(period)s,
                 %(home_starter_id)s, %(away_starter_id)s,
                 %(home_shots)s, %(away_shots)s
             )
             ON CONFLICT (game_id) DO UPDATE SET
+                -- COALESCE so a later ingest that lacks startTimeUTC (missing field
+                -- or parse failure → NULL) can't erase a known start; a genuine
+                -- reschedule still updates because a non-NULL EXCLUDED value wins.
+                game_start_utc = COALESCE(EXCLUDED.game_start_utc, nhl_games.game_start_utc),
                 home_score  = EXCLUDED.home_score,
                 away_score  = EXCLUDED.away_score,
                 game_state  = EXCLUDED.game_state,

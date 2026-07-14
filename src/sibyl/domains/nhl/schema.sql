@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS nhl_games (
     game_id         BIGINT PRIMARY KEY,
     season          SMALLINT NOT NULL,
     game_date       DATE NOT NULL,
+    game_start_utc  TIMESTAMPTZ,
     home_team       VARCHAR(3) NOT NULL,
     away_team       VARCHAR(3) NOT NULL,
     home_score      SMALLINT,

@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
+import pandas as pd
 import pytest
 
 from sibyl.execution.live_trader import (
@@ -169,6 +170,7 @@ def _make_trader(
     lt._record_skipped_no_game_start = {}
     lt._skipped_contracts_logged = set()
     lt._nfl_db_missing_warned = False
+    lt._nhl_db_missing_warned = False
     return lt
 
 
@@ -331,29 +333,22 @@ def test_record_alpha_prediction_mlb_records_once_per_contract():
 
 
 def test_record_alpha_prediction_nfl_nhl_record_once_per_contract():
-    # Same flood fix covers the other two sports (latent until their seasons open).
-    # nhl is not yet game-start-guarded, so a bare signal records once.
+    # nfl + nhl are both game-start-guarded (PR-C2/C3): record-once is checked BEFORE
+    # the guard, so a genuine pre-game forecast still records exactly once across
+    # repeated cycles. Each needs a wired trader + resolvable start (fixtures below).
     db = _FakeLedgerDb()
-    lt = _make_trader(
-        db,
-        tournament_model_id="",
-        production_model_id="nhl_v1",
-        model_cache={"nhl_v1": (1, "models/nhl_v1")},
-        ledger_domain="nhl",
-    )
-    cid = "KXNHLGAME-26OCT07-BOSTOR-BOS"
-    lt._record_alpha_prediction(_sig(cid, domain="nhl"))
-    lt._record_alpha_prediction(_sig(cid, domain="nhl"))
-    assert len(db.rows) == 1, "nhl should record once per contract"
-
-    # nfl IS game-start-guarded (PR-C2): record-once is checked BEFORE the guard, so
-    # a genuine pre-game forecast still records exactly once across repeated cycles.
-    db = _FakeLedgerDb()
-    lt = _nfl_trader(db)  # wired registry + resolvable kickoff (fixtures below)
+    lt = _nfl_trader(db)
     pregame = _sig(_NFL_GAME, domain="nfl", created=datetime(2026, 9, 1, 12, 0, tzinfo=UTC))
     lt._record_alpha_prediction(pregame)
     lt._record_alpha_prediction(pregame)
     assert len(db.rows) == 1, "nfl should record once per contract"
+
+    db = _FakeLedgerDb()
+    lt = _nhl_trader(db)
+    pregame = _sig(_NHL_GAME, domain="nhl", created=datetime(2026, 10, 1, 12, 0, tzinfo=UTC))
+    lt._record_alpha_prediction(pregame)
+    lt._record_alpha_prediction(pregame)
+    assert len(db.rows) == 1, "nhl should record once per contract"
 
 
 def test_record_alpha_prediction_mlb_distinct_contracts_still_record():
@@ -609,9 +604,10 @@ def _mlb_trader(db):
     )
 
 
-def test_game_start_guard_scope_is_mlb_and_nfl():
-    # nhl joins only once its game-start ingestion lands (games table is date-only).
-    assert _GAME_START_GUARDED_DOMAINS == frozenset({"mlb", "nfl"})
+def test_game_start_guard_scope_is_mlb_nfl_nhl():
+    # All three sports resolvers now exist; a further sport must add both a set entry
+    # AND a resolver branch (the else-branch error net catches a half-wiring).
+    assert _GAME_START_GUARDED_DOMAINS == frozenset({"mlb", "nfl", "nhl"})
 
 
 def test_pregame_mlb_prediction_is_recorded():
@@ -664,11 +660,11 @@ def test_game_start_cache_key_is_domain_scoped():
     # the nhl-join future where a colliding id would otherwise poison the cache.
     lt = _mlb_trader(_FakeLedgerDb())
     assert lt._resolve_game_start_utc("mlb", _MLB_GAME) == datetime(2026, 7, 12, 18, 10, tzinfo=UTC)
-    # "nhl" is guarded-domain-shaped but has no resolver branch yet → None, and it
-    # does not clobber the cached mlb value under the same contract_id.
-    assert lt._resolve_game_start_utc("nhl", _MLB_GAME) is None
+    # "nba" has no resolver branch → None (else-branch), and it does not clobber the
+    # cached mlb value under the same contract_id.
+    assert lt._resolve_game_start_utc("nba", _MLB_GAME) is None
     assert lt._game_start_cache[("mlb", _MLB_GAME)] is not None
-    assert lt._game_start_cache[("nhl", _MLB_GAME)] is None
+    assert lt._game_start_cache[("nba", _MLB_GAME)] is None
 
 
 def test_missing_resolver_fails_closed(caplog):
@@ -676,7 +672,7 @@ def test_missing_resolver_fails_closed(caplog):
     # fail-closed (log an error + return None), never silently drop records.
     lt = _mlb_trader(_FakeLedgerDb())
     with caplog.at_level("ERROR"):
-        assert lt._resolve_game_start_utc("nhl", "KXNHLGAME-FAKE") is None
+        assert lt._resolve_game_start_utc("nba", "KXNBAGAME-FAKE") is None
     assert "no resolver" in caplog.text
 
 
@@ -827,3 +823,119 @@ def test_nfl_unparseable_ticker_is_terminal_and_cached():
     assert lt._game_start_cache[("nfl", "KXNFLGAME-FAKE")] is None
     # parse failed before any DB call
     assert len(lt._nfl_db.queries) == 0
+
+
+# ── NHL game-start guard: start via nhl_games.game_start_utc (fetch_dataframe) ──
+
+_NHL_GAME = "KXNHLGAME-26OCT07BOSTOR-BOS"  # BOS @ TOR, 2026-10-07
+_NHL_START = datetime(2026, 10, 8, 0, 0, tzinfo=UTC)  # late puck drop → next UTC day
+_NHL_GAME_FUTURE = "KXNHLGAME-99OCT07BOSTOR-BOS"  # always upcoming
+_NHL_GAME_PAST = "KXNHLGAME-20OCT07BOSTOR-BOS"  # always past
+
+
+class _FakeNHLDb:
+    """Stands in for NHLDatabase.fetch_dataframe (the NHL read seam): records queries;
+    returns a 1-row frame with game_start_utc, or an empty frame when unset."""
+
+    def __init__(self, start: datetime | None) -> None:
+        self._start = start
+        self.queries: list[tuple[str, Any]] = []
+
+    def fetch_dataframe(self, query: str, params: tuple[Any, ...] | None = None):
+        self.queries.append((query, params))
+        if self._start is None:
+            return pd.DataFrame({"game_start_utc": []})
+        return pd.DataFrame({"game_start_utc": [pd.Timestamp(self._start)]})
+
+
+class _FakeNHLRegistry:
+    def __init__(self, plugin: Any) -> None:
+        self._plugin = plugin
+
+    def get_plugin_by_name(self, name: str) -> Any:
+        return self._plugin if name == "nhl" else None
+
+
+def _nhl_trader(ledger_db, *, start: datetime | None = _NHL_START, wired: bool = True):
+    lt = _make_trader(
+        ledger_db,
+        tournament_model_id="",
+        production_model_id="nhl_v1",
+        model_cache={"nhl_v1": (1, "models/nhl_v1")},
+        ledger_domain="nhl",
+    )
+    nhl_db = _FakeNHLDb(start)
+    plugin = SimpleNamespace(_db=nhl_db) if wired else SimpleNamespace(_db=None)
+    lt._domain_registry = _FakeNHLRegistry(plugin)
+    lt._nhl_db = nhl_db  # test handle for query-count assertions
+    return lt
+
+
+def test_pregame_nhl_prediction_is_recorded():
+    db = _FakeLedgerDb()
+    lt = _nhl_trader(db)
+    lt._record_alpha_prediction(
+        _sig(_NHL_GAME, domain="nhl", created=datetime(2026, 10, 1, 12, 0, tzinfo=UTC))
+    )
+    assert len(db.rows) == 1
+    assert not lt._record_skipped_game_started
+
+
+def test_post_start_nhl_prediction_is_dropped():
+    db = _FakeLedgerDb()
+    lt = _nhl_trader(db)
+    lt._record_alpha_prediction(
+        _sig(_NHL_GAME, domain="nhl", created=datetime(2026, 10, 8, 1, 0, tzinfo=UTC))
+    )
+    assert len(db.rows) == 0
+    assert lt._record_skipped_game_started["nhl"] == 1
+    assert _NHL_GAME not in lt._forecast_seen
+
+
+def test_resolved_nhl_start_pandas_timestamp_becomes_datetime_and_is_cached():
+    lt = _nhl_trader(_FakeLedgerDb())
+    # fetch_dataframe returns a pandas Timestamp → coerced to a tz-aware datetime.
+    assert lt._resolve_game_start_utc("nhl", _NHL_GAME) == _NHL_START
+    assert lt._game_start_cache[("nhl", _NHL_GAME)] == _NHL_START
+    lt._resolve_game_start_utc("nhl", _NHL_GAME)
+    assert len(lt._nhl_db.queries) == 1  # cached: the DB is queried exactly once
+
+
+def test_nhl_upcoming_not_ingested_is_transient_not_cached():
+    lt = _nhl_trader(_FakeLedgerDb(), start=None)
+    assert lt._resolve_game_start_utc("nhl", _NHL_GAME_FUTURE) is None
+    assert ("nhl", _NHL_GAME_FUTURE) not in lt._game_start_cache  # NOT poisoned
+    lt._resolve_game_start_utc("nhl", _NHL_GAME_FUTURE)
+    assert len(lt._nhl_db.queries) == 2  # re-queried until the schedule lands
+
+
+def test_nhl_past_missing_is_terminal_and_cached():
+    lt = _nhl_trader(_FakeLedgerDb(), start=None)
+    assert lt._resolve_game_start_utc("nhl", _NHL_GAME_PAST) is None
+    assert ("nhl", _NHL_GAME_PAST) in lt._game_start_cache  # bounded: cached terminal
+
+
+def test_nhl_no_db_wired_is_transient_and_warns_once():
+    lt = _nhl_trader(_FakeLedgerDb(), wired=False)
+    assert lt._resolve_game_start_utc("nhl", _NHL_GAME) is None
+    assert ("nhl", _NHL_GAME) not in lt._game_start_cache
+    assert lt._nhl_db_missing_warned is True
+
+
+def test_nhl_nat_row_is_treated_as_missing_not_a_crash():
+    # A NULL that ever slips the SQL filter arrives from pandas as NaT (NaT is NOT
+    # None), so `is None` alone would let it reach .to_pydatetime() and misbehave;
+    # pd.isna catches it → transient miss, no crash.
+    lt = _nhl_trader(_FakeLedgerDb(), start=pd.NaT)
+    assert lt._resolve_game_start_utc("nhl", _NHL_GAME_FUTURE) is None
+    assert ("nhl", _NHL_GAME_FUTURE) not in lt._game_start_cache  # transient, not cached
+
+
+def test_nhl_query_orders_by_date_proximity_not_earliest_start():
+    # NHL runs same-venue back-to-backs, so two rows for one (home, away) can fall in
+    # the ±1-day window; the query must pick the CLOSEST date, not the earliest start
+    # (earliest-wins would resolve the wrong night and false-drop the second game).
+    lt = _nhl_trader(_FakeLedgerDb())
+    lt._resolve_game_start_utc("nhl", _NHL_GAME)
+    query = lt._nhl_db.queries[0][0]
+    assert "ABS(game_date" in query
