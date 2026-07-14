@@ -326,3 +326,71 @@ would fabricate a forecast the model never emitted), plus a 5-lens +
 adversarial-verify diff review; the implementing PR carries both. (e) **No
 historical rewrite** the firewall changes which future partitions are scored; no
 persisted look table or accrued series row is altered.
+
+### 2026-07-14 — Crypto scalar-bracket full-ladder recording (P1b coverage completion)
+
+Closes the recording-completeness gap the 2026-07-13 amendment pre-declared
+("until the model-side … fix lands"). The model half (P1a, PR #1346 + #1348)
+already emits a coherent partition — the model's own P(S>boundary) at every
+ladder boundary, PAVA-isotonic, telescoping to Σ≈1 over the FULL ladder — but
+the daemon persisted only the ~8 traded near-money brackets of an up-to-~188
+bracket event, so the RECORDED partition summed to Σp<1 and was firewall-dropped
+(the ~11/720 attrition declared above). This is a §9-only amendment; §§1–8 are
+unchanged.
+
+**What changes.** From the effective date the daemon's recording moves to a
+single writer: an end-of-cycle pass records EVERY bracket of each event scored
+that cycle — for BOTH the production identity and the ADR-023 shadow identity —
+from each model's own warm coherent partition, at ONE shared snapshot (a single
+`predicted_at` across both identities' rows, so a time-window predicate can
+never bisect a partition). Mid-loop per-contract crypto recording is suppressed
+(single-writer ⇒ a mixed-snapshot partition is structurally impossible). Each
+row is quantity=0 with `record_only = TRUE` (migration 054): these are genuine
+model forecasts the model emitted at the decision snapshot — recording completes
+the persistence of an already-computed partition; it fabricates nothing. Crypto
+paper remains observe-only ($0 live).
+
+**Settlement is unchanged** (position-independent; reads Kalshi's authoritative
+per-contract result). Full-ladder recording is what makes its `n_yes == 1`
+completeness gate attainable — the realized YES bracket is now guaranteed to be
+among the recorded brackets, closing the 0-YES skip class.
+
+**Go/no-go verified before build (2026-07-14, live Kalshi).** Across 8 settled
+events, every bracket of the full ladder (188/188 BTC, 75/75 ETH) is
+exchange-listed and finalizes to a definitive yes/no — including never-traded
+zero-volume far-OTM brackets — with exactly one YES per event. The settlement
+resolver's 188-GET burst transiently rate-limits (4/188 None on one probe,
+cleared by a throttled retry), so the resolver gained bounded retry/backoff + a
+throttle; the strict `any(None)` do-not-guess gate is unchanged.
+
+**Companion plumbing (evaluability inputs only, no §1–8 effect):** resolver
+retry/backoff/throttle; the domain open-forecast fetch is cursor-paginated (the
+prior 500-row cap would silently truncate 188 × N_events × 2 identities and
+strand brackets unsettled).
+
+**Pre-declared coverage expectation (before the data).** For post-cutover
+partitions, from ~11/720 toward near-full coverage of events whose complete
+Kalshi-listed ladder finalizes — this supersedes, forward-only, the 2026-07-13
+"under-powered or empty" declaration for partitions recorded after the cutover;
+pre-cutover partitions remain under that declaration. Residual expected drops:
+events partially settled under the pre-cutover ~8-bracket regime (written off —
+the fail-closed per-identity settled-bracket guard means they can never be
+completed in place), events a transient resolver failure delays past the 14-day
+re-poll window, and any genuinely incomplete exchange ladder. The ε=0.01
+firewall tolerance is NOT tuned by this amendment.
+
+(a) **Effective** on the implementing PR's merge date (2026-07-14+),
+forward-only, every look from 2026-08-19 onward; no backfill of pre-cutover
+events. (b) **Scope** the single-writer full-ladder recording (both identities,
+one shared snapshot, `record_only` rows), the resolver + pagination plumbing,
+and the coverage re-declaration above. (c) **Modifies** nothing in §§1–8 — it
+raises which crypto partitions are scoreable (an evaluability input under §8's
+fix-forward discipline); no §1–§7 test or threshold changes. (d) **Panel
+review** a 5-subsystem understand workflow + adversarial critique of three
+designs, a 6-leg `panel_consult` on the converged design (unanimous:
+scored-events-only exact-context; force-computing untraded events would
+fabricate forecasts), the live go/no-go verification, an opus source-verified
+keystone review (five named risks all confirmed against source), and a 5-leg
+`panel_review` of the keystone diff; the implementing PR carries the record.
+(e) **No historical rewrite** — only post-cutover partitions gain rows; no
+persisted look table or accrued series row is altered.
