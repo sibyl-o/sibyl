@@ -203,14 +203,15 @@ _RECORD_ONCE_DOMAINS = _PRE_GATE_RECORD_DOMAINS | frozenset({"economics", "mlb",
 # is dropped (fail-closed) rather than recorded (the MLB 07-11/12 burst root fix,
 # PR-C). ONLY domains whose game START is reliably resolvable belong here:
 #   - mlb: parsed from the Kalshi ticker (ET→UTC) — enabled now.
-#   - nfl: available from the `games.kickoff` timestamptz — joins once the cached
-#     DB resolver lands (PR-C2, before the Sep NFL season).
+#   - nfl: looked up from the `games.kickoff` timestamptz via the NFL plugin DB
+#     (tickers are date-only, so the start can't be parsed) — enabled now (PR-C2),
+#     structurally ahead of the Sep NFL season so rows accrue clean at kickoff.
 #   - nhl: game start is NOT persisted anywhere (games table is date-only) — joins
 #     only after game-time ingestion (Oct season runway).
 # A domain NOT in this set records unguarded (crypto/weather have no game-start
 # concept). Fail-CLOSED within the set: an unresolvable start time skips + counts,
 # rather than silently re-admitting the bug.
-_GAME_START_GUARDED_DOMAINS = frozenset({"mlb"})
+_GAME_START_GUARDED_DOMAINS = frozenset({"mlb", "nfl"})
 
 # Cache sentinel: distinguishes "not yet resolved" from a resolved None (a contract
 # whose game start genuinely can't be determined) so a None result is still cached.
@@ -785,6 +786,7 @@ class LiveTrader:
         self._record_skipped_game_started: dict[str, int] = {}  # domain -> count
         self._record_skipped_no_game_start: dict[str, int] = {}  # domain -> count
         self._skipped_contracts_logged: set[str] = set()  # per-contract log dedup
+        self._nfl_db_missing_warned = False  # one-shot: NFL kickoff DB not wired
 
     def set_shadow_forecaster(self, forecaster: Any) -> None:
         """Attach the Phase-1 ``ShadowForecaster`` sidecar (ADR-023 Option B).
@@ -4815,23 +4817,30 @@ class LiveTrader:
     def _resolve_game_start_utc(self, domain: str, contract_id: str):
         """The game's scheduled start (tz-aware UTC), or None if unresolvable.
 
-        Cached per contract_id (the guard re-checks an already-started contract every
-        cycle because it's never recorded, so we must not re-resolve each time). MLB
-        parses it from the Kalshi ticker; NFL/NHL join when their resolvers land."""
-        key = (domain, contract_id)  # keyed by domain too: nfl/nhl join later
+        Cached per (domain, contract_id): the guard re-checks an already-started
+        contract every cycle (it's never recorded), so we must not re-resolve each
+        time. MLB parses the start from the Kalshi ticker; NFL looks it up from
+        games.kickoff. A resolver may report a result as NON-cacheable (a TRANSIENT
+        miss — e.g. an NFL game not ingested yet): fail-closed for this cycle but
+        re-resolve next time so the forecast records once the schedule lands, rather
+        than poisoning the cache with a recoverable None for the daemon's life."""
+        key = (domain, contract_id)  # keyed by domain too: nhl joins later
         cached = self._game_start_cache.get(key, _UNSET)
         if cached is not _UNSET:
             return cached
         game_start = None
+        cacheable = True
         if domain == "mlb":
             # Lazy import breaks a circular dep (live_secondary imports from the
             # execution layer). Runs only on a cache MISS, so ~once per contract.
             from sibyl.autopilot.live_secondary import mlb_game_start_utc
 
-            game_start = mlb_game_start_utc(contract_id)
+            game_start = mlb_game_start_utc(contract_id)  # deterministic → cacheable
+        elif domain == "nfl":
+            game_start, cacheable = self._resolve_nfl_game_start(contract_id)
         else:
             # A domain is in _GAME_START_GUARDED_DOMAINS but has no resolver here:
-            # a wiring mistake (e.g. adding "nfl" to the set before its resolver
+            # a wiring mistake (e.g. adding "nhl" to the set before its resolver
             # lands) that would fail-closed and SILENTLY drop every record for it.
             # Make it loud rather than a mysteriously-empty ledger.
             logger.error(
@@ -4839,6 +4848,10 @@ class LiveTrader:
                 "its alpha records; add a resolver branch to _resolve_game_start_utc",
                 domain,
             )
+        if not cacheable:
+            # Transient miss: fail-closed this cycle, but don't remember it — retry
+            # on the next cycle so a not-yet-ingested game records once its row lands.
+            return game_start
         # Bound the cache (season-scale is only a few thousand contracts, but the
         # daemon runs for weeks): re-resolving after a clear is deterministic + cheap.
         if len(self._game_start_cache) > 8192:
@@ -4846,6 +4859,86 @@ class LiveTrader:
             self._skipped_contracts_logged.clear()
         self._game_start_cache[key] = game_start
         return game_start
+
+    def _resolve_nfl_game_start(self, contract_id: str) -> tuple[datetime | None, bool]:
+        """Resolve an NFL kickoff → ``(kickoff_utc, cacheable)``.
+
+        NFL Kalshi tickers are DATE-ONLY (``KXNFLGAME-YYMONDD{AWAY}{HOME}-TEAM``), so
+        unlike MLB the start can't be parsed from the ticker — it's looked up from the
+        ``games.kickoff`` timestamptz via the NFL plugin's DB. ``cacheable`` is False
+        for a TRANSIENT miss (no DB wired, a DB error, or an UPCOMING game not ingested
+        yet) so the guard re-resolves next cycle instead of permanently dropping a real
+        pre-game forecast; True for a TERMINAL result (a resolved kickoff, a ticker we
+        can't map to a game, or a game whose date has already passed — none of which a
+        later cycle can change). Fail-soft: never raises."""
+        from sibyl.domains.nfl.parser import NFLContractParser
+
+        meta = NFLContractParser().parse(contract_id)
+        extra = meta.extra if (meta is not None and meta.extra) else {}
+        game_date = extra.get("game_date")  # ET calendar date, "YYYY-MM-DD"
+        home = extra.get("home_team")
+        away = extra.get("away_team")
+        if not (game_date and home and away):
+            # Unparseable, or a ticker shape carrying no date/teams → can't map to a
+            # game and never will: terminal fail-closed (cache the None).
+            logger.info("nfl game-start: unmappable ticker %s (terminal)", contract_id)
+            return None, True
+        try:
+            # Validate the date BEFORE the ::date query so a malformed date is a clean
+            # terminal miss, not a per-cycle DB cast exception. (The parser builds this
+            # from ints so it's normally always valid; this is defense-in-depth.)
+            game_day = date.fromisoformat(game_date)
+        except (ValueError, TypeError):
+            logger.info("nfl game-start: bad date %r in %s (terminal)", game_date, contract_id)
+            return None, True
+        registry = self._domain_registry
+        plugin = registry.get_plugin_by_name("nfl") if registry is not None else None
+        db = getattr(plugin, "_db", None) if plugin is not None else None
+        if db is None:
+            # No DB handle (registry not wired, or the plugin's `_db` seam moved under
+            # a refactor). Without this branch the guard would silently drop EVERY nfl
+            # record — so make it LOUD, but once (a global condition, not per-contract).
+            if not self._nfl_db_missing_warned:
+                self._nfl_db_missing_warned = True
+                logger.error(
+                    "nfl game-start: no NFL DB available (registry/plugin/_db is None) "
+                    "— cannot resolve kickoffs; nfl records drop until the DB is wired"
+                )
+            return None, False  # transient: a wiring fix restores it without a flush
+        self._nfl_db_missing_warned = False  # DB present → re-arm for a future outage
+        try:
+            # Match on the team pair + a ±1-day kickoff::date window around the ET
+            # ticker date. NO season filter: games.season is the SEASON-START year (a
+            # January playoff game has season = prior year) whereas the ticker year is
+            # the game's CALENDAR year, so a season filter would silently miss every
+            # playoff game. A (home, away) pair plays at most once in any 3-day window
+            # across all seasons, so team + date-window is already unique; a late
+            # (SNF/MNF) kickoff that rolls into the next UTC day still lands in it.
+            row = db.fetch_one(
+                "SELECT kickoff FROM games WHERE home_team = %s AND away_team = %s "
+                "AND kickoff IS NOT NULL AND kickoff::date "
+                "BETWEEN %s::date - INTERVAL '1 day' AND %s::date + INTERVAL '1 day' "
+                "ORDER BY kickoff LIMIT 1",
+                (home, away, game_date, game_date),
+            )
+        except Exception as exc:  # noqa: BLE001 — fail-soft, never block recording
+            logger.warning("nfl kickoff lookup failed for %s: %s", contract_id, exc)
+            return None, False  # transient DB error
+        if not row or row[0] is None:
+            # Not in the DB. A late (SNF/MNF) kickoff on ET date D can start as late as
+            # ~05:00 UTC on D+1, so the game isn't provably over until the UTC date is
+            # >= D+2 — i.e. game_day < today_utc - 1day. Only THEN (still no row) can no
+            # future ingestion make this a pre-game forecast (any prediction now is
+            # post-start), so it's TERMINAL; earlier it's an upcoming/just-past game
+            # still worth re-querying. This bounds retries for permanently-missing games.
+            if game_day < datetime.now(UTC).date() - timedelta(days=1):
+                return None, True  # date safely passed → terminal (bounds the retries)
+            return None, False  # upcoming, not ingested yet → transient
+        kickoff = row[0]
+        if kickoff.tzinfo is None:  # timestamptz is tz-aware; surface it if ever not
+            logger.warning("nfl kickoff for %s is tz-naive; assuming UTC", contract_id)
+            kickoff = kickoff.replace(tzinfo=UTC)
+        return kickoff, True
 
     def _bump_skip(self, counter: dict, domain: str, signal: Any, reason: str) -> None:
         """Increment a per-domain skip counter; log each unique contract ONCE so a
