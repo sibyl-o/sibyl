@@ -18,7 +18,11 @@ Usage::
 
 from __future__ import annotations
 
+import logging
+
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 try:
     from sentence_transformers import SentenceTransformer as _SentenceTransformer
@@ -57,7 +61,21 @@ class EmbeddingSimilarity:
         self._model: _SentenceTransformer | None = None  # type: ignore[valid-type]
 
         if self._use_transformer:
-            self._model = _SentenceTransformer("all-MiniLM-L6-v2")  # type: ignore[misc]
+            # Fail SOFT on a model-load failure (offline / no cache / corrupt
+            # download): the whole point of this class is a graceful fallback to
+            # TF-IDF, but the import guard (_HAS_TRANSFORMERS) only covers "not
+            # installed" — an installed-but-unloadable model would otherwise crash
+            # the constructor. Fall back to TF-IDF and keep the invariant
+            # ``_use_transformer  ⇔  _model is not None``.
+            try:
+                self._model = _SentenceTransformer("all-MiniLM-L6-v2")  # type: ignore[misc]
+            except Exception:  # noqa: BLE001 — any load failure → TF-IDF fallback
+                logger.warning(
+                    "sentence-transformers model load failed; falling back to TF-IDF",
+                    exc_info=True,
+                )
+                self._use_transformer = False
+                self._model = None
 
     # ------------------------------------------------------------------
     # Public API
