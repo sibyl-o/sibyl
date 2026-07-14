@@ -331,8 +331,11 @@ persisted look table or accrued series row is altered.
 
 Closes the recording-completeness gap the 2026-07-13 amendment pre-declared
 ("until the model-side … fix lands"). The model half (P1a, PR #1346 + #1348)
-already emits a coherent partition — the model's own P(S>boundary) at every
-ladder boundary, PAVA-isotonic, telescoping to Σ≈1 over the FULL ladder — but
+already emits a coherent partition telescoping to Σ≈1 over the FULL ladder
+(p_above source revised 2026-07-14 by #1352: `lognormal_p_above`, monotone and
+strike-sensitive by construction, after live rows proved the original XGB
+boundary sweep flat → coherent-sum but degenerate; this amendment is
+p_above-source-agnostic — it records whatever partition the model emits) — but
 the daemon persisted only the ~8 traded near-money brackets of an up-to-~188
 bracket event, so the RECORDED partition summed to Σp<1 and was firewall-dropped
 (the ~11/720 attrition declared above). This is a §9-only amendment; §§1–8 are
