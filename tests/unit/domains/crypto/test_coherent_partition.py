@@ -131,3 +131,59 @@ def test_p_above_provider_is_monotone_input_ok(model):
     p_above = model._p_above_provider(base_metadata=meta, context={})
     lo, hi = p_above(59000.0), p_above(63000.0)
     assert 0.0 <= hi <= lo <= 1.0  # survival decreases with strike
+
+
+def test_far_tail_is_earned_model_output_not_a_clamp(model):
+    # GLM-critical: the deep-OTM tail must be ~0 because the MODEL's survival
+    # says so (telescoped), NOT because of a numeric floor. With spot=61000, the
+    # `less` tail (S<=60000) YES-prob = 1 - P(S>60000); the survival at 60000 is
+    # ~0.92, so the less tail should be ~0.08 — the earned value, well above the
+    # 1e-6 micro-clamp floor. A far-below `less` boundary drives it toward ~0.
+    bracket_scan.clear_scanned_markets()
+    bracket_scan.register_scanned_markets(_markets())
+    res_less = model.predict_full(f"{_EVENT}-L", _meta(f"{_EVENT}-L", cap=_BOUNDS[0]))
+    res_greater = model.predict_full(f"{_EVENT}-G", _meta(f"{_EVENT}-G", floor=_BOUNDS[-1]))
+    # less tail = 1 - survival(60000); greater tail = survival(62000). Both EARNED
+    # from the model's survival, and NOT pinned at the 1e-6 floor.
+    assert res_less["probability"] == pytest.approx(1.0 - _survival(_BOUNDS[0]), abs=1e-6)
+    assert res_greater["probability"] == pytest.approx(_survival(_BOUNDS[-1]), abs=1e-6)
+    assert res_greater["probability"] > 1e-6  # earned, not floored
+    bracket_scan.clear_scanned_markets()
+
+
+def test_single_boundary_event_does_not_raise(model):
+    # A degenerate 2-market event (one less + one greater at the same boundary):
+    # band_probabilities must return a valid partition or the path fails soft.
+    bracket_scan.clear_scanned_markets()
+    bracket_scan.register_scanned_markets(
+        [
+            {
+                "ticker": f"{_EVENT}-L",
+                "strike_type": "less",
+                "cap_strike": 61000.0,
+                "event_ticker": _EVENT,
+            },
+            {
+                "ticker": f"{_EVENT}-G",
+                "strike_type": "greater",
+                "floor_strike": 61000.0,
+                "event_ticker": _EVENT,
+            },
+        ]
+    )
+    res = model.predict_full(f"{_EVENT}-L", _meta(f"{_EVENT}-L", cap=61000.0))
+    assert 1e-6 <= res["probability"] <= 1.0  # valid, never raises
+    bracket_scan.clear_scanned_markets()
+
+
+def test_p_above_failure_falls_soft(model):
+    # If the model's P(S>b) returns None at any boundary, the WHOLE event drops to
+    # the per-contract fallback (never a partially-poisoned partition).
+    bracket_scan.clear_scanned_markets()
+    bracket_scan.register_scanned_markets(_markets())
+    model._predict_ml = lambda *a, **k: None  # type: ignore[assignment]
+    res = model.predict_full(
+        f"{_EVENT}-B60000", _meta(f"{_EVENT}-B60000", floor=60000.0, cap=60500.0)
+    )
+    assert res.get("band_prob_method") != "xgb_pava"  # fell through, no coherent stamp
+    bracket_scan.clear_scanned_markets()
