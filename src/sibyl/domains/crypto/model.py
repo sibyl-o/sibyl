@@ -333,6 +333,12 @@ class CryptoPredictionModel(PredictionModel):
             "SOL": sol_price,
             "AVAX": avax_price,
         }
+        # Assets whose spot has been set from a LIVE source (set_spot_price or the
+        # predict-context sync) — vs the ctor values above, which may be the stale
+        # hardcoded defaults. The coherent-ladder branch requires live provenance
+        # (a float-equality check against the defaults would be brittle: a live
+        # price can legitimately equal a round default).
+        self._spot_live_assets: set[str] = set()
         self._vols = {
             "BTC": btc_vol,
             "ETH": eth_vol,
@@ -804,6 +810,7 @@ class CryptoPredictionModel(PredictionModel):
         if not isinstance(price, (int, float)) or math.isnan(price) or price <= 0:
             raise ValueError(f"set_spot_price: price must be > 0, got {price} for {asset}")
         self._spot_prices[asset.upper()] = price
+        self._spot_live_assets.add(asset.upper())
 
     def set_volatility(self, asset: str, vol: float) -> None:
         """Update the volatility for an asset.
@@ -1036,13 +1043,27 @@ class CryptoPredictionModel(PredictionModel):
         base_metadata: ContractMetadata,
         context: dict[str, Any],
     ) -> dict[str, Any] | None:
-        """Coherent per-ticker partition over one event's RECORDED ladder (P1a).
+        """Coherent per-ticker partition over one event's RECORDED ladder.
 
         Memoized on ``(event_ticker, spot, vol, tte)`` so every leg of the event in
         one scan cycle reads the IDENTICAL telescoping partition. Returns
         ``{"probs": {ticker: P(YES)}, "prob_sum", "n_violations", "boundaries"}`` or
-        ``None`` (caller falls back to the per-contract path). Fail-soft: a missing
-        boundary (``_PAboveUnavailable``) or any error drops the whole event.
+        ``None`` (caller falls back to the per-contract path). Fail-soft: any error
+        drops the whole event.
+
+        p_above source — LOGNORMAL, not the XGB sweep (2026-07-14 revision of P1a
+        Option B): live rows proved the ``_raw_p_above`` XGB sweep is FLAT in the
+        boundary (~0.17-0.18 across a 46%-of-spot range, both assets — its own
+        docstring's "XGBoost saturates flat" beyond ±15%, but observed at ALL
+        boundaries), and PAVA telescopes a flat CDF into a coherent-sum but
+        DEGENERATE partition (~0.82 in a bottom tail the market prices at 1¢,
+        near-money brackets at the clamp floor vs market 70¢ — event
+        KXETH-26JUL1418, panel-confirmed 6/6). ``lognormal_p_above`` is monotone and
+        strike-sensitive by construction (zero isotonic corrections), matching the
+        `_predict_between` baseline, so tails and betweens finally come from ONE
+        distribution. The XGB sweep (``_raw_p_above``/``_p_above_provider``) is
+        benched, not deleted — it becomes viable again only after a retrain that
+        makes P(S>K) genuinely boundary-sensitive.
         """
         key = (event_ticker, round(spot, 2), round(vol, 6), round(tte, 6))
         cached = self._ladder_cache.get(key)
@@ -1052,11 +1073,11 @@ class CryptoPredictionModel(PredictionModel):
         result: dict[str, Any] | None = None
         try:
             from sibyl.domains.crypto.bracket_scan import scanned_event_ladder
-            from sibyl.domains.crypto.event_ladder import band_probabilities
+            from sibyl.domains.crypto.event_ladder import band_probabilities, lognormal_p_above
 
             markets = scanned_event_ladder(event_ticker)
             if len(markets) >= 2:
-                p_above = self._p_above_provider(base_metadata=base_metadata, context=context)
+                p_above = lognormal_p_above(spot, vol, tte)
                 ladder = band_probabilities(markets, p_above)
                 result = {
                     "probs": ladder.probs,
@@ -1087,6 +1108,7 @@ class CryptoPredictionModel(PredictionModel):
         if spot_price is not None and spot_price > 0:
             asset = metadata.extra.get("asset", "BTC")
             self._spot_prices[asset] = spot_price
+            self._spot_live_assets.add(asset)
         else:
             # M3: Warn if using hardcoded default prices (stale since _DEFAULT_PRICES_DATE)
             asset = metadata.extra.get("asset", "BTC")
@@ -1119,7 +1141,16 @@ class CryptoPredictionModel(PredictionModel):
                 _event = scalar_bracket_event_id(contract_id)
                 _asset = metadata.extra.get("asset", "BTC")
                 _spot = self._spot_prices.get(_asset, 0.0)
-                if _event and _spot > 0:
+                # Spot-freshness guard (panel 2026-07-14): the partition is now a
+                # lognormal ladder centred on spot, so a coherent ladder built on the
+                # hardcoded-default (stale) spot would be coherently WRONG — worse
+                # than absent. PROVENANCE-based (was float-equality vs the defaults —
+                # brittle, a live price can equal a round default): the asset must
+                # have received a live spot at least once. Fall through to the
+                # per-contract path otherwise (whose rows the Σp firewall then
+                # honestly drops from scoring).
+                _spot_is_live = _asset in self._spot_live_assets
+                if _event and _spot > 0 and _spot_is_live:
                     # Robust vol: `context.get() or ...` would swallow a legit 0.0
                     # AND let a NaN through (NaN is truthy). Take the context vol
                     # only when it's a finite positive number, else the asset default.
@@ -1129,23 +1160,27 @@ class CryptoPredictionModel(PredictionModel):
                         if isinstance(_raw_vol, (int, float)) and _raw_vol > 0
                         else self._vols.get(_asset, DEFAULT_BTC_VOL)
                     )
+                    _tte = self._time_to_expiry(metadata)
                     _partition = self._coherent_partition_for_event(
                         event_ticker=_event,
                         spot=_spot,
                         vol=float(_vol),
-                        tte=self._time_to_expiry(metadata),
+                        tte=_tte,
                         base_metadata=metadata,
                         context=context,
                     )
                     if _partition is not None and contract_id in _partition["probs"]:
                         _p = _partition["probs"][contract_id]
                         _p = 1e-6 if _p < 1e-6 else (1.0 - 1e-6 if _p > 1.0 - 1e-6 else _p)
-                        _nb = max(1, len(_partition["boundaries"]))
                         return {
                             "probability": _p,
-                            "confidence": max(0.1, 1.0 - _partition["n_violations"] / _nb),
+                            # Same tte-scaled convention as _predict_between (one
+                            # confidence scheme for BS-derived probabilities). The old
+                            # n_violations-based formula degenerates to a flat 1.0
+                            # under a monotone lognormal p_above (zero corrections).
+                            "confidence": max(0.1, min(0.8, 1.0 / (1.0 + _tte * 365))),
                             "model_type": "crypto_coherent_ladder",
-                            "band_prob_method": "xgb_pava",
+                            "band_prob_method": "lognormal_ladder",
                             "asset": _asset,
                             "spot": _spot,
                             "coherent_prob_sum": round(_partition["prob_sum"], 4),
