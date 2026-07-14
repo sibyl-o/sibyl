@@ -10,6 +10,7 @@ from sibyl.domains.crypto.bracket_scan import (
     register_scanned_markets,
     scan_crypto_bracket_markets,
     scan_crypto_bracket_markets_sync,
+    scanned_event_ladder,
     select_event_ladder,
 )
 
@@ -157,6 +158,45 @@ class TestScan:
         client = _FakeClient({}, fail=("KXBTC", "KXETH"))
         out = await scan_crypto_bracket_markets(client, ("BTC", "ETH"), {})
         assert out == []
+
+    @pytest.mark.asyncio
+    async def test_default_does_not_touch_scoring_cache(self):
+        # Without register_full the scan is pure — it never mutates the global
+        # scoring cache (that stays the caller's job).
+        clear_scanned_markets()
+        try:
+            client = _FakeClient({"KXBTC": _ladder("KXBTC-26JUN0213")})
+            await scan_crypto_bracket_markets(client, ("BTC",), {"BTC": 63450.0}, cap_between=2)
+            assert scanned_event_ladder("KXBTC-26JUN0213") == []  # cache untouched
+        finally:
+            clear_scanned_markets()
+
+    @pytest.mark.asyncio
+    async def test_register_full_publishes_all_events_but_trades_only_soonest(self):
+        # P1a wiring: the RETURNED ladder is the capped soonest event (for trading),
+        # but register_full=True must publish EVERY open event's full ladder into the
+        # scoring cache — so a NON-soonest event still scores coherently. This is the
+        # bug the fix closes: select_event_ladder drops all but the soonest, which
+        # starved every other open event of the coherent-partition path.
+        clear_scanned_markets()
+        try:
+            near = _ladder("KXBTC-26JUN0213", "2026-06-02T21:00:00Z")
+            far = _ladder("KXBTC-26JUN0913", "2026-06-09T21:00:00Z")
+            client = _FakeClient({"KXBTC": near + far})
+            out = await scan_crypto_bracket_markets(
+                client, ("BTC",), {"BTC": 63450.0}, cap_between=2, register_full=True
+            )
+            # TRADED ladder: soonest event only, capped.
+            assert {m["event_ticker"] for m in out} == {"KXBTC-26JUN0213"}
+            assert len(out) == 4  # 2 tails + 2 capped betweens
+            # SCORING cache: BOTH events present, FULL (uncapped) ladders — the
+            # non-soonest event can now be scored coherently.
+            near_cached = scanned_event_ladder("KXBTC-26JUN0213")
+            far_cached = scanned_event_ladder("KXBTC-26JUN0913")
+            assert len(near_cached) == len(near)  # full ladder, not the 4-market cap
+            assert len(far_cached) == len(far)  # the previously-starved event
+        finally:
+            clear_scanned_markets()
 
 
 class TestScanSync:
