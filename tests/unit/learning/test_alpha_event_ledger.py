@@ -319,6 +319,26 @@ def test_record_prediction_skips_without_model_identity():
     assert ledger.skipped_missing_identity == 2
 
 
+def test_record_prediction_writes_record_only_flag():
+    # P1b: record_only tags a full-ladder forecast row (quantity=0, no position)
+    # so measurement readers can include it while count/PnL views exclude it.
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal()
+    pid = ledger.record_prediction(sig, market_price_cents=46, record_only=True)
+    assert pid is not None
+    assert db.rows[pid]["record_only"] is True
+
+
+def test_record_prediction_defaults_record_only_false():
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal()
+    pid = ledger.record_prediction(sig, market_price_cents=46)
+    assert pid is not None
+    assert db.rows[pid]["record_only"] is False
+
+
 def test_record_prediction_idempotent_on_natural_key():
     db = FakeDb()
     ledger = AlphaEventLedger(db=db)
@@ -723,6 +743,70 @@ def test_real_pg_natural_key_idempotent():
         assert n["n"] == 1  # ON CONFLICT DO NOTHING held
     finally:
         db.execute("DELETE FROM alpha_event_ledger WHERE contract_id = 'KXNFLTEST-IDEMPO-XYZ'")
+
+
+@pytest.mark.integration
+def test_real_pg_record_only_true_writes_true():
+    """P1b: record_prediction(record_only=True) persists TRUE on the real column."""
+    from sibyl.db import get_db
+
+    db = get_db()
+    try:
+        row = db.fetch_one_dict(
+            "SELECT model_id, version FROM model_registry "
+            "WHERE domain = 'nfl' ORDER BY version DESC LIMIT 1"
+        )
+    except Exception as exc:  # pragma: no cover - env dependent
+        pytest.skip(f"devdb unavailable: {exc}")
+    if not row:
+        pytest.skip("no nfl model in model_registry to satisfy the FK")
+
+    model_id, version = row["model_id"], int(row["version"])
+    ledger = AlphaEventLedger(db=db)
+    sig = _make_signal(contract_id="KXNFLTEST-RECORDONLY-TRUE", metadata={})
+    mint_signal_provenance(sig, model_id=model_id, model_version=version)
+    pid = sig.metadata["prediction_id"]
+    try:
+        assert ledger.record_prediction(sig, record_only=True) == pid
+        out = db.fetch_one_dict(
+            "SELECT record_only FROM alpha_event_ledger WHERE prediction_id = %s", (pid,)
+        )
+        assert out is not None
+        assert out["record_only"] is True
+    finally:
+        db.execute("DELETE FROM alpha_event_ledger WHERE prediction_id = %s", (pid,))
+
+
+@pytest.mark.integration
+def test_real_pg_record_only_defaults_false():
+    """P1b: an ordinary (traded) record_prediction call writes record_only=FALSE."""
+    from sibyl.db import get_db
+
+    db = get_db()
+    try:
+        row = db.fetch_one_dict(
+            "SELECT model_id, version FROM model_registry "
+            "WHERE domain = 'nfl' ORDER BY version DESC LIMIT 1"
+        )
+    except Exception as exc:  # pragma: no cover - env dependent
+        pytest.skip(f"devdb unavailable: {exc}")
+    if not row:
+        pytest.skip("no nfl model in model_registry to satisfy the FK")
+
+    model_id, version = row["model_id"], int(row["version"])
+    ledger = AlphaEventLedger(db=db)
+    sig = _make_signal(contract_id="KXNFLTEST-RECORDONLY-FALSE", metadata={})
+    mint_signal_provenance(sig, model_id=model_id, model_version=version)
+    pid = sig.metadata["prediction_id"]
+    try:
+        assert ledger.record_prediction(sig) == pid
+        out = db.fetch_one_dict(
+            "SELECT record_only FROM alpha_event_ledger WHERE prediction_id = %s", (pid,)
+        )
+        assert out is not None
+        assert out["record_only"] is False
+    finally:
+        db.execute("DELETE FROM alpha_event_ledger WHERE prediction_id = %s", (pid,))
 
 
 def test_open_forecast_contracts_earliest_per_contract():

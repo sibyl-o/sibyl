@@ -263,6 +263,7 @@ class AlphaEventLedger:
         "floor_strike",
         "cap_strike",
         "is_backtest",
+        "record_only",
     )
 
     def __init__(self, db: _DbLike | None = None) -> None:
@@ -529,6 +530,7 @@ class AlphaEventLedger:
         floor_strike: float | None = None,
         cap_strike: float | None = None,
         is_backtest: bool = False,
+        record_only: bool = False,
     ) -> str | None:
         """Insert the open (unsettled) ledger row for one prediction.
 
@@ -537,6 +539,10 @@ class AlphaEventLedger:
         successful insert, else ``None`` (missing provenance, no DB, or a write
         error — all logged, never raised). Idempotent via the table's natural
         key (``ON CONFLICT DO NOTHING``).
+
+        ``record_only`` (P1b) tags a row minted purely to complete a
+        scalar-bracket partition's forecast ladder (quantity=0, no position) —
+        NOT part of the natural key, so it never affects idempotency.
         """
         try:
             return self._record_prediction(
@@ -549,6 +555,7 @@ class AlphaEventLedger:
                 floor_strike=floor_strike,
                 cap_strike=cap_strike,
                 is_backtest=is_backtest,
+                record_only=record_only,
             )
         except Exception:
             logger.warning(
@@ -570,6 +577,7 @@ class AlphaEventLedger:
         floor_strike: float | None,
         cap_strike: float | None,
         is_backtest: bool,
+        record_only: bool = False,
     ) -> str | None:
         meta: dict[str, Any] = dict(signal.metadata or {})
         model_id = meta.get("model_id")
@@ -641,6 +649,7 @@ class AlphaEventLedger:
             floor_strike,
             cap_strike,
             bool(is_backtest),
+            bool(record_only),
         )
 
         db = self._db
