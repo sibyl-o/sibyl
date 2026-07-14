@@ -214,3 +214,90 @@ class TestEndToEnd:
         assert by_stem["ocaml_alpha"]["validation_p"] is not None
         assert by_stem["ocaml_alpha"]["falsification_p"] is not None
         assert by_stem["ocaml_alpha"]["dsr"] is not None
+
+
+# ── Family B (informational benchmarks, §3) ──────────────────────────────────
+
+
+class TestFamilyB:
+    def _n(self, k: int) -> list[float]:
+        # noisy-positive so the paired series has nonzero variance (evaluable path)
+        return [0.01 if i % 2 == 0 else 0.004 for i in range(k)]
+
+    def test_putwrite_and_futures_wired(self, tmp_path: Path) -> None:
+        rd = tmp_path / "returns"
+        rd.mkdir()
+        n = 40
+        _write_series(rd / "benchmark_putwrite.jsonl", [0.0] * n)
+        _write_series(rd / "ocaml_vrp_harvest.jsonl", self._n(n))
+        _write_series(rd / "vrp_harvest_paper.jsonl", [0.0] * n)
+        # futures series live in returns_dir.parent (tmp_path here)
+        _write_series(tmp_path / "futures_mop_returns.jsonl", self._n(n))
+        _write_series(tmp_path / "futures_paper_book.jsonl", [0.0] * n)
+
+        rows, m, note = gdl.compute_family_b(rd)
+        assert m == 3 and note == ""
+        by = {r.challenger: r for r in rows}
+        assert (
+            by["ocaml_vrp_harvest"].available and by["ocaml_vrp_harvest"].validation_p is not None
+        )
+        assert by["vrp_harvest_paper"].available
+        fut = by["futures_tsmom_mop"]
+        assert fut.available and fut.benchmark == "futures_paper_book:sim" and fut.n_obs == n
+
+    def test_futures_fallback_when_series_missing(self, tmp_path: Path) -> None:
+        rd = tmp_path / "returns"
+        rd.mkdir()
+        n = 40
+        _write_series(rd / "benchmark_putwrite.jsonl", [0.0] * n)
+        _write_series(rd / "ocaml_vrp_harvest.jsonl", [0.0] * n)
+        _write_series(rd / "vrp_harvest_paper.jsonl", [0.0] * n)
+        # NO futures files → §3 fallback
+
+        rows, m, note = gdl.compute_family_b(rd)
+        assert m == 2 and "fallback" in note.lower()
+        fut = next(r for r in rows if r.challenger == "futures_tsmom_mop")
+        assert fut.available is False and fut.diagnostic_only is True
+
+    def test_family_b_never_changes_the_verdict(self, tmp_path: Path) -> None:
+        # A strongly-beating Family-B arm must NOT make the look VALIDATED (§3: only
+        # Family A can). The verdict is driven entirely by Family A.
+        rd = tmp_path / "returns"
+        rd.mkdir()
+        n = 40
+        _write_series(rd / "control_1n.jsonl", [0.0] * n)
+        _write_series(rd / "ocaml_alpha.jsonl", [0.0] * n)  # flat Family-A sleeve
+        _write_series(rd / "ocaml_flat.jsonl", [0.0] * n)
+        # a put-write arm that crushes its benchmark — but it's Family B, informational
+        _write_series(rd / "benchmark_putwrite.jsonl", [-0.02] * n)
+        _write_series(rd / "ocaml_vrp_harvest.jsonl", self._n(n))
+        manifest = tmp_path / "manifest.toml"
+        manifest.write_text(_MANIFEST)
+        look = gdl.generate_decision_look(
+            look_date="2026-08-19", returns_dir=rd, manifest_path=manifest, n_trials=12
+        )
+        assert look.verdict != "VALIDATED"  # Family A is flat/non-evaluable
+        assert look.m_family_b in (2, 3)
+        assert any(r["challenger"] == "ocaml_vrp_harvest" for r in look.family_b)
+
+    def test_degenerate_benchmark_series_fails_soft_no_crash(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # An informational family must NEVER crash the verdict-bearing look: any
+        # exception in the paired primitive → available=False, not a propagated error.
+        rd = tmp_path / "returns"
+        rd.mkdir()
+        (rd / "benchmark_putwrite.jsonl").write_text('{"date":"2026-07-09","return":0.0}\n')
+        (rd / "ocaml_vrp_harvest.jsonl").write_text('{"date":"2026-07-09","return":0.0}\n')
+
+        def _boom(**_kw):
+            raise RuntimeError("degenerate series")
+
+        monkeypatch.setattr(gdl, "strategy_paired_daily", _boom)
+        row = gdl.compute_benchmark_row(
+            challenger_path=rd / "ocaml_vrp_harvest.jsonl",
+            benchmark_path=rd / "benchmark_putwrite.jsonl",
+            challenger_id="ocaml_vrp_harvest",
+            benchmark_id="benchmark_putwrite",
+        )
+        assert row.available is False  # failed soft, did not raise
