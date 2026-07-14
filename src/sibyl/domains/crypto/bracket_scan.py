@@ -85,14 +85,26 @@ async def scan_crypto_bracket_markets(
     *,
     cap_between: int = DEFAULT_CAP_BETWEEN_PER_ASSET,
     status: str = "open",
+    register_full: bool = False,
 ) -> list[dict]:
     """Scan live Kalshi crypto series → capped list of bracket-aware market dicts.
 
     Per-asset failures are logged and skipped (one bad series never blanks the
     whole scan). Returns ``parse_market_listing`` dicts (carry strike_type/
     floor/cap). Empty list when nothing is reachable — caller falls back.
+
+    ``register_full`` (P1a wiring, 2026-07-14): the RETURNED list is the capped
+    soonest-expiring ladder for TRADING, but ``select_event_ladder`` drops every
+    non-soonest event — so the coherent-partition model path
+    (``scanned_event_ladder`` → ``band_probabilities``) can only score the soonest
+    event, and every other open event the daemon still scores (they persist in
+    the paper client) falls through to the old incoherent per-contract path. When
+    ``register_full`` is True we publish ALL open events' bracket markets into the
+    scoring cache so ANY open event scores coherently, DECOUPLING "registered for
+    scoring geometry" (all events) from "traded" (the capped soonest ladder).
     """
     out: list[dict] = []
+    full: list[dict] = []
     for asset in assets:
         series = f"KX{asset.upper()}"
         try:
@@ -100,8 +112,32 @@ async def scan_crypto_bracket_markets(
         except Exception:  # noqa: BLE001 — one series down never blanks the scan
             logger.warning("crypto bracket scan failed for %s", series, exc_info=True)
             continue
+        if register_full:
+            full.extend(
+                m
+                for m in markets
+                if m.get("strike_type") in ("greater", "less", "between") and m.get("ticker")
+            )
         ladder = select_event_ladder(markets, spot.get(asset.upper()), cap_between=cap_between)
         out.extend(ladder)
+    if register_full:
+        if full:
+            # Publish ALL open events' ladders for coherent SCORING (not just the
+            # capped soonest one that's TRADED). replace=True (explicit — the
+            # wholesale swap is load-bearing) ages stale/settled events out each
+            # refresh so the cache never accumulates.
+            register_scanned_markets(full, replace=True)
+            logger.debug(
+                "crypto scan registered %d markets for scoring (%d traded)", len(full), len(out)
+            )
+        else:
+            # Total scan failure (every series errored / no bracket geometry) → an
+            # empty `full` would WIPE the scoring cache and starve predict_full's
+            # coherent path until the next good scan. Preserve the last good
+            # snapshot instead: bracket boundaries are fixed per event, so a stale
+            # snapshot stays correct for any still-open event, and this can't touch
+            # trading (the returned traded ladder is independent of the cache).
+            logger.warning("crypto scan produced 0 scoring markets; preserving existing cache")
     return out
 
 
@@ -236,7 +272,12 @@ def scan_and_register_sync(
     async def _run() -> list[dict[str, Any]]:
         client = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
         try:
-            return await scan_crypto_bracket_markets(client, assets, spot, cap_between=cap_between)
+            # register_full=True: publish ALL open events' ladders into the scoring
+            # cache (P1a coherent-partition coverage) — NOT just the capped soonest
+            # ladder returned here for trading.
+            return await scan_crypto_bracket_markets(
+                client, assets, spot, cap_between=cap_between, register_full=True
+            )
         finally:
             close = getattr(client, "close", None)
             if close is not None:
@@ -250,5 +291,8 @@ def scan_and_register_sync(
     except Exception:  # noqa: BLE001
         logger.warning("crypto scan_and_register failed", exc_info=True)
         return []
-    register_scanned_markets(markets)
+    # scan_crypto_bracket_markets(register_full=True) ALREADY published the full
+    # multi-event ladder to the scoring cache; do NOT re-register the capped trade
+    # ladder here — that would shrink the cache back to the soonest event and
+    # re-break coherent scoring for every other open event (the bug this fixes).
     return [m["ticker"] for m in markets if m.get("ticker")]
