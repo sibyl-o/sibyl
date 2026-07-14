@@ -206,12 +206,13 @@ _RECORD_ONCE_DOMAINS = _PRE_GATE_RECORD_DOMAINS | frozenset({"economics", "mlb",
 #   - nfl: looked up from the `games.kickoff` timestamptz via the NFL plugin DB
 #     (tickers are date-only, so the start can't be parsed) — enabled now (PR-C2),
 #     structurally ahead of the Sep NFL season so rows accrue clean at kickoff.
-#   - nhl: game start is NOT persisted anywhere (games table is date-only) — joins
-#     only after game-time ingestion (Oct season runway).
+#   - nhl: looked up from `nhl_games.game_start_utc` timestamptz (fetched from the
+#     NHL API's startTimeUTC) via the NHL plugin DB — enabled now; populated at the
+#     next schedule ingest (rows before that migration are NULL → transient miss).
 # A domain NOT in this set records unguarded (crypto/weather have no game-start
 # concept). Fail-CLOSED within the set: an unresolvable start time skips + counts,
 # rather than silently re-admitting the bug.
-_GAME_START_GUARDED_DOMAINS = frozenset({"mlb", "nfl"})
+_GAME_START_GUARDED_DOMAINS = frozenset({"mlb", "nfl", "nhl"})
 
 # Cache sentinel: distinguishes "not yet resolved" from a resolved None (a contract
 # whose game start genuinely can't be determined) so a None result is still cached.
@@ -787,6 +788,7 @@ class LiveTrader:
         self._record_skipped_no_game_start: dict[str, int] = {}  # domain -> count
         self._skipped_contracts_logged: set[str] = set()  # per-contract log dedup
         self._nfl_db_missing_warned = False  # one-shot: NFL kickoff DB not wired
+        self._nhl_db_missing_warned = False  # one-shot: NHL game-start DB not wired
 
     def set_shadow_forecaster(self, forecaster: Any) -> None:
         """Attach the Phase-1 ``ShadowForecaster`` sidecar (ADR-023 Option B).
@@ -4838,6 +4840,8 @@ class LiveTrader:
             game_start = mlb_game_start_utc(contract_id)  # deterministic → cacheable
         elif domain == "nfl":
             game_start, cacheable = self._resolve_nfl_game_start(contract_id)
+        elif domain == "nhl":
+            game_start, cacheable = self._resolve_nhl_game_start(contract_id)
         else:
             # A domain is in _GAME_START_GUARDED_DOMAINS but has no resolver here:
             # a wiring mistake (e.g. adding "nhl" to the set before its resolver
@@ -4939,6 +4943,77 @@ class LiveTrader:
             logger.warning("nfl kickoff for %s is tz-naive; assuming UTC", contract_id)
             kickoff = kickoff.replace(tzinfo=UTC)
         return kickoff, True
+
+    def _resolve_nhl_game_start(self, contract_id: str) -> tuple[datetime | None, bool]:
+        """Resolve an NHL game start → ``(start_utc, cacheable)`` (mirrors NFL).
+
+        NHL Kalshi tickers are DATE-ONLY (``KXNHLGAME-YYMONDD{AWAY}{HOME}-TEAM``), so
+        the start is looked up from ``nhl_games.game_start_utc`` (the NHL API's
+        ``startTimeUTC``, populated at schedule ingest) via the NHL plugin DB. Same
+        transient/terminal ``cacheable`` contract as NFL: a not-yet-ingested UPCOMING
+        game is transient (re-resolve so the forecast records once the row lands); an
+        unmappable ticker or a date already past is terminal. Fail-soft: never raises.
+        Uses the NHL DB's ``fetch_dataframe`` (its only read seam; runs once per
+        contract thanks to the cache)."""
+        import pandas as pd
+
+        from sibyl.domains.nhl.parser import NHLContractParser
+
+        meta = NHLContractParser().parse(contract_id)
+        extra = meta.extra if (meta is not None and meta.extra) else {}
+        game_date = extra.get("game_date")  # ET calendar date, "YYYY-MM-DD"
+        home = extra.get("home_team")
+        away = extra.get("away_team")
+        if not (game_date and home and away):
+            logger.info("nhl game-start: unmappable ticker %s (terminal)", contract_id)
+            return None, True
+        try:
+            game_day = date.fromisoformat(game_date)
+        except (ValueError, TypeError):
+            logger.info("nhl game-start: bad date %r in %s (terminal)", game_date, contract_id)
+            return None, True
+        registry = self._domain_registry
+        plugin = registry.get_plugin_by_name("nhl") if registry is not None else None
+        db = getattr(plugin, "_db", None) if plugin is not None else None
+        if db is None:
+            if not self._nhl_db_missing_warned:
+                self._nhl_db_missing_warned = True
+                logger.error(
+                    "nhl game-start: no NHL DB available (registry/plugin/_db is None) "
+                    "— cannot resolve starts; nhl records drop until the DB is wired"
+                )
+            return None, False  # transient: a wiring fix restores it without a flush
+        self._nhl_db_missing_warned = False  # DB present → re-arm for a future outage
+        try:
+            # Match on the team pair + a ±1-day nhl_games.game_date window (both sides
+            # come from the API `gameDate`, so they normally agree exactly; the window
+            # only tolerates a date-convention skew). Order by DATE PROXIMITY, not by
+            # start time: NHL runs same-venue back-to-backs, so two rows for the same
+            # (home, away) can fall in the window — earliest-wins would pick the wrong
+            # night and false-drop the second game. Closest-date-wins picks correctly.
+            df = db.fetch_dataframe(
+                "SELECT game_start_utc FROM nhl_games WHERE home_team = %s "
+                "AND away_team = %s AND game_start_utc IS NOT NULL "
+                "AND game_date BETWEEN %s::date - 1 AND %s::date + 1 "
+                "ORDER BY ABS(game_date - %s::date), game_start_utc LIMIT 1",
+                (home, away, game_date, game_date, game_date),
+            )
+        except Exception as exc:  # noqa: BLE001 — fail-soft, never block recording
+            logger.warning("nhl game-start lookup failed for %s: %s", contract_id, exc)
+            return None, False  # transient DB error
+        start = None if (df is None or df.empty) else df.iloc[0]["game_start_utc"]
+        if start is None or pd.isna(start):  # pd.isna also catches NaT (NaT is not None)
+            # Not in the DB (schedule not ingested, or pre-migration NULL). Terminal
+            # once the date is safely past (no later ingestion helps); else transient.
+            if game_day < datetime.now(UTC).date() - timedelta(days=1):
+                return None, True
+            return None, False
+        # fetch_dataframe returns a pandas Timestamp for timestamptz → tz-aware datetime.
+        start = start.to_pydatetime() if hasattr(start, "to_pydatetime") else start
+        if start.tzinfo is None:
+            logger.warning("nhl game_start_utc for %s is tz-naive; assuming UTC", contract_id)
+            start = start.replace(tzinfo=UTC)
+        return start, True
 
     def _bump_skip(self, counter: dict, domain: str, signal: Any, reason: str) -> None:
         """Increment a per-domain skip counter; log each unique contract ONCE so a
