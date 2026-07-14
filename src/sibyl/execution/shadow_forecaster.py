@@ -44,6 +44,8 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -378,3 +380,153 @@ class ShadowForecaster:
                 "shadow_forecaster.observe failed", contract_id=contract_id, exc_info=True
             )
             self.errors += 1
+
+    def warm(self, contract_id: str, metadata: Any, **context: Any) -> None:
+        """Run the shadow model on ``context`` to refresh its full-ladder memo,
+        recording NOTHING.
+
+        This is the COMPUTE half of ``observe()`` (P1b, ADR-023) — it calls
+        ``model.predict_full`` exactly as ``observe()`` does, which for crypto
+        populates ``CryptoPredictionModel._ladder_cache`` as a side effect, so
+        a later ``record_event_ladder(event_ticker)`` call has a fresh
+        partition to read via ``latest_partition``. It writes no ledger row
+        and never touches ``self._seen`` — that dedup set exists purely to
+        gate actual recording (``observe()`` / ``record_event_ladder()``), so
+        ``warm()`` deliberately does not consult it: the whole point is to
+        keep the memo fresh at THIS cycle's context every time it is called,
+        not to compute once and skip thereafter.
+
+        No-op (not an error) when no shadow model is loaded. Never raises —
+        same fail-soft contract as ``observe()``.
+        """
+        try:
+            model = self._model
+            entry = self._entry
+            if model is None or entry is None:
+                return  # idle: no shadow registered for this domain
+            model.predict_full(contract_id, metadata, **context)
+        except Exception:
+            logger.warning("shadow_forecaster.warm failed", contract_id=contract_id, exc_info=True)
+            self.errors += 1
+
+    def record_event_ladder(self, event_ticker: str) -> int:
+        """Record one ``record_only=True`` ledger row per bracket of
+        ``event_ticker``'s freshest cached partition.
+
+        Reads ``model.latest_partition(event_ticker)`` (Task 5 shape:
+        ``{ticker: p_yes}`` for every leg of the event, or ``None`` on a cold
+        memo — nothing scored this cycle). A cold memo means "record
+        nothing, never force-compute" (this method has no ``context`` to
+        predict from even if it wanted to; ``warm()``, or a strategy's own
+        ``predict_full`` call for crypto, is what warms the memo).
+
+        Geometry for each bracket ticker is resolved EXACTLY the way the
+        directional.py/hybrid.py seam resolves it for a single contract in
+        ``observe()`` — a lightweight ``SimpleNamespace(contract_id=ticker,
+        created_at=...)`` fed to ``crypto_scalar_bracket_fields``/
+        ``crypto_horizon_bucket`` (which transparently consult the
+        scanned-market cache for authoritative floor/cap/strike_type) — so
+        every shadow row carries the SAME geometry semantics as a production
+        row for the same ticker. ``market_price_cents`` has no per-bracket
+        analogue at this seam (there is no single contract's market data in
+        scope), so every row uses the same documented unknown-price
+        placeholder ``observe()`` falls back to.
+
+        Own ``_seen`` dedup, shared with ``observe()``: a bracket ticker
+        already recorded by either method is skipped. Fail-soft per bracket:
+        a single bracket that fails to record is logged, counted, and
+        skipped — the OTHER brackets in the same event still get recorded
+        (never fabricate the failed one's fields; a resulting incomplete
+        partition is caught downstream by the Sigma-p firewall, not silently
+        patched here). The whole body is additionally wrapped so a totally
+        unexpected failure (e.g. a broken ``model``) can never raise.
+
+        Returns the count of rows actually recorded (0 on a cold memo, no
+        shadow loaded, or total failure).
+        """
+        try:
+            model = self._model
+            entry = self._entry
+            if model is None or entry is None:
+                return 0  # idle: no shadow registered for this domain
+
+            probs = model.latest_partition(event_ticker)
+            if not probs:
+                return 0  # cold memo (or empty ladder): nothing to record
+
+            from sibyl.execution.crypto_bracket_fields import (
+                crypto_horizon_bucket,
+                crypto_scalar_bracket_fields,
+            )
+
+            recorded_count = 0
+            for ticker, p_yes in probs.items():
+                if ticker in self._seen:
+                    continue
+                try:
+                    forecast_prob = float(p_yes)
+                    geom = SimpleNamespace(contract_id=ticker, created_at=datetime.now(UTC))
+                    (
+                        leg_event_ticker,
+                        strike_type,
+                        floor_strike,
+                        cap_strike,
+                    ) = crypto_scalar_bracket_fields(geom)
+                    horizon_bucket = crypto_horizon_bucket(geom)
+
+                    model_prob_cents = round(forecast_prob * 100)
+                    edge_cents = model_prob_cents - _UNKNOWN_PRICE_CENTS
+                    side = Side.YES if edge_cents >= 0 else Side.NO
+
+                    sig = Signal(
+                        contract_id=ticker,
+                        side=side,
+                        quantity=0,  # record-only: never submitted as an order
+                        price_cents=_UNKNOWN_PRICE_CENTS,
+                        edge_cents=edge_cents,
+                        model_prob=forecast_prob,
+                        confidence=0.0,
+                        strategy="shadow_forecaster",
+                        domain=self.domain,
+                        metadata={"forecast_prob": forecast_prob},
+                    )
+                    mint_signal_provenance(
+                        sig,
+                        model_id=entry.model_id,
+                        model_version=entry.version,
+                        model_dir=entry.path,
+                    )
+                    prediction_id = self._ledger.record_prediction(
+                        sig,
+                        market_price_cents=_UNKNOWN_PRICE_CENTS,
+                        event_ticker=leg_event_ticker,
+                        strike_type=strike_type,
+                        floor_strike=floor_strike,
+                        cap_strike=cap_strike,
+                        horizon_bucket=horizon_bucket,
+                        record_only=True,
+                    )
+                    if prediction_id is not None:
+                        # Same write-then-mark discipline as observe(): a
+                        # failed write must not be marked seen, so it is
+                        # retried next cycle instead of orphaned.
+                        self._seen.add(ticker)
+                        self.recorded += 1
+                        recorded_count += 1
+                except Exception:
+                    logger.warning(
+                        "shadow_forecaster.record_event_ladder bracket failed",
+                        event_ticker=event_ticker,
+                        contract_id=ticker,
+                        exc_info=True,
+                    )
+                    self.errors += 1
+            return recorded_count
+        except Exception:
+            logger.warning(
+                "shadow_forecaster.record_event_ladder failed",
+                event_ticker=event_ticker,
+                exc_info=True,
+            )
+            self.errors += 1
+            return 0
