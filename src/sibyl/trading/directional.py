@@ -42,7 +42,6 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from sibyl.execution.trade_executor import CostModel
@@ -1717,41 +1716,28 @@ class DirectionalStrategy(TradingStrategy):
                     and metadata.domain == self._shadow_forecaster.domain
                 ):
                     try:
-                        event_ticker = strike_type = horizon_bucket = None
-                        floor_strike = cap_strike = None
                         if metadata.domain == "crypto":
-                            from sibyl.execution.crypto_bracket_fields import (
-                                crypto_horizon_bucket,
-                                crypto_scalar_bracket_fields,
+                            # P1b (ADR-023): WARM the shadow's full-ladder memo
+                            # (compute-only) on the IDENTICAL context — recording
+                            # moved to LiveTrader's end-of-cycle single-writer pass
+                            # (record_event_ladder), so all brackets of an event share
+                            # ONE snapshot and the recorded partition telescopes to
+                            # Σp≈1. No per-contract row (hence no geometry) is written
+                            # here.
+                            self._shadow_forecaster.warm(contract_id, metadata, **context)
+                        else:
+                            # Non-crypto shadow forecaster (out of P1b scope): the
+                            # pre-P1b path — observe() records this contract now.
+                            # market_price_cents is unavailable at this seam (market
+                            # data/orderbook are on_market_data()'s parameters, resolved
+                            # later); None lets observe() apply its own documented
+                            # unknown-price placeholder so the row still lands, scoreable.
+                            self._shadow_forecaster.observe(
+                                contract_id,
+                                metadata,
+                                context,
+                                market_price_cents=None,
                             )
-
-                            _geom = SimpleNamespace(
-                                contract_id=contract_id, created_at=datetime.now(UTC)
-                            )
-                            (
-                                event_ticker,
-                                strike_type,
-                                floor_strike,
-                                cap_strike,
-                            ) = crypto_scalar_bracket_fields(_geom)
-                            horizon_bucket = crypto_horizon_bucket(_geom)
-                        # market_price_cents is unavailable at this seam — market
-                        # data/orderbook are on_market_data()'s parameters, not
-                        # this method's; that price only becomes known LATER via
-                        # _get_market_price(). Passing None lets observe() apply
-                        # its own documented unknown-price placeholder so the row
-                        # still lands, scoreable.
-                        self._shadow_forecaster.observe(
-                            contract_id,
-                            metadata,
-                            context,
-                            market_price_cents=None,
-                            event_ticker=event_ticker,
-                            strike_type=strike_type,
-                            floor_strike=floor_strike,
-                            cap_strike=cap_strike,
-                            horizon_bucket=horizon_bucket,
-                        )
                     except Exception:
                         logger.debug(
                             "shadow forecaster seam failed for %s", contract_id, exc_info=True

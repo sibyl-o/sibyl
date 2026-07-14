@@ -214,6 +214,14 @@ _RECORD_ONCE_DOMAINS = _PRE_GATE_RECORD_DOMAINS | frozenset({"economics", "mlb",
 # rather than silently re-admitting the bug.
 _GAME_START_GUARDED_DOMAINS = frozenset({"mlb", "nfl", "nhl"})
 
+# ADR-023 P1b: unknown-price placeholder for a crypto full-ladder record-only row.
+# The end-of-cycle single-writer pass has no per-bracket market data in scope (the
+# non-traded far-OTM legs were never fetched as individual contracts), so it books
+# every bracket at this placeholder — mirroring ShadowForecaster._UNKNOWN_PRICE_CENTS
+# so the production and shadow ladders are shaped identically. market_price_cents is
+# informational only (the RPS scoreboard scores predicted_prob, not the price).
+_CRYPTO_LADDER_UNKNOWN_PRICE_CENTS = 50
+
 # Cache sentinel: distinguishes "not yet resolved" from a resolved None (a contract
 # whose game start genuinely can't be determined) so a None result is still cached.
 _UNSET = object()
@@ -582,6 +590,12 @@ class LiveTrader:
         # In-memory only — a restart re-records once per contract, harmless (the scorer
         # dedups to the earliest predicted_at).
         self._forecast_seen: set[str] = set()
+        # ADR-023 P1b: crypto scalar-bracket events scored THIS cycle. The
+        # end-of-cycle single-writer pass (_record_crypto_full_ladders) records
+        # each event's FULL ladder from the model's warm partition at ONE snapshot
+        # so the recorded partition telescopes to Σp≈1. Reset at the top of every
+        # _poll_cycle; populated as crypto contracts are scored in the loop.
+        self._crypto_events_scored: set[str] = set()
         # Contracts settled in this process (audit 2026-06-09 F#18:
         # settle→re-signal→re-fill churn). _settle_expired prunes settled ids
         # from config.contract_ids, but a contract refresher can legally
@@ -1468,6 +1482,10 @@ class LiveTrader:
         self._cycle_signals: list[dict] = []
         self._cycle_max_quote_age_s = None
         self._market_prices: dict[str, int] = {}
+        # ADR-023 P1b: reset the per-cycle crypto scalar-bracket event set. The
+        # end-of-cycle single-writer pass records the FULL ladder of every event
+        # populated here (below, as crypto contracts are scored).
+        self._crypto_events_scored = set()
 
         # Settle expired contracts before processing new data.
         # Run in thread to avoid blocking the async event loop — settlement
@@ -1752,6 +1770,18 @@ class LiveTrader:
             cycle_avg_edge,
         )
 
+        # ADR-023 P1b: end-of-cycle single-writer full-ladder recording. The SOLE
+        # writer of the crypto scalar-bracket partition — records ALL brackets of
+        # every event scored this cycle, for BOTH the production and shadow
+        # identities, from each model's warm partition at ONE snapshot, so the
+        # recorded partition telescopes to Σp≈1. Fail-soft (mirrors the top-of-cycle
+        # shadow maybe_reload hook): a failure records nothing this cycle and never
+        # stalls the production loop.
+        try:
+            self._record_crypto_full_ladders()
+        except Exception:
+            logger.warning("crypto full-ladder recording failed", exc_info=True)
+
         # Notify observer
         if self._on_cycle is not None:
             try:
@@ -1807,7 +1837,14 @@ class LiveTrader:
             # prediction BEFORE the risk gate (record-once per contract), so a
             # risk-capped or band-filtered book is still scored on the scoreboard.
             # Other domains keep recording post-approval.
-            if self._is_pre_gate_record_signal(signal):
+            # ADR-023 P1b: crypto records its FULL scalar-bracket ladder via the
+            # end-of-cycle single-writer pass (_record_crypto_full_ladders), NOT
+            # mid-loop — suppress the per-contract write here so every bracket of an
+            # event shares ONE model snapshot and the recorded partition telescopes
+            # to Σp≈1. Non-crypto pre-gate domains (weather CRPS) are unaffected.
+            if self._is_pre_gate_record_signal(signal) and not self._crypto_records_end_of_cycle(
+                signal
+            ):
                 self._record_alpha_prediction(signal)
 
             # Quote-quality gate (quote-fix): trading requires a fresh, tight,
@@ -1880,8 +1917,11 @@ class LiveTrader:
                         self._config.tournament_model_id
                     )
                 # ADR-021 P1-1: mint provenance + record the open alpha-event
-                # ledger row (NFL-only, fail-soft).
-                self._record_alpha_prediction(signal)
+                # ledger row (NFL-only, fail-soft). ADR-023 P1b: crypto is the
+                # end-of-cycle single-writer's job — suppress the mid-loop write so
+                # the whole ladder shares ONE snapshot (single-writer, single-snapshot).
+                if not self._crypto_records_end_of_cycle(signal):
+                    self._record_alpha_prediction(signal)
                 if self._foreign_contract_blocked(result.signal.contract_id):
                     continue
                 if not self._trade_approval_check(result.signal):
@@ -1989,6 +2029,13 @@ class LiveTrader:
             ob,
             positions=positions,
         )
+
+        # ADR-023 P1b: remember this crypto scalar-bracket event was scored this
+        # cycle (its coherent partition is now warm in the model memo), so the
+        # end-of-cycle single-writer pass can record its FULL ladder from ONE
+        # snapshot. Tracks the CONTRACT scored (whether or not it produced a
+        # signal) so no warmed event is missed; fail-soft, crypto-only.
+        self._track_crypto_event_scored(contract_id)
 
         # Arb atomic check: if two signals share an arb_pair_id, both must
         # pass risk before either is executed. Pre-validate arb pairs so that
@@ -2115,7 +2162,14 @@ class LiveTrader:
             # prediction BEFORE the risk gate (record-once per contract) so a
             # risk-capped or band-filtered book is still scored. Other domains keep
             # recording post-approval (below).
-            if self._is_pre_gate_record_signal(signal):
+            # ADR-023 P1b: crypto records its FULL scalar-bracket ladder via the
+            # end-of-cycle single-writer pass (_record_crypto_full_ladders), NOT
+            # mid-loop — suppress the per-contract write here so every bracket of an
+            # event shares ONE model snapshot and the recorded partition telescopes
+            # to Σp≈1. Non-crypto pre-gate domains (weather CRPS) are unaffected.
+            if self._is_pre_gate_record_signal(signal) and not self._crypto_records_end_of_cycle(
+                signal
+            ):
                 self._record_alpha_prediction(signal)
 
             # Quote-quality gate (quote-fix): trading requires a fresh, tight,
@@ -2200,8 +2254,11 @@ class LiveTrader:
                         self._config.tournament_model_id
                     )
                 # ADR-021 P1-1: mint provenance + record the open alpha-event
-                # ledger row (NFL-only, fail-soft).
-                self._record_alpha_prediction(signal)
+                # ledger row (NFL-only, fail-soft). ADR-023 P1b: crypto is the
+                # end-of-cycle single-writer's job — suppress the mid-loop write so
+                # the whole ladder shares ONE snapshot (single-writer, single-snapshot).
+                if not self._crypto_records_end_of_cycle(signal):
+                    self._record_alpha_prediction(signal)
                 # NOTE: Signal metadata is modified below AFTER risk check approval.
                 # This is a known issue (audit C18): the risk-checked parameters
                 # may not match execution. Only metadata (execution_style) is
@@ -5150,6 +5207,12 @@ class LiveTrader:
 
                 event_ticker = scalar_bracket_event_id(signal.contract_id)
 
+            # ADR-023 P1b: a row minted purely to complete a scalar-bracket
+            # partition's forecast ladder carries ``record_only=True`` in its
+            # metadata (the crypto end-of-cycle single-writer pass sets it on every
+            # synthesized bracket signal). Defaults False so every other path — and
+            # every non-crypto domain — is byte-behavior-unchanged.
+            record_only = bool((signal.metadata or {}).get("record_only", False))
             prediction_id = self._alpha_ledger.record_prediction(
                 signal,
                 market_price_cents=signal.price_cents,
@@ -5158,6 +5221,7 @@ class LiveTrader:
                 strike_type=strike_type,
                 floor_strike=floor_strike,
                 cap_strike=cap_strike,
+                record_only=record_only,
             )
             if domain in _RECORD_ONCE_DOMAINS and prediction_id is not None:
                 # Record-once guard: gated on the RETURN of record_prediction, which
@@ -5174,6 +5238,145 @@ class LiveTrader:
                 reg["created_at"] = signal.created_at.isoformat()
         except Exception:  # noqa: BLE001 — never block the trade path
             logger.debug("alpha ledger record_prediction skipped", exc_info=True)
+
+    def _crypto_records_end_of_cycle(self, signal: Any) -> bool:
+        """True iff this signal is a crypto scalar-bracket forecast, which records
+        via the end-of-cycle single-writer full-ladder pass
+        (:meth:`_record_crypto_full_ladders`) — NOT mid-loop (ADR-023 P1b).
+
+        Mid-loop crypto recording is SUPPRESSED at every ``_record_alpha_prediction``
+        call site so all brackets of one event are written at ONE model snapshot and
+        the recorded scalar-bracket partition telescopes to Σp≈1 (single-writer,
+        single-snapshot). Non-crypto domains are never suppressed — they record
+        mid-loop exactly as before. Resolves the domain the SAME way
+        :meth:`_record_alpha_prediction` does (signal.domain → process → contract) so
+        an EXIT signal with an empty ``signal.domain`` is still classified crypto.
+        """
+        return self._resolve_signal_domain(signal) == "crypto"
+
+    def _track_crypto_event_scored(self, contract_id: str) -> None:
+        """Record that a crypto scalar-bracket event was scored this cycle (P1b).
+
+        Called after the strategy scores each contract in the loop. When the contract
+        is crypto, its ``scalar_bracket_event_id`` is added to
+        ``self._crypto_events_scored`` so the end-of-cycle single-writer pass records
+        that event's FULL ladder from the model's warm partition. Fail-soft and
+        crypto-only: over-tracking a cold event is harmless (the pass no-ops on a None
+        partition), while under-tracking would silently drop an event's ladder — so
+        this fires for EVERY crypto contract fed to the strategy, whether or not it
+        produced a signal (scoring any leg warms the whole event's partition).
+        """
+        try:
+            if self._resolve_ledger_domain(contract_id) != "crypto":
+                return
+            from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+
+            event_ticker = scalar_bracket_event_id(contract_id)
+            if event_ticker:
+                self._crypto_events_scored.add(event_ticker)
+        except Exception:
+            logger.debug("crypto event tracking failed for %s", contract_id, exc_info=True)
+
+    def _record_crypto_full_ladders(self) -> None:
+        """End-of-cycle single-writer full-ladder recording (ADR-023 P1b).
+
+        The SOLE writer of the crypto scalar-bracket partition. For every event
+        scored this cycle (``self._crypto_events_scored``), records ALL of its
+        brackets — for BOTH the production and shadow identities — from each model's
+        freshest warm partition at ONE snapshot, so the recorded partition telescopes
+        to Σp≈1:
+
+        * **Production** — reads ``latest_partition(event_ticker)`` off the SAME
+          registry-cached crypto model the strategy warmed this cycle (never a new
+          handle), then synthesizes one quantity=0, ``record_only=True`` crypto
+          ``Signal`` per bracket, all sharing ONE ``created_at`` (→ one predicted_at),
+          routed through :meth:`_record_alpha_prediction` (which resolves the
+          production identity + stamps bracket geometry). A cold event
+          (``latest_partition`` is None) records nothing and is skipped.
+        * **Shadow** — delegates to ``ShadowForecaster.record_event_ladder`` (records
+          the shadow's own warm partition under the shadow's identity, record-only).
+
+        Every crypto ledger row is ``record_only=True``: crypto paper is observe-only
+        ($0 live), so every row is a forecast, not a trade — no traded/non-traded
+        distinction is worth tracking here, and the position/PnL path (not this
+        ledger) owns any execution accounting. Fail-soft per event AND overall (the
+        caller in ``_poll_cycle`` additionally wraps it): a failure records nothing and
+        never stalls the production cycle.
+        """
+        events = self._crypto_events_scored
+        if not events:
+            return
+
+        # Reach the production crypto model the SAME way the strategy loop does — via
+        # the registry's per-domain cache — so latest_partition reads THIS cycle's
+        # warm memo (the identical shared instance, never a fresh load).
+        model: Any = None
+        registry = getattr(self, "_domain_registry", None)
+        if registry is not None:
+            try:
+                model = registry.get_model("crypto")
+            except Exception:
+                logger.debug("crypto full-ladder: get_model('crypto') failed", exc_info=True)
+                model = None
+        latest_partition = getattr(model, "latest_partition", None)
+
+        from sibyl.markets.base import Side as _Side
+
+        # ONE snapshot timestamp for EVERY row written this cycle → the whole
+        # partition shares a single predicted_at and telescopes coherently.
+        snapshot = datetime.now(UTC)
+
+        for event_ticker in events:
+            # --- Production identity: the full ladder from the warm memo ---
+            if callable(latest_partition):
+                try:
+                    probs = latest_partition(event_ticker)
+                except Exception:
+                    logger.debug(
+                        "crypto full-ladder: latest_partition raised for %s",
+                        event_ticker,
+                        exc_info=True,
+                    )
+                    probs = None
+                if probs:
+                    for ticker, p_yes in probs.items():
+                        try:
+                            forecast_prob = float(p_yes)
+                        except (TypeError, ValueError):
+                            continue
+                        model_prob_cents = round(forecast_prob * 100)
+                        edge_cents = model_prob_cents - _CRYPTO_LADDER_UNKNOWN_PRICE_CENTS
+                        sig = Signal(
+                            contract_id=ticker,
+                            side=_Side.YES if edge_cents >= 0 else _Side.NO,
+                            quantity=0,  # record-only: never submitted as an order
+                            price_cents=_CRYPTO_LADDER_UNKNOWN_PRICE_CENTS,
+                            edge_cents=edge_cents,
+                            model_prob=forecast_prob,
+                            confidence=0.0,
+                            strategy="crypto_full_ladder",
+                            domain="crypto",
+                            metadata={"forecast_prob": forecast_prob, "record_only": True},
+                            created_at=snapshot,
+                        )
+                        self._record_alpha_prediction(sig)
+                else:
+                    logger.debug(
+                        "crypto full-ladder: cold event %s (no production partition)",
+                        event_ticker,
+                    )
+
+            # --- Shadow identity: its own warm partition, record-only ---
+            shadow = getattr(self, "_shadow_forecaster", None)
+            if shadow is not None:
+                try:
+                    shadow.record_event_ladder(event_ticker)
+                except Exception:
+                    logger.debug(
+                        "crypto full-ladder: shadow record_event_ladder raised for %s",
+                        event_ticker,
+                        exc_info=True,
+                    )
 
     def _get_regime_state(self) -> int:
         """Extract regime state from the most recent cycle signals."""

@@ -221,30 +221,32 @@ def _pipeline_trader(
     return trader, risk, executor, calls
 
 
-async def test_crypto_pre_gate_record_fires_before_approval():
+async def test_crypto_in_band_not_recorded_mid_loop_but_still_trades():
+    # P1b (ADR-023): crypto records its FULL scalar-bracket ladder via the
+    # end-of-cycle single-writer pass (_record_crypto_full_ladders), NOT mid-loop —
+    # so an in-band crypto signal is NOT recorded here. The trade pipeline (band
+    # filter → risk → execute) is entirely unaffected by the recording suppression.
     trader, risk, executor, calls = _pipeline_trader()
     sig = _sig(price_cents=30)  # in-band → proceeds to risk + execution
 
     await trader._process_cycle_signals([sig], positions=[])
 
-    # Recorded BEFORE the risk gate (first record precedes first risk check);
-    # the post-approval legacy record call still fires (real method dedups via
-    # the _RECORD_ONCE_DOMAINS seen-set — covered below with a real ledger).
-    record_idx = calls.index(f"record:{sig.contract_id}")
-    risk_idx = calls.index(f"risk:{sig.contract_id}")
-    assert record_idx < risk_idx
+    assert f"record:{sig.contract_id}" not in calls  # single-writer: no mid-loop record
+    assert f"risk:{sig.contract_id}" in calls  # trade pipeline unaffected
     executor.submit_signal.assert_awaited_once()
 
 
-async def test_band_rejected_signal_is_recorded_but_never_traded():
+async def test_band_rejected_crypto_not_recorded_mid_loop_and_never_traded():
+    # P1b: a band-rejected crypto signal is NOT recorded mid-loop (single-writer;
+    # its event is tracked + recorded end-of-cycle from the full ladder instead) and
+    # is still never traded. The band-filter bookkeeping is unchanged.
     trader, risk, executor, calls = _pipeline_trader()
     sig = _sig(price_cents=50)  # band = 0 → near-money reject
 
     await trader._process_cycle_signals([sig], positions=[])
 
-    # Measurement happened…
-    assert f"record:{sig.contract_id}" in calls
-    # …but the approval pipeline was never invoked and no order was placed.
+    assert f"record:{sig.contract_id}" not in calls  # single-writer: no mid-loop record
+    # …and the approval pipeline was never invoked and no order was placed.
     risk.check_signal.assert_not_called()
     executor.submit_signal.assert_not_awaited()
     assert trader._signals_blocked_band == 1
@@ -287,10 +289,9 @@ class _FakeLedgerDb:
     def execute(self, query: str, params: tuple[Any, ...] | None = None) -> None:
         params = params or ()
         if query.lstrip().startswith("INSERT INTO alpha_event_ledger"):
-            cols = [
-                c.strip()
-                for c in re.search(r"\((.*?)\)\s*VALUES", query, re.DOTALL).group(1).split(",")
-            ]
+            m = re.search(r"\((.*?)\)\s*VALUES", query, re.DOTALL)
+            assert m is not None
+            cols = [c.strip() for c in m.group(1).split(",")]
             self.rows.append(dict(zip(cols, params, strict=True)))
 
     def execute_returning(self, query: str, params: tuple[Any, ...] | None = None):
