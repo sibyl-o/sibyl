@@ -340,7 +340,19 @@ class TestCycle:
         assert model_ids == {"crypto_tft_v17", "crypto_wavenet_v17"}
 
     def test_between_bracket_metadata_recorded(self, tmp_path, decisions_path):
-        daemon = _build_daemon(tmp_path, decisions_path)
+        # Strike-sensitive fakes (P0-1): a lone between-bracket is a 2-boundary
+        # ladder, and a constant P(S>boundary) across it is the degenerate leak
+        # the flat-sweep tripwire now (correctly) skips.
+        daemon = _build_daemon(
+            tmp_path,
+            decisions_path,
+            predictors=[
+                _ladder_predictor(model_id="crypto_tft_v17", architecture="tft", probs=[0.8, 0.3]),
+                _ladder_predictor(
+                    model_id="crypto_wavenet_v17", architecture="wavenet", probs=[0.7, 0.4]
+                ),
+            ],
+        )
         daemon._list_markets = MagicMock(  # type: ignore[method-assign]
             return_value=[
                 _market("KXBTC-26JUN0213-B95000", strike_type="between", floor=94000, cap=95999.99)
