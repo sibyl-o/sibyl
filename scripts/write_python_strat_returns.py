@@ -323,6 +323,41 @@ def write_futures_paired_artifact(
     return payload
 
 
+def refresh_control_1n(
+    as_of: str,
+    *,
+    out_dir: Path | None = None,
+    artifact_path: Path | None = None,
+) -> tuple[int, bool]:
+    """Re-derive ``control_1n`` + the paired artifact AFTER this oneshot's writes.
+
+    Freshness fix (2026-07-15): this oneshot (22:30 UTC) writes ``vrp_harvest_paper``
+    AFTER the 22:15 options-sleeves oneshot computed ``control_1n``, and the
+    control's dates are the INTERSECTION of every family series — so the day just
+    written was always missing and ``control_1n`` ran one day stale (paired
+    comparisons silently dropped the newest date). Re-derive it here with the SAME
+    §3-named function (``compute_control_1n``) and the SAME frozen manifest
+    membership — value-identical to what tomorrow's sleeves run would write;
+    freshness only, no booking/membership/math change. Fail-soft; returns
+    (rows_written, as_of_present) — the log proves whether TODAY actually landed.
+    """
+    from write_options_sleeve_returns import compute_control_1n, write_paired_artifact
+
+    from sibyl.trading.sleeves.manifest import get_active, load_manifest
+
+    out = out_dir if out_dir is not None else Path(VRP_RETURNS).parent
+    artifact = artifact_path if artifact_path is not None else out.parent / "paired_vs_control.json"
+    rows = load_manifest()
+    stems = [f"ocaml_{r.name}" for r in get_active(rows, runner="ocaml", domain="options")] + [
+        r.name for r in get_active(rows, runner="python", domain="options")
+    ]
+    control_rows = compute_control_1n(out, stems)
+    if control_rows:
+        write_paired_artifact(out, artifact, stems, as_of)
+    today_present = any(r.get("date") == as_of for r in control_rows)
+    return len(control_rows), today_present
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--as-of", default=datetime.now(UTC).date().isoformat())
@@ -366,6 +401,13 @@ def main() -> int:
         write_futures_paired_artifact(as_of=args.as_of)
     except Exception:  # noqa: BLE001 — paired artifact is measurement, off the hot path
         logger.warning("futures paired artifact failed — skipped today", exc_info=True)
+    try:
+        n, today_present = refresh_control_1n(args.as_of)
+        logger.info(
+            "control_1n refresh: %d rows; as_of=%s present=%s", n, args.as_of, today_present
+        )
+    except Exception:  # noqa: BLE001 — freshness-only; the sleeves oneshot re-derives tomorrow
+        logger.warning("control_1n refresh failed — skipped today", exc_info=True)
     return 0
 
 
