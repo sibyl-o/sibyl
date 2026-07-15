@@ -699,17 +699,31 @@ class TestResolveFeatureNames:
         daemon = _build_daemon(tmp_path, decisions_path, predictors=preds)
         assert daemon._feature_names == ["ret_1d", "vol_7d", "rsi_14"]  # extractor default
 
-    def test_divergent_member_logged_consensus_used(self, tmp_path, decisions_path, caplog):
+    def test_divergent_member_excluded_consensus_used(self, tmp_path, decisions_path, caplog):
+        # Panel (a)-review: a same-width different-order divergence would NOT
+        # raise — the model would silently predict on WRONG features. Divergent
+        # members are therefore EXCLUDED at startup, never left to serve.
         import logging as _logging
 
         a = _fake_predictor(model_id="crypto_tft_v17", architecture="tft", lookback=3)
         b = _fake_predictor(model_id="crypto_kan_v17", architecture="kan", lookback=3)
         a.feature_cols = ["ret_1d", "moneyness"]
-        b.feature_cols = ["ret_1d", "vol_7d", "rsi_14", "extra"]
+        b.feature_cols = ["moneyness", "ret_1d"]  # same width, different ORDER
         with caplog.at_level(_logging.ERROR):
             daemon = _build_daemon(tmp_path, decisions_path, predictors=[a, b])
         assert daemon._feature_names == ["ret_1d", "moneyness"]  # first = consensus
-        assert any("diverge from the consensus" in r.message for r in caplog.records)
+        assert [p.model_id for p in daemon._predictors] == ["crypto_tft_v17"]  # b EXCLUDED
+        assert any("EXCLUDING crypto_kan_v17" in r.message for r in caplog.records)
+
+    def test_empty_feature_cols_treated_as_legacy(self, tmp_path, decisions_path):
+        # Present-but-empty cols = corrupt train_meta → treated as no-cols; with
+        # no other cols-bearing member, falls back to the extractor list and the
+        # member is KEPT (its predicts fail-and-count per event, honest).
+        p = _fake_predictor(model_id="crypto_tft_v17", architecture="tft", lookback=3)
+        p.feature_cols = []
+        daemon = _build_daemon(tmp_path, decisions_path, predictors=[p])
+        assert daemon._feature_names == ["ret_1d", "vol_7d", "rsi_14"]  # extractor default
+        assert len(daemon._predictors) == 1
 
 
 def _ladder_predictor(*, model_id: str, architecture: str, lookback: int = 2, probs=None):

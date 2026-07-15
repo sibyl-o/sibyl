@@ -243,13 +243,19 @@ class CohortShadowDaemon:
 
         from sibyl.domains.crypto.cohort_shadow import CohortShadowRunner
 
+        # P0-1 (a): resolve the serving feature schema + EXCLUDE schema-divergent
+        # members BEFORE the runner is built (the plain path fans out over the
+        # runner's own predictor list, so exclusion must reach it too).
+        self._feature_names, kept_predictors = self._resolve_serving_schema(
+            extractor, list(predictors)
+        )
         if runner is None:
             runner = CohortShadowRunner(
-                predictors=predictors,
+                predictors=kept_predictors,
                 decisions_path=config.decisions_path,
             )
         self._runner = runner
-        self._predictors = list(predictors)
+        self._predictors = kept_predictors
         self._config = config
         self._price_service = price_service
         self._extractor = extractor
@@ -258,15 +264,15 @@ class CohortShadowDaemon:
         self._data_store = data_store  # E10: optional supplementary-data source
         self._now_fn = now_fn
         self._sleep_fn = sleep_fn
-        self._max_lookback = max((p.lookback for p in predictors), default=0)
+        self._max_lookback = max((p.lookback for p in kept_predictors), default=0)
         # Cached last-good scan: a transient Kalshi outage degrades to a stale
         # contract universe instead of recording zero decisions.
         self._last_markets: list[dict[str, Any]] = []
-        # Feature_names captured eagerly so per-cycle dispatch is fast.
-        self._feature_names: list[str] = self._resolve_feature_names(extractor, predictors)
 
     @staticmethod
-    def _resolve_feature_names(extractor: Any, predictors: list[Any]) -> list[str]:
+    def _resolve_serving_schema(
+        extractor: Any, predictors: list[Any]
+    ) -> tuple[list[str], list[Any]]:
         """Serve sequences on the MODELS' trained feature columns (P0-1 (a)).
 
         The daemon used to build sequences on ``extractor.feature_names()`` —
@@ -278,33 +284,64 @@ class CohortShadowDaemon:
         parity requires the sequence be built on the exact ``feature_cols``
         (names AND order) the models trained on.
 
-        All cohort members share one list by construction (one training
-        pipeline). A member whose cols diverge from the consensus is logged
-        LOUDLY — its predicts will raise and be counted per event
-        (``predict_failures``), honest-or-empty. Falls back to the extractor
-        list when no predictor exposes ``feature_cols`` (test fakes, legacy
-        artifacts).
+        Returns ``(feature_names, kept_predictors)``. All cohort members share
+        one list by construction (one training pipeline). A member whose cols
+        DIVERGE from the consensus is **EXCLUDED at startup** (panel: a
+        same-width different-order divergence would not raise — the model would
+        silently predict on WRONG features, which no runtime guard can catch).
+        Falls back to the extractor list (with a loud warning) only when no
+        predictor exposes ``feature_cols`` (test fakes, legacy artifacts) —
+        width-mismatched models then fail per-event into ``predict_failures``,
+        honest-or-empty.
         """
-        # Strict duck-typing: only a real list/tuple of names counts (injected
-        # test doubles are MagicMocks whose attribute access auto-creates truthy
-        # child mocks — those must fall through to the extractor fallback).
-        cols_by_model = {
-            getattr(p, "model_id", "?"): [str(c) for c in pc]
-            for p in predictors
-            if isinstance((pc := getattr(p, "feature_cols", None)), (list, tuple)) and pc
-        }
-        if not cols_by_model:
-            return list(extractor.feature_names())
-        consensus = next(iter(cols_by_model.values()))
-        for model_id, cols in cols_by_model.items():
-            if cols != consensus:
+
+        def _cols_of(p: Any) -> list[str] | None:
+            # Strict duck-typing: only a real list/tuple counts (injected test
+            # doubles are MagicMocks whose attribute access auto-creates truthy
+            # child mocks — those must fall through to the extractor fallback).
+            pc = getattr(p, "feature_cols", None)
+            if isinstance(pc, (list, tuple)):
+                if not pc:
+                    logger.warning(
+                        "cohort: %s has EMPTY feature_cols (corrupt train_meta?) — "
+                        "treated as legacy/no-cols",
+                        getattr(p, "model_id", "?"),
+                    )
+                    return None
+                return [str(c) for c in pc]
+            return None
+
+        with_cols = [(p, cols) for p in predictors if (cols := _cols_of(p)) is not None]
+        if not with_cols:
+            logger.warning(
+                "cohort: NO predictor exposes feature_cols — falling back to the "
+                "FULL extractor list (%d cols); a width-mismatched model will fail "
+                "loudly per event (predict_failures), never stub",
+                len(list(extractor.feature_names())),
+            )
+            return list(extractor.feature_names()), list(predictors)
+
+        consensus = with_cols[0][1]
+        kept: list[Any] = []
+        for p in predictors:
+            cols = _cols_of(p)
+            if cols is not None and cols != consensus:
+                diff = [c for c in cols if c not in consensus] or [
+                    c for c in consensus if c not in cols
+                ]
                 logger.error(
-                    "cohort: %s feature_cols diverge from the consensus (%d vs %d "
-                    "cols) — its predictions will fail loudly per event",
-                    model_id,
+                    "cohort: EXCLUDING %s — feature_cols diverge from the cohort "
+                    "consensus (%d vs %d cols; e.g. %s). A same-width divergence "
+                    "would silently feed WRONG features (no runtime guard can "
+                    "catch that), so divergent members never serve.",
+                    getattr(p, "model_id", "?"),
                     len(cols),
                     len(consensus),
+                    diff[:5] or ["<order-only difference>"],
                 )
+                continue
+            kept.append(p)
+
         try:
             available = set(extractor.feature_names())
             missing = [c for c in consensus if c not in available]
@@ -317,7 +354,7 @@ class CohortShadowDaemon:
                 )
         except Exception:  # noqa: BLE001 — advisory check only
             logger.debug("cohort: extractor.feature_names() unavailable", exc_info=True)
-        return consensus
+        return consensus, kept
 
     # ── snapshots + helpers ─────────────────────────────────────────
 
