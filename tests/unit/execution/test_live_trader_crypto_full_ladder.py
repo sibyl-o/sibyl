@@ -192,6 +192,39 @@ def test_full_ladder_records_all_brackets_record_only_single_snapshot():
     assert model.calls == [_EVENT]
 
 
+def test_full_ladder_nan_bracket_skipped_rest_recorded_shadow_still_called():
+    # Panel fix: float("nan") passes the float() cast, and round(nan*100) would
+    # raise OUTSIDE any per-bracket handler — aborting the pass mid-event and
+    # splitting the partition across two snapshots. The isfinite guard must skip
+    # ONLY the bad bracket: the finite brackets still record (one snapshot) and
+    # the shadow call still happens (the pass never aborts).
+    db = _FakeLedgerDb()
+    partition = dict(_BRACKETS)
+    partition["KXBTC-26JUL1410-BNAN"] = float("nan")
+    model = _FakeCryptoModel({_EVENT: partition})
+    shadow = _FakeShadow()
+    lt = _ladder_trader(db, model=model, shadow=shadow, events={_EVENT})
+
+    lt._record_crypto_full_ladders()  # must not raise
+
+    recorded = {r["contract_id"] for r in db.rows}
+    assert "KXBTC-26JUL1410-BNAN" not in recorded  # bad bracket skipped
+    assert recorded == set(_BRACKETS)  # every finite bracket still recorded
+    assert len({r["predicted_at"] for r in db.rows}) == 1  # one snapshot intact
+    assert shadow.ladder_calls == [_EVENT]  # pass completed through to the shadow
+
+
+def test_unknown_price_constants_match_across_identities():
+    # Panel fix (drift guard): production and shadow book their record-only rows
+    # at the SAME unknown-price placeholder so the two identities' ladders stay
+    # shaped identically. A drift here is silent (the RPS scorer reads
+    # predicted_prob, not price) — pin it with an equality assertion.
+    from sibyl.execution import live_trader as _lt_mod
+    from sibyl.execution import shadow_forecaster as _sf_mod
+
+    assert _lt_mod._CRYPTO_LADDER_UNKNOWN_PRICE_CENTS == _sf_mod._UNKNOWN_PRICE_CENTS
+
+
 def test_full_ladder_cold_event_records_nothing_for_production_but_completes():
     db = _FakeLedgerDb()
     model = _FakeCryptoModel({_EVENT: None})  # cold memo → latest_partition None

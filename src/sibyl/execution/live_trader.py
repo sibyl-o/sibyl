@@ -34,6 +34,7 @@ import asyncio
 import functools
 import json
 import logging
+import math
 import signal as _signal
 import time
 import uuid
@@ -5343,6 +5344,14 @@ class LiveTrader:
                         try:
                             forecast_prob = float(p_yes)
                         except (TypeError, ValueError):
+                            continue
+                        # NaN/inf guard (panel): float("nan") passes the cast above
+                        # but round(nan*100) raises OUTSIDE any per-bracket handler —
+                        # aborting the rest of the pass mid-event and splitting the
+                        # partition across two snapshots (this cycle's partial write +
+                        # next cycle's remainder). Skip the bad bracket instead; an
+                        # incomplete partition is honestly firewall-dropped downstream.
+                        if not math.isfinite(forecast_prob):
                             continue
                         model_prob_cents = round(forecast_prob * 100)
                         edge_cents = model_prob_cents - _CRYPTO_LADDER_UNKNOWN_PRICE_CENTS
