@@ -763,6 +763,56 @@ class TestEventLadderCohort:
         rows = _read_jsonl(decisions_path)
         assert {r["signal"]["model_id"] for r in rows} == {"crypto_tft_v17"}
 
+    def test_nan_prob_skips_challenger_never_reaches_ladder(self, tmp_path, decisions_path):
+        # Panel fix: float() passes NaN without raising, and NaN comparisons are
+        # always False — a NaN would sail through the flat-sweep spread check into
+        # the ladder. The finite guard must skip the CHALLENGER (predict_failures),
+        # while a healthy challenger in the same event still records.
+        nan_pred = _ladder_predictor(
+            model_id="crypto_kan_v17", architecture="kan", probs=[float("nan"), 0.5, 0.2]
+        )
+        healthy = _ladder_predictor(model_id="crypto_tft_v17", architecture="tft")
+        daemon = _build_daemon(tmp_path, decisions_path, predictors=[nan_pred, healthy])
+        daemon._list_markets = MagicMock(return_value=_event())  # type: ignore[method-assign]
+        result = daemon.cycle()
+        assert result.predict_failures == 1  # NaN challenger skipped, loudly counted
+        assert result.n_rows_recorded == 4  # healthy challenger's 4 brackets
+        rows = _read_jsonl(decisions_path)
+        assert {r["signal"]["model_id"] for r in rows} == {"crypto_tft_v17"}
+
+    def test_two_boundary_constant_still_tripwired(self, tmp_path, decisions_path):
+        # Panel fix (MIN_BOUNDARIES 3→2): a constant sweep across a 2-boundary
+        # event still leaks a degenerate 3-bracket partition (between = p−p = 0);
+        # the tripwire must catch it.
+        two_boundary = [
+            {
+                "ticker": "KXBTC-26JUN0213-T100",
+                "event_ticker": "KXBTC-26JUN0213",
+                "strike_type": "less",
+                "cap_strike": 100,
+            },
+            {
+                "ticker": "KXBTC-26JUN0213-B105",
+                "event_ticker": "KXBTC-26JUN0213",
+                "strike_type": "between",
+                "floor_strike": 100,
+                "cap_strike": 110,
+            },
+            {
+                "ticker": "KXBTC-26JUN0213-T110",
+                "event_ticker": "KXBTC-26JUN0213",
+                "strike_type": "greater",
+                "floor_strike": 110,
+            },
+        ]
+        flat = _fake_predictor(model_id="crypto_kan_v17", architecture="kan", lookback=2)
+        daemon = _build_daemon(tmp_path, decisions_path, predictors=[flat])
+        daemon._list_markets = MagicMock(return_value=two_boundary)  # type: ignore[method-assign]
+        result = daemon.cycle()
+        assert result.flat_sweeps == 1
+        assert result.n_rows_recorded == 0
+        assert _read_jsonl(decisions_path) == []
+
     def test_incomplete_sequences_event_skipped(self, tmp_path, decisions_path, monkeypatch):
         # P0-1 (c): ONE boundary without a sequence must skip the WHOLE event —
         # never 0.5-fill it into the ladder (the exact live regime that produced

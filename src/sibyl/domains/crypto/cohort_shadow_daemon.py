@@ -45,6 +45,7 @@ surface as logged errors; the loop continues into the next cycle.
 from __future__ import annotations
 
 import logging
+import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -111,10 +112,11 @@ DEFAULT_PRICE_LOOKBACK_BARS: int = 200
 # TINY — it catches constants (the 0.5-fallback class: spread == 0 exactly) and
 # numerically-flat sweeps, never a genuinely informative model (whose sweep
 # spans a wide probability range across even a capped near-spot ladder). The
-# check needs >= 3 distinct boundaries to be meaningful (a single-boundary
-# event has spread 0 by construction and is legitimately scoreable).
+# check needs >= 2 distinct boundaries (a SINGLE-boundary event has spread 0 by
+# construction and is legitimately scoreable; a 2-boundary constant already
+# leaks a degenerate 3-bracket partition, so 2 is the honest minimum).
 FLAT_SWEEP_EPS: float = 1e-3
-_FLAT_SWEEP_MIN_BOUNDARIES: int = 3
+_FLAT_SWEEP_MIN_BOUNDARIES: int = 2
 
 
 @dataclass
@@ -192,7 +194,8 @@ class CycleResult:
     boundaries_missing_seq: int = 0  # boundaries whose sequence was None (skipped events)
     events_skipped_incomplete: int = 0  # events skipped: >=1 boundary without a sequence
     flat_sweeps: int = 0  # challenger×event skips: P(S>boundary) flat across the ladder
-    predict_failures: int = 0  # challenger×event skips: predict raised / boundary unresolvable
+    predict_failures: int = 0  # challenger×event skips: predict raised / non-finite prob
+    ladder_boundary_mismatch: int = 0  # challenger×event skips: boundary-set drift (pipeline bug)
     spot_prices: dict[str, float] = field(default_factory=dict)
     errors_by_contract: dict[str, str] = field(default_factory=dict)
 
@@ -503,8 +506,21 @@ class CohortShadowDaemon:
             for b in boundaries:
                 try:
                     seq = seq_by_boundary[b]
-                    raws[b] = float(predictor.predict(seq[-predictor.lookback :]).probability)
+                    prob = float(predictor.predict(seq[-predictor.lookback :]).probability)
+                    # Finite+bounded guard (panel): float() passes NaN/inf without
+                    # raising, and NaN comparisons are always False — a NaN would
+                    # sail through the flat-sweep spread check into the ladder.
+                    if not math.isfinite(prob) or not (0.0 <= prob <= 1.0):
+                        raise ValueError(f"non-finite/out-of-range prob {prob!r}")
+                    raws[b] = prob
                 except Exception:  # noqa: BLE001 — skip challenger, never stub
+                    logger.warning(
+                        "cohort event %s: %s predict failed at boundary %s; challenger SKIPPED",
+                        markets[0].get("event_ticker") or ref_meta.raw_id,
+                        getattr(predictor, "model_id", "?"),
+                        b,
+                        exc_info=True,
+                    )
                     failed = True
                     break
             if failed:
@@ -543,11 +559,18 @@ class CohortShadowDaemon:
             try:
                 ladder = band_probabilities(markets, _p_above)
             except KeyError:
-                result.predict_failures += 1
+                # Distinct counter (panel): this is boundary-set DRIFT between
+                # event_boundaries and the ladder's internal derivation — a data/
+                # pipeline bug, NOT a model failure; conflating it with
+                # predict_failures would hide the real root cause.
+                result.ladder_boundary_mismatch += 1
                 logger.warning(
-                    "cohort event %s: ladder requested an un-swept boundary; challenger %s SKIPPED",
+                    "cohort event %s: ladder requested an un-swept boundary (drift "
+                    "between event_boundaries and the ladder's internal set); "
+                    "challenger %s SKIPPED — swept=%s",
                     markets[0].get("event_ticker") or ref_meta.raw_id,
                     getattr(predictor, "model_id", "?"),
+                    sorted(raws),
                 )
                 continue
             # Coherence telemetry: how often this challenger's raw P(S>boundary)
