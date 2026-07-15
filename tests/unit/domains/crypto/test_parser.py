@@ -273,3 +273,53 @@ class TestParseConsultsScannedCache:
         # a DIFFERENT contract not in the cache → string heuristic
         meta = parser.parse("KXETH-26JUN0213-B2080")
         assert meta.contract_type == "price_below"
+
+
+class TestEveningExpiryUtcRollover:
+    """The ET→UTC expiry conversion must carry the DATE (2026-07-14 fix).
+
+    The old `(hour_et - offset) % 24` wrapped the hour while keeping the ET date,
+    so an ET-evening event (e.g. 20:00 ET = next-day 00:00 UTC) stamped an expiry
+    24h EARLY — making it look expired all day (tte=0 → degenerate 0.5 partitions).
+    Same bug class as the MLB parser ET fix.
+    """
+
+    def test_edt_evening_event_rolls_to_next_utc_day(self, parser):
+        meta = parser.parse("KXETH-26JUL1420-B1820")  # Jul 14, 20:00 ET (EDT, UTC-4)
+        e = meta.extra
+        assert (e["expiry_year"], e["expiry_month"], e["expiry_day"]) == (2026, 7, 15)
+        assert (e["expiry_hour_utc"], e["expiry_minute_utc"]) == (0, 0)
+
+    def test_est_evening_event_rolls_to_next_utc_day(self, parser):
+        meta = parser.parse("KXBTC-26JAN1420-T64000")  # Jan 14, 20:00 ET (EST, UTC-5)
+        e = meta.extra
+        assert (e["expiry_year"], e["expiry_month"], e["expiry_day"]) == (2026, 1, 15)
+        assert e["expiry_hour_utc"] == 1
+
+    def test_morning_event_does_not_roll(self, parser):
+        meta = parser.parse("KXETH-26JUL1410-B1820")  # Jul 14, 10:00 ET = 14:00 UTC
+        e = meta.extra
+        assert (e["expiry_year"], e["expiry_month"], e["expiry_day"]) == (2026, 7, 14)
+        assert e["expiry_hour_utc"] == 14
+
+    def test_evening_event_tte_is_positive_before_settle(self, parser):
+        # The consumer-level consequence: _time_to_expiry must be > 0 for a live
+        # evening event (was 0.0 — "expired all day" — under the wrap bug).
+        from datetime import UTC, datetime
+        from unittest.mock import patch
+
+        from sibyl.domains.crypto.model import CryptoPredictionModel
+
+        meta = parser.parse("KXETH-26JUL1420-B1820")
+        m = CryptoPredictionModel()
+        fake_now = datetime(2026, 7, 14, 23, 40, tzinfo=UTC)  # 20 min before settle
+
+        class _FrozenDT(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return fake_now if tz else fake_now.replace(tzinfo=None)
+
+        with patch("sibyl.domains.crypto.model.datetime", _FrozenDT):
+            tte = m._time_to_expiry(meta)
+        assert tte > 0  # ~20 minutes, NOT "expired"
+        assert tte == pytest.approx(20 / 60 / 24 / 365.25, rel=0.05)
