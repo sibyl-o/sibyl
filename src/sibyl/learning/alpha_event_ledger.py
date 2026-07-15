@@ -774,7 +774,7 @@ class AlphaEventLedger:
         settler: skip crypto here; paper-book PnL stays in the paper book.
         Non-crypto domains are unchanged.
         """
-        if str(getattr(event, "domain", "") or "").lower() == "crypto":
+        if str(getattr(event, "domain", "") or "").strip().lower() == "crypto":
             return
         is_bt = bool(getattr(event, "is_backtest", False))
         self.mark_settled(event, is_backtest=is_bt)

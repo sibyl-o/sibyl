@@ -1169,9 +1169,18 @@ def test_on_settlement_skips_crypto_single_settler():
     ledger.on_settlement(ev)
     assert db.rows[pid]["settled_at"] is None  # row stays OPEN for the sweep
     assert db.rows[pid].get("realized_pnl_cents") is None  # no paper PnL on a forecast row
-    # The sweep's own path (mark_settled_forecasts / direct mark_settled with a
-    # forecast reason) is unaffected — direct mark_settled still works:
-    assert ledger.mark_settled(ev, settle_reason="forecast") is True
+    # The sweep's OWN path — mark_settled_forecasts, the exact API
+    # LiveTrader._settle_crypto_brackets calls — is unaffected by the guard:
+    n = ledger.mark_settled_forecasts(
+        contract_id=sig.contract_id,
+        model_id="crypto_v16b",
+        model_version=16,
+        outcome=True,
+        realized_value=None,
+        settled_at=datetime.now(UTC),
+    )
+    assert n == 1
+    assert db.rows[pid]["settled_at"] is not None
     assert db.rows[pid]["settle_reason"] == "forecast"
 
 
