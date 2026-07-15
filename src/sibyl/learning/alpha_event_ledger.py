@@ -760,7 +760,22 @@ class AlphaEventLedger:
         ``SettlementBus`` (not the factory hub), so production never sees backtest
         events, but the gate is honoured defensively. ``mark_settled`` is itself
         fail-soft, so this never raises into the bus.
+        SINGLE-SETTLER for crypto (P1b follow-up, 2026-07-15, panel-unanimous):
+        crypto scalar-bracket rows are settled ONLY by the dedicated joint sweep
+        (``LiveTrader._settle_crypto_brackets`` → :meth:`mark_settled_forecasts`,
+        authoritative Kalshi per-contract results, whole-partition-or-nothing).
+        The bus path here is the PAPER BOOK settling its traded positions — live
+        soak (KXBTC-26JUL1422) showed it back-filling paper-position PnL onto
+        ``record_only`` FORECAST rows seconds before the sweep, which tripped the
+        fail-closed ``event_has_settled_bracket`` guard and stranded the other
+        ~180 brackets open forever (the sweep's exactly-one-YES check is only
+        meaningful over an all-open partition). Post-P1b every crypto ledger row
+        is a forecast (single-writer), so the symmetric invariant is single-
+        settler: skip crypto here; paper-book PnL stays in the paper book.
+        Non-crypto domains are unchanged.
         """
+        if str(getattr(event, "domain", "") or "").lower() == "crypto":
+            return
         is_bt = bool(getattr(event, "is_backtest", False))
         self.mark_settled(event, is_backtest=is_bt)
 

@@ -1146,6 +1146,48 @@ def test_open_forecast_rows_for_domain_tiebreak_across_page_boundary():
     assert db.calls == 2
 
 
+def test_on_settlement_skips_crypto_single_settler():
+    # P1b single-settler (2026-07-15, panel-unanimous): the bus path is the paper
+    # book settling its traded positions; for crypto it back-filled paper PnL onto
+    # record_only FORECAST rows seconds before the joint sweep, tripping the
+    # fail-closed event_has_settled_bracket guard and stranding the other ~180
+    # brackets open forever (observed live, KXBTC-26JUL1422). on_settlement must
+    # SKIP crypto — the sweep (mark_settled_forecasts) is crypto's only settler.
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _make_signal(contract_id="KXBTC-26JUL1522-B64650", domain="crypto", metadata={})
+    mint_signal_provenance(sig, model_id="crypto_v16b", model_version=16)
+    pid = ledger.record_prediction(
+        sig,
+        event_ticker="KXBTC-26JUL1522",
+        strike_type="between",
+        floor_strike=64600.0,
+        cap_strike=64699.99,
+        record_only=True,
+    )
+    ev = _settlement_for(sig, pnl=-3222)
+    ledger.on_settlement(ev)
+    assert db.rows[pid]["settled_at"] is None  # row stays OPEN for the sweep
+    assert db.rows[pid].get("realized_pnl_cents") is None  # no paper PnL on a forecast row
+    # The sweep's own path (mark_settled_forecasts / direct mark_settled with a
+    # forecast reason) is unaffected — direct mark_settled still works:
+    assert ledger.mark_settled(ev, settle_reason="forecast") is True
+    assert db.rows[pid]["settle_reason"] == "forecast"
+
+
+def test_on_settlement_non_crypto_still_settles():
+    # Regression: the single-settler guard is crypto-ONLY — an nfl bus settlement
+    # back-fills exactly as before (incl. the position-upgrade design at
+    # test_position_settle_upgrades_forecast_settled_row).
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal()  # nfl_v3
+    pid = ledger.record_prediction(sig)
+    ledger.on_settlement(_settlement_for(sig, pnl=400))
+    assert db.rows[pid]["settled_at"] is not None
+    assert db.rows[pid]["realized_pnl_cents"] == 400
+
+
 def test_position_settle_upgrades_forecast_settled_row():
     # Panel landmine (re-key review, 2026-07-01): the domain-scoped forecast sweep can
     # settle a contract another book holds as a POSITION (observe-only: pnl=0,
