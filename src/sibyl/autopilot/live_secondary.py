@@ -103,6 +103,10 @@ class PregameEvent:
     outcome: bool
     predicted_at: datetime
     game_start: datetime
+    # Market-implied P(YES) recorded on the same row at decision time (ADR-025
+    # amendment 2026-07-15: the market is the look-1 baseline when the incumbent
+    # has no valid live window). None when the row had no usable market quote.
+    market_prob: float | None = None
 
 
 def _to_utc(dt: datetime) -> datetime:
@@ -138,7 +142,10 @@ def reduce_pregame_events(
     by_event: dict[str, PregameEvent] = {}
     n_nonforecast = 0
     n_unparseable = 0
-    for ticker, prob, outcome, predicted_at in rows:
+    for row in rows:
+        # 4-tuple (legacy) or 5-tuple with a trailing market-implied P(YES).
+        ticker, prob, outcome, predicted_at = row[0], row[1], row[2], row[3]
+        market_prob = row[4] if len(row) > 4 else None
         game_start = mlb_game_start_utc(ticker)
         if game_start is None:
             n_unparseable += 1
@@ -156,6 +163,7 @@ def reduce_pregame_events(
                 outcome=bool(outcome),
                 predicted_at=predicted_utc,
                 game_start=game_start,
+                market_prob=float(market_prob) if market_prob is not None else None,
             )
     events = sorted(by_event.values(), key=lambda e: (e.game_start, e.event))
     return events, n_nonforecast, n_unparseable
@@ -290,4 +298,111 @@ def evaluate_live_secondary(
         n_target=n_target,
         tolerance=tolerance,
         provisional=below_target,
+    )
+
+
+@dataclass(frozen=True)
+class MarketBaselineVerdict:
+    """ADR-025 look-1 amendment verdict (operator-adopted 2026-07-15).
+
+    The incumbent leg is waived for the mlb_20260712 cycle (its entire live
+    history was lookahead contamination — no valid window exists, ever). The
+    baseline is the MARKET: same-game paired Brier of the model's forecast vs
+    the market-implied P(YES) recorded on the same row at decision time.
+    PASS iff brier_model <= brier_market + tolerance AND brier_model <= ceiling
+    (the absolute guardrail: a "non-regressing but unskillful" forecast fails).
+    Runbook: docs/runbooks/jul20-checkpoint-2026.md §1.
+    """
+
+    verdict: str  # PASS | FAIL | INSUFFICIENT_N
+    reason: str
+    brier_model: float | None
+    brier_market: float | None
+    delta: float | None  # model - market (negative = model beats market)
+    n_used: int
+    n_no_market: int  # pre-game events dropped for having no usable market quote
+    n_target: int
+    tolerance: float
+    brier_ceiling: float
+    provisional: bool
+
+
+def evaluate_market_baseline(
+    events: Sequence[PregameEvent],
+    *,
+    n_target: int = DEFAULT_N_TARGET,
+    tolerance: float = DEFAULT_TOLERANCE,
+    brier_ceiling: float = 0.25,
+) -> MarketBaselineVerdict:
+    """Same-game paired model-vs-market Brier over the candidate's FIRST games.
+
+    ``events`` must be chronological by game_start (``reduce_pregame_events``
+    guarantees this) and carry ``market_prob`` where a usable quote existed.
+    The window is the first ``n_target`` events WITH a market quote — pairing is
+    per-game, so both Briers are computed over the identical game set (the
+    strongest available live baseline; no incumbent needed).
+    """
+    if n_target <= 0:
+        raise ValueError("n_target must be positive")
+    with_market = [e for e in events if e.market_prob is not None]
+    n_no_market = len(events) - len(with_market)
+    window = with_market[:n_target]
+    n_used = len(window)
+    pairs_model = [(e.prob, e.outcome) for e in window]
+    pairs_market = [(e.market_prob, e.outcome) for e in window]
+    brier_model = brier(pairs_model)  # type: ignore[arg-type]
+    brier_market = brier(pairs_market)  # type: ignore[arg-type]
+    delta = (
+        brier_model - brier_market if brier_model is not None and brier_market is not None else None
+    )
+
+    if n_used < n_target:
+        prov = ""
+        if delta is not None:
+            prov = (
+                f"; provisional delta={delta:+.4f} "
+                f"({'within' if delta <= tolerance else 'EXCEEDS'} +{tolerance})"
+            )
+        return MarketBaselineVerdict(
+            verdict="INSUFFICIENT_N",
+            reason=f"only {n_used} paired settled events (< n_target={n_target}){prov}",
+            brier_model=brier_model,
+            brier_market=brier_market,
+            delta=delta,
+            n_used=n_used,
+            n_no_market=n_no_market,
+            n_target=n_target,
+            tolerance=tolerance,
+            brier_ceiling=brier_ceiling,
+            provisional=True,
+        )
+
+    assert brier_model is not None and brier_market is not None and delta is not None
+    regressed = delta > tolerance
+    unskillful = brier_model > brier_ceiling
+    if not regressed and not unskillful:
+        verdict, reason = (
+            "PASS",
+            f"model Brier {brier_model:.4f} vs market {brier_market:.4f} "
+            f"(delta {delta:+.4f} <= +{tolerance}) and <= ceiling {brier_ceiling}",
+        )
+    else:
+        parts = []
+        if regressed:
+            parts.append(f"regresses vs market by {delta:+.4f} (> +{tolerance})")
+        if unskillful:
+            parts.append(f"Brier {brier_model:.4f} > absolute ceiling {brier_ceiling}")
+        verdict, reason = "FAIL", "; ".join(parts)
+    return MarketBaselineVerdict(
+        verdict=verdict,
+        reason=reason,
+        brier_model=brier_model,
+        brier_market=brier_market,
+        delta=delta,
+        n_used=n_used,
+        n_no_market=n_no_market,
+        n_target=n_target,
+        tolerance=tolerance,
+        brier_ceiling=brier_ceiling,
+        provisional=False,
     )
