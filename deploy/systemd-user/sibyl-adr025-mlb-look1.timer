@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily ADR-025 look-1 market-baseline watch (10:20 UTC — after overnight MLB settlements land; disable after the check renders PASS/FAIL)
+
+[Timer]
+OnCalendar=*-*-* 10:20:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

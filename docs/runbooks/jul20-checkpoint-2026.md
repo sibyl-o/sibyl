@@ -43,6 +43,12 @@ Sign-off: ☑ **operator approved the amendment above (2026-07-15).**
 Exit 0 = PASS or INSUFFICIENT_N (report-only); exit 2 = FAIL (execute the
 pre-declared fail action: revoke mlb_20260712's production status).
 
+**Scheduled**: `sibyl-adr025-mlb-look1.timer` (gmk user-scope, daily 10:20 UTC)
+runs this invocation via `scripts/adr025_mlb_look1_watch.py` and journals
+`ADR025_LOOK1_WATCH: status=ACCUMULATING|VERDICT ...`. The unit goes RED on
+FAIL (the revoke stays operator-executed). After a rendered verdict, act, then
+`systemctl --user disable --now sibyl-adr025-mlb-look1.timer`.
+
 ## 2. Crypto ECE re-gate recheck (rolling recal — KILL currently STANDS)
 
 Dry-run findings (2026-07-15):
