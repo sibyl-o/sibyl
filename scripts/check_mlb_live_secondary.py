@@ -72,6 +72,20 @@ def _resolve_one(db, domain: str, status: str, before_reg=None):
     )
 
 
+def _resolve_candidate(db, domain: str, candidate: str | None) -> tuple[str, int]:
+    """Resolve the candidate (model_id, version) only — no incumbent needed.
+
+    Default = newest registry 'production'. The market-baseline path uses this
+    directly (its whole point is that no valid incumbent exists)."""
+    if candidate is None:
+        row = _resolve_one(db, domain, "production")
+        if row is None:
+            raise SystemExit(f"no production model in registry for domain={domain}")
+        return row["model_id"], int(row["version"])
+    row = db.fetch_one_dict("SELECT version FROM model_registry WHERE model_id = %s", (candidate,))
+    return candidate, int(row["version"]) if row else 0
+
+
 def _resolve_models(db, domain: str, candidate: str | None, incumbent: str | None):
     """Resolve (model_id, version) for both sides.
 
@@ -84,16 +98,7 @@ def _resolve_models(db, domain: str, candidate: str | None, incumbent: str | Non
     / --incumbent. Versions are pinned so ledger rows from a same-model_id
     different-version (or an unrelated identity like mlb_v1) can't leak in.
     """
-    if candidate is None:
-        row = _resolve_one(db, domain, "production")
-        if row is None:
-            raise SystemExit(f"no production model in registry for domain={domain}")
-        candidate, cand_ver = row["model_id"], int(row["version"])
-    else:
-        row = db.fetch_one_dict(
-            "SELECT version FROM model_registry WHERE model_id = %s", (candidate,)
-        )
-        cand_ver = int(row["version"]) if row else 0
+    candidate, cand_ver = _resolve_candidate(db, domain, candidate)
 
     # registered_at of the candidate, used to bound the incumbent search
     cand_reg = db.fetch_one_dict(
@@ -140,6 +145,49 @@ def _fetch_settled_rows(db, domain, model_id, version):
     return [(r["event_ticker"], r["p"], r["y"], r["predicted_at"]) for r in rows]
 
 
+def _fetch_settled_rows_with_market(db, domain, model_id, version):
+    """Like _fetch_settled_rows, plus the market-implied P(YES) per row.
+
+    market_price_cents is the TRADED side's price, so P(YES) = price/100 for a
+    'yes' row and (100-price)/100 for a 'no' row. Rows with side_known false,
+    an unknown side, or a NULL price yield market=None (the pure evaluator
+    counts them as n_no_market — never guessed).
+    """
+    rows = db.fetch_all_dicts(
+        "SELECT event_ticker, predicted_prob AS p, outcome AS y, predicted_at, "
+        "market_price_cents AS mkt, side, side_known "
+        "FROM alpha_event_ledger "
+        "WHERE domain = %s AND model_id = %s AND model_version = %s "
+        "AND NOT is_backtest AND outcome IS NOT NULL AND settled_at IS NOT NULL "
+        "ORDER BY predicted_at ASC, contract_id ASC",
+        (domain, model_id, version),
+    )
+    out = []
+    for r in rows:
+        market = None
+        side = (r.get("side") or "").lower()
+        if r.get("mkt") is not None and r.get("side_known") and side in ("yes", "no"):
+            price = float(r["mkt"])
+            market = price / 100.0 if side == "yes" else (100.0 - price) / 100.0
+        out.append((r["event_ticker"], r["p"], r["y"], r["predicted_at"], market))
+    return out
+
+
+def _run_market_baseline(db, domain, candidate, n_target, tolerance, brier_ceiling):
+    """ADR-025 look-1 amendment (operator sign-off 2026-07-15): same-game paired
+    model-vs-market Brier over the candidate's first n_target genuine pre-game
+    settled games. Runbook: docs/runbooks/jul20-checkpoint-2026.md §1."""
+    from sibyl.autopilot.live_secondary import evaluate_market_baseline
+
+    cand_id, cand_ver = candidate
+    raw = _fetch_settled_rows_with_market(db, domain, cand_id, cand_ver)
+    events, n_nf, n_unp = reduce_pregame_events(raw)
+    verdict = evaluate_market_baseline(
+        events, n_target=n_target, tolerance=tolerance, brier_ceiling=brier_ceiling
+    )
+    return verdict, events, (len(raw), len(events), n_nf, n_unp)
+
+
 def _fetch_windows(db, domain, candidate, incumbent, n_target):
     """Fetch + reduce both sides to pre-game, per-game forecasts, then window.
 
@@ -170,10 +218,66 @@ def main() -> int:
     ap.add_argument("--incumbent", default=None, help="default: most recently deprecated")
     ap.add_argument("--n-target", type=int, default=DEFAULT_N_TARGET)
     ap.add_argument("--tolerance", type=float, default=DEFAULT_TOLERANCE)
+    ap.add_argument(
+        "--baseline",
+        choices=("incumbent", "market"),
+        default="incumbent",
+        help=(
+            "incumbent = the original ADR-025 comparison; market = the look-1 "
+            "amendment (operator sign-off 2026-07-15): same-game paired "
+            "model-vs-market Brier — use when the incumbent has no valid live "
+            "window (runbook docs/runbooks/jul20-checkpoint-2026.md §1)"
+        ),
+    )
+    ap.add_argument(
+        "--brier-ceiling",
+        type=float,
+        default=0.25,
+        help="absolute-skill guardrail for --baseline market (amendment §1)",
+    )
     ap.add_argument("--json", default=None, help="also write the verdict JSON here")
     args = ap.parse_args()
 
     db = _open_db()
+
+    if args.baseline == "market":
+        candidate = _resolve_candidate(db, args.domain, args.candidate)
+        cand_id, cand_ver = candidate
+        verdict, events, (c_rows, c_games, c_nf, c_unp) = _run_market_baseline(
+            db, args.domain, candidate, args.n_target, args.tolerance, args.brier_ceiling
+        )
+        print(
+            f"ADR-025 live-secondary check (MARKET baseline, look-1 amendment) — domain={args.domain}"
+        )
+        print(
+            f"  candidate: {cand_id} v{cand_ver} — {c_games} pre-game forecast GAMES "
+            f"(from {c_rows} settled rows; dropped {c_nf} non-forecast, {c_unp} unparseable)"
+        )
+        print(
+            f"  paired window: first {verdict.n_used}/{args.n_target} games with a usable "
+            f"market quote ({verdict.n_no_market} total pre-game games had no usable quote)"
+        )
+        print(
+            f"  model Brier: {verdict.brier_model}  market Brier: {verdict.brier_market}  "
+            f"delta: {verdict.delta}"
+        )
+        print(f"  VERDICT: {verdict.verdict}")
+        print(f"  {verdict.reason}")
+        if args.json:
+            import dataclasses
+
+            payload = dataclasses.asdict(verdict) | {
+                "domain": args.domain,
+                "candidate": cand_id,
+                "candidate_version": cand_ver,
+                "baseline": "market",
+                "unit": "game",
+            }
+            Path(args.json).write_text(json.dumps(payload, indent=2, default=str))
+            print(f"  json → {args.json}")
+        # market path emits PASS | FAIL | INSUFFICIENT_N (never REGRESSION)
+        return 2 if verdict.verdict == "FAIL" else 0
+
     candidate, incumbent = _resolve_models(db, args.domain, args.candidate, args.incumbent)
     cand, inc, boundary, cand_stats, inc_stats = _fetch_windows(
         db, args.domain, candidate, incumbent, args.n_target

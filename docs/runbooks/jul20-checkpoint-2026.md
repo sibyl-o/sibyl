@@ -29,7 +29,19 @@ deprecated, so it will never accrue a valid window.
 - Scope: look-1 of THIS promotion only. Future promotions resume the incumbent
   comparison once a clean live-incumbent window exists.
 
-Sign-off: ☐ operator approves the amendment above (date: __________)
+Sign-off: ☑ **operator approved the amendment above (2026-07-15).**
+
+**Amended check invocation (execution-ready — run when the candidate reaches
+≥100 genuine settled games, expected late Jul–late Aug):**
+
+```bash
+/home/sibyl/sibyl/.venv/bin/python scripts/check_mlb_live_secondary.py \
+    --baseline market --n-target 100 --tolerance 0.01 --brier-ceiling 0.25 \
+    --json /tmp/adr025_mlb_look1.json
+```
+
+Exit 0 = PASS or INSUFFICIENT_N (report-only); exit 2 = FAIL (execute the
+pre-declared fail action: revoke mlb_20260712's production status).
 
 ## 2. Crypto ECE re-gate recheck (rolling recal — KILL currently STANDS)
 
@@ -37,14 +49,16 @@ Dry-run findings (2026-07-15):
 - `scripts/refit_rolling_calibrators.py` **WRITES calibrator sidecars** (inert
   while `SIBYL_CRYPTO_ROLLING_RECAL` is off, but NOT a pure dry-run — do not treat
   a rehearsal as read-only).
-- ⚠ **All 5 v17 DL models reported an IDENTICAL ECE = 0.1911 over identical
-  24,232 rows.** Five distinct architectures with byte-identical calibration error
-  strongly suggests the calibrator inputs are NOT per-model (a shared
-  validator-outcomes stream keyed identically), i.e. the recheck as currently
-  runnable measures ONE series five times. **Do not render a KEEP/KILL verdict off
-  this tool until the input keying is verified per-model.** Investigate first;
-  if inputs are genuinely shared, the pre-registered recheck needs its metric
-  source fixed before any verdict counts.
+- ⚠ **All 5 v17 DL models reported an IDENTICAL ECE = 0.1911** — ROOT-CAUSED
+  2026-07-15 (parallel session, `project_v17_identical_ece_root_cause_2026-07-15`):
+  the ECE metric is INNOCENT; the v17 cohort SERVING stream has been dead since
+  the ~mid-June real-ladder switch (far-boundary sequences None → `_p_above`
+  0.5-fallback fires BEFORE any model runs → the event ladder telescopes betweens
+  to exactly 0.0 and tails to 0.5, identically for all five architectures).
+  **The Jul-20 ECE recheck CANNOT render a KEEP/KILL verdict — the stream it
+  would measure is dead.** Recalibration is GATED on the serving fix; the #1320
+  signal-watch is also watching the dead stream. Verdict deferred until the
+  serving fix lands and genuine per-model outcomes re-accrue.
 
 ## 3. Weather W-c PAVA batch-seam — documented deferral
 

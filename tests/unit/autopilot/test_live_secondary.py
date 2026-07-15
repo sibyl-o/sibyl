@@ -215,3 +215,139 @@ class TestBuildWindows:
     def test_nonpositive_n_target_raises(self):
         with pytest.raises(ValueError, match="positive"):
             build_windows([_ev("c10", 1.0, True, 10)], [], n_target=0)
+
+
+# ── ADR-025 look-1 amendment: market baseline (operator sign-off 2026-07-15) ──
+
+
+def _mev(event, prob, outcome, market=None, ts_hour=10):
+    from datetime import UTC, datetime
+
+    from sibyl.autopilot.live_secondary import PregameEvent
+
+    return PregameEvent(
+        event=event,
+        prob=prob,
+        outcome=outcome,
+        predicted_at=datetime(2026, 7, 20, ts_hour, tzinfo=UTC),
+        game_start=datetime(2026, 7, 20, 23, tzinfo=UTC),
+        market_prob=market,
+    )
+
+
+class TestMarketBaseline:
+    def test_pass_when_model_beats_market_and_under_ceiling(self):
+        from sibyl.autopilot.live_secondary import evaluate_market_baseline
+
+        # model near-perfect, market mediocre → PASS
+        events = [_mev(f"G{i}", 0.9, True, market=0.6) for i in range(10)]
+        v = evaluate_market_baseline(events, n_target=10, tolerance=0.01, brier_ceiling=0.25)
+        assert v.verdict == "PASS" and v.delta < 0 and v.n_used == 10
+
+    def test_fail_on_regression_vs_market(self):
+        from sibyl.autopilot.live_secondary import evaluate_market_baseline
+
+        # model mediocre, market near-perfect → FAIL (regression)
+        events = [_mev(f"G{i}", 0.6, True, market=0.95) for i in range(10)]
+        v = evaluate_market_baseline(events, n_target=10, tolerance=0.01, brier_ceiling=0.25)
+        assert v.verdict == "FAIL" and "regresses" in v.reason
+
+    def test_fail_on_absolute_ceiling_even_if_not_regressing(self):
+        from sibyl.autopilot.live_secondary import evaluate_market_baseline
+
+        # both awful — model doesn't regress vs market but breaches the ceiling
+        events = [_mev(f"G{i}", 0.5, True, market=0.5) for i in range(10)]
+        v = evaluate_market_baseline(events, n_target=10, tolerance=0.01, brier_ceiling=0.20)
+        assert v.verdict == "FAIL" and "ceiling" in v.reason
+
+    def test_insufficient_n_is_provisional(self):
+        from sibyl.autopilot.live_secondary import evaluate_market_baseline
+
+        events = [_mev(f"G{i}", 0.9, True, market=0.6) for i in range(4)]
+        v = evaluate_market_baseline(events, n_target=100, tolerance=0.01)
+        assert v.verdict == "INSUFFICIENT_N" and v.provisional and v.n_used == 4
+
+    def test_events_without_market_quote_are_counted_not_guessed(self):
+        from sibyl.autopilot.live_secondary import evaluate_market_baseline
+
+        events = [_mev("G1", 0.9, True, market=0.6), _mev("G2", 0.9, True, market=None)]
+        v = evaluate_market_baseline(events, n_target=1, tolerance=0.01)
+        assert v.n_used == 1 and v.n_no_market == 1
+
+    def test_window_selects_first_n_with_quote_skipping_unquoted(self):
+        from sibyl.autopilot.live_secondary import evaluate_market_baseline
+
+        # early games lack quotes; the window must be the chronologically
+        # first n_target PAIRABLE games, not the first n_target overall
+        events = [
+            _mev("G1", 0.9, True, market=None),
+            _mev("G2", 0.9, True, market=0.6),
+            _mev("G3", 0.9, True, market=None),
+            _mev("G4", 0.9, True, market=0.6),
+            _mev("G5", 0.9, True, market=0.6),
+        ]
+        v = evaluate_market_baseline(events, n_target=2, tolerance=0.01)
+        assert v.verdict == "PASS" and v.n_used == 2 and v.n_no_market == 2
+
+    def test_all_events_without_market_quote(self):
+        from sibyl.autopilot.live_secondary import evaluate_market_baseline
+
+        events = [_mev(f"G{i}", 0.9, True, market=None) for i in range(10)]
+        v = evaluate_market_baseline(events, n_target=5)
+        assert v.verdict == "INSUFFICIENT_N" and v.provisional
+        assert v.n_used == 0 and v.n_no_market == 10 and v.delta is None
+
+    def test_fail_reason_combines_regression_and_ceiling(self):
+        from sibyl.autopilot.live_secondary import evaluate_market_baseline
+
+        # model awful AND worse than a good market → both clauses in the reason
+        events = [_mev(f"G{i}", 0.3, True, market=0.9) for i in range(10)]
+        v = evaluate_market_baseline(events, n_target=10, tolerance=0.01, brier_ceiling=0.25)
+        assert v.verdict == "FAIL" and "regresses" in v.reason and "ceiling" in v.reason
+
+    def test_nonpositive_n_target_raises(self):
+        from sibyl.autopilot.live_secondary import evaluate_market_baseline
+
+        with pytest.raises(ValueError, match="positive"):
+            evaluate_market_baseline([_mev("G1", 0.9, True, market=0.6)], n_target=0)
+
+    def test_reduce_passes_market_through_five_tuples(self):
+        from datetime import UTC, datetime
+
+        from sibyl.autopilot.live_secondary import reduce_pregame_events
+
+        # a real MLB ticker (18:10 UTC start); predicted pre-game at 12:00
+        rows = [
+            (
+                "KXMLBGAME-26JUL201410LAAMIN",
+                0.7,
+                True,
+                datetime(2026, 7, 20, 12, 0, tzinfo=UTC),
+                0.55,
+            )
+        ]
+        events, n_nf, n_unp = reduce_pregame_events(rows)
+        assert len(events) == 1 and events[0].market_prob == 0.55
+        # legacy 4-tuples still work (market_prob defaults None)
+        rows4 = [
+            ("KXMLBGAME-26JUL201410LAAMIN", 0.7, True, datetime(2026, 7, 20, 12, 0, tzinfo=UTC))
+        ]
+        events4, _, _ = reduce_pregame_events(rows4)
+        assert events4[0].market_prob is None
+
+    def test_reduce_last_pregame_row_wins_including_its_missing_quote(self):
+        from datetime import UTC, datetime
+
+        from sibyl.autopilot.live_secondary import reduce_pregame_events
+
+        # Pairing is on the DECISION-TIME row: the LAST pre-game forecast per
+        # game wins, and if that row lacks a quote the game is unpairable —
+        # even when an earlier pre-game row had one.
+        t = "KXMLBGAME-26JUL201410LAAMIN"
+        rows = [
+            (t, 0.6, True, datetime(2026, 7, 20, 10, 0, tzinfo=UTC), 0.55),
+            (t, 0.7, True, datetime(2026, 7, 20, 12, 0, tzinfo=UTC), None),
+        ]
+        events, _, _ = reduce_pregame_events(rows)
+        assert len(events) == 1
+        assert events[0].prob == 0.7 and events[0].market_prob is None
