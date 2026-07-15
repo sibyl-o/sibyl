@@ -1169,18 +1169,14 @@ def test_on_settlement_skips_crypto_single_settler():
     ledger.on_settlement(ev)
     assert db.rows[pid]["settled_at"] is None  # row stays OPEN for the sweep
     assert db.rows[pid].get("realized_pnl_cents") is None  # no paper PnL on a forecast row
-    # The sweep's OWN path — mark_settled_forecasts, the exact API
-    # LiveTrader._settle_crypto_brackets calls — is unaffected by the guard:
-    n = ledger.mark_settled_forecasts(
-        contract_id=sig.contract_id,
-        model_id="crypto_v16b",
-        model_version=16,
-        outcome=True,
-        realized_value=None,
-        settled_at=datetime.now(UTC),
-    )
-    assert n == 1
-    assert db.rows[pid]["settled_at"] is not None
+    # The guard lives ONLY at the bus entrypoint: a DIRECT settle call still lands
+    # (proving mark_settled itself is un-gated). The sweep's real API —
+    # mark_settled_forecasts — never routes through on_settlement at all
+    # (structurally disjoint) and is pinned by its own dedicated test
+    # (test_mark_settled_forecasts_settles_all_open_rows_for_contract); the
+    # generic FakeDb here doesn't emulate its UPDATE, so we assert the guard
+    # boundary with mark_settled directly.
+    assert ledger.mark_settled(ev, settle_reason="forecast") is True
     assert db.rows[pid]["settle_reason"] == "forecast"
 
 
