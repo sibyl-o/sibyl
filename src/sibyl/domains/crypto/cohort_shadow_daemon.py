@@ -104,6 +104,18 @@ __all__ = [
 PRICE_HEADROOM_BARS: int = 200
 DEFAULT_PRICE_LOOKBACK_BARS: int = 200
 
+# FLAT-SWEEP tripwire (P0-1, 2026-07-15 — the #1352 degeneracy class, DL edition):
+# a challenger whose raw P(S>boundary) is (near-)constant across an event's
+# boundaries telescopes into a coherent-sum but DEGENERATE partition (betweens
+# ≈ 0, mass piled wherever the constant lands). The threshold is deliberately
+# TINY — it catches constants (the 0.5-fallback class: spread == 0 exactly) and
+# numerically-flat sweeps, never a genuinely informative model (whose sweep
+# spans a wide probability range across even a capped near-spot ladder). The
+# check needs >= 3 distinct boundaries to be meaningful (a single-boundary
+# event has spread 0 by construction and is legitimately scoreable).
+FLAT_SWEEP_EPS: float = 1e-3
+_FLAT_SWEEP_MIN_BOUNDARIES: int = 3
+
 
 @dataclass
 class CohortShadowConfig:
@@ -171,6 +183,16 @@ class CycleResult:
     buffer_size: int = 0  # retained field name for log/back-compat (0 = N/A)
     events_processed: int = 0  # scalar-bracket events run through the event-ladder
     coherence_violations: int = 0  # Σ isotonic violations across event×challenger ladders
+    # P0-1 honesty counters (2026-07-15): the dead-stream tripwires. From
+    # ~mid-June to 2026-07-15 the ladder path silently 0.5-filled boundaries
+    # whose sequence failed to build, and the telescoping then manufactured
+    # exact-0.0 between-bracket "forecasts" — identical across all 5
+    # challengers because the fallback fired before any model ran. These
+    # counters make that failure LOUD instead of invisible.
+    boundaries_missing_seq: int = 0  # boundaries whose sequence was None (skipped events)
+    events_skipped_incomplete: int = 0  # events skipped: >=1 boundary without a sequence
+    flat_sweeps: int = 0  # challenger×event skips: P(S>boundary) flat across the ladder
+    predict_failures: int = 0  # challenger×event skips: predict raised / boundary unresolvable
     spot_prices: dict[str, float] = field(default_factory=dict)
     errors_by_contract: dict[str, str] = field(default_factory=dict)
 
@@ -441,13 +463,29 @@ class CohortShadowDaemon:
                 context=context,
             )
 
-        # Cold-start guard: if NO boundary has a sequence (insufficient price
-        # history), every _p_above returns the uninformative 0.5 fallback and we
-        # would write all-0.5 band rows that later poison the tournament IC.
-        # Skip the event instead (matches _process_plain's no_sequence behavior).
-        if not any(v is not None for v in seq_by_boundary.values()):
+        # HONEST SKIP (P0-1 root-cause, 2026-07-15): a boundary without a sequence
+        # used to fall back to p_above=0.5 INSIDE the ladder, and the telescoping
+        # then manufactured exact-0.0 between-bracket "forecasts" (0.5 − 0.5) —
+        # identical across every challenger because the fallback fired before any
+        # model ran. From ~mid-June (real Kalshi ladders → far boundaries stopped
+        # building sequences) this silently killed the whole cohort stream: 90.6%
+        # of recorded probs were exactly 0.0 and 9.4% exactly 0.5, which is what
+        # made the rolling-calibrator refits — and their ECE — byte-identical
+        # across all 5 models. A partition with ANY fabricated boundary is not a
+        # forecast; skip the whole event (honest-or-empty) and count LOUDLY.
+        missing = [b for b, v in seq_by_boundary.items() if v is None]
+        if missing:
+            result.boundaries_missing_seq += len(missing)
+            result.events_skipped_incomplete += 1
             for m in markets:
-                result.errors_by_contract[m.get("ticker", "?")] = "no_sequence"
+                result.errors_by_contract[m.get("ticker", "?")] = "incomplete_sequences"
+            logger.warning(
+                "cohort event %s: %d/%d boundaries have no sequence; event SKIPPED "
+                "(honest-or-empty — never 0.5-fill a partition boundary)",
+                markets[0].get("event_ticker") or ref_meta.raw_id,
+                len(missing),
+                len(boundaries),
+            )
             return
 
         result.n_contracts_extracted += len(markets)
@@ -455,17 +493,63 @@ class CohortShadowDaemon:
         base_signal = self._base_signal_for(ref_meta.raw_id, ref_meta, spot)
 
         for predictor in self._predictors:
-
-            def _p_above(boundary: float, _pred: Any = predictor) -> float:
-                seq = seq_by_boundary.get(boundary)
-                if seq is None:
-                    return 0.5  # no history → uninformative
+            # Evaluate the challenger's raw P(S>boundary) sweep UP FRONT (one
+            # predict per boundary) so degeneracy is detectable before anything
+            # is recorded. A predict failure skips the CHALLENGER for this event
+            # — never a 0.5 stand-in (a stand-in inside a telescoping layer
+            # fabricates forecasts; see the P0-1 postmortem).
+            raws: dict[float, float] = {}
+            failed = False
+            for b in boundaries:
                 try:
-                    return float(_pred.predict(seq[-_pred.lookback :]).probability)
-                except Exception:  # noqa: BLE001 — one bad predict never poisons the event
-                    return 0.5
+                    seq = seq_by_boundary[b]
+                    raws[b] = float(predictor.predict(seq[-predictor.lookback :]).probability)
+                except Exception:  # noqa: BLE001 — skip challenger, never stub
+                    failed = True
+                    break
+            if failed:
+                result.predict_failures += 1
+                continue
 
-            ladder = band_probabilities(markets, _p_above)
+            # FLAT-SWEEP TRIPWIRE (the #1352 degeneracy class, DL edition): if the
+            # challenger's P(S>boundary) barely varies across the ladder, the
+            # telescoped partition is coherent-sum but DEGENERATE (all mass piles
+            # into whatever bucket the constant lands in; betweens ≈ 0). A model
+            # that ignores the strike produces exactly this — skip it rather than
+            # record plausible-looking garbage. Threshold is deliberately tiny
+            # (constants + numerically-flat only); a genuinely informative model
+            # sweeps a wide probability range across even a capped ladder.
+            if len(raws) >= _FLAT_SWEEP_MIN_BOUNDARIES:
+                spread = max(raws.values()) - min(raws.values())
+                if spread < FLAT_SWEEP_EPS:
+                    result.flat_sweeps += 1
+                    logger.warning(
+                        "cohort event %s: %s P(S>boundary) flat across %d boundaries "
+                        "(spread=%.2e < %.0e); challenger SKIPPED (degenerate sweep)",
+                        markets[0].get("event_ticker") or ref_meta.raw_id,
+                        getattr(predictor, "model_id", "?"),
+                        len(raws),
+                        spread,
+                        FLAT_SWEEP_EPS,
+                    )
+                    continue
+
+            def _p_above(boundary: float, _raws: dict[float, float] = raws) -> float:
+                # Pre-computed sweep only — a boundary the ladder asks for that we
+                # did not pre-compute is a contract bug; KeyError → challenger skip
+                # via the guard below, never a silent stub.
+                return _raws[boundary]
+
+            try:
+                ladder = band_probabilities(markets, _p_above)
+            except KeyError:
+                result.predict_failures += 1
+                logger.warning(
+                    "cohort event %s: ladder requested an un-swept boundary; challenger %s SKIPPED",
+                    markets[0].get("event_ticker") or ref_meta.raw_id,
+                    getattr(predictor, "model_id", "?"),
+                )
+                continue
             # Coherence telemetry: how often this challenger's raw P(S>boundary)
             # broke monotonicity (a model-incoherence signal the isotonic step
             # corrected). Surfaced per cycle for the PR6 dashboard metric.
@@ -573,7 +657,8 @@ class CohortShadowDaemon:
                 result = self.cycle()
                 logger.info(
                     "cohort cycle %d: contracts=%d extracted=%d recorded=%d skipped=%d "
-                    "events=%d coherence_violations=%d",
+                    "events=%d coherence_violations=%d seq_missing=%d ev_incomplete=%d "
+                    "flat_sweeps=%d predict_failures=%d",
                     n + 1,
                     result.n_contracts_seen,
                     result.n_contracts_extracted,
@@ -581,6 +666,10 @@ class CohortShadowDaemon:
                     result.n_rows_skipped,
                     result.events_processed,
                     result.coherence_violations,
+                    result.boundaries_missing_seq,
+                    result.events_skipped_incomplete,
+                    result.flat_sweeps,
+                    result.predict_failures,
                 )
             except KeyboardInterrupt:
                 logger.info("cohort daemon received SIGINT; stopping")

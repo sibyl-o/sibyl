@@ -663,11 +663,50 @@ def _event(event="KXBTC-26JUN0213") -> list[dict]:
     ]
 
 
+def _ladder_predictor(*, model_id: str, architecture: str, lookback: int = 2, probs=None):
+    """A strike-SENSITIVE fake: P(S>boundary) sweeps ``probs`` per boundary call.
+
+    P0-1 (2026-07-15): the old constant-prob fakes now (correctly) trip the
+    flat-sweep tripwire — a constant P(S>K) telescopes into a degenerate
+    partition, which is exactly the live failure the guard exists to stop. The
+    ladder tests therefore use a monotone-decreasing sweep, cycled so multiple
+    events/cycles keep working.
+    """
+    import itertools
+
+    p = MagicMock()
+    p.model_id = model_id
+    p.architecture = architecture
+    p.lookback = lookback
+    p._cohort_version = "v17"
+    seq = itertools.cycle(probs or [0.9, 0.5, 0.2])
+
+    def _predict(_seq):
+        prob = next(seq)
+        return SingleExpertPrediction(
+            probability=prob,
+            model_id=model_id,
+            architecture=architecture,
+            lookback=lookback,
+            metadata={"model_id": model_id, "architecture": architecture},
+        )
+
+    p.predict = MagicMock(side_effect=_predict)
+    return p
+
+
+def _ladder_predictors():
+    return [
+        _ladder_predictor(model_id="crypto_tft_v17", architecture="tft"),
+        _ladder_predictor(model_id="crypto_wavenet_v17", architecture="wavenet"),
+    ]
+
+
 class TestEventLadderCohort:
     """Real bracket events go through the coherent event-ladder, not per-contract."""
 
     def test_records_band_prob_per_bracket_per_challenger(self, tmp_path, decisions_path):
-        daemon = _build_daemon(tmp_path, decisions_path)
+        daemon = _build_daemon(tmp_path, decisions_path, predictors=_ladder_predictors())
         daemon._list_markets = MagicMock(return_value=_event())  # type: ignore[method-assign]
         result = daemon.cycle()
         # 4 brackets × 2 challengers = 8 rows, via the event-ladder path.
@@ -680,8 +719,8 @@ class TestEventLadderCohort:
         }
 
     def test_band_probs_sum_to_one_per_challenger(self, tmp_path, decisions_path):
-        # Constant predictor → coherent PMF still telescopes to 1 across the event.
-        daemon = _build_daemon(tmp_path, decisions_path)
+        # Strike-sensitive sweep → coherent PMF telescopes to 1 across the event.
+        daemon = _build_daemon(tmp_path, decisions_path, predictors=_ladder_predictors())
         daemon._list_markets = MagicMock(return_value=_event())  # type: ignore[method-assign]
         daemon.cycle()
         rows = _read_jsonl(decisions_path)
@@ -690,11 +729,13 @@ class TestEventLadderCohort:
             by_model[r["signal"]["model_id"]] = by_model.get(r["signal"]["model_id"], 0.0) + float(
                 r["signal"]["model_prob"]
             )
+        # Guard against a vacuous pass: both challengers must actually have recorded.
+        assert set(by_model) == {"crypto_tft_v17", "crypto_wavenet_v17"}
         for total in by_model.values():
             assert total == pytest.approx(1.0, abs=1e-6)
 
     def test_mixed_bracket_and_plain_route_separately(self, tmp_path, decisions_path):
-        daemon = _build_daemon(tmp_path, decisions_path)
+        daemon = _build_daemon(tmp_path, decisions_path, predictors=_ladder_predictors())
         markets = _event() + [_market("KXETH-260215-T3000")]  # plain (no geometry)
         daemon._list_markets = MagicMock(return_value=markets)  # type: ignore[method-assign]
         daemon.cycle()
@@ -704,6 +745,46 @@ class TestEventLadderCohort:
         # plain ETH contract recorded via per-contract path
         eth = [r for r in rows if r["contract_id"] == "KXETH-260215-T3000"]
         assert {r["signal"]["strategy"] for r in eth} == {"v17_cohort_shadow"}
+
+    def test_flat_sweep_challenger_skipped_sensitive_one_still_records(
+        self, tmp_path, decisions_path
+    ):
+        # P0-1 (b): a challenger whose P(S>boundary) is CONSTANT across the ladder
+        # is the degenerate class (betweens telescope to exactly 0.0) — it must be
+        # SKIPPED and counted, while a strike-sensitive challenger in the same
+        # event still records its 4 brackets.
+        flat = _fake_predictor(model_id="crypto_kan_v17", architecture="kan", lookback=2)
+        sensitive = _ladder_predictor(model_id="crypto_tft_v17", architecture="tft")
+        daemon = _build_daemon(tmp_path, decisions_path, predictors=[flat, sensitive])
+        daemon._list_markets = MagicMock(return_value=_event())  # type: ignore[method-assign]
+        result = daemon.cycle()
+        assert result.flat_sweeps == 1  # the constant challenger, skipped
+        assert result.n_rows_recorded == 4  # the sensitive challenger's 4 brackets
+        rows = _read_jsonl(decisions_path)
+        assert {r["signal"]["model_id"] for r in rows} == {"crypto_tft_v17"}
+
+    def test_incomplete_sequences_event_skipped(self, tmp_path, decisions_path, monkeypatch):
+        # P0-1 (c): ONE boundary without a sequence must skip the WHOLE event —
+        # never 0.5-fill it into the ladder (the exact live regime that produced
+        # 90.6% exact-0.0 recorded probs). Counters + error reason must be loud.
+        import sibyl.domains.crypto.cohort_shadow_daemon as csd
+
+        orig = csd.build_contract_sequence
+
+        def _broken_at_110(**kw):
+            if float(kw["metadata"].extra.get("strike", -1)) == 110.0:
+                return None  # the far/failed boundary
+            return orig(**kw)
+
+        monkeypatch.setattr(csd, "build_contract_sequence", _broken_at_110)
+        daemon = _build_daemon(tmp_path, decisions_path, predictors=_ladder_predictors())
+        daemon._list_markets = MagicMock(return_value=_event())  # type: ignore[method-assign]
+        result = daemon.cycle()
+        assert result.n_rows_recorded == 0  # nothing recorded — honest-or-empty
+        assert result.events_skipped_incomplete == 1
+        assert result.boundaries_missing_seq == 1
+        assert set(result.errors_by_contract.values()) == {"incomplete_sequences"}
+        assert _read_jsonl(decisions_path) == []
 
     def test_events_processed_counted(self, tmp_path, decisions_path):
         daemon = _build_daemon(tmp_path, decisions_path)
