@@ -222,7 +222,7 @@ def _run(db: ScalarLedgerFakeDb, cfg: ScoreboardConfig, event_tickers: list[str]
             settlements.append(_settlement(sig, outcome=outcome, st=st, floor=floor, cap=cap))
     # Phase 2 — brackets settle (resolution time).
     for ev in settlements:
-        ledger.on_settlement(ev)  # back-fills the open row
+        ledger.mark_settled(ev, settle_reason="forecast")  # back-fill as the SWEEP does
         scoreboard.on_settlement(ev)  # scalar branch
     return ledger, scoreboard
 
@@ -308,7 +308,7 @@ def test_crypto_incomplete_event_writes_nothing(tmp_path):
     # Settle only the first TWO brackets; the greater tail stays open.
     for sig, (cid, prob, st, floor, cap, outcome) in list(zip(sigs, brackets, strict=True))[:2]:
         ev = _settlement(sig, outcome=outcome, st=st, floor=floor, cap=cap)
-        ledger.on_settlement(ev)
+        ledger.mark_settled(ev, settle_reason="forecast")
         scoreboard.on_settlement(ev)
     assert scoreboard.computed == 0
     assert db.series == []
@@ -372,7 +372,7 @@ def test_crypto_same_bracket_reemissions_collapse_to_one_per_bracket(tmp_path):
 
     # Settle every re-emission, earliest-first (9 settled rows for 3 brackets).
     for _ts, ev in sorted(settlements, key=lambda x: x[0]):
-        ledger.on_settlement(ev)
+        ledger.mark_settled(ev, settle_reason="forecast")
         scoreboard.on_settlement(ev)
 
     settled = [r for r in db.ledger.values() if r.get("settled_at") is not None]
@@ -417,7 +417,7 @@ def test_crypto_series_row_and_sidecar_carry_market_baseline(tmp_path):
         )
         settlements.append(_settlement(sig, outcome=outcome, st=st, floor=floor, cap=cap))
     for ev in settlements:
-        ledger.on_settlement(ev)
+        ledger.mark_settled(ev, settle_reason="forecast")
         scoreboard.on_settlement(ev)
 
     rps_rows = [r for r in db.series if r.get("metric_kind") == "rps"]

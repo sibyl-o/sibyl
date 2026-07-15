@@ -142,7 +142,9 @@ def test_crypto_scoreboard_end_to_end_real_pg(db, tmp_path):
                 settlements.append(_settlement(sig, outcome=outcome, st=st, floor=floor, cap=cap))
         # Phase 2 — brackets settle (resolution time).
         for ev in settlements:
-            ledger.on_settlement(ev)  # back-fills the open row in real PG
+            ledger.mark_settled(
+                ev, settle_reason="forecast"
+            )  # back-fills in real PG, as the SWEEP does
             scoreboard.on_settlement(ev)  # reads real ledger → rps series + sidecar
 
         # A real RPS series row landed in PG.
@@ -268,7 +270,7 @@ def test_crypto_rescore_same_events_no_duplicate_series_rows(db, tmp_path):
                 )
                 settlements.append(_ev(sig, outcome=outcome, st=st, floor=floor, cap=cap))
         for ev in settlements:
-            ledger.on_settlement(ev)
+            ledger.mark_settled(ev, settle_reason="forecast")
             scoreboard.on_settlement(ev)
 
         total_first, distinct_first = _counts()
