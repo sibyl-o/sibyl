@@ -325,3 +325,55 @@ def test_near_money_bracket_gets_substantive_mass(model):
     assert res["band_prob_method"] == "lognormal_ladder"
     assert res["probability"] > 0.1  # substantive, not clamp-floored (was 0.01 live)
     bracket_scan.clear_scanned_markets()
+
+
+def test_latest_partition_returns_full_ladder_after_warm(model):
+    bracket_scan.clear_scanned_markets()
+    bracket_scan.register_scanned_markets(_markets())  # the full ladder
+    # warm the memo by scoring ONE leg
+    model.predict_full(f"{_EVENT}-B60000", _meta(f"{_EVENT}-B60000", floor=60000.0, cap=60500.0))
+    probs = model.latest_partition(_EVENT)
+    assert probs is not None
+    assert set(probs) == {m["ticker"] for m in _markets()}  # ALL brackets, not just the queried one
+    assert abs(sum(probs.values()) - 1.0) <= 0.01  # telescopes
+    bracket_scan.clear_scanned_markets()
+
+
+def test_latest_partition_none_when_cold(model):
+    assert model.latest_partition("KXBTC-NEVER") is None
+
+
+def test_latest_partition_returns_most_recent_snapshot(model):
+    # End-of-cycle multi-snapshot: the SAME event is scored at two DIFFERENT spots
+    # (two distinct _ladder_cache keys). latest_partition must return the probs of
+    # the MOST-RECENTLY-scored snapshot — a stale return would silently create a
+    # mixed-basis partition (the exact P1b failure this accessor exists to prevent).
+    bracket_scan.clear_scanned_markets()
+    bracket_scan.register_scanned_markets(_markets())
+
+    # Snapshot 1: spot 61000, survival centered at 61000 (fixture default stub).
+    model.predict_full(f"{_EVENT}-B60000", _meta(f"{_EVENT}-B60000", floor=60000.0, cap=60500.0))
+    first = dict(model.latest_partition(_EVENT))  # single entry → clean single-match read
+
+    # Snapshot 2: a DIFFERENT spot (→ a second distinct cache key) AND a different
+    # survival center (→ different probs), scored LAST so it is the freshest.
+    model._spot_prices["BTC"] = 61500.0
+    model._predict_ml = lambda metadata, **_ctx: {  # type: ignore[assignment]
+        "probability": _survival(float(metadata.extra["strike"]), center=61500.0)
+    }
+    model.predict_full(f"{_EVENT}-B60000", _meta(f"{_EVENT}-B60000", floor=60000.0, cap=60500.0))
+
+    # TWO distinct cache entries for the event → the "freshest of several" loop
+    # branch (overwriting a prior match) is genuinely exercised.
+    assert sum(1 for k in model._ladder_cache if k[0] == _EVENT) == 2
+
+    latest = model.latest_partition(_EVENT)
+    assert latest is not None
+    assert set(latest) == {m["ticker"] for m in _markets()}  # still the full ladder
+    assert abs(sum(latest.values()) - 1.0) <= 0.01  # telescopes
+    # Freshest, NOT stale: the second snapshot's probs differ from the first, and
+    # latest_partition returns the second (last-touched) entry, not the first.
+    assert latest != first
+    last_key = [k for k in model._ladder_cache if k[0] == _EVENT][-1]
+    assert latest == model._ladder_cache[last_key]["probs"]
+    bracket_scan.clear_scanned_markets()

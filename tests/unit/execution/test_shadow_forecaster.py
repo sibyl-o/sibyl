@@ -15,11 +15,13 @@ state at record time.
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import UTC, datetime
 from typing import Any
 
 import pandas as pd
 from structlog.testing import capture_logs
 
+from sibyl.domains.crypto import bracket_scan
 from sibyl.execution.shadow_forecaster import ShadowForecaster
 from sibyl.models.registry import ModelEntry
 from sibyl.trading.signal import Signal
@@ -43,7 +45,11 @@ class _FakeLedger:
 
 class _FakeModel:
     """Fake ``CryptoPredictionModel``-shaped model: ``predict_full`` returns the
-    real ``probability``/``confidence`` key shape (verify-note 2)."""
+    real ``probability``/``confidence`` key shape (verify-note 2).
+
+    ``latest_partition_result`` (Task 5 shape, P1b) optionally stubs
+    ``latest_partition(event_ticker) -> dict[str, float] | None`` for the
+    ``record_event_ladder`` tests — ``None`` (default) mirrors a cold memo."""
 
     def __init__(
         self,
@@ -51,17 +57,24 @@ class _FakeModel:
         probability: float = 0.65,
         confidence: float = 0.8,
         raise_error: bool = False,
+        latest_partition_result: dict[str, float] | None = None,
     ) -> None:
         self.probability = probability
         self.confidence = confidence
         self.raise_error = raise_error
         self.calls: list[tuple[str, Any, dict[str, Any]]] = []
+        self.latest_partition_result = latest_partition_result
+        self.latest_partition_calls: list[str] = []
 
     def predict_full(self, contract_id: str, metadata: Any, **context: Any) -> dict[str, Any]:
         self.calls.append((contract_id, metadata, context))
         if self.raise_error:
             raise RuntimeError("boom: predict_full exploded")
         return {"probability": self.probability, "confidence": self.confidence}
+
+    def latest_partition(self, event_ticker: str) -> dict[str, float] | None:
+        self.latest_partition_calls.append(event_ticker)
+        return self.latest_partition_result
 
 
 def _entry(
@@ -603,3 +616,329 @@ def test_observe_geometry_kwargs_default_to_none_backward_compatible():
     assert kwargs["floor_strike"] is None
     assert kwargs["cap_strike"] is None
     assert kwargs["horizon_bucket"] is None
+
+
+# --- Task 6 (P1b): warm() — the compute-only half of observe() --------------
+#
+# warm() runs predict_full (which, for crypto, populates
+# CryptoPredictionModel._ladder_cache as a side effect via
+# _coherent_partition_for_event) but records NOTHING: no ledger call, no
+# _seen mutation. This is deliberately additive — observe() itself is
+# untouched (see the full Task-1/Step-0 suite above, which still exercises
+# observe() end to end and must keep passing byte-for-byte).
+
+
+def test_warm_calls_predict_full_and_records_nothing():
+    ledger = _FakeLedger()
+    model = _FakeModel(probability=0.65, confidence=0.8)
+    fc = _forecaster(ledger, entry=_entry(), model=model)
+
+    fc.warm("KXBTC-26JUL0508-B62000", metadata={}, spot_price=62000.0, data_freshness={})
+
+    assert len(model.calls) == 1
+    assert model.calls[0][0] == "KXBTC-26JUL0508-B62000"
+    assert model.calls[0][2] == {"spot_price": 62000.0, "data_freshness": {}}
+    assert ledger.calls == []
+    assert fc._seen == set()
+    assert fc.recorded == 0
+    assert fc.errors == 0
+
+
+def test_warm_with_no_model_loaded_is_idle_not_error():
+    ledger = _FakeLedger()
+    fc = _forecaster(ledger, entry=None, model=None)
+
+    fc.warm("KXBTC-26JUL0508-B62000", metadata={}, spot_price=62000.0)
+
+    assert ledger.calls == []
+    assert fc.errors == 0
+
+
+def test_warm_predict_full_raises_is_swallowed():
+    ledger = _FakeLedger()
+    model = _FakeModel(raise_error=True)
+    fc = _forecaster(ledger, entry=_entry(), model=model)
+
+    fc.warm("KXBTC-26JUL0508-B62000", metadata={}, spot_price=62000.0)
+
+    assert ledger.calls == []
+    assert fc.errors == 1
+    assert fc.recorded == 0
+
+
+def test_warm_ignores_seen_state_and_never_touches_it():
+    """warm() has no dedup notion of its own — it's a fresh compute every
+    call (the point is to keep the ladder memo fresh at THIS cycle's
+    context), and it must never read or write ``_seen`` (that set is
+    reserved for actual ledger-recording dedup in observe()/
+    record_event_ladder())."""
+    ledger = _FakeLedger()
+    model = _FakeModel()
+    fc = _forecaster(ledger, entry=_entry(), model=model)
+    fc._seen.add("KXBTC-26JUL0508-B62000")  # simulate an already-recorded contract
+
+    fc.warm("KXBTC-26JUL0508-B62000", metadata={}, spot_price=62000.0)
+
+    assert len(model.calls) == 1  # still computed, not skipped
+    assert fc._seen == {"KXBTC-26JUL0508-B62000"}  # untouched
+
+
+# --- Task 6 (P1b): record_event_ladder() — full-ladder record-only writer ---
+#
+# Reads model.latest_partition(event_ticker) (Task 5 shape: {ticker: p_yes}
+# or None on a cold memo) and records one record_only=True row per bracket,
+# resolving geometry per-ticker via crypto_bracket_fields exactly as the
+# directional.py/hybrid.py seam does for a single contract in observe().
+
+_LADDER_EVENT = "KXBTC-26JUL0508"
+
+
+def _ladder_markets() -> list[dict[str, Any]]:
+    return [
+        {
+            "ticker": f"{_LADDER_EVENT}-L",
+            "strike_type": "less",
+            "cap_strike": 60000.0,
+            "event_ticker": _LADDER_EVENT,
+        },
+        {
+            "ticker": f"{_LADDER_EVENT}-B60000",
+            "strike_type": "between",
+            "floor_strike": 60000.0,
+            "cap_strike": 61000.0,
+            "event_ticker": _LADDER_EVENT,
+        },
+        {
+            "ticker": f"{_LADDER_EVENT}-G",
+            "strike_type": "greater",
+            "floor_strike": 61000.0,
+            "event_ticker": _LADDER_EVENT,
+        },
+    ]
+
+
+class _PartialFailLedger:
+    """Like ``_FakeLedger`` but returns ``None`` (write failure) for one
+    specific contract_id — lets a test verify that a single bad/failed
+    bracket doesn't abort recording the rest of the partition."""
+
+    def __init__(self, *, fail_contract_id: str) -> None:
+        self.fail_contract_id = fail_contract_id
+        self.calls: list[Signal] = []
+        self.call_kwargs: list[dict[str, Any]] = []
+
+    def record_prediction(
+        self, signal: Signal, *, market_price_cents: int | None = None, **kwargs: Any
+    ) -> str | None:
+        self.calls.append(signal)
+        self.call_kwargs.append({"market_price_cents": market_price_cents, **kwargs})
+        if signal.contract_id == self.fail_contract_id:
+            return None
+        return f"pid-{signal.contract_id}"
+
+
+class _RaisingLedger:
+    """Ledger whose ``record_prediction`` always raises — for the fail-soft
+    "ledger misbehaves" regression."""
+
+    def record_prediction(self, *args: Any, **kwargs: Any) -> str | None:
+        raise RuntimeError("boom: ledger exploded")
+
+
+class _RaisingModel:
+    """Model whose ``latest_partition`` always raises — for the fail-soft
+    "model misbehaves" regression."""
+
+    def latest_partition(self, event_ticker: str) -> dict[str, float] | None:
+        raise RuntimeError("boom: model exploded")
+
+
+def test_record_event_ladder_records_one_row_per_bracket_with_forecast_prob():
+    bracket_scan.clear_scanned_markets()
+    bracket_scan.register_scanned_markets(_ladder_markets())
+    try:
+        ledger = _FakeLedger()
+        partition = {
+            f"{_LADDER_EVENT}-L": 0.1,
+            f"{_LADDER_EVENT}-B60000": 0.6,
+            f"{_LADDER_EVENT}-G": 0.3,
+        }
+        model = _FakeModel(latest_partition_result=partition)
+        fc = _forecaster(ledger, entry=_entry(), model=model)
+
+        count = fc.record_event_ladder(_LADDER_EVENT)
+
+        assert count == 3
+        assert len(ledger.calls) == 3
+        by_ticker = dict(zip((s.contract_id for s in ledger.calls), ledger.calls, strict=True))
+        kwargs_by_ticker = dict(
+            zip((s.contract_id for s in ledger.calls), ledger.call_kwargs, strict=True)
+        )
+        for ticker, p in partition.items():
+            sig = by_ticker[ticker]
+            kwargs = kwargs_by_ticker[ticker]
+            assert sig.metadata["forecast_prob"] == p
+            # Explicit shadow identity — same keystone guarantee as observe().
+            assert sig.metadata["model_id"] == "crypto_v14_shadow"
+            assert sig.metadata["model_version"] == 3
+            assert sig.metadata["model_dir"] == "/models/crypto_v14"
+            assert sig.quantity == 0
+            assert kwargs["record_only"] is True
+            assert kwargs["event_ticker"] == _LADDER_EVENT
+        # Per-bracket geometry resolved from the scanned-market cache.
+        between_kwargs = kwargs_by_ticker[f"{_LADDER_EVENT}-B60000"]
+        assert between_kwargs["strike_type"] == "between"
+        assert between_kwargs["floor_strike"] == 60000.0
+        assert between_kwargs["cap_strike"] == 61000.0
+        greater_kwargs = kwargs_by_ticker[f"{_LADDER_EVENT}-G"]
+        assert greater_kwargs["strike_type"] == "greater"
+        assert greater_kwargs["floor_strike"] == 61000.0
+        assert fc._seen == set(partition)
+        assert fc.recorded == 3
+        assert fc.errors == 0
+    finally:
+        bracket_scan.clear_scanned_markets()
+
+
+def test_record_event_ladder_cold_memo_records_nothing():
+    ledger = _FakeLedger()
+    model = _FakeModel(latest_partition_result=None)
+    fc = _forecaster(ledger, entry=_entry(), model=model)
+
+    count = fc.record_event_ladder("KXBTC-NEVER-SCORED")
+
+    assert count == 0
+    assert ledger.calls == []
+    assert fc._seen == set()
+    assert fc.recorded == 0
+
+
+def test_record_event_ladder_explicit_snapshot_stamps_every_created_at():
+    # P1b hardening: the caller (LiveTrader._record_crypto_full_ladders) passes the
+    # SAME snapshot it stamped on the production identity's rows — every synthesized
+    # shadow bracket signal must carry it verbatim, so all rows of BOTH identities'
+    # partitions share ONE predicted_at and the paired comparator's `since`
+    # predicate can never bisect a partition.
+    ledger = _FakeLedger()
+    partition = {
+        f"{_LADDER_EVENT}-L": 0.1,
+        f"{_LADDER_EVENT}-B60000": 0.6,
+        f"{_LADDER_EVENT}-G": 0.3,
+    }
+    model = _FakeModel(latest_partition_result=partition)
+    fc = _forecaster(ledger, entry=_entry(), model=model)
+    ts = datetime(2026, 7, 5, 12, 34, 56, tzinfo=UTC)
+
+    count = fc.record_event_ladder(_LADDER_EVENT, snapshot=ts)
+
+    assert count == 3
+    created_ats = [s.created_at for s in ledger.calls]
+    assert set(created_ats) == {ts}  # every row carries the caller's snapshot
+    assert len(set(created_ats)) == 1
+
+
+def test_record_event_ladder_default_snapshot_is_single_method_entry_timestamp():
+    # Default (snapshot=None): ONE now() computed at method entry — never a fresh
+    # per-bracket now(), which would split one partition's predicted_at across rows.
+    ledger = _FakeLedger()
+    partition = {
+        f"{_LADDER_EVENT}-L": 0.1,
+        f"{_LADDER_EVENT}-B60000": 0.6,
+        f"{_LADDER_EVENT}-G": 0.3,
+    }
+    model = _FakeModel(latest_partition_result=partition)
+    fc = _forecaster(ledger, entry=_entry(), model=model)
+
+    count = fc.record_event_ladder(_LADDER_EVENT)
+
+    assert count == 3
+    created_ats = [s.created_at for s in ledger.calls]
+    assert len(set(created_ats)) == 1  # single snapshot even on the default path
+
+
+def test_record_event_ladder_with_no_model_loaded_is_idle_not_error():
+    ledger = _FakeLedger()
+    fc = _forecaster(ledger, entry=None, model=None)
+
+    count = fc.record_event_ladder("KXBTC-ANY")
+
+    assert count == 0
+    assert ledger.calls == []
+    assert fc.errors == 0
+
+
+def test_record_event_ladder_seen_dedup_second_call_records_nothing_new():
+    bracket_scan.clear_scanned_markets()
+    bracket_scan.register_scanned_markets(_ladder_markets())
+    try:
+        ledger = _FakeLedger()
+        partition = {
+            f"{_LADDER_EVENT}-L": 0.1,
+            f"{_LADDER_EVENT}-B60000": 0.6,
+            f"{_LADDER_EVENT}-G": 0.3,
+        }
+        model = _FakeModel(latest_partition_result=partition)
+        fc = _forecaster(ledger, entry=_entry(), model=model)
+
+        first = fc.record_event_ladder(_LADDER_EVENT)
+        second = fc.record_event_ladder(_LADDER_EVENT)
+
+        assert first == 3
+        assert second == 0
+        assert len(ledger.calls) == 3
+    finally:
+        bracket_scan.clear_scanned_markets()
+
+
+def test_record_event_ladder_partial_failure_still_records_the_others():
+    """A single bracket whose ledger write fails (record_prediction returns
+    None) must not abort the rest of the partition — the others still get
+    recorded, and only the failed ticker is left out of ``_seen`` (so it is
+    retried next cycle, never orphaned)."""
+    bracket_scan.clear_scanned_markets()
+    bracket_scan.register_scanned_markets(_ladder_markets())
+    try:
+        partition = {
+            f"{_LADDER_EVENT}-L": 0.1,
+            f"{_LADDER_EVENT}-B60000": 0.6,
+            f"{_LADDER_EVENT}-G": 0.3,
+        }
+        model = _FakeModel(latest_partition_result=partition)
+        ledger = _PartialFailLedger(fail_contract_id=f"{_LADDER_EVENT}-B60000")
+        fc = _forecaster(ledger, entry=_entry(), model=model)
+
+        count = fc.record_event_ladder(_LADDER_EVENT)
+
+        assert count == 2
+        assert len(ledger.calls) == 3  # all three attempted
+        assert f"{_LADDER_EVENT}-L" in fc._seen
+        assert f"{_LADDER_EVENT}-G" in fc._seen
+        assert f"{_LADDER_EVENT}-B60000" not in fc._seen  # failed write not marked seen
+    finally:
+        bracket_scan.clear_scanned_markets()
+
+
+def test_record_event_ladder_never_raises_when_ledger_misbehaves():
+    bracket_scan.clear_scanned_markets()
+    bracket_scan.register_scanned_markets(_ladder_markets())
+    try:
+        model = _FakeModel(latest_partition_result={f"{_LADDER_EVENT}-L": 0.2})
+        fc = _forecaster(_RaisingLedger(), entry=_entry(), model=model)
+
+        count = fc.record_event_ladder(_LADDER_EVENT)
+
+        assert count == 0
+        assert fc.errors >= 1
+    finally:
+        bracket_scan.clear_scanned_markets()
+
+
+def test_record_event_ladder_never_raises_when_model_misbehaves():
+    ledger = _FakeLedger()
+    fc = _forecaster(ledger, entry=_entry(), model=_RaisingModel())
+
+    count = fc.record_event_ladder("KXBTC-ANY")
+
+    assert count == 0
+    assert fc.errors == 1
+    assert ledger.calls == []
