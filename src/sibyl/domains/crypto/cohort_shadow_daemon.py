@@ -263,7 +263,61 @@ class CohortShadowDaemon:
         # contract universe instead of recording zero decisions.
         self._last_markets: list[dict[str, Any]] = []
         # Feature_names captured eagerly so per-cycle dispatch is fast.
-        self._feature_names: list[str] = list(extractor.feature_names())
+        self._feature_names: list[str] = self._resolve_feature_names(extractor, predictors)
+
+    @staticmethod
+    def _resolve_feature_names(extractor: Any, predictors: list[Any]) -> list[str]:
+        """Serve sequences on the MODELS' trained feature columns (P0-1 (a)).
+
+        The daemon used to build sequences on ``extractor.feature_names()`` —
+        the FULL, GROWING extractor set (223 by 2026-07). The models' input
+        width is frozen at training time (106 ``feature_cols``), so once the
+        extractor grew past it (~mid-June), EVERY ``predict()`` raised a
+        width-mismatch — and the old 0.5 fallback silently converted that into
+        the dead 0.0/0.5 stream (the identical-ECE postmortem). Train/serve
+        parity requires the sequence be built on the exact ``feature_cols``
+        (names AND order) the models trained on.
+
+        All cohort members share one list by construction (one training
+        pipeline). A member whose cols diverge from the consensus is logged
+        LOUDLY — its predicts will raise and be counted per event
+        (``predict_failures``), honest-or-empty. Falls back to the extractor
+        list when no predictor exposes ``feature_cols`` (test fakes, legacy
+        artifacts).
+        """
+        # Strict duck-typing: only a real list/tuple of names counts (injected
+        # test doubles are MagicMocks whose attribute access auto-creates truthy
+        # child mocks — those must fall through to the extractor fallback).
+        cols_by_model = {
+            getattr(p, "model_id", "?"): [str(c) for c in pc]
+            for p in predictors
+            if isinstance((pc := getattr(p, "feature_cols", None)), (list, tuple)) and pc
+        }
+        if not cols_by_model:
+            return list(extractor.feature_names())
+        consensus = next(iter(cols_by_model.values()))
+        for model_id, cols in cols_by_model.items():
+            if cols != consensus:
+                logger.error(
+                    "cohort: %s feature_cols diverge from the consensus (%d vs %d "
+                    "cols) — its predictions will fail loudly per event",
+                    model_id,
+                    len(cols),
+                    len(consensus),
+                )
+        try:
+            available = set(extractor.feature_names())
+            missing = [c for c in consensus if c not in available]
+            if missing:
+                logger.error(
+                    "cohort: %d trained feature_cols missing from the live "
+                    "extractor (will extract NaN-filled): %s",
+                    len(missing),
+                    missing[:8],
+                )
+        except Exception:  # noqa: BLE001 — advisory check only
+            logger.debug("cohort: extractor.feature_names() unavailable", exc_info=True)
+        return consensus
 
     # ── snapshots + helpers ─────────────────────────────────────────
 

@@ -675,6 +675,43 @@ def _event(event="KXBTC-26JUN0213") -> list[dict]:
     ]
 
 
+class TestResolveFeatureNames:
+    """P0-1 (a): sequences must be built on the MODELS' trained feature_cols,
+    not the extractor's full (growing) list — the width mismatch made every
+    predict() raise and the old 0.5 fallback turned that into the dead stream."""
+
+    def test_consensus_feature_cols_win_over_extractor(self, tmp_path, decisions_path):
+        cols = ["ret_1d", "moneyness", "tte_days"]
+        preds = [
+            _fake_predictor(model_id="crypto_tft_v17", architecture="tft", lookback=3),
+            _fake_predictor(model_id="crypto_wavenet_v17", architecture="wavenet", lookback=5),
+        ]
+        for p in preds:
+            p.feature_cols = list(cols)
+        daemon = _build_daemon(tmp_path, decisions_path, predictors=preds)
+        assert daemon._feature_names == cols  # NOT the extractor's default 3-name list
+
+    def test_no_feature_cols_falls_back_to_extractor(self, tmp_path, decisions_path):
+        preds = [
+            _fake_predictor(model_id="crypto_tft_v17", architecture="tft", lookback=3),
+        ]
+        preds[0].feature_cols = None
+        daemon = _build_daemon(tmp_path, decisions_path, predictors=preds)
+        assert daemon._feature_names == ["ret_1d", "vol_7d", "rsi_14"]  # extractor default
+
+    def test_divergent_member_logged_consensus_used(self, tmp_path, decisions_path, caplog):
+        import logging as _logging
+
+        a = _fake_predictor(model_id="crypto_tft_v17", architecture="tft", lookback=3)
+        b = _fake_predictor(model_id="crypto_kan_v17", architecture="kan", lookback=3)
+        a.feature_cols = ["ret_1d", "moneyness"]
+        b.feature_cols = ["ret_1d", "vol_7d", "rsi_14", "extra"]
+        with caplog.at_level(_logging.ERROR):
+            daemon = _build_daemon(tmp_path, decisions_path, predictors=[a, b])
+        assert daemon._feature_names == ["ret_1d", "moneyness"]  # first = consensus
+        assert any("diverge from the consensus" in r.message for r in caplog.records)
+
+
 def _ladder_predictor(*, model_id: str, architecture: str, lookback: int = 2, probs=None):
     """A strike-SENSITIVE fake: P(S>boundary) sweeps ``probs`` per boundary call.
 
