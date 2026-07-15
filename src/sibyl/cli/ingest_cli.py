@@ -447,9 +447,22 @@ def _ingest_nhl(seasons_str: str | None, source: str, console: Console) -> None:
     if seasons_str:
         seasons = [int(s.strip()) for s in seasons_str.split(",")]
     else:
-        # Default to current season (2026 as of writing); operator can
-        # override via --seasons.
-        seasons = [2026]
+        # Dynamic default — the CURRENT NHL season by END-year convention
+        # (Oct 2026–Jun 2027 = season 2027, matching the fetcher's rule), so a
+        # hardcoded year (the old `[2026]`) never goes stale at season turnover.
+        # Jul/Aug is the TRANSITION window: ingest BOTH the just-finished season
+        # (late stat corrections keep flowing) and the upcoming one (its schedule
+        # publishes in July; empty scans self-heal until then). Sep onward the
+        # new season is unambiguous. Operator can still override via --seasons.
+        from datetime import UTC, datetime
+
+        _now = datetime.now(UTC)
+        if _now.month in (7, 8):
+            seasons = [_now.year, _now.year + 1]
+        elif _now.month >= 9:
+            seasons = [_now.year + 1]
+        else:
+            seasons = [_now.year]
 
     if source == "edge":
         console.print("[bold green]Ingesting NHL EDGE season aggregates[/]")
