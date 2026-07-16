@@ -273,7 +273,7 @@ skips = ["B608", "B108", "B324", "B310", "B314", "B615", "B301"]
 [dependency-groups]
 dev = [
     "types-beautifulsoup4>=4.12.0.20250516",
-    "types-requests>=2.33.0.20260518",
+    "types-requests>=2.33.0.20260712",
     "types-PyYAML>=6.0.12.20260518",
 ]
 
