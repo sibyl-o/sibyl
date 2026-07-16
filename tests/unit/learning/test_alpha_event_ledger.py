@@ -28,6 +28,35 @@ from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent
 from sibyl.markets.base import Side
 from sibyl.trading.signal import Signal
 
+
+@pytest.fixture(autouse=True)
+def _neutralize_ambient_db(request, monkeypatch):
+    """Keep this DB-free unit file hermetic w.r.t. the ambient ``get_db()`` singleton.
+
+    Every real unit test here injects an explicit in-memory ``db=`` (``FakeDb`` / ``_DB``),
+    so ``AlphaEventLedger._db_explicit`` wins and ``get_db()`` is never consulted. The
+    exception is the ``*_fail_soft_on_no_db`` tests, which pass ``db=None`` to exercise
+    the fail-soft path — but the ``_db`` property then auto-resolves the shared
+    ``get_db()`` singleton (``SibylDatabase.from_env()``). On a box running the flywheel
+    that resolves a POPULATED local Postgres (``.env``), so "no DB" reads real rows and
+    the ``== []`` / ``== 0`` assert fails — deterministic here, green in CI (which has no
+    reachable DB). Force ``get_db()`` unavailable so ``db=None`` genuinely means "no DB"
+    on every host: the ``_db`` property catches the error and yields ``None``.
+
+    Skipped for ``@pytest.mark.integration`` (the real-PG tests below legitimately hit
+    devdb via ``get_db()``). Mirrors the autouse-hermetic pattern in ``tests/conftest.py``
+    (``_scrub_external_credentials`` / ``_neutralize_operational_flags``).
+    """
+    if request.node.get_closest_marker("integration") is not None:
+        return
+    import sibyl.db
+
+    def _unavailable():
+        raise RuntimeError("ambient DB neutralized for DB-free unit tests")
+
+    monkeypatch.setattr(sibyl.db, "get_db", _unavailable)
+
+
 # ── In-memory FakeDb modelling alpha_event_ledger ──────────────────────────
 
 
