@@ -900,3 +900,80 @@ class TestExitCancelReplace:
         await executor.submit_signal(self._exit_signal(price_cents=55))
         second = await executor.submit_signal(self._exit_signal(price_cents=52))
         assert second is None  # 3¢ < configured 5¢ — skip
+
+
+class TestExitReplaceSafety:
+    """Panel amendments: fills defer the replacement; churn is rate-limited."""
+
+    _exit_signal = staticmethod(TestExitCancelReplace._exit_signal)
+    _client = staticmethod(TestExitCancelReplace._client)
+
+    async def test_fills_on_old_order_defer_replacement(self):
+        """A (partially) filled old exit means signal.quantity was clamped
+        against a possibly-stale position — cancel the stale order but DEFER
+        the fresh submit to the next cycle's re-clamped signal (over-exit on
+        a stale quantity is the #1371 flip class)."""
+        client = self._client()
+        executor = TradeExecutor(client, ExecutorConfig(max_retries=0))
+
+        first = await executor.submit_signal(self._exit_signal(price_cents=55, quantity=100))
+        # The resting exit partially fills inside the client (sweep).
+        client._placed[first.order_id].filled_quantity = 30
+        client._placed[first.order_id].status = OrderStatus.PARTIAL
+
+        second = await executor.submit_signal(self._exit_signal(price_cents=50, quantity=100))
+        assert second is None  # deferred — no replacement this cycle
+        client.cancel_order.assert_awaited_once_with(first.order_id)
+        assert first.order_id not in executor._tracked  # stale order evicted
+
+        # Next cycle: way is clear, freshly-clamped exit goes straight through.
+        third = await executor.submit_signal(self._exit_signal(price_cents=50, quantity=70))
+        assert third is not None
+
+    async def test_requote_cooldown_limits_churn(self):
+        client = self._client()
+        executor = TradeExecutor(
+            client,
+            ExecutorConfig(max_retries=0, exit_requote_min_interval_s=3600.0),
+        )
+
+        await executor.submit_signal(self._exit_signal(price_cents=55))
+        replaced = await executor.submit_signal(self._exit_signal(price_cents=50))
+        assert replaced is not None  # first requote allowed
+        again = await executor.submit_signal(self._exit_signal(price_cents=45))
+        assert again is None  # within cooldown — skip, keep the resting exit
+        assert client.cancel_order.await_count == 1
+
+    async def test_zero_threshold_clamped_to_one(self):
+        client = self._client()
+        executor = TradeExecutor(
+            client, ExecutorConfig(max_retries=0, exit_requote_min_move_cents=0)
+        )
+
+        await executor.submit_signal(self._exit_signal(price_cents=55))
+        dup = await executor.submit_signal(self._exit_signal(price_cents=55))
+        assert dup is None  # same price never counts as "moved"
+        client.cancel_order.assert_not_awaited()
+
+    async def test_failed_cancel_rechecks_terminal_state(self):
+        """If the cancel fails because the order actually FILLED, a re-refresh
+        must evict it instead of suppressing the incoming exit forever."""
+        client = self._client()
+        executor = TradeExecutor(client, ExecutorConfig(max_retries=0))
+
+        first = await executor.submit_signal(self._exit_signal(price_cents=55))
+
+        async def _cancel_too_late(order_id):
+            # Between refresh and cancel the order fully filled; the exchange
+            # refuses the cancel and the client raises.
+            client._placed[order_id].status = OrderStatus.FILLED
+            client._placed[order_id].filled_quantity = client._placed[order_id].quantity
+            raise MarketConnectionError("too late — already filled")
+
+        client.cancel_order.side_effect = _cancel_too_late
+
+        second = await executor.submit_signal(self._exit_signal(price_cents=50))
+        # The re-refresh sees FILLED → evicts; whether the fresh exit submits
+        # now or next cycle, the tracker must not hold the dead order.
+        assert first.order_id not in executor._tracked
+        assert second is None  # filled ⇒ fills-defer applies — no same-cycle submit
