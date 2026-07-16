@@ -62,8 +62,17 @@ and broken compression policies.
 section is empty. Restore fully, then `INSERT INTO ... SELECT` across.
 
 Fresh-box extras: apply the decrypted `roles_*.sql` first (`psql -d postgres
--f`), and pin the TimescaleDB image to the prod version (currently
-`timescale/timescaledb:latest-pg16`); a newer extension needs
+-f`), and pin the TimescaleDB image to the version **stamped in the dump**
+(prod's `pg_extension.extversion` at dump time — 2.25.2 as of 2026-07-14).
+`timescale/timescaledb:latest-pg16` is a FLOATING tag, not a pin: it has
+already drifted minor versions ahead of the never-recreated prod container,
+and restoring under a newer extension makes `timescaledb_post_restore()`
+abort at its catalog version check (`catalog version mismatch, expected
+"<restore-side>" seen "<dump>"`) — leaving `timescaledb.restoring` set and
+background workers stopped. On gmk, get the true pin from the live
+container (`docker inspect sibyl-db-1 --format '{{.Image}}'` — the drill
+script now does exactly this); on a fresh box, install the dump's exact
+version first, restore, then step newer via
 `ALTER EXTENSION timescaledb UPDATE` after post_restore.
 
 ## Restore drill

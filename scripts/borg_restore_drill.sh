@@ -174,15 +174,33 @@ echo "── starting throwaway postgres container ──"
 # TimescaleDB and restoring it into an extension-less postgres produced
 # thousands of catalog errors (3852 on 2026-07-11 — the whole timescale
 # internal schema fails), blowing the 100-error sanity ceiling every run.
-# Tag DELIBERATELY mirrors docker-compose.yml's db image (latest-pg16, the
-# production contract) — pinning the drill to a different semver than prod
-# would reintroduce skew from the other side. If prod ever pins, pin here
-# in the same PR.
+#
+# Prod-faithful image (2026-07-14): restore under the EXACT image the live
+# sibyl-db-1 container runs, not the floating latest-pg16 tag. The tag
+# advances on every pull while the prod container is de-facto pinned
+# (created once, never recreated), so tag-vs-prod skew is structural — on
+# 2026-07-14 the drill loaded TimescaleDB 2.28.2 against prod's 2.25.2 dump
+# and timescaledb_post_restore() ABORTED at its catalog version check
+# ('catalog version mismatch, expected "2.28.2" seen "2.25.2"'): the
+# restoring GUC was never reset and background workers never restarted,
+# i.e. the drill "passed" on an UNSUPPORTED cross-version restore instead
+# of exercising the real recovery path. Timescale's rule: the restore-side
+# extension must exactly match the dump's; go newer only via
+# ALTER EXTENSION timescaledb UPDATE afterwards. Deriving the image from
+# the live prod container cannot skew in either direction; the floating
+# tag remains only as a fallback for boxes without a sibyl-db-1.
+DRILL_IMAGE=$(docker inspect sibyl-db-1 --format '{{.Image}}' 2>/dev/null || true)
+if [ -n "$DRILL_IMAGE" ]; then
+    echo "✓ drill image pinned to prod's (sibyl-db-1 → ${DRILL_IMAGE:0:19}…)"
+else
+    DRILL_IMAGE="timescale/timescaledb:latest-pg16"
+    echo "⚠ sibyl-db-1 not found — falling back to floating ${DRILL_IMAGE} (drill may not be prod-faithful)"
+fi
 docker run -d --rm --name "$DRILL_CONTAINER" \
     -e POSTGRES_USER=postgres \
     -e POSTGRES_PASSWORD=drill \
     -e POSTGRES_DB=sibyl_drill \
-    timescale/timescaledb:latest-pg16 >/dev/null
+    "$DRILL_IMAGE" >/dev/null
 
 # Wait for the REAL server (up to 90s). The postgres/timescale entrypoint
 # runs a TEMPORARY server during initdb — listening on the unix socket —
@@ -222,12 +240,11 @@ fi
 # production backup uses -Fc (faster than plain SQL + smaller) so we
 # need pg_restore, not psql.
 #
-# We intentionally DON'T exit on pg_restore non-zero: the
-# `timescale/timescaledb:latest-pg16` image floats forward, so the
-# drill container often has a NEWER TimescaleDB extension than the
-# production sibyl-db-1 container (which is pinned at startup). That
-# causes ~5 timescale-catalog mismatch errors per restore — harmless
-# for the sibyl schema, fatal for the exit code. The sentinel queries
+# We intentionally DON'T exit on pg_restore non-zero: schema noise — and,
+# on the no-sibyl-db-1 fallback image, extension version-skew catalog
+# errors — is harmless for the sibyl schema but fatal for the exit code.
+# With the drill image pinned to prod's, skew errors should be ~0 on gmk.
+# The sentinel queries
 # below are the real verdict: if `sibyl_events` is present + populated,
 # the dump is restorable for our purposes.
 echo
