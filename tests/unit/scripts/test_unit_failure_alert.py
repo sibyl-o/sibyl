@@ -3,7 +3,9 @@
 Fixture-driven: a fake command runner feeds canned ``systemctl status``
 output and an injected notify spy captures the alert, so no systemd (or
 network) is needed. Covers: alert fires with the unit name + journal tail
-in details, scope selection (--user vs system-first-then-user fallback),
+in details, bare (%N, suffixless) instance names, scope selection (--user
+vs system-first-then-user fallback), the per-unit cooldown (fires+stamps /
+suppressed within window / fires after expiry / failed delivery retries),
 unconfigured-notifier loud logging with exit 0, malformed/empty status
 output still alerting, and never-raises/exit-0 resilience.
 """
@@ -12,6 +14,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +28,13 @@ assert spec is not None and spec.loader is not None
 mod = importlib.util.module_from_spec(spec)
 sys.modules["unit_failure_alert"] = mod
 spec.loader.exec_module(mod)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_cooldown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point the module's default cooldown dir at a per-test tmp dir so a
+    stamp written by one test can never suppress an alert in another."""
+    monkeypatch.setattr(mod, "COOLDOWN_DIR", tmp_path / "cooldown")
 
 
 # ---------------------------------------------------------------------------
@@ -121,6 +131,27 @@ def test_status_command_shape() -> None:
     ]
 
 
+def test_bare_name_instance_passed_through_and_alerts() -> None:
+    """OnFailure=sibyl-alert@%N.service delivers a SUFFIXLESS instance name —
+    it must flow to systemctl verbatim (systemctl appends .service itself)
+    and appear bare in the alert."""
+    spy = NotifySpy()
+    run_cmd = make_run_cmd(system=SYSTEM_STATUS)
+    rc = mod.run_once("sibyl-borg-backup", run_cmd=run_cmd, notify=spy)
+    assert rc == 0
+    assert run_cmd.calls[0] == [
+        "systemctl",
+        "status",
+        "sibyl-borg-backup",
+        "-n",
+        str(mod.JOURNAL_LINES),
+        "--no-pager",
+    ]
+    message, details, _ = spy.calls[0]
+    assert message == "UNIT FAILED: sibyl-borg-backup"
+    assert details["unit"] == "sibyl-borg-backup"
+
+
 def test_oversized_status_is_truncated() -> None:
     spy = NotifySpy()
     mod.run_once(
@@ -162,6 +193,81 @@ def test_system_answer_skips_user_probe() -> None:
     mod.run_once("sibyl-borg-backup.service", run_cmd=run_cmd, notify=NotifySpy())
     assert len(run_cmd.calls) == 1
     assert "--user" not in run_cmd.calls[0]
+
+
+# ---------------------------------------------------------------------------
+# Per-unit cooldown
+# ---------------------------------------------------------------------------
+
+
+def test_first_alert_fires_and_stamps_cooldown(tmp_path: Path) -> None:
+    spy = NotifySpy()
+    cooldown_dir = tmp_path / "cd"
+    mod.run_once(
+        "sibyl-borg-backup",
+        run_cmd=make_run_cmd(system=SYSTEM_STATUS),
+        notify=spy,
+        cooldown_dir=cooldown_dir,
+    )
+    assert len(spy.calls) == 1
+    assert (cooldown_dir / "sibyl-borg-backup").is_file()
+
+
+def test_second_alert_within_cooldown_suppressed(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    spy = NotifySpy()
+    cooldown_dir = tmp_path / "cd"
+    run_cmd = make_run_cmd(system=SYSTEM_STATUS)
+    mod.run_once("sibyl-borg-backup", run_cmd=run_cmd, notify=spy, cooldown_dir=cooldown_dir)
+    with caplog.at_level("INFO", logger="unit_failure_alert"):
+        rc = mod.run_once(
+            "sibyl-borg-backup", run_cmd=run_cmd, notify=spy, cooldown_dir=cooldown_dir
+        )
+    assert rc == 0
+    assert len(spy.calls) == 1  # second alert suppressed
+    assert any(
+        "alert_suppressed: sibyl-borg-backup (cooldown)" in r.message for r in caplog.records
+    )
+
+
+def test_alert_fires_again_after_cooldown_expiry(tmp_path: Path) -> None:
+    spy = NotifySpy()
+    cooldown_dir = tmp_path / "cd"
+    run_cmd = make_run_cmd(system=SYSTEM_STATUS)
+    mod.run_once("sibyl-borg-backup", run_cmd=run_cmd, notify=spy, cooldown_dir=cooldown_dir)
+    # Pretend the next failure arrives after the window has fully elapsed.
+    later = time.time() + mod.COOLDOWN_SECONDS + 1
+    mod.run_once(
+        "sibyl-borg-backup", run_cmd=run_cmd, notify=spy, cooldown_dir=cooldown_dir, now=later
+    )
+    assert len(spy.calls) == 2
+
+
+def test_failed_delivery_does_not_stamp_so_next_failure_retries(tmp_path: Path) -> None:
+    spy = NotifySpy(result=False)
+    cooldown_dir = tmp_path / "cd"
+    run_cmd = make_run_cmd(system=SYSTEM_STATUS)
+    mod.run_once("sibyl-borg-backup", run_cmd=run_cmd, notify=spy, cooldown_dir=cooldown_dir)
+    assert not (cooldown_dir / "sibyl-borg-backup").exists()  # no stamp on failure
+    mod.run_once("sibyl-borg-backup", run_cmd=run_cmd, notify=spy, cooldown_dir=cooldown_dir)
+    assert len(spy.calls) == 2  # retried, not suppressed
+
+
+def test_cooldown_filename_sanitized(tmp_path: Path) -> None:
+    """A path-hostile unit name must not escape the cooldown dir."""
+    spy = NotifySpy()
+    cooldown_dir = tmp_path / "cd"
+    mod.run_once(
+        "../evil/unit name",
+        run_cmd=make_run_cmd(system=SYSTEM_STATUS),
+        notify=spy,
+        cooldown_dir=cooldown_dir,
+    )
+    stamps = list(cooldown_dir.iterdir())
+    assert len(stamps) == 1
+    assert stamps[0].parent == cooldown_dir
+    assert "/" not in stamps[0].name
 
 
 # ---------------------------------------------------------------------------

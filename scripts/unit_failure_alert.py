@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Instant unit-failure alert — the ``OnFailure=sibyl-alert@%n.service`` target.
+"""Instant unit-failure alert — the ``OnFailure=sibyl-alert@%N.service`` target.
 
 The 2026-07 liveness audit found ZERO ``OnFailure=`` directives across the
 ~460-unit fleet — systemd itself could never page anyone. The 15-min
 ``scripts/unit_liveness_sweeper.py`` (PR #1372) covers the BROAD gap; this
 script is the systemd-native INSTANT path for the curated critical set that
-carries ``OnFailure=sibyl-alert@%n.service`` (both scopes have a template:
+carries ``OnFailure=sibyl-alert@%N.service`` (both scopes have a template:
 ``deploy/systemd/sibyl-alert@.service`` and
 ``deploy/systemd-user/sibyl-alert@.service`` — OnFailure can only reference
 units in the SAME scope).
@@ -13,6 +13,11 @@ units in the SAME scope).
 Usage::
 
     unit_failure_alert.py [--user] <unit-name>
+
+``%N`` strips the type suffix, so the instance arriving here is a BARE name
+(``sibyl-borg-backup``, not ``sibyl-borg-backup.service``) — that is fine:
+``systemctl status`` appends ``.service`` by default when the name carries
+no suffix. Full unit names are accepted too.
 
 Scope: with ``--user`` (passed by the user-scope template) only the user
 manager is queried. Without it, the system manager is tried first and the
@@ -25,6 +30,15 @@ unconfigured it logs a LOUD error (an alerter that cannot deliver is the
 exact silence this unit exists to prevent) — same pattern as
 ``scripts/unit_liveness_sweeper.py::_default_notify``.
 
+Cooldown: every wired unit is a timer-fired oneshot, so a persistently
+failing unit would otherwise page at its timer cadence (paper-watchdog =
+every 10 min). A per-unit cooldown (``SIBYL_UNIT_ALERT_COOLDOWN_S``,
+default 1800s) suppresses repeats: state is the mtime of
+``/tmp/sibyl-alert-cooldown/<sanitized-unit>`` (tmpfs — a reboot clearing
+cooldowns is acceptable). The stamp is written ONLY on successful delivery,
+so a failed send retries on the next failure. Fail-open: a broken cooldown
+check alerts anyway — suppression must never be the default failure mode.
+
 Fail-soft: NEVER raises and ALWAYS exits 0 — an alert helper that fails
 hard would itself land in ``systemctl --failed`` and crash-loop into noise.
 Malformed/empty status output still alerts with whatever was gathered.
@@ -35,10 +49,13 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -55,6 +72,14 @@ JOURNAL_LINES = 15
 # Hard cap on the status text shipped in webhook details — webhook bodies
 # are not a log-shipping channel.
 MAX_DETAIL_CHARS = 4000
+
+# Per-unit re-alert cooldown: all wired units are timer-fired oneshots, so
+# a persistently failing unit would otherwise page at its timer cadence.
+COOLDOWN_SECONDS = int(os.environ.get("SIBYL_UNIT_ALERT_COOLDOWN_S", "1800"))
+
+# Cooldown state = mtime of one file per unit. tmpfs is deliberate: a
+# reboot clearing every cooldown (one extra page each) is acceptable.
+COOLDOWN_DIR = Path(os.environ.get("SIBYL_UNIT_ALERT_COOLDOWN_DIR", "/tmp/sibyl-alert-cooldown"))
 
 
 # ---------------------------------------------------------------------------
@@ -140,6 +165,44 @@ def gather_status(unit: str, run_cmd: RunCmd = _run_cmd, *, user: bool = False) 
 
 
 # ---------------------------------------------------------------------------
+# Per-unit cooldown (fail-open: any error means "not in cooldown" — a broken
+# suppression layer must degrade to extra pages, never to silence)
+# ---------------------------------------------------------------------------
+
+_SANITIZE_RE = re.compile(r"[^A-Za-z0-9._@-]")
+
+
+def _cooldown_path(unit: str, cooldown_dir: Path) -> Path:
+    """One stamp file per unit; anything path-hostile is squashed to ``_``."""
+    return cooldown_dir / _SANITIZE_RE.sub("_", unit)
+
+
+def _in_cooldown(unit: str, cooldown_dir: Path, now: float) -> bool:
+    """True when this unit's last DELIVERED alert is younger than the cooldown.
+
+    A future mtime (clock skew) or any stat error counts as NOT in cooldown.
+    """
+    try:
+        age = now - _cooldown_path(unit, cooldown_dir).stat().st_mtime
+        return 0 <= age < COOLDOWN_SECONDS
+    except FileNotFoundError:
+        return False
+    except Exception:  # noqa: BLE001 — SAFETY: fail-open, alerting wins
+        logger.warning("cooldown check failed for %s — alerting anyway", unit, exc_info=True)
+        return False
+
+
+def _stamp_cooldown(unit: str, cooldown_dir: Path) -> None:
+    """Record a successful delivery. Called ONLY after the webhook returned
+    True, so an undeliverable alert retries on the unit's next failure."""
+    try:
+        cooldown_dir.mkdir(parents=True, exist_ok=True)
+        _cooldown_path(unit, cooldown_dir).touch()  # touch() refreshes mtime
+    except Exception:  # noqa: BLE001 — SAFETY: bookkeeping is best-effort
+        logger.warning("could not stamp cooldown for %s", unit, exc_info=True)
+
+
+# ---------------------------------------------------------------------------
 # Notify (pattern copied from unit_liveness_sweeper.py::_default_notify)
 # ---------------------------------------------------------------------------
 
@@ -188,10 +251,16 @@ def run_once(
     user: bool = False,
     run_cmd: RunCmd = _run_cmd,
     notify: Notify | None = None,
+    cooldown_dir: Path | None = None,
+    now: float | None = None,
 ) -> int:
-    """Gather status + fire the alert. Never raises; always returns 0."""
+    """Gather status + fire the alert (cooldown-gated). Never raises; always 0."""
     notify = notify or _default_notify
+    cooldown_dir = cooldown_dir if cooldown_dir is not None else COOLDOWN_DIR
     try:
+        if _in_cooldown(unit, cooldown_dir, now if now is not None else time.time()):
+            logger.info("alert_suppressed: %s (cooldown)", unit)
+            return 0
         scope, status_text = gather_status(unit, run_cmd, user=user)
         details = {
             "unit": unit,
@@ -200,6 +269,8 @@ def run_once(
         }
         delivered = notify(f"UNIT FAILED: {unit}", details, "critical")
         if delivered:
+            # Stamp ONLY on success — a failed send must retry next failure.
+            _stamp_cooldown(unit, cooldown_dir)
             logger.info("unit-failure alert delivered for %s (%s scope)", unit, scope)
         else:
             logger.error("unit-failure alert NOT delivered for %s (%s scope)", unit, scope)
@@ -211,7 +282,11 @@ def run_once(
 def main(argv: list[str] | None = None) -> int:
     try:
         parser = argparse.ArgumentParser(description="Fire a webhook alert for a failed unit.")
-        parser.add_argument("unit", help="failed unit name (the OnFailure %%n instance)")
+        parser.add_argument(
+            "unit",
+            help="failed unit name — the OnFailure %%N instance (bare, no type suffix;"
+            " systemctl appends .service when querying)",
+        )
         parser.add_argument(
             "--user",
             action="store_true",

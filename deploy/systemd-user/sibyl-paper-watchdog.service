@@ -4,7 +4,7 @@ Description=Sibyl paper-daemon watchdog (alerts on stopped paper traders)
 # unrecoverable live-measurement gap. Checks a hardcoded expected list —
 # a wrongly disabled unit is exactly the failure mode that must alert.
 # Instant failure page (user-scope watchdog tier — a dead watchdog pages nobody).
-OnFailure=sibyl-alert@%n.service
+OnFailure=sibyl-alert@%N.service
 
 [Service]
 Type=oneshot

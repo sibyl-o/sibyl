@@ -3,7 +3,7 @@ Description=Sibyl unit-liveness sweeper (failed units + timer drift + user-manag
 After=network-online.target
 Wants=network-online.target
 # Instant failure page (who watches the watchman: a dead sweeper is a dark fleet).
-OnFailure=sibyl-alert@%n.service
+OnFailure=sibyl-alert@%N.service
 
 [Service]
 Type=oneshot
