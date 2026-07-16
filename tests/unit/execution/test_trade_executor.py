@@ -665,3 +665,131 @@ class TestCostModelIntegration:
         order = await executor.submit_signal(signal)
 
         assert order.price_cents == 55
+
+
+# ============================================================
+# Duplicate-exit guard (2026-07-16 MLB NYMPHI flip hardening)
+# ============================================================
+
+
+class TestDuplicateExitGuard:
+    """One live exit order per contract.
+
+    Exits skip the strategy entry cooldown by design, so while an exit
+    order RESTS unfilled the strategy re-emits the same full-size exit
+    every cycle. Before the guard, the duplicates stacked on the paper
+    book and sweep-filled together — closing the position, then flipping
+    it into a growing opposite-side entry (MLB NYMPHI: 6 stacked 87x
+    exits flipped a NO book into 315x YES = 17% of bankroll).
+    """
+
+    @staticmethod
+    def _exit_signal(contract_id: str = "TEST-01", tag: str = "exit") -> Signal:
+        sig = _signal(contract_id=contract_id, side=Side.NO)
+        sig.metadata[tag] = True
+        return sig
+
+    @staticmethod
+    def _resting_client() -> MagicMock:
+        client = _mock_client()
+        placed: dict[str, object] = {}
+
+        async def _place_resting(order):
+            order.status = OrderStatus.OPEN
+            placed[order.order_id] = order
+            return order
+
+        async def _get_order(order_id):
+            return placed[order_id]
+
+        client.place_order.side_effect = _place_resting
+        # The guard refreshes candidates before suppressing — serve the
+        # exchange's view of the order from the placed book.
+        client.get_order.side_effect = _get_order
+        client._placed = placed
+        return client
+
+    async def test_second_exit_skipped_while_first_rests(self):
+        client = self._resting_client()
+        executor = TradeExecutor(client, ExecutorConfig(max_retries=0))
+
+        first = await executor.submit_signal(self._exit_signal())
+        assert first is not None and first.status == OrderStatus.OPEN
+
+        second = await executor.submit_signal(self._exit_signal())
+        assert second is None  # skipped — an exit order is already live
+        assert client.place_order.await_count == 1
+
+    async def test_exit_allowed_again_after_first_fills(self):
+        client = _mock_client()  # default: fills immediately (terminal → evicted)
+        executor = TradeExecutor(client, ExecutorConfig(max_retries=0))
+
+        first = await executor.submit_signal(self._exit_signal())
+        assert first is not None and first.status == OrderStatus.FILLED
+
+        second = await executor.submit_signal(self._exit_signal())
+        assert second is not None
+        assert client.place_order.await_count == 2
+
+    async def test_entry_not_blocked_by_resting_exit(self):
+        client = self._resting_client()
+        executor = TradeExecutor(client, ExecutorConfig(max_retries=0))
+
+        await executor.submit_signal(self._exit_signal())
+        entry = await executor.submit_signal(_signal(side=Side.YES))
+        assert entry is not None
+        assert client.place_order.await_count == 2
+
+    async def test_exits_on_different_contracts_independent(self):
+        client = self._resting_client()
+        executor = TradeExecutor(client, ExecutorConfig(max_retries=0))
+
+        await executor.submit_signal(self._exit_signal("TEST-01"))
+        other = await executor.submit_signal(self._exit_signal("TEST-02"))
+        assert other is not None
+        assert client.place_order.await_count == 2
+
+    async def test_partial_exit_and_stop_loss_tags_also_guarded(self):
+        client = self._resting_client()
+        executor = TradeExecutor(client, ExecutorConfig(max_retries=0))
+
+        await executor.submit_signal(self._exit_signal(tag="stop_loss"))
+        dup = await executor.submit_signal(self._exit_signal(tag="partial_exit"))
+        assert dup is None
+        assert client.place_order.await_count == 1
+
+    async def test_within_batch_duplicate_exits_collapsed(self):
+        client = self._resting_client()
+        executor = TradeExecutor(client, ExecutorConfig(max_retries=0))
+
+        orders = await executor.submit_signals([self._exit_signal(), self._exit_signal()])
+        assert len(orders) == 1
+        assert client.place_order.await_count == 1
+
+    async def test_swept_exit_no_longer_suppresses_after_refresh(self):
+        """A resting exit that filled INSIDE the client must not suppress.
+
+        Sweep fills bypass the executor, so the tracked snapshot still says
+        OPEN while the exchange says FILLED. The guard refreshes before
+        suppressing and evicts the terminal entry — otherwise the NEXT
+        position's exit on this contract would be starved for up to the 24h
+        tracked-order TTL (panel review 2026-07-16).
+        """
+        import copy
+
+        client = self._resting_client()
+        executor = TradeExecutor(client, ExecutorConfig(max_retries=0))
+
+        first = await executor.submit_signal(self._exit_signal())
+        assert first is not None and first.status == OrderStatus.OPEN
+
+        # Exchange's view: swept and filled. Executor's tracked snapshot
+        # must stay OPEN, so serve a distinct object from get_order.
+        swept = copy.copy(first)
+        swept.status = OrderStatus.FILLED
+        client.get_order.side_effect = None
+        client.get_order.return_value = swept
+
+        second = await executor.submit_signal(self._exit_signal())
+        assert second is not None  # suppression cleared by the refresh
+        assert first.order_id not in executor._tracked  # terminal evicted

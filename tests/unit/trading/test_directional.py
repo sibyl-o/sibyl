@@ -1005,6 +1005,10 @@ class TestExitSignals:
         sig = signals[0]
         assert sig.side == Side.NO  # Selling YES = buying NO
         assert sig.quantity == 10  # Close full position
+        # Full exits must carry the exit tag or PositionLimits treats the
+        # complement-side buy as a fresh ENTRY (2026-07-16 MLB NYMPHI trap:
+        # the exit of an over-cap position was itself reduced then blocked).
+        assert sig.metadata.get("exit") is True
 
     async def test_exit_no_when_edge_reverses(self):
         """Holding NO, edge goes positive → emit exit (sell NO = buy YES)."""
@@ -1040,6 +1044,7 @@ class TestExitSignals:
         sig = signals[0]
         assert sig.side == Side.YES  # Selling NO = buying YES
         assert sig.quantity == 10
+        assert sig.metadata.get("exit") is True
 
     async def test_no_exit_when_edge_still_good(self):
         """Holding YES with positive edge → no exit, generates entry instead."""

@@ -709,7 +709,31 @@ class TestBracketConcentration:
         assert result.layer == "bracket_concentration"
 
     def test_exit_signal_bypasses(self):
-        """Stop-loss / exit signals are never blocked — they reduce exposure."""
+        """Genuine stop-loss / exit signals are never blocked — they reduce exposure.
+
+        Genuine = an opposite-side position in the SAME contract is held
+        (2026-07-16 hardening: the bypass verifies the claim instead of
+        trusting metadata — see TestExitBypassVerification).
+        """
+        held = self._legs(
+            "KXBTC-26JUN0508-B62050",
+            "KXBTC-26JUN0508-B62150",
+            "KXBTC-26JUN0508-B62250",
+        )
+        held.append(_position(contract_id="KXBTC-26JUN0508-B62350", side=Side.YES))
+        sig = _signal(contract_id="KXBTC-26JUN0508-B62350", side=Side.NO)
+        sig.metadata = {"stop_loss": True}
+        result = self._checker().check(sig, held)
+        assert result.approved
+        assert result.layer == "exit_bypass"
+
+    def test_spoofed_exit_no_longer_bypasses(self):
+        """An exit tag WITHOUT a held opposite-side position is an entry.
+
+        Trusting the metadata blindly was the MLB NYMPHI flip-amplifier:
+        oversized 'exits' skipped every limit layer, flipped the book, and
+        grew an unchecked opposite-side position.
+        """
         held = self._legs(
             "KXBTC-26JUN0508-B62050",
             "KXBTC-26JUN0508-B62150",
@@ -718,8 +742,8 @@ class TestBracketConcentration:
         sig = _signal(contract_id="KXBTC-26JUN0508-B62350", side=Side.NO)
         sig.metadata = {"stop_loss": True}
         result = self._checker().check(sig, held)
-        assert result.approved
-        assert result.layer == "exit_bypass"
+        assert not result.approved
+        assert result.layer == "bracket_concentration"
 
     def test_breach_publishes_to_event_bus(self):
         """A bracket breach rolls up to the risk_breach event stream."""
@@ -1196,3 +1220,163 @@ class TestBracketConcentration:
         )
         assert not result.approved  # $ ceiling blocks even with count cap off
         assert result.layer == "bracket_concentration"
+
+
+# ============================================================
+# Exit-bypass verification (2026-07-16 MLB NYMPHI flip hardening)
+# ============================================================
+
+
+class TestExitBypassVerification:
+    """The exit bypass verifies exits instead of trusting metadata.
+
+    Root cause of the 2026-07-16 MLB NYMPHI incident: full exits are
+    complement-side BUYs. Untagged, they were reduced/blocked as entries
+    (trapping an over-cap position); tagged-but-unverified, an oversized
+    exit could close a position and FLIP the remainder into a fresh
+    opposite-side entry that skipped every limit layer. The bypass now
+    requires a held opposite-side position and clamps quantity to it.
+    """
+
+    def _checker(self) -> PositionLimitChecker:
+        return PositionLimitChecker(bankroll_cents=100_000)
+
+    def test_genuine_exit_bypasses_all_layers(self):
+        """Exiting a way-over-cap position must never be blocked."""
+        held = [
+            _position(
+                contract_id="KXMLBGAME-26JUL161910NYMPHI-NYM",
+                side=Side.YES,
+                quantity=315,
+                avg_entry_cents=55,
+            )
+        ]
+        sig = _signal(
+            contract_id="KXMLBGAME-26JUL161910NYMPHI-NYM",
+            side=Side.NO,
+            quantity=315,
+            price_cents=46,
+        )
+        sig.metadata = {"exit": True}
+        result = self._checker().check(sig, held)
+        assert result.approved
+        assert result.layer == "exit_bypass"
+        assert sig.quantity == 315  # full close, no clamp needed
+        assert not result.reduced
+
+    def test_oversized_exit_clamped_to_held_quantity(self):
+        """An exit may close a position but never flip it."""
+        held = [
+            _position(
+                contract_id="KXMLBGAME-26JUL161910NYMPHI-NYM",
+                side=Side.NO,
+                quantity=87,
+                avg_entry_cents=24,
+            )
+        ]
+        sig = _signal(
+            contract_id="KXMLBGAME-26JUL161910NYMPHI-NYM",
+            side=Side.YES,
+            quantity=315,
+            price_cents=54,
+        )
+        sig.metadata = {"exit": True}
+        result = self._checker().check(sig, held)
+        assert result.approved
+        assert result.layer == "exit_bypass"
+        assert sig.quantity == 87  # clamped: close-only
+        assert result.reduced
+
+    def test_exit_tag_without_position_falls_through_to_entry_checks(self):
+        """No held position → the 'exit' is an entry and obeys entry limits."""
+        sig = _signal(
+            contract_id="KXMLBGAME-26JUL161910NYMPHI-NYM",
+            side=Side.NO,
+            quantity=315,
+            price_cents=54,
+        )
+        sig.metadata = {"exit": True}
+        result = self._checker().check(sig, [])
+        # 315 × 54¢ = 170% of the $50 Layer-1 cap → reduced as an entry,
+        # NOT waved through on the exit tag.
+        assert result.layer != "exit_bypass"
+        assert sig.quantity < 315
+
+    def test_exit_tag_with_same_side_position_falls_through(self):
+        """'Exiting' with MORE of the held side is adding, not exiting."""
+        held = [
+            _position(
+                contract_id="KXMLBGAME-26JUL161910NYMPHI-NYM",
+                side=Side.NO,
+                quantity=87,
+                avg_entry_cents=24,
+            )
+        ]
+        sig = _signal(
+            contract_id="KXMLBGAME-26JUL161910NYMPHI-NYM",
+            side=Side.NO,
+            quantity=315,
+            price_cents=54,
+        )
+        sig.metadata = {"exit": True}
+        result = self._checker().check(sig, held)
+        assert result.layer != "exit_bypass"
+
+    def test_buy_sell_paradigm_exit_bypasses(self):
+        """The BUY/SELL complement works for the equities/futures paradigm."""
+        held = [_position(contract_id="NG-FUT", side=Side.BUY, quantity=3, avg_entry_cents=50)]
+        sig = _signal(contract_id="NG-FUT", side=Side.SELL, quantity=3, price_cents=50)
+        sig.metadata = {"exit": True}
+        result = self._checker().check(sig, held)
+        assert result.approved
+        assert result.layer == "exit_bypass"
+
+    def test_cross_paradigm_sides_are_not_complements(self):
+        """Held BUY + a YES-tagged 'exit' is NOT a complement pair.
+
+        A bare ``!=`` side comparison would have bypassed every limit layer
+        here (panel review 2026-07-16) — the paradigms must not cross-match.
+        """
+        held = [_position(contract_id="TEST-01", side=Side.BUY, quantity=100, avg_entry_cents=50)]
+        sig = _signal(contract_id="TEST-01", side=Side.YES, quantity=315, price_cents=54)
+        sig.metadata = {"exit": True}
+        result = self._checker().check(sig, held)
+        assert result.layer != "exit_bypass"
+        assert sig.quantity < 315  # sized as an entry instead
+
+    def test_split_positions_summed_for_clamp(self):
+        """Held quantity sums across matching positions.
+
+        The RiskManager merges external (OCaml DX) positions into the list,
+        so one contract can legitimately appear more than once — the clamp
+        must see the total, not the first entry.
+        """
+        held = [
+            _position(contract_id="TEST-01", side=Side.YES, quantity=40),
+            _position(contract_id="TEST-01", side=Side.YES, quantity=25),
+        ]
+        sig = _signal(contract_id="TEST-01", side=Side.NO, quantity=100, price_cents=50)
+        sig.metadata = {"exit": True}
+        result = self._checker().check(sig, held)
+        assert result.approved
+        assert result.layer == "exit_bypass"
+        assert sig.quantity == 65  # clamped to the summed holding
+        assert result.reduced
+
+    def test_partial_exit_and_stop_loss_tags_still_bypass(self):
+        """The pre-existing tags keep working for genuine exits."""
+        for tag in ("partial_exit", "stop_loss"):
+            held = [
+                _position(
+                    contract_id="TEST-EXIT-01",
+                    side=Side.YES,
+                    quantity=40,
+                    avg_entry_cents=50,
+                )
+            ]
+            sig = _signal(contract_id="TEST-EXIT-01", side=Side.NO, quantity=20, price_cents=50)
+            sig.metadata = {tag: True}
+            result = self._checker().check(sig, held)
+            assert result.approved, tag
+            assert result.layer == "exit_bypass", tag
+            assert sig.quantity == 20, tag  # under held qty — untouched
