@@ -335,7 +335,21 @@ def _incumbent_window_hold(
     threshold) or unverifiable (None), else None (promotion may proceed)."""
     if threshold <= 0:
         return None
-    n = counter(domain, prod.model_id, int(getattr(prod, "version", 0) or 0))
+    # The ledger keys identity on (model_id, model_version). An unresolvable /
+    # non-positive version would query a phantom identity, count 0 rows, and
+    # silently zero-exempt — the exact bypass this precondition exists to
+    # close. Fail-closed instead (panel catch, 2026-07-16 review).
+    try:
+        version = int(getattr(prod, "version", 0) or 0)
+    except (TypeError, ValueError):
+        version = 0
+    if version <= 0:
+        return (
+            f"incumbent '{prod.model_id}' has no usable registry version "
+            f"({getattr(prod, 'version', None)!r}) — ledger identity unverifiable, "
+            f"min-incumbent-window >= {threshold} cannot be checked — fail-closed"
+        )
+    n = counter(domain, prod.model_id, version)
     if n is None:
         return (
             f"incumbent '{prod.model_id}' live-window size UNKNOWN (ledger unreadable); "
@@ -352,7 +366,7 @@ def _incumbent_window_hold(
         return (
             f"incumbent '{prod.model_id}' has only {n} clean settled live games "
             f"(< {threshold}) — its ADR-025 forward-gate window is still accruing "
-            f"(override: {_MIN_INCUMBENT_ENV}=0)"
+            f"(set {_MIN_INCUMBENT_ENV}=0 to disable)"
         )
     return None
 
@@ -434,9 +448,11 @@ def auto_promote_domain(
                 incumbent_live_counter or _count_incumbent_live_games,
             )
             if hold is not None:
+                # Preserve the metric gate's evidence in the held decision —
+                # the audit log should show BOTH what won and why it was held.
                 decision = SportsPromotionDecision(
                     promote=False,
-                    reason=f"metric gate passed but {hold}",
+                    reason=f"metric gate passed ({decision.reason}) but {hold}",
                     deltas=decision.deltas,
                     new_features=decision.new_features,
                 )

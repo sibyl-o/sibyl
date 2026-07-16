@@ -193,7 +193,13 @@ live record). Narrow pre-declared process-failure exception set — the ONLY
 grounds for not executing the revoke: (a) data-pipeline failure (quote or
 outcome ingestion outage corrupting the window), (b) market/venue outage,
 (c) a verifiable bug in the gate implementation itself. The operator reviews
-the *process*, never the *verdict*.
+the *process*, never the *verdict*. Verdict surfacing follows the deployed
+look-1 pattern (a daily watch timer journals ACCUMULATING/VERDICT and goes
+RED on FAIL; the registry flip is operator-executed against the pre-declared
+rule — "auto" means no discretion on the verdict, not an unattended
+actuator). A stalled paired-count (quotes not accruing) shows up as a
+perpetual ACCUMULATING with `n_no_market` climbing — that is a data-pipeline
+process failure per (a), not a gate verdict.
 
 **4. Min-incumbent-window precondition** (`sports_promotion.
 auto_promote_domain`): a metric-winning candidate is HELD while the
@@ -204,7 +210,13 @@ leaving no valid window, which forced the look-1 waiver). Zero games
 (off-season / pre-first-settle) does not bind — there is no in-flight
 window to protect, and holding would wedge legitimate off-season promotions
 (e.g. NFL's pre-Sep-9 upgrade). Env `SIBYL_SPORTS_MIN_INCUMBENT_LIVE_N`
-(0 disables).
+(0 disables). The count is clean settled live GAMES (mlb: the pre-game
+per-game reduction; other sports: distinct settled events, clean under the
+live-trader game-start guard). Note the forward gate itself accrues on the
+PAIRED subset (games with a usable quote) — where quote coverage is
+materially below 100% the paired window lags this count; MLB decision-time
+quote coverage is ~100%, and any displacing candidate is itself subject to
+the forward gate, which bounds the residual risk.
 
 **5. Operational checks recorded with the codification:**
 - MLB accrual rate: re-verify empirically Jul 17–18 — the "~2 clean

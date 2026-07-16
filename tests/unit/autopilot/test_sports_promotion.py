@@ -359,6 +359,24 @@ def test_counter_not_invoked_on_bootstrap(tmp_path, registry) -> None:
     assert d.promote is True
 
 
+def test_unusable_incumbent_version_fails_closed(tmp_path, registry) -> None:
+    # A non-positive/unresolvable version would query a phantom ledger
+    # identity, count 0, and silently zero-exempt — must hold instead.
+    prod = _make_entry(tmp_path, "mlb_v2", "mlb", "production", PROD)
+    prod.version = 0
+    registry.register(prod)
+    registry.register(_make_entry(tmp_path, "mlb_20260621", "mlb", "experimental", CAND_WINS))
+    d = auto_promote_domain(
+        "mlb",
+        candidate_id="mlb_20260621",
+        registry=registry,
+        incumbent_live_counter=_counter_never_called,  # must not query a phantom identity
+    )
+    assert d.promote is False
+    assert "identity unverifiable" in d.reason and "fail-closed" in d.reason
+    assert registry.get("mlb_v2").status == "production"
+
+
 def test_resolve_min_incumbent_live_n(monkeypatch) -> None:
     monkeypatch.delenv("SIBYL_SPORTS_MIN_INCUMBENT_LIVE_N", raising=False)
     assert _resolve_min_incumbent_live_n(None) == 50  # default

@@ -277,6 +277,16 @@ def main() -> int:
     if args.baseline == "forward":
         from sibyl.autopilot.live_secondary import DEFAULT_ANCHOR_EXCESS
 
+        if args.anchor_excess is None and args.domain != "mlb":
+            # The default anchor is mlb_v1's live excess — meaningless for
+            # another sport. Refuse to run against a silently-wrong anchor
+            # (panel catch, 2026-07-16 review): each domain's anchor must be
+            # derived from ITS last valid production window and passed
+            # explicitly (NHL: part of the pre-Oct-7 wiring check).
+            raise SystemExit(
+                f"--baseline forward for domain={args.domain!r} requires an explicit "
+                "--anchor-excess (the default -0.0096 is mlb_v1's anchor, MLB-only)"
+            )
         anchor = args.anchor_excess if args.anchor_excess is not None else DEFAULT_ANCHOR_EXCESS
         candidate = _resolve_candidate(db, args.domain, args.candidate)
         cand_id, cand_ver = candidate

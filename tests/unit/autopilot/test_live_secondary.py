@@ -464,3 +464,14 @@ class TestForwardGate:
         v = evaluate_forward_gate(_fev(19, 0.9, 0.9))
         payload = json.dumps(v.to_dict())
         assert '"verdict"' in payload and '"results"' in payload
+
+    def test_nonfinite_probability_raises_never_evades(self):
+        # NaN > bound is False — a NaN would silently evade every breach test
+        # (the #1331/#1352/#1363 sentinel class). Must fail LOUD instead.
+        events = _fev(19, 0.9, 0.9)
+        nan_model = events[:18] + [_mev("GNAN", float("nan"), True, market=0.9)]
+        with pytest.raises(ValueError, match="non-finite"):
+            evaluate_forward_gate(nan_model)
+        nan_market = events[:18] + [_mev("GNAN", 0.9, True, market=float("nan"))]
+        with pytest.raises(ValueError, match="non-finite"):
+            evaluate_forward_gate(nan_market)

@@ -526,6 +526,15 @@ def evaluate_forward_gate(
 
     n_full = checkpoints[-1]
     with_market = [e for e in events if e.market_prob is not None]
+    # Fail LOUD on non-finite probabilities: NaN silently evades every breach
+    # comparison (NaN > bound is False) — the sentinel-above-a-comparison class
+    # (#1331/#1352/#1363). Never drop silently, never let it through.
+    for e in with_market:
+        if not math.isfinite(e.prob) or not math.isfinite(e.market_prob):  # type: ignore[arg-type]
+            raise ValueError(
+                f"non-finite probability in paired event {e.event!r} "
+                f"(prob={e.prob!r}, market_prob={e.market_prob!r})"
+            )
     n_paired = len(with_market)
     n_no_market = len(events) - n_paired
 
