@@ -173,6 +173,8 @@ All bootstraps:
 | **Monitoring** | | | |
 | `sibyl-monitor.service` | oneshot | timer-triggered | Paper trading monitor (collect→evaluate→execute) |
 | `sibyl-monitor.timer` | timer | `*:0/30` | Every 30 minutes (autonomous parameter tuning) |
+| `sibyl-unit-sweeper.service` | oneshot | timer-triggered | Unit-liveness sweeper: failed units + `sibyl-*` timer drift in BOTH scopes + user-manager reachability; delta-based webhook alerts (state `data/unit_sweeper_state.json`, status `data/unit_sweeper_status.json`) |
+| `sibyl-unit-sweeper.timer` | timer | `*:0/15` | Every 15 min; system scope deliberately so the sweep survives user-manager death |
 | **Supervisor** | | | |
 | `sibyl-supervisor-watch.service` | simple | always-on | Supervisor watcher (5-min scan, settlement replay) |
 | `sibyl-supervisor-watch.timer` | timer | periodic | Supervisor watch schedule |

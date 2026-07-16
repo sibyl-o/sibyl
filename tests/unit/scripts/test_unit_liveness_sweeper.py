@@ -1,0 +1,414 @@
+"""Unit tests for scripts/unit_liveness_sweeper.py.
+
+Fixture-driven: a fake command runner feeds canned systemctl output, so no
+systemd (or network) is needed. Covers failed-unit detection in both scopes,
+non-sibyl filtering, timer-drift flagging (stale vs fresh vs unparseable),
+dead-user-manager handling, delta/new-vs-known alert logic, cooldown
+re-alerts, recovery notices, and malformed-line resilience.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SCRIPT_PATH = REPO_ROOT / "scripts" / "unit_liveness_sweeper.py"
+
+spec = importlib.util.spec_from_file_location("unit_liveness_sweeper", SCRIPT_PATH)
+assert spec is not None and spec.loader is not None
+mod = importlib.util.module_from_spec(spec)
+sys.modules["unit_liveness_sweeper"] = mod
+spec.loader.exec_module(mod)
+
+NOW = datetime(2026, 7, 16, 12, 0, 0, tzinfo=UTC)
+
+
+# ---------------------------------------------------------------------------
+# Fixture helpers
+# ---------------------------------------------------------------------------
+
+SYSTEM_FAILED = (
+    "● sibyl-backup.service        loaded failed failed Sibyl borg backup\n"
+    "  nginx.service                loaded failed failed Web server\n"
+    "ibgateway.service              loaded failed failed IB Gateway\n"
+)
+
+USER_FAILED = "sibyl-options-sleeves.service loaded failed failed Options sleeve returns\n"
+
+_TS = "Tue 2026-07-15 12:00:00 UTC"
+
+SYSTEM_TIMERS = (
+    f"{_TS} 5min left  {_TS} 10min ago  sibyl-fresh.timer  sibyl-fresh.service\n"
+    f"-  -  Mon 2026-07-07 03:00:00 UTC 1 weeks 2 days ago  "
+    "sibyl-stale-daily.timer  sibyl-stale-daily.service\n"
+    "-  -  -  -  sibyl-neverfired.timer  sibyl-neverfired.service\n"
+    f"{_TS} 5min left  Wed 2026-07-08 09:00:00 UTC 1 weeks 0 days ago  "
+    "sibyl-weekly.timer  sibyl-weekly.service\n"
+    f"{_TS} 5min left  {_TS} 3 days ago  sibyl-unknowncad.timer  sibyl-unknowncad.service\n"
+    f"{_TS} 5min left  {_TS} 10min ago  logrotate.timer  logrotate.service\n"
+)
+
+USER_TIMERS = (
+    "-  -  Sat 2026-07-05 03:00:00 UTC 1 weeks 4 days ago  "
+    "sibyl-user-stale.timer  sibyl-user-stale.service\n"
+)
+
+CADENCES = {
+    "sibyl-stale-daily.timer": "*-*-* 03:00:00",  # daily → threshold 2d, quiet 9d
+    "sibyl-weekly.timer": "Mon 09:00:00",  # weekly → threshold 14d, quiet 7d
+    "sibyl-user-stale.timer": "*-*-* 03:00:00",  # daily → threshold 2d, quiet 11d
+    # sibyl-unknowncad.timer deliberately absent → TimersCalendar={} → 2d blanket
+}
+
+
+def make_run_cmd(
+    *,
+    system_failed: str = "",
+    user_failed: str = "",
+    system_timers: str = "",
+    user_timers: str = "",
+    cadences: dict[str, str] | None = None,
+    user_dead: bool = False,
+    system_dead: bool = False,
+):
+    """Build a fake run_cmd dispatching on the systemctl subcommand."""
+    cadences = cadences or {}
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str]) -> Any:
+        calls.append(list(cmd))
+        user = "--user" in cmd
+        if user and user_dead:
+            return mod.CmdResult(1, "", "Failed to connect to bus: No medium found")
+        if not user and system_dead:
+            return mod.CmdResult(127, "", "systemctl not found")
+        if "--failed" in cmd:
+            return mod.CmdResult(0, user_failed if user else system_failed)
+        if "list-timers" in cmd:
+            return mod.CmdResult(0, user_timers if user else system_timers)
+        if "show" in cmd:
+            cal = cadences.get(cmd[-1])
+            stdout = (
+                f"TimersCalendar={{ OnCalendar={cal} ; next_elapse=n/a }}\n"
+                if cal
+                else "TimersCalendar={}\n"
+            )
+            return mod.CmdResult(0, stdout)
+        return mod.CmdResult(1, "", f"unexpected command: {cmd}")
+
+    run.calls = calls
+    return run
+
+
+class NotifySpy:
+    """Capture notify(message, details, severity) calls; scripted results."""
+
+    def __init__(self, result: bool = True) -> None:
+        self.result = result
+        self.calls: list[tuple[str, dict, str]] = []
+
+    def __call__(self, message: str, details: dict, severity: str) -> bool:
+        self.calls.append((message, details, severity))
+        return self.result
+
+    def severities(self) -> list[str]:
+        return [severity for _, _, severity in self.calls]
+
+
+# ---------------------------------------------------------------------------
+# Failed-unit detection
+# ---------------------------------------------------------------------------
+
+
+def test_failed_units_both_scopes_detected() -> None:
+    findings, ran_any = mod.sweep(
+        make_run_cmd(system_failed=SYSTEM_FAILED, user_failed=USER_FAILED)
+    )
+    assert ran_any
+    assert "failed:system:sibyl-backup.service" in findings
+    assert "failed:user:sibyl-options-sleeves.service" in findings
+    for finding in findings.values():
+        if finding["kind"] == "failed_unit":
+            assert finding["severity"] == "critical"
+
+
+def test_non_sibyl_units_filtered_but_extra_stems_kept() -> None:
+    findings, _ = mod.sweep(make_run_cmd(system_failed=SYSTEM_FAILED))
+    assert "failed:system:ibgateway.service" in findings  # extra monitored stem
+    assert not any("nginx" in k for k in findings)  # non-sibyl filtered
+
+
+def test_bullet_prefix_stripped() -> None:
+    units = mod.parse_failed_units(SYSTEM_FAILED)
+    assert units[0] == "sibyl-backup.service"
+
+
+def test_malformed_failed_lines_skipped_without_crash() -> None:
+    garbage = "utter garbage without a dot\n\n   \nsibyl-ok.service loaded failed failed X\n"
+    assert mod.parse_failed_units(garbage) == ["sibyl-ok.service"]
+
+
+# ---------------------------------------------------------------------------
+# Timer drift
+# ---------------------------------------------------------------------------
+
+
+def test_timer_drift_stale_vs_fresh_vs_unparseable() -> None:
+    findings, _ = mod.sweep(make_run_cmd(system_timers=SYSTEM_TIMERS, cadences=CADENCES))
+    # Daily timer quiet 9 days (2d threshold) → flagged, warning severity.
+    stale = findings["stale_timer:system:sibyl-stale-daily.timer"]
+    assert stale["severity"] == "warning"
+    # Fresh (10min ago) → not flagged.
+    assert "stale_timer:system:sibyl-fresh.timer" not in findings
+    # Never fired (PASSED "-") → unparseable, not flagged.
+    assert "stale_timer:system:sibyl-neverfired.timer" not in findings
+    # Weekly timer quiet exactly 1 week < 2x cadence → not flagged.
+    assert "stale_timer:system:sibyl-weekly.timer" not in findings
+    # Unknown cadence quiet 3 days → blanket 2-day rule → flagged.
+    assert "stale_timer:system:sibyl-unknowncad.timer" in findings
+    # Non-sibyl timers ignored.
+    assert not any("logrotate" in k for k in findings)
+
+
+def test_timer_drift_covers_user_scope_too() -> None:
+    findings, _ = mod.sweep(make_run_cmd(user_timers=USER_TIMERS, cadences=CADENCES))
+    assert "stale_timer:user:sibyl-user-stale.timer" in findings
+
+
+def test_fresh_timer_skips_cadence_probe() -> None:
+    run_cmd = make_run_cmd(
+        system_timers=f"{_TS} 5min left  {_TS} 10min ago  sibyl-fresh.timer  sibyl-fresh.service\n"
+    )
+    mod.sweep(run_cmd)
+    assert not any("show" in call for call in run_cmd.calls)
+
+
+def test_malformed_timer_lines_skipped_without_crash() -> None:
+    rows = mod.parse_list_timers("no timer token here\n\nx y z\n")
+    assert rows == []
+
+
+# ---------------------------------------------------------------------------
+# User-manager reachability
+# ---------------------------------------------------------------------------
+
+
+def test_dead_user_manager_is_critical_finding_not_crash() -> None:
+    findings, ran_any = mod.sweep(
+        make_run_cmd(system_failed=SYSTEM_FAILED, user_timers=USER_TIMERS, user_dead=True)
+    )
+    assert ran_any  # system scope still swept → the sweep itself ran
+    unreachable = findings[mod.USER_MANAGER_KEY]
+    assert unreachable["severity"] == "critical"
+    assert unreachable["kind"] == "user_manager_unreachable"
+    # User timer check skipped (would just re-fail against the dead manager).
+    assert not any(k.startswith("stale_timer:user:") for k in findings)
+    # System findings unaffected.
+    assert "failed:system:sibyl-backup.service" in findings
+
+
+def test_everything_dead_means_sweep_could_not_run() -> None:
+    findings, ran_any = mod.sweep(make_run_cmd(user_dead=True, system_dead=True))
+    assert not ran_any
+    assert mod.USER_MANAGER_KEY in findings
+
+
+# ---------------------------------------------------------------------------
+# Alert policy: delta, cooldown, recovery
+# ---------------------------------------------------------------------------
+
+
+def _finding(key: str, severity: str = "critical") -> dict:
+    kind = "stale_timer" if severity == "warning" else "failed_unit"
+    return {
+        "key": key,
+        "kind": kind,
+        "scope": "system",
+        "unit": key.rsplit(":", 1)[-1],
+        "severity": severity,
+        "summary": f"summary for {key}",
+    }
+
+
+def test_new_findings_alert_grouped_by_severity() -> None:
+    current = {
+        "failed:system:sibyl-a.service": _finding("failed:system:sibyl-a.service"),
+        "failed:system:sibyl-b.service": _finding("failed:system:sibyl-b.service"),
+        "stale_timer:system:sibyl-c.timer": _finding("stale_timer:system:sibyl-c.timer", "warning"),
+    }
+    notify = NotifySpy()
+    state = mod.apply_alert_policy(current, {}, NOW, notify)
+    assert notify.severities() == ["critical", "warning"]
+    critical_msg = notify.calls[0][0]
+    assert "sibyl-a.service" in critical_msg and "sibyl-b.service" in critical_msg
+    for key in current:
+        assert state["findings"][key]["last_alert_at"] == NOW.isoformat()
+        assert state["findings"][key]["first_seen"] == NOW.isoformat()
+
+
+def test_known_finding_within_cooldown_does_not_realert() -> None:
+    key = "failed:system:sibyl-a.service"
+    current = {key: _finding(key)}
+    prev = mod.apply_alert_policy(current, {}, NOW, NotifySpy())
+    notify = NotifySpy()
+    later = NOW + timedelta(minutes=30)
+    state = mod.apply_alert_policy(current, prev, later, notify)
+    assert notify.calls == []
+    # first_seen + last_alert_at carried forward unchanged.
+    assert state["findings"][key]["first_seen"] == NOW.isoformat()
+    assert state["findings"][key]["last_alert_at"] == NOW.isoformat()
+
+
+def test_persisting_finding_realerts_after_cooldown() -> None:
+    key = "failed:system:sibyl-a.service"
+    current = {key: _finding(key)}
+    prev = mod.apply_alert_policy(current, {}, NOW, NotifySpy())
+    notify = NotifySpy()
+    later = NOW + timedelta(seconds=mod.REALERT_SECONDS + 60)
+    state = mod.apply_alert_policy(current, prev, later, notify)
+    assert notify.severities() == ["critical"]
+    assert state["findings"][key]["last_alert_at"] == later.isoformat()
+    assert state["findings"][key]["first_seen"] == NOW.isoformat()
+
+
+def test_new_finding_alerts_even_while_old_one_in_cooldown() -> None:
+    old_key = "failed:system:sibyl-a.service"
+    prev = mod.apply_alert_policy({old_key: _finding(old_key)}, {}, NOW, NotifySpy())
+    new_key = "failed:system:sibyl-b.service"
+    current = {old_key: _finding(old_key), new_key: _finding(new_key)}
+    notify = NotifySpy()
+    state = mod.apply_alert_policy(current, prev, NOW + timedelta(minutes=5), notify)
+    assert len(notify.calls) == 1
+    message = notify.calls[0][0]
+    assert "sibyl-b.service" in message and "sibyl-a.service" not in message
+    assert state["findings"][old_key]["last_alert_at"] == NOW.isoformat()
+
+
+def test_failed_send_leaves_alert_unstamped_for_retry() -> None:
+    key = "failed:system:sibyl-a.service"
+    current = {key: _finding(key)}
+    state = mod.apply_alert_policy(current, {}, NOW, NotifySpy(result=False))
+    assert state["findings"][key]["last_alert_at"] is None
+    # Next sweep (still within what would be the cooldown) retries.
+    notify = NotifySpy()
+    mod.apply_alert_policy(current, state, NOW + timedelta(minutes=15), notify)
+    assert notify.severities() == ["critical"]
+
+
+def test_cleared_finding_sends_recovery_notice() -> None:
+    key = "failed:system:sibyl-a.service"
+    prev = mod.apply_alert_policy({key: _finding(key)}, {}, NOW, NotifySpy())
+    notify = NotifySpy()
+    state = mod.apply_alert_policy({}, prev, NOW + timedelta(hours=1), notify)
+    assert notify.severities() == ["info"]
+    assert "recovered" in notify.calls[0][0]
+    assert key in notify.calls[0][1]["cleared"]
+    assert state["findings"] == {}
+
+
+def test_corrupt_prev_state_treated_as_fresh() -> None:
+    key = "failed:system:sibyl-a.service"
+    notify = NotifySpy()
+    state = mod.apply_alert_policy({key: _finding(key)}, {"findings": "not-a-dict"}, NOW, notify)
+    assert notify.severities() == ["critical"]
+    assert state["findings"][key]["first_seen"] == NOW.isoformat()
+
+
+# ---------------------------------------------------------------------------
+# run_once end-to-end (state + status files, exit codes)
+# ---------------------------------------------------------------------------
+
+
+def test_run_once_writes_state_and_status(tmp_path: Path) -> None:
+    state_path = tmp_path / "state.json"
+    status_path = tmp_path / "status.json"
+    notify = NotifySpy()
+    rc = mod.run_once(
+        make_run_cmd(
+            system_failed=SYSTEM_FAILED,
+            user_failed=USER_FAILED,
+            system_timers=SYSTEM_TIMERS,
+            cadences=CADENCES,
+        ),
+        state_path=state_path,
+        status_path=status_path,
+        notify=notify,
+        now=NOW,
+    )
+    assert rc == 0
+    status = json.loads(status_path.read_text())
+    assert status["sweep_ok"] is True
+    assert status["counts"]["failed_units"] == 3  # backup + ibgateway + options-sleeves
+    assert status["counts"]["stale_timers"] == 2  # stale-daily + unknowncad
+    assert status["counts"]["critical"] == 3
+    assert status["counts"]["warning"] == 2
+    assert status["counts"]["user_manager_unreachable"] is False
+    state = json.loads(state_path.read_text())
+    assert set(state["findings"]) == {f["key"] for f in status["findings"]}
+    assert notify.severities() == ["critical", "warning"]
+
+
+def test_run_once_second_run_is_quiet_within_cooldown(tmp_path: Path) -> None:
+    state_path = tmp_path / "state.json"
+    status_path = tmp_path / "status.json"
+    run_cmd = make_run_cmd(system_failed=SYSTEM_FAILED)
+    mod.run_once(
+        run_cmd, state_path=state_path, status_path=status_path, notify=NotifySpy(), now=NOW
+    )
+    notify = NotifySpy()
+    rc = mod.run_once(
+        run_cmd,
+        state_path=state_path,
+        status_path=status_path,
+        notify=notify,
+        now=NOW + timedelta(minutes=15),
+    )
+    assert rc == 0
+    assert notify.calls == []
+
+
+def test_run_once_recovery_flow(tmp_path: Path) -> None:
+    state_path = tmp_path / "state.json"
+    status_path = tmp_path / "status.json"
+    mod.run_once(
+        make_run_cmd(system_failed=SYSTEM_FAILED),
+        state_path=state_path,
+        status_path=status_path,
+        notify=NotifySpy(),
+        now=NOW,
+    )
+    notify = NotifySpy()
+    mod.run_once(
+        make_run_cmd(),  # everything healthy now
+        state_path=state_path,
+        status_path=status_path,
+        notify=notify,
+        now=NOW + timedelta(hours=1),
+    )
+    assert notify.severities() == ["info"]
+    assert json.loads(state_path.read_text())["findings"] == {}
+
+
+def test_run_once_exit_1_only_when_nothing_ran(tmp_path: Path) -> None:
+    rc = mod.run_once(
+        make_run_cmd(system_dead=True, user_dead=True),
+        state_path=tmp_path / "state.json",
+        status_path=tmp_path / "status.json",
+        notify=NotifySpy(),
+        now=NOW,
+    )
+    assert rc == 1
+    # Dead user manager alone is a finding, not a sweep failure → exit 0.
+    rc = mod.run_once(
+        make_run_cmd(user_dead=True),
+        state_path=tmp_path / "state2.json",
+        status_path=tmp_path / "status2.json",
+        notify=NotifySpy(),
+        now=NOW,
+    )
+    assert rc == 0
