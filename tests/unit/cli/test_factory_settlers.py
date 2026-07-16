@@ -388,6 +388,79 @@ class TestWeatherSettler:
         assert settle({cid}) == []
         assert called["n"] == 0
 
+    def test_compact_city_code_normalizes_and_settles(self, monkeypatch):
+        """The 2026-07-16 NY wedge: real Kalshi tickers embed COMPACT city codes
+        (KXHIGHNY -> parser city 'NY'), but CITY_STATIONS is keyed canonical
+        ('NYC'). Pre-fix the settler gated on the raw code and silently skipped
+        every non-canonical city forever — NY sat at 678 open legs / 0 settled
+        (the fleet's only measurement-health FAIL) while DEN settled fine."""
+        from sibyl.domains.weather.data.nws_fetcher import ObservationData
+
+        kalshi_date, iso = self._past_date_str(5)
+        cid = f"KXHIGHNY-{kalshi_date}-T79"  # REAL series form, compact 'NY'
+        obs = ObservationData(
+            city="NYC",
+            target_date=iso,
+            observed_high_f=84.0,
+            observed_low_f=61.0,
+            precipitation_in=None,
+            snowfall_in=None,
+        )
+        # Observation map keyed CANONICAL — proves the fetch got 'NYC', not 'NY'.
+        self._patch_fetch(monkeypatch, {("NYC", iso): obs})
+        settle = factory_mod._make_weather_settler()
+        assert settle({cid}) == [(cid, True, 84.0)]
+
+    @pytest.mark.parametrize("city", ["CHI", "LAX", "MIA", "DEN"])
+    def test_canonical_city_codes_pass_through_and_settle(self, monkeypatch, city):
+        """Kalshi's current series use canonical codes (KXHIGHCHI/LAX/MIA);
+        they must pass through normalize_city unchanged — and DEN, the one
+        city that settled correctly pre-fix, must not regress. The fetch stub
+        records its call args to prove the fetcher receives the canonical key
+        for the right date."""
+        from sibyl.domains.weather.data.nws_fetcher import ObservationData
+
+        kalshi_date, iso = self._past_date_str(6)
+        cid = f"KXHIGH{city}-{kalshi_date}-B88.5"
+        obs = ObservationData(
+            city=city,
+            target_date=iso,
+            observed_high_f=86.0,  # below 88.5, direction B -> YES
+            observed_low_f=70.0,
+            precipitation_in=None,
+            snowfall_in=None,
+        )
+        calls: list[tuple[str, str]] = []
+        from sibyl.domains.weather.data.nws_fetcher import NWSFetcher
+
+        async def _fake(self, c, td):  # noqa: ARG001
+            calls.append((c, td))
+            return obs
+
+        async def _close(self):  # noqa: ARG001
+            return None
+
+        monkeypatch.setattr(NWSFetcher, "fetch_observation", _fake, raising=True)
+        monkeypatch.setattr(NWSFetcher, "close", _close, raising=True)
+        settle = factory_mod._make_weather_settler()
+        assert settle({cid}) == [(cid, True, 86.0)]
+        assert calls == [(city, iso)]
+
+    def test_live_but_unmapped_city_skips_without_fetch(self, monkeypatch):
+        """KXHIGHAUS is live on Kalshi but deliberately unmapped (settlement
+        station unverified — Austin settles on Camp Mabry, not the airport).
+        normalize_city('AUS') -> None must skip without fetching, never guess."""
+        from sibyl.domains.weather.data.nws_fetcher import NWSFetcher
+
+        async def _fake(self, city, target_date):  # noqa: ARG001
+            raise AssertionError("should not fetch an unmapped city")
+
+        monkeypatch.setattr(NWSFetcher, "fetch_observation", _fake, raising=True)
+        past = (datetime.now(UTC) - timedelta(days=3)).strftime("%y%b%d").upper()
+        cid = f"KXHIGHAUS-{past}-T100"
+        settle = factory_mod._make_weather_settler()
+        assert settle({cid}) == []
+
     def test_skips_unknown_city(self, monkeypatch):
         # ZZZ is not in CITY_STATIONS — settler must skip without fetching.
         from sibyl.domains.weather.data.nws_fetcher import NWSFetcher

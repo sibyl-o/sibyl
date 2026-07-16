@@ -1595,28 +1595,22 @@ def _setup_crypto_price_service(
 # startup discovery and the hourly contract refresher (audit 2026-06-09 F#15:
 # the universe was frozen at process start because only crypto wired a
 # refresher, so contract_refresh_interval_seconds was silently inert).
+# Live-probed against the Kalshi API 2026-07-16: Kalshi retired the legacy
+# compact tickers (KXHIGHCH/KXHIGHLA/... and ALL KXLOW*/KXRAIN* — every one
+# returns 0 open events) and lists daily-high series under longer codes.
+# Only series with a FULL settlement mapping (parser city -> normalize_city
+# -> CITY_STATIONS NWS station) belong here: an unmappable series scans and
+# opens positions that can never settle — the exact NY wedge this list's
+# 2026-07-16 refresh fixed. KXHIGHAUS + KXHIGHPHIL are live on Kalshi but
+# EXCLUDED until their settlement stations are verified against the series
+# rulebook and mapped (Kalshi settles Austin on Camp Mabry KATT, not the
+# airport — wrong station = poisoned settlements).
 _WEATHER_SERIES = [
     "KXHIGHNY",
-    "KXHIGHCH",
-    "KXHIGHLA",
-    "KXHIGHDC",
-    "KXHIGHMI",
-    "KXHIGHDAL",
-    "KXHIGHHOU",
+    "KXHIGHCHI",
+    "KXHIGHLAX",
+    "KXHIGHMIA",
     "KXHIGHDEN",
-    "KXHIGHSF",
-    "KXHIGHATL",
-    "KXHIGHPHL",
-    "KXHIGHBOS",
-    "KXHIGHSEA",
-    "KXHIGHSTL",
-    "KXLOWNY",
-    "KXLOWCH",
-    "KXLOWLA",
-    "KXLOWDC",
-    "KXRAINNY",
-    "KXRAINCH",
-    "KXRAINLA",
 ]
 
 
@@ -4670,6 +4664,7 @@ def _make_weather_settler():
     import asyncio
     from datetime import UTC, datetime
 
+    from sibyl.domains.weather.city_codes import normalize_city
     from sibyl.domains.weather.data.nws_fetcher import CITY_STATIONS, NWSFetcher
     from sibyl.domains.weather.parser import WeatherContractParser
 
@@ -4734,7 +4729,12 @@ def _make_weather_settler():
             if ctype not in {"daily_high", "daily_low", "precipitation", "snowfall"}:
                 continue  # wind_speed and any future types intentionally skip
             extra = meta.extra
-            city = extra.get("city")
+            # The parser emits Kalshi's COMPACT city code ('NY' from KXHIGHNY);
+            # CITY_STATIONS is keyed canonical ('NYC'). Without this normalize,
+            # every non-canonical city silently skipped forever — NY sat at 678
+            # open legs / 0 settled while DEN (compact==canonical) settled fine
+            # (found 2026-07-16: the fleet's only measurement-health FAIL).
+            city = normalize_city(extra.get("city"))
             target_date = extra.get("target_date")
             if not city or not target_date or city not in CITY_STATIONS:
                 continue
