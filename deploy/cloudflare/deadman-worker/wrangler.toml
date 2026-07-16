@@ -1,0 +1,17 @@
+# Sibyl dead-man's-switch worker — see src/index.js and README.md.
+# Deploy (one-time operator setup): ../README.md — requires `wrangler login`.
+name = "sibyl-deadman"
+main = "src/index.js"
+compatibility_date = "2026-07-01"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+TARGET_URL = "https://sibyl.oldham.io/health"
+
+# KV namespace for consecutive-failure state. The id is created at deploy
+# time (`wrangler kv namespace create DEADMAN_KV`) — paste the id it prints:
+[[kv_namespaces]]
+binding = "DEADMAN_KV"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"

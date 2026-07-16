@@ -6,6 +6,17 @@
 > open the dashboard. The 2026-05-13 multi-domain outage was discovered
 > manually at 09:17 UTC. v1.0 needs an external watcher.
 
+> **2026-07-16 status + scripted alternative.** The 2026-07 liveness audit
+> found NO live evidence this Healthcheck was ever configured (the journal
+> showed only local `/health` hits, no 60s multi-region pattern), and the
+> Uptime Kuma container was not running. A scripted, repo-tracked
+> alternative now exists: **`deploy/cloudflare/deadman-worker/`** — a
+> Cloudflare Worker on a 5-min cron that probes the same endpoint and posts
+> to Slack (2-failure threshold, 30-min re-page, recovery notice). One-time
+> deploy needs `wrangler login`; see its README. Either this Worker or the
+> dashboard Healthcheck below satisfies the requirement — pick one and
+> fire-drill it.
+
 ## What it is
 
 A Cloudflare Healthcheck that pings the public-facing `/health` endpoint
