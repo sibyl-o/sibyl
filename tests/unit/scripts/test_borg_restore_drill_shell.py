@@ -67,7 +67,17 @@ def _make_fake_bins(bindir: Path) -> None:
     docker.write_text(
         "#!/bin/bash\n"
         'case "$1" in\n'
-        "  run|rm) exit 0 ;;\n"
+        "  inspect)\n"
+        "    # post-#1354 the drill pins its image to prod's live container via\n"
+        "    # `docker inspect sibyl-db-1`; emit a fake digest by default so the\n"
+        "    # behavioral tests exercise the PINNED path, or nothing (-> the\n"
+        "    # floating-tag fallback) under FAKE_NO_PROD_CONTAINER=1.\n"
+        '    [ "${FAKE_NO_PROD_CONTAINER:-0}" = "1" ] && exit 1\n'
+        '    echo "sha256:deadbeefdrill1354"; exit 0 ;;\n'
+        "  run)\n"
+        '    [ -n "${FAKE_DOCKER_RUN_ARGS:-}" ] && printf "%s\\n" "$*" >> "$FAKE_DOCKER_RUN_ARGS"\n'
+        "    exit 0 ;;\n"
+        "  rm) exit 0 ;;\n"
         "  logs)\n"
         '    if [ "${FAKE_INIT_COMPLETE:-1}" = "1" ]; then\n'
         '      echo "PostgreSQL init process complete; ready for start up."\n'
@@ -178,14 +188,16 @@ class TestBorgRestoreDrillStatic:
 
     def test_uses_timescaledb_image_not_plain_postgres(self):
         """The OPS #2202 root cause: a plain `postgres` image can't load the
-        TimescaleDB dump. Lock the timescale image so it can't regress."""
+        TimescaleDB dump. Post-#1354 the run block uses "$DRILL_IMAGE",
+        resolved from prod's live container (docker inspect sibyl-db-1) with
+        the timescale tag as the only fallback — lock that resolution logic,
+        and that no bare `postgres:` image can sneak into the run block."""
         body = _SCRIPT.read_text()
-        assert "timescale/timescaledb:latest-pg16" in body, "drill must use a TimescaleDB image"
+        assert "docker inspect sibyl-db-1" in body, "drill must pin to prod's live container"
+        assert "timescale/timescaledb:latest-pg16" in body, "fallback must stay a TimescaleDB image"
         assert "docker run -d --rm --name" in body
-        # The `docker run` invocation (multi-line, \-continued) must name the
-        # timescale image, never a bare `postgres:` tag.
-        run_block = body[body.index("docker run") : body.index("docker run") + 400]
-        assert "timescale/timescaledb" in run_block, f"non-timescale run image:\n{run_block}"
+        run_block = body[body.index("docker run -d") : body.index("docker run -d") + 400]
+        assert '"$DRILL_IMAGE"' in run_block, f"run block must use $DRILL_IMAGE:\n{run_block}"
         assert "postgres:" not in run_block, f"bare postgres image in run block:\n{run_block}"
 
     def test_has_pipefail_and_nounset(self):
@@ -287,6 +299,28 @@ class TestBorgRestoreDrillVerdict:
         assert result.returncode == 1, out
         assert "Drill PASSED" not in out
         assert "no archives" in out
+
+    def test_drill_runs_prods_pinned_image_when_container_exists(self, tmp_path: Path):
+        """#1354: with sibyl-db-1 present, the throwaway container must run
+        prod's exact image (the inspect digest), not the floating tag."""
+        run_args = tmp_path / "docker_run_args.log"
+        result, out = _run_drill(tmp_path, {"FAKE_DOCKER_RUN_ARGS": str(run_args)})
+        assert result.returncode == 0, out
+        assert "pinned to prod's" in out
+        assert "sha256:deadbeefdrill1354" in run_args.read_text()
+
+    def test_drill_falls_back_to_floating_tag_without_prod_container(self, tmp_path: Path):
+        """No sibyl-db-1 (dev/CI box): the drill warns and uses the floating
+        timescale tag — still a PASS, but the non-prod-faithful warning must
+        be visible in the log."""
+        run_args = tmp_path / "docker_run_args.log"
+        result, out = _run_drill(
+            tmp_path,
+            {"FAKE_NO_PROD_CONTAINER": "1", "FAKE_DOCKER_RUN_ARGS": str(run_args)},
+        )
+        assert result.returncode == 0, out
+        assert "falling back to floating" in out
+        assert "timescale/timescaledb:latest-pg16" in run_args.read_text()
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
