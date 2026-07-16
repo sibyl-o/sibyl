@@ -17,10 +17,18 @@ Closes three verified monitoring gaps (2026-07 liveness audit):
 
 Observe-only: never mutates unit state. Alerting follows
 ``scripts/paper_daemon_watchdog.py``: transition-based (delta vs the state
-file), ~6h re-alert cooldown for persisting findings, one recovery notice
-when findings clear, and a LOUD log error when findings exist but the
-webhook notifier is unconfigured (an alerter that cannot deliver is the
-exact silence it exists to prevent).
+file), ~6h re-alert cooldown for persisting findings, one grouped recovery
+notice when findings clear (retried via ``pending_recovery`` if the send
+fails), and a LOUD log error when findings exist but the webhook notifier
+is unconfigured (an alerter that cannot deliver is the exact silence it
+exists to prevent).
+
+Clearing is SCOPE-AWARE: a stored finding is only cleared (and recovery-
+noticed) when the query domain that produced it — ``(scope, kind)`` — was
+actually verified this sweep. A finding whose check couldn't run (e.g. any
+user-scope finding while the user manager is unreachable) is carried
+forward unchanged, keeping its ``first_seen``/cooldown bookkeeping, and
+still re-alerts on the normal cooldown.
 
 Severity: failed unit = critical; stale timer = warning; user manager
 unreachable = critical.
@@ -31,7 +39,9 @@ Status: ``data/unit_sweeper_status.json`` (timestamp + counts + findings —
 
 Fail-soft: malformed lines and subprocess errors are logged and skipped.
 Exit 0 unless the sweep itself couldn't run at all (no systemctl query
-succeeded in either scope — e.g. a non-systemd host).
+succeeded in either scope — e.g. a non-systemd host). A blind sweep never
+touches the state file: wiping it would fire false recoveries and lose
+cooldown bookkeeping while monitoring can't actually see anything.
 """
 
 from __future__ import annotations
@@ -71,6 +81,20 @@ MONITORED_EXTRA_STEMS = frozenset({"ibgateway", "openclaw-gateway"})
 
 USER_MANAGER_KEY = "user_manager:unreachable"
 
+# Every (scope, kind) query domain the sweep can verify. Used as the
+# "fully verified" default in apply_alert_policy; sweep() returns the
+# subset it actually verified this run.
+ALL_CHECK_DOMAINS = frozenset(
+    {
+        ("system", "failed_unit"),
+        ("user", "failed_unit"),
+        ("system", "stale_timer"),
+        ("user", "stale_timer"),
+        # The reachability probe always runs, so its verdict is always known.
+        ("user", "user_manager_unreachable"),
+    }
+)
+
 
 # ---------------------------------------------------------------------------
 # Command runner (injectable so tests feed fixture output without systemd)
@@ -90,9 +114,25 @@ RunCmd = Callable[[list[str]], CmdResult]
 
 
 def _run_cmd(cmd: list[str]) -> CmdResult:
-    """Default command runner. Never raises — errors become returncode != 0."""
+    """Default command runner. Never raises — errors become returncode != 0.
+
+    Locale + pager are pinned so PASSED phrases stay English and output
+    stays plain regardless of the host environment.
+    """
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={
+                **os.environ,
+                "LC_ALL": "C",
+                "LANG": "C",
+                "SYSTEMD_COLORS": "0",
+                "SYSTEMD_PAGER": "",
+            },
+        )
         return CmdResult(proc.returncode, proc.stdout or "", proc.stderr or "")
     except FileNotFoundError:
         return CmdResult(127, "", "systemctl not found")
@@ -225,7 +265,7 @@ def _stale_timer_findings(run_cmd: RunCmd, *, user: bool) -> tuple[dict[str, dic
     findings: dict[str, dict[str, Any]] = {}
     for row in parse_list_timers(res.stdout):
         unit = row["unit"]
-        if not unit.startswith("sibyl-"):
+        if not _is_monitored(unit):
             continue
         ago_s = parse_passed_to_seconds(row["passed"]) if row["passed"] else None
         if ago_s is None:
@@ -236,7 +276,9 @@ def _stale_timer_findings(run_cmd: RunCmd, *, user: bool) -> tuple[dict[str, dic
         if ago_s < TIMER_FLOOR_SECONDS:
             continue  # fresh whatever the cadence — skip the cadence probe
         cadence_s = timer_interval_seconds(unit, user=user, run_cmd=run_cmd)
-        if cadence_s is None:
+        if cadence_s is None or cadence_s <= 0:
+            # Unknown (or degenerate zero) cadence — a threshold of 0 must
+            # never happen; fall back to the blanket 2-day rule.
             threshold_s = UNKNOWN_CADENCE_THRESHOLD_S
         else:
             threshold_s = max(2 * cadence_s, TIMER_FLOOR_SECONDS)
@@ -256,19 +298,30 @@ def _stale_timer_findings(run_cmd: RunCmd, *, user: bool) -> tuple[dict[str, dic
     return findings, True
 
 
-def sweep(run_cmd: RunCmd = _run_cmd) -> tuple[dict[str, dict[str, Any]], bool]:
-    """Run all three checks. Returns (findings keyed by stable key, ran_any).
+def sweep(
+    run_cmd: RunCmd = _run_cmd,
+) -> tuple[dict[str, dict[str, Any]], frozenset[tuple[str, str]], bool]:
+    """Run all three checks.
 
-    ``ran_any`` is False only when NO systemctl query succeeded in either
-    scope (e.g. a non-systemd host) — the "sweep couldn't run at all" case.
+    Returns ``(findings, verified, ran_any)``:
+
+    - ``findings``: current findings keyed by stable key.
+    - ``verified``: the ``(scope, kind)`` query domains that actually ran
+      this sweep — only findings in a verified domain may be *cleared* by
+      the alert policy (absence elsewhere proves nothing). The user-manager
+      reachability probe always runs, so its domain is always verified.
+    - ``ran_any``: False only when NO systemctl query succeeded in either
+      scope (e.g. a non-systemd host) — the "sweep couldn't run at all" case.
     """
     findings: dict[str, dict[str, Any]] = {}
+    verified: set[tuple[str, str]] = {("user", "user_manager_unreachable")}
     ran_any = False
 
     # 1) Failed units — system scope.
     res = run_cmd(_systemctl(False, "--failed", "--no-legend", "--plain", "--no-pager"))
     if res.returncode == 0:
         ran_any = True
+        verified.add(("system", "failed_unit"))
         findings.update(_failed_unit_findings(res.stdout, "system"))
     else:
         logger.error(
@@ -284,6 +337,7 @@ def sweep(run_cmd: RunCmd = _run_cmd) -> tuple[dict[str, dict[str, Any]], bool]:
     user_reachable = ures.returncode == 0
     if user_reachable:
         ran_any = True
+        verified.add(("user", "failed_unit"))
         findings.update(_failed_unit_findings(ures.stdout, "user"))
     else:
         logger.error(
@@ -308,13 +362,17 @@ def sweep(run_cmd: RunCmd = _run_cmd) -> tuple[dict[str, dict[str, Any]], bool]:
     #    (querying a dead manager again would just duplicate the finding).
     sys_timer_findings, sys_timers_ok = _stale_timer_findings(run_cmd, user=False)
     findings.update(sys_timer_findings)
-    ran_any = ran_any or sys_timers_ok
+    if sys_timers_ok:
+        ran_any = True
+        verified.add(("system", "stale_timer"))
     if user_reachable:
         user_timer_findings, user_timers_ok = _stale_timer_findings(run_cmd, user=True)
         findings.update(user_timer_findings)
-        ran_any = ran_any or user_timers_ok
+        if user_timers_ok:
+            ran_any = True
+            verified.add(("user", "stale_timer"))
 
-    return findings, ran_any
+    return findings, frozenset(verified), ran_any
 
 
 # ---------------------------------------------------------------------------
@@ -364,8 +422,14 @@ def _alert_is_due(prev_entry: dict[str, Any] | None, now: datetime) -> bool:
         return True  # previous send failed/undeliverable — keep trying
     try:
         return (now - datetime.fromisoformat(last)).total_seconds() >= REALERT_SECONDS
-    except ValueError:
+    except (ValueError, TypeError):
+        # Corrupt state (garbage string, wrong type, naive/aware mismatch)
+        # must never crash the sweep — treat the alert as due.
+        logger.warning("corrupt last_alert_at in state (%r) — treating alert as due", last)
         return True
+
+
+_SEVERITY_ORDER = {"critical": 0, "warning": 1}
 
 
 def apply_alert_policy(
@@ -373,43 +437,96 @@ def apply_alert_policy(
     prev_state: dict[str, Any],
     now: datetime,
     notify: Notify,
+    *,
+    verified: frozenset[tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Send new/cooldown alerts + recovery notices; return the new state.
 
     - NEW findings (not in the previous state) alert immediately.
     - PERSISTING findings re-alert only after ``REALERT_SECONDS``.
-    - CLEARED findings get one grouped recovery notice (info severity).
+    - CLEARED findings get one grouped recovery notice (info severity) —
+      but a previous finding may only be cleared when its ``(scope, kind)``
+      query domain is in ``verified`` (i.e. the check actually ran this
+      sweep). Otherwise it is CARRIED forward unchanged, preserving
+      ``first_seen``/``last_alert_at``, and still re-alerts on the normal
+      cooldown.
+    - Failed recovery sends persist under ``pending_recovery`` in the state
+      and are merged into the next sweep's recovery notice.
     - ``last_alert_at`` is stamped only on a successful send, so an
       undeliverable alert is retried (loudly) on the next sweep.
+
+    ``verified=None`` means every check domain was verified (pure-policy
+    callers/tests); ``run_once`` passes the set ``sweep()`` reported.
     """
+    if verified is None:
+        verified = ALL_CHECK_DOMAINS
     prev_findings: dict[str, Any] = prev_state.get("findings") or {}
     if not isinstance(prev_findings, dict):
         prev_findings = {}
+    pending_prev = [k for k in (prev_state.get("pending_recovery") or []) if isinstance(k, str)]
 
-    due = [k for k in sorted(current) if _alert_is_due(prev_findings.get(k), now)]
-
-    alerted: set[str] = set()
-    for severity in ("critical", "warning"):
-        batch = [k for k in due if current[k]["severity"] == severity]
-        if not batch:
+    # Split vanished previous findings into CLEARED (their check domain ran,
+    # so absence is meaningful) vs CARRIED (check didn't run — e.g. any
+    # user-scope finding while the user manager is unreachable — absence
+    # proves nothing).
+    cleared: list[str] = []
+    effective: dict[str, dict[str, Any]] = dict(current)
+    for key, entry in prev_findings.items():
+        if key in current:
             continue
+        if not isinstance(entry, dict):
+            # Malformed entry — drop it (carrying it forever would make
+            # corrupt state immortal); recovery notice still names the key.
+            cleared.append(key)
+            continue
+        if (entry.get("scope"), entry.get("kind")) in verified:
+            cleared.append(key)
+        else:
+            effective[key] = _finding(
+                key=key,
+                kind=entry.get("kind") or "unknown",
+                scope=entry.get("scope") or "unknown",
+                unit=entry.get("unit"),
+                severity=entry.get("severity") or "warning",
+                summary=entry.get("summary") or key,
+            )
+
+    due = [k for k in sorted(effective) if _alert_is_due(prev_findings.get(k), now)]
+
+    # Batch one message per severity actually present among due findings —
+    # critical first, then warning, then anything else (a future severity
+    # value must never silently skip batching).
+    alerted: set[str] = set()
+    due_severities = sorted(
+        {effective[k]["severity"] for k in due},
+        key=lambda s: (_SEVERITY_ORDER.get(s, len(_SEVERITY_ORDER)), s),
+    )
+    for severity in due_severities:
+        batch = [k for k in due if effective[k]["severity"] == severity]
         message = f"Unit liveness: {len(batch)} {severity} finding(s)\n" + "\n".join(
-            current[k]["summary"] for k in batch
+            effective[k]["summary"] for k in batch
         )
         if notify(message, {"findings": batch}, severity):
             alerted.update(batch)
 
-    cleared = sorted(set(prev_findings) - set(current))
-    if cleared:
-        notify(
-            "Unit liveness recovered: " + ", ".join(cleared),
-            {"cleared": cleared},
+    # Recovery notices are NOT fire-and-forget: keys whose send failed
+    # persist under pending_recovery and merge into the next sweep's
+    # recovery set. A key that re-appears as a live finding is dropped
+    # from the pending set (recovering it would be a lie).
+    to_recover = sorted((set(cleared) | set(pending_prev)) - set(effective))
+    pending_after: list[str] = []
+    if to_recover:
+        delivered = notify(
+            "Unit liveness recovered: " + ", ".join(to_recover),
+            {"cleared": to_recover},
             "info",
         )
+        if not delivered:
+            pending_after = to_recover
 
     now_iso = now.isoformat()
     new_findings: dict[str, Any] = {}
-    for key, finding in current.items():
+    for key, finding in effective.items():
         prev_entry = prev_findings.get(key)
         prev_entry = prev_entry if isinstance(prev_entry, dict) else {}
         new_findings[key] = {
@@ -421,7 +538,11 @@ def apply_alert_policy(
             "first_seen": prev_entry.get("first_seen") or now_iso,
             "last_alert_at": now_iso if key in alerted else prev_entry.get("last_alert_at"),
         }
-    return {"checked_at": now_iso, "findings": new_findings}
+    return {
+        "checked_at": now_iso,
+        "findings": new_findings,
+        "pending_recovery": pending_after,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -438,9 +559,12 @@ def _load_state(path: Path) -> dict[str, Any]:
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
+    """Atomic write: temp file in the same directory + os.replace."""
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload, indent=1) + "\n")
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(payload, indent=1) + "\n")
+        os.replace(tmp, path)
     except Exception:  # noqa: BLE001 — SAFETY: state/status files are advisory only
         logger.warning("could not write %s", path, exc_info=True)
 
@@ -483,20 +607,27 @@ def run_once(
     notify = notify or _default_notify
     now = now or datetime.now(UTC)
 
-    findings, ran_any = sweep(run_cmd)
+    findings, verified, ran_any = sweep(run_cmd)
 
-    new_state = apply_alert_policy(findings, _load_state(state_path), now, notify)
+    if not ran_any:
+        # Monitoring is BLIND — do not touch the state file (wiping it would
+        # clear every stored finding and fire false "recovered" notices) and
+        # do not alert off an unverifiable snapshot. Status still records
+        # the blind sweep for the record.
+        _write_json(status_path, _build_status(findings, False, now))
+        logger.error("sweep could not run: no systemctl query succeeded in either scope")
+        return 1
+
+    new_state = apply_alert_policy(
+        findings, _load_state(state_path), now, notify, verified=verified
+    )
     _write_json(state_path, new_state)
-    _write_json(status_path, _build_status(findings, ran_any, now))
+    _write_json(status_path, _build_status(findings, True, now))
 
     if findings:
         logger.warning("%d finding(s): %s", len(findings), ", ".join(sorted(findings)))
     else:
         logger.info("no findings — all monitored units/timers healthy")
-
-    if not ran_any:
-        logger.error("sweep could not run: no systemctl query succeeded in either scope")
-        return 1
     return 0
 
 
