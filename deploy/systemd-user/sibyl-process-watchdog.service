@@ -2,6 +2,10 @@
 Description=Sibyl Process restart-loop detection
 After=network-online.target
 Wants=network-online.target
+# NO OnFailure here (deliberate): this unit EXITS 1 as its normal
+# "alert raised" breadcrumb (see SuccessExitStatus below), so an instant
+# failure page would fire on every legitimate flap alert. Genuine crashes
+# are covered by the 15-min unit-liveness sweeper instead.
 
 [Service]
 Environment=SIBYL_TELEGRAM_FAST=1

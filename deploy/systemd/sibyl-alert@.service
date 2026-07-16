@@ -1,0 +1,24 @@
+[Unit]
+Description=Sibyl instant unit-failure alert for %i (system-scope OnFailure target)
+# The 2026-07 liveness audit found ZERO OnFailure= directives fleet-wide —
+# systemd itself could never page anyone. The 15-min unit sweeper (PR #1372)
+# covers the broad gap; this template is the systemd-native INSTANT path for
+# curated critical units: add `OnFailure=sibyl-alert@%n.service` to their
+# [Unit] section. OnFailure only references units in the SAME scope — the
+# user-scope twin lives in deploy/systemd-user/sibyl-alert@.service.
+
+[Service]
+Type=oneshot
+User=sibyl
+Group=sibyl
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# %i is the failing unit's full name (OnFailure=sibyl-alert@%n.service).
+# The script gathers `systemctl status <unit> -n 15` and fires the webhook;
+# it is fail-soft (always exits 0) so this unit can never crash-loop.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/unit_failure_alert.py %i
+TimeoutStartSec=120
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-alert

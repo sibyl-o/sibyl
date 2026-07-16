@@ -1,0 +1,20 @@
+[Unit]
+Description=Sibyl instant unit-failure alert for %i (user-scope OnFailure target)
+# User-scope twin of deploy/systemd/sibyl-alert@.service — OnFailure only
+# references units in the SAME scope, so user-scope critical units (the
+# watchdog tier) need their own template. Add
+# `OnFailure=sibyl-alert@%n.service` to a curated unit's [Unit] section.
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/sibyl/env
+WorkingDirectory=%h/sibyl
+# %i is the failing unit's full name. --user makes the script query the
+# user manager (where the failing unit lives). Fail-soft: always exits 0,
+# so this unit can never crash-loop into noise.
+ExecStart=%h/sibyl/.venv/bin/python %h/sibyl/scripts/unit_failure_alert.py --user %i
+TimeoutStartSec=120
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-alert
