@@ -139,3 +139,77 @@ pre-merge ("HIGH if the tables were significantly behind").
   recurrence). If a fourth domain grows a same-game/cumulative feature
   source, apply this ADR's checklist: remove at source → verify substrate
   freshness → retrain → force-promote → document.
+
+## §4 codification (2026-07-16 — panel 6/6 + operator sign-off)
+
+Decision item 4 left the live-secondary check "operator-discretionary until
+codified". This amendment codifies it. Context: two parallel operator
+sessions independently signed §4 rules for the mlb_20260712 cycle — the
+market-baseline look-1 rule (signed 2026-07-15, deployed as
+`sibyl-adr025-mlb-look1.timer`) and a hybrid anchored-excess variant (signed
+2026-07-16, not deployed). The panel adjudicated the collision 6/6.
+
+**1. Look-1 preserved untouched.** The first-signed-and-deployed rule wins:
+look-1 of mlb_20260712 runs EXACTLY as recorded in
+`docs/runbooks/jul20-checkpoint-2026.md` §1 (market baseline, n≥100,
+tolerance +0.01, ceiling 0.25, fail→revoke). The later-signed hybrid does
+NOT replace or shadow it this cycle — a rule swap after interim data has
+been seen is tainted regardless of whether the replacement is stricter, and
+no advisory looks run alongside (the hybrid is retro-validated post-cycle
+only, on the frozen look-1 window).
+
+**2. The forward gate (look-2+, NHL from Oct-7, all future sports
+promotions).** Implementation: `sibyl.autopilot.live_secondary.
+evaluate_forward_gate`; runnable via `scripts/check_mlb_live_secondary.py
+--baseline forward`.
+
+- **Comparator**: same-game market-paired excess = Brier_model −
+  Brier_market over the candidate's first-n genuine pre-game settled games
+  (the look-1 pairing, kept because a candidate's window and the incumbent's
+  window are never the same games across a handover — the market is the
+  bridge).
+- **Anchor**: the last VALID production model's live excess. For MLB:
+  mlb_v1's **−0.0096** over its 19 paired pre-game live games (the last
+  production model with an uncontaminated window; mlb_honest2_20260711 has
+  none, ever).
+- **Checkpoints**: cumulative paired-game counts **n = 19 / 50 / 100**
+  (19 matches the anchor's own sample size). At each reached checkpoint,
+  windows are prefixes (first-n), so re-runs replay identically.
+- **Tolerance**: τ(n) = 0.01·√(100/n) — noise-scaled so the earliest
+  checkpoint is not the strictest (τ(19)≈0.0229, τ(50)≈0.0141, τ(100)=0.01).
+- **Verdicts**: FAIL iff excess > anchor + τ(n) at ANY reached checkpoint
+  (earliest breach renders, later data cannot un-fail it); PASS renders only
+  at the final checkpoint; otherwise ACCUMULATING = **default-stick** (the
+  candidate keeps serving).
+- **Ceiling**: the look-1 absolute-skill guardrail (live Brier ≤ 0.25)
+  applies at the FINAL checkpoint only — at n=19 a genuinely-skillful model
+  breaches a plain ceiling too often on sampling noise, and the paired
+  excess test already kills catastrophic models early.
+
+**3. Fail action codified: AUTO-REVOKE** (panel 5/6). On FAIL, the
+candidate's production status is revoked and production falls back to the
+market-follower baseline (never to a deprecated incumbent with an invalid
+live record). Narrow pre-declared process-failure exception set — the ONLY
+grounds for not executing the revoke: (a) data-pipeline failure (quote or
+outcome ingestion outage corrupting the window), (b) market/venue outage,
+(c) a verifiable bug in the gate implementation itself. The operator reviews
+the *process*, never the *verdict*.
+
+**4. Min-incumbent-window precondition** (`sports_promotion.
+auto_promote_domain`): a metric-winning candidate is HELD while the
+incumbent's clean settled live-game count is in (0, 50) — displacing an
+incumbent mid-window destroys the only live evidence this §4 check can ever
+collect for it (the mlb_honest2_20260711 lesson: displaced after 1 day,
+leaving no valid window, which forced the look-1 waiver). Zero games
+(off-season / pre-first-settle) does not bind — there is no in-flight
+window to protect, and holding would wedge legitimate off-season promotions
+(e.g. NFL's pre-Sep-9 upgrade). Env `SIBYL_SPORTS_MIN_INCUMBENT_LIVE_N`
+(0 disables).
+
+**5. Operational checks recorded with the codification:**
+- MLB accrual rate: re-verify empirically Jul 17–18 — the "~2 clean
+  games/day" scare (2026-07-16) was an artifact of the Jul 13–16 All-Star
+  break, not a pipeline defect.
+- NHL, before Oct 7: verify `nhl_games.game_start_utc` resolution end-to-end
+  and wire the forward-gate script's pre-game reduction for NHL (it is
+  MLB-ticker based today; NHL game starts come from the DB, not the ticker).

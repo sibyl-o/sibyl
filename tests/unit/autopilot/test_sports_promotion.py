@@ -13,10 +13,21 @@ import json
 import pytest
 
 from sibyl.autopilot.sports_promotion import (
+    _resolve_min_incumbent_live_n,
     auto_promote_domain,
     evaluate_sports_promotion,
 )
 from sibyl.models.registry import ModelEntry, ModelRegistry
+
+
+def _counter(n: int | None):
+    """Stub incumbent-live-game counter (the real one queries the ledger)."""
+    return lambda domain, model_id, version: n
+
+
+def _counter_never_called(*_a):
+    raise AssertionError("incumbent live counter must not be invoked on this path")
+
 
 # --- pure gate: evaluate_sports_promotion ------------------------------------
 
@@ -142,6 +153,8 @@ def _make_entry(
 @pytest.fixture
 def registry(tmp_path, monkeypatch) -> ModelRegistry:
     monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
+    # isolate the ADR-025 min-incumbent-window threshold from the ambient env
+    monkeypatch.delenv("SIBYL_SPORTS_MIN_INCUMBENT_LIVE_N", raising=False)
     return ModelRegistry(path=tmp_path / "models" / "registry.json")
 
 
@@ -158,7 +171,12 @@ def test_auto_promote_flips_production(tmp_path, registry) -> None:
     registry.register(prod)
     registry.register(cand)
 
-    d = auto_promote_domain("mlb", candidate_id="mlb_20260621", registry=registry)
+    d = auto_promote_domain(
+        "mlb",
+        candidate_id="mlb_20260621",
+        registry=registry,
+        incumbent_live_counter=_counter(999),  # incumbent window complete
+    )
 
     assert d.promote is True
     assert registry.get("mlb_20260621").status == "production"
@@ -178,7 +196,13 @@ def test_auto_promote_dry_run_does_not_flip(tmp_path, registry) -> None:
             {"win_accuracy": 0.591, "win_auc": 0.594, "win_brier": 0.244},
         )
     )
-    d = auto_promote_domain("mlb", candidate_id="mlb_20260621", registry=registry, dry_run=True)
+    d = auto_promote_domain(
+        "mlb",
+        candidate_id="mlb_20260621",
+        registry=registry,
+        dry_run=True,
+        incumbent_live_counter=_counter(999),
+    )
     assert d.promote is True  # decision says yes...
     assert registry.get("mlb_20260621").status == "experimental"  # ...but nothing flipped
     assert registry.get("mlb_v2").status == "production"
@@ -229,6 +253,119 @@ def test_auto_promote_resolves_newest_candidate(tmp_path, registry) -> None:
     registry.register(old)
     registry.register(new)
 
-    d = auto_promote_domain("mlb", registry=registry)
+    d = auto_promote_domain("mlb", registry=registry, incumbent_live_counter=_counter(999))
     assert d.promote is True
     assert registry.get("mlb_20260621").status == "production"
+
+
+# --- ADR-025 §4 min-incumbent-window precondition -----------------------------
+
+CAND_WINS = {"win_accuracy": 0.591, "win_auc": 0.594, "win_brier": 0.244}
+
+
+def _register_pair(tmp_path, registry) -> None:
+    registry.register(_make_entry(tmp_path, "mlb_v2", "mlb", "production", PROD))
+    registry.register(_make_entry(tmp_path, "mlb_20260621", "mlb", "experimental", CAND_WINS))
+
+
+def test_hold_while_incumbent_window_accruing(tmp_path, registry) -> None:
+    _register_pair(tmp_path, registry)
+    d = auto_promote_domain(
+        "mlb", candidate_id="mlb_20260621", registry=registry, incumbent_live_counter=_counter(10)
+    )
+    assert d.promote is False
+    assert "still accruing" in d.reason and "metric gate passed" in d.reason
+    assert registry.get("mlb_v2").status == "production"  # incumbent untouched
+    # the metric gate's evidence is preserved in the held decision
+    assert d.deltas["auc"] == pytest.approx(0.030, abs=1e-9)
+
+
+def test_zero_live_games_does_not_bind(tmp_path, registry) -> None:
+    # Off-season / pre-first-settle: no in-flight window to protect.
+    _register_pair(tmp_path, registry)
+    d = auto_promote_domain(
+        "mlb", candidate_id="mlb_20260621", registry=registry, incumbent_live_counter=_counter(0)
+    )
+    assert d.promote is True
+    assert registry.get("mlb_20260621").status == "production"
+
+
+def test_unknown_count_fails_closed(tmp_path, registry) -> None:
+    _register_pair(tmp_path, registry)
+    d = auto_promote_domain(
+        "mlb",
+        candidate_id="mlb_20260621",
+        registry=registry,
+        incumbent_live_counter=_counter(None),
+    )
+    assert d.promote is False
+    assert "UNKNOWN" in d.reason and "fail-closed" in d.reason
+    assert registry.get("mlb_v2").status == "production"
+
+
+def test_threshold_zero_disables_precondition(tmp_path, registry) -> None:
+    _register_pair(tmp_path, registry)
+    d = auto_promote_domain(
+        "mlb",
+        candidate_id="mlb_20260621",
+        registry=registry,
+        min_incumbent_live_n=0,
+        incumbent_live_counter=_counter_never_called,  # short-circuits before counting
+    )
+    assert d.promote is True
+
+
+def test_explicit_threshold_satisfied(tmp_path, registry) -> None:
+    _register_pair(tmp_path, registry)
+    d = auto_promote_domain(
+        "mlb",
+        candidate_id="mlb_20260621",
+        registry=registry,
+        min_incumbent_live_n=5,
+        incumbent_live_counter=_counter(10),
+    )
+    assert d.promote is True
+
+
+def test_counter_not_invoked_when_metric_gate_holds(tmp_path, registry) -> None:
+    registry.register(_make_entry(tmp_path, "mlb_v2", "mlb", "production", PROD))
+    registry.register(
+        _make_entry(
+            tmp_path,
+            "mlb_20260621",
+            "mlb",
+            "experimental",
+            {"win_accuracy": 0.55, "win_auc": 0.55, "win_brier": 0.25},  # worse
+        )
+    )
+    d = auto_promote_domain(
+        "mlb",
+        candidate_id="mlb_20260621",
+        registry=registry,
+        incumbent_live_counter=_counter_never_called,
+    )
+    assert d.promote is False and "held" in d.reason
+
+
+def test_counter_not_invoked_on_bootstrap(tmp_path, registry) -> None:
+    # No incumbent → nothing to protect; precondition must not fire.
+    registry.register(_make_entry(tmp_path, "mlb_20260621", "mlb", "experimental", CAND_WINS))
+    d = auto_promote_domain(
+        "mlb",
+        candidate_id="mlb_20260621",
+        registry=registry,
+        incumbent_live_counter=_counter_never_called,
+    )
+    assert d.promote is True
+
+
+def test_resolve_min_incumbent_live_n(monkeypatch) -> None:
+    monkeypatch.delenv("SIBYL_SPORTS_MIN_INCUMBENT_LIVE_N", raising=False)
+    assert _resolve_min_incumbent_live_n(None) == 50  # default
+    assert _resolve_min_incumbent_live_n(7) == 7  # param wins
+    assert _resolve_min_incumbent_live_n(-3) == 0  # clamped
+    monkeypatch.setenv("SIBYL_SPORTS_MIN_INCUMBENT_LIVE_N", "25")
+    assert _resolve_min_incumbent_live_n(None) == 25  # env
+    assert _resolve_min_incumbent_live_n(7) == 7  # param still wins
+    monkeypatch.setenv("SIBYL_SPORTS_MIN_INCUMBENT_LIVE_N", "garbage")
+    assert _resolve_min_incumbent_live_n(None) == 50  # bad env → default
