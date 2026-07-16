@@ -188,6 +188,27 @@ def _run_market_baseline(db, domain, candidate, n_target, tolerance, brier_ceili
     return verdict, events, (len(raw), len(events), n_nf, n_unp)
 
 
+def _run_forward_gate(db, domain, candidate, anchor_excess, tolerance, brier_ceiling):
+    """ADR-025 §4 codification (2026-07-16): checkpointed market-paired excess
+    vs the last-valid-production anchor. Governs look-2+ / NHL Oct-7 / all
+    future sports promotions — NOT look-1 of mlb_20260712 (that stays under
+    the deployed market-baseline rule). NOTE: pre-game reduction is MLB-ticker
+    based; NHL use requires the nhl_games.game_start_utc resolver first (the
+    pre-Oct-7 operational check)."""
+    from sibyl.autopilot.live_secondary import evaluate_forward_gate
+
+    cand_id, cand_ver = candidate
+    raw = _fetch_settled_rows_with_market(db, domain, cand_id, cand_ver)
+    events, n_nf, n_unp = reduce_pregame_events(raw)
+    verdict = evaluate_forward_gate(
+        events,
+        anchor_excess=anchor_excess,
+        base_tolerance=tolerance,
+        brier_ceiling=brier_ceiling,
+    )
+    return verdict, events, (len(raw), len(events), n_nf, n_unp)
+
+
 def _fetch_windows(db, domain, candidate, incumbent, n_target):
     """Fetch + reduce both sides to pre-game, per-game forecasts, then window.
 
@@ -220,25 +241,88 @@ def main() -> int:
     ap.add_argument("--tolerance", type=float, default=DEFAULT_TOLERANCE)
     ap.add_argument(
         "--baseline",
-        choices=("incumbent", "market"),
+        choices=("incumbent", "market", "forward"),
         default="incumbent",
         help=(
             "incumbent = the original ADR-025 comparison; market = the look-1 "
             "amendment (operator sign-off 2026-07-15): same-game paired "
             "model-vs-market Brier — use when the incumbent has no valid live "
-            "window (runbook docs/runbooks/jul20-checkpoint-2026.md §1)"
+            "window (runbook docs/runbooks/jul20-checkpoint-2026.md §1); "
+            "forward = the §4 codification (2026-07-16): checkpointed "
+            "(19/50/100) market-paired excess vs the last-valid-production "
+            "anchor — governs look-2+ and NHL from Oct-7 (ignores --n-target)"
         ),
     )
     ap.add_argument(
         "--brier-ceiling",
         type=float,
         default=0.25,
-        help="absolute-skill guardrail for --baseline market (amendment §1)",
+        help="absolute-skill guardrail for --baseline market/forward (amendment §1)",
+    )
+    ap.add_argument(
+        "--anchor-excess",
+        type=float,
+        default=None,
+        help=(
+            "--baseline forward only: the anchor live excess "
+            "(Brier_model - Brier_market) of the last VALID production model; "
+            "default = mlb_v1's -0.0096 (ADR-025 §4 codification)"
+        ),
     )
     ap.add_argument("--json", default=None, help="also write the verdict JSON here")
     args = ap.parse_args()
 
     db = _open_db()
+
+    if args.baseline == "forward":
+        from sibyl.autopilot.live_secondary import DEFAULT_ANCHOR_EXCESS
+
+        if args.anchor_excess is None and args.domain != "mlb":
+            # The default anchor is mlb_v1's live excess — meaningless for
+            # another sport. Refuse to run against a silently-wrong anchor
+            # (panel catch, 2026-07-16 review): each domain's anchor must be
+            # derived from ITS last valid production window and passed
+            # explicitly (NHL: part of the pre-Oct-7 wiring check).
+            raise SystemExit(
+                f"--baseline forward for domain={args.domain!r} requires an explicit "
+                "--anchor-excess (the default -0.0096 is mlb_v1's anchor, MLB-only)"
+            )
+        anchor = args.anchor_excess if args.anchor_excess is not None else DEFAULT_ANCHOR_EXCESS
+        candidate = _resolve_candidate(db, args.domain, args.candidate)
+        cand_id, cand_ver = candidate
+        verdict, events, (c_rows, c_games, c_nf, c_unp) = _run_forward_gate(
+            db, args.domain, candidate, anchor, args.tolerance, args.brier_ceiling
+        )
+        print(f"ADR-025 §4 forward gate (codified 2026-07-16) — domain={args.domain}")
+        print(
+            f"  candidate: {cand_id} v{cand_ver} — {c_games} pre-game forecast GAMES "
+            f"(from {c_rows} settled rows; dropped {c_nf} non-forecast, {c_unp} unparseable)"
+        )
+        print(
+            f"  paired: {verdict.n_paired} games with a usable market quote "
+            f"({verdict.n_no_market} unquoted); anchor excess {anchor:+.4f}; "
+            f"checkpoints {verdict.checkpoints}"
+        )
+        for r in verdict.results:
+            status = "FAIL" if (r.breach or r.ceiling_breach) else "held"
+            print(
+                f"    n={r.n}: model {r.brier_model:.4f} market {r.brier_market:.4f} "
+                f"excess {r.excess:+.4f} vs bound {r.bound:+.4f} (τ={r.tolerance:.4f}) → {status}"
+            )
+        print(f"  VERDICT: {verdict.verdict}")
+        print(f"  {verdict.reason}")
+        if args.json:
+            payload = verdict.to_dict() | {
+                "domain": args.domain,
+                "candidate": cand_id,
+                "candidate_version": cand_ver,
+                "baseline": "forward",
+                "unit": "game",
+            }
+            Path(args.json).write_text(json.dumps(payload, indent=2, default=str) + "\n")
+            print(f"  json → {args.json}")
+        # forward path emits PASS | FAIL | ACCUMULATING
+        return 2 if verdict.verdict == "FAIL" else 0
 
     if args.baseline == "market":
         candidate = _resolve_candidate(db, args.domain, args.candidate)

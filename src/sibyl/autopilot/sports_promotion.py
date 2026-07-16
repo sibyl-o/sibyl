@@ -40,6 +40,8 @@ only on an unambiguous, finite, out-of-sample win.
 
 from __future__ import annotations
 
+import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -66,6 +68,17 @@ DEFAULT_MAX_BRIER_REGRESSION = 0.005
 DEFAULT_MIN_VAL_SAMPLES = 100
 # When there is no incumbent (bootstrap), refuse to enthrone a coin-flip model.
 DEFAULT_MIN_BOOTSTRAP_AUC = 0.53
+# ADR-025 §4 codification (2026-07-16): don't displace an incumbent whose live
+# forward-gate window is still ACCRUING — a mid-window flip destroys the only
+# live evidence the ADR-025 check can ever collect for that incumbent (the
+# mlb_honest2_20260711 lesson: displaced after 1 day, leaving no valid window,
+# which forced the look-1 market-baseline waiver). An incumbent with ZERO clean
+# settled live games does NOT bind (off-season / pre-first-settle: there is no
+# in-flight window to protect, and holding would wedge legitimate off-season
+# promotions like NFL's pre-Sep-9 upgrade). Env override:
+# SIBYL_SPORTS_MIN_INCUMBENT_LIVE_N (0 disables).
+DEFAULT_MIN_INCUMBENT_LIVE_N = 50
+_MIN_INCUMBENT_ENV = "SIBYL_SPORTS_MIN_INCUMBENT_LIVE_N"
 
 # Metric key fallbacks (mirror models_cli.py's list rendering).
 _ACC_KEYS = ("win_accuracy", "accuracy", "hit_rate")
@@ -245,6 +258,119 @@ def _feature_names(entry: ModelEntry | None) -> set[str]:
     return set()
 
 
+def _resolve_min_incumbent_live_n(param: int | None) -> int:
+    """Explicit parameter wins; else the env knob; else the default (50).
+    0 disables the precondition entirely."""
+    if param is not None:
+        return max(0, param)
+    raw = os.environ.get(_MIN_INCUMBENT_ENV, "").strip()
+    if raw:
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            logger.warning(
+                "sports_promotion.bad_min_incumbent_env",
+                value=raw,
+                using=DEFAULT_MIN_INCUMBENT_LIVE_N,
+            )
+    return DEFAULT_MIN_INCUMBENT_LIVE_N
+
+
+def _count_incumbent_live_games(domain: str, model_id: str, version: int) -> int | None:
+    """Count the incumbent's CLEAN settled live games from the alpha-event
+    ledger. None = could not count (DB unreachable / query error) — the caller
+    treats unknown as fail-closed.
+
+    mlb: full ``reduce_pregame_events`` reduction (game start is deterministic
+    from the ticker), which also excludes any pre-guard lookahead rows.
+    Other sports: DISTINCT settled event count — rows written after the
+    live_trader game-start guard (+ _RECORD_ONCE_DOMAINS) are already pre-game
+    and once-per-contract, so the distinct-event count is the game count.
+    """
+    try:
+        from sibyl.db import SibylDatabase
+
+        db = SibylDatabase.from_env()
+        if domain == "mlb":
+            from sibyl.autopilot.live_secondary import reduce_pregame_events
+
+            rows = db.fetch_all_dicts(
+                "SELECT event_ticker, predicted_prob AS p, outcome AS y, predicted_at "
+                "FROM alpha_event_ledger "
+                "WHERE domain = %s AND model_id = %s AND model_version = %s "
+                "AND NOT is_backtest AND outcome IS NOT NULL AND settled_at IS NOT NULL "
+                "ORDER BY predicted_at ASC, contract_id ASC",
+                (domain, model_id, version),
+            )
+            events, _, _ = reduce_pregame_events(
+                [(r["event_ticker"], r["p"], r["y"], r["predicted_at"]) for r in rows]
+            )
+            return len(events)
+        row = db.fetch_one_dict(
+            "SELECT COUNT(DISTINCT event_ticker) AS n FROM alpha_event_ledger "
+            "WHERE domain = %s AND model_id = %s AND model_version = %s "
+            "AND NOT is_backtest AND outcome IS NOT NULL AND settled_at IS NOT NULL "
+            "AND event_ticker IS NOT NULL",
+            (domain, model_id, version),
+        )
+        return int(row["n"]) if row else None
+    except Exception as e:  # noqa: BLE001 — unknown count is the caller's fail-closed signal
+        logger.warning(
+            "sports_promotion.incumbent_live_count_failed",
+            domain=domain,
+            incumbent=model_id,
+            error=str(e),
+        )
+        return None
+
+
+def _incumbent_window_hold(
+    domain: str,
+    prod: ModelEntry,
+    threshold: int,
+    counter: Callable[[str, str, int], int | None],
+) -> str | None:
+    """ADR-025 §4 min-incumbent-window precondition. Returns a hold reason
+    when the incumbent's live forward-gate window is mid-accrual (0 < n <
+    threshold) or unverifiable (None), else None (promotion may proceed)."""
+    if threshold <= 0:
+        return None
+    # The ledger keys identity on (model_id, model_version). An unresolvable /
+    # non-positive version would query a phantom identity, count 0 rows, and
+    # silently zero-exempt — the exact bypass this precondition exists to
+    # close. Fail-closed instead (panel catch, 2026-07-16 review).
+    try:
+        version = int(getattr(prod, "version", 0) or 0)
+    except (TypeError, ValueError):
+        version = 0
+    if version <= 0:
+        return (
+            f"incumbent '{prod.model_id}' has no usable registry version "
+            f"({getattr(prod, 'version', None)!r}) — ledger identity unverifiable, "
+            f"min-incumbent-window >= {threshold} cannot be checked — fail-closed"
+        )
+    n = counter(domain, prod.model_id, version)
+    if n is None:
+        return (
+            f"incumbent '{prod.model_id}' live-window size UNKNOWN (ledger unreadable); "
+            f"min-incumbent-window >= {threshold} cannot be verified — fail-closed"
+        )
+    if n == 0:
+        # Off-season / pre-first-settle: no live window is in flight, so there
+        # is nothing for this precondition to protect. Does not bind.
+        logger.info(
+            "sports_promotion.incumbent_window_empty", domain=domain, incumbent=prod.model_id
+        )
+        return None
+    if n < threshold:
+        return (
+            f"incumbent '{prod.model_id}' has only {n} clean settled live games "
+            f"(< {threshold}) — its ADR-025 forward-gate window is still accruing "
+            f"(set {_MIN_INCUMBENT_ENV}=0 to disable)"
+        )
+    return None
+
+
 def auto_promote_domain(
     domain: str,
     *,
@@ -255,14 +381,18 @@ def auto_promote_domain(
     min_auc_gain: float = DEFAULT_MIN_AUC_GAIN,
     max_brier_regression: float = DEFAULT_MAX_BRIER_REGRESSION,
     min_val_samples: int = DEFAULT_MIN_VAL_SAMPLES,
+    min_incumbent_live_n: int | None = None,
+    incumbent_live_counter: Callable[[str, str, int], int | None] | None = None,
 ) -> SportsPromotionDecision:
     """Gate the freshest sports candidate for ``domain`` and (maybe) promote it.
 
     Resolves the candidate (explicit ``candidate_id`` or the newest non-
     production/shadow model for the domain), checks artifact integrity, runs the
-    pure gate vs the current production model, logs the decision loudly, and —
-    unless ``dry_run`` — flips the winner to ``production`` (demoting the
-    incumbent via ``registry.promote``).
+    pure gate vs the current production model, applies the ADR-025 §4
+    min-incumbent-window precondition (a metric-winning candidate is still HELD
+    while the incumbent's live forward-gate window is mid-accrual), logs the
+    decision loudly, and — unless ``dry_run`` — flips the winner to
+    ``production`` (demoting the incumbent via ``registry.promote``).
 
     Never raises on a registry/IO problem: returns a non-promoting decision so a
     retrain unit calling this can't be wedged and production can't be flipped on
@@ -307,6 +437,25 @@ def auto_promote_domain(
             min_val_samples=min_val_samples,
         )
         decision.new_features = sorted(_feature_names(cand) - _feature_names(prod))
+
+        # ADR-025 §4 precondition — applied on dry-run too, so the reported
+        # decision is exactly what a live run would do.
+        if decision.promote and prod is not None:
+            hold = _incumbent_window_hold(
+                domain,
+                prod,
+                _resolve_min_incumbent_live_n(min_incumbent_live_n),
+                incumbent_live_counter or _count_incumbent_live_games,
+            )
+            if hold is not None:
+                # Preserve the metric gate's evidence in the held decision —
+                # the audit log should show BOTH what won and why it was held.
+                decision = SportsPromotionDecision(
+                    promote=False,
+                    reason=f"metric gate passed ({decision.reason}) but {hold}",
+                    deltas=decision.deltas,
+                    new_features=decision.new_features,
+                )
 
         logger.info(
             "sports_promotion.decision",

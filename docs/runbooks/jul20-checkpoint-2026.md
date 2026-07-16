@@ -49,6 +49,14 @@ runs this invocation via `scripts/adr025_mlb_look1_watch.py` and journals
 FAIL (the revoke stays operator-executed). After a rendered verdict, act, then
 `systemctl --user disable --now sibyl-adr025-mlb-look1.timer`.
 
+**Collision ruling (2026-07-16, panel 6/6 — see ADR-025 §4 codification):** a
+parallel operator session signed a hybrid anchored-excess variant of this rule
+on 2026-07-16. The rule above (first-signed-and-deployed) STANDS for look-1 —
+unchanged, no advisory looks alongside. The hybrid is codified as the FORWARD
+gate for look-2+ / NHL Oct-7 / all future sports promotions
+(`evaluate_forward_gate`, `--baseline forward`) and is retro-validated on this
+look-1 window post-cycle only.
+
 ## 2. Crypto ECE re-gate recheck (rolling recal — KILL currently STANDS)
 
 Dry-run findings (2026-07-15):

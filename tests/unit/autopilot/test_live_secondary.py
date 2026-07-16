@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 
 import pytest
 
 from sibyl.autopilot.live_secondary import (
+    DEFAULT_ANCHOR_EXCESS,
+    FORWARD_CHECKPOINTS,
     LiveSecondaryVerdict,
     PregameEvent,
     brier,
     build_windows,
+    evaluate_forward_gate,
     evaluate_live_secondary,
     mlb_game_start_utc,
     reduce_pregame_events,
+    scaled_tolerance,
 )
 
 
@@ -351,3 +356,122 @@ class TestMarketBaseline:
         events, _, _ = reduce_pregame_events(rows)
         assert len(events) == 1
         assert events[0].prob == 0.7 and events[0].market_prob is None
+
+
+# ── ADR-025 §4 codification: forward gate (2026-07-16, panel 6/6) ─────────────
+
+
+def _fev(n: int, model: float, market: float | None, outcome: bool = True):
+    """n paired events with constant model/market probs (excess is then
+    exactly brier(model) - brier(market) at every prefix window)."""
+    return [_mev(f"G{i}", model, outcome, market=market) for i in range(n)]
+
+
+class TestScaledTolerance:
+    def test_final_checkpoint_is_base(self):
+        assert scaled_tolerance(100, base=0.01, n_full=100) == pytest.approx(0.01)
+
+    def test_sqrt_scaling(self):
+        assert scaled_tolerance(25, base=0.01, n_full=100) == pytest.approx(0.02)
+        assert scaled_tolerance(19, base=0.01, n_full=100) == pytest.approx(0.0229415, abs=1e-6)
+
+    def test_nonpositive_raises(self):
+        with pytest.raises(ValueError, match="positive"):
+            scaled_tolerance(0)
+        with pytest.raises(ValueError, match="positive"):
+            scaled_tolerance(10, n_full=0)
+
+
+class TestForwardGate:
+    def test_accumulating_below_first_checkpoint(self):
+        v = evaluate_forward_gate(_fev(10, 0.9, 0.9))
+        assert v.verdict == "ACCUMULATING"
+        assert v.results == () and v.failed_at is None
+        assert "10/19" in v.reason and "default-stick" in v.reason
+
+    def test_fail_at_first_checkpoint_renders_auto_revoke(self):
+        # model brier 0.16 vs market 0.01 → excess +0.15 >> bound(19)
+        v = evaluate_forward_gate(_fev(19, 0.6, 0.9))
+        assert v.verdict == "FAIL" and v.failed_at == 19
+        assert len(v.results) == 1 and v.results[0].breach
+        assert "auto-revoke" in v.reason
+
+    def test_held_checkpoint_then_accumulating(self):
+        # excess 0 holds at n=19; 30 < 50 → still accumulating
+        v = evaluate_forward_gate(_fev(30, 0.9, 0.9))
+        assert v.verdict == "ACCUMULATING"
+        assert len(v.results) == 1 and not v.results[0].breach
+        assert "30/50" in v.reason
+
+    def test_pass_renders_only_at_final_checkpoint(self):
+        # all-held below the final checkpoint is NOT a PASS
+        v60 = evaluate_forward_gate(_fev(60, 0.9, 0.9))
+        assert v60.verdict == "ACCUMULATING" and len(v60.results) == 2
+        v100 = evaluate_forward_gate(_fev(100, 0.9, 0.9))
+        assert v100.verdict == "PASS" and len(v100.results) == 3
+        assert v100.failed_at is None
+
+    def test_tau_scaling_wide_early_strict_late(self):
+        # excess +0.008: inside bound(19)=+0.0133 but outside bound(50)=+0.0045
+        model = 1.0 - 0.018**0.5  # brier_model = 0.018; market 0.9 → 0.01
+        v = evaluate_forward_gate(_fev(50, model, 0.9))
+        assert v.verdict == "FAIL" and v.failed_at == 50
+        assert not v.results[0].breach and v.results[1].breach
+
+    def test_anchor_binds_at_final(self):
+        # excess +0.001: held at 19/50, breaches bound(100) = -0.0096+0.01 = +0.0004
+        model = 1.0 - 0.011**0.5  # brier_model = 0.011; market 0.9 → 0.01
+        v = evaluate_forward_gate(_fev(100, model, 0.9))
+        assert v.verdict == "FAIL" and v.failed_at == 100
+        assert [r.breach for r in v.results] == [False, False, True]
+
+    def test_ceiling_applies_at_final_checkpoint_only(self):
+        # excess 0 everywhere, but absolute Brier 0.36 > ceiling 0.25
+        v50 = evaluate_forward_gate(_fev(50, 0.4, 0.4))
+        assert v50.verdict == "ACCUMULATING"  # early checkpoints: no ceiling
+        assert not any(r.ceiling_breach for r in v50.results)
+        v100 = evaluate_forward_gate(_fev(100, 0.4, 0.4))
+        assert v100.verdict == "FAIL" and v100.failed_at == 100
+        assert v100.results[-1].ceiling_breach and "ceiling" in v100.reason
+
+    def test_ceiling_none_disables_guardrail(self):
+        v = evaluate_forward_gate(_fev(100, 0.4, 0.4), brier_ceiling=None)
+        assert v.verdict == "PASS"
+
+    def test_unquoted_events_skipped_and_counted(self):
+        events = _fev(19, 0.9, 0.9) + _fev(5, 0.9, None)
+        v = evaluate_forward_gate(events)
+        assert v.n_paired == 19 and v.n_no_market == 5
+        assert len(v.results) == 1  # checkpoint 19 reached on PAIRED count
+
+    def test_defaults_match_adr(self):
+        v = evaluate_forward_gate(_fev(1, 0.9, 0.9))
+        assert v.anchor_excess == DEFAULT_ANCHOR_EXCESS == pytest.approx(-0.0096)
+        assert v.checkpoints == FORWARD_CHECKPOINTS == (19, 50, 100)
+        assert v.brier_ceiling == 0.25 and v.base_tolerance == 0.01
+
+    def test_bad_checkpoints_raise(self):
+        with pytest.raises(ValueError, match="non-empty"):
+            evaluate_forward_gate([], checkpoints=())
+        with pytest.raises(ValueError, match="increasing"):
+            evaluate_forward_gate([], checkpoints=(50, 19))
+        with pytest.raises(ValueError, match="increasing"):
+            evaluate_forward_gate([], checkpoints=(19, 19, 50))
+        with pytest.raises(ValueError, match="increasing"):
+            evaluate_forward_gate([], checkpoints=(0, 19))
+
+    def test_to_dict_json_serializable(self):
+        v = evaluate_forward_gate(_fev(19, 0.9, 0.9))
+        payload = json.dumps(v.to_dict())
+        assert '"verdict"' in payload and '"results"' in payload
+
+    def test_nonfinite_probability_raises_never_evades(self):
+        # NaN > bound is False — a NaN would silently evade every breach test
+        # (the #1331/#1352/#1363 sentinel class). Must fail LOUD instead.
+        events = _fev(19, 0.9, 0.9)
+        nan_model = events[:18] + [_mev("GNAN", float("nan"), True, market=0.9)]
+        with pytest.raises(ValueError, match="non-finite"):
+            evaluate_forward_gate(nan_model)
+        nan_market = events[:18] + [_mev("GNAN", 0.9, True, market=float("nan"))]
+        with pytest.raises(ValueError, match="non-finite"):
+            evaluate_forward_gate(nan_market)

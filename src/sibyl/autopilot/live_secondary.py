@@ -35,6 +35,7 @@ Driven by ``scripts/check_mlb_live_secondary.py``.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
@@ -42,18 +43,36 @@ from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 __all__ = [
+    "CheckpointResult",
+    "ForwardGateVerdict",
     "LiveSecondaryVerdict",
+    "MarketBaselineVerdict",
     "PregameEvent",
     "brier",
     "build_windows",
+    "evaluate_forward_gate",
     "evaluate_live_secondary",
+    "evaluate_market_baseline",
     "mlb_game_start_utc",
     "reduce_pregame_events",
+    "scaled_tolerance",
 ]
 
 #: ADR-025 §4 constants — change only with an ADR amendment.
 DEFAULT_N_TARGET = 100
 DEFAULT_TOLERANCE = 0.01
+
+#: ADR-025 §4 codification (2026-07-16, panel 6/6 + operator sign-off) — the
+#: FORWARD gate for look-2+ promotions and NHL from Oct-7. Checkpoints are
+#: cumulative paired-game counts; 19 deliberately matches the anchor's own
+#: sample size (mlb_v1's market excess was computed over its 19 paired
+#: pre-game live games), 100 is the ADR's original n_target.
+FORWARD_CHECKPOINTS: tuple[int, ...] = (19, 50, 100)
+#: The anchor is the last VALID production model's live market excess
+#: (Brier_model − Brier_market): mlb_v1's −0.0096 over its 19-game paired
+#: window. Negative = that incumbent beat the market; a future candidate must
+#: not be materially worse than this anchor at any checkpoint.
+DEFAULT_ANCHOR_EXCESS = -0.0096
 
 #: Kalshi MLB game tickers embed the scheduled start in ET as
 #: ``KXMLBGAME-<YY><MON><DD><HHMM><AWAY><HOME>`` (e.g. KXMLBGAME-26JUL121410LAAMIN
@@ -405,4 +424,192 @@ def evaluate_market_baseline(
         tolerance=tolerance,
         brier_ceiling=brier_ceiling,
         provisional=False,
+    )
+
+
+# ── ADR-025 §4 codification: the FORWARD gate (2026-07-16, panel 6/6) ─────────
+#
+# Governs look-2+ MLB promotions, NHL from Oct-7, and all future sports
+# promotions. Look-1 of mlb_20260712 is EXPLICITLY EXCLUDED — it stays under
+# the market-baseline rule signed 2026-07-15 and already deployed
+# (sibyl-adr025-mlb-look1.timer); the panel ruled 6/6 that the
+# first-signed-and-deployed rule stands and no advisory looks run this cycle.
+#
+# The gate: same-game market-paired excess (Brier_model − Brier_market) over
+# the candidate's first-n genuine pre-game settled games, compared against the
+# last valid production model's live excess (the ANCHOR) at fixed cumulative
+# checkpoints with a √-scaled noise tolerance τ(n) = base·√(n_final/n). A
+# breach at ANY reached checkpoint renders FAIL; PASS renders only at the
+# final checkpoint; otherwise the verdict is ACCUMULATING and the candidate
+# keeps serving (default-stick). The codified fail action is AUTO-REVOKE
+# (production falls back to the market-follower baseline) with a narrow
+# pre-declared process-failure exception set — see ADR-025 §4 codification.
+
+
+def scaled_tolerance(n: int, *, base: float = DEFAULT_TOLERANCE, n_full: int = 100) -> float:
+    """τ(n) = base·√(n_full/n) — wider tolerance at smaller n.
+
+    The Brier-delta sampling noise shrinks ~1/√n, so scaling the tolerance by
+    √(n_full/n) keeps the implied z-threshold roughly constant across
+    checkpoints instead of making the earliest (noisiest) checkpoint the
+    strictest. τ(n_full) = base exactly — the final checkpoint applies the
+    ADR's original tolerance unchanged."""
+    if n <= 0:
+        raise ValueError(f"n must be positive, got {n}")
+    if n_full <= 0:
+        raise ValueError(f"n_full must be positive, got {n_full}")
+    return base * math.sqrt(n_full / n)
+
+
+@dataclass(frozen=True)
+class CheckpointResult:
+    """One reached checkpoint's evaluation (prefix window of the first n
+    paired games — prefixes never change as data accrues, so re-runs replay
+    identically and a FAIL is stable at its original checkpoint)."""
+
+    n: int
+    brier_model: float
+    brier_market: float
+    excess: float  # brier_model - brier_market
+    tolerance: float  # τ(n)
+    bound: float  # anchor_excess + tolerance — the pass bound at this n
+    breach: bool  # excess > bound
+    ceiling_breach: bool  # final checkpoint only; False elsewhere
+
+
+@dataclass(frozen=True)
+class ForwardGateVerdict:
+    verdict: str  # "PASS" | "FAIL" | "ACCUMULATING"
+    reason: str
+    anchor_excess: float
+    base_tolerance: float
+    brier_ceiling: float | None
+    checkpoints: tuple[int, ...]
+    results: tuple[CheckpointResult, ...]  # reached checkpoints, in order
+    failed_at: int | None  # checkpoint n that rendered FAIL (None otherwise)
+    n_paired: int  # pre-game games with a usable market quote
+    n_no_market: int  # pre-game games dropped for having no usable quote
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def evaluate_forward_gate(
+    events: Sequence[PregameEvent],
+    *,
+    anchor_excess: float = DEFAULT_ANCHOR_EXCESS,
+    checkpoints: tuple[int, ...] = FORWARD_CHECKPOINTS,
+    base_tolerance: float = DEFAULT_TOLERANCE,
+    brier_ceiling: float | None = 0.25,
+) -> ForwardGateVerdict:
+    """ADR-025 §4 forward gate — checkpointed market-paired excess vs anchor.
+
+    ``events`` must be chronological by game_start (``reduce_pregame_events``
+    guarantees this); only events with a ``market_prob`` pair. At each reached
+    checkpoint c the window is the FIRST c paired games:
+
+    - FAIL iff excess(c) > anchor_excess + τ(c). The earliest breaching
+      checkpoint renders the verdict — later data cannot un-fail it (prefix
+      windows are immutable), matching the auto-revoke fail action.
+    - The absolute-skill ceiling (look-1's "non-regressing but unskillful
+      still fails" guardrail) applies at the FINAL checkpoint only: at n=19 a
+      genuinely-skillful model breaches a plain ceiling too often on sampling
+      noise alone, and the paired excess test already kills catastrophic
+      models early (a broken model regresses vs its own games' market).
+    - PASS renders only at the final checkpoint; below it, all-held verdicts
+      are ACCUMULATING (default-stick: the candidate keeps serving).
+    """
+    if not checkpoints:
+        raise ValueError("checkpoints must be non-empty")
+    if any(c <= 0 for c in checkpoints) or list(checkpoints) != sorted(set(checkpoints)):
+        raise ValueError(f"checkpoints must be positive and strictly increasing: {checkpoints}")
+
+    n_full = checkpoints[-1]
+    with_market = [e for e in events if e.market_prob is not None]
+    # Fail LOUD on non-finite probabilities: NaN silently evades every breach
+    # comparison (NaN > bound is False) — the sentinel-above-a-comparison class
+    # (#1331/#1352/#1363). Never drop silently, never let it through.
+    for e in with_market:
+        if not math.isfinite(e.prob) or not math.isfinite(e.market_prob):  # type: ignore[arg-type]
+            raise ValueError(
+                f"non-finite probability in paired event {e.event!r} "
+                f"(prob={e.prob!r}, market_prob={e.market_prob!r})"
+            )
+    n_paired = len(with_market)
+    n_no_market = len(events) - n_paired
+
+    results: list[CheckpointResult] = []
+    failed_at: int | None = None
+    fail_reason = ""
+    for c in checkpoints:
+        if n_paired < c:
+            break
+        window = with_market[:c]
+        brier_model = brier([(e.prob, e.outcome) for e in window])
+        brier_market = brier([(e.market_prob, e.outcome) for e in window])  # type: ignore[misc]
+        assert brier_model is not None and brier_market is not None  # c > 0
+        excess = brier_model - brier_market
+        tol = scaled_tolerance(c, base=base_tolerance, n_full=n_full)
+        bound = anchor_excess + tol
+        breach = excess > bound
+        ceiling_breach = c == n_full and brier_ceiling is not None and brier_model > brier_ceiling
+        results.append(
+            CheckpointResult(
+                n=c,
+                brier_model=brier_model,
+                brier_market=brier_market,
+                excess=excess,
+                tolerance=tol,
+                bound=bound,
+                breach=breach,
+                ceiling_breach=ceiling_breach,
+            )
+        )
+        if breach or ceiling_breach:
+            failed_at = c
+            parts = []
+            if breach:
+                parts.append(
+                    f"excess {excess:+.4f} > anchor {anchor_excess:+.4f} + τ({c})={tol:.4f} "
+                    f"(bound {bound:+.4f})"
+                )
+            if ceiling_breach:
+                parts.append(f"Brier {brier_model:.4f} > absolute ceiling {brier_ceiling}")
+            fail_reason = f"checkpoint n={c}: " + "; ".join(parts)
+            break
+
+    if failed_at is not None:
+        verdict, reason = "FAIL", fail_reason + " — pre-declared fail action: auto-revoke"
+    elif n_paired >= n_full:
+        final = results[-1]
+        verdict = "PASS"
+        reason = (
+            f"all checkpoints held; final excess {final.excess:+.4f} <= "
+            f"anchor {anchor_excess:+.4f} + τ({n_full})={final.tolerance:.4f}"
+            + (
+                f", Brier {final.brier_model:.4f} <= ceiling {brier_ceiling}"
+                if brier_ceiling is not None
+                else ""
+            )
+        )
+    else:
+        next_cp = next(c for c in checkpoints if n_paired < c)
+        held = f"{len(results)} checkpoint(s) held; " if results else ""
+        verdict = "ACCUMULATING"
+        reason = (
+            f"{held}{n_paired}/{next_cp} paired games toward the next checkpoint "
+            "(default-stick: candidate keeps serving)"
+        )
+
+    return ForwardGateVerdict(
+        verdict=verdict,
+        reason=reason,
+        anchor_excess=anchor_excess,
+        base_tolerance=base_tolerance,
+        brier_ceiling=brier_ceiling,
+        checkpoints=tuple(checkpoints),
+        results=tuple(results),
+        failed_at=failed_at,
+        n_paired=n_paired,
+        n_no_market=n_no_market,
     )
