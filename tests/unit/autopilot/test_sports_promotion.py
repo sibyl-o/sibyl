@@ -401,10 +401,10 @@ def test_version_zero_is_a_real_identity(tmp_path, registry) -> None:
 class _FakeLedgerDb:
     """Minimal stand-in for SibylDatabase covering the counter's three queries."""
 
-    def __init__(self, version_rows, distinct_n, has_any):
+    def __init__(self, version_rows, distinct_n, has_other_versions):
         self._version_rows = version_rows  # mlb path: rows under the pinned version
         self._distinct_n = distinct_n  # non-mlb path: COUNT(DISTINCT event_ticker)
-        self._has_any = has_any  # version-agnostic existence probe
+        self._has_other = has_other_versions  # OTHER-version existence probe
 
     def fetch_all_dicts(self, sql, params):
         return self._version_rows
@@ -412,8 +412,8 @@ class _FakeLedgerDb:
     def fetch_one_dict(self, sql, params):
         if "COUNT(DISTINCT" in sql:
             return {"n": self._distinct_n}
-        if "SELECT 1" in sql:
-            return {"one": 1} if self._has_any else None
+        if "model_version != %s" in sql:
+            return {"one": 1} if self._has_other else None
         raise AssertionError(f"unexpected query: {sql}")
 
 
@@ -424,44 +424,44 @@ def _patch_db(monkeypatch, fake) -> None:
 
 
 class TestZeroVsMismatchProbe:
-    """Count 0 under the pinned (model_id, version) is only a genuine
-    zero-exempt when the model_id has NO settled rows under any version —
-    otherwise the pinned identity is stale and the count is unverifiable."""
+    """A clean count of 0 under the pinned (model_id, version) is only a
+    genuine zero-exempt when NO OTHER version of the model_id has settled rows
+    — otherwise the pinned identity is suspect and the count is unverifiable."""
 
     def test_nonmlb_zero_with_no_rows_anywhere_is_zero(self, monkeypatch):
         from sibyl.autopilot.sports_promotion import _count_incumbent_live_games
 
-        _patch_db(monkeypatch, _FakeLedgerDb([], distinct_n=0, has_any=False))
+        _patch_db(monkeypatch, _FakeLedgerDb([], distinct_n=0, has_other_versions=False))
         assert _count_incumbent_live_games("nhl", "nhl_honest_20260711", 1) == 0
 
     def test_nonmlb_zero_with_rows_under_other_version_is_mismatch(self, monkeypatch):
         from sibyl.autopilot.sports_promotion import _count_incumbent_live_games
 
-        _patch_db(monkeypatch, _FakeLedgerDb([], distinct_n=0, has_any=True))
+        _patch_db(monkeypatch, _FakeLedgerDb([], distinct_n=0, has_other_versions=True))
         assert _count_incumbent_live_games("nhl", "nhl_honest_20260711", 2) is None
 
     def test_nonmlb_positive_count_skips_probe(self, monkeypatch):
         from sibyl.autopilot.sports_promotion import _count_incumbent_live_games
 
-        _patch_db(monkeypatch, _FakeLedgerDb([], distinct_n=42, has_any=False))
+        _patch_db(monkeypatch, _FakeLedgerDb([], distinct_n=42, has_other_versions=False))
         assert _count_incumbent_live_games("nhl", "nhl_honest_20260711", 1) == 42
 
     def test_mlb_no_rows_under_pinned_but_rows_elsewhere_is_mismatch(self, monkeypatch):
         from sibyl.autopilot.sports_promotion import _count_incumbent_live_games
 
-        _patch_db(monkeypatch, _FakeLedgerDb([], distinct_n=0, has_any=True))
+        _patch_db(monkeypatch, _FakeLedgerDb([], distinct_n=0, has_other_versions=True))
         assert _count_incumbent_live_games("mlb", "mlb_20260712", 3) is None
 
     def test_mlb_no_rows_at_all_is_zero(self, monkeypatch):
         from sibyl.autopilot.sports_promotion import _count_incumbent_live_games
 
-        _patch_db(monkeypatch, _FakeLedgerDb([], distinct_n=0, has_any=False))
+        _patch_db(monkeypatch, _FakeLedgerDb([], distinct_n=0, has_other_versions=False))
         assert _count_incumbent_live_games("mlb", "mlb_20260712", 0) == 0
 
-    def test_mlb_all_lookahead_rows_is_genuine_zero(self, monkeypatch):
-        # The mlb_honest2 class: rows EXIST under the pinned version but all
-        # reduce away as lookahead — a clean count of 0 is honest (nothing
-        # valid to protect), NOT a version mismatch.
+    def test_mlb_all_lookahead_single_version_is_genuine_zero(self, monkeypatch):
+        # The mlb_honest2 class: the pinned (only) version's rows all reduce
+        # away as lookahead and no other version exists — a clean count of 0
+        # is honest (nothing valid to protect), NOT a version mismatch.
         from datetime import UTC, datetime
 
         from sibyl.autopilot.sports_promotion import _count_incumbent_live_games
@@ -474,8 +474,28 @@ class TestZeroVsMismatchProbe:
                 "predicted_at": datetime(2026, 7, 12, 19, 0, tzinfo=UTC),  # in-play
             }
         ]
-        _patch_db(monkeypatch, _FakeLedgerDb(lookahead, distinct_n=0, has_any=True))
+        _patch_db(monkeypatch, _FakeLedgerDb(lookahead, distinct_n=0, has_other_versions=False))
         assert _count_incumbent_live_games("mlb", "mlb_honest2_20260711", 0) == 0
+
+    def test_mlb_all_lookahead_with_other_version_rows_is_mismatch(self, monkeypatch):
+        # Panel catch (#1375 review): a STALE pinned version whose rows are all
+        # lookahead must not zero-exempt when the real clean rows live under a
+        # different version — that is the phantom-identity bypass, closed by
+        # keying the probe on OTHER versions rather than raw-row presence.
+        from datetime import UTC, datetime
+
+        from sibyl.autopilot.sports_promotion import _count_incumbent_live_games
+
+        lookahead = [
+            {
+                "event_ticker": "KXMLBGAME-26JUL121410LAAMIN",
+                "p": 0.6,
+                "y": True,
+                "predicted_at": datetime(2026, 7, 12, 19, 0, tzinfo=UTC),  # in-play
+            }
+        ]
+        _patch_db(monkeypatch, _FakeLedgerDb(lookahead, distinct_n=0, has_other_versions=True))
+        assert _count_incumbent_live_games("mlb", "mlb_20260712", 3) is None
 
     def test_mlb_clean_rows_counted(self, monkeypatch):
         from datetime import UTC, datetime
@@ -490,7 +510,7 @@ class TestZeroVsMismatchProbe:
                 "predicted_at": datetime(2026, 7, 12, 12, 0, tzinfo=UTC),  # pre-game
             }
         ]
-        _patch_db(monkeypatch, _FakeLedgerDb(clean, distinct_n=0, has_any=True))
+        _patch_db(monkeypatch, _FakeLedgerDb(clean, distinct_n=0, has_other_versions=True))
         assert _count_incumbent_live_games("mlb", "mlb_20260712", 0) == 1
 
 

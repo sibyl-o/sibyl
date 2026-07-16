@@ -289,11 +289,16 @@ def _count_incumbent_live_games(domain: str, model_id: str, version: int) -> int
 
     Zero-vs-mismatch: a stale registry version would query a phantom
     ``(model_id, model_version)`` identity, count 0, and silently zero-exempt
-    the precondition. So a 0 count is cross-checked version-agnostically —
-    if the model_id has settled rows under ANY version, the pinned identity is
-    wrong and the count is unverifiable (None → fail-closed), not zero.
-    A genuine 0 (no settled rows at all: off-season / pre-first-settle)
-    remains the legitimate zero-exempt.
+    the precondition. So a clean count of 0 is cross-checked against OTHER
+    versions of the same model_id — if settled rows exist under a different
+    version, the pinned identity is suspect and the count is unverifiable
+    (None → fail-closed), not zero. This deliberately also holds a
+    freshly-bumped version whose predecessor version has history (rare here —
+    retrains mint new model_ids — and conservative: in-season it self-heals
+    within a day). Genuine 0s stay zero-exempt: no settled rows at all
+    (off-season / pre-first-settle), or pinned-version rows that ALL reduce
+    away as lookahead with no other version in the ledger (the mlb_honest2
+    case, panel-ruled displaceable).
     """
     try:
         from sibyl.db import SibylDatabase
@@ -313,11 +318,12 @@ def _count_incumbent_live_games(domain: str, model_id: str, version: int) -> int
             events, _, _ = reduce_pregame_events(
                 [(r["event_ticker"], r["p"], r["y"], r["predicted_at"]) for r in rows]
             )
-            # NOTE: the count covers only rows under the pinned version, but
-            # games with ONLY lookahead rows reduce to 0 too — so the mismatch
-            # probe keys on raw settled rows, not the reduction.
-            if not events and not rows:
-                if _has_any_settled_rows(db, domain, model_id):
+            if not events:
+                # Clean count is 0 — either genuinely (no rows, or all rows
+                # reduce away as lookahead: the mlb_honest2 case) or because
+                # the pinned version is stale and the real rows live under a
+                # different version. The OTHER-version probe separates them.
+                if _has_settled_rows_other_versions(db, domain, model_id, version):
                     logger.warning(
                         "sports_promotion.incumbent_version_mismatch",
                         domain=domain,
@@ -337,7 +343,7 @@ def _count_incumbent_live_games(domain: str, model_id: str, version: int) -> int
         if row is None:
             return None
         n = int(row["n"])
-        if n == 0 and _has_any_settled_rows(db, domain, model_id):
+        if n == 0 and _has_settled_rows_other_versions(db, domain, model_id, version):
             logger.warning(
                 "sports_promotion.incumbent_version_mismatch",
                 domain=domain,
@@ -356,16 +362,21 @@ def _count_incumbent_live_games(domain: str, model_id: str, version: int) -> int
         return None
 
 
-def _has_any_settled_rows(db, domain: str, model_id: str) -> bool:
-    """Version-AGNOSTIC existence probe: does this model_id have any settled,
-    non-backtest ledger rows at all? Distinguishes a genuine empty live window
-    (zero-exempt) from a registry-version/ledger-version mismatch (fail-closed)."""
+def _has_settled_rows_other_versions(db, domain: str, model_id: str, version: int) -> bool:
+    """Existence probe over OTHER versions of the same model_id: settled,
+    non-backtest, ticker-carrying ledger rows under any ``model_version`` other
+    than the pinned one. True ⇒ the pinned identity's 0 count is suspect
+    (registry/ledger version drift) and must fail closed rather than
+    zero-exempt. Excluding the pinned version (rather than probing
+    version-agnostically) keeps the honest cases exempt: a single-version
+    model whose rows all reduce away as lookahead probes False here."""
     row = db.fetch_one_dict(
         "SELECT 1 AS one FROM alpha_event_ledger "
-        "WHERE domain = %s AND model_id = %s "
+        "WHERE domain = %s AND model_id = %s AND model_version != %s "
         "AND NOT is_backtest AND outcome IS NOT NULL AND settled_at IS NOT NULL "
+        "AND event_ticker IS NOT NULL "
         "LIMIT 1",
-        (domain, model_id),
+        (domain, model_id, version),
     )
     return row is not None
 
