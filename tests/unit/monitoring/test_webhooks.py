@@ -559,3 +559,73 @@ class TestDedup:
         fake_time[0] = 100.0
         await n.notify("kill_switch", "halt-new", severity="warning")
         assert n.stats["dedup_cache_size"] == 1
+
+
+# ============================================================
+# Event-type registry honesty (2026-07-16)
+# ============================================================
+
+
+class TestEventTypeRegistry:
+    """Unregistered event types must fail LOUDLY, not vanish as success.
+
+    Seven live alert paths (paper_daemon_down/…recovered, memory_pressure,
+    positions_reconcile_drift, ledger_drift, stan_convergence_failure,
+    dispatch_draft_stale) passed types missing from ALL_EVENT_TYPES;
+    ``notify()`` silently skipped them and returned True, so every one —
+    including the paper-daemon CRITICAL pager — was dark while its caller
+    stamped 'delivered'.
+    """
+
+    @pytest.mark.asyncio()
+    async def test_unregistered_type_returns_false_and_warns(self, caplog):
+        n = WebhookNotifier(WebhookConfig(urls=["https://test.com/hook"]))
+        with patch.object(WebhookNotifier, "_send_one", new=AsyncMock(return_value=True)) as send:
+            with caplog.at_level("WARNING"):
+                ok = await n.notify("definitely_not_registered", "boom")
+        assert ok is False
+        send.assert_not_called()
+        assert any("not a registered event type" in r.message for r in caplog.records)
+
+    @pytest.mark.asyncio()
+    async def test_formerly_dark_types_now_registered_and_delivered(self):
+        from sibyl.monitoring import webhooks as wh
+
+        for event_type in (
+            wh.EVENT_PAPER_DAEMON_DOWN,
+            wh.EVENT_PAPER_DAEMON_RECOVERED,
+            wh.EVENT_POSITIONS_RECONCILE_DRIFT,
+            wh.EVENT_LEDGER_DRIFT,
+            wh.EVENT_STAN_CONVERGENCE_FAILURE,
+            wh.EVENT_DISPATCH_DRAFT_STALE,
+            wh.EVENT_MEMORY_PRESSURE,
+        ):
+            assert event_type in ALL_EVENT_TYPES
+            n = WebhookNotifier(WebhookConfig(urls=["https://test.com/hook"]))
+            with patch.object(
+                WebhookNotifier, "_send_one", new=AsyncMock(return_value=True)
+            ) as send:
+                ok = await n.notify(event_type, "test message")
+            assert ok is True, event_type
+            send.assert_called_once()
+
+    def test_paper_daemon_down_defaults_critical(self):
+        from sibyl.monitoring.webhooks import severity_for
+
+        assert severity_for("paper_daemon_down") == "critical"
+        assert severity_for("ledger_drift") == "critical"
+        assert severity_for("paper_daemon_recovered") == "info"
+
+    @pytest.mark.asyncio()
+    async def test_operator_optout_still_silent_success(self):
+        """Registered-but-filtered types keep the opt-out semantics."""
+        n = WebhookNotifier(
+            WebhookConfig(
+                urls=["https://test.com/hook"],
+                notify_events=frozenset({EVENT_KILL_SWITCH}),
+            )
+        )
+        with patch.object(WebhookNotifier, "_send_one", new=AsyncMock(return_value=True)) as send:
+            ok = await n.notify("system", "filtered by operator")
+        assert ok is True
+        send.assert_not_called()

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from collections.abc import Callable
 from typing import Any
 
 from sibyl.auditing.framework import Finding, register_check
@@ -54,14 +55,27 @@ def _parse_systemctl_list_timers() -> list[dict[str, Any]]:
 
 
 def _parse_passed_to_seconds(passed: str) -> int | None:
-    """Parse '2h ago' / '1 day 3h ago' / '-' into seconds."""
+    """Parse '2h ago' / '1 day 3h ago' / '1 weeks 2 days ago' / '-' into seconds.
+
+    systemd's relative-timestamp formatter emits ``N weeks M days`` /
+    ``N months`` / ``N years`` for older timestamps, so those units are
+    approximated (week=7d, month=30d, year=365d) rather than dropped —
+    dropping them silently understated the age of exactly the long-quiet
+    timers a drift check exists to catch.
+    """
     if not passed or passed == "-":
         return None
     total = 0
-    # Match patterns like "1 day", "3h", "12min", "5s"
-    for num_str, unit in re.findall(r"(\d+)\s*(day|days|h|min|s)\b", passed):
+    # Match patterns like "1 year", "2 months", "3 weeks", "1 day", "3h", "12min", "5s"
+    for num_str, unit in re.findall(r"(\d+)\s*(years?|months?|weeks?|days?|h|min|s)\b", passed):
         n = int(num_str)
-        if unit.startswith("day"):
+        if unit.startswith("year"):
+            total += n * 365 * 86400
+        elif unit.startswith("month"):
+            total += n * 30 * 86400
+        elif unit.startswith("week"):
+            total += n * 7 * 86400
+        elif unit.startswith("day"):
             total += n * 86400
         elif unit == "h":
             total += n * 3600
@@ -72,7 +86,12 @@ def _parse_passed_to_seconds(passed: str) -> int | None:
     return total or None
 
 
-def _timer_interval_seconds(unit: str) -> int | None:
+def _timer_interval_seconds(
+    unit: str,
+    *,
+    user: bool = True,
+    run_cmd: Callable[[list[str]], Any] | None = None,
+) -> int | None:
     """Read systemctl show ``OnCalendar`` for a timer; return the typical
     interval in seconds.
 
@@ -85,14 +104,24 @@ def _timer_interval_seconds(unit: str) -> int | None:
       - ``*:0/N`` → N-minute interval
     Returns None if it can't tell, in which case the caller should fall
     back to the blanket 2-day rule.
+
+    ``user=False`` queries the system-scope manager (the weekly audit check
+    keeps the historical ``--user`` default). ``run_cmd`` injects a command
+    runner returning an object with a ``.stdout`` attribute so callers
+    (``scripts/unit_liveness_sweeper.py``, tests) can supply fixture output;
+    the default path shells out via ``subprocess.run``.
     """
+    cmd = ["systemctl", *(["--user"] if user else []), "show", "-p", "TimersCalendar", unit]
     try:
-        result = subprocess.run(
-            ["systemctl", "--user", "show", "-p", "TimersCalendar", unit],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
+        if run_cmd is not None:
+            result = run_cmd(cmd)
+        else:
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
     except Exception:
         return None
     full = result.stdout
@@ -199,3 +228,14 @@ def check_systemd_timer_drift() -> Finding:
         summary="all sibyl-* timers fired recently (within 2 days)",
         detail={"n_timers": sum(1 for r in rows if r["unit"].startswith("sibyl-"))},
     )
+
+
+# ---------------------------------------------------------------------------
+# Public aliases — ``scripts/unit_liveness_sweeper.py`` lifts the cadence-
+# inference + passed-age parsing rather than re-inventing them. The private
+# names stay canonical (existing tests import them); these are the supported
+# cross-module entry points.
+# ---------------------------------------------------------------------------
+
+parse_passed_to_seconds = _parse_passed_to_seconds
+timer_interval_seconds = _timer_interval_seconds

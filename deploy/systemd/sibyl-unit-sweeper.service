@@ -1,0 +1,29 @@
+[Unit]
+Description=Sibyl unit-liveness sweeper (failed units + timer drift + user-manager reachability, both scopes)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# System scope + sibyl user DELIBERATELY: the sweeper must survive wholesale
+# user-manager death (an unreachable user manager is one of the CRITICAL
+# findings it reports — the script exits 0 in that case, so this unit does
+# NOT fail hard when the user scope is dark).
+User=sibyl
+Group=sibyl
+EnvironmentFile=/etc/sibyl/env
+# ASSUMPTION: the sibyl user is uid 1000 (Linger=yes on gmk) — LITERAL on
+# purpose: the %U specifier can NOT be used here because in a system-scope
+# unit it expands to the SERVICE MANAGER's UID (0), not User='s
+# (systemd.unit(5)); there is no specifier for User='s UID. If sibyl's uid
+# ever changes, update both paths. No other system-scope unit queries the
+# user scope today; `systemctl --user` needs both vars to find the bus.
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/unit_liveness_sweeper.py
+TimeoutStartSec=120
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-unit-sweeper

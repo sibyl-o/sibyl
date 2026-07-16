@@ -35,6 +35,7 @@ Utility and diagnostic scripts for development, debugging, and Polymarket wallet
 | `batch_vol_surface.py` | Batch SVI vol surface fitting | `uv run python scripts/batch_vol_surface.py` |
 | `analyze_crypto_near_money.py` | Near-money crypto contract analysis | `uv run python scripts/analyze_crypto_near_money.py` |
 | `paper_health_check.py` | Health check for all paper trading processes (PID, age, state freshness) | `uv run python scripts/paper_health_check.py` |
+| `unit_liveness_sweeper.py` | Observe-only unit-liveness sweeper: failed `sibyl-*`/`ibgateway`/`openclaw-gateway` units in BOTH systemd scopes, stale `sibyl-*` timers vs inferred cadence (lifts `auditing/checks/systemd.py` logic), user-manager reachability; delta-based webhook alerts with ~6h re-alert cooldown + recovery notices; state `data/unit_sweeper_state.json`, status `data/unit_sweeper_status.json` | timer `sibyl-unit-sweeper` (system scope, every 15 min) |
 | `paper_eval.py` | Paper trading performance evaluation and reporting | `uv run python scripts/paper_eval.py` |
 | `paper_analysis.py` | Deep analysis of paper trading results (P&L attribution, signal quality) | `uv run python scripts/paper_analysis.py` |
 | `launch_paper.sh` | Launch all paper trading processes (VRP, economics, edge harvester, etc.) | `./scripts/launch_paper.sh` |
