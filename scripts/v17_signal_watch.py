@@ -53,7 +53,25 @@ def _run(script: str, *args: str, python: str) -> int:
     return subprocess.run(cmd, cwd=REPO, check=False).returncode
 
 
-def filter_window(src: Path, dst: Path, *, window_days: int, now: datetime | None = None) -> int:
+# Pre-registered dead-era exclusion (operator-approved 2026-07-16): the v17
+# cohort SERVING stream was dead from ~mid-June to 2026-07-15 — extractor-width
+# drift (223 live features vs the models' frozen 106) made EVERY predict()
+# raise, and the except->0.5 stub telescoped the event ladder to exact-0.0
+# betweens / 0.5 tails for all five models (fixed by #1363, deployed
+# 2026-07-15). Rows decided before this floor are fabricated constants, not
+# forecasts; counting them toward the n_eval>=200 READY gate would be
+# gate-integrity contamination. Floor = first fully-clean serve date.
+ERA_FLOOR_DEFAULT = "2026-07-16"
+
+
+def filter_window(
+    src: Path,
+    dst: Path,
+    *,
+    window_days: int,
+    now: datetime | None = None,
+    era_floor: str | None = None,
+) -> int:
     """Stream-copy rows whose decided_at falls in the trailing window.
 
     The validator log grows ~20MB/day forever; the three child tools each load
@@ -61,9 +79,21 @@ def filter_window(src: Path, dst: Path, *, window_days: int, now: datetime | Non
     (panel finding). One line-by-line pass here (O(1) memory) bounds all three
     parses. ISO-8601 timestamps compare lexicographically, so no per-row
     datetime parsing is needed. Rows without a parseable decided_at are KEPT
-    (defensive — the children apply their own filters). Returns rows written.
+    (defensive — the children apply their own filters; the KNOWN dead-era rows
+    all carry decided_at, so this cannot reintroduce them — a future stub
+    emitting undated rows would rely on the children as backstop).
+    ``era_floor`` (ISO date or timestamp) hard-floors the window regardless of
+    ``window_days`` — see ERA_FLOOR_DEFAULT. A non-ISO floor raises: garbage
+    sorts after every real timestamp, which would silently empty the window
+    and freeze the gate at a false NOT-READY.
     """
     cutoff = ((now or datetime.now(UTC)) - timedelta(days=window_days)).isoformat()
+    if era_floor:
+        try:
+            datetime.fromisoformat(era_floor)
+        except ValueError:
+            raise SystemExit(f"--era-floor must be ISO-8601, got: {era_floor!r}") from None
+        cutoff = max(cutoff, era_floor)
     n = 0
     with src.open() as fin, dst.open("w") as fout:
         for line in fin:
@@ -123,6 +153,13 @@ def main() -> int:
         "(bounds memory/runtime as the log grows; 90d >> the 15-20 expiry "
         "cycles the readiness gate needs)",
     )
+    ap.add_argument(
+        "--era-floor",
+        default=ERA_FLOOR_DEFAULT,
+        help="hard decided_at floor excluding the pre-#1363 dead-stream era "
+        "(pre-registered exclusion, operator-approved 2026-07-16); pass '' "
+        "to disable for forensic re-runs",
+    )
     args = ap.parse_args()
 
     outcomes = REPO / args.outcomes
@@ -133,8 +170,13 @@ def main() -> int:
     # Windowed copy on DISK (data/, not tmpfs — gmk's /tmp is RAM-backed).
     windowed = REPO / OUT_DIR / ".v17_watch_window.jsonl"
     windowed.parent.mkdir(parents=True, exist_ok=True)
-    n_rows = filter_window(outcomes, windowed, window_days=args.window_days)
-    print(f"v17-watch: windowed {n_rows} rows (last {args.window_days}d) -> {windowed.name}")
+    n_rows = filter_window(
+        outcomes, windowed, window_days=args.window_days, era_floor=args.era_floor or None
+    )
+    print(
+        f"v17-watch: windowed {n_rows} rows (last {args.window_days}d, "
+        f"era_floor={args.era_floor or 'off'}) -> {windowed.name}"
+    )
 
     py = sys.executable
     common = [
