@@ -13,17 +13,17 @@ authors = [{ name = "dro" }]
 
 dependencies = [
     "httpx[http2]>=0.28.1",
-    "websockets>=16.0",
+    "websockets>=16.1",
     "cryptography>=49.0.0",  # CVE-2026-39892 buffer-overflow fix landed 46.0.7
-    "typer>=0.26.7",
+    "typer>=0.27.0",
     "rich>=15.0.0",
     "tomli>=2.0; python_version < '3.11'",
     "pyarrow>=24.0.0",
     "river>=0.21",
     "structlog>=26.1.0",
     "pydantic>=2.13.4",
-    "typing-extensions>=4.15.0",
-    "yfinance>=1.4.1",
+    "typing-extensions>=4.16.0",
+    "yfinance>=1.5.1",
     "curl-cffi>=0.15.0",
     "urllib3>=2.7.0",
     "orjson>=3.11.9",
@@ -38,13 +38,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-claude = ["anthropic>=0.109.1"]
+claude = ["anthropic>=0.116.0"]
 nfl = [
     "xgboost>=3.3.0",
     "scikit-learn>=1.9.0",
     "psycopg2-binary>=2.9.12",
-    "numpy>=2.4.6",
-    "scipy>=1.17.1",
+    "numpy>=2.5.1",
+    "scipy>=1.18.0",
     "pandas>=2.3.3",
     # NFL news ingestion (sibyl-ingest-news.service →
     # src/sibyl/domains/nfl/ingestion/ingest_news.py) pulls RSS via
@@ -53,12 +53,12 @@ nfl = [
     "feedparser>=6.0.12",
     "textblob>=0.20.0",
 ]
-prefect = ["prefect>=3.7.8", "pydocket>=0.21.1"]
+prefect = ["prefect>=3.7.8", "pydocket>=0.23.0"]
 # T3.2 scaffolding — pinned to the 2.x API surface. Prefect 2.20+ is the
 # last 2.x line; the flows use only @flow / @task / PREFECT_API_URL so they
 # also run under Prefect 3.x for forward compatibility.
-orchestration = ["prefect>=3.7.8", "pydocket>=0.21.1"]
-duckdb = ["duckdb>=1.5.3"]
+orchestration = ["prefect>=3.7.8", "pydocket>=0.23.0"]
+duckdb = ["duckdb>=1.5.4"]
 mlb = ["pybaseball>=2.2.7"]
 crypto-ml = ["hmmlearn>=0.3.3", "lightgbm>=4.6.0", "catboost>=1.2.10", "shap>=0.52.0"]
 deep = [
@@ -74,36 +74,36 @@ deep = [
 ]
 # transformers >=5.10.1 closes CVE-2025-14921 (TransformerXL checkpoint
 # deserialization → RCE on from_pretrained) plus CVE-2025-14926/14927.
-fomc-nlp = ["transformers>=5.11.0"]
+fomc-nlp = ["transformers>=5.14.1"]
 rl = [
     "stable-baselines3>=2.9.0",
     "gymnasium>=0.29.1",
 ]
-dashboard = ["fastapi>=0.137.2", "uvicorn[standard]>=0.49.0", "prometheus-client>=0.25.0"]
-visual-audit = ["playwright>=1.60.0"]
+dashboard = ["fastapi>=0.139.1", "uvicorn[standard]>=0.49.0", "prometheus-client>=0.25.0"]
+visual-audit = ["playwright>=1.61.0"]
 openclaw = [
-    "mcp>=1.27.2",
+    "mcp>=1.28.1",
     "python-multipart>=0.0.32",
-    "lancedb>=0.33.0",
+    "lancedb>=0.34.0",
     "pyarrow>=24.0.0",
 ]
 ibkr = ["ib_async>=2.1.0"]
 # ~=0.1.10 allows 0.1.x patch updates (bugfix) but blocks 0.2.0 (pre-1.0
 # SDK, no semver contract — minor bumps can break our LiveTrader wiring).
-public = ["publicdotcom-py~=0.1.17"]
-db = ["alembic>=1.18.4", "mako>=1.3.12", "sqlalchemy>=2.0.51"]
+public = ["publicdotcom-py~=0.1.18"]
+db = ["alembic>=1.18.5", "mako>=1.3.12", "sqlalchemy>=2.0.51"]
 ops = [
     # slack_bolt async + Socket Mode for the operator console (Phase C).
     # The bot opens an outbound WebSocket to Slack, no public URL needed.
     # Note: 1.28+ ships AsyncApp + AsyncSocketModeHandler with no separate
     # `[async]` extra (older docs reference one that no longer exists in
     # the published package metadata).
-    "slack_bolt>=1.28.0",
+    "slack_bolt>=1.30.0",
     # PromQL whitelist + query plumbing for the Phase D NLQ agent.
     "prometheus-api-client>=0.7.2",
 ]
-serving = ["grpcio>=1.81.1", "grpcio-tools>=1.81.1", "protobuf>=4.25"]
-rag = ["faiss-cpu>=1.14.3", "sentence-transformers>=5.5.1"]
+serving = ["grpcio>=1.82.1", "grpcio-tools>=1.82.1", "protobuf>=4.25"]
+rag = ["faiss-cpu>=1.14.3", "sentence-transformers>=5.6.0"]
 # Sentry error reporting + light tracing. Imported lazily and fail-soft in
 # sibyl.observability, so this extra is optional everywhere; enabled at runtime
 # only when SENTRY_DSN is set. The [fastapi] marker pulls the dashboard integration.
@@ -117,7 +117,7 @@ prod = [
     "sibyl[claude,nfl,mlb,fomc-nlp,dashboard,crypto-ml,deep,ibkr,public,db,duckdb,rl,serving,rag,prefect,ops,openclaw,observability]",
 ]
 dev = [
-    "pytest>=9.0.3",
+    "pytest>=9.1.1",
     "pytest-asyncio>=1.4.0",
     "pytest-timeout>=2.4.0",
     "pytest-xdist>=3.8.0",
@@ -146,9 +146,9 @@ dev = [
     # Integration tests (-m integration) bypass via the addopts split
     # already in place.
     "pytest-socket>=0.8.0",
-    "hypothesis>=6.155.3",
-    "ruff>=0.15.16",  # 2026-05-25: bumped to bust stale gmk-nucbox CI venv cache
-    "mypy>=2.1.0",
+    "hypothesis>=6.156.6",
+    "ruff>=0.15.21",  # 2026-05-25: bumped to bust stale gmk-nucbox CI venv cache
+    "mypy>=2.3.0",
     "sibyl[nfl]",
     "sibyl[ibkr]",
     # 2026-05-25: monitoring tests (test_metrics_expanded, test_ops_dashboard)
