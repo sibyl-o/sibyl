@@ -1,6 +1,8 @@
 [Unit]
 Description=Sibyl borgbackup snapshot (data + models + configs + pg_dump)
 Documentation=file:///home/sibyl/sibyl/docs/runbooks/restore_from_borg.md
+# Instant failure page (2026-07 liveness audit: a silently-failing backup is a dead DR story).
+OnFailure=sibyl-alert@%N.service
 After=docker.service network-online.target
 Wants=network-online.target
 # Don't fight the trader for I/O if the box is busy.

@@ -175,6 +175,7 @@ All bootstraps:
 | `sibyl-monitor.timer` | timer | `*:0/30` | Every 30 minutes (autonomous parameter tuning) |
 | `sibyl-unit-sweeper.service` | oneshot | timer-triggered | Unit-liveness sweeper: failed units + `sibyl-*` timer drift in BOTH scopes + user-manager reachability; delta-based webhook alerts (state `data/unit_sweeper_state.json`, status `data/unit_sweeper_status.json`) |
 | `sibyl-unit-sweeper.timer` | timer | `*:0/15` | Every 15 min; system scope deliberately so the sweep survives user-manager death |
+| `sibyl-alert@.service` | oneshot template | `OnFailure=`-triggered | Instant unit-failure pager: `systemctl status %i -n 15` → webhook (event "system", critical). Instance `%i` = the failing unit's `%N` (bare name, no type suffix). One template per scope (`deploy/systemd/` + `deploy/systemd-user/`, the user twin passes `--user`) because `OnFailure=` only references same-scope units. Fail-soft: always exits 0, per-unit cooldown `SIBYL_UNIT_ALERT_COOLDOWN_S` (default 1800s, mtime stamps in `/tmp/sibyl-alert-cooldown/`) — see "OnFailure instant-alert pattern" below |
 | **Supervisor** | | | |
 | `sibyl-supervisor-watch.service` | simple | always-on | Supervisor watcher (5-min scan, settlement replay) |
 | `sibyl-supervisor-watch.timer` | timer | periodic | Supervisor watch schedule |
@@ -224,6 +225,17 @@ All bootstraps:
 > ```
 >
 > (accumulation/analyst/fundamentals were wired into `festina-run` in PR #726 — before that their 0.35 combined weight was redistributed away every run.)
+
+### OnFailure instant-alert pattern
+
+The 2026-07 liveness audit found **zero `OnFailure=` directives fleet-wide** — systemd itself could never page anyone. Two complementary layers now exist:
+
+- **Broad, 15-min latency**: `sibyl-unit-sweeper.{service,timer}` (PR #1372) sweeps `systemctl --failed` in BOTH scopes — every unit is covered by default, no per-unit wiring.
+- **Instant, curated**: add `OnFailure=sibyl-alert@%N.service` to a unit's `[Unit]` section and systemd fires `scripts/unit_failure_alert.py` the moment the unit fails. `%N` (unit name minus type suffix) keeps the instance clean — `sibyl-alert@sibyl-borg-backup`, no double `.service`; `systemctl status` appends `.service` to the bare name when the script queries it. All wired units are timer-fired oneshots, so the script carries a per-unit cooldown (`SIBYL_UNIT_ALERT_COOLDOWN_S`, default 1800s) — a persistently failing unit pages once per cooldown window, not at its timer cadence.
+
+**When to wire a unit**: critical + otherwise pagerless — i.e. its failure has consequences within minutes AND no watchdog/alerter already pages for it, AND exit non-zero means genuine failure (a script that exits non-zero as its normal "alert raised" path would page on every legitimate alert). Do NOT wire the whole fleet; the sweeper covers the rest at 15-min latency. Currently wired: `sibyl-borg-backup`, `sibyl-unit-sweeper` (who watches the watchman), `sibyl-data-freshness-alert`, `sibyl-service-watchdog` (system scope); `sibyl-paper-watchdog` (user scope). NOT wired: `sibyl-process-watchdog` — it exits 1 as its normal "alert raised" breadcrumb (`SuccessExitStatus=2`), so OnFailure would page on every legitimate flap alert; its genuine crashes fall to the sweeper. Wired units audited 2026-07-16: exit non-zero = genuine failure only (paper_daemon_watchdog.py returns 0 always; data_freshness_alert.sh and borg_backup.sh exit 0 on all alert/no-op paths under `set -euo pipefail`; service_watchdog.py's typer entrypoint has no deliberate non-zero exit; unit_liveness_sweeper.py exits 1 only when systemd itself is unqueryable — which deserves the page).
+
+**Scope rule**: `OnFailure=` can only reference units in the SAME systemd scope — that is why the template exists twice (`deploy/systemd/sibyl-alert@.service` and `deploy/systemd-user/sibyl-alert@.service`; the user twin passes `--user` so the script queries the right manager). The alert helper is fail-soft (always exits 0) so it can never crash-loop into `--failed` noise itself.
 
 ### Trader Service Hardening
 

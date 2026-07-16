@@ -2,6 +2,8 @@
 Description=Sibyl data-freshness alert (Telegram if stale_count > 0 for ≥2 cycles)
 After=network-online.target
 Wants=network-online.target
+# Instant failure page (this IS a pager driver — its own failure must not be silent).
+OnFailure=sibyl-alert@%N.service
 
 [Service]
 Type=oneshot

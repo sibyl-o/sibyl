@@ -2,6 +2,8 @@
 Description=Sibyl service watchdog — detect sibyl-* restart loops, write 70B postmortems, auto-disable
 After=network-online.target
 Wants=network-online.target
+# Instant failure page (the system-scope watchdog itself must not fail silently).
+OnFailure=sibyl-alert@%N.service
 
 # ----------------------------------------------------------------------------
 # IMPORTANT: this unit runs as root.
