@@ -278,14 +278,27 @@ def _resolve_min_incumbent_live_n(param: int | None) -> int:
 
 def _count_incumbent_live_games(domain: str, model_id: str, version: int) -> int | None:
     """Count the incumbent's CLEAN settled live games from the alpha-event
-    ledger. None = could not count (DB unreachable / query error) — the caller
-    treats unknown as fail-closed.
+    ledger. None = could not count (DB unreachable / query error / identity
+    mismatch) — the caller treats unknown as fail-closed.
 
     mlb: full ``reduce_pregame_events`` reduction (game start is deterministic
     from the ticker), which also excludes any pre-guard lookahead rows.
     Other sports: DISTINCT settled event count — rows written after the
     live_trader game-start guard (+ _RECORD_ONCE_DOMAINS) are already pre-game
     and once-per-contract, so the distinct-event count is the game count.
+
+    Zero-vs-mismatch: a stale registry version would query a phantom
+    ``(model_id, model_version)`` identity, count 0, and silently zero-exempt
+    the precondition. So a clean count of 0 is cross-checked against OTHER
+    versions of the same model_id — if settled rows exist under a different
+    version, the pinned identity is suspect and the count is unverifiable
+    (None → fail-closed), not zero. This deliberately also holds a
+    freshly-bumped version whose predecessor version has history (rare here —
+    retrains mint new model_ids — and conservative: in-season it self-heals
+    within a day). Genuine 0s stay zero-exempt: no settled rows at all
+    (off-season / pre-first-settle), or pinned-version rows that ALL reduce
+    away as lookahead with no other version in the ledger (the mlb_honest2
+    case, panel-ruled displaceable).
     """
     try:
         from sibyl.db import SibylDatabase
@@ -305,6 +318,20 @@ def _count_incumbent_live_games(domain: str, model_id: str, version: int) -> int
             events, _, _ = reduce_pregame_events(
                 [(r["event_ticker"], r["p"], r["y"], r["predicted_at"]) for r in rows]
             )
+            if not events:
+                # Clean count is 0 — either genuinely (no rows, or all rows
+                # reduce away as lookahead: the mlb_honest2 case) or because
+                # the pinned version is stale and the real rows live under a
+                # different version. The OTHER-version probe separates them.
+                if _has_settled_rows_other_versions(db, domain, model_id, version):
+                    logger.warning(
+                        "sports_promotion.incumbent_version_mismatch",
+                        domain=domain,
+                        incumbent=model_id,
+                        pinned_version=version,
+                    )
+                    return None
+                return 0
             return len(events)
         row = db.fetch_one_dict(
             "SELECT COUNT(DISTINCT event_ticker) AS n FROM alpha_event_ledger "
@@ -313,7 +340,18 @@ def _count_incumbent_live_games(domain: str, model_id: str, version: int) -> int
             "AND event_ticker IS NOT NULL",
             (domain, model_id, version),
         )
-        return int(row["n"]) if row else None
+        if row is None:
+            return None
+        n = int(row["n"])
+        if n == 0 and _has_settled_rows_other_versions(db, domain, model_id, version):
+            logger.warning(
+                "sports_promotion.incumbent_version_mismatch",
+                domain=domain,
+                incumbent=model_id,
+                pinned_version=version,
+            )
+            return None
+        return n
     except Exception as e:  # noqa: BLE001 — unknown count is the caller's fail-closed signal
         logger.warning(
             "sports_promotion.incumbent_live_count_failed",
@@ -322,6 +360,25 @@ def _count_incumbent_live_games(domain: str, model_id: str, version: int) -> int
             error=str(e),
         )
         return None
+
+
+def _has_settled_rows_other_versions(db, domain: str, model_id: str, version: int) -> bool:
+    """Existence probe over OTHER versions of the same model_id: settled,
+    non-backtest, ticker-carrying ledger rows under any ``model_version`` other
+    than the pinned one. True ⇒ the pinned identity's 0 count is suspect
+    (registry/ledger version drift) and must fail closed rather than
+    zero-exempt. Excluding the pinned version (rather than probing
+    version-agnostically) keeps the honest cases exempt: a single-version
+    model whose rows all reduce away as lookahead probes False here."""
+    row = db.fetch_one_dict(
+        "SELECT 1 AS one FROM alpha_event_ledger "
+        "WHERE domain = %s AND model_id = %s AND model_version != %s "
+        "AND NOT is_backtest AND outcome IS NOT NULL AND settled_at IS NOT NULL "
+        "AND event_ticker IS NOT NULL "
+        "LIMIT 1",
+        (domain, model_id, version),
+    )
+    return row is not None
 
 
 def _incumbent_window_hold(
@@ -335,18 +392,21 @@ def _incumbent_window_hold(
     threshold) or unverifiable (None), else None (promotion may proceed)."""
     if threshold <= 0:
         return None
-    # The ledger keys identity on (model_id, model_version). An unresolvable /
-    # non-positive version would query a phantom identity, count 0 rows, and
-    # silently zero-exempt — the exact bypass this precondition exists to
-    # close. Fail-closed instead (panel catch, 2026-07-16 review).
+    # The ledger keys identity on (model_id, model_version). VERSION 0 IS A
+    # REAL IDENTITY on gmk (mlb_20260712 v0 has its ledger rows keyed
+    # model_version=0 — verified live 2026-07-16), so only an unresolvable or
+    # negative version is unverifiable here. The phantom-identity bypass the
+    # panel flagged (stale version → count 0 → zero-exempt) is closed inside
+    # the counter instead, via the version-agnostic zero-vs-mismatch probe.
+    version_raw = getattr(prod, "version", None)
     try:
-        version = int(getattr(prod, "version", 0) or 0)
+        version = int(version_raw)  # type: ignore[arg-type]
     except (TypeError, ValueError):
-        version = 0
-    if version <= 0:
+        version = -1
+    if version < 0:
         return (
             f"incumbent '{prod.model_id}' has no usable registry version "
-            f"({getattr(prod, 'version', None)!r}) — ledger identity unverifiable, "
+            f"({version_raw!r}) — ledger identity unverifiable, "
             f"min-incumbent-window >= {threshold} cannot be checked — fail-closed"
         )
     n = counter(domain, prod.model_id, version)
