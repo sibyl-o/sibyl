@@ -66,32 +66,61 @@ contract_refresh_interval_seconds = 3600.0  # Re-scan every hour
 # These are manually specified since economics doesn't auto-generate contracts
 # Non-bracket contracts use rule-based + global Bayesian
 # Bracket contracts (-T suffix) exercise CDF pricing + per-indicator experts
+# Every ticker below was LIVE-VERIFIED against the Kalshi API on 2026-07-16
+# (active markets with open events). The previous list had fully expired —
+# every event was months past (Fed 26JUN, CPI 26MAY, payrolls 26APR) and the
+# trader burned cycles diagnosing zero-edge on settled markets while the
+# economics measurement stream starved (3,983 recorded / 0 settled ever).
+# Refresh discipline: when the nearest event settles, replace it with the
+# next listed one (Fed meetings per _FOMC_MEETINGS; CPI ~13th; NFP first
+# Friday; GDP advance ~30th of the month after quarter end). The recurring
+# list-rot fix (Kalshi auto-discovery with strike-band filtering) is tracked
+# separately — see contract_generator.py's reserved seam.
 contract_ids = [
-    # Fed decision contracts — FedWatch blending + FOMC dissent base rates
-    "KXFEDDECISION-26MAR-H0",    # Hold at March FOMC
-    "KXFEDDECISION-26MAR-C1",    # Cut 25bp at March FOMC
-    "KXFEDDECISION-26MAY-H0",    # Hold at May FOMC
-    "KXFEDDECISION-26MAY-C1",    # Cut 25bp at May FOMC
-    "KXFEDDECISION-26JUN-C1",    # Cut 25bp at June FOMC
-    # Fed combo — rate + dissent threshold
-    "KXFEDCOMBO-26MAR-0-T0",     # Hold + no dissents at March
-    # CPI max YoY — annual peak CPI
-    "KXLCPIMAXYOY-26-P3",        # Max CPI YoY >= 3.0% in 2026
-    "KXLCPIMAXYOY-26-P3.5",      # Max CPI YoY >= 3.5% in 2026
-    # CPI bracket contracts — routed to per-indicator CPI expert
-    "KXCPI-26MAR-T3.3",
-    "KXCPI-26APR-T3.1",
-    "KXCPI-26MAY-T3.0",
-    # GDP bracket
-    "KXGDP-26Q1-T2.0",
-    "KXGDP-26Q2-T1.5",
-    # Payrolls bracket
-    "KXPAYROLLS-26MAR-T150",
-    "KXPAYROLLS-26APR-T200",
-    # NOTE (ADR-021): strike-less KXCPI-26MAR / KXGDP-26Q1 / KXPAYROLLS-26MAR were
-    # removed — they are event-level ids, not real Kalshi market tickers; the parser
-    # gives them threshold=None so the settler can never resolve them (every recorded
-    # prediction was an unsettleable ledger orphan). Strike-less "KXRATECUTCOUNT-26DEC31"
-    # was removed 2026-07-02 for the same reason — the generator stopped emitting the
-    # strike-less form (real markets are -T{n}); the curated entry was unsettleable fiction.
+    # Fed decision — the 5-outcome partition is ONE exposure unit (treat like
+    # a crypto scalar bracket, .claude/rules/kalshi-betting.md): Jul-29 FOMC
+    # (calendar.py; announcement 18:00 UTC) then Sep-16.
+    "KXFEDDECISION-26JUL-H0",
+    "KXFEDDECISION-26JUL-H25",
+    "KXFEDDECISION-26JUL-H26",
+    "KXFEDDECISION-26JUL-C25",
+    "KXFEDDECISION-26JUL-C26",
+    "KXFEDDECISION-26SEP-H0",
+    "KXFEDDECISION-26SEP-H25",
+    "KXFEDDECISION-26SEP-H26",
+    "KXFEDDECISION-26SEP-C25",
+    "KXFEDDECISION-26SEP-C26",
+    # CPI MoM brackets — July data prints Aug-12; central strikes carry the
+    # price information (extreme strikes pin to 0/100).
+    "KXCPI-26JUL-T0.1",
+    "KXCPI-26JUL-T0.2",
+    "KXCPI-26JUL-T0.3",
+    "KXCPI-26AUG-T0.1",
+    "KXCPI-26AUG-T0.2",
+    "KXCPI-26AUG-T0.3",
+    # GDP — Kalshi's CURRENT release-date-keyed form (KXGDP-26JUL30 = Q2-2026
+    # advance estimate, prints Jul-30; settler resolves from GDPC1 levels).
+    # The legacy quarter-keyed positions (KXGDP-26Q2-*) already in the paper
+    # book settle via the same branch; they are deliberately NOT re-listed
+    # here (Kalshi no longer lists that form).
+    "KXGDP-26JUL30-T1.0",
+    "KXGDP-26JUL30-T1.5",
+    "KXGDP-26JUL30-T2.0",
+    "KXGDP-26JUL30-T2.5",
+    # Payrolls — July jobs report prints Aug-7 (strikes are RAW jobs; the
+    # parser scales to thousands for the model).
+    "KXPAYROLLS-26JUL-T30000",
+    "KXPAYROLLS-26JUL-T50000",
+    "KXPAYROLLS-26JUL-T70000",
+    "KXPAYROLLS-26JUL-T100000",
+    # Rate-cut count through year end (settler counts >=25bp DFF cuts).
+    "KXRATECUTCOUNT-26DEC31-T2",
+    "KXRATECUTCOUNT-26DEC31-T3",
+    "KXRATECUTCOUNT-26DEC31-T4",
+    # DROPPED (2026-07-16): KXFEDCOMBO-26MAR-0-T0 + KXLCPIMAXYOY-26-P* — their
+    # settlement is still a settler TODO, so listing them just re-creates the
+    # record-without-settle orphan class (ADR-021). Re-add when settleable.
+    # NOTE (ADR-021): strike-less event-level ids stay banned — the parser
+    # gives them threshold=None so the settler can never resolve them (the
+    # #1177 orphan-flood postmortem).
 ]

@@ -1251,6 +1251,110 @@ class TestEconomicsSettlerRateCuts:
             )
 
 
+class TestEconomicsSettlerGDP:
+    """KXGDP settler branch (closes the TODO that left 100% of the economics
+    recording stream unsettleable — 757 KXGDP ledger rows, 0 settled ever).
+
+    Settles annualized QoQ real GDP growth from GDPC1 LEVELS: the parquet's
+    rows are stamped at QUARTER START (Q2-2026 -> 2026-04-01), while the
+    parser's meta month is the quarter END — the branch must key the start
+    month or it never settles (the latent guard bug found in review).
+    """
+
+    def _macro_with_gdp(self, rows: list[tuple[str, float]]) -> dict:
+        df = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime([d for d, _ in rows]),
+                "value": [v for _, v in rows],
+            }
+        )
+        return {"GDPC1": df}
+
+    def _pin_today(self, monkeypatch, y, m, d):
+        import datetime as _dt
+        from datetime import UTC, datetime
+
+        class FakeDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(y, m, d, tzinfo=tz or UTC)
+
+        monkeypatch.setattr(_dt, "datetime", FakeDateTime)
+
+    def _patched_settler(self, monkeypatch, macro):
+        from sibyl.cli import factory as factory_mod
+        from sibyl.domains.shared.macro_provider import MacroDataProvider
+
+        monkeypatch.setattr(MacroDataProvider, "load", lambda self: macro)
+        return factory_mod._make_economics_settler()
+
+    def test_gdp_above_threshold_settles_yes(self, monkeypatch):
+        # 23400 -> 23517 QoQ = +0.5%, annualized (1.005^4 - 1) ~= +2.02% >= 1.5
+        self._pin_today(monkeypatch, 2026, 8, 5)  # past the Jul-28 release gate
+        macro = self._macro_with_gdp([("2026-01-01", 23400.0), ("2026-04-01", 23517.0)])
+        settle = self._patched_settler(monkeypatch, macro)
+        assert settle({"KXGDP-26Q2-T1.5"}) == [("KXGDP-26Q2-T1.5", True)]
+
+    def test_gdp_below_threshold_settles_no(self, monkeypatch):
+        self._pin_today(monkeypatch, 2026, 8, 5)
+        macro = self._macro_with_gdp([("2026-01-01", 23400.0), ("2026-04-01", 23517.0)])
+        settle = self._patched_settler(monkeypatch, macro)
+        assert settle({"KXGDP-26Q2-T3.0"}) == [("KXGDP-26Q2-T3.0", False)]
+
+    def test_gdp_skips_before_release_window(self, monkeypatch):
+        # Jul-20 < the Jul-28 earliest-attempt gate for Q2 -> hold, never guess
+        self._pin_today(monkeypatch, 2026, 7, 20)
+        macro = self._macro_with_gdp([("2026-01-01", 23400.0), ("2026-04-01", 23517.0)])
+        settle = self._patched_settler(monkeypatch, macro)
+        assert settle({"KXGDP-26Q2-T1.5"}) == []
+
+    def test_gdp_skips_when_quarter_row_absent(self, monkeypatch):
+        # Stale parquet: BEA advance estimate not ingested yet -> skip (the
+        # guard must key the QUARTER-START month; quarter-end would never match)
+        self._pin_today(monkeypatch, 2026, 8, 5)
+        macro = self._macro_with_gdp([("2025-10-01", 23300.0), ("2026-01-01", 23400.0)])
+        settle = self._patched_settler(monkeypatch, macro)
+        assert settle({"KXGDP-26Q2-T1.5"}) == []
+
+    def test_gdp_skips_without_prior_quarter(self, monkeypatch):
+        self._pin_today(monkeypatch, 2026, 8, 5)
+        macro = self._macro_with_gdp([("2026-04-01", 23517.0)])
+        settle = self._patched_settler(monkeypatch, macro)
+        assert settle({"KXGDP-26Q2-T1.5"}) == []
+
+    def test_gdp_skips_on_gapped_series(self, monkeypatch):
+        # Prior ROW is Q4-2025, not Q1-2026: growth across the gap would be
+        # wrong — hold, never guess.
+        self._pin_today(monkeypatch, 2026, 8, 5)
+        macro = self._macro_with_gdp([("2025-10-01", 23300.0), ("2026-04-01", 23517.0)])
+        settle = self._patched_settler(monkeypatch, macro)
+        assert settle({"KXGDP-26Q2-T1.5"}) == []
+
+    def test_gdp_skips_on_nan_value(self, monkeypatch):
+        # float(NaN) doesn't raise — unguarded it flows into the comparison
+        # and silently settles NO (panel finding).
+        self._pin_today(monkeypatch, 2026, 8, 5)
+        macro = self._macro_with_gdp([("2026-01-01", 23400.0), ("2026-04-01", float("nan"))])
+        settle = self._patched_settler(monkeypatch, macro)
+        assert settle({"KXGDP-26Q2-T1.5"}) == []
+
+    def test_gdp_q4_release_gate_wraps_year(self, monkeypatch):
+        # Q4-2026 (month=12) releases late Jan-2027: the gate must wrap the
+        # year, and the branch must settle from the Q4 + Q3 rows.
+        self._pin_today(monkeypatch, 2027, 2, 5)
+        macro = self._macro_with_gdp([("2026-07-01", 23517.0), ("2026-10-01", 23635.0)])
+        settle = self._patched_settler(monkeypatch, macro)
+        # 23517 -> 23635 = +0.5% QoQ ~= +2.02% annualized >= 1.5 -> YES
+        assert settle({"KXGDP-26Q4-T1.5"}) == [("KXGDP-26Q4-T1.5", True)]
+
+    def test_gdp_release_date_ticker_form_settles(self, monkeypatch):
+        # The live Kalshi form (KXGDP-26JUL30) routes through the same branch.
+        self._pin_today(monkeypatch, 2026, 8, 5)
+        macro = self._macro_with_gdp([("2026-01-01", 23400.0), ("2026-04-01", 23517.0)])
+        settle = self._patched_settler(monkeypatch, macro)
+        assert settle({"KXGDP-26JUL30-T1.5"}) == [("KXGDP-26JUL30-T1.5", True)]
+
+
 # ─────────────────────────────────────────────────────────────────────
 # Checkpoint baseline-desync guard (trip #324, 2026-06-04)
 # ─────────────────────────────────────────────────────────────────────

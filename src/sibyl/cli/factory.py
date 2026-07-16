@@ -4024,6 +4024,12 @@ def _expected_economics_release_date(contract_type: str, year: int, month: int):
         # weekday(): Mon=0 .. Fri=4 .. Sun=6
         offset = (4 - first.weekday()) % 7
         return first + timedelta(days=offset)
+    if contract_type == "gdp":
+        # BEA advance estimate lands ~the 30th of the month after quarter end
+        # (Q2 -> late Jul). 28th is a cheap earliest-attempt pre-filter; the
+        # real gate is the GDPC1 data-presence guard (parquet only has the
+        # quarter's row once BEA publishes and the FRED ingest lands it).
+        return date(next_year, next_month, 28)
     return None
 
 
@@ -4246,8 +4252,8 @@ def _make_economics_settler():
             if meta is None:
                 continue
             ctype = meta.contract_type
-            # TODO(stream-N): handle KXGDP/KXFEDCOMBO/KXLCPIMAXYOY — see plan
-            if ctype not in ("cpi", "payrolls", "rate_cuts"):
+            # TODO(stream-N): handle KXFEDCOMBO/KXLCPIMAXYOY — see plan
+            if ctype not in ("cpi", "payrolls", "rate_cuts", "gdp"):
                 continue
 
             extra = meta.extra
@@ -4322,6 +4328,56 @@ def _make_economics_settler():
                 except Exception:
                     logger.warning("economics_settler: macro load failed", exc_info=True)
                     return settlements
+
+            # ─── KXGDP: annualized QoQ real GDP growth from GDPC1 levels ───
+            if ctype == "gdp":
+                import pandas as _pd
+
+                quarter = extra.get("quarter")
+                if quarter is None:
+                    continue
+                # GDPC1 rows are stamped at QUARTER START (Q2-2026 -> 2026-04-01);
+                # meta's month is the quarter END (quarter*3), so the data-presence
+                # guard must key the start month or the branch never settles.
+                qstart = date(year, (quarter - 1) * 3 + 1, 1)
+                df = (macro or {}).get("GDPC1")
+                if df is None or df.empty:
+                    continue
+                # Positional end-to-end (panel hardening): label-based get_loc
+                # returns a slice on duplicate stamps (vintage-bearing parquet)
+                # and would crash the in-process settler; sort + mask instead.
+                df = df.sort_values("timestamp").reset_index(drop=True)
+                mask = (df["timestamp"].dt.date == qstart).to_numpy().nonzero()[0]
+                if mask.size == 0:
+                    continue  # BEA advance estimate not in the parquet yet
+                pos = int(mask[0])
+                if pos == 0:
+                    continue  # no prior quarter to grow from
+                # The prior ROW must be the prior QUARTER — a gapped series
+                # would otherwise compute growth across the gap.
+                prev_qstart = date(
+                    year if quarter > 1 else year - 1,
+                    ((quarter - 2) % 4) * 3 + 1,
+                    1,
+                )
+                if df["timestamp"].iloc[pos - 1].date() != prev_qstart:
+                    continue
+                gdp_curr_raw = df["value"].iloc[pos]
+                gdp_prev_raw = df["value"].iloc[pos - 1]
+                # float(NaN) does NOT raise — it silently flows into the
+                # comparison and settles NO. Never guess on missing data.
+                if _pd.isna(gdp_curr_raw) or _pd.isna(gdp_prev_raw):
+                    continue
+                gdp_curr, gdp_prev = float(gdp_curr_raw), float(gdp_prev_raw)
+                if gdp_prev <= 0:
+                    continue
+                # Headline BEA convention: annualized quarter-over-quarter %.
+                actual = ((gdp_curr / gdp_prev) ** 4 - 1.0) * 100.0
+                outcome_yes = (
+                    (actual >= threshold) if direction == "above" else (actual <= threshold)
+                )
+                settlements.append((cid, outcome_yes))
+                continue
 
             series_id = "PAYEMS" if ctype == "payrolls" else "CPIAUCSL"
             if not _series_has_data_for_month(macro, series_id, year, month):

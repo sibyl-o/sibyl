@@ -126,6 +126,32 @@ class TestParseGDP:
         assert meta.extra["threshold"] == 2.0
         assert meta.extra["direction"] == "above"
 
+    def test_gdp_release_date_form_maps_to_data_quarter(self, parser):
+        # Kalshi's CURRENT ticker form (live-probed 2026-07-16): keyed by the
+        # BEA RELEASE date. KXGDP-26JUL30 = the Q2-2026 advance estimate.
+        meta = parser.parse("KXGDP-26JUL30-T1.5")
+        assert meta is not None
+        assert meta.contract_type == "gdp"
+        assert meta.extra["year"] == 2026
+        assert meta.extra["quarter"] == 2
+        assert meta.extra["month"] == 6  # quarter END, legacy-form convention
+        assert meta.extra["threshold"] == 1.5
+        assert meta.extra["direction"] == "above"
+
+    def test_gdp_release_date_form_q3(self, parser):
+        meta = parser.parse("KXGDP-26OCT30-T1.0")
+        assert meta is not None
+        assert meta.extra["year"] == 2026
+        assert meta.extra["quarter"] == 3
+
+    def test_gdp_release_date_january_wraps_to_prior_year_q4(self, parser):
+        # A January release reports the PRIOR year's Q4.
+        meta = parser.parse("KXGDP-27JAN29-T2.0")
+        assert meta is not None
+        assert meta.extra["year"] == 2026
+        assert meta.extra["quarter"] == 4
+        assert meta.extra["month"] == 12
+
 
 class TestParseRateCuts:
     def test_basic_ratecut(self, parser):

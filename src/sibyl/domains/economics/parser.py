@@ -62,9 +62,21 @@ _CPI_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-# KXGDP-26Q1  or  KXGDP-26Q1-T2.0
+# KXGDP-26Q1  or  KXGDP-26Q1-T2.0  (legacy quarter-keyed form)
 _GDP_PATTERN = re.compile(
     r"KXGDP-(\d{2})Q([1-4])(?:-([TB])?([\d.]+))?$",
+    re.IGNORECASE,
+)
+
+# KXGDP-26JUL30-T1.5 — Kalshi's CURRENT form, keyed by the BEA RELEASE date
+# (live-probed 2026-07-16: KXGDP-26JUL30 = Q2-2026 advance estimate,
+# KXGDP-26OCT30 = Q3). The release month maps to the DATA quarter: Jan-Mar
+# releases reference Q4 of the PRIOR year; Apr-Jun -> Q1; Jul-Sep -> Q2;
+# Oct-Dec -> Q3 (advance/second/third estimates of one quarter all release
+# within the following quarter).
+_GDP_RELEASE_PATTERN = re.compile(
+    r"KXGDP-(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)"
+    r"(\d{2})(?:-([TB])?([\d.]+))?$",
     re.IGNORECASE,
 )
 
@@ -180,6 +192,33 @@ class EconomicsContractParser(ContractParser):
             direction = m.group(3)
             threshold = float(m.group(4)) if m.group(4) else None
             # Map quarter to ending month
+            month = quarter * 3
+            return self._make_metadata(
+                contract_id,
+                "GDP",
+                "gdp",
+                year,
+                month,
+                direction=direction,
+                threshold=threshold,
+                extra_fields={"quarter": quarter},
+            )
+
+        # GDP contracts — release-date-keyed form (KXGDP-26JUL30-T1.5)
+        m = _GDP_RELEASE_PATTERN.match(upper)
+        if m:
+            release_year = 2000 + int(m.group(1))
+            release_month = _MONTH_MAP[m.group(2)]
+            direction = m.group(4)
+            threshold = float(m.group(5)) if m.group(5) else None
+            # Release month -> data quarter (Jan-Mar releases = prior-year Q4).
+            qidx = (release_month - 1) // 3  # 0..3
+            if qidx == 0:
+                quarter, year = 4, release_year - 1
+            else:
+                quarter, year = qidx, release_year
+            # month = quarter END, matching the legacy form's convention (the
+            # settler's release-date gate derives "month after quarter end").
             month = quarter * 3
             return self._make_metadata(
                 contract_id,
