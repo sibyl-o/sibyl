@@ -1549,6 +1549,11 @@ class DirectionalStrategy(TradingStrategy):
                 )
                 self._record_signal(contract_id)
                 self._partial_exits.discard(contract_id)
+                # Tag the full exit or PositionLimits treats the complement-
+                # side buy as a fresh entry (reduces/blocks the close and can
+                # trap an over-cap position — 2026-07-16 MLB NYMPHI).
+                meta = self._build_signal_metadata(prediction, contract_id)
+                meta["exit"] = True
                 return Signal(
                     contract_id=contract_id,
                     side=Side.NO,  # Selling YES = buying NO
@@ -1558,7 +1563,7 @@ class DirectionalStrategy(TradingStrategy):
                     model_prob=prediction.probability,
                     confidence=prediction.confidence,
                     strategy=self.name,
-                    metadata=self._build_signal_metadata(prediction, contract_id),
+                    metadata=meta,
                 )
         elif held_pos.side == Side.NO:
             # We hold NO. Inverted edge = -edge_cents.
@@ -1577,6 +1582,8 @@ class DirectionalStrategy(TradingStrategy):
                 )
                 self._record_signal(contract_id)
                 self._partial_exits.discard(contract_id)
+                meta = self._build_signal_metadata(prediction, contract_id)
+                meta["exit"] = True
                 return Signal(
                     contract_id=contract_id,
                     side=Side.YES,  # Selling NO = buying YES
@@ -1586,7 +1593,7 @@ class DirectionalStrategy(TradingStrategy):
                     model_prob=prediction.probability,
                     confidence=prediction.confidence,
                     strategy=self.name,
-                    metadata=self._build_signal_metadata(prediction, contract_id),
+                    metadata=meta,
                 )
 
         # Stop-loss: exit if unrealized loss exceeds stop_loss_cents

@@ -224,16 +224,49 @@ class PositionLimitChecker:
         original_qty = signal.quantity
 
         # Exit signals bypass position limit checks — they reduce exposure,
-        # not increase it.  Blocking an exit can trap the system in a losing position.
+        # not increase it. Blocking an exit can trap the system in a losing
+        # position (2026-07-16 MLB NYMPHI: an untagged 315x exit was reduced
+        # by Layer 1 then blocked by Layer 3 for days while the book sat 17%
+        # concentrated in one game).
+        #
+        # The bypass VERIFIES the claim instead of trusting metadata:
+        #   - an exit is always the COMPLEMENT side of a held position, so a
+        #     held opposite-side position in this contract must exist —
+        #     otherwise this is an entry wearing an exit tag and falls
+        #     through to the normal entry checks; and
+        #   - quantity is clamped to the held quantity, so an oversized
+        #     "exit" can close a position but never FLIP the remainder into
+        #     a fresh opposite-side entry that skipped every limit layer.
         meta = signal.metadata or {}
         if meta.get("partial_exit") or meta.get("stop_loss") or meta.get("exit"):
-            return LimitCheckResult(
-                approved=True,
-                signal=signal,
-                original_quantity=original_qty,
-                reduced=False,
-                layer="exit_bypass",
-            )
+            held_qty = 0
+            for pos in positions:
+                if (
+                    pos.contract_id == signal.contract_id
+                    and pos.side != signal.side
+                    and pos.quantity > 0
+                ):
+                    held_qty = pos.quantity
+                    break
+            if held_qty > 0:
+                clamped = signal.quantity > held_qty
+                if clamped:
+                    logger.info(
+                        "Exit clamp %s qty %d→%d (close-only, held qty)",
+                        signal.contract_id,
+                        signal.quantity,
+                        held_qty,
+                    )
+                    signal.quantity = held_qty
+                return LimitCheckResult(
+                    approved=True,
+                    signal=signal,
+                    original_quantity=original_qty,
+                    reduced=clamped,
+                    layer="exit_bypass",
+                )
+            # No opposite-side position held — not actually an exit; run the
+            # entry checks below.
 
         # Layer 1: Single position size
         result = self._check_single_position(signal, positions)

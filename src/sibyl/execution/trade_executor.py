@@ -307,6 +307,16 @@ class ExecutorConfig:
 # ---------------------------------------------------------------------------
 
 
+# Metadata keys that mark a signal as position-reducing. Kept in sync with
+# the exit_bypass in sibyl.risk.position_limits (which verifies + clamps).
+_EXIT_METADATA_KEYS = ("exit", "partial_exit", "stop_loss")
+
+
+def _is_exit_signal(signal: Signal) -> bool:
+    meta = signal.metadata or {}
+    return any(meta.get(key) for key in _EXIT_METADATA_KEYS)
+
+
 @dataclass
 class TrackedOrder:
     """An order being managed by the executor."""
@@ -417,6 +427,35 @@ class TradeExecutor:
             return []
         signals = filtered
 
+        # Duplicate-exit guard: exits skip the strategy entry cooldown by
+        # design ("exits should be immediate"), so while an exit order RESTS
+        # unfilled the strategy re-emits the same full-size exit every cycle.
+        # Each duplicate that later sweep-fills first closes the position,
+        # then FLIPS it into a growing opposite-side entry (2026-07-16 MLB
+        # NYMPHI: 6 stacked 87x exits flipped a 118x NO book into 315x YES =
+        # 17% of bankroll). One live exit order per contract is the correct
+        # maximum — an exit targets the full remaining position. Sweep fills
+        # bypass the executor, so a filled resting exit can linger OPEN in
+        # _tracked (≤24h TTL); that only suppresses re-exits of a position
+        # the fill already closed.
+        deduped: list[Signal] = []
+        batch_exit_contracts: set[str] = set()
+        for sig in signals:
+            if _is_exit_signal(sig):
+                cid = sig.contract_id
+                if cid in batch_exit_contracts or self._has_live_exit_order(cid):
+                    logger.info(
+                        "duplicate_exit_skip: %s — an exit order is already live",
+                        cid[:24],
+                    )
+                    continue
+                batch_exit_contracts.add(cid)
+            deduped.append(sig)
+
+        if not deduped:
+            return []
+        signals = deduped
+
         # Convert signals to orders (with slippage adjustment)
         orders = []
         for sig in signals:
@@ -459,10 +498,11 @@ class TradeExecutor:
         """Submit a single signal. Convenience wrapper.
 
         Returns the resulting Order, or ``None`` when the signal was skipped
-        by the circuit breaker before submission (a legitimate no-op).
+        before submission (a legitimate no-op) by the circuit breaker or the
+        duplicate-exit guard.
 
-        CONTRACT: the only empty-list path from ``submit_signals`` for a single
-        signal is the circuit-breaker pre-submission skip; a real submit failure
+        CONTRACT: the only empty-list paths from ``submit_signals`` for a
+        single signal are the pre-submission skips above; a real submit failure
         returns a REJECTED Order (non-empty — ``_submit_individual`` returns
         exactly one Order per accepted signal). Returning ``None`` here is a
         legitimate no-op, not an error — raising would abort the poll cycle
@@ -471,13 +511,31 @@ class TradeExecutor:
         """
         results = await self.submit_signals([signal])
         if not results:
-            # Circuit breaker skipped this signal pre-submission — no order sent.
+            # Skipped pre-submission (circuit breaker or duplicate-exit guard —
+            # the specific cause was logged where it was decided).
             logger.info(
-                "submit_signal no-op for %s — circuit breaker open, order not sent",
+                "submit_signal no-op for %s — skipped pre-submission, order not sent",
                 signal.contract_id[:24],
             )
             return None
         return results[0]
+
+    def _has_live_exit_order(self, contract_id: str) -> bool:
+        """True when a tracked exit order for ``contract_id`` is still live.
+
+        Terminal orders are evicted from ``_tracked`` on status update, so
+        this scans only in-flight orders. PENDING/OPEN/PARTIAL all count:
+        each represents an exit that can still (fully) fill.
+        """
+        for tracked in self._tracked.values():
+            if (
+                tracked.signal.contract_id == contract_id
+                and _is_exit_signal(tracked.signal)
+                and tracked.order.status
+                in (OrderStatus.PENDING, OrderStatus.OPEN, OrderStatus.PARTIAL)
+            ):
+                return True
+        return False
 
     # -------------------------------------------------------------------
     # Order management
