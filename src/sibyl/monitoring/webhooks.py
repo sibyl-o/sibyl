@@ -45,6 +45,18 @@ EVENT_DRAWDOWN = "drawdown"
 EVENT_RISK_BREACH = "risk_breach"
 EVENT_SYSTEM = "system"
 EVENT_BROKER_CONNECTIVITY = "broker_connectivity"
+# Registered 2026-07-16: these types were already passed by live callers but
+# were missing from the registry, so ``notify()`` silently skipped them while
+# returning True — every one of these alert paths was dark (the
+# paper-daemon-down CRITICAL pager included). An unregistered type is a bug
+# in the CALLER; see the loud-failure branch in ``notify()``.
+EVENT_PAPER_DAEMON_DOWN = "paper_daemon_down"
+EVENT_PAPER_DAEMON_RECOVERED = "paper_daemon_recovered"
+EVENT_POSITIONS_RECONCILE_DRIFT = "positions_reconcile_drift"
+EVENT_LEDGER_DRIFT = "ledger_drift"
+EVENT_STAN_CONVERGENCE_FAILURE = "stan_convergence_failure"
+EVENT_DISPATCH_DRAFT_STALE = "dispatch_draft_stale"
+EVENT_MEMORY_PRESSURE = "memory_pressure"
 
 ALL_EVENT_TYPES = frozenset(
     {
@@ -56,6 +68,13 @@ ALL_EVENT_TYPES = frozenset(
         EVENT_RISK_BREACH,
         EVENT_SYSTEM,
         EVENT_BROKER_CONNECTIVITY,
+        EVENT_PAPER_DAEMON_DOWN,
+        EVENT_PAPER_DAEMON_RECOVERED,
+        EVENT_POSITIONS_RECONCILE_DRIFT,
+        EVENT_LEDGER_DRIFT,
+        EVENT_STAN_CONVERGENCE_FAILURE,
+        EVENT_DISPATCH_DRAFT_STALE,
+        EVENT_MEMORY_PRESSURE,
     }
 )
 
@@ -79,6 +98,13 @@ DEFAULT_SEVERITY: dict[str, str] = {
     EVENT_LARGE_TRADE: SEVERITY_WARNING,
     EVENT_BROKER_CONNECTIVITY: SEVERITY_WARNING,
     EVENT_SYSTEM: SEVERITY_INFO,
+    EVENT_PAPER_DAEMON_DOWN: SEVERITY_CRITICAL,
+    EVENT_PAPER_DAEMON_RECOVERED: SEVERITY_INFO,
+    EVENT_POSITIONS_RECONCILE_DRIFT: SEVERITY_WARNING,
+    EVENT_LEDGER_DRIFT: SEVERITY_CRITICAL,
+    EVENT_STAN_CONVERGENCE_FAILURE: SEVERITY_WARNING,
+    EVENT_DISPATCH_DRAFT_STALE: SEVERITY_WARNING,
+    EVENT_MEMORY_PRESSURE: SEVERITY_WARNING,
 }
 
 
@@ -362,6 +388,19 @@ class WebhookNotifier:
         """
         if not self.config.enabled:
             return True
+        if event_type not in ALL_EVENT_TYPES:
+            # A type missing from the registry is a bug in the CALLER, not an
+            # operator opt-out — silently returning True here is how the
+            # paper-daemon-down CRITICAL pager (and 6 sibling alert paths)
+            # went dark until 2026-07-16. Loud + honest: warn and report
+            # non-delivery so callers retry instead of stamping success.
+            logger.warning(
+                "Event type %r is not a registered event type — alert NOT "
+                "delivered. Register it in ALL_EVENT_TYPES or use an "
+                "EVENT_* constant.",
+                event_type,
+            )
+            return False
         if event_type not in self.config.notify_events:
             logger.debug("Event type %s not in notify_events, skipping", event_type)
             return True
