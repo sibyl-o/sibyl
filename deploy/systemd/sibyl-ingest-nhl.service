@@ -11,7 +11,11 @@ WorkingDirectory=/home/sibyl/sibyl
 # critical input for NHLFuturesModel's playoff bracket — without daily
 # refresh during the season, the model's seeding can drift weeks behind
 # actual standings (model logs WARNING when latest as_of_date > 7 days).
-ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl ingest nhl current_season --seasons 2026
+# Season intentionally OMITTED: the CLI computes the current NHL season
+# dynamically (end-year convention; July onward = the upcoming season), so
+# this unit never goes stale at season turnover (the old hardcoded
+# --seasons 2026 kept re-ingesting the finished 2025-26 season forever).
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl ingest nhl current_season
 TimeoutStartSec=1800
 MemoryMax=1G
 NoNewPrivileges=yes

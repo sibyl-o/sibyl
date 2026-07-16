@@ -1,21 +1,26 @@
-"""Phase 1 (ADR-023) Task 3: the ShadowForecaster seam in
+"""Phase 1/P1b (ADR-023): the ShadowForecaster seam in
 ``DirectionalStrategy._get_prediction`` / ``HybridStrategy._get_prediction``.
 
 Fakes only (no PG/registry/model I/O) — mirrors the MagicMock-registry
 convention in ``tests/unit/trading/test_directional_settlement.py``.
 
-Covers, per the plan's Seam requirements:
+P1b (2026-07-04) switched the CRYPTO seam from ``observe()`` (compute + record)
+to ``warm()`` (compute only): recording moved to LiveTrader's end-of-cycle
+single-writer full-ladder pass so all brackets of one event share ONE snapshot
+and the recorded partition telescopes to Σp≈1. A NON-crypto shadow forecaster
+(none exists today, but the seam is domain-generic) still calls ``observe()``.
 
-* The SAME ``context`` object flows to both ``predict_full`` and
-  ``observe()`` — ``get_prediction_context`` (which mutates EWMA state) is
-  called exactly once per cycle, never re-invoked for the shadow.
+Covers:
+
+* The crypto seam calls ``warm()`` (NOT ``observe()``) with the SAME ``context``
+  object that reached ``predict_full`` — ``get_prediction_context`` (which
+  mutates EWMA state) is called exactly once per cycle, never re-invoked.
+* A non-crypto shadow forecaster still calls ``observe()`` (the guard preserves
+  the pre-P1b path).
 * Forecaster absent -> zero behavior change (a bare None-check).
-* ``observe()`` raising -> the production signal path is still unaffected
-  (defensive double-cover; the real ``ShadowForecaster.observe()`` never
-  raises, but the seam's own try/except must hold regardless).
-* The forecaster's domain gates whether it's even consulted.
-* Step 0 (hard prerequisite): bracket geometry is derived at the seam and
-  forwarded to ``observe()`` verbatim.
+* ``warm()`` raising -> the production signal path is still unaffected
+  (defensive double-cover; the real ``warm()`` never raises).
+* The forecaster's domain gates whether it's consulted at all.
 """
 
 from __future__ import annotations
@@ -70,12 +75,21 @@ class _FakeModel:
 
 class _FakeForecaster:
     """Fake ShadowForecaster. ``domain`` mirrors the real class's fixed
-    construction-time attribute the seam gates on."""
+    construction-time attribute the seam gates on. Records BOTH ``observe()``
+    and ``warm()`` calls so a test can assert exactly one fired."""
 
-    def __init__(self, *, domain: str = "crypto", raise_on_observe: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        domain: str = "crypto",
+        raise_on_observe: bool = False,
+        raise_on_warm: bool = False,
+    ) -> None:
         self.domain = domain
-        self._raise = raise_on_observe
+        self._raise_observe = raise_on_observe
+        self._raise_warm = raise_on_warm
         self.observed: list[dict[str, Any]] = []
+        self.warmed: list[dict[str, Any]] = []
 
     def observe(
         self,
@@ -86,7 +100,7 @@ class _FakeForecaster:
         market_price_cents: int | None,
         **geometry: Any,
     ) -> None:
-        if self._raise:
+        if self._raise_observe:
             raise RuntimeError("boom: observe exploded")
         self.observed.append(
             {
@@ -97,6 +111,11 @@ class _FakeForecaster:
                 **geometry,
             }
         )
+
+    def warm(self, contract_id: str, metadata: Any, **context: Any) -> None:
+        if self._raise_warm:
+            raise RuntimeError("boom: warm exploded")
+        self.warmed.append({"contract_id": contract_id, "metadata": metadata, "context": context})
 
 
 def _registry(metadata: ContractMetadata, model: Any, plugin: Any) -> MagicMock:
@@ -120,6 +139,10 @@ def _nfl_metadata(raw_id: str = "KXNFL-26-WIN-KC") -> ContractMetadata:
     return ContractMetadata(domain="nfl", contract_type="win", raw_id=raw_id, extra={})
 
 
+def _weather_metadata(raw_id: str = "KXHIGHNY-26JUN12-T75") -> ContractMetadata:
+    return ContractMetadata(domain="weather", contract_type="daily_high", raw_id=raw_id, extra={})
+
+
 def _market_data(contract_id: str, last_price: int = 50) -> MarketData:
     return MarketData(
         contract_id=contract_id,
@@ -134,187 +157,166 @@ def _market_data(contract_id: str, last_price: int = 50) -> MarketData:
 _BRACKET_CONTRACT = "KXBTC-26JUN0508-T62000"  # above-tail: floor=62000, strike_type=greater
 
 
+def _directional(registry: MagicMock) -> DirectionalStrategy:
+    return DirectionalStrategy(
+        config=DirectionalConfig(use_meta_labeling=False, min_edge_cents=5, bankroll_cents=100_000),
+        registry=registry,
+    )
+
+
+def _hybrid(registry: MagicMock) -> HybridStrategy:
+    return HybridStrategy(
+        config=HybridConfig(use_meta_labeling=False, bankroll_cents=100_000),
+        registry=registry,
+    )
+
+
 # ── DirectionalStrategy seam ────────────────────────────────────────────
 
 
 class TestDirectionalShadowSeam:
-    async def test_observe_called_once_with_same_context_no_recompute(self):
+    async def test_crypto_seam_warms_not_observes_same_context_no_recompute(self):
         plugin = _FakePlugin()
         model = _FakeModel()
         forecaster = _FakeForecaster(domain="crypto")
         registry = _registry(_crypto_metadata(_BRACKET_CONTRACT), model, plugin)
-        strategy = DirectionalStrategy(
-            config=DirectionalConfig(
-                use_meta_labeling=False, min_edge_cents=5, bankroll_cents=100_000
-            ),
-            registry=registry,
-        )
+        strategy = _directional(registry)
         strategy.set_shadow_forecaster(forecaster)
 
         signals = await strategy.on_market_data(_BRACKET_CONTRACT, _market_data(_BRACKET_CONTRACT))
 
         # A real production signal is still produced (the seam never blocks it).
         assert len(signals) == 1
+        # P1b: crypto WARMS (compute-only), it does NOT observe (record).
+        assert len(forecaster.warmed) == 1
+        assert forecaster.observed == []
         # get_prediction_context is NEVER re-called for the shadow (EWMA mutation).
         assert plugin.context_calls == 1
-        assert len(forecaster.observed) == 1
-        observed = forecaster.observed[0]
-        # Same underlying context construction reached both predict_full AND
-        # observe() — proven via the nested sentinel's object identity (the
-        # outer dict itself is rebuilt by **-unpacking on the predict_full
-        # side, so nested-value identity is the meaningful, checkable proxy).
-        assert observed["context"]["_marker"] is model.received_contexts[0]["_marker"]
-        # market_price_cents is unavailable at the _get_prediction seam (market
-        # data/orderbook are on_market_data's parameters, not this method's) —
-        # the documented None placeholder.
-        assert observed["market_price_cents"] is None
+        # The SAME context construction reached both predict_full AND warm() —
+        # proven via the nested sentinel's object identity.
+        assert forecaster.warmed[0]["context"]["_marker"] is model.received_contexts[0]["_marker"]
 
     async def test_forecaster_absent_is_zero_behavior_change(self):
         plugin = _FakePlugin()
         model = _FakeModel()
         registry = _registry(_crypto_metadata(_BRACKET_CONTRACT), model, plugin)
-        strategy = DirectionalStrategy(
-            config=DirectionalConfig(
-                use_meta_labeling=False, min_edge_cents=5, bankroll_cents=100_000
-            ),
-            registry=registry,
-        )
+        strategy = _directional(registry)
         # No set_shadow_forecaster() call — _shadow_forecaster stays None.
 
         signals = await strategy.on_market_data(_BRACKET_CONTRACT, _market_data(_BRACKET_CONTRACT))
 
         assert len(signals) == 1  # production entirely unaffected
 
-    async def test_observe_raising_does_not_break_production_signal(self):
-        """Defensive double-cover: even though the real ShadowForecaster.observe()
-        never raises, the seam's own try/except must hold regardless."""
+    async def test_warm_raising_does_not_break_production_signal(self):
+        """Defensive double-cover: even though the real warm() never raises, the
+        seam's own try/except must hold regardless."""
         plugin = _FakePlugin()
         model = _FakeModel()
-        forecaster = _FakeForecaster(domain="crypto", raise_on_observe=True)
+        forecaster = _FakeForecaster(domain="crypto", raise_on_warm=True)
         registry = _registry(_crypto_metadata(_BRACKET_CONTRACT), model, plugin)
-        strategy = DirectionalStrategy(
-            config=DirectionalConfig(
-                use_meta_labeling=False, min_edge_cents=5, bankroll_cents=100_000
-            ),
-            registry=registry,
-        )
+        strategy = _directional(registry)
         strategy.set_shadow_forecaster(forecaster)
 
         signals = await strategy.on_market_data(_BRACKET_CONTRACT, _market_data(_BRACKET_CONTRACT))
 
         assert len(signals) == 1  # production signal STILL produced
 
-    async def test_domain_mismatch_is_not_observed(self):
+    async def test_non_crypto_forecaster_still_observes(self):
+        """The guard preserves the pre-P1b path: a NON-crypto shadow forecaster (a
+        weather one, hypothetically) still calls observe(), never warm()."""
+        plugin = _FakePlugin()
+        model = _FakeModel()
+        forecaster = _FakeForecaster(domain="weather")
+        registry = _registry(_weather_metadata(), model, plugin)
+        strategy = _directional(registry)
+        strategy.set_shadow_forecaster(forecaster)
+
+        await strategy.on_market_data("KXHIGHNY-26JUN12-T75", _market_data("KXHIGHNY-26JUN12-T75"))
+
+        assert len(forecaster.observed) == 1
+        assert forecaster.warmed == []
+
+    async def test_domain_mismatch_is_neither_warmed_nor_observed(self):
         """A forecaster scoped to crypto must not be consulted for an nfl contract."""
         plugin = _FakePlugin()
         model = _FakeModel()
         forecaster = _FakeForecaster(domain="crypto")
         registry = _registry(_nfl_metadata(), model, plugin)
-        strategy = DirectionalStrategy(
-            config=DirectionalConfig(
-                use_meta_labeling=False, min_edge_cents=5, bankroll_cents=100_000
-            ),
-            registry=registry,
-        )
+        strategy = _directional(registry)
         strategy.set_shadow_forecaster(forecaster)
 
         await strategy.on_market_data("KXNFL-26-WIN-KC", _market_data("KXNFL-26-WIN-KC"))
 
         assert forecaster.observed == []
-
-    async def test_bracket_geometry_forwarded_at_the_seam(self):
-        """Step 0 (hard prerequisite): floor_strike/strike_type/event_ticker/
-        horizon_bucket are derived at the seam and forwarded verbatim."""
-        plugin = _FakePlugin()
-        model = _FakeModel()
-        forecaster = _FakeForecaster(domain="crypto")
-        registry = _registry(_crypto_metadata(_BRACKET_CONTRACT), model, plugin)
-        strategy = DirectionalStrategy(
-            config=DirectionalConfig(
-                use_meta_labeling=False, min_edge_cents=5, bankroll_cents=100_000
-            ),
-            registry=registry,
-        )
-        strategy.set_shadow_forecaster(forecaster)
-
-        await strategy.on_market_data(_BRACKET_CONTRACT, _market_data(_BRACKET_CONTRACT))
-
-        assert len(forecaster.observed) == 1
-        observed = forecaster.observed[0]
-        assert observed["event_ticker"] == "KXBTC-26JUN0508"
-        assert observed["strike_type"] == "greater"
-        assert observed["floor_strike"] == 62000.0
-        assert observed["cap_strike"] is None
-        assert observed["horizon_bucket"] is not None  # a real bucket, not fabricated
+        assert forecaster.warmed == []
 
 
 # ── HybridStrategy seam (mirror) ─────────────────────────────────────────
 
 
 class TestHybridShadowSeam:
-    async def test_observe_called_once_with_same_context_no_recompute(self):
+    async def test_crypto_seam_warms_not_observes_same_context_no_recompute(self):
         plugin = _FakePlugin()
         model = _FakeModel()
         forecaster = _FakeForecaster(domain="crypto")
         registry = _registry(_crypto_metadata(_BRACKET_CONTRACT), model, plugin)
-        strategy = HybridStrategy(
-            config=HybridConfig(use_meta_labeling=False, bankroll_cents=100_000),
-            registry=registry,
-        )
+        strategy = _hybrid(registry)
         strategy.set_shadow_forecaster(forecaster)
 
         await strategy.on_market_data(_BRACKET_CONTRACT, _market_data(_BRACKET_CONTRACT))
 
         assert plugin.context_calls == 1
-        assert len(forecaster.observed) == 1
-        observed = forecaster.observed[0]
-        assert observed["context"]["_marker"] is model.received_contexts[0]["_marker"]
-        assert observed["market_price_cents"] is None
-        assert observed["floor_strike"] == 62000.0
-        assert observed["strike_type"] == "greater"
+        assert len(forecaster.warmed) == 1
+        assert forecaster.observed == []
+        assert forecaster.warmed[0]["context"]["_marker"] is model.received_contexts[0]["_marker"]
 
     async def test_forecaster_absent_is_zero_behavior_change(self):
         plugin = _FakePlugin()
         model = _FakeModel()
         registry = _registry(_crypto_metadata(_BRACKET_CONTRACT), model, plugin)
-        strategy = HybridStrategy(
-            config=HybridConfig(use_meta_labeling=False, bankroll_cents=100_000),
-            registry=registry,
-        )
+        strategy = _hybrid(registry)
 
         signals = await strategy.on_market_data(_BRACKET_CONTRACT, _market_data(_BRACKET_CONTRACT))
 
         assert isinstance(signals, list)  # no crash, no forecaster to check
 
-    async def test_observe_raising_does_not_break_production(self):
+    async def test_warm_raising_does_not_break_production(self):
         plugin = _FakePlugin()
         model = _FakeModel()
-        forecaster = _FakeForecaster(domain="crypto", raise_on_observe=True)
+        forecaster = _FakeForecaster(domain="crypto", raise_on_warm=True)
         registry = _registry(_crypto_metadata(_BRACKET_CONTRACT), model, plugin)
-        strategy = HybridStrategy(
-            config=HybridConfig(use_meta_labeling=False, bankroll_cents=100_000),
-            registry=registry,
-        )
+        strategy = _hybrid(registry)
         strategy.set_shadow_forecaster(forecaster)
 
         signals = await strategy.on_market_data(_BRACKET_CONTRACT, _market_data(_BRACKET_CONTRACT))
 
         assert isinstance(signals, list)  # production path completed
 
-    async def test_domain_mismatch_is_not_observed(self):
+    async def test_non_crypto_forecaster_still_observes(self):
+        plugin = _FakePlugin()
+        model = _FakeModel()
+        forecaster = _FakeForecaster(domain="weather")
+        registry = _registry(_weather_metadata(), model, plugin)
+        strategy = _hybrid(registry)
+        strategy.set_shadow_forecaster(forecaster)
+
+        await strategy.on_market_data("KXHIGHNY-26JUN12-T75", _market_data("KXHIGHNY-26JUN12-T75"))
+
+        assert len(forecaster.observed) == 1
+        assert forecaster.warmed == []
+
+    async def test_domain_mismatch_is_neither_warmed_nor_observed(self):
         plugin = _FakePlugin()
         model = _FakeModel()
         forecaster = _FakeForecaster(domain="crypto")
         registry = _registry(_nfl_metadata(), model, plugin)
-        strategy = HybridStrategy(
-            config=HybridConfig(use_meta_labeling=False, bankroll_cents=100_000),
-            registry=registry,
-        )
+        strategy = _hybrid(registry)
         strategy.set_shadow_forecaster(forecaster)
 
         await strategy.on_market_data("KXNFL-26-WIN-KC", _market_data("KXNFL-26-WIN-KC"))
 
         assert forecaster.observed == []
+        assert forecaster.warmed == []
 
 
 class TestEnsembleForward:

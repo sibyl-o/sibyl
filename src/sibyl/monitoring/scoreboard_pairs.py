@@ -88,6 +88,7 @@ from sibyl.monitoring.scoreboard_metrics import (
     EQUITIES_GATE_HORIZON_BUCKET,
     bootstrap_mean_ci,
     circular_block_bootstrap_means,
+    partition_sum_coherent,
     ranked_probability_score,
 )
 
@@ -801,6 +802,14 @@ def _crypto_ledger_scoreable_events(
 
         brows.sort(key=_bracket_sort_key)
         probs = np.asarray([float(b["predicted_prob"]) for b in brows], dtype=float)
+        # Partition-sum firewall (P0b) — sibling to the ``n_yes != 1`` gate above,
+        # applied here TOO so the gate's data path matches the rolled-up scoreboard.
+        # An un-normalized partition (Σp≉1) is simply absent from this identity's
+        # scored set, so the caller's intersection-pairing naturally UNPAIRS the
+        # event (it can never be scored for one identity but not the other) — the
+        # firewall preserves the paired symmetry for free rather than half-scoring.
+        if not partition_sum_coherent(probs):
+            continue
         realized_idx = next(i for i, b in enumerate(brows) if _to_bool(b.get("outcome")))
         rps = ranked_probability_score(probs, realized_idx)
         if rps is None:
@@ -1473,15 +1482,25 @@ def strategy_paired_daily(
         seed=config.bootstrap_seed,
     )
     mean_delta = float(deltas.mean())
+    # Variance of the paired-EXCESS series on shared dates — the single authoritative
+    # source for the decision-look evaluability condition §4(ii) (nonzero variance),
+    # computed on the SAME matched deltas as n_matched so the two can never drift.
+    excess_variance = float(deltas.var())
     if means is None:
         ci_low: float | None = None
         ci_high: float | None = None
         p_value: float | None = None
+        falsification_p: float | None = None
     else:
         alpha = 1 - config.confidence
         ci_low = float(np.percentile(means, 100 * alpha / 2))
         ci_high = float(np.percentile(means, 100 * (1 - alpha / 2)))
+        # Both tails from the SAME bootstrap draws (§3 "unchanged machinery"):
+        # p_value == validation_p (excess robustly POSITIVE → small); its mirror
+        # falsification_p (excess robustly NEGATIVE → small) is exposed in
+        # verdict_inputs for the decision-look falsification screen (prereg §3/§4).
         p_value = float((means <= 0.0).mean())
+        falsification_p = float((means >= 0.0).mean())
     sufficient = n_matched >= min_n
     low_sample = not sufficient
     if (
@@ -1496,7 +1515,9 @@ def strategy_paired_daily(
         "mean_delta": mean_delta,
         "delta_ci_low": ci_low,
         "delta_ci_high": ci_high,
-        "p_value": p_value,
+        "p_value": p_value,  # == validation_p (prereg §3)
+        "falsification_p": falsification_p,  # mirror tail for the §4 falsification screen
+        "excess_variance": excess_variance,  # §4(ii) evaluability, same-deltas as n_matched
         "block_len": block_len,
         "low_sample": low_sample,
         "sufficient": sufficient,

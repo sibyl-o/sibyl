@@ -6,7 +6,7 @@ flat dicts, plus mocked HTTP integration. No live HTTP calls are made.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -131,6 +131,7 @@ def _make_score_response(
     away_sog: int | None = 28,
     venue: str | None = "Scotiabank Arena",
     season: int | None = 20252026,
+    start_time_utc: str | None = "2026-01-16T00:00:00Z",
 ) -> dict:
     home_node: dict = {"abbrev": home_abbrev}
     away_node: dict = {"abbrev": away_abbrev}
@@ -156,6 +157,8 @@ def _make_score_response(
         game["venue"] = {"default": venue}
     if season is not None:
         game["season"] = season
+    if start_time_utc is not None:
+        game["startTimeUTC"] = start_time_utc
     return {"games": [game]}
 
 
@@ -308,6 +311,16 @@ class TestParseScoreResponse:
         assert g["period"] == 3
         assert g["home_shots"] == 35
         assert g["away_shots"] == 28
+
+    def test_start_time_utc_parsed(self, fetcher: NHLFetcher) -> None:
+        # The API's startTimeUTC (a full UTC instant, here the day AFTER the ET
+        # game_date) is extracted tz-aware for the game-start guard.
+        g = fetcher._parse_score_response(_make_score_response(), "2026-01-15")[0]
+        assert g["game_start_utc"] == datetime(2026, 1, 16, 0, 0, tzinfo=UTC)
+
+    def test_missing_start_time_utc_is_none(self, fetcher: NHLFetcher) -> None:
+        raw = _make_score_response(start_time_utc=None)
+        assert fetcher._parse_score_response(raw, "2026-01-15")[0]["game_start_utc"] is None
 
     def test_game_type_playoff(self, fetcher: NHLFetcher) -> None:
         raw = _make_score_response(game_type=3)

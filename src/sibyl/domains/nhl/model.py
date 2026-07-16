@@ -36,6 +36,8 @@ if TYPE_CHECKING:
 import numpy as np
 
 from sibyl.domains.base import ContractMetadata, PredictionModel, _validate_feature_schema
+from sibyl.domains.shared.starvation_guard import STARVED_NAN_RATIO as _STARVED_NAN_RATIO
+from sibyl.domains.shared.starvation_guard import is_starved as _feat_is_starved
 from sibyl.learning.calibration import BayesianCalibrationTracker
 
 logger = logging.getLogger(__name__)
@@ -123,6 +125,7 @@ class NHLPredictionModel(PredictionModel):
         # Phase B #22 / audit F3: predict-time drift guard.
         self._feature_schema: Any | None = None
         self._schema_warn_seen: set[str] = set()
+        self._starvation_warned_count: int = 0
 
     def load(self) -> None:
         """Load XGBoost model artifacts from model_dir.
@@ -333,9 +336,31 @@ class NHLPredictionModel(PredictionModel):
                     [[features.get(col, float("nan")) for col in feature_cols]],
                     dtype=np.float32,
                 )
-                home_win_prob = float(self._win_prob_model.predict_proba(X)[0, 1])
-                home_spread = float(self._spread_model.predict(X)[0])
-                total_goals = float(self._total_model.predict(X)[0])
+                # Starvation guard (2026-07-13): honest conf=0 on a mostly-NaN
+                # vector so the fake-confident-neutral bleed can't recur (same
+                # class as the MLB $75 loss). See starvation_guard.py.
+                _starved, _nan_ratio = _feat_is_starved(X)
+                if _starved:
+                    if self._starvation_warned_count == 0:
+                        logger.warning(
+                            "NHL model %s: feature vector %.0f%% NaN (> %.0f%% "
+                            "starvation floor) — honest conf=0 stub, no trade.",
+                            self._model_dir,
+                            _nan_ratio * 100,
+                            _STARVED_NAN_RATIO * 100,
+                        )
+                    else:
+                        logger.debug(
+                            "NHL model starved: %.0f%% NaN (>%.0f%%)",
+                            _nan_ratio * 100,
+                            _STARVED_NAN_RATIO * 100,
+                        )
+                    self._starvation_warned_count += 1
+                    extracted = False
+                else:
+                    home_win_prob = float(self._win_prob_model.predict_proba(X)[0, 1])
+                    home_spread = float(self._spread_model.predict(X)[0])
+                    total_goals = float(self._total_model.predict(X)[0])
             except Exception:
                 logger.warning(
                     "NHL feature extraction failed, falling back to stub",

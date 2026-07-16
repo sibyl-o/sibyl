@@ -209,3 +209,69 @@ class TestFuturesPairedArtifact:
         on_disk = json.loads(artifact.read_text())
         assert on_disk["as_of"] == "2026-07-16"  # rewritten, not stale
         assert on_disk["available"] is False
+
+
+class TestRefreshControl1n:
+    """The 22:30 oneshot re-derives control_1n after writing vrp_harvest_paper, so
+    the control includes the day this run just completed (was: perpetually one day
+    stale because the 22:15 sleeves oneshot computed the every-series intersection
+    before vrp had today's row)."""
+
+    def _write(self, path, days_returns):
+        import json as _json
+
+        path.write_text(
+            "\n".join(_json.dumps({"date": d, "return": r}) for d, r in days_returns) + "\n"
+        )
+
+    def test_control_picks_up_the_day_vrp_just_wrote(self, tmp_path, monkeypatch):
+        import json as _json
+        from types import SimpleNamespace
+
+        out = tmp_path / "options_sleeve_returns"
+        out.mkdir()
+        # an OCaml sleeve already has today; vrp (this oneshot) JUST wrote today.
+        self._write(out / "ocaml_alpha.jsonl", [("2026-07-13", 0.01), ("2026-07-14", 0.02)])
+        self._write(out / "vrp_harvest_paper.jsonl", [("2026-07-13", 0.0), ("2026-07-14", 0.01)])
+
+        # frozen membership: one ocaml arm + the python arm
+        def _fake_load(path=None):
+            return [
+                SimpleNamespace(name="alpha", runner="ocaml", domain="options", status="active"),
+                SimpleNamespace(
+                    name="vrp_harvest_paper", runner="python", domain="options", status="active"
+                ),
+            ]
+
+        def _fake_active(rows, runner=None, domain=None):
+            return [r for r in rows if (runner is None or r.runner == runner)]
+
+        import sibyl.trading.sleeves.manifest as manifest
+
+        monkeypatch.setattr(manifest, "load_manifest", _fake_load)
+        monkeypatch.setattr(manifest, "get_active", _fake_active)
+
+        import write_python_strat_returns as wpsr
+
+        n, today_present = wpsr.refresh_control_1n(
+            "2026-07-14", out_dir=out, artifact_path=tmp_path / "paired.json"
+        )
+        assert n == 2  # both shared days, INCLUDING today
+        assert today_present is True
+        rows = [
+            _json.loads(line)
+            for line in (out / "control_1n.jsonl").read_text().splitlines()
+            if line.strip()
+        ]
+        assert rows[-1]["date"] == "2026-07-14"  # the freshness fix: today present
+        assert rows[-1]["n_strategies"] == 2
+        assert (tmp_path / "paired.json").exists()  # paired artifact regenerated too
+
+    def test_refresh_failure_is_fail_soft_in_main_path(self, tmp_path):
+        # An empty directory (no series at all) → 0 rows, no exception.
+        import write_python_strat_returns as wpsr
+
+        n, today_present = wpsr.refresh_control_1n(
+            "2026-07-14", out_dir=tmp_path, artifact_path=tmp_path / "paired.json"
+        )
+        assert n == 0 and today_present is False

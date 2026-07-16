@@ -262,26 +262,38 @@ class CryptoContractParser(ContractParser):
         contract_type = "price_above" if direction == "T" else "price_below"
         # Use int strike when possible (no decimal part)
         strike_val: int | float = int(strike) if strike == int(strike) else strike
-        # Convert ET hour to UTC using DST-aware ZoneInfo.
-        # Kalshi ET respects DST: EST=UTC-5 (winter), EDT=UTC-4 (summer).
+        # Convert the FULL ET expiry instant to UTC (DST-aware; EST=UTC-5, EDT=UTC-4).
+        # The conversion must carry the DATE, not just wrap the hour: an ET-evening
+        # event (hour_et >= 20 EDT / >= 19 EST) settles on the NEXT UTC day. The old
+        # `(hour_et - offset) % 24` wrapped the hour while keeping the ET date, so
+        # e.g. KXETH-26JUL1420 (Jul 14 20:00 ET = Jul 15 00:00 UTC) stamped
+        # "Jul 14 00:00 UTC" — 24h EARLY, making every evening event look expired
+        # all day (tte=0 → degenerate 0.5 partitions, intrinsic-branch betweens,
+        # zeroed tte features). Same bug class as the MLB parser ET fix (#1343).
+        expiry_year, expiry_month, expiry_day = year, month, day
         expiry_hour_utc = 23
         expiry_minute_utc = 59
         if hour_et is not None:
+            from datetime import UTC as _utc
+            from datetime import datetime as _dt
+            from datetime import timedelta as _td
+
             try:
                 from zoneinfo import ZoneInfo
 
                 et_tz = ZoneInfo("America/New_York")
-                # Build a datetime in ET, extract the UTC offset
-                from datetime import datetime as _dt
-
-                probe = _dt(year, month, day, hour_et, tzinfo=et_tz)
-                utc_offset_h = int(probe.utcoffset().total_seconds() // 3600)  # type: ignore[union-attr]
-                expiry_hour_utc = (hour_et - utc_offset_h) % 24
-                expiry_minute_utc = 0
+                expiry_utc = _dt(year, month, day, hour_et, tzinfo=et_tz).astimezone(_utc)
             except Exception:
-                # Fallback: assume EST (UTC-5) if ZoneInfo unavailable
-                expiry_hour_utc = (hour_et + 5) % 24
-                expiry_minute_utc = 0
+                # Fallback: assume EST (UTC-5) if ZoneInfo unavailable — still via a
+                # real datetime shift so the day carries.
+                expiry_utc = _dt(year, month, day, hour_et, tzinfo=_utc) + _td(hours=5)
+            expiry_year, expiry_month, expiry_day = (
+                expiry_utc.year,
+                expiry_utc.month,
+                expiry_utc.day,
+            )
+            expiry_hour_utc = expiry_utc.hour
+            expiry_minute_utc = 0
         return ContractMetadata(
             domain="crypto",
             contract_type=contract_type,
@@ -289,9 +301,9 @@ class CryptoContractParser(ContractParser):
             extra={
                 "asset": asset,
                 "strike": strike_val,
-                "expiry_year": year,
-                "expiry_month": month,
-                "expiry_day": day,
+                "expiry_year": expiry_year,
+                "expiry_month": expiry_month,
+                "expiry_day": expiry_day,
                 "expiry_hour_utc": expiry_hour_utc,
                 "expiry_minute_utc": expiry_minute_utc,
                 "direction": "above" if direction == "T" else "below",

@@ -5,7 +5,7 @@
 > PR #1321). Re-verify after any backup-machinery change and at each drill.
 > Companion runbooks: `restore-from-backup.md`, `db-backup-restore.md`.
 
-## Scorecard (as of 2026-07-12)
+## Scorecard (as of 2026-07-13 — 10/10)
 
 | # | Question | Status | Evidence |
 |---|---|---|---|
@@ -16,7 +16,7 @@
 | 5 | Are the drills trustworthy (no false-pass)? | **PROVEN** | PR #1321 closed 4 false-pass vectors (initdb race, connection-as-noise, swallowed sentinel errors, default-passed trap). Pre-fix drills had NEVER verified the DB |
 | 6 | Are backed-up secrets current? | **PROVEN** | `env.backup-only` refresh now `ExecStartPre=+` in both backup units; verified live (Jun-9-stale → current, CONTENT-IDENTICAL) |
 | 7 | Are both repos encrypted at rest? | **PROVEN** | repokey (BLAKE2b) on TrueNAS + external — a stolen USB drive exposes nothing without the passphrase |
-| 8 | Can secrets be recovered from scratch? | **OPERATOR-CONFIRM** | see checklist below — borg passphrase + age key custody live OUTSIDE the box by design |
+| 8 | Can secrets be recovered from scratch? | **PROVEN (operator-confirmed 2026-07-13)** | Operator confirmed the borg passphrase + age key are stored in Bitwarden (off-box, independent trust domain). With repokey mode the passphrase is the single critical secret — everything else rides encrypted inside the repos. See checklist below |
 | 9 | Does a house-level event (fire/theft/surge) leave a copy? | **PROVEN** | Remote borg repo at borgbase, repokey-BLAKE2b (host untrusted). Seeded AND drill-passed same day (2026-07-12): archive `sibyl-2026-07-12T21:46:58` (12.97 GB → 6.75 GB deduplicated) downloaded + decrypted in full (`borg check --verify-data`), restored into throwaway PG, sentinels returned real data (73 tables / 1,266 sibyl_events / 11,286 lessons). Timers live: daily 05:30 backup + 4th-Sunday drill. Activation surfaced a 3-layer BORG_RSH clobber — see "Offsite gap" postscript |
 | 10 | Code + docs survive? | **PROVEN** | GitHub is the code SoT (private repo); runtime state is gitignored by design and covered by #1-#6 |
 
@@ -25,13 +25,15 @@
 
 ## Secrets-recovery checklist (operator-confirmed items)
 
-The box can burn; recovery requires these to exist OFF the box. Confirm each:
+The box can burn; recovery requires these to exist OFF the box. Confirmed by
+the operator 2026-07-13 (custody = **Bitwarden**):
 
-- [ ] **Borg passphrase** (`/etc/sibyl/borg.env` contents) — in the password manager (or printed, off-site). Without it, BOTH repos are unreadable — this is the single most important item.
-- [ ] **age identity key** (`~/.age/key.txt` / Secure Enclave counterpart, per `~/.config/zsh/secrets.zsh.age` scheme) — portable copy exists off-box.
-- [ ] **GitHub access** — account recovery works without the box (2FA recovery codes).
-- [ ] **TrueNAS credentials** — reachable/rebuildable without gmk.
-- [ ] `/etc/sibyl/env` **reconstruction path** — restored from `env.backup-only` inside any archive (#6), so no separate custody needed once the borg passphrase is safe.
+- [x] **Borg passphrase** (`/etc/sibyl/borg.env` contents) — in Bitwarden. Without it, ALL THREE repos (TrueNAS + external + borgbase) are unreadable — the single most important item. (Cannot live in any borg repo: circular — you'd need it to decrypt the backup that holds it.)
+- [x] **age identity key** (`~/.age/key.txt` / Secure Enclave counterpart, per `~/.config/zsh/secrets.zsh.age` scheme) — in Bitwarden.
+- [x] **GitHub access** — account recovery works without the box (2FA recovery codes).
+- [x] **borgbase account access** (login/2FA) — needed to register a fresh SSH deploy key after a bare-metal rebuild before you can pull the offsite repo. In Bitwarden.
+- [x] **TrueNAS credentials** — reachable/rebuildable without gmk. In Bitwarden.
+- [x] `/etc/sibyl/env` **reconstruction path** — restored from `env.backup-only` inside any archive (#6), so no separate custody needed once the borg passphrase is safe.
 
 ## Offsite gap (the one open decision)
 

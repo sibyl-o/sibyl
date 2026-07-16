@@ -190,11 +190,42 @@ class SingleExpertPredictor:
         # Rolling recalibrator sidecar (diagnosed base-rate drift). Default-off/
         # shadow: present-but-not-applied unless SIBYL_CRYPTO_ROLLING_RECAL is set.
         self._rolling_tracker = self._load_rolling_tracker()
+        # P0-1 (a), 2026-07-15: the exact feature columns (names AND order) this
+        # model trained on. Serving MUST build sequences on these — the extractor's
+        # full feature list GROWS over time (223 by 2026-07 vs the frozen trained
+        # 106), and a width-mismatched sequence makes every predict() raise, which
+        # the old cohort daemon silently converted into 0.5 stubs (the dead-stream
+        # postmortem). None when no train_meta records them (caller falls back).
+        self.feature_cols: list[str] | None = self._read_feature_cols()
 
     # ── construction helpers ─────────────────────────────────────────
 
     def _meta_path(self) -> Path:
         return self.models_root / self.model_id / "train_meta.json"
+
+    def _read_feature_cols(self) -> list[str] | None:
+        """The training feature columns from train_meta.json.
+
+        The arch SUBDIR sidecar is canonical (the cohort trainer writes it next
+        to the weights); the top-level path is the legacy Phase-1 location and
+        is consulted only when the subdir has none. The chosen path is
+        debug-logged so a stale-sidecar dispute is auditable.
+        """
+        for path in (self._model_dir() / "train_meta.json", self._meta_path()):
+            if path.is_file():
+                try:
+                    cols = json.loads(path.read_text()).get("feature_cols")
+                    if cols:
+                        logger.debug(
+                            "%s: feature_cols (%d) loaded from %s",
+                            self.model_id,
+                            len(cols),
+                            path,
+                        )
+                        return [str(c) for c in cols]
+                except Exception:  # noqa: BLE001 — optional sidecar, never fatal
+                    logger.debug("feature_cols unreadable at %s", path, exc_info=True)
+        return None
 
     def _model_dir(self) -> Path:
         return self.models_root / self.model_id / self._spec.subdir

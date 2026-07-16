@@ -96,6 +96,29 @@ def test_incomplete_partitions_dropped_not_scored():
     assert r.health["n_incomplete_events"] == 2
 
 
+def test_uncalibrated_partition_dropped_not_renormalized():
+    # P0b Σp firewall: a COMPLETE partition (all settled, exactly one YES) whose
+    # per-bracket probabilities do NOT sum to ~1 must be DROPPED, never scored —
+    # ranked_probability_score would otherwise renormalize (p/total) an
+    # un-normalized ladder into a fake distribution and emit a number that is not a
+    # real RPS. Tracked in n_uncalibrated_events, SEPARATE from n_incomplete_events.
+    over = _event("OVER", probs=(0.85, 0.5, 0.3))  # Σ=1.65, one YES, all settled
+    under = _event("UNDER", probs=(0.05, 0.05, 0.05))  # Σ=0.15
+    good = _event("G")  # Σ=1.0
+    r = compute_scalar_bracket_scoreboard(
+        over + under + good,
+        model_id="crypto_v16b",
+        model_version=1,
+        domain="crypto",
+        config=_CFG,
+    )
+    assert r.n_events == 1  # only the coherent partition scored
+    assert r.health["n_uncalibrated_events"] == 2
+    assert r.health["n_incomplete_events"] == 0  # NOT lumped with void/incomplete
+    # The dropped partitions never reach the RPS, so the headline is the clean one.
+    assert r.rps == pytest.approx(0.065)
+
+
 def test_price_ordering_independent_of_row_order():
     # Shuffle the bracket rows; the score must reflect price order, not row order.
     rows = _event("E1")

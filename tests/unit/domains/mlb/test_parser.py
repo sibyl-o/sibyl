@@ -282,3 +282,42 @@ class TestParseUnknown:
     def test_pennant_invalid_league_returns_none(self, parser: MLBContractParser) -> None:
         # Only AL and NL are valid leagues
         assert parser.parse("KXMLB-26-PENNANT-NX-NYY") is None
+
+
+class TestGameMoneylineStartUtc:
+    """KXMLBGAME encodes first pitch in ET; the parser resolves a FULL UTC start
+    (game_start_utc), fixing the old game_time_utc field that stored raw ET as if
+    it were UTC (a ~4-5h error) and dropped the date rollover of a late game."""
+
+    def test_afternoon_edt_no_rollover(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLBGAME-26JUL121410LAAMIN-LAA")
+        assert meta is not None
+        # 14:10 ET (EDT, UTC-4) Jul 12 → 18:10 UTC, same calendar day.
+        assert meta.extra["game_start_utc"] == "2026-07-12T18:10:00+00:00"
+
+    def test_late_game_rolls_to_next_utc_day(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLBGAME-26MAY112210SFLAD-SF")
+        assert meta is not None
+        # 22:10 ET (EDT) May 11 → 02:10 UTC May 12: the DATE rolls forward, which the
+        # old HH:MM-only value silently dropped.
+        assert meta.extra["game_start_utc"] == "2026-05-12T02:10:00+00:00"
+
+    def test_winter_est_offset(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLBGAME-26DEC101900SFLAD-SF")
+        assert meta is not None
+        # 19:00 ET (EST, UTC-5) Dec 10 → 00:00 UTC Dec 11 (DST-aware, +5 not +4).
+        assert meta.extra["game_start_utc"] == "2026-12-11T00:00:00+00:00"
+
+    def test_matches_canonical_guard_primitive(self, parser: MLBContractParser) -> None:
+        # The scanner's start MUST equal the guard's mlb_game_start_utc so the
+        # measurement guard and the opportunity scanner agree on the same instant.
+        from datetime import datetime
+
+        from sibyl.autopilot.live_secondary import mlb_game_start_utc
+
+        contract = "KXMLBGAME-26JUL121410LAAMIN-LAA"
+        meta = parser.parse(contract)
+        assert meta is not None
+        expected = mlb_game_start_utc(contract)
+        assert expected is not None
+        assert datetime.fromisoformat(meta.extra["game_start_utc"]) == expected

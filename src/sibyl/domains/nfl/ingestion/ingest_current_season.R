@@ -34,21 +34,28 @@ local({
 
 # --- Parse arguments ---
 args <- commandArgs(trailingOnly = TRUE)
-season <- NULL
+seasons <- NULL
 
+# Accept BOTH --seasons "a,b,c" (the flag the CLI's plural option passes) and
+# --season N — mirrors ingest_injuries.R. The old parser only knew --season, so
+# `sibyl ingest nfl schedule --seasons 2026` SILENTLY fell through to the default
+# (observed live 2026-07-15: the flag was accepted upstream and dropped here).
 for (i in seq_along(args)) {
+  if (args[i] == "--seasons" && i < length(args)) {
+    seasons <- as.integer(strsplit(args[i + 1], ",")[[1]])
+  }
   if (args[i] == "--season" && i < length(args)) {
-    season <- as.integer(args[i + 1])
+    seasons <- as.integer(args[i + 1])
   }
 }
 
-if (is.null(season)) {
+if (is.null(seasons)) {
   yr <- as.integer(format(Sys.Date(), "%Y"))
   mo <- as.integer(format(Sys.Date(), "%m"))
-  season <- if (mo >= 9) yr else yr - 1
+  seasons <- if (mo >= 9) yr else yr - 1
 }
 
-cat(sprintf("Ingesting schedule and results for %d season\n", season))
+cat("Ingesting schedule and results for seasons:", paste(seasons, collapse = ", "), "\n")
 
 # --- Database connection ---
 con <- dbConnect(
@@ -64,6 +71,10 @@ con <- dbConnect(
   }
 )
 on.exit(dbDisconnect(con))
+
+total_completed <- 0
+total_upcoming  <- 0
+for (season in seasons) {
 
 # --- Load schedules ---
 cat("Loading schedules from nflreadr...\n")
@@ -140,6 +151,10 @@ tryCatch({
 completed <- sum(!is.na(games$home_score))
 upcoming  <- sum(is.na(games$home_score))
 cat(sprintf("  Completed: %d | Upcoming: %d\n", completed, upcoming))
+total_completed <- total_completed + completed
+total_upcoming  <- total_upcoming + upcoming
+
+}  # end for (season in seasons)
 cat("Done.\n")
 
 # roadmap B0: emit ingest telemetry so the Python caller (sibyl ingest) can
@@ -156,5 +171,5 @@ cat("Done.\n")
 })
 if (nzchar(.sibyl_tel) && file.exists(.sibyl_tel)) source(.sibyl_tel)
 if (exists("sibyl_emit_telemetry")) {
-  sibyl_emit_telemetry(completed + upcoming, source = "schedule")
+  sibyl_emit_telemetry(total_completed + total_upcoming, source = "schedule")
 }

@@ -34,6 +34,7 @@ import asyncio
 import functools
 import json
 import logging
+import math
 import signal as _signal
 import time
 import uuid
@@ -181,7 +182,50 @@ _PRE_GATE_RECORD_DOMAINS = _CRPS_FORECAST_DOMAINS | frozenset({"crypto"})
 # recording fires per scan cycle AND the legacy post-approval record call still runs
 # for approved signals — the same seen-set dedups both, so an approved crypto signal
 # never double-writes.
-_RECORD_ONCE_DOMAINS = _PRE_GATE_RECORD_DOMAINS | frozenset({"economics"})
+#
+# The sports domains (mlb/nfl/nhl) join here for the SAME reason (2026-07-13): they
+# record POST-approval (not pre-gate), but the approved-signal record call fires every
+# 30s poll cycle for each still-open contract, and `predicted_at=now()` in the natural
+# key meant each contract wrote 10-30 duplicate now()-stamped rows (the 07-11/12 MLB
+# lookahead-contamination burst). This is the flood stopgap; it does NOT fix the deeper
+# "predicted after game start" validity problem — a game-start guard is the root fix.
+#
+# Keying `_forecast_seen` on contract_id alone is CORRECT for this ledger (not a coarse
+# collision hazard): the alpha_event_ledger is a FORECAST-skill ledger where ADR-021
+# wants exactly ONE decision-time row per contract; Kalshi sports contract_ids are
+# side-specific (…-LAA ≠ …-SEA), so opposite sides never collide; sports paper books run
+# a single @production model, so no cross-model collision; and EXIT/TRIM position
+# lifecycle is tracked in `_signal_registry`/PnLTracker, NOT here — an EXIT reaching this
+# path would only re-record the same forecast, which record-once rightly suppresses.
+_RECORD_ONCE_DOMAINS = _PRE_GATE_RECORD_DOMAINS | frozenset({"economics", "mlb", "nfl", "nhl"})
+
+# Domains whose alpha-ledger recording is GUARDED against lookahead: a prediction
+# whose decision time is at/after the game's scheduled start is a non-forecast and
+# is dropped (fail-closed) rather than recorded (the MLB 07-11/12 burst root fix,
+# PR-C). ONLY domains whose game START is reliably resolvable belong here:
+#   - mlb: parsed from the Kalshi ticker (ET→UTC) — enabled now.
+#   - nfl: looked up from the `games.kickoff` timestamptz via the NFL plugin DB
+#     (tickers are date-only, so the start can't be parsed) — enabled now (PR-C2),
+#     structurally ahead of the Sep NFL season so rows accrue clean at kickoff.
+#   - nhl: looked up from `nhl_games.game_start_utc` timestamptz (fetched from the
+#     NHL API's startTimeUTC) via the NHL plugin DB — enabled now; populated at the
+#     next schedule ingest (rows before that migration are NULL → transient miss).
+# A domain NOT in this set records unguarded (crypto/weather have no game-start
+# concept). Fail-CLOSED within the set: an unresolvable start time skips + counts,
+# rather than silently re-admitting the bug.
+_GAME_START_GUARDED_DOMAINS = frozenset({"mlb", "nfl", "nhl"})
+
+# ADR-023 P1b: unknown-price placeholder for a crypto full-ladder record-only row.
+# The end-of-cycle single-writer pass has no per-bracket market data in scope (the
+# non-traded far-OTM legs were never fetched as individual contracts), so it books
+# every bracket at this placeholder — mirroring ShadowForecaster._UNKNOWN_PRICE_CENTS
+# so the production and shadow ladders are shaped identically. market_price_cents is
+# informational only (the RPS scoreboard scores predicted_prob, not the price).
+_CRYPTO_LADDER_UNKNOWN_PRICE_CENTS = 50
+
+# Cache sentinel: distinguishes "not yet resolved" from a resolved None (a contract
+# whose game start genuinely can't be determined) so a None result is still cached.
+_UNSET = object()
 
 # ADR-021 #44 crypto-void (2026-06-29): scalar-bracket domains whose recorded
 # predictions are settled from Kalshi's AUTHORITATIVE public result (read-only, no
@@ -547,6 +591,12 @@ class LiveTrader:
         # In-memory only — a restart re-records once per contract, harmless (the scorer
         # dedups to the earliest predicted_at).
         self._forecast_seen: set[str] = set()
+        # ADR-023 P1b: crypto scalar-bracket events scored THIS cycle. The
+        # end-of-cycle single-writer pass (_record_crypto_full_ladders) records
+        # each event's FULL ladder from the model's warm partition at ONE snapshot
+        # so the recorded partition telescopes to Σp≈1. Reset at the top of every
+        # _poll_cycle; populated as crypto contracts are scored in the loop.
+        self._crypto_events_scored: set[str] = set()
         # Contracts settled in this process (audit 2026-06-09 F#18:
         # settle→re-signal→re-fill churn). _settle_expired prunes settled ids
         # from config.contract_ids, but a contract refresher can legally
@@ -743,6 +793,17 @@ class LiveTrader:
         self._cycle_max_quote_age_s: float | None = None
         self._foreign_contracts_blocked = 0  # ADR-013 cross-domain guard
         self._api_errors = 0
+        # Producer-side game-start guard (MLB lookahead-contamination PR-C,
+        # 2026-07-13): a sports prediction made AT/AFTER first pitch is not a
+        # forecast and must never reach the alpha ledger (the 07-11/12 MLB burst).
+        # Per-contract resolved game start is cached so the every-cycle re-skip of an
+        # already-started contract doesn't re-resolve (or re-hit the DB, for NFL).
+        self._game_start_cache: dict[tuple[str, str], datetime | None] = {}
+        self._record_skipped_game_started: dict[str, int] = {}  # domain -> count
+        self._record_skipped_no_game_start: dict[str, int] = {}  # domain -> count
+        self._skipped_contracts_logged: set[str] = set()  # per-contract log dedup
+        self._nfl_db_missing_warned = False  # one-shot: NFL kickoff DB not wired
+        self._nhl_db_missing_warned = False  # one-shot: NHL game-start DB not wired
 
     def set_shadow_forecaster(self, forecaster: Any) -> None:
         """Attach the Phase-1 ``ShadowForecaster`` sidecar (ADR-023 Option B).
@@ -1422,6 +1483,10 @@ class LiveTrader:
         self._cycle_signals: list[dict] = []
         self._cycle_max_quote_age_s = None
         self._market_prices: dict[str, int] = {}
+        # ADR-023 P1b: reset the per-cycle crypto scalar-bracket event set. The
+        # end-of-cycle single-writer pass records the FULL ladder of every event
+        # populated here (below, as crypto contracts are scored).
+        self._crypto_events_scored = set()
 
         # Settle expired contracts before processing new data.
         # Run in thread to avoid blocking the async event loop — settlement
@@ -1706,6 +1771,18 @@ class LiveTrader:
             cycle_avg_edge,
         )
 
+        # ADR-023 P1b: end-of-cycle single-writer full-ladder recording. The SOLE
+        # writer of the crypto scalar-bracket partition — records ALL brackets of
+        # every event scored this cycle, for BOTH the production and shadow
+        # identities, from each model's warm partition at ONE snapshot, so the
+        # recorded partition telescopes to Σp≈1. Fail-soft (mirrors the top-of-cycle
+        # shadow maybe_reload hook): a failure records nothing this cycle and never
+        # stalls the production loop.
+        try:
+            self._record_crypto_full_ladders()
+        except Exception:
+            logger.warning("crypto full-ladder recording failed", exc_info=True)
+
         # Notify observer
         if self._on_cycle is not None:
             try:
@@ -1761,7 +1838,14 @@ class LiveTrader:
             # prediction BEFORE the risk gate (record-once per contract), so a
             # risk-capped or band-filtered book is still scored on the scoreboard.
             # Other domains keep recording post-approval.
-            if self._is_pre_gate_record_signal(signal):
+            # ADR-023 P1b: crypto records its FULL scalar-bracket ladder via the
+            # end-of-cycle single-writer pass (_record_crypto_full_ladders), NOT
+            # mid-loop — suppress the per-contract write here so every bracket of an
+            # event shares ONE model snapshot and the recorded partition telescopes
+            # to Σp≈1. Non-crypto pre-gate domains (weather CRPS) are unaffected.
+            if self._is_pre_gate_record_signal(signal) and not self._crypto_records_end_of_cycle(
+                signal
+            ):
                 self._record_alpha_prediction(signal)
 
             # Quote-quality gate (quote-fix): trading requires a fresh, tight,
@@ -1834,8 +1918,11 @@ class LiveTrader:
                         self._config.tournament_model_id
                     )
                 # ADR-021 P1-1: mint provenance + record the open alpha-event
-                # ledger row (NFL-only, fail-soft).
-                self._record_alpha_prediction(signal)
+                # ledger row (NFL-only, fail-soft). ADR-023 P1b: crypto is the
+                # end-of-cycle single-writer's job — suppress the mid-loop write so
+                # the whole ladder shares ONE snapshot (single-writer, single-snapshot).
+                if not self._crypto_records_end_of_cycle(signal):
+                    self._record_alpha_prediction(signal)
                 if self._foreign_contract_blocked(result.signal.contract_id):
                     continue
                 if not self._trade_approval_check(result.signal):
@@ -1943,6 +2030,13 @@ class LiveTrader:
             ob,
             positions=positions,
         )
+
+        # ADR-023 P1b: remember this crypto scalar-bracket event was scored this
+        # cycle (its coherent partition is now warm in the model memo), so the
+        # end-of-cycle single-writer pass can record its FULL ladder from ONE
+        # snapshot. Tracks the CONTRACT scored (whether or not it produced a
+        # signal) so no warmed event is missed; fail-soft, crypto-only.
+        self._track_crypto_event_scored(contract_id)
 
         # Arb atomic check: if two signals share an arb_pair_id, both must
         # pass risk before either is executed. Pre-validate arb pairs so that
@@ -2069,7 +2163,14 @@ class LiveTrader:
             # prediction BEFORE the risk gate (record-once per contract) so a
             # risk-capped or band-filtered book is still scored. Other domains keep
             # recording post-approval (below).
-            if self._is_pre_gate_record_signal(signal):
+            # ADR-023 P1b: crypto records its FULL scalar-bracket ladder via the
+            # end-of-cycle single-writer pass (_record_crypto_full_ladders), NOT
+            # mid-loop — suppress the per-contract write here so every bracket of an
+            # event shares ONE model snapshot and the recorded partition telescopes
+            # to Σp≈1. Non-crypto pre-gate domains (weather CRPS) are unaffected.
+            if self._is_pre_gate_record_signal(signal) and not self._crypto_records_end_of_cycle(
+                signal
+            ):
                 self._record_alpha_prediction(signal)
 
             # Quote-quality gate (quote-fix): trading requires a fresh, tight,
@@ -2154,8 +2255,11 @@ class LiveTrader:
                         self._config.tournament_model_id
                     )
                 # ADR-021 P1-1: mint provenance + record the open alpha-event
-                # ledger row (NFL-only, fail-soft).
-                self._record_alpha_prediction(signal)
+                # ledger row (NFL-only, fail-soft). ADR-023 P1b: crypto is the
+                # end-of-cycle single-writer's job — suppress the mid-loop write so
+                # the whole ladder shares ONE snapshot (single-writer, single-snapshot).
+                if not self._crypto_records_end_of_cycle(signal):
+                    self._record_alpha_prediction(signal)
                 # NOTE: Signal metadata is modified below AFTER risk check approval.
                 # This is a known issue (audit C18): the risk-checked parameters
                 # may not match execution. Only metadata (execution_style) is
@@ -4770,6 +4874,222 @@ class LiveTrader:
             }
         )
 
+    def _resolve_game_start_utc(self, domain: str, contract_id: str):
+        """The game's scheduled start (tz-aware UTC), or None if unresolvable.
+
+        Cached per (domain, contract_id): the guard re-checks an already-started
+        contract every cycle (it's never recorded), so we must not re-resolve each
+        time. MLB parses the start from the Kalshi ticker; NFL looks it up from
+        games.kickoff. A resolver may report a result as NON-cacheable (a TRANSIENT
+        miss — e.g. an NFL game not ingested yet): fail-closed for this cycle but
+        re-resolve next time so the forecast records once the schedule lands, rather
+        than poisoning the cache with a recoverable None for the daemon's life."""
+        key = (domain, contract_id)  # keyed by domain too: nhl joins later
+        cached = self._game_start_cache.get(key, _UNSET)
+        if cached is not _UNSET:
+            return cached
+        game_start = None
+        cacheable = True
+        if domain == "mlb":
+            # Lazy import breaks a circular dep (live_secondary imports from the
+            # execution layer). Runs only on a cache MISS, so ~once per contract.
+            from sibyl.autopilot.live_secondary import mlb_game_start_utc
+
+            game_start = mlb_game_start_utc(contract_id)  # deterministic → cacheable
+        elif domain == "nfl":
+            game_start, cacheable = self._resolve_nfl_game_start(contract_id)
+        elif domain == "nhl":
+            game_start, cacheable = self._resolve_nhl_game_start(contract_id)
+        else:
+            # A domain is in _GAME_START_GUARDED_DOMAINS but has no resolver here:
+            # a wiring mistake (e.g. adding "nhl" to the set before its resolver
+            # lands) that would fail-closed and SILENTLY drop every record for it.
+            # Make it loud rather than a mysteriously-empty ledger.
+            logger.error(
+                "game-start guard enabled for domain=%s but no resolver — dropping "
+                "its alpha records; add a resolver branch to _resolve_game_start_utc",
+                domain,
+            )
+        if not cacheable:
+            # Transient miss: fail-closed this cycle, but don't remember it — retry
+            # on the next cycle so a not-yet-ingested game records once its row lands.
+            return game_start
+        # Bound the cache (season-scale is only a few thousand contracts, but the
+        # daemon runs for weeks): re-resolving after a clear is deterministic + cheap.
+        if len(self._game_start_cache) > 8192:
+            self._game_start_cache.clear()
+            self._skipped_contracts_logged.clear()
+        self._game_start_cache[key] = game_start
+        return game_start
+
+    def _resolve_nfl_game_start(self, contract_id: str) -> tuple[datetime | None, bool]:
+        """Resolve an NFL kickoff → ``(kickoff_utc, cacheable)``.
+
+        NFL Kalshi tickers are DATE-ONLY (``KXNFLGAME-YYMONDD{AWAY}{HOME}-TEAM``), so
+        unlike MLB the start can't be parsed from the ticker — it's looked up from the
+        ``games.kickoff`` timestamptz via the NFL plugin's DB. ``cacheable`` is False
+        for a TRANSIENT miss (no DB wired, a DB error, or an UPCOMING game not ingested
+        yet) so the guard re-resolves next cycle instead of permanently dropping a real
+        pre-game forecast; True for a TERMINAL result (a resolved kickoff, a ticker we
+        can't map to a game, or a game whose date has already passed — none of which a
+        later cycle can change). Fail-soft: never raises."""
+        from sibyl.domains.nfl.parser import NFLContractParser
+
+        meta = NFLContractParser().parse(contract_id)
+        extra = meta.extra if (meta is not None and meta.extra) else {}
+        game_date = extra.get("game_date")  # ET calendar date, "YYYY-MM-DD"
+        home = extra.get("home_team")
+        away = extra.get("away_team")
+        if not (game_date and home and away):
+            # Unparseable, or a ticker shape carrying no date/teams → can't map to a
+            # game and never will: terminal fail-closed (cache the None).
+            logger.info("nfl game-start: unmappable ticker %s (terminal)", contract_id)
+            return None, True
+        try:
+            # Validate the date BEFORE the ::date query so a malformed date is a clean
+            # terminal miss, not a per-cycle DB cast exception. (The parser builds this
+            # from ints so it's normally always valid; this is defense-in-depth.)
+            game_day = date.fromisoformat(game_date)
+        except (ValueError, TypeError):
+            logger.info("nfl game-start: bad date %r in %s (terminal)", game_date, contract_id)
+            return None, True
+        registry = self._domain_registry
+        plugin = registry.get_plugin_by_name("nfl") if registry is not None else None
+        db = getattr(plugin, "_db", None) if plugin is not None else None
+        if db is None:
+            # No DB handle (registry not wired, or the plugin's `_db` seam moved under
+            # a refactor). Without this branch the guard would silently drop EVERY nfl
+            # record — so make it LOUD, but once (a global condition, not per-contract).
+            if not self._nfl_db_missing_warned:
+                self._nfl_db_missing_warned = True
+                logger.error(
+                    "nfl game-start: no NFL DB available (registry/plugin/_db is None) "
+                    "— cannot resolve kickoffs; nfl records drop until the DB is wired"
+                )
+            return None, False  # transient: a wiring fix restores it without a flush
+        self._nfl_db_missing_warned = False  # DB present → re-arm for a future outage
+        try:
+            # Match on the team pair + a ±1-day kickoff::date window around the ET
+            # ticker date. NO season filter: games.season is the SEASON-START year (a
+            # January playoff game has season = prior year) whereas the ticker year is
+            # the game's CALENDAR year, so a season filter would silently miss every
+            # playoff game. A (home, away) pair plays at most once in any 3-day window
+            # across all seasons, so team + date-window is already unique; a late
+            # (SNF/MNF) kickoff that rolls into the next UTC day still lands in it.
+            row = db.fetch_one(
+                "SELECT kickoff FROM games WHERE home_team = %s AND away_team = %s "
+                "AND kickoff IS NOT NULL AND kickoff::date "
+                "BETWEEN %s::date - INTERVAL '1 day' AND %s::date + INTERVAL '1 day' "
+                "ORDER BY kickoff LIMIT 1",
+                (home, away, game_date, game_date),
+            )
+        except Exception as exc:  # noqa: BLE001 — fail-soft, never block recording
+            logger.warning("nfl kickoff lookup failed for %s: %s", contract_id, exc)
+            return None, False  # transient DB error
+        if not row or row[0] is None:
+            # Not in the DB. A late (SNF/MNF) kickoff on ET date D can start as late as
+            # ~05:00 UTC on D+1, so the game isn't provably over until the UTC date is
+            # >= D+2 — i.e. game_day < today_utc - 1day. Only THEN (still no row) can no
+            # future ingestion make this a pre-game forecast (any prediction now is
+            # post-start), so it's TERMINAL; earlier it's an upcoming/just-past game
+            # still worth re-querying. This bounds retries for permanently-missing games.
+            if game_day < datetime.now(UTC).date() - timedelta(days=1):
+                return None, True  # date safely passed → terminal (bounds the retries)
+            return None, False  # upcoming, not ingested yet → transient
+        kickoff = row[0]
+        if kickoff.tzinfo is None:  # timestamptz is tz-aware; surface it if ever not
+            logger.warning("nfl kickoff for %s is tz-naive; assuming UTC", contract_id)
+            kickoff = kickoff.replace(tzinfo=UTC)
+        return kickoff, True
+
+    def _resolve_nhl_game_start(self, contract_id: str) -> tuple[datetime | None, bool]:
+        """Resolve an NHL game start → ``(start_utc, cacheable)`` (mirrors NFL).
+
+        NHL Kalshi tickers are DATE-ONLY (``KXNHLGAME-YYMONDD{AWAY}{HOME}-TEAM``), so
+        the start is looked up from ``nhl_games.game_start_utc`` (the NHL API's
+        ``startTimeUTC``, populated at schedule ingest) via the NHL plugin DB. Same
+        transient/terminal ``cacheable`` contract as NFL: a not-yet-ingested UPCOMING
+        game is transient (re-resolve so the forecast records once the row lands); an
+        unmappable ticker or a date already past is terminal. Fail-soft: never raises.
+        Uses the NHL DB's ``fetch_dataframe`` (its only read seam; runs once per
+        contract thanks to the cache)."""
+        import pandas as pd
+
+        from sibyl.domains.nhl.parser import NHLContractParser
+
+        meta = NHLContractParser().parse(contract_id)
+        extra = meta.extra if (meta is not None and meta.extra) else {}
+        game_date = extra.get("game_date")  # ET calendar date, "YYYY-MM-DD"
+        home = extra.get("home_team")
+        away = extra.get("away_team")
+        if not (game_date and home and away):
+            logger.info("nhl game-start: unmappable ticker %s (terminal)", contract_id)
+            return None, True
+        try:
+            game_day = date.fromisoformat(game_date)
+        except (ValueError, TypeError):
+            logger.info("nhl game-start: bad date %r in %s (terminal)", game_date, contract_id)
+            return None, True
+        registry = self._domain_registry
+        plugin = registry.get_plugin_by_name("nhl") if registry is not None else None
+        db = getattr(plugin, "_db", None) if plugin is not None else None
+        if db is None:
+            if not self._nhl_db_missing_warned:
+                self._nhl_db_missing_warned = True
+                logger.error(
+                    "nhl game-start: no NHL DB available (registry/plugin/_db is None) "
+                    "— cannot resolve starts; nhl records drop until the DB is wired"
+                )
+            return None, False  # transient: a wiring fix restores it without a flush
+        self._nhl_db_missing_warned = False  # DB present → re-arm for a future outage
+        try:
+            # Match on the team pair + a ±1-day nhl_games.game_date window (both sides
+            # come from the API `gameDate`, so they normally agree exactly; the window
+            # only tolerates a date-convention skew). Order by DATE PROXIMITY, not by
+            # start time: NHL runs same-venue back-to-backs, so two rows for the same
+            # (home, away) can fall in the window — earliest-wins would pick the wrong
+            # night and false-drop the second game. Closest-date-wins picks correctly.
+            df = db.fetch_dataframe(
+                "SELECT game_start_utc FROM nhl_games WHERE home_team = %s "
+                "AND away_team = %s AND game_start_utc IS NOT NULL "
+                "AND game_date BETWEEN %s::date - 1 AND %s::date + 1 "
+                "ORDER BY ABS(game_date - %s::date), game_start_utc LIMIT 1",
+                (home, away, game_date, game_date, game_date),
+            )
+        except Exception as exc:  # noqa: BLE001 — fail-soft, never block recording
+            logger.warning("nhl game-start lookup failed for %s: %s", contract_id, exc)
+            return None, False  # transient DB error
+        start = None if (df is None or df.empty) else df.iloc[0]["game_start_utc"]
+        if start is None or pd.isna(start):  # pd.isna also catches NaT (NaT is not None)
+            # Not in the DB (schedule not ingested, or pre-migration NULL). Terminal
+            # once the date is safely past (no later ingestion helps); else transient.
+            if game_day < datetime.now(UTC).date() - timedelta(days=1):
+                return None, True
+            return None, False
+        # fetch_dataframe returns a pandas Timestamp for timestamptz → tz-aware datetime.
+        start = start.to_pydatetime() if hasattr(start, "to_pydatetime") else start
+        if start.tzinfo is None:
+            logger.warning("nhl game_start_utc for %s is tz-naive; assuming UTC", contract_id)
+            start = start.replace(tzinfo=UTC)
+        return start, True
+
+    def _bump_skip(self, counter: dict, domain: str, signal: Any, reason: str) -> None:
+        """Increment a per-domain skip counter; log each unique contract ONCE so a
+        spike (e.g. a ticker-format regression) shows WHICH contracts, not just a
+        count. A missing/unparseable start ('no-game-start') is a failure mode → WARN;
+        a genuine post-start drop is routine → INFO."""
+        contract_id = getattr(signal, "contract_id", "?")
+        if contract_id not in self._skipped_contracts_logged:
+            self._skipped_contracts_logged.add(contract_id)
+            emit = logger.warning if reason == "no-game-start" else logger.info
+            emit(
+                "alpha-record skipped (game-start guard, %s): domain=%s contract=%s",
+                reason,
+                domain,
+                contract_id,
+            )
+        counter[domain] = counter.get(domain, 0) + 1
+
     def _record_alpha_prediction(self, signal: Any) -> None:
         """Record an open alpha_event_ledger row for a prediction (ADR-021).
 
@@ -4810,6 +5130,28 @@ class LiveTrader:
             # successful write below, so a failed write retries next cycle.
             if domain in _RECORD_ONCE_DOMAINS and signal.contract_id in self._forecast_seen:
                 return
+            # Producer-side game-start guard (PR-C): drop a sports prediction whose
+            # decision time is at/after first pitch — it's a non-forecast (the MLB
+            # 07-11/12 lookahead burst). Runs before recording, so a skipped contract
+            # is never added to _forecast_seen and would re-skip next cycle — hence the
+            # per-contract cache in _resolve_game_start_utc. predicted_at here is the
+            # value record_prediction will stamp (signal.created_at, else now()).
+            if domain in _GAME_START_GUARDED_DOMAINS:
+                game_start = self._resolve_game_start_utc(domain, signal.contract_id)
+                predicted_at = getattr(signal, "created_at", None) or datetime.now(UTC)
+                if predicted_at.tzinfo is None:
+                    predicted_at = predicted_at.replace(tzinfo=UTC)
+                if game_start is None:
+                    # fail-closed: an EXPECTED-resolvable start that didn't parse is
+                    # suspicious — skip + count (loud if it ever spikes) rather than
+                    # silently re-admit lookahead.
+                    self._bump_skip(
+                        self._record_skipped_no_game_start, domain, signal, "no-game-start"
+                    )
+                    return
+                if predicted_at >= game_start:
+                    self._bump_skip(self._record_skipped_game_started, domain, signal, "post-start")
+                    return
             # model_id source, in priority order: the tournament id (which ALSO
             # arms the validator-outcome/flywheel bridge — crypto/nfl set it), then
             # the @production-resolved id (scoreboard-scoped; sports paper configs
@@ -4866,6 +5208,12 @@ class LiveTrader:
 
                 event_ticker = scalar_bracket_event_id(signal.contract_id)
 
+            # ADR-023 P1b: a row minted purely to complete a scalar-bracket
+            # partition's forecast ladder carries ``record_only=True`` in its
+            # metadata (the crypto end-of-cycle single-writer pass sets it on every
+            # synthesized bracket signal). Defaults False so every other path — and
+            # every non-crypto domain — is byte-behavior-unchanged.
+            record_only = bool((signal.metadata or {}).get("record_only", False))
             prediction_id = self._alpha_ledger.record_prediction(
                 signal,
                 market_price_cents=signal.price_cents,
@@ -4874,6 +5222,7 @@ class LiveTrader:
                 strike_type=strike_type,
                 floor_strike=floor_strike,
                 cap_strike=cap_strike,
+                record_only=record_only,
             )
             if domain in _RECORD_ONCE_DOMAINS and prediction_id is not None:
                 # Record-once guard: gated on the RETURN of record_prediction, which
@@ -4890,6 +5239,159 @@ class LiveTrader:
                 reg["created_at"] = signal.created_at.isoformat()
         except Exception:  # noqa: BLE001 — never block the trade path
             logger.debug("alpha ledger record_prediction skipped", exc_info=True)
+
+    def _crypto_records_end_of_cycle(self, signal: Any) -> bool:
+        """True iff this signal is a crypto scalar-bracket forecast, which records
+        via the end-of-cycle single-writer full-ladder pass
+        (:meth:`_record_crypto_full_ladders`) — NOT mid-loop (ADR-023 P1b).
+
+        Mid-loop crypto recording is SUPPRESSED at every ``_record_alpha_prediction``
+        call site so all brackets of one event are written at ONE model snapshot and
+        the recorded scalar-bracket partition telescopes to Σp≈1 (single-writer,
+        single-snapshot). Non-crypto domains are never suppressed — they record
+        mid-loop exactly as before. Resolves the domain the SAME way
+        :meth:`_record_alpha_prediction` does (signal.domain → process → contract) so
+        an EXIT signal with an empty ``signal.domain`` is still classified crypto.
+        """
+        return self._resolve_signal_domain(signal) == "crypto"
+
+    def _track_crypto_event_scored(self, contract_id: str) -> None:
+        """Record that a crypto scalar-bracket event was scored this cycle (P1b).
+
+        Called after the strategy scores each contract in the loop. When the contract
+        is crypto, its ``scalar_bracket_event_id`` is added to
+        ``self._crypto_events_scored`` so the end-of-cycle single-writer pass records
+        that event's FULL ladder from the model's warm partition. Fail-soft and
+        crypto-only: over-tracking a cold event is harmless (the pass no-ops on a None
+        partition), while under-tracking would silently drop an event's ladder — so
+        this fires for EVERY crypto contract fed to the strategy, whether or not it
+        produced a signal (scoring any leg warms the whole event's partition).
+        """
+        try:
+            if self._resolve_ledger_domain(contract_id) != "crypto":
+                return
+            from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+
+            event_ticker = scalar_bracket_event_id(contract_id)
+            if event_ticker:
+                self._crypto_events_scored.add(event_ticker)
+        except Exception:
+            logger.debug("crypto event tracking failed for %s", contract_id, exc_info=True)
+
+    def _record_crypto_full_ladders(self) -> None:
+        """End-of-cycle single-writer full-ladder recording (ADR-023 P1b).
+
+        The SOLE writer of the crypto scalar-bracket partition. For every event
+        scored this cycle (``self._crypto_events_scored``), records ALL of its
+        brackets — for BOTH the production and shadow identities — from each model's
+        freshest warm partition at ONE snapshot, so the recorded partition telescopes
+        to Σp≈1:
+
+        * **Production** — reads ``latest_partition(event_ticker)`` off the SAME
+          registry-cached crypto model the strategy warmed this cycle (never a new
+          handle), then synthesizes one quantity=0, ``record_only=True`` crypto
+          ``Signal`` per bracket, all sharing ONE ``created_at`` (→ one predicted_at),
+          routed through :meth:`_record_alpha_prediction` (which resolves the
+          production identity + stamps bracket geometry). A cold event
+          (``latest_partition`` is None) records nothing and is skipped.
+        * **Shadow** — delegates to ``ShadowForecaster.record_event_ladder`` (records
+          the shadow's own warm partition under the shadow's identity, record-only).
+
+        Every crypto ledger row is ``record_only=True``: crypto paper is observe-only
+        ($0 live), so every row is a forecast, not a trade — no traded/non-traded
+        distinction is worth tracking here, and the position/PnL path (not this
+        ledger) owns any execution accounting. Fail-soft per event AND overall (the
+        caller in ``_poll_cycle`` additionally wraps it): a failure records nothing and
+        never stalls the production cycle.
+        """
+        events = self._crypto_events_scored
+        if not events:
+            return
+
+        # Reach the production crypto model the SAME way the strategy loop does — via
+        # the registry's per-domain cache — so latest_partition reads THIS cycle's
+        # warm memo (the identical shared instance, never a fresh load).
+        model: Any = None
+        registry = getattr(self, "_domain_registry", None)
+        if registry is not None:
+            try:
+                model = registry.get_model("crypto")
+            except Exception:
+                logger.debug("crypto full-ladder: get_model('crypto') failed", exc_info=True)
+                model = None
+        latest_partition = getattr(model, "latest_partition", None)
+
+        from sibyl.markets.base import Side as _Side
+
+        # ONE snapshot timestamp for EVERY row written this cycle → the whole
+        # partition shares a single predicted_at and telescopes coherently.
+        snapshot = datetime.now(UTC)
+
+        for event_ticker in events:
+            # --- Production identity: the full ladder from the warm memo ---
+            if callable(latest_partition):
+                try:
+                    probs = latest_partition(event_ticker)
+                except Exception:
+                    logger.debug(
+                        "crypto full-ladder: latest_partition raised for %s",
+                        event_ticker,
+                        exc_info=True,
+                    )
+                    probs = None
+                if probs:
+                    for ticker, p_yes in probs.items():
+                        try:
+                            forecast_prob = float(p_yes)
+                        except (TypeError, ValueError):
+                            continue
+                        # NaN/inf guard (panel): float("nan") passes the cast above
+                        # but round(nan*100) raises OUTSIDE any per-bracket handler —
+                        # aborting the rest of the pass mid-event and splitting the
+                        # partition across two snapshots (this cycle's partial write +
+                        # next cycle's remainder). Skip the bad bracket instead; an
+                        # incomplete partition is honestly firewall-dropped downstream.
+                        if not math.isfinite(forecast_prob):
+                            continue
+                        model_prob_cents = round(forecast_prob * 100)
+                        edge_cents = model_prob_cents - _CRYPTO_LADDER_UNKNOWN_PRICE_CENTS
+                        sig = Signal(
+                            contract_id=ticker,
+                            side=_Side.YES if edge_cents >= 0 else _Side.NO,
+                            quantity=0,  # record-only: never submitted as an order
+                            price_cents=_CRYPTO_LADDER_UNKNOWN_PRICE_CENTS,
+                            edge_cents=edge_cents,
+                            model_prob=forecast_prob,
+                            confidence=0.0,
+                            strategy="crypto_full_ladder",
+                            domain="crypto",
+                            metadata={"forecast_prob": forecast_prob, "record_only": True},
+                            created_at=snapshot,
+                        )
+                        self._record_alpha_prediction(sig)
+                else:
+                    # LOUD (panel): a silent production-half dropout would starve the
+                    # paired comparator's production leg while the shadow leg accrues.
+                    logger.warning(
+                        "crypto full-ladder: %s has no warm production partition; "
+                        "production half NOT recorded this cycle",
+                        event_ticker,
+                    )
+
+            # --- Shadow identity: its own warm partition, record-only ---
+            # Pass the SAME snapshot production stamped, so all rows of BOTH
+            # identities' partitions share ONE predicted_at (the paired
+            # comparator's `since` predicate can never bisect a partition).
+            shadow = getattr(self, "_shadow_forecaster", None)
+            if shadow is not None:
+                try:
+                    shadow.record_event_ladder(event_ticker, snapshot=snapshot)
+                except Exception:
+                    logger.debug(
+                        "crypto full-ladder: shadow record_event_ladder raised for %s",
+                        event_ticker,
+                        exc_info=True,
+                    )
 
     def _get_regime_state(self) -> int:
         """Extract regime state from the most recent cycle signals."""
@@ -4969,6 +5471,16 @@ class LiveTrader:
             "signals_blocked": self._signals_blocked,
             "signals_blocked_band": self._signals_blocked_band,
             "api_errors": self._api_errors,
+            "record_skipped_game_started": (
+                dict(self._record_skipped_game_started)
+                if self._record_skipped_game_started
+                else None
+            ),
+            "record_skipped_no_game_start": (
+                dict(self._record_skipped_no_game_start)
+                if self._record_skipped_no_game_start
+                else None
+            ),
             "equity_cents": pnl["total_equity_cents"],
             "cash_cents": pnl["cash_cents"],
             "realized_pnl_cents": pnl["realized_pnl_cents"],

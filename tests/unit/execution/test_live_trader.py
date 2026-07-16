@@ -1034,6 +1034,8 @@ class TestStats:
             "signals_blocked",
             "signals_blocked_band",
             "api_errors",
+            "record_skipped_game_started",
+            "record_skipped_no_game_start",
             "equity_cents",
             "cash_cents",
             "realized_pnl_cents",

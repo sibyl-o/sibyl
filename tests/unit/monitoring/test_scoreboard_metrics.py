@@ -12,11 +12,13 @@ import numpy as np
 import pytest
 
 from sibyl.monitoring.scoreboard_metrics import (
+    PARTITION_SUM_TOL,
     bootstrap_brier_ci,
     bootstrap_rank_ic_ci,
     brier_score,
     expected_calibration_error,
     log_loss,
+    partition_sum_coherent,
     rank_ic,
     reliability_diagram_data,
 )
@@ -160,3 +162,36 @@ def test_calibration_benchmark_delegation_byte_identical():
     assert bench._compute_ece(preds, outcomes) == expected_calibration_error(
         outcomes, preds, n_bins=10
     )
+
+
+# ── partition_sum_coherent (P0b Σp firewall) ─────────────────────────────────
+
+
+def test_partition_sum_coherent_in_band():
+    # A valid partition sums to ~1 (exactly one bracket settles YES).
+    assert partition_sum_coherent(np.array([0.2, 0.5, 0.3]))
+    # Within tolerance both sides.
+    assert partition_sum_coherent(np.array([0.5, 0.5 + PARTITION_SUM_TOL / 2]))
+    assert partition_sum_coherent(np.array([0.5, 0.5 - PARTITION_SUM_TOL / 2]))
+
+
+def test_partition_sum_coherent_rejects_over_and_under():
+    # The live crypto defect: an un-normalized partition (Σp=1.55) is NOT coherent
+    # — scoring it would renormalize a distribution the model never emitted.
+    assert not partition_sum_coherent(np.array([0.85, 0.4, 0.3]))  # Σ=1.55 over
+    assert not partition_sum_coherent(np.array([0.05, 0.05, 0.05]))  # Σ=0.15 under
+
+
+def test_partition_sum_coherent_degenerate():
+    assert not partition_sum_coherent(np.array([1.0]))  # <2 brackets, no ordinal info
+    assert not partition_sum_coherent(np.array([0.0, 0.0]))  # Σ=0, non-positive
+    assert not partition_sum_coherent(np.array([np.nan, 0.5]))  # non-finite
+    assert not partition_sum_coherent(np.array([]))  # empty
+
+
+def test_partition_sum_coherent_tol_is_tight():
+    # The pre-registered tolerance is a "valid partition" band, not a loose one:
+    # a 10%-off partition must be rejected (it would empty the honest gate today —
+    # that empty result is the signal the crypto model needs normalization).
+    assert PARTITION_SUM_TOL <= 0.01
+    assert not partition_sum_coherent(np.array([0.6, 0.5]))  # Σ=1.10, 10% off

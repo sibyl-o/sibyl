@@ -319,6 +319,26 @@ def test_record_prediction_skips_without_model_identity():
     assert ledger.skipped_missing_identity == 2
 
 
+def test_record_prediction_writes_record_only_flag():
+    # P1b: record_only tags a full-ladder forecast row (quantity=0, no position)
+    # so measurement readers can include it while count/PnL views exclude it.
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal()
+    pid = ledger.record_prediction(sig, market_price_cents=46, record_only=True)
+    assert pid is not None
+    assert db.rows[pid]["record_only"] is True
+
+
+def test_record_prediction_defaults_record_only_false():
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal()
+    pid = ledger.record_prediction(sig, market_price_cents=46)
+    assert pid is not None
+    assert db.rows[pid]["record_only"] is False
+
+
 def test_record_prediction_idempotent_on_natural_key():
     db = FakeDb()
     ledger = AlphaEventLedger(db=db)
@@ -725,6 +745,70 @@ def test_real_pg_natural_key_idempotent():
         db.execute("DELETE FROM alpha_event_ledger WHERE contract_id = 'KXNFLTEST-IDEMPO-XYZ'")
 
 
+@pytest.mark.integration
+def test_real_pg_record_only_true_writes_true():
+    """P1b: record_prediction(record_only=True) persists TRUE on the real column."""
+    from sibyl.db import get_db
+
+    db = get_db()
+    try:
+        row = db.fetch_one_dict(
+            "SELECT model_id, version FROM model_registry "
+            "WHERE domain = 'nfl' ORDER BY version DESC LIMIT 1"
+        )
+    except Exception as exc:  # pragma: no cover - env dependent
+        pytest.skip(f"devdb unavailable: {exc}")
+    if not row:
+        pytest.skip("no nfl model in model_registry to satisfy the FK")
+
+    model_id, version = row["model_id"], int(row["version"])
+    ledger = AlphaEventLedger(db=db)
+    sig = _make_signal(contract_id="KXNFLTEST-RECORDONLY-TRUE", metadata={})
+    mint_signal_provenance(sig, model_id=model_id, model_version=version)
+    pid = sig.metadata["prediction_id"]
+    try:
+        assert ledger.record_prediction(sig, record_only=True) == pid
+        out = db.fetch_one_dict(
+            "SELECT record_only FROM alpha_event_ledger WHERE prediction_id = %s", (pid,)
+        )
+        assert out is not None
+        assert out["record_only"] is True
+    finally:
+        db.execute("DELETE FROM alpha_event_ledger WHERE prediction_id = %s", (pid,))
+
+
+@pytest.mark.integration
+def test_real_pg_record_only_defaults_false():
+    """P1b: an ordinary (traded) record_prediction call writes record_only=FALSE."""
+    from sibyl.db import get_db
+
+    db = get_db()
+    try:
+        row = db.fetch_one_dict(
+            "SELECT model_id, version FROM model_registry "
+            "WHERE domain = 'nfl' ORDER BY version DESC LIMIT 1"
+        )
+    except Exception as exc:  # pragma: no cover - env dependent
+        pytest.skip(f"devdb unavailable: {exc}")
+    if not row:
+        pytest.skip("no nfl model in model_registry to satisfy the FK")
+
+    model_id, version = row["model_id"], int(row["version"])
+    ledger = AlphaEventLedger(db=db)
+    sig = _make_signal(contract_id="KXNFLTEST-RECORDONLY-FALSE", metadata={})
+    mint_signal_provenance(sig, model_id=model_id, model_version=version)
+    pid = sig.metadata["prediction_id"]
+    try:
+        assert ledger.record_prediction(sig) == pid
+        out = db.fetch_one_dict(
+            "SELECT record_only FROM alpha_event_ledger WHERE prediction_id = %s", (pid,)
+        )
+        assert out is not None
+        assert out["record_only"] is False
+    finally:
+        db.execute("DELETE FROM alpha_event_ledger WHERE prediction_id = %s", (pid,))
+
+
 def test_open_forecast_contracts_earliest_per_contract():
     # ADR-021 #52-weather: the forecast-settlement sweep needs ONE row per open contract
     # — the EARLIEST predicted_at (the scoreboard dedups to that), even when a contract
@@ -840,6 +924,273 @@ def test_open_forecast_rows_for_domain_fail_soft_on_no_db():
 
     led = AlphaEventLedger(db=None)
     assert led.open_forecast_rows_for_domain("weather") == []
+
+
+class _PagingFakeDb:
+    """Emulates the REAL Postgres shape of ``_OPEN_FORECAST_DOMAIN_SELECT`` /
+    ``_OPEN_FORECAST_DOMAIN_SELECT_PAGE`` (DISTINCT ON dedup + cursor pagination) over
+    an in-memory row list, so the pagination test below exercises the actual
+    two-query pagination CONTRACT (routing on query text, cursor semantics) rather
+    than a naive fake that would paper over a non-paginating implementation by
+    returning everything on one call regardless of ``LIMIT``.
+    """
+
+    _COLS = (
+        "contract_id",
+        "prediction_id",
+        "model_id",
+        "model_version",
+        "regime_id",
+        "predicted_at",
+        "predicted_prob",
+        "event_ticker",
+    )
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self._rows = rows
+
+    def _deduped(self, domain: str) -> list[dict[str, Any]]:
+        open_rows = [
+            r
+            for r in self._rows
+            if r["domain"] == domain
+            and r["settled_at"] is None
+            and not r["is_backtest"]
+            and r["model_id"]
+            and r["model_version"] is not None
+        ]
+        # DISTINCT ON (contract_id, model_id, model_version) ORDER BY ..., predicted_at
+        # ASC → earliest predicted_at wins per identity (mirrors the inner subquery).
+        by_identity: dict[tuple[Any, Any, Any], dict[str, Any]] = {}
+        for r in sorted(
+            open_rows,
+            key=lambda r: (r["contract_id"], r["model_id"], r["model_version"], r["predicted_at"]),
+        ):
+            key = (r["contract_id"], r["model_id"], r["model_version"])
+            by_identity.setdefault(key, r)
+        return sorted(by_identity.values(), key=lambda r: (r["predicted_at"], r["prediction_id"]))
+
+    def fetch_all_dicts(
+        self, query: str, params: tuple[Any, ...] | None = None
+    ) -> list[dict[str, Any]]:
+        params = params or ()
+        q = query.strip()
+        assert "DISTINCT ON (contract_id, model_id, model_version)" in q
+        if "WHERE (predicted_at, prediction_id) > (%s, %s)" in q:
+            domain, cur_at, cur_pid, limit = params
+            rows = [
+                r
+                for r in self._deduped(domain)
+                if (r["predicted_at"], r["prediction_id"]) > (cur_at, cur_pid)
+            ]
+        else:
+            domain, limit = params
+            rows = self._deduped(domain)
+        return [{c: r[c] for c in self._COLS} for r in rows[:limit]]
+
+
+def test_open_forecast_rows_for_domain_paginates_past_a_single_page():
+    # P1b (task #4): one crypto event can record up to ~188 brackets. With
+    # N_concurrent_events x 2 identities (production + shadow) the open-row count
+    # routinely exceeds a single fixed-LIMIT page — a single un-paginated SELECT
+    # silently drops every identity past the page boundary, and a dropped bracket
+    # means its event's scalar-bracket partition never completes (the scorer drops
+    # the whole event). Seeds 12 distinct (contract_id, model_id, model_version)
+    # identities — 2 events x 2 identities x 3 brackets each — and forces a small
+    # page size (limit=5, well under 12) so a correct implementation MUST issue
+    # multiple pages to return them all.
+    from datetime import UTC, datetime, timedelta
+
+    from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+    base = datetime(2026, 7, 14, 12, 0, tzinfo=UTC)
+    seeded: list[dict[str, Any]] = []
+    i = 0
+    for event in ("KXBTC-26JUL1412", "KXETH-26JUL1412"):
+        for model_id, model_version in (("crypto_v16b", 1), ("crypto_v17_shadow", 2)):
+            for bracket in range(3):
+                seeded.append(
+                    {
+                        "domain": "crypto",
+                        "contract_id": f"{event}-B{bracket}",
+                        "prediction_id": f"pid_{i}",
+                        "model_id": model_id,
+                        "model_version": model_version,
+                        "regime_id": None,
+                        "predicted_at": base + timedelta(seconds=i),
+                        "predicted_prob": 0.1,
+                        "event_ticker": event,
+                        "settled_at": None,
+                        "is_backtest": False,
+                    }
+                )
+                i += 1
+    assert len(seeded) == 12  # > the forced page size (5) below
+
+    db = _PagingFakeDb(seeded)
+    rows = AlphaEventLedger(db=db).open_forecast_rows_for_domain("crypto", limit=5)
+
+    assert len(rows) == 12  # every seeded identity — not a truncated 5-row page
+    assert {r["prediction_id"] for r in rows} == {r["prediction_id"] for r in seeded}
+    assert len({r["prediction_id"] for r in rows}) == 12  # no duplicates from pagination
+
+
+def test_open_forecast_rows_for_domain_single_short_page_makes_one_call():
+    # The common case (backlog fits in one page) must not issue a spurious second
+    # round-trip: a short first page (< limit) should terminate the loop immediately.
+    from datetime import UTC, datetime
+
+    from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+    t = datetime(2026, 7, 14, 12, 0, tzinfo=UTC)
+    seeded = [
+        {
+            "domain": "crypto",
+            "contract_id": f"KXBTC-26JUL1412-B{i}",
+            "prediction_id": f"pid_{i}",
+            "model_id": "crypto_v16b",
+            "model_version": 1,
+            "regime_id": None,
+            "predicted_at": t,
+            "predicted_prob": 0.1,
+            "event_ticker": "KXBTC-26JUL1412",
+            "settled_at": None,
+            "is_backtest": False,
+        }
+        for i in range(3)
+    ]
+
+    class _CountingPagingFakeDb(_PagingFakeDb):
+        def __init__(self, rows: list[dict[str, Any]]) -> None:
+            super().__init__(rows)
+            self.calls = 0
+
+        def fetch_all_dicts(self, query, params=None):
+            self.calls += 1
+            return super().fetch_all_dicts(query, params)
+
+    db = _CountingPagingFakeDb(seeded)
+    rows = AlphaEventLedger(db=db).open_forecast_rows_for_domain("crypto", limit=500)
+    assert len(rows) == 3
+    assert db.calls == 1
+
+
+def test_open_forecast_rows_for_domain_tiebreak_across_page_boundary():
+    # Regression for the pagination cursor's SECOND key (prediction_id). The cursor is
+    # keyset ``(predicted_at, prediction_id)``, not predicted_at alone — because a group
+    # of rows sharing ONE predicted_at can STRADDLE a page boundary. A predicted_at-only
+    # cursor would either SKIP the same-timestamp rows after the boundary (WHERE
+    # predicted_at > cursor_at drops the ties) or DUPLICATE the boundary row (WHERE >=).
+    # This seeds a 3-row tie group (all sharing predicted_at T, distinct prediction_ids,
+    # distinct identities) positioned at rows N-1/N/N+1 for page size N=4, so the
+    # page-1/page-2 split falls in the MIDDLE of the tie group, then asserts every row is
+    # returned EXACTLY once.
+    from datetime import UTC, datetime, timedelta
+
+    from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+    base = datetime(2026, 7, 14, 12, 0, tzinfo=UTC)
+    tie_at = base + timedelta(seconds=3)  # the shared predicted_at of the straddle group
+    # Row i's predicted_at: 0,1,2 distinct+early; 3,4,5 all == tie_at (the tie group);
+    # 6 later. With page size 4 the boundary falls between idx 3 and idx 4 — i.e. inside
+    # the tie group. prediction_ids are zero-padded so their string order (pid_03 <
+    # pid_04 < pid_05) is deterministic, matching the outer ORDER BY tie-break.
+    times = [
+        base,
+        base + timedelta(seconds=1),
+        base + timedelta(seconds=2),
+        tie_at,
+        tie_at,
+        tie_at,
+        base + timedelta(seconds=4),
+    ]
+    seeded = [
+        {
+            "domain": "crypto",
+            "contract_id": f"KXBTC-26JUL1412-B{i}",  # distinct identity per row → no dedup collapse
+            "prediction_id": f"pid_{i:02d}",
+            "model_id": "crypto_v16b",
+            "model_version": 1,
+            "regime_id": None,
+            "predicted_at": times[i],
+            "predicted_prob": 0.1,
+            "event_ticker": "KXBTC-26JUL1412",
+            "settled_at": None,
+            "is_backtest": False,
+        }
+        for i in range(7)
+    ]
+    # Sanity: the three tie rows share one predicted_at and straddle the page-4 boundary.
+    assert sum(1 for r in seeded if r["predicted_at"] == tie_at) == 3
+
+    class _CountingPagingFakeDb(_PagingFakeDb):
+        def __init__(self, rows: list[dict[str, Any]]) -> None:
+            super().__init__(rows)
+            self.calls = 0
+
+        def fetch_all_dicts(self, query, params=None):
+            self.calls += 1
+            return super().fetch_all_dicts(query, params)
+
+    db = _CountingPagingFakeDb(seeded)
+    rows = AlphaEventLedger(db=db).open_forecast_rows_for_domain("crypto", limit=4)
+
+    returned = [r["prediction_id"] for r in rows]
+    assert len(returned) == 7  # every row (no tie-group row skipped)
+    assert set(returned) == {r["prediction_id"] for r in seeded}
+    assert len(set(returned)) == 7  # no boundary row duplicated
+    # Exactly two pages: a full first page (4) then a short second page (3). An
+    # under-advancing cursor would still (eventually) return the right rows but via more
+    # pages — this pins the page count so that regression is caught (mirrors the
+    # short-page test's db.calls assertion).
+    assert db.calls == 2
+
+
+def test_on_settlement_skips_crypto_single_settler():
+    # P1b single-settler (2026-07-15, panel-unanimous): the bus path is the paper
+    # book settling its traded positions; for crypto it back-filled paper PnL onto
+    # record_only FORECAST rows seconds before the joint sweep, tripping the
+    # fail-closed event_has_settled_bracket guard and stranding the other ~180
+    # brackets open forever (observed live, KXBTC-26JUL1422). on_settlement must
+    # SKIP crypto — the sweep (mark_settled_forecasts) is crypto's only settler.
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _make_signal(contract_id="KXBTC-26JUL1522-B64650", domain="crypto", metadata={})
+    mint_signal_provenance(sig, model_id="crypto_v16b", model_version=16)
+    pid = ledger.record_prediction(
+        sig,
+        event_ticker="KXBTC-26JUL1522",
+        strike_type="between",
+        floor_strike=64600.0,
+        cap_strike=64699.99,
+        record_only=True,
+    )
+    ev = _settlement_for(sig, pnl=-3222)
+    ledger.on_settlement(ev)
+    assert db.rows[pid]["settled_at"] is None  # row stays OPEN for the sweep
+    assert db.rows[pid].get("realized_pnl_cents") is None  # no paper PnL on a forecast row
+    # The guard lives ONLY at the bus entrypoint: a DIRECT settle call still lands
+    # (proving mark_settled itself is un-gated). The sweep's real API —
+    # mark_settled_forecasts — never routes through on_settlement at all
+    # (structurally disjoint) and is pinned by its own dedicated test
+    # (test_mark_settled_forecasts_settles_all_open_rows_for_contract); the
+    # generic FakeDb here doesn't emulate its UPDATE, so we assert the guard
+    # boundary with mark_settled directly.
+    assert ledger.mark_settled(ev, settle_reason="forecast") is True
+    assert db.rows[pid]["settle_reason"] == "forecast"
+
+
+def test_on_settlement_non_crypto_still_settles():
+    # Regression: the single-settler guard is crypto-ONLY — an nfl bus settlement
+    # back-fills exactly as before (incl. the position-upgrade design at
+    # test_position_settle_upgrades_forecast_settled_row).
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal()  # nfl_v3
+    pid = ledger.record_prediction(sig)
+    ledger.on_settlement(_settlement_for(sig, pnl=400))
+    assert db.rows[pid]["settled_at"] is not None
+    assert db.rows[pid]["realized_pnl_cents"] == 400
 
 
 def test_position_settle_upgrades_forecast_settled_row():

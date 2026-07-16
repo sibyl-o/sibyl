@@ -571,7 +571,12 @@ def _pipeline_trader(client, *, require: bool = True):
 
 
 class TestQuoteGatePipeline:
-    async def test_skipped_contract_is_still_recorded_pre_gate(self):
+    async def test_skipped_crypto_not_recorded_mid_loop_quote_gate_still_blocks(self):
+        # P1b (ADR-023): crypto records its FULL ladder via the end-of-cycle
+        # single-writer pass (_record_crypto_full_ladders), NOT mid-loop — so a
+        # quote-skipped crypto signal is NOT recorded here (the measure-everything
+        # guarantee is relocated to the end-of-cycle pass, covered in
+        # test_live_trader_crypto_full_ladder). The quote gate itself is unchanged.
         sig = _sig(price_cents=30)
         client = PaperMarketClient()
         client.register_contract(sig.contract_id, mid_price_cents=30, quote_source="model_seed")
@@ -579,9 +584,9 @@ class TestQuoteGatePipeline:
 
         await trader._process_cycle_signals([sig], positions=[])
 
-        # Measurement happened (ADR-021 measure-everything)…
-        assert f"record:{sig.contract_id}" in calls
-        # …but the trade path was never reached: no risk check, no order.
+        # Single-writer: crypto is NOT recorded mid-loop.
+        assert f"record:{sig.contract_id}" not in calls
+        # …and the trade path was still never reached: no risk check, no order.
         risk.check_signal.assert_not_called()
         executor.submit_signal.assert_not_awaited()
         assert trader._signals_blocked_quote == 1

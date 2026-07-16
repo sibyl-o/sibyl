@@ -11,6 +11,8 @@ placeholder note, so the dashboard renders Mdl / edges / EV as em-dash.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 
 from sibyl.monitoring.opportunities.mlb import MLBOpportunityScanner
@@ -103,3 +105,21 @@ class TestRealModelPathUnaffected:
         )
         op = scanner._score_one(_market("KXMLB-26-WIN-NYY", yes_ask=45), {}, {})
         assert op is None
+
+
+class TestParseStartsAt:
+    """_parse_starts_at consumes the parser's full-UTC game_start_utc (post ET-fix):
+    a late game's start lands on the correct (possibly next) UTC day, not a raw ET
+    time-of-day stamped on game_date."""
+
+    def test_uses_full_utc_start(self) -> None:
+        dt = MLBOpportunityScanner._parse_starts_at("2026-05-11", "2026-05-12T02:10:00+00:00")
+        assert dt == datetime(2026, 5, 12, 2, 10, tzinfo=UTC)
+
+    def test_falls_back_to_game_date_midnight_when_no_start(self) -> None:
+        # MLB tickers with no time (futures/spread/total) → midnight UTC on the date.
+        dt = MLBOpportunityScanner._parse_starts_at("2026-05-11", None)
+        assert dt == datetime(2026, 5, 11, 0, 0, tzinfo=UTC)
+
+    def test_none_inputs_yield_none(self) -> None:
+        assert MLBOpportunityScanner._parse_starts_at(None, None) is None

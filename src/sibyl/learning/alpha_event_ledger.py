@@ -121,8 +121,9 @@ _OPEN_FORECAST_SELECT = (
     "ORDER BY predicted_at ASC"
 )
 
-# Default LIMIT for the domain-scoped sweep select. Exposed so the sweep caller
-# (live_trader._sweep_forecast_domain) can detect a FULL window that settled 0 —
+# Page size for the domain-scoped sweep select's cursor pagination (see
+# ``open_forecast_rows_for_domain``). Exposed so the sweep caller
+# (live_trader._sweep_forecast_domain) can detect a FULL final page that settled 0 —
 # the head-of-line starvation signature — without hardcoding a second constant.
 OPEN_FORECAST_DEFAULT_LIMIT = 500
 
@@ -131,17 +132,26 @@ OPEN_FORECAST_DEFAULT_LIMIT = 500
 # identity instead of a config-derived model_id (which starved nhl — filesystem-pinned
 # config → '' → silent skip — and can never cover challenger/cohort books). Rows with
 # empty identity are excluded HERE (they cannot be settled per-model downstream and
-# would surface as unattributable measurement noise). LIMIT bounds a backlog spike;
-# the sweep catches up across cycles.
+# would surface as unattributable measurement noise). ``LIMIT`` bounds ONE PAGE;
+# ``open_forecast_rows_for_domain`` loops this query to fetch every page (task #4,
+# P1b) — a single fixed-LIMIT SELECT silently truncated once one crypto event's
+# ~188-bracket full-ladder recording × N concurrent events × 2 identities
+# (production + shadow) routinely exceeded the old 500-row cap, and the un-returned
+# brackets could never settle (a scalar-bracket partition never completes → the
+# scorer drops the whole event).
 #
 # Head-of-line starvation fix (panel-approved 2026-07-02): the per-(contract, model,
 # version) dedup is pushed DOWN to SQL — the inner ``DISTINCT ON`` (the #1135 /
 # task-#55 scoreboard precedent) keeps the EARLIEST ``predicted_at`` row per identity
-# IN POSTGRES, so the outer LIMIT bounds *identities*, not raw rows. Before this the
-# LIMIT applied to raw rows ordered by ``predicted_at ASC``: a block of ancient,
+# IN POSTGRES, so ``LIMIT`` bounds *identities*, not raw rows. Before this the LIMIT
+# applied to raw rows ordered by ``predicted_at ASC``: a block of ancient,
 # permanently-unresolvable rows (3.7k legacy economics rows on gmk) pinned the window
 # forever and everything younger starved. The outer query re-imposes the chronological
-# ``predicted_at`` order the caller documents (oldest identities settle first).
+# ``predicted_at`` order the caller documents (oldest identities settle first), with
+# ``prediction_id`` (globally unique — the table's PK) as a tie-breaker so ties on
+# ``predicted_at`` sort deterministically — required for the cursor pagination below
+# to be stable (a non-deterministic order among ties could skip or repeat a row across
+# pages).
 _OPEN_FORECAST_DOMAIN_SELECT = (
     "SELECT contract_id, prediction_id, model_id, model_version, regime_id, "
     "predicted_at, predicted_prob, event_ticker FROM ("
@@ -153,9 +163,37 @@ _OPEN_FORECAST_DOMAIN_SELECT = (
     "AND settled_at IS NULL AND COALESCE(is_backtest, FALSE) = FALSE "
     "AND model_id IS NOT NULL AND model_id <> '' AND model_version IS NOT NULL "
     "ORDER BY contract_id, model_id, model_version, predicted_at ASC"
-    ") d ORDER BY predicted_at ASC "
+    ") d ORDER BY predicted_at ASC, prediction_id ASC "
     "LIMIT %s"
 )
+
+# Pagination continuation (task #4, P1b): the SAME identity-deduped set as
+# ``_OPEN_FORECAST_DOMAIN_SELECT`` above, but resumes strictly AFTER the caller's
+# last-seen cursor ``(predicted_at, prediction_id)`` — the stable 2-column key the
+# outer ``ORDER BY`` sorts on. Used by ``open_forecast_rows_for_domain`` for every
+# page after the first; the loop stops on a short page (< the page size), so the
+# accumulated result is ALWAYS the complete open set, never a truncated window.
+_OPEN_FORECAST_DOMAIN_SELECT_PAGE = (
+    "SELECT contract_id, prediction_id, model_id, model_version, regime_id, "
+    "predicted_at, predicted_prob, event_ticker FROM ("
+    "SELECT DISTINCT ON (contract_id, model_id, model_version) "
+    "contract_id, prediction_id, model_id, model_version, regime_id, "
+    "predicted_at, predicted_prob, event_ticker "
+    "FROM alpha_event_ledger "
+    "WHERE domain = %s "
+    "AND settled_at IS NULL AND COALESCE(is_backtest, FALSE) = FALSE "
+    "AND model_id IS NOT NULL AND model_id <> '' AND model_version IS NOT NULL "
+    "ORDER BY contract_id, model_id, model_version, predicted_at ASC"
+    ") d WHERE (predicted_at, prediction_id) > (%s, %s) "
+    "ORDER BY predicted_at ASC, prediction_id ASC "
+    "LIMIT %s"
+)
+
+# Defensive cap on pagination pages (never expected to bind — ``prediction_id`` is
+# the table's globally-unique PK, so a correct DB strictly advances the cursor every
+# page). Guards against a hang (rather than a mere truncation) if a DB implementation
+# ever violates that invariant; logged loudly, never a silent infinite loop.
+_OPEN_FORECAST_MAX_PAGES = 2000
 
 
 # ── Provenance mint ────────────────────────────────────────────────────────
@@ -263,6 +301,7 @@ class AlphaEventLedger:
         "floor_strike",
         "cap_strike",
         "is_backtest",
+        "record_only",
     )
 
     def __init__(self, db: _DbLike | None = None) -> None:
@@ -395,17 +434,56 @@ class AlphaEventLedger:
         back-fill itself settles EVERY open row for that identity). Rows with empty
         identity are excluded by the SELECT. Fail-soft: empty list on no DB / error.
 
+        Cursor-paginated (task #4, P1b): ``limit`` is a PAGE size, not a cap on the
+        return set. This loops ``_OPEN_FORECAST_DOMAIN_SELECT`` /
+        ``_OPEN_FORECAST_DOMAIN_SELECT_PAGE``, resuming each page from the previous
+        page's last row's ``(predicted_at, prediction_id)`` cursor, until a short page
+        (< ``limit``) signals the end — so the return set is ALWAYS the complete open
+        set for ``domain``, never a truncated single-page window. (Before this fix, a
+        crypto event's ~188-bracket full-ladder recording × N concurrent events × 2
+        identities routinely exceeded the fixed 500-row cap, silently dropping the
+        excess brackets — a scalar-bracket partition never completes without every
+        bracket, so the dropped event was invisible to the scorer.)
+
         The dedup is pushed down to SQL (``DISTINCT ON`` — see
-        ``_OPEN_FORECAST_DOMAIN_SELECT``) so ``limit`` bounds *identities*, not raw
+        ``_OPEN_FORECAST_DOMAIN_SELECT``) so each page bounds *identities*, not raw
         rows; the Python dedup below is KEPT as a backstop for the in-memory unit
         FakeDbs, which return every row instead of executing the query (it is
-        idempotent over already-deduped rows — the scoreboard #55 precedent).
+        idempotent over already-deduped rows — the scoreboard #55 precedent). Such a
+        fake normally returns everything on the FIRST call (a short page), so the loop
+        still terminates after one page.
         """
         db = self._db
         if db is None:
             return []
+        page_size = int(limit)
+        all_rows: list[dict[str, Any]] = []
+        cursor: tuple[Any, Any] | None = None
         try:
-            rows = db.fetch_all_dicts(_OPEN_FORECAST_DOMAIN_SELECT, (domain, int(limit)))
+            for _ in range(_OPEN_FORECAST_MAX_PAGES):
+                if cursor is None:
+                    page = db.fetch_all_dicts(_OPEN_FORECAST_DOMAIN_SELECT, (domain, page_size))
+                else:
+                    page = db.fetch_all_dicts(
+                        _OPEN_FORECAST_DOMAIN_SELECT_PAGE,
+                        (domain, cursor[0], cursor[1], page_size),
+                    )
+                if not page:
+                    break
+                all_rows.extend(page)
+                last = page[-1]
+                cursor = (last.get("predicted_at"), last.get("prediction_id"))
+                if len(page) < page_size:
+                    break
+            else:
+                logger.warning(
+                    "AlphaEventLedger.open_forecast_rows_for_domain: hit the %d-page "
+                    "safety cap for domain=%s (%d rows fetched) — cursor may not be "
+                    "advancing; returning what was fetched so far",
+                    _OPEN_FORECAST_MAX_PAGES,
+                    domain,
+                    len(all_rows),
+                )
         except Exception:
             logger.debug(
                 "AlphaEventLedger.open_forecast_rows_for_domain failed for %s",
@@ -414,7 +492,7 @@ class AlphaEventLedger:
             )
             return []
         by_key: dict[tuple[str, str, Any], dict[str, Any]] = {}
-        for r in rows:  # ASC predicted_at → first seen per identity is the earliest
+        for r in all_rows:  # ASC predicted_at → first seen per identity is the earliest
             cid = r.get("contract_id")
             if cid is None:
                 continue
@@ -529,6 +607,7 @@ class AlphaEventLedger:
         floor_strike: float | None = None,
         cap_strike: float | None = None,
         is_backtest: bool = False,
+        record_only: bool = False,
     ) -> str | None:
         """Insert the open (unsettled) ledger row for one prediction.
 
@@ -537,6 +616,10 @@ class AlphaEventLedger:
         successful insert, else ``None`` (missing provenance, no DB, or a write
         error — all logged, never raised). Idempotent via the table's natural
         key (``ON CONFLICT DO NOTHING``).
+
+        ``record_only`` (P1b) tags a row minted purely to complete a
+        scalar-bracket partition's forecast ladder (quantity=0, no position) —
+        NOT part of the natural key, so it never affects idempotency.
         """
         try:
             return self._record_prediction(
@@ -549,6 +632,7 @@ class AlphaEventLedger:
                 floor_strike=floor_strike,
                 cap_strike=cap_strike,
                 is_backtest=is_backtest,
+                record_only=record_only,
             )
         except Exception:
             logger.warning(
@@ -570,6 +654,7 @@ class AlphaEventLedger:
         floor_strike: float | None,
         cap_strike: float | None,
         is_backtest: bool,
+        record_only: bool = False,
     ) -> str | None:
         meta: dict[str, Any] = dict(signal.metadata or {})
         model_id = meta.get("model_id")
@@ -641,6 +726,7 @@ class AlphaEventLedger:
             floor_strike,
             cap_strike,
             bool(is_backtest),
+            bool(record_only),
         )
 
         db = self._db
@@ -674,7 +760,22 @@ class AlphaEventLedger:
         ``SettlementBus`` (not the factory hub), so production never sees backtest
         events, but the gate is honoured defensively. ``mark_settled`` is itself
         fail-soft, so this never raises into the bus.
+        SINGLE-SETTLER for crypto (P1b follow-up, 2026-07-15, panel-unanimous):
+        crypto scalar-bracket rows are settled ONLY by the dedicated joint sweep
+        (``LiveTrader._settle_crypto_brackets`` → :meth:`mark_settled_forecasts`,
+        authoritative Kalshi per-contract results, whole-partition-or-nothing).
+        The bus path here is the PAPER BOOK settling its traded positions — live
+        soak (KXBTC-26JUL1422) showed it back-filling paper-position PnL onto
+        ``record_only`` FORECAST rows seconds before the sweep, which tripped the
+        fail-closed ``event_has_settled_bracket`` guard and stranded the other
+        ~180 brackets open forever (the sweep's exactly-one-YES check is only
+        meaningful over an all-open partition). Post-P1b every crypto ledger row
+        is a forecast (single-writer), so the symmetric invariant is single-
+        settler: skip crypto here; paper-book PnL stays in the paper book.
+        Non-crypto domains are unchanged.
         """
+        if str(getattr(event, "domain", "") or "").strip().lower() == "crypto":
+            return
         is_bt = bool(getattr(event, "is_backtest", False))
         self.mark_settled(event, is_backtest=is_bt)
 

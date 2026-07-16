@@ -46,6 +46,14 @@ class PredictionQualityConfig:
     dead_zone_upper: float = 0.55
     # Enable dead zone filtering
     enforce_dead_zone: bool = False
+    # Confidence floor (2026-07-13, always-on). A confidence at/below this is the
+    # model reporting NO information (starved features / no-edge stub); trading on
+    # it is negative-EV by construction. This is the backstop to the model-side
+    # honest-confidence guard (starvation_guard.py) — orthogonal to the prob
+    # dead-zone above, which stays OFF because legitimate sports moneylines are
+    # often genuinely ~0.5 WITH real confidence. Only starved/uninformed signals
+    # floor to ~0, so this never blocks a real near-even call.
+    min_confidence: float = 1e-6
     # Maximum acceptable expert failure ratio before blocking.
     # Production default: 50% — block if majority of experts failed.
     # 1.0 = disabled. Override in config for domains without DL experts.
@@ -120,6 +128,34 @@ class PredictionQualityGate:
                 reason = prediction.get("model_type", "ml_unavailable")
                 reasons.append(f"model_should_trade=False ({reason})")
                 details["should_trade"] = "BLOCKED"
+
+        # Check 1b: Confidence floor (2026-07-13). conf<=floor == the model has
+        # no information — a starved/uninformed prediction that is negative-EV to
+        # trade. Backstop to the model-side honest-confidence guard. Only fires on
+        # a prediction that carries an explicit confidence key. Cross-domain
+        # invariant: any prediction carrying a confidence key and intended to
+        # trade MUST have confidence > floor; zero/negative/NaN/non-numeric means
+        # "do not trade". FAIL-CLOSED (panel 2026-07-13): a non-numeric or NaN
+        # confidence is MORE uninformed than 0.0, so it is BLOCKED, never allowed
+        # to raise past the gate's fail-open wrapper into the trade path.
+        if "confidence" in prediction:
+            import math
+
+            checks_run += 1
+            confidence = prediction.get("confidence")
+            try:
+                conf_val = float(confidence) if confidence is not None else float("nan")
+            except (TypeError, ValueError):
+                conf_val = float("nan")
+            if math.isnan(conf_val) or conf_val <= self.config.min_confidence:
+                checks_failed += 1
+                reasons.append(
+                    f"confidence={confidence!r} not > floor {self.config.min_confidence} "
+                    "(uninformed / starved / malformed prediction)"
+                )
+                details["confidence_floor"] = "BLOCKED"
+            else:
+                details["confidence_floor"] = "OK"
 
         # Check 2: Data freshness
         freshness = context.get("data_freshness", {})

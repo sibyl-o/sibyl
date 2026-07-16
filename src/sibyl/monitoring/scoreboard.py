@@ -78,6 +78,7 @@ from sibyl.monitoring.scoreboard_metrics import (
     expected_calibration_error,
     guard_small_sample,
     log_loss,
+    partition_sum_coherent,
     rank_ic,
     ranked_probability_score,
     top1_hit,
@@ -703,6 +704,7 @@ def compute_scalar_bracket_scoreboard(
     diag_out: list[float] = []
     scored_eids: list[str] = []  # event ids that scored complete (subscriber dedup)
     n_incomplete = 0
+    n_uncalibrated = 0  # complete partitions dropped because Σp is not ~1 (P0b firewall)
     n_brackets_scored = 0
     n_market_ineligible = 0  # model-scored events excluded from the market baseline
 
@@ -727,6 +729,18 @@ def compute_scalar_bracket_scoreboard(
             continue
         if any(b.get("predicted_prob") is None for b in brows):
             n_incomplete += 1
+            continue
+
+        # (3b) partition-sum firewall (P0b): a mutually-exclusive partition's YES
+        # probabilities must sum to ~1. ``ranked_probability_score`` renormalizes
+        # internally (``p / total``), so a Σp=1.55 partition would be silently
+        # rescaled into a fake distribution and score a NUMBER that is not a real
+        # RPS. Drop it (counted, never scored, never renormalized) — the honest
+        # move under ADR-021. Tracked SEPARATELY from ``n_incomplete`` so a rising
+        # un-calibrated rate is distinguishable from a rising void/incomplete rate.
+        part_probs = np.asarray([float(b["predicted_prob"]) for b in brows], dtype=float)
+        if not partition_sum_coherent(part_probs):
+            n_uncalibrated += 1
             continue
 
         # (4) order by price, score.
@@ -789,6 +803,12 @@ def compute_scalar_bracket_scoreboard(
     health = {
         "n_events": n_events,
         "n_incomplete_events": n_incomplete,
+        # Complete partitions dropped by the Σp≈1 firewall (P0b) — the crypto model
+        # emits per-bracket probabilities that don't sum to 1 (an un-normalized
+        # partition), so scoring them would renormalize a distribution the model
+        # never emitted. Surfaced so the un-calibrated rate drives the model-side
+        # normalization fix, and is not mistaken for void/incomplete exclusions.
+        "n_uncalibrated_events": n_uncalibrated,
         "n_brackets_scored": n_brackets_scored,
         # Market-baseline eligibility (migration 049): model-scored events whose
         # partition carried a NULL or exact-50-placeholder market price on any
@@ -1025,6 +1045,9 @@ _LEDGER_SELECT = (
     "WHERE model_id = %s AND model_version = %s AND domain = %s "
     "AND settled_at IS NOT NULL "
     "AND COALESCE(is_backtest, FALSE) = FALSE "
+    # migration 052: lookahead-contaminated rows (predicted_at >= game_start,
+    # the MLB 07-11/12 burst) are flagged out of measurement without deletion.
+    "AND NOT COALESCE(quarantined, FALSE) "
     "AND settled_at >= %s "
     "ORDER BY contract_id, predicted_at ASC"
     ") d ORDER BY settled_at ASC"
@@ -1036,7 +1059,8 @@ _LEDGER_SELECT = (
 _DISTINCT_BINARY_KEYS_SELECT = (
     "SELECT DISTINCT model_id, model_version, domain FROM alpha_event_ledger "
     "WHERE domain = ANY(%s) AND settled_at IS NOT NULL "
-    "AND COALESCE(is_backtest, FALSE) = FALSE"
+    "AND COALESCE(is_backtest, FALSE) = FALSE "
+    "AND NOT COALESCE(quarantined, FALSE)"  # migration 052 (see _LEDGER_SELECT)
 )
 
 # Idempotent-on-the-settlement-set longitudinal series (ADR-021 Phase-2 entry
@@ -1102,10 +1126,14 @@ _SCALAR_LEDGER_SELECT = (
     "FROM alpha_event_ledger "
     "WHERE model_id = %s AND model_version = %s AND domain = %s "
     "AND COALESCE(is_backtest, FALSE) = FALSE "
+    "AND NOT COALESCE(quarantined, FALSE) "  # migration 052 (see _LEDGER_SELECT)
     "AND event_ticker IN ("
     "  SELECT event_ticker FROM alpha_event_ledger "
     "  WHERE model_id = %s AND model_version = %s AND domain = %s "
     "  AND settled_at IS NOT NULL AND COALESCE(is_backtest, FALSE) = FALSE "
+    # migration 052: exclude quarantined rows from the recency ranking too, or a
+    # contaminated row's settled_at could claim a top-N slot the outer query then drops.
+    "  AND NOT COALESCE(quarantined, FALSE) "
     "  AND event_ticker IS NOT NULL "
     "  GROUP BY event_ticker ORDER BY max(settled_at) DESC LIMIT %s"
     ") "
@@ -1169,10 +1197,14 @@ _CRPS_LEDGER_SELECT = (
     "FROM alpha_event_ledger "
     "WHERE model_id = %s AND model_version = %s AND domain = %s "
     "AND COALESCE(is_backtest, FALSE) = FALSE "
+    "AND NOT COALESCE(quarantined, FALSE) "  # migration 052 (see _LEDGER_SELECT)
     "AND event_ticker IN ("
     "  SELECT event_ticker FROM alpha_event_ledger "
     "  WHERE model_id = %s AND model_version = %s AND domain = %s "
     "  AND settled_at IS NOT NULL AND COALESCE(is_backtest, FALSE) = FALSE "
+    # migration 052: exclude quarantined rows from the recency ranking too, or a
+    # contaminated row's settled_at could claim a top-N slot the outer query then drops.
+    "  AND NOT COALESCE(quarantined, FALSE) "
     "  AND event_ticker IS NOT NULL "
     "  GROUP BY event_ticker ORDER BY max(settled_at) DESC LIMIT %s"
     ") "
@@ -2030,9 +2062,11 @@ class ScoreboardSubscriber:
         self.computed += 1
         self.last_scalar_result = result
         n_incomplete = int(result.health.get("n_incomplete_events") or 0)
+        n_uncalibrated = int(result.health.get("n_uncalibrated_events") or 0)
         logger.info(
             "scoreboard %s v%s domain=%s: RPS n_events=%d rps=%s top1=%s (baseline=%s) "
-            "brier_diag=%s n_incomplete=%d market_rps=%s rps_skill=%s n_market_events=%d",
+            "brier_diag=%s n_incomplete=%d n_uncalibrated=%d market_rps=%s rps_skill=%s "
+            "n_market_events=%d",
             model_id,
             model_version,
             domain,
@@ -2042,6 +2076,7 @@ class ScoreboardSubscriber:
             _fmt(result.top1_baseline),
             _fmt(result.brier),
             n_incomplete,
+            n_uncalibrated,
             _fmt(result.market_rps),
             _fmt(result.rps_skill),
             result.n_market_events,
@@ -2180,6 +2215,39 @@ class ScoreboardSubscriber:
             n_bins=self._config.n_bins,
         )
         if result.n_events < self._config.min_observations:
+            # OBSERVABILITY (2026-07-13): this early-return is why weather sat at
+            # "settled but unscored" for 355 events with NO visible reason — the
+            # diagnostic health counters were only logged AFTER the persist below,
+            # which is never reached when n_events==0. Surface them HERE so a
+            # zero-scored cohort is never silent again. Confirmed root cause: the
+            # weather model emits an INCOHERENT exceedance CDF across the ladder
+            # (e.g. P(high>93.5)=0.62 > P(high>91.5)=0.32 — impossible), so
+            # compute_weather_crps_scoreboard correctly rejects every event as
+            # n_incoherent. The per-leg OUTCOMES are coherent (B=below/T=above,
+            # verified against realized_value); it is the model's per-contract
+            # PROBABILITIES that are non-monotone. Fixing the model's CDF
+            # coherence is a scoped follow-up — NOT rushed, since scoring an
+            # incoherent CDF would publish WRONG CRPS (worse than empty).
+            if rows:
+                h = result.health or {}
+                logger.warning(
+                    "scoreboard crps: %s v%s %s/%s fetched %d ledger row(s) but "
+                    "scored %d event(s) (< min_observations=%d) — no point "
+                    "written. health: incoherent=%s incomplete=%s "
+                    "unparseable_rows=%s legs_scored=%s. (incoherent = model CDF "
+                    "non-monotone; see the 2026-07-13 weather-CRPS follow-up)",
+                    model_id,
+                    model_version,
+                    domain,
+                    metric,
+                    len(rows),
+                    result.n_events,
+                    self._config.min_observations,
+                    h.get("n_incoherent_events"),
+                    h.get("n_incomplete_events"),
+                    h.get("n_unparseable_rows"),
+                    h.get("n_legs_scored"),
+                )
             return  # no complete coherent ladder for this family yet.
 
         scored = {str(s) for s in (result.health.get("scored_event_ids") or ())}

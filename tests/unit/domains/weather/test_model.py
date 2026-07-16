@@ -168,6 +168,101 @@ class TestDailyHighPrediction:
 
 
 # -------------------------------------------------------------------
+# TestContractDirection (W-a: apply parsed T/B direction, not just metric)
+# -------------------------------------------------------------------
+
+
+class TestContractDirection:
+    """The parsed T/B direction — not the high/low metric — decides P(YES).
+
+    A Kalshi high-temp market lists both an above (T) and a below (B) contract on
+    the same threshold. Before this fix predict_full branched only on the metric
+    (daily_high→P(high>thr)), so every below (B) contract recorded the inverted
+    (exceedance) probability as its YES prob.
+    """
+
+    def test_above_and_below_are_complementary_sides(
+        self,
+        model: WeatherPredictionModel,
+    ) -> None:
+        """T(above) and B(below) on the same event are complementary → sum to 1."""
+        above = _meta(city="CHI", threshold=35)  # no direction → daily_high default T
+        below = _meta(city="CHI", threshold=35)
+        below.extra["direction"] = "B"
+        r_above = model.predict_full("KXHIGHCHI-26JAN15-T35", above, forecast_high_f=42.0)
+        r_below = model.predict_full("KXHIGHCHI-26JAN15-B35", below, forecast_high_f=42.0)
+        # Forecast 42 vs threshold 35: above is likely, below is unlikely.
+        assert r_above["probability"] > 0.5
+        assert r_below["probability"] < 0.5
+        # P(high>35) + P(high<=35) == 1 for the same fitted distribution.
+        assert r_above["probability"] + r_below["probability"] == pytest.approx(1.0, abs=1e-9)
+
+    def test_daily_high_default_direction_unchanged(
+        self,
+        model: WeatherPredictionModel,
+    ) -> None:
+        """No direction key on a daily_high contract → above (T), behaviour preserved."""
+        meta = _meta(city="CHI", threshold=35)
+        result = model.predict_full("KXHIGH-26JAN15-CHI-T35", meta, forecast_high_f=42.0)
+        assert result["probability"] > 0.5  # unchanged: still P(high>35)
+
+    def test_daily_low_above_direction_flips(
+        self,
+        model: WeatherPredictionModel,
+    ) -> None:
+        """daily_low + T(above): YES = low > threshold, the complement of the below side."""
+        meta = _meta(city="CHI", threshold=20, contract_type="daily_low")
+        meta.extra["direction"] = "T"
+        result = model.predict_full("KXLOW-26JAN15-CHI-T20", meta, forecast_low_f=15.0)
+        # forecast low 15 < threshold 20 → P(low>20) is LOW (the flip of P(low<20)).
+        assert result["probability"] < 0.5
+
+    @pytest.mark.parametrize(
+        ("contract_type", "direction", "forecast_key", "forecast", "expect_high"),
+        [
+            # forecast is FAR on the YES side, so P(YES) must be > 0.5 (expect_high),
+            # or FAR on the NO side, so P(YES) < 0.5. One row per (metric × direction).
+            ("daily_high", "T", "forecast_high_f", 50.0, True),  # high>>35 → above YES
+            ("daily_high", "B", "forecast_high_f", 50.0, False),  # high>>35 → below NO
+            ("daily_low", "B", "forecast_low_f", 10.0, True),  # low<<20 → below YES
+            ("daily_low", "T", "forecast_low_f", 10.0, False),  # low<<20 → above NO
+        ],
+    )
+    def test_direction_matrix(
+        self,
+        model: WeatherPredictionModel,
+        contract_type: str,
+        direction: str,
+        forecast_key: str,
+        forecast: float,
+        expect_high: bool,
+    ) -> None:
+        thr = 35 if contract_type == "daily_high" else 20
+        meta = _meta(city="CHI", threshold=thr, contract_type=contract_type)
+        meta.extra["direction"] = direction
+        result = model.predict_full("KX-26JAN15-CHI", meta, **{forecast_key: forecast})
+        if expect_high:
+            assert result["probability"] > 0.5
+        else:
+            assert result["probability"] < 0.5
+
+    def test_malformed_direction_falls_back_to_metric_natural(
+        self,
+        model: WeatherPredictionModel,
+    ) -> None:
+        """A garbage direction must not silently return the canonical side unflagged.
+
+        It falls back to the metric-natural side (== old behaviour) — for daily_high
+        that is above (T), so no flip: same as the default-direction case.
+        """
+        meta = _meta(city="CHI", threshold=35)
+        meta.extra["direction"] = "GARBAGE"
+        result = model.predict_full("KXHIGH-26JAN15-CHI-X35", meta, forecast_high_f=42.0)
+        # Falls back to daily_high default (T) → P(high>35) high, unchanged.
+        assert result["probability"] > 0.5
+
+
+# -------------------------------------------------------------------
 # TestDailyLowPrediction
 # -------------------------------------------------------------------
 

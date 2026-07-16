@@ -273,17 +273,20 @@ class TestTransformerGuard:
         assert sim._model is None
 
     def test_falls_back_to_tfidf_when_transformers_unavailable(self):
-        """Even if use_transformer=True, if the library is not installed we
-        gracefully fall back.  (We cannot un-import it in this test, so we
-        just verify the flag mechanism.)
+        """Even with use_transformer=True, construction must NEVER crash and must
+        gracefully fall back to TF-IDF whenever the transformer is unusable —
+        whether the library is not installed OR the model cannot load (offline /
+        no cache). The invariant is ``_use_transformer  ⇔  _model is not None``.
         """
-        sim = EmbeddingSimilarity(use_transformer=True)
-        if _HAS_TRANSFORMERS:
-            assert sim._use_transformer is True
-        else:
-            # sentence-transformers not installed — should silently disable
+        sim = EmbeddingSimilarity(use_transformer=True)  # must not raise
+        # Consistency: the flag is set iff a model actually loaded.
+        assert sim._use_transformer == (sim._model is not None)
+        if not _HAS_TRANSFORMERS:
+            # Library absent → definitely disabled.
             assert sim._use_transformer is False
             assert sim._model is None
+        # Either way, similarity still works via the TF-IDF fallback.
+        assert 0.0 <= sim.similarity("BTC above 70k", "Bitcoin over $70K") <= 1.0
 
     def test_has_transformers_flag_is_bool(self):
         assert isinstance(_HAS_TRANSFORMERS, bool)
