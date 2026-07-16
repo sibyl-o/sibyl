@@ -97,3 +97,105 @@ def test_filter_window_streams_trailing_days(tmp_path):
     kept = [json.loads(line)["x"] for line in dst.read_text().splitlines()]
     assert n == 2
     assert kept == ["recent", "no_decided_at_kept_defensively"]
+
+
+def test_filter_window_era_floor_excludes_dead_stream_rows(tmp_path):
+    # Pre-registered dead-era exclusion (#1363): rows decided before the floor
+    # are fabricated constants and must NOT enter the READY-gate diagnostics,
+    # even when the trailing window would otherwise include them.
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 7, 20, tzinfo=UTC)  # 90d window reaches back to April
+    src = tmp_path / "src.jsonl"
+    rows = [
+        {"decided_at": "2026-07-17T12:00:00+00:00", "x": "post_fix_kept"},
+        {"decided_at": "2026-07-10T00:00:00+00:00", "x": "dead_era_dropped"},
+        {"decided_at": "2026-06-20T00:00:00+00:00", "x": "dead_era_dropped_2"},
+        {"x": "no_decided_at_kept_defensively"},
+    ]
+    src.write_text("\n".join(json.dumps(r) for r in rows))
+    dst = tmp_path / "dst.jsonl"
+    n = watch.filter_window(src, dst, window_days=90, now=now, era_floor=watch.ERA_FLOOR_DEFAULT)
+    kept = [json.loads(line)["x"] for line in dst.read_text().splitlines()]
+    assert n == 2
+    assert kept == ["post_fix_kept", "no_decided_at_kept_defensively"]
+
+
+def test_filter_window_era_floor_none_preserves_legacy_behavior(tmp_path):
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 7, 20, tzinfo=UTC)
+    src = tmp_path / "src.jsonl"
+    src.write_text(json.dumps({"decided_at": "2026-07-10T00:00:00+00:00", "x": "kept"}))
+    dst = tmp_path / "dst.jsonl"
+    n = watch.filter_window(src, dst, window_days=90, now=now, era_floor=None)
+    assert n == 1
+    # empty string (the CLI's ''-to-disable coercion target) is equally inert
+    n = watch.filter_window(src, dst, window_days=90, now=now, era_floor="")
+    assert n == 1
+
+
+def test_filter_window_era_floor_boundary_seam(tmp_path):
+    # The whole exclusion rests on ISO-lexicographic ordering at the seam:
+    # a date-only floor is a PREFIX of same-day timestamps, so the row decided
+    # exactly at floor-midnight is KEPT and one second before is DROPPED.
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 7, 20, tzinfo=UTC)
+    src = tmp_path / "src.jsonl"
+    rows = [
+        {"decided_at": "2026-07-16T00:00:00+00:00", "x": "at_floor_kept"},
+        {"decided_at": "2026-07-15T23:59:59+00:00", "x": "before_floor_dropped"},
+    ]
+    src.write_text("\n".join(json.dumps(r) for r in rows))
+    dst = tmp_path / "dst.jsonl"
+    n = watch.filter_window(src, dst, window_days=90, now=now, era_floor="2026-07-16")
+    kept = [json.loads(line)["x"] for line in dst.read_text().splitlines()]
+    assert n == 1 and kept == ["at_floor_kept"]
+
+
+def test_filter_window_era_floor_full_timestamp_form(tmp_path):
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 7, 20, tzinfo=UTC)
+    src = tmp_path / "src.jsonl"
+    rows = [
+        {"decided_at": "2026-07-16T13:00:00+00:00", "x": "after_kept"},
+        {"decided_at": "2026-07-16T11:00:00+00:00", "x": "before_dropped"},
+    ]
+    src.write_text("\n".join(json.dumps(r) for r in rows))
+    dst = tmp_path / "dst.jsonl"
+    n = watch.filter_window(
+        src, dst, window_days=90, now=now, era_floor="2026-07-16T12:00:00+00:00"
+    )
+    kept = [json.loads(line)["x"] for line in dst.read_text().splitlines()]
+    assert n == 1 and kept == ["after_kept"]
+
+
+def test_filter_window_era_floor_inert_when_window_cutoff_is_later(tmp_path):
+    # a short window whose cutoff postdates the floor: max() picks the cutoff
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 7, 20, tzinfo=UTC)  # 3d window -> cutoff 2026-07-17
+    src = tmp_path / "src.jsonl"
+    rows = [
+        {"decided_at": "2026-07-18T00:00:00+00:00", "x": "in_window_kept"},
+        {"decided_at": "2026-07-16T12:00:00+00:00", "x": "post_floor_but_outside_window"},
+    ]
+    src.write_text("\n".join(json.dumps(r) for r in rows))
+    dst = tmp_path / "dst.jsonl"
+    n = watch.filter_window(src, dst, window_days=3, now=now, era_floor="2026-07-16")
+    kept = [json.loads(line)["x"] for line in dst.read_text().splitlines()]
+    assert n == 1 and kept == ["in_window_kept"]
+
+
+def test_filter_window_rejects_non_iso_era_floor(tmp_path):
+    # garbage sorts after every real ISO timestamp -> would silently empty the
+    # window and freeze the gate at false NOT-READY; must raise instead
+    import pytest
+
+    src = tmp_path / "src.jsonl"
+    src.write_text(json.dumps({"decided_at": "2026-07-17T00:00:00+00:00"}))
+    dst = tmp_path / "dst.jsonl"
+    with pytest.raises(SystemExit, match="ISO-8601"):
+        watch.filter_window(src, dst, window_days=90, era_floor="July 16")
