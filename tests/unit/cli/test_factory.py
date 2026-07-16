@@ -1190,8 +1190,9 @@ class TestEconomicsSettlerRateCuts:
         settle = factory_mod._make_economics_settler()
         result = settle({"KXRATECUTCOUNT-26DEC31-T2"})
 
-        assert result == [("KXRATECUTCOUNT-26DEC31-T2", True)], (
-            f"Expected YES (2 cuts >= T2), got {result}"
+        # 3rd element = the realized scalar (cut count) for ladder-CRPS scoring.
+        assert result == [("KXRATECUTCOUNT-26DEC31-T2", True, 2.0)], (
+            f"Expected YES (2 cuts >= T2) + realized count 2.0, got {result}"
         )
 
     def test_rate_cuts_skipped_before_horizon(self, monkeypatch):
@@ -1293,13 +1294,18 @@ class TestEconomicsSettlerGDP:
         self._pin_today(monkeypatch, 2026, 8, 5)  # past the Jul-28 release gate
         macro = self._macro_with_gdp([("2026-01-01", 23400.0), ("2026-04-01", 23517.0)])
         settle = self._patched_settler(monkeypatch, macro)
-        assert settle({"KXGDP-26Q2-T1.5"}) == [("KXGDP-26Q2-T1.5", True)]
+        result = settle({"KXGDP-26Q2-T1.5"})
+        assert len(result) == 1
+        cid, outcome, realized = result[0]
+        assert (cid, outcome) == ("KXGDP-26Q2-T1.5", True)
+        assert realized == pytest.approx(2.015, abs=0.01)  # the annualized print
 
     def test_gdp_below_threshold_settles_no(self, monkeypatch):
         self._pin_today(monkeypatch, 2026, 8, 5)
         macro = self._macro_with_gdp([("2026-01-01", 23400.0), ("2026-04-01", 23517.0)])
         settle = self._patched_settler(monkeypatch, macro)
-        assert settle({"KXGDP-26Q2-T3.0"}) == [("KXGDP-26Q2-T3.0", False)]
+        result = settle({"KXGDP-26Q2-T3.0"})
+        assert result[0][:2] == ("KXGDP-26Q2-T3.0", False)
 
     def test_gdp_skips_before_release_window(self, monkeypatch):
         # Jul-20 < the Jul-28 earliest-attempt gate for Q2 -> hold, never guess
@@ -1345,14 +1351,47 @@ class TestEconomicsSettlerGDP:
         macro = self._macro_with_gdp([("2026-07-01", 23517.0), ("2026-10-01", 23635.0)])
         settle = self._patched_settler(monkeypatch, macro)
         # 23517 -> 23635 = +0.5% QoQ ~= +2.02% annualized >= 1.5 -> YES
-        assert settle({"KXGDP-26Q4-T1.5"}) == [("KXGDP-26Q4-T1.5", True)]
+        assert settle({"KXGDP-26Q4-T1.5"})[0][:2] == ("KXGDP-26Q4-T1.5", True)
+
+    def test_fed_cut_realized_scalar_is_negative_bps(self, monkeypatch):
+        """Fix-forward semantics lock (panel): a CUT's realized_value must be
+        the SIGNED delta (-25.0), never a magnitude — settled rows are never
+        rewritten, so a sign error would be baked into the ledger forever."""
+        self._pin_today(monkeypatch, 2026, 8, 5)
+        # DFF 4.50 before the Jul-29 FOMC, 4.25 after -> delta -25bps.
+        macro = {
+            "DFF": pd.DataFrame(
+                {
+                    "timestamp": pd.to_datetime(["2026-07-28", "2026-07-31"]),
+                    "value": [4.50, 4.25],
+                }
+            )
+        }
+        settle = self._patched_settler(monkeypatch, macro)
+        assert settle({"KXFEDDECISION-26JUL-C25"}) == [("KXFEDDECISION-26JUL-C25", True, -25.0)]
+
+    def test_payrolls_realized_scalar_is_thousands(self, monkeypatch):
+        """Fix-forward semantics lock (panel): realized payrolls is in
+        THOUSANDS (206.0 for a 206k print), matching the parser's /1000
+        strike scaling — a raw-count scalar would be a 1000x unit error."""
+        self._pin_today(monkeypatch, 2026, 7, 10)  # past first-Friday July
+        macro = {
+            "PAYEMS": pd.DataFrame(
+                {
+                    "timestamp": pd.to_datetime(["2026-05-01", "2026-06-01"]),
+                    "value": [160000.0, 160206.0],  # PAYEMS is in thousands
+                }
+            )
+        }
+        settle = self._patched_settler(monkeypatch, macro)
+        assert settle({"KXPAYROLLS-26JUN-T150000"}) == [("KXPAYROLLS-26JUN-T150000", True, 206.0)]
 
     def test_gdp_release_date_ticker_form_settles(self, monkeypatch):
         # The live Kalshi form (KXGDP-26JUL30) routes through the same branch.
         self._pin_today(monkeypatch, 2026, 8, 5)
         macro = self._macro_with_gdp([("2026-01-01", 23400.0), ("2026-04-01", 23517.0)])
         settle = self._patched_settler(monkeypatch, macro)
-        assert settle({"KXGDP-26JUL30-T1.5"}) == [("KXGDP-26JUL30-T1.5", True)]
+        assert settle({"KXGDP-26JUL30-T1.5"})[0][:2] == ("KXGDP-26JUL30-T1.5", True)
 
 
 # ─────────────────────────────────────────────────────────────────────
