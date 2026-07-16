@@ -259,6 +259,84 @@ CURATED_PLAYBOOKS: tuple[dict[str, Any], ...] = (
     },
     {
         "trigger_kind": "kill_switch",
+        "signature": "drawdown",
+        "domain": "mlb",
+        "title": "MLB drawdown trip — correlated-bet doubling + model miscalibration",
+        "steps": [
+            {
+                "phase": "diagnose",
+                "text": (
+                    "An MLB `drawdown` kill-switch trip is almost always a CORRECT "
+                    "halt of a losing paper book, NOT a kill-switch bug. It fires in "
+                    "KillSwitch.update_equity (src/sibyl/risk/kill_switch.py) when "
+                    "drawdown_pct >= effective_drawdown_limit "
+                    "(max_drawdown_pct=0.20 default, vol-scaled) — the SAME structural "
+                    "causes as the MLB `daily_loss` trip, but measured peak-to-trough "
+                    "from the all-time high-water mark (the peak never decays) rather "
+                    "than on a single day, so it signals a SUSTAINED slide "
+                    "accumulating below the HWM rather than one bad session. Two "
+                    "structural causes drive the MLB book down: (1) CORRELATED-BET "
+                    "DOUBLING — Kalshi lists each game as two contracts (one per team) "
+                    "where `NO on A` == `YES on B`; domains/mlb/market_scanner.py "
+                    "intentionally emits BOTH sides, and MLB contract IDs lack a date "
+                    "field so the string-level Layer-2 dedup (exchanges/kalshi/dedup.py) "
+                    "passes them through — only the scanner-level dedupe_binary_pairs in "
+                    "domains/mlb/contract_generator.generate_mlb_contracts removes the "
+                    "pair. Any path that bypasses contract_generator (ad-hoc CLI, "
+                    "dashboards, raw scanner) double-sizes one game -> 2x exposure that "
+                    "compounds a losing stretch. (2) MODEL MISCALIBRATION — the MLB "
+                    "model emits empty-`side` / prob~=0.50 signals (the zero-edge "
+                    "cluster, project_zero_edge_gate memory) plus over-confident wrong "
+                    "calls that bleed the book below its peak. Confirm by grouping the "
+                    "trip's recent_fills on event (contract_id.rsplit('-', 1)[0], per "
+                    ".claude/rules/kalshi-betting.md) and counting >1 leg per event, and "
+                    "by flagging fills near prob 0.50."
+                ),
+            },
+            {
+                "phase": "fix",
+                "text": (
+                    "Do NOT loosen the kill switch or raise max_drawdown_pct — the trip "
+                    "was correct. The structural mitigations already shipped: "
+                    "scanner-level dedupe_binary_pairs in generate_mlb_contracts and the "
+                    "zero-edge entry gate. First verify the losing fills actually went "
+                    "through contract_generator (deduped) and not a raw scanner/CLI path; "
+                    "if a bypass path doubled the bets, route it through "
+                    "generate_mlb_contracts or build a BinaryPortfolio "
+                    "(exchanges/kalshi/dedup.py), which makes a double-sided bet on one "
+                    "event unrepresentable. The remaining OPEN levers are operator-gated "
+                    "model/strategy changes that must NOT be auto-drafted blind: "
+                    "(a) recalibrate the MLB model / tighten the entry gate so "
+                    "empty-side prob~=0.5 signals don't trade; (b) halve Kelly sizing for "
+                    "effectively-doubled sports bets per the kalshi-betting Paper Trader "
+                    "Caveat. Hand those off as a [needs-human] draft."
+                ),
+            },
+            {
+                "phase": "verify",
+                "text": (
+                    "After the trip, confirm no single MLB event_ticker holds more than "
+                    "one leg in the open book, that no fills sit at prob~=0.50 with an "
+                    "empty `side`, and that the drawdown was correctly measured "
+                    "peak-to-trough from the HWM (not a commingled-equity artifact). If "
+                    "MLB `drawdown` recurs despite scanner dedup + the zero-edge gate, "
+                    "the next lever is model recalibration + halved Kelly sizing, NOT a "
+                    "kill-switch threshold change. The same correlated-bet shape applies "
+                    "to NHL/NFL (their scanners also emit both sides) — add a sibling "
+                    "curated entry if those domains start recurring on the drawdown axis. "
+                    "Full lineage: project_zero_edge_gate memory + "
+                    ".claude/rules/kalshi-betting.md."
+                ),
+            },
+        ],
+        "applies_to": {
+            "reason": "drawdown",
+            "domain": "mlb",
+            "class": "correlated_bet_doubling_plus_miscalibration",
+        },
+    },
+    {
+        "trigger_kind": "kill_switch",
         "signature": "daily_loss",
         "domain": "nhl",
         "title": "NHL daily_loss trip — correlated-bet doubling + model miscalibration",
