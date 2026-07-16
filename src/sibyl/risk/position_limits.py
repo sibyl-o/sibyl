@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from sibyl.markets.base import Position
-from sibyl.trading.signal import Signal
+from sibyl.trading.signal import COMPLEMENT_SIDE, Signal, is_exit_signal
 
 logger = logging.getLogger(__name__)
 
@@ -237,17 +237,22 @@ class PositionLimitChecker:
         #   - quantity is clamped to the held quantity, so an oversized
         #     "exit" can close a position but never FLIP the remainder into
         #     a fresh opposite-side entry that skipped every limit layer.
-        meta = signal.metadata or {}
-        if meta.get("partial_exit") or meta.get("stop_loss") or meta.get("exit"):
-            held_qty = 0
-            for pos in positions:
-                if (
-                    pos.contract_id == signal.contract_id
-                    and pos.side != signal.side
-                    and pos.quantity > 0
-                ):
-                    held_qty = pos.quantity
-                    break
+        #
+        # "Opposite side" means the true COMPLEMENT (YES↔NO, BUY↔SELL) — a
+        # bare `!=` would let the paradigms cross-match (held BUY vs signal
+        # YES) and widen the bypass. Quantities are SUMMED across matching
+        # positions rather than taking the first, so the clamp stays correct
+        # even when the one-position-per-contract invariant is diluted (the
+        # RiskManager merges external OCaml DX positions into this list).
+        if is_exit_signal(signal):
+            complement = COMPLEMENT_SIDE.get(signal.side)
+            held_qty = sum(
+                pos.quantity
+                for pos in positions
+                if pos.contract_id == signal.contract_id
+                and pos.side == complement
+                and pos.quantity > 0
+            )
             if held_qty > 0:
                 clamped = signal.quantity > held_qty
                 if clamped:

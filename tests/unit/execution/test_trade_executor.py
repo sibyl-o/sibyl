@@ -692,12 +692,21 @@ class TestDuplicateExitGuard:
     @staticmethod
     def _resting_client() -> MagicMock:
         client = _mock_client()
+        placed: dict[str, object] = {}
 
         async def _place_resting(order):
             order.status = OrderStatus.OPEN
+            placed[order.order_id] = order
             return order
 
+        async def _get_order(order_id):
+            return placed[order_id]
+
         client.place_order.side_effect = _place_resting
+        # The guard refreshes candidates before suppressing — serve the
+        # exchange's view of the order from the placed book.
+        client.get_order.side_effect = _get_order
+        client._placed = placed
         return client
 
     async def test_second_exit_skipped_while_first_rests(self):
@@ -756,3 +765,31 @@ class TestDuplicateExitGuard:
         orders = await executor.submit_signals([self._exit_signal(), self._exit_signal()])
         assert len(orders) == 1
         assert client.place_order.await_count == 1
+
+    async def test_swept_exit_no_longer_suppresses_after_refresh(self):
+        """A resting exit that filled INSIDE the client must not suppress.
+
+        Sweep fills bypass the executor, so the tracked snapshot still says
+        OPEN while the exchange says FILLED. The guard refreshes before
+        suppressing and evicts the terminal entry — otherwise the NEXT
+        position's exit on this contract would be starved for up to the 24h
+        tracked-order TTL (panel review 2026-07-16).
+        """
+        import copy
+
+        client = self._resting_client()
+        executor = TradeExecutor(client, ExecutorConfig(max_retries=0))
+
+        first = await executor.submit_signal(self._exit_signal())
+        assert first is not None and first.status == OrderStatus.OPEN
+
+        # Exchange's view: swept and filled. Executor's tracked snapshot
+        # must stay OPEN, so serve a distinct object from get_order.
+        swept = copy.copy(first)
+        swept.status = OrderStatus.FILLED
+        client.get_order.side_effect = None
+        client.get_order.return_value = swept
+
+        second = await executor.submit_signal(self._exit_signal())
+        assert second is not None  # suppression cleared by the refresh
+        assert first.order_id not in executor._tracked  # terminal evicted

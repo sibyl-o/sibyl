@@ -42,7 +42,7 @@ from sibyl.markets.base import (
     RateLimitError,
     Side,
 )
-from sibyl.trading.signal import Signal
+from sibyl.trading.signal import Signal, is_exit_signal
 
 logger = logging.getLogger(__name__)
 
@@ -307,16 +307,6 @@ class ExecutorConfig:
 # ---------------------------------------------------------------------------
 
 
-# Metadata keys that mark a signal as position-reducing. Kept in sync with
-# the exit_bypass in sibyl.risk.position_limits (which verifies + clamps).
-_EXIT_METADATA_KEYS = ("exit", "partial_exit", "stop_loss")
-
-
-def _is_exit_signal(signal: Signal) -> bool:
-    meta = signal.metadata or {}
-    return any(meta.get(key) for key in _EXIT_METADATA_KEYS)
-
-
 @dataclass
 class TrackedOrder:
     """An order being managed by the executor."""
@@ -441,9 +431,9 @@ class TradeExecutor:
         deduped: list[Signal] = []
         batch_exit_contracts: set[str] = set()
         for sig in signals:
-            if _is_exit_signal(sig):
+            if is_exit_signal(sig):
                 cid = sig.contract_id
-                if cid in batch_exit_contracts or self._has_live_exit_order(cid):
+                if cid in batch_exit_contracts or await self._has_live_exit_order(cid):
                     logger.info(
                         "duplicate_exit_skip: %s — an exit order is already live",
                         cid[:24],
@@ -520,20 +510,32 @@ class TradeExecutor:
             return None
         return results[0]
 
-    def _has_live_exit_order(self, contract_id: str) -> bool:
+    async def _has_live_exit_order(self, contract_id: str) -> bool:
         """True when a tracked exit order for ``contract_id`` is still live.
 
-        Terminal orders are evicted from ``_tracked`` on status update, so
-        this scans only in-flight orders. PENDING/OPEN/PARTIAL all count:
-        each represents an exit that can still (fully) fill.
+        PENDING/OPEN/PARTIAL all count: each represents an exit that can
+        still (fully) fill. Statuses in ``_tracked`` can go STALE when a
+        resting order fills inside the client without an executor round-trip
+        (paper sweep fills — the incident's own mechanics), so each candidate
+        is refreshed from the exchange before it is allowed to suppress, and
+        entries that come back terminal are evicted on the spot. Without the
+        refresh, a lingering swept exit could suppress the NEXT position's
+        exit on the same contract for up to the 24h tracked-order TTL (panel
+        review 2026-07-16). A failed refresh falls back to the stale status —
+        conservative: suppressing one cycle beats re-stacking exits.
         """
-        for tracked in self._tracked.values():
-            if (
-                tracked.signal.contract_id == contract_id
-                and _is_exit_signal(tracked.signal)
-                and tracked.order.status
-                in (OrderStatus.PENDING, OrderStatus.OPEN, OrderStatus.PARTIAL)
-            ):
+        live = (OrderStatus.PENDING, OrderStatus.OPEN, OrderStatus.PARTIAL)
+        for order_id, tracked in list(self._tracked.items()):
+            if tracked.signal.contract_id != contract_id or not is_exit_signal(tracked.signal):
+                continue
+            if tracked.order.status not in live:
+                continue
+            refreshed = await self.refresh_order(order_id)
+            status = (refreshed or tracked.order).status
+            if status in self._TERMINAL_STATUSES:
+                self._tracked.pop(order_id, None)
+                continue
+            if status in live:
                 return True
         return False
 

@@ -1322,6 +1322,47 @@ class TestExitBypassVerification:
         result = self._checker().check(sig, held)
         assert result.layer != "exit_bypass"
 
+    def test_buy_sell_paradigm_exit_bypasses(self):
+        """The BUY/SELL complement works for the equities/futures paradigm."""
+        held = [_position(contract_id="NG-FUT", side=Side.BUY, quantity=3, avg_entry_cents=50)]
+        sig = _signal(contract_id="NG-FUT", side=Side.SELL, quantity=3, price_cents=50)
+        sig.metadata = {"exit": True}
+        result = self._checker().check(sig, held)
+        assert result.approved
+        assert result.layer == "exit_bypass"
+
+    def test_cross_paradigm_sides_are_not_complements(self):
+        """Held BUY + a YES-tagged 'exit' is NOT a complement pair.
+
+        A bare ``!=`` side comparison would have bypassed every limit layer
+        here (panel review 2026-07-16) — the paradigms must not cross-match.
+        """
+        held = [_position(contract_id="TEST-01", side=Side.BUY, quantity=100, avg_entry_cents=50)]
+        sig = _signal(contract_id="TEST-01", side=Side.YES, quantity=315, price_cents=54)
+        sig.metadata = {"exit": True}
+        result = self._checker().check(sig, held)
+        assert result.layer != "exit_bypass"
+        assert sig.quantity < 315  # sized as an entry instead
+
+    def test_split_positions_summed_for_clamp(self):
+        """Held quantity sums across matching positions.
+
+        The RiskManager merges external (OCaml DX) positions into the list,
+        so one contract can legitimately appear more than once — the clamp
+        must see the total, not the first entry.
+        """
+        held = [
+            _position(contract_id="TEST-01", side=Side.YES, quantity=40),
+            _position(contract_id="TEST-01", side=Side.YES, quantity=25),
+        ]
+        sig = _signal(contract_id="TEST-01", side=Side.NO, quantity=100, price_cents=50)
+        sig.metadata = {"exit": True}
+        result = self._checker().check(sig, held)
+        assert result.approved
+        assert result.layer == "exit_bypass"
+        assert sig.quantity == 65  # clamped to the summed holding
+        assert result.reduced
+
     def test_partial_exit_and_stop_loss_tags_still_bypass(self):
         """The pre-existing tags keep working for genuine exits."""
         for tag in ("partial_exit", "stop_loss"):

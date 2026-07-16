@@ -33,6 +33,29 @@ from typing import Any
 
 from sibyl.markets.base import Order, OrderType, Side
 
+# Metadata keys that mark a signal as position-REDUCING. Canonical home for
+# the risk layer's verified exit_bypass (sibyl.risk.position_limits) and the
+# executor's duplicate-exit guard (sibyl.execution.trade_executor) — both
+# must agree on what counts as an exit, or exits get blocked as entries /
+# duplicates stack (2026-07-16 MLB NYMPHI incident).
+EXIT_METADATA_KEYS = ("exit", "partial_exit", "stop_loss")
+
+# The side that CLOSES a held position: an exit is always the complement of
+# the held side, never merely "a different side" — YES/NO and BUY/SELL are
+# distinct paradigms and must not cross-match.
+COMPLEMENT_SIDE = {
+    Side.YES: Side.NO,
+    Side.NO: Side.YES,
+    Side.BUY: Side.SELL,
+    Side.SELL: Side.BUY,
+}
+
+
+def is_exit_signal(signal: Signal) -> bool:
+    """True when the signal is tagged as position-reducing."""
+    meta = signal.metadata or {}
+    return any(meta.get(key) for key in EXIT_METADATA_KEYS)
+
 
 @dataclass
 class Signal:
