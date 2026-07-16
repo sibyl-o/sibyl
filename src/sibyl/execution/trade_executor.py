@@ -301,6 +301,14 @@ class ExecutorConfig:
     circuit_breaker_max_rejects: int = 5
     circuit_breaker_cooldown_s: float = 300.0  # 5 minutes
 
+    # Exit cancel-and-replace: a resting exit is REPLACED (cancel + fresh
+    # submit) when the incoming exit's limit price has moved at least this
+    # many cents from the resting order's price — otherwise the duplicate
+    # is skipped and the resting exit keeps working the book. Prevents an
+    # exit from resting at a stale price forever while the market walks
+    # away (the NYMPHI 315x rested @54¢ as mid moved).
+    exit_requote_min_move_cents: int = 2
+
 
 # ---------------------------------------------------------------------------
 # Order tracking
@@ -433,7 +441,7 @@ class TradeExecutor:
         for sig in signals:
             if is_exit_signal(sig):
                 cid = sig.contract_id
-                if cid in batch_exit_contracts or await self._has_live_exit_order(cid):
+                if cid in batch_exit_contracts or not await self._clear_way_for_exit(sig):
                     logger.info(
                         "duplicate_exit_skip: %s — an exit order is already live",
                         cid[:24],
@@ -510,34 +518,72 @@ class TradeExecutor:
             return None
         return results[0]
 
-    async def _has_live_exit_order(self, contract_id: str) -> bool:
-        """True when a tracked exit order for ``contract_id`` is still live.
+    async def _clear_way_for_exit(self, signal: Signal) -> bool:
+        """Resolve a live exit-order conflict for an incoming exit signal.
 
-        PENDING/OPEN/PARTIAL all count: each represents an exit that can
-        still (fully) fill. Statuses in ``_tracked`` can go STALE when a
-        resting order fills inside the client without an executor round-trip
-        (paper sweep fills — the incident's own mechanics), so each candidate
-        is refreshed from the exchange before it is allowed to suppress, and
-        entries that come back terminal are evicted on the spot. Without the
-        refresh, a lingering swept exit could suppress the NEXT position's
-        exit on the same contract for up to the 24h tracked-order TTL (panel
-        review 2026-07-16). A failed refresh falls back to the stale status —
-        conservative: suppressing one cycle beats re-stacking exits.
+        Returns True when the way is clear to submit ``signal``.
+
+        PENDING/OPEN/PARTIAL orders all count as live: each represents an
+        exit that can still (fully) fill. Statuses in ``_tracked`` can go
+        STALE when a resting order fills inside the client without an
+        executor round-trip (paper sweep fills — the incident's own
+        mechanics), so each candidate is refreshed from the exchange first
+        and entries that come back terminal are evicted on the spot. Without
+        the refresh, a lingering swept exit could suppress the NEXT
+        position's exit on the same contract for up to the 24h tracked-order
+        TTL (panel review 2026-07-16).
+
+        A live exit that is still CURRENT (price within
+        ``exit_requote_min_move_cents`` of the incoming exit and covering at
+        least its quantity) suppresses the duplicate. A STALE one — price
+        walked away, or the position grew past the resting order's remaining
+        cover — is cancel-and-REPLACED: cancel first, verify the cancel, and
+        only then let the fresh exit through. If the cancel fails, keep the
+        resting order and skip: one live exit per contract is an invariant
+        (two could over-fill and flip the position). A failed refresh falls
+        back to the stale status — conservative: suppressing one cycle beats
+        re-stacking exits.
         """
         live = (OrderStatus.PENDING, OrderStatus.OPEN, OrderStatus.PARTIAL)
         for order_id, tracked in list(self._tracked.items()):
-            if tracked.signal.contract_id != contract_id or not is_exit_signal(tracked.signal):
+            if tracked.signal.contract_id != signal.contract_id or not is_exit_signal(
+                tracked.signal
+            ):
                 continue
             if tracked.order.status not in live:
                 continue
             refreshed = await self.refresh_order(order_id)
-            status = (refreshed or tracked.order).status
-            if status in self._TERMINAL_STATUSES:
+            order = refreshed or tracked.order
+            if order.status in self._TERMINAL_STATUSES:
                 self._tracked.pop(order_id, None)
                 continue
-            if status in live:
-                return True
-        return False
+            if order.status not in live:
+                continue
+            price_moved = (
+                abs(order.price_cents - signal.price_cents)
+                >= self._config.exit_requote_min_move_cents
+            )
+            qty_grown = signal.quantity > order.remaining_quantity
+            if not (price_moved or qty_grown):
+                return False  # resting exit is still current — duplicate skip
+            cancelled = await self.cancel_order(order_id)
+            if cancelled is not None and cancelled.status == OrderStatus.CANCELLED:
+                self._tracked.pop(order_id, None)
+                logger.info(
+                    "exit_requote: cancelled stale exit %s @%d¢ (new @%d¢ qty %d)",
+                    signal.contract_id[:24],
+                    order.price_cents,
+                    signal.price_cents,
+                    signal.quantity,
+                )
+                continue  # way may now be clear — keep scanning for others
+            logger.warning(
+                "exit_requote_cancel_failed: %s — keeping resting exit, "
+                "skipping replacement this cycle",
+                signal.contract_id[:24],
+            )
+            return False
+        return True
 
     # -------------------------------------------------------------------
     # Order management

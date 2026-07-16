@@ -793,3 +793,110 @@ class TestDuplicateExitGuard:
         second = await executor.submit_signal(self._exit_signal())
         assert second is not None  # suppression cleared by the refresh
         assert first.order_id not in executor._tracked  # terminal evicted
+
+
+# ============================================================
+# Exit cancel-and-replace (stale resting exits, follow-up to the
+# 2026-07-16 duplicate-exit guard)
+# ============================================================
+
+
+class TestExitCancelReplace:
+    """A resting exit at a stale price is replaced, not kept forever.
+
+    The duplicate-exit guard alone kept the FIRST exit order resting at its
+    original limit price while the market walked away — the exit could rest
+    unfilled indefinitely (the NYMPHI 315x rested @54¢ while mid moved).
+    When the incoming exit's price has moved >= exit_requote_min_move_cents
+    (or the position grew past the resting order's remaining quantity), the
+    executor cancels the stale exit and submits the fresh one. Cancel
+    failure keeps the old order — never two live exits.
+    """
+
+    @staticmethod
+    def _exit_signal(price_cents: int = 55, quantity: int = 10) -> Signal:
+        sig = _signal(side=Side.NO, price_cents=price_cents, quantity=quantity)
+        sig.metadata["exit"] = True
+        return sig
+
+    @staticmethod
+    def _client() -> MagicMock:
+        client = _mock_client()
+        placed: dict[str, object] = {}
+
+        async def _place(order):
+            order.status = OrderStatus.OPEN
+            placed[order.order_id] = order
+            return order
+
+        async def _get(order_id):
+            return placed[order_id]
+
+        async def _cancel(order_id):
+            order = placed[order_id]
+            order.status = OrderStatus.CANCELLED
+            return order
+
+        client.place_order.side_effect = _place
+        client.get_order.side_effect = _get
+        client.cancel_order.side_effect = _cancel
+        client._placed = placed
+        return client
+
+    async def test_price_move_replaces_resting_exit(self):
+        client = self._client()
+        executor = TradeExecutor(client, ExecutorConfig(max_retries=0))
+
+        first = await executor.submit_signal(self._exit_signal(price_cents=55))
+        assert first is not None and first.status == OrderStatus.OPEN
+
+        second = await executor.submit_signal(self._exit_signal(price_cents=52))
+        assert second is not None  # replaced, not skipped
+        client.cancel_order.assert_awaited_once_with(first.order_id)
+        assert first.order_id not in executor._tracked
+        assert second.order_id in executor._tracked
+
+    async def test_small_move_still_skipped(self):
+        client = self._client()
+        executor = TradeExecutor(client, ExecutorConfig(max_retries=0))
+
+        first = await executor.submit_signal(self._exit_signal(price_cents=55))
+        second = await executor.submit_signal(self._exit_signal(price_cents=56))
+        assert second is None  # 1¢ < default 2¢ threshold — duplicate skip
+        client.cancel_order.assert_not_awaited()
+        assert first.order_id in executor._tracked
+
+    async def test_qty_growth_replaces_resting_exit(self):
+        client = self._client()
+        executor = TradeExecutor(client, ExecutorConfig(max_retries=0))
+
+        first = await executor.submit_signal(self._exit_signal(quantity=10))
+        second = await executor.submit_signal(self._exit_signal(quantity=15))
+        assert second is not None  # position grew past the resting cover
+        client.cancel_order.assert_awaited_once_with(first.order_id)
+        assert first.order_id not in executor._tracked
+
+    async def test_cancel_failure_keeps_resting_exit(self):
+        client = self._client()
+
+        async def _cancel_fails(order_id):
+            raise MarketConnectionError("cancel refused")
+
+        client.cancel_order.side_effect = _cancel_fails
+        executor = TradeExecutor(client, ExecutorConfig(max_retries=0))
+
+        first = await executor.submit_signal(self._exit_signal(price_cents=55))
+        second = await executor.submit_signal(self._exit_signal(price_cents=50))
+        assert second is None  # replace aborted — old exit kept, no double
+        assert first.order_id in executor._tracked
+        assert client.place_order.await_count == 1
+
+    async def test_threshold_configurable(self):
+        client = self._client()
+        executor = TradeExecutor(
+            client, ExecutorConfig(max_retries=0, exit_requote_min_move_cents=5)
+        )
+
+        await executor.submit_signal(self._exit_signal(price_cents=55))
+        second = await executor.submit_signal(self._exit_signal(price_cents=52))
+        assert second is None  # 3¢ < configured 5¢ — skip
