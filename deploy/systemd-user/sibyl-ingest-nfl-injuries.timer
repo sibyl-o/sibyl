@@ -1,0 +1,17 @@
+[Unit]
+Description=Late-week NFL injuries refresh (Sat 12:00 UTC — after Friday's final injury reports, before Sunday serving)
+
+[Timer]
+# Sat 12:00 UTC = 08:00 ET. Official injury reports finalize Friday
+# afternoon ET; Saturday morning captures the complete Wed-Fri sequence
+# with headroom before Sunday kickoffs; Saturday games get a same-day
+# refresh (their final reports post Thursday). Complements (does not
+# replace) the Tuesday full ingest. ingest_injuries.R is delete-then-insert
+# per season, so re-runs are idempotent.
+OnCalendar=Sat *-*-* 12:00:00 UTC
+Persistent=true
+RandomizedDelaySec=600
+Unit=sibyl-ingest-nfl-injuries.service
+
+[Install]
+WantedBy=timers.target

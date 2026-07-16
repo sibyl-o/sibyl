@@ -28,7 +28,7 @@ from sibyl.research.tournament import (
 DOMAIN_CASES = [
     (EquityTournament, "equities", 0.139, "tournament_state.json"),
     (CryptoTournament, "crypto", 0.75, "tournament_state_crypto.json"),
-    (NFLTournament, "nfl", 0.62, "tournament_state_nfl.json"),
+    (NFLTournament, "nfl", 0.636, "tournament_state_nfl.json"),  # ADR-024 honest LF-v4 bar
     (MLBTournament, "mlb", 0.55, "tournament_state_mlb.json"),
     (NHLTournament, "nhl", 0.55, "tournament_state_nhl.json"),
     (WeatherTournament, "weather", 0.80, "tournament_state_weather.json"),
