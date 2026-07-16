@@ -360,10 +360,10 @@ def test_counter_not_invoked_on_bootstrap(tmp_path, registry) -> None:
 
 
 def test_unusable_incumbent_version_fails_closed(tmp_path, registry) -> None:
-    # A non-positive/unresolvable version would query a phantom ledger
-    # identity, count 0, and silently zero-exempt — must hold instead.
+    # An unresolvable version cannot address a ledger identity — must hold
+    # without querying anything.
     prod = _make_entry(tmp_path, "mlb_v2", "mlb", "production", PROD)
-    prod.version = 0
+    prod.version = None  # type: ignore[assignment]
     registry.register(prod)
     registry.register(_make_entry(tmp_path, "mlb_20260621", "mlb", "experimental", CAND_WINS))
     d = auto_promote_domain(
@@ -375,6 +375,123 @@ def test_unusable_incumbent_version_fails_closed(tmp_path, registry) -> None:
     assert d.promote is False
     assert "identity unverifiable" in d.reason and "fail-closed" in d.reason
     assert registry.get("mlb_v2").status == "production"
+
+
+def test_version_zero_is_a_real_identity(tmp_path, registry) -> None:
+    # gmk reality (verified live 2026-07-16): mlb_20260712 is version 0 in the
+    # PG registry AND its ledger rows carry model_version=0. Version 0 must be
+    # queried, not fail-closed — else MLB promotions would wedge forever.
+    seen: list[int] = []
+
+    def counter(domain, model_id, version):
+        seen.append(version)
+        return 60  # window complete
+
+    prod = _make_entry(tmp_path, "mlb_v2", "mlb", "production", PROD)
+    prod.version = 0
+    registry.register(prod)
+    registry.register(_make_entry(tmp_path, "mlb_20260621", "mlb", "experimental", CAND_WINS))
+    d = auto_promote_domain(
+        "mlb", candidate_id="mlb_20260621", registry=registry, incumbent_live_counter=counter
+    )
+    assert d.promote is True
+    assert seen == [0]
+
+
+class _FakeLedgerDb:
+    """Minimal stand-in for SibylDatabase covering the counter's three queries."""
+
+    def __init__(self, version_rows, distinct_n, has_any):
+        self._version_rows = version_rows  # mlb path: rows under the pinned version
+        self._distinct_n = distinct_n  # non-mlb path: COUNT(DISTINCT event_ticker)
+        self._has_any = has_any  # version-agnostic existence probe
+
+    def fetch_all_dicts(self, sql, params):
+        return self._version_rows
+
+    def fetch_one_dict(self, sql, params):
+        if "COUNT(DISTINCT" in sql:
+            return {"n": self._distinct_n}
+        if "SELECT 1" in sql:
+            return {"one": 1} if self._has_any else None
+        raise AssertionError(f"unexpected query: {sql}")
+
+
+def _patch_db(monkeypatch, fake) -> None:
+    import sibyl.db as sibyl_db
+
+    monkeypatch.setattr(sibyl_db.SibylDatabase, "from_env", classmethod(lambda cls: fake))
+
+
+class TestZeroVsMismatchProbe:
+    """Count 0 under the pinned (model_id, version) is only a genuine
+    zero-exempt when the model_id has NO settled rows under any version —
+    otherwise the pinned identity is stale and the count is unverifiable."""
+
+    def test_nonmlb_zero_with_no_rows_anywhere_is_zero(self, monkeypatch):
+        from sibyl.autopilot.sports_promotion import _count_incumbent_live_games
+
+        _patch_db(monkeypatch, _FakeLedgerDb([], distinct_n=0, has_any=False))
+        assert _count_incumbent_live_games("nhl", "nhl_honest_20260711", 1) == 0
+
+    def test_nonmlb_zero_with_rows_under_other_version_is_mismatch(self, monkeypatch):
+        from sibyl.autopilot.sports_promotion import _count_incumbent_live_games
+
+        _patch_db(monkeypatch, _FakeLedgerDb([], distinct_n=0, has_any=True))
+        assert _count_incumbent_live_games("nhl", "nhl_honest_20260711", 2) is None
+
+    def test_nonmlb_positive_count_skips_probe(self, monkeypatch):
+        from sibyl.autopilot.sports_promotion import _count_incumbent_live_games
+
+        _patch_db(monkeypatch, _FakeLedgerDb([], distinct_n=42, has_any=False))
+        assert _count_incumbent_live_games("nhl", "nhl_honest_20260711", 1) == 42
+
+    def test_mlb_no_rows_under_pinned_but_rows_elsewhere_is_mismatch(self, monkeypatch):
+        from sibyl.autopilot.sports_promotion import _count_incumbent_live_games
+
+        _patch_db(monkeypatch, _FakeLedgerDb([], distinct_n=0, has_any=True))
+        assert _count_incumbent_live_games("mlb", "mlb_20260712", 3) is None
+
+    def test_mlb_no_rows_at_all_is_zero(self, monkeypatch):
+        from sibyl.autopilot.sports_promotion import _count_incumbent_live_games
+
+        _patch_db(monkeypatch, _FakeLedgerDb([], distinct_n=0, has_any=False))
+        assert _count_incumbent_live_games("mlb", "mlb_20260712", 0) == 0
+
+    def test_mlb_all_lookahead_rows_is_genuine_zero(self, monkeypatch):
+        # The mlb_honest2 class: rows EXIST under the pinned version but all
+        # reduce away as lookahead — a clean count of 0 is honest (nothing
+        # valid to protect), NOT a version mismatch.
+        from datetime import UTC, datetime
+
+        from sibyl.autopilot.sports_promotion import _count_incumbent_live_games
+
+        lookahead = [
+            {
+                "event_ticker": "KXMLBGAME-26JUL121410LAAMIN",  # starts 18:10 UTC
+                "p": 0.6,
+                "y": True,
+                "predicted_at": datetime(2026, 7, 12, 19, 0, tzinfo=UTC),  # in-play
+            }
+        ]
+        _patch_db(monkeypatch, _FakeLedgerDb(lookahead, distinct_n=0, has_any=True))
+        assert _count_incumbent_live_games("mlb", "mlb_honest2_20260711", 0) == 0
+
+    def test_mlb_clean_rows_counted(self, monkeypatch):
+        from datetime import UTC, datetime
+
+        from sibyl.autopilot.sports_promotion import _count_incumbent_live_games
+
+        clean = [
+            {
+                "event_ticker": "KXMLBGAME-26JUL121410LAAMIN",
+                "p": 0.6,
+                "y": True,
+                "predicted_at": datetime(2026, 7, 12, 12, 0, tzinfo=UTC),  # pre-game
+            }
+        ]
+        _patch_db(monkeypatch, _FakeLedgerDb(clean, distinct_n=0, has_any=True))
+        assert _count_incumbent_live_games("mlb", "mlb_20260712", 0) == 1
 
 
 def test_resolve_min_incumbent_live_n(monkeypatch) -> None:
