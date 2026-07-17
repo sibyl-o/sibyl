@@ -54,7 +54,7 @@ Utility and diagnostic scripts for development, debugging, and Polymarket wallet
 | `research_equities_hparam_sweep.py` | Equities hyperparameter sweep experiments | `uv run python scripts/research_equities_hparam_sweep.py` |
 | `research_alpha_ic.py` | Alpha information coefficient analysis | `uv run python scripts/research_alpha_ic.py` |
 | `paper_equities.py` | Equities paper trading via Alpaca API (value model scoring, ValuePortfolioBuilder, state persistence, monthly rebalancing) | `uv run python scripts/paper_equities.py [--lookback-days N] [--dry-run]` |
-| `seed_equities_challenger.py` | Seed a computable `feature_subset` challenger into the equities tournament (drops lowest-importance features from v7, registers + enqueues a `TOURNAMENT_RUN` ticket) — proves the flywheel scores on merit | `uv run python scripts/seed_equities_challenger.py [--drop-bottom N] [--dry-run]` |
+| `seed_equities_challenger.py` | Seed a computable `feature_subset` smoke challenger into the equities tournament (drops lowest-importance features from v7, registers + enqueues a `TOURNAMENT_RUN` ticket) — proves score differentiation, not the v1.1 merit-promotion exit | `uv run python scripts/seed_equities_challenger.py [--drop-bottom N] [--dry-run]` |
 | `propose_underused_equities_features.py` | Deterministic proposer (approach B): sweep v7's under-used (computable-but-pruned) extractor features into `feature_additions` challengers, `--budget` at a time, idempotently — complements the LLM synthesizer | `uv run python scripts/propose_underused_equities_features.py [--budget N] [--dry-run]` |
 
 ## Categories
@@ -147,7 +147,7 @@ Scripts for experimental analysis and model development:
 | `test-session-guards.sh` | Regression test for the sibyl session guards against a throwaway `/tmp` repo; run after editing any guard | manual / pre-commit |
 | `_session-prepush-gate.sh` | Native git `pre-push` hook: fast ruff (check + format) gate before a push reaches CI; fail-open, bypass `--no-verify`. Installed per-worktree by `install-session-hook.sh` | git pre-push hook |
 | `worktree-gc.sh` | Safely sweep MERGED `claude/*` worktrees, skipping the current session's by construction (squash-merge aware via `gh`); dry-run default, `--apply` to act | manual |
-| `verify_release_criteria.sh` | Scorecard for the 12 mechanical ADR-006 v1.0-GA criteria (PASS/FAIL/WARN/SKIP); gmk-side checks ssh-wrapped (SKIP, never fake-PASS) | `just release-check [--remote gmk] [--at-cut]` / GA cut gate |
+| `verify_release_criteria.sh` | Scorecard for the 12 mechanical ADR-006 v1.0-GA criteria (PASS/FAIL/WARN/SKIP); gmk-side checks ssh-wrapped (SKIP, never fake-PASS); `--v11` runs the 9-criterion ADR-026 v1.1 readiness scorecard | `just release-check [--remote gmk] [--at-cut]` / `just release-check-v11` |
 | `git_skip_worktree_seeds.sh` | `git update-index --skip-worktree` the 5 committed-but-runtime-mutated `tournament_state_*.json` seeds on prod so flywheel rewrites don't dirty the gmk checkout | `deploy-local.sh` Step 2.6 / once per fresh prod clone |
 
 ### Safety

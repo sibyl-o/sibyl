@@ -22,3 +22,4 @@
 
 ---
 **Convention shift (noted 2026-07-08):** since mid-June, implementation plans are GIT-TRACKED under `docs/superpowers/plans/YYYY-MM-DD-<name>.md` (SDD workflow) with specs in `docs/superpowers/specs/` — e.g. the July flywheel arc (phase0/phase1/phase4/phase5-wave1/phase5-wave2). This Serena `plans/` folder is the legacy pre-SDD archive; new plans are indexed by `ls docs/superpowers/plans/`, not here.
+- 2026-07-12 2018Z — [`fluttering-soaring-panda`](2026-07-12_fluttering-soaring-panda.md) — Next 2 Weeks: DR-verify → Jul-20 prep → VaR timer → NFL v5 (panel-sequenced)

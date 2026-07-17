@@ -25,7 +25,7 @@ with a `--v2` mode). Draft set:
 
 | # | Criterion | How it's executed |
 |---|---|---|
-| **V1** | Trustworthy evaluation (v1.1) | survivorship-corrected universe in use; purge gap ≥ horizon at every WF seam; uniqueness weighting live; DSR `n_trials` counts cumulative search |
+| **V1** | Trustworthy evaluation (v1.1) | survivorship treatment explicitly bounded; purge gap ≥ horizon at every effective WF seam; uniqueness weighting live; tournament DSR + Šidák use #1142's capped concurrent-active `n_trials` semantics |
 | **V2** | §5 gate diversity-enforced (v1.2) | the new prediction-decorrelation metric ≥ threshold; `count_dl_experts() ≥ 5` of *diverse* experts on prod |
 | **V3** | Learned hedge active (v1.3) | `hedger_gate` passes **and** NN weights present **and** `greeks_stress` stress-gate green; soak shows the CVaR-reduction target |
 | **V4** | Ensemble alpha brain engaged (v1.4) | `stacker_gate` returns `passed` in shadow + Brier-skill ≥ baseline; calibration verified |
@@ -41,6 +41,17 @@ Every technique that reaches a production default did so by **beating the incumb
 as a tournament challenger** on a deflated, leakage-purged, multiple-testing-aware
 metric — never by adoption-on-elegance. V1 (trustworthy evaluation) is what makes
 that gate honest, which is why it leads v1.1 and is criterion #1 here.
+
+For the tournament promotion gate, "multiple-testing-aware" means the number of
+comparisons active at the decision point, clamped to `[1, 500]` for both DSR and
+the posterior Šidák split. The retained monotonic `cumulative_trials` field is
+telemetry, not a gate input. #1142 deliberately replaced lifetime accumulation:
+an all-time count only rises, so the promotion hurdle eventually becomes
+unreachable regardless of a new challenger's merit. This finite correction is
+appropriate while the gate is advisory and data-starved; a richer
+history-aware correction must be calibrated before a future binding/live-capital
+flip. This does not change the strategy-sleeve global DSR, which is separately
+reported and not a tournament promotion gate.
 
 ## Consequences
 
