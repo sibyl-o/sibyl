@@ -7,7 +7,15 @@ from __future__ import annotations
 
 import tomllib
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from sibyl.domains.base import ContractMetadata
+from sibyl.domains.crypto.sequence_builder import build_contract_sequence
 
 
 @dataclass(frozen=True)
@@ -19,3 +27,102 @@ class CohortMember:
 def enumerate_cohort(config_path: str | Path) -> list[CohortMember]:
     data = tomllib.loads(Path(config_path).read_text())
     return [CohortMember(m["model_id"], m["architecture"]) for m in data.get("member", [])]
+
+
+@dataclass(frozen=True)
+class ProbePoint:
+    strike: float
+    tte_days: float
+    regime: str  # in_dist | ood_strike | ood_tte
+    construction: str  # clean | interleaved
+
+
+def boundary_metadata(asset: str, strike: float) -> ContractMetadata:
+    return ContractMetadata(
+        domain="crypto",
+        contract_type="price_above",
+        raw_id=f"{asset}-boundary-{strike}",
+        extra={"asset": asset, "strike": float(strike), "direction": "above"},
+    )
+
+
+def _asset_of(prices: pd.DataFrame) -> str:
+    return str(prices.attrs.get("asset", "BTC"))
+
+
+def _default_feature_names(extractor: Any) -> list[str] | None:
+    for a in ("feature_names", "feature_cols", "names"):
+        v = getattr(extractor, a, None)
+        v = v() if callable(v) else v
+        if v:
+            return list(v)
+    return None
+
+
+def _with_expiry(meta: ContractMetadata, as_of: datetime, tte_days: float) -> ContractMetadata:
+    # Step 3a characterization (real CryptoFeatureExtractor._contract_features,
+    # src/sibyl/domains/crypto/features/extractor.py:1085-1091): TTE is NOT
+    # keyed by a single `expiry_ts` (that string has zero occurrences in the
+    # module — the brief's guess was wrong). The extractor instead reads three
+    # separate int fields off `metadata.extra` — `expiry_year`/`expiry_month`/
+    # `expiry_day` — and builds `datetime(year, month, day, 23, 59, 59, UTC)`
+    # itself. TTE IS controllable via `ContractMetadata.extra`, just via this
+    # 3-key calendar-date triple rather than an epoch timestamp, so no
+    # `tte_uncontrolled` fallback is needed.
+    expiry = as_of + timedelta(days=tte_days)
+    meta.extra["expiry_year"] = expiry.year
+    meta.extra["expiry_month"] = expiry.month
+    meta.extra["expiry_day"] = expiry.day
+    return meta
+
+
+def sequence_for(
+    point: ProbePoint,
+    prices: pd.DataFrame,
+    *,
+    extractor: Any,
+    feature_cols: list[str] | None,
+    lookback: int,
+    as_of: datetime,
+) -> np.ndarray | None:
+    asset = _asset_of(prices)
+    names = feature_cols if feature_cols is not None else _default_feature_names(extractor)
+    if point.construction == "clean":
+        meta = _with_expiry(boundary_metadata(asset, point.strike), as_of, point.tte_days)
+        return build_contract_sequence(
+            extractor=extractor,
+            prices=prices,
+            metadata=meta,
+            as_of=as_of,
+            lookback=lookback,
+            feature_names=names,
+        )
+    # interleaved: build the clean sequence, then overwrite each earlier timestep's
+    # strike-derived features with those from a rotated synthetic strike, leaving the
+    # FINAL timestep at point.strike (mimics the training frame's per-timestep grid cells).
+    base = build_contract_sequence(
+        extractor=extractor,
+        prices=prices,
+        metadata=_with_expiry(boundary_metadata(asset, point.strike), as_of, point.tte_days),
+        as_of=as_of,
+        lookback=lookback,
+        feature_names=names,
+    )
+    if base is None:
+        return None
+    spot = float(prices["close"].iloc[-1])
+    rotated = [spot * f for f in (0.9, 0.95, 1.0, 1.05, 1.1)]
+    out = base.copy()
+    for i in range(out.shape[0] - 1):  # all but the final timestep
+        k = rotated[i % len(rotated)]
+        alt = build_contract_sequence(
+            extractor=extractor,
+            prices=prices,
+            metadata=_with_expiry(boundary_metadata(asset, k), as_of, point.tte_days),
+            as_of=as_of,
+            lookback=lookback,
+            feature_names=names,
+        )
+        if alt is not None:
+            out[i] = alt[i]
+    return out
