@@ -401,11 +401,11 @@
       el("div", { cls: "val", text: m.paperCents == null ? fmtUSDc(m.nav) : fmtUSDc(m.paperCents) }),
       el("div", { cls: "note", text: (m.nBooks ? m.nBooks + " paper books · " : "") + "exploratory, ghosted so it can't be read as performance" }),
     ]));
-    // Live — real capital.
+    // Live — broker-connected (may include paper).
     kids.push(el("div", { cls: "pu-m" }, [
-      el("div", { cls: "lbl", text: "Live NAV · real capital" }),
+      el("div", { cls: "lbl", text: "Broker-connected NAV · mixed paper/live" }),
       el("div", { cls: "val", style: "color:#E6EAF0", text: m.liveCents == null ? "—" : fmtUSDc(m.liveCents) }),
-      el("div", { cls: "note", text: (m.posCount != null ? m.posCount + " open positions · " : "") + "day " + App.fmtUSDDelta((m.dayPnl || 0) / 100) + " · realized " + App.fmtUSDDelta((m.realized || 0) / 100) }),
+      el("div", { cls: "note", text: "includes broker-PAPER accounts — the ledger labels them 'live:' because a broker is configured, not because the money is real. " + (m.posCount != null ? m.posCount + " open positions · " : "") + "day " + App.fmtUSDDelta((m.dayPnl || 0) / 100) + " · realized " + App.fmtUSDDelta((m.realized || 0) / 100) }),
     ]));
     // Live-confirmed alpha — the load-bearing $0 anchor.
     kids.push(el("div", { cls: "pu-m anchor" }, [

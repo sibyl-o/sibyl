@@ -258,3 +258,31 @@ class TestLiveHonesty:
         rule = css.split("#ws-dot.live", 1)[1].split("}", 1)[0]
         assert "var(--muted)" in rule
         assert "--green" not in rule and "--confirmed" not in rule
+
+
+class TestDashboardHonesty:
+    def test_pulse_does_not_claim_real_capital_while_ledger_is_label_derived(
+        self,
+    ) -> None:
+        """87.8% of the 'real capital' tile is Alpaca paper (review RC-1).
+
+        Until the realness tier lands (plan Task 6), the tile must not assert
+        'real capital'. Task 6 deletes this test and restores the precise label.
+        """
+        pulse = _read("pages/pulse.html")
+        assert "Live NAV · real capital" not in pulse
+        assert "Broker-connected NAV" in pulse
+        assert "includes broker-PAPER accounts" in pulse
+
+    def test_live_does_not_claim_real_capital_while_ledger_is_label_derived(
+        self,
+    ) -> None:
+        """Same honesty check for live.html's 'The book' card.
+
+        Until the realness tier lands (plan Task 6), the tile must not assert
+        'real capital'. Task 6 deletes this test and restores the precise label.
+        """
+        live = _read("pages/live.html")
+        assert "Live NAV · real capital" not in live
+        assert "Broker-connected NAV" in live
+        assert "includes broker-PAPER accounts" in live

@@ -207,9 +207,9 @@
       el("div", { cls: "note", text: (nav.n_paper_books || "") + " paper books · exploratory, ghosted so it can't be read as performance" }),
     ]));
     mount.appendChild(el("div", { cls: "pu-m" }, [
-      el("div", { cls: "lbl", text: "Live NAV · real capital" }),
+      el("div", { cls: "lbl", text: "Broker-connected NAV · mixed paper/live" }),
       el("div", { cls: "val", style: "color:#E6EAF0", text: fmtUSD(liveCents) }),
-      el("div", { cls: "note", text: "cash " + fmtUSD(nav.live_cash_cents) + " · positions " + fmtUSD(nav.live_value_cents) }),
+      el("div", { cls: "note", text: "includes broker-PAPER accounts — the ledger labels them 'live:' because a broker is configured, not because the money is real. Realness tier in flight." }),
     ]));
     mount.appendChild(el("div", { cls: "pu-m anchor" }, [
       el("div", { cls: "lbl", style: "color:#3DD9C6", text: "Live-confirmed alpha P&L" }),
