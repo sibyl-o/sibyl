@@ -1,157 +1,151 @@
 # v17 crypto cohort — model-viability triage
 
-**Date:** 2026-07-17
-**Status:** Design (approved for planning)
+**Date:** 2026-07-17 (rev. 2 — panel-hardened methodology + causal mini-retrain)
+**Status:** Design (rev. 2 pending re-approval)
 **Author:** operator + Claude
 **Related:** `docs/runbooks/jul20-checkpoint-2026.md` §2 (P0-1); `project_v17_signal_viability_2026-07-12`; ADR-005 §5; ADR-021.
 
 ## Purpose
 
-The v17 crypto cohort — 5 record-only DL experts (`crypto_{tft,mamba,itransformer,kan,wavenet}_v17`) that forecast per-strike `P(price > K)` for scalar-bracket event ladders — produces an honest but **degenerate** measurement stream: the models are near-flat in strike (all near-spot brackets record `P` ≈ 0.0; only the far tails carry model-specific mass), one member (mamba) is skipped by the flat-sweep tripwire **every** cycle (spread exactly `0.00e+00`), and another (itransformer) intermittently.
+The v17 crypto cohort — 5 record-only DL experts (`crypto_{tft,mamba,itransformer,kan,wavenet}_v17`) that forecast per-strike `P(price > K)` for scalar-bracket event ladders — produces an honest but **degenerate** measurement stream: near-flat in strike (near-spot brackets record `P` ≈ 0.0; only far tails carry mass), with mamba skipped by the production flat-sweep tripwire every cycle (spread exactly `0.00e+00`).
 
-A prior investigation established the cause is **not** a serving bug (sequences build at every boundary; honest-skip has never fired live). The deployed models were **trained** on strikes ±5% of spot at 1/7/30-day expiries (`DEFAULT_STRIKE_PCTS=(0.95,1.00,1.05)`, `DEFAULT_EXPIRY_DAYS=(1,7,30)` — `scripts/train_crypto_v17_cohort.py:69-70`), but **served** at tails 13–45% out with minutes-to-hours TTE — out-of-distribution on both axes — and the cross-sectional training windows teach the nets to ignore strike.
+A prior investigation established the cause is **not** a serving bug. The deployed models were **trained** on strikes ±5% of spot at 1/7/30-day expiries via cross-sectional sliding windows that **interleave** different (strike, expiry) grid cells across timesteps — which teaches the nets to ignore strike — but **served** on clean per-boundary sequences at tails 13–45% out with minutes-to-hours TTE (out-of-distribution on both axes).
 
-This triage is the **first, cheap, measurement-first step** (per an expert-panel consult, unanimous: fix the measurement before chasing the ADR-005 §5 "≥5 diverse experts" count, else you certify noise). It produces the evidence to choose between:
+This triage produces the evidence to choose between **candidate 1** (serve-parity retrain of the same architectures — switch training to the clean per-boundary `build_contract_sequence` construction used at serve, with real ladder strikes + hourly horizons), **candidate 4** (a new event-level shared-sequence + distributional head), or **shelve**.
 
-- **Candidate 1** — serve-parity retrain of the same architectures (lower risk, keeps a structurally strike-weak per-boundary architecture);
-- **Candidate 4** — a new event-level shared-sequence + distributional head (higher ceiling, breaks v17 continuity);
-- **Shelve** — if too few members are viable to be worth either.
+An expert-panel review of the first design found the observational-only probe could give the **wrong** retrain-vs-rearchitect answer, for two reasons that this revision fixes:
+1. **Construction confound.** A clean constant-strike sweep is off the *interleaved* training manifold, so a model that learned strike only in interleaved context goes flat under a clean sweep — a *one-sided* bias toward "structurally_flat / candidate 4." Fixed by a **dual probe** (clean vs interleaved).
+2. **No causal proof.** "Discriminates in-dist, flat OOD" is suggestive, not proof that retraining fixes it. Fixed by **Phase 2**, a minimal serve-parity mini-retrain of one architecture as a causal positive control.
 
-It is a **decision instrument**, not a fix. It writes no model, touches no serving path, and writes nothing to the measurement stream.
+The deliverable is a **decision instrument** with two phases: Phase 1 (read-only observational, upgraded per the panel) and Phase 2 (a scoped, throwaway causal retrain probe).
 
-## The decisive diagnostic
+---
 
-Two probes per model. The first is the one that turns "we think it's OOD" into "we know", and it is what separates candidate 1 from candidate 4:
+## Phase 1 — enhanced observational diagnostic (read-only)
 
-### Probe A — in-distribution vs OOD strike discrimination
+For each of the 5 models, two probes.
 
-Hold the ~99 price-derived features **fixed** (one real recent OHLCV window per asset) and sweep **only the boundary** across a moneyness grid, at several TTEs, in two regimes:
+### Probe A — strike discrimination, dual construction × two regimes × isolated axes
 
-- **In-distribution:** strikes at ±5% of spot (the training grid), TTE ∈ {1, 7, 30} days.
-- **Serving-OOD:** strikes across ±(5–45)% of spot, TTE ∈ {5 min, 1 h} (the real event distribution).
+Hold price-derived features fixed from a **real OHLCV window** (multiple windows per asset for robustness — see Aggregation), and vary the strike, in **two input constructions**:
 
-For each (model, regime, TTE) measure **strike sensitivity** = the spread of `P(S>K)` across the strike axis (`max − min`, plus `std`, reported raw). The interpretation:
+- **clean** — a constant strike across the whole sequence (the input the model gets at *serve*; flat here = the observed problem).
+- **interleaved** — vary (strike, expiry) across timesteps to mimic the *training* frame, injecting the evaluated strike at the final timestep (tests whether the model *can* represent strike at all, in the construction it was trained on).
 
-| in-dist spread | OOD spread | verdict | implication |
-|---|---|---|---|
-| discriminates | flat | **`ood_flat`** | OOD distribution is the cause → **candidate 1** (retrain) will help |
-| flat | flat | **`structurally_flat`** | architecture/weights are the constraint → **candidate 4** |
-| discriminates | discriminates | **`viable`** | already usable (surprising; possible) |
+…across **two regimes**, with the two OOD axes **separated** so a flat OOD result attributes to the right cause:
 
-"discriminates" and "flat" are threshold bands (below), but the **raw spreads are always reported** so the verdict is auditable, not threshold-brittle.
+- **in-distribution** — strikes near the trained ±5% band, at trained TTEs (1/7/30 d).
+- **serving-OOD, strike axis** — serving strikes (13–45% out), TTE held at an in-dist value (isolates strike extrapolation).
+- **serving-OOD, TTE axis** — strike near spot, TTE swept to 5 min / 1 h (isolates temporal extrapolation).
 
-### Probe B — dead-head check (for any model flat in *both* regimes, esp. mamba)
+**Grid: dense + reference-normalized.** ≥7 strike points per regime (not 3 — a coarse grid can't resolve a sharp transition). For each (asset, window, regime, TTE, construction) bucket compute a **reference spread** — the spread a strike-aware baseline produces on the *same* grid, from a Black-Scholes digital-call at the window's realized vol (or the empirical `P(S>K)` frequency). The model's discrimination is judged by **`model_spread / reference_spread`**, and buckets where the reference itself is near-flat (uninformative — deep-tail saturation) are **excluded** from the discrimination decision. This replaces the arbitrary absolute `0.05` threshold; the fear "in-dist P is saturated → false flat" is handled because a symmetric grid's reference spread is large (endpoints hit opposite tails), and buckets where it is not are dropped.
 
-Distinguishes a **collapsed/saturated net** (a fresh retrain of the same arch may not help — drop or re-init the member) from a merely strike-blind one:
+**Sensitivity metric: magnitude AND shape.** Per bucket report:
+- `spread = max − min` of `P` over the strike axis;
+- `spearman` = ρ(strike, `P`) — a digital call must be monotone decreasing (ρ ≈ −1); a high-spread *non-monotone* model is garbage, not discrimination;
+- `mono_violation_rate` = fraction of adjacent strike pairs moving the wrong way.
+A bucket counts as **discriminating** iff `spread/reference ≥ rel_threshold` (default 0.30) **AND** `spearman ≤ −0.7`. Raw values are always recorded.
 
-1. **Output invariance:** feed N sequences with genuinely different moneyness; if output variance `< 1e-6` (bit-identical regardless of input), the net ignores its input entirely → `dead`.
-2. **Weight/activation inspection:** final-layer weight L2 norm near zero, or terminal activations saturated to one value — corroborating evidence, reported as diagnostics, not the sole verdict.
+**Aggregation: robust, not MAX.** Per (model, construction, regime): the model discriminates iff a **majority** (≥ ⌈n/2⌉, and ≥ 2) of *informative* buckets discriminate — across assets × windows × TTEs. MAX ("best showing") is reported as a secondary signal only; it never gates the verdict. This kills the multiple-comparisons inflation where one lucky bucket flips the call.
+
+### The observational verdict (per model)
+
+From the dual-construction result. The **verdict's "serving-OOD" column is the STRIKE-axis OOD regime** (strike-discrimination is the core question); the TTE-axis OOD result is reported to *attribute the cause* (does the model break on far strikes, on short horizons, or both?) but does not change the retrain-vs-rearchitect class:
+
+| clean in-dist | interleaved in-dist | serving-OOD (strike) | verdict | reading |
+|---|---|---|---|---|
+| discriminates | — | flat | `ood_flat` | discriminates on the input it gets, flat only from OOD strikes → retrain candidate 1 |
+| flat | discriminates | flat | `construction_flat` | can represent strike, but only in interleaved context → serve-parity retrain (the clean-construction switch) is candidate 1's exact lever |
+| flat | flat | flat | `structurally_flat` | flat even in the training construction → architecture is the constraint → candidate 4 |
+| discriminates | — | discriminates | `viable` | already usable |
+
+Note the new `construction_flat` class: the single most important panel finding. A model that discriminates interleaved but is flat clean is **retrain-viable** (candidate 1 switches training to the clean construction), and the old design would have mislabeled it `structurally_flat` → candidate 4. `construction_flat` counts toward `n_retrain_viable`.
+
+### Probe B — dead-head check (for models flat in *both* constructions)
+
+Distinguishes a collapsed/saturated net from a strike-blind one. **Guarded against harness false-positives:** compute the variance of the actual **input feature vectors** across the sweep first; only judge output variance if inputs genuinely differ (`input_feature_spread > floor`). If inputs collapse, the *probe* is broken (e.g. the strike/TTE metadata isn't reaching the features — the acknowledged TTE-key risk) — report `probe_degenerate`, never `dead`. Then:
+- `output_variance < dead_var` over genuinely-distinct inputs → `dead` (decisive, architecture-agnostic);
+- best-effort final-layer weight L2 / activation saturation from the loaded module — corroborating, `None` if unreachable.
+
+### Weak band
+
+`spread/reference` in `[0.05, rel_threshold)` (weakly sensitive) is its **own** class (`weak`), not lumped into `structurally_flat` (which biases toward candidate 4) and not counted as retrain-viable — it lands in the `mixed` recommendation bucket.
+
+---
+
+## Phase 2 — causal mini-retrain positive control
+
+Phase 1 is strong evidence; Phase 2 makes the fork **causal**. Pick ONE target architecture — default the most informative Phase-1 result: a `construction_flat` or `ood_flat` model (whose Phase-1 result predicts candidate-1 success), or, if all are `structurally_flat`, one of those (to test whether the architecture "wakes up" on clean data at all).
+
+Minimal serve-parity retrain, deliberately NOT the production seam:
+1. **Data:** reuse `build_bracket_training_set` (`training/bracket_sequences.py`) to produce a SMALL serve-parity `(X, y)` slice — the same `build_contract_sequence` clean construction, with strikes sampled from the **serving** distribution (real ladder tails) and hourly horizons. Confirm/extend its strike/TTE sampling to cover the serving range (Phase-2 task 1, characterized like the original TTE probe).
+2. **Train:** a throwaway loop — instantiate the target architecture's torch module, a few epochs of BCE on the slice, early-stop on a held-out split. No hyperparameter tuning, no full data, no ensemble. Save a scratch checkpoint + a minimal `train_meta.json` (feature_cols) so `SingleExpertPredictor` can load it.
+3. **Re-probe:** run Phase-1 Probe A (clean construction, serving-OOD regime) on the retrained scratch model.
+4. **Causal verdict:** `retrain_restores_discrimination = (post-retrain clean serving-OOD discriminates) and (pre-retrain did not)`. TRUE → candidate 1 is causally validated for that architecture. FALSE → candidate 1 would not fix it → candidate 4 (or the problem is deeper than the input construction).
+
+**Phase 2 is NOT read-only** — it trains a throwaway model. Hard constraints: writes ONLY to a scratch dir (`data/research/triage_probe/` or a tmp dir); NEVER writes to `models/crypto_*_v17/`, NEVER registers a model (no `model_registry` row), NEVER deploys, NEVER touches the running cohort. The scratch model exists only to be re-probed and discarded.
+
+---
 
 ## Architecture
 
-A single committed script, `scripts/triage_v17_cohort.py`, decomposed into pure, independently-testable units:
+Two committed scripts sharing the Phase-1 pure units:
 
+- `scripts/triage_v17_cohort.py` — Phase 1 (observational). Pure units + a read-only CLI.
+- `scripts/triage_v17_retrain_probe.py` — Phase 2 (causal). Imports Phase-1 probe units; adds the data-slice + throwaway-train + re-probe.
+
+Phase-1 pure, torch-free units:
 ```
-enumerate_cohort()          → [model_id, ...]           (which v17 models exist under models/)
-build_probe_grid(spot, cfg) → [ProbePoint(strike, tte, regime), ...]   (pure)
-load_price_window(asset)    → pd.DataFrame              (CryptoPriceService.get_prices)
-sequence_for(point, prices) → np.ndarray | None         (reuses serve-time build_contract_sequence)
-run_model(predictor, seqs)  → [prob, ...]               (predictor.predict; forward-pass only)
-strike_spread(probs, grid)  → SpreadStats               (pure: per-(regime,tte) max-min + std)
-deadhead_probe(predictor)   → DeadHeadStats             (output-invariance + weight/activation)
-classify(spread, deadhead)  → Verdict                   (pure: the table above + thresholds)
+enumerate_cohort(config)            → [CohortMember]
+build_probe_grid(spot, cfg)         → [ProbePoint(strike, tte_days, regime, construction)]   (pure)
+reference_spread(grid, spot, vol)   → {bucket: float}          (pure: BS-digital or empirical)
+sequence_for(point, prices, ...)    → np.ndarray | None        (reuses serve-time build_contract_sequence; clean AND interleaved)
+strike_stats(probs, grid)           → {bucket: {spread, spearman, mono_violation}}   (pure)
+aggregate(stats, reference, cfg)    → {construction: {regime: DiscResult}}           (pure: majority-of-informative-buckets)
+deadhead_probe(predict, seqs, ...)  → DeadHeadStats            (input-guarded)
+classify(agg, deadhead, thr)        → Verdict                  (pure: the dual-construction table)
+summarize(verdicts)                 → {..., recommendation}    (pure)
 ```
+Phase-2 units (script 2): `build_serveparity_slice(...)`, `train_probe_model(arch, X, y, out_dir)`, `causal_verdict(pre, post)`.
 
-- **Reuse, not re-implement, the serve path.** `sequence_for` calls the *identical* `build_contract_sequence(*, extractor, prices, metadata, as_of, lookback, feature_names, ...)` (`sequence_builder.py:47`) and constructs the boundary metadata via the same `_boundary_metadata(ref_meta, boundary)` mechanism the daemon uses (`cohort_shadow_daemon.py:491` — sets `strike=boundary`, `price_above` type, so moneyness `= log(spot/boundary)`). This guarantees the probe has **zero** train/serve skew of its own; a "flat" result cannot be an artifact of the harness.
-- **Models load via `SingleExpertPredictor(model_id, models_root)`** (`single_expert_predictor.py:140`), which reads `feature_cols` from `train_meta.json` (the cohort's frozen 106-name schema) and exposes `predict(feature_sequence) → SingleExpertPrediction.probability ∈ [0,1]` (`:355`) and `predict_batch` (`:415`). The feature_cols come from each model's own `train_meta.json` so the probe uses each model's real serving schema.
-- **Price data** comes from `CryptoPriceService.get_prices(asset, lookback_bars)` (the same source the daemon uses — `cohort_shadow_daemon.py:366,431`), fetched once per asset (BTC, ETH) and reused across the whole grid.
-
-## Data flow
-
-```
-# Phase 1 — collect per-(model, asset) spreads over the grid
-for asset in {BTC, ETH}:
-    prices = load_price_window(asset)                 # one real window, fixed
-    spot   = prices.close.iloc[-1]
-    grid   = build_probe_grid(spot, cfg)              # in-dist + OOD strikes × TTEs
-    for model_id in enumerate_cohort():
-        pred  = SingleExpertPredictor(model_id, root)
-        seqs  = [sequence_for(pt, prices) for pt in grid]  # serve-time builder
-        probs = run_model(pred, seqs)
-        spreads[model_id][asset] = strike_spread(probs, grid)   # per (regime, tte)
-
-# Phase 2 — classify each model ONCE, aggregating across assets
-for model_id in enumerate_cohort():
-    agg = aggregate_spreads(spreads[model_id])        # see aggregation rule below
-    dh  = deadhead_probe(preds[model_id]) if agg.flat_everywhere else None
-    verdict[model_id] = classify(agg, dh)
-report = summarize(verdict, spreads)                  # per-model evidence + cohort recommendation
-write_json(report, "data/research/v17_cohort_triage_<ts>.json")
-```
-
-**Aggregation rule (`aggregate_spreads`, pure).** A model gets ONE verdict, not one per asset. Aggregate conservatively toward "can this model discriminate strike at all":
-- `in_dist = max` over {assets × in-dist TTEs} of the in-dist spread — the model's *best* showing in the regime it was trained for. If it can discriminate strike anywhere in-distribution, it is not architecturally dead.
-- `ood = max` over {assets × OOD TTEs} of the OOD spread — flat OOD only if flat across *every* asset/TTE.
-- `flat_everywhere = (in_dist < flat_spread) and (ood < flat_spread)` — the trigger for Probe B.
-
-**Weak-band handling.** `in_dist` in the `[flat_spread, discriminates_spread)` band (e.g. itransformer's live `9.14e-04`… `~0.01`) does NOT count as "discriminates": the verdict is `structurally_flat` (a weakly-strike-sensitive model is not a clean candidate-1 win) but carries a `"weak": true` flag so it is visibly distinct from a hard-flat model and from a dead one. Only a clean `ood_flat` (`in_dist ≥ discriminates_spread` AND `ood < flat_spread`) counts toward `n_retrain_viable`.
+- **Reuse, not re-implement, the serve path.** Both constructions build via the real `build_contract_sequence` (`sequence_builder.py:47`); boundary metadata replicates `cohort_shadow_daemon.py::_boundary_metadata`. A "flat" result cannot be a harness artifact.
+- **Models load via `SingleExpertPredictor(model_id=..., models_root=..., architecture=...)`** — exposes `.predict(seq) → SingleExpertPrediction.probability`, `.lookback`, `.feature_cols`.
+- **Price data** from `CryptoPriceService.get_prices(asset, lookback_bars)` (the daemon's source); `CryptoDataStore(data_dir)` + `CryptoFeatureExtractor(interval)` mirror `run_crypto_v17_cohort_shadow.py:89-96`.
 
 ## Output schema
 
-`data/research/v17_cohort_triage_<ISO8601>.json` (a research artifact, gitignored like siblings; the script also prints a human summary table):
+`data/research/v17_cohort_triage_<ts>.json` (Phase 1) records, per model: per-bucket `{spread, spread_over_reference, spearman, mono_violation}` for each (construction, regime, asset, window, tte); `deadhead`; and the `verdict` ∈ {`viable`, `ood_flat`, `construction_flat`, `structurally_flat`, `weak`, `dead`, `probe_degenerate`}. Plus `summary` with `n_retrain_viable` (= viable + ood_flat + construction_flat), the class lists, and `recommendation` ∈ {`candidate_1`, `candidate_4`, `mixed`, `shelve`}. Phase 2 appends `causal: {target, retrain_restores_discrimination, pre_spread, post_spread}` to a companion `..._causal.json`.
 
-```json
-{
-  "generated_at": "2026-07-17T...Z",
-  "spot": {"BTC": 63000.0, "ETH": 2600.0},
-  "grid": {"in_dist_strike_pcts": [...], "ood_strike_pcts": [...],
-           "in_dist_tte_days": [1,7,30], "ood_tte_hours": [0.083, 1.0]},
-  "thresholds": {"discriminates_spread": 0.05, "flat_spread": 1e-3, "dead_var": 1e-6},
-  "models": {
-    "crypto_mamba_v17": {
-      "per_asset": {"BTC": {"in_dist_spread": {"1d": 0.002, "7d": 0.003, "30d": 0.001},
-                            "ood_spread":     {"5m": 0.0,   "1h": 0.0}},
-                    "ETH": {...}},
-      "deadhead": {"output_variance": 0.0, "final_layer_l2": 0.0004, "saturated": true},
-      "verdict": "dead"
-    },
-    "...": {...}
-  },
-  "summary": {
-    "viable": [...], "ood_flat": [...], "structurally_flat": [...], "dead": [...],
-    "n_retrain_viable": 3,
-    "recommendation": "candidate_1",
-    "rationale": "3/5 discriminate in-distribution but flat OOD (retrain-fixable); mamba dead; ..."
-  }
-}
-```
+Recommendation rule (advisory; raw evidence + the Phase-2 causal result are the deliverable): `candidate_1` if `n_retrain_viable ≥ 3` and `n_dead ≤ 1` **and** (Phase 2 ran → `retrain_restores_discrimination` TRUE); `candidate_4` if `n_structurally_flat ≥ 3` or (Phase 2 ran and causal verdict FALSE); `shelve` if `n_retrain_viable = 0`; else `mixed`.
 
-`recommendation` ∈ {`candidate_1`, `candidate_4`, `mixed`, `shelve`} by rule:
-`candidate_1` if `n_retrain_viable ≥ 3` and no more than 1 `dead`; `candidate_4` if the majority are `structurally_flat` (retrain won't create diversity); `mixed`/`shelve` at the boundaries — but the recommendation is **advisory**; the raw per-model evidence is the deliverable, and the retrain-vs-architecture call remains an operator+panel decision made *with* this data.
+## Thresholds (defaults; `--config`-tunable; raw values always reported)
 
-## Thresholds (defaults, tunable via `--config`; raw values always reported)
-
-- `flat_spread = 1e-3` — reuse the daemon's `FLAT_SWEEP_EPS` so "flat" here means the same thing it means in production.
-- `discriminates_spread = 0.05` — a real survival function should move ≥ 5 probability points across a ±5% strike range; below `flat_spread` is flat; the 1e-3–0.05 band is reported as `weak` and flagged.
-- `dead_var = 1e-6` — output variance below this across distinct-moneyness inputs = the net ignores input.
+- `rel_threshold = 0.30` — a discriminating bucket must reach 30% of its reference spread.
+- `spearman_max = -0.7` — monotonicity gate for "discriminates".
+- `weak_rel_band = [0.05, 0.30)` — the `weak` class.
+- `reference_floor` — a bucket is *informative* only if its reference spread exceeds this (else excluded).
+- `input_feature_floor` — dead-head input-distinctness guard.
+- `dead_var = 1e-6` — output-variance dead threshold.
 
 ## Constraints & non-goals
 
-- **Read-only.** Loads model artifacts and runs forward passes only. Writes exactly one research JSON under `data/research/`. Never writes a model, a calibrator sidecar, `validator_decisions.jsonl`, or any `alpha_event_ledger` row; never imports or invokes the serving/recording path.
-- **No shared-module edits.** Does not touch `event_ladder`, `bracket_scan`, or `crypto_bracket_fields` (they also serve the production P1b stream + the mandatory live-confirmation gate). The triage lives entirely in the new script + its tests.
-- **Not a fix.** No retrain, no serving change, no new model identity, no measurement-stream contact — those are the *next* deliverable, chosen by this one's output.
-- **Runs where the artifacts + price data live.** Primary run on gmk (models under `models/`, `CryptoPriceService` reachable). Committed so it re-runs anywhere the crypto data store is populated; re-run post-retrain, it is the **acceptance test** for candidate 1 (OOD spread must become non-flat).
+- **Phase 1 read-only** — forward passes only; writes exactly one research JSON; never a model/serving-path/measurement row; no shared-module edits (`event_ladder`, `bracket_scan`, `crypto_bracket_fields`, `sequence_builder`, `single_expert_predictor`, the daemon).
+- **Phase 2 trains a throwaway model** — scratch dir only; never `models/crypto_*_v17/`, never the registry, never deployed. It reuses `build_bracket_training_set` and instantiates an architecture module directly; it does NOT implement the production `train_on_sequences` seam (that is candidate 1 proper).
+- **Not the fix.** Neither phase ships a production model, a serving change, or a new cohort identity. The retrain-or-rearchitect build is the NEXT, separately-planned deliverable, chosen by this one's output.
+- **Runs where artifacts + price data live** (gmk primary). Phase 1 is re-runnable post-(real)-retrain as the acceptance test.
 
 ## Testing
 
-Unit tests (`tests/unit/scripts/test_triage_v17_cohort.py`), all pure-unit — no gmk, no real models, no network:
+Phase-1 pure units, torch-free (inject fake predictor / fake prices / fake sequence-builder):
+- `build_probe_grid` — dense strike grid, both constructions, in-dist + both isolated OOD axes present.
+- `reference_spread` — a BS-digital reference is large on a symmetric near-money grid, near-0 on a deep-saturated bucket (→ excluded).
+- `strike_stats` — monotone-decreasing probs → large spread + ρ≈−1 + 0 violations; a non-monotone spike → large spread but ρ≉−1 + high violations (→ NOT discriminating); constant → 0 spread.
+- `aggregate` — majority-of-informative rule: one lucky bucket does NOT flip to "discriminates"; ≥⌈n/2⌉ needed; uninformative buckets excluded.
+- `classify` — the full dual-construction table incl. the new `construction_flat` row and `weak`.
+- `deadhead_probe` — input-guard: identical inputs → `probe_degenerate` (not `dead`); genuinely-distinct constant-output → `dead`; varying-output → alive.
+- `summarize` — recommendation branches incl. the Phase-2-causal override.
+- one fixture-driven end-to-end Phase-1 run (fake predictor + fake prices), torch-free.
 
-- `build_probe_grid` — in-dist strikes land at ±5%, OOD strikes span the configured range, both TTE sets present; grid is deterministic.
-- `strike_spread` — a synthetic monotone-in-K prob vector yields a large spread; a constant vector yields 0; per-(regime,tte) bucketing is correct.
-- `classify` — the full truth table: (discriminates, flat)→`ood_flat`; (flat, flat)+dead→`dead`; (flat, flat)+not-dead→`structurally_flat`; (discriminates, discriminates)→`viable`; the `weak` band flagged.
-- `deadhead_probe` — a fake predictor returning a constant → `dead` (variance 0); a fake predictor varying with input → not dead. (Model loading + `build_contract_sequence` are injected/faked so the tests never need torch or real artifacts.)
-- `summarize` / `recommendation` rule — the count-based branch table.
+Phase-2 units: `build_serveparity_slice` shape/coverage (fake store); `causal_verdict` truth table (pure). The throwaway `train_probe_model` gets one tiny smoke test (2 samples, 1 epoch, CPU) asserting it produces a loadable checkpoint — the only test that touches torch, marked/skippable if torch is absent.
 
-A single fixture-driven end-to-end test wires the pure units together with a fake predictor and a fake price frame to prove the data flow, still torch-free.
-
-Live smoke (not a CI test): run once on gmk against the 5 real models, eyeball the JSON, confirm mamba reads `dead` and the report renders.
+Live: Phase 1 on gmk against the 5 real models (confirm mamba `dead`/`probe_degenerate`, populated verdicts); Phase 2 on gmk for the one target arch (confirm the causal verdict renders). Neither is a CI test.
