@@ -16,6 +16,12 @@ The game start is parsed from the Kalshi ticker (ET). Both windows are anchored
 on that game start, not settled_at (scrambled by backfill) or predicted_at
 (a re-scan-cadence artifact). Dropped-row counts are reported.
 
+Domains: MLB (default) and NHL. MLB embeds the start time in the ticker; NHL is
+date-only, so ``--domain nhl`` resolves the start from ``nhl_games.game_start_utc``
+(2026-07-17 wiring). ``--baseline forward --domain nhl`` requires an explicit
+``--anchor-excess`` (the default anchor is mlb_v1's). Until NHL accrues a live
+paired window (post-Oct-7), a forward run honestly returns ACCUMULATING/INSUFFICIENT.
+
 Run on gmk (needs /etc/sibyl/env for PG):
     set -a; . /etc/sibyl/env; set +a
     uv run python scripts/check_mlb_live_secondary.py
@@ -41,6 +47,7 @@ from sibyl.autopilot.live_secondary import (  # noqa: E402
     DEFAULT_TOLERANCE,
     build_windows,
     evaluate_live_secondary,
+    make_nhl_game_start_resolver,
     reduce_pregame_events,
 )
 
@@ -127,13 +134,33 @@ def _resolve_models(db, domain: str, candidate: str | None, incumbent: str | Non
     return (candidate, cand_ver), (incumbent, inc_ver)
 
 
+def _game_start_resolver(db, domain):
+    """The (event_ticker, contract_id) -> game_start resolver for `domain`.
+
+    None means "use reduce_pregame_events' MLB default" (start parsed from the
+    event_ticker). NHL resolves from nhl_games.game_start_utc keyed on the full
+    contract_id — so every fetcher below carries contract_id as the 6th element.
+    """
+    if domain == "nhl":
+        return make_nhl_game_start_resolver(db.fetch_one_dict)
+    return None
+
+
+def _reduce(raw, resolver):
+    """reduce_pregame_events with the domain resolver (None → MLB default)."""
+    if resolver is None:
+        return reduce_pregame_events(raw)
+    return reduce_pregame_events(raw, game_start_resolver=resolver)
+
+
 def _fetch_settled_rows(db, domain, model_id, version):
     """All settled, non-backtest ledger rows for a (model_id, version), as
-    (event_ticker, predicted_prob, outcome, predicted_at) tuples. Bounded by a
-    model's lifetime; the pure reduce_pregame_events collapses re-scores and
-    drops non-forecasts."""
+    (event_ticker, predicted_prob, outcome, predicted_at, None, contract_id)
+    tuples (market slot None; contract_id carries the NHL resolution key).
+    Bounded by a model's lifetime; the pure reduce_pregame_events collapses
+    re-scores and drops non-forecasts."""
     rows = db.fetch_all_dicts(
-        "SELECT event_ticker, predicted_prob AS p, outcome AS y, predicted_at "
+        "SELECT event_ticker, predicted_prob AS p, outcome AS y, predicted_at, contract_id "
         "FROM alpha_event_ledger "
         "WHERE domain = %s AND model_id = %s AND model_version = %s "
         "AND NOT is_backtest AND outcome IS NOT NULL AND settled_at IS NOT NULL "
@@ -142,7 +169,9 @@ def _fetch_settled_rows(db, domain, model_id, version):
         "ORDER BY predicted_at ASC, contract_id ASC",
         (domain, model_id, version),
     )
-    return [(r["event_ticker"], r["p"], r["y"], r["predicted_at"]) for r in rows]
+    return [
+        (r["event_ticker"], r["p"], r["y"], r["predicted_at"], None, r["contract_id"]) for r in rows
+    ]
 
 
 def _fetch_settled_rows_with_market(db, domain, model_id, version):
@@ -169,7 +198,7 @@ def _fetch_settled_rows_with_market(db, domain, model_id, version):
         if r.get("mkt") is not None and r.get("side_known") and side in ("yes", "no"):
             price = float(r["mkt"])
             market = price / 100.0 if side == "yes" else (100.0 - price) / 100.0
-        out.append((r["event_ticker"], r["p"], r["y"], r["predicted_at"], market))
+        out.append((r["event_ticker"], r["p"], r["y"], r["predicted_at"], market, r["contract_id"]))
     return out
 
 
@@ -181,7 +210,7 @@ def _run_market_baseline(db, domain, candidate, n_target, tolerance, brier_ceili
 
     cand_id, cand_ver = candidate
     raw = _fetch_settled_rows_with_market(db, domain, cand_id, cand_ver)
-    events, n_nf, n_unp = reduce_pregame_events(raw)
+    events, n_nf, n_unp = _reduce(raw, _game_start_resolver(db, domain))
     verdict = evaluate_market_baseline(
         events, n_target=n_target, tolerance=tolerance, brier_ceiling=brier_ceiling
     )
@@ -192,14 +221,15 @@ def _run_forward_gate(db, domain, candidate, anchor_excess, tolerance, brier_cei
     """ADR-025 §4 codification (2026-07-16): checkpointed market-paired excess
     vs the last-valid-production anchor. Governs look-2+ / NHL Oct-7 / all
     future sports promotions — NOT look-1 of mlb_20260712 (that stays under
-    the deployed market-baseline rule). NOTE: pre-game reduction is MLB-ticker
-    based; NHL use requires the nhl_games.game_start_utc resolver first (the
-    pre-Oct-7 operational check)."""
+    the deployed market-baseline rule). Domain-aware pre-game reduction: MLB
+    parses the start from the ticker; NHL resolves it from nhl_games.game_start_utc
+    (2026-07-17 wiring). The anchor for a non-MLB domain must be passed
+    explicitly (its default is mlb_v1's — see main())."""
     from sibyl.autopilot.live_secondary import evaluate_forward_gate
 
     cand_id, cand_ver = candidate
     raw = _fetch_settled_rows_with_market(db, domain, cand_id, cand_ver)
-    events, n_nf, n_unp = reduce_pregame_events(raw)
+    events, n_nf, n_unp = _reduce(raw, _game_start_resolver(db, domain))
     verdict = evaluate_forward_gate(
         events,
         anchor_excess=anchor_excess,
@@ -219,11 +249,12 @@ def _fetch_windows(db, domain, candidate, incumbent, n_target):
     """
     cand_id, cand_ver = candidate
     inc_id, inc_ver = incumbent
+    resolver = _game_start_resolver(db, domain)
 
     cand_raw = _fetch_settled_rows(db, domain, cand_id, cand_ver)
     inc_raw = _fetch_settled_rows(db, domain, inc_id, inc_ver)
-    cand_events, cand_nf, cand_unp = reduce_pregame_events(cand_raw)
-    inc_events, inc_nf, inc_unp = reduce_pregame_events(inc_raw)
+    cand_events, cand_nf, cand_unp = _reduce(cand_raw, resolver)
+    inc_events, inc_nf, inc_unp = _reduce(inc_raw, resolver)
 
     cand_pairs, inc_pairs = build_windows(cand_events, inc_events, n_target)
     boundary = cand_events[0].game_start if cand_events else None

@@ -37,10 +37,15 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from typing import Any
 from zoneinfo import ZoneInfo
+
+import structlog
+
+logger = structlog.get_logger(__name__)
 
 __all__ = [
     "CheckpointResult",
@@ -53,6 +58,7 @@ __all__ = [
     "evaluate_forward_gate",
     "evaluate_live_secondary",
     "evaluate_market_baseline",
+    "make_nhl_game_start_resolver",
     "mlb_game_start_utc",
     "reduce_pregame_events",
     "scaled_tolerance",
@@ -115,6 +121,82 @@ def mlb_game_start_utc(event_ticker: str | None) -> datetime | None:
     return local.astimezone(UTC)
 
 
+def make_nhl_game_start_resolver(
+    query: Callable[[str, tuple[Any, ...]], dict[str, Any] | None],
+) -> Callable[[str | None, str | None], datetime | None]:
+    """Build a ``(event_ticker, contract_id) -> game_start_utc`` resolver for NHL.
+
+    NHL Kalshi tickers are date-only (no embedded start time), so the scheduled
+    start is looked up from ``nhl_games.game_start_utc`` (the NHL API's
+    ``startTimeUTC``, populated at schedule ingest). The lookup keys on the FULL
+    ``contract_id`` (``KXNHLGAME-<date><AWAY><HOME>-<TEAM>``) because the bare
+    event_ticker lacks the ``-TEAM`` suffix that ``NHLContractParser``'s
+    ``$``-anchored pattern requires; the parser also carries the season-end-year
+    fix (Sep-Dec → year+1) that a naive split would miss.
+
+    Mirrors ``LiveTrader._resolve_nhl_game_start`` exactly: match on the
+    (home, away) pair within a ±1-day ``game_date`` window, ordered by DATE
+    PROXIMITY then start time (NHL runs same-venue back-to-backs, so two rows can
+    fall in the window — earliest-start-wins would pick the wrong night). A true
+    back-to-back is home-and-home (teams swap home/away), so the (home, away)
+    filter selects exactly one; date-proximity resolves the residual case (a
+    postponement leaving two same-matchup rows within ±1 day) to the row nearest
+    the ticker's scheduled date — the intended game.
+
+    ``query(sql, params) -> dict | None`` is injected (e.g. ``db.fetch_one_dict``)
+    so the resolver is testable without a live DB and the module stays free of a
+    ``sibyl.db`` import. Memoized per contract_id (re-scored rows share a ticker).
+    Fail-soft: any parse/lookup problem yields None (the row drops as unparseable,
+    never crashes the reduction).
+    """
+    from sibyl.domains.nhl.parser import NHLContractParser
+
+    parser = NHLContractParser()
+    cache: dict[str, datetime | None] = {}
+
+    def resolve(event_ticker: str | None, contract_id: str | None = None) -> datetime | None:
+        key = contract_id or event_ticker
+        if not key:
+            return None
+        if key in cache:
+            return cache[key]
+        result: datetime | None = None
+        try:
+            meta = parser.parse(contract_id) if contract_id else None
+            extra = meta.extra if (meta is not None and meta.extra) else {}
+            home = extra.get("home_team")
+            away = extra.get("away_team")
+            game_date = extra.get("game_date")  # ET calendar date "YYYY-MM-DD"
+            if home and away and game_date:
+                row = query(
+                    "SELECT game_start_utc FROM nhl_games WHERE home_team = %s "
+                    "AND away_team = %s AND game_start_utc IS NOT NULL "
+                    "AND game_date BETWEEN %s::date - 1 AND %s::date + 1 "
+                    "ORDER BY ABS(game_date - %s::date), game_start_utc LIMIT 1",
+                    (home, away, game_date, game_date, game_date),
+                )
+                start = row.get("game_start_utc") if row else None
+                if start is not None:
+                    # timestamptz → tz-aware datetime (psycopg2). A pandas
+                    # Timestamp (fetch_dataframe path) also has to_pydatetime.
+                    if hasattr(start, "to_pydatetime"):
+                        start = start.to_pydatetime()
+                    if isinstance(start, datetime):
+                        result = start if start.tzinfo is not None else start.replace(tzinfo=UTC)
+        except Exception:  # noqa: BLE001 — fail-soft; a bad row must not crash the reduction
+            # Observability (panel-flagged): fail-soft returns None, which the
+            # reduction counts as n_unparseable — but during the NHL off-season
+            # an all-unparseable result looks identical to "no data yet". Log so
+            # a SYSTEMIC failure (schema drift, SQL/column change) is grep-able
+            # (`sibyl.autopilot.live_secondary` + this event) rather than silent.
+            logger.warning("nhl_game_start_resolve_failed", contract_id=contract_id, exc_info=True)
+            result = None
+        cache[key] = result
+        return result
+
+    return resolve
+
+
 @dataclass(frozen=True)
 class PregameEvent:
     event: str
@@ -137,23 +219,44 @@ def _to_utc(dt: datetime) -> datetime:
     return dt.astimezone(UTC)
 
 
+def _mlb_game_start_resolver(
+    event_ticker: str | None, contract_id: str | None = None
+) -> datetime | None:
+    """Default resolver: MLB embeds the scheduled start in the event_ticker, so
+    the contract_id is unused (kept in the signature for the generic seam)."""
+    return mlb_game_start_utc(event_ticker)
+
+
 def reduce_pregame_events(
     rows: Iterable[tuple[str | None, float, bool, datetime]],
+    *,
+    game_start_resolver: Callable[
+        [str | None, str | None], datetime | None
+    ] = _mlb_game_start_resolver,
 ) -> tuple[list[PregameEvent], int, int]:
     """Collapse ledger rows to one pre-game forecast per game.
 
-    ``rows``: (event_ticker, predicted_prob, outcome, predicted_at). Rows whose
-    ``predicted_at`` is at/after the game's SCHEDULED start are DROPPED as
-    non-forecasts (in-play or post-settlement); rows with an unparseable ticker
-    are dropped too. Among the surviving pre-game rows for a game, the LAST one
-    (max predicted_at) — the model's final committed forecast — represents the
-    game.
+    ``rows``: (event_ticker, predicted_prob, outcome, predicted_at[, market_prob
+    [, contract_id]]). Rows whose ``predicted_at`` is at/after the game's
+    SCHEDULED start are DROPPED as non-forecasts (in-play or post-settlement);
+    rows whose game start cannot be resolved are dropped too. Among the surviving
+    pre-game rows for a game, the LAST one (max predicted_at) — the model's final
+    committed forecast — represents the game. Dedup is ALWAYS on ``event_ticker``
+    (the game), regardless of which field the resolver reads.
 
-    Conservative bias (intentional): the game start is the ticker's SCHEDULED
-    first pitch, so a forecast made during a rain delay (after scheduled start,
-    before actual start) is dropped. Safe direction — never keeps lookahead.
-    For determinism on tied predicted_at within a game, pass ``rows`` in a
-    deterministic order (the driver script orders by predicted_at, contract_id).
+    ``game_start_resolver(event_ticker, contract_id) -> datetime | None`` decides
+    the scheduled start. Default (MLB) parses it from the event_ticker. NHL passes
+    ``make_nhl_game_start_resolver(...)`` — the NHL ticker is date-only, so the
+    start is looked up from ``nhl_games.game_start_utc`` keyed on the FULL
+    ``contract_id`` (the bare event_ticker lacks the ``-TEAM`` suffix
+    ``NHLContractParser`` needs). Callers that resolve from contract_id MUST pass
+    it as the 6th tuple element.
+
+    Conservative bias (intentional): the game start is the SCHEDULED start, so a
+    forecast made during a delay (after scheduled start, before actual start) is
+    dropped. Safe direction — never keeps lookahead. For determinism on tied
+    predicted_at within a game, pass ``rows`` in a deterministic order (the driver
+    script orders by predicted_at, contract_id).
 
     Returns ``(events_sorted_by_game_start, n_nonforecast_dropped,
     n_unparseable_dropped)``.
@@ -162,10 +265,11 @@ def reduce_pregame_events(
     n_nonforecast = 0
     n_unparseable = 0
     for row in rows:
-        # 4-tuple (legacy) or 5-tuple with a trailing market-implied P(YES).
+        # (event_ticker, prob, outcome, predicted_at[, market_prob[, contract_id]]).
         ticker, prob, outcome, predicted_at = row[0], row[1], row[2], row[3]
         market_prob = row[4] if len(row) > 4 else None
-        game_start = mlb_game_start_utc(ticker)
+        contract_id = row[5] if len(row) > 5 else None
+        game_start = game_start_resolver(ticker, contract_id)
         if game_start is None:
             n_unparseable += 1
             continue
@@ -173,7 +277,12 @@ def reduce_pregame_events(
         if predicted_utc >= game_start:
             n_nonforecast += 1
             continue
-        assert ticker is not None  # game_start parsed => ticker present
+        # Dedup is on the event_ticker (the game). MLB always has it (game_start
+        # was parsed FROM it); NHL resolves game_start from contract_id, so guard
+        # that the event_ticker — the dedup key — is independently present.
+        if ticker is None:
+            n_unparseable += 1
+            continue
         prior = by_event.get(ticker)
         if prior is None or predicted_utc > prior.predicted_at:
             by_event[ticker] = PregameEvent(
