@@ -4136,8 +4136,14 @@ def _make_economics_settler():
     re-parses the contract_id directly to bypass parser.basis_points
     (which encodes the wrong interpretation).
 
-    Returns a function: (position_ids: set[str]) -> list[tuple[str, bool]]
-    where each tuple is (contract_id, favorable_outcome).
+    Returns a function: (position_ids: set[str]) -> list of
+    (contract_id, favorable_outcome, realized_value) — the 3rd element is the
+    TRUE observed scalar the outcome was decided from (Fed: delta in bps;
+    rate_cuts: cut count; gdp: annualized QoQ growth %; cpi: MoM %; payrolls:
+    jobs added in thousands), mirroring the weather settler (ADR-021
+    #52-weather). It lands on alpha_event_ledger.realized_value at settle and
+    is what the economics ladder-CRPS scorer (E3 Phase B) scores against —
+    the generic consumer reads it positionally and tolerates 2-tuples.
     """
     import re as _re
 
@@ -4167,10 +4173,12 @@ def _make_economics_settler():
         latest_ts = df["timestamp"].iloc[-1]
         return cast(bool, latest_ts.date() >= target)
 
-    def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
+    def _settle(
+        position_ids: set[str],
+    ) -> list[tuple[str, bool] | tuple[str, bool, float | None]]:
         from datetime import date, timedelta
 
-        settlements: list[tuple[str, bool]] = []
+        settlements: list[tuple[str, bool] | tuple[str, bool, float | None]] = []
         today = datetime.now(UTC).date()
         macro = None  # lazy-load on first matching contract
 
@@ -4238,7 +4246,7 @@ def _make_economics_settler():
                     else:
                         outcome_yes = delta_bps < -threshold
 
-                settlements.append((cid, outcome_yes))
+                settlements.append((cid, outcome_yes, float(delta_bps)))
                 continue
 
             # ─── KXCPI / KXPAYROLLS / KXRATECUTCOUNT via parser ───
@@ -4309,7 +4317,7 @@ def _make_economics_settler():
                 outcome_yes = (
                     (cut_count >= threshold) if direction == "above" else (cut_count <= threshold)
                 )
-                settlements.append((cid, outcome_yes))
+                settlements.append((cid, outcome_yes, float(cut_count)))
                 continue
 
             release_date = _expected_economics_release_date(ctype, year, month)
@@ -4370,7 +4378,7 @@ def _make_economics_settler():
                 outcome_yes = (
                     (actual >= threshold) if direction == "above" else (actual <= threshold)
                 )
-                settlements.append((cid, outcome_yes))
+                settlements.append((cid, outcome_yes, float(actual)))
                 continue
 
             series_id = "PAYEMS" if ctype == "payrolls" else "CPIAUCSL"
@@ -4398,7 +4406,7 @@ def _make_economics_settler():
                 actual = (change / prev) * 100.0
 
             outcome_yes = (actual >= threshold) if direction == "above" else (actual <= threshold)
-            settlements.append((cid, outcome_yes))
+            settlements.append((cid, outcome_yes, float(actual)))
 
         return settlements
 
