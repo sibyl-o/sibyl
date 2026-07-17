@@ -5,6 +5,7 @@ vs serving-OOD). Writes ONE research JSON; never touches a model or the serving 
 
 from __future__ import annotations
 
+import math
 import tomllib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -149,3 +150,24 @@ def build_probe_grid(spot: float, cfg: GridConfig) -> list[ProbePoint]:
         for tte in cfg.ood_tte_days:
             pts.append(ProbePoint(spot * cfg.near_spot_pct, tte, "ood_tte", c))
     return pts
+
+
+def bucket_key(p: ProbePoint) -> str:
+    return f"{p.construction}|{p.regime}|{p.tte_days}d"
+
+
+def _digital_p_above(spot: float, strike: float, tte_days: float, ann_vol: float) -> float:
+    # Lognormal P(S_T > K) with zero drift: N(d2), d2 = -ln(K/S)/(vol*sqrt(T)) - 0.5*vol*sqrt(T)
+    t = max(tte_days / 365.0, 1e-9)
+    v = max(ann_vol * math.sqrt(t), 1e-9)
+    d2 = (-math.log(strike / spot) / v) - 0.5 * v
+    return 0.5 * math.erfc(-d2 / math.sqrt(2))
+
+
+def reference_spread(grid: list[ProbePoint], spot: float, *, ann_vol: float) -> dict[str, float]:
+    by_bucket: dict[str, list[float]] = {}
+    for p in grid:
+        by_bucket.setdefault(bucket_key(p), []).append(
+            _digital_p_above(spot, p.strike, p.tte_days, ann_vol)
+        )
+    return {k: (max(v) - min(v) if v else 0.0) for k, v in by_bucket.items()}

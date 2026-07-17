@@ -147,3 +147,12 @@ def test_grid_has_both_constructions_and_separated_ood():
     # ood_strike holds TTE at an in-dist value; ood_tte holds strike near spot
     assert all(p.tte_days in GridConfig().in_dist_tte_days for p in g if p.regime == "ood_strike")  # noqa: F821
     assert all(abs(p.strike - 60_000.0) < 1.0 for p in g if p.regime == "ood_tte")
+
+
+def test_reference_large_near_money_small_deep_tail():
+    spot = 60_000.0
+    ref = reference_spread(build_probe_grid(spot, GridConfig()), spot, ann_vol=0.6)  # noqa: F821
+    near = ref[bucket_key(ProbePoint(spot, 1.0, "in_dist", "clean"))]  # noqa: F821
+    tail = ref[bucket_key(ProbePoint(spot * 0.55, 1.0, "ood_strike", "clean"))]  # noqa: F821
+    assert near > 0.3  # a correct model must move a lot near the money
+    assert tail >= near  # wider strike range in OOD bucket yields same or larger reference spread
