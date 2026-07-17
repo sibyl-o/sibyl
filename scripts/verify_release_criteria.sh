@@ -5,15 +5,29 @@
 # `git fetch` to refresh the remote-tracking ref so it can't green-stamp a
 # stale main); no working-tree writes, no temp files.
 #
+# --v11 switches to the ADR-026 v1.1 readiness scorecard (9 M-criteria,
+# docs/adr/026-v1.1-readiness.md). M7 re-runs the ADR-006 invariant class
+# (C8/C10/C11) unchanged — those rows print under their C-labels. Expected to
+# be RED mid-v1.1: M1 cannot pass before the first pre-registered look
+# (2026-08-19) by construction, and M4 waits on its n>=100 live window.
+# Operator-judgment halves that cannot be mechanized print a "MANUAL:" marker
+# in the row detail (e.g. M4's promotion-provenance attestation).
+#
 # Usage:
-#   scripts/verify_release_criteria.sh [--remote HOST | --no-remote] [--full] [--at-cut]
-#   just release-check [flags]
+#   scripts/verify_release_criteria.sh [--v11] [--remote HOST | --no-remote] [--full] [--at-cut]
+#   just release-check [flags]        # v1.0 scorecard
+#   just release-check-v11 [flags]    # v1.1 scorecard
 #
 # Flags:
+#   --v11          run the ADR-026 v1.1 M-criteria instead of the v1.0 C-criteria
 #   --remote HOST  host for the production-side checks (default: gmk)
-#   --no-remote    skip the gmk-dependent halves (C4 streak, C12) → SKIP rows
+#   --no-remote    skip the gmk-dependent halves (C4 streak, C12; v11: M1/M2/M4/M5) → SKIP rows
 #   --full         C11 runs the local integration suite instead of the CI proxy
-#   --at-cut       C1 strict (version must equal the tag); default WARNs on -dev
+#   --at-cut       C1/M6 strict (version must equal the tag); default WARNs on -dev
+#
+# Env knobs (v11):
+#   M4_BASELINE    market (default) = mlb_20260712 look-1; forward = ADR-025 §4
+#                  forward gate for a subsequent gate-passing promotion
 #
 # Statuses:
 #   PASS — criterion verified green (a documented waiver counts: C8)
@@ -64,7 +78,9 @@ REMOTE_HOST="gmk"
 USE_REMOTE=1
 FULL=0
 AT_CUT=0
+V11=0
 REPO="raold/sibyl"
+REMOTE_REPO="/home/sibyl/sibyl"
 
 # Print the header comment block as help (skip only the shebang; stop at the
 # first non-comment line).
@@ -72,6 +88,7 @@ usage() { awk 'NR<2{next} /^set -uo/{exit} {sub(/^# ?/,""); print}' "$0"; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --v11) V11=1; shift ;;
         --remote) REMOTE_HOST="${2:?--remote needs a host}"; shift 2 ;;
         --no-remote) USE_REMOTE=0; shift ;;
         --full) FULL=1; shift ;;
@@ -447,12 +464,260 @@ check_c12() {
     fi
 }
 
-check_c1; check_c2; check_c3; check_c4; check_c5; check_c6
-check_c7; check_c8; check_c9; check_c10; check_c11; check_c12
+# ==== ADR-026 v1.1 M-criteria (docs/adr/026-v1.1-readiness.md) ===============
+# Same status vocabulary + exit codes as the C-criteria. RED today is the
+# honest state: M1 is calendar-gated on the first pre-registered look
+# (2026-08-19) and M4 on its n>=100 live window — mirrors ADR-006 C5's soak.
+
+# --- M1: pre-registered decision-look verdict rendered (exit leg 1) ----------
+# The authority for what the verdict MEANS is the locked protocol
+# (docs/preregistration/2026-08-19-decision-protocol.md §§3-5); this check only
+# verifies the artifact exists and was produced by the pre-registered machinery
+# (scripts/generate_decision_look.py). Guards: look_date >= 2026-08-19 (first
+# authorized look) and generated_at >= look_date (§1 look-cutoff: the artifact
+# is generated AFTER the look date's accrual — a July dry-run stamped with an
+# August look_date can never green-stamp this gate).
+check_m1() {
+    if [ "$USE_REMOTE" = 0 ]; then
+        record M1 SKIP "decision-look artifact check skipped (--no-remote)"
+        return
+    fi
+    local latest blob verdict look_date gen_date fam
+    latest=$(remote_with_env \
+        "ls -1 $REMOTE_REPO/data/research/decision_look_*.json 2>/dev/null | sort | tail -1")
+    if [ -z "$latest" ]; then
+        record M1 FAIL "no decision-look artifact on $REMOTE_HOST ($REMOTE_REPO/data/research/decision_look_*.json) — first pre-registered look 2026-08-19"
+        return
+    fi
+    blob=$(remote_with_env "cat '$latest'")
+    # The artifact EXISTS (we listed it), so an unparseable blob is a corrupt
+    # release-gate input — FAIL, never SKIP. SKIP is reserved for "couldn't
+    # reach gmk" (--no-remote / empty listing above); a SKIP here would drop
+    # out of the exit-code tally and let a corrupt artifact green-stamp v1.1.
+    if ! printf '%s' "$blob" | jq -e . >/dev/null 2>&1; then
+        record M1 FAIL "artifact $latest is not valid JSON — corrupt/truncated"
+        return
+    fi
+    verdict=$(printf '%s' "$blob" | jq -r '.verdict // empty' 2>/dev/null)
+    look_date=$(printf '%s' "$blob" | jq -r '.look_date // empty' 2>/dev/null | cut -c1-10)
+    gen_date=$(printf '%s' "$blob" | jq -r '.generated_at // empty' 2>/dev/null | cut -c1-10)
+    fam=$(printf '%s' "$blob" | jq -r '.m_family_a // 0' 2>/dev/null)
+    case "$verdict" in
+        VALIDATED|FALSIFIED|CONTINUATION) : ;;
+        "") record M1 FAIL "artifact $latest has no verdict field — not a rendered §5 look"; return ;;
+        *)  record M1 FAIL "artifact $latest has unknown verdict '$verdict' (not a §5 branch)"; return ;;
+    esac
+    # look_date drives the calendar gate — a malformed value must FAIL, not
+    # coerce into a lexicographic comparison with an undefined result. Both
+    # dates are cut to YYYY-MM-DD (above) so a same-day generated_at carrying a
+    # time component is not mis-ordered before the date-only look_date.
+    if ! printf '%s' "$look_date" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'; then
+        record M1 FAIL "artifact look_date='$look_date' is not YYYY-MM-DD — cannot verify the look date"
+    elif [[ "$look_date" < "2026-08-19" ]]; then
+        record M1 FAIL "artifact look_date=$look_date predates the first authorized look (2026-08-19)"
+    elif [ -z "$gen_date" ]; then
+        record M1 FAIL "artifact has no generated_at — cannot verify it is not a pre-look dry-run (§1 look-cutoff)"
+    elif [[ "$gen_date" < "$look_date" ]]; then
+        record M1 FAIL "artifact generated $gen_date BEFORE its look date $look_date (pre-look dry-run; §1 look-cutoff)"
+    elif [ "${fam:-0}" -lt 1 ]; then
+        record M1 FAIL "artifact has empty Family A (m_family_a=$fam) — no series was actually judged"
+    else
+        record M1 PASS "look $look_date verdict=$verdict (m_family_a=$fam, generated $gen_date) — an honest §5 verdict; CONTINUATION qualifies (ADR-026 clarification 1)"
+    fi
+}
+
+# --- M2: verdict-family series non-starved -----------------------------------
+# Floor = 30 daily rows (protocol §4 evaluability / ADR-023 invariant 5).
+# PASS needs control_1n >= 30 AND >=1 non-control member >= 30 — the minimum
+# for ANY evaluable paired test; detail reports full family accrual.
+check_m2() {
+    if [ "$USE_REMOTE" = 0 ]; then
+        record M2 SKIP "sleeve-returns accrual check skipped (--no-remote)"
+        return
+    fi
+    local listing dir ctl members ready
+    dir="$REMOTE_REPO/data/research/options_sleeve_returns"
+    listing=$(remote_with_env \
+        "cd '$dir' 2>/dev/null && for f in *.jsonl; do [ -f \"\$f\" ] && printf '%s %s\n' \"\$f\" \"\$(grep -c . \"\$f\")\"; done")
+    if [ -z "$listing" ]; then
+        record M2 SKIP "$REMOTE_HOST returns dir unreadable/empty ($dir)"
+        return
+    fi
+    # RESERVED names (sleeves/manifest.py) are comparators, never Family-A
+    # members — excluding them means a long benchmark_putwrite history can't
+    # satisfy the ">=1 member at floor" clause on its own.
+    ctl=$(printf '%s\n' "$listing" | awk '$1 == "control_1n.jsonl" {print $2}')
+    members=$(printf '%s\n' "$listing" \
+        | grep -Evc '^(control_1n|benchmark_putwrite)\.jsonl ')
+    ready=$(printf '%s\n' "$listing" \
+        | awk '$1 != "control_1n.jsonl" && $1 != "benchmark_putwrite.jsonl" && $2 >= 30' | grep -c .)
+    if [ "${ctl:-0}" -ge 30 ] && [ "$ready" -ge 1 ]; then
+        record M2 PASS "control_1n=$ctl rows; $ready/$members member series at the 30-row §4 floor"
+    else
+        record M2 FAIL "accruing: control_1n=${ctl:-0}/30 rows; members at floor: $ready/$members (floor lifts ~2026-08-19)"
+    fi
+}
+
+# --- M3: DSR n_trials is the cumulative append-only counter -------------------
+# The Gate-2 DSR must deflate by the global PG strategy_trials count (migration
+# 051; counted at registration, never decremented), not the active-challenger
+# roster. Repo-side invariant greps — cited code: strategy_trials.py::
+# current_n_trials -> strategy_tournament.py::global_deflated_sharpe ->
+# generate_decision_look.py. Works under --no-remote.
+check_m3() {
+    local missing=""
+    [ -f migrations/versions/051_strategy_trials.py ] || missing="$missing migration-051"
+    grep -q 'def current_n_trials' src/sibyl/research/strategy_trials.py 2>/dev/null \
+        || missing="$missing strategy_trials.current_n_trials"
+    grep -q 'from sibyl.research.strategy_trials import current_n_trials' \
+        src/sibyl/research/strategy_tournament.py 2>/dev/null \
+        || missing="$missing global_deflated_sharpe-wiring"
+    grep -q 'strategy_trials' scripts/generate_decision_look.py 2>/dev/null \
+        || missing="$missing decision-look-threading"
+    if [ -z "$missing" ]; then
+        record M3 PASS "cumulative n_trials wired: migration 051 + current_n_trials -> global_deflated_sharpe -> generate_decision_look"
+    else
+        record M3 FAIL "cumulative n_trials chain broken:$missing"
+    fi
+}
+
+# --- M4: merit-based auto-promotion validated end-to-end (exit leg 2) ---------
+# Runs the runbook §1 invocation READ-ONLY (no --json, so the watch timer's
+# sidecar is never clobbered). Either-clause (ADR-026 clarification 2):
+# mlb_20260712 look-1 PASS, or M4_BASELINE=forward for a subsequent
+# gate-passing promotion under the ADR-025 §4 forward gate.
+# The promotion-provenance half (auto-promoted by the sports_promotion gate,
+# not hand-forced) is operator judgment -> printed as a MANUAL marker.
+M4_BASELINE="${M4_BASELINE:-market}"
+check_m4() {
+    if [ "$USE_REMOTE" = 0 ]; then
+        record M4 SKIP "live-secondary check skipped (--no-remote)"
+        return
+    fi
+    local cmd out verdict manual
+    manual="MANUAL: attest promotion provenance (sports_promotion.promoted journal / registry history)"
+    case "$M4_BASELINE" in
+        market)  cmd="cd $REMOTE_REPO && .venv/bin/python scripts/check_mlb_live_secondary.py --baseline market --n-target 100 --tolerance 0.01 --brier-ceiling 0.25" ;;
+        forward) cmd="cd $REMOTE_REPO && .venv/bin/python scripts/check_mlb_live_secondary.py --baseline forward" ;;
+        *) record M4 SKIP "unknown M4_BASELINE='$M4_BASELINE' (market|forward)"; return ;;
+    esac
+    out=$(remote_with_env "$cmd")
+    verdict=$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*VERDICT: //p' | tail -1)
+    case "$verdict" in
+        PASS)
+            record M4 PASS "live-secondary VERDICT: PASS (baseline=$M4_BASELINE) — exit leg 2 satisfied; $manual" ;;
+        FAIL)
+            record M4 FAIL "live-secondary VERDICT: FAIL (baseline=$M4_BASELINE) — pre-declared action: revoke; criterion needs the NEXT gate-passing promotion (ADR-025 §4 forward gate; M4_BASELINE=forward)" ;;
+        INSUFFICIENT_N|ACCUMULATING)
+            record M4 FAIL "pending: VERDICT: $verdict (baseline=$M4_BASELINE) — live window still accruing (runbook §1: expected late Jul–Aug)" ;;
+        "")
+            record M4 SKIP "$REMOTE_HOST check_mlb_live_secondary produced no VERDICT line (ssh/env/DB?)" ;;
+        *)
+            record M4 SKIP "unrecognized live-secondary verdict '$verdict' — cannot map to a gate state" ;;
+    esac
+}
+
+# --- M5: measurement-health invariants not failing -----------------------------
+# ADR-021 observe-only invariants (cardinality/re-emission/accounting/freshness/
+# stale_open) over model_performance_series vs the ledger. warn is a
+# non-blocking WARN row; only a hard 'fail' blocks.
+check_m5() {
+    if [ "$USE_REMOTE" = 0 ]; then
+        record M5 SKIP "measurement-health check skipped (--no-remote)"
+        return
+    fi
+    local status
+    status=$(remote_portal_get /api/portal/measurement-health \
+        | jq -r '.status // .report.status // empty' 2>/dev/null)
+    case "$status" in
+        pass|info) record M5 PASS "measurement-health status=$status (no failing invariant)" ;;
+        warn)      record M5 WARN "measurement-health status=warn (non-blocking; inspect /api/portal/measurement-health)" ;;
+        fail)      record M5 FAIL "measurement-health status=fail — a verdict on a series failing its own accounting is not honest" ;;
+        *)         record M5 SKIP "$REMOTE_HOST measurement-health unreachable/unparseable" ;;
+    esac
+}
+
+# --- M6: CHANGELOG + version/tag discipline for 1.1.0 --------------------------
+# Mirrors C1+C6 for the 1.1.0 cut: pre-cut '[Unreleased]' non-empty and <=1
+# '## [1.1.0]' heading (release.sh preconditions); post-cut the dated heading.
+# Version half follows C1's convention (-dev WARNs pre-cut, strict at --at-cut).
+check_m6() {
+    local headings dated unrel ver tag cl_ok cl_detail
+    headings=$(grep -c '^## \[1\.1\.0\]' CHANGELOG.md)
+    dated=$(grep -cE '^## \[1\.1\.0\] — 20[0-9]{2}-' CHANGELOG.md)
+    unrel=$(awk '/^## \[Unreleased\]/{f=1; next} /^## \[/{f=0} f' CHANGELOG.md \
+        | grep -cEv '^[[:space:]]*$|^-+$')
+    if [ "${dated:-0}" -ge 1 ]; then
+        cl_ok=1; cl_detail="dated [1.1.0] entry present (post-cut form)"
+    elif [ "${headings:-0}" -gt 1 ]; then
+        cl_ok=0; cl_detail="$headings '## [1.1.0]' headings — release.sh promote/extract would corrupt (dedupe first)"
+    elif [ "${unrel:-0}" -gt 0 ]; then
+        cl_ok=1; cl_detail="[Unreleased] non-empty ($unrel content lines); ≤1 [1.1.0] heading (release.sh-safe)"
+    else
+        cl_ok=0; cl_detail="[Unreleased] empty — release.sh refuses to promote it"
+    fi
+    ver=$(awk -F'"' '/^version = /{print $2; exit}' pyproject.toml)
+    tag=$(git describe --tags --abbrev=0 2>/dev/null || echo ""); tag="${tag#v}"
+    if [ "$cl_ok" = 0 ]; then
+        record M6 FAIL "$cl_detail"
+    elif [ "$ver" = "1.1.0" ] && [ "$tag" = "1.1.0" ]; then
+        record M6 PASS "$cl_detail; pyproject 1.1.0 == tag v1.1.0"
+    elif [ "$AT_CUT" = 1 ]; then
+        record M6 FAIL "$cl_detail; pyproject $ver vs tag v$tag (strict --at-cut; release.sh bumps to 1.1.0)"
+    else
+        case "$ver" in
+            *-dev) record M6 WARN "$cl_detail; pyproject $ver (satisfied at cut by release.sh, RELEASE.md §6)" ;;
+            *)     record M6 FAIL "$cl_detail; pyproject $ver != 1.1.0 and not a -dev version" ;;
+        esac
+    fi
+}
+
+# --- M7: v1.0 invariant gates re-verified (C8/C10/C11) -------------------------
+# ADR-006's invariant class only — the v1.0 soak/debt criteria (C2-C5) were
+# release-scoped and C12's product evidence is superseded by M1/M4. Rows print
+# under their C-labels (same checks, zero drift between the two scorecards).
+check_m7() {
+    check_c8
+    check_c10
+    check_c11
+}
+
+# --- M8: C8 waiver revisit disposition recorded --------------------------------
+# TODOS.md granted the v1.0 waiver "Re-visit at v1.1". Either protection is now
+# enabled (waiver struck) or a dated v1.1 disposition block exists. An
+# undocumented rollover breaks the waiver's own terms.
+check_m8() {
+    if gh api "repos/$REPO/branches/main/protection" >/dev/null 2>&1; then
+        record M8 PASS "branch protection enabled on main (waiver struck)"
+    elif grep -q 'ADR-006 §C8 waiver — v1.1 revisit' TODOS.md; then
+        record M8 PASS "v1.1 revisit disposition documented in TODOS.md (§C8 waiver block)"
+    else
+        record M8 FAIL "TODOS.md:C8 waiver says 'Re-visit at v1.1' — no disposition yet (enable protection, or append an 'ADR-006 §C8 waiver — v1.1 revisit' block)"
+    fi
+}
+
+# --- M9: ADR-026 accepted -------------------------------------------------------
+check_m9() {
+    if grep -qE '^\*\*Status:\*\* (Accepted|Met)' docs/adr/026-v1.1-readiness.md 2>/dev/null; then
+        record M9 PASS "ADR-026 status: $(grep -m1 -oE '^\*\*Status:\*\* \w+' docs/adr/026-v1.1-readiness.md | awk '{print $2}')"
+    else
+        record M9 FAIL "ADR-026 status line not Accepted/Met (accept — with the re-deferral table — before the cut)"
+    fi
+}
+
+if [ "$V11" = 1 ]; then
+    check_m1; check_m2; check_m3; check_m4; check_m5; check_m6
+    check_m7; check_m8; check_m9
+    TITLE="ADR-026 v1.1 readiness scorecard"
+else
+    check_c1; check_c2; check_c3; check_c4; check_c5; check_c6
+    check_c7; check_c8; check_c9; check_c10; check_c11; check_c12
+    TITLE="ADR-006 v1.0 GA readiness scorecard"
+fi
 
 # --- scorecard ---------------------------------------------------------------
 echo
-echo "ADR-006 v1.0 GA readiness scorecard — $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+echo "$TITLE — $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "──────────────────────────────────────────────────────────────────────"
 fails=0
 skips=0
