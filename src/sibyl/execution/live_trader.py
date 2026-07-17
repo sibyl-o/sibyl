@@ -1513,6 +1513,23 @@ class LiveTrader:
 
         contracts = self._config.contract_ids[: self._config.max_contracts_per_cycle]
 
+        # W-c batch seam: register every weather event's FULL strike ladder
+        # before the predict loop, so the first strike of an event already sees
+        # all siblings and the model serves a PAVA-coherent ladder
+        # (weather.ladder_cache → the recorded exceedance ladder is monotone and
+        # the CRPS scoreboard stops dropping the event). Built from the FULL
+        # contract_ids, NOT the per-cycle slice: if max_contracts splits an
+        # event's strikes across cycles, each cycle still PAVAs the COMPLETE
+        # ladder, so legs recorded in different cycles stay mutually monotone (no
+        # boundary tear when the scorer reads the whole event). Fail-soft; a
+        # no-op parse pass for non-weather books.
+        try:
+            from sibyl.domains.weather import ladder_cache as _wx_ladder_cache
+
+            _wx_ladder_cache.build_from_contracts(list(self._config.contract_ids))
+        except Exception:
+            logger.debug("weather ladder cache build failed", exc_info=True)
+
         # Fetch positions for strategy cycle seeding (group Kelly budgets)
         try:
             positions = await self._client.get_positions()

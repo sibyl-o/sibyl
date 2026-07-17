@@ -219,6 +219,19 @@ class WeatherPredictionModel(PredictionModel):
         self._prediction_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._cache_ttl_seconds: float = 72 * 3600.0
 
+        # W-c batch seam (mirrors crypto #1352): per-event coherent (PAVA'd)
+        # canonical-probability ladder, memoized so the FIRST contract of an
+        # event builds it and every sibling reads its own value out. Keyed on
+        # (city, date, metric, rounded corrected_temp, rounded sigma) — the
+        # event-level snapshot params — so a mid-cycle forecast refresh mints a
+        # fresh ladder rather than reading a stale one. Bounded LRU.
+        from collections import OrderedDict as _OrderedDict
+
+        self._ladder_memo: _OrderedDict[
+            tuple[str, str, str, float, float, int], dict[float, float]
+        ] = _OrderedDict()
+        self._ladder_memo_max = 256
+
         # XGBoost ensemble (loaded from model_dir if present)
         self._xgb_model: Any = None
         self._xgb_features: list[str] | None = None
@@ -489,65 +502,60 @@ class WeatherPredictionModel(PredictionModel):
             if ens_std is not None and math.isfinite(ens_std) and ens_std > 0:
                 sigma = max(ens_std, 1.5)  # Floor at 1.5°F
 
-        # Compute probability
-        # daily_high: P(actual_high > threshold)
-        # daily_low: P(actual_low < threshold)
-        if contract_type == "daily_high":
-            # YES = high temp will be above threshold
-            z = (float(threshold) - corrected_temp) / sigma
-            probability = 1.0 - _normal_cdf(z)  # P(X > threshold)
-        elif contract_type == "daily_low":
-            # YES = low temp will be below threshold
-            z = (float(threshold) - corrected_temp) / sigma
-            probability = _normal_cdf(z)  # P(X < threshold)
-        else:
+        if contract_type not in ("daily_high", "daily_low"):
             return self._no_prediction("unsupported_type")
 
-        # Blend with XGBoost if available
-        xgb_prob = None
-        model_type = "weather_gfs_bias_corrected"
-        if self._xgb_model is not None and self._feature_extractor is not None:
-            try:
-                xgb_prob = self._predict_xgb(
-                    city=city,
-                    target_date=target_date,
-                    threshold=float(threshold),
-                    forecast_temp=float(forecast_temp),
-                    contract_type=contract_type,
-                    context=context,
-                )
-                if xgb_prob is not None:
-                    # Seasonal blend weights: winter favors XGBoost, summer favors CDF
-                    xw, cw = self._get_seasonal_blend(target_date)
-                    probability = xw * xgb_prob + cw * probability
-                    model_type = "weather_gfs+xgboost"
-            except Exception:
-                logger.warning("Weather XGBoost prediction failed", exc_info=True)
+        # The Bayesian blend is threshold-INDEPENDENT (features: forecast_temp,
+        # city, season) and the seasonal blend weights are event-level, so
+        # compute both once here — the sibling-ladder builder reuses them for
+        # every strike without re-invoking the expert per threshold.
+        bayesian_prob = self._bayesian_prob(city, target_date, float(forecast_temp))
+        seasonal_blend = self._get_seasonal_blend(target_date)
 
-        # Blend with Bayesian expert if available
-        bayesian_prob = None
-        if self._bayesian_expert is not None and self._bayesian_expert.is_fitted:
-            try:
-                from sibyl.domains.weather.data.bias_correction import _get_season
+        # Own-threshold canonical (pre direction-flip) probability via the SAME
+        # blend the coherent-ladder builder runs per sibling strike.
+        probability, xgb_prob = self._canonical_probability(
+            contract_type=contract_type,
+            threshold=float(threshold),
+            corrected_temp=corrected_temp,
+            sigma=sigma,
+            forecast_temp=float(forecast_temp),
+            city=city,
+            target_date=target_date,
+            context=context,
+            bayesian_prob=bayesian_prob,
+            seasonal_blend=seasonal_blend,
+        )
+        if xgb_prob is not None and bayesian_prob is not None:
+            model_type = "weather_gfs+xgboost+bayesian"
+        elif xgb_prob is not None:
+            model_type = "weather_gfs+xgboost"
+        elif bayesian_prob is not None:
+            model_type = "weather_gfs+bayesian"
+        else:
+            model_type = "weather_gfs_bias_corrected"
 
-                bay_features = {
-                    "forecast_temp": float(forecast_temp),
-                    "city": city,
-                    "season": _get_season(str(target_date)),
-                }
-                self._bayesian_expert.city = city
-                self._bayesian_expert.season = bay_features["season"]
-                bayesian_prob = self._bayesian_expert.predict_single(
-                    bay_features,
-                    self._bayesian_expert.feature_names,
-                )
-                probability = 0.5 * probability + 0.5 * bayesian_prob
-                if "xgboost" in model_type:
-                    model_type = "weather_gfs+xgboost+bayesian"
-                else:
-                    model_type = "weather_gfs+bayesian"
-            except Exception:
-                logger.warning("Weather Bayesian prediction failed", exc_info=True)
+        # W-c batch seam: if this event's full strike ladder is registered
+        # (weather.ladder_cache, populated by the trader before the predict
+        # loop), serve THIS threshold's canonical probability from the ONE
+        # PAVA-coherent ladder built + memoized across all sibling strikes, so
+        # the recorded exceedance ladder is monotone and the CRPS scoreboard
+        # stops dropping the event. Unregistered event → None → the per-contract
+        # value above stands (behaviour-identical to before the seam).
+        coherent = self._coherent_ladder_probability(
+            city=city,
+            target_date=target_date,
+            contract_type=contract_type,
+            threshold=float(threshold),
+            corrected_temp=corrected_temp,
+            sigma=sigma,
+            forecast_temp=float(forecast_temp),
+            context=context,
+            bayesian_prob=bayesian_prob,
+            seasonal_blend=seasonal_blend,
+        )
+        if coherent is not None:
+            probability = coherent
 
         # Apply the contract DIRECTION (T=above / B=below). `probability` above is
         # the metric's canonical side: P(high > threshold) for daily_high and
@@ -995,6 +1003,164 @@ class WeatherPredictionModel(PredictionModel):
 
         confidence = signal_strength * 0.4 + precision * 0.3 + obs_factor * 0.3
         return max(0.0, min(1.0, confidence))
+
+    def _bayesian_prob(self, city: str, target_date: str, forecast_temp: float) -> float | None:
+        """Threshold-independent Bayesian-expert probability, or None.
+
+        Extracted from predict_full so it and the coherent-ladder builder share
+        ONE expert call per event (the expert's features carry no threshold).
+        """
+        if self._bayesian_expert is None or not self._bayesian_expert.is_fitted:
+            return None
+        try:
+            from sibyl.domains.weather.data.bias_correction import _get_season
+
+            season = _get_season(str(target_date))
+            bay_features = {
+                "forecast_temp": float(forecast_temp),
+                "city": city,
+                "season": season,
+            }
+            self._bayesian_expert.city = city
+            self._bayesian_expert.season = season
+            bayes = self._bayesian_expert.predict_single(
+                bay_features, self._bayesian_expert.feature_names
+            )
+            return None if bayes is None else float(bayes)
+        except Exception:
+            logger.warning("Weather Bayesian prediction failed", exc_info=True)
+            return None
+
+    def _canonical_probability(
+        self,
+        *,
+        contract_type: str,
+        threshold: float,
+        corrected_temp: float,
+        sigma: float,
+        forecast_temp: float,
+        city: str,
+        target_date: str,
+        context: dict[str, Any],
+        bayesian_prob: float | None,
+        seasonal_blend: tuple[float, float],
+    ) -> tuple[float, float | None]:
+        """Metric-canonical (pre direction-flip) probability at ONE threshold.
+
+        Canonical = P(high > t) for daily_high / P(low < t) for daily_low — the
+        metric-natural YES side BEFORE the contract's T/B flip. Blends the
+        Gaussian CDF, the threshold-DEPENDENT XGBoost prob, and the
+        threshold-INDEPENDENT Bayesian prob — byte-identical to the blend
+        predict_full ran inline before this extraction. Returns
+        ``(canonical_probability, xgb_prob)`` (xgb_prob echoed for the result
+        dict + model_type). Called once for the own threshold and once per
+        sibling threshold when building the coherent ladder.
+        """
+        z = (threshold - corrected_temp) / sigma
+        prob = 1.0 - _normal_cdf(z) if contract_type == "daily_high" else _normal_cdf(z)
+
+        xgb_prob: float | None = None
+        if self._xgb_model is not None and self._feature_extractor is not None:
+            try:
+                xgb_prob = self._predict_xgb(
+                    city=city,
+                    target_date=target_date,
+                    threshold=threshold,
+                    forecast_temp=forecast_temp,
+                    contract_type=contract_type,
+                    context=context,
+                )
+                if xgb_prob is not None:
+                    xw, cw = seasonal_blend
+                    prob = xw * xgb_prob + cw * prob
+            except Exception:
+                logger.warning("Weather XGBoost prediction failed", exc_info=True)
+
+        if bayesian_prob is not None:
+            prob = 0.5 * prob + 0.5 * bayesian_prob
+        return prob, xgb_prob
+
+    def _coherent_ladder_probability(
+        self,
+        *,
+        city: str,
+        target_date: str,
+        contract_type: str,
+        threshold: float,
+        corrected_temp: float,
+        sigma: float,
+        forecast_temp: float,
+        context: dict[str, Any],
+        bayesian_prob: float | None,
+        seasonal_blend: tuple[float, float],
+    ) -> float | None:
+        """This strike's PAVA-coherent canonical probability, or None.
+
+        None (→ predict_full keeps its per-contract value, behaviour-identical
+        to before the seam) when the event's ladder is unregistered or has <2
+        strikes (a single strike is trivially coherent). Otherwise builds — once
+        per (event, snapshot), memoized — the canonical probability at EVERY
+        registered strike, runs the existing metric-aware PAVA
+        (``enforce_monotonicity``), and returns this strike's coherent value.
+        Fail-soft: any error returns None (fall back), never raising on the
+        predict hot path.
+        """
+        try:
+            from sibyl.domains.weather import ladder_cache
+
+            thresholds = ladder_cache.get(city, target_date, contract_type)
+            if not thresholds or len(thresholds) < 2:
+                return None
+
+            # generation() changes each cycle (ladder_cache.clear at rebuild), so
+            # a new cycle mints a fresh key and rebuilds from THIS cycle's strikes
+            # + forecast — never a stale cross-cycle read (weather corrected_temp
+            # is stable across cycles within a forecast window, so it alone would
+            # not invalidate the memo). corrected_temp/sigma stay in the key as
+            # self-documenting snapshot params.
+            key = (
+                city.upper(),
+                str(target_date),
+                str(contract_type),
+                round(float(corrected_temp), 2),
+                round(float(sigma), 3),
+                ladder_cache.generation(),
+            )
+            ladder = self._ladder_memo.get(key)
+            if ladder is None:
+                preds: list[dict[str, Any]] = []
+                for t in thresholds:
+                    canonical, _ = self._canonical_probability(
+                        contract_type=contract_type,
+                        threshold=float(t),
+                        corrected_temp=corrected_temp,
+                        sigma=sigma,
+                        forecast_temp=forecast_temp,
+                        city=city,
+                        target_date=target_date,
+                        context=context,
+                        bayesian_prob=bayesian_prob,
+                        seasonal_blend=seasonal_blend,
+                    )
+                    preds.append({"threshold": float(t), "probability": canonical})
+                # Metric-aware PAVA: non-increasing exceedance for daily_high,
+                # non-decreasing CDF for daily_low. Mutates preds in place,
+                # clamps to [0.01, 0.99].
+                self.enforce_monotonicity(preds, contract_type=contract_type)
+                ladder = {float(p["threshold"]): float(p["probability"]) for p in preds}
+                self._ladder_memo[key] = ladder
+                self._ladder_memo.move_to_end(key)
+                while len(self._ladder_memo) > self._ladder_memo_max:
+                    self._ladder_memo.popitem(last=False)
+            else:
+                self._ladder_memo.move_to_end(key)
+
+            return ladder.get(float(threshold))
+        except Exception:
+            logger.debug(
+                "weather coherent-ladder failed for %s/%s", city, target_date, exc_info=True
+            )
+            return None
 
     @staticmethod
     def enforce_monotonicity(
