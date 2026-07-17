@@ -97,7 +97,7 @@ def sequence_for(
     names = feature_cols if feature_cols is not None else _default_feature_names(extractor)
     if point.construction == "clean":
         meta = _with_expiry(boundary_metadata(asset, point.strike), as_of, point.tte_days)
-        return build_contract_sequence(
+        clean_seq: np.ndarray | None = build_contract_sequence(
             extractor=extractor,
             prices=prices,
             metadata=meta,
@@ -105,10 +105,11 @@ def sequence_for(
             lookback=lookback,
             feature_names=names,
         )
+        return clean_seq
     # interleaved: build the clean sequence, then overwrite each earlier timestep's
     # strike-derived features with those from a rotated synthetic strike, leaving the
     # FINAL timestep at point.strike (mimics the training frame's per-timestep grid cells).
-    base = build_contract_sequence(
+    base: np.ndarray | None = build_contract_sequence(
         extractor=extractor,
         prices=prices,
         metadata=_with_expiry(boundary_metadata(asset, point.strike), as_of, point.tte_days),
