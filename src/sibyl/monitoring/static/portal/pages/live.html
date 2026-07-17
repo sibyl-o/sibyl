@@ -161,7 +161,8 @@
   // that arrive in different render calls. Read-only snapshot, never authoritative
   // for the individual sections — it only drives the top-of-page verdict pill.
   const _verdict = { halts: null, tripped: null, services: null, nav: null, dayPnl: null,
-    realized: null, spark: null, paperPct: null, paperCents: null, liveCents: null };
+    realized: null, spark: null, paperPct: null, paperCents: null, liveCents: null,
+    brokerPaperCents: null };
 
   App.pages.live = function (root) {
     // Paint the READING hero synchronously — no section is ever silently blank
@@ -317,6 +318,7 @@
     }
     const capBits = [];
     if (_verdict.paperCents != null) capBits.push("paper " + fmtUSDc(_verdict.paperCents));
+    if (_verdict.brokerPaperCents != null) capBits.push("bpaper " + fmtUSDc(_verdict.brokerPaperCents));
     if (_verdict.liveCents != null) capBits.push("live " + fmtUSDc(_verdict.liveCents));
     if (_verdict.realized != null) capBits.push("realized " + App.fmtUSDDelta(_verdict.realized / 100));
     money.appendChild(el("div", { cls: "cap", text: capBits.length ? capBits.join(" · ") : "paper + live broker" }));
@@ -375,6 +377,7 @@
       _verdict.nav = nav; _verdict.dayPnl = dayPnl; _verdict.realized = realized;
       _verdict.spark = sparkData; _verdict.paperPct = paperPct;
       _verdict.paperCents = paperCents; _verdict.liveCents = liveCents;
+      _verdict.brokerPaperCents = brokerPaperCents;
       // money-split section render + hero repaint.
       renderMoney({ nav, paperCents, liveCents, brokerPaperCents, dayPnl, realized, sparkData, paperPct, posCount, nBooks: navData && navData.n_paper_books });
       renderHero();

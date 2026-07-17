@@ -3502,9 +3502,19 @@ def _read_portfolio_nav(reader: Any, *, window_h: int = 168, curve: bool = True)
             out["curve"] = persisted
             out["curve_source"] = "history"
         else:
-            live_offset = snap.live_cash_cents + snap.live_value_cents
+            # Non-paper pedestal under the reconstructed paper curve: ALL
+            # ledger money — broker-paper AND live. Post-tiering (Task 6)
+            # live_* alone undercounts by the broker-paper cents, making the
+            # reconstructed sparkline disagree with the same payload's
+            # total_nav_cents.
+            ledger_offset = (
+                snap.live_cash_cents
+                + snap.live_value_cents
+                + snap.broker_paper_cash_cents
+                + snap.broker_paper_value_cents
+            )
             out["curve"] = navmod.reconstruct_curve(
-                states, live_offset_cents=live_offset, window_h=window_h
+                states, live_offset_cents=ledger_offset, window_h=window_h
             )
             out["curve_source"] = "reconstructed"
 

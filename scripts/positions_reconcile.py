@@ -229,6 +229,8 @@ def _record_nav_snapshot() -> bool:
             print(
                 f"[nav] total={snap.total_nav_cents / 100:.2f} "
                 f"(paper={snap.paper_equity_cents / 100:.2f} "
+                f"broker_paper_cash={snap.broker_paper_cash_cents / 100:.2f} "
+                f"broker_paper_value={snap.broker_paper_value_cents / 100:.2f} "
                 f"live_cash={snap.live_cash_cents / 100:.2f} "
                 f"live_value={snap.live_value_cents / 100:.2f})"
             )

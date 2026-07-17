@@ -70,6 +70,10 @@ class TestNavCache:
             paper_day_pnl_cents = 0
             live_cash_cents = 0
             live_value_cents = 0
+            # Task 6 (three-tier realness split): the curve=true fallback's
+            # ledger pedestal now also reads the broker-paper fields.
+            broker_paper_cash_cents = 0
+            broker_paper_value_cents = 0
 
             def to_dict(self) -> dict[str, Any]:
                 call_counter.append(1)
