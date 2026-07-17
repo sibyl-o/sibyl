@@ -11,6 +11,7 @@ import pytest
 from sibyl.domains.weather.data.nws_fetcher import (
     CITY_STATIONS,
     NWSFetcher,
+    ObservationData,
 )
 from sibyl.domains.weather.data.openmeteo_fetcher import (
     CITY_COORDS,
@@ -190,6 +191,159 @@ class TestNWSFetcher:
         # 5°C = 41°F (max), -2°C = 28.4°F (min)
         assert abs(result.observed_high_f - 41.0) < 0.2
         assert abs(result.observed_low_f - 28.4) < 0.2
+
+
+class TestIemArchiveFallback:
+    """The NWS observations API retains ~1 week; the IEM ASOS daily archive
+    (same stations, METAR basis) back-fills AGED empty observations so old
+    open legs can still settle honestly (2026-07-17: ~296 NY legs aged out)."""
+
+    @staticmethod
+    def _empty(city: str, date: str) -> ObservationData:
+        return ObservationData(
+            city=city,
+            target_date=date,
+            observed_high_f=None,
+            observed_low_f=None,
+            precipitation_in=None,
+            snowfall_in=None,
+        )
+
+    @staticmethod
+    def _aged_date(days_back: int = 10) -> str:
+        from datetime import UTC, datetime, timedelta
+
+        return (datetime.now(UTC) - timedelta(days=days_back)).date().isoformat()
+
+    @staticmethod
+    def _recent_date() -> str:
+        from datetime import UTC, datetime, timedelta
+
+        return (datetime.now(UTC) - timedelta(days=1)).date().isoformat()
+
+    @pytest.mark.asyncio
+    async def test_aged_empty_falls_back_to_iem(self, monkeypatch) -> None:
+        fetcher = NWSFetcher()
+        date = self._aged_date()
+
+        class _Resp:
+            status_code = 200
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {
+                    "data": [
+                        {
+                            "date": date,
+                            "max_tmpf": 93.0,
+                            "min_tmpf": 75.0,
+                            "precip": 0.0,
+                            "snow": None,
+                        }
+                    ]
+                }
+
+        calls = {}
+
+        async def _get(url, params=None):
+            calls["url"] = url
+            calls["params"] = params
+            return _Resp()
+
+        monkeypatch.setattr(fetcher._client, "get", _get)
+        result = await fetcher._maybe_iem_fallback("KNYC", self._empty("NYC", date))
+        assert result.observed_high_f == 93.0
+        assert result.observed_low_f == 75.0
+        assert calls["params"]["network"] == "NY_ASOS"
+        assert calls["params"]["station"] == "NYC"
+        await fetcher.close()
+
+    @pytest.mark.asyncio
+    async def test_recent_empty_does_not_fall_back(self, monkeypatch) -> None:
+        fetcher = NWSFetcher()
+
+        async def _get(url, params=None):
+            raise AssertionError("IEM must not be queried for recent dates")
+
+        monkeypatch.setattr(fetcher._client, "get", _get)
+        result = await fetcher._maybe_iem_fallback("KNYC", self._empty("NYC", self._recent_date()))
+        assert result.observed_high_f is None
+        await fetcher.close()
+
+    @pytest.mark.asyncio
+    async def test_populated_result_passes_through(self, monkeypatch) -> None:
+        fetcher = NWSFetcher()
+
+        async def _get(url, params=None):
+            raise AssertionError("IEM must not be queried when NWS had data")
+
+        monkeypatch.setattr(fetcher._client, "get", _get)
+        obs = ObservationData(
+            city="NYC",
+            target_date=self._aged_date(),
+            observed_high_f=88.0,
+            observed_low_f=70.0,
+            precipitation_in=None,
+            snowfall_in=None,
+        )
+        assert await fetcher._maybe_iem_fallback("KNYC", obs) is obs
+        await fetcher.close()
+
+    @pytest.mark.asyncio
+    async def test_unmapped_station_holds(self, monkeypatch) -> None:
+        # Fail-closed: no IEM mapping -> the empty result stands, never guess.
+        fetcher = NWSFetcher()
+
+        async def _get(url, params=None):
+            raise AssertionError("no mapping, no query")
+
+        monkeypatch.setattr(fetcher._client, "get", _get)
+        result = await fetcher._maybe_iem_fallback("KZZZ", self._empty("ZZZ", self._aged_date()))
+        assert result.observed_high_f is None
+        await fetcher.close()
+
+    def test_every_station_has_iem_mapping(self) -> None:
+        # A CITY_STATIONS entry without an IEM mapping silently loses its
+        # archive fallback (fail-closed hold) — lock full coverage so a new
+        # city can't ship half-wired.
+        from sibyl.domains.weather.data.nws_fetcher import _IEM_NETWORKS
+
+        missing = [st for st in CITY_STATIONS.values() if st not in _IEM_NETWORKS]
+        assert not missing, f"stations without IEM fallback mapping: {missing}"
+
+    @pytest.mark.asyncio
+    async def test_fallback_result_carries_provenance(self, monkeypatch) -> None:
+        fetcher = NWSFetcher()
+        date = self._aged_date()
+
+        class _Resp:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {"data": [{"date": date, "max_tmpf": 90.0, "min_tmpf": 70.0}]}
+
+        async def _get(url, params=None):
+            return _Resp()
+
+        monkeypatch.setattr(fetcher._client, "get", _get)
+        result = await fetcher._maybe_iem_fallback("KNYC", self._empty("NYC", date))
+        assert result.source == "iem_archive"
+        await fetcher.close()
+
+    @pytest.mark.asyncio
+    async def test_iem_error_is_fail_soft(self, monkeypatch) -> None:
+        fetcher = NWSFetcher()
+
+        async def _get(url, params=None):
+            raise RuntimeError("IEM down")
+
+        monkeypatch.setattr(fetcher._client, "get", _get)
+        result = await fetcher._maybe_iem_fallback("KNYC", self._empty("NYC", self._aged_date()))
+        assert result.observed_high_f is None  # leg holds
+        await fetcher.close()
 
 
 # -------------------------------------------------------------------

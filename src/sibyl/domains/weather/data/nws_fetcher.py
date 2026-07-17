@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -41,6 +41,37 @@ CITY_STATIONS: dict[str, str] = {
     "DCA": "KDCA",
 }
 
+# NWS station -> (IEM ASOS network, IEM station id) for the HISTORICAL
+# fallback. The api.weather.gov observations endpoint only retains ~1 week;
+# IEM (Iowa Environmental Mesonet) archives the SAME stations' ASOS/METAR
+# daily summaries indefinitely, so the fallback stays channel-consistent
+# (METAR-derived daily max/min at the identical station — cross-checked
+# 2026-07-17: KNYC Jul-14 IEM max_tmpf=90.0 vs our live METAR-max 89.1,
+# within rounding of the same physical record). Fail-closed: a station
+# absent here simply has no fallback (observation stays None -> leg holds).
+_IEM_NETWORKS: dict[str, tuple[str, str]] = {
+    "KNYC": ("NY_ASOS", "NYC"),
+    "KORD": ("IL_ASOS", "ORD"),
+    "KLAX": ("CA_ASOS", "LAX"),
+    "KDFW": ("TX_ASOS", "DFW"),
+    "KDEN": ("CO_ASOS", "DEN"),
+    "KMIA": ("FL_ASOS", "MIA"),
+    "KPHX": ("AZ_ASOS", "PHX"),
+    "KSEA": ("WA_ASOS", "SEA"),
+    "KATL": ("GA_ASOS", "ATL"),
+    "KBOS": ("MA_ASOS", "BOS"),
+    "KMSP": ("MN_ASOS", "MSP"),
+    "KDTW": ("MI_ASOS", "DTW"),
+    "KSTL": ("MO_ASOS", "STL"),
+    "KSFO": ("CA_ASOS", "SFO"),
+    "KDCA": ("VA_ASOS", "DCA"),
+}
+
+_IEM_BASE = "https://mesonet.agron.iastate.edu/api/1"
+# Only fall back for dates the NWS API has plausibly aged out (its observation
+# retention is ~7 days); recent empty results are more likely transient.
+_IEM_FALLBACK_MIN_AGE_DAYS = 5
+
 
 @dataclass
 class ObservationData:
@@ -52,6 +83,13 @@ class ObservationData:
     observed_low_f: float | None
     precipitation_in: float | None
     snowfall_in: float | None
+    # Observation channel provenance: "nws_api" (live METAR window) or
+    # "iem_archive" (the aged-date fallback; same station, same METAR basis,
+    # dailies fold in 6-hr synoptic maxima). In-process visibility + the INFO
+    # log line are the audit trail; ledger-level provenance is a follow-up if
+    # analysis ever needs to split the cohorts (the 2026-07 back-settlement
+    # wave is also identifiable by settled_at ~2026-07-17 vs June target dates).
+    source: str = "nws_api"
 
 
 class NWSFetcher:
@@ -118,16 +156,99 @@ class NWSFetcher:
             data = resp.json()
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
             logger.warning("NWS fetch failed for %s/%s: %s", city, target_date, exc)
-            return ObservationData(
-                city=city,
-                target_date=target_date,
-                observed_high_f=None,
-                observed_low_f=None,
-                precipitation_in=None,
-                snowfall_in=None,
+            return await self._maybe_iem_fallback(
+                station,
+                ObservationData(
+                    city=city,
+                    target_date=target_date,
+                    observed_high_f=None,
+                    observed_low_f=None,
+                    precipitation_in=None,
+                    snowfall_in=None,
+                ),
             )
 
-        return self._parse_observations(city, target_date, data)
+        return await self._maybe_iem_fallback(
+            station, self._parse_observations(city, target_date, data)
+        )
+
+    async def _maybe_iem_fallback(self, station: str, result: ObservationData) -> ObservationData:
+        """Route an empty AGED observation through the IEM daily archive.
+
+        Fires only when the NWS result carries no temperatures AND the target
+        date is older than ``_IEM_FALLBACK_MIN_AGE_DAYS`` (the api.weather.gov
+        observations endpoint retains ~1 week — an aged empty result means the
+        data has rotated out, not that it never existed). Recent empties pass
+        through untouched so transient NWS hiccups keep their retry semantics.
+        Fail-soft: any IEM problem returns the original empty result (the leg
+        holds — never guess).
+        """
+        if result.observed_high_f is not None or result.observed_low_f is not None:
+            return result
+        try:
+            target = datetime.fromisoformat(result.target_date).replace(tzinfo=UTC)
+        except ValueError:
+            return result
+        age_days = (datetime.now(UTC) - target).days
+        if age_days < _IEM_FALLBACK_MIN_AGE_DAYS:
+            return result
+        mapping = _IEM_NETWORKS.get(station)
+        if mapping is None:
+            return result
+        network, iem_id = mapping
+        try:
+            resp = await self._client.get(
+                f"{_IEM_BASE}/daily.json",
+                params={
+                    "network": network,
+                    "station": iem_id,
+                    "year": target.year,
+                    "month": target.month,
+                },
+            )
+            resp.raise_for_status()
+            rows = resp.json().get("data", [])
+        except Exception:  # noqa: BLE001 — archive fallback is best-effort
+            logger.warning(
+                "IEM fallback failed for %s/%s", station, result.target_date, exc_info=True
+            )
+            return result
+        # Kalshi target dates AND IEM daily rows are BOTH station-local calendar
+        # days, so the exact string match is the correct join (no TZ conversion;
+        # the legacy NWS path's UTC window is the approximation, not this).
+        row = next((r for r in rows if r.get("date") == result.target_date), None)
+        if row is None:
+            return result
+
+        def _num(key: str) -> float | None:
+            v = row.get(key)
+            try:
+                return float(v) if v is not None else None
+            except (TypeError, ValueError):
+                return None
+
+        high = _num("max_tmpf")
+        low = _num("min_tmpf")
+        if high is None and low is None:
+            return result
+        logger.info(
+            "IEM archive fallback served %s/%s (NWS aged out): high=%s low=%s",
+            station,
+            result.target_date,
+            high,
+            low,
+        )
+        return ObservationData(
+            city=result.city,
+            target_date=result.target_date,
+            # IEM max_tmpf/min_tmpf are natively Fahrenheit — the same unit as
+            # this dataclass's *_f fields (the NWS path converts C->F itself).
+            observed_high_f=high,
+            observed_low_f=low,
+            precipitation_in=_num("precip"),
+            snowfall_in=_num("snow"),
+            source="iem_archive",
+        )
 
     @staticmethod
     def _parse_observations(
