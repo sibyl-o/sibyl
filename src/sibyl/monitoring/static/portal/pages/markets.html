@@ -512,7 +512,12 @@
 
     // proxy_mode: "live" → warn (needs eyes), else ok/mute.
     const modePillCls = opt.proxy_mode === "live" ? "warn" : (opt.proxy_mode ? "ok" : "mute");
-    const modeText = opt.proxy_mode === "live" ? "Mode: no-dry-run → paper endpoint" : "Mode: dry-run";
+    // Backend tokens (/api/options/status): "live" | "dry-run" | "unknown" (the init
+    // value, sticky when the systemctl probe throws). Surface unknown raw — never
+    // invent "dry-run" for a state we didn't observe.
+    const modeText = opt.proxy_mode === "live" ? "Mode: no-dry-run → paper endpoint"
+      : opt.proxy_mode === "dry-run" ? "Mode: dry-run"
+      : "Mode: " + String(opt.proxy_mode || "unknown");
     // service_active: "active" → ok, else fail.
     const svcPillCls = opt.service_active === "active" ? "ok" : (opt.service_active ? "fail" : "mute");
     // options_data_age_s: freshChip with server-supplied thresholds.

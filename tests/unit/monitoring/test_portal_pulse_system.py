@@ -13,9 +13,6 @@ import pytest
 PORTAL = Path("src/sibyl/monitoring/static/portal")
 
 
-import pathlib
-
-
 @pytest.fixture
 def portal_js() -> str:
     return (PORTAL / "js/portal.js").read_text()
@@ -241,12 +238,23 @@ class TestLiveHonesty:
     def test_no_bare_live_claims_on_models_or_markets(self) -> None:
         """'live' meant 5 things on one screen (review RC-1). Registry status is
         not live routing; --no-dry-run against a paper endpoint is not live."""
-        models = pathlib.Path(
-            "src/sibyl/monitoring/static/portal/pages/models.html"
-        ).read_text()
-        markets = pathlib.Path(
-            "src/sibyl/monitoring/static/portal/pages/markets.html"
-        ).read_text()
+        models = _read("pages/models.html")
+        markets = _read("pages/markets.html")
         assert '"live in trader"' not in models
         assert "registry: production (paper-routed)" in models
         assert "no-dry-run → paper endpoint" in markets
+
+    def test_unknown_proxy_mode_stays_unknown(self) -> None:
+        """The backend inits proxy_mode='unknown' and stays there when the
+        systemctl probe throws — that must never render as 'dry-run'."""
+        markets = _read("pages/markets.html")
+        assert '"Mode: " + String(opt.proxy_mode || "unknown")' in markets
+
+    def test_ws_dot_rule_is_not_green(self) -> None:
+        """The ws-dot repaint is scoped to #ws-dot.live and must stay neutral —
+        a future edit can't silently restore the green glow."""
+        css = _read("css/portal.css")
+        assert "#ws-dot.live" in css
+        rule = css.split("#ws-dot.live", 1)[1].split("}", 1)[0]
+        assert "var(--muted)" in rule
+        assert "--green" not in rule and "--confirmed" not in rule
