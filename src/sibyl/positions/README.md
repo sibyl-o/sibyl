@@ -97,7 +97,7 @@ going. `ReconcilerResult` tracks `rows_seen / updated / inserted / orphaned`,
 
 | Reconciler | `name` | Default account | Broker truth source | Domain routing |
 |------------|--------|-----------------|---------------------|----------------|
-| `AlpacaReconciler` | `alpaca` | `live:equities-alpaca` | `AlpacaClient.get_positions()` | `pos.domain` from Alpaca `asset_class` (`us_equity`→equities, `us_option`→options, `crypto`→crypto) |
+| `AlpacaReconciler` | `alpaca` | `live:equities-alpaca` or `broker-paper:equities-alpaca`, derived from `AlpacaClient.is_paper` (fail-safe to `broker-paper:` — 2026-07-17 RC-1) | `AlpacaClient.get_positions()` | `pos.domain` from Alpaca `asset_class` (`us_equity`→equities, `us_option`→options, `crypto`→crypto) |
 | `IbkrReconciler` | `ibkr` | `live:ibkr` | `IBKRClient.get_positions()` | `pos.domain` from `parse_position_data` (STK→equities, OPT@FORECASTX→economics, OPT→equities, FUT→crypto) |
 | `KalshiReconciler` | `kalshi` | `live:kalshi` | `KalshiClient.get_positions()` | ticker-prefix classifier (`KXCPI…`→economics, `KXBTC…`→crypto, `KXHIGHTEMP…`→weather), falling back to `schemas._infer_domain` for sports, then `"other"` |
 | `PublicReconciler` | `public` | `live:public` | `PublicClient.get_positions()` | `pos.domain` from the SDK asset type |

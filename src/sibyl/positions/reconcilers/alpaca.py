@@ -20,9 +20,13 @@ The reconciler does NOT raise on credential or network failure — errors
 are accumulated in :class:`ReconcilerResult.errors` so a runner can
 keep going.
 
-Default account label: ``"live:equities-alpaca"``. Override via the
-constructor if you want to point at the paper Alpaca endpoint
-(``"paper:equities-alpaca"``) or run multiple accounts.
+Account label: derived from ``AlpacaClient.is_paper`` — ``"live:equities-alpaca"``
+when the broker is in live mode, ``"broker-paper:equities-alpaca"`` when it's
+paper. This is a REALNESS claim (whether the money is real), not a
+broker-identity claim, so it must never be a hardcoded constant: nav.py folds
+``live:*`` cash/positions into "real capital" for the dashboard. Override via
+the constructor ``account=`` kwarg if you want a custom label or to run
+multiple accounts.
 """
 
 from __future__ import annotations
@@ -45,13 +49,43 @@ class AlpacaReconciler(Reconciler):
         *,
         client: Any | None = None,
         ledger: PositionsLedger | None = None,
-        account: str = "live:equities-alpaca",
+        account: str | None = None,
     ) -> None:
         # client is `Any` so tests can pass a MagicMock without dragging the
         # full AlpacaClient + httpx import path into the test surface.
         self._client = client
         self._ledger = ledger or PositionsLedger()
-        self.account = account
+        # 2026-07-17 review RC-1: the prefix is a REALNESS claim, not a
+        # broker-exists claim. It used to be the constant "live:", so a paper
+        # Alpaca account was folded into nav.py's live_cash and rendered as
+        # "real capital". Derive it. `account=` stays an explicit override.
+        self.account = account if account is not None else self._resolve_account()
+
+    def _resolve_account(self) -> str:
+        """``broker-paper:`` when the broker is in paper mode, else ``live:``.
+
+        Fail SAFE: if realness cannot be determined, claim paper. Overstating
+        simulated money is recoverable; overstating real money is not.
+
+        Called eagerly from ``__init__`` (not lazily on first reconcile), so
+        for the no-client-passed production path this is also where
+        ``AlpacaClient`` construction now happens. That's safe:
+        ``AlpacaClient.__init__`` only sets up a lazy ``httpx.AsyncClient``
+        (opened on first actual request) — no network I/O at construction —
+        and ``AlpacaAuth.from_env()`` only reads env vars, raising
+        ``ValueError`` (not a network error) on missing credentials. Both
+        failure modes are caught below.
+        """
+        try:
+            is_paper = bool(self._get_client().is_paper)
+        except Exception as exc:  # noqa: BLE001 — never block reconcile on this
+            logger.warning(
+                "alpaca: could not determine paper/live mode (%s) — "
+                "assuming broker-paper (fail-safe)",
+                exc,
+            )
+            is_paper = True
+        return ("broker-paper:" if is_paper else "live:") + "equities-alpaca"
 
     # ── client lazy-build ──────────────────────────────────────────────
 

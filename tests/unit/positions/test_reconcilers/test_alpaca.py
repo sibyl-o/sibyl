@@ -69,6 +69,12 @@ class TestReconcileSuccess:
         assert fake_ledger.apply_broker_truth.call_count == 2
 
     def test_basis_is_qty_times_avg_entry(self, fake_ledger, fake_client) -> None:
+        # Explicit: this test exercises the "live" account label, so the
+        # client mock must explicitly claim live mode. A bare MagicMock's
+        # auto-attribute `is_paper` is truthy -> "broker-paper:" -- prior to
+        # 2026-07-17 this assertion passed only because the account prefix
+        # was a hardcoded "live:" constant regardless of is_paper (RC-1).
+        fake_client.is_paper = False
         fake_client.get_positions.return_value = [
             _alpaca_position(contract_id="AAPL", side="buy", quantity=10, avg_entry_cents=18500),
         ]
