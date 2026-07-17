@@ -32,7 +32,7 @@ class CohortMember:
 def enumerate_cohort(config_path: str | Path) -> list[CohortMember]:
     # The production cohort config (configs/paper_crypto_v17_cohort.toml) declares
     # members under [[predictors]]; accept [[member]] too for hand-written fixtures.
-    data = tomllib.loads(Path(config_path).read_text())
+    data = tomllib.loads(Path(config_path).read_text(encoding="utf-8"))
     entries = data.get("predictors") or data.get("member") or []
     return [CohortMember(m["model_id"], m["architecture"]) for m in entries]
 
@@ -256,6 +256,12 @@ class DiscResult:
     n_pass: int
 
 
+# Sentinel for a (construction, regime) cell that produced NO informative buckets on
+# ANY asset (total extraction failure) — read via .get() so classify/run_triage never
+# KeyError; the n_informative==0 makes "no gradeable evidence" visible in the JSON.
+_ABSENT = DiscResult(False, 0.0, 0, 0)
+
+
 def _split_key(k: str) -> tuple[str, str]:
     c, r, _ = k.split("|")
     return c, r
@@ -362,9 +368,9 @@ def classify(
 ) -> Verdict:
     if deadhead is not None and deadhead.probe_degenerate:
         return Verdict("probe_degenerate", weak_flag)
-    clean_in = disc[("clean", "in_dist")].discriminates
-    inter_in = disc[("interleaved", "in_dist")].discriminates
-    ood = disc[("clean", "ood_strike")].discriminates
+    clean_in = disc.get(("clean", "in_dist"), _ABSENT).discriminates
+    inter_in = disc.get(("interleaved", "in_dist"), _ABSENT).discriminates
+    ood = disc.get(("clean", "ood_strike"), _ABSENT).discriminates
     if clean_in and ood:
         return Verdict("viable", False)
     if clean_in and not ood:
@@ -395,6 +401,7 @@ def summarize(
         "weak",
         "dead",
         "probe_degenerate",
+        "no_data",  # total extraction failure — grouped/surfaced, counted toward nothing
     )
     by = {label: [m for m, v in verdicts.items() if v.label == label] for label in lbls}
     n_retrain_viable = len(by["viable"]) + len(by["ood_flat"]) + len(by["construction_flat"])
@@ -453,8 +460,29 @@ def run_triage(
             probs = [pred.predict_prob(pt, prices[a]) for pt in grids[a]]
             per_asset[a] = aggregate(strike_stats(probs, grids[a]), refs[a], thr=thr)
         disc = _combine_assets(per_asset)
-        clean_flat = not disc[("clean", "in_dist")].discriminates
-        inter_flat = not disc[("interleaved", "in_dist")].discriminates
+        # If NO asset produced a single informative in-dist bucket (total extraction
+        # failure — e.g. every prob NaN), there is nothing to grade: record `no_data`
+        # honestly rather than crashing (missing key) or mislabeling `structurally_flat`.
+        in_dist_evidence = (
+            disc.get(("clean", "in_dist"), _ABSENT).n_informative > 0
+            or disc.get(("interleaved", "in_dist"), _ABSENT).n_informative > 0
+        )
+        if not in_dist_evidence:
+            v = Verdict("no_data", False)
+            verdicts[member.model_id] = v
+            models_out[member.model_id] = {
+                "disc": {f"{c}|{r}": vars(d) for (c, r), d in disc.items()},
+                "per_asset": {
+                    a: {f"{c}|{r}": vars(d) for (c, r), d in ad.items()}
+                    for a, ad in per_asset.items()
+                },
+                "deadhead": None,
+                "verdict": v.label,
+                "weak": v.weak,
+            }
+            continue
+        clean_flat = not disc.get(("clean", "in_dist"), _ABSENT).discriminates
+        inter_flat = not disc.get(("interleaved", "in_dist"), _ABSENT).discriminates
         dh = None
         if clean_flat and inter_flat:
             # A both-flat model MIGHT be a dead/saturated head OR a live head that
@@ -502,6 +530,12 @@ def _combine_assets(
     coin's missing history cannot fail an otherwise-fine model. Full per-asset
     evidence is kept in the JSON (`per_asset`), so a stricter/looser rule can be
     recomputed without re-running.
+
+    Note the DELIBERATE asymmetry with `aggregate` (across TTE buckets within one
+    asset): that layer is anti-fluke-strict (>=2 buckets when >=2 exist, so a single
+    lucky bucket can't decide); this cross-ASSET layer is intentionally lenient
+    (>= half), because architectural strike-blindness is refuted by ranking strike on
+    any coin. The two operate on different axes and are not meant to match.
     """
     keys = {cr for ad in per_asset.values() for cr in ad}
     out: dict[tuple[str, str], DiscResult] = {}

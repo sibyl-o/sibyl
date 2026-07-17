@@ -502,3 +502,35 @@ def test_run_triage_viable_is_reachable():
         tft_model_id="crypto_m0_v17",
     )
     assert rep["models"]["crypto_m0_v17"]["verdict"] == "viable"
+
+
+class _NoDataFake:  # every prob NaN → no informative buckets on any asset/regime
+    expert = None
+
+    def __init__(self, mid):
+        self.model_id = mid
+
+    def predict_prob(self, pt, prices):
+        return float("nan")
+
+
+def test_run_triage_no_data_not_crash():
+    # Total extraction failure (all NaN) must yield an honest `no_data` verdict — not a
+    # KeyError crash and not a misleading `structurally_flat`.
+    rep = run_triage(
+        members=[CohortMember("crypto_m0_v17", "tft")],
+        assets=("BTC",),
+        load_prices=_fake_prices,
+        make_predictor=lambda m: _NoDataFake(m.model_id),
+        cfg=GridConfig(),
+        thr=Thresholds(),
+        ann_vol=0.6,
+        as_of=datetime(2026, 7, 17, tzinfo=UTC),
+        tft_model_id="crypto_m0_v17",
+    )
+    assert rep["models"]["crypto_m0_v17"]["verdict"] == "no_data"
+
+
+def test_classify_tolerates_missing_cells():
+    # classify must not KeyError when a (construction, regime) cell is absent from disc.
+    assert classify({}, None, False, Thresholds()).label == "structurally_flat"
