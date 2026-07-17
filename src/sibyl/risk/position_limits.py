@@ -309,11 +309,11 @@ class PositionLimitChecker:
             self._publish_breach(signal, result)
             return result
 
-        # Layer 4c: Scalar-bracket leg-count concentration (crypto). Caps the
-        # number of correlated bracket legs held on one price event — Layer 4b
-        # can't see crypto events (they live in the ticker, not expiry metadata),
-        # so without this a single event can accumulate an unbounded ladder of
-        # legs that stop out together (trip #382).
+        # Layer 4c: Scalar-bracket leg-count concentration (crypto / weather /
+        # economics). Caps the number of correlated bracket legs held on one
+        # event — Layer 4b can't see these events (they live in the ticker, not
+        # expiry metadata), so without this a single event can accumulate an
+        # unbounded ladder of legs that stop out together (trip #382).
         result = self._check_bracket_concentration(signal, positions)
         if not result.approved:
             self._publish_breach(signal, result)
@@ -479,7 +479,7 @@ class PositionLimitChecker:
         return parser
 
     def _bracket_event_id(self, contract_id: str) -> str | None:
-        """Scalar-bracket event id for a crypto/weather leg, else ``None``.
+        """Scalar-bracket event id for a crypto/weather/economics leg, else ``None``.
 
         Thin wrapper over
         :func:`sibyl.domains.shared.scalar_bracket.scalar_bracket_event_id` — the
@@ -490,16 +490,20 @@ class PositionLimitChecker:
             (``KXBTC-26JUN0508-B62050`` / ``-T54200`` → ``KXBTC-26JUN0508``);
           * weather threshold ladders — ``KX{HIGH,LOW,SNOW,RAIN,WIND}`` per
             (city, date, metric), cumulative but same-print correlated
-            (``KXHIGHNY-26JUN12-T75`` / ``-T80`` → ``KXHIGHNY-26JUN12``).
+            (``KXHIGHNY-26JUN12-T75`` / ``-T80`` → ``KXHIGHNY-26JUN12``);
+          * economics same-release strike ladders (866-FU-3) — per
+            ``(indicator, period)`` release event, so ``KXCPI-26JUL-T0.1`` /
+            ``-T0.2`` → ``ECON:CPI:2026-07`` and the FOMC outcome partition
+            ``KXFEDDECISION-26JUL-*`` → ``ECON:FED_DECISION:2026-07``, while
+            distinct *periods* (``KXGDP-26JUL30`` vs ``-26OCT29``) keep
+            distinct keys — independent releases are never collapsed.
 
-        Returns ``None`` for every other contract — binary 2-sided games and
-        independent multi-strike / multi-period markets (equities, economics
-        ``KXGDP-26Q1``/``Q2``, futures) are *independent* events that must NOT
-        be collapsed into one bucket — so the bracket-concentration check is a
-        no-op for them. The key is upper-cased and opaque (grouping + the human
-        reason string only, never sent to the exchange), so letter-case can
-        never split the partition. (Imported lazily to keep the risk layer off
-        the domain import path.)
+        Returns ``None`` for every other contract — binary 2-sided games,
+        equities, futures, and economics ids the parser can't period-key —
+        so the bracket-concentration check is a no-op for them. The key is
+        upper-cased and opaque (grouping + the human reason string only, never
+        sent to the exchange), so letter-case can never split the partition.
+        (Imported lazily to keep the risk layer off the domain import path.)
         """
         from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
 
@@ -771,12 +775,16 @@ class PositionLimitChecker:
     def _check_bracket_concentration(
         self, signal: Signal, positions: list[Position]
     ) -> LimitCheckResult:
-        """Layer 4c: cap the distinct legs on one crypto/weather scalar-bracket event.
+        """Layer 4c: cap the distinct legs on one scalar-bracket event
+        (crypto / weather / economics).
 
         A scalar-bracket event — a crypto price event (e.g. ``KXBTC-26JUN0508``,
-        an exhaustive mutually-exclusive partition) or a weather threshold ladder
+        an exhaustive mutually-exclusive partition), a weather threshold ladder
         (e.g. ``KXHIGHNY-26JUN12`` daily-high ``T``/``B`` legs, cumulative but
-        same-print) — has legs that settle off one underlying print, so they move
+        same-print), or an economics release ladder (866-FU-3, e.g. the
+        ``KXCPI-26JUL-T*`` strikes of one BLS print or the
+        ``KXFEDDECISION-26JUL-*`` outcome partition of one FOMC announcement)
+        — has legs that settle off one underlying print, so they move
         — and stop out — together: one correlated exposure unit, not independent
         bets. Sizing each leg as its own bet lets a single event accumulate a
         deep ladder of positively-correlated legs. This is the documented cause
