@@ -264,15 +264,31 @@ def test_distinct_inputs_varying_output_alive():
     assert s.dead is False
 
 
-def test_nan_input_spread_is_probe_degenerate_not_dead():
-    # The crypto feature set carries a large NaN family, so the pairwise-L2 input
-    # spread is NaN. "Can't verify inputs are distinct" must map to probe_degenerate
-    # (never dead) — `NaN < floor` is False, so an explicit isfinite guard is required.
+def test_partial_nan_still_measurable_via_finite_dims():
+    # NaN-robust L2: the crypto feature set carries residual NaN, but distinct FINITE
+    # dims still register spread, so a partially-NaN input is NOT degenerate and the
+    # probe can decide dead vs alive on the finite (strike-derived) features.
     seqs = [np.full((8, 4), i, float) for i in range(4)]
-    seqs[0][0, 0] = float("nan")  # one NaN feature poisons the pairwise L2
+    seqs[0][0, 0] = float("nan")  # one NaN feature — must NOT poison the whole L2
     s = deadhead_probe(lambda x: 0.0, seqs, thr=Thresholds())
+    assert math.isfinite(s.input_feature_spread) and s.input_feature_spread > 0
+    assert s.probe_degenerate is False and s.dead is True  # constant output → dead
+
+
+def test_all_nan_inputs_are_probe_degenerate():
+    # Only when NO pair has a finite differing dim is the probe truly degenerate.
+    seqs = [np.full((8, 4), float("nan")) for _ in range(4)]
+    s = deadhead_probe(lambda x: 0.5, seqs, thr=Thresholds())
     assert not math.isfinite(s.input_feature_spread)
     assert s.probe_degenerate is True and s.dead is False
+
+
+def test_mean_pairwise_l2_masks_nan_dims():
+    # Two vectors differing by 1 in every finite dim, with one NaN position masked.
+    a = np.array([[0.0, 0.0, 0.0]])
+    b = np.array([[1.0, 1.0, float("nan")]])
+    d = _triage._mean_pairwise_l2([a, b])
+    assert math.isclose(d, math.sqrt(2.0))  # sqrt(1^2 + 1^2), NaN dim dropped
 
 
 def test_single_informative_bucket_can_discriminate():

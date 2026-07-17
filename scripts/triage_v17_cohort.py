@@ -92,7 +92,12 @@ def sequence_for(
     feature_cols: list[str] | None,
     lookback: int,
     as_of: datetime,
+    context: dict[str, Any] | None = None,
 ) -> np.ndarray | None:
+    # `context` is the supplementary-data dict (macro/funding/OI/on-chain/DeFi/options)
+    # the PRODUCTION serve path passes (cohort_shadow_daemon via load_supplementary_context).
+    # Omitting it leaves ~11 macro/on-chain features NaN that production populates, so the
+    # triage must pass it to evaluate the models on serve-faithful inputs.
     asset = _asset_of(prices)
     names = feature_cols if feature_cols is not None else _default_feature_names(extractor)
     if point.construction == "clean":
@@ -104,6 +109,7 @@ def sequence_for(
             as_of=as_of,
             lookback=lookback,
             feature_names=names,
+            context=context,
         )
         return clean_seq
     # interleaved: build the clean sequence, then overwrite each earlier timestep's
@@ -116,6 +122,7 @@ def sequence_for(
         as_of=as_of,
         lookback=lookback,
         feature_names=names,
+        context=context,
     )
     if base is None:
         return None
@@ -131,6 +138,7 @@ def sequence_for(
             as_of=as_of,
             lookback=lookback,
             feature_names=names,
+            context=context,
         )
         if alt is not None:
             out[i] = alt[i]
@@ -306,14 +314,24 @@ class DeadHeadStats:
 
 
 def _mean_pairwise_l2(seqs: list[np.ndarray]) -> float:
+    # NaN-robust: compute each pairwise L2 over the FINITE dimensions only. The crypto
+    # feature set carries residual NaN even on the production serve path (long-lookback
+    # + tick-microstructure features), so a plain norm would be NaN and defeat the
+    # probe. Masking to finite dims lets the strike-derived features (moneyness etc.,
+    # which are finite and vary across distinct strikes) register real input spread, so
+    # the dead-vs-flat distinction survives. A pair with NO finite differing dim
+    # contributes nothing; if no pair does, the spread is NaN → probe_degenerate.
     if len(seqs) < 2:
         return 0.0
-    ds = [
-        float(np.linalg.norm(seqs[i] - seqs[j]))
-        for i in range(len(seqs))
-        for j in range(i + 1, len(seqs))
-    ]
-    return sum(ds) / len(ds)
+    ds: list[float] = []
+    for i in range(len(seqs)):
+        for j in range(i + 1, len(seqs)):
+            diff = seqs[i] - seqs[j]
+            finite = np.isfinite(diff)
+            if not finite.any():
+                continue
+            ds.append(float(np.sqrt(np.sum(diff[finite] ** 2))))
+    return sum(ds) / len(ds) if ds else float("nan")
 
 
 def _final_layer_l2(expert: Any) -> float | None:
@@ -580,9 +598,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ann-vol", type=float, default=0.6)
     ap.add_argument("--tft-model-id", default="crypto_tft_v17")
     ap.add_argument("--out-dir", default="data/research")
+    ap.add_argument(
+        "--price-lookback-bars",
+        type=int,
+        default=200,
+        help="serve-parity price history: fetch max_lookback + max(this, 200) bars "
+        "(matches cohort_shadow_daemon's PRICE_HEADROOM_BARS=200)",
+    )
     args = ap.parse_args(argv)
     from sibyl.domains.crypto.data.price_service import CryptoPriceService
     from sibyl.domains.crypto.data.store import CryptoDataStore
+    from sibyl.domains.crypto.data.store_loaders import load_supplementary_context
     from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
     from sibyl.domains.crypto.single_expert_predictor import SingleExpertPredictor
 
@@ -590,13 +616,18 @@ def main(argv: list[str] | None = None) -> int:
     extractor = CryptoFeatureExtractor(interval=args.interval)
     price_service = CryptoPriceService(store, interval=args.interval)
     as_of = datetime.now(UTC)
+    assets = tuple(args.assets.split(","))
+    members = enumerate_cohort(args.config)
 
-    def load_prices(asset):
-        df = price_service.get_prices(asset, lookback_bars=400)
-        df.attrs["asset"] = asset
-        return df
+    # Serve-parity supplementary context (macro/funding/OI/on-chain/DeFi/options) — the
+    # exact dict cohort_shadow_daemon passes to build_contract_sequence. Without it ~11
+    # macro/on-chain features are wrongly NaN vs production, confounding the verdicts.
+    contexts = {a: load_supplementary_context(store, a, as_of) for a in assets}
+    _pred_cache: dict[str, Any] = {}  # memoize so sizing + run_triage don't double-load
 
     def make_predictor(member: CohortMember):
+        if member.model_id in _pred_cache:
+            return _pred_cache[member.model_id]
         p = SingleExpertPredictor(
             model_id=member.model_id, models_root=args.models_root, architecture=member.architecture
         )
@@ -609,6 +640,7 @@ def main(argv: list[str] | None = None) -> int:
                 feature_cols=p.feature_cols,
                 lookback=p.lookback,
                 as_of=as_of,
+                context=contexts.get(_asset_of(prices)),
             )
             return float("nan") if seq is None else float(p.predict(seq).probability)
 
@@ -617,6 +649,7 @@ def main(argv: list[str] | None = None) -> int:
             # point and check whether the model's output actually varies. Distinct
             # strikes give distinct inputs only if strike is encoded — input_feature_floor
             # (Task 7) catches the degenerate case where it is not.
+            ctx = contexts.get(_asset_of(prices))
             pts = [pt for pt in grid if pt.construction == "clean" and pt.regime == "in_dist"]
             seqs = [
                 sequence_for(
@@ -626,6 +659,7 @@ def main(argv: list[str] | None = None) -> int:
                     feature_cols=p.feature_cols,
                     lookback=p.lookback,
                     as_of=as_of,
+                    context=ctx,
                 )
                 for pt in pts
             ]
@@ -642,11 +676,22 @@ def main(argv: list[str] | None = None) -> int:
         p.predict_prob = predict_prob  # type: ignore[attr-defined]
         p.deadhead = deadhead  # type: ignore[attr-defined]
         p.expert = getattr(p, "_expert", None)  # type: ignore[attr-defined]
+        _pred_cache[member.model_id] = p
         return p
 
+    # Build predictors once (cached) to size price history like production:
+    # cohort_shadow_daemon fetches max_lookback + max(price_lookback_bars, HEADROOM=200).
+    max_lookback = max((make_predictor(m).lookback for m in members), default=30)
+    price_bars = max_lookback + max(args.price_lookback_bars, 200)
+
+    def load_prices(asset):
+        df = price_service.get_prices(asset, lookback_bars=price_bars)
+        df.attrs["asset"] = asset
+        return df
+
     rep = run_triage(
-        members=enumerate_cohort(args.config),
-        assets=tuple(args.assets.split(",")),
+        members=members,
+        assets=assets,
         load_prices=load_prices,
         make_predictor=make_predictor,
         cfg=GridConfig(),
