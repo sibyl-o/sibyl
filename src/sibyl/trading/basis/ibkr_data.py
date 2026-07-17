@@ -235,7 +235,14 @@ async def _fetch_root(
     tickers: list[object] = []
     try:
         for contract in contracts:
-            ticker = ib.reqMktData(contract, "86", False, False)  # type: ignore[attr-defined]  # tick 86 = futuresOpenInterest
+            # Generic tick 588 = Futures Open Interest. The previous "86" was
+            # NEVER legal for FUT: since ~2026-07-13 the gateway hard-rejects
+            # it (Warning 321 "Incorrect generic tick list of 86 ... Legal:
+            # ... 588(Futures Open Interest)"), and an invalid tick list fails
+            # the WHOLE reqMktData validation — no subscription, all-NaN
+            # tickers, and the finally-cancel throws Error 300 ("Can't find
+            # EId"). That was the entire quotes_fetched=0 outage of Jul 13-16.
+            ticker = ib.reqMktData(contract, "588", False, False)  # type: ignore[attr-defined]
             tickers.append(ticker)
             subscribed.append(contract)
 
