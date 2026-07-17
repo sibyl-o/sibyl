@@ -7,7 +7,15 @@ been compared in 1-41.2 days. For a reconciliation verdict a false all-clear is
 far worse than a false alarm, so CLEAN requires EVERY row to be fresh.
 """
 
+import json
+import math
 import pathlib
+import shutil
+import subprocess
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
 
 
 def _js() -> str:
@@ -49,3 +57,129 @@ def test_stale_drift_cell_never_prints_zero() -> None:
     a not-compared title instead."""
     js = _js()
     assert "not compared since" in js
+
+
+# ── executed fixtures (review fast-follow, 2026-07-17) ─────────────────
+#
+# The pins above are source-text substrings — a regression that flips
+# `ageDays <= thresholdDays` to `<`, swaps the stale/current branches, or
+# accumulates staleValueCents from the wrong bucket keeps every pin intact.
+# That is exactly the min/max-swap bug class Task 7 exists to kill, so the
+# panel's five fixture classes are ALSO executed for real: the function
+# bodies are extracted from positions.html and run under node, and the
+# assertions are on the RETURNED objects.
+
+_NODE = shutil.which("node")
+
+# Deterministic clock: 2026-07-17T12:00:00Z, threshold 1 day.
+_NOW_MS = int(datetime(2026, 7, 17, 12, 0, 0, tzinfo=UTC).timestamp() * 1000)
+
+
+def _extract_js_function(src: str, name: str) -> str:
+    """Cut `function <name>(...) {...}` out of the page via brace counting
+    (regex-on-braces is not robust against nested blocks)."""
+    start = src.index(f"function {name}")
+    i = src.index("{", start)
+    depth = 0
+    for j in range(i, len(src)):
+        if src[j] == "{":
+            depth += 1
+        elif src[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start : j + 1]
+    raise AssertionError(f"unbalanced braces extracting {name}")
+
+
+def _run_verdict(rows: list[dict[str, Any]], threshold_days: float = 1.0) -> dict[str, Any]:
+    """Execute the page's real reconcileVerdict under node; return its output.
+
+    Infinity is not JSON-serializable — the replacer stringifies it and the
+    Python side maps it back to math.inf.
+    """
+    html = _js()
+    script = "\n".join(
+        [
+            _extract_js_function(html, "rowAgeDays"),
+            _extract_js_function(html, "reconcileVerdict"),
+            f"const rows = {json.dumps(rows)};",
+            f"const out = reconcileVerdict(rows, {_NOW_MS}, {threshold_days});",
+            'console.log(JSON.stringify(out, (k, v) => v === Infinity ? "Infinity" : v));',
+        ]
+    )
+    proc = subprocess.run(  # noqa: S603 — fixed argv, no shell, our own script
+        [str(_NODE), "-e", script],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"node failed:\n{proc.stderr}"
+    out: dict[str, Any] = json.loads(proc.stdout)
+    if out.get("maxAgeDays") == "Infinity":
+        out["maxAgeDays"] = math.inf
+    return out
+
+
+def _row(ts: str | None, mv: int | None = 0) -> dict[str, Any]:
+    return {"broker_reconciled_ts": ts, "market_value_cents": mv}
+
+
+@pytest.mark.skipif(_NODE is None, reason="node not available — executed fixtures skipped")
+class TestExecutedFixtures:
+    def test_all_fresh_is_clean(self) -> None:
+        out = _run_verdict([_row("2026-07-17T06:00:00Z"), _row("2026-07-16T13:00:00Z")])
+        assert out["verdict"] == "CLEAN"
+        assert out["current"] == 2
+        assert out["stale"] == 0
+        assert out["staleValueCents"] == 0
+
+    def test_age_exactly_at_threshold_counts_current(self) -> None:
+        """<= vs < boundary — the swapped-comparison class the pins miss.
+        A row exactly 24h old at a 1-day threshold is FRESH."""
+        out = _run_verdict([_row("2026-07-16T12:00:00Z")])
+        assert out["verdict"] == "CLEAN"
+        assert out["current"] == 1
+        assert out["stale"] == 0
+
+    def test_all_stale_is_stale(self) -> None:
+        # One row has a null market value — it must contribute 0, not NaN.
+        out = _run_verdict([_row("2026-07-14T12:00:00Z", 2000), _row("2026-07-07T12:00:00Z", None)])
+        assert out["verdict"] == "STALE"
+        assert out["current"] == 0
+        assert out["stale"] == 2
+        assert out["staleValueCents"] == 2000
+        assert out["maxAgeDays"] == pytest.approx(10.0)
+
+    def test_mixed_is_partial_with_exact_distribution(self) -> None:
+        # The fresh row carries a big value — it must NOT leak into
+        # staleValueCents (accumulate-from-the-wrong-bucket regression).
+        out = _run_verdict(
+            [
+                _row("2026-07-17T00:00:00Z", 99_999),
+                _row("2026-07-15T12:00:00Z", 1000),
+                _row("2026-07-12T12:00:00Z", 2500),
+            ]
+        )
+        assert out["verdict"] == "PARTIAL"
+        assert out["total"] == 3
+        assert out["current"] == 1
+        assert out["stale"] == 2
+        assert out["staleValueCents"] == 3500
+        assert out["maxAgeDays"] == pytest.approx(5.0)
+
+    def test_never_compared_and_unparseable_are_stale(self) -> None:
+        """Unknown freshness is not freshness: null ts and garbage ts are
+        both stale, and maxAgeDays reports Infinity."""
+        out = _run_verdict([_row(None, 700), _row("not-a-date", 300)])
+        assert out["verdict"] == "STALE"
+        assert out["stale"] == 2
+        assert out["staleValueCents"] == 1000
+        assert out["maxAgeDays"] == math.inf
+
+    def test_empty_is_stale_never_clean(self) -> None:
+        """No rows ⇒ nothing verified ⇒ default not-clean."""
+        out = _run_verdict([])
+        assert out["verdict"] == "STALE"
+        assert out["total"] == 0
+        assert out["current"] == 0
+        assert out["stale"] == 0
