@@ -256,10 +256,16 @@ def build_probe_grid(spot: float, cfg: GridConfig) -> list[ProbePoint]:
                 pts.append(ProbePoint(spot*pct, tte, "in_dist", c))
         for pct in cfg.ood_strike_pcts:
             pts.append(ProbePoint(spot*pct, cfg.ood_strike_tte, "ood_strike", c))
+        # ood_tte isolates TEMPORAL extrapolation: sweep the in-dist near-money
+        # strike SET at the OOD short TTEs, so each bucket is MULTI-strike and has
+        # a non-zero reference spread (a single near-spot strike → reference
+        # spread 0 → excluded → the axis could never contribute; 2026-07-17 fix).
         for tte in cfg.ood_tte_days:
-            pts.append(ProbePoint(spot*cfg.near_spot_pct, tte, "ood_tte", c))
+            for pct in cfg.in_dist_strike_pcts:
+                pts.append(ProbePoint(spot*pct, tte, "ood_tte", c))
     return pts
 ```
+(GridConfig drops the unused `near_spot_pct`. The Task-3 test asserts ood_tte is multi-strike (≥7 distinct) rather than near-spot; the Task-4 test asserts an ood_tte bucket now has reference spread > the floor — the committed tests are the source of truth.)
 - [ ] **Step 4: Verify pass. Step 5: Commit** — `"feat(triage): dense dual-construction probe grid with separated OOD axes"`
 
 ---
