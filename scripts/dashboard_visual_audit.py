@@ -434,6 +434,34 @@ def _is_tunnel(base_url: str) -> bool:
     return any(h in base_url for h in _TUNNEL_HOSTS)
 
 
+# 2026-07-17 review: the settle predicate used to be `innerText.length > 100`,
+# which a page's own loading SKELETONS satisfy instantly — so the audit
+# screenshotted mid-load and still reported "ok". A settle predicate must
+# assert that DATA arrived, which means asserting the skeletons are GONE.
+_LOADING_MARKERS = ("loading…", "loading...", "reading…", "gathering ")
+
+
+def _settle_predicate_js(page_name: str) -> str:
+    """JS returning true only when the router placeholder AND every loading
+    skeleton are gone. Pure + string-returning so it is unit-testable without
+    a browser."""
+    markers = json.dumps(list(_LOADING_MARKERS))
+    return f"""() => {{
+        const r = document.getElementById('page-root');
+        if (!r) return false;
+        const t = (r.innerText || '');
+        if (t.startsWith('Loading {page_name}')) return false;
+        if (t.length <= 100) return false;
+        const lower = t.toLowerCase();
+        return !{markers}.some(m => lower.includes(m));
+    }}"""
+
+
+def _count_loading_markers(text: str) -> int:
+    lower = (text or "").lower()
+    return sum(lower.count(m) for m in _LOADING_MARKERS)
+
+
 def _capture_page(  # noqa: PLR0915 — long capture loop is clearer in one place
     page: Page,
     *,
@@ -586,29 +614,28 @@ def _capture_page(  # noqa: PLR0915 — long capture loop is clearer in one plac
         if current_page != page_name:
             page.evaluate(f"window.SibylPortal.navigate({json.dumps(page_name)})")
         # The navigate() call sets innerHTML to "Loading <page>…" THEN fetches.
-        # First wait for it to no longer say "Loading {target_page}" — that
-        # tells us our navigate fired and a render attempt completed.
+        # Wait for the router placeholder to clear AND every per-panel loading
+        # skeleton to be gone — not just "a render attempt completed" (see
+        # _settle_predicate_js).
         try:
-            page.wait_for_function(
-                f"""() => {{
-                    const r = document.getElementById('page-root');
-                    if (!r) return false;
-                    const t = r.innerText || '';
-                    if (t.startsWith('Loading {page_name}')) return false;
-                    return t.length > 100;
-                }}""",
-                timeout=settle_ms,
+            page.wait_for_function(_settle_predicate_js(page_name), timeout=settle_ms)
+        except PlaywrightError:
+            # NOT a soft warning: if the skeletons never cleared, every
+            # assertion and every pixel below is about a half-rendered page.
+            n = _count_loading_markers(page.evaluate("document.body.innerText"))
+            result.page_errors.append(
+                f"page-root never settled within {settle_ms}ms "
+                f"(still showing {n} loading skeleton(s) or empty)"
             )
+        # In-page XHR settle. Honour settle_ms — a hardcoded 2000ms silently
+        # truncated every page with an endpoint slower than ~2.25s
+        # (validator_progress is 2.87s).
+        try:
+            page.wait_for_load_state("networkidle", timeout=settle_ms)
         except PlaywrightError:
             result.page_errors.append(
-                f"page-root never settled within {settle_ms}ms (still showing 'Loading…' or empty)"
+                f"network never idled within {settle_ms}ms — capture may be mid-load"
             )
-        # Best-effort networkidle for in-page XHRs; most pages will already
-        # be idle but this catches widget-late fetches.
-        try:
-            page.wait_for_load_state("networkidle", timeout=2000)
-        except PlaywrightError:
-            pass
         page.wait_for_timeout(250)  # RAF-driven chart paints
         # WS-1a: per-element DOM assertions, run AFTER content settles +
         # RAF paint pause to avoid false negatives from in-flight widgets.

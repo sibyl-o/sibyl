@@ -411,3 +411,90 @@ def test_asserted_widget_ids_exist_in_portal_source() -> None:
         "dashboard_visual_assertions.yml references widget-ids absent from the "
         f"portal source (deleted/renamed?): {missing}"
     )
+
+
+# ─── Settle predicate must not pass on a skeleton (2026-07-17 review) ───────
+#
+# The hourly audit reported paper-trading "ok" while capturing all 8 panels
+# on 'loading…'. Its predicate was `innerText.length > 100`, which the
+# skeletons themselves satisfy — so `--settle-ms` was satisfied at ~0ms; the
+# only in-page XHR wait was hardcoded to 2000ms and ignored the flag; and
+# that timeout was swallowed by `except PlaywrightError: pass`. Fixed so the
+# predicate requires the skeletons to be GONE, the wait honours --settle-ms,
+# and a timeout is reported (never silently passed).
+#
+# These reuse the `visual_audit_module` fixture (playwright stubbed via
+# sys.modules) rather than the raw `spec_from_file_location` + exec_module
+# pattern — this repo's fixture already fully imports the module (PageResult,
+# classify_page_detail, _settle_predicate_js, everything) without playwright
+# installed, so there is no SystemExit-on-missing-playwright hazard to work
+# around here.
+
+
+def test_settle_predicate_rejects_skeletons(visual_audit_module) -> None:
+    """The predicate must look for loading markers, not merely a length floor."""
+    mod = visual_audit_module
+    js = mod._settle_predicate_js("paper-trading")
+    assert "loading" in js.lower()
+    assert "length > 100" not in js
+
+
+def test_settle_predicate_still_rejects_router_placeholder(visual_audit_module) -> None:
+    """The pre-existing "Loading <page>…" router-placeholder check survives."""
+    mod = visual_audit_module
+    js = mod._settle_predicate_js("pulse")
+    assert "Loading pulse" in js
+
+
+def test_settle_predicate_marker_list_is_pinned(visual_audit_module) -> None:
+    """Locks the exact marker set the predicate (and _count_loading_markers)
+    key off — a silent edit here would silently change what "still loading"
+    means without any other test catching it."""
+    mod = visual_audit_module
+    assert mod._LOADING_MARKERS == ("loading…", "loading...", "reading…", "gathering ")
+
+
+def test_count_loading_markers(visual_audit_module) -> None:
+    mod = visual_audit_module
+    assert mod._count_loading_markers("loading… loading… reading…") == 2 + 1
+    assert mod._count_loading_markers("all settled, no markers here") == 0
+    assert mod._count_loading_markers(None) == 0  # defensive: page.evaluate can return null
+
+
+def test_networkidle_wait_honours_settle_ms() -> None:
+    """The only in-page XHR wait must not be hardcoded to 2000ms."""
+    src = (_REPO_ROOT / "scripts" / "dashboard_visual_audit.py").read_text(encoding="utf-8")
+    assert 'wait_for_load_state("networkidle", timeout=2000)' not in src
+    assert 'wait_for_load_state("networkidle", timeout=settle_ms)' in src
+
+
+def test_settle_timeout_is_not_swallowed() -> None:
+    """A mid-load capture must be reported, never silently passed."""
+    src = (_REPO_ROOT / "scripts" / "dashboard_visual_audit.py").read_text(encoding="utf-8")
+    body = src[src.find("def _capture_page") :]
+    idle = body.find("networkidle")
+    following = body[idle : idle + 400]
+    assert "pass" not in following.split("except")[1][:80], (
+        "networkidle timeout is swallowed — a mid-load capture would be reported ok"
+    )
+
+
+def test_page_errors_forbid_ok_status(visual_audit_module) -> None:
+    """A genuine (non-refusal) page_errors entry must never classify 'ok'.
+
+    Pins the pre-existing PageResult.severity()/classify_page_detail()
+    invariant the new networkidle-timeout page_errors row (added above)
+    relies on: a real page_errors entry that is not a connection-refused or
+    "never settled" artifact always demotes the verdict to "error", never
+    "ok". The rollup logic already enforced this before this change (see
+    classify_page_detail's `if page_errors: return "error"` fallthrough) —
+    this test only pins it, it does not duplicate the implementation.
+    """
+    mod = visual_audit_module
+    r = mod.PageResult(
+        page="paper-trading",
+        url="http://x",
+        page_errors=["network never idled within 4000ms — capture may be mid-load"],
+    )
+    assert r.severity() != "ok"
+    assert r.severity() == "error"
