@@ -165,3 +165,21 @@ def test_reference_spread_informative_and_measurable():
     # single-strike bucket) — the temporal-extrapolation axis is measurable.
     ott = ref[bucket_key(ProbePoint(spot * 0.90, 1 / 24, "ood_tte", "clean"))]  # noqa: F821
     assert ott > 0.10  # above reference_floor → an informative bucket
+
+
+def _clean_in(strike, tte=1.0):  # noqa: F821 — exposed via _load_scripts_module
+    return ProbePoint(strike, tte, "in_dist", "clean")  # noqa: F821
+
+
+def test_monotone_decreasing_is_discriminating_shape():
+    grid = [_clean_in(57_000), _clean_in(60_000), _clean_in(63_000)]
+    st = strike_stats([0.9, 0.5, 0.1], grid)[bucket_key(grid[0])]  # noqa: F821
+    assert round(st.spread, 3) == 0.8 and st.spearman <= -0.99 and st.mono_violation == 0.0
+
+
+def test_nonmonotone_spike_flagged():
+    grid = [_clean_in(57_000), _clean_in(60_000), _clean_in(63_000)]
+    st = strike_stats([0.0, 1.0, 0.0], grid)[bucket_key(grid[0])]  # noqa: F821
+    assert (
+        st.spread == 1.0 and st.spearman > -0.7 and st.mono_violation > 0.0
+    )  # NOT clean discrimination

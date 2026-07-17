@@ -176,3 +176,51 @@ def reference_spread(grid: list[ProbePoint], spot: float, *, ann_vol: float) -> 
             _digital_p_above(spot, p.strike, p.tte_days, ann_vol)
         )
     return {k: (max(v) - min(v) if v else 0.0) for k, v in by_bucket.items()}
+
+
+@dataclass(frozen=True)
+class BucketStat:
+    spread: float
+    spearman: float
+    mono_violation: float
+    n: int
+
+
+def _spearman(x: list[float], y: list[float]) -> float:
+    n = len(x)
+    if n < 2:
+        return 0.0
+
+    def rank(v):
+        order = sorted(range(n), key=lambda i: v[i])
+        r = [0.0] * n
+        for pos, i in enumerate(order):
+            r[i] = float(pos)
+        return r
+
+    rx, ry = rank(x), rank(y)
+    mx, my = sum(rx) / n, sum(ry) / n
+    num = sum((a - mx) * (b - my) for a, b in zip(rx, ry))
+    den = (sum((a - mx) ** 2 for a in rx) * sum((b - my) ** 2 for b in ry)) ** 0.5
+    return num / den if den else 0.0
+
+
+def strike_stats(probs: list[float | None], grid: list[ProbePoint]) -> dict[str, BucketStat]:
+    by: dict[str, list[tuple[float, float]]] = {}
+    for p, pt in zip(probs, grid, strict=True):
+        if p is None:
+            continue
+        by.setdefault(bucket_key(pt), []).append((pt.strike, float(p)))
+    out: dict[str, BucketStat] = {}
+    for k, pairs in by.items():
+        pairs.sort(key=lambda t: t[0])
+        ks = [s for s, _ in pairs]
+        ps = [q for _, q in pairs]
+        spread = (max(ps) - min(ps)) if ps else 0.0
+        viol = (
+            (sum(1 for i in range(len(ps) - 1) if ps[i + 1] > ps[i]) / max(len(ps) - 1, 1))
+            if len(ps) > 1
+            else 0.0
+        )
+        out[k] = BucketStat(spread, _spearman(ks, ps), viol, len(ps))
+    return out
