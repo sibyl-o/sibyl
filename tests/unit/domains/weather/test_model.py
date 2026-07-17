@@ -794,6 +794,147 @@ class TestMonotonicity:
 
 
 # -------------------------------------------------------------------
+# TestCoherentLadderSeam — W-c batch seam through predict_full
+# -------------------------------------------------------------------
+
+
+class TestCoherentLadderSeam:
+    """predict_full serves each strike from ONE PAVA-coherent per-event ladder
+    when the event's strike set is registered (weather.ladder_cache). A
+    non-monotone raw ladder is monotonized; T/B legs stay complementary off the
+    SAME coherent value; an unregistered event falls back to the per-contract
+    value (behaviour-identical to before the seam)."""
+
+    # A deliberately NON-MONOTONE canonical exceedance ladder for daily_high:
+    # P(>32) rises above P(>30), which PAVA must pool down.
+    FAKE = {30.0: 0.70, 32.0: 0.78, 34.0: 0.40}
+
+    @pytest.fixture(autouse=True)
+    def _clear(self):
+        from sibyl.domains.weather import ladder_cache
+
+        ladder_cache.clear()
+        yield
+        ladder_cache.clear()
+
+    def _meta(self, threshold: float, direction: str) -> ContractMetadata:
+        return ContractMetadata(
+            domain="weather",
+            contract_type="daily_high",
+            raw_id=f"KXHIGHCHI-26JAN15-{direction}{threshold}",
+            extra={
+                "city": "CHI",
+                "target_date": "2026-01-15",
+                "threshold": threshold,
+                "direction": direction,
+                "year": 2026,
+            },
+        )
+
+    def _inject(self, model, monkeypatch):
+        monkeypatch.setattr(
+            model,
+            "_canonical_probability",
+            lambda **kw: (self.FAKE[float(kw["threshold"])], None),
+        )
+
+    def test_registered_event_monotonizes_the_ladder(self, model, monkeypatch):
+        from sibyl.domains.weather import ladder_cache
+
+        self._inject(model, monkeypatch)
+        ladder_cache.register("CHI", "2026-01-15", "daily_high", [30.0, 32.0, 34.0])
+
+        # All T (daily_high natural side) → prob == coherent canonical.
+        p30 = model.predict_full("c30", self._meta(30.0, "T"), forecast_high_f=42.0)["probability"]
+        p32 = model.predict_full("c32", self._meta(32.0, "T"), forecast_high_f=42.0)["probability"]
+        p34 = model.predict_full("c34", self._meta(34.0, "T"), forecast_high_f=42.0)["probability"]
+        # Non-increasing exceedance after PAVA (raw 0.70/0.78/0.40 → 0.74/0.74/0.40).
+        assert p30 >= p32 >= p34
+        assert p32 == pytest.approx(0.74, abs=1e-6)  # pooled, NOT the raw 0.78
+
+    def test_T_and_B_stay_complementary_off_the_coherent_ladder(self, model, monkeypatch):
+        from sibyl.domains.weather import ladder_cache
+
+        self._inject(model, monkeypatch)
+        ladder_cache.register("CHI", "2026-01-15", "daily_high", [30.0, 32.0, 34.0])
+        t32 = model.predict_full("t32", self._meta(32.0, "T"), forecast_high_f=42.0)["probability"]
+        b32 = model.predict_full("b32", self._meta(32.0, "B"), forecast_high_f=42.0)["probability"]
+        assert t32 + b32 == pytest.approx(1.0, abs=1e-6)
+
+    def test_unregistered_event_falls_back_to_per_contract(self, model, monkeypatch):
+        # No ladder registered → the raw (violating) per-contract value stands.
+        self._inject(model, monkeypatch)
+        p32 = model.predict_full("c32", self._meta(32.0, "T"), forecast_high_f=42.0)["probability"]
+        assert p32 == pytest.approx(0.78, abs=1e-6)  # the raw FAKE value, un-pooled
+
+    def test_single_strike_registration_is_noop(self, model, monkeypatch):
+        from sibyl.domains.weather import ladder_cache
+
+        self._inject(model, monkeypatch)
+        ladder_cache.register("CHI", "2026-01-15", "daily_high", [32.0])  # len < 2
+        p32 = model.predict_full("c32", self._meta(32.0, "T"), forecast_high_f=42.0)["probability"]
+        assert p32 == pytest.approx(0.78, abs=1e-6)  # fallback, no coherence
+
+    def test_snapshot_key_refreshes_on_forecast_change(self, model, monkeypatch):
+        # A different forecast → different corrected_temp → the memo key changes,
+        # so the ladder is REBUILT (not a stale read). We prove the rebuild by
+        # swapping the injected canonicals between the two forecasts.
+        from sibyl.domains.weather import ladder_cache
+
+        ladder_cache.register("CHI", "2026-01-15", "daily_high", [30.0, 32.0])
+        monkeypatch.setattr(
+            model,
+            "_canonical_probability",
+            lambda **kw: ({30.0: 0.6, 32.0: 0.5}[float(kw["threshold"])], None),
+        )
+        first = model.predict_full("a30", self._meta(30.0, "T"), forecast_high_f=42.0)[
+            "probability"
+        ]
+        assert first == pytest.approx(0.6, abs=1e-6)
+        # New forecast → new corrected_temp → new key → rebuild with new canonicals.
+        monkeypatch.setattr(
+            model,
+            "_canonical_probability",
+            lambda **kw: ({30.0: 0.9, 32.0: 0.8}[float(kw["threshold"])], None),
+        )
+        second = model.predict_full("b30", self._meta(30.0, "T"), forecast_high_f=55.0)[
+            "probability"
+        ]
+        assert second == pytest.approx(0.9, abs=1e-6)  # fresh, not the stale 0.6
+
+    def test_new_cycle_rebuilds_even_with_stable_forecast(self, model, monkeypatch):
+        # The stale-memo hazard: weather corrected_temp is stable across cycles
+        # within a forecast window, so the snapshot params alone would NOT
+        # invalidate the memo. ladder_cache.generation() (bumped on clear at each
+        # cycle rebuild) must force a fresh ladder even with an UNCHANGED forecast.
+        from sibyl.domains.weather import ladder_cache
+
+        ladder_cache.build_from_contracts(["KXHIGHCHI-26JAN15-T30", "KXHIGHCHI-26JAN15-T32"])
+        monkeypatch.setattr(
+            model,
+            "_canonical_probability",
+            lambda **kw: ({30.0: 0.6, 32.0: 0.5}[float(kw["threshold"])], None),
+        )
+        first = model.predict_full("a30", self._meta(30.0, "T"), forecast_high_f=42.0)[
+            "probability"
+        ]
+        assert first == pytest.approx(0.6, abs=1e-6)
+
+        # Cycle 2: SAME forecast (42 → same corrected_temp/sigma) but a new cycle
+        # rebuild + new canonicals. The generation bump must yield the fresh value.
+        ladder_cache.build_from_contracts(["KXHIGHCHI-26JAN15-T30", "KXHIGHCHI-26JAN15-T32"])
+        monkeypatch.setattr(
+            model,
+            "_canonical_probability",
+            lambda **kw: ({30.0: 0.95, 32.0: 0.85}[float(kw["threshold"])], None),
+        )
+        second = model.predict_full("b30", self._meta(30.0, "T"), forecast_high_f=42.0)[
+            "probability"
+        ]
+        assert second == pytest.approx(0.95, abs=1e-6)  # fresh, NOT the stale 0.6
+
+
+# -------------------------------------------------------------------
 # TestHorizonScaling
 # -------------------------------------------------------------------
 
