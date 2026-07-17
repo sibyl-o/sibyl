@@ -649,7 +649,6 @@ def _capture_page(  # noqa: PLR0915 — long capture loop is clearer in one plac
         try:
             page.wait_for_load_state("networkidle", timeout=settle_ms)
         except PlaywrightError:
-            msg = f"network never idled within {settle_ms}ms — capture may be mid-load"
             if settle_ok:
                 # 2026-07-17 panel review: the settle predicate already proved
                 # the page rendered real content (skeletons gone) — a single
@@ -657,13 +656,20 @@ def _capture_page(  # noqa: PLR0915 — long capture loop is clearer in one plac
                 # quiescence, but it is not proof of a broken page either.
                 # Demoted to a warning so it can't page as an error (a shared
                 # ~14s slow request flipped 9/23 otherwise-healthy pages to
-                # "error" in the same sweep).
-                result.page_warnings.append(msg)
+                # "error" in the same sweep). Message says "content settled" —
+                # NOT "mid-load" — so an operator isn't sent chasing a broken
+                # page that actually rendered.
+                result.page_warnings.append(
+                    f"network not idle within {settle_ms}ms after content settled — "
+                    "cannot prove quiescence (slow/long-poll request)"
+                )
             else:
                 # Settle predicate ALSO failed — this is a genuine mid-load
                 # capture, not settled-but-noisy. Stays a page_errors entry so
                 # severity() can never call it anything but "error".
-                result.page_errors.append(msg)
+                result.page_errors.append(
+                    f"network never idled within {settle_ms}ms — capture may be mid-load"
+                )
         page.wait_for_timeout(250)  # RAF-driven chart paints
         # WS-1a: per-element DOM assertions, run AFTER content settles +
         # RAF paint pause to avoid false negatives from in-flight widgets.
@@ -838,9 +844,13 @@ def _read_baseline_summary(baseline_dir: Path | None) -> dict[str, Any] | None:
     if not p.is_file():
         return None
     try:
-        return json.loads(p.read_text())
+        data = json.loads(p.read_text())
     except Exception:  # noqa: BLE001
         return None
+    # json.loads returns Any — a summary.json holding a list/str would flow
+    # untyped into _diff_run_vs_baseline's dict indexing. Non-dict ⇒ treat
+    # as no baseline (same as unparseable).
+    return data if isinstance(data, dict) else None
 
 
 def _diff_run_vs_baseline(current: dict[str, Any], baseline: dict[str, Any]) -> dict[str, Any]:

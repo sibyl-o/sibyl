@@ -158,8 +158,7 @@ class AlpacaReconciler(Reconciler):
             logger.warning("alpaca reconciler: %s", msg)
             result.errors.append(msg)
 
-        # Cash side (broker_balances). Best-effort like cash_balances(): a
-        # PG problem already surfaced loudly above, so this stays quiet.
+        # Cash side (broker_balances).
         try:
             balances = self._balances
             if balances is None:
@@ -177,8 +176,16 @@ class AlpacaReconciler(Reconciler):
                     self.account,
                     b_closed,
                 )
-        except Exception:  # noqa: BLE001 — cash adoption is best-effort
-            logger.debug("alpaca: legacy balance adoption failed", exc_info=True)
+        except Exception as exc:  # noqa: BLE001 — adoption must never block reconcile
+            # Loud like the positions side (panel review 2026-07-17): the
+            # balance row is the BIG number — a stranded legacy live: cash
+            # reading keeps being folded into nav.py's real-capital tier until
+            # adoption succeeds, which is exactly the bug this remediation
+            # exists to fix. A debug-swallow hid that. Adoption is idempotent,
+            # so a transient failure self-heals next cycle — but loudly.
+            msg = f"legacy balance adoption {legacy} -> {self.account} failed: {exc}"
+            logger.warning("alpaca reconciler: %s", msg)
+            result.errors.append(msg)
 
     # ── reconcile ──────────────────────────────────────────────────────
 

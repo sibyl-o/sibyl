@@ -114,3 +114,15 @@ class TestLegacyAdoption:
         assert any("adoption" in e for e in result.errors)
         # The broker pull still ran — adoption is a repair step, not a gate.
         assert client.get_positions.await_count == 1
+
+    def test_balance_adoption_failure_is_also_loud(self) -> None:
+        """Panel review 2026-07-17: the balance row is the BIG number — a
+        stranded legacy live: cash reading keeps being folded into nav.py's
+        real-capital tier until adoption succeeds. A debug-swallow hid that;
+        it must land in result.errors like the positions side."""
+        rec, client, _ledger, balances = _reconciler(is_paper=True)
+        balances.reassign_account.side_effect = RuntimeError("pg down")
+        result = rec.reconcile()
+        assert any("balance adoption" in e for e in result.errors)
+        # Still never blocks the broker pull.
+        assert client.get_positions.await_count == 1

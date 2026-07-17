@@ -511,7 +511,13 @@ def test_networkidle_timeout_after_settle_is_warn_not_error(visual_audit_module)
     r = mod.PageResult(
         page="paper-trading",
         url="http://x",
-        page_warnings=["network never idled within 4000ms — capture may be mid-load"],
+        # Message mirrors the settled-branch wording (panel review: it must
+        # say "content settled", never "mid-load" — settle already proved
+        # the page rendered).
+        page_warnings=[
+            "network not idle within 4000ms after content settled — "
+            "cannot prove quiescence (slow/long-poll request)"
+        ],
     )
     assert r.severity() == "warn"
 

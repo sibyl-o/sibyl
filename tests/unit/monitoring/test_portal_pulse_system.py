@@ -245,6 +245,25 @@ class TestTopbarSplit:
         assert "this._navBreakdownCacheAt = Date.now()" in portal_js
         assert "cacheAge < NAV_BREAKDOWN_TTL_MS" in portal_js
 
+    def test_money_guards_are_nan_proof(self, portal_js: str) -> None:
+        """Panel review 2026-07-17 (Grok/Mistral): `typeof NaN === "number"`
+        passes a typeof guard, and every NaN comparison is false — so a
+        malformed payload could render "$NaN" on all 23 pages AND slip the
+        incoherent-split guard. Money guards must use Number.isFinite, and
+        the WS merge must not clobber cached scalars with non-finite pushes.
+        """
+        assert 'typeof total === "number"' not in portal_js
+        assert 'typeof dayPnl === "number"' not in portal_js
+        assert 'typeof paperPnl === "number"' not in portal_js
+        assert "Number.isFinite(total)" in portal_js
+        assert "Number.isFinite(dayPnl)" in portal_js
+        assert "Number.isFinite(paperPnl)" in portal_js
+        # The incoherent-split guard itself must trip on non-finite sums.
+        assert "!Number.isFinite(total) || !Number.isFinite(simCents)" in portal_js
+        # WS merge: only finite push scalars may overwrite the cached payload.
+        assert "Number.isFinite(evt.total_nav_cents)" in portal_js
+        assert "Number.isFinite(evt.day_pnl_cents)" in portal_js
+
 
 class TestLiveHonesty:
     def test_ws_dot_does_not_claim_live(self, portal_js: str) -> None:

@@ -844,7 +844,11 @@
       const simEl = document.getElementById("topbar-nav-sim");
       const realEl = document.getElementById("topbar-nav-real");
       const total = navData.total_nav_cents;
-      if (navEl && typeof total === "number") {
+      // Panel review 2026-07-17: money guards use Number.isFinite, not
+      // typeof — `typeof NaN === "number"` passes, and every NaN comparison
+      // is false, so a malformed payload could render "$NaN" on all 23 pages
+      // AND slip the incoherent-split guard below.
+      if (navEl && Number.isFinite(total)) {
         if (this.flashIfChanged) this.flashIfChanged(navEl, total);
         navEl.textContent = this.fmtUSD(total / 100);
       }
@@ -869,10 +873,13 @@
         // paper), so they belong in sim, not real — nav.py folds them out of
         // live_cash_cents/live_value_cents for exactly this reason.
         const simCents = sum(b.paper) + sum(b.broker_paper_cash) + sum(b.broker_paper_value);
-        const realCents = (typeof total === "number") ? total - simCents : null;
-        // Incoherent split (stale cache / topology change) renders unknown,
-        // never a negative "real".
-        splitIncoherent = typeof total === "number" && (realCents < 0 || simCents > total);
+        const realCents = (Number.isFinite(total) && Number.isFinite(simCents))
+          ? total - simCents
+          : null;
+        // Incoherent split (stale cache / topology change / non-finite
+        // arithmetic) renders unknown, never a negative "real" and never NaN.
+        splitIncoherent = !Number.isFinite(total) || !Number.isFinite(simCents)
+          || realCents < 0 || simCents > total;
         if (splitIncoherent) {
           if (simEl) simEl.textContent = "—";
           if (realEl) realEl.textContent = "—";
@@ -885,7 +892,7 @@
       const pnlEl = document.getElementById("topbar-day-pnl");
       const noteEl = document.getElementById("topbar-day-pnl-note");
       const dayPnl = navData.day_pnl_cents;
-      if (pnlEl && typeof dayPnl === "number") {
+      if (pnlEl && Number.isFinite(dayPnl)) {
         if (this.flashIfChanged) this.flashIfChanged(pnlEl, dayPnl);
         pnlEl.textContent = this.fmtUSDDelta(dayPnl / 100);
         pnlEl.classList.toggle("pos", dayPnl > 0);
@@ -897,7 +904,7 @@
       // No-breakdown payloads clear the note too — no split claims at all.
       if (noteEl) {
         const paperPnl = navData.paper_day_pnl_cents;
-        noteEl.textContent = (!splitIncoherent && navData.breakdown && navData.day_pnl_source === "total" && typeof paperPnl === "number")
+        noteEl.textContent = (!splitIncoherent && navData.breakdown && navData.day_pnl_source === "total" && Number.isFinite(paperPnl))
           ? "incl. " + this.fmtUSDDelta(paperPnl / 100) + " sim"
           : "";
       }
