@@ -5,11 +5,14 @@ vs serving-OOD). Writes ONE research JSON; never touches a model or the serving 
 
 from __future__ import annotations
 
+import argparse
+import json
 import math
+import sys
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -403,3 +406,170 @@ def summarize(
         "scope": _SCOPE_TAG,
         "rationale": rationale,
     }
+
+
+def run_triage(
+    *, members, assets, windows, load_prices, make_predictor, cfg, thr, ann_vol, as_of, tft_model_id
+) -> dict:
+    prices = {a: load_prices(a) for a in assets}
+    spot = {a: float(prices[a]["close"].iloc[-1]) for a in assets}
+    grids = {a: build_probe_grid(spot[a], cfg) for a in assets}
+    refs = {a: reference_spread(grids[a], spot[a], ann_vol=ann_vol) for a in assets}
+
+    verdicts: dict[str, Verdict] = {}
+    models_out: dict[str, Any] = {}
+    for member in members:
+        pred = make_predictor(member)
+        merged_stats: dict[str, BucketStat] = {}
+        merged_ref: dict[str, float] = {}
+        for a in assets:
+            probs = [pred.predict_prob(pt, prices[a]) for pt in grids[a]]
+            for k, st in strike_stats(probs, grids[a]).items():
+                merged_stats[f"{a}|{k}"] = st
+                merged_ref[f"{a}|{k}"] = refs[a][k]
+        # aggregate expects bucket keys "construction|regime|tte"; strip the asset prefix per group
+        disc = _aggregate_multi_asset(merged_stats, merged_ref, thr=thr)
+        clean_flat = not disc[("clean", "in_dist")].discriminates
+        inter_flat = not disc[("interleaved", "in_dist")].discriminates
+        dh = None
+        if clean_flat and inter_flat:
+            # A both-flat model MIGHT be a dead/saturated head OR a live head that
+            # can't rank strike. Only the predictor can tell them apart, because the
+            # check needs the REAL model run on REAL distinct-strike sequences — a
+            # stub predict_fn would force output_variance=0 and mislabel every
+            # structurally-flat model as `dead`. So run_triage stays torch-free and
+            # delegates to an optional `.deadhead(grid, prices, *, thr)` hook on the
+            # predictor (mirrors the existing getattr(pred, "expert") seam). A fake
+            # predictor without the hook → dh stays None → classify falls through to
+            # weak/structurally_flat.
+            hook = getattr(pred, "deadhead", None)
+            if hook is not None:
+                dh = hook(grids[assets[0]], prices[assets[0]], thr=thr)
+        weak = _weak_flag(disc, thr)
+        v = classify(disc, dh, weak, thr)
+        verdicts[member.model_id] = v
+        models_out[member.model_id] = {
+            "disc": {f"{c}|{r}": vars(d) for (c, r), d in disc.items()},
+            "deadhead": None if dh is None else vars(dh),
+            "verdict": v.label,
+            "weak": v.weak,
+        }
+    return {
+        "generated_at": as_of.isoformat(),
+        "spot": spot,
+        "thresholds": vars(thr),
+        "models": models_out,
+        "summary": summarize(verdicts, tft_model_id=tft_model_id, causal=None),
+    }
+
+
+def _aggregate_multi_asset(stats, reference, *, thr) -> dict[tuple[str, str], DiscResult]:
+    # keys are "asset|construction|regime|tte"; regroup on (construction, regime) across assets
+    regrouped = {k.split("|", 1)[1]: st for k, st in stats.items()}
+    reref = {k.split("|", 1)[1]: reference[k] for k in reference}
+    return aggregate(regrouped, reref, thr=thr)
+
+
+def _weak_flag(disc, thr) -> bool:
+    r = disc.get(("clean", "in_dist"))
+    return r is not None and thr.weak_rel_lo <= r.best_rel < thr.rel_threshold
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="v17 cohort viability triage — Phase 1 (read-only)")
+    ap.add_argument("--config", default="configs/paper_crypto_v17_cohort.toml")
+    ap.add_argument("--models-root", default="models")
+    ap.add_argument("--data-dir", default="data/crypto")
+    ap.add_argument("--assets", default="BTC,ETH")
+    ap.add_argument("--interval", default="1h")
+    ap.add_argument("--ann-vol", type=float, default=0.6)
+    ap.add_argument("--tft-model-id", default="crypto_tft_v17")
+    ap.add_argument("--out-dir", default="data/research")
+    args = ap.parse_args(argv)
+    from sibyl.domains.crypto.data.price_service import CryptoPriceService
+    from sibyl.domains.crypto.data.store import CryptoDataStore
+    from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+    from sibyl.domains.crypto.single_expert_predictor import SingleExpertPredictor
+
+    store = CryptoDataStore(args.data_dir)
+    extractor = CryptoFeatureExtractor(interval=args.interval)
+    price_service = CryptoPriceService(store, interval=args.interval)
+    as_of = datetime.now(UTC)
+
+    def load_prices(asset):
+        df = price_service.get_prices(asset, lookback_bars=400)
+        df.attrs["asset"] = asset
+        return df
+
+    def make_predictor(member: CohortMember):
+        p = SingleExpertPredictor(
+            model_id=member.model_id, models_root=args.models_root, architecture=member.architecture
+        )
+
+        def predict_prob(point, prices):
+            seq = sequence_for(
+                point,
+                prices,
+                extractor=extractor,
+                feature_cols=p.feature_cols,
+                lookback=p.lookback,
+                as_of=as_of,
+            )
+            return float("nan") if seq is None else float(p.predict(seq).probability)
+
+        def deadhead(grid, prices, *, thr):
+            # REAL dead-head probe: build a sequence per distinct-strike clean/in_dist
+            # point and check whether the model's output actually varies. Distinct
+            # strikes give distinct inputs only if strike is encoded — input_feature_floor
+            # (Task 7) catches the degenerate case where it is not.
+            pts = [pt for pt in grid if pt.construction == "clean" and pt.regime == "in_dist"]
+            seqs = [
+                sequence_for(
+                    pt,
+                    prices,
+                    extractor=extractor,
+                    feature_cols=p.feature_cols,
+                    lookback=p.lookback,
+                    as_of=as_of,
+                )
+                for pt in pts
+            ]
+            seqs = [s for s in seqs if s is not None]
+            if len(seqs) < 2:
+                return None
+            return deadhead_probe(
+                lambda s: float(p.predict(s).probability),
+                seqs,
+                expert=getattr(p, "_expert", None),
+                thr=thr,
+            )
+
+        p.predict_prob = predict_prob  # type: ignore[attr-defined]
+        p.deadhead = deadhead  # type: ignore[attr-defined]
+        p.expert = getattr(p, "_expert", None)  # type: ignore[attr-defined]
+        return p
+
+    rep = run_triage(
+        members=enumerate_cohort(args.config),
+        assets=tuple(args.assets.split(",")),
+        windows=1,
+        load_prices=load_prices,
+        make_predictor=make_predictor,
+        cfg=GridConfig(),
+        thr=Thresholds(),
+        ann_vol=args.ann_vol,
+        as_of=as_of,
+        tft_model_id=args.tft_model_id,
+    )
+    out = Path(args.out_dir) / f"v17_cohort_triage_{as_of.strftime('%Y%m%dT%H%M%SZ')}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(rep, indent=1, default=str) + "\n")
+    print(f"\nv17 triage → {out}")
+    for mid, m in rep["models"].items():
+        print(f"  {mid:28s} {m['verdict']}{' (weak)' if m['weak'] else ''}")
+    print(f"  recommendation: {rep['summary']['recommendation']} — {rep['summary']['rationale']}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

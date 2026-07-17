@@ -300,3 +300,86 @@ def test_summarize_candidate4_needs_structural_and_not_causal_true():
     assert (
         summarize(vs, tft_model_id="crypto_tft_v17", causal=None)["recommendation"] == "candidate_4"
     )
+
+
+def _fake_prices(asset):
+    df = pd.DataFrame(
+        {
+            "timestamp": pd.date_range("2026-07-01", periods=120, freq="h", tz="UTC"),
+            "close": np.linspace(59_000, 60_000, 120),
+        }
+    )
+    df.attrs["asset"] = asset
+    return df
+
+
+class _Fake:
+    expert = None
+
+    def __init__(self, mid):
+        self.model_id = mid
+
+    def predict_prob(self, pt, prices):
+        spot = float(prices["close"].iloc[-1])
+        m = pt.strike / spot
+        if pt.regime == "in_dist":  # monotone decreasing in strike
+            return max(0.0, min(1.0, 1.5 - m))
+        return 0.5  # flat OOD
+
+
+def test_run_triage_ood_flat_end_to_end():
+    members = [CohortMember(f"crypto_m{i}_v17", "tft") for i in range(3)]
+    rep = run_triage(
+        members=members,
+        assets=("BTC", "ETH"),
+        windows=1,
+        load_prices=_fake_prices,
+        make_predictor=lambda m: _Fake(m.model_id),
+        cfg=GridConfig(),
+        thr=Thresholds(),
+        ann_vol=0.6,
+        as_of=datetime(2026, 7, 17, tzinfo=UTC),
+        tft_model_id="crypto_m0_v17",
+    )
+    for mid in rep["models"]:
+        assert rep["models"][mid]["verdict"] == "ood_flat"
+    assert rep["summary"]["recommendation"] in ("candidate_1", "mixed")  # causal not yet run → None
+    assert "generated_at" in rep
+
+
+class _FlatFake:  # flat everywhere → clean+inter both flat
+    def __init__(self, mid, dh):
+        self.model_id = mid
+        self._dh = dh
+
+    def predict_prob(self, pt, prices):
+        return 0.5
+
+    def deadhead(self, grid, prices, *, thr):
+        return self._dh  # inject a real DeadHeadStats
+
+
+def test_run_triage_deadhead_routes_real_stats():
+    # Proves run_triage runs the predictor's .deadhead hook (a stub predict_fn
+    # would mislabel every both-flat model `dead`). Alive head → structurally_flat;
+    # dead head → dead. The ood_flat fixture above never enters this branch.
+    members = [CohortMember("crypto_m0_v17", "tft")]
+
+    def _run(dh):
+        return run_triage(
+            members=members,
+            assets=("BTC",),
+            windows=1,
+            load_prices=_fake_prices,
+            make_predictor=lambda m: _FlatFake(m.model_id, dh),
+            cfg=GridConfig(),
+            thr=Thresholds(),
+            ann_vol=0.6,
+            as_of=datetime(2026, 7, 17, tzinfo=UTC),
+            tft_model_id="crypto_m0_v17",
+        )
+
+    alive = _run(DeadHeadStats(0.02, 1.0, None, False, False))["models"]["crypto_m0_v17"]
+    assert alive["verdict"] == "structurally_flat" and alive["deadhead"]["dead"] is False
+    dead = _run(DeadHeadStats(0.0, 1.0, None, True, False))["models"]["crypto_m0_v17"]
+    assert dead["verdict"] == "dead"
