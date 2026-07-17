@@ -116,7 +116,16 @@ Phase-2 units (script 2): `build_serveparity_slice(...)`, `train_probe_model(arc
 
 `data/research/v17_cohort_triage_<ts>.json` (Phase 1) records, per model: per-bucket `{spread, spread_over_reference, spearman, mono_violation}` for each (construction, regime, asset, window, tte); `deadhead`; and the `verdict` ∈ {`viable`, `ood_flat`, `construction_flat`, `structurally_flat`, `weak`, `dead`, `probe_degenerate`}. Plus `summary` with `n_retrain_viable` (= viable + ood_flat + construction_flat), the class lists, and `recommendation` ∈ {`candidate_1`, `candidate_4`, `mixed`, `shelve`}. Phase 2 appends `causal: {target, retrain_restores_discrimination, pre_spread, post_spread}` to a companion `..._causal.json`.
 
-Recommendation rule (advisory; raw evidence + the Phase-2 causal result are the deliverable): `candidate_1` if `n_retrain_viable ≥ 3` and `n_dead ≤ 1` **and** (Phase 2 ran → `retrain_restores_discrimination` TRUE); `candidate_4` if `n_structurally_flat ≥ 3` or (Phase 2 ran and causal verdict FALSE); `shelve` if `n_retrain_viable = 0`; else `mixed`.
+Recommendation rule (advisory; raw evidence + the Phase-2 causal result are the deliverable). Panel-converged to fix an asymmetry — candidate_4 is the more radical intervention (new architecture, breaks v17 continuity), so a single-architecture (TFT) causal *failure* must NOT redirect the whole cohort to a rewrite when the observational count is healthy; and TFT's causal result licenses the data-fix **mechanism** (serve-parity construction is architecture-agnostic), not per-architecture success. Evaluated in precedence order:
+
+1. `n_retrain_viable == 0` → **shelve**.
+2. `n_retrain_viable ≥ 3` and `n_dead ≤ 1` and (`retrain_restores_discrimination == TRUE` **or** TFT ∉ retrain-viable) → **candidate_1**. (If TFT itself is not retrain-viable, its causal outcome says little about the promising architectures, so the count governs.)
+3. `n_retrain_viable ≥ 3` and `n_dead ≤ 1` and `retrain_restores_discrimination == FALSE` and TFT ∈ retrain-viable → **mixed** — "observational supports targeted retrain, but the TFT causal test failed; a cohort-wide retrain is not licensed on one architecture's failure — consider a second-architecture causal spot-check (≈+1 Phase-2 run)".
+4. `n_structurally_flat ≥ 3` and `retrain_restores_discrimination != TRUE` → **candidate_4**.
+5. `n_structurally_flat ≥ 3` and `retrain_restores_discrimination == TRUE` → **mixed** — "observational says structural but the causal fix worked; the observational probe may be over-classifying — reconcile before rearchitecting".
+6. else → **mixed**.
+
+Every headline carries a scope tag: *single-architecture (TFT) causal result; the other four are observationally scored — the causal result validates the data-fix mechanism, not per-architecture success. Full per-arch certainty needs causal runs on the other four (≈5× Phase-2 cost).*
 
 ## Thresholds (defaults; `--config`-tunable; raw values always reported)
 
