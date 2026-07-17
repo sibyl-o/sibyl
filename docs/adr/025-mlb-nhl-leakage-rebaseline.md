@@ -219,9 +219,23 @@ quote coverage is ~100%, and any displacing candidate is itself subject to
 the forward gate, which bounds the residual risk.
 
 **5. Operational checks recorded with the codification:**
-- MLB accrual rate: re-verify empirically Jul 17–18 — the "~2 clean
-  games/day" scare (2026-07-16) was an artifact of the Jul 13–16 All-Star
-  break, not a pipeline defect.
-- NHL, before Oct 7: verify `nhl_games.game_start_utc` resolution end-to-end
-  and wire the forward-gate script's pre-game reduction for NHL (it is
-  MLB-ticker based today; NHL game starts come from the DB, not the ticker).
+- MLB accrual rate: the "~2 clean games/day" scare (2026-07-16) was an
+  artifact of the Jul 13–16 All-Star break, not a pipeline defect. No
+  dedicated job — the deployed daily `sibyl-adr025-mlb-look1.timer` already
+  reports the running `n=X/100` clean-game count, so a normal post-break
+  slate shows `n` jump ~12–15 on Jul 18 (panel-adjudicated 6/6: don't add
+  redundant scheduled infra for a non-gate sanity check the watch covers).
+- NHL forward-gate wiring: **DONE 2026-07-17** (not deferred to a pre-Oct-7
+  reminder). `make_nhl_game_start_resolver` (`live_secondary.py`) resolves the
+  scheduled start from `nhl_games.game_start_utc` keyed on the FULL
+  `contract_id` (the bare `event_ticker` lacks the `-TEAM` suffix
+  `NHLContractParser` needs), reusing the same parser + date-proximity SQL as
+  `LiveTrader._resolve_nhl_game_start`; `reduce_pregame_events` takes a
+  `game_start_resolver` seam; `check_mlb_live_secondary.py --domain nhl` picks
+  it. Live-verified on gmk (5/5 real 2025-26 games round-tripped to their true
+  start). The ONLY residual is data-bound: NHL's forward-gate anchor (its
+  production model's live market excess) can't be derived until NHL accrues a
+  live paired window post-Oct-7 — until then `--baseline forward --domain nhl`
+  honestly returns ACCUMULATING/INSUFFICIENT and requires an explicit
+  `--anchor-excess` (the default is mlb_v1's). NHL's FIRST cycle, like MLB
+  look-1, will use `--baseline market` (no valid incumbent window yet).

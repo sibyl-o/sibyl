@@ -16,6 +16,7 @@ from sibyl.autopilot.live_secondary import (
     build_windows,
     evaluate_forward_gate,
     evaluate_live_secondary,
+    make_nhl_game_start_resolver,
     mlb_game_start_utc,
     reduce_pregame_events,
     scaled_tolerance,
@@ -192,6 +193,125 @@ class TestReducePregameEvents:
 def _ev(ticker, prob, outcome, gs_hour):
     gs = _utc(2026, 7, 12, gs_hour, 0)
     return PregameEvent(ticker, prob, outcome, gs, gs)
+
+
+class TestNhlGameStartResolver:
+    """The NHL forward-gate wiring (2026-07-17): resolve the scheduled start
+    from nhl_games.game_start_utc keyed on the FULL contract_id (the bare
+    event_ticker lacks the -TEAM suffix NHLContractParser needs)."""
+
+    # KXNHLGAME-<yy><MON><dd><AWAY><HOME>-<TEAM>; here away=TOR home=MTL, 2026-10-07
+    NHL_CID = "KXNHLGAME-26OCT07TORMTL-TOR"
+    NHL_EVENT = "KXNHLGAME-26OCT07TORMTL"
+
+    def _query(self, calls, *, start=None):
+        def q(sql, params):
+            calls.append((sql, params))
+            home, away = params[0], params[1]
+            if home == "MTL" and away == "TOR" and start is not None:
+                return {"game_start_utc": start}
+            return None
+
+        return q
+
+    def test_resolves_from_contract_id_via_nhl_games(self):
+        calls: list = []
+        gs = _utc(2026, 10, 7, 23, 10)  # tz-aware
+        resolve = make_nhl_game_start_resolver(self._query(calls, start=gs))
+        got = resolve(self.NHL_EVENT, self.NHL_CID)
+        assert got == gs
+        # queried on the parsed (home, away, date) with the ±1-day window params
+        (_, params) = calls[0]
+        assert params[0] == "MTL" and params[1] == "TOR"
+        assert params[2] == "2026-10-07" and params[4] == "2026-10-07"
+
+    def test_bare_event_ticker_without_contract_id_is_none(self):
+        # the -TEAM-less event_ticker can't be parsed → no lookup, drops
+        calls: list = []
+        resolve = make_nhl_game_start_resolver(self._query(calls, start=_utc(2026, 10, 7, 23, 0)))
+        assert resolve(self.NHL_EVENT, None) is None
+        assert calls == []  # never queried
+
+    def test_game_not_in_db_is_none(self):
+        resolve = make_nhl_game_start_resolver(self._query([], start=None))
+        assert resolve(self.NHL_EVENT, self.NHL_CID) is None
+
+    def test_unparseable_contract_is_none(self):
+        calls: list = []
+        resolve = make_nhl_game_start_resolver(self._query(calls))
+        assert resolve("GARBAGE", "NOT-AN-NHL-TICKER") is None
+        assert calls == []
+
+    def test_memoized_per_contract_id(self):
+        calls: list = []
+        resolve = make_nhl_game_start_resolver(self._query(calls, start=_utc(2026, 10, 7, 23, 0)))
+        resolve(self.NHL_EVENT, self.NHL_CID)
+        resolve(self.NHL_EVENT, self.NHL_CID)
+        assert len(calls) == 1  # second call served from cache
+
+    def test_naive_db_timestamp_assumed_utc(self):
+        naive = datetime(2026, 10, 7, 23, 10)  # no tzinfo
+        resolve = make_nhl_game_start_resolver(self._query([], start=naive))
+        got = resolve(self.NHL_EVENT, self.NHL_CID)
+        assert got is not None and got.tzinfo is not None
+        assert got == _utc(2026, 10, 7, 23, 10)
+
+    def test_query_exception_is_failsoft_none(self):
+        def boom(sql, params):
+            raise RuntimeError("db down")
+
+        resolve = make_nhl_game_start_resolver(boom)
+        assert resolve(self.NHL_EVENT, self.NHL_CID) is None  # never raises
+
+
+class TestReduceWithNhlResolver:
+    """reduce_pregame_events threading a custom (event_ticker, contract_id)
+    resolver: dedup stays on the event_ticker, game_start comes from the
+    resolver (which reads contract_id for NHL)."""
+
+    EVENT = "KXNHLGAME-26OCT07TORMTL"
+    CID_A = "KXNHLGAME-26OCT07TORMTL-TOR"
+    CID_B = "KXNHLGAME-26OCT07TORMTL-MTL"
+
+    @staticmethod
+    def _resolver(start):
+        # resolves ONLY when a contract_id is present (NHL semantics)
+        return lambda et, cid: start if cid else None
+
+    def test_resolves_from_contract_id_and_dedups_by_event(self):
+        gs = _utc(2026, 10, 7, 23, 10)
+        rows = [
+            (self.EVENT, 0.4, True, _utc(2026, 10, 7, 12, 0), 0.5, self.CID_A),
+            # both sides of the SAME game share the event_ticker → one event
+            (self.EVENT, 0.6, True, _utc(2026, 10, 7, 20, 0), 0.55, self.CID_B),
+        ]
+        events, n_nf, n_unp = reduce_pregame_events(rows, game_start_resolver=self._resolver(gs))
+        assert len(events) == 1 and n_nf == 0 and n_unp == 0
+        assert events[0].prob == 0.6  # last pre-game row wins
+        assert events[0].game_start == gs
+
+    def test_lookahead_dropped_under_custom_resolver(self):
+        gs = _utc(2026, 10, 7, 23, 10)
+        rows = [
+            (self.EVENT, 0.6, True, _utc(2026, 10, 7, 20, 0), 0.5, self.CID_A),  # pre-game
+            (self.EVENT, 0.9, True, _utc(2026, 10, 8, 1, 0), 0.5, self.CID_A),  # in-play
+        ]
+        events, n_nf, _ = reduce_pregame_events(rows, game_start_resolver=self._resolver(gs))
+        assert len(events) == 1 and n_nf == 1
+        assert events[0].prob == 0.6
+
+    def test_unresolvable_rows_counted_unparseable(self):
+        # resolver returns None (e.g. contract missing) → dropped as unparseable
+        rows = [(self.EVENT, 0.6, True, _utc(2026, 10, 7, 20, 0), 0.5, None)]
+        events, n_nf, n_unp = reduce_pregame_events(rows, game_start_resolver=self._resolver(None))
+        assert events == [] and n_unp == 1
+
+    def test_none_event_ticker_dropped_not_crashed(self):
+        # game_start resolvable from contract but the dedup key is missing
+        gs = _utc(2026, 10, 7, 23, 10)
+        rows = [(None, 0.6, True, _utc(2026, 10, 7, 20, 0), 0.5, self.CID_A)]
+        events, _, n_unp = reduce_pregame_events(rows, game_start_resolver=self._resolver(gs))
+        assert events == [] and n_unp == 1
 
 
 class TestBuildWindows:

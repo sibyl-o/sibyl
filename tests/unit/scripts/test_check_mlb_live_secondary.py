@@ -23,11 +23,15 @@ def _load_module():
 
 
 class _FakeDb:
-    def __init__(self, rows):
+    def __init__(self, rows, one=None):
         self._rows = rows
+        self._one = one  # for fetch_one_dict (nhl game_start lookup)
 
     def fetch_all_dicts(self, _sql, _params):
         return self._rows
+
+    def fetch_one_dict(self, _sql, _params):
+        return self._one
 
 
 _TS = datetime(2026, 7, 20, 12, 0, tzinfo=UTC)
@@ -36,6 +40,7 @@ _TS = datetime(2026, 7, 20, 12, 0, tzinfo=UTC)
 def _row(mkt, side, side_known):
     return {
         "event_ticker": "KXMLBGAME-26JUL201410LAAMIN",
+        "contract_id": "KXMLBGAME-26JUL201410LAAMIN-LAA",
         "p": 0.7,
         "y": True,
         "predicted_at": _TS,
@@ -71,3 +76,52 @@ class TestMarketSideConversion:
         mod = _load_module()
         rows = mod._fetch_settled_rows_with_market(_FakeDb([_row(60, "YES", True)]), "mlb", "m", 1)
         assert rows[0][4] == 0.6
+
+    def test_contract_id_is_sixth_element(self):
+        # the NHL resolver reads contract_id (the bare event_ticker can't parse)
+        mod = _load_module()
+        rows = mod._fetch_settled_rows_with_market(_FakeDb([_row(60, "yes", True)]), "mlb", "m", 1)
+        assert rows[0][5] == "KXMLBGAME-26JUL201410LAAMIN-LAA"
+
+
+class TestDomainResolverDispatch:
+    """`_game_start_resolver` picks the NHL DB-backed resolver for nhl and the
+    MLB default (None) otherwise; `_reduce` threads it into the reduction."""
+
+    def test_mlb_uses_default_resolver(self):
+        mod = _load_module()
+        assert mod._game_start_resolver(_FakeDb([]), "mlb") is None
+
+    def test_nhl_builds_db_backed_resolver(self):
+        mod = _load_module()
+        gs = datetime(2026, 10, 7, 23, 10, tzinfo=UTC)
+        db = _FakeDb([], one={"game_start_utc": gs})
+        resolver = mod._game_start_resolver(db, "nhl")
+        assert resolver is not None
+        # resolves from the FULL contract_id (away=TOR home=MTL), not event_ticker
+        assert resolver("KXNHLGAME-26OCT07TORMTL", "KXNHLGAME-26OCT07TORMTL-TOR") == gs
+
+    def test_reduce_none_resolver_is_mlb_default(self):
+        mod = _load_module()
+        raw = [("KXMLBGAME-26JUL121410LAAMIN", 0.6, True, datetime(2026, 7, 12, 12, 0, tzinfo=UTC))]
+        events, _, _ = mod._reduce(raw, None)
+        assert len(events) == 1  # MLB ticker parsed by the default
+
+    def test_reduce_nhl_resolver_uses_contract_id(self):
+        mod = _load_module()
+        gs = datetime(2026, 10, 7, 23, 10, tzinfo=UTC)
+        db = _FakeDb([], one={"game_start_utc": gs})
+        resolver = mod._game_start_resolver(db, "nhl")
+        raw = [
+            (
+                "KXNHLGAME-26OCT07TORMTL",
+                0.6,
+                True,
+                datetime(2026, 10, 7, 20, 0, tzinfo=UTC),  # pre-game
+                0.55,
+                "KXNHLGAME-26OCT07TORMTL-TOR",
+            )
+        ]
+        events, n_nf, n_unp = mod._reduce(raw, resolver)
+        assert len(events) == 1 and n_nf == 0 and n_unp == 0
+        assert events[0].game_start == gs
