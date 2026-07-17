@@ -6,7 +6,6 @@ is untouched, shared modules register the right names, and pulse.html no
 longer carries private copies of the shared helpers.
 """
 
-import pathlib
 from pathlib import Path
 
 import pytest
@@ -16,9 +15,7 @@ PORTAL = Path("src/sibyl/monitoring/static/portal")
 
 @pytest.fixture
 def portal_js() -> str:
-    return pathlib.Path(
-        "src/sibyl/monitoring/static/portal/js/portal.js"
-    ).read_text()
+    return (PORTAL / "js/portal.js").read_text()
 
 
 def _read(rel: str) -> str:
@@ -202,3 +199,28 @@ class TestTopbarSplit:
         """A 'total'-sourced Day P&L may not render unqualified."""
         assert "day_pnl_source" in portal_js
         assert '"total"' in portal_js or "'total'" in portal_js
+
+    def test_topbar_no_breakdown_renders_unknown(self, portal_js: str) -> None:
+        """No breakdown ⇒ no split claim (review fix 2026-07-17).
+
+        The WS topbar push and the /api/trading fallback carry only blended
+        scalars. Treating an absent breakdown as {} computed sim=0 and
+        real=total — labeling the fully blended NAV as 100% real every ~7s.
+        Unknown realness must render as unknown ("—"), never as real.
+        """
+        assert "if (!navData.breakdown)" in portal_js
+        # The guard branch writes the unknown glyph into BOTH split cells.
+        branch = portal_js.split("if (!navData.breakdown)", 1)[1][:300]
+        assert branch.count('"—"') >= 2, "guard must blank both sim and real"
+
+    def test_topbar_ws_merges_cached_breakdown(self, portal_js: str) -> None:
+        """The WS handler must merge push scalars over the cached full nav
+        payload — never pass the breakdown-less push event bare (that would
+        hit the unknown branch every ~7s and flicker the split cells)."""
+        assert "_navBreakdownCache" in portal_js
+        # refreshTopbar stores the full payload when it carries a breakdown:
+        assert "this._navBreakdownCache = navData" in portal_js
+        # WS handler spreads the cache under the fresh scalars:
+        assert "...cached" in portal_js
+        # and no code path passes the bare push event when a cache exists:
+        assert "renderTopbarMoney(evt)" not in portal_js

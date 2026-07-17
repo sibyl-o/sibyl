@@ -113,6 +113,9 @@
       // W3-T3: track the last worklist signature received from the server push
       // so the topbar WS handler knows when to trigger a worklist refetch.
       this._lastWorklistSig = null;
+      // Last full /api/portal/portfolio/nav payload (with breakdown) — the WS
+      // topbar push carries only blended scalars and merges over this cache.
+      this._navBreakdownCache = null;
       this.refreshTopbar();
       // W3-T3 Poll→Push: topbar (NAV / day-P&L / halts / worklist) is now
       // pushed server-side every ~7s via {event:'topbar'} on /ws/live.
@@ -156,7 +159,18 @@
       // "all clear") via the existing refreshTopbar() error path.
       this.on("topbar", (evt) => {
         try {
-          this.renderTopbarMoney(evt);
+          // Review fix 2026-07-17: the server push carries ONLY blended scalars
+          // (_compute_topbar_snapshot: total_nav_cents / day_pnl_cents /
+          // halt_count / worklist_sig — no breakdown, no day_pnl_source, no
+          // paper_day_pnl_cents). Merge the fresh scalars over the full nav
+          // payload cached by refreshTopbar so the split cells keep their
+          // last-known values instead of being clobbered to "$0 sim · all
+          // real" every ~7s. With no cache yet, renderTopbarMoney's
+          // no-breakdown guard renders "—" split cells (unknown, never real).
+          const cached = this._navBreakdownCache;
+          this.renderTopbarMoney(cached
+            ? { ...cached, total_nav_cents: evt.total_nav_cents, day_pnl_cents: evt.day_pnl_cents }
+            : evt);
           // Halt cell — push carries halt_count (integer).
           // Synthesise a halts array so renderTopbarHalt's three-state logic
           // ("null=unknown", "[]= confirmed 0", "[..]=active") applies cleanly.
@@ -805,16 +819,26 @@
         if (this.flashIfChanged) this.flashIfChanged(navEl, total);
         navEl.textContent = this.fmtUSD(total / 100);
       }
-      const b = navData.breakdown || {};
-      const sum = (o) => Object.values(o || {}).reduce((a, v) => a + (v || 0), 0);
-      // broker_paper_* are populated by the ledger realness tier (Task 6);
-      // until then they are absent and the sim bucket is paper-books-only,
-      // which UNDERSTATES sim. That is the safe direction: it never claims
-      // more real money than exists.
-      const simCents = sum(b.paper) + sum(b.broker_paper_cash) + sum(b.broker_paper_value);
-      const realCents = (typeof total === "number") ? total - simCents : null;
-      if (simEl) simEl.textContent = this.fmtUSD(simCents / 100);
-      if (realEl && realCents !== null) realEl.textContent = this.fmtUSD(realCents / 100);
+      // Review fix 2026-07-17: no breakdown ⇒ no split claim. The WS topbar
+      // push and the /api/trading fallback carry ONLY blended scalars; treating
+      // an absent breakdown as {} computed sim=0 / real=total and labeled the
+      // fully blended NAV as 100% real. Unknown realness renders as unknown
+      // ("—"), never as real. The blended headline total still renders above.
+      if (!navData.breakdown) {
+        if (simEl) simEl.textContent = "—";
+        if (realEl) realEl.textContent = "—";
+      } else {
+        const b = navData.breakdown;
+        const sum = (o) => Object.values(o || {}).reduce((a, v) => a + (v || 0), 0);
+        // broker_paper_* are populated by the ledger realness tier (Task 6);
+        // until then they are absent and the sim bucket is paper-books-only,
+        // which UNDERSTATES sim. That is the safe direction: it never claims
+        // more real money than exists.
+        const simCents = sum(b.paper) + sum(b.broker_paper_cash) + sum(b.broker_paper_value);
+        const realCents = (typeof total === "number") ? total - simCents : null;
+        if (simEl) simEl.textContent = this.fmtUSD(simCents / 100);
+        if (realEl && realCents !== null) realEl.textContent = this.fmtUSD(realCents / 100);
+      }
 
       const pnlEl = document.getElementById("topbar-day-pnl");
       const noteEl = document.getElementById("topbar-day-pnl-note");
@@ -828,9 +852,10 @@
       }
       // An unqualified Day P&L implies attributable performance. When the
       // route says it summed everything, say so rather than imply skill.
+      // No-breakdown payloads clear the note too — no split claims at all.
       if (noteEl) {
         const paperPnl = navData.paper_day_pnl_cents;
-        noteEl.textContent = (navData.day_pnl_source === "total" && typeof paperPnl === "number")
+        noteEl.textContent = (navData.breakdown && navData.day_pnl_source === "total" && typeof paperPnl === "number")
           ? "incl. " + this.fmtUSDDelta(paperPnl / 100) + " sim"
           : "";
       }
@@ -878,6 +903,12 @@
         }
         const items = Array.isArray(worklist.items) ? worklist.items : [];
 
+        // Cache the full nav payload (WITH breakdown) so the WS topbar push —
+        // which carries only blended scalars — can merge fresh totals over the
+        // last-known split fields instead of clobbering the split cells.
+        if (navData && navData.breakdown) this._navBreakdownCache = navData;
+        // The /api/trading fallback object has no breakdown, so the
+        // no-breakdown guard in renderTopbarMoney renders "— sim · — real".
         this.renderTopbarMoney(navData || { total_nav_cents: nav, day_pnl_cents: dayPnl });
 
         // ALERT — top item by severity (any kind). Informational; surfaces
