@@ -106,16 +106,20 @@ either probe fails, the `sibyl-network-postboot.service` JSON
 `sudo systemctl mask sibyl-network-postboot.service` if it's the regression
 — the box still comes up, the JSON just stops updating.
 
-## Backup layers (post-2026-05-24)
+## Backup layers (post-2026-05-24; off-site added 2026-07-12)
 
-3-2-1 lite (off-site deferred):
+Full 3-2-1 (off-site LIVE and drill-proven since 2026-07-12, #1324–#1326;
+independent from-Mac recovery re-proven 2026-07-14 — one Bitwarden passphrase
+decrypts all three repokey repos, no keyfile needed):
 
 | Layer | Repo | Unit | When |
 |---|---|---|---|
 | TrueNAS (primary) | `ssh://borgwarehouse@truenas-scale/./<id>` | `sibyl-borg-backup.service` | Daily 03:30 local ± 5m |
 | External USB | `/mnt/sibyl-external/borg-repo` | `sibyl-borg-backup-external.service` | Daily 04:30 local ± 5m |
+| Off-site (BorgBase) | BorgBase repo (per-repo key grant) | `sibyl-borg-backup-offsite.service` | Daily |
 | Drill (TrueNAS) | — | `sibyl-borg-restore-drill.service` | 2nd Sunday/month 04:00 UTC |
 | Drill (external) | — | `sibyl-borg-restore-drill-external.service` | 3rd Sunday/month 04:00 UTC |
+| Drill (off-site) | — | `sibyl-borg-restore-drill-offsite.service` | Monthly |
 
 External-drive layer skips cleanly (ConditionPathIsMountPoint) when the
 drive is unplugged; the TrueNAS layer keeps running. Re-plug the drive and
@@ -123,6 +127,6 @@ the next 04:30 fire writes the missed snapshot.
 
 ## Out of scope here
 
-- Off-site cloud backup (rclone+GDrive crypt, BorgBase, Hetzner) — deferred.
+- ~~Off-site cloud backup~~ — SHIPPED 2026-07-12 (BorgBase, see table above; drills false-PASS-hardened in #1321).
 - UPS (Tier 5) — see `docs/runbooks/ups-graceful-shutdown.md` once shipped.
 - Monitoring dashboard (Tier 6) — see `dashboards/grafana/gmk-host.json`.
