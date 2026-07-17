@@ -126,3 +126,26 @@ def sequence_for(
         if alt is not None:
             out[i] = alt[i]
     return out
+
+
+@dataclass(frozen=True)
+class GridConfig:
+    in_dist_strike_pcts: tuple[float, ...] = (0.90, 0.95, 0.98, 1.00, 1.02, 1.05, 1.10)
+    ood_strike_pcts: tuple[float, ...] = (0.55, 0.70, 0.87, 1.13, 1.30, 1.45)
+    in_dist_tte_days: tuple[float, ...] = (1.0, 7.0, 30.0)
+    ood_tte_days: tuple[float, ...] = (5 / 1440, 1 / 24)
+    near_spot_pct: float = 1.0
+    ood_strike_tte: float = 1.0  # in-dist TTE used for the strike-only OOD sweep
+
+
+def build_probe_grid(spot: float, cfg: GridConfig) -> list[ProbePoint]:
+    pts: list[ProbePoint] = []
+    for c in ("clean", "interleaved"):
+        for pct in cfg.in_dist_strike_pcts:
+            for tte in cfg.in_dist_tte_days:
+                pts.append(ProbePoint(spot * pct, tte, "in_dist", c))
+        for pct in cfg.ood_strike_pcts:
+            pts.append(ProbePoint(spot * pct, cfg.ood_strike_tte, "ood_strike", c))
+        for tte in cfg.ood_tte_days:
+            pts.append(ProbePoint(spot * cfg.near_spot_pct, tte, "ood_tte", c))
+    return pts

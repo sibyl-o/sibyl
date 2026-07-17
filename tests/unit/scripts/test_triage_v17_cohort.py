@@ -134,3 +134,16 @@ def test_sequence_for_interleaved_differs_from_clean():
     # report) that clean[-1] and inter[-1] are bit-identical including NaN
     # positions; plain np.array_equal treats NaN != NaN and would false-fail.
     assert np.array_equal(clean[-1], inter[-1], equal_nan=True)  # same final-timestep strike
+
+
+def test_grid_has_both_constructions_and_separated_ood():
+    g = build_probe_grid(60_000.0, GridConfig())  # noqa: F821
+    cons = {p.construction for p in g}
+    regs = {p.regime for p in g}
+    assert cons == {"clean", "interleaved"}
+    assert regs == {"in_dist", "ood_strike", "ood_tte"}
+    clean_in = [p for p in g if p.construction == "clean" and p.regime == "in_dist"]
+    assert len({round(p.strike) for p in clean_in}) >= 7  # dense strike grid
+    # ood_strike holds TTE at an in-dist value; ood_tte holds strike near spot
+    assert all(p.tte_days in GridConfig().in_dist_tte_days for p in g if p.regime == "ood_strike")  # noqa: F821
+    assert all(abs(p.strike - 60_000.0) < 1.0 for p in g if p.regime == "ood_tte")
