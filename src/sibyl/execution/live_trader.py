@@ -3617,12 +3617,26 @@ class LiveTrader:
     def _settled_id_is_confidently_foreign(self, cid: str) -> bool:
         """True ONLY when a DIFFERENT domain confidently owns ``cid`` (#1268 item 2).
 
-        The settled-set sidecar accumulated foreign ids (``KXCPI``/``KXGDP``/
+        The settled-set sidecar accumulates foreign ids (``KXCPI``/``KXGDP``/
         ``KXHIGH*`` in the crypto book) because ``_settled_ids_from_canonical``
-        seeds from the SHARED settlement log. Functionally harmless (a foreign id
-        never matches this book's universe filter), but it is the cross-domain
-        contamination class of ``.claude/rules/positions-ledger.md``. Delegates to
-        the pure ``settled_id_confidently_foreign`` (tested in isolation)."""
+        seeds from the SHARED settlement log. This is functionally HARMLESS — a
+        foreign id never matches this book's scanner/universe filter, so it is
+        never re-traded — but it is the cosmetic cross-domain contamination class
+        of ``.claude/rules/positions-ledger.md``.
+
+        IMPORTANT (verified 2026-07-17): this fail-open guard is **INERT on the
+        real single-domain paper daemons**. Each paper book registers only its
+        OWN domain (e.g. the crypto daemon config enables only
+        ``[domains.crypto]``), so ``get_plugin("KXCPI")`` returns None (there is
+        no economics plugin to NAME it foreign) and the fail-open branch keeps
+        it. It would only drop a foreign id in a MULTI-domain registry. It is
+        kept as a correct, never-drops-a-native-id safety net; the contamination
+        is left as-is (harmless) and surfaced by
+        ``scripts/audit_settled_id_contamination.py``. A single-domain "purge"
+        (drop ids the book's own registry can't handle) was deliberately NOT
+        pursued (panel 5/6, 2026-07-17): it would invert the fail-open posture on
+        the load-bearing settled set for a purely cosmetic gain. Delegates to the
+        pure ``settled_id_confidently_foreign`` (tested in isolation)."""
         registry = self._domain_registry
         return settled_id_confidently_foreign(
             cid,
@@ -3633,9 +3647,11 @@ class LiveTrader:
     def _save_settled_ids(self) -> None:
         """Persist ``_settled_contract_ids`` next to the checkpoint (best-effort).
 
-        Filters out confidently-foreign ids on write (#1268 item 2) so the
-        sidecar self-cleans across a restart without ever dropping a native id.
-        The in-memory set is left untouched (foreign ids there are inert)."""
+        Runs the #1268 item-2 fail-open foreign-id filter on write. NOTE: on the
+        real single-domain paper daemons this filter is INERT (see
+        ``_settled_id_is_confidently_foreign``) — the sidecar is NOT purged, and
+        that is intentional (the contamination is harmless). The in-memory set is
+        untouched. A native id is never dropped."""
         path = self._settled_ids_path()
         if path is None:
             return
@@ -3663,10 +3679,11 @@ class LiveTrader:
         sidecar is missing (first restart after the per-book-path migration) or
         was historically clobbered by the shared-file bug. Contract ids are
         globally unique, so ids belonging to other books never match this book's
-        universe in ``_filter_expired_contracts`` — including a foreign id is
-        harmless to behavior but pollutes the sidecar, so confidently-foreign ids
-        are filtered here at the source (#1268 item 2; fail-open — a native id is
-        never dropped).
+        universe in ``_filter_expired_contracts`` — a foreign id is harmless to
+        behavior but pollutes the sidecar. The #1268 item-2 fail-open filter runs
+        here too, but is INERT on the single-domain paper daemons (see
+        ``_settled_id_is_confidently_foreign``) — so the seeded set still includes
+        foreign ids, harmlessly. A native id is never dropped.
         """
         path = _CANONICAL_SETTLEMENTS_PATH
         if not path.exists():

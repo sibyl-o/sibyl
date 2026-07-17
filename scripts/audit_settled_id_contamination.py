@@ -9,13 +9,15 @@ SHARED settlements log. Functionally harmless (a foreign id never matches the
 book's universe filter) but it is the cross-domain-contamination class of
 ``.claude/rules/positions-ledger.md``.
 
-There is NO write/purge mode by design: the in-process guard
-(``LiveTrader._settled_id_is_confidently_foreign``, registry-authoritative +
-fail-open) filters foreign ids on every checkpoint write, so the sidecar
-self-cleans on the next save after the daemon restarts on the guarded code. A
-manual prefix-based purge would risk dropping a genuinely-native id (→
-double-book) whenever its prefix list is stale — so this tool only REPORTS, and
-the daemon does the safe cleanup.
+There is NO write/purge mode, by design. The contamination is HARMLESS (a
+foreign id is never re-scanned/re-traded by the book), and an actual purge is
+not worth the risk on the load-bearing settled set (panel 5/6, 2026-07-17):
+- The in-process fail-open guard (``LiveTrader._settled_id_is_confidently_foreign``)
+  is INERT on the real single-domain paper daemons — each book's registry only
+  handles its OWN domain, so it can't NAME a foreign id's domain to drop it.
+- A prefix-based purge here would risk dropping a genuinely-native id (→
+  double-book) on a stale prefix list.
+So this tool only REPORTS (visibility); the harmless contamination is left as-is.
 
     python scripts/audit_settled_id_contamination.py            # audit data/
     python scripts/audit_settled_id_contamination.py --data-dir /some/dir
@@ -75,7 +77,7 @@ def audit_all(data_dir: Path) -> int:
             continue
         _, foreign = _partition(ids, prefixes)
         total_foreign += len(foreign)
-        flag = "  ⚠ FOREIGN CONTAMINATION (self-heals on next daemon restart)" if foreign else ""
+        flag = "  ⚠ FOREIGN CONTAMINATION (harmless — left as-is; see #1268)" if foreign else ""
         print(f"{p.name}: {len(ids)} ids, {len(foreign)} foreign{flag}")
         if foreign:
             print(f"    sample: {', '.join(sorted(foreign)[:8])}{' …' if len(foreign) > 8 else ''}")
