@@ -1030,16 +1030,26 @@ class Tournament:
         ``_register_fn`` / ``_prereg_db`` are test seams.
         """
         decisions: list[AutoPromoteDecision] = []
+        effective_dsr_floor = dsr_floor if dsr_floor is not None else self.AUTO_PROMOTE_DSR_FLOOR
+        effective_streak_required = (
+            streak_required if streak_required is not None else self.AUTO_PROMOTE_STREAK_REQUIRED
+        )
+        effective_ic_delta = (
+            ic_delta_required
+            if ic_delta_required is not None
+            else self.AUTO_PROMOTE_IC_DELTA_REQUIRED
+        )
+        effective_n_active = self._effective_n_trials(len(leaderboard))
         for entry in leaderboard:
             eligible, reason = self.is_auto_promotable(
                 entry,
-                dsr_floor=dsr_floor,
-                streak_required=streak_required,
-                ic_delta_required=ic_delta_required,
+                dsr_floor=effective_dsr_floor,
+                streak_required=effective_streak_required,
+                ic_delta_required=effective_ic_delta,
                 # Šidák splits over the CONCURRENT comparison set = the board
                 # size (capped), the count it actually models — NOT the all-time
                 # cumulative_trials ratchet (#35).
-                n_active=self._effective_n_trials(len(leaderboard)),
+                n_active=effective_n_active,
             )
             if not eligible:
                 decisions.append(
@@ -1256,6 +1266,32 @@ class Tournament:
                 # v7-orphan pollution). tests/conftest.py sets it to "1".
                 if os.environ.get("SIBYL_TEST_MODE") == "1":
                     continue
+
+                # Closes over loop-local names (entry, model_id, parent_model_id,
+                # reason, current_status) all bound above, plus the pre-loop
+                # effective_* thresholds. SAFE ONLY because it is invoked
+                # synchronously in this same iteration (both call sites below) —
+                # never stored/deferred, so no late-binding capture. Keep this
+                # def AND both call sites inside the loop body.
+                def promotion_evidence() -> dict[str, Any]:
+                    return {
+                        "challenger_name": entry.challenger_name,
+                        "model_id": model_id,
+                        "parent_model_id": parent_model_id,
+                        "mean_ic": entry.mean_ic,
+                        "baseline_ic": self._baseline_reference_ic(),
+                        "ic_delta_required": effective_ic_delta,
+                        "deflated_sharpe": entry.deflated_sharpe,
+                        "dsr_floor": effective_dsr_floor,
+                        "consecutive_lead_rounds": entry.consecutive_lead_rounds,
+                        "streak_required": effective_streak_required,
+                        "n_active": effective_n_active,
+                        "gate_reason": reason,
+                        "source_ticket_id": entry.source_ticket_id,
+                        "registry_status_before": current_status,
+                        "registry_status_after": "shadow_production",
+                    }
+
                 try:
                     from sibyl.learning.lessons import LessonsStore
 
@@ -1267,16 +1303,7 @@ class Tournament:
                             f"auto-promoted {model_id} to shadow_production "
                             f"(challenger={entry.challenger_name})"
                         ),
-                        detail={
-                            "challenger_name": entry.challenger_name,
-                            "model_id": model_id,
-                            "mean_ic": entry.mean_ic,
-                            "deflated_sharpe": entry.deflated_sharpe,
-                            "consecutive_lead_rounds": entry.consecutive_lead_rounds,
-                            "n_rounds": entry.n_rounds,
-                            "gate_reason": reason,
-                            "source_ticket_id": entry.source_ticket_id,
-                        },
+                        detail={**promotion_evidence(), "n_rounds": entry.n_rounds},
                         links={"model_id": model_id},
                         confidence=entry.deflated_sharpe,
                         caused_by_ticket_id=entry.source_ticket_id,
@@ -1292,14 +1319,9 @@ class Tournament:
                     ChatActions().record_auto_executed(
                         kind="PROMOTE",
                         payload={
-                            "model_id": model_id,
                             "target_status": "shadow_production",
                             "domain": self.domain,
-                            "challenger_name": entry.challenger_name,
-                            "mean_ic": entry.mean_ic,
-                            "deflated_sharpe": entry.deflated_sharpe,
-                            "consecutive_lead_rounds": entry.consecutive_lead_rounds,
-                            "gate_reason": reason,
+                            **promotion_evidence(),
                         },
                         actor="auto:tournament",
                         outcome={"promoted_to": "shadow_production"},

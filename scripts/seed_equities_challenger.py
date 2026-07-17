@@ -1,16 +1,16 @@
 """Seed a computable feature-subset challenger into the equities tournament.
 
-The live flywheel (ADR-005) scores only ``hyp-*`` challengers today — all of
-which have empty ``feature_additions`` lists and cannot be scored because
-feature-additions training (slice 2/3) is not yet wired.  This script seeds a
-``feature_subset`` challenger instead: a strict subset of v7's REAL feature
-names, scored today via score-time ablation in ``score_round_for_challenger``.
+The live flywheel (ADR-005) now supports computable ``feature_additions`` and
+train-on-demand. This older helper seeds a bounded ``feature_subset`` smoke
+challenger instead: a strict subset of v7's REAL feature names, scored via
+score-time ablation in ``score_round_for_challenger``.
 
 The ``feature_subset`` field is load-bearing: ``tournament_registry.py``'s
 ``_equities_scorer`` already reads it from the TOURNAMENT_RUN payload and passes
 it to ``score_round_for_challenger``, which masks the model's features at score
-time.  The challenger therefore produces a *different* IC from the v7 baseline
-— proving the flywheel can score and promote on merit.
+time. The challenger therefore produces a *different* IC from the v7 baseline,
+proving scorer differentiation. A subset is not expected to beat v7 and this
+helper alone does not satisfy the v1.1 production-promotion exit proof.
 
 What this script does:
   * Loads v7's real ``feature_names.json`` (97 features).

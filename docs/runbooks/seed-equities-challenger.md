@@ -2,14 +2,12 @@
 
 ## Purpose
 
-The equities flywheel's research arm (LLM synthesizer → HYPOTHESIS → tournament)
-currently emits feature ideas as **prose**, so materialized `hyp-*` challengers
-carry empty `feature_additions` + null `feature_subset` and score byte-identical
-to v7 (0 rounds, can never win on merit — verified on gmk 2026-06-16).
-`scripts/seed_equities_challenger.py` registers a genuinely **computable**
-challenger — a `feature_subset` of v7's *existing* features — which the tournament
-scores with a **differentiated IC** via score-time ablation
-(`tournament.py:1232`). This gives the live flywheel a real merit-candidate.
+The equities flywheel now emits computable challengers and trains
+`feature_additions` variants on demand. This older operator helper remains useful
+for a bounded smoke test: it registers a genuinely **computable**
+`feature_subset` of v7's existing features, which the tournament scores with a
+**differentiated IC** via score-time ablation. It proves differentiation, but is
+not expected to beat v7 and does not by itself satisfy the v1.1 production exit.
 
 ## Run (on gmk)
 
@@ -44,11 +42,11 @@ The weekly `sibyl-tournament-round@equities.timer` scores it (or run
   leaderboard → auto-promote → `shadow_production` path closes with **no dead
   links**.
 - **Does NOT prove an on-prod auto-promotion.** A `feature_subset` (fewer
-  features than v7) rarely *beats* v7, so it likely scores below baseline and
-  won't promote. A challenger that can actually beat v7 needs `feature_additions`
-  (more/better features) → **slice 2/3 train-on-demand, still unwired** (the next
-  flywheel-finish piece). Seed this to prove differentiation; the real
-  merit-promotion awaits slice 2/3 + a genuinely-winning challenger.
+  features than v7) rarely beats v7, so it likely scores below baseline and
+  will not promote. Slice 2/3 train-on-demand is now shipped; the remaining
+  v1.1 requirement is a genuinely winning, non-test production challenger and
+  the preserved proof checked by the ADR-026 readiness scorecard
+  (`docs/adr/026-v1.1-readiness.md`, run via `just release-check-v11`).
 
 ## See also
 

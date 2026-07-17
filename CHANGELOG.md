@@ -19,6 +19,14 @@ single source of truth going forward.
 
 ### Added
 
+- **Auto-promotion evidence trail.** Tournament auto-promotion now stamps a
+  complete, consistent evidence record — parent, measured baseline, effective
+  IC/DSR/streak thresholds, concurrent-active trial count, and registry
+  before/after status — into both the `auto_promotion` lesson and the
+  auto-executed chat-action, so a merit-gated promotion can be audited without
+  weakening or manually forcing a gate. (The v1.1 release scorecard itself ships
+  separately as `release-check-v11`; this change only enriches the record.)
+
 - **Honest ADR-005 §5 gate — DL-cohort diversity (v1.2).** §5 ("≥5 *diverse* DL
   experts") only checked the count, so five *correlated* experts passed as a diverse
   ensemble. Added a prediction-decorrelation precondition: the dl_expert cohort's
