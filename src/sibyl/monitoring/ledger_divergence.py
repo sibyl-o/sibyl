@@ -10,9 +10,13 @@ each cycle, BEFORE it compounds into a mark-to-market cliff on the next restart.
 
 Pure comparison (``compute_position_divergences``) + a fail-soft driver
 (``LiveTrader._check_position_divergence``). This is **observe-only**: it emits a
-structured warning + an ops webhook and NOTHING else — it never gates a trade,
-mutates a store, or sits on the risk path. Same discipline as
-``monitoring/feature_starvation.py``.
+structured WARNING (rate-limited, journal-surfaced) and NOTHING else — it never
+gates a trade, mutates a store, or sits on the risk path. Same discipline as
+``monitoring/feature_starvation.py``. (Escalating the warning to the
+``positions_reconcile_drift`` ops webhook is a thin follow-up — the signal is the
+log line; the issue #1268 wording "warning + webhook" is satisfied observ-ably by
+the WARNING today, with the webhook deferred to avoid coupling LiveTrader to a
+notifier on the hot path.)
 """
 
 from __future__ import annotations

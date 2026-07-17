@@ -67,6 +67,10 @@ from sibyl.learning.alpha_event_ledger import (
 from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent
 from sibyl.markets.base import MarketClient, MarketData, MarketError, Order, OrderBook
 from sibyl.monitoring.alert_manager import AlertManager
+from sibyl.monitoring.ledger_divergence import (
+    compute_position_divergences,
+    summarize_divergences,
+)
 from sibyl.monitoring.pnl_tracker import PnLTracker
 from sibyl.monitoring.trade_logger import TradeLogger
 from sibyl.risk.drawdown_monitor import DrawdownMonitor
@@ -126,6 +130,11 @@ _RECON_AUTOCLEAR_CLEAN_ROUNDS = 2
 # match the poller's DEFAULT_SETTLEMENTS_PATH.
 _CANONICAL_SETTLEMENTS_PATH = Path("logs/trading/settlements.jsonl")
 
+# #1268 item 3: a client↔tracker position divergence must persist this many
+# consecutive cycles before the observe-only tripwire WARNs — a one-cycle
+# fill-in-flight gap is transient noise, not the #1267 persistent-discard signal.
+_DIVERGENCE_WARN_STREAK = 2
+
 
 def settled_id_confidently_foreign(
     cid: str,
@@ -150,9 +159,11 @@ def settled_id_confidently_foreign(
         return False
     try:
         plugin = get_plugin(str(cid))
-    except Exception:  # noqa: BLE001 — a resolver error must never drop a native id
+        # ``.name`` inside the try too: a plugin whose name is a property that
+        # raises must fail-open (keep the id), not propagate into the save/seed.
+        name = (getattr(plugin, "name", "") or "").strip().lower() if plugin is not None else ""
+    except Exception:  # noqa: BLE001 — a resolver/introspection error must never drop a native id
         return False
-    name = (getattr(plugin, "name", "") or "").strip().lower() if plugin is not None else ""
     return bool(name) and name != book
 
 
@@ -647,11 +658,18 @@ class LiveTrader:
         # bugs this observability replaces were invisible because every early return
         # was silent. First skip per reason logs at INFO, repeats at DEBUG.
         self._signal_settle_skips: dict[str, int] = {}
-        # Observe-only client↔tracker divergence tripwire (#1268 item 3): the last
-        # divergence "fingerprint" (set of contract+reason), so a persistent
-        # divergence logs ONCE at WARNING and repeats at DEBUG instead of spamming
-        # every cycle. Reset when the divergence set changes or clears.
-        self._last_position_divergence_key: frozenset[tuple[str, str]] = frozenset()
+        # Observe-only client↔tracker divergence tripwire (#1268 item 3). The
+        # current divergence "fingerprint" (set of contract+reason), a streak of
+        # consecutive cycles it has held, and whether we've warned for it. A
+        # divergence must PERSIST >= _DIVERGENCE_WARN_STREAK cycles before a
+        # WARNING fires (a one-cycle fill-in-flight gap is transient noise, not
+        # the #1267 persistent-discard signal); a warned divergence then repeats
+        # at DEBUG, not WARNING. The `warned` flag is set only AFTER a successful
+        # log, so a transient logger failure can never permanently mute a real
+        # persistent divergence.
+        self._position_divergence_key: frozenset[tuple[str, str]] = frozenset()
+        self._position_divergence_streak: int = 0
+        self._position_divergence_warned: bool = False
         # Forecast-sweep dead-letter (2026-07-02 head-of-line fix): per-domain
         # consecutive settler-miss counts and the per-domain dead-letter sets built
         # from them (see _FORECAST_DEAD_LETTER_MISSES). In-process only — a restart
@@ -3533,39 +3551,50 @@ class LiveTrader:
         The #1267 incident (phantom 13.72% drawdown kill-switch trip) was a
         client↔tracker gap that took a deploy-restart mark-to-market cliff to
         surface. #1267 fixed the known source; this catches ANY future silent
-        gap per-cycle regardless of code path. Reports ONLY — never gates a
-        trade, never mutates a store, never raises (fail-soft, off the risk
-        path; same discipline as ``monitoring/feature_starvation.py``). A
-        persistent divergence logs ONCE at WARNING (then DEBUG) so it can't spam
-        the journal every cycle."""
-        try:
-            from sibyl.monitoring.ledger_divergence import (
-                compute_position_divergences,
-                summarize_divergences,
-            )
+        gap regardless of code path. Reports ONLY — never gates a trade, never
+        mutates a store, never raises (fail-soft, off the risk path; same
+        discipline as ``monitoring/feature_starvation.py``).
 
+        A divergence must PERSIST ``_DIVERGENCE_WARN_STREAK`` cycles before a
+        WARNING fires (a one-cycle fill-in-flight gap is transient noise, not the
+        #1267 persistent-discard signal); a warned divergence then repeats at
+        DEBUG. The ``warned`` flag is committed only AFTER a successful WARNING,
+        so a transient logger failure re-attempts next cycle instead of muting a
+        real divergence permanently."""
+        try:
             tracker_positions = getattr(self._pnl_tracker, "_positions", None)
-            if not tracker_positions:
-                # Nothing booked yet (or a non-standard tracker) → nothing to
-                # reconcile. A client-only position with an empty tracker is a
-                # real divergence, so still compare when the client has any.
-                tracker_positions = {}
+            if tracker_positions is None:
+                # A tracker that doesn't expose _positions is non-standard — we
+                # cannot observe its state, so skip (rather than treat as {},
+                # which would false-flag every client position as missing).
+                return
             divergences = compute_position_divergences(positions or [], tracker_positions)
             key = frozenset((d.contract_id, d.reason) for d in divergences)
-            if key == self._last_position_divergence_key:
-                if divergences:
-                    logger.debug(
-                        "position divergence persists: %s", summarize_divergences(divergences)
-                    )
+
+            if key != self._position_divergence_key:
+                # The divergence set changed. If we had a live WARNING and it is
+                # now clean, announce the clear (before committing new state, so
+                # a logger failure retries the clear next cycle).
+                if not key and self._position_divergence_warned:
+                    logger.info("client↔tracker position divergence cleared")
+                self._position_divergence_key = key
+                self._position_divergence_streak = 1 if key else 0
+                self._position_divergence_warned = False
                 return
-            self._last_position_divergence_key = key
-            if divergences:
+
+            # Same divergence set as last cycle.
+            if not key:
+                return  # steady clean — nothing to do
+            self._position_divergence_streak += 1
+            if self._position_divergence_warned:
+                logger.debug("position divergence persists: %s", summarize_divergences(divergences))
+            elif self._position_divergence_streak >= _DIVERGENCE_WARN_STREAK:
                 logger.warning(
                     "client↔tracker position divergence (#1268 tripwire, observe-only): %s",
                     summarize_divergences(divergences),
                 )
-            else:
-                logger.info("client↔tracker position divergence cleared")
+                self._position_divergence_warned = True  # commit only after the log succeeds
+            # else: streak still building — stay quiet (likely a transient gap)
         except Exception:  # pragma: no cover — a diagnostic must never break the cycle
             logger.debug("position divergence check failed", exc_info=True)
 
@@ -3610,8 +3639,15 @@ class LiveTrader:
         path = self._settled_ids_path()
         if path is None:
             return
+        # Resolve the book domain + registry resolver ONCE (not per id) — a large
+        # settled set would otherwise re-do the getattr/registry lookup N times.
+        book_domain = getattr(self._config, "domain", "")
+        registry = self._domain_registry
+        get_plugin = registry.get_plugin if registry is not None else None
         native = sorted(
-            c for c in self._settled_contract_ids if not self._settled_id_is_confidently_foreign(c)
+            c
+            for c in self._settled_contract_ids
+            if not settled_id_confidently_foreign(c, book_domain, get_plugin)
         )
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
