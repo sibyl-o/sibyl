@@ -917,6 +917,11 @@ components:
                 items:
                   type: object
                   additionalProperties: true
+              # Book start (epoch seconds) from the value ledger's first
+              # nav_history entry; null for residual-snapshot fallbacks.
+              # Feeds the horizons panel's "convergent until" cap label
+              # (2026-07-17 RC-6).
+              started_at: { type: number, nullable: true }
         count: { type: integer }
 
     FestinaShadowPnLResponse:

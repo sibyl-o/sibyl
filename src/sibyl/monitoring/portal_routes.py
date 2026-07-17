@@ -7467,6 +7467,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     "equity_cents": int(s.get("equity_cents") or 0),
                     "open_positions": int(s.get("open_positions") or 0),
                     "pnl_history": history_compact,
+                    # Book start (epoch seconds, ledger-backed rows only) —
+                    # cohortLeverStatus derives "convergent until" from it
+                    # (2026-07-17 RC-6). None for residual-snapshot fallbacks;
+                    # the frontend then makes no cap claim for the row.
+                    "started_at": s.get("started_at"),
                 }
             )
             seen.add(horizon)

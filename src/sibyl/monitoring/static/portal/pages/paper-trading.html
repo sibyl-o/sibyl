@@ -45,7 +45,7 @@
 
   <!-- 4 · EQUITIES MULTI-HORIZON -->
   <div>
-    <div class="pu-eyebrow">4 · Equities · multi-horizon <span class="note">— primary + 30 / 60 / 90 / 120 / 250 day cohorts</span></div>
+    <div class="pu-eyebrow">4 · Equities · multi-horizon <span class="note">— 6 horizon cohorts · convergent until each force-exit cap binds — not 6 independent books</span></div>
     <div id="paper-trading-horizons-mount"></div>
   </div>
 
@@ -593,6 +593,39 @@
   /* ─────────────────────────────────────────
      4 · MULTI-HORIZON EQUITIES
   ──────────────────────────────────────────── */
+  /* 2026-07-17 RC-6. horizon == max_holding_days is a FORCE-EXIT cap. Until a
+   * book is older than its cap, the cap cannot have fired, so the cohort is
+   * identical to its shorter siblings BY CONSTRUCTION. That is physics, not a
+   * read bug — the 2026-07-10 "quadruple-counted ledger / ~$327 phantom"
+   * diagnosis was refuted 3/3, and collapsing the cohorts would destroy real
+   * signal (252d runs 348 trades at -0.09 Sharpe vs 120d's 210 at -0.04).
+   * Label the convergence instead. Pure + injectable clock. */
+  function cohortLeverStatus(horizonDays, startedAtMs, nowMs) {
+    const DAY = 86400000;
+    const bindsAt = new Date(startedAtMs + horizonDays * DAY);
+    return { bound: nowMs >= bindsAt.getTime(), bindsAt };
+  }
+
+  function leverCell(r) {
+    /* No start ts (residual-snapshot fallback row) → no cap claim either way:
+       unknown renders as unknown, never as "independent" or "convergent". */
+    if (!Number.isFinite(r.started_at_ms)) {
+      return el("span", { cls: "muted", title: "no book start ts in the ledger — cap status unknown", text: "—" });
+    }
+    const st = cohortLeverStatus(r.horizon_days, r.started_at_ms, Date.now());
+    if (!st.bound) {
+      return el("span", {
+        cls: "pu-pill accruing",
+        text: "convergent until " + st.bindsAt.toISOString().slice(0, 10),
+        title: "the " + r.horizon_days + "d force-exit cap has not bound yet — this "
+             + "book is identical to its shorter siblings by construction, not "
+             + "by diversification",
+      });
+    }
+    return el("span", { cls: "muted", title: "the " + r.horizon_days + "d force-exit cap has been live since "
+         + st.bindsAt.toISOString().slice(0, 10) + " — divergence from siblings is real signal", text: "cap bound" });
+  }
+
   function renderHorizons(horizons) {
     const root = document.getElementById("paper-trading-horizons-mount");
     if (!root) return;
@@ -606,8 +639,12 @@
         if (p && typeof p === "object") return p.equity_cents ?? p.equity ?? 0;
         return 0;
       }) : [];
+      /* started_at is epoch SECONDS from the ledger's first nav_history entry
+         (see _parse_equities_value_ledger) — ms for Date math. */
+      const startedAtMs = Number.isFinite(h.started_at) ? h.started_at * 1000 : NaN;
       return { horizon_days: h.horizon_days, equity_cents: h.equity_cents,
-               open_positions: h.open_positions, sparkline_values: series, n_points: series.length };
+               open_positions: h.open_positions, started_at_ms: startedAtMs,
+               sparkline_values: series, n_points: series.length };
     });
     W.DenseTable.render(root, {
       pageSize: 25,
@@ -615,6 +652,7 @@
       columns: [
         { key: "horizon_days",    label: "Horizon",    render: r => el("strong", { text: r.horizon_days + "d" }) },
         { key: "equity_cents",   label: "Equity",     render: r => el("span", { text: fmtCents(r.equity_cents) }) },
+        { key: "lever",          label: "Cap lever",  render: r => leverCell(r) },
         { key: "open_positions", label: "Open" },
         { key: "n_points",       label: "Samples" },
         { key: "sparkline_values", label: "Equity curve", render: r => inlineSpark(r.sparkline_values) },
