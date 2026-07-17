@@ -189,6 +189,12 @@ code, pre {
 }
 .topbar .stat-label { color: var(--muted); font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.04em; } /* TYPO-SCALE-02 rem */
 .topbar .stat-value { font-family: var(--font-mono); font-weight: 600; }
+/* 2026-07-17: topbar paper/real split. sim is deliberately muted — it is not
+   performance; real is cyan only because it is real capital, NOT because it is
+   confirmed alpha (that anchor lives on Pulse and is $0). */
+.stat-split { font-size: 10px; color: var(--faint); margin-left: 6px; font-variant-numeric: tabular-nums; }
+.stat-split .sim  { color: var(--muted); }
+.stat-split .real { color: var(--live); }
 .topbar .topbar-link {
   color: inherit;
   text-decoration: none;

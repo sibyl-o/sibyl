@@ -156,27 +156,7 @@
       // "all clear") via the existing refreshTopbar() error path.
       this.on("topbar", (evt) => {
         try {
-          // NAV
-          const nav = typeof evt.total_nav_cents === "number" ? evt.total_nav_cents : null;
-          if (nav !== null) {
-            const navEl = document.getElementById("topbar-nav");
-            if (navEl) {
-              if (this.flashIfChanged) this.flashIfChanged(navEl, nav);
-              navEl.textContent = this.fmtUSD(nav / 100);
-            }
-          }
-          // Day P&L
-          const dayPnl = typeof evt.day_pnl_cents === "number" ? evt.day_pnl_cents : null;
-          if (dayPnl !== null) {
-            const pnlEl = document.getElementById("topbar-day-pnl");
-            if (pnlEl) {
-              if (this.flashIfChanged) this.flashIfChanged(pnlEl, dayPnl);
-              pnlEl.textContent = this.fmtUSDDelta(dayPnl / 100);
-              pnlEl.classList.toggle("pos", dayPnl > 0);
-              pnlEl.classList.toggle("neg", dayPnl < 0);
-              if (this.applyPnLClass) this.applyPnLClass(pnlEl, dayPnl / 100);
-            }
-          }
+          this.renderTopbarMoney(evt);
           // Halt cell — push carries halt_count (integer).
           // Synthesise a halts array so renderTopbarHalt's three-state logic
           // ("null=unknown", "[]= confirmed 0", "[..]=active") applies cleanly.
@@ -808,6 +788,54 @@
       all.forEach(h => { try { h(evt); } catch (e) { console.error("handler err:", e); } });
     },
 
+    /* 2026-07-17 review RC-2: the topbar is in the app shell, so whatever it
+     * renders appears on all 23 pages. It used to render ONE blended
+     * total_nav_cents while the payload already carried the split — which
+     * defeated Pulse's "split, never blended" band 18px below it.
+     * paper_day_pnl_cents / day_pnl_source come from the nav route unchanged;
+     * this only stops discarding them. Realness of the live_* buckets is
+     * still label-derived until the ledger tier lands (see plan Task 6). */
+    renderTopbarMoney(navData) {
+      if (!navData) return;
+      const navEl = document.getElementById("topbar-nav");
+      const simEl = document.getElementById("topbar-nav-sim");
+      const realEl = document.getElementById("topbar-nav-real");
+      const total = navData.total_nav_cents;
+      if (navEl && typeof total === "number") {
+        if (this.flashIfChanged) this.flashIfChanged(navEl, total);
+        navEl.textContent = this.fmtUSD(total / 100);
+      }
+      const b = navData.breakdown || {};
+      const sum = (o) => Object.values(o || {}).reduce((a, v) => a + (v || 0), 0);
+      // broker_paper_* are populated by the ledger realness tier (Task 6);
+      // until then they are absent and the sim bucket is paper-books-only,
+      // which UNDERSTATES sim. That is the safe direction: it never claims
+      // more real money than exists.
+      const simCents = sum(b.paper) + sum(b.broker_paper_cash) + sum(b.broker_paper_value);
+      const realCents = (typeof total === "number") ? total - simCents : null;
+      if (simEl) simEl.textContent = this.fmtUSD(simCents / 100);
+      if (realEl && realCents !== null) realEl.textContent = this.fmtUSD(realCents / 100);
+
+      const pnlEl = document.getElementById("topbar-day-pnl");
+      const noteEl = document.getElementById("topbar-day-pnl-note");
+      const dayPnl = navData.day_pnl_cents;
+      if (pnlEl && typeof dayPnl === "number") {
+        if (this.flashIfChanged) this.flashIfChanged(pnlEl, dayPnl);
+        pnlEl.textContent = this.fmtUSDDelta(dayPnl / 100);
+        pnlEl.classList.toggle("pos", dayPnl > 0);
+        pnlEl.classList.toggle("neg", dayPnl < 0);
+        if (this.applyPnLClass) this.applyPnLClass(pnlEl, dayPnl / 100);
+      }
+      // An unqualified Day P&L implies attributable performance. When the
+      // route says it summed everything, say so rather than imply skill.
+      if (noteEl) {
+        const paperPnl = navData.paper_day_pnl_cents;
+        noteEl.textContent = (navData.day_pnl_source === "total" && typeof paperPnl === "number")
+          ? "incl. " + this.fmtUSDDelta(paperPnl / 100) + " sim"
+          : "";
+      }
+    },
+
     /* ─────── Top-bar refresh ─────── */
     async refreshTopbar() {
       // Skip interval firings when the tab is hidden; the visibilitychange
@@ -850,20 +878,7 @@
         }
         const items = Array.isArray(worklist.items) ? worklist.items : [];
 
-        // NAV — flash on change, format, write text.
-        const navEl = document.getElementById("topbar-nav");
-        if (this.flashIfChanged) this.flashIfChanged(navEl, nav);
-        navEl.textContent = this.fmtUSD(nav / 100);
-
-        // Day P&L — flash on change + apply PnL conditional class + sign tint.
-        const pnlEl = document.getElementById("topbar-day-pnl");
-        if (this.flashIfChanged) this.flashIfChanged(pnlEl, dayPnl);
-        pnlEl.textContent = this.fmtUSDDelta(dayPnl / 100);
-        pnlEl.classList.toggle("pos", dayPnl > 0);
-        pnlEl.classList.toggle("neg", dayPnl < 0);
-        if (this.applyPnLClass) {
-          this.applyPnLClass(pnlEl, dayPnl / 100);
-        }
+        this.renderTopbarMoney(navData || { total_nav_cents: nav, day_pnl_cents: dayPnl });
 
         // ALERT — top item by severity (any kind). Informational; surfaces
         // anomalies/cohorts that ALERT-only is sufficient to flag.

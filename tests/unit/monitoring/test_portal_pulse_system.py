@@ -6,9 +6,19 @@ is untouched, shared modules register the right names, and pulse.html no
 longer carries private copies of the shared helpers.
 """
 
+import pathlib
 from pathlib import Path
 
+import pytest
+
 PORTAL = Path("src/sibyl/monitoring/static/portal")
+
+
+@pytest.fixture
+def portal_js() -> str:
+    return pathlib.Path(
+        "src/sibyl/monitoring/static/portal/js/portal.js"
+    ).read_text()
 
 
 def _read(rel: str) -> str:
@@ -172,3 +182,23 @@ class TestPulseDogfood:
             ".pu-ops {",
         ):
             assert ("#pulse-root " + dup) not in page, f"duplicated shared CSS: {dup}"
+
+
+class TestTopbarSplit:
+    def test_topbar_splits_paper_from_real(self, portal_js: str) -> None:
+        """The topbar must never render one blended NAV.
+
+        The 2026-07-17 review: the app-shell topbar rendered a single
+        total_nav_cents on all 23 pages, 18px above Pulse's "split, never
+        blended" band, while the payload already carried the split.
+        """
+        assert "topbar-nav-sim" in portal_js
+        assert "topbar-nav-real" in portal_js
+        # The split fields the frontend used to throw away:
+        assert "paper_day_pnl_cents" in portal_js
+        assert "day_pnl_source" in portal_js
+
+    def test_topbar_day_pnl_gated_on_source(self, portal_js: str) -> None:
+        """A 'total'-sourced Day P&L may not render unqualified."""
+        assert "day_pnl_source" in portal_js
+        assert '"total"' in portal_js or "'total'" in portal_js
