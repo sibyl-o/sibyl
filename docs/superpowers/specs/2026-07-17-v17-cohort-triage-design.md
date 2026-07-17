@@ -158,3 +158,25 @@ Phase-1 pure units, torch-free (inject fake predictor / fake prices / fake seque
 Phase-2 units: `build_serveparity_slice` shape/coverage (fake store); `causal_verdict` truth table (pure). The throwaway `train_probe_model` gets one tiny smoke test (2 samples, 1 epoch, CPU) asserting it produces a loadable checkpoint — the only test that touches torch, marked/skippable if torch is absent.
 
 Live: Phase 1 on gmk against the 5 real models (confirm mamba `dead`/`probe_degenerate`, populated verdicts); Phase 2 on gmk for the one target arch (confirm the causal verdict renders). Neither is a CI test.
+
+## Live Phase-1 result (2026-07-17, gmk, 5 real models, BTC+ETH, read-only)
+
+| Model | Verdict | clean/in-dist best_rel | Note |
+|---|---|---|---|
+| crypto_tft_v17 | weak | 0.18 | below the 0.30 discrimination bar |
+| crypto_mamba_v17 | dead | 0.00 | output variance 1e-35 — near-constant head |
+| crypto_itransformer_v17 | structurally_flat | 0.007 | strike-blind (variance 2.5e-6, near-dead) |
+| crypto_kan_v17 | construction_flat | clean 0/6, interleaved 4/6 | learned strike only in the training frame — the one salvageable model; BTC-dominant (per-asset clean best_rel 0.71 BTC vs 0.22 ETH) |
+| crypto_wavenet_v17 | structurally_flat | 0.024 | strike-blind |
+
+Recommendation: **`mixed`** (1 retrain-viable, 2 structurally-flat, 1 dead). Per the rule, no causal result can move this (candidate_1 needs ≥3 retrain-viable; candidate_4 needs ≥3 structurally-flat).
+
+**Data-quality finding (load-bearing):** the dead-head probe's `input_feature_spread` came back **NaN for all 5 models** — the crypto feature set carries a large NaN family (CEX order-book block, NaN until the capture daemon's first enable), so the models are served heavily-NaN sequences. This is a *separate, upstream* candidate cause of strike-blindness, and it **confounds** any construction-only causal test: kan's construction_flat signature cannot be cleanly attributed to the construction bug vs. which features happen to be non-NaN in each frame.
+
+**Decision (backed by a 6-model expert panel, 2026-07-17): defer Phase 2.** The reusable half (`build_serveparity_slice`) is genuine candidate_1 infrastructure, but building the causal probe now would yield an uninterpretable result. The real performance lever is upstream.
+
+**Forward plan:**
+1. Fix the CEX order-book capture so that feature block populates (kill the NaN).
+2. Re-run this Phase-1 triage on clean data; confirm `input_feature_spread` is real.
+3. If kan still shows `construction_flat` on clean inputs, pursue a targeted kan serve-parity retrain (candidate_1), reusing `build_serveparity_slice`.
+4. mamba is a genuine dead head (variance 1e-35) — robust to the data fix; safe to retire regardless.

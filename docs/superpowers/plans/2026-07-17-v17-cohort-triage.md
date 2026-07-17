@@ -8,6 +8,12 @@
 
 **Tech Stack:** Python 3.13, numpy, pandas, torch (Phase 2 only), existing `sibyl.domains.crypto` modules, pytest.
 
+## Status (2026-07-17)
+
+- **Phase 1 (Tasks 1–9): COMPLETE, reviewed, green, and run live on gmk** against all 5 real models (BTC+ETH, read-only). Live verdict: `mixed` — kan=construction_flat (salvageable), mamba=dead, itransformer/wavenet=structurally_flat, tft=weak. Full result + interpretation in the spec's "Live Phase-1 result" section.
+- **Phase 2 (Tasks 10–12): DEFERRED — do NOT build now** (decision 2026-07-17, backed by a 6-model expert panel). Two reasons: (1) with only 1 retrain-viable and 2 structurally-flat models, no causal result can move the `mixed` headline (candidate_1 needs ≥3 retrain-viable, candidate_4 needs ≥3 structurally-flat); (2) the dead-head probe returned `input_feature_spread = NaN` for all 5 models — the crypto feature set carries a large NaN family (CEX order-book block, NaN until the capture daemon's first enable), so the models are served heavily-NaN sequences. That NaN contamination does not merely cap Phase 2's upside, it **confounds** the causal interpretation (kan's construction_flat signature can't be cleanly attributed to construction-vs-NaN-frame artifacts). **Forward plan:** fix the CEX NaN feature pipeline → re-run this Phase-1 triage on clean data → only if kan still shows construction_flat, pursue a targeted kan serve-parity retrain (candidate_1), reusing `build_serveparity_slice` built at that point. The Phase-2 task specs below (with the corrected `build_training_sequences` API, NOT the non-existent `build_bracket_training_set`) are retained as the future blueprint.
+- Also note: Task 10's original `build_bracket_training_set` **does not exist**; the real API is `build_training_sequences` / `generate_sample_points` / `label_horizon_bars` (characterized 2026-07-17). Task 11's `TFTTrainer` exposes only `train()` (wrong interleaved construction), so a bespoke loop is required. These are documented inline for whoever resumes Phase 2.
+
 ## Global Constraints
 
 - **Phase 1 read-only.** Forward passes only; writes ONE file `data/research/v17_cohort_triage_<ISO8601>.json`. MUST NOT write any model/calibrator sidecar, `validator_decisions.jsonl`, or `alpha_event_ledger` row; MUST NOT import/invoke `CohortShadowDaemon.run_forever`/`LiveTrader`; MUST NOT edit shared modules (`event_ladder.py`, `bracket_scan.py`, `crypto_bracket_fields.py`, `sequence_builder.py`, `single_expert_predictor.py`, the daemon).
