@@ -45,7 +45,7 @@
   // Review fix 2026-07-17: max age for _navBreakdownCache before the WS
   // topbar handler treats it as too stale to merge. 5 min = 5 missed 60s
   // polls — past that, persistent poll failure means the cached breakdown
-  // is stale enough that guessing beats the no-breakdown "—" guard.
+  // is stale enough that the no-breakdown "—" guard beats guessing.
   const NAV_BREAKDOWN_TTL_MS = 300_000;
 
   const App = window.SibylPortal = {

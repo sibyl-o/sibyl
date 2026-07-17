@@ -222,7 +222,9 @@ class TestTopbarSplit:
         assert "this._navBreakdownCache = navData" in portal_js
         # WS handler spreads the cache under the fresh scalars:
         assert "...cached" in portal_js
-        # and no code path passes the bare push event when a cache exists:
+        # and the literal bare-call form is gone (the ternary's else-branch
+        # still passes the raw event when the cache is absent/expired — that
+        # path is correctly caught by the no-breakdown "—" guard):
         assert "renderTopbarMoney(evt)" not in portal_js
 
     def test_topbar_incoherent_split_renders_unknown(self, portal_js: str) -> None:
