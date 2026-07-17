@@ -78,8 +78,12 @@ def _economics_parser() -> Any:
 _uncappable_warned: set[str] = set()
 
 
-def _uncappable(contract_id: str, reason: str) -> None:
+def _uncappable(contract_id: str, reason: str) -> str | None:
     """Log (rate-limited) that a KNOWN-economics ticker can't be leg-capped, → None.
+
+    Return type is ``str | None`` (always ``None``) so callers can write
+    ``return _uncappable(...)`` inside ``_economics_event_id`` without mypy
+    flagging a value-less return.
 
     ``can_handle`` said economics but we can't derive a ``(indicator, period)``
     key, so Layer-4c grouping is OFF for this leg. Returning ``None`` keeps the
