@@ -1,23 +1,56 @@
-# Session handoff — 2026-07-12 (evening) (crypto v17 signal-viability → recalibration; #1313/#1314/#1315)
+# Session handoff — 2026-07-17 (mac, domain workstreams while the arcs soak + /sync)
 
-All paper, no live-capital change. The earlier same-day arc (crypto-flywheel pulse-freeze #1303 + the 28→3 worktree cleanup) is archived at `mem:handoff/session_handoff_2026-07-12_crypto-flywheel-cleanup`. Full detail of THIS arc: `mem:project-v17-signal-viability-2026-07-12` (auto-memory) + `docs/SESSION_LOG.md` (2026-07-12 evening entry).
+All paper, no live-capital change. This session ran the interstitial work while the
+major arcs soak (ADR-025 MLB look-1 accruing, Aug-19 prereg frozen, crypto v17
+post-fix). A 7-agent per-domain audit + full panel consult produced a ranked plan;
+executed top-down, every item panel-reviewed + gmk-deployed + live-verified.
 
-## 1. Crypto v17 signal-viability — MEASUREMENT REFRAMED THE PROBLEM (#1314, #1315 MERGED)
-Asked to scope+execute a plan to **decorrelate** the v17 DL cohort (0.987 corr, §5 gate holds). Panel (6/6) said "polishing noise, measure first." Built a Phase-0 signal-viability diagnostic (`scripts/diagnose_crypto_cohort_signal.py` + `src/sibyl/domains/crypto/diagnostics/signal_viability.py`) via SDD; panel found 7 real defects pre-merge (bool-filter, multiplicity/Bonferroni, circular-bootstrap, NaN-skill, verdict-precedence, near-const gate, horizon-coverage), all fixed.
-- **FINDING on 523,800 real settled gmk rows: `RECALIBRATABLE_SIGNAL`.** Every member has NEGATIVE Brier-skill, but **3 of 5 have statistically-significant positive rank-IC at Bonferroni α=0.01** (mamba +0.173 CI[0.133,0.229] AUC 0.609; itransformer +0.120; wavenet +0.081). The cohort RANKS with real signal but on a crushed probability scale — mamba serves mean 0.067 / median 0.000 / 86% <0.1 vs a 0.295 base rate. **It's a CALIBRATION problem, not decorrelation and not no-signal.**
-- Tool now reports rank-IC (calibration-free) + a `RECALIBRATABLE_SIGNAL` verdict (#1315). **ROADMAP v1.4 prerequisite corrected: "recalibrate the v17 cohort", NOT "decorrelate."**
-- Part B root cause: `SingleExpertPredictor.predict()` DOES apply a `BetaCalibrator` (present on all 5 gmk models) but it was fit on the skewed training-cal split → can't stretch the crushed scale to the live base rate. `rolling_calibration.py` recalibrator is noted "inert for real brackets."
+## Shipped this session (all merged + deployed)
+- **#1379 weather settler city-code + series refresh** — `normalize_city` in the
+  settler (NY had 678 legs/0 settled ever = the fleet's only measurement FAIL) +
+  `_WEATHER_SERIES` to the 5 live mapped cities. NY 0→328 settled in 90s.
+- **#1380 economics KXGDP settler + release-date parser + live contract list**;
+  **#1381 E3 Phase A** — settler carries realized scalars for the ladder-CRPS scorer.
+  Deadline: FOMC Jul-29 + Q2 GDP Jul-30 settle the 3,983-recorded/0-settled chain.
+- **#1382 NFL prep** — tournament bar 0.62→0.636 (ADR-024 honest) + Sat injuries
+  refresh unit; gmk ops: deployed the never-deployed #1253 retrain timer + fixed the
+  dead-idling cohort daemon config (3 real predictors).
+- **#1383 basis tick 86→588** — un-dead the IBKR futures quote path (Error 300 since
+  Jul-13; 86 was never legal for FUT).
+- **#1384 E4 quarantine + sleeve kills** (operator-approved, panel 6/7) — 3,226
+  strike-less economics orphans quarantined `unresolvable_instrument:`; measurement_health
+  now excludes quarantined rows (defuses the mid-Aug stale_open trip). Killed
+  sibyl-strat@{butterfly,gamma_scalp} per ADR-023 §3-D4; `docs/preregistration/2026-08-19-campaign-log.md`
+  records both + the mark-noise structural observation (all strat@ arms 4-12x levered).
+- **#1390 weather IEM archive fallback** — settled the ~296 aged NY legs
+  (api.weather.gov ~1wk retention); **measurement-health FAIL→warn (last FAIL cleared)**,
+  settled events 24→36 → **W-c ≥25 trigger FIRED**.
+- **#1392 weather W-c PAVA coherence** — Option A model-side memoized coherent ladder
+  (panel 6/6 + 2 impl rounds); `ladder_cache.py` + `_coherent_ladder_probability`
+  finally call the tested PAVA. Live proof: NY/CHI exceedance ladders strictly monotone.
 
-## 2. OPEN — the recalibration BUILD (IN PROGRESS this session)
-The next action, operator-greenlit: **isotonic/Platt recalibration of the v17 members on LIVE settled outcomes** — mathematically guaranteed to improve Brier-skill because rank-IC is positive (isotonic on a positively-ranked predictor can only help). Design: fit per-member on the 523K settled rows (or a rolling window / held-out), write a new calibrator sidecar the `SingleExpertPredictor` loads (or fix the rolling recalibrator's "inert for brackets" gap), shadow-only (new model_ids or sidecar; NO production v16b impact), re-measure with `diagnose_crypto_cohort_signal.py` (verdict must flip toward POSSIBLE_SIGNAL / positive Brier-skill). Worktree for this work: `sibyl-recal` (branch `claude/sync-recal-2026-07-12` holds the /sync docs; recal build gets its own branch).
+## Open / soaking (untouched, waiting)
+- ADR-025 MLB look-1: accruing toward n=100 (daily `sibyl-adr025-mlb-look1.timer`,
+  verdict ~late-Jul-Aug); NHL forward-gate wired (#1389, parallel session), data-bound
+  until Oct-7.
+- Aug-19 prereg §§1-8 FROZEN (options sleeves booking/manifest/cost/control_1n + crypto
+  paired ledger). Weather CRPS is observe-only, NOT frozen.
+- Economics E3 Phase B (Fed-partition RPS + ladder-CRPS scoreboard routes) — the
+  follow-up to #1381's scalars. Crypto v17 calibrator refit — accrual-gated post-fix.
+- Weather residual: weather_v2 stale_open (~300 June legs beyond IEM reach) may need the
+  same quarantine-class disposition if they never drain.
 
-## Methodology lesson (reusable)
-**rank-IC (calibration-FREE) distinguishes "miscalibrated signal" (recalibrate) from "no signal" (discard); Brier-skill conflates ranking + calibration.** A negative Brier-skill with a positive rank-IC CI = recalibrate, don't decorrelate/reformulate/discard. Panel PRIOR was wrong, measurement PROOF wasn't — measure on real data before concluding.
+## STRAND flagged (operator decision — NOT resolved by /sync)
+A coherent **v1.1 release / promotion-evidence feature** was built directly in the
+git-read-only primary checkout by a parallel session and never PR'd: `tournament.py`
+refactor (`effective_*` locals + `promotion_evidence()`), `scripts/seed_equities_challenger.py`,
+untracked `scripts/verify_v1_1_release.py` + `tests/unit/research/test_v1_1_promotion_evidence.py`
++ `tests/unit/scripts/test_verify_v1_1_release.py` + `docs/releases/`, and CHANGELOG/ROADMAP/
+TODOS/KEY_CLASSES doc edits. Partially landed via #1388 (ADR-026 v1.1 readiness bar);
+the rest is SAFELY STASHED on the primary (`stash@{0}` "sync-2026-07-17-strand-rescue").
+Needs a rescue-to-branch-PR vs drop decision. See [[feedback_serena_memories_stranded_in_primary]].
 
-## Also this arc (#1313)
-`/sync` doc pass: folded the July measurement arc (ADR-021/023) into the 4-week-stale ROADMAP; resolved the economics feature count against source (83 extractor / 15 Bayesian-v3-model / 26 FRED) across README/CLAUDE/Serena/`features.py` docstring.
-
-## Standing constraints (unchanged)
-Paper-only; promotion operator-gated. Integer cents. Measurement fail-soft / gates fail-closed / never fabricate. Primary checkout git-READ-ONLY (worktrees; `git -C <literal-path>`; `SIBYL_ALLOW_MAIN_GIT=1` only for deliberate main maintenance). Panel ALL legs (`providers=""`) before ANY merge; adjudicate vs source (panel = prior, code = proof). `just safe-merge` (integration = advisory; mark draft PRs `gh pr ready` first). Single-line commits, no attribution. `just pre-push` before push. gmk deploy = FF pull + `systemctl --user restart sibyl-dashboard`. Subagents: commit-only, NO push/PR/merge/gh (controller keeps those); verify ground truth before trusting agent self-reports.
-
-Prior arcs (unchanged): `mem:handoff/session_handoff_2026-07-12_crypto-flywheel-cleanup` (pulse-freeze + cleanup); `mem:handoff/session_handoff_2026-07-09_wave3-flywheel-cycle` (Aug-19 decision protocol #1240, ECE re-check ~Jul 20).
+## Lessons this session
+- fix one link → re-verify LIVE → expect another (weather settler → back-settle → IEM aged-leg gap → then W-c coherence, a 4-link chain all live-verified).
+- pre-decided fix shapes can be RIGHT in intent yet wrong in mechanism once grounded (W-c "crypto-#1352 memoized ladder" was right, but weather has no scan cache → had to BUILD the sibling-threshold plumbing crypto got free).
+- panel = prior, source = proof (refuted xgb-bleed + concurrent-collision against source/deployment; accepted stale-memo + event-tear and fixed with the panel's own remedies).
