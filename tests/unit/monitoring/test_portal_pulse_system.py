@@ -225,6 +225,26 @@ class TestTopbarSplit:
         # and no code path passes the bare push event when a cache exists:
         assert "renderTopbarMoney(evt)" not in portal_js
 
+    def test_topbar_incoherent_split_renders_unknown(self, portal_js: str) -> None:
+        """Panel-review fix 2026-07-17: a stale-cache/topology-change split
+        where realCents goes negative or simCents exceeds total must render
+        unknown in BOTH split cells — never a negative "real"."""
+        assert "splitIncoherent" in portal_js
+        assert "realCents < 0 || simCents > total" in portal_js
+        # The incoherent branch also suppresses the day-P&L note, which
+        # otherwise implies a trustworthy split.
+        assert "!splitIncoherent && navData.breakdown" in portal_js
+
+    def test_nav_breakdown_cache_has_ttl(self, portal_js: str) -> None:
+        """Panel-review fix 2026-07-17: if 60s polling fails persistently
+        while the WS stays alive, _navBreakdownCache must not be merged
+        forever — past NAV_BREAKDOWN_TTL_MS the WS handler falls through to
+        the bare event (rendered unknown by the no-breakdown guard)."""
+        assert "NAV_BREAKDOWN_TTL_MS" in portal_js
+        assert "_navBreakdownCacheAt" in portal_js
+        assert "this._navBreakdownCacheAt = Date.now()" in portal_js
+        assert "cacheAge < NAV_BREAKDOWN_TTL_MS" in portal_js
+
 
 class TestLiveHonesty:
     def test_ws_dot_does_not_claim_live(self, portal_js: str) -> None:

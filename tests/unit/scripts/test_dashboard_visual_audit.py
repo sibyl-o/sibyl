@@ -498,3 +498,37 @@ def test_page_errors_forbid_ok_status(visual_audit_module) -> None:
     )
     assert r.severity() != "ok"
     assert r.severity() == "error"
+
+
+def test_networkidle_timeout_after_settle_is_warn_not_error(visual_audit_module) -> None:
+    """2026-07-17 panel review: cannot-prove-quiescence-with-content-rendered
+    must not page as "error". When the settle predicate succeeded (skeletons
+    cleared, real content painted) but the in-page XHR wait still timed out —
+    e.g. one shared ~14s slow request — the capture loop routes that finding
+    into ``page_warnings`` (not ``page_errors``), which rolls up to "warn".
+    """
+    mod = visual_audit_module
+    r = mod.PageResult(
+        page="paper-trading",
+        url="http://x",
+        page_warnings=["network never idled within 4000ms — capture may be mid-load"],
+    )
+    assert r.severity() == "warn"
+
+
+def test_settle_failure_plus_networkidle_failure_is_error(visual_audit_module) -> None:
+    """When the settle predicate ALSO failed (skeletons never cleared), the
+    capture is a genuine mid-load capture — it must stay "error" regardless
+    of the networkidle outcome. Mirrors _capture_page's else-branch, which
+    routes the networkidle message into page_errors (not page_warnings) when
+    settle_ok is False."""
+    mod = visual_audit_module
+    r = mod.PageResult(
+        page="paper-trading",
+        url="http://x",
+        page_errors=[
+            "page-root never settled within 4000ms (still showing 2 loading skeleton(s) or empty)",
+            "network never idled within 4000ms — capture may be mid-load",
+        ],
+    )
+    assert r.severity() == "error"

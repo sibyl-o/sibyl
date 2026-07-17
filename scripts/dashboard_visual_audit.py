@@ -239,6 +239,13 @@ class PageResult:
     html_path: str | None = None
     console: list[dict[str, Any]] = field(default_factory=list)
     page_errors: list[str] = field(default_factory=list)
+    # Non-fatal capture-loop findings that must NOT force "error" — currently
+    # only the networkidle-timeout-after-a-successful-settle case (2026-07-17
+    # panel review): content rendered (the settle predicate passed — skeletons
+    # cleared, real text present) but a slow/long-poll request outlived
+    # settle_ms, so quiescence can't be proven. That is unprovable, not
+    # broken, so it demotes to "warn" via severity() rather than "error".
+    page_warnings: list[str] = field(default_factory=list)
     network_failures: list[dict[str, Any]] = field(default_factory=list)
     xhr_calls: int = 0
     xhr_4xx_5xx: int = 0
@@ -265,6 +272,12 @@ class PageResult:
         )
         if pe_class in ("incomplete", "error"):
             return pe_class
+        # page_warnings — settled-but-noisy findings (see field docstring).
+        # Checked before the console/xhr warn heuristics below purely because
+        # it's the most direct signal; order among the "warn" checks doesn't
+        # matter since they all return the same label.
+        if self.page_warnings:
+            return "warn"
         n_errors = sum(1 for c in self.console if c["type"] == "error")
         if n_errors > 0 or self.xhr_4xx_5xx > 2:
             return "warn"
@@ -287,6 +300,7 @@ class PageResult:
             "console_errors": sum(1 for c in self.console if c["type"] == "error"),
             "console_warnings": sum(1 for c in self.console if c["type"] == "warning"),
             "page_errors": len(self.page_errors),
+            "page_warnings": len(self.page_warnings),
             "network_failures": len(self.network_failures),
             "visible_chars": self.visible_chars,
             "assertions_run": self.assertions_run,
@@ -617,8 +631,10 @@ def _capture_page(  # noqa: PLR0915 — long capture loop is clearer in one plac
         # Wait for the router placeholder to clear AND every per-panel loading
         # skeleton to be gone — not just "a render attempt completed" (see
         # _settle_predicate_js).
+        settle_ok = False
         try:
             page.wait_for_function(_settle_predicate_js(page_name), timeout=settle_ms)
+            settle_ok = True
         except PlaywrightError:
             # NOT a soft warning: if the skeletons never cleared, every
             # assertion and every pixel below is about a half-rendered page.
@@ -633,9 +649,21 @@ def _capture_page(  # noqa: PLR0915 — long capture loop is clearer in one plac
         try:
             page.wait_for_load_state("networkidle", timeout=settle_ms)
         except PlaywrightError:
-            result.page_errors.append(
-                f"network never idled within {settle_ms}ms — capture may be mid-load"
-            )
+            msg = f"network never idled within {settle_ms}ms — capture may be mid-load"
+            if settle_ok:
+                # 2026-07-17 panel review: the settle predicate already proved
+                # the page rendered real content (skeletons gone) — a single
+                # slow/long-poll request outliving settle_ms cannot prove
+                # quiescence, but it is not proof of a broken page either.
+                # Demoted to a warning so it can't page as an error (a shared
+                # ~14s slow request flipped 9/23 otherwise-healthy pages to
+                # "error" in the same sweep).
+                result.page_warnings.append(msg)
+            else:
+                # Settle predicate ALSO failed — this is a genuine mid-load
+                # capture, not settled-but-noisy. Stays a page_errors entry so
+                # severity() can never call it anything but "error".
+                result.page_errors.append(msg)
         page.wait_for_timeout(250)  # RAF-driven chart paints
         # WS-1a: per-element DOM assertions, run AFTER content settles +
         # RAF paint pause to avoid false negatives from in-flight widgets.
@@ -686,6 +714,7 @@ def _capture_page(  # noqa: PLR0915 — long capture loop is clearer in one plac
                 "url": url,
                 "console": result.console,
                 "page_errors": result.page_errors,
+                "page_warnings": result.page_warnings,
                 "network_failures": result.network_failures,
                 "load_time_ms": result.load_time_ms,
                 "xhr_calls": result.xhr_calls,
