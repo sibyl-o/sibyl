@@ -183,3 +183,33 @@ def test_nonmonotone_spike_flagged():
     assert (
         st.spread == 1.0 and st.spearman > -0.7 and st.mono_violation > 0.0
     )  # NOT clean discrimination
+
+
+def test_majority_rule_one_lucky_bucket_does_not_pass():
+    # 4 informative in_dist/clean buckets; only 1 passes → not discriminating
+    stats = {  # noqa: F821
+        f"clean|in_dist|{i}d": BucketStat(0.5 if i == 0 else 0.0, -1.0, 0.0, 5)  # noqa: F821
+        for i in range(4)
+    }
+    ref = {f"clean|in_dist|{i}d": 0.6 for i in range(4)}
+    out = aggregate(stats, ref, thr=Thresholds())  # noqa: F821
+    assert (
+        out[("clean", "in_dist")].discriminates is False and out[("clean", "in_dist")].n_pass == 1
+    )  # noqa: F821
+
+
+def test_majority_pass_discriminates():
+    stats = {f"clean|in_dist|{i}d": BucketStat(0.4, -1.0, 0.0, 5) for i in range(4)}  # noqa: F821
+    ref = {f"clean|in_dist|{i}d": 0.6 for i in range(4)}
+    out = aggregate(stats, ref, thr=Thresholds())  # noqa: F821
+    assert out[("clean", "in_dist")].discriminates is True  # noqa: F821
+
+
+def test_uninformative_buckets_excluded():
+    stats = {"clean|ood_strike|1.0d": BucketStat(0.02, -1.0, 0.0, 5)}  # noqa: F821
+    ref = {"clean|ood_strike|1.0d": 0.05}  # below reference_floor 0.10 → excluded
+    out = aggregate(stats, ref, thr=Thresholds())  # noqa: F821
+    assert (
+        out[("clean", "ood_strike")].n_informative == 0
+        and out[("clean", "ood_strike")].discriminates is False
+    )  # noqa: F821

@@ -224,3 +224,48 @@ def strike_stats(probs: list[float | None], grid: list[ProbePoint]) -> dict[str,
         )
         out[k] = BucketStat(spread, _spearman(ks, ps), viol, len(ps))
     return out
+
+
+@dataclass(frozen=True)
+class Thresholds:
+    rel_threshold: float = 0.30
+    spearman_max: float = -0.7
+    weak_rel_lo: float = 0.05
+    reference_floor: float = 0.10
+    input_feature_floor: float = 1e-4
+    dead_var: float = 1e-6
+
+
+@dataclass(frozen=True)
+class DiscResult:
+    discriminates: bool
+    best_rel: float
+    n_informative: int
+    n_pass: int
+
+
+def _split_key(k: str) -> tuple[str, str]:
+    c, r, _ = k.split("|")
+    return c, r
+
+
+def aggregate(
+    stats: dict[str, BucketStat], reference: dict[str, float], *, thr: Thresholds
+) -> dict[tuple[str, str], DiscResult]:
+    groups: dict[tuple[str, str], list[tuple[BucketStat, float]]] = {}
+    for k, st in stats.items():
+        ref = reference.get(k, 0.0)
+        groups.setdefault(_split_key(k), []).append((st, ref))
+    out: dict[tuple[str, str], DiscResult] = {}
+    for cr, items in groups.items():
+        informative = [(st, ref) for st, ref in items if ref > thr.reference_floor]
+        rels = [st.spread / ref for st, ref in informative]
+        n_pass = sum(
+            1
+            for (st, ref), rel in zip(informative, rels)
+            if rel >= thr.rel_threshold and st.spearman <= thr.spearman_max
+        )
+        n_inf = len(informative)
+        disc = n_inf > 0 and n_pass >= max(2, math.ceil(n_inf / 2))
+        out[cr] = DiscResult(disc, max(rels) if rels else 0.0, n_inf, n_pass)
+    return out
