@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -269,3 +270,53 @@ def aggregate(
         disc = n_inf > 0 and n_pass >= max(2, math.ceil(n_inf / 2))
         out[cr] = DiscResult(disc, max(rels) if rels else 0.0, n_inf, n_pass)
     return out
+
+
+@dataclass(frozen=True)
+class DeadHeadStats:
+    output_variance: float
+    input_feature_spread: float
+    final_layer_l2: float | None
+    dead: bool
+    probe_degenerate: bool
+
+
+def _mean_pairwise_l2(seqs: list[np.ndarray]) -> float:
+    if len(seqs) < 2:
+        return 0.0
+    ds = [
+        float(np.linalg.norm(seqs[i] - seqs[j]))
+        for i in range(len(seqs))
+        for j in range(i + 1, len(seqs))
+    ]
+    return sum(ds) / len(ds)
+
+
+def _final_layer_l2(expert: Any) -> float | None:
+    if expert is None:
+        return None
+    try:
+        module = getattr(expert, "model", expert)
+        params = [p for _, p in module.named_parameters() if p.ndim >= 1]
+        return float(params[-1].detach().float().norm().item()) if params else None
+    except Exception:  # noqa: BLE001 — best-effort diagnostic
+        return None
+
+
+def deadhead_probe(
+    predict_fn: Callable[[Any], float],
+    sequences: list[np.ndarray],
+    *,
+    expert: Any = None,
+    thr: Thresholds,
+) -> DeadHeadStats:
+    in_spread = _mean_pairwise_l2(sequences)
+    if in_spread < thr.input_feature_floor:
+        return DeadHeadStats(
+            0.0, in_spread, _final_layer_l2(expert), dead=False, probe_degenerate=True
+        )
+    outs = np.array([float(predict_fn(s)) for s in sequences], dtype=float)
+    var = float(outs.var())
+    return DeadHeadStats(
+        var, in_spread, _final_layer_l2(expert), dead=var < thr.dead_var, probe_degenerate=False
+    )

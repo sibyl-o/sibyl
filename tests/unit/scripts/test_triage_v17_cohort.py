@@ -213,3 +213,21 @@ def test_uninformative_buckets_excluded():
         out[("clean", "ood_strike")].n_informative == 0
         and out[("clean", "ood_strike")].discriminates is False
     )  # noqa: F821
+
+
+def test_identical_inputs_are_probe_degenerate_not_dead():
+    seqs = [np.zeros((8, 4)) for _ in range(4)]  # identical → probe broken
+    s = deadhead_probe(lambda x: 0.5, seqs, thr=Thresholds())  # noqa: F821
+    assert s.probe_degenerate is True and s.dead is False  # noqa: F821
+
+
+def test_distinct_inputs_constant_output_is_dead():
+    seqs = [np.full((8, 4), i, float) for i in range(4)]
+    s = deadhead_probe(lambda x: 0.42, seqs, thr=Thresholds())  # noqa: F821
+    assert s.probe_degenerate is False and s.dead is True  # noqa: F821
+
+
+def test_distinct_inputs_varying_output_alive():
+    seqs = [np.full((8, 4), i, float) for i in range(4)]
+    s = deadhead_probe(lambda x: float(x.mean()), seqs, thr=Thresholds())  # noqa: F821
+    assert s.dead is False  # noqa: F821
