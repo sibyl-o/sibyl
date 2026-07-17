@@ -399,7 +399,12 @@ _LEDGER_HEALTH_SELECT = (
     "COUNT(DISTINCT event_ticker) FILTER (WHERE settled_at IS NOT NULL "
     "  AND event_ticker IS NOT NULL) AS distinct_events "
     "FROM alpha_event_ledger "
+    # Quarantined rows (lookahead-contaminated OR unresolvable_instrument, e.g.
+    # the 2026-06-30 dup-flood's fictional event-level ids) are excluded from
+    # ALL health accounting — mirroring the scoreboard readers. Without this,
+    # permanently-unsettleable quarantined rows trip stale_open forever.
     "WHERE COALESCE(is_backtest, FALSE) = FALSE "
+    "AND COALESCE(quarantined, FALSE) = FALSE "
     "GROUP BY model_id, model_version, domain"
 )
 
@@ -411,6 +416,7 @@ _INCOMPLETE_EVENTS_SELECT = (
     "  SELECT domain, event_ticker "
     "  FROM alpha_event_ledger "
     "  WHERE COALESCE(is_backtest, FALSE) = FALSE AND event_ticker IS NOT NULL "
+    "  AND COALESCE(quarantined, FALSE) = FALSE "
     "  GROUP BY domain, event_ticker "
     "  HAVING COUNT(*) FILTER (WHERE settled_at IS NOT NULL) > 0 "
     "     AND COUNT(*) FILTER (WHERE settled_at IS NULL) > 0 "
@@ -462,6 +468,13 @@ _BRACKET_COHERENCE_SELECT = (
     "    domain, event_ticker, model_id, model_version, contract_id, predicted_prob "
     "  FROM alpha_event_ledger "
     "  WHERE COALESCE(is_backtest, FALSE) = FALSE AND event_ticker IS NOT NULL "
+    # Excluding quarantined legs here is deliberate CONSISTENCY, not hiding:
+    # the RPS scorer's readers also exclude quarantined rows, so the coherence
+    # tripwire must judge the SAME partition view the scorer scores. A
+    # quarantined leg's predicted_prob is untrustworthy by definition — summing
+    # it would manufacture incoherence from known-bad data. (Today no crypto
+    # rows are quarantined; this is forward-proofing.)
+    "  AND COALESCE(quarantined, FALSE) = FALSE "
     "  AND contract_id IS NOT NULL AND predicted_prob IS NOT NULL "
     # prediction_id (NOT-NULL uuid) is the total-ordering tiebreaker: without it
     # two rows sharing (contract_id, predicted_at) let DISTINCT ON pick a
@@ -549,6 +562,7 @@ _STALE_OPEN_SELECT = (
     "MIN(predicted_at) AS oldest_open "
     "FROM alpha_event_ledger "
     "WHERE COALESCE(is_backtest, FALSE) = FALSE AND domain = %s AND settled_at IS NULL "
+    "AND COALESCE(quarantined, FALSE) = FALSE "
     "GROUP BY model_id, model_version, domain"
 )
 
