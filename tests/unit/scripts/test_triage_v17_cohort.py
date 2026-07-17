@@ -42,14 +42,30 @@ globals().update({k: v for k, v in vars(_triage).items() if not k.startswith("_"
 
 
 def test_enumerate_cohort(tmp_path: Path):
-    t = tmp_path / "c.toml"
-    t.write_text(
-        '[[member]]\nmodel_id="crypto_tft_v17"\narchitecture="tft"\n'
-        '[[member]]\nmodel_id="crypto_mamba_v17"\narchitecture="mamba"\n'
-    )
-    assert enumerate_cohort(t) == [
-        CohortMember("crypto_tft_v17", "tft"),
-        CohortMember("crypto_mamba_v17", "mamba"),
+    # Production config uses [[predictors]]; hand-written fixtures may use [[member]].
+    for key in ("predictors", "member"):
+        t = tmp_path / f"{key}.toml"
+        t.write_text(
+            f'[[{key}]]\nmodel_id="crypto_tft_v17"\narchitecture="tft"\n'
+            f'[[{key}]]\nmodel_id="crypto_mamba_v17"\narchitecture="mamba"\n'
+        )
+        assert enumerate_cohort(t) == [
+            CohortMember("crypto_tft_v17", "tft"),
+            CohortMember("crypto_mamba_v17", "mamba"),
+        ]
+
+
+def test_enumerate_cohort_reads_production_config():
+    # Regression guard: the real config declares 5 members under [[predictors]];
+    # a wrong top-level key would silently yield an empty cohort (empty live triage).
+    cfg = Path(__file__).resolve().parents[3] / "configs" / "paper_crypto_v17_cohort.toml"
+    members = enumerate_cohort(cfg)
+    assert [m.model_id for m in members] == [
+        "crypto_tft_v17",
+        "crypto_mamba_v17",
+        "crypto_itransformer_v17",
+        "crypto_kan_v17",
+        "crypto_wavenet_v17",
     ]
 
 

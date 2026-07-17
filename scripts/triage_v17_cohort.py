@@ -30,8 +30,11 @@ class CohortMember:
 
 
 def enumerate_cohort(config_path: str | Path) -> list[CohortMember]:
+    # The production cohort config (configs/paper_crypto_v17_cohort.toml) declares
+    # members under [[predictors]]; accept [[member]] too for hand-written fixtures.
     data = tomllib.loads(Path(config_path).read_text())
-    return [CohortMember(m["model_id"], m["architecture"]) for m in data.get("member", [])]
+    entries = data.get("predictors") or data.get("member") or []
+    return [CohortMember(m["model_id"], m["architecture"]) for m in entries]
 
 
 @dataclass(frozen=True)
