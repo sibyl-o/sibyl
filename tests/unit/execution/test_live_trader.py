@@ -2599,6 +2599,75 @@ class TestCanonicalSettlementSink:
         econ2._load_settled_ids()
         assert econ2._settled_contract_ids == {"KXCPI-1"}
 
+    def test_position_divergence_tripwire_detects_and_clears(self):
+        """#1268 item 3: the observe-only tripwire flags a client↔tracker gap
+        (the #1267 flip class), dedupes a persistent one, and clears — never
+        raising (fail-soft, off the risk path)."""
+
+        class _Pos:
+            def __init__(self, cid, side, qty):
+                self.contract_id, self.side, self.quantity = cid, side, qty
+
+        class _State:
+            def __init__(self, side, qty):
+                self.side, self.quantity = side, qty
+
+        trader, _m = _make_trader()
+        # client holds a sweep-filled position the tracker never saw
+        trader._pnl_tracker._positions = {}
+        trader._check_position_divergence([_Pos("KXBTC-A", "yes", 100)])
+        assert trader._last_position_divergence_key == frozenset(
+            {("KXBTC-A", "missing_in_tracker")}
+        )
+
+        # persistence: same divergence → key unchanged, still no raise
+        trader._check_position_divergence([_Pos("KXBTC-A", "yes", 100)])
+        assert trader._last_position_divergence_key == frozenset(
+            {("KXBTC-A", "missing_in_tracker")}
+        )
+
+        # resolved: tracker now agrees → cleared
+        trader._pnl_tracker._positions = {"KXBTC-A": _State("yes", 100)}
+        trader._check_position_divergence([_Pos("KXBTC-A", "yes", 100)])
+        assert trader._last_position_divergence_key == frozenset()
+
+    def test_save_settled_ids_drops_confidently_foreign(self, tmp_path, monkeypatch):
+        """#1268 item 2: when the book's domain is known, the sidecar WRITE strips
+        confidently-foreign ids (economics/weather in a crypto book) but keeps
+        native ids AND unresolved ids (fail-open — never forget a native settle)."""
+        import sibyl.execution.live_trader as lt
+
+        monkeypatch.setattr(lt, "_CANONICAL_SETTLEMENTS_PATH", tmp_path / "absent.jsonl")
+
+        class _NamedPlugin:
+            def __init__(self, name):
+                self.name = name
+
+        class _NamedRegistry:
+            _MAP = {"KXBTC-1": "crypto", "KXCPI-1": "economics", "KXHIGHDEN-1": "weather"}
+
+            def get_plugin(self, cid):
+                name = self._MAP.get(cid)
+                return _NamedPlugin(name) if name else None  # KX-UNKNOWN → None
+
+        trader, _m = _make_trader(contract_ids=["KXBTC-1"])
+        trader._config.checkpoint_path = str(tmp_path / "paper_crypto_state.json")
+        trader._config.domain = "crypto"
+        trader._domain_registry = _NamedRegistry()
+        trader._settled_contract_ids.update({"KXBTC-1", "KXCPI-1", "KXHIGHDEN-1", "KX-UNKNOWN"})
+        trader._save_settled_ids()
+
+        import json as _json
+
+        written = set(
+            _json.loads((tmp_path / "paper_crypto_state_settled_contracts.json").read_text())[
+                "settled"
+            ]
+        )
+        assert written == {"KXBTC-1", "KX-UNKNOWN"}  # foreign dropped; native + unresolved kept
+        # in-memory set is untouched (foreign ids there are inert)
+        assert "KXCPI-1" in trader._settled_contract_ids
+
     def test_load_settled_ids_seeds_from_canonical(self, tmp_path, monkeypatch):
         """With no per-book sidecar yet (first restart post-migration), the set
         is reconstructed from the canonical settlements.jsonl so the contract is

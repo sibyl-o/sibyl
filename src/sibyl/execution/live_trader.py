@@ -126,6 +126,36 @@ _RECON_AUTOCLEAR_CLEAN_ROUNDS = 2
 # match the poller's DEFAULT_SETTLEMENTS_PATH.
 _CANONICAL_SETTLEMENTS_PATH = Path("logs/trading/settlements.jsonl")
 
+
+def settled_id_confidently_foreign(
+    cid: str,
+    book_domain: str | None,
+    get_plugin: Any | None,
+) -> bool:
+    """Pure predicate for the #1268 item-2 settled-set hygiene guard.
+
+    True ONLY when a DIFFERENT domain confidently owns ``cid``. FAIL-OPEN by
+    construction (returns False on ANY doubt): dropping a genuinely-native id
+    would make the book forget it settled and re-settle it — the double-book bug
+    the settled set exists to prevent. Drops (True) only when ``get_plugin(cid)``
+    resolves to a plugin with a non-empty ``.name`` that differs from
+    ``book_domain``. An unknown book domain, no resolver, a resolver error, an
+    unresolved id (None), or an unnamed plugin all keep the id (False).
+
+    ``get_plugin`` is the registry's ``get_plugin`` bound method (or None) — the
+    resolver is injected so this is testable without a DomainRegistry.
+    """
+    book = (book_domain or "").strip().lower()
+    if not book or get_plugin is None:
+        return False
+    try:
+        plugin = get_plugin(str(cid))
+    except Exception:  # noqa: BLE001 — a resolver error must never drop a native id
+        return False
+    name = (getattr(plugin, "name", "") or "").strip().lower() if plugin is not None else ""
+    return bool(name) and name != book
+
+
 # Domains whose predictions are recorded into the ADR-021 alpha_event_ledger.
 # PR-1 was NFL-only; PR-3a added crypto (scalar-bracket / RPS scoring); PR-3b
 # adds mlb (pure binary, same-day settle → Brier/rank-IC via compute_scoreboard).
@@ -617,6 +647,11 @@ class LiveTrader:
         # bugs this observability replaces were invisible because every early return
         # was silent. First skip per reason logs at INFO, repeats at DEBUG.
         self._signal_settle_skips: dict[str, int] = {}
+        # Observe-only client↔tracker divergence tripwire (#1268 item 3): the last
+        # divergence "fingerprint" (set of contract+reason), so a persistent
+        # divergence logs ONCE at WARNING and repeats at DEBUG instead of spamming
+        # every cycle. Reset when the divergence set changes or clears.
+        self._last_position_divergence_key: frozenset[tuple[str, str]] = frozenset()
         # Forecast-sweep dead-letter (2026-07-02 head-of-line fix): per-domain
         # consecutive settler-miss counts and the per-domain dead-letter sets built
         # from them (see _FORECAST_DEAD_LETTER_MISSES). In-process only — a restart
@@ -1541,6 +1576,11 @@ class LiveTrader:
             positions = getattr(self, "_last_known_positions", [])
         else:
             self._last_known_positions = positions
+            # Observe-only tripwire (#1268 item 3): does the client's position
+            # view match the tracker's? A silent gap here is the #1267 flip class
+            # (sweep fills discarded between client and tracker → phantom
+            # drawdown). NEVER on the risk path — reports only, never gates.
+            self._check_position_divergence(positions)
 
         # Let strategy reset per-cycle state (e.g., correlation allocations)
         await self._strategy.on_cycle_start(positions=positions)
@@ -3486,6 +3526,49 @@ class LiveTrader:
             except Exception:  # noqa: BLE001 — quote harvest must never break the refresh
                 logger.debug("scanned-quote application failed", exc_info=True)
 
+    def _check_position_divergence(self, positions: list[Any]) -> None:
+        """Observe-only tripwire (#1268 item 3): warn if the client's positions
+        disagree with the PnLTracker's per-contract view.
+
+        The #1267 incident (phantom 13.72% drawdown kill-switch trip) was a
+        client↔tracker gap that took a deploy-restart mark-to-market cliff to
+        surface. #1267 fixed the known source; this catches ANY future silent
+        gap per-cycle regardless of code path. Reports ONLY — never gates a
+        trade, never mutates a store, never raises (fail-soft, off the risk
+        path; same discipline as ``monitoring/feature_starvation.py``). A
+        persistent divergence logs ONCE at WARNING (then DEBUG) so it can't spam
+        the journal every cycle."""
+        try:
+            from sibyl.monitoring.ledger_divergence import (
+                compute_position_divergences,
+                summarize_divergences,
+            )
+
+            tracker_positions = getattr(self._pnl_tracker, "_positions", None)
+            if not tracker_positions:
+                # Nothing booked yet (or a non-standard tracker) → nothing to
+                # reconcile. A client-only position with an empty tracker is a
+                # real divergence, so still compare when the client has any.
+                tracker_positions = {}
+            divergences = compute_position_divergences(positions or [], tracker_positions)
+            key = frozenset((d.contract_id, d.reason) for d in divergences)
+            if key == self._last_position_divergence_key:
+                if divergences:
+                    logger.debug(
+                        "position divergence persists: %s", summarize_divergences(divergences)
+                    )
+                return
+            self._last_position_divergence_key = key
+            if divergences:
+                logger.warning(
+                    "client↔tracker position divergence (#1268 tripwire, observe-only): %s",
+                    summarize_divergences(divergences),
+                )
+            else:
+                logger.info("client↔tracker position divergence cleared")
+        except Exception:  # pragma: no cover — a diagnostic must never break the cycle
+            logger.debug("position divergence check failed", exc_info=True)
+
     def _settled_ids_path(self) -> Path | None:
         """Per-book sidecar for the persisted settled-contract set, or None.
 
@@ -3502,14 +3585,37 @@ class LiveTrader:
         ckpt = Path(self._config.checkpoint_path)
         return ckpt.with_name(f"{ckpt.stem}_settled_contracts.json")
 
+    def _settled_id_is_confidently_foreign(self, cid: str) -> bool:
+        """True ONLY when a DIFFERENT domain confidently owns ``cid`` (#1268 item 2).
+
+        The settled-set sidecar accumulated foreign ids (``KXCPI``/``KXGDP``/
+        ``KXHIGH*`` in the crypto book) because ``_settled_ids_from_canonical``
+        seeds from the SHARED settlement log. Functionally harmless (a foreign id
+        never matches this book's universe filter), but it is the cross-domain
+        contamination class of ``.claude/rules/positions-ledger.md``. Delegates to
+        the pure ``settled_id_confidently_foreign`` (tested in isolation)."""
+        registry = self._domain_registry
+        return settled_id_confidently_foreign(
+            cid,
+            getattr(self._config, "domain", ""),
+            registry.get_plugin if registry is not None else None,
+        )
+
     def _save_settled_ids(self) -> None:
-        """Persist ``_settled_contract_ids`` next to the checkpoint (best-effort)."""
+        """Persist ``_settled_contract_ids`` next to the checkpoint (best-effort).
+
+        Filters out confidently-foreign ids on write (#1268 item 2) so the
+        sidecar self-cleans across a restart without ever dropping a native id.
+        The in-memory set is left untouched (foreign ids there are inert)."""
         path = self._settled_ids_path()
         if path is None:
             return
+        native = sorted(
+            c for c in self._settled_contract_ids if not self._settled_id_is_confidently_foreign(c)
+        )
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps({"settled": sorted(self._settled_contract_ids)}))
+            path.write_text(json.dumps({"settled": native}))
         except Exception:
             logger.debug("Failed to persist settled-contract set", exc_info=True)
 
@@ -3521,7 +3627,10 @@ class LiveTrader:
         sidecar is missing (first restart after the per-book-path migration) or
         was historically clobbered by the shared-file bug. Contract ids are
         globally unique, so ids belonging to other books never match this book's
-        universe in ``_filter_expired_contracts`` — harmless to include.
+        universe in ``_filter_expired_contracts`` — including a foreign id is
+        harmless to behavior but pollutes the sidecar, so confidently-foreign ids
+        are filtered here at the source (#1268 item 2; fail-open — a native id is
+        never dropped).
         """
         path = _CANONICAL_SETTLEMENTS_PATH
         if not path.exists():
@@ -3538,7 +3647,7 @@ class LiveTrader:
                     except Exception:
                         continue
                     cid = rec.get("contract_id") if isinstance(rec, dict) else None
-                    if cid:
+                    if cid and not self._settled_id_is_confidently_foreign(str(cid)):
                         ids.add(str(cid))
         except Exception:
             logger.debug("Failed to read canonical settlements for seed", exc_info=True)
