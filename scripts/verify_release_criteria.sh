@@ -490,18 +490,34 @@ check_m1() {
         return
     fi
     blob=$(remote_with_env "cat '$latest'")
+    # The artifact EXISTS (we listed it), so an unparseable blob is a corrupt
+    # release-gate input — FAIL, never SKIP. SKIP is reserved for "couldn't
+    # reach gmk" (--no-remote / empty listing above); a SKIP here would drop
+    # out of the exit-code tally and let a corrupt artifact green-stamp v1.1.
+    if ! printf '%s' "$blob" | jq -e . >/dev/null 2>&1; then
+        record M1 FAIL "artifact $latest is not valid JSON — corrupt/truncated"
+        return
+    fi
     verdict=$(printf '%s' "$blob" | jq -r '.verdict // empty' 2>/dev/null)
-    look_date=$(printf '%s' "$blob" | jq -r '.look_date // empty' 2>/dev/null)
+    look_date=$(printf '%s' "$blob" | jq -r '.look_date // empty' 2>/dev/null | cut -c1-10)
     gen_date=$(printf '%s' "$blob" | jq -r '.generated_at // empty' 2>/dev/null | cut -c1-10)
     fam=$(printf '%s' "$blob" | jq -r '.m_family_a // 0' 2>/dev/null)
     case "$verdict" in
         VALIDATED|FALSIFIED|CONTINUATION) : ;;
-        "") record M1 SKIP "artifact $latest unreadable/unparseable — cannot verify"; return ;;
+        "") record M1 FAIL "artifact $latest has no verdict field — not a rendered §5 look"; return ;;
         *)  record M1 FAIL "artifact $latest has unknown verdict '$verdict' (not a §5 branch)"; return ;;
     esac
-    if [[ "$look_date" < "2026-08-19" ]]; then
+    # look_date drives the calendar gate — a malformed value must FAIL, not
+    # coerce into a lexicographic comparison with an undefined result. Both
+    # dates are cut to YYYY-MM-DD (above) so a same-day generated_at carrying a
+    # time component is not mis-ordered before the date-only look_date.
+    if ! printf '%s' "$look_date" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'; then
+        record M1 FAIL "artifact look_date='$look_date' is not YYYY-MM-DD — cannot verify the look date"
+    elif [[ "$look_date" < "2026-08-19" ]]; then
         record M1 FAIL "artifact look_date=$look_date predates the first authorized look (2026-08-19)"
-    elif [ -n "$gen_date" ] && [[ "$gen_date" < "$look_date" ]]; then
+    elif [ -z "$gen_date" ]; then
+        record M1 FAIL "artifact has no generated_at — cannot verify it is not a pre-look dry-run (§1 look-cutoff)"
+    elif [[ "$gen_date" < "$look_date" ]]; then
         record M1 FAIL "artifact generated $gen_date BEFORE its look date $look_date (pre-look dry-run; §1 look-cutoff)"
     elif [ "${fam:-0}" -lt 1 ]; then
         record M1 FAIL "artifact has empty Family A (m_family_a=$fam) — no series was actually judged"
