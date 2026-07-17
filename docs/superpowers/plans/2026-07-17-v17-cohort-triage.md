@@ -628,7 +628,7 @@ def summarize(verdicts: dict[str, Verdict], *, tft_model_id: str, causal: bool |
 
 ### Task 9: `run_triage` orchestrator + CLI + JSON + end-to-end fixture test
 
-**Interfaces — Produces:** `run_triage(*, members, assets, windows, load_prices, make_predictor, cfg, thr, ann_vol, as_of, tft_model_id) -> dict` (injectable, torch-free); `main(argv=None) -> int` (wires real predictor/prices, writes JSON). `make_predictor(member) -> object with .predict_prob(point, prices) -> float` and `.expert`.
+**Interfaces — Produces:** `run_triage(*, members, assets, windows, load_prices, make_predictor, cfg, thr, ann_vol, as_of, tft_model_id) -> dict` (injectable, torch-free); `main(argv=None) -> int` (wires real predictor/prices, writes JSON). `make_predictor(member) -> object` with `.predict_prob(point, prices) -> float`, `.expert`, and an OPTIONAL `.deadhead(grid, prices, *, thr) -> DeadHeadStats | None` hook (called only when a model is both-construction flat; absent hook → dead-head skipped). The hook exists because the dead-head check needs the REAL model on REAL distinct-strike sequences — keeping torch behind the injection boundary, like `make_predictor`/`load_prices`.
 
 - [ ] **Step 1: Failing end-to-end test (fake predictor: discriminates clean in-dist, flat OOD → ood_flat)**
 ```python
@@ -661,6 +661,27 @@ def test_run_triage_ood_flat_end_to_end():
         assert rep["models"][mid]["verdict"] == "ood_flat"
     assert rep["summary"]["recommendation"] in ("candidate_1", "mixed")  # causal not yet run → None
     assert "generated_at" in rep
+
+class _FlatFake:                                # flat everywhere → clean+inter both flat
+    def __init__(self, mid, dh): self.model_id = mid; self._dh = dh
+    def predict_prob(self, pt, prices): return 0.5
+    def deadhead(self, grid, prices, *, thr): return self._dh   # inject a real DeadHeadStats
+
+def test_run_triage_deadhead_routes_real_stats():
+    # Proves run_triage runs the predictor's .deadhead hook (a stub predict_fn
+    # would mislabel every both-flat model `dead`). Alive head → structurally_flat;
+    # dead head → dead. The ood_flat fixture above never enters this branch.
+    from scripts.triage_v17_cohort import DeadHeadStats
+    members = [CohortMember("crypto_m0_v17", "tft")]
+    def _run(dh):
+        return run_triage(members=members, assets=("BTC",), windows=1,
+                          load_prices=_fake_prices, make_predictor=lambda m: _FlatFake(m.model_id, dh),
+                          cfg=GridConfig(), thr=Thresholds(), ann_vol=0.6,
+                          as_of=datetime(2026,7,17,tzinfo=UTC), tft_model_id="crypto_m0_v17")
+    alive = _run(DeadHeadStats(0.02, 1.0, None, False, False))["models"]["crypto_m0_v17"]
+    assert alive["verdict"] == "structurally_flat" and alive["deadhead"]["dead"] is False
+    dead = _run(DeadHeadStats(0.0, 1.0, None, True, False))["models"]["crypto_m0_v17"]
+    assert dead["verdict"] == "dead"
 ```
 - [ ] **Step 2: Verify fail.**
 - [ ] **Step 3: Implement `run_triage` + `main`** (full code)
@@ -692,9 +713,18 @@ def run_triage(*, members, assets, windows, load_prices, make_predictor,
         inter_flat = not disc[("interleaved", "in_dist")].discriminates
         dh = None
         if clean_flat and inter_flat:
-            a0 = assets[0]
-            seqs = [np.array([[pt.strike]], dtype=float) for pt in grids[a0]]  # distinct-strike stand-ins
-            dh = deadhead_probe(lambda s: 0.0, seqs, expert=getattr(pred, "expert", None), thr=thr)
+            # A both-flat model MIGHT be a dead/saturated head OR a live head that
+            # can't rank strike. Only the predictor can tell them apart, because the
+            # check needs the REAL model run on REAL distinct-strike sequences — a
+            # stub predict_fn would force output_variance=0 and mislabel every
+            # structurally-flat model as `dead`. So run_triage stays torch-free and
+            # delegates to an optional `.deadhead(grid, prices, *, thr)` hook on the
+            # predictor (mirrors the existing getattr(pred, "expert") seam). A fake
+            # predictor without the hook → dh stays None → classify falls through to
+            # weak/structurally_flat.
+            hook = getattr(pred, "deadhead", None)
+            if hook is not None:
+                dh = hook(grids[assets[0]], prices[assets[0]], thr=thr)
         weak = _weak_flag(disc, thr)
         v = classify(disc, dh, weak, thr)
         verdicts[member.model_id] = v
@@ -745,7 +775,21 @@ def main(argv: list[str] | None = None) -> int:
             seq = sequence_for(point, prices, extractor=extractor,
                                feature_cols=p.feature_cols, lookback=p.lookback, as_of=as_of)
             return float("nan") if seq is None else float(p.predict(seq).probability)
+        def deadhead(grid, prices, *, thr):
+            # REAL dead-head probe: build a sequence per distinct-strike clean/in_dist
+            # point and check whether the model's output actually varies. Distinct
+            # strikes give distinct inputs only if strike is encoded — input_feature_floor
+            # (Task 7) catches the degenerate case where it is not.
+            pts = [pt for pt in grid if pt.construction == "clean" and pt.regime == "in_dist"]
+            seqs = [sequence_for(pt, prices, extractor=extractor, feature_cols=p.feature_cols,
+                                 lookback=p.lookback, as_of=as_of) for pt in pts]
+            seqs = [s for s in seqs if s is not None]
+            if len(seqs) < 2:
+                return None
+            return deadhead_probe(lambda s: float(p.predict(s).probability), seqs,
+                                  expert=getattr(p, "_expert", None), thr=thr)
         p.predict_prob = predict_prob  # type: ignore[attr-defined]
+        p.deadhead = deadhead  # type: ignore[attr-defined]
         p.expert = getattr(p, "_expert", None)  # type: ignore[attr-defined]
         return p
 
@@ -765,7 +809,7 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     sys.exit(main())
 ```
-Note: the dead-head stand-in sequences here are single-strike arrays for the guard's L2; the real `predict_prob` path builds full sequences. If mypy flags the `deadhead_probe` lambda arg, widen its annotation to `Callable[[Any], float]`.
+Note: the dead-head probe runs the real model on real distinct-strike sequences via the predictor's `.deadhead` hook (NOT a stub). `deadhead_probe`'s `predict_fn` is already typed `Callable[[Any], float]`, so `lambda s: float(p.predict(s).probability)` type-checks. `run_triage` itself imports no torch; the model calls live in the injected `make_predictor` closure.
 - [ ] **Step 4: Full test file + mypy + ruff**
 `env -u VIRTUAL_ENV uv run --no-sync pytest tests/unit/scripts/test_triage_v17_cohort.py -v` → PASS.
 `env -u VIRTUAL_ENV uv run --no-sync mypy scripts/triage_v17_cohort.py --ignore-missing-imports` → Success.
