@@ -420,15 +420,16 @@ def run_triage(
     models_out: dict[str, Any] = {}
     for member in members:
         pred = make_predictor(member)
-        merged_stats: dict[str, BucketStat] = {}
-        merged_ref: dict[str, float] = {}
+        # Aggregate each asset SEPARATELY on its own strike ladder, then combine at
+        # the verdict level. Merging BTC's ~60k strikes with ETH's ~3k strikes into
+        # one spearman would be meaningless — absolute strike is not comparable across
+        # coins (only moneyness is), and a naive merge silently dropped all but the
+        # last asset. So assets never share a bucket; per-asset evidence is preserved.
+        per_asset: dict[str, dict[tuple[str, str], DiscResult]] = {}
         for a in assets:
             probs = [pred.predict_prob(pt, prices[a]) for pt in grids[a]]
-            for k, st in strike_stats(probs, grids[a]).items():
-                merged_stats[f"{a}|{k}"] = st
-                merged_ref[f"{a}|{k}"] = refs[a][k]
-        # aggregate expects bucket keys "construction|regime|tte"; strip the asset prefix per group
-        disc = _aggregate_multi_asset(merged_stats, merged_ref, thr=thr)
+            per_asset[a] = aggregate(strike_stats(probs, grids[a]), refs[a], thr=thr)
+        disc = _combine_assets(per_asset)
         clean_flat = not disc[("clean", "in_dist")].discriminates
         inter_flat = not disc[("interleaved", "in_dist")].discriminates
         dh = None
@@ -450,6 +451,9 @@ def run_triage(
         verdicts[member.model_id] = v
         models_out[member.model_id] = {
             "disc": {f"{c}|{r}": vars(d) for (c, r), d in disc.items()},
+            "per_asset": {
+                a: {f"{c}|{r}": vars(d) for (c, r), d in ad.items()} for a, ad in per_asset.items()
+            },
             "deadhead": None if dh is None else vars(dh),
             "verdict": v.label,
             "weak": v.weak,
@@ -463,11 +467,33 @@ def run_triage(
     }
 
 
-def _aggregate_multi_asset(stats, reference, *, thr) -> dict[tuple[str, str], DiscResult]:
-    # keys are "asset|construction|regime|tte"; regroup on (construction, regime) across assets
-    regrouped = {k.split("|", 1)[1]: st for k, st in stats.items()}
-    reref = {k.split("|", 1)[1]: reference[k] for k in reference}
-    return aggregate(regrouped, reref, thr=thr)
+def _combine_assets(
+    per_asset: dict[str, dict[tuple[str, str], DiscResult]],
+) -> dict[tuple[str, str], DiscResult]:
+    """Combine per-asset DiscResults into one headline per (construction, regime).
+
+    A cell discriminates iff a MAJORITY (>= half) of the assets with informative
+    data there discriminate. The diagnostic question is "is the model architecturally
+    strike-blind?" — ranking strike on a majority of assets shows it is not. Assets
+    with no informative data in a cell are skipped, not counted as failures, so one
+    coin's missing history cannot fail an otherwise-fine model. Full per-asset
+    evidence is kept in the JSON (`per_asset`), so a stricter/looser rule can be
+    recomputed without re-running.
+    """
+    keys = {cr for ad in per_asset.values() for cr in ad}
+    out: dict[tuple[str, str], DiscResult] = {}
+    for cr in keys:
+        cells = [ad[cr] for ad in per_asset.values() if cr in ad]
+        informative = [c for c in cells if c.n_informative > 0]
+        n_disc = sum(1 for c in informative if c.discriminates)
+        need = max(1, math.ceil(len(informative) / 2)) if informative else 1
+        out[cr] = DiscResult(
+            bool(informative) and n_disc >= need,
+            max((c.best_rel for c in cells), default=0.0),
+            sum(c.n_informative for c in cells),
+            sum(c.n_pass for c in cells),
+        )
+    return out
 
 
 def _weak_flag(disc, thr) -> bool:

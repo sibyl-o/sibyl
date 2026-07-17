@@ -647,9 +647,9 @@ class _Fake:
     def __init__(self, mid): self.model_id = mid
     def predict_prob(self, pt, prices):
         spot = float(prices["close"].iloc[-1]); m = pt.strike/spot
-        if pt.regime == "in_dist":              # monotone decreasing in strike
-            return max(0.0, min(1.0, 1.5 - m))
-        return 0.5                              # flat OOD
+        if pt.regime == "in_dist":              # STEEP monotone decrease: spans ~[0,1]
+            return max(0.0, min(1.0, 0.5 + 8.0*(1.0 - m)))  # clears rel_threshold in a
+        return 0.5                              # majority of in_dist tte buckets; flat OOD
 
 def test_run_triage_ood_flat_end_to_end():
     members = [CohortMember(f"crypto_m{i}_v17","tft") for i in range(3)]
@@ -682,6 +682,29 @@ def test_run_triage_deadhead_routes_real_stats():
     assert alive["verdict"] == "structurally_flat" and alive["deadhead"]["dead"] is False
     dead = _run(DeadHeadStats(0.0, 1.0, None, True, False))["models"]["crypto_m0_v17"]
     assert dead["verdict"] == "dead"
+
+class _AssetFake:                               # discriminates in_dist for BTC only; flat ETH
+    expert = None
+    def __init__(self, mid): self.model_id = mid
+    def predict_prob(self, pt, prices):
+        if prices.attrs.get("asset") == "BTC" and pt.regime == "in_dist":
+            m = pt.strike / float(prices["close"].iloc[-1])
+            return max(0.0, min(1.0, 0.5 + 8.0*(1.0 - m)))
+        return 0.5
+
+def test_run_triage_multi_asset_does_not_drop_btc():
+    # Regression: the old shared-key merge let ETH (inserted last) overwrite BTC.
+    # BTC discriminates strike, ETH is flat; if BTC were dropped the verdict would be
+    # structurally_flat. Per-asset aggregate + majority-combine (>=half of 2 = 1) keeps
+    # BTC's signal -> ood_flat, and BOTH assets' evidence is recorded under per_asset.
+    rep = run_triage(members=[CohortMember("crypto_m0_v17","tft")], assets=("BTC","ETH"), windows=1,
+                     load_prices=_fake_prices, make_predictor=lambda m: _AssetFake(m.model_id),
+                     cfg=GridConfig(), thr=Thresholds(), ann_vol=0.6,
+                     as_of=datetime(2026,7,17,tzinfo=UTC), tft_model_id="crypto_m0_v17")
+    model = rep["models"]["crypto_m0_v17"]
+    assert model["verdict"] == "ood_flat"
+    assert model["per_asset"]["BTC"]["clean|in_dist"]["discriminates"] is True
+    assert model["per_asset"]["ETH"]["clean|in_dist"]["discriminates"] is False
 ```
 - [ ] **Step 2: Verify fail.**
 - [ ] **Step 3: Implement `run_triage` + `main`** (full code)
@@ -700,15 +723,15 @@ def run_triage(*, members, assets, windows, load_prices, make_predictor,
     models_out: dict[str, Any] = {}
     for member in members:
         pred = make_predictor(member)
-        merged_stats: dict[str, BucketStat] = {}
-        merged_ref: dict[str, float] = {}
+        # Aggregate each asset SEPARATELY on its own strike ladder, then combine at the
+        # verdict level. Mixing BTC's ~60k and ETH's ~3k strikes into one spearman is
+        # meaningless (absolute strike is not comparable across coins — only moneyness),
+        # and a naive shared-key merge silently dropped all but the last asset.
+        per_asset: dict[str, dict[tuple[str, str], DiscResult]] = {}
         for a in assets:
             probs = [pred.predict_prob(pt, prices[a]) for pt in grids[a]]
-            for k, st in strike_stats(probs, grids[a]).items():
-                merged_stats[f"{a}|{k}"] = st
-                merged_ref[f"{a}|{k}"] = refs[a][k]
-        # aggregate expects bucket keys "construction|regime|tte"; strip the asset prefix per group
-        disc = _aggregate_multi_asset(merged_stats, merged_ref, thr=thr)
+            per_asset[a] = aggregate(strike_stats(probs, grids[a]), refs[a], thr=thr)
+        disc = _combine_assets(per_asset)
         clean_flat = not disc[("clean", "in_dist")].discriminates
         inter_flat = not disc[("interleaved", "in_dist")].discriminates
         dh = None
@@ -729,17 +752,32 @@ def run_triage(*, members, assets, windows, load_prices, make_predictor,
         v = classify(disc, dh, weak, thr)
         verdicts[member.model_id] = v
         models_out[member.model_id] = {"disc": {f"{c}|{r}": vars(d) for (c, r), d in disc.items()},
+                                       "per_asset": {a: {f"{c}|{r}": vars(d) for (c, r), d in ad.items()}
+                                                     for a, ad in per_asset.items()},
                                        "deadhead": None if dh is None else vars(dh),
                                        "verdict": v.label, "weak": v.weak}
     return {"generated_at": as_of.isoformat(), "spot": spot,
             "thresholds": vars(thr), "models": models_out,
             "summary": summarize(verdicts, tft_model_id=tft_model_id, causal=None)}
 
-def _aggregate_multi_asset(stats, reference, *, thr) -> dict[tuple[str, str], DiscResult]:
-    # keys are "asset|construction|regime|tte"; regroup on (construction, regime) across assets
-    regrouped = {k.split("|", 1)[1]: st for k, st in stats.items()}
-    reref = {k.split("|", 1)[1]: reference[k] for k in reference}
-    return aggregate(regrouped, reref, thr=thr)
+def _combine_assets(per_asset: dict[str, dict[tuple[str, str], DiscResult]],
+                    ) -> dict[tuple[str, str], DiscResult]:
+    # A (construction, regime) cell discriminates iff a MAJORITY (>= half) of the
+    # assets with informative data there discriminate — ranking strike on a majority
+    # of coins shows the model is not architecturally strike-blind. Assets with no
+    # informative data in a cell are skipped (one coin's missing history can't fail an
+    # otherwise-fine model). Full per-asset evidence is kept in the JSON.
+    keys = {cr for ad in per_asset.values() for cr in ad}
+    out: dict[tuple[str, str], DiscResult] = {}
+    for cr in keys:
+        cells = [ad[cr] for ad in per_asset.values() if cr in ad]
+        informative = [c for c in cells if c.n_informative > 0]
+        n_disc = sum(1 for c in informative if c.discriminates)
+        need = max(1, math.ceil(len(informative) / 2)) if informative else 1
+        out[cr] = DiscResult(bool(informative) and n_disc >= need,
+                             max((c.best_rel for c in cells), default=0.0),
+                             sum(c.n_informative for c in cells), sum(c.n_pass for c in cells))
+    return out
 
 def _weak_flag(disc, thr) -> bool:
     r = disc.get(("clean", "in_dist"))

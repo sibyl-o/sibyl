@@ -322,8 +322,13 @@ class _Fake:
     def predict_prob(self, pt, prices):
         spot = float(prices["close"].iloc[-1])
         m = pt.strike / spot
-        if pt.regime == "in_dist":  # monotone decreasing in strike
-            return max(0.0, min(1.0, 1.5 - m))
+        if pt.regime == "in_dist":
+            # Steeply monotone decreasing in strike: spans nearly [0,1] across the
+            # +/-10% grid so it clears rel_threshold in a MAJORITY of in_dist tte
+            # buckets. A gentle 1.5-m slope only cleared the 30d bucket (reference
+            # spread shrinks with tte), failing the aggregate majority rule -> the
+            # fixture never reached its documented ood_flat verdict.
+            return max(0.0, min(1.0, 0.5 + 8.0 * (1.0 - m)))
         return 0.5  # flat OOD
 
 
@@ -383,3 +388,41 @@ def test_run_triage_deadhead_routes_real_stats():
     assert alive["verdict"] == "structurally_flat" and alive["deadhead"]["dead"] is False
     dead = _run(DeadHeadStats(0.0, 1.0, None, True, False))["models"]["crypto_m0_v17"]
     assert dead["verdict"] == "dead"
+
+
+class _AssetFake:  # discriminates in_dist for BTC only; flat everywhere for ETH
+    expert = None
+
+    def __init__(self, mid):
+        self.model_id = mid
+
+    def predict_prob(self, pt, prices):
+        if prices.attrs.get("asset") == "BTC" and pt.regime == "in_dist":
+            m = pt.strike / float(prices["close"].iloc[-1])
+            return max(0.0, min(1.0, 0.5 + 8.0 * (1.0 - m)))
+        return 0.5
+
+
+def test_run_triage_multi_asset_does_not_drop_btc():
+    # Regression: the old merge collapsed BTC+ETH onto shared keys, so ETH (inserted
+    # last) silently overwrote BTC. This fake discriminates strike for BTC but is
+    # flat for ETH; if BTC were dropped the verdict would be structurally_flat.
+    # Per-asset aggregation + majority-combine (>= half of 2 assets = 1) keeps BTC's
+    # signal -> ood_flat, and BOTH assets' evidence is recorded under per_asset.
+    members = [CohortMember("crypto_m0_v17", "tft")]
+    rep = run_triage(
+        members=members,
+        assets=("BTC", "ETH"),
+        windows=1,
+        load_prices=_fake_prices,
+        make_predictor=lambda m: _AssetFake(m.model_id),
+        cfg=GridConfig(),
+        thr=Thresholds(),
+        ann_vol=0.6,
+        as_of=datetime(2026, 7, 17, tzinfo=UTC),
+        tft_model_id="crypto_m0_v17",
+    )
+    model = rep["models"]["crypto_m0_v17"]
+    assert model["verdict"] == "ood_flat"  # BTC's discrimination survived the combine
+    assert model["per_asset"]["BTC"]["clean|in_dist"]["discriminates"] is True
+    assert model["per_asset"]["ETH"]["clean|in_dist"]["discriminates"] is False
