@@ -144,15 +144,24 @@ def test_grid_has_both_constructions_and_separated_ood():
     assert regs == {"in_dist", "ood_strike", "ood_tte"}
     clean_in = [p for p in g if p.construction == "clean" and p.regime == "in_dist"]
     assert len({round(p.strike) for p in clean_in}) >= 7  # dense strike grid
-    # ood_strike holds TTE at an in-dist value; ood_tte holds strike near spot
-    assert all(p.tte_days in GridConfig().in_dist_tte_days for p in g if p.regime == "ood_strike")  # noqa: F821
-    assert all(abs(p.strike - 60_000.0) < 1.0 for p in g if p.regime == "ood_tte")
+    # ood_strike holds TTE at the in-dist value; ood_tte sweeps the in-dist
+    # near-money strike SET at the OOD short TTEs, so every bucket is
+    # multi-strike and has a non-zero (measurable) reference spread.
+    assert all(p.tte_days == GridConfig().ood_strike_tte for p in g if p.regime == "ood_strike")  # noqa: F821
+    ood_tte_strikes = {
+        round(p.strike) for p in g if p.regime == "ood_tte" and p.construction == "clean"
+    }
+    assert len(ood_tte_strikes) >= 7  # multi-strike per TTE bucket → reference spread > 0
 
 
-def test_reference_large_near_money_small_deep_tail():
+def test_reference_spread_informative_and_measurable():
     spot = 60_000.0
     ref = reference_spread(build_probe_grid(spot, GridConfig()), spot, ann_vol=0.6)  # noqa: F821
-    near = ref[bucket_key(ProbePoint(spot, 1.0, "in_dist", "clean"))]  # noqa: F821
-    tail = ref[bucket_key(ProbePoint(spot * 0.55, 1.0, "ood_strike", "clean"))]  # noqa: F821
-    assert near > 0.3  # a correct model must move a lot near the money
-    assert tail >= near  # wider strike range in OOD bucket yields same or larger reference spread
+    # A near-money in-dist bucket at 30d is genuinely INTERIOR (not saturated) —
+    # a strike-aware model must move a lot across strikes there.
+    near30 = ref[bucket_key(ProbePoint(spot, 30.0, "in_dist", "clean"))]  # noqa: F821
+    assert 0.2 < near30 < 0.99
+    # The redesigned ood_tte axis now has a NON-ZERO reference spread (was 0 as a
+    # single-strike bucket) — the temporal-extrapolation axis is measurable.
+    ott = ref[bucket_key(ProbePoint(spot * 0.90, 1 / 24, "ood_tte", "clean"))]  # noqa: F821
+    assert ott > 0.10  # above reference_floor → an informative bucket
