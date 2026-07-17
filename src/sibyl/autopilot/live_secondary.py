@@ -43,6 +43,10 @@ from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import structlog
+
+logger = structlog.get_logger(__name__)
+
 __all__ = [
     "CheckpointResult",
     "ForwardGateVerdict",
@@ -133,7 +137,11 @@ def make_nhl_game_start_resolver(
     Mirrors ``LiveTrader._resolve_nhl_game_start`` exactly: match on the
     (home, away) pair within a ±1-day ``game_date`` window, ordered by DATE
     PROXIMITY then start time (NHL runs same-venue back-to-backs, so two rows can
-    fall in the window — earliest-start-wins would pick the wrong night).
+    fall in the window — earliest-start-wins would pick the wrong night). A true
+    back-to-back is home-and-home (teams swap home/away), so the (home, away)
+    filter selects exactly one; date-proximity resolves the residual case (a
+    postponement leaving two same-matchup rows within ±1 day) to the row nearest
+    the ticker's scheduled date — the intended game.
 
     ``query(sql, params) -> dict | None`` is injected (e.g. ``db.fetch_one_dict``)
     so the resolver is testable without a live DB and the module stays free of a
@@ -176,6 +184,12 @@ def make_nhl_game_start_resolver(
                     if isinstance(start, datetime):
                         result = start if start.tzinfo is not None else start.replace(tzinfo=UTC)
         except Exception:  # noqa: BLE001 — fail-soft; a bad row must not crash the reduction
+            # Observability (panel-flagged): fail-soft returns None, which the
+            # reduction counts as n_unparseable — but during the NHL off-season
+            # an all-unparseable result looks identical to "no data yet". Log so
+            # a SYSTEMIC failure (schema drift, SQL/column change) is grep-able
+            # (`sibyl.autopilot.live_secondary` + this event) rather than silent.
+            logger.warning("nhl_game_start_resolve_failed", contract_id=contract_id, exc_info=True)
             result = None
         cache[key] = result
         return result

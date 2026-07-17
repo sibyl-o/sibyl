@@ -256,12 +256,21 @@ class TestNhlGameStartResolver:
         assert got is not None and got.tzinfo is not None
         assert got == _utc(2026, 10, 7, 23, 10)
 
-    def test_query_exception_is_failsoft_none(self):
+    def test_query_exception_is_failsoft_none_and_logged(self, monkeypatch):
+        # fail-soft (returns None, never raises) AND logs a warning so a
+        # SYSTEMIC failure is grep-able instead of hiding as "no data yet"
+        # (panel-flagged observability gap).
+        import sibyl.autopilot.live_secondary as ls
+
+        warnings: list = []
+        monkeypatch.setattr(ls.logger, "warning", lambda *a, **k: warnings.append((a, k)))
+
         def boom(sql, params):
             raise RuntimeError("db down")
 
         resolve = make_nhl_game_start_resolver(boom)
         assert resolve(self.NHL_EVENT, self.NHL_CID) is None  # never raises
+        assert len(warnings) == 1 and warnings[0][0][0] == "nhl_game_start_resolve_failed"
 
 
 class TestReduceWithNhlResolver:
