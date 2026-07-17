@@ -55,6 +55,14 @@ VALID_BROKERS = frozenset(
 )
 VALID_SIDES = frozenset({"YES", "NO", "BUY", "SELL", "LONG", "SHORT"})
 
+# Serializes account adoption across processes (merge-gate 2026-07-17 A): a
+# manual positions_reconcile.py run can overlap the 10-min timer, and two
+# racing opposite-direction adoptions could otherwise each zero the other's
+# source rows (each side's NOT EXISTS seeing the other's pre-move state).
+# SAME literal in balances.py — the two ledgers deliberately don't import
+# each other, and sharing the key serializes adoption across both tables.
+_ADOPTION_LOCK_KEY = "sibyl-alpaca-adoption"
+
 
 @dataclass
 class Position:
@@ -361,6 +369,130 @@ class PositionsLedger:
         )
         assert isinstance(version, int)  # default path; narrows the union for mypy
         return version
+
+    def reassign_account(self, *, old_account: str, new_account: str) -> tuple[int, int]:
+        """Re-key every row under ``old_account`` to ``new_account``.
+
+        Legacy-prefix adoption (2026-07-17 RC-1 follow-up): the Alpaca account
+        label became realness-derived (``live:`` vs ``broker-paper:``), and
+        because every write targets the composite key ``(account, contract_id,
+        side)`` (UNIQUE, migration 014), rows written under the retired label
+        would otherwise never be touched again — frozen forever, and still
+        counted by any account-prefix consumer (nav.py's ``live:`` fold).
+        This moves them under the current label in one pass.
+
+        Collision rule: if a row already exists under ``(new_account,
+        contract_id, side)``, the legacy row is NOT merged into it — position
+        quantities from two eras must never be summed. The legacy row is
+        closed (zeroed) in place under its old key with its pre-zero amounts
+        logged (audit trail — history reconstructable from logs); adoption
+        normally runs before any new-key rows exist, so a collision means
+        something odd happened. Be loud, stay safe.
+
+        Concurrency: the transaction FIRST takes ``pg_advisory_xact_lock``
+        on a stable key, so a manual reconcile overlapping the timer (or two
+        opposite-direction adoptions during an env flap) serializes instead
+        of each zeroing the other's source rows mid-flight.
+
+        Scar hygiene: all-zero rows under EITHER account are DELETED before
+        the move. A $0 collision scar left under the TARGET key would satisfy
+        the bare NOT EXISTS on a later flip-back and BLOCK the move — the
+        real source rows would then fall through to the close and be
+        destroyed. Scars carry no money; deleting them keeps the move guard
+        truthful. (Supersedes the earlier keep-the-$0-scar position — data
+        integrity wins over history cosmetics.)
+
+        Idempotent: steady state returns ``(0, 0)`` and logs nothing.
+
+        Returns ``(n_moved, n_collisions_closed)``.
+        """
+        if old_account == new_account:
+            return (0, 0)
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            # Serialize adoption across processes (merge-gate A). xact lock —
+            # released automatically at commit/rollback.
+            cur.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                (_ADOPTION_LOCK_KEY,),
+            )
+            # Scar hygiene (merge-gate B) — see docstring.
+            cur.execute(
+                """
+                DELETE FROM positions_ledger
+                WHERE account IN (%s, %s)
+                  AND local_qty = 0 AND local_basis_cents = 0
+                  AND COALESCE(broker_qty, 0) = 0
+                  AND COALESCE(broker_basis_cents, 0) = 0
+                """,
+                (old_account, new_account),
+            )
+            # Move: only rows with no counterpart under the new key, so the
+            # UNIQUE(account, contract_id, side) constraint can't be violated.
+            cur.execute(
+                """
+                UPDATE positions_ledger SET
+                    account = %s,
+                    version = version + 1
+                WHERE account = %s
+                  AND NOT EXISTS (
+                      SELECT 1 FROM positions_ledger p2
+                      WHERE p2.account = %s
+                        AND p2.contract_id = positions_ledger.contract_id
+                        AND p2.side = positions_ledger.side
+                  )
+                """,
+                (new_account, old_account, new_account),
+            )
+            moved = int(cur.rowcount or 0)
+            # Collisions: whatever remains non-zero under the old key has a
+            # counterpart under the new key. Close (zero) it — never merge.
+            # The prev CTE snapshots the PRE-zero amounts for the audit log
+            # (a bare RETURNING on UPDATE yields the post-update zeros); the
+            # <> 0 guard is redundant after the scar DELETE but kept as
+            # defense in depth.
+            cur.execute(
+                """
+                WITH prev AS (
+                    SELECT id, contract_id, side, local_qty, local_basis_cents,
+                           broker_qty, broker_basis_cents
+                    FROM positions_ledger
+                    WHERE account = %s
+                      AND (local_qty <> 0 OR local_basis_cents <> 0
+                           OR COALESCE(broker_qty, 0) <> 0
+                           OR COALESCE(broker_basis_cents, 0) <> 0)
+                    FOR UPDATE
+                )
+                UPDATE positions_ledger SET
+                    local_qty = 0,
+                    local_basis_cents = 0,
+                    broker_qty = 0,
+                    broker_basis_cents = 0,
+                    version = version + 1
+                FROM prev
+                WHERE positions_ledger.id = prev.id
+                RETURNING prev.contract_id, prev.side, prev.local_qty,
+                          prev.local_basis_cents, prev.broker_qty,
+                          prev.broker_basis_cents
+                """,
+                (old_account,),
+            )
+            collided = cur.fetchall() or []
+        for contract_id, side, lq, lb, bq, bb in collided:
+            logger.warning(
+                "positions_ledger: %s/%s already exists under %s — closed the "
+                "legacy row under %s instead of merging (adoption collision; "
+                "zeroed local_qty=%s local_basis_cents=%s broker_qty=%s "
+                "broker_basis_cents=%s)",
+                contract_id,
+                side,
+                new_account,
+                old_account,
+                lq,
+                lb,
+                bq,
+                bb,
+            )
+        return (moved, len(collided))
 
     # ── reads ──────────────────────────────────────────────────────────
 

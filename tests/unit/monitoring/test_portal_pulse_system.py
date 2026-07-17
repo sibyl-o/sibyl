@@ -8,7 +8,14 @@ longer carries private copies of the shared helpers.
 
 from pathlib import Path
 
+import pytest
+
 PORTAL = Path("src/sibyl/monitoring/static/portal")
+
+
+@pytest.fixture
+def portal_js() -> str:
+    return (PORTAL / "js/portal.js").read_text()
 
 
 def _read(rel: str) -> str:
@@ -172,3 +179,146 @@ class TestPulseDogfood:
             ".pu-ops {",
         ):
             assert ("#pulse-root " + dup) not in page, f"duplicated shared CSS: {dup}"
+
+
+class TestTopbarSplit:
+    def test_topbar_splits_paper_from_real(self, portal_js: str) -> None:
+        """The topbar must never render one blended NAV.
+
+        The 2026-07-17 review: the app-shell topbar rendered a single
+        total_nav_cents on all 23 pages, 18px above Pulse's "split, never
+        blended" band, while the payload already carried the split.
+        """
+        assert "topbar-nav-sim" in portal_js
+        assert "topbar-nav-real" in portal_js
+        # The split fields the frontend used to throw away:
+        assert "paper_day_pnl_cents" in portal_js
+        assert "day_pnl_source" in portal_js
+
+    def test_topbar_day_pnl_gated_on_source(self, portal_js: str) -> None:
+        """A 'total'-sourced Day P&L may not render unqualified."""
+        assert "day_pnl_source" in portal_js
+        assert '"total"' in portal_js or "'total'" in portal_js
+
+    def test_topbar_no_breakdown_renders_unknown(self, portal_js: str) -> None:
+        """No breakdown ⇒ no split claim (review fix 2026-07-17).
+
+        The WS topbar push and the /api/trading fallback carry only blended
+        scalars. Treating an absent breakdown as {} computed sim=0 and
+        real=total — labeling the fully blended NAV as 100% real every ~7s.
+        Unknown realness must render as unknown ("—"), never as real.
+        """
+        assert "if (!navData.breakdown)" in portal_js
+        # The guard branch writes the unknown glyph into BOTH split cells.
+        branch = portal_js.split("if (!navData.breakdown)", 1)[1][:300]
+        assert branch.count('"—"') >= 2, "guard must blank both sim and real"
+
+    def test_topbar_ws_merges_cached_breakdown(self, portal_js: str) -> None:
+        """The WS handler must merge push scalars over the cached full nav
+        payload — never pass the breakdown-less push event bare (that would
+        hit the unknown branch every ~7s and flicker the split cells)."""
+        assert "_navBreakdownCache" in portal_js
+        # refreshTopbar stores the full payload when it carries a breakdown:
+        assert "this._navBreakdownCache = navData" in portal_js
+        # WS handler spreads the cache under the fresh scalars:
+        assert "...cached" in portal_js
+        # and the literal bare-call form is gone (the ternary's else-branch
+        # still passes the raw event when the cache is absent/expired — that
+        # path is correctly caught by the no-breakdown "—" guard):
+        assert "renderTopbarMoney(evt)" not in portal_js
+
+    def test_topbar_incoherent_split_renders_unknown(self, portal_js: str) -> None:
+        """Panel-review fix 2026-07-17: a stale-cache/topology-change split
+        where realCents goes negative or simCents exceeds total must render
+        unknown in BOTH split cells — never a negative "real"."""
+        assert "splitIncoherent" in portal_js
+        assert "realCents < 0 || simCents > total" in portal_js
+        # The incoherent branch also suppresses the day-P&L note, which
+        # otherwise implies a trustworthy split.
+        assert "!splitIncoherent && navData.breakdown" in portal_js
+
+    def test_nav_breakdown_cache_has_ttl(self, portal_js: str) -> None:
+        """Panel-review fix 2026-07-17: if 60s polling fails persistently
+        while the WS stays alive, _navBreakdownCache must not be merged
+        forever — past NAV_BREAKDOWN_TTL_MS the WS handler falls through to
+        the bare event (rendered unknown by the no-breakdown guard)."""
+        assert "NAV_BREAKDOWN_TTL_MS" in portal_js
+        assert "_navBreakdownCacheAt" in portal_js
+        assert "this._navBreakdownCacheAt = Date.now()" in portal_js
+        assert "cacheAge < NAV_BREAKDOWN_TTL_MS" in portal_js
+
+    def test_money_guards_are_nan_proof(self, portal_js: str) -> None:
+        """Panel review 2026-07-17 (Grok/Mistral): `typeof NaN === "number"`
+        passes a typeof guard, and every NaN comparison is false — so a
+        malformed payload could render "$NaN" on all 23 pages AND slip the
+        incoherent-split guard. Money guards must use Number.isFinite, and
+        the WS merge must not clobber cached scalars with non-finite pushes.
+        """
+        assert 'typeof total === "number"' not in portal_js
+        assert 'typeof dayPnl === "number"' not in portal_js
+        assert 'typeof paperPnl === "number"' not in portal_js
+        assert "Number.isFinite(total)" in portal_js
+        assert "Number.isFinite(dayPnl)" in portal_js
+        assert "Number.isFinite(paperPnl)" in portal_js
+        # The incoherent-split guard itself must trip on non-finite sums.
+        assert "!Number.isFinite(total) || !Number.isFinite(simCents)" in portal_js
+        # WS merge: only finite push scalars may overwrite the cached payload.
+        assert "Number.isFinite(evt.total_nav_cents)" in portal_js
+        assert "Number.isFinite(evt.day_pnl_cents)" in portal_js
+
+
+class TestLiveHonesty:
+    def test_ws_dot_does_not_claim_live(self, portal_js: str) -> None:
+        """The connection dot means 'websocket up', not 'live capital'.
+
+        2026-07-17 review RC-1: 'live' meant 5 things on one screen.
+        """
+        assert 'txt.textContent = live ? "connected" : "offline"' in portal_js
+        assert 'txt.textContent = live ? "live" : "offline"' not in portal_js
+
+    def test_no_bare_live_claims_on_models_or_markets(self) -> None:
+        """'live' meant 5 things on one screen (review RC-1). Registry status is
+        not live routing; --no-dry-run against a paper endpoint is not live."""
+        models = _read("pages/models.html")
+        markets = _read("pages/markets.html")
+        assert '"live in trader"' not in models
+        assert "registry: production (paper-routed)" in models
+        assert "no-dry-run → paper endpoint" in markets
+
+    def test_unknown_proxy_mode_stays_unknown(self) -> None:
+        """The backend inits proxy_mode='unknown' and stays there when the
+        systemctl probe throws — that must never render as 'dry-run'."""
+        markets = _read("pages/markets.html")
+        assert '"Mode: " + String(opt.proxy_mode || "unknown")' in markets
+
+    def test_ws_dot_rule_is_not_green(self) -> None:
+        """The ws-dot repaint is scoped to #ws-dot.live and must stay neutral —
+        a future edit can't silently restore the green glow."""
+        css = _read("css/portal.css")
+        assert "#ws-dot.live" in css
+        rule = css.split("#ws-dot.live", 1)[1].split("}", 1)[0]
+        assert "var(--muted)" in rule
+        assert "--green" not in rule and "--confirmed" not in rule
+
+
+class TestDashboardHonesty:
+    def test_pulse_money_band_has_three_tiers(self) -> None:
+        """2026-07-17 Task 6: nav.py now splits paper: / broker-paper: /
+        live:, so live_cash_cents/live_value_cents mean real capital only.
+        The money band can render the precise three-tier split — replaces
+        Task 4's interim 'Broker-connected NAV · mixed paper/live' hedge."""
+        pulse = _read("pages/pulse.html")
+        assert "Paper NAV · simulated" in pulse
+        assert "Broker-paper NAV · simulated at a real broker" in pulse
+        assert "Live NAV · real capital" in pulse
+        assert "Live-confirmed alpha P&L" in pulse
+        assert "Broker-connected NAV" not in pulse
+
+    def test_live_money_band_has_three_tiers(self) -> None:
+        """Same three-tier restoration for live.html's 'The book' card."""
+        live = _read("pages/live.html")
+        assert "Paper NAV · simulated" in live
+        assert "Broker-paper NAV · simulated at a real broker" in live
+        assert "Live NAV · real capital" in live
+        assert "Live-confirmed alpha P&L" in live
+        assert "Broker-connected NAV" not in live

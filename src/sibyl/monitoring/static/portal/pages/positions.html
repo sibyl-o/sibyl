@@ -130,6 +130,40 @@
     return { value, basis, unreal, marked, total: (positions || []).length };
   }
 
+  /* ── reconcile verdict (2026-07-17 review RC-3) ────────────────────── */
+  /* The hero used to read the NEWEST row's timestamp (the 2026-07-10 fix for
+   * an OLDEST-row false alarm) — inverting a false alarm into a false
+   * ALL-CLEAR over 44/75 unreconciled rows worth $57,292.06. A verdict over a
+   * heterogeneous set is a CONJUNCTION, never a representative element:
+   * CLEAN iff every row is fresh; default not-clean. Pure + injectable clock
+   * so it is unit-testable. */
+  const RECONCILE_FRESH_DAYS = 1;
+
+  function rowAgeDays(r, nowMs) {
+    const ts = r.broker_reconciled_ts ? Date.parse(r.broker_reconciled_ts) : NaN;
+    // A row that has NEVER been compared is stale, not fresh. An unparseable
+    // timestamp is stale too — unknown freshness is not freshness.
+    return Number.isFinite(ts) ? (nowMs - ts) / 86400000 : Infinity;
+  }
+
+  function reconcileVerdict(rows, nowMs, thresholdDays) {
+    const list = Array.isArray(rows) ? rows : [];
+    let current = 0, stale = 0, staleValueCents = 0, maxAgeDays = 0;
+    for (const r of list) {
+      const ageDays = rowAgeDays(r, nowMs);
+      if (ageDays > maxAgeDays) maxAgeDays = ageDays;
+      if (ageDays <= thresholdDays) {
+        current += 1;
+      } else {
+        stale += 1;
+        staleValueCents += r.market_value_cents || 0;
+      }
+    }
+    const verdict = list.length === 0 ? "STALE"
+      : (stale === 0 ? "CLEAN" : (current === 0 ? "STALE" : "PARTIAL"));
+    return { verdict, total: list.length, current, stale, maxAgeDays, staleValueCents };
+  }
+
   /* ── verdict hero ──────────────────────────────────────────────────── */
   function renderHero(summary, positions) {
     const bigEl  = document.getElementById("ph-big-val");
@@ -140,6 +174,9 @@
     const breaches  = summary.drift_breach_count ?? 0;
     const recAge    = summary.reconcile_age_s;
     const reconStale = recAge != null && recAge > 7200;
+    /* 2026-07-17 RC-3: the verdict is a conjunction over EVERY row's
+       broker_reconciled_ts, not the newest row's. */
+    const v = reconcileVerdict(positions, Date.now(), RECONCILE_FRESH_DAYS);
 
     /* big number = drift-breach count (the one question: does ledger match?) */
     bigEl.textContent = reconStale ? "stale" : String(breaches);
@@ -148,13 +185,18 @@
     else if (breaches > 0) bigEl.style.color = "var(--breach)";
     else bigEl.style.color = "";
 
-    /* status pill (inline-built, DOM-safe) */
+    /* status pill (inline-built, DOM-safe). Priority: dead reconcile JOB →
+       actual drift breach (the only red, per the color law) → rows not yet
+       compared (amber = not-yet-verified, NOT a breach) → CLEAN. CLEAN is
+       only reachable when EVERY row is fresh (v.stale === 0). */
     subEl.replaceChildren();
-    let pill, pillCls, pillText;
+    let pillCls, pillText;
     if (reconStale) {
       pillCls = "warn"; pillText = "RECONCILE STALE";
     } else if (breaches > 0) {
       pillCls = "fail"; pillText = "DRIFT BREACH";
+    } else if (v.verdict !== "CLEAN") {
+      pillCls = "warn"; pillText = v.stale + "/" + v.total + " NOT COMPARED";
     } else {
       pillCls = "ok";  pillText = "CLEAN";
     }
@@ -163,13 +205,16 @@
       : (() => { const s = document.createElement("span"); s.className = "pu-pill " + pillCls; s.textContent = pillText; return s; })();
     subEl.appendChild(statusPill);
 
-    /* "drift breaches" label after pill */
+    /* label after pill — renders the DISTRIBUTION, never one timestamp */
     const labelNode = document.createTextNode(
       reconStale
         ? ` · stale ${recAge != null ? (App.fmtAge ? App.fmtAge(recAge) : Math.round(recAge) + "s") : "?"} · ${breaches} last seen`
         : breaches > 0
           ? " · ledger ≠ broker"
-          : " · ledger matches all brokers"
+          : v.verdict !== "CLEAN"
+            ? ` · ${v.stale} stale (max ${v.maxAgeDays === Infinity ? "∞" : v.maxAgeDays.toFixed(1) + "d"}, `
+              + `${fmtCents(v.staleValueCents)} unverified) · ${v.current} current`
+            : " · every row compared · ledger matches all brokers"
     );
     subEl.appendChild(labelNode);
 
@@ -388,8 +433,20 @@
         { key: "drift_qty", label: "Drift",
           render: r => {
             const d = r.drift_qty || 0;
-            /* drift_qty ≠ 0 is a genuine ledger-vs-broker discrepancy → breach red */
-            return d === 0 ? "0" : `<span class="pu-pill fail" style="font-size:10px">${App.escapeHtml(String(d))}</span>`;
+            /* drift_qty ≠ 0 is a genuine ledger-vs-broker discrepancy → breach
+               red. A recorded discrepancy doesn't expire, so the pill renders
+               regardless of row age. */
+            if (d !== 0) return `<span class="pu-pill fail" style="font-size:10px">${App.escapeHtml(String(d))}</span>`;
+            /* 2026-07-17 RC-3: a `0` on a STALE row asserts a comparison that
+               never happened (44/75 rows printed 0 while 1-41.2d stale).
+               Unknown drift renders as unknown. */
+            if (rowAgeDays(r, Date.now()) > RECONCILE_FRESH_DAYS) {
+              const since = r.broker_reconciled_ts
+                ? "not compared since " + String(r.broker_reconciled_ts).slice(0, 19).replace("T", " ")
+                : "never compared";
+              return `<span class="muted" title="${App.escapeHtml(since)}">—</span>`;
+            }
+            return "0";
           } },
         { key: "broker", label: "Broker",
           render: r => App.escapeHtml(String(r.broker || "—")) },

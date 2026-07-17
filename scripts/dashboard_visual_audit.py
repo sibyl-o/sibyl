@@ -239,6 +239,13 @@ class PageResult:
     html_path: str | None = None
     console: list[dict[str, Any]] = field(default_factory=list)
     page_errors: list[str] = field(default_factory=list)
+    # Non-fatal capture-loop findings that must NOT force "error" — currently
+    # only the networkidle-timeout-after-a-successful-settle case (2026-07-17
+    # panel review): content rendered (the settle predicate passed — skeletons
+    # cleared, real text present) but a slow/long-poll request outlived
+    # settle_ms, so quiescence can't be proven. That is unprovable, not
+    # broken, so it demotes to "warn" via severity() rather than "error".
+    page_warnings: list[str] = field(default_factory=list)
     network_failures: list[dict[str, Any]] = field(default_factory=list)
     xhr_calls: int = 0
     xhr_4xx_5xx: int = 0
@@ -265,6 +272,12 @@ class PageResult:
         )
         if pe_class in ("incomplete", "error"):
             return pe_class
+        # page_warnings — settled-but-noisy findings (see field docstring).
+        # Checked before the console/xhr warn heuristics below purely because
+        # it's the most direct signal; order among the "warn" checks doesn't
+        # matter since they all return the same label.
+        if self.page_warnings:
+            return "warn"
         n_errors = sum(1 for c in self.console if c["type"] == "error")
         if n_errors > 0 or self.xhr_4xx_5xx > 2:
             return "warn"
@@ -287,6 +300,7 @@ class PageResult:
             "console_errors": sum(1 for c in self.console if c["type"] == "error"),
             "console_warnings": sum(1 for c in self.console if c["type"] == "warning"),
             "page_errors": len(self.page_errors),
+            "page_warnings": len(self.page_warnings),
             "network_failures": len(self.network_failures),
             "visible_chars": self.visible_chars,
             "assertions_run": self.assertions_run,
@@ -432,6 +446,34 @@ def _is_tunnel(base_url: str) -> bool:
     a dashboard bug — downgrade related console/network errors to info.
     """
     return any(h in base_url for h in _TUNNEL_HOSTS)
+
+
+# 2026-07-17 review: the settle predicate used to be `innerText.length > 100`,
+# which a page's own loading SKELETONS satisfy instantly — so the audit
+# screenshotted mid-load and still reported "ok". A settle predicate must
+# assert that DATA arrived, which means asserting the skeletons are GONE.
+_LOADING_MARKERS = ("loading…", "loading...", "reading…", "gathering ")
+
+
+def _settle_predicate_js(page_name: str) -> str:
+    """JS returning true only when the router placeholder AND every loading
+    skeleton are gone. Pure + string-returning so it is unit-testable without
+    a browser."""
+    markers = json.dumps(list(_LOADING_MARKERS))
+    return f"""() => {{
+        const r = document.getElementById('page-root');
+        if (!r) return false;
+        const t = (r.innerText || '');
+        if (t.startsWith('Loading {page_name}')) return false;
+        if (t.length <= 100) return false;
+        const lower = t.toLowerCase();
+        return !{markers}.some(m => lower.includes(m));
+    }}"""
+
+
+def _count_loading_markers(text: str) -> int:
+    lower = (text or "").lower()
+    return sum(lower.count(m) for m in _LOADING_MARKERS)
 
 
 def _capture_page(  # noqa: PLR0915 — long capture loop is clearer in one place
@@ -586,29 +628,48 @@ def _capture_page(  # noqa: PLR0915 — long capture loop is clearer in one plac
         if current_page != page_name:
             page.evaluate(f"window.SibylPortal.navigate({json.dumps(page_name)})")
         # The navigate() call sets innerHTML to "Loading <page>…" THEN fetches.
-        # First wait for it to no longer say "Loading {target_page}" — that
-        # tells us our navigate fired and a render attempt completed.
+        # Wait for the router placeholder to clear AND every per-panel loading
+        # skeleton to be gone — not just "a render attempt completed" (see
+        # _settle_predicate_js).
+        settle_ok = False
         try:
-            page.wait_for_function(
-                f"""() => {{
-                    const r = document.getElementById('page-root');
-                    if (!r) return false;
-                    const t = r.innerText || '';
-                    if (t.startsWith('Loading {page_name}')) return false;
-                    return t.length > 100;
-                }}""",
-                timeout=settle_ms,
-            )
+            page.wait_for_function(_settle_predicate_js(page_name), timeout=settle_ms)
+            settle_ok = True
         except PlaywrightError:
+            # NOT a soft warning: if the skeletons never cleared, every
+            # assertion and every pixel below is about a half-rendered page.
+            n = _count_loading_markers(page.evaluate("document.body.innerText"))
             result.page_errors.append(
-                f"page-root never settled within {settle_ms}ms (still showing 'Loading…' or empty)"
+                f"page-root never settled within {settle_ms}ms "
+                f"(still showing {n} loading skeleton(s) or empty)"
             )
-        # Best-effort networkidle for in-page XHRs; most pages will already
-        # be idle but this catches widget-late fetches.
+        # In-page XHR settle. Honour settle_ms — a hardcoded 2000ms silently
+        # truncated every page with an endpoint slower than ~2.25s
+        # (validator_progress is 2.87s).
         try:
-            page.wait_for_load_state("networkidle", timeout=2000)
+            page.wait_for_load_state("networkidle", timeout=settle_ms)
         except PlaywrightError:
-            pass
+            if settle_ok:
+                # 2026-07-17 panel review: the settle predicate already proved
+                # the page rendered real content (skeletons gone) — a single
+                # slow/long-poll request outliving settle_ms cannot prove
+                # quiescence, but it is not proof of a broken page either.
+                # Demoted to a warning so it can't page as an error (a shared
+                # ~14s slow request flipped 9/23 otherwise-healthy pages to
+                # "error" in the same sweep). Message says "content settled" —
+                # NOT "mid-load" — so an operator isn't sent chasing a broken
+                # page that actually rendered.
+                result.page_warnings.append(
+                    f"network not idle within {settle_ms}ms after content settled — "
+                    "cannot prove quiescence (slow/long-poll request)"
+                )
+            else:
+                # Settle predicate ALSO failed — this is a genuine mid-load
+                # capture, not settled-but-noisy. Stays a page_errors entry so
+                # severity() can never call it anything but "error".
+                result.page_errors.append(
+                    f"network never idled within {settle_ms}ms — capture may be mid-load"
+                )
         page.wait_for_timeout(250)  # RAF-driven chart paints
         # WS-1a: per-element DOM assertions, run AFTER content settles +
         # RAF paint pause to avoid false negatives from in-flight widgets.
@@ -659,6 +720,7 @@ def _capture_page(  # noqa: PLR0915 — long capture loop is clearer in one plac
                 "url": url,
                 "console": result.console,
                 "page_errors": result.page_errors,
+                "page_warnings": result.page_warnings,
                 "network_failures": result.network_failures,
                 "load_time_ms": result.load_time_ms,
                 "xhr_calls": result.xhr_calls,
@@ -782,9 +844,13 @@ def _read_baseline_summary(baseline_dir: Path | None) -> dict[str, Any] | None:
     if not p.is_file():
         return None
     try:
-        return json.loads(p.read_text())
+        data = json.loads(p.read_text())
     except Exception:  # noqa: BLE001
         return None
+    # json.loads returns Any — a summary.json holding a list/str would flow
+    # untyped into _diff_run_vs_baseline's dict indexing. Non-dict ⇒ treat
+    # as no baseline (same as unparseable).
+    return data if isinstance(data, dict) else None
 
 
 def _diff_run_vs_baseline(current: dict[str, Any], baseline: dict[str, Any]) -> dict[str, Any]:

@@ -433,6 +433,117 @@ class TestClose:
         assert params[6] == 0  # local_basis_cents
 
 
+# ── reassign_account (2026-07-17 RC-1 legacy-prefix adoption) ──────────
+
+
+class TestReassignAccount:
+    OLD = "live:equities-alpaca"
+    NEW = "broker-paper:equities-alpaca"
+
+    # Statement order inside the one transaction (merge-gate hardening):
+    # 0 = advisory lock, 1 = scar DELETE, 2 = guarded move, 3 = collision close.
+    _COLLIDED = ("AAPL", "BUY", 5, 92500, 5, 92500)
+
+    def test_lock_serializes_adoption(self, ledger, fake_db) -> None:
+        """Merge-gate A: a manual positions_reconcile.py run can overlap the
+        10-min timer; two racing opposite-direction adoptions could each zero
+        the other's source rows. The transaction takes pg_advisory_xact_lock
+        FIRST so cross-direction adoption serializes."""
+        _db, cur = fake_db
+        cur.rowcount = 0
+        cur.fetchall.return_value = []
+        ledger.reassign_account(old_account=self.OLD, new_account=self.NEW)
+        lock_sql, lock_params = cur.execute.call_args_list[0].args
+        assert "pg_advisory_xact_lock" in lock_sql
+        assert "hashtext" in lock_sql
+        assert lock_params == ("sibyl-alpaca-adoption",)
+
+    def test_scar_delete_runs_before_the_move(self, ledger, fake_db) -> None:
+        """Merge-gate B: an all-zero collision scar under the TARGET key
+        satisfies the bare NOT EXISTS on a flip-back and BLOCKS the move —
+        the real source rows then fall through to the close and get zeroed.
+        Scars carry no money; delete them under BOTH accounts first."""
+        _db, cur = fake_db
+        cur.rowcount = 0
+        cur.fetchall.return_value = []
+        ledger.reassign_account(old_account=self.OLD, new_account=self.NEW)
+        scar_sql, scar_params = cur.execute.call_args_list[1].args
+        assert "DELETE FROM positions_ledger" in scar_sql
+        # All four money columns must be zero for a row to count as a scar.
+        assert "local_qty = 0" in scar_sql
+        assert "local_basis_cents = 0" in scar_sql
+        assert "COALESCE(broker_qty, 0) = 0" in scar_sql
+        assert "COALESCE(broker_basis_cents, 0) = 0" in scar_sql
+        assert scar_params == (self.OLD, self.NEW)
+
+    def test_moves_rows_and_reports_counts(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.rowcount = 2
+        cur.fetchall.return_value = [self._COLLIDED]
+        assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (2, 1)
+        move_sql, move_params = cur.execute.call_args_list[2].args
+        assert "UPDATE positions_ledger" in move_sql
+        # Collision guard: the move must never violate UNIQUE(account,
+        # contract_id, side) — rows with a counterpart under the new key
+        # are excluded and handled by the close statement instead.
+        assert "NOT EXISTS" in move_sql
+        assert move_params == (self.NEW, self.OLD, self.NEW)
+
+    def test_collision_rows_are_closed_not_merged(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.rowcount = 0
+        cur.fetchall.return_value = [self._COLLIDED]
+        assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (0, 1)
+        close_sql, close_params = cur.execute.call_args_list[3].args
+        # Quantities from two eras must never be summed — the legacy
+        # duplicate is zeroed in place under its old key.
+        assert "local_qty = 0" in close_sql
+        assert "broker_qty = 0" in close_sql
+        assert close_params == (self.OLD,)
+
+    def test_collision_close_returns_pre_zero_values(self, ledger, fake_db, caplog) -> None:
+        """Merge-gate D: history must be reconstructable from logs — the close
+        RETURNS the pre-zero amounts (via the prev CTE snapshot; a bare
+        RETURNING on UPDATE yields the NEW values, i.e. zeros) and the
+        collision warning logs them."""
+        import logging
+
+        _db, cur = fake_db
+        cur.rowcount = 0
+        cur.fetchall.return_value = [self._COLLIDED]
+        with caplog.at_level(logging.WARNING, logger="sibyl.positions.ledger"):
+            ledger.reassign_account(old_account=self.OLD, new_account=self.NEW)
+        close_sql, _ = cur.execute.call_args_list[3].args
+        assert "WITH prev AS" in close_sql
+        assert "FOR UPDATE" in close_sql
+        for col in (
+            "prev.contract_id",
+            "prev.side",
+            "prev.local_qty",
+            "prev.local_basis_cents",
+            "prev.broker_qty",
+            "prev.broker_basis_cents",
+        ):
+            assert col in close_sql
+        warnings = [r.getMessage() for r in caplog.records if "collision" in r.getMessage()]
+        assert warnings and "92500" in warnings[0] and "AAPL" in warnings[0]
+
+    def test_close_skips_already_zeroed_rows(self, ledger, fake_db) -> None:
+        # Idempotence: previously-closed history rows under the old key must
+        # not be re-closed (and re-warned) every reconcile cycle.
+        _db, cur = fake_db
+        cur.rowcount = 0
+        cur.fetchall.return_value = []
+        assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (0, 0)
+        close_sql, _ = cur.execute.call_args_list[3].args
+        assert "<> 0" in close_sql
+
+    def test_same_account_is_a_noop(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        assert ledger.reassign_account(old_account=self.OLD, new_account=self.OLD) == (0, 0)
+        cur.execute.assert_not_called()
+
+
 # ── enum sanity ────────────────────────────────────────────────────────
 
 

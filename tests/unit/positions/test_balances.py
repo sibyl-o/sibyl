@@ -160,3 +160,96 @@ def test_base_reconciler_cash_balances_default_empty():
             return self._start_result()
 
     assert _Stub().cash_balances() == []
+
+
+# ── reassign_account (2026-07-17 RC-1 legacy-prefix adoption) ─────────────────
+
+
+@pytest.fixture
+def sql_ledger(monkeypatch):
+    """BalancesLedger over a MagicMock cursor.
+
+    The stateful ``_FakeCursor`` above only emulates the UPSERT/SELECT pair;
+    ``reassign_account`` is asserted at the SQL level instead, mirroring
+    test_ledger.py's ``fake_db`` pattern.
+    """
+    cur = MagicMock()
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cur
+    conn.cursor.return_value.__exit__.return_value = False
+    db = MagicMock()
+    db.transaction.return_value.__enter__.return_value = conn
+    db.transaction.return_value.__exit__.return_value = False
+    monkeypatch.setattr("sibyl.positions.balances.get_db", lambda: db)
+    return BalancesLedger(), cur
+
+
+class TestReassignAccount:
+    OLD = "live:equities-alpaca"
+    NEW = "broker-paper:equities-alpaca"
+
+    # Statement order inside the one transaction (merge-gate hardening):
+    # 0 = advisory lock, 1 = scar DELETE, 2 = guarded move, 3 = collision zero.
+
+    def test_lock_serializes_adoption(self, sql_ledger) -> None:
+        """Merge-gate A: same advisory key as PositionsLedger so the two
+        tables' adoption serializes globally across processes."""
+        ledger, cur = sql_ledger
+        cur.rowcount = 0
+        cur.fetchall.return_value = []
+        ledger.reassign_account(old_account=self.OLD, new_account=self.NEW)
+        lock_sql, lock_params = cur.execute.call_args_list[0].args
+        assert "pg_advisory_xact_lock" in lock_sql
+        assert "hashtext" in lock_sql
+        assert lock_params == ("sibyl-alpaca-adoption",)
+
+    def test_scar_delete_runs_before_the_move(self, sql_ledger) -> None:
+        """Merge-gate B: a $0 scar under the TARGET key would block a
+        flip-back move via the bare NOT EXISTS — then the real source row
+        gets zeroed. Delete scars under BOTH accounts first."""
+        ledger, cur = sql_ledger
+        cur.rowcount = 0
+        cur.fetchall.return_value = []
+        ledger.reassign_account(old_account=self.OLD, new_account=self.NEW)
+        scar_sql, scar_params = cur.execute.call_args_list[1].args
+        assert "DELETE FROM broker_balances" in scar_sql
+        assert "cash_cents = 0" in scar_sql
+        assert scar_params == (self.OLD, self.NEW)
+
+    def test_moves_rows_and_reports_counts(self, sql_ledger) -> None:
+        ledger, cur = sql_ledger
+        cur.rowcount = 1
+        cur.fetchall.return_value = []
+        assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (1, 0)
+        move_sql, move_params = cur.execute.call_args_list[2].args
+        assert "UPDATE broker_balances" in move_sql
+        # Collision guard: never violate UNIQUE(account, broker).
+        assert "NOT EXISTS" in move_sql
+        assert move_params == (self.NEW, self.OLD, self.NEW)
+
+    def test_collision_rows_are_zeroed_not_merged(self, sql_ledger, caplog) -> None:
+        import logging
+
+        ledger, cur = sql_ledger
+        cur.rowcount = 0
+        cur.fetchall.return_value = [("alpaca", 17102801)]
+        with caplog.at_level(logging.WARNING, logger="sibyl.positions.balances"):
+            assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (0, 1)
+        zero_sql, zero_params = cur.execute.call_args_list[3].args
+        # Cash from two eras must never be summed — the legacy reading is
+        # zeroed under its old key. The <> 0 guard keeps re-runs silent.
+        assert "cash_cents = 0" in zero_sql
+        assert "cash_cents <> 0" in zero_sql
+        assert zero_params == (self.OLD,)
+        # Merge-gate D: pre-zero cash comes back via the prev CTE snapshot
+        # (bare RETURNING on UPDATE yields the post-update zero) and the
+        # warning logs the amount — history reconstructable from logs.
+        assert "WITH prev AS" in zero_sql
+        assert "prev.cash_cents" in zero_sql
+        warnings = [r.getMessage() for r in caplog.records if "collision" in r.getMessage()]
+        assert warnings and "17102801" in warnings[0]
+
+    def test_same_account_is_a_noop(self, sql_ledger) -> None:
+        ledger, cur = sql_ledger
+        assert ledger.reassign_account(old_account=self.OLD, new_account=self.OLD) == (0, 0)
+        cur.execute.assert_not_called()

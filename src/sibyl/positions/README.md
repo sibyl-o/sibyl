@@ -97,7 +97,7 @@ going. `ReconcilerResult` tracks `rows_seen / updated / inserted / orphaned`,
 
 | Reconciler | `name` | Default account | Broker truth source | Domain routing |
 |------------|--------|-----------------|---------------------|----------------|
-| `AlpacaReconciler` | `alpaca` | `live:equities-alpaca` | `AlpacaClient.get_positions()` | `pos.domain` from Alpaca `asset_class` (`us_equity`→equities, `us_option`→options, `crypto`→crypto) |
+| `AlpacaReconciler` | `alpaca` | `live:equities-alpaca` or `broker-paper:equities-alpaca`, derived from `AlpacaClient.is_paper` (fail-safe to `broker-paper:` — 2026-07-17 RC-1) | `AlpacaClient.get_positions()` | `pos.domain` from Alpaca `asset_class` (`us_equity`→equities, `us_option`→options, `crypto`→crypto) |
 | `IbkrReconciler` | `ibkr` | `live:ibkr` | `IBKRClient.get_positions()` | `pos.domain` from `parse_position_data` (STK→equities, OPT@FORECASTX→economics, OPT→equities, FUT→crypto) |
 | `KalshiReconciler` | `kalshi` | `live:kalshi` | `KalshiClient.get_positions()` | ticker-prefix classifier (`KXCPI…`→economics, `KXBTC…`→crypto, `KXHIGHTEMP…`→weather), falling back to `schemas._infer_domain` for sports, then `"other"` |
 | `PublicReconciler` | `public` | `live:public` | `PublicClient.get_positions()` | `pos.domain` from the SDK asset type |
@@ -108,6 +108,15 @@ Shared mechanics across the live reconcilers:
 - **Lazy client build** — the broker SDK (`httpx`/`ib_async`/Public SDK) is
   imported inside `_get_client()`, so importing a reconciler doesn't drag the
   SDK into unrelated modules. Tests inject a `MagicMock` client instead.
+- **Legacy-prefix adoption (Alpaca, 2026-07-17 RC-1)** — because writes target
+  the composite keys `(account, contract_id, side)` / `(account, broker)`, rows
+  written under the OTHER realness prefix would be frozen forever after a
+  prefix flip (and `nav.py`'s `live:` fold would keep counting stale paper rows
+  as real capital). `AlpacaReconciler.reconcile()` therefore starts with an
+  idempotent `reassign_account` pass on both ledgers: rows under the other
+  canonical label are re-keyed to the current one; collisions are **closed
+  (zeroed), never merged**; steady state is silent. A custom `account=`
+  override opts out.
 - **Multiplier-correct basis** — `basis_cents = avg_entry_cents × qty ×
   multiplier`, where the contract multiplier is ×100 for options, ×1 for
   equities/crypto, family-specific for futures (audit H10 / IBKR G7). Without
@@ -147,7 +156,9 @@ DriftEvaluator(policy=DEFAULT_POLICY).evaluate() -> DriftReport
   a `qty_pct` and a `cents_pct`. Patterns are matched **longest-prefix-first**;
   `*` is a literal wildcard suffix; an exact match always wins. No match ⇒
   zero-tolerance default. The shipped `DEFAULT_POLICY` is zero-tolerance for
-  `paper:*` and `live:kalshi`, and 5%/5% for `live:equities-alpaca`. (Tune in
+  `paper:*` and `live:kalshi`, and 5%/5% for `live:equities-alpaca` **and**
+  `broker-paper:equities-alpaca` (both labels the realness-derived Alpaca
+  resolver can produce — same broker API, same rounding noise). (Tune in
   config — don't edit the module constant for live deploys.)
 - **Qty and cents breach independently** — a position can trip on qty alone,
   cents alone, or both. `_exceeds` compares `|drift|` against `pct × max(base, 1)`.

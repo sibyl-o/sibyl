@@ -97,6 +97,8 @@ def fake_ledger() -> MagicMock:
     led = MagicMock()
     led.upsert.return_value = 0
     led.apply_broker_truth.return_value = True
+    # RC-1 legacy adoption unpacks (moved, closed) at the top of reconcile().
+    led.reassign_account.return_value = (0, 0)
     return led
 
 
@@ -141,7 +143,12 @@ def test_alpaca_option_multiplier_and_mark(fake_ledger):
     )
     client = MagicMock()
     client.get_positions = AsyncMock(return_value=[opt])
-    AlpacaReconciler(client=client, ledger=fake_ledger).reconcile()
+    # Inject a fake balances ledger — RC-1 legacy adoption would otherwise
+    # lazily build a REAL BalancesLedger inside reconcile() (unit tests must
+    # never reach a database).
+    balances = MagicMock()
+    balances.reassign_account.return_value = (0, 0)
+    AlpacaReconciler(client=client, ledger=fake_ledger, balances=balances).reconcile()
     # basis = 200 × 3 × 100 = 60000¢ (multiplier applied — audit H10).
     assert fake_ledger.upsert.call_args.kwargs["local_basis_cents"] == 60000
     # mark = current_price 250¢ × 100 = 25000¢ per contract (audit C1).

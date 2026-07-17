@@ -34,11 +34,23 @@
         <span class="title">Measurement Health · <span id="measurement-health-status" class="badge muted">…</span></span>
         <span class="muted">ADR-021 scoreboard invariants · alpha_event_ledger → model_performance_series · observe-only · 60s refresh</span>
       </div>
+      <!-- 2026-07-17 RC-4: the series and coverage tables answer DIFFERENT
+           questions about the SAME ledger rows. Unlabelled, weather_v2 FAIL
+           (stale_open) seven lines from weather PASS (coverage) read as a
+           self-contradiction on the page the front-door pill points at. Both
+           verdicts are correct at their own scope — label the scopes, never
+           "fix" either verdict. -->
+      <div id="measurement-health-series-header" class="muted" style="font-size: 11px; margin: 10px 12px 2px; padding: 8px 12px; border-left: 2px solid #444"><strong>Measurement health · per-model stream</strong> (is this model's stream scoreable?) · a FAIL here is about ONE model's series and can sit next to a per-domain settlement PASS below without contradiction — different question, same rows.</div>
       <div id="measurement-health-explainer" class="muted" style="font-size: 11px; margin: 0 12px 4px; padding: 8px 12px; border-left: 2px solid #444"></div>
       <div class="widget-body" id="measurement-health-mount"></div>
       <div id="measurement-health-unscored" class="muted" style="font-size: 11px; margin: 4px 12px 8px"></div>
-      <div id="measurement-health-coverage-header" class="muted" style="font-size: 11px; margin: 10px 12px 2px; padding: 8px 12px; border-left: 2px solid #444"><strong>Per-domain coverage funnel</strong> · recorded → settled → scored · surfaces a domain that records predictions but never settles (no series row, no settled rows) — the blind spot the series table above can't show. <strong>WARN</strong> = open rows aged past the resolution window (settlement starved); in-flight predictions stay INFO.</div>
+      <div id="measurement-health-coverage-header" class="muted" style="font-size: 11px; margin: 10px 12px 2px; padding: 8px 12px; border-left: 2px solid #444"><strong>Coverage funnel · per-domain settlement</strong> (did the domain settle enough to score?) · recorded → settled → scored · surfaces a domain that records predictions but never settles (no series row, no settled rows) — the blind spot the per-model stream table above can't show. <strong>WARN</strong> = open rows aged past the resolution window (settlement starved); in-flight predictions stay INFO.</div>
       <div class="widget-body" id="measurement-health-coverage-mount"></div>
+      <!-- Scalar-bracket partition coherence (RC-4): shipped in the payload on
+           every request, rendered nowhere. Observe-only — warn is amber,
+           never red; incoherence is a measurement caveat, not a breach. -->
+      <div id="soak-coherence-header" class="muted" style="font-size: 11px; margin: 10px 12px 2px; padding: 8px 12px; border-left: 2px solid #444"><strong>Bracket coherence · per-domain partitions</strong> (do each event's bracket probabilities sum to ≈1?) · scalar-bracket domains (crypto/weather) are mutually-exclusive partitions — Σp far from 1 means the recorded distribution is incoherent and RPS on those events is suspect.</div>
+      <div class="widget-body" id="soak-coherence-mount"></div>
     </div>
   </div>
 </div>
@@ -210,6 +222,53 @@
     return App.escapeHtml(String(num));
   }
 
+  // ── bracket_coherence (2026-07-17 RC-4) ───────────────────────────────
+  // Shipped on every /api/portal/measurement-health response; had zero
+  // renderers repo-wide (the only hit was a code comment in live.html).
+  // Observe-only: pass → good, anything else → warn (amber) — NEVER the red
+  // "bad" class, which stays reserved for genuine defects.
+  function renderCoherence(rows) {
+    const mount = document.getElementById("soak-coherence-mount");
+    if (!mount) return;
+    if (!rows || !rows.length) {
+      mount.replaceChildren();
+      const none = document.createElement("div");
+      none.className = "muted";
+      none.style.cssText = "font-size:11px;margin:4px 12px 8px";
+      none.textContent = "no partition domains recorded";
+      mount.appendChild(none);
+      return;
+    }
+    const cRows = rows.map(r => ({
+      domain: r.domain,
+      incoherent: `${r.n_incoherent == null ? 0 : r.n_incoherent}/${r.n_partition_events == null ? 0 : r.n_partition_events}`,
+      worst: r.worst_sum_p == null ? "—" : Number(r.worst_sum_p).toFixed(2),
+      mean: r.mean_sum_p == null ? "—" : Number(r.mean_sum_p).toFixed(3),
+      status: r.status,
+      _note: r.note || "",
+    }));
+    W.DenseTable.render(mount, {
+      pageSize: 10,
+      search: false,
+      columns: [
+        { key: "domain",     label: "Domain",     render: r => App.escapeHtml(String(r.domain)) },
+        { key: "incoherent", label: "Incoherent", render: r => App.escapeHtml(String(r.incoherent)) },
+        { key: "worst",      label: "Worst Σp",   render: r => App.escapeHtml(String(r.worst)) },
+        { key: "mean",       label: "Mean Σp",    render: r => App.escapeHtml(String(r.mean)) },
+        { key: "status",     label: "Status",
+          render: r => {
+            // Forced two-class choice — never mhStatusClass, whose "fail"
+            // branch would paint red. Incoherence is a caveat, not a breach.
+            const cls = r.status === "pass" ? "good" : "warn";
+            return `<span class="badge ${cls}" title="${App.escapeHtml(String(r._note))}">${App.escapeHtml(String(r.status || "warn").toUpperCase())}</span>`;
+          } },
+        { key: "note",       label: "Note",
+          render: r => `<span class="muted">${App.escapeHtml(String(r._note))}</span>` },
+      ],
+      rows: cRows,
+    });
+  }
+
   async function loadMeasurementHealth() {
     const root = document.getElementById("measurement-health-mount");
     if (!root) return;
@@ -330,6 +389,8 @@
           });
         }
       }
+      // Scalar-bracket partition coherence (RC-4) — see renderCoherence.
+      renderCoherence(data.bracket_coherence || []);
     } catch (err) {
       root.innerHTML = `<div class="page-error">measurement-health load failed: ${App.escapeHtml(err.message || String(err))}</div>`;
     }

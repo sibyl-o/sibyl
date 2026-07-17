@@ -3502,9 +3502,19 @@ def _read_portfolio_nav(reader: Any, *, window_h: int = 168, curve: bool = True)
             out["curve"] = persisted
             out["curve_source"] = "history"
         else:
-            live_offset = snap.live_cash_cents + snap.live_value_cents
+            # Non-paper pedestal under the reconstructed paper curve: ALL
+            # ledger money — broker-paper AND live. Post-tiering (Task 6)
+            # live_* alone undercounts by the broker-paper cents, making the
+            # reconstructed sparkline disagree with the same payload's
+            # total_nav_cents.
+            ledger_offset = (
+                snap.live_cash_cents
+                + snap.live_value_cents
+                + snap.broker_paper_cash_cents
+                + snap.broker_paper_value_cents
+            )
             out["curve"] = navmod.reconstruct_curve(
-                states, live_offset_cents=live_offset, window_h=window_h
+                states, live_offset_cents=ledger_offset, window_h=window_h
             )
             out["curve_source"] = "reconstructed"
 
@@ -4484,10 +4494,19 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     ) -> dict[str, Any]:
         """The whole book's worth — one number the headline + Live chart can trust.
 
-        Folds three sources that previously never met on one surface:
+        Folds sources that previously never met on one surface, across three
+        realness tiers keyed on ``account`` prefix (2026-07-17 Task 6):
           * paper-book equity (``read_paper_states`` — books own their positions),
+          * broker-paper cash + marked value (``broker_balances`` /
+            ``positions_ledger``, ``broker-paper:*`` accounts — a real broker
+            connection, e.g. Alpaca, holding SIMULATED money),
           * live-broker cash (``broker_balances``, ``live:*`` accounts),
           * marked live position value (``positions_ledger``, ``live:*`` accounts).
+
+        ``live_cash_cents``/``live_value_cents`` mean real capital only;
+        ``broker_paper_cash_cents``/``broker_paper_value_cents`` carry the
+        broker-paper tier so a consumer never has to guess which ``live:``-ish
+        row is actually real money.
 
         ``curve`` returns the equity time-series: the persisted
         ``portfolio_nav_history`` once it has ≥2 points in-window (the true total),
@@ -4518,7 +4537,9 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
         Query params:
             domain: filter by domain (equities, crypto, economics, ...).
-            account: filter by account (paper:equities, live:equities-alpaca, ...).
+            account: filter by account (paper:equities, live:equities-alpaca,
+                broker-paper:equities-alpaca, ...). The Alpaca prefix derives
+                from AlpacaClient.is_paper — live: means real money.
             open_only: True (default) excludes rows where local_qty AND
                 broker_qty are both 0 — closed positions kept as history.
 
@@ -7446,6 +7467,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     "equity_cents": int(s.get("equity_cents") or 0),
                     "open_positions": int(s.get("open_positions") or 0),
                     "pnl_history": history_compact,
+                    # Book start (epoch seconds, ledger-backed rows only) —
+                    # cohortLeverStatus derives "convergent until" from it
+                    # (2026-07-17 RC-6). None for residual-snapshot fallbacks;
+                    # the frontend then makes no cap claim for the row.
+                    "started_at": s.get("started_at"),
                 }
             )
             seen.add(horizon)

@@ -189,6 +189,12 @@ code, pre {
 }
 .topbar .stat-label { color: var(--muted); font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.04em; } /* TYPO-SCALE-02 rem */
 .topbar .stat-value { font-family: var(--font-mono); font-weight: 600; }
+/* 2026-07-17: topbar paper/real split. sim is deliberately muted — it is not
+   performance; real is cyan only because it is real capital, NOT because it is
+   confirmed alpha (that anchor lives on Pulse and is $0). */
+.stat-split { font-size: 10px; color: var(--faint); margin-left: 6px; font-variant-numeric: tabular-nums; }
+.stat-split .sim  { color: var(--muted); }
+.stat-split .real { color: var(--live); }
 .topbar .topbar-link {
   color: inherit;
   text-decoration: none;
@@ -853,6 +859,10 @@ table.dense .truncate {
   margin-right: 4px;
 }
 .conn-dot.live { background: var(--green); box-shadow: 0 0 6px rgba(0, 214, 143, 0.6); }
+/* 2026-07-17: connection state is not a skill claim — never --confirmed. The CI
+ * health dot (#ci-dot) deliberately keeps the shared green; only the websocket
+ * dot is neutralized. */
+#ws-dot.live { background: var(--muted); box-shadow: none; }
 .conn-dot.dead { background: var(--red); }
 /* Phase L.30 — yellow for in-flight CI runs (--yellow may not exist in
  * all themes; pick a stable yellow with a soft glow). */
@@ -999,8 +1009,9 @@ table.dense .truncate {
 .pu-sub { font-size: 11.5px; color: var(--muted); margin-top: 4px; line-height: 1.4; }
 .pu-empty { color: #5a6472; font-family: var(--font-mono); font-size: 11.5px; padding: 8px 2px; }
 
-/* honest money */
-.pu-money { display: grid; grid-template-columns: 1fr 1fr 1.3fr; gap: 10px; }
+/* honest money — Paper / Broker-paper / Live / Live-confirmed-alpha anchor
+   (three realness tiers + the $0-by-construction anchor, Task 6 2026-07-17) */
+.pu-money { display: grid; grid-template-columns: 1fr 1fr 1fr 1.3fr; gap: 10px; }
 @media (max-width: 900px) { .pu-money { grid-template-columns: 1fr; } }
 .pu-m { border: 1px solid var(--hair); border-radius: 5px; padding: 13px 14px; }
 .pu-m.ghost { background: repeating-linear-gradient(45deg, #12151b, #12151b 6px, #10131a 6px, #10131a 12px);

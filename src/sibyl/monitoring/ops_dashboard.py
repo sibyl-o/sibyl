@@ -555,6 +555,14 @@ class DashboardDataReader:
             "positions": holdings,
             "pnl_history": pnl_history,
             "start_time": None,
+            # Book start = first entry of the UNTRUNCATED nav_history (this
+            # parser sees the full series; pnl_history above keeps only the
+            # last 64 points, so ITS first entry stops being the book start
+            # once the book ages). Consumed by the horizons panel's
+            # cohortLeverStatus — a horizon (max_holding_days) force-exit cap
+            # cannot have fired before started_at + horizon, so younger
+            # cohorts are convergent by construction (2026-07-17 RC-6).
+            "started_at": (nav_history[0] or {}).get("ts"),
             "kill_switch": {},
             "sharpe": metrics["sharpe"],
             "sortino": metrics["sortino"],

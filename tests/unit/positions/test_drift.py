@@ -75,6 +75,15 @@ class TestMatchPolicy:
         policy = {"paper:*": DriftThresholds(qty_pct=5.0)}
         assert _match_policy("research:festina", policy) == DriftThresholds()
 
+    def test_broker_paper_alpaca_matches_default_policy(self) -> None:
+        # 2026-07-17 RC-1 follow-up: the realness-derived rename must keep
+        # Alpaca's rounding slack. An unmatched account falls back to
+        # DriftThresholds() zero tolerance — which would turn ANY nonzero
+        # drift on the renamed account into a CRITICAL escalation.
+        assert _match_policy("broker-paper:equities-alpaca", DEFAULT_POLICY) == DriftThresholds(
+            qty_pct=5.0, cents_pct=5.0
+        )
+
 
 # ── _exceeds ──────────────────────────────────────────────────────────
 
@@ -205,6 +214,12 @@ class TestDefaultPolicy:
 
     def test_alpaca_has_rounding_slack(self) -> None:
         assert DEFAULT_POLICY["live:equities-alpaca"].qty_pct == 5.0
+
+    def test_broker_paper_alpaca_has_same_slack(self) -> None:
+        # Same broker API, same rounding noise — the realness of the money
+        # doesn't change the drift tolerance (2026-07-17 RC-1 follow-up).
+        assert DEFAULT_POLICY["broker-paper:equities-alpaca"].qty_pct == 5.0
+        assert DEFAULT_POLICY["broker-paper:equities-alpaca"].cents_pct == 5.0
 
     def test_kalshi_is_zero_tolerance(self) -> None:
         # Integer contracts; expect exact match.

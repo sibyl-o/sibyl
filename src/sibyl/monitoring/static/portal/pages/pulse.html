@@ -206,6 +206,11 @@
       el("div", { cls: "val", text: fmtUSD(nav.paper_equity_cents) }),
       el("div", { cls: "note", text: (nav.n_paper_books || "") + " paper books · exploratory, ghosted so it can't be read as performance" }),
     ]));
+    mount.appendChild(el("div", { cls: "pu-m ghost" }, [
+      el("div", { cls: "lbl", text: "Broker-paper NAV · simulated at a real broker" }),
+      el("div", { cls: "val", text: fmtUSD((nav.broker_paper_cash_cents || 0) + (nav.broker_paper_value_cents || 0)) }),
+      el("div", { cls: "note", text: "a real broker connection holding simulated money — ghosted, never counted as real" }),
+    ]));
     mount.appendChild(el("div", { cls: "pu-m" }, [
       el("div", { cls: "lbl", text: "Live NAV · real capital" }),
       el("div", { cls: "val", style: "color:#E6EAF0", text: fmtUSD(liveCents) }),

@@ -25,6 +25,11 @@ VALID_BROKERS = frozenset(
     {"alpaca", "kalshi", "polymarket", "kraken", "bybit", "paper", "ibkr", "public"}
 )
 
+# SAME literal as ledger.py's _ADOPTION_LOCK_KEY (kept local for the same
+# no-cross-import reason) — sharing the key serializes account adoption
+# across both tables and across processes (merge-gate 2026-07-17 A).
+_ADOPTION_LOCK_KEY = "sibyl-alpaca-adoption"
+
 
 @dataclass
 class BalanceRow:
@@ -92,6 +97,98 @@ class BalancesLedger:
             )
             row = cur.fetchone()
             return int(row[0]) if row else 0
+
+    def reassign_account(self, *, old_account: str, new_account: str) -> tuple[int, int]:
+        """Re-key balance rows from ``old_account`` to ``new_account``.
+
+        Cash-side twin of ``PositionsLedger.reassign_account`` (2026-07-17
+        RC-1 legacy-prefix adoption): the Alpaca account label became
+        realness-derived, and UPSERTs target ``(account, broker)`` (UNIQUE,
+        migration 034), so a reading written under the retired label would
+        otherwise sit frozen — still folded into nav.py's ``live:`` cash.
+
+        Collision rule: if ``(new_account, broker)`` already has a reading,
+        the legacy row's cash is zeroed — never summed — with the pre-zero
+        amount logged (audit trail). Concurrency + scar hygiene mirror
+        ``PositionsLedger.reassign_account`` (merge-gate 2026-07-17 A/B):
+        same advisory-lock key first (adoption serializes across BOTH
+        tables), then $0 scars under either account are deleted so a scar
+        under the target key can't block a flip-back move and cause the real
+        source row to be zeroed. Idempotent: steady state returns ``(0, 0)``
+        and logs nothing.
+
+        Returns ``(n_moved, n_collisions_zeroed)``.
+        """
+        if old_account == new_account:
+            return (0, 0)
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            # Serialize adoption across processes (merge-gate A) — same key
+            # as PositionsLedger; released at commit/rollback.
+            cur.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                (_ADOPTION_LOCK_KEY,),
+            )
+            # Scar hygiene (merge-gate B): a zeroed legacy reading under the
+            # TARGET key would block a flip-back move via the bare NOT
+            # EXISTS. Scars carry no cash; delete them under both accounts.
+            cur.execute(
+                """
+                DELETE FROM broker_balances
+                WHERE account IN (%s, %s) AND cash_cents = 0
+                """,
+                (old_account, new_account),
+            )
+            # Move: only rows with no counterpart under the new key, so the
+            # UNIQUE(account, broker) constraint can't be violated.
+            cur.execute(
+                """
+                UPDATE broker_balances SET
+                    account = %s,
+                    version = version + 1
+                WHERE account = %s
+                  AND NOT EXISTS (
+                      SELECT 1 FROM broker_balances b2
+                      WHERE b2.account = %s
+                        AND b2.broker = broker_balances.broker
+                  )
+                """,
+                (new_account, old_account, new_account),
+            )
+            moved = int(cur.rowcount or 0)
+            # Collisions: the new key already has a (fresher) reading — zero
+            # the legacy cash rather than merging two eras of money. The
+            # prev CTE snapshots the PRE-zero amount for the audit log (a
+            # bare RETURNING on UPDATE yields the post-update zero).
+            cur.execute(
+                """
+                WITH prev AS (
+                    SELECT account, broker, cash_cents
+                    FROM broker_balances
+                    WHERE account = %s AND cash_cents <> 0
+                    FOR UPDATE
+                )
+                UPDATE broker_balances SET
+                    cash_cents = 0,
+                    version = version + 1
+                FROM prev
+                WHERE broker_balances.account = prev.account
+                  AND broker_balances.broker = prev.broker
+                RETURNING prev.broker, prev.cash_cents
+                """,
+                (old_account,),
+            )
+            collided = cur.fetchall() or []
+        for broker, cash_cents in collided:
+            logger.warning(
+                "broker_balances: %s already has a %s reading — zeroed the "
+                "legacy %s row instead of merging (adoption collision; "
+                "zeroed cash_cents=%s)",
+                new_account,
+                broker,
+                old_account,
+                cash_cents,
+            )
+        return (moved, len(collided))
 
     def snapshot(self, *, account: str | None = None) -> list[BalanceRow]:
         """Read all balance rows, newest-reconciled first. Filter by ``account``."""

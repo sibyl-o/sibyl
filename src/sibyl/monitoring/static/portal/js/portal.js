@@ -42,6 +42,11 @@
                          "f": "festina", "t": "sports", "h": "alpha-health", "p": "paper-soak",
                          // NAV-02: paper-trading and prs reassigned to free single-key chords
                          "b": "paper-trading", "q": "prs" };
+  // Review fix 2026-07-17: max age for _navBreakdownCache before the WS
+  // topbar handler treats it as too stale to merge. 5 min = 5 missed 60s
+  // polls — past that, persistent poll failure means the cached breakdown
+  // is stale enough that the no-breakdown "—" guard beats guessing.
+  const NAV_BREAKDOWN_TTL_MS = 300_000;
 
   const App = window.SibylPortal = {
     state: {
@@ -113,6 +118,12 @@
       // W3-T3: track the last worklist signature received from the server push
       // so the topbar WS handler knows when to trigger a worklist refetch.
       this._lastWorklistSig = null;
+      // Last full /api/portal/portfolio/nav payload (with breakdown) — the WS
+      // topbar push carries only blended scalars and merges over this cache.
+      this._navBreakdownCache = null;
+      // Date.now() the cache was last refreshed — the WS handler only trusts
+      // it within NAV_BREAKDOWN_TTL_MS (see below).
+      this._navBreakdownCacheAt = null;
       this.refreshTopbar();
       // W3-T3 Poll→Push: topbar (NAV / day-P&L / halts / worklist) is now
       // pushed server-side every ~7s via {event:'topbar'} on /ws/live.
@@ -156,27 +167,34 @@
       // "all clear") via the existing refreshTopbar() error path.
       this.on("topbar", (evt) => {
         try {
-          // NAV
-          const nav = typeof evt.total_nav_cents === "number" ? evt.total_nav_cents : null;
-          if (nav !== null) {
-            const navEl = document.getElementById("topbar-nav");
-            if (navEl) {
-              if (this.flashIfChanged) this.flashIfChanged(navEl, nav);
-              navEl.textContent = this.fmtUSD(nav / 100);
-            }
+          // Review fix 2026-07-17: the server push carries ONLY blended scalars
+          // (_compute_topbar_snapshot: total_nav_cents / day_pnl_cents /
+          // halt_count / worklist_sig — no breakdown, no day_pnl_source, no
+          // paper_day_pnl_cents). Merge the fresh scalars over the full nav
+          // payload cached by refreshTopbar so the split cells keep their
+          // last-known values instead of being clobbered to "$0 sim · all
+          // real" every ~7s. With no cache yet, renderTopbarMoney's
+          // no-breakdown guard renders "—" split cells (unknown, never real).
+          //
+          // Review fix 2026-07-17: if 60s polling has been failing while the
+          // WS stays alive, this cache can go arbitrarily stale. Only trust
+          // it within NAV_BREAKDOWN_TTL_MS — past that, fall through to the
+          // bare event (rendered "—" by the no-breakdown guard) rather than
+          // merge fresh scalars onto a breakdown that may no longer reflect
+          // reality.
+          const cacheAge = this._navBreakdownCacheAt ? Date.now() - this._navBreakdownCacheAt : Infinity;
+          const cached = (this._navBreakdownCache && cacheAge < NAV_BREAKDOWN_TTL_MS)
+            ? this._navBreakdownCache
+            : null;
+          // Panel review 2026-07-17: only overwrite cached scalars with values
+          // the push actually carries as finite numbers — a malformed push
+          // must not clobber known-good totals with undefined/NaN.
+          const merged = cached ? { ...cached } : null;
+          if (merged) {
+            if (Number.isFinite(evt.total_nav_cents)) merged.total_nav_cents = evt.total_nav_cents;
+            if (Number.isFinite(evt.day_pnl_cents)) merged.day_pnl_cents = evt.day_pnl_cents;
           }
-          // Day P&L
-          const dayPnl = typeof evt.day_pnl_cents === "number" ? evt.day_pnl_cents : null;
-          if (dayPnl !== null) {
-            const pnlEl = document.getElementById("topbar-day-pnl");
-            if (pnlEl) {
-              if (this.flashIfChanged) this.flashIfChanged(pnlEl, dayPnl);
-              pnlEl.textContent = this.fmtUSDDelta(dayPnl / 100);
-              pnlEl.classList.toggle("pos", dayPnl > 0);
-              pnlEl.classList.toggle("neg", dayPnl < 0);
-              if (this.applyPnLClass) this.applyPnLClass(pnlEl, dayPnl / 100);
-            }
-          }
+          this.renderTopbarMoney(merged || evt);
           // Halt cell — push carries halt_count (integer).
           // Synthesise a halts array so renderTopbarHalt's three-state logic
           // ("null=unknown", "[]= confirmed 0", "[..]=active") applies cleanly.
@@ -671,7 +689,9 @@
         dot.classList.toggle("live", live);
         dot.classList.toggle("dead", !live);
       }
-      if (txt) txt.textContent = live ? "live" : "offline";
+      // 2026-07-17 RC-1: this dot means the WEBSOCKET is up. It does not mean
+      // live capital, live routing, or confirmed alpha. Do not call it "live".
+      if (txt) txt.textContent = live ? "connected" : "offline";
     },
 
     /* ─────── Phase L.30 — global CI health dot in header ─────── */
@@ -808,6 +828,88 @@
       all.forEach(h => { try { h(evt); } catch (e) { console.error("handler err:", e); } });
     },
 
+    /* 2026-07-17 review RC-2: the topbar is in the app shell, so whatever it
+     * renders appears on all 23 pages. It used to render ONE blended
+     * total_nav_cents while the payload already carried the split — which
+     * defeated Pulse's "split, never blended" band 18px below it.
+     * paper_day_pnl_cents / day_pnl_source come from the nav route unchanged;
+     * this only stops discarding them. Realness of the live_* buckets is now
+     * ledger-derived (Task 6, 2026-07-17): nav.py splits paper: /
+     * broker-paper: / live: so live_cash_cents/live_value_cents mean real
+     * capital only — broker-paper: (a real broker connection holding
+     * simulated money) folds into its own tier instead. */
+    renderTopbarMoney(navData) {
+      if (!navData) return;
+      const navEl = document.getElementById("topbar-nav");
+      const simEl = document.getElementById("topbar-nav-sim");
+      const realEl = document.getElementById("topbar-nav-real");
+      const total = navData.total_nav_cents;
+      // Panel review 2026-07-17: money guards use Number.isFinite, not
+      // typeof — `typeof NaN === "number"` passes, and every NaN comparison
+      // is false, so a malformed payload could render "$NaN" on all 23 pages
+      // AND slip the incoherent-split guard below.
+      if (navEl && Number.isFinite(total)) {
+        if (this.flashIfChanged) this.flashIfChanged(navEl, total);
+        navEl.textContent = this.fmtUSD(total / 100);
+      }
+      // Set below when the breakdown branch finds sim/real don't add up to
+      // total (stale cache / topology change) — suppresses the day-P&L note
+      // too, since that note also implies a trustworthy split.
+      let splitIncoherent = false;
+      // Review fix 2026-07-17: no breakdown ⇒ no split claim. The WS topbar
+      // push and the /api/trading fallback carry ONLY blended scalars; treating
+      // an absent breakdown as {} computed sim=0 / real=total and labeled the
+      // fully blended NAV as 100% real. Unknown realness renders as unknown
+      // ("—"), never as real. The blended headline total still renders above.
+      if (!navData.breakdown) {
+        if (simEl) simEl.textContent = "—";
+        if (realEl) realEl.textContent = "—";
+      } else {
+        const b = navData.breakdown;
+        const sum = (o) => Object.values(o || {}).reduce((a, v) => a + (v || 0), 0);
+        // broker_paper_* are populated by the ledger realness tier (Task 6,
+        // 2026-07-17): breakdown.broker_paper_cash/broker_paper_value are
+        // real broker connections holding SIMULATED money (e.g. Alpaca
+        // paper), so they belong in sim, not real — nav.py folds them out of
+        // live_cash_cents/live_value_cents for exactly this reason.
+        const simCents = sum(b.paper) + sum(b.broker_paper_cash) + sum(b.broker_paper_value);
+        const realCents = (Number.isFinite(total) && Number.isFinite(simCents))
+          ? total - simCents
+          : null;
+        // Incoherent split (stale cache / topology change / non-finite
+        // arithmetic) renders unknown, never a negative "real" and never NaN.
+        splitIncoherent = !Number.isFinite(total) || !Number.isFinite(simCents)
+          || realCents < 0 || simCents > total;
+        if (splitIncoherent) {
+          if (simEl) simEl.textContent = "—";
+          if (realEl) realEl.textContent = "—";
+        } else {
+          if (simEl) simEl.textContent = this.fmtUSD(simCents / 100);
+          if (realEl && realCents !== null) realEl.textContent = this.fmtUSD(realCents / 100);
+        }
+      }
+
+      const pnlEl = document.getElementById("topbar-day-pnl");
+      const noteEl = document.getElementById("topbar-day-pnl-note");
+      const dayPnl = navData.day_pnl_cents;
+      if (pnlEl && Number.isFinite(dayPnl)) {
+        if (this.flashIfChanged) this.flashIfChanged(pnlEl, dayPnl);
+        pnlEl.textContent = this.fmtUSDDelta(dayPnl / 100);
+        pnlEl.classList.toggle("pos", dayPnl > 0);
+        pnlEl.classList.toggle("neg", dayPnl < 0);
+        if (this.applyPnLClass) this.applyPnLClass(pnlEl, dayPnl / 100);
+      }
+      // An unqualified Day P&L implies attributable performance. When the
+      // route says it summed everything, say so rather than imply skill.
+      // No-breakdown payloads clear the note too — no split claims at all.
+      if (noteEl) {
+        const paperPnl = navData.paper_day_pnl_cents;
+        noteEl.textContent = (!splitIncoherent && navData.breakdown && navData.day_pnl_source === "total" && Number.isFinite(paperPnl))
+          ? "incl. " + this.fmtUSDDelta(paperPnl / 100) + " sim"
+          : "";
+      }
+    },
+
     /* ─────── Top-bar refresh ─────── */
     async refreshTopbar() {
       // Skip interval firings when the tab is hidden; the visibilitychange
@@ -850,20 +952,16 @@
         }
         const items = Array.isArray(worklist.items) ? worklist.items : [];
 
-        // NAV — flash on change, format, write text.
-        const navEl = document.getElementById("topbar-nav");
-        if (this.flashIfChanged) this.flashIfChanged(navEl, nav);
-        navEl.textContent = this.fmtUSD(nav / 100);
-
-        // Day P&L — flash on change + apply PnL conditional class + sign tint.
-        const pnlEl = document.getElementById("topbar-day-pnl");
-        if (this.flashIfChanged) this.flashIfChanged(pnlEl, dayPnl);
-        pnlEl.textContent = this.fmtUSDDelta(dayPnl / 100);
-        pnlEl.classList.toggle("pos", dayPnl > 0);
-        pnlEl.classList.toggle("neg", dayPnl < 0);
-        if (this.applyPnLClass) {
-          this.applyPnLClass(pnlEl, dayPnl / 100);
+        // Cache the full nav payload (WITH breakdown) so the WS topbar push —
+        // which carries only blended scalars — can merge fresh totals over the
+        // last-known split fields instead of clobbering the split cells.
+        if (navData && navData.breakdown) {
+          this._navBreakdownCache = navData;
+          this._navBreakdownCacheAt = Date.now();
         }
+        // The /api/trading fallback object has no breakdown, so the
+        // no-breakdown guard in renderTopbarMoney renders "— sim · — real".
+        this.renderTopbarMoney(navData || { total_nav_cents: nav, day_pnl_cents: dayPnl });
 
         // ALERT — top item by severity (any kind). Informational; surfaces
         // anomalies/cohorts that ALERT-only is sufficient to flag.
