@@ -177,3 +177,10 @@ safe-merge *ARGS:
 #   just release-check --full          # C11 runs the local integration suite
 release-check *ARGS:
     ./scripts/verify_release_criteria.sh {{ARGS}}
+
+# ADR-026 v1.1 readiness scorecard (9 M-criteria). Same flags as release-check;
+# expected RED mid-v1.1 (M1 calendar-gated on the 2026-08-19 look). Examples:
+#   just release-check-v11             # full run (ssh's to gmk for M1/M2/M4/M5)
+#   just release-check-v11 --no-remote # local-only; gmk-side gates → SKIP
+release-check-v11 *ARGS:
+    ./scripts/verify_release_criteria.sh --v11 {{ARGS}}
