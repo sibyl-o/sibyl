@@ -278,7 +278,14 @@ def aggregate(
             if rel >= thr.rel_threshold and st.spearman <= thr.spearman_max
         )
         n_inf = len(informative)
-        disc = n_inf > 0 and n_pass >= max(2, math.ceil(n_inf / 2))
+        # Require a majority of informative buckets, and >=2 when there ARE >=2
+        # (the anti-lucky-bucket guard). But a group with a SINGLE informative
+        # bucket (e.g. ood_strike, which is one fixed-TTE bucket by design, or an
+        # in_dist regime where 2 of 3 TTEs are uninformative) must be decidable on
+        # that one bucket — otherwise `viable` is unreachable and a genuinely
+        # OOD-strike-discriminating model is silently downgraded to `ood_flat`.
+        need = 1 if n_inf == 1 else max(2, math.ceil(n_inf / 2))
+        disc = n_inf > 0 and n_pass >= need
         out[cr] = DiscResult(disc, max(rels) if rels else 0.0, n_inf, n_pass)
     return out
 
@@ -322,14 +329,22 @@ def deadhead_probe(
     thr: Thresholds,
 ) -> DeadHeadStats:
     in_spread = _mean_pairwise_l2(sequences)
-    if in_spread < thr.input_feature_floor:
-        return DeadHeadStats(
-            0.0, in_spread, _final_layer_l2(expert), dead=False, probe_degenerate=True
-        )
+    # Inputs must be VERIFIABLY distinct before we assert `dead`. They aren't when
+    # the spread is below floor (identical inputs) OR non-finite — the crypto feature
+    # set carries a large NaN family (CEX order-book block, NaN until the capture
+    # daemon's first enable), and any NaN makes the pairwise L2 NaN. In both cases we
+    # cannot tell a dead head from a degenerate probe, so we report probe_degenerate
+    # and never assert `dead` (spec Probe B contract). `NaN < floor` is False, so
+    # without the explicit isfinite check the NaN case would silently slip through.
+    degenerate = not math.isfinite(in_spread) or in_spread < thr.input_feature_floor
     outs = np.array([float(predict_fn(s)) for s in sequences], dtype=float)
-    var = float(outs.var())
+    var = float(outs.var())  # recorded even when degenerate (preserves the signal)
     return DeadHeadStats(
-        var, in_spread, _final_layer_l2(expert), dead=var < thr.dead_var, probe_degenerate=False
+        var,
+        in_spread,
+        _final_layer_l2(expert),
+        dead=(not degenerate) and var < thr.dead_var,
+        probe_degenerate=degenerate,
     )
 
 
@@ -417,7 +432,7 @@ def summarize(
 
 
 def run_triage(
-    *, members, assets, windows, load_prices, make_predictor, cfg, thr, ann_vol, as_of, tft_model_id
+    *, members, assets, load_prices, make_predictor, cfg, thr, ann_vol, as_of, tft_model_id
 ) -> dict:
     prices = {a: load_prices(a) for a in assets}
     spot = {a: float(prices[a]["close"].iloc[-1]) for a in assets}
@@ -509,6 +524,18 @@ def _weak_flag(disc, thr) -> bool:
     return r is not None and thr.weak_rel_lo <= r.best_rel < thr.rel_threshold
 
 
+def _json_safe(obj: Any) -> Any:
+    # Non-finite floats (NaN/Inf) are not valid JSON per RFC-8259; map them to null
+    # so downstream consumers with strict parsers can read the artifact.
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_json_safe(v) for v in obj]
+    return obj
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="v17 cohort viability triage — Phase 1 (read-only)")
     ap.add_argument("--config", default="configs/paper_crypto_v17_cohort.toml")
@@ -586,7 +613,6 @@ def main(argv: list[str] | None = None) -> int:
     rep = run_triage(
         members=enumerate_cohort(args.config),
         assets=tuple(args.assets.split(",")),
-        windows=1,
         load_prices=load_prices,
         make_predictor=make_predictor,
         cfg=GridConfig(),
@@ -597,7 +623,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     out = Path(args.out_dir) / f"v17_cohort_triage_{as_of.strftime('%Y%m%dT%H%M%SZ')}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(rep, indent=1, default=str) + "\n")
+    # Sanitize non-finite floats (deadhead input_feature_spread is NaN on the NaN-heavy
+    # crypto feature set) to null so the artifact is RFC-8259 valid for any consumer.
+    out.write_text(json.dumps(_json_safe(rep), indent=1, default=str) + "\n")
     print(f"\nv17 triage → {out}")
     for mid, m in rep["models"].items():
         print(f"  {mid:28s} {m['verdict']}{' (weak)' if m['weak'] else ''}")

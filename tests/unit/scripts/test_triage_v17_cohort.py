@@ -264,6 +264,27 @@ def test_distinct_inputs_varying_output_alive():
     assert s.dead is False
 
 
+def test_nan_input_spread_is_probe_degenerate_not_dead():
+    # The crypto feature set carries a large NaN family, so the pairwise-L2 input
+    # spread is NaN. "Can't verify inputs are distinct" must map to probe_degenerate
+    # (never dead) — `NaN < floor` is False, so an explicit isfinite guard is required.
+    seqs = [np.full((8, 4), i, float) for i in range(4)]
+    seqs[0][0, 0] = float("nan")  # one NaN feature poisons the pairwise L2
+    s = deadhead_probe(lambda x: 0.0, seqs, thr=Thresholds())
+    assert not math.isfinite(s.input_feature_spread)
+    assert s.probe_degenerate is True and s.dead is False
+
+
+def test_single_informative_bucket_can_discriminate():
+    # A (construction, regime) group with ONE informative bucket (ood_strike is a
+    # single fixed-TTE bucket by design) must be decidable on that bucket; otherwise
+    # the max(2,..) floor makes it never discriminate and `viable` is unreachable.
+    stats = {"clean|ood_strike|1.0d": BucketStat(0.9, -1.0, 0.0, 7)}
+    ref = {"clean|ood_strike|1.0d": 1.0}
+    r = aggregate(stats, ref, thr=Thresholds())[("clean", "ood_strike")]
+    assert r.n_informative == 1 and r.n_pass == 1 and r.discriminates is True
+
+
 def _disc(clean_in, inter_in, ood_strike):
     return {
         ("clean", "in_dist"): DiscResult(clean_in, 1, 4, 4 if clean_in else 0),
@@ -364,7 +385,6 @@ def test_run_triage_ood_flat_end_to_end():
     rep = run_triage(
         members=members,
         assets=("BTC", "ETH"),
-        windows=1,
         load_prices=_fake_prices,
         make_predictor=lambda m: _Fake(m.model_id),
         cfg=GridConfig(),
@@ -401,7 +421,6 @@ def test_run_triage_deadhead_routes_real_stats():
         return run_triage(
             members=members,
             assets=("BTC",),
-            windows=1,
             load_prices=_fake_prices,
             make_predictor=lambda m: _FlatFake(m.model_id, dh),
             cfg=GridConfig(),
@@ -440,7 +459,6 @@ def test_run_triage_multi_asset_does_not_drop_btc():
     rep = run_triage(
         members=members,
         assets=("BTC", "ETH"),
-        windows=1,
         load_prices=_fake_prices,
         make_predictor=lambda m: _AssetFake(m.model_id),
         cfg=GridConfig(),
@@ -453,3 +471,34 @@ def test_run_triage_multi_asset_does_not_drop_btc():
     assert model["verdict"] == "ood_flat"  # BTC's discrimination survived the combine
     assert model["per_asset"]["BTC"]["clean|in_dist"]["discriminates"] is True
     assert model["per_asset"]["ETH"]["clean|in_dist"]["discriminates"] is False
+
+
+class _ViableFake:  # discriminates strike in EVERY regime (in_dist AND serving-OOD)
+    expert = None
+
+    def __init__(self, mid):
+        self.model_id = mid
+
+    def predict_prob(self, pt, prices):
+        # A smooth monotone sigmoid in moneyness — stays interior across the wide
+        # ±45% ood_strike grid (a hard-clipped ramp would saturate to a step and its
+        # spearman ties would fail the shape gate), so it discriminates OOD strikes too.
+        m = pt.strike / float(prices["close"].iloc[-1])
+        return 1.0 / (1.0 + math.exp(12.0 * (m - 1.0)))
+
+
+def test_run_triage_viable_is_reachable():
+    # Regression for the single-bucket aggregate bug: a model that discriminates strike
+    # in clean in-dist AND serving-OOD strikes must reach `viable`, not `ood_flat`.
+    rep = run_triage(
+        members=[CohortMember("crypto_m0_v17", "tft")],
+        assets=("BTC",),
+        load_prices=_fake_prices,
+        make_predictor=lambda m: _ViableFake(m.model_id),
+        cfg=GridConfig(),
+        thr=Thresholds(),
+        ann_vol=0.6,
+        as_of=datetime(2026, 7, 17, tzinfo=UTC),
+        tft_model_id="crypto_m0_v17",
+    )
+    assert rep["models"]["crypto_m0_v17"]["verdict"] == "viable"
