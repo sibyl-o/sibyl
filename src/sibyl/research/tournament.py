@@ -1410,17 +1410,22 @@ class CryptoTournament(Tournament):
 class NFLTournament(Tournament):
     """NFL-specific tournament — Brier-skill on settled prediction-market contracts.
 
-    Baseline 0.62 derives from nfl_v3's published 61.8% accuracy
-    (CLAUDE.md). Game outcomes are noisy enough that the floor for
-    "better than prod" is small; Brier-skill > 0.625 means a
-    consistent (1.5%-pt) improvement over v3.
+    Baseline 0.636 = the honest LF-v4 rebaseline bar (nfl_lf4_20260711
+    val-2025 accuracy, ADR-024). The previous 0.62 derived from nfl_v3's
+    "published 61.8% accuracy" — a number ADR-024 declared INVALID
+    (leakage-era: nfl_v3's 418-feature set carried lookahead features), so
+    challengers were under-barred by ~1.6 accuracy points vs the real
+    incumbent. Rebaseline discipline (ADR-024 §Consequences): when
+    production rebaselines, this default MUST move with it — the daily
+    tournament run logs a static-bar warning precisely so a stranded bar is
+    visible, not silent.
     """
 
     def __init__(
         self,
         *,
         state_path: Path | str | None = None,
-        baseline_ic: float = 0.62,
+        baseline_ic: float = 0.636,
         promotion_ic_delta: float = 0.005,
         promotion_streak_required: int = 4,
         max_active: int = MAX_ACTIVE_CHALLENGERS,

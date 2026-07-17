@@ -1,0 +1,19 @@
+[Unit]
+Description=Sibyl NFL late-week injuries refresh (injuries only — Sat, before Sunday serving)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Injuries ONLY: the full weekly ingest runs Tue 09:00 UTC, but official NFL
+# injury reports post Wed-Fri — without this refresh, Sunday serving reads
+# Tuesday's injuries table and the production model's injury_advantage /
+# away_injury_severity features are 4-6 days stale every week (2026-07-16
+# audit). Runs ingest_injuries.R alone (~minutes, not the 3600s full sweep).
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl ingest nfl injuries
+TimeoutStartSec=900
+
+[Install]
+WantedBy=default.target

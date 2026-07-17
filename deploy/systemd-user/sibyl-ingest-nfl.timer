@@ -1,17 +1,15 @@
 [Unit]
-Description=Weekly NFL data ingest (Tuesday 09:00 UTC) — DISABLED until season starts
+Description=Weekly NFL data ingest (Tuesday 09:00 UTC)
 
 [Timer]
 # Tue 09:00 UTC = 04:00 ET — after Monday Night Football resolves and
 # the weekly box scores / play-by-play data lands. nflreadr typically
 # refreshes by Tuesday morning ET.
 #
-# OFF-SEASON OPERATIONAL NOTE:
-# Today is May 2026. NFL is in offseason. Latest ingested data is
-# 2025 Season (Super Bowl LIX was Feb 2026). This timer is INSTALLED
-# but should be left DISABLED until ~August 2026 when 2026 season
-# rolls. To enable for the new season:
-#   systemctl --user enable --now sibyl-ingest-nfl.timer
+# ENABLED 2026-07-15 for the 2026 season (schedule ingested; kickoffs feed
+# the NFL game-start guard). Off-season it idles harmlessly on empty deltas.
+# Late-week injuries freshness is handled by the separate
+# sibyl-ingest-nfl-injuries.timer (Sat 12:00 UTC).
 OnCalendar=Tue *-*-* 09:00:00 UTC
 Persistent=true
 RandomizedDelaySec=600
