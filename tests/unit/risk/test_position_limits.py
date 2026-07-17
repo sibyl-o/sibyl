@@ -669,10 +669,11 @@ class TestBracketConcentration:
         assert result.approved
 
     def test_non_crypto_multistrike_not_blocked(self):
-        """Independent economics multi-period strikes must NOT be collapsed.
+        """Independent economics multi-PERIOD strikes must NOT be collapsed.
 
         ``KXGDP-26Q1/Q2/Q3`` are separate settlement events, not a partition —
-        the event-ticker fallback is gated to crypto so they get no bucket.
+        each period gets its OWN event key (866-FU-3), so one leg per release
+        never approaches the per-event cap.
         """
         held = self._legs("KXGDP-26Q1", "KXGDP-26Q2", "KXGDP-26Q3")
         sig = _signal(contract_id="KXGDP-26Q4", side=Side.NO)
@@ -986,6 +987,157 @@ class TestBracketConcentration:
         ny = self._checker().check(_signal(contract_id="KXHIGHNY-26JUN12-T90", side=Side.NO), held)
         assert not ny.approved
         assert ny.layer == "bracket_concentration"
+
+    # ------------------------------------------------------------------
+    # Economics same-release strike ladders (866-FU-3). A CPI/GDP/Fed
+    # release lists many strikes of ONE print — the identical correlated-
+    # leg trap as crypto/weather — but distinct *periods* are genuinely
+    # independent releases (KXGDP-26JUL30 vs -26OCT29 must NOT collapse).
+    # LIVE risk since economics settlement resurrected (#1380/#1381):
+    # FOMC Jul-29 + Q2 GDP Jul-30 settle within two weeks.
+    # ------------------------------------------------------------------
+
+    def test_econ_gdp_fourth_leg_same_release_blocked(self):
+        """A 4th strike on ONE GDP release (release-date-keyed form, #1380)
+        is rejected — all strikes settle off the same BEA print."""
+        held = self._legs(
+            "KXGDP-26JUL30-T1.0",
+            "KXGDP-26JUL30-T1.5",
+            "KXGDP-26JUL30-T2.0",
+        )
+        sig = _signal(contract_id="KXGDP-26JUL30-T2.5", side=Side.NO)
+        result = self._checker().check(sig, held)
+        assert not result.approved
+        assert result.layer == "bracket_concentration"
+        assert "ECON:GDP:2026Q2" in result.reason
+
+    def test_econ_gdp_different_releases_independent(self):
+        """A strike on a DIFFERENT release (Q3, Oct) is its own exposure unit."""
+        held = self._legs(
+            "KXGDP-26JUL30-T1.0",
+            "KXGDP-26JUL30-T1.5",
+            "KXGDP-26JUL30-T2.0",
+        )
+        sig = _signal(contract_id="KXGDP-26OCT29-T1.5", side=Side.NO)
+        assert self._checker().check(sig, held).approved
+
+    def test_econ_gdp_legacy_and_release_forms_pool(self):
+        """Legacy quarter-keyed legs (KXGDP-26Q2-*, already in the paper book
+        per configs/paper_economics.toml) and new release-date-keyed legs of
+        the SAME quarter's print count into one event bucket."""
+        held = self._legs(
+            "KXGDP-26Q2-T1.0",
+            "KXGDP-26Q2-T1.5",
+            "KXGDP-26JUL30-T2.0",
+        )
+        sig = _signal(contract_id="KXGDP-26JUL30-T2.5", side=Side.NO)
+        result = self._checker().check(sig, held)
+        assert not result.approved
+        assert result.layer == "bracket_concentration"
+
+    def test_econ_cpi_uncapped_ladder_reproduced(self):
+        """CT1 regression: the 8-leg CPI ladder that admitted 8/8 caps at 3.
+
+        Before 866-FU-3 the economics forms got no event key, so
+        ``sibyl-paper-economics.service`` could accumulate a full same-release
+        ladder through the real checker (characterized 8/8 pre-fix).
+        """
+        checker = self._checker()
+        ladder = [f"KXCPI-26JUL-T0.{n}" for n in range(1, 9)]
+        held: list[Position] = []
+        approved = 0
+        for cid in ladder:
+            result = checker.check(_signal(contract_id=cid, side=Side.NO), held)
+            if result.approved:
+                approved += 1
+                held.append(_position(contract_id=cid, side=Side.NO))
+        assert approved == 3
+        assert len(held) == 3
+
+    def test_econ_fed_partition_groups_per_meeting(self):
+        """The 5 FOMC outcomes (H0/H25/H26/C25/C26) of ONE meeting are a
+        mutually-exclusive partition → capped as one event."""
+        held = self._legs(
+            "KXFEDDECISION-26JUL-H0",
+            "KXFEDDECISION-26JUL-H25",
+            "KXFEDDECISION-26JUL-C25",
+        )
+        blocked = self._checker().check(
+            _signal(contract_id="KXFEDDECISION-26JUL-C26", side=Side.NO), held
+        )
+        assert not blocked.approved
+        assert blocked.layer == "bracket_concentration"
+        # A different meeting (Sep) is an independent event.
+        other_meeting = self._checker().check(
+            _signal(contract_id="KXFEDDECISION-26SEP-H0", side=Side.NO), held
+        )
+        assert other_meeting.approved
+
+    def test_econ_ratecut_ladder_capped(self):
+        """Cumulative rate-cut-count thresholds off one deadline are one unit."""
+        held = self._legs(
+            "KXRATECUTCOUNT-26DEC31-T2",
+            "KXRATECUTCOUNT-26DEC31-T3",
+            "KXRATECUTCOUNT-26DEC31-T4",
+        )
+        sig = _signal(contract_id="KXRATECUTCOUNT-26DEC31-T5", side=Side.NO)
+        result = self._checker().check(sig, held)
+        assert not result.approved
+        assert result.layer == "bracket_concentration"
+
+    def test_econ_single_strike_per_release_unaffected(self):
+        """One leg per release across many series/periods — nothing binds.
+
+        Non-ladder economics usage (a single strike per independent release)
+        must pass exactly as before the economics key existed.
+        """
+        held = self._legs(
+            "KXCPI-26JUL-T0.1",
+            "KXCPI-26AUG-T0.1",  # different month → different release
+            "KXPAYROLLS-26JUL-T30000",  # different series, same month
+            "KXGDP-26JUL30-T1.5",
+        )
+        sig = _signal(contract_id="KXPCE-26JUL-T2.5", side=Side.NO)
+        result = self._checker().check(sig, held)
+        assert result.approved
+        assert not result.reduced
+
+    def test_econ_adding_to_existing_leg_allowed(self):
+        """Topping up a held economics leg does not grow the leg count."""
+        held = self._legs(
+            "KXGDP-26JUL30-T1.0",
+            "KXGDP-26JUL30-T1.5",
+            "KXGDP-26JUL30-T2.0",
+        )
+        sig = _signal(contract_id="KXGDP-26JUL30-T2.0", side=Side.NO)
+        assert self._checker().check(sig, held).approved
+
+    def test_econ_event_dollar_ceiling_binds(self):
+        """866-FU-2's $ ceiling now also covers an economics release: the
+        aggregate cost-basis across one release's strikes reduces-to-fit at
+        ``max_bracket_event_pct``, resolver-independent."""
+        cfg = LimitConfig(max_bracket_event_pct=0.10)
+        checker = PositionLimitChecker(
+            bankroll_cents=1_000_000, config=cfg
+        )  # $10k → ceiling 100_000¢
+        held = [
+            _position("KXGDP-26JUL30-T1.0", side=Side.NO, quantity=1600, avg_entry_cents=50)
+        ]  # 80_000¢ = 8%
+        # Wants 2000 @ 50¢ = 100_000¢; only 20_000¢ of room → 400 contracts.
+        sig = _signal(contract_id="KXGDP-26JUL30-T1.5", side=Side.NO, quantity=2000, price_cents=50)
+        result = checker.check(sig, held)
+        assert result.approved
+        assert result.reduced
+        assert sig.quantity == 400
+        # And once the release is AT the ceiling, a further new leg is blocked.
+        held.append(_position("KXGDP-26JUL30-T1.5", side=Side.NO, quantity=400, avg_entry_cents=50))
+        blocked = checker.check(
+            _signal(contract_id="KXGDP-26JUL30-T2.0", side=Side.NO, quantity=10, price_cents=50),
+            held,
+        )
+        assert not blocked.approved
+        assert blocked.layer == "bracket_concentration"
+        assert "$ exposure" in blocked.reason
 
     # ------------------------------------------------------------------
     # Aggregate $ ceiling (866-FU-2 / DE2). A scalar-bracket event's total
