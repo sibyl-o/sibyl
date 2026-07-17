@@ -320,3 +320,86 @@ def deadhead_probe(
     return DeadHeadStats(
         var, in_spread, _final_layer_l2(expert), dead=var < thr.dead_var, probe_degenerate=False
     )
+
+
+@dataclass(frozen=True)
+class Verdict:
+    label: str
+    weak: bool
+
+
+def classify(
+    disc: dict[tuple[str, str], DiscResult],
+    deadhead: DeadHeadStats | None,
+    weak_flag: bool,
+    thr: Any,
+) -> Verdict:
+    if deadhead is not None and deadhead.probe_degenerate:
+        return Verdict("probe_degenerate", weak_flag)
+    clean_in = disc[("clean", "in_dist")].discriminates
+    inter_in = disc[("interleaved", "in_dist")].discriminates
+    ood = disc[("clean", "ood_strike")].discriminates
+    if clean_in and ood:
+        return Verdict("viable", False)
+    if clean_in and not ood:
+        return Verdict("ood_flat", False)
+    if not clean_in and inter_in:
+        return Verdict("construction_flat", False)  # retrain-viable: clean-construction switch
+    if deadhead is not None and deadhead.dead:
+        return Verdict("dead", weak_flag)
+    if weak_flag:
+        return Verdict("weak", True)
+    return Verdict("structurally_flat", False)
+
+
+_SCOPE_TAG = (
+    "single-architecture (TFT) causal; the other four are observationally scored — "
+    "the causal result validates the data-fix mechanism, not per-architecture success"
+)
+
+
+def summarize(
+    verdicts: dict[str, Verdict], *, tft_model_id: str, causal: bool | None
+) -> dict[str, Any]:
+    lbls = (
+        "viable",
+        "ood_flat",
+        "construction_flat",
+        "structurally_flat",
+        "weak",
+        "dead",
+        "probe_degenerate",
+    )
+    by = {label: [m for m, v in verdicts.items() if v.label == label] for label in lbls}
+    n_retrain_viable = len(by["viable"]) + len(by["ood_flat"]) + len(by["construction_flat"])
+    n_dead = len(by["dead"])
+    n_struct = len(by["structurally_flat"])
+    tft_v = verdicts.get(tft_model_id)
+    tft_viable = tft_v is not None and tft_v.label in (
+        "viable",
+        "ood_flat",
+        "construction_flat",
+    )
+    if n_retrain_viable == 0 and n_struct < 3:
+        rec = "shelve"
+    elif n_retrain_viable >= 3 and n_dead <= 1 and (causal is True or not tft_viable):
+        rec = "candidate_1"
+    elif n_retrain_viable >= 3 and n_dead <= 1 and causal is False and tft_viable:
+        rec = "mixed"
+    elif n_struct >= 3 and causal is not True:
+        rec = "candidate_4"
+    elif n_struct >= 3 and causal is True:
+        rec = "mixed"
+    else:
+        rec = "mixed"
+    rationale = (
+        f"{n_retrain_viable} retrain-viable, {n_struct} structural, {n_dead} dead; causal={causal}"
+    )
+    return {
+        **by,
+        "n_retrain_viable": n_retrain_viable,
+        "recommendation": rec,
+        "causal": causal,
+        "scope": _SCOPE_TAG,
+        "rationale": rationale,
+    }

@@ -231,3 +231,75 @@ def test_distinct_inputs_varying_output_alive():
     seqs = [np.full((8, 4), i, float) for i in range(4)]
     s = deadhead_probe(lambda x: float(x.mean()), seqs, thr=Thresholds())  # noqa: F821
     assert s.dead is False  # noqa: F821
+
+
+def _disc(clean_in, inter_in, ood_strike):  # noqa: F821 — exposed via _load_scripts_module
+    return {
+        ("clean", "in_dist"): DiscResult(clean_in, 1, 4, 4 if clean_in else 0),  # noqa: F821
+        ("interleaved", "in_dist"): DiscResult(inter_in, 1, 4, 4 if inter_in else 0),  # noqa: F821
+        ("clean", "ood_strike"): DiscResult(ood_strike, 1, 4, 4 if ood_strike else 0),  # noqa: F821
+    }
+
+
+def test_construction_flat_is_retrain_viable():
+    v = classify(_disc(False, True, False), None, weak_flag=False, thr=None)  # noqa: F821
+    assert v == Verdict("construction_flat", False)  # noqa: F821
+
+
+def test_ood_flat():
+    assert (  # noqa: F821
+        classify(_disc(True, True, False), None, False, None) == Verdict("ood_flat", False)  # noqa: F821
+    )
+
+
+def test_structurally_flat_needs_both_flat():
+    v = classify(  # noqa: F821
+        _disc(False, False, False),
+        DeadHeadStats(0.02, 1.0, None, False, False),  # noqa: F821
+        False,
+        None,
+    )
+    assert v == Verdict("structurally_flat", False)  # noqa: F821
+
+
+def test_dead():
+    v = classify(  # noqa: F821
+        _disc(False, False, False),
+        DeadHeadStats(0.0, 1.0, None, True, False),
+        False,
+        None,  # noqa: F821
+    )
+    assert v == Verdict("dead", False)  # noqa: F821
+
+
+def test_viable():
+    assert classify(_disc(True, True, True), None, False, None) == Verdict("viable", False)  # noqa: F821
+
+
+def test_summarize_candidate1_requires_causal_true_when_tft_viable():
+    vs = {
+        "crypto_tft_v17": Verdict("ood_flat", False),  # noqa: F821
+        "b": Verdict("ood_flat", False),  # noqa: F821
+        "c": Verdict("construction_flat", False),  # noqa: F821
+        "d": Verdict("dead", False),  # noqa: F821
+        "e": Verdict("structurally_flat", False),  # noqa: F821
+    }
+    assert (  # noqa: F821
+        summarize(vs, tft_model_id="crypto_tft_v17", causal=True)["recommendation"]  # noqa: F821
+        == "candidate_1"
+    )
+    # causal FALSE with TFT viable → mixed (not candidate_4)
+    assert (  # noqa: F821
+        summarize(vs, tft_model_id="crypto_tft_v17", causal=False)["recommendation"]  # noqa: F821
+        == "mixed"
+    )
+
+
+def test_summarize_candidate4_needs_structural_and_not_causal_true():
+    vs = {k: Verdict("structurally_flat", False) for k in ("a", "b", "c")}  # noqa: F821
+    vs["crypto_tft_v17"] = Verdict("dead", False)  # noqa: F821
+    vs["e"] = Verdict("dead", False)  # noqa: F821
+    assert (  # noqa: F821
+        summarize(vs, tft_model_id="crypto_tft_v17", causal=None)["recommendation"]  # noqa: F821
+        == "candidate_4"
+    )
