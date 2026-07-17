@@ -758,3 +758,30 @@ def test_bracket_coherence_query_dedups_reemissions() -> None:
     # must be taken PER (model_id, model_version) — the same key the RPS scorer +
     # paired comparator use.
     assert "GROUP BY domain, event_ticker, model_id, model_version" in q
+
+
+class TestQuarantineFilterPresence:
+    """Lock the quarantine exclusion into every ledger-reading SQL constant.
+
+    The pure evaluators are tested with injected row dicts, so a refactor that
+    drops the SQL-side filter would pass every behavioral test while the
+    3,226 quarantined unresolvable_instrument rows (E4, 2026-07-17) resurrect
+    the perpetual stale_open FAIL. Static assertion = cheap insurance, same
+    pattern as the drill-script static tests.
+    """
+
+    def test_all_ledger_selects_exclude_quarantined(self):
+        from sibyl.monitoring import measurement_health as mh
+
+        for const_name in (
+            "_LEDGER_HEALTH_SELECT",
+            "_INCOMPLETE_EVENTS_SELECT",
+            "_BRACKET_COHERENCE_SELECT",
+            "_STALE_OPEN_SELECT",
+        ):
+            sql = getattr(mh, const_name)
+            assert "COALESCE(quarantined, FALSE) = FALSE" in sql, (
+                f"{const_name} lost its quarantine exclusion — quarantined rows "
+                "(lookahead_contaminated / unresolvable_instrument) must be "
+                "excluded from all health accounting, mirroring the scoreboard"
+            )
