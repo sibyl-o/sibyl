@@ -186,9 +186,15 @@
           const cached = (this._navBreakdownCache && cacheAge < NAV_BREAKDOWN_TTL_MS)
             ? this._navBreakdownCache
             : null;
-          this.renderTopbarMoney(cached
-            ? { ...cached, total_nav_cents: evt.total_nav_cents, day_pnl_cents: evt.day_pnl_cents }
-            : evt);
+          // Panel review 2026-07-17: only overwrite cached scalars with values
+          // the push actually carries as finite numbers — a malformed push
+          // must not clobber known-good totals with undefined/NaN.
+          const merged = cached ? { ...cached } : null;
+          if (merged) {
+            if (Number.isFinite(evt.total_nav_cents)) merged.total_nav_cents = evt.total_nav_cents;
+            if (Number.isFinite(evt.day_pnl_cents)) merged.day_pnl_cents = evt.day_pnl_cents;
+          }
+          this.renderTopbarMoney(merged || evt);
           // Halt cell — push carries halt_count (integer).
           // Synthesise a halts array so renderTopbarHalt's three-state logic
           // ("null=unknown", "[]= confirmed 0", "[..]=active") applies cleanly.
@@ -827,8 +833,11 @@
      * total_nav_cents while the payload already carried the split — which
      * defeated Pulse's "split, never blended" band 18px below it.
      * paper_day_pnl_cents / day_pnl_source come from the nav route unchanged;
-     * this only stops discarding them. Realness of the live_* buckets is
-     * still label-derived until the ledger tier lands (see plan Task 6). */
+     * this only stops discarding them. Realness of the live_* buckets is now
+     * ledger-derived (Task 6, 2026-07-17): nav.py splits paper: /
+     * broker-paper: / live: so live_cash_cents/live_value_cents mean real
+     * capital only — broker-paper: (a real broker connection holding
+     * simulated money) folds into its own tier instead. */
     renderTopbarMoney(navData) {
       if (!navData) return;
       const navEl = document.getElementById("topbar-nav");
@@ -854,10 +863,11 @@
       } else {
         const b = navData.breakdown;
         const sum = (o) => Object.values(o || {}).reduce((a, v) => a + (v || 0), 0);
-        // broker_paper_* are populated by the ledger realness tier (Task 6);
-        // until then they are absent and the sim bucket is paper-books-only,
-        // which UNDERSTATES sim. That is the safe direction: it never claims
-        // more real money than exists.
+        // broker_paper_* are populated by the ledger realness tier (Task 6,
+        // 2026-07-17): breakdown.broker_paper_cash/broker_paper_value are
+        // real broker connections holding SIMULATED money (e.g. Alpaca
+        // paper), so they belong in sim, not real — nav.py folds them out of
+        // live_cash_cents/live_value_cents for exactly this reason.
         const simCents = sum(b.paper) + sum(b.broker_paper_cash) + sum(b.broker_paper_value);
         const realCents = (typeof total === "number") ? total - simCents : null;
         // Incoherent split (stale cache / topology change) renders unknown,

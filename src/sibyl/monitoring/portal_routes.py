@@ -4484,10 +4484,19 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     ) -> dict[str, Any]:
         """The whole book's worth — one number the headline + Live chart can trust.
 
-        Folds three sources that previously never met on one surface:
+        Folds sources that previously never met on one surface, across three
+        realness tiers keyed on ``account`` prefix (2026-07-17 Task 6):
           * paper-book equity (``read_paper_states`` — books own their positions),
+          * broker-paper cash + marked value (``broker_balances`` /
+            ``positions_ledger``, ``broker-paper:*`` accounts — a real broker
+            connection, e.g. Alpaca, holding SIMULATED money),
           * live-broker cash (``broker_balances``, ``live:*`` accounts),
           * marked live position value (``positions_ledger``, ``live:*`` accounts).
+
+        ``live_cash_cents``/``live_value_cents`` mean real capital only;
+        ``broker_paper_cash_cents``/``broker_paper_value_cents`` carry the
+        broker-paper tier so a consumer never has to guess which ``live:``-ish
+        row is actually real money.
 
         ``curve`` returns the equity time-series: the persisted
         ``portfolio_nav_history`` once it has ≥2 points in-window (the true total),

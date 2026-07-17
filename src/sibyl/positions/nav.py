@@ -16,12 +16,18 @@ This module computes one **total NAV** across both worlds and (via the
 there's a real, growing equity curve.
 
     total NAV = Σ paper-book equity            (paper books own their positions)
+              + Σ broker-paper cash + value    (BalancesLedger/PositionsLedger,
+                                                 broker-paper: accounts)
               + Σ live-broker cash             (BalancesLedger, live: accounts)
               + Σ live marked position value   (PositionsLedger, live: accounts)
 
-No double-counting: paper positions are inside the paper-book equity; live
-positions are in the ledger under ``live:*`` accounts. We only fold the ``live:*``
-ledger rows so the two sources never overlap. All money in cents.
+No double-counting: paper positions are inside the paper-book equity; broker-paper
+and live positions are in the ledger under ``broker-paper:*`` / ``live:*``
+accounts respectively. Three realness tiers, not two (2026-07-17 review RC-1):
+``broker-paper:`` is a *real broker connection* (e.g. Alpaca) holding
+*simulated* money, and must never be folded into ``live_cash_cents`` /
+``live_value_cents`` — those two fields mean **real capital only**. All money
+in cents.
 """
 
 from __future__ import annotations
@@ -50,6 +56,8 @@ class NavSnapshot:
     ts: datetime
     total_nav_cents: int
     paper_equity_cents: int
+    broker_paper_cash_cents: int
+    broker_paper_value_cents: int
     live_cash_cents: int
     live_value_cents: int
     live_unrealized_cents: int
@@ -122,10 +130,20 @@ def paper_day_pnl_cents(paper_states: list[dict[str, Any]], *, now: datetime | N
     return total
 
 
-def _live_aggregates() -> tuple[int, int, int, int, dict[str, Any]]:
+def _live_aggregates() -> tuple[int, int, int, int, dict[str, Any], int, int]:
     """Read the ledgers for live-broker cash + marked position value.
 
-    Returns ``(live_cash, live_value, live_unrealized, n_live_positions, breakdown)``.
+    Returns ``(live_cash, live_value, live_unrealized, n_live_positions,
+    breakdown, broker_paper_cash, broker_paper_value)``.
+
+    Three realness tiers on ``account`` prefix: ``paper:`` (already inside
+    paper-book equity — never read here), ``broker-paper:`` (a real broker
+    connection holding SIMULATED money, e.g. Alpaca in paper mode), and
+    ``live:`` (real capital). 2026-07-17 review RC-1: ``broker-paper:`` rows
+    must land in their own tier, never in ``live_cash``/``live_value`` — Pulse
+    renders those as "real capital", and folding broker-paper in overstated
+    real money by 8.2x.
+
     Fail-soft: a DB error (e.g. unit tests with no PG) yields zeros so the
     paper-only path still works.
     """
@@ -133,12 +151,22 @@ def _live_aggregates() -> tuple[int, int, int, int, dict[str, Any]]:
     live_value = 0
     live_unreal = 0
     n_live = 0
+    broker_paper_cash = 0
+    broker_paper_value = 0
     cash_by_account: dict[str, int] = {}
     value_by_account: dict[str, int] = {}
+    broker_paper_cash_by_account: dict[str, int] = {}
+    broker_paper_value_by_account: dict[str, int] = {}
     try:
         from sibyl.positions.balances import BalancesLedger
 
         for b in BalancesLedger().snapshot():
+            if b.account.startswith("broker-paper:"):
+                broker_paper_cash += b.cash_cents
+                broker_paper_cash_by_account[b.account] = (
+                    broker_paper_cash_by_account.get(b.account, 0) + b.cash_cents
+                )
+                continue
             if not b.account.startswith("live:"):
                 continue
             live_cash += b.cash_cents
@@ -149,17 +177,38 @@ def _live_aggregates() -> tuple[int, int, int, int, dict[str, Any]]:
         from sibyl.positions.ledger import PositionsLedger
 
         for p in PositionsLedger().snapshot(open_only=True):
-            if not p.account.startswith("live:") or p.mark_cents is None:
+            if p.mark_cents is None:
                 continue
             mv = p.mark_cents * p.local_qty
+            if p.account.startswith("broker-paper:"):
+                broker_paper_value += mv
+                broker_paper_value_by_account[p.account] = (
+                    broker_paper_value_by_account.get(p.account, 0) + mv
+                )
+                continue
+            if not p.account.startswith("live:"):
+                continue
             live_value += mv
             live_unreal += mv - p.local_basis_cents
             n_live += 1
             value_by_account[p.account] = value_by_account.get(p.account, 0) + mv
     except Exception as exc:  # noqa: BLE001 — fail-soft
         logger.debug("nav: positions ledger unavailable: %s", exc)
-    breakdown = {"live_cash": cash_by_account, "live_value": value_by_account}
-    return live_cash, live_value, live_unreal, n_live, breakdown
+    breakdown = {
+        "live_cash": cash_by_account,
+        "live_value": value_by_account,
+        "broker_paper_cash": broker_paper_cash_by_account,
+        "broker_paper_value": broker_paper_value_by_account,
+    }
+    return (
+        live_cash,
+        live_value,
+        live_unreal,
+        n_live,
+        breakdown,
+        broker_paper_cash,
+        broker_paper_value,
+    )
 
 
 def compute_snapshot(
@@ -177,13 +226,24 @@ def compute_snapshot(
         label = str(s.get("label") or s.get("version") or s.get("domain") or "?")
         paper_by_book[label] = paper_by_book.get(label, 0) + eq
 
-    live_cash, live_value, live_unreal, n_live, live_breakdown = _live_aggregates()
+    (
+        live_cash,
+        live_value,
+        live_unreal,
+        n_live,
+        live_breakdown,
+        broker_paper_cash,
+        broker_paper_value,
+    ) = _live_aggregates()
     breakdown: dict[str, Any] = {"paper": paper_by_book, **live_breakdown}
 
+    total_nav = paper_equity + broker_paper_cash + broker_paper_value + live_cash + live_value
     return NavSnapshot(
         ts=now,
-        total_nav_cents=paper_equity + live_cash + live_value,
+        total_nav_cents=total_nav,
         paper_equity_cents=paper_equity,
+        broker_paper_cash_cents=broker_paper_cash,
+        broker_paper_value_cents=broker_paper_value,
         live_cash_cents=live_cash,
         live_value_cents=live_value,
         live_unrealized_cents=live_unreal,

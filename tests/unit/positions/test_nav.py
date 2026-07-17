@@ -177,7 +177,7 @@ def test_curve_downsamples_to_max_points() -> None:
 
 def test_compute_snapshot_paper_only(monkeypatch) -> None:
     """With no live ledgers reachable, total NAV == Σ paper equity."""
-    monkeypatch.setattr(nav, "_live_aggregates", lambda: (0, 0, 0, 0, {}))
+    monkeypatch.setattr(nav, "_live_aggregates", lambda: (0, 0, 0, 0, {}, 0, 0))
     states = [
         {
             "label": "crypto",
@@ -236,3 +236,135 @@ def test_compute_snapshot_folds_live_without_double_count(monkeypatch) -> None:
     assert snap.live_unrealized_cents == 11594 * 11 - 93500
     assert snap.n_live_positions == 1
     assert snap.total_nav_cents == 1000000 + live_cash + live_value
+
+
+# ── three realness tiers (2026-07-17, Task 6) ──────────────────────────────
+#
+# Task 5 made AlpacaReconciler write broker-paper:equities-alpaca instead of
+# live:equities-alpaca when the broker is in paper mode. Before this file's
+# changes, _live_aggregates's `live:` prefix test simply dropped those rows
+# (they don't start with "live:"), so broker-paper money vanished from
+# total_nav_cents entirely instead of being counted as real. These tests pin
+# the three-tier split: paper: (already inside paper_equity_cents, not read
+# here) / broker-paper: (a real broker connection holding SIMULATED money) /
+# live: (real capital) — folded, not blended, and total_nav_cents unchanged.
+
+
+def test_broker_paper_is_not_live(monkeypatch) -> None:
+    """broker-paper: must never land in live_cash_cents.
+
+    2026-07-17 review RC-1: real capital was $23,745.72 of a $980,738.18
+    book; the 'live' bucket carried $171,028.01 of Alpaca paper.
+    """
+
+    class FakeBalances:
+        def snapshot(self):
+            return [
+                SimpleNamespace(account="live:kalshi", cash_cents=0),
+                SimpleNamespace(account="broker-paper:equities-alpaca", cash_cents=9_972_877),
+                SimpleNamespace(account="live:public", cash_cents=2_374_572),
+            ]
+
+    class FakePositions:
+        def snapshot(self, *, open_only=True):
+            return []
+
+    monkeypatch.setattr("sibyl.positions.balances.BalancesLedger", FakeBalances)
+    monkeypatch.setattr("sibyl.positions.ledger.PositionsLedger", FakePositions)
+
+    snap = nav.compute_snapshot([], now=datetime(2026, 6, 2, 12, 0, tzinfo=UTC))
+    out = snap.to_dict()
+
+    assert out["live_cash_cents"] == 2_374_572
+    assert out["broker_paper_cash_cents"] == 9_972_877
+    assert out["breakdown"]["broker_paper_cash"] == {"broker-paper:equities-alpaca": 9_972_877}
+    assert "broker-paper:equities-alpaca" not in out["breakdown"]["live_cash"]
+
+
+def test_broker_paper_value_is_not_live_value(monkeypatch) -> None:
+    """The positions/value fold gets the identical three-tier split."""
+
+    class FakeBalances:
+        def snapshot(self):
+            return []
+
+    class FakePositions:
+        def snapshot(self, *, open_only=True):
+            return [
+                # broker-paper, marked → its own tier, not live_value.
+                SimpleNamespace(
+                    account="broker-paper:equities-alpaca",
+                    mark_cents=5000,
+                    local_qty=20,
+                    local_basis_cents=95000,
+                ),
+                # live, marked → real capital.
+                SimpleNamespace(
+                    account="live:public", mark_cents=11594, local_qty=11, local_basis_cents=93500
+                ),
+            ]
+
+    monkeypatch.setattr("sibyl.positions.balances.BalancesLedger", FakeBalances)
+    monkeypatch.setattr("sibyl.positions.ledger.PositionsLedger", FakePositions)
+
+    snap = nav.compute_snapshot([], now=datetime(2026, 6, 2, 12, 0, tzinfo=UTC))
+    out = snap.to_dict()
+
+    assert out["live_value_cents"] == 11594 * 11
+    assert out["broker_paper_value_cents"] == 5000 * 20
+    assert out["breakdown"]["broker_paper_value"] == {"broker-paper:equities-alpaca": 5000 * 20}
+    assert "broker-paper:equities-alpaca" not in out["breakdown"]["live_value"]
+
+
+def test_total_nav_unchanged_by_tiering(monkeypatch) -> None:
+    """Re-tiering re-partitions the book across paper/broker-paper/live; it
+    must not change total_nav_cents — the whole-book size."""
+
+    class FakeBalances:
+        def snapshot(self):
+            return [
+                SimpleNamespace(account="live:kalshi", cash_cents=22333),
+                SimpleNamespace(account="live:public", cash_cents=2_351_239),
+                SimpleNamespace(account="broker-paper:equities-alpaca", cash_cents=9_972_877),
+                # a paper account must NOT be folded — it's already in paper equity.
+                SimpleNamespace(account="paper:crypto", cash_cents=500000),
+            ]
+
+    class FakePositions:
+        def snapshot(self, *, open_only=True):
+            return [
+                SimpleNamespace(
+                    account="live:public", mark_cents=11594, local_qty=11, local_basis_cents=93500
+                ),
+                SimpleNamespace(
+                    account="broker-paper:equities-alpaca",
+                    mark_cents=5000,
+                    local_qty=20,
+                    local_basis_cents=95000,
+                ),
+                # paper, marked → skipped (already in paper equity).
+                SimpleNamespace(
+                    account="paper:crypto", mark_cents=50, local_qty=10, local_basis_cents=400
+                ),
+            ]
+
+    monkeypatch.setattr("sibyl.positions.balances.BalancesLedger", FakeBalances)
+    monkeypatch.setattr("sibyl.positions.ledger.PositionsLedger", FakePositions)
+
+    states = [{"label": "crypto", "equity_cents": 1000000, "pnl_history": []}]
+    snap = nav.compute_snapshot(states, now=datetime(2026, 6, 2, 12, 0, tzinfo=UTC))
+    out = snap.to_dict()
+
+    assert out["total_nav_cents"] == (
+        out["paper_equity_cents"]
+        + out["broker_paper_cash_cents"]
+        + out["broker_paper_value_cents"]
+        + out["live_cash_cents"]
+        + out["live_value_cents"]
+    )
+    # And the re-partitioned total must equal the SAME book size the
+    # pre-Task-6 (paper + live-only) formula would have summed had
+    # broker-paper still been counted as live.
+    assert out["total_nav_cents"] == 1000000 + (22333 + 2_351_239 + 9_972_877) + (
+        11594 * 11 + 5000 * 20
+    )

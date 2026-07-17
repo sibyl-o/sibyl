@@ -1009,8 +1009,9 @@ table.dense .truncate {
 .pu-sub { font-size: 11.5px; color: var(--muted); margin-top: 4px; line-height: 1.4; }
 .pu-empty { color: #5a6472; font-family: var(--font-mono); font-size: 11.5px; padding: 8px 2px; }
 
-/* honest money */
-.pu-money { display: grid; grid-template-columns: 1fr 1fr 1.3fr; gap: 10px; }
+/* honest money — Paper / Broker-paper / Live / Live-confirmed-alpha anchor
+   (three realness tiers + the $0-by-construction anchor, Task 6 2026-07-17) */
+.pu-money { display: grid; grid-template-columns: 1fr 1fr 1fr 1.3fr; gap: 10px; }
 @media (max-width: 900px) { .pu-money { grid-template-columns: 1fr; } }
 .pu-m { border: 1px solid var(--hair); border-radius: 5px; padding: 13px 14px; }
 .pu-m.ghost { background: repeating-linear-gradient(45deg, #12151b, #12151b 6px, #10131a 6px, #10131a 12px);

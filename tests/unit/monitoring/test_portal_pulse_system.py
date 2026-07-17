@@ -281,28 +281,23 @@ class TestLiveHonesty:
 
 
 class TestDashboardHonesty:
-    def test_pulse_does_not_claim_real_capital_while_ledger_is_label_derived(
-        self,
-    ) -> None:
-        """87.8% of the 'real capital' tile is Alpaca paper (review RC-1).
-
-        Until the realness tier lands (plan Task 6), the tile must not assert
-        'real capital'. Task 6 deletes this test and restores the precise label.
-        """
+    def test_pulse_money_band_has_three_tiers(self) -> None:
+        """2026-07-17 Task 6: nav.py now splits paper: / broker-paper: /
+        live:, so live_cash_cents/live_value_cents mean real capital only.
+        The money band can render the precise three-tier split — replaces
+        Task 4's interim 'Broker-connected NAV · mixed paper/live' hedge."""
         pulse = _read("pages/pulse.html")
-        assert "Live NAV · real capital" not in pulse
-        assert "Broker-connected NAV" in pulse
-        assert "includes broker-PAPER accounts" in pulse
+        assert "Paper NAV · simulated" in pulse
+        assert "Broker-paper NAV · simulated at a real broker" in pulse
+        assert "Live NAV · real capital" in pulse
+        assert "Live-confirmed alpha P&L" in pulse
+        assert "Broker-connected NAV" not in pulse
 
-    def test_live_does_not_claim_real_capital_while_ledger_is_label_derived(
-        self,
-    ) -> None:
-        """Same honesty check for live.html's 'The book' card.
-
-        Until the realness tier lands (plan Task 6), the tile must not assert
-        'real capital'. Task 6 deletes this test and restores the precise label.
-        """
+    def test_live_money_band_has_three_tiers(self) -> None:
+        """Same three-tier restoration for live.html's 'The book' card."""
         live = _read("pages/live.html")
-        assert "Live NAV · real capital" not in live
-        assert "Broker-connected NAV" in live
-        assert "includes broker-PAPER accounts" in live
+        assert "Paper NAV · simulated" in live
+        assert "Broker-paper NAV · simulated at a real broker" in live
+        assert "Live NAV · real capital" in live
+        assert "Live-confirmed alpha P&L" in live
+        assert "Broker-connected NAV" not in live

@@ -4308,9 +4308,14 @@ paths:
       tags: [portal]
       summary: Unified portfolio NAV + equity curve (paper + live broker)
       description: |
-        Total book value = paper-book equity + live-broker cash
-        (`broker_balances`, `live:*`) + marked live position value
-        (`positions_ledger`, `live:*`). `curve` returns the persisted
+        Total book value = paper-book equity + broker-paper cash/value
+        (`broker_balances`/`positions_ledger`, `broker-paper:*` — a real
+        broker connection, e.g. Alpaca, holding SIMULATED money) +
+        live-broker cash (`broker_balances`, `live:*`) + marked live
+        position value (`positions_ledger`, `live:*`). `live_cash_cents`/
+        `live_value_cents` mean real capital only; `broker_paper_cash_cents`/
+        `broker_paper_value_cents` carry the broker-paper tier separately
+        (2026-07-17 Task 6). `curve` returns the persisted
         `portfolio_nav_history` series once it has ≥2 in-window points,
         else a curve reconstructed from paper `pnl_history` with the live
         cash+value as a flat pedestal. `day_pnl_source` is `total` (whole
