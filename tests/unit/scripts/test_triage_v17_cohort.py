@@ -15,6 +15,7 @@ the header does not need editing as later tasks add names.
 from __future__ import annotations
 
 import importlib.util
+import math
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -188,6 +189,16 @@ def test_nonmonotone_spike_flagged():
     assert (
         st.spread == 1.0 and st.spearman > -0.7 and st.mono_violation > 0.0
     )  # NOT clean discrimination
+
+
+def test_strike_stats_skips_nan_like_none():
+    # main()'s predict_prob returns NaN for unresolvable probe points; a NaN must be
+    # excluded (like None), not folded into spread/spearman as a corrupting value.
+    grid = [_clean_in(57_000), _clean_in(60_000), _clean_in(63_000)]
+    st = strike_stats([0.9, float("nan"), 0.1], grid)[bucket_key(grid[0])]
+    assert st.n == 2 and math.isfinite(st.spread) and round(st.spread, 3) == 0.8
+    # a fully-NaN bucket produces no BucketStat at all
+    assert strike_stats([float("nan")] * 3, grid) == {}
 
 
 def test_majority_rule_one_lucky_bucket_does_not_pass():

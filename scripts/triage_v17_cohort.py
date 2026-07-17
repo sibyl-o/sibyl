@@ -212,7 +212,11 @@ def _spearman(x: list[float], y: list[float]) -> float:
 def strike_stats(probs: list[float | None], grid: list[ProbePoint]) -> dict[str, BucketStat]:
     by: dict[str, list[tuple[float, float]]] = {}
     for p, pt in zip(probs, grid, strict=True):
-        if p is None:
+        # Skip missing AND non-finite probs. main()'s predict_prob returns NaN when
+        # sequence_for can't build a sequence (likely for OOD/aged probe points on
+        # real data); a NaN is not None, so without this guard it would silently
+        # enter spread/spearman and corrupt the whole bucket's DiscResult.
+        if p is None or not math.isfinite(p):
             continue
         by.setdefault(bucket_key(pt), []).append((pt.strike, float(p)))
     out: dict[str, BucketStat] = {}
