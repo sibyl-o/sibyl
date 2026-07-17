@@ -13,6 +13,22 @@
 - **Phase 1 read-only.** Forward passes only; writes ONE file `data/research/v17_cohort_triage_<ISO8601>.json`. MUST NOT write any model/calibrator sidecar, `validator_decisions.jsonl`, or `alpha_event_ledger` row; MUST NOT import/invoke `CohortShadowDaemon.run_forever`/`LiveTrader`; MUST NOT edit shared modules (`event_ladder.py`, `bracket_scan.py`, `crypto_bracket_fields.py`, `sequence_builder.py`, `single_expert_predictor.py`, the daemon).
 - **Phase 2 trains a THROWAWAY model.** Writes only to a scratch dir (`data/research/triage_probe/`); NEVER to `models/crypto_*_v17/`, NEVER a `model_registry` row, NEVER deployed. Reuses `build_bracket_training_set`; instantiates a TFT module directly; does NOT implement the production `train_on_sequences` seam.
 - **Torch-free Phase-1 tests.** Every Phase-1 unit test injects a fake predictor / fake prices / fake sequence-builder. Only Phase-2's `train_probe_model` smoke test touches torch (marked, skip if torch absent).
+- **Test module import (repo convention — supersedes the `from scripts.X import ...` lines in the task snippets below).** `scripts/` is deliberately NOT on `sys.path` under the full suite (see `tests/unit/scripts/test_seed_equities_challenger.py`). Do NOT add `scripts/__init__.py` and do NOT modify the shared `tests/conftest.py`. Each triage test file begins with this loader (established in Task 1 — copy it verbatim into `test_triage_v17_retrain_probe.py` too, with `name="triage_v17_retrain_probe"`), which re-exports the module's public names so the test bodies below reference `CohortMember`, `enumerate_cohort`, `ProbePoint`, etc. directly:
+  ```python
+  import importlib.util, sys
+  from pathlib import Path
+  def _load_scripts_module(name: str):
+      spec = importlib.util.spec_from_file_location(
+          name, Path(__file__).resolve().parents[3] / "scripts" / f"{name}.py")
+      assert spec is not None and spec.loader is not None
+      mod = importlib.util.module_from_spec(spec)
+      sys.modules[name] = mod          # required so @dataclass resolves its module
+      spec.loader.exec_module(mod)
+      return mod
+  _triage = _load_scripts_module("triage_v17_cohort")
+  globals().update({k: v for k, v in vars(_triage).items() if not k.startswith("_")})
+  ```
+  Where a task snippet writes `from scripts.triage_v17_cohort import A, B`, the names A, B are already exposed by this header — omit that import line. Add `# noqa: F821` on lines referencing the auto-exposed names if ruff flags them.
 - **Reuse the serve path.** Both constructions build via the real `build_contract_sequence`; boundary metadata replicates `cohort_shadow_daemon.py::_boundary_metadata` (`extra={"asset","strike","direction":"above"}`, `contract_type="price_above"`).
 - **Thresholds (defaults, `--config`-tunable, raw values always reported):** `rel_threshold=0.30`, `spearman_max=-0.7`, `weak_rel_band=[0.05,0.30)`, `reference_floor=0.10` (bucket informative iff reference spread > this), `input_feature_floor=1e-4`, `dead_var=1e-6`.
 - **Recommendation rule (panel-converged, precedence order):** (1) `n_retrain_viable==0`→shelve; (2) `n_retrain_viable≥3 and n_dead≤1 and (causal==TRUE or TFT∉retrain_viable)`→candidate_1; (3) `n_retrain_viable≥3 and n_dead≤1 and causal==FALSE and TFT∈retrain_viable`→mixed; (4) `n_structurally_flat≥3 and causal!=TRUE`→candidate_4; (5) `n_structurally_flat≥3 and causal==TRUE`→mixed; (6) else mixed. `n_retrain_viable = viable+ood_flat+construction_flat`. Every headline carries the "single-arch (TFT) causal; others observational" scope tag.
