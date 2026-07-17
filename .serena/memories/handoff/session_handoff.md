@@ -40,15 +40,19 @@ executed top-down, every item panel-reviewed + gmk-deployed + live-verified.
 - Weather residual: weather_v2 stale_open (~300 June legs beyond IEM reach) may need the
   same quarantine-class disposition if they never drain.
 
-## STRAND flagged (operator decision — NOT resolved by /sync)
-A coherent **v1.1 release / promotion-evidence feature** was built directly in the
-git-read-only primary checkout by a parallel session and never PR'd: `tournament.py`
-refactor (`effective_*` locals + `promotion_evidence()`), `scripts/seed_equities_challenger.py`,
-untracked `scripts/verify_v1_1_release.py` + `tests/unit/research/test_v1_1_promotion_evidence.py`
-+ `tests/unit/scripts/test_verify_v1_1_release.py` + `docs/releases/`, and CHANGELOG/ROADMAP/
-TODOS/KEY_CLASSES doc edits. Partially landed via #1388 (ADR-026 v1.1 readiness bar);
-the rest is SAFELY STASHED on the primary (`stash@{0}` "sync-2026-07-17-strand-rescue").
-Needs a rescue-to-branch-PR vs drop decision. See [[feedback_serena_memories_stranded_in_primary]].
+## STRAND resolved (#1395, merged 2026-07-17)
+The v1.1 promotion-evidence strand stashed on the primary was RECOVERED — scoped, not
+wholesale. Diffing it vs current main showed its release-check scaffolding
+(`verify_v1_1_release.py` + `just v1-1-release-check`, R1-R6) was **superseded by #1388's
+landed `release-check-v11` → `verify_release_criteria.sh --v11`** (9 ADR-026 M-criteria).
+So #1395 kept only the net-new substance — `tournament.py`'s `effective_*` hoist +
+`promotion_evidence()` stamping a complete audit record into BOTH the auto_promotion lesson
+and the auto-executed chat-action — plus its test, the honest-framing doc reframes
+(seed_equities_challenger + runbook + KEY_CLASSES + ADR-019 #1142 reconciliation), and two
+rescued Serena memories. Dropped the superseded validator/justfile/release-doc + TODOS/ROADMAP
+planning prose. Panel-reviewed (6/7); every "blocker" (hoist equivalence, closure late-binding,
+lost coverage) was refuted against source. Stash dropped post-merge. See
+[[feedback_scoped_recovery_of_stranded_work]], [[feedback_serena_memories_stranded_in_primary]].
 
 ## Lessons this session
 - fix one link → re-verify LIVE → expect another (weather settler → back-settle → IEM aged-leg gap → then W-c coherence, a 4-link chain all live-verified).
