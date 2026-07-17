@@ -39,7 +39,23 @@ def fake_ledger() -> MagicMock:
     led = MagicMock()
     led.upsert.return_value = 0
     led.apply_broker_truth.return_value = True
+    # RC-1 legacy adoption unpacks (moved, closed) at the top of reconcile().
+    led.reassign_account.return_value = (0, 0)
     return led
+
+
+@pytest.fixture(autouse=True)
+def _fake_balances(monkeypatch) -> MagicMock:
+    """Keep RC-1 legacy adoption away from a real database.
+
+    reconcile() lazily builds a BalancesLedger when none is injected; a unit
+    test must never let that construct a real PG-backed ledger (a dev
+    Postgres on localhost would actually receive the adoption UPDATEs).
+    """
+    bal = MagicMock()
+    bal.reassign_account.return_value = (0, 0)
+    monkeypatch.setattr("sibyl.positions.balances.BalancesLedger", lambda: bal)
+    return bal
 
 
 @pytest.fixture

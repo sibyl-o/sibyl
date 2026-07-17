@@ -433,6 +433,54 @@ class TestClose:
         assert params[6] == 0  # local_basis_cents
 
 
+# ── reassign_account (2026-07-17 RC-1 legacy-prefix adoption) ──────────
+
+
+class TestReassignAccount:
+    OLD = "live:equities-alpaca"
+    NEW = "broker-paper:equities-alpaca"
+
+    def test_moves_rows_and_reports_counts(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.rowcount = 2
+        cur.fetchall.return_value = [("AAPL", "BUY")]
+        assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (2, 1)
+        move_sql, move_params = cur.execute.call_args_list[0].args
+        assert "UPDATE positions_ledger" in move_sql
+        # Collision guard: the move must never violate UNIQUE(account,
+        # contract_id, side) — rows with a counterpart under the new key
+        # are excluded and handled by the close statement instead.
+        assert "NOT EXISTS" in move_sql
+        assert move_params == (self.NEW, self.OLD, self.NEW)
+
+    def test_collision_rows_are_closed_not_merged(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.rowcount = 0
+        cur.fetchall.return_value = [("AAPL", "BUY")]
+        assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (0, 1)
+        close_sql, close_params = cur.execute.call_args_list[1].args
+        # Quantities from two eras must never be summed — the legacy
+        # duplicate is zeroed in place under its old key.
+        assert "local_qty = 0" in close_sql
+        assert "broker_qty = 0" in close_sql
+        assert close_params == (self.OLD,)
+
+    def test_close_skips_already_zeroed_rows(self, ledger, fake_db) -> None:
+        # Idempotence: previously-closed history rows under the old key must
+        # not be re-closed (and re-warned) every reconcile cycle.
+        _db, cur = fake_db
+        cur.rowcount = 0
+        cur.fetchall.return_value = []
+        assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (0, 0)
+        close_sql, _ = cur.execute.call_args_list[1].args
+        assert "<> 0" in close_sql
+
+    def test_same_account_is_a_noop(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        assert ledger.reassign_account(old_account=self.OLD, new_account=self.OLD) == (0, 0)
+        cur.execute.assert_not_called()
+
+
 # ── enum sanity ────────────────────────────────────────────────────────
 
 

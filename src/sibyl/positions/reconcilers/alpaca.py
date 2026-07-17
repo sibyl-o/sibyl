@@ -27,6 +27,13 @@ broker-identity claim, so it must never be a hardcoded constant: nav.py folds
 ``live:*`` cash/positions into "real capital" for the dashboard. Override via
 the constructor ``account=`` kwarg if you want a custom label or to run
 multiple accounts.
+
+Legacy adoption: because writes target the composite keys ``(account,
+contract_id, side)`` / ``(account, broker)``, rows written under the OTHER
+canonical prefix (e.g. pre-rename ``live:`` rows on a paper broker) would be
+frozen forever. ``reconcile()`` starts with an idempotent adoption step that
+re-keys them to the current resolved account (collisions are closed, never
+merged — see :meth:`PositionsLedger.reassign_account`).
 """
 
 from __future__ import annotations
@@ -40,6 +47,12 @@ from sibyl.positions.reconcilers.base import Reconciler, ReconcilerResult
 
 logger = logging.getLogger(__name__)
 
+# The two labels the realness-derived resolver can produce. Rows found under
+# the OTHER one are legacy (written before a prefix flip) and get adopted
+# (re-keyed) at the start of every reconcile. An explicit custom ``account=``
+# override is not in this tuple, so it opts out of adoption entirely.
+_CANONICAL_ACCOUNTS = ("live:equities-alpaca", "broker-paper:equities-alpaca")
+
 
 class AlpacaReconciler(Reconciler):
     name = "alpaca"
@@ -49,12 +62,16 @@ class AlpacaReconciler(Reconciler):
         *,
         client: Any | None = None,
         ledger: PositionsLedger | None = None,
+        balances: Any | None = None,
         account: str | None = None,
     ) -> None:
         # client is `Any` so tests can pass a MagicMock without dragging the
         # full AlpacaClient + httpx import path into the test surface.
         self._client = client
         self._ledger = ledger or PositionsLedger()
+        # BalancesLedger for the cash side of legacy adoption — `Any` for the
+        # same MagicMock reason; None → built lazily on first adoption.
+        self._balances = balances
         # 2026-07-17 review RC-1: the prefix is a REALNESS claim, not a
         # broker-exists claim. It used to be the constant "live:", so a paper
         # Alpaca account was folded into nav.py's live_cash and rendered as
@@ -102,6 +119,67 @@ class AlpacaReconciler(Reconciler):
         self._client = AlpacaClient(auth=AlpacaAuth.from_env())
         return self._client
 
+    # ── legacy-prefix adoption (2026-07-17 RC-1 follow-up) ─────────────
+
+    def _adopt_legacy_rows(self, result: ReconcilerResult) -> None:
+        """Re-key ledger/balance rows stranded under the OTHER realness prefix.
+
+        The account label used to be the hardcoded ``live:equities-alpaca``;
+        now it derives from ``is_paper``. Every write targets the composite
+        keys ``(account, contract_id, side)`` / ``(account, broker)`` — so
+        after the label flips, rows under the old label would never be
+        touched again: frozen forever, with nav.py's ``live:`` fold counting
+        a paper broker's rows as real capital indefinitely. Adoption re-keys
+        them to the CURRENT resolved account.
+
+        Symmetric (a future paper→live flip self-heals the same way) and
+        idempotent (steady state = nothing moved, nothing logged). Runs only
+        when ``self.account`` is one of the two canonical derived labels — an
+        explicit custom ``account=`` override must never attract foreign rows.
+        """
+        if self.account not in _CANONICAL_ACCOUNTS:
+            return
+        legacy = next(a for a in _CANONICAL_ACCOUNTS if a != self.account)
+
+        try:
+            moved, closed = self._ledger.reassign_account(
+                old_account=legacy, new_account=self.account
+            )
+            if moved or closed:
+                logger.info(
+                    "alpaca: adopted %d legacy position row(s) %s -> %s (%d collision(s) closed)",
+                    moved,
+                    legacy,
+                    self.account,
+                    closed,
+                )
+        except Exception as exc:  # noqa: BLE001 — adoption must never block reconcile
+            msg = f"legacy account adoption {legacy} -> {self.account} failed: {exc}"
+            logger.warning("alpaca reconciler: %s", msg)
+            result.errors.append(msg)
+
+        # Cash side (broker_balances). Best-effort like cash_balances(): a
+        # PG problem already surfaced loudly above, so this stays quiet.
+        try:
+            balances = self._balances
+            if balances is None:
+                from sibyl.positions.balances import BalancesLedger
+
+                balances = self._balances = BalancesLedger()
+            b_moved, b_closed = balances.reassign_account(
+                old_account=legacy, new_account=self.account
+            )
+            if b_moved or b_closed:
+                logger.info(
+                    "alpaca: adopted %d legacy balance row(s) %s -> %s (%d collision(s) zeroed)",
+                    b_moved,
+                    legacy,
+                    self.account,
+                    b_closed,
+                )
+        except Exception:  # noqa: BLE001 — cash adoption is best-effort
+            logger.debug("alpaca: legacy balance adoption failed", exc_info=True)
+
     # ── reconcile ──────────────────────────────────────────────────────
 
     def cash_balances(self) -> list[tuple[str, str, int]]:
@@ -118,6 +196,10 @@ class AlpacaReconciler(Reconciler):
 
         result = self._start_result()
         broker_ts = result.started_at
+
+        # Adopt rows stranded under the other realness prefix FIRST — even a
+        # broker-down cycle heals the ledger (adoption needs only PG).
+        self._adopt_legacy_rows(result)
 
         try:
             client = self._get_client()

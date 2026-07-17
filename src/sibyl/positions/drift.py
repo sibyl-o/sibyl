@@ -8,9 +8,10 @@ which warrant a halt.
 Policy shape (per-account percentage thresholds + a global cents floor):
 
     {
-        "paper:*":              {"qty_pct": 0.0,  "cents_pct": 0.0},
-        "live:equities-alpaca": {"qty_pct": 5.0,  "cents_pct": 5.0},
-        "live:kalshi":          {"qty_pct": 0.0,  "cents_pct": 0.0},
+        "paper:*":                      {"qty_pct": 0.0, "cents_pct": 0.0},
+        "live:equities-alpaca":         {"qty_pct": 5.0, "cents_pct": 5.0},
+        "broker-paper:equities-alpaca": {"qty_pct": 5.0, "cents_pct": 5.0},
+        "live:kalshi":                  {"qty_pct": 0.0, "cents_pct": 0.0},
     }
 
 Patterns are matched longest-prefix-first against ``account``. ``*`` is a
@@ -55,6 +56,12 @@ class DriftThresholds:
 DEFAULT_POLICY: dict[str, DriftThresholds] = {
     "paper:*": DriftThresholds(qty_pct=0.0, cents_pct=0.0),
     "live:equities-alpaca": DriftThresholds(qty_pct=5.0, cents_pct=5.0),
+    # 2026-07-17 RC-1: the Alpaca account label is realness-derived, so the
+    # SAME broker can surface under either prefix. Same broker API → same
+    # rounding noise → same 5%/5% slack; without this entry the renamed
+    # account would fall to the zero-tolerance default and any nonzero
+    # drift would escalate as CRITICAL.
+    "broker-paper:equities-alpaca": DriftThresholds(qty_pct=5.0, cents_pct=5.0),
     "live:kalshi": DriftThresholds(qty_pct=0.0, cents_pct=0.0),
 }
 

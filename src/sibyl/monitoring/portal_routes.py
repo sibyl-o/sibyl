@@ -4518,7 +4518,9 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
         Query params:
             domain: filter by domain (equities, crypto, economics, ...).
-            account: filter by account (paper:equities, live:equities-alpaca, ...).
+            account: filter by account (paper:equities, live:equities-alpaca,
+                broker-paper:equities-alpaca, ...). The Alpaca prefix derives
+                from AlpacaClient.is_paper — live: means real money.
             open_only: True (default) excludes rows where local_qty AND
                 broker_qty are both 0 — closed positions kept as history.
 

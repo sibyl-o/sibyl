@@ -362,6 +362,83 @@ class PositionsLedger:
         assert isinstance(version, int)  # default path; narrows the union for mypy
         return version
 
+    def reassign_account(self, *, old_account: str, new_account: str) -> tuple[int, int]:
+        """Re-key every row under ``old_account`` to ``new_account``.
+
+        Legacy-prefix adoption (2026-07-17 RC-1 follow-up): the Alpaca account
+        label became realness-derived (``live:`` vs ``broker-paper:``), and
+        because every write targets the composite key ``(account, contract_id,
+        side)`` (UNIQUE, migration 014), rows written under the retired label
+        would otherwise never be touched again — frozen forever, and still
+        counted by any account-prefix consumer (nav.py's ``live:`` fold).
+        This moves them under the current label in one pass.
+
+        Collision rule: if a row already exists under ``(new_account,
+        contract_id, side)``, the legacy row is NOT merged into it — position
+        quantities from two eras must never be summed. The legacy row is
+        closed (zeroed) in place under its old key and a warning logged;
+        adoption normally runs before any new-key rows exist, so a collision
+        means something odd happened. Be loud, stay safe.
+
+        Idempotent: moved rows leave ``old_account``, and the close only
+        touches not-yet-zeroed rows, so the steady state returns ``(0, 0)``
+        and logs nothing.
+
+        Returns ``(n_moved, n_collisions_closed)``.
+        """
+        if old_account == new_account:
+            return (0, 0)
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            # Move: only rows with no counterpart under the new key, so the
+            # UNIQUE(account, contract_id, side) constraint can't be violated.
+            cur.execute(
+                """
+                UPDATE positions_ledger SET
+                    account = %s,
+                    version = version + 1
+                WHERE account = %s
+                  AND NOT EXISTS (
+                      SELECT 1 FROM positions_ledger p2
+                      WHERE p2.account = %s
+                        AND p2.contract_id = positions_ledger.contract_id
+                        AND p2.side = positions_ledger.side
+                  )
+                """,
+                (new_account, old_account, new_account),
+            )
+            moved = int(cur.rowcount or 0)
+            # Collisions: whatever remains non-zero under the old key has a
+            # counterpart under the new key. Close (zero) it — never merge.
+            # The <> 0 guard skips already-closed history rows so re-runs
+            # stay silent.
+            cur.execute(
+                """
+                UPDATE positions_ledger SET
+                    local_qty = 0,
+                    local_basis_cents = 0,
+                    broker_qty = 0,
+                    broker_basis_cents = 0,
+                    version = version + 1
+                WHERE account = %s
+                  AND (local_qty <> 0 OR local_basis_cents <> 0
+                       OR COALESCE(broker_qty, 0) <> 0
+                       OR COALESCE(broker_basis_cents, 0) <> 0)
+                RETURNING contract_id, side
+                """,
+                (old_account,),
+            )
+            collided = cur.fetchall() or []
+        for contract_id, side in collided:
+            logger.warning(
+                "positions_ledger: %s/%s already exists under %s — closed the "
+                "legacy row under %s instead of merging (adoption collision)",
+                contract_id,
+                side,
+                new_account,
+                old_account,
+            )
+        return (moved, len(collided))
+
     # ── reads ──────────────────────────────────────────────────────────
 
     def get(self, *, account: str, contract_id: str, side: str) -> Position | None:

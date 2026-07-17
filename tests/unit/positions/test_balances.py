@@ -160,3 +160,58 @@ def test_base_reconciler_cash_balances_default_empty():
             return self._start_result()
 
     assert _Stub().cash_balances() == []
+
+
+# ── reassign_account (2026-07-17 RC-1 legacy-prefix adoption) ─────────────────
+
+
+@pytest.fixture
+def sql_ledger(monkeypatch):
+    """BalancesLedger over a MagicMock cursor.
+
+    The stateful ``_FakeCursor`` above only emulates the UPSERT/SELECT pair;
+    ``reassign_account`` is asserted at the SQL level instead, mirroring
+    test_ledger.py's ``fake_db`` pattern.
+    """
+    cur = MagicMock()
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cur
+    conn.cursor.return_value.__exit__.return_value = False
+    db = MagicMock()
+    db.transaction.return_value.__enter__.return_value = conn
+    db.transaction.return_value.__exit__.return_value = False
+    monkeypatch.setattr("sibyl.positions.balances.get_db", lambda: db)
+    return BalancesLedger(), cur
+
+
+class TestReassignAccount:
+    OLD = "live:equities-alpaca"
+    NEW = "broker-paper:equities-alpaca"
+
+    def test_moves_rows_and_reports_counts(self, sql_ledger) -> None:
+        ledger, cur = sql_ledger
+        cur.rowcount = 1
+        cur.fetchall.return_value = []
+        assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (1, 0)
+        move_sql, move_params = cur.execute.call_args_list[0].args
+        assert "UPDATE broker_balances" in move_sql
+        # Collision guard: never violate UNIQUE(account, broker).
+        assert "NOT EXISTS" in move_sql
+        assert move_params == (self.NEW, self.OLD, self.NEW)
+
+    def test_collision_rows_are_zeroed_not_merged(self, sql_ledger) -> None:
+        ledger, cur = sql_ledger
+        cur.rowcount = 0
+        cur.fetchall.return_value = [("alpaca",)]
+        assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (0, 1)
+        zero_sql, zero_params = cur.execute.call_args_list[1].args
+        # Cash from two eras must never be summed — the legacy reading is
+        # zeroed under its old key. The <> 0 guard keeps re-runs silent.
+        assert "cash_cents = 0" in zero_sql
+        assert "cash_cents <> 0" in zero_sql
+        assert zero_params == (self.OLD,)
+
+    def test_same_account_is_a_noop(self, sql_ledger) -> None:
+        ledger, cur = sql_ledger
+        assert ledger.reassign_account(old_account=self.OLD, new_account=self.OLD) == (0, 0)
+        cur.execute.assert_not_called()

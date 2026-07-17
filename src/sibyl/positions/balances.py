@@ -93,6 +93,65 @@ class BalancesLedger:
             row = cur.fetchone()
             return int(row[0]) if row else 0
 
+    def reassign_account(self, *, old_account: str, new_account: str) -> tuple[int, int]:
+        """Re-key balance rows from ``old_account`` to ``new_account``.
+
+        Cash-side twin of ``PositionsLedger.reassign_account`` (2026-07-17
+        RC-1 legacy-prefix adoption): the Alpaca account label became
+        realness-derived, and UPSERTs target ``(account, broker)`` (UNIQUE,
+        migration 034), so a reading written under the retired label would
+        otherwise sit frozen — still folded into nav.py's ``live:`` cash.
+
+        Collision rule: if ``(new_account, broker)`` already has a reading,
+        the legacy row's cash is zeroed — never summed — and a warning
+        logged. Idempotent: the ``<> 0`` guard skips already-zeroed legacy
+        rows, so the steady state returns ``(0, 0)`` and logs nothing.
+
+        Returns ``(n_moved, n_collisions_zeroed)``.
+        """
+        if old_account == new_account:
+            return (0, 0)
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            # Move: only rows with no counterpart under the new key, so the
+            # UNIQUE(account, broker) constraint can't be violated.
+            cur.execute(
+                """
+                UPDATE broker_balances SET
+                    account = %s,
+                    version = version + 1
+                WHERE account = %s
+                  AND NOT EXISTS (
+                      SELECT 1 FROM broker_balances b2
+                      WHERE b2.account = %s
+                        AND b2.broker = broker_balances.broker
+                  )
+                """,
+                (new_account, old_account, new_account),
+            )
+            moved = int(cur.rowcount or 0)
+            # Collisions: the new key already has a (fresher) reading — zero
+            # the legacy cash rather than merging two eras of money.
+            cur.execute(
+                """
+                UPDATE broker_balances SET
+                    cash_cents = 0,
+                    version = version + 1
+                WHERE account = %s AND cash_cents <> 0
+                RETURNING broker
+                """,
+                (old_account,),
+            )
+            collided = cur.fetchall() or []
+        for (broker,) in collided:
+            logger.warning(
+                "broker_balances: %s already has a %s reading — zeroed the "
+                "legacy %s row instead of merging (adoption collision)",
+                new_account,
+                broker,
+                old_account,
+            )
+        return (moved, len(collided))
+
     def snapshot(self, *, account: str | None = None) -> list[BalanceRow]:
         """Read all balance rows, newest-reconciled first. Filter by ``account``."""
         where = "WHERE account = %s" if account else ""
