@@ -229,3 +229,37 @@ class TestEconomicsEventId:
         (uncapped, as before) rather than a guessed bucket."""
         assert scalar_bracket_event_id("KXGDPY-26") is None
         assert scalar_bracket_event_id("KXCPI-GARBAGE") is None
+
+    def test_known_economics_but_unkeyable_warns_loudly(self, caplog):
+        """A ticker the parser CLAIMS (can_handle True) but can't period-key
+        must WARN — the cap silently switching off for a live economics form
+        (e.g. a changed Kalshi ticker) should never be invisible."""
+        import logging
+
+        import sibyl.domains.shared.scalar_bracket as sb
+
+        sb._uncappable_warned.clear()  # reset the per-process rate-limit set
+        # KXCPI-GARBAGE: can_handle True (KXCPI prefix), but no parseable period.
+        with caplog.at_level(logging.WARNING):
+            assert scalar_bracket_event_id("KXCPI-GARBAGE") is None
+        assert any(
+            "leg-cap OFF for economics" in r.message and "KXCPI-GARBAGE" in r.message
+            for r in caplog.records
+        )
+        # Rate-limited: a second call for the SAME ticker does not re-warn.
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert scalar_bracket_event_id("KXCPI-GARBAGE") is None
+        assert not any("leg-cap OFF" in r.message for r in caplog.records)
+
+    def test_non_economics_ticker_is_silent(self, caplog):
+        """A ticker the parser does NOT claim (not economics) must NOT warn —
+        that's just a non-economics contract, not a cap hole."""
+        import logging
+
+        import sibyl.domains.shared.scalar_bracket as sb
+
+        sb._uncappable_warned.clear()
+        with caplog.at_level(logging.WARNING):
+            assert scalar_bracket_event_id("AAPL") is None
+        assert not any("leg-cap OFF" in r.message for r in caplog.records)

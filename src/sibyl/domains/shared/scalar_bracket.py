@@ -36,7 +36,10 @@ unparseable forms fail OPEN — no guessed bucket, uncapped as before).
 
 from __future__ import annotations
 
+import logging
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 # Lazily-constructed, cached parser singletons. The parsers are stateless regex
 # matchers; we cache the instances so the per-position hot path in the risk
@@ -70,6 +73,33 @@ def _economics_parser() -> Any:
     return _econ_parser
 
 
+# Contracts already warned about (one WARNING per distinct ticker per process)
+# so a busy scan can't spam the log for the same uncappable form.
+_uncappable_warned: set[str] = set()
+
+
+def _uncappable(contract_id: str, reason: str) -> None:
+    """Log (rate-limited) that a KNOWN-economics ticker can't be leg-capped, → None.
+
+    ``can_handle`` said economics but we can't derive a ``(indicator, period)``
+    key, so Layer-4c grouping is OFF for this leg. Returning ``None`` keeps the
+    pre-existing (fail-open) behaviour; the WARNING makes the hole visible —
+    the intended trigger is a new/changed Kalshi economics form the parser
+    half-recognizes.
+    """
+    if contract_id not in _uncappable_warned:
+        _uncappable_warned.add(contract_id)
+        logger.warning(
+            "scalar-bracket leg-cap OFF for economics %s (%s) — parser recognizes "
+            "it but cannot period-key it; correlated legs on this event are "
+            "UNCAPPED. Likely a new/changed Kalshi form; extend "
+            "_economics_event_id.",
+            contract_id,
+            reason,
+        )
+    return None
+
+
 def _economics_event_id(contract_id: str) -> str | None:
     """``(indicator, period)`` release key for an economics ladder leg, else None.
 
@@ -85,44 +115,55 @@ def _economics_event_id(contract_id: str) -> str | None:
       Kalshi's current release-date-keyed form (``KXGDP-26JUL30``, #1380): the
       paper book held legacy-form legs when the form switched, and both settle
       off the same quarter's print — one exposure unit;
-    * FOMC (``KXFEDDECISION`` / ``KXFEDCOMBO``) → per (year, month) meeting,
-      e.g. ``ECON:FED_DECISION:2026-07`` — the outcome codes are a
-      mutually-exclusive partition of one announcement. The two Fed series
-      keep separate keys (same announcement, but per-series grouping is the
-      contract here — noted, not merged);
+    * FOMC ``KXFEDDECISION`` → per (year, month) meeting,
+      e.g. ``ECON:FED_DECISION:2026-07`` — the outcome codes
+      (``H0``/``H25``/``H26``/``C25``/``C26``) are a mutually-exclusive
+      partition of one announcement, the live-traded exposure this closes.
+      ``KXFEDCOMBO`` keeps a SEPARATE key deliberately: it is NOT the same
+      settleable event as ``KXFEDDECISION`` — it adds a *dissent-count*
+      dimension (rate decision AND how many members dissented), so its legs
+      are correlated-but-not-identical, and it is currently dropped from the
+      traded config (paper_economics.toml, 2026-07-16). Do NOT merge the two
+      series into one key without re-verifying they settle off one print;
     * ``KXRATECUTCOUNT`` → per deadline date, ``ECON:RATE_CUTS:2026-12-31``
       (cumulative count thresholds off one path);
     * ``KXLCPIMAXYOY`` → per year, ``ECON:CPI_MAX_YOY:2027``.
 
-    Fail-open by construction: the parser's ``generic`` fallback (and anything
-    unparseable) yields ``None`` — no guessed bucket, so those ids stay exactly
-    as uncapped as before this key existed.
+    Fail-open, but LOUD: a ticker the parser does NOT recognize as economics
+    (``can_handle`` False) yields ``None`` silently — not our domain. But a
+    ticker the parser DOES claim yet we cannot period-key (a ``generic``
+    result, or a form missing an expected field) means the leg-cap silently
+    switches OFF for a known-economics contract — exactly what a Kalshi form
+    change would produce (the domain went live 2026-07 and the GDP form
+    already changed once). That case logs a rate-limited WARNING so the
+    silent hole is visible, then still returns ``None`` (grouping on a guessed
+    key would be worse than not grouping).
     """
     econ = _economics_parser()
     if not econ.can_handle(contract_id):
-        return None
+        return None  # not economics — silent, correct
     meta = econ.parse(contract_id)
     if meta is None or meta.contract_type == "generic":
-        return None
+        return _uncappable(contract_id, "parser returned no specific economics type")
     extra = meta.extra or {}
     indicator = extra.get("indicator")
     year = extra.get("year")
     if not indicator or year is None:
-        return None
+        return _uncappable(contract_id, f"missing indicator/year (type={meta.contract_type})")
     if meta.contract_type == "gdp":
         quarter = extra.get("quarter")
         if quarter is None:
-            return None
+            return _uncappable(contract_id, "gdp form has no quarter")
         return f"ECON:{indicator}:{year}Q{quarter}"
     if meta.contract_type == "cpi_max_yoy":
         return f"ECON:{indicator}:{year}"
     month = extra.get("month")
     if month is None:
-        return None
+        return _uncappable(contract_id, f"missing month (type={meta.contract_type})")
     if meta.contract_type == "rate_cuts":
         day = extra.get("day")
         if day is None:
-            return None
+            return _uncappable(contract_id, "rate_cuts form has no day")
         return f"ECON:{indicator}:{year}-{int(month):02d}-{int(day):02d}"
     return f"ECON:{indicator}:{year}-{int(month):02d}"
 
