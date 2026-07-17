@@ -13,6 +13,9 @@ import pytest
 PORTAL = Path("src/sibyl/monitoring/static/portal")
 
 
+import pathlib
+
+
 @pytest.fixture
 def portal_js() -> str:
     return (PORTAL / "js/portal.js").read_text()
@@ -224,3 +227,26 @@ class TestTopbarSplit:
         assert "...cached" in portal_js
         # and no code path passes the bare push event when a cache exists:
         assert "renderTopbarMoney(evt)" not in portal_js
+
+
+class TestLiveHonesty:
+    def test_ws_dot_does_not_claim_live(self, portal_js: str) -> None:
+        """The connection dot means 'websocket up', not 'live capital'.
+
+        2026-07-17 review RC-1: 'live' meant 5 things on one screen.
+        """
+        assert 'txt.textContent = live ? "connected" : "offline"' in portal_js
+        assert 'txt.textContent = live ? "live" : "offline"' not in portal_js
+
+    def test_no_bare_live_claims_on_models_or_markets(self) -> None:
+        """'live' meant 5 things on one screen (review RC-1). Registry status is
+        not live routing; --no-dry-run against a paper endpoint is not live."""
+        models = pathlib.Path(
+            "src/sibyl/monitoring/static/portal/pages/models.html"
+        ).read_text()
+        markets = pathlib.Path(
+            "src/sibyl/monitoring/static/portal/pages/markets.html"
+        ).read_text()
+        assert '"live in trader"' not in models
+        assert "registry: production (paper-routed)" in models
+        assert "no-dry-run → paper endpoint" in markets

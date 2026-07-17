@@ -110,7 +110,7 @@
     W.StatCard.render(strip.querySelector("[data-stat=models-production]"), {
       title: "PRODUCTION",
       value: String(prodModels.length),
-      delta: prodModels.length === 0 ? "no production models" : "live in trader",
+      delta: prodModels.length === 0 ? "no production models" : "registry: production (paper-routed)",
       valueClass: prodModels.length === 0 ? "warn" : "pos",
     });
     W.StatCard.render(strip.querySelector("[data-stat=models-shadow]"), {

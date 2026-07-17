@@ -665,7 +665,9 @@
         dot.classList.toggle("live", live);
         dot.classList.toggle("dead", !live);
       }
-      if (txt) txt.textContent = live ? "live" : "offline";
+      // 2026-07-17 RC-1: this dot means the WEBSOCKET is up. It does not mean
+      // live capital, live routing, or confirmed alpha. Do not call it "live".
+      if (txt) txt.textContent = live ? "connected" : "offline";
     },
 
     /* ─────── Phase L.30 — global CI health dot in header ─────── */

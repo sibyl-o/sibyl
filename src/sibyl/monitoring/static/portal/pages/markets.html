@@ -512,6 +512,7 @@
 
     // proxy_mode: "live" → warn (needs eyes), else ok/mute.
     const modePillCls = opt.proxy_mode === "live" ? "warn" : (opt.proxy_mode ? "ok" : "mute");
+    const modeText = opt.proxy_mode === "live" ? "Mode: no-dry-run → paper endpoint" : "Mode: dry-run";
     // service_active: "active" → ok, else fail.
     const svcPillCls = opt.service_active === "active" ? "ok" : (opt.service_active ? "fail" : "mute");
     // options_data_age_s: freshChip with server-supplied thresholds.
@@ -522,7 +523,7 @@
     const kv = el("div", { cls: "mk-kv" }, [
       el("div", { cls: "mk-kv-row" }, [
         el("span", { cls: "k", text: "Mode:" }),
-        el("span", { cls: "pu-pill " + modePillCls, text: String(opt.proxy_mode || "unknown") }),
+        el("span", { cls: "pu-pill " + modePillCls, text: modeText }),
       ]),
       el("div", { cls: "mk-kv-row" }, [
         el("span", { cls: "k", text: "Service:" }),

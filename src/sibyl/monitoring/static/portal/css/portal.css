@@ -858,7 +858,8 @@ table.dense .truncate {
   vertical-align: middle;
   margin-right: 4px;
 }
-.conn-dot.live { background: var(--green); box-shadow: 0 0 6px rgba(0, 214, 143, 0.6); }
+/* 2026-07-17: connection state is not a skill claim — never --confirmed. */
+.conn-dot.live { background: var(--muted); }
 .conn-dot.dead { background: var(--red); }
 /* Phase L.30 — yellow for in-flight CI runs (--yellow may not exist in
  * all themes; pick a stable yellow with a soft glow). */
