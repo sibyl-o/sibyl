@@ -2599,6 +2599,123 @@ class TestCanonicalSettlementSink:
         econ2._load_settled_ids()
         assert econ2._settled_contract_ids == {"KXCPI-1"}
 
+    def test_position_divergence_tripwire_debounces_warns_and_clears(self):
+        """#1268 item 3: the observe-only tripwire requires the gap to PERSIST
+        >=2 cycles before warning (transient fill-in-flight is not the #1267
+        signal), dedupes a warned one, and clears — never raising (fail-soft)."""
+
+        class _Pos:
+            def __init__(self, cid, side, qty):
+                self.contract_id, self.side, self.quantity = cid, side, qty
+
+        class _State:
+            def __init__(self, side, qty):
+                self.side, self.quantity = side, qty
+
+        gap = [_Pos("KXBTC-A", "yes", 100)]
+        trader, _m = _make_trader()
+        trader._pnl_tracker._positions = {}  # client holds a position the tracker never saw
+
+        # cycle 1: divergence seen, streak=1, BELOW the warn threshold → quiet
+        trader._check_position_divergence(gap)
+        assert trader._position_divergence_key == frozenset({("KXBTC-A", "missing_in_tracker")})
+        assert trader._position_divergence_streak == 1
+        assert trader._position_divergence_warned is False
+
+        # cycle 2: same gap persists → streak=2 → WARNED
+        trader._check_position_divergence(gap)
+        assert trader._position_divergence_streak == 2
+        assert trader._position_divergence_warned is True
+
+        # cycle 3: still persists → deduped (no re-warn), streak keeps climbing
+        trader._check_position_divergence(gap)
+        assert trader._position_divergence_streak == 3
+        assert trader._position_divergence_warned is True
+
+        # resolved: tracker now agrees → cleared, state reset
+        trader._pnl_tracker._positions = {"KXBTC-A": _State("yes", 100)}
+        trader._check_position_divergence(gap)
+        assert trader._position_divergence_key == frozenset()
+        assert trader._position_divergence_streak == 0
+        assert trader._position_divergence_warned is False
+
+    def test_position_divergence_tripwire_skips_nonstandard_tracker(self):
+        """A tracker with no _positions attr is non-standard → SKIP (not treat as
+        {}, which would false-flag every client position as missing)."""
+
+        class _Pos:
+            def __init__(self, cid, side, qty):
+                self.contract_id, self.side, self.quantity = cid, side, qty
+
+        class _NoPositions:
+            pass  # deliberately no _positions
+
+        trader, _m = _make_trader()
+        trader._pnl_tracker = _NoPositions()
+        trader._check_position_divergence([_Pos("KXBTC-A", "yes", 100)])
+        assert trader._position_divergence_key == frozenset()  # untouched — skipped
+        assert trader._position_divergence_streak == 0
+
+    def test_position_divergence_transient_one_cycle_gap_never_warns(self):
+        """A gap that appears for a single cycle and resolves must NEVER warn
+        (the debounce): streak resets when the divergence set changes."""
+
+        class _Pos:
+            def __init__(self, cid, side, qty):
+                self.contract_id, self.side, self.quantity = cid, side, qty
+
+        class _State:
+            def __init__(self, side, qty):
+                self.side, self.quantity = side, qty
+
+        gap = [_Pos("KXBTC-A", "yes", 100)]
+        trader, _m = _make_trader()
+        trader._pnl_tracker._positions = {}
+        trader._check_position_divergence(gap)  # cycle 1: streak=1, quiet
+        assert trader._position_divergence_warned is False
+        # tracker catches up same-ish → cleared before ever warning
+        trader._pnl_tracker._positions = {"KXBTC-A": _State("yes", 100)}
+        trader._check_position_divergence(gap)
+        assert trader._position_divergence_warned is False
+        assert trader._position_divergence_key == frozenset()
+
+    def test_save_settled_ids_drops_confidently_foreign(self, tmp_path, monkeypatch):
+        """#1268 item 2: when the book's domain is known, the sidecar WRITE strips
+        confidently-foreign ids (economics/weather in a crypto book) but keeps
+        native ids AND unresolved ids (fail-open — never forget a native settle)."""
+        import sibyl.execution.live_trader as lt
+
+        monkeypatch.setattr(lt, "_CANONICAL_SETTLEMENTS_PATH", tmp_path / "absent.jsonl")
+
+        class _NamedPlugin:
+            def __init__(self, name):
+                self.name = name
+
+        class _NamedRegistry:
+            _MAP = {"KXBTC-1": "crypto", "KXCPI-1": "economics", "KXHIGHDEN-1": "weather"}
+
+            def get_plugin(self, cid):
+                name = self._MAP.get(cid)
+                return _NamedPlugin(name) if name else None  # KX-UNKNOWN → None
+
+        trader, _m = _make_trader(contract_ids=["KXBTC-1"])
+        trader._config.checkpoint_path = str(tmp_path / "paper_crypto_state.json")
+        trader._config.domain = "crypto"
+        trader._domain_registry = _NamedRegistry()
+        trader._settled_contract_ids.update({"KXBTC-1", "KXCPI-1", "KXHIGHDEN-1", "KX-UNKNOWN"})
+        trader._save_settled_ids()
+
+        import json as _json
+
+        written = set(
+            _json.loads((tmp_path / "paper_crypto_state_settled_contracts.json").read_text())[
+                "settled"
+            ]
+        )
+        assert written == {"KXBTC-1", "KX-UNKNOWN"}  # foreign dropped; native + unresolved kept
+        # in-memory set is untouched (foreign ids there are inert)
+        assert "KXCPI-1" in trader._settled_contract_ids
+
     def test_load_settled_ids_seeds_from_canonical(self, tmp_path, monkeypatch):
         """With no per-book sidecar yet (first restart post-migration), the set
         is reconstructed from the canonical settlements.jsonl so the contract is
