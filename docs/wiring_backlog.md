@@ -5,6 +5,14 @@ Re-run `just audit-wiring` for the live list; this doc is the point-in-time back
 
 **63 DARK_FORGOTTEN** modules (production-shaped, nothing calls them), ranked by value/effort:
 
+> **Update 2026-07-17 (live count is now 0).** The remaining 8 were re-triaged in #1103:
+> `technical_fetcher`/`forecast_dispersion`/`fundamental_momentum`/`iv_skew_signal` → `DARK_DEFERRED`
+> (data-blocked), `alpha_orthogonalizer`/`boltzmann_kelly`/`calendar_overlay` → `DARK_TOOL`;
+> `ibs_calculator` is absent from the baseline. `configs/wiring_baseline.json` now reads
+> **DARK_FORGOTTEN: 0**, DARK_DEFERRED: 68, DARK_TOOL: 64, WIRED_FP: 15 — nothing is
+> forgotten-unwired; the deferred classes have named unblockers (ADR-004 live routing,
+> options-broker/DL/cross-exchange infra, Statcast persistence, per-analyst estimates).
+
 > **Update 2026-06-27 (live count is now 8, not 63).** The original 63 have been triaged in
 > `configs/wiring_baseline.json`: 12 verified-redundant reclassified in #1086, and 43 more in #15 —
 > 17 `DARK_DEFERRED` (paper-domain, $0 until ADR-004 live routing), 21 `DARK_DEFERRED` (infra-gated:
