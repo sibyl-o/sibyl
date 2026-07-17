@@ -60,7 +60,9 @@ DEFAULT_POLICY: dict[str, DriftThresholds] = {
     # SAME broker can surface under either prefix. Same broker API → same
     # rounding noise → same 5%/5% slack; without this entry the renamed
     # account would fall to the zero-tolerance default and any nonzero
-    # drift would escalate as CRITICAL.
+    # drift would escalate as CRITICAL. PERMANENT: the realness-derived
+    # label can resurface either prefix at any time; do not remove as
+    # cleanup.
     "broker-paper:equities-alpaca": DriftThresholds(qty_pct=5.0, cents_pct=5.0),
     "live:kalshi": DriftThresholds(qty_pct=0.0, cents_pct=0.0),
 }

@@ -141,6 +141,7 @@ class AlpacaReconciler(Reconciler):
             return
         legacy = next(a for a in _CANONICAL_ACCOUNTS if a != self.account)
 
+        pos_failed = False
         try:
             moved, closed = self._ledger.reassign_account(
                 old_account=legacy, new_account=self.account
@@ -154,11 +155,13 @@ class AlpacaReconciler(Reconciler):
                     closed,
                 )
         except Exception as exc:  # noqa: BLE001 — adoption must never block reconcile
+            pos_failed = True
             msg = f"legacy account adoption {legacy} -> {self.account} failed: {exc}"
             logger.warning("alpaca reconciler: %s", msg)
             result.errors.append(msg)
 
         # Cash side (broker_balances).
+        bal_failed = False
         try:
             balances = self._balances
             if balances is None:
@@ -183,9 +186,24 @@ class AlpacaReconciler(Reconciler):
             # adoption succeeds, which is exactly the bug this remediation
             # exists to fix. A debug-swallow hid that. Adoption is idempotent,
             # so a transient failure self-heals next cycle — but loudly.
+            bal_failed = True
             msg = f"legacy balance adoption {legacy} -> {self.account} failed: {exc}"
             logger.warning("alpaca reconciler: %s", msg)
             result.errors.append(msg)
+
+        # Merge-gate C (2026-07-17): exactly ONE side failing means cash and
+        # positions now sit under DIFFERENT realness prefixes — a partial
+        # adoption is worse than none (a coherent both-sides failure simply
+        # retries next cycle). Error-level, over and above the per-side
+        # warnings + result.errors. No skip — idempotent adoption self-heals.
+        if pos_failed != bal_failed:
+            failed_side = "position" if pos_failed else "balance"
+            logger.error(
+                "alpaca: %s-side adoption failed while the other side "
+                "succeeded — realness tiers may be SPLIT (cash vs positions) "
+                "until the next successful cycle",
+                failed_side,
+            )
 
     # ── reconcile ──────────────────────────────────────────────────────
 
