@@ -1517,7 +1517,7 @@ def canary_check(
     db: Any = None,
     live_confirmation_fn: Any | None = None,
 ) -> dict[str, Any]:
-    """Decide whether a shadow_production model should graduate (shadow → live).
+    """Decide whether a shadow/paper_active model should advance one tier.
 
     This is the shadow→live recommendation point. ADR-021 PR-C adds the Layer-1
     live-settled confirmation AND-gate on top of the existing canary flow:
@@ -1530,6 +1530,22 @@ def canary_check(
     * In ``mandatory`` mode the live verdict is a hard AND: the statistical soak
       becomes the primary soak — a candidate that beats the canary metric is still
       held unless Layer 1 passes (enough live-settled rebalances clearing the bar).
+
+    WS1 PR-2 (paper actuation) adds the ``paper_active`` waypoint, ADDITIVELY —
+    at most ONE registry mutation per run, in priority order:
+
+    1. An existing ``paper_active`` model is graduated-or-demoted FIRST: an
+       explicit ``fail_*`` live verdict demotes it (back to ``shadow_production``
+       when that slot is empty, else ``deprecated`` — never clobbering a newer
+       challenger); otherwise it is the SOURCE for the legacy Layer-0+1
+       graduation below. ``insufficient_*`` never demotes (a data gap is not
+       evidence of degradation — fail-closed in the KEEP direction).
+    2. With no paper_active, a ``shadow_production`` model whose live confirm
+       PASSES advances to ``paper_active`` (Edge A) and stops there this run —
+       a confirmed candidate dwells at least one canary period in paper_active
+       before it can graduate. Verdict-driven: domains whose paired confirm is
+       deferred (``insufficient_deferred_domain``) never fire Edge A and keep
+       the EXACT legacy flow — no domain's existing path gets stricter.
 
     The human ``/promote_from_shadow`` sign-off is unchanged — this gate informs it.
 
@@ -1547,9 +1563,11 @@ def canary_check(
             ``(*, domain, challenger_id, challenger_version, config) -> LiveConfirmation``.
 
     Returns:
-        Dict with keys ``decision`` (one of "promoted", "hold", "no_shadow"),
-        ``shadow_id``, ``shadow_age_weeks``, ``reason``, and (when the live gate
-        ran) ``live_confirmation`` + ``live_gate_mode``.
+        Dict with keys ``decision`` (one of "promoted", "hold", "no_shadow",
+        "paper_active_advanced", "paper_active_demoted"), ``shadow_id`` (the
+        SOURCE model — paper_active when one exists), ``source_tier``,
+        ``shadow_age_weeks``, ``reason``, and (when the live gate ran)
+        ``live_confirmation`` + ``live_gate_mode``.
     """
     if domain not in _VALID_DOMAINS:
         msg = f"Unknown domain '{domain}'"
@@ -1561,18 +1579,64 @@ def canary_check(
     metric_lookup = metric_lookup or _attribution_proxy_metric
 
     shadow = registry.get_shadow_production(domain)
-    if shadow is None:
+    paper_active = registry.get_paper_active(domain)  # WS1 pure reader — None if absent
+    if shadow is None and paper_active is None:
         result = {
             "decision": "no_shadow",
             "domain": domain,
             "shadow_id": None,
             "shadow_age_weeks": 0.0,
-            "reason": f"No shadow_production model for {domain}",
+            "reason": f"No shadow_production or paper_active model for {domain}",
         }
         _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
         return result
 
-    age_weeks = _shadow_age_weeks(shadow, now)
+    # WS1 PR-2 priority 1: an in-soak paper_active model is graduated-or-demoted
+    # BEFORE any new shadow advance (one registry mutation per run).
+    precomputed_lc = None
+    if paper_active is not None:
+        precomputed_lc = _compute_live_confirmation(
+            registry, db, domain, paper_active, domain_cfg, live_confirmation_fn
+        )
+        if (
+            precomputed_lc is not None
+            and not precomputed_lc.passed
+            and str(precomputed_lc.verdict).startswith("fail")
+        ):
+            # Demotion edge: an EXPLICIT fail_* verdict only. insufficient_* is
+            # a data gap, not evidence of degradation — it never demotes. Demote
+            # back to shadow_production when that slot is empty (the model may
+            # re-prove); to deprecated when a newer challenger holds the slot
+            # (never clobber it — promote()'s sweep would deprecate the newer
+            # challenger otherwise).
+            demote_to = "deprecated" if shadow is not None else "shadow_production"
+            if not config.dry_run:
+                registry.promote(paper_active.model_id, demote_to)
+            result = {
+                "decision": "paper_active_demoted",
+                "domain": domain,
+                "shadow_id": paper_active.model_id,
+                "source_tier": "paper_active",
+                "demoted_to": demote_to,
+                "shadow_age_weeks": round(_shadow_age_weeks(paper_active, now), 3),
+                "reason": (
+                    f"paper_active {paper_active.model_id} demoted to {demote_to}: "
+                    f"live confirm {precomputed_lc.verdict} — {precomputed_lc.reason}"
+                ),
+                "live_confirmation": precomputed_lc.to_dict(),
+                "live_gate_mode": domain_cfg.live_gate_mode,
+            }
+            _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
+            return result
+        source = paper_active
+        source_tier = "paper_active"
+    else:
+        # Narrow for mypy: the both-None case early-returned above.
+        assert shadow is not None
+        source = shadow
+        source_tier = "shadow_production"
+
+    age_weeks = _shadow_age_weeks(source, now)
     prod = registry.get_production(domain)
 
     # min_shadow_weeks is a wall-clock FLOOR in BOTH modes (ADR-021 PR-C): no
@@ -1582,12 +1646,13 @@ def canary_check(
         result = {
             "decision": "hold",
             "domain": domain,
-            "shadow_id": shadow.model_id,
+            "shadow_id": source.model_id,
+            "source_tier": source_tier,
             "production_id": prod.model_id if prod else None,
             "shadow_age_weeks": round(age_weeks, 3),
             "min_required_weeks": domain_cfg.min_shadow_weeks,
             "reason": (
-                f"Shadow {shadow.model_id} only {age_weeks:.1f}wk old, "
+                f"{source_tier} {source.model_id} only {age_weeks:.1f}wk old, "
                 f"need >= {domain_cfg.min_shadow_weeks}wk (soak floor)"
             ),
         }
@@ -1596,32 +1661,66 @@ def canary_check(
 
     # Production must exist for a comparison; if missing, just promote.
     canary = domain_cfg.canary_metric
-    shadow_metric = metric_lookup(domain, shadow.model_id, canary)
+    shadow_metric = metric_lookup(domain, source.model_id, canary)
     prod_metric = metric_lookup(domain, prod.model_id, canary) if prod else None
 
     if prod is None:
         if not config.dry_run:
-            registry.promote(shadow.model_id, "production")
+            registry.promote(source.model_id, "production")
         result = {
             "decision": "promoted",
             "domain": domain,
-            "shadow_id": shadow.model_id,
+            "shadow_id": source.model_id,
+            "source_tier": source_tier,
             "production_id": None,
             "shadow_age_weeks": round(age_weeks, 3),
             "reason": (
-                f"Shadow {shadow.model_id} aged {age_weeks:.1f}wk and no "
+                f"{source_tier} {source.model_id} aged {age_weeks:.1f}wk and no "
                 f"production exists; promoting directly"
             ),
         }
         _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
         return result
 
+    # ── WS1 PR-2 Edge A: shadow that self-proved advances to paper_active ───
+    # Runs BEFORE the metric-availability hold: the statistical confirm does
+    # not need the (weak) canary metric — that is the point of the waypoint.
+    # Verdict-driven: deferred/insufficient confirms never fire this, so
+    # domains without a paired matcher keep the EXACT legacy flow below. One
+    # mutation per run: an advanced shadow stops here and graduates on a
+    # later tick (>= one canary period of paper_active dwell).
+    if source_tier == "shadow_production":
+        precomputed_lc = _compute_live_confirmation(
+            registry, db, domain, source, domain_cfg, live_confirmation_fn
+        )
+        if precomputed_lc is not None and precomputed_lc.passed:
+            if not config.dry_run:
+                registry.promote(source.model_id, "paper_active")
+            result = {
+                "decision": "paper_active_advanced",
+                "domain": domain,
+                "shadow_id": source.model_id,
+                "source_tier": source_tier,
+                "production_id": prod.model_id,
+                "shadow_age_weeks": round(age_weeks, 3),
+                "reason": (
+                    f"shadow {source.model_id} passed live confirm "
+                    f"({precomputed_lc.verdict}) — advanced to paper_active; "
+                    f"graduation evaluated next run"
+                ),
+                "live_confirmation": precomputed_lc.to_dict(),
+                "live_gate_mode": domain_cfg.live_gate_mode,
+            }
+            _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
+            return result
+
     # If we have neither metric, hold rather than promote on faith.
     if shadow_metric is None or prod_metric is None:
         result = {
             "decision": "hold",
             "domain": domain,
-            "shadow_id": shadow.model_id,
+            "shadow_id": source.model_id,
+            "source_tier": source_tier,
             "production_id": prod.model_id,
             "shadow_age_weeks": round(age_weeks, 3),
             "reason": (
@@ -1636,20 +1735,26 @@ def canary_check(
     canary_beats = shadow_metric > prod_metric
     if canary_beats:
         base_reason = (
-            f"Shadow {shadow.model_id} beats production on {canary} "
+            f"{source_tier} {source.model_id} beats production on {canary} "
             f"({shadow_metric:.4f} > {prod_metric:.4f}) after {age_weeks:.1f}wk soak"
         )
     else:
         base_reason = (
-            f"Shadow {shadow.model_id} does not beat production on {canary} "
+            f"{source_tier} {source.model_id} does not beat production on {canary} "
             f"({shadow_metric:.4f} <= {prod_metric:.4f})"
         )
 
     # ── Layer 1: live-settled confirmation AND-gate (ADR-021 PR-C) ──────────
     # Advisory (default): annotate only. Mandatory: a hard AND that can turn a
     # canary-pass into a hold (the statistical soak as primary soak).
-    live_conf = _compute_live_confirmation(
-        registry, db, domain, shadow, domain_cfg, live_confirmation_fn
+    # Reuse the confirm already computed for the source this run (paper_active
+    # priority block / Edge A) — never compute the same verdict twice.
+    live_conf = (
+        precomputed_lc
+        if precomputed_lc is not None
+        else _compute_live_confirmation(
+            registry, db, domain, source, domain_cfg, live_confirmation_fn
+        )
     )
     from sibyl.autopilot.live_confirmation import LIVE_GATE_DOMAINS, live_gate_outcome
 
@@ -1674,12 +1779,13 @@ def canary_check(
     reason = f"{base_reason}; {annotation}" if annotation else base_reason
 
     if promote and not config.dry_run:
-        registry.promote(shadow.model_id, "production")
+        registry.promote(source.model_id, "production")
 
     result = {
         "decision": "promoted" if promote else "hold",
         "domain": domain,
-        "shadow_id": shadow.model_id,
+        "shadow_id": source.model_id,
+        "source_tier": source_tier,
         "production_id": prod.model_id,
         "shadow_age_weeks": round(age_weeks, 3),
         "shadow_metric": float(shadow_metric),
