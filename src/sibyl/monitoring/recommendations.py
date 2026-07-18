@@ -40,7 +40,7 @@ import json
 import logging
 import os
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
@@ -106,6 +106,13 @@ class TradeRecommendation:
     fill_price: float = 0.0
     fill_qty: float = 0.0
     realized_pnl_cents: int = 0
+    # Effective Thompson lot multiplier applied to this rec's quantity at
+    # signal time (scaled_qty / original_qty — rounding/floor-true), stamped by
+    # the tournament publisher. 1.0 = unscaled (non-variant books, legacy rows).
+    # The leaderboard divides per-fill PnL by this to compute unit-size
+    # ("shadow") ranking metrics, restoring exact scale-invariance of the
+    # Thompson posterior (task #104 / PR #1409 follow-up).
+    lot_mult: float = 1.0
 
     @classmethod
     def create(
@@ -121,6 +128,7 @@ class TradeRecommendation:
         risk_cents: int,
         kill_switches: list[str] | None = None,
         ttl_hours: float = DEFAULT_TTL_HOURS,
+        lot_mult: float = 1.0,
     ) -> TradeRecommendation:
         now = datetime.now(UTC)
         return cls(
@@ -139,6 +147,7 @@ class TradeRecommendation:
             created_at=now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
             updated_at=now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
             expires_at=(now + timedelta(hours=ttl_hours)).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            lot_mult=lot_mult if lot_mult and lot_mult > 0 else 1.0,
         )
 
 
@@ -197,8 +206,14 @@ class RecommendationQueue:
         """Latest state per request_id — applies TTL expiration on read."""
         latest: dict[str, TradeRecommendation] = {}
         now = datetime.now(UTC)
+        # Field-tolerant load: drop unknown keys so rows written by a NEWER
+        # schema (extra fields) still parse after a rollback, and rows written
+        # by an OLDER schema pick up dataclass defaults. Append-only JSONL
+        # spans code versions by construction — strict **row was a latent
+        # TypeError on any schema widening.
+        known = {f.name for f in fields(TradeRecommendation)}
         for row in self._all_snapshots():
-            rec = TradeRecommendation(**row)
+            rec = TradeRecommendation(**{k: v for k, v in row.items() if k in known})
             latest[rec.request_id] = rec
         # Auto-expire pending recs past their TTL.
         for rec in latest.values():

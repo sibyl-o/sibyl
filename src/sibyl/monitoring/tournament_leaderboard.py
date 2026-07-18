@@ -78,7 +78,7 @@ def _parse_ts(s: str) -> datetime | None:
         return None
 
 
-def _sharpe(pnls: list[int], bankroll_usd: float, periods_per_year: float) -> float:
+def _sharpe(pnls: list[float], bankroll_usd: float, periods_per_year: float) -> float:
     """Annualized Sharpe — same convention as ``strategy_attribution``."""
     if len(pnls) < 2:
         return 0.0
@@ -158,8 +158,10 @@ def compute_leaderboard(
             "model_id": v.get("model_id", ""),
             "n_filled": 0,
             "fills_7d": [],
+            "fills_7d_unit": [],
             "fills_30d_with_ts": [],
             "fills_30d_amounts": [],
+            "fills_30d_unit": [],
             "last_fill_at": "",
         }
         for v in declared
@@ -175,16 +177,27 @@ def compute_leaderboard(
         bucket["n_filled"] += 1
         if rec.updated_at > bucket["last_fill_at"]:
             bucket["last_fill_at"] = rec.updated_at
+        # Unit-size ("shadow") PnL: divide by the Thompson lot multiplier the
+        # trader applied at signal time (rec.lot_mult, 1.0 for unscaled/legacy
+        # rows). The SHARPE series uses this, so the ranking metric stays
+        # exactly scale-invariant even as nightly multipliers change across
+        # the 30d window (PR #1409 follow-up, task #104). Cents totals and
+        # max-DD stay BOOK-REAL below — the halt gate must trip on the actual
+        # book, not a shadow one.
+        mult = rec.lot_mult if getattr(rec, "lot_mult", 1.0) and rec.lot_mult > 0 else 1.0
+        unit_pnl = rec.realized_pnl_cents / mult
         if ts >= cutoff_7:
             bucket["fills_7d"].append(rec.realized_pnl_cents)
+            bucket["fills_7d_unit"].append(unit_pnl)
         if ts >= cutoff_30:
             bucket["fills_30d_with_ts"].append((ts, rec.realized_pnl_cents))
             bucket["fills_30d_amounts"].append(rec.realized_pnl_cents)
+            bucket["fills_30d_unit"].append(unit_pnl)
 
     out: dict[str, VariantStats] = {}
     for name, b in by_name.items():
-        sharpe_7d = _sharpe(b["fills_7d"], bankroll_usd, periods_per_year=52 * 7)
-        sharpe_30d = _sharpe(b["fills_30d_amounts"], bankroll_usd, periods_per_year=52 * 30 / 7)
+        sharpe_7d = _sharpe(b["fills_7d_unit"], bankroll_usd, periods_per_year=52 * 7)
+        sharpe_30d = _sharpe(b["fills_30d_unit"], bankroll_usd, periods_per_year=52 * 30 / 7)
         out[name] = VariantStats(
             name=name,
             domain=b["domain"],

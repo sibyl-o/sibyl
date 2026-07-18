@@ -2487,6 +2487,17 @@ class LiveTrader:
                 publish_recommendation,
             )
 
+            # Effective Thompson lot multiplier (scaled/original — rounding-
+            # true), from the _apply_tournament_lot_weight stamp. 1.0 when the
+            # signal was never scaled. The ranker divides this rec's realized
+            # PnL by it to recover unit-size ("shadow") ranking metrics.
+            meta = signal.metadata or {}
+            orig_qty = meta.get("pre_lot_weight_quantity")
+            eff_mult = (
+                float(signal.quantity) / float(orig_qty)
+                if isinstance(orig_qty, int) and orig_qty > 0
+                else 1.0
+            )
             rec = TradeRecommendation.create(
                 strategy=variant,
                 ticker=signal.contract_id,
@@ -2498,6 +2509,7 @@ class LiveTrader:
                 ),
                 confidence=float(signal.confidence),
                 risk_cents=0,
+                lot_mult=eff_mult,
             )
             publish_recommendation(rec)
             return rec.request_id
