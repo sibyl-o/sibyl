@@ -116,12 +116,17 @@ Driven weekly by **`deploy/systemd-user/sibyl-r-strategies.{service,timer}`**
   (`DEFAULT_TIMEOUT_S`). R already links multi-threaded OpenBLAS on gmk, so
   matrix ops (eigen/cov/regression) fan across cores for free. For the
   *embarrassingly-parallel* inner loops — `copula_pairs`' per-pair copula fits
-  (the sole strategy that overran the old cap; now ~131s via `mclapply`) — use
+  (the sole strategy that overran the old 600s cap) — use
   `_common.R::rstrat_cores()` (all logical cores by default; `SIBYL_RSTRAT_CORES`
   caps it so the runner can avoid oversubscription if it ever runs strategies
-  concurrently). GPU (the 780M iGPU / ROCm) is **not** used — matrices are too
-  small and the cost is iterative model-fitting, not big matmuls; the GPU is for
-  the DL side, not R.
+  concurrently). `copula_pairs` fits its top-75 correlation-ranked candidate
+  pairs in parallel via `mclapply`, THEN applies pair-disjointness to the
+  survivors (not before fitting — a panel-review fix, see the wave-1 commit
+  history: applying disjointness pre-fit let a failed high-corr pair wrongly
+  block a lower-corr pair sharing its tickers). ~185s on gmk's real 455-ticker
+  cache, well under the 900s cap. GPU (the 780M iGPU / ROCm) is **not** used —
+  matrices are too small and the cost is iterative model-fitting, not big
+  matmuls; the GPU is for the DL side, not R.
 - **Specialist packages must be provisioned on the host** via
   [`scripts/install_r_worker_deps.sh`](../scripts/install_r_worker_deps.sh)
   (`urca`, `extRemes`, `KFAS`, `vars`, `rugarch`, `nanoparquet` — all version-pinned).
