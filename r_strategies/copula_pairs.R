@@ -23,6 +23,12 @@ source(file.path(this_dir, "_common.R"))
 opts <- rstrat_parse_args()
 stopifnot(!is.null(opts$out))
 
+# Parallel-safe, run-reproducible RNG. fitCopula(mpl) is deterministic (moment
+# start + optim, no random restarts), but pin the stream kind so mclapply's
+# per-fork seeding (mc.set.seed=TRUE by default) is bit-reproducible across runs.
+RNGkind("L'Ecuyer-CMRG")
+set.seed(20260718L)
+
 W              <- 252L   # trailing window for pair selection + copula/marginal fit (~1y)
 REFIT_EVERY    <- 21L    # monthly refit cadence — fitCopula is not cheap
 N_PAIRS        <- 15L    # keep the top ~10-20 co-moving pairs (disjoint tickers)
@@ -89,34 +95,38 @@ build_active <- function(mat, win_rows) {
   if (!any(keep)) return(list())
   ra <- ra[keep]; ca <- ca[keep]; cij <- cij[keep]
   ord <- order(cij, decreasing = TRUE)
-  # (1) SELECT disjoint candidate pairs in correlation order (cheap, sequential).
-  #     Over-select by 50% so a few copula-fit failures still leave ~N_PAIRS live.
-  n_sel <- N_PAIRS + N_PAIRS %/% 2L
-  used <- logical(ncol(subc))
-  sel <- list()
-  for (k in ord) {
-    if (length(sel) >= n_sel) break
-    a <- ra[k]; b <- ca[k]
-    if (used[a] || used[b]) next
-    used[a] <- TRUE; used[b] <- TRUE
-    sel[[length(sel) + 1L]] <- c(a, b)
-  }
-  if (length(sel) == 0L) return(list())
+  # (1) CANDIDATE POOL: the top-M correlation-ranked pairs — NOT disjoint yet, and
+  #     NOT filtered on fit success yet. Bounded so we fit a manageable superset.
+  M <- min(length(ord), N_PAIRS * 5L)   # e.g. 75 candidates for N_PAIRS=15
+  cand <- lapply(ord[seq_len(M)], function(k) c(a = ra[k], b = ca[k], corr = cij[k]))
 
-  # (2) FIT each candidate's copula + empirical marginals IN PARALLEL — the whole
-  #     cost is here (4-family MPL fits per pair, all independent). mclapply forks
-  #     across rstrat_cores(); it preserves input order, so the survivors stay
-  #     correlation-ranked. A pair whose 4 families all fail returns NULL → dropped.
-  fitted <- parallel::mclapply(sel, function(ab) {
-    a <- ab[1L]; b <- ab[2L]
+  # (2) FIT the whole candidate pool IN PARALLEL — the entire cost is here (4-family
+  #     MPL fits per pair, independent). fork()+COW means each worker reads subc
+  #     without copying it; only the small result (S4 copula + two 1-column ecdf
+  #     closures) serializes back. mclapply preserves input order → results stay
+  #     correlation-ranked. A pair whose 4 families all fail returns NULL.
+  fitted <- parallel::mclapply(cand, function(abk) {
+    a <- as.integer(abk[1L]); b <- as.integer(abk[2L])
     cop <- fit_pair_copula(subc[, a], subc[, b])
     if (is.null(cop)) return(NULL)
-    list(x = complete[a], y = complete[b], cop = cop,
+    list(a = a, b = b, x = complete[a], y = complete[b], cop = cop,
          Fx = ecdf(subc[, a]), Fy = ecdf(subc[, b]), C = 0.0, pos = 0L)
   }, mc.cores = rstrat_cores())
+  fitted <- Filter(function(z) is.list(z) && !is.null(z$cop), fitted)
+  if (length(fitted) == 0L) return(list())
 
-  active <- Filter(function(z) is.list(z) && !is.null(z$cop), fitted)
-  if (length(active) > N_PAIRS) active <- active[seq_len(N_PAIRS)]
+  # (3) GREEDY DISJOINT SELECT the top N_PAIRS by correlation from the SUCCESSFUL
+  #     fits. Applying disjointness AFTER the fit (not before) is what makes this
+  #     faithful to the original sequential "fill until N_PAIRS succeed": a failed
+  #     high-corr pair no longer blocks a lower-corr pair that shares its tickers.
+  used <- logical(ncol(subc))
+  active <- list()
+  for (f in fitted) {
+    if (length(active) >= N_PAIRS) break
+    if (used[f$a] || used[f$b]) next
+    used[f$a] <- TRUE; used[f$b] <- TRUE
+    active[[length(active) + 1L]] <- f[c("x", "y", "cop", "Fx", "Fy", "C", "pos")]
+  }
   active
 }
 

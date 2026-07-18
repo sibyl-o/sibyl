@@ -26,6 +26,9 @@ N_STATES    <- 2L    # low-vol / high-vol regimes — the robust risk-on/off dic
 W           <- 252L  # rolling window per HMM fit (~1y of daily returns)
 REFIT_EVERY <- 21L   # EM re-fit cadence (BaumWelch is not cheap; ~monthly)
 EM_MAXIT    <- 400L  # EM iteration cap per fit
+SEP_MIN     <- 1.10  # min high/low conditional-sd ratio to (re)lock: an ambiguous
+                     # (poorly-separated) refit KEEPS the previous lock rather than
+                     # risk a which.min() label flip that would invert exposure ~21d
 
 idx <- rstrat_market_index(opts$data_dir, opts$as_of)
 if (is.null(idx) || nrow(idx) < W + REFIT_EVERY) {
@@ -79,11 +82,12 @@ for (k in seq_len(n - 1L)) {   # pos[n] is unused (it would earn a non-existent 
     hmm <- tryCatch(fit_hmm(win), error = function(e) NULL)
     if (!is.null(hmm)) {
       sds <- hmm$pm$sd
-      if (all(is.finite(sds)) && all(sds > 0)) {
+      if (all(is.finite(sds)) && all(sds > 0) && (max(sds) / min(sds) >= SEP_MIN)) {
         frozen <- list(Pi = hmm$Pi, delta = hmm$delta, pm = hmm$pm)
         lowvol_state <- which.min(sds)   # STABLE label: smallest conditional variance
       }
-      # A non-converged / degenerate refit keeps the previous block's params (never fabricated).
+      # A non-converged / degenerate / poorly-separated refit keeps the previous
+      # block's params + lock (never fabricated, never an ambiguous label flip).
     }
   }
 

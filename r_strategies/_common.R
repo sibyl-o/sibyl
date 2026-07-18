@@ -98,5 +98,7 @@ rstrat_market_index <- function(data_dir, as_of = NULL, min_names = 20) {
 # harness is Unix-only.
 rstrat_cores <- function() {
   v <- suppressWarnings(as.integer(Sys.getenv("SIBYL_RSTRAT_CORES", "")))
-  if (is.na(v) || v < 1L) max(1L, parallel::detectCores(logical = TRUE)) else v
+  if (!is.na(v) && v >= 1L) return(v)
+  d <- parallel::detectCores(logical = TRUE)   # can return NA on some containers
+  if (is.na(d) || d < 1L) 1L else d
 }
