@@ -1754,7 +1754,14 @@ class LiveTrader:
         if self._market_prices:
             self._pnl_tracker.update_unrealized_from_market(self._market_prices)
             equity = self._pnl_tracker.total_equity_cents
-            self._risk_manager.update_equity(equity)
+            # Trip context (trip-706 class): a kill-switch trip snapshot without
+            # the open-position/order counts is undiagnosable. Telemetry-only —
+            # no trip condition reads these (kill_switch.py update_equity).
+            self._risk_manager.update_equity(
+                equity,
+                positions_open=len(self._pnl_tracker.open_position_ids),
+                orders_open=self._tracked_order_count(),
+            )
             self._risk_manager.update_bankroll(equity)
             self._strategy.update_bankroll(equity)
             if self._drawdown_monitor:
@@ -2466,6 +2473,17 @@ class LiveTrader:
     # Tournament rec publisher (LiveTraderConfig.tournament_variant)
     # ------------------------------------------------------------------
 
+    def _tracked_order_count(self) -> int:
+        """Open tracked-order count for kill-switch trip context (telemetry-only).
+
+        Fail-soft to 0 — mirrors the reconciliation-escalation site's pattern;
+        a snapshot must never crash the equity-update path.
+        """
+        try:
+            return len(self._executor.snapshot_tracked_orders() or [])
+        except Exception:
+            return 0
+
     def _publish_tournament_rec(self, signal: Signal) -> str | None:
         """Publish a pending TradeRecommendation tagged with the tournament variant.
 
@@ -2971,9 +2989,14 @@ class LiveTrader:
             except Exception:
                 logger.debug("Hawkes estimator update error", exc_info=True)
 
-        # Update kill switch equity and position limit bankroll
+        # Update kill switch equity and position limit bankroll.
+        # positions_open/orders_open: trip context (trip-706 class), telemetry-only.
         equity = self._pnl_tracker.total_equity_cents
-        ks_event = self._risk_manager.update_equity(equity)
+        ks_event = self._risk_manager.update_equity(
+            equity,
+            positions_open=len(self._pnl_tracker.open_position_ids),
+            orders_open=self._tracked_order_count(),
+        )
         self._risk_manager.update_bankroll(equity)
         self._strategy.update_bankroll(equity)
 
