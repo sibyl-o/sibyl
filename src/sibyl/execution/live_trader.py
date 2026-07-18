@@ -2529,9 +2529,17 @@ class LiveTrader:
         weights file, an unlisted variant, or any read error. The file changes
         nightly; the read is TTL-cached (300s, monotonic).
 
-        Posterior honesty: the ranker's weights derive from 30d Sharpe
-        (scale-invariant) and fill COUNT (not size), so the sizing this
-        applies cannot self-reinforce the posterior that produced it.
+        Posterior honesty (panel-reviewed, stated precisely): the ranker's
+        weights derive from 30d Sharpe and fill COUNT (``n_filled`` increments
+        once per fill, not per contract — tournament_leaderboard.py), so the
+        confidence term is scale-clean and Sharpe is invariant under any FIXED
+        multiplier. Two residual contaminations are accepted and documented,
+        not hidden: (a) the multiplier changes nightly, so a 30d window mixes
+        leverage regimes — Sharpe is only approximately scale-invariant across
+        regime changes; (b) the leaderboard's ``realized_30d_cents`` TIEBREAKER
+        is scale-dependent (tiebreaker only). The stamped
+        ``tournament_lot_mult`` metadata enables a future ranker-side
+        normalization (divide per-fill PnL by the multiplier active at fill).
         """
         import os
 
@@ -2549,8 +2557,11 @@ class LiveTrader:
 
             mult = float(lot_multiplier_for(variant))
         except Exception:
+            # Fail-soft to 1.0 but do NOT cache the failure — a transient
+            # read error must not mute the weights for a full TTL; the next
+            # signal retries (one local file read, trivial).
             logger.debug("tournament lot-multiplier read failed; using 1.0", exc_info=True)
-            mult = 1.0
+            return 1.0
         self._lot_mult_cache = (now, mult)
         return mult
 
@@ -2570,12 +2581,25 @@ class LiveTrader:
         qty = int(getattr(signal, "quantity", 0) or 0)
         if qty <= 0:
             return
+        # Idempotency: a signal is scaled at most once, even if it ever
+        # traversed both pipelines or a retry path (metadata stamp = applied).
+        if signal.metadata and "tournament_lot_mult" in signal.metadata:
+            return
+        # A side-less signal is unclassifiable as entry-vs-exit — never scale
+        # a malformed signal (unscaled is the safe direction).
+        signal_side = getattr(signal, "side", None)
+        if signal_side is None:
+            return
         mult = self._tournament_lot_multiplier()
         if mult == 1.0:
             return
         # Exit exemption: opposite-side signal against a held position (the
-        # _quote_quality_rejects / mid-band predicate, kept in lockstep).
-        signal_side = getattr(signal, "side", None)
+        # _quote_quality_rejects / mid-band predicate, kept in lockstep;
+        # positions are side-based with positive quantity in this codebase).
+        # NOTE: a reversal/flip order (opposite-side qty > held) is therefore
+        # treated as an unscaled exit in full — accepted: the roster's
+        # directional strategies emit entries and position-reducing exits,
+        # never flips.
         for pos in positions or []:
             if (
                 getattr(pos, "contract_id", None) == signal.contract_id
@@ -2584,13 +2608,18 @@ class LiveTrader:
                 and getattr(pos, "side", None) != signal_side
             ):
                 return
+        # Stamp BEFORE the rounding no-op check, so attribution can always
+        # distinguish "mult was 1.0" from "mult applied but rounding/floor ate
+        # it" (panel consensus). The floor also means a 1-lot signal is never
+        # shrunk — the bandit's 0.25x floor is intentionally defeated at the
+        # smallest size (exploration beats precision there).
         scaled = max(1, round(qty * mult))
-        if scaled == qty:
-            return
         if not signal.metadata:
             signal.metadata = {}
         signal.metadata["tournament_lot_mult"] = round(mult, 4)
         signal.metadata["pre_lot_weight_quantity"] = qty
+        if scaled == qty:
+            return
         signal.quantity = scaled
         logger.info(
             "tournament lot-weight: %s qty %d -> %d (mult %.2f, variant %s)",

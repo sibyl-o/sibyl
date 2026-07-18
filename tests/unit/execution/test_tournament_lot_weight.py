@@ -100,6 +100,22 @@ def test_multiplier_fail_soft_on_read_error(monkeypatch):
     assert t._tournament_lot_multiplier() == 1.0
 
 
+def test_multiplier_failure_is_not_cached(monkeypatch):
+    """A transient read error must not mute the weights for a full TTL."""
+
+    def _boom(name, **kw):
+        raise OSError("transient")
+
+    monkeypatch.setattr("sibyl.trading.tournament_bandit.lot_multiplier_for", _boom)
+    t = _FakeTrader()
+    assert t._tournament_lot_multiplier() == 1.0
+    # Recovery: the very next call re-reads and gets the real multiplier.
+    monkeypatch.setattr(
+        "sibyl.trading.tournament_bandit.lot_multiplier_for", lambda name, **kw: 2.0
+    )
+    assert t._tournament_lot_multiplier() == 2.0
+
+
 def test_multiplier_ttl_caches_the_read(monkeypatch):
     calls = {"n": 0}
 
@@ -153,6 +169,52 @@ def test_apply_floors_at_one_contract(monkeypatch):
     sig = _signal(qty=1)
     t._apply_tournament_lot_weight(sig, positions=[])
     assert sig.quantity == 1  # never zeroed — the exploration floor
+    # Attribution survives the floor: mult recorded even though qty unchanged.
+    assert sig.metadata["tournament_lot_mult"] == 0.25
+    assert sig.metadata["pre_lot_weight_quantity"] == 1
+
+
+def test_apply_stamps_even_when_rounding_noops(monkeypatch):
+    """mult != 1.0 but rounding lands on the same qty → stamped, unmutated.
+
+    Attribution can distinguish "mult was 1.0" from "mult applied but
+    rounding ate it" (panel consensus fix).
+    """
+    monkeypatch.setattr(
+        "sibyl.trading.tournament_bandit.lot_multiplier_for", lambda name, **kw: 1.04
+    )
+    t = _FakeTrader()
+    sig = _signal(qty=10)  # round(10.4) == 10
+    t._apply_tournament_lot_weight(sig, positions=[])
+    assert sig.quantity == 10
+    assert sig.metadata["tournament_lot_mult"] == 1.04
+
+
+def test_apply_is_idempotent(monkeypatch):
+    """A signal is scaled at most once — re-application never compounds."""
+    monkeypatch.setattr(
+        "sibyl.trading.tournament_bandit.lot_multiplier_for", lambda name, **kw: 2.0
+    )
+    t = _FakeTrader()
+    sig = _signal(qty=4)
+    t._apply_tournament_lot_weight(sig, positions=[])
+    assert sig.quantity == 8
+    t._apply_tournament_lot_weight(sig, positions=[])
+    assert sig.quantity == 8  # not 16
+    assert sig.metadata["pre_lot_weight_quantity"] == 4  # original preserved
+
+
+def test_apply_never_scales_sideless_signal(monkeypatch):
+    """A side-less (malformed) signal is unclassifiable — never scaled."""
+    monkeypatch.setattr(
+        "sibyl.trading.tournament_bandit.lot_multiplier_for", lambda name, **kw: 2.0
+    )
+    t = _FakeTrader()
+    sig = _signal(qty=4)
+    sig.side = None  # type: ignore[assignment]
+    t._apply_tournament_lot_weight(sig, positions=[])
+    assert sig.quantity == 4
+    assert not (sig.metadata or {})
 
 
 def test_apply_shrinks_laggard(monkeypatch):
