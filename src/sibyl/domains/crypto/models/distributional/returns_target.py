@@ -53,4 +53,9 @@ def extract_return_targets(
     )
     anchors = np.array(sorted({a for a, _ in pts}), int)
     y = np.log(closes[anchors + horizon_bars] / closes[anchors])
-    return ReturnSamples(anchors=anchors, y=y, sigma_hat=sigma[anchors], spot=closes[anchors])
+    # sigma_hat must match the TARGET horizon: the h-bar forward return has natural
+    # scale sqrt(h)*sigma_1bar (random-walk / RiskMetrics scaling). Using the 1-bar vol
+    # directly forces the Student-t shape to collapse to the nu floor at h>1 (spurious
+    # heavy tails, unstable tail-CRPS). Scale the causal 1-bar EWMA vol by sqrt(h).
+    sigma_h = np.sqrt(float(horizon_bars)) * sigma[anchors]
+    return ReturnSamples(anchors=anchors, y=y, sigma_hat=sigma_h, spot=closes[anchors])

@@ -31,3 +31,19 @@ def test_extract_targets_forward_log_return():
     assert np.allclose(s.y, 0.01, atol=1e-6)
     # anchors leave room for lookback behind and horizon ahead
     assert s.anchors.min() >= 30 - 1 and s.anchors.max() + 10 < 200
+
+
+def test_sigma_hat_scales_with_horizon():
+    # sigma_hat must be the HORIZON vol (sqrt(h)*1-bar vol) so the Student-t fit stays
+    # stable at h>1. Same series, two horizons → sigma_hat ratio ≈ sqrt(h2/h1)=2 for 4/1.
+    rng = np.random.default_rng(0)
+    close = 100.0 * np.exp(np.cumsum(rng.normal(0, 0.01, 500)))
+    df = pd.DataFrame(
+        {"timestamp": pd.date_range("2026-01-01", periods=500, freq="h", tz="UTC"), "close": close}
+    )
+    s1 = extract_return_targets(df, lookback=30, horizon_bars=1)
+    s4 = extract_return_targets(df, lookback=30, horizon_bars=4)
+    common = np.intersect1d(s1.anchors, s4.anchors)
+    i1 = np.searchsorted(s1.anchors, common)
+    i4 = np.searchsorted(s4.anchors, common)
+    assert np.allclose(s4.sigma_hat[i4] / s1.sigma_hat[i1], 2.0, atol=1e-9)
