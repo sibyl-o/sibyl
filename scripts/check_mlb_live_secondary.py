@@ -184,7 +184,7 @@ def _fetch_settled_rows_with_market(db, domain, model_id, version):
     """
     rows = db.fetch_all_dicts(
         "SELECT event_ticker, predicted_prob AS p, outcome AS y, predicted_at, "
-        "market_price_cents AS mkt, side, side_known "
+        "market_price_cents AS mkt, side, side_known, contract_id "
         "FROM alpha_event_ledger "
         "WHERE domain = %s AND model_id = %s AND model_version = %s "
         "AND NOT is_backtest AND outcome IS NOT NULL AND settled_at IS NOT NULL "

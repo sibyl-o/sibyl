@@ -84,6 +84,57 @@ class TestMarketSideConversion:
         assert rows[0][5] == "KXMLBGAME-26JUL201410LAAMIN-LAA"
 
 
+class _SqlCapturingDb(_FakeDb):
+    """FakeDb that records the SQL it was issued (schema-parity pin)."""
+
+    def __init__(self, rows, one=None):
+        super().__init__(rows, one)
+        self.sql: list[str] = []
+
+    def fetch_all_dicts(self, sql, _params):
+        self.sql.append(sql)
+        return self._rows
+
+
+class TestSqlSelectsWhatCodeReads:
+    """Regression for the 2026-07-18 look-1 outage (KeyError: 'contract_id').
+
+    The fake rows in these tests carry every key, so a SELECT that omits a
+    column the code reads passes unit tests and explodes only in prod (the
+    fake-vs-real schema drift class). Pin it: every key the fetcher reads off
+    a row must appear in the SELECT column list (the SQL text before FROM).
+    """
+
+    @staticmethod
+    def _select_columns(sql: str) -> str:
+        return sql.split("FROM")[0]
+
+    def test_market_fetcher_selects_every_key_it_reads(self):
+        mod = _load_module()
+        db = _SqlCapturingDb([_row(60, "yes", True)])
+        mod._fetch_settled_rows_with_market(db, "mlb", "m", 1)
+        cols = self._select_columns(db.sql[0])
+        for key in (
+            "event_ticker",
+            "predicted_prob",
+            "outcome",
+            "predicted_at",
+            "market_price_cents",
+            "side",
+            "side_known",
+            "contract_id",
+        ):
+            assert key in cols, f"market fetcher SELECT missing {key!r}"
+
+    def test_plain_fetcher_selects_every_key_it_reads(self):
+        mod = _load_module()
+        db = _SqlCapturingDb([_row(60, "yes", True)])
+        mod._fetch_settled_rows(db, "mlb", "m", 1)
+        cols = self._select_columns(db.sql[0])
+        for key in ("event_ticker", "predicted_prob", "outcome", "predicted_at", "contract_id"):
+            assert key in cols, f"plain fetcher SELECT missing {key!r}"
+
+
 class TestDomainResolverDispatch:
     """`_game_start_resolver` picks the NHL DB-backed resolver for nhl and the
     MLB default (None) otherwise; `_reduce` threads it into the reduction."""
