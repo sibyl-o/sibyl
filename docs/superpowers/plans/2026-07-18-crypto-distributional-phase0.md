@@ -194,7 +194,8 @@ def ewma_sigma(log_returns: np.ndarray, lam: float = 0.94) -> np.ndarray:
     # RiskMetrics EWMA variance, causal: var[k] uses returns[:k+1] only.
     r = np.asarray(log_returns, float)
     var = np.empty_like(r)
-    prev = float(np.nanvar(r[: min(len(r), 20)])) if len(r) else 0.0  # seed
+    prev = 0.0  # causal seed — a data-dependent seed (e.g. nanvar of the first N bars)
+    # would peek at future bars relative to early k, violating the no-look-ahead constraint
     for k in range(len(r)):
         rk = r[k] if np.isfinite(r[k]) else 0.0
         prev = lam * prev + (1.0 - lam) * rk * rk
