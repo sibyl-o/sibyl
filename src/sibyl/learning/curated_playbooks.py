@@ -499,6 +499,100 @@ CURATED_PLAYBOOKS: tuple[dict[str, Any], ...] = (
             "class": "market_selloff_or_factor_decay",
         },
     },
+    {
+        "trigger_kind": "kill_switch",
+        "signature": "drawdown",
+        "domain": "weather",
+        "title": "Weather drawdown trip — threshold-ladder concentration + forecast error",
+        "steps": [
+            {
+                "phase": "diagnose",
+                "text": (
+                    "A weather `drawdown` kill-switch trip is almost always a CORRECT "
+                    "halt of a losing paper book, NOT a kill-switch bug. It fires in "
+                    "KillSwitch.update_equity (src/sibyl/risk/kill_switch.py) when "
+                    "drawdown_pct >= effective_drawdown_limit (max_drawdown_pct=0.20 "
+                    "default, vol-scaled), measured peak-to-trough from the all-time "
+                    "high-water mark (the peak never decays), so it signals a SUSTAINED "
+                    "slide below the HWM. Weather Kalshi markets are scalar-bracket "
+                    "THRESHOLD LADDERS, not binary games: each (city, date, metric) event "
+                    "lists many strike contracts — KX{HIGH,LOW,SNOW,RAIN,WIND}-{date}-"
+                    "{CITY}-T{n} — that scalar_bracket_event_id "
+                    "(src/sibyl/domains/shared/scalar_bracket.py) groups under one key "
+                    "(e.g. WX:DAILY_HIGH:2026-06-12:NY). Two structural causes drive the "
+                    "weather book down: (1) THRESHOLD-LADDER CONCENTRATION — unlike a "
+                    "crypto price event (a mutually-exclusive partition where exactly one "
+                    "bracket settles YES), a weather ladder is CUMULATIVE/MONOTONE (nested "
+                    "exceedance: if the high clears T80 it also cleared T75, so SEVERAL "
+                    "legs settle YES together). DirectionalStrategy sizes each strike "
+                    "independently, so holding multiple strikes of one (city, date) piles "
+                    "POSITIVELY-correlated, same-direction exposure that all marks down "
+                    "together on a busted forecast. (2) COMMON-MODE FORECAST ERROR — every "
+                    "strike on one (city, date) is priced off ONE bias-corrected GFS "
+                    "forecast, so a single busted or STALE forecast (GFS runs every 6h, "
+                    "src/sibyl/domains/weather/data/staleness.py::is_stale; SFO is flagged "
+                    "unreliable for marine-layer error; convective precip) mis-prices the "
+                    "WHOLE ladder in the same direction — the weather analog of model "
+                    "miscalibration. A regional cold-snap/heat-wave correlates ladders "
+                    "ACROSS cities too (src/sibyl/domains/weather/spatial_correlation.py). "
+                    "Confirm by grouping the trip's recent_fills on scalar_bracket_event_id "
+                    "and counting distinct strikes per (city, date), and by checking "
+                    "whether the driving GFS run was stale or the city marine-unreliable."
+                ),
+            },
+            {
+                "phase": "fix",
+                "text": (
+                    "Do NOT loosen the kill switch or raise max_drawdown_pct — the trip "
+                    "was correct. The structural recurrence is already capped at the risk "
+                    "layer: PositionLimits Layer 4c _check_bracket_concentration "
+                    "(src/sibyl/risk/position_limits.py) treats a weather threshold ladder "
+                    "as ONE scalar-bracket event (via scalar_bracket_event_id) and "
+                    "enforces a per-event leg-COUNT cap (max_same_expiry_contracts=3) AND "
+                    "an aggregate $-ceiling (max_bracket_event_pct=0.10 of bankroll); the "
+                    "per-cycle ladder_cache (src/sibyl/domains/weather/ladder_cache.py) + "
+                    "WeatherPredictionModel.enforce_monotonicity (PAVA) keep the served "
+                    "ladder coherent so per-strike jitter can't fabricate incoherent "
+                    "edges. Verify both Layer 4c controls are active for weather. The "
+                    "remaining OPEN levers are operator-gated and must NOT be auto-drafted "
+                    "blind: (a) JOINT-KELLY sizing of ladder legs — "
+                    "DirectionalStrategy._compute_quantity (src/sibyl/trading/"
+                    "directional.py) still sizes each strike i.i.d., so the count-cap "
+                    "bounds breadth but not per-leg over-sizing of one directional bet; "
+                    "treat all strikes of one (city, date) as ONE exposure unit per "
+                    ".claude/rules/kalshi-betting.md section 4; (b) a FORECAST-QUALITY / "
+                    "STALENESS abstain gate that skips trading when the driving GFS run is "
+                    "stale (staleness.is_stale) or the city is marine-unreliable (SFO); "
+                    "(c) SPATIAL-correlation-aware sizing so a regional weather regime "
+                    "can't concentrate across cities. Hand these off as a [needs-human] "
+                    "draft."
+                ),
+            },
+            {
+                "phase": "verify",
+                "text": (
+                    "After the trip, confirm no single weather (city, date) event holds "
+                    "more than max_same_expiry_contracts strikes, that aggregate ladder "
+                    "cost-basis stays under max_bracket_event_pct of bankroll, and that "
+                    "the drawdown was measured on the isolated paper-book NAV "
+                    "peak-to-trough (not a commingled-equity artifact). If weather "
+                    "`drawdown` recurs despite Layer 4c + the coherent-ladder seam, the "
+                    "next levers are joint-Kelly ladder sizing (all strikes of one "
+                    "(city, date) = ONE exposure unit, per the scalar-bracket rule in "
+                    ".claude/rules/kalshi-betting.md section 4), a GFS-staleness abstain "
+                    "gate, and spatial-correlation-aware sizing — NOT a kill-switch "
+                    "threshold change. The same scalar-bracket concentration shape drives "
+                    "crypto `drawdown` (a partition rather than a nested ladder); "
+                    "economics releases share the scalar_bracket_event_id grouping too."
+                ),
+            },
+        ],
+        "applies_to": {
+            "reason": "drawdown",
+            "domain": "weather",
+            "class": "threshold_ladder_concentration_plus_forecast_error",
+        },
+    },
 )
 
 
