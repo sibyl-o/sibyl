@@ -480,22 +480,24 @@ def conditional_headroom(
                           baseline_tail_crps=base_crps, conditional_tail_crps=cond_crps, delta=delta)
 ```
 - [ ] **Step 4: Verify pass.**
-- [ ] **Step 5: Failing test — headroom detects a planted conditional signal, and rejects noise**
+- [ ] **Step 5: Failing test — headroom detects a tail-relevant (SCALE) signal, rejects noise**
+
+**Load-bearing insight:** the gate scores tail-weighted CRPS at far-tail moneyness (~3-5σ out), and far-tail probability is driven by **volatility, not the mean**. So the signal the gate must detect is a predictable **scale** signal. A small *location*/mean signal barely moves the far tails and correctly reads as ~0 headroom (a 0.01 location coefficient gives delta ~ −4e-5 at far tails vs ~+5e-3 at near-money) — that is the gate working as designed for the traded far-tail brackets, not a bug.
 ```python
-def test_headroom_detects_signal_and_rejects_noise():
+def test_headroom_detects_scale_signal_and_rejects_noise():
     rng = np.random.default_rng(2)
     n = 30_000
     from scipy.stats import t as st
     sig = rng.uniform(0.01, 0.04, n)
     feat = rng.normal(size=(n, 1))
-    # PLANTED signal: the forward return's location genuinely depends on feat
-    y_signal = 0.01 * feat[:, 0] + 1.0 * sig * st.rvs(6.0, size=n, random_state=rng)
-    s_sig = ReturnSamples(np.arange(n), y_signal, sig, np.full(n, 60000.0))
     tm = (0.87, 0.90, 1.10, 1.13)
+    # PLANTED scale signal: the feature genuinely drives the forward return's volatility
+    y_signal = sig * np.exp(0.5 * feat[:, 0]) * st.rvs(6.0, size=n, random_state=rng)
+    s_sig = ReturnSamples(np.arange(n), y_signal, sig, np.full(n, 60000.0))
     r_sig = conditional_headroom(s_sig, feat, embargo=10, tail_moneyness=tm)
     assert r_sig.beats_baseline and r_sig.delta > 0
-    # NOISE: feature is unrelated to the return
-    y_noise = 1.0 * sig * st.rvs(6.0, size=n, random_state=rng)
+    # NOISE: feature unrelated to the return → no real tail lift
+    y_noise = sig * st.rvs(6.0, size=n, random_state=rng)
     s_noise = ReturnSamples(np.arange(n), y_noise, sig, np.full(n, 60000.0))
     r_noise = conditional_headroom(s_noise, rng.normal(size=(n, 1)), embargo=10, tail_moneyness=tm)
     assert r_noise.delta < r_sig.delta        # no real lift from noise
