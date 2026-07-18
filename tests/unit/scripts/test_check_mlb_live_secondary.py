@@ -84,55 +84,77 @@ class TestMarketSideConversion:
         assert rows[0][5] == "KXMLBGAME-26JUL201410LAAMIN-LAA"
 
 
-class _SqlCapturingDb(_FakeDb):
-    """FakeDb that records the SQL it was issued (schema-parity pin)."""
+def _select_output_keys(sql: str) -> set[str]:
+    """The result-dict keys a SELECT actually produces (alias-aware).
 
-    def __init__(self, rows, one=None):
-        super().__init__(rows, one)
-        self.sql: list[str] = []
+    ``predicted_prob AS p`` yields ``p`` (what the row-dict carries), a bare
+    ``contract_id`` yields ``contract_id``. Case-insensitive FROM split so a
+    reformatted query can't dodge the pin.
+    """
+    import re
+
+    select_part = re.split(r"\bFROM\b", sql, maxsplit=1, flags=re.IGNORECASE)[0]
+    select_part = re.sub(r"^\s*SELECT\s+", "", select_part.strip(), flags=re.IGNORECASE)
+    keys: set[str] = set()
+    for col in select_part.split(","):
+        col = col.strip()
+        if not col:
+            continue
+        m = re.search(r"\bAS\s+(\w+)\s*$", col, flags=re.IGNORECASE)
+        keys.add(m.group(1) if m else col.split(".")[-1].strip())
+    return keys
+
+
+class _SchemaStrictDb(_FakeDb):
+    """FakeDb that returns ONLY the keys the issued SELECT actually produces.
+
+    Regression class for the 2026-07-18 look-1 outage (KeyError:
+    'contract_id'): the plain fakes return prefabricated dicts carrying every
+    key regardless of the SQL, so a SELECT that omits a column the row-loop
+    reads passes unit tests and explodes only in prod. This fake mimics the
+    real driver — the row dict contains exactly the SELECT's output columns
+    (aliases applied) — so row consumption itself becomes the schema pin.
+    """
 
     def fetch_all_dicts(self, sql, _params):
-        self.sql.append(sql)
-        return self._rows
+        keys = _select_output_keys(sql)
+        return [{k: v for k, v in r.items() if k in keys} for r in self._rows]
 
 
 class TestSqlSelectsWhatCodeReads:
-    """Regression for the 2026-07-18 look-1 outage (KeyError: 'contract_id').
+    """Run each fetcher against schema-strict rows: if its SELECT omits any
+    key its row-loop reads, the fetcher itself raises KeyError right here —
+    the exact prod failure mode, now reproduced in-unit."""
 
-    The fake rows in these tests carry every key, so a SELECT that omits a
-    column the code reads passes unit tests and explodes only in prod (the
-    fake-vs-real schema drift class). Pin it: every key the fetcher reads off
-    a row must appear in the SELECT column list (the SQL text before FROM).
-    """
-
-    @staticmethod
-    def _select_columns(sql: str) -> str:
-        return sql.split("FROM")[0]
-
-    def test_market_fetcher_selects_every_key_it_reads(self):
+    def test_market_fetcher_consumes_only_selected_columns(self):
         mod = _load_module()
-        db = _SqlCapturingDb([_row(60, "yes", True)])
-        mod._fetch_settled_rows_with_market(db, "mlb", "m", 1)
-        cols = self._select_columns(db.sql[0])
-        for key in (
-            "event_ticker",
-            "predicted_prob",
-            "outcome",
-            "predicted_at",
-            "market_price_cents",
-            "side",
-            "side_known",
-            "contract_id",
-        ):
-            assert key in cols, f"market fetcher SELECT missing {key!r}"
+        db = _SchemaStrictDb([_row(60, "yes", True)])
+        rows = mod._fetch_settled_rows_with_market(db, "mlb", "m", 1)
+        assert rows[0][4] == 0.6  # market conversion still works under strict schema
+        assert rows[0][5] == "KXMLBGAME-26JUL201410LAAMIN-LAA"  # the outage column
 
-    def test_plain_fetcher_selects_every_key_it_reads(self):
+    def test_plain_fetcher_consumes_only_selected_columns(self):
         mod = _load_module()
-        db = _SqlCapturingDb([_row(60, "yes", True)])
-        mod._fetch_settled_rows(db, "mlb", "m", 1)
-        cols = self._select_columns(db.sql[0])
-        for key in ("event_ticker", "predicted_prob", "outcome", "predicted_at", "contract_id"):
-            assert key in cols, f"plain fetcher SELECT missing {key!r}"
+        db = _SchemaStrictDb([_row(60, "yes", True)])
+        rows = mod._fetch_settled_rows(db, "mlb", "m", 1)
+        assert rows[0][5] == "KXMLBGAME-26JUL201410LAAMIN-LAA"
+
+    def test_strict_db_reproduces_the_outage_on_a_dropped_column(self):
+        """Meta-pin: prove the strict fake actually catches the drift class —
+        a SELECT without contract_id must raise KeyError, as prod did."""
+        import pytest
+
+        mod = _load_module()
+
+        class _RegressedDb(_SchemaStrictDb):
+            def fetch_all_dicts(self, sql, _params):
+                # Simulate the pre-fix SELECT (contract_id omitted).
+                return super().fetch_all_dicts(sql.replace(", contract_id ", " "), _params)
+
+        with pytest.raises(KeyError, match="contract_id"):
+            mod._fetch_settled_rows_with_market(
+                _RegressedDb([_row(60, "yes", True)]), "mlb", "m", 1
+            )
 
 
 class TestDomainResolverDispatch:
