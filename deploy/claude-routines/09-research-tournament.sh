@@ -133,7 +133,10 @@ from sibyl.research.tournament import EquityTournament
 from pathlib import Path
 t = EquityTournament()
 board = t.compute_leaderboard()
-t.write_leaderboard(board, 'data/research/tournament_leaderboard.json')
+# save_leaderboard() writes the per-domain default path; for equities that is the
+# legacy bare tournament_leaderboard.json the digest readers expect (unchanged),
+# but the domain-safe primitive means copying this for another domain won't clobber it.
+t.save_leaderboard(board)
 print(f'leaderboard: {len(board)} entries')
 for e in board[:5]:
     ic = f'{e.mean_ic:.4f}' if e.mean_ic is not None else 'None'

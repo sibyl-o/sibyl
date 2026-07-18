@@ -43,9 +43,12 @@ def test_discover_skips_helpers(tmp_path) -> None:
     assert names == ["alpha", "beta"]  # _common.R excluded, sorted
 
 
-def test_run_registers_and_records(tmp_path) -> None:
+def test_run_registers_and_records(tmp_path, monkeypatch) -> None:
     r_dir = _fake_r_dir(tmp_path)
     state = str(tmp_path / "state.json")
+    # run() persists the leaderboard to a RELATIVE data/research/ path — chdir
+    # into tmp so the test never writes into the real repo's data/.
+    monkeypatch.chdir(tmp_path)
 
     # Stub scorer: alpha scores, beta "fails" (None → no round recorded).
     def fake_scorer(script, *, challenger_name, as_of, out_path, domain, data_dir):
@@ -63,6 +66,19 @@ def test_run_registers_and_records(tmp_path) -> None:
     # Both registered (capacity-permitting), but only alpha has a recorded round.
     assert {"alpha", "beta"} <= set(t.state.challengers)
     assert [r["challenger_name"] for r in t.state.rounds] == ["alpha"]
+    # The rstrat leaderboard is persisted to its OWN namespaced file (not the
+    # bare equities tournament_leaderboard.json) — previously it was computed
+    # then discarded.
+    board_path = tmp_path / "data/research/tournament_leaderboard_rstrat.json"
+    assert board_path.exists()
+    assert not (tmp_path / "data/research/tournament_leaderboard.json").exists()
+    import json
+
+    rows = json.loads(board_path.read_text())
+    # Both registered challengers appear on the board (beta has 0 rounds); alpha
+    # (the one with a recorded round) sorts to the top by mean_ic.
+    assert rows[0]["challenger_name"] == "alpha"
+    assert {r["challenger_name"] for r in rows} == {"alpha", "beta"}
 
 
 def test_failed_run_records_nothing(tmp_path) -> None:
