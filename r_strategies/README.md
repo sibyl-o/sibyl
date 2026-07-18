@@ -19,6 +19,10 @@ it before adding or editing a strategy.
 
 ## Components
 
+**26 strategies** (6 original + 20 Wave-1). `_common.R` + `CONTRACT.md` are the
+shared scaffold; the full per-file edge/package table lives in
+[`CONTRACT.md`](CONTRACT.md#strategies).
+
 | File | Edge | Specialist package |
 |------|------|--------------------|
 | `_common.R` | Shared helpers: arg parsing, PIT price loading (`date <= as_of`), universe listing, equal-weight market index, JSONL writing. **Source this; keep each strategy to its signal logic.** | `nanoparquet`, `jsonlite` |
@@ -30,6 +34,22 @@ it before adding or editing a strategy.
 | `var_leadlag.R` | VAR cross-asset lead-lag forecast | `vars` |
 | `CONTRACT.md` | The invocation/output/exit-code contract every strategy must satisfy | — |
 
+**Wave-1 (2026-07-18) — 20 new price-only sleeves** (research→code from the
+`research/` digests + a full expert-panel consult), by theme:
+
+- **Regime / change-point:** `hmm_regime_timing` (`HiddenMarkov`), `threshold_ar_router` (`tsDyn`), `changepoint_trend_reset` (`changepoint`), `hurst_regime_switch` (`pracma`)
+- **Volatility:** `dcc_garch_corr_timing` (`rmgarch`), `stochvol_timing` (`stochvol`), `har_qlike_vol_managed` (base R)
+- **Decomposition / forecast:** `wavelet_multiscale_trend` (`wavelets`), `bsts_trend_timing` (`bsts`), `frac_diff_longmemory` (`fracdiff`)
+- **Pairs / cointegration / dependence:** `copula_pairs` (`copula`), `tvecm_asym_pairs` (`tsDyn`), `copula_tail_hrp` (`copula`)
+- **Cross-sectional stat-arb / factor:** `pca_residual_reversal` (`RMTstat`), `rmt_denoised_minvar` (`nlshrink`), `quantile_reg_tail` (`quantreg`), `network_centrality_xsec` (`igraph`/`glasso`), `transfer_entropy_leadlag` (`RTransferEntropy`), `ou_meanreversion` (base R), `ibs_mean_reversion` (base R)
+
+**Backlog (panel-surfaced, not yet built):** SSA trend (`Rssa`), GAS higher-moment
+(`GAS`), Markov-switching GARCH (`MSGARCH`), EMD (`EMD`), ICA residual (`fastICA`),
+DTW pattern (`dtwclust`), vine copula (`VineCopula`), empirical dynamic modeling
+(`rEDM`), range-based vol (Garman-Klass). Panel flagged `frac_diff`/`hurst` as
+thin-edge (daily-equity long-memory ≈ 0 / noisy H); kept for BFS — the tournament
+pares. See the panel notes in `docs/SESSION_LOG.md`.
+
 ## Data Flow
 
 ```
@@ -38,7 +58,7 @@ r_strategies/<strategy>.R  ──Rscript──▶  data/research/r_strategy_retu
         │
         ▼
 sibyl.research.r_strategy_runner.score_r_strategy   ← the LOUD-FAIL adapter
-        │  • invokes the script (600s timeout, RENV_CONFIG_AUTOLOADER_ENABLED=FALSE)
+        │  • invokes the script (900s timeout, RENV_CONFIG_AUTOLOADER_ENABLED=FALSE)
         │  • non-zero exit / missing package / timeout / <2 returns → ok=False → round SKIPPED
         │  • never scores a failed/empty run as a zero round
         ▼
@@ -57,11 +77,18 @@ data/research/tournament_state_rstrat.json          ← accumulating PSR/DSR lea
 Driven weekly by **`deploy/systemd-user/sibyl-r-strategies.{service,timer}`**
 (Sunday 03:00 UTC, after the week's price-cache ingest).
 
-## Status (2026-07-17)
+## Status (2026-07-18)
 
-- **Shipped & stable.** #1036 (harness + contract + reference) → #1037 (the four
-  specialists + tournament runner) → #1045 (read parquet via `nanoparquet`, not
-  `arrow`) → #1098 (auto-promote winners to shadow). No open work.
+- **Wave-1 expansion (2026-07-18): +20 price-only sleeves → 26 total.** Built
+  BFS-style (research→code from `research/` digests + a full expert-panel consult);
+  all 20 PIT-verified (adversarial per-file review) + smoke-tested (12 run clean on
+  the local synthetic panel; the 8 package-heavy ones run on gmk against the real
+  455-ticker cache). Packages provisioned on gmk + pinned in
+  `scripts/install_r_worker_deps.sh`. `depmixS4` (archived off CRAN) → `HiddenMarkov`.
+  The weekly `rstrat` tournament does the real PSR/DSR paring.
+- **Original suite shipped & stable.** #1036 (harness + contract + reference) →
+  #1037 (the four specialists + tournament runner) → #1045 (read parquet via
+  `nanoparquet`, not `arrow`) → #1098 (auto-promote winners to shadow).
 - **Live on gmk.** `sibyl-r-strategies.timer` is `enabled` + `active`; last run
   **2026-07-11, exit 0**, wrote all six fresh return series (46–57 KB each, ~1200–1500
   daily observations). The `rstrat` tournament holds **53 accumulated rounds**.
@@ -85,6 +112,16 @@ Driven weekly by **`deploy/systemd-user/sibyl-r-strategies.{service,timer}`**
 - **PIT discipline.** Every weight on day *t* uses only data through *t-1* (or *t*
   for that day's realized return). `_common.R::rstrat_load_prices` enforces
   `date <= as_of`; don't defeat it.
+- **Compute / parallelism.** Per-strategy Rscript timeout is **900s**
+  (`DEFAULT_TIMEOUT_S`). R already links multi-threaded OpenBLAS on gmk, so
+  matrix ops (eigen/cov/regression) fan across cores for free. For the
+  *embarrassingly-parallel* inner loops — `copula_pairs`' per-pair copula fits
+  (the sole strategy that overran the old cap; now ~131s via `mclapply`) — use
+  `_common.R::rstrat_cores()` (all logical cores by default; `SIBYL_RSTRAT_CORES`
+  caps it so the runner can avoid oversubscription if it ever runs strategies
+  concurrently). GPU (the 780M iGPU / ROCm) is **not** used — matrices are too
+  small and the cost is iterative model-fitting, not big matmuls; the GPU is for
+  the DL side, not R.
 - **Specialist packages must be provisioned on the host** via
   [`scripts/install_r_worker_deps.sh`](../scripts/install_r_worker_deps.sh)
   (`urca`, `extRemes`, `KFAS`, `vars`, `rugarch`, `nanoparquet` — all version-pinned).

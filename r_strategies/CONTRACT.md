@@ -46,22 +46,56 @@ result (the harness skips the round); it is **not** a failure.
 
 ## Strategies
 
-| Script | Edge | Specialist package | Status |
-|--------|------|--------------------|--------|
-| `reference_xsec_reversal.R` | short-horizon cross-sectional reversal | none (base R) | shipped |
-| `cointegration_basket.R` | Johansen cointegrating-basket mean-reversion | `urca` | shipped |
-| `kalman_trend.R` | state-space local-linear-trend following | `KFAS` | shipped |
-| `evt_tail_managed.R` | EVT (GPD/POT) tail-managed trend | `extRemes` | shipped |
-| `garch_vol_target.R` | GARCH vol-targeted time-series momentum | `rugarch` | shipped |
-| `var_leadlag.R` | VAR cross-asset lead-lag forecast | `vars` | shipped |
+### Original suite (shipped)
 
-All six are validated against the local price cache and scored into the `rstrat`
-`StrategyTournament` by `scripts/run_r_strategies.py` (weekly via
-`sibyl-r-strategies.timer`). In-sample harness-scored PSR at 2026-06-01:
-reversal 0.99, Kalman 0.92, cointegration 0.81, EVT 0.62, GARCH 0.35, VAR 0.39 —
-the flywheel ranks them; only sustained leaders become shadow-soak eligible.
+| Script | Edge | Specialist package |
+|--------|------|--------------------|
+| `reference_xsec_reversal.R` | short-horizon cross-sectional reversal | none (base R) |
+| `cointegration_basket.R` | Johansen cointegrating-basket mean-reversion | `urca` |
+| `kalman_trend.R` | state-space local-linear-trend following | `KFAS` |
+| `evt_tail_managed.R` | EVT (GPD/POT) tail-managed trend | `extRemes` |
+| `garch_vol_target.R` | GARCH vol-targeted time-series momentum | `rugarch` |
+| `var_leadlag.R` | VAR cross-asset lead-lag forecast | `vars` |
+
+In-sample harness-scored PSR at 2026-06-01: reversal 0.99, Kalman 0.92,
+cointegration 0.81, EVT 0.62, GARCH 0.35, VAR 0.39.
+
+### Wave-1 expansion (2026-07-18, research→code from `research/` digests + panel)
+
+Twenty new price-only sleeves, deliberately built BROAD ("more is better; the
+tournament pares"). All PIT-verified + smoke-tested on the price panel; the
+weekly `rstrat` tournament does the real PSR/DSR selection.
+
+| Script | Edge | Specialist package |
+|--------|------|--------------------|
+| `hmm_regime_timing.R` | discrete Gaussian-HMM regime risk-on/off index timing | `HiddenMarkov` |
+| `threshold_ar_router.R` | SETAR/LSTAR observable-threshold momentum/reversion router | `tsDyn` |
+| `tvecm_asym_pairs.R` | threshold-VECM asymmetric cointegration pairs | `tsDyn` |
+| `dcc_garch_corr_timing.R` | DCC-GARCH conditional-correlation risk-on/off | `rmgarch` |
+| `wavelet_multiscale_trend.R` | MODWT scale-separated multi-resolution trend | `wavelets` |
+| `bsts_trend_timing.R` | Bayesian structural time-series trend | `bsts` |
+| `stochvol_timing.R` | Bayesian stochastic-volatility vol-managed momentum | `stochvol` |
+| `har_qlike_vol_managed.R` | QLIKE-fit HAR realized-vol vol-managed timing | none (base R) |
+| `hurst_regime_switch.R` | rolling-Hurst momentum-vs-mean-reversion router | `pracma` |
+| `changepoint_trend_reset.R` | PELT change-point trend/vol regime reset | `changepoint` |
+| `frac_diff_longmemory.R` | ARFIMA fractional-differencing long-memory forecast | `fracdiff` |
+| `copula_pairs.R` | copula mispricing-index pairs (nonlinear/tail dependence) | `copula` |
+| `copula_tail_hrp.R` | HRP clustered on copula lower-tail-dependence distance | `copula` |
+| `rmt_denoised_minvar.R` | Marčenko-Pastur/nonlinear-shrinkage min-variance | `nlshrink`, `quadprog` |
+| `pca_residual_reversal.R` | Avellaneda-Lee RMT-cleaned eigenportfolio residual stat-arb | `RMTstat` |
+| `transfer_entropy_leadlag.R` | nonlinear information-flow lead-lag network | `RTransferEntropy` |
+| `quantile_reg_tail.R` | cross-sectional conditional-quantile (tail) alpha | `quantreg` |
+| `network_centrality_xsec.R` | graphical-lasso correlation-network peripheral tilt | `igraph`, `glasso` |
+| `ou_meanreversion.R` | Ornstein-Uhlenbeck half-life single-name mean-reversion | none (base R) |
+| `ibs_mean_reversion.R` | Internal Bar Strength intra-bar exhaustion mean-reversion | none (base R) |
+
+All strategies are scored into the `rstrat` `StrategyTournament` by
+`scripts/run_r_strategies.py` (weekly via `sibyl-r-strategies.timer`) — the
+flywheel ranks them; only sustained leaders become shadow-soak eligible.
 
 Specialist packages must be installed on the host (see
 `scripts/install_r_worker_deps.sh`). When one is missing the harness reports a
 loud "missing R package" failure and skips that strategy's round — it never
-silently degrades to a zero score.
+silently degrades to a zero score. (`depmixS4`, the original HMM engine, was
+archived off CRAN; `hmm_regime_timing.R` uses `HiddenMarkov` — identical
+Gaussian-HMM / Baum-Welch / filtered-posterior math.)

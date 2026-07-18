@@ -70,13 +70,33 @@ versions <- c(
   gsl      = "2.1.9",
   copula   = "1.1.7",
   urca     = "1.3.4",
-  # R-strategy-suite edges (r_strategies/): EVT, state-space, VECM/Granger.
+  # R-strategy-suite edges (r_strategies/): EVT, state-space, VECM/Granger, MODWT.
   extRemes = "2.2.1",
   KFAS     = "1.6.0",
   vars     = "1.6.1",
+  wavelets = "0.3-0.2",
   # Parquet reader for the R strategies' _common.R (pure C — avoids arrow's
   # multi-minute libarrow source build on a fresh host).
-  nanoparquet = "0.5.1"
+  nanoparquet = "0.5.1",
+  # R-strategy suite Wave-1 expansion (r_strategies/, 2026-07-18): 20 new
+  # price-only sleeves. These need a C++ toolchain (rmgarch/bsts/stochvol) and
+  # gfortran (glasso); gmk already has them. NOTE: depmixS4 was ARCHIVED off
+  # CRAN, so the HMM sleeve uses HiddenMarkov (same Gaussian HMM / Baum-Welch).
+  HiddenMarkov     = "1.8-14",   # hmm_regime_timing (Gaussian HMM; depmixS4 replacement)
+  tsDyn            = "11.0.5.2",  # threshold_ar_router + tvecm_asym_pairs (SETAR/LSTAR/TVECM)
+  rmgarch          = "1.4-2",     # dcc_garch_corr_timing (DCC-GARCH)
+  bsts             = "0.9.11",    # bsts_trend_timing (Bayesian structural TS)
+  stochvol         = "3.2.9",     # stochvol_timing (Bayesian stochastic volatility)
+  changepoint      = "2.3",       # changepoint_trend_reset (PELT)
+  fracdiff         = "1.5-3",     # frac_diff_longmemory (ARFIMA / GPH)
+  nlshrink         = "1.0.1",     # rmt_denoised_minvar (nonlinear covariance shrinkage)
+  quadprog         = "1.5-8",     # rmt_denoised_minvar (min-variance QP)
+  RMTstat          = "0.3.2",     # pca_residual_reversal (Marchenko-Pastur edge)
+  RTransferEntropy = "0.2.21",    # transfer_entropy_leadlag
+  quantreg         = "6.1",       # quantile_reg_tail
+  pracma           = "2.4.4",     # hurst_regime_switch (hurstexp)
+  igraph           = "2.1.4",     # network_centrality_xsec
+  glasso           = "1.11"       # network_centrality_xsec (sparse precision matrix)
 )
 if (!requireNamespace("remotes", quietly = TRUE)) {
   cat("→ installing remotes (needed for pinned install_version) …\n")

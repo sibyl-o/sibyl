@@ -36,7 +36,14 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_RSCRIPT = "Rscript"
 DEFAULT_DATA_DIR = "data/equities/prices"
-DEFAULT_TIMEOUT_S = 600
+# Per-strategy subprocess cap (each strategy runs in its own Rscript, so this is
+# NOT a shared budget). Wave-1's heaviest sleeves refit specialist models over the
+# full ~455-name panel — pca_residual_reversal ~141s, copula_pairs ~131s
+# (mclapply-parallel), rmt_denoised_minvar ~99s on gmk. 900s = ~6x headroom over
+# the slowest, so a legit heavy refit on a contended box isn't killed, while a
+# genuinely hung strategy still gets reaped. The embarrassingly-parallel sleeves
+# fan out over `rstrat_cores()` (all cores by default; SIBYL_RSTRAT_CORES caps it).
+DEFAULT_TIMEOUT_S = 900
 # Minimum daily returns before a series is scoreable (matches the tournament's
 # own PSR guard — fewer than this is "no signal", not "no edge").
 MIN_SCOREABLE_RETURNS = 2

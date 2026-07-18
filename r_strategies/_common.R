@@ -88,3 +88,15 @@ rstrat_market_index <- function(data_dir, as_of = NULL, min_names = 20) {
   idx[!is.finite(idx)] <- 0
   data.frame(date = all_dates, ret = idx, price = cumprod(1 + idx))
 }
+
+# Worker count for the strategies' embarrassingly-parallel inner loops (per-pair
+# copula fits, per-name OU/quantile fits, pairwise transfer-entropy). Defaults to
+# ALL logical cores — the box is dedicated to the weekly tournament run.
+# SIBYL_RSTRAT_CORES overrides it (e.g. the runner caps per-strategy cores when it
+# starts running strategies concurrently, to avoid oversubscription). mclapply
+# forks on Unix (gmk/mac); on Windows it degrades to 1 core, which is fine — the
+# harness is Unix-only.
+rstrat_cores <- function() {
+  v <- suppressWarnings(as.integer(Sys.getenv("SIBYL_RSTRAT_CORES", "")))
+  if (is.na(v) || v < 1L) max(1L, parallel::detectCores(logical = TRUE)) else v
+}
