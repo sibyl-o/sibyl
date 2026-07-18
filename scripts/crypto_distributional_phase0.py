@@ -44,17 +44,33 @@ from sibyl.domains.crypto.models.distributional.returns_target import (
 _DEFAULT_TAIL_MONEYNESS: tuple[float, ...] = (0.87, 0.90, 1.10, 1.13)
 
 
-def _asset_rationale(*, go_contribution: bool, baseline_degenerate: bool, delta: float) -> str:
+def _asset_rationale(
+    *,
+    go_contribution: bool,
+    baseline_degenerate: bool,
+    delta: float,
+    baseline_tail_crps: float,
+    min_baseline_crps: float,
+    rel_improve: float,
+    min_rel_improve: float,
+) -> str:
     if baseline_degenerate:
         return "unconditional baseline tail calibration is degenerate (non-finite tail_crps)"
     if go_contribution:
         return (
-            f"conditional model beats the unconditional baseline at the traded tails "
-            f"(delta={delta:.6g} > 0)"
+            f"conditional model beats the unconditional baseline at the traded tails by "
+            f"{rel_improve:.1%} (delta={delta:.4g}) — real exploitable tail signal"
+        )
+    if baseline_tail_crps < min_baseline_crps:
+        return (
+            f"NO HEADROOM: the unconditional vol-scaled baseline is already near-perfect at "
+            f"the traded tails (tail_crps={baseline_tail_crps:.3g} < floor {min_baseline_crps:g}) "
+            f"— the brackets are effectively deterministic at this horizon (a move this far "
+            f"~never happens), so no model can improve them"
         )
     return (
-        f"conditional model does not beat the unconditional baseline at the traded tails "
-        f"(delta={delta:.6g} <= 0) — no exploitable conditional signal detected"
+        f"conditional model does not MEANINGFULLY beat the baseline (delta={delta:.4g}, "
+        f"rel_improve={rel_improve:.2%} < {min_rel_improve:.0%}) — no exploitable tail signal"
     )
 
 
@@ -66,6 +82,8 @@ def run_phase0(
     horizon_bars: int,
     tail_moneyness: tuple[float, ...],
     feature_fn: Callable[[pd.DataFrame, np.ndarray], np.ndarray],
+    min_baseline_crps: float = 1e-4,
+    min_rel_improve: float = 0.02,
 ) -> dict[str, Any]:
     """Run the Phase-0 de-risk gate over `assets` and return a go/no-go report.
 
@@ -104,7 +122,21 @@ def run_phase0(
             samples, features, embargo=embargo, tail_moneyness=tail_moneyness
         )
 
-        go_contribution = bool(headroom.beats_baseline and not baseline_degenerate)
+        # A "go" needs a MEANINGFUL improvement, not just delta>0. If the baseline is
+        # already near-perfect (tail_crps below the floor), the traded brackets are
+        # effectively DETERMINISTIC at this horizon (e.g. a 13% hourly move ~never
+        # happens → emp=0/1) and there is NO headroom to capture — that is a STOP, not a
+        # noise-go. Also require a minimum RELATIVE improvement so a ~1e-9 delta on an
+        # already-tiny baseline CRPS doesn't trip "go".
+        rel_improve = (
+            headroom.delta / headroom.baseline_tail_crps if headroom.baseline_tail_crps > 0 else 0.0
+        )
+        go_contribution = bool(
+            not baseline_degenerate
+            and headroom.baseline_tail_crps >= min_baseline_crps
+            and headroom.delta > 0.0
+            and rel_improve >= min_rel_improve
+        )
         if go_contribution:
             go_votes += 1
 
@@ -123,12 +155,17 @@ def run_phase0(
                 "baseline_tail_crps": headroom.baseline_tail_crps,
                 "conditional_tail_crps": headroom.conditional_tail_crps,
                 "delta": headroom.delta,
+                "rel_improve": rel_improve,
             },
             "go_contribution": go_contribution,
             "rationale": _asset_rationale(
                 go_contribution=go_contribution,
                 baseline_degenerate=baseline_degenerate,
                 delta=headroom.delta,
+                baseline_tail_crps=headroom.baseline_tail_crps,
+                min_baseline_crps=min_baseline_crps,
+                rel_improve=rel_improve,
+                min_rel_improve=min_rel_improve,
             ),
         }
 
@@ -224,6 +261,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--data-dir", default="data/crypto")
     ap.add_argument("--out-dir", default="data/research")
+    ap.add_argument(
+        "--price-lookback-bars",
+        type=int,
+        default=20000,
+        help="bars of history for the baseline fit. Phase-0 is a TRAINING task and needs a "
+        "LONG history for enough far-tail events — NOT the small serve-parity window.",
+    )
     args = ap.parse_args(argv)
 
     from sibyl.domains.crypto.data.price_service import CryptoPriceService
@@ -234,8 +278,10 @@ def main(argv: list[str] | None = None) -> int:
 
     store = CryptoDataStore(args.data_dir)
     price_service = CryptoPriceService(store, interval=args.interval)
-    # Fetch enough history for lookback + horizon + a real sample size (300 extra bars).
-    price_bars = args.lookback + args.horizon_bars + 300
+    # Phase-0 fits the baseline on a LONG history (many far-tail events), not the small
+    # serve-parity window — the 300-extra default was far too few (~300 samples → ~0
+    # realized far-tail moves → noise-level delta). Fetch --price-lookback-bars.
+    price_bars = max(args.price_lookback_bars, args.lookback + args.horizon_bars + 300)
 
     def load_prices(asset: str) -> pd.DataFrame:
         df = price_service.get_prices(asset, lookback_bars=price_bars)
