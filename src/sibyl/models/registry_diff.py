@@ -28,7 +28,10 @@ from typing import Any
 # Statuses where a mismatch matters for live routing. If either side
 # disagrees on `production`/`shadow_production`, the trader could be
 # running off a stale model — that's the BLOCK_DEPLOY case.
-LIVE_STATUSES: frozenset[str] = frozenset({"production", "shadow_production"})
+# Trader-serving statuses (a JSON/PG drift on any of these can misroute a
+# trader). Includes paper_active (WS1) — a drift on the paper-active tier
+# affects which model the PAPER surface serves.
+LIVE_STATUSES: frozenset[str] = frozenset({"production", "shadow_production", "paper_active"})
 
 
 @dataclass(frozen=True)

@@ -178,8 +178,10 @@ def test_malformed_registry_top_level_raises(tmp_path: Path) -> None:
 
 
 def test_live_statuses_constant() -> None:
-    """Documenting the contract: live = production + shadow_production."""
-    assert LIVE_STATUSES == frozenset({"production", "shadow_production"})
+    """Documenting the contract: trader-serving = production + shadow_production
+    + paper_active (WS1 — a drift on the paper-active tier misroutes the paper
+    surface, so it counts as a live/serving drift)."""
+    assert LIVE_STATUSES == frozenset({"production", "shadow_production", "paper_active"})
 
 
 def test_model_drift_is_frozen() -> None:

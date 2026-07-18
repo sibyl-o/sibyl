@@ -145,5 +145,9 @@ def test_unparseable_trained_at_warns(tmp_path: Path) -> None:
 
 
 def test_live_statuses_constant() -> None:
-    """Documents the contract: production + shadow_production + candidate."""
-    assert _LIVE_STATUSES == frozenset({"production", "shadow_production", "candidate"})
+    """Documents the contract: production + shadow_production + paper_active
+    (WS1) + candidate — the statuses that count as a domain having a live/active
+    model for wiring-coverage purposes."""
+    assert _LIVE_STATUSES == frozenset(
+        {"production", "shadow_production", "paper_active", "candidate"}
+    )

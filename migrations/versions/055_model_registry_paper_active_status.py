@@ -52,6 +52,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # SAFETY: re-narrowing will fail if rows with status='paper_active' exist; the
-    # operator must relabel/demote them first. Acceptable for a downgrade path.
+    # SAFETY: re-narrowing the CHECK would ABORT if any rows still hold
+    # status='paper_active' — and since _set_status_constraint drops the old
+    # constraint first, a failed re-add could leave the table unconstrained.
+    # So remap any paper_active rows to 'deprecated' (a terminal, pre-055 status
+    # with no one-per-domain concern) BEFORE swapping the constraint. Idempotent:
+    # a no-op when no such rows exist.
+    op.execute("UPDATE model_registry SET status = 'deprecated' WHERE status = 'paper_active'")
     _set_status_constraint(_PRE_055_STATUSES)

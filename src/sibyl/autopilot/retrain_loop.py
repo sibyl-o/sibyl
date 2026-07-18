@@ -554,7 +554,13 @@ def _detect_new_model_id(
 # Statuses that mean a model is already production, already shadow-soaking, or
 # already evaluated-and-rejected (autopilot deprecates losers) — so they are
 # NOT fresh candidates for the eval-newest path.
-_NON_CANDIDATE_STATUSES = frozenset({"production", "shadow_production", "deprecated"})
+# Statuses that are NOT retrain/eval candidates. paper_active (WS1) is an
+# active PAPER-serving tier (a self-proven candidate mid-soak) — excluding it
+# keeps the retrain loop from re-selecting and overwriting an actively-serving
+# paper model out from under it, exactly as for production/shadow_production.
+_NON_CANDIDATE_STATUSES = frozenset(
+    {"production", "shadow_production", "paper_active", "deprecated"}
+)
 
 
 def _select_newest_candidate(domain: str, registry: ModelRegistry) -> ModelEntry | None:

@@ -844,15 +844,15 @@ class TestPaperActive:
         assert result is not None
         assert result.model_id == "crypto_v6"
 
-    def test_get_paper_active_falls_back_to_production(self, tmp_path):
-        """When no paper_active exists yet, the paper surface still trades production."""
+    def test_get_paper_active_none_when_only_production(self, tmp_path):
+        """Pure reader: returns None when no paper_active exists, even with a
+        production model present — the caller falls back explicitly (never the
+        reader), so it can't silently hand back a different-tier model."""
         reg = ModelRegistry(path=tmp_path / "registry.json")
         reg.register(_make_entry(model_id="crypto_v5", version=5, status="production"))
-        result = reg.get_paper_active("crypto")
-        assert result is not None
-        assert result.model_id == "crypto_v5"
+        assert reg.get_paper_active("crypto") is None
 
-    def test_get_paper_active_none_when_neither_exists(self, tmp_path):
+    def test_get_paper_active_none_when_absent(self, tmp_path):
         reg = ModelRegistry(path=tmp_path / "registry.json")
         reg.register(_make_entry(model_id="crypto_v6", version=6, status="experimental"))
         assert reg.get_paper_active("crypto") is None

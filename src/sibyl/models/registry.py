@@ -283,14 +283,17 @@ class ModelRegistry:
         return None
 
     def get_paper_active(self, domain: str) -> ModelEntry | None:
-        """Get the domain's ``paper_active`` model, else fall back to production.
+        """Get the domain's ``paper_active`` model, or None.
 
         ``paper_active`` (WS1) is the PAPER-ONLY tier strictly BELOW
         ``production``: a ``shadow_production`` candidate that self-proved via the
         same-tick paired-comparison confirm is auto-advanced here so the PAPER
-        active-trading surface can route it. Falls back to the production model
-        when no paper_active candidate exists yet, so the paper surface always has
-        something to trade.
+        active-trading surface can route it.
+
+        A PURE reader — returns None when no paper_active candidate exists. The
+        PAPER active-trading caller decides its own fallback explicitly (e.g.
+        ``registry.get_paper_active(d) or registry.get_production(d)``), so this
+        reader never silently hands back a different-tier model.
 
         SAFETY: this is a PAPER reader only. The LIVE path reads
         ``get_production`` / ``get_live_production``, which return exclusively
@@ -304,14 +307,11 @@ class ModelRegistry:
                 "SELECT * FROM model_registry WHERE domain = %s AND status = 'paper_active'",
                 (domain,),
             )
-            entry = _row_to_entry(row) if row else None
-        else:
-            entry = None
-            for e in self._entries.values():
-                if e.domain == domain and e.status == "paper_active":
-                    entry = e
-                    break
-        return entry if entry is not None else self.get_production(domain)
+            return _row_to_entry(row) if row else None
+        for e in self._entries.values():
+            if e.domain == domain and e.status == "paper_active":
+                return e
+        return None
 
     def get_live_production(self, domain: str) -> ModelEntry | None:
         """Get the domain's production model ONLY if it is live-validated.

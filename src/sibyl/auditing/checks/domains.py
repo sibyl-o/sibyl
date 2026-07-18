@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 
 _REGISTRY_PATH = Path("models/registry.json")
-_LIVE_STATUSES = frozenset({"production", "shadow_production", "candidate"})
+_LIVE_STATUSES = frozenset({"production", "shadow_production", "paper_active", "candidate"})
 _TRAIN_STALENESS_DAYS = 30
 
 # Domains the audit promises to verify. Equities + crypto are the

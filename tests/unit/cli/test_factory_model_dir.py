@@ -102,20 +102,38 @@ class TestLiveConfigsRegistryIndependence:
                     dirs.append(dc["model_dir"])
         return dirs
 
+    @staticmethod
+    def _follows_registry(model_dir: str) -> bool:
+        # A model_dir follows the registry if it is a known sentinel OR uses any
+        # registry-resolving prefix. Defensive beyond the exact set: a future
+        # sentinel form (e.g. "@paper_active", "registry:crypto") is caught even
+        # before it is added to _REGISTRY_MODEL_DIR_SENTINELS. Real pins always
+        # start with "models/" (or an absolute path), never "@"/"registry".
+        return (
+            model_dir in _REGISTRY_MODEL_DIR_SENTINELS
+            or model_dir.startswith("@")
+            or model_dir.startswith("registry:")
+            or model_dir == "registry"
+        )
+
     def test_no_live_config_follows_the_registry(self):
         offenders: list[str] = []
         for cfg in sorted(self._configs_dir().glob("*.toml")):
             data = tomllib.loads(cfg.read_text())
-            if not self._is_live(data):
+            # Conservative live detection: content flags OR the `live_*` naming
+            # convention, so a live config that forgets paper_mode=false is still
+            # guarded by its filename.
+            if not (self._is_live(data) or cfg.name.startswith("live_")):
                 continue
             offenders += [
                 f"{cfg.name}: model_dir={md!r}"
                 for md in self._model_dirs(data)
-                if md in _REGISTRY_MODEL_DIR_SENTINELS
+                if self._follows_registry(md)
             ]
         assert not offenders, (
-            "LIVE configs must pin a hardcoded model_dir, never a registry sentinel "
-            f"({sorted(_REGISTRY_MODEL_DIR_SENTINELS)}). Offenders: {offenders}"
+            "LIVE configs must pin a hardcoded model_dir, never follow the registry "
+            f"(sentinels {sorted(_REGISTRY_MODEL_DIR_SENTINELS)} or @/registry: prefixes). "
+            f"Offenders: {offenders}"
         )
 
     def test_known_live_config_pins_a_hardcoded_path(self):
@@ -132,6 +150,6 @@ class TestLiveConfigsRegistryIndependence:
         model_dirs = self._model_dirs(data)
         assert model_dirs, "live_crypto.toml should declare a model_dir"
         for md in model_dirs:
-            assert md not in _REGISTRY_MODEL_DIR_SENTINELS, (
-                f"live_crypto.toml model_dir={md!r} must be a hardcoded pin, not a registry sentinel"
+            assert not self._follows_registry(md), (
+                f"live_crypto.toml model_dir={md!r} must be a hardcoded pin, not registry-following"
             )

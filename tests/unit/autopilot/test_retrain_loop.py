@@ -1918,3 +1918,38 @@ def test_run_once_rejects_borderline_when_many_cumulative_trials(
     assert outcome.cand_metrics["n_trials"] == 500.0
     # And the candidate was deprecated, not left dangling.
     assert tmp_registry.get_shadow_production("crypto") is None
+
+
+def test_select_newest_candidate_excludes_paper_active(tmp_registry, tmp_path):
+    """WS1: an active ``paper_active`` model must NOT be re-selected as a fresh
+    retrain/eval candidate — else the loop would overwrite a self-proving model
+    mid-soak. Registers a newer paper_active + an older experimental; the picker
+    must skip the (newer) paper_active and return the experimental."""
+    from sibyl.autopilot.retrain_loop import _NON_CANDIDATE_STATUSES, _select_newest_candidate
+
+    assert "paper_active" in _NON_CANDIDATE_STATUSES
+
+    tmp_registry.register(
+        _entry(
+            "crypto_pa",
+            "crypto",
+            6,
+            tmp_path / "crypto_pa",
+            status="paper_active",
+            registered_at="2026-07-17T00:00:00+00:00",  # newer
+        )
+    )
+    tmp_registry.register(
+        _entry(
+            "crypto_exp",
+            "crypto",
+            7,
+            tmp_path / "crypto_exp",
+            status="experimental",
+            registered_at="2026-07-16T00:00:00+00:00",  # older
+        )
+    )
+
+    picked = _select_newest_candidate("crypto", tmp_registry)
+    assert picked is not None
+    assert picked.model_id == "crypto_exp"  # paper_active excluded despite being newer
