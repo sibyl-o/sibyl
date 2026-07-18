@@ -1754,7 +1754,11 @@ class LiveTrader:
         if self._market_prices:
             self._pnl_tracker.update_unrealized_from_market(self._market_prices)
             equity = self._pnl_tracker.total_equity_cents
-            self._risk_manager.update_equity(equity)
+            # positions_open: kill-switch trip context (trip-706 class) — a trip
+            # snapshot without the open-position count is undiagnosable.
+            self._risk_manager.update_equity(
+                equity, positions_open=len(self._pnl_tracker.open_position_ids)
+            )
             self._risk_manager.update_bankroll(equity)
             self._strategy.update_bankroll(equity)
             if self._drawdown_monitor:
@@ -2971,9 +2975,12 @@ class LiveTrader:
             except Exception:
                 logger.debug("Hawkes estimator update error", exc_info=True)
 
-        # Update kill switch equity and position limit bankroll
+        # Update kill switch equity and position limit bankroll.
+        # positions_open: kill-switch trip context (trip-706 class).
         equity = self._pnl_tracker.total_equity_cents
-        ks_event = self._risk_manager.update_equity(equity)
+        ks_event = self._risk_manager.update_equity(
+            equity, positions_open=len(self._pnl_tracker.open_position_ids)
+        )
         self._risk_manager.update_bankroll(equity)
         self._strategy.update_bankroll(equity)
 
