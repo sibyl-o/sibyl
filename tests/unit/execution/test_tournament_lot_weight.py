@@ -23,11 +23,12 @@ from sibyl.trading.signal import Signal
 
 
 class _FakeTrader:
-    """Minimal host for the two bound methods — no LiveTrader construction."""
+    """Minimal host for the bound methods — no LiveTrader construction."""
 
     _LOT_WEIGHT_TTL_S = LiveTrader._LOT_WEIGHT_TTL_S
     _tournament_lot_multiplier = LiveTrader._tournament_lot_multiplier
     _apply_tournament_lot_weight = LiveTrader._apply_tournament_lot_weight
+    _publish_tournament_rec = LiveTrader._publish_tournament_rec
 
     def __init__(self, variant: str = "crypto_aggressive", mode: str = "paper") -> None:
         self._config = SimpleNamespace(tournament_variant=variant, mode=mode)
@@ -271,3 +272,40 @@ def test_apply_noop_for_non_variant_book(monkeypatch):
     sig = _signal(qty=4)
     t._apply_tournament_lot_weight(sig, positions=[])
     assert sig.quantity == 4
+
+
+# ── publisher stamps the effective multiplier onto the rec (task #104) ──
+
+
+def test_publisher_stamps_effective_lot_mult(monkeypatch):
+    """The rec carries scaled/original (rounding-true) so the ranker can
+    recover unit-size PnL. Scale 4 → 8 (mult 2.0), publish, assert stamp."""
+    monkeypatch.setattr(
+        "sibyl.trading.tournament_bandit.lot_multiplier_for", lambda name, **kw: 2.0
+    )
+    captured = {}
+    monkeypatch.setattr(
+        "sibyl.monitoring.recommendations.publish_recommendation",
+        lambda rec: captured.update(rec=rec),
+    )
+    t = _FakeTrader()
+    sig = _signal(qty=4)
+    t._apply_tournament_lot_weight(sig, positions=[])
+    assert sig.quantity == 8
+    rec_id = t._publish_tournament_rec(sig)
+    assert rec_id
+    assert captured["rec"].lot_mult == 2.0  # 8 / 4, rounding-true
+    assert captured["rec"].qty == 8.0
+
+
+def test_publisher_defaults_mult_one_for_unscaled_signal(monkeypatch):
+    captured = {}
+    monkeypatch.setattr(
+        "sibyl.monitoring.recommendations.publish_recommendation",
+        lambda rec: captured.update(rec=rec),
+    )
+    t = _FakeTrader()
+    sig = _signal(qty=4)  # never scaled — no metadata stamp
+    rec_id = t._publish_tournament_rec(sig)
+    assert rec_id
+    assert captured["rec"].lot_mult == 1.0

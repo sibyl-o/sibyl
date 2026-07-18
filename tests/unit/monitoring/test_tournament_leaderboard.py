@@ -322,3 +322,139 @@ def test_variant_stats_is_dataclass() -> None:
     assert d["name"] == "x"
     assert d["domain"] == "crypto"
     assert d["n_filled"] == 0
+
+
+# ------------------------------------------------------- lot-mult normalization
+# Task #104 (PR #1409 follow-up): the SHARPE ranking series is computed on
+# unit-size ("shadow") PnL — per-fill realized cents divided by the Thompson
+# lot multiplier the trader applied at signal time — so nightly multiplier
+# changes cannot contaminate the posterior. Cents totals + max-DD stay
+# BOOK-REAL (the halt gate trips on the actual book).
+
+
+def _make_rec_mult(
+    *, strategy: str, pnl_cents: int, updated_at: datetime, lot_mult: float, request_id: str
+) -> TradeRecommendation:
+    rec = _make_rec(
+        strategy=strategy, pnl_cents=pnl_cents, updated_at=updated_at, request_id=request_id
+    )
+    rec.lot_mult = lot_mult
+    return rec
+
+
+def test_sharpe_is_scale_invariant_under_stamped_multipliers(tmp_path: Path) -> None:
+    """Two variants with IDENTICAL unit-size skill, one scaled 2x with the
+    multiplier stamped → identical Sharpe, 2x book cents."""
+    q = _q(tmp_path)
+    now = datetime.now(UTC)
+    pnls = [100, -50, 120, 80, -30]
+    for i, p in enumerate(pnls):
+        ts = now - timedelta(days=i + 1)
+        _write_rec_raw(
+            q,
+            _make_rec_mult(
+                strategy="crypto_baseline",
+                pnl_cents=p,
+                updated_at=ts,
+                lot_mult=1.0,
+                request_id=f"base-{i}",
+            ),
+        )
+        _write_rec_raw(
+            q,
+            _make_rec_mult(
+                strategy="crypto_aggressive",
+                pnl_cents=p * 2,
+                updated_at=ts,
+                lot_mult=2.0,
+                request_id=f"aggr-{i}",
+            ),
+        )
+    out = compute_leaderboard(_cfg(), q, now=now)
+    base, aggr = out["crypto_baseline"], out["crypto_aggressive"]
+    assert aggr.sharpe_30d == pytest.approx(base.sharpe_30d)  # ranking metric: unit-size
+    assert aggr.realized_30d_cents == 2 * base.realized_30d_cents  # book metric: real
+
+
+def test_mixed_multipliers_within_window_normalize_per_fill(tmp_path: Path) -> None:
+    """The contamination #104 exists to kill: same unit skill, but the
+    multiplier CHANGED mid-window (2.0 then 0.5). Normalized Sharpe must equal
+    the constant-multiplier variant's; raw-cents Sharpe would not."""
+    q = _q(tmp_path)
+    now = datetime.now(UTC)
+    unit = [100, -50, 120, 80, -30, 60]
+    mults = [2.0, 2.0, 2.0, 0.5, 0.5, 0.5]  # regime change mid-window
+    for i, (p, m) in enumerate(zip(unit, mults, strict=True)):
+        ts = now - timedelta(days=i + 1)
+        _write_rec_raw(
+            q,
+            _make_rec_mult(
+                strategy="crypto_baseline",
+                pnl_cents=p,
+                updated_at=ts,
+                lot_mult=1.0,
+                request_id=f"base-{i}",
+            ),
+        )
+        _write_rec_raw(
+            q,
+            _make_rec_mult(
+                strategy="crypto_aggressive",
+                pnl_cents=round(p * m),
+                updated_at=ts,
+                lot_mult=m,
+                request_id=f"aggr-{i}",
+            ),
+        )
+    out = compute_leaderboard(_cfg(), q, now=now)
+    assert out["crypto_aggressive"].sharpe_30d == pytest.approx(out["crypto_baseline"].sharpe_30d)
+
+
+def test_legacy_rows_without_lot_mult_default_to_unscaled(tmp_path: Path) -> None:
+    """Rows persisted before the field existed load with lot_mult=1.0 (the
+    field-tolerant loader) and rank exactly as before."""
+    q = _q(tmp_path)
+    now = datetime.now(UTC)
+    rec = _make_rec(
+        strategy="crypto_baseline",
+        pnl_cents=100,
+        updated_at=now - timedelta(days=1),
+        request_id="legacy-1",
+    )
+    row = asdict(rec)
+    del row["lot_mult"]  # simulate a pre-#104 JSONL line
+    row["some_future_field"] = "ignored"  # and a POST-#104 unknown key (rollback tolerance)
+    q._path.parent.mkdir(parents=True, exist_ok=True)
+    with open(q._path, "a") as f:
+        f.write(json.dumps(row, separators=(",", ":")) + "\n")
+    state = q.current_state()
+    assert state["legacy-1"].lot_mult == 1.0
+    out = compute_leaderboard(_cfg(), q, now=now)
+    assert out["crypto_baseline"].realized_30d_cents == 100
+
+
+def test_rec_create_carries_lot_mult_and_guards_nonpositive() -> None:
+    rec = TradeRecommendation.create(
+        strategy="crypto_baseline",
+        ticker="X",
+        side="BUY",
+        qty=2.0,
+        est_price=1.0,
+        reason="t",
+        confidence=0.5,
+        risk_cents=0,
+        lot_mult=1.8,
+    )
+    assert rec.lot_mult == 1.8
+    bad = TradeRecommendation.create(
+        strategy="crypto_baseline",
+        ticker="X",
+        side="BUY",
+        qty=2.0,
+        est_price=1.0,
+        reason="t",
+        confidence=0.5,
+        risk_cents=0,
+        lot_mult=0.0,
+    )
+    assert bad.lot_mult == 1.0  # non-positive → unscaled, never a divide-by-zero
