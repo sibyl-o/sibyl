@@ -161,24 +161,23 @@ Live: Phase 1 on gmk against the 5 real models (confirm mamba `dead`/`probe_dege
 
 ## Live Phase-1 result (2026-07-17, gmk, 5 real models, BTC+ETH, read-only)
 
-Result below is the **final run**, with the whole-branch-review fixes in place — in particular the dead-head input-distinctness guard now treats a non-finite `input_feature_spread` as `probe_degenerate` instead of silently asserting `dead`/`structurally_flat`. (A first run, before that fix, reported mamba `dead` and itransformer/wavenet `structurally_flat`; those labels were exactly the over-claiming the guard now prevents, because the inputs are NaN-unverifiable — see below.)
+The authoritative result is the **serve-context-faithful run** — the triage now passes the same `load_supplementary_context` (macro/funding/OI/on-chain/DeFi/options) and price-history sizing the PRODUCTION serve path uses (`cohort_shadow_daemon`), and a NaN-robust dead-head L2. **Earlier runs were confounded** by an under-provisioned harness (bare OHLCV, no supplementary context, 400 bars) — see the root-cause note below.
 
-| Model | Verdict | clean/in-dist best_rel | Note |
+| Model | Verdict (serve-faithful) | clean / interleaved in-dist best_rel | Note |
 |---|---|---|---|
-| crypto_kan_v17 | construction_flat | clean 0/6, interleaved 4/6 | learned strike only in the training frame — the one salvageable model; BTC-dominant (per-asset clean best_rel 0.72 BTC vs 0.23 ETH); not both-flat, so the dead-head probe didn't run |
-| crypto_tft_v17 | probe_degenerate (weak) | 0.18 | both-flat; dead-head can't verify input distinctness (NaN spread). Output variance 5.8e-4 recorded |
-| crypto_mamba_v17 | probe_degenerate | 0.00 | both-flat; output variance 1.2e-35 (recorded) — very likely a genuinely dead head, but unprovable while inputs are NaN |
-| crypto_itransformer_v17 | probe_degenerate | 0.007 | both-flat; output variance 1.5e-6 recorded |
-| crypto_wavenet_v17 | probe_degenerate | 0.024 | both-flat; output variance 1.5e-5 recorded |
+| crypto_mamba_v17 | **dead** | 0.00 / 0.00 | genuine dead head — output variance 1.2e-35 on distinct finite inputs (in_spread 75, now provable) |
+| crypto_itransformer_v17 | structurally_flat | 0.007 / 0.001 | architecturally strike-blind |
+| crypto_kan_v17 | **structurally_flat** | 1.07 / 0.22 | strike-RESPONSIVE (spread 1.07) but non-monotone (spearman fails) and flat in interleaved once real macro features are supplied. Its earlier `construction_flat` (interleaved best_rel 0.60) was a **NaN-frame artifact** — the panel predicted exactly this |
+| crypto_wavenet_v17 | structurally_flat | 0.038 / 0.027 | strike-blind |
+| crypto_tft_v17 | weak | 0.107 / 0.078 | weakly strike-sensitive, below the 0.30 bar |
 
-Recommendation: **`mixed`** (1 retrain-viable, 0 structural, 0 dead; **4 probe_degenerate**). Per the rule, no causal result can move this (candidate_1 needs ≥3 retrain-viable; candidate_4 needs ≥3 structurally-flat).
+Recommendation: **`candidate_4`** (rearchitect) — 0 retrain-viable, **3 structurally-flat**, 1 dead. **No model is salvageable by a serve-parity retrain**; the cohort needs a new architecture.
 
-**Data-quality finding (load-bearing) — and why 4 of 5 read `probe_degenerate`:** the dead-head probe's `input_feature_spread` is **NaN for all 5 models** — the crypto feature set carries a large NaN family (CEX order-book block, NaN until the capture daemon's first enable), so the models are served heavily-NaN sequences. This is a *separate, upstream* candidate cause of strike-blindness, and it **confounds** any construction-only causal test: kan's construction_flat signature cannot be cleanly attributed to the construction bug vs. which features happen to be non-NaN in each frame. The tool's honest response is `probe_degenerate` for every both-flat model — it refuses to grade a model it cannot cleanly measure. The output variances are still recorded (so mamba's 1.2e-35 dead-head signal is not lost); they just don't earn a `dead` label while inputs are unverifiable.
+**Root-cause note (corrects an earlier "CEX pipeline" framing).** The v17 models do **not** use the CEX `lob_cex_*` order-book family (106 feature_cols, zero `lob_cex`), so that family's forward-accruing NaN is a red herring here. The NaN the first runs saw was the **triage under-provisioning the extractor**: it omitted the supplementary `context` that production passes (leaving ~11 macro/on-chain features — `vix`/`dxy`/`yield`/`fed`/`stablecoin_*`/`eth_tvl_*` — wrongly NaN) and fetched too few bars. Passing the production context recovers those features; the residual NaN (long-lookback at 1h, tick-microstructure) is shared with production and training, so the models learned around it. Once evaluated on serve-faithful inputs, the cohort's honest verdict is `candidate_4`.
 
-**Decision (backed by a 6-model expert panel, 2026-07-17): defer Phase 2.** The reusable half (`build_serveparity_slice`) is genuine candidate_1 infrastructure, but building the causal probe now would yield an uninterpretable result. The real performance lever is upstream.
+**Phase 2 (causal mini-retrain): moot for this cohort.** It existed to validate a candidate_1 retrain of a salvageable model; with 0 retrain-viable models it has nothing to confirm. The `build_serveparity_slice` blueprint (with the corrected `build_training_sequences` API) is retained for any FUTURE new-architecture (candidate_4) build.
 
 **Forward plan:**
-1. Fix the CEX order-book capture so that feature block populates (kill the NaN).
-2. Re-run this Phase-1 triage on clean data; confirm `input_feature_spread` is real.
-3. If kan still shows `construction_flat` on clean inputs, pursue a targeted kan serve-parity retrain (candidate_1), reusing `build_serveparity_slice`.
-4. mamba's output variance (1.2e-35) is dead-head-like and robust to the data fix, but its formal verdict stays `probe_degenerate` until inputs are clean — retire it if desired, but the tool won't assert `dead` on unverifiable inputs.
+1. Treat the v17 cohort as **not salvageable by retraining** — a candidate_4 rearchitect (event-level shared-sequence + distributional head) is the indicated direction if the cohort is pursued at all.
+2. mamba is a genuine dead head (output variance 1.2e-35) — retire it regardless.
+3. Given the whole cohort is $0-by-construction paper substrate (ADR-021), weigh candidate_4 against simply shelving the cohort; the triage does not, by itself, justify the engineering.
