@@ -1941,6 +1941,11 @@ class LiveTrader:
                 self._reject_signal_band(signal)
                 continue
 
+            # Thompson lot-weight (tournament variants, paper-only): scale the
+            # ENTRY quantity BEFORE the risk check so limits bind on the size
+            # actually traded. No-op for non-variant books / exits / mult=1.
+            self._apply_tournament_lot_weight(signal, positions)
+
             # Risk check (no orderbook — liquidity gate falls back to its
             # no-orderbook path, typically a permissive default for futures
             # where the orderbook abstraction doesn't fit IBKR semantics).
@@ -2266,6 +2271,11 @@ class LiveTrader:
                 self._reject_signal_band(signal)
                 continue
 
+            # Thompson lot-weight (tournament variants, paper-only): scale the
+            # ENTRY quantity BEFORE the risk check so limits bind on the size
+            # actually traded. No-op for non-variant books / exits / mult=1.
+            self._apply_tournament_lot_weight(signal, positions)
+
             # Risk check (includes liquidity gate via order book)
             # Reuse positions fetched above to avoid TOCTOU race
             result = self._risk_manager.check_signal(signal, positions=positions, orderbook=ob)
@@ -2498,6 +2508,127 @@ class LiveTrader:
                 exc_info=True,
             )
             return None
+
+    # Thompson lot-weighting — the CONSUMER side of trading/tournament_bandit
+    # (SSL #3). The nightly ranker Thompson-weights the variant leaderboard
+    # into data/tournament/allocation_weights.json; these two methods close
+    # the previously-severed wire by scaling a variant's ENTRY quantities so
+    # winners trade more lots and laggards fewer (floored, never zero).
+    # ------------------------------------------------------------------
+
+    _LOT_WEIGHT_TTL_S = 300.0
+
+    def _tournament_lot_multiplier(self) -> float:
+        """Current Thompson lot multiplier for this tournament variant.
+
+        Applies ONLY when this trader is a tournament variant
+        (``tournament_variant`` set) AND running in paper mode — a live-mode
+        book never scales off the weights file, even if misconfigured with a
+        variant name. Degrades to 1.0 (the legacy uniform behavior) on: the
+        ``SIBYL_TOURNAMENT_LOT_WEIGHTS_DISABLE=1`` kill env, a missing/corrupt
+        weights file, an unlisted variant, or any read error. The file changes
+        nightly; the read is TTL-cached (300s, monotonic).
+
+        Posterior honesty (panel-reviewed, stated precisely): the ranker's
+        weights derive from 30d Sharpe and fill COUNT (``n_filled`` increments
+        once per fill, not per contract — tournament_leaderboard.py), so the
+        confidence term is scale-clean and Sharpe is invariant under any FIXED
+        multiplier. Two residual contaminations are accepted and documented,
+        not hidden: (a) the multiplier changes nightly, so a 30d window mixes
+        leverage regimes — Sharpe is only approximately scale-invariant across
+        regime changes; (b) the leaderboard's ``realized_30d_cents`` TIEBREAKER
+        is scale-dependent (tiebreaker only). The stamped
+        ``tournament_lot_mult`` metadata enables a future ranker-side
+        normalization (divide per-fill PnL by the multiplier active at fill).
+        """
+        import os
+
+        variant = self._config.tournament_variant
+        if not variant or self._config.mode != "paper":
+            return 1.0
+        if os.environ.get("SIBYL_TOURNAMENT_LOT_WEIGHTS_DISABLE") == "1":
+            return 1.0
+        now = time.monotonic()
+        cached: tuple[float, float] | None = getattr(self, "_lot_mult_cache", None)
+        if cached is not None and (now - cached[0]) < self._LOT_WEIGHT_TTL_S:
+            return cached[1]
+        try:
+            from sibyl.trading.tournament_bandit import lot_multiplier_for
+
+            mult = float(lot_multiplier_for(variant))
+        except Exception:
+            # Fail-soft to 1.0 but do NOT cache the failure — a transient
+            # read error must not mute the weights for a full TTL; the next
+            # signal retries (one local file read, trivial).
+            logger.debug("tournament lot-multiplier read failed; using 1.0", exc_info=True)
+            return 1.0
+        self._lot_mult_cache = (now, mult)
+        return mult
+
+    def _apply_tournament_lot_weight(self, signal: Signal, positions: list | None) -> None:
+        """Scale an ENTRY signal's quantity by the Thompson lot multiplier.
+
+        Mutates ``signal.quantity`` in place BEFORE the risk check, so
+        position limits / exposure caps bind on the size actually traded.
+        Exits are never scaled — an opposite-side signal against a held
+        position must close the REAL position, not today's multiple of it
+        (same exemption predicate as the quote-quality / mid-band gates).
+        Floors at 1 contract so a laggard variant keeps trading enough to
+        generate ranking signal (the bandit's exploration floor). Stamps the
+        multiplier + original quantity into ``signal.metadata`` for
+        attribution.
+        """
+        qty = int(getattr(signal, "quantity", 0) or 0)
+        if qty <= 0:
+            return
+        # Idempotency: a signal is scaled at most once, even if it ever
+        # traversed both pipelines or a retry path (metadata stamp = applied).
+        if signal.metadata and "tournament_lot_mult" in signal.metadata:
+            return
+        # A side-less signal is unclassifiable as entry-vs-exit — never scale
+        # a malformed signal (unscaled is the safe direction).
+        signal_side = getattr(signal, "side", None)
+        if signal_side is None:
+            return
+        mult = self._tournament_lot_multiplier()
+        if mult == 1.0:
+            return
+        # Exit exemption: opposite-side signal against a held position (the
+        # _quote_quality_rejects / mid-band predicate, kept in lockstep;
+        # positions are side-based with positive quantity in this codebase).
+        # NOTE: a reversal/flip order (opposite-side qty > held) is therefore
+        # treated as an unscaled exit in full — accepted: the roster's
+        # directional strategies emit entries and position-reducing exits,
+        # never flips.
+        for pos in positions or []:
+            if (
+                getattr(pos, "contract_id", None) == signal.contract_id
+                and getattr(pos, "quantity", 0) > 0
+                and getattr(pos, "side", None) is not None
+                and getattr(pos, "side", None) != signal_side
+            ):
+                return
+        # Stamp BEFORE the rounding no-op check, so attribution can always
+        # distinguish "mult was 1.0" from "mult applied but rounding/floor ate
+        # it" (panel consensus). The floor also means a 1-lot signal is never
+        # shrunk — the bandit's 0.25x floor is intentionally defeated at the
+        # smallest size (exploration beats precision there).
+        scaled = max(1, round(qty * mult))
+        if not signal.metadata:
+            signal.metadata = {}
+        signal.metadata["tournament_lot_mult"] = round(mult, 4)
+        signal.metadata["pre_lot_weight_quantity"] = qty
+        if scaled == qty:
+            return
+        signal.quantity = scaled
+        logger.info(
+            "tournament lot-weight: %s qty %d -> %d (mult %.2f, variant %s)",
+            signal.contract_id,
+            qty,
+            scaled,
+            mult,
+            self._config.tournament_variant,
+        )
 
     def _write_validator_outcome_row(
         self,
