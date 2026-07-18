@@ -314,23 +314,25 @@ class DeadHeadStats:
 
 
 def _mean_pairwise_l2(seqs: list[np.ndarray]) -> float:
-    # NaN-robust: compute each pairwise L2 over the FINITE dimensions only. The crypto
-    # feature set carries residual NaN even on the production serve path (long-lookback
-    # + tick-microstructure features), so a plain norm would be NaN and defeat the
-    # probe. Masking to finite dims lets the strike-derived features (moneyness etc.,
-    # which are finite and vary across distinct strikes) register real input spread, so
-    # the dead-vs-flat distinction survives. A pair with NO finite differing dim
-    # contributes nothing; if no pair does, the spread is NaN → probe_degenerate.
+    # NaN-robust: compute pairwise L2 over the dims finite in ALL sequences (a single
+    # COMMON mask, not a per-pair one — so every pair is measured on the same subspace
+    # and the magnitudes are comparable). The crypto feature set carries residual NaN
+    # even on the production serve path (long-lookback + tick-microstructure features),
+    # so a plain norm would be NaN and defeat the probe. Masking to the common finite
+    # dims lets the strike-derived features (moneyness etc., finite and varying across
+    # distinct strikes) register real input spread, so the dead-vs-flat distinction
+    # survives. No commonly-finite dim → NaN → probe_degenerate. (in_spread is only used
+    # as a >input_feature_floor distinctness GATE, not a calibrated magnitude.)
     if len(seqs) < 2:
         return 0.0
-    ds: list[float] = []
-    for i in range(len(seqs)):
-        for j in range(i + 1, len(seqs)):
-            diff = seqs[i] - seqs[j]
-            finite = np.isfinite(diff)
-            if not finite.any():
-                continue
-            ds.append(float(np.sqrt(np.sum(diff[finite] ** 2))))
+    common = np.isfinite(np.stack(seqs)).all(axis=0)
+    if not common.any():
+        return float("nan")
+    ds = [
+        float(np.sqrt(np.sum(((seqs[i] - seqs[j])[common]) ** 2)))
+        for i in range(len(seqs))
+        for j in range(i + 1, len(seqs))
+    ]
     return sum(ds) / len(ds) if ds else float("nan")
 
 
@@ -616,7 +618,7 @@ def main(argv: list[str] | None = None) -> int:
     extractor = CryptoFeatureExtractor(interval=args.interval)
     price_service = CryptoPriceService(store, interval=args.interval)
     as_of = datetime.now(UTC)
-    assets = tuple(args.assets.split(","))
+    assets = tuple(a.strip() for a in args.assets.split(","))
     members = enumerate_cohort(args.config)
 
     # Serve-parity supplementary context (macro/funding/OI/on-chain/DeFi/options) — the
