@@ -69,6 +69,10 @@ def _posterior_gate_enabled() -> bool:
 # per-domain instances derive their own path from the ``domain`` field
 # via :func:`default_state_path`.
 DEFAULT_STATE_PATH = Path("data/research/tournament_state.json")
+# Leaderboard mirrors the state path's back-compat rule: the bare path is the
+# equities legacy default (the one the research-digest readers hardcode); every
+# other domain derives its own via :func:`default_leaderboard_path`.
+DEFAULT_LEADERBOARD_PATH = Path("data/research/tournament_leaderboard.json")
 MAX_ACTIVE_CHALLENGERS = 10
 
 # Upper bound on the DSR / posterior-Šidák multiple-testing count
@@ -91,6 +95,21 @@ def default_state_path(domain: str) -> Path:
     if domain == "equities":
         return DEFAULT_STATE_PATH
     return Path(f"data/research/tournament_state_{domain}.json")
+
+
+def default_leaderboard_path(domain: str) -> Path:
+    """Per-domain default leaderboard file, mirroring :func:`default_state_path`.
+
+    Equities keeps the legacy bare ``tournament_leaderboard.json`` — the path the
+    research-digest readers (``digest_renderer``, ``weekly_lessons_synthesis``)
+    hardcode. Every other domain gets ``tournament_leaderboard_{domain}.json`` so
+    two tournaments can never overwrite one shared file (the last-writer-wins
+    trap: a second domain that copied ``write_leaderboard(board, <bare path>)``
+    would silently clobber the equities board).
+    """
+    if domain == "equities":
+        return DEFAULT_LEADERBOARD_PATH
+    return Path(f"data/research/tournament_leaderboard_{domain}.json")
 
 
 @dataclass
@@ -658,6 +677,20 @@ class Tournament:
         tmp.write_text(json.dumps(rows, indent=2, default=str))
         tmp.rename(out)
         logger.info("wrote leaderboard with %d entries to %s", len(rows), out)
+
+    def save_leaderboard(self, leaderboard: list[LeaderboardEntry] | None = None) -> Path:
+        """Persist the leaderboard to this tournament's per-domain default path.
+
+        The domain-safe primitive: prefer this over ``write_leaderboard(board,
+        <literal path>)`` so a per-domain tournament always writes its OWN file
+        (``default_leaderboard_path(self.domain)``) and can never clobber
+        another domain's board. Computes the leaderboard when not supplied.
+        Returns the path written.
+        """
+        board = leaderboard if leaderboard is not None else self.compute_leaderboard()
+        out = default_leaderboard_path(self.domain)
+        self.write_leaderboard(board, out)
+        return out
 
     # ---- internal ----------------------------------------------------
 

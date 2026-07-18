@@ -342,7 +342,7 @@ When making code changes, keep these in sync:
 - `research/README.md` — research registry summary — sync against `research/categories/*.json`
 - `models/README.md` — model registry summary — sync against `models/registry.json`
 - Directory READMEs (~49 files; threshold-based per "Project Organization") — component tables, architecture diagrams, thresholds:
-  - Infrastructure: `deploy/`, `configs/`, `tests/`, `scripts/`, `docs/`
+  - Infrastructure: `deploy/`, `configs/`, `tests/`, `scripts/`, `docs/`, `r_strategies/` (R flywheel challengers + `CONTRACT.md`)
   - Core systems: `src/sibyl/risk/`, `learning/`, `trading/`, `execution/`, `monitoring/`
   - Domains: `src/sibyl/domains/` (base), `nfl/`, `crypto/`, `mlb/`, `nhl/`, `weather/`, `economics/`, `shared/`
   - Exchange: `src/sibyl/markets/`, `src/sibyl/exchanges/`

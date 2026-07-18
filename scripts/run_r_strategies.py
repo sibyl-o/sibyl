@@ -176,7 +176,11 @@ def run(
             logger.info(
                 "run_r_strategies: %s PSR=%.4f n=%d", name, rr.ic or float("nan"), rr.n_observations
             )
-    tournament.compute_leaderboard()
+    # Persist the board to the rstrat-namespaced path (tournament_leaderboard_rstrat.json)
+    # — NOT the bare equities file. Without this the rstrat leaderboard was
+    # computed each run then discarded (only raw rounds survived in state).
+    board = tournament.compute_leaderboard()
+    tournament.save_leaderboard(board)
     if auto_promote:
         _maybe_auto_promote(tournament, registry)
     return tournament

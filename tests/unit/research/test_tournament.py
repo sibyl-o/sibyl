@@ -8,13 +8,16 @@ from pathlib import Path
 import pytest
 
 from sibyl.research.tournament import (
+    DEFAULT_LEADERBOARD_PATH,
     MAX_ACTIVE_CHALLENGERS,
     ChallengerSpec,
+    CryptoTournament,
     EquityTournament,
     RoundResult,
     TournamentState,
     aggregate_rounds,
     compute_round_ic,
+    default_leaderboard_path,
     deflated_sharpe_ratio,
 )
 
@@ -498,6 +501,97 @@ class TestLeaderboard:
         tourney.write_leaderboard(board, out)
         rows = json.loads(out.read_text())
         assert rows[0]["source_ticket_id"] == 7
+
+
+# ---- per-domain leaderboard path namespacing (last-writer-wins fix) ----
+
+
+class TestLeaderboardPathNamespacing:
+    """The leaderboard path is per-domain (mirrors default_state_path), so two
+    tournaments can never clobber one shared file. Equities keeps its legacy
+    bare path for the digest readers; other domains get their own."""
+
+    def test_equities_keeps_legacy_bare_path(self) -> None:
+        assert default_leaderboard_path("equities") == DEFAULT_LEADERBOARD_PATH
+        assert default_leaderboard_path("equities") == Path(
+            "data/research/tournament_leaderboard.json"
+        )
+
+    def test_other_domains_are_namespaced(self) -> None:
+        assert default_leaderboard_path("rstrat") == Path(
+            "data/research/tournament_leaderboard_rstrat.json"
+        )
+        assert default_leaderboard_path("crypto") == Path(
+            "data/research/tournament_leaderboard_crypto.json"
+        )
+
+    def test_save_leaderboard_writes_domain_default_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # save_leaderboard writes a RELATIVE data/research/ path — chdir into a
+        # tmp dir so the test never touches the real repo's data/.
+        monkeypatch.chdir(tmp_path)
+        t = CryptoTournament(state_path=tmp_path / "s.json")
+        t.register_challenger(ChallengerSpec(name="c1", parent_model_id="crypto_v16b"))
+        t.record_round(
+            RoundResult(
+                challenger_name="c1", round_at="2026-01-01", ic=0.6, n_observations=100, n_tickers=1
+            )
+        )
+        out = t.save_leaderboard()
+        assert out == Path("data/research/tournament_leaderboard_crypto.json")
+        assert (tmp_path / out).exists()
+        rows = json.loads((tmp_path / out).read_text())
+        assert rows[0]["challenger_name"] == "c1"
+
+    def test_two_domains_do_not_clobber(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The core regression: an equities save and a crypto save land in
+        different files — neither overwrites the other."""
+        monkeypatch.chdir(tmp_path)
+        eq = EquityTournament(state_path=tmp_path / "eq.json")
+        eq.register_challenger(ChallengerSpec(name="eq1"))
+        eq.record_round(
+            RoundResult(
+                challenger_name="eq1",
+                round_at="2026-01-01",
+                ic=0.14,
+                n_observations=400,
+                n_tickers=400,
+            )
+        )
+        cr = CryptoTournament(state_path=tmp_path / "cr.json")
+        cr.register_challenger(ChallengerSpec(name="cr1", parent_model_id="crypto_v16b"))
+        cr.record_round(
+            RoundResult(
+                challenger_name="cr1",
+                round_at="2026-01-01",
+                ic=0.6,
+                n_observations=100,
+                n_tickers=1,
+            )
+        )
+        eq_out = eq.save_leaderboard()
+        cr_out = cr.save_leaderboard()
+        assert eq_out != cr_out
+        # Both survive; the equities board is NOT the crypto challenger.
+        assert json.loads((tmp_path / eq_out).read_text())[0]["challenger_name"] == "eq1"
+        assert json.loads((tmp_path / cr_out).read_text())[0]["challenger_name"] == "cr1"
+
+    def test_save_leaderboard_computes_when_not_supplied(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        cr = CryptoTournament(state_path=tmp_path / "s.json")
+        cr.register_challenger(ChallengerSpec(name="c1", parent_model_id="crypto_v16b"))
+        cr.record_round(
+            RoundResult(
+                challenger_name="c1", round_at="2026-01-01", ic=0.6, n_observations=100, n_tickers=1
+            )
+        )
+        out = cr.save_leaderboard()  # no board passed → computed internally
+        assert json.loads((tmp_path / out).read_text())[0]["challenger_name"] == "c1"
 
 
 # ---- score_round_for_challenger (real backtest integration) ----------
