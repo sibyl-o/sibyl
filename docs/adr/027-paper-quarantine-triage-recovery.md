@@ -1,8 +1,23 @@
 # ADR-027: Paper-Book Quarantine, Notional Re-Basing, and Triage-Gated Recovery
 
-**Status:** Proposed (operator sign-off pending; panel-consulted 2026-07-17)
+**Status:** Proposed (operator sign-off pending; panel-consulted 2026-07-17, text panel-reviewed 2026-07-17)
 **Related:** ADR-002 (Festina discipline), ADR-004 §7 (promotion criteria), ADR-005 (autonomy asymmetry), ADR-021 (measurement-first), ADR-023 (falsification bar)
-**Panel record:** 6-leg architecture consult 2026-07-17 (Gemini, Grok, DeepSeek, GLM, Kimi, Mistral; OpenAI leg failed provider-side). Consensus on re-basing/triage-wiring/anti-flap; split on record-only quarantine resolved by the quarantine-then-escalate design below.
+**Panel record:** 6-leg architecture consult 2026-07-17 (Gemini, Grok, DeepSeek, GLM, Kimi, Mistral; OpenAI leg failed provider-side). Consensus on re-basing/triage-wiring/anti-flap; split on record-only quarantine resolved by the quarantine-then-escalate design below. A second 6-leg text review of this document produced the joint promotion rule, the sleeve-exclusion scope language, and the quantified §4 predicates.
+
+## Scope (normative)
+
+**Domain paper books** in this ADR means the **non-sleeve directional paper
+books**: crypto, MLB, NHL, weather, and economics. Every part of this ADR
+applies to those books ONLY.
+
+Explicitly OUT of scope:
+
+- **All sleeve paper books** — `vrp_harvest_paper` and every §1-scored wave-3
+  sleeve, and any future sleeve. Re-basing or regime-flagging a sleeve would
+  be a booking change prohibited by the 2026-08-19 pre-registered protocol
+  (§1); no regime column is ever written to sleeve rows.
+- **All live and shadow books** — untouched by every part of this ADR;
+  fail-closed, operator-gated, unchanged.
 
 ## Context
 
@@ -41,41 +56,49 @@ halted", and "book decayed into a hair-trigger" are indistinguishable to the
 
 ## Decision
 
-Five parts. Live and shadow books are untouched by all of them.
+Five parts, applying to the domain paper books defined in Scope.
 
-### 1. Notional re-basing (paper books only)
+### 1. Notional re-basing (domain paper books only)
 
-Each paper book gets a fixed **measurement base** (default $10,000, per-domain
-configurable). Drawdown and the kill-switch envelope are computed against the
-base high-water mark, not the decayed equity. Re-capitalization triggers when
-equity drifts below 20% or above 500% of base; each event is ledgered as an
-explicit `RECAPITALIZED` record (timestamp, old equity, new equity, trigger)
-so NAV attribution stays honest. Re-basing NEVER flattens positions — it is a
-cash adjustment, not a portfolio action. Fix the base, never the threshold.
+Each domain paper book gets a fixed **measurement base** (default $10,000).
+Drawdown and the kill-switch envelope are computed against the **current
+fixed notional base** (the base set by the most recent `RECAPITALIZED`
+event), never against decayed equity. Re-capitalization triggers when equity
+drifts below 20% or above 500% of base; each event is ledgered as an explicit
+`RECAPITALIZED` record (timestamp, old equity, new equity, trigger) so NAV
+attribution stays honest. Re-basing NEVER flattens positions — it is a cash
+adjustment, not a portfolio action. Fix the base, never the threshold.
+
+**Base immutability:** per-domain base values are declared in configuration
+at the implementing PR and are frozen thereafter; changing a base value
+requires an amendment to this ADR, never a config-only edit. (A mutable base
+would itself be an analyst degree of freedom.)
 
 ### 2. Regime flags on the alpha-event ledger
 
-Additive column `regime` stamped at decision time on every prediction row:
+Additive column `regime` stamped at prediction time (when the model emits the
+alpha event) on every prediction row:
 
 - `NORMAL` — full sizing.
 - `QUARANTINE_TOKEN` — post-trip: model predicting, sizing clamped to 1-lot.
 - `SOFT_START_25` / `SOFT_START_50` — recovery ladder sizing.
 - `HALTED` is not a row flag (a halted book emits no predictions); halt
-  windows remain visible as gaps bounded by trip/clear events.
+  windows remain visible as gaps bounded by trip/clear event records.
 - `RECAPITALIZED` is an event record, not a prediction regime.
 
 ### 3. Paper trip response: 1-lot quarantine, then triage-routed
 
-On a paper kill-switch trip, the book does NOT halt. It enters **quarantine**:
+On a domain-paper-book kill-switch trip, the book does NOT halt. It enters
+**quarantine**:
 
-- Open positions are FROZEN as-is (crime scene preserved; no forced
+- Open positions remain frozen as-is for forensic reconciliation (no forced
   liquidation — rejected below).
 - The model keeps predicting and recording to the alpha ledger under its own
   `(model_id, model_version)` with `regime=QUARANTINE_TOKEN`.
-- New order sizing clamps to the minimum viable unit (1 lot / 1 share / 1
-  contract). Sizing is NOT zero: the execution path keeps firing so
-  execution-class defects (the exit-flip class) remain observable at token
-  scale instead of becoming latent.
+- New order sizing clamps to the **minimum viable unit**: the venue/lot
+  minimum, floored at one contract or one share. Sizing is NOT zero: the
+  execution path keeps firing so execution-class defects (the exit-flip
+  class) remain observable at token scale instead of becoming latent.
 
 The existing anomaly-triage verdict then routes the terminal state:
 
@@ -86,17 +109,23 @@ The existing anomaly-triage verdict then routes the terminal state:
   kill-switch investigator, operator-clear only. This is the path the MLB
   exit-flip would take; nothing about that loop's productivity is lost.
 
-### 4. Triage-gated auto-resume with anti-flap (paper books, DISMISS only)
+### 4. Triage-gated auto-resume with anti-flap (domain paper books, DISMISS only)
 
-Auto-resume requires a conjunction: triage=`DISMISS` AND cooldown elapsed
-(initial 24h, doubling per flap) AND drawdown stable-or-recovering AND
-anti-flap counter below limit. Resume runs a soft-start ladder — 25% sizing,
-then 50%, then 100%, each step gated on a clean day (no trips, dd not
-worsening), stamped `SOFT_START_*`.
+Auto-resume requires a conjunction of four machine-checkable conditions:
+
+1. triage = `DISMISS`;
+2. cooldown elapsed — **24h × 2^(flap_count)** since the most recent trip;
+3. drawdown stable-or-recovering — **drawdown vs the fixed base has not made
+   a new maximum during the trailing 24h**;
+4. anti-flap counter **< 3 trips in the rolling 7-day window**.
+
+Resume runs a soft-start ladder — 25% sizing, then 50%, then 100%, each step
+gated on a **clean day** (a 24h period with zero trips and zero `INVESTIGATE`
+verdicts for the book), stamped `SOFT_START_*`.
 
 Anti-flap: a trip during soft-start returns the book to quarantine and
-increments the counter; the **3rd trip in a rolling 7-day window converts to
-a permanent halt** requiring operator clear. Flapping is itself Bayesian
+increments the counter; the **3rd trip in the rolling 7-day window converts
+to a permanent halt** requiring operator clear. Flapping is itself Bayesian
 evidence that the DISMISS verdict was wrong.
 
 Operator interface: auto-resume surfaces in ChatOps/worklist as a
@@ -105,25 +134,39 @@ inverse of the live side. Paper is autonomous with human veto; live is
 human-gated with no auto path. The ADR-005 asymmetry is preserved, extended
 from promotion to recovery.
 
+**Anti-precedent clause:** the quarantine, auto-resume, default-approve
+ratification, and re-basing machinery are approved solely for domain paper
+books. Nothing in this ADR weakens ADR-005 or may be cited as precedent for
+live or shadow books; any extension to real capital requires a new ADR that
+re-argues the fail-closed case from scratch.
+
 ### 5. Evidence integrity for consumers
 
 - The scoreboard's model-quality series (Brier/log-loss/ECE/rank-IC/RPS)
   INCLUDE `QUARANTINE_TOKEN` and `SOFT_START_*` rows — prediction quality is
   independent of sizing, and quarantine windows capture behavior under
   stress.
-- Execution/PnL-quality series (PSR, expectancy, sleeve NAV) treat
-  `QUARANTINE_TOKEN` as excluded (1-lot sizing artificially dampens
-  variance) and weight `SOFT_START_*` by realized size.
-- **Paper→shadow promotion additionally requires a minimum of 30 settled
-  `NORMAL`-regime predictions in the evaluation window.** Quarantine proves
-  the model can predict; it does not prove the system can execute. (Extends
+- Execution/PnL-quality series over **domain paper-book NAV/returns** (PSR,
+  expectancy) treat `QUARANTINE_TOKEN` as excluded (1-lot sizing artificially
+  dampens variance) and weight `SOFT_START_*` rows by their **target notional
+  fraction (0.25 or 0.50) relative to the NORMAL-regime target size**; where
+  the actual fill differs from target, use
+  `min(actual_notional / normal_notional, regime_cap)`. The 12 wave-3 sleeve
+  NAV/return series remain governed by §1 of the 2026-08-19 protocol; no
+  regime column is ever written to sleeve rows.
+- **Paper→shadow promotion requires BOTH**: (a) at least **30 settled
+  `NORMAL`-regime predictions** in the evaluation window, AND (b) at least
+  **70% of the window's settled predictions in `NORMAL`** (per the protocol's
+  §9 amendment). Neither condition alone is sufficient. Quarantine proves the
+  model can predict; it does not prove the system can execute. (Extends
   ADR-004 §7.)
 - Any surface reading these series MUST disclose the regime composition of
   the window it scored (fraction NORMAL / quarantine / soft-start).
 - The 2026-08-19 pre-registered protocol's boundary is set by its §9
-  amendment dated 2026-07-17 (same PR as this ADR): the wave-3 scored sleeve
-  series are untouched by this ADR, and regime handling is pre-specified
-  before any regime-flagged row exists.
+  amendment dated 2026-07-17 (introduced in the same pull request as this
+  ADR and thereafter living in the protocol file itself): the wave-3 scored
+  sleeve series are untouched by this ADR, and regime handling is
+  pre-specified before any regime-flagged row exists.
 
 ## What stays operator-gated (unchanged or strengthened)
 

@@ -403,20 +403,25 @@ persisted look table or accrued series row is altered.
 Pre-declares, BEFORE any such data exists, how this protocol relates to
 ADR-027 (paper-book quarantine, notional re-basing, triage-gated recovery —
 proposed in the same PR as this amendment). ADR-027 changes the kill-switch
-trip response of the DOMAIN paper books (crypto/mlb/nhl/weather/economics
-directional books); it introduces a `regime` flag
-(`NORMAL`/`QUARANTINE_TOKEN`/`SOFT_START_25`/`SOFT_START_50`) on alpha-event
-ledger rows and `RECAPITALIZED` re-basing event records. No regime-flagged
-row exists at the time of this amendment; the point is to fix the handling
-rules before the first one is written, so the annotation itself can never
-become a post-hoc analyst degree of freedom.
+trip response of the **non-sleeve directional DOMAIN paper books** — crypto,
+MLB, NHL, weather, economics, and no other book of any kind; it introduces a
+`regime` flag (`NORMAL`/`QUARANTINE_TOKEN`/`SOFT_START_25`/`SOFT_START_50`)
+on alpha-event ledger rows and `RECAPITALIZED` re-basing event records. No
+regime-flagged row exists at the time of this amendment; the point is to fix
+the handling rules before the first one is written, so the annotation itself
+can never become a post-hoc analyst degree of freedom.
 
 **Boundary (the load-bearing declaration).** The §1 scored series — the 12
 wave-3 sleeve NAV/return series produced by the frozen booking layer — are
 OUT of ADR-027's scope. ADR-027 touches no sleeve booking, no sleeve
 kill-path (manifest `excluded` semantics unchanged), no cost preset, and no
-futures/options sleeve accrual. Nothing in ADR-027 is a §1 booking change;
-the campaign clock and all §§2–7 tests are unaffected.
+futures/options sleeve accrual — **including but not limited to
+`vrp_harvest_paper`**; no regime column is ever written to sleeve rows.
+Nothing in ADR-027 is a §1 booking change; the campaign clock and all §§2–7
+tests are unaffected. ADR-027's mechanisms apply solely to the domain paper
+books named above; **live and shadow books remain fail-closed with
+operator-gated trip/clear, unchanged — any application of this machinery to
+live or shadow books requires a new ADR.**
 
 **Pre-specified regime handling** (binding on any future look, family, or
 promotion gate that reads regime-flagged alpha-ledger series — none of the
@@ -428,18 +433,28 @@ current §3 families do):
   informative stress evidence, not contamination.
 - Execution/PnL-quality metrics (PSR, expectancy, NAV-derived) EXCLUDE
   `QUARANTINE_TOKEN` rows (token 1-lot sizing artificially dampens variance)
-  and weight `SOFT_START_*` rows by realized size fraction.
+  and weight `SOFT_START_*` rows by their **target notional fraction (0.25
+  for `SOFT_START_25`, 0.50 for `SOFT_START_50`) relative to the
+  NORMAL-regime target size**; where the actual fill differs from target,
+  the weight is `min(actual_notional / normal_notional, regime_cap)`.
 - `RECAPITALIZED` events are metadata, never performance events; returns and
   drawdowns are computed against the current notional base with the re-base
   discontinuity ledgered.
 - Halt windows remain gaps (a halted book emits no predictions); gaps are
   disclosed, never interpolated.
+- For any test or gate, the **window** is the contiguous calendar interval
+  or fixed sample declared before the look; it may not be re-partitioned
+  post-hoc. All regime-composition figures below are computed over that same
+  declared window.
 - Any verdict over a window MUST disclose that window's regime composition;
-  a window under 70% `NORMAL` is flagged evidence-limited and cannot
-  silently PASS.
-- Paper→shadow promotion requires ≥30 settled `NORMAL`-regime predictions in
-  the evaluation window (quarantine proves the model predicts, not that the
-  system executes).
+  a window under 70% `NORMAL` (by settled-prediction count) is flagged
+  evidence-limited and cannot silently PASS.
+- Paper→shadow promotion requires **BOTH** (a) at least 30 settled
+  `NORMAL`-regime predictions in the evaluation window AND (b) at least 70%
+  of that window's settled predictions in `NORMAL`. Neither condition alone
+  is sufficient; this joint rule stacks with, and does not replace, the
+  ADR-004 §7 criteria. (Quarantine proves the model predicts, not that the
+  system executes.)
 
 (a) **Effective** on this PR's merge date, forward-only; applies to looks
 from 2026-08-19 onward and to promotion-gate reads after ADR-027's
@@ -451,6 +466,9 @@ families read sleeve series, which ADR-027 does not touch. (d) **Panel
 review** a 6-leg architecture `panel_consult` 2026-07-17 (Gemini, Grok,
 DeepSeek, GLM, Kimi, Mistral; consensus on re-basing + triage-wiring +
 anti-flap; the record-only split resolved by quarantine-then-escalate with
-1-lot sizing) plus this PR's review. (e) **No historical rewrite** — no
-regime-flagged rows exist before cutover; no persisted look table or accrued
-series row is altered.
+1-lot sizing), plus a second 6-leg `panel_review` of this amendment's text
+(2026-07-17) whose findings — the joint ≥30-AND-≥70% promotion rule, the
+non-sleeve scope wording, the declared-window rule, and the soft-start
+weighting denominator — are incorporated above; the implementing PR carries
+both records. (e) **No historical rewrite** — no regime-flagged rows exist
+before cutover; no persisted look table or accrued series row is altered.
