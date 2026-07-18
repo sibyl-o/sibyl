@@ -24,6 +24,7 @@ import json
 import logging
 import math
 import os
+import re
 import statistics
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, fields
@@ -90,8 +91,28 @@ MAX_ACTIVE_CHALLENGERS = 10
 DSR_TRIALS_CAP = 500
 
 
+# A domain must be a safe single path component: it is interpolated straight
+# into a ``data/research/tournament_*_{domain}.json`` filename. All real domains
+# are lowercase constants (equities/crypto/rstrat/futures/commodity/mlb/nhl/nfl/
+# weather/economics/options). This is a defense-in-depth boundary check — reject
+# anything with a path separator, ``..``, or other unexpected char so a stray
+# domain can never traverse out of ``data/research/`` or collide via a separator.
+# ``re.ASCII``: the ranges are already ASCII, but the flag pins that intent so a
+# later refactor to ``\w``/``\d`` can't silently start matching Unicode digits.
+_SAFE_DOMAIN = re.compile(r"[a-z0-9_-]+", re.ASCII)
+
+
+def _validate_domain_token(domain: str) -> str:
+    """Return ``domain`` unchanged if it is a safe ``[a-z0-9_-]+`` filename token;
+    raise ``ValueError`` otherwise (empty, path separator, ``..``, uppercase…)."""
+    if not domain or not _SAFE_DOMAIN.fullmatch(domain):
+        raise ValueError(f"unsafe tournament domain {domain!r}: expected a [a-z0-9_-]+ token")
+    return domain
+
+
 def default_state_path(domain: str) -> Path:
     """Per-domain default state file. Equities keeps its legacy path."""
+    _validate_domain_token(domain)
     if domain == "equities":
         return DEFAULT_STATE_PATH
     return Path(f"data/research/tournament_state_{domain}.json")
@@ -107,6 +128,7 @@ def default_leaderboard_path(domain: str) -> Path:
     trap: a second domain that copied ``write_leaderboard(board, <bare path>)``
     would silently clobber the equities board).
     """
+    _validate_domain_token(domain)
     if domain == "equities":
         return DEFAULT_LEADERBOARD_PATH
     return Path(f"data/research/tournament_leaderboard_{domain}.json")

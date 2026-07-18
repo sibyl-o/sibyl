@@ -18,6 +18,7 @@ from sibyl.research.tournament import (
     aggregate_rounds,
     compute_round_ic,
     default_leaderboard_path,
+    default_state_path,
     deflated_sharpe_ratio,
 )
 
@@ -524,6 +525,40 @@ class TestLeaderboardPathNamespacing:
         assert default_leaderboard_path("crypto") == Path(
             "data/research/tournament_leaderboard_crypto.json"
         )
+
+    @pytest.mark.parametrize(
+        "domain",
+        # every domain that actually reaches the path helpers via a Tournament
+        [
+            "equities",
+            "crypto",
+            "rstrat",
+            "futures",
+            "commodity",
+            "mlb",
+            "nhl",
+            "nfl",
+            "weather",
+            "economics",
+            "options",
+        ],
+    )
+    def test_all_real_domains_accepted(self, domain: str) -> None:
+        # The guard must never reject a legitimate domain token.
+        assert default_leaderboard_path(domain).name.endswith(".json")
+        assert default_state_path(domain).name.endswith(".json")
+
+    @pytest.mark.parametrize(
+        "bad",
+        ["", "..", "../etc", "a/b", "crypto/../equities", "x\\y", "UPPER", "has space", "dot.dot"],
+    )
+    def test_unsafe_domain_rejected(self, bad: str) -> None:
+        # A path separator / traversal / unexpected char can never escape
+        # data/research/ or collide via a separator — both helpers fail closed.
+        with pytest.raises(ValueError, match="unsafe tournament domain"):
+            default_leaderboard_path(bad)
+        with pytest.raises(ValueError, match="unsafe tournament domain"):
+            default_state_path(bad)
 
     def test_save_leaderboard_writes_domain_default_path(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
