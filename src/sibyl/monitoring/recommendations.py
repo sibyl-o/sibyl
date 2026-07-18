@@ -210,9 +210,20 @@ class RecommendationQueue:
         # schema (extra fields) still parse after a rollback, and rows written
         # by an OLDER schema pick up dataclass defaults. Append-only JSONL
         # spans code versions by construction — strict **row was a latent
-        # TypeError on any schema widening.
+        # TypeError on any schema widening. Dropped keys are WARN-logged once
+        # per key set so schema drift is observable, never silent (a renamed
+        # field silently zero-defaulting a PnL column is the failure mode).
         known = {f.name for f in fields(TradeRecommendation)}
+        warned_unknown: set[frozenset[str]] = set()
         for row in self._all_snapshots():
+            unknown = frozenset(row.keys() - known)
+            if unknown and unknown not in warned_unknown:
+                warned_unknown.add(unknown)
+                logger.warning(
+                    "rec queue: dropping unknown keys %s (schema drift — rows from a "
+                    "newer/older code version)",
+                    sorted(unknown),
+                )
             rec = TradeRecommendation(**{k: v for k, v in row.items() if k in known})
             latest[rec.request_id] = rec
         # Auto-expire pending recs past their TTL.

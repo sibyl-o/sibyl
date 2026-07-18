@@ -179,12 +179,22 @@ def compute_leaderboard(
             bucket["last_fill_at"] = rec.updated_at
         # Unit-size ("shadow") PnL: divide by the Thompson lot multiplier the
         # trader applied at signal time (rec.lot_mult, 1.0 for unscaled/legacy
-        # rows). The SHARPE series uses this, so the ranking metric stays
-        # exactly scale-invariant even as nightly multipliers change across
-        # the 30d window (PR #1409 follow-up, task #104). Cents totals and
-        # max-DD stay BOOK-REAL below — the halt gate must trip on the actual
-        # book, not a shadow one.
-        mult = rec.lot_mult if getattr(rec, "lot_mult", 1.0) and rec.lot_mult > 0 else 1.0
+        # rows — the field-tolerant loader guarantees the field exists). The
+        # SHARPE series uses this, so the ranking metric stays scale-invariant
+        # as nightly multipliers change across the 30d window (task #104).
+        # Cents totals and max-DD stay BOOK-REAL below — the halt gate must
+        # trip on the actual book, not a shadow one; a variant can therefore
+        # be skill-promotable AND book-halted simultaneously (intentional:
+        # orthogonal gates).
+        #
+        # Residual limitations (documented, accepted): (a) unit-PnL assumes
+        # linear size-scaling — under size-dependent slippage a high-mult fill's
+        # divided-back PnL overstates unit skill (paper fills: negligible);
+        # (b) the ranking is honest CONDITIONAL on the observed fill set — the
+        # multiplier can shape which fills exist at the margins (floor-at-1);
+        # (c) the realized_30d_cents sort TIEBREAK stays book-real and thus
+        # scale-dependent (tiebreak only).
+        mult = rec.lot_mult if rec.lot_mult and rec.lot_mult > 0 else 1.0
         unit_pnl = rec.realized_pnl_cents / mult
         if ts >= cutoff_7:
             bucket["fills_7d"].append(rec.realized_pnl_cents)
