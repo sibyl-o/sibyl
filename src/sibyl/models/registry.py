@@ -31,7 +31,7 @@ class ModelEntry:
     path: str
 
     # Status
-    status: str  # "production" | "shadow_production" | "staging" | "deprecated" | "experimental"
+    status: str  # one of VALID_STATUSES (defined below) — incl. paper_active (WS1)
 
     # Timestamps
     trained_at: str  # ISO 8601
@@ -85,6 +85,15 @@ class ModelEntry:
 VALID_STATUSES = {
     "production",
     "shadow_production",
+    # `paper_active` (WS1, ADR-021/023 actuation) — the PAPER-ONLY tier
+    # STRICTLY BELOW `production`. A `shadow_production` candidate that
+    # self-proved via the same-tick paired-comparison confirm is auto-advanced
+    # here so the PAPER active-trading surface (`get_paper_active`) can route it
+    # WITHOUT any operator step. It is invisible to `get_production` (the sole
+    # LIVE reader), so it can NEVER reach real capital. `paper_active → production`
+    # stays the existing canary edge; `production → live` stays the manual
+    # operator gate (`/promote_from_shadow` + live-pin).
+    "paper_active",
     # `candidate` is the autopilot's auto-promotion step between
     # `experimental` and `shadow_production` — passed initial gates,
     # awaiting 4-week shadow soak (ADR-005 §3, ADR-004 §7). The
@@ -214,12 +223,14 @@ class ModelRegistry:
             msg = f"Model '{model_id}' not found in registry"
             raise KeyError(msg)
 
-        # Only one entry per (domain, status) is allowed for production and
-        # shadow_production. When promoting into either, demote the previous
-        # holder to deprecated. shadow_production never demotes production —
-        # it runs alongside in paper mode, only the canary flow (autopilot)
-        # promotes it to production after earning that spot.
-        if to_status in ("production", "shadow_production"):
+        # Only one entry per (domain, status) is allowed for production,
+        # shadow_production, and paper_active. When promoting into any of these,
+        # demote the previous holder to deprecated. shadow_production never
+        # demotes production — it runs alongside in paper mode; only the canary
+        # flow (autopilot) promotes it onward after earning that spot.
+        # paper_active is the paper-only tier BELOW production (WS1) and likewise
+        # keeps at most one holder per domain.
+        if to_status in ("production", "shadow_production", "paper_active"):
             for e in self._entries.values():
                 if e.domain == entry.domain and e.status == to_status and e.model_id != model_id:
                     e.status = "deprecated"
@@ -268,6 +279,37 @@ class ModelRegistry:
             return _row_to_entry(row) if row else None
         for e in self._entries.values():
             if e.domain == domain and e.status == "shadow_production":
+                return e
+        return None
+
+    def get_paper_active(self, domain: str) -> ModelEntry | None:
+        """Get the domain's ``paper_active`` model, or None.
+
+        ``paper_active`` (WS1) is the PAPER-ONLY tier strictly BELOW
+        ``production``: a ``shadow_production`` candidate that self-proved via the
+        same-tick paired-comparison confirm is auto-advanced here so the PAPER
+        active-trading surface can route it.
+
+        A PURE reader — returns None when no paper_active candidate exists. The
+        PAPER active-trading caller decides its own fallback explicitly (e.g.
+        ``registry.get_paper_active(d) or registry.get_production(d)``), so this
+        reader never silently hands back a different-tier model.
+
+        SAFETY: this is a PAPER reader only. The LIVE path reads
+        ``get_production`` / ``get_live_production``, which return exclusively
+        ``production`` (+ the ``live_validated`` stamp) and can NEVER surface a
+        ``paper_active`` entry — so nothing on the live-capital path is reachable
+        through this accessor.
+        """
+        if self._backend == "pg":
+            db = self._get_db()
+            row = db.fetch_one_dict(
+                "SELECT * FROM model_registry WHERE domain = %s AND status = 'paper_active'",
+                (domain,),
+            )
+            return _row_to_entry(row) if row else None
+        for e in self._entries.values():
+            if e.domain == domain and e.status == "paper_active":
                 return e
         return None
 
@@ -532,8 +574,8 @@ class ModelRegistry:
                     raise KeyError(msg)
                 domain = row[0]
 
-                if to_status in ("production", "shadow_production"):
-                    # Only one entry per (domain, status) for these two.
+                if to_status in ("production", "shadow_production", "paper_active"):
+                    # Only one entry per (domain, status) for these three.
                     cur.execute(
                         "UPDATE model_registry SET status = 'deprecated' "
                         "WHERE domain = %s AND status = %s AND model_id != %s",

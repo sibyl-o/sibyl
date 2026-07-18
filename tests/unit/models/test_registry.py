@@ -777,3 +777,99 @@ class TestShadowProduction:
         reg.promote("crypto_v7", to_status="production")
         assert reg.get("crypto_v7").status == "production"
         assert reg.get_production("crypto").model_id == "crypto_v7"
+
+
+class TestPaperActive:
+    """WS1 — paper_active: the PAPER-ONLY tier strictly BELOW production.
+
+    A shadow_production candidate that self-proves via the same-tick paired
+    comparison auto-advances to paper_active so the paper active-trading surface
+    (get_paper_active) can route it — while get_production (the sole LIVE reader)
+    can NEVER see it. paper_active → production stays the existing canary edge.
+    """
+
+    def test_paper_active_is_a_valid_status(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry(model_id="crypto_v6", version=6, status="paper_active"))
+        assert reg.get("crypto_v6").status == "paper_active"
+
+    def test_promote_to_paper_active(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry(model_id="crypto_v6", version=6, status="shadow_production"))
+        reg.promote("crypto_v6", to_status="paper_active")
+        assert reg.get("crypto_v6").status == "paper_active"
+
+    def test_promote_paper_active_demotes_previous_paper_active_only(self, tmp_path):
+        """A new paper_active demotes the old paper_active, NOT production/shadow."""
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry(model_id="crypto_v5", version=5, status="production"))
+        reg.register(_make_entry(model_id="crypto_v6", version=6, status="paper_active"))
+        reg.register(_make_entry(model_id="crypto_v7", version=7, status="shadow_production"))
+
+        reg.promote("crypto_v7", to_status="paper_active")
+
+        assert reg.get("crypto_v5").status == "production"  # unchanged
+        assert reg.get("crypto_v6").status == "deprecated"  # old paper_active demoted
+        assert reg.get("crypto_v7").status == "paper_active"  # new paper_active
+
+    def test_promote_production_does_not_demote_paper_active(self, tmp_path):
+        """Promoting production leaves a paper_active candidate untouched."""
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry(model_id="crypto_v5", version=5, status="production"))
+        reg.register(_make_entry(model_id="crypto_v6", version=6, status="paper_active"))
+        reg.register(_make_entry(model_id="crypto_v7", version=7, status="staging"))
+
+        reg.promote("crypto_v7", to_status="production")
+
+        assert reg.get("crypto_v5").status == "deprecated"  # old prod demoted
+        assert reg.get("crypto_v6").status == "paper_active"  # paper_active unchanged
+        assert reg.get("crypto_v7").status == "production"
+
+    def test_get_production_skips_paper_active(self, tmp_path):
+        """SAFETY: get_production (the sole LIVE reader) must NEVER return paper_active."""
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry(model_id="crypto_v6", version=6, status="paper_active"))
+        assert reg.get_production("crypto") is None
+
+    def test_get_shadow_production_skips_paper_active(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry(model_id="crypto_v6", version=6, status="paper_active"))
+        assert reg.get_shadow_production("crypto") is None
+
+    def test_get_paper_active_returns_paper_active(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry(model_id="crypto_v5", version=5, status="production"))
+        reg.register(_make_entry(model_id="crypto_v6", version=6, status="paper_active"))
+        result = reg.get_paper_active("crypto")
+        assert result is not None
+        assert result.model_id == "crypto_v6"
+
+    def test_get_paper_active_none_when_only_production(self, tmp_path):
+        """Pure reader: returns None when no paper_active exists, even with a
+        production model present — the caller falls back explicitly (never the
+        reader), so it can't silently hand back a different-tier model."""
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry(model_id="crypto_v5", version=5, status="production"))
+        assert reg.get_paper_active("crypto") is None
+
+    def test_get_paper_active_none_when_absent(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry(model_id="crypto_v6", version=6, status="experimental"))
+        assert reg.get_paper_active("crypto") is None
+
+    def test_lifecycle_shadow_to_paper_active_to_production(self, tmp_path):
+        """WS1 canonical paper auto-advance: shadow → paper_active → production.
+
+        get_production stays None until the final (canary) step — proving the
+        paper_active tier never leaks into the LIVE reader mid-advance.
+        """
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry(model_id="crypto_v7", version=7, status="shadow_production"))
+
+        reg.promote("crypto_v7", to_status="paper_active")
+        assert reg.get("crypto_v7").status == "paper_active"
+        assert reg.get_paper_active("crypto").model_id == "crypto_v7"
+        assert reg.get_production("crypto") is None  # still not in the LIVE reader
+
+        reg.promote("crypto_v7", to_status="production")
+        assert reg.get_production("crypto").model_id == "crypto_v7"

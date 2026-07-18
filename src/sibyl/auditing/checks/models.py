@@ -70,12 +70,14 @@ def check_registry_consistency() -> Finding:
     #   - Older crypto trainers (v16b): metrics.json + model.json
     #   - Bayesian (Stan): posterior_summary.json
     artifact_signals = ("metadata.json", "metrics.json", "posterior_summary.json")
+    # Serving tiers whose entries must have on-disk artifacts (incl. paper_active, WS1).
+    serving_statuses = ("production", "shadow_production", "paper_active")
 
     for model_id, entry in registry.items():
         if not isinstance(entry, dict):
             continue
         status = entry.get("status", "")
-        if status not in ("production", "shadow_production"):
+        if status not in serving_statuses:
             continue
         path_str = entry.get("path") or f"models/{model_id}"
         path = Path(path_str)
@@ -92,7 +94,7 @@ def check_registry_consistency() -> Finding:
             severity="warn",
             ok=False,
             summary=f"{len(missing)} production model(s) missing on-disk artifacts",
-            expected="every production/shadow_production entry has artifact dir + metadata.json",
+            expected="every serving-tier entry has its artifact dir + metadata.json",
             actual="\n".join(missing[:5]),
             detail={"missing": missing},
             remediation=(
@@ -102,9 +104,7 @@ def check_registry_consistency() -> Finding:
         )
 
     n_prod = sum(
-        1
-        for v in registry.values()
-        if isinstance(v, dict) and v.get("status") in ("production", "shadow_production")
+        1 for v in registry.values() if isinstance(v, dict) and v.get("status") in serving_statuses
     )
     return Finding(
         surface="models/registry_consistency",

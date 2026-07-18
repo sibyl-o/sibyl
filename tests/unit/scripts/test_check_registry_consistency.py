@@ -105,7 +105,8 @@ def test_json_mode_emits_machine_readable(registry: Path) -> None:
     assert report["pg_available"] is False
     assert report["json_count"] == 2
     assert "live_statuses" in report
-    assert sorted(report["live_statuses"]) == ["production", "shadow_production"]
+    # WS1: paper_active is a trader-serving tier, so it joins the live/serving set.
+    assert sorted(report["live_statuses"]) == ["paper_active", "production", "shadow_production"]
     assert report["drift_count"] == 0  # no diff possible without PG
 
 

@@ -559,7 +559,8 @@ def _resolve_candidate(
     candidates = [
         e
         for e in registry.list_all(domain=domain)
-        if e.status not in ("production", "shadow_production")
+        # paper_active (WS1) is an active serving tier, not a promotion challenger.
+        if e.status not in ("production", "shadow_production", "paper_active")
     ]
     if not candidates:
         return None
