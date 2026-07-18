@@ -222,7 +222,12 @@ def extract_return_targets(
     pts = generate_sample_points(n, lookback=lookback, horizon_bars=horizon_bars, strike_pcts=(1.0,))
     anchors = np.array(sorted({a for a, _ in pts}), int)
     y = np.log(closes[anchors + horizon_bars] / closes[anchors])
-    return ReturnSamples(anchors=anchors, y=y, sigma_hat=sigma[anchors], spot=closes[anchors])
+    # sigma_hat must match the TARGET horizon: an h-bar forward return has natural scale
+    # sqrt(h)*sigma_1bar (RiskMetrics/random-walk). Using the 1-bar vol collapses the
+    # Student-t nu to the floor at h>1 (spurious heavy tails → unstable tail-CRPS → an
+    # unreliable gate). Scale the causal 1-bar EWMA vol by sqrt(h).
+    sigma_h = np.sqrt(float(horizon_bars)) * sigma[anchors]
+    return ReturnSamples(anchors=anchors, y=y, sigma_hat=sigma_h, spot=closes[anchors])
 ```
 - [ ] **Step 4: Verify pass.**
 - [ ] **Step 5: Failing test — targets are the realized forward log-return, one per anchor**
