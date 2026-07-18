@@ -530,7 +530,21 @@ def test_headroom_detects_scale_signal_and_rejects_noise():
 
 ---
 
-## GATE — evaluate Phase 0 before any Phase-1 (neural) work
+## GATE RESULT (live, gmk, 2026-07-18) — **STOP**
+
+Ran live on gmk against BTC+ETH, full 19,970-sample history (2020–2026 hourly), significance floor applied.
+
+- **h=1 (the traded short horizon): STOP.** Baseline tail-CRPS = 7.6e-9 (BTC) / 4e-8 (ETH), far below the 1e-4 floor. The far-tail 13% brackets are **near-deterministic** at a 1-hour horizon (a 13% hourly crypto move ~never happens → realized exceedance 0/1), so the unconditional vol-scaled Student-t already prices them near-perfectly. **No conditional headroom** — a neural distributional head cannot improve brackets that are already essentially certain. This is **information-theoretic, not architectural**; v17's strike-blindness barely mattered for brackets that are all ~0/1.
+- **h=24 (daily, boundary check): GO** (delta 4.4e-5 / 3.4e-4). At a daily horizon 10–13% moves do occur, so headroom exists — confirming the STOP at h=1 is horizon-driven (deterministic short-horizon tails), not a tooling artifact.
+- The `min_baseline_crps` floor was validated: at h=1 the raw `rel_improve` was 94% — but off an already-1e-9 baseline (meaningless); without the floor it would have been a false "go" on noise.
+
+**Decision: Phase 1 (the neural build) is NOT warranted for the traded market.** The actionable levers, if the effort is pursued, are a longer horizon or near-money brackets — not rearchitecting the forecaster. **Phase 0 did its job: it stopped an expensive neural build that could not have beaten vol-scaling on the traded brackets.**
+
+The whole-branch review (opus) returned READY with no Critical findings; its I1 (no significance test) and I3 (low power / bar count) are exactly the two gate bugs fixed live before this verdict.
+
+---
+
+## GATE — evaluate Phase 0 before any Phase-1 (neural) work (original criteria, now resolved above)
 
 The controller runs `scripts/crypto_distributional_phase0.py` live on gmk against real BTC+ETH data (read-only, scratch out). Then:
 - **verdict `stop`** → the conditional signal at the traded tails is not distinguishable from the unconditional vol-scaled baseline. STOP. Report: the actionable levers are widening the horizon or narrowing the traded tail, NOT rearchitecting the forecaster. Phase 1 is not built.
