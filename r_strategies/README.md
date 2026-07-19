@@ -20,8 +20,8 @@ it before adding or editing a strategy.
 ## Components
 
 **26 strategies** (6 original + 20 Wave-1). `_common.R` + `CONTRACT.md` are the
-shared scaffold; the full per-file edge/package table lives in
-[`CONTRACT.md`](CONTRACT.md#strategies).
+shared scaffold. Every non-underscore `*.R` file is discovered automatically by
+the weekly runner.
 
 | File | Edge | Specialist package |
 |------|------|--------------------|
@@ -32,16 +32,32 @@ shared scaffold; the full per-file edge/package table lives in
 | `evt_tail_managed.R` | EVT (GPD/POT) tail-managed trend | `extRemes` |
 | `garch_vol_target.R` | eGARCH vol-targeted time-series momentum | `rugarch` |
 | `var_leadlag.R` | VAR cross-asset lead-lag forecast | `vars` |
+| `hmm_regime_timing.R` | Gaussian-HMM regime risk-on/off timing | `HiddenMarkov` |
+| `threshold_ar_router.R` | SETAR/LSTAR momentum-versus-reversion router | `tsDyn` |
+| `tvecm_asym_pairs.R` | Threshold-VECM asymmetric cointegration pairs | `tsDyn` |
+| `dcc_garch_corr_timing.R` | DCC-GARCH conditional-correlation timing | `rmgarch` |
+| `wavelet_multiscale_trend.R` | MODWT multi-resolution trend | `wavelets` |
+| `bsts_trend_timing.R` | Bayesian structural-time-series trend | `bsts` |
+| `stochvol_timing.R` | Bayesian stochastic-volatility managed momentum | `stochvol` |
+| `har_qlike_vol_managed.R` | QLIKE-fit HAR realized-volatility timing | none (base R) |
+| `hurst_regime_switch.R` | Rolling-Hurst momentum-versus-reversion router | `pracma` |
+| `changepoint_trend_reset.R` | PELT change-point trend and volatility reset | `changepoint` |
+| `frac_diff_longmemory.R` | ARFIMA fractional-differencing forecast | `fracdiff` |
+| `copula_pairs.R` | Copula mispricing-index pairs | `copula` |
+| `copula_tail_hrp.R` | Copula lower-tail-dependence HRP | `copula` |
+| `rmt_denoised_minvar.R` | Nonlinear-shrinkage min-variance portfolio | `nlshrink`, `quadprog` |
+| `pca_residual_reversal.R` | RMT-cleaned eigenportfolio residual stat-arb | `RMTstat` |
+| `transfer_entropy_leadlag.R` | Nonlinear information-flow lead-lag network | `RTransferEntropy` |
+| `quantile_reg_tail.R` | Cross-sectional conditional-quantile tail alpha | `quantreg` |
+| `network_centrality_xsec.R` | Graphical-lasso network peripheral tilt | `igraph`, `glasso` |
+| `ou_meanreversion.R` | Ornstein-Uhlenbeck half-life mean-reversion | none (base R) |
+| `ibs_mean_reversion.R` | Internal-Bar-Strength exhaustion mean-reversion | none (base R) |
 | `CONTRACT.md` | The invocation/output/exit-code contract every strategy must satisfy | — |
 
-**Wave-1 (2026-07-18) — 20 new price-only sleeves** (research→code from the
-`research/` digests + a full expert-panel consult), by theme:
-
-- **Regime / change-point:** `hmm_regime_timing` (`HiddenMarkov`), `threshold_ar_router` (`tsDyn`), `changepoint_trend_reset` (`changepoint`), `hurst_regime_switch` (`pracma`)
-- **Volatility:** `dcc_garch_corr_timing` (`rmgarch`), `stochvol_timing` (`stochvol`), `har_qlike_vol_managed` (base R)
-- **Decomposition / forecast:** `wavelet_multiscale_trend` (`wavelets`), `bsts_trend_timing` (`bsts`), `frac_diff_longmemory` (`fracdiff`)
-- **Pairs / cointegration / dependence:** `copula_pairs` (`copula`), `tvecm_asym_pairs` (`tsDyn`), `copula_tail_hrp` (`copula`)
-- **Cross-sectional stat-arb / factor:** `pca_residual_reversal` (`RMTstat`), `rmt_denoised_minvar` (`nlshrink`), `quantile_reg_tail` (`quantreg`), `network_centrality_xsec` (`igraph`/`glasso`), `transfer_entropy_leadlag` (`RTransferEntropy`), `ou_meanreversion` (base R), `ibs_mean_reversion` (base R)
+**Wave-1 (2026-07-18)** adds the 20 price-only sleeves below the original
+six: regime/change-point, volatility, decomposition/forecast, dependence, and
+cross-sectional stat-arb. They deliberately broaden the challenger set; the
+weekly PSR/DSR tournament is responsible for paring it.
 
 **Backlog (panel-surfaced, not yet built):** SSA trend (`Rssa`), GAS higher-moment
 (`GAS`), Markov-switching GARCH (`MSGARCH`), EMD (`EMD`), ICA residual (`fastICA`),
@@ -77,28 +93,21 @@ data/research/tournament_state_rstrat.json          ← accumulating PSR/DSR lea
 Driven weekly by **`deploy/systemd-user/sibyl-r-strategies.{service,timer}`**
 (Sunday 03:00 UTC, after the week's price-cache ingest).
 
-## Status (2026-07-18)
+## Status
 
-- **Wave-1 expansion (2026-07-18): +20 price-only sleeves → 26 total.** Built
-  BFS-style (research→code from `research/` digests + a full expert-panel consult);
-  all 20 PIT-verified (adversarial per-file review) + smoke-tested (12 run clean on
-  the local synthetic panel; the 8 package-heavy ones run on gmk against the real
-  455-ticker cache). Packages provisioned on gmk + pinned in
-  `scripts/install_r_worker_deps.sh`. `depmixS4` (archived off CRAN) → `HiddenMarkov`.
-  The weekly `rstrat` tournament does the real PSR/DSR paring.
-- **Original suite shipped & stable.** #1036 (harness + contract + reference) →
-  #1037 (the four specialists + tournament runner) → #1045 (read parquet via
-  `nanoparquet`, not `arrow`) → #1098 (auto-promote winners to shadow).
-- **Live on gmk.** `sibyl-r-strategies.timer` is `enabled` + `active`; last run
-  **2026-07-11, exit 0**, wrote all six fresh return series (46–57 KB each, ~1200–1500
-  daily observations). The `rstrat` tournament holds **53 accumulated rounds**.
-- **Current PSR leaderboard** (last round, higher = better):
-  `kalman_trend 0.96` · `reference_xsec_reversal 0.94` · `evt_tail_managed 0.72` ·
-  `cointegration_basket 0.57` · `garch_vol_target 0.50` · `var_leadlag 0.33`.
-- **No promotions.** The model registry currently holds **0 `rstrat_` entries and
-  0 shadow promotions** — the tournament is accumulating rounds, but no strategy
-  has cleared the strict shadow-soak gate (and a promotion would only flip a
-  research label regardless).
+- **Implementation inventory:** 26 strategy scripts plus `_common.R`; all 20
+  Wave-1 sleeves are ordinary discovered entrants, not a separate execution path.
+- **Host readiness is explicit.** The package versions required by the complete
+  suite are pinned in `scripts/install_r_worker_deps.sh`; a missing package,
+  malformed output, timeout, or too-short series skips only that round loudly.
+- **Runtime results are intentionally not versioned here.** Return files,
+  leaderboard rounds, registry entries, and timer health are live artifacts.
+  Inspect `data/research/r_strategy_returns/`,
+  `data/research/tournament_state_rstrat.json`, and
+  `systemctl --user status sibyl-r-strategies.timer` on the worker for their
+  current state.
+- **No live routing.** Even an eligible auto-promotion can only set the
+  research-only `shadow_production` label; it cannot place capital.
 
 ## Operative Thresholds & Gotchas
 
@@ -128,8 +137,9 @@ Driven weekly by **`deploy/systemd-user/sibyl-r-strategies.{service,timer}`**
   matrices are too small and the cost is iterative model-fitting, not big
   matmuls; the GPU is for the DL side, not R.
 - **Specialist packages must be provisioned on the host** via
-  [`scripts/install_r_worker_deps.sh`](../scripts/install_r_worker_deps.sh)
-  (`urca`, `extRemes`, `KFAS`, `vars`, `rugarch`, `nanoparquet` — all version-pinned).
+  [`scripts/install_r_worker_deps.sh`](../scripts/install_r_worker_deps.sh).
+  It pins every package shown in the table, including Wave-1's `rmgarch`,
+  `bsts`, `stochvol`, `nlshrink`, `quadprog`, and network/dependence packages.
   A host missing one skips that strategy's round loudly; it never silently degrades.
   Verify with [`scripts/verify_r_worker_libs.py`](../scripts/verify_r_worker_libs.py).
 - **`nanoparquet`, not `arrow`.** `arrow`'s libarrow C++ source build is a fragile
