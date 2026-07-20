@@ -1,11 +1,11 @@
 # R Strategy Suite
 
 R-authored continuous-PnL strategies that enter the autonomous **flywheel** as
-tournament challengers. Each `*.R` is a self-contained, point-in-time
-walk-forward backtest that emits a daily fractional-return series; the Python
-harness scores that series into the `rstrat` `StrategyTournament` (PSR/DSR),
-recomputes the leaderboard, and — best-effort — considers the winners for
-auto-promotion to a `shadow_production` registry label.
+tournament challengers. Each `*.R` is intended to be a self-contained,
+point-in-time walk-forward backtest that emits a daily fractional-return series;
+the Python harness scores that series into the `rstrat` `StrategyTournament`
+(PSR/DSR), recomputes the leaderboard, and — best-effort — considers the winners
+for auto-promotion to a `shadow_production` registry label.
 
 **Paper / research only. Nothing here routes capital.** The `rstrat` tournament
 is a *synthetic measurement domain*, not one of the seven trading domains. A
@@ -16,6 +16,12 @@ letting the flywheel rank R edges alongside everything else.
 
 The wire contract these scripts obey lives in [`CONTRACT.md`](CONTRACT.md) — read
 it before adding or editing a strategy.
+
+> **Audit hold (2026-07-19):** the complete suite review found unresolved PIT,
+> calendar/alignment, serialization, and loud-failure defects. Existing Wave-1
+> return series and tournament scores are not accepted as reliable until the
+> blockers in the [audit report](../docs/audits/2026-07-19-r-strategy-suite-review.md)
+> are fixed and the results are regenerated.
 
 ## Components
 
@@ -95,6 +101,9 @@ Driven weekly by **`deploy/systemd-user/sibyl-r-strategies.{service,timer}`**
 
 ## Status
 
+- **Correctness review is open.** The 2026-07-19 suite audit covers all 27 R
+  files and currently blocks merge/promotion evidence; see
+  [`docs/audits/2026-07-19-r-strategy-suite-review.md`](../docs/audits/2026-07-19-r-strategy-suite-review.md).
 - **Implementation inventory:** 26 strategy scripts plus `_common.R`; all 20
   Wave-1 sleeves are ordinary discovered entrants, not a separate execution path.
 - **Host readiness is explicit.** The package versions required by the complete
@@ -159,6 +168,7 @@ Driven weekly by **`deploy/systemd-user/sibyl-r-strategies.{service,timer}`**
 ## See Also
 
 - [`CONTRACT.md`](CONTRACT.md) — the strategy wire contract (invocation, output, rules)
+- [`docs/audits/2026-07-19-r-strategy-suite-review.md`](../docs/audits/2026-07-19-r-strategy-suite-review.md) — full-suite correctness audit and remediation order
 - `src/sibyl/research/r_strategy_runner.py` — the loud-fail subprocess adapter
 - `scripts/run_r_strategies.py` — the weekly orchestrator (discover → score → promote)
 - `src/sibyl/research/strategy_tournament.py` — PSR/DSR `StrategyTournament`

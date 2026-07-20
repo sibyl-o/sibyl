@@ -7,6 +7,11 @@ scoring → autonomous paper→shadow promotion). The Python harness
 This is **paper / research only** — it produces a return series for the flywheel
 to learn from. Nothing here routes capital.
 
+> **Audit hold (2026-07-19):** this document defines the intended contract, but
+> the current implementations do not yet satisfy it consistently. See
+> [`docs/audits/2026-07-19-r-strategy-suite-review.md`](../docs/audits/2026-07-19-r-strategy-suite-review.md)
+> before relying on generated returns or tournament scores.
+
 ## Invocation
 
 ```
@@ -40,7 +45,9 @@ result (the harness skips the round); it is **not** a failure.
    a degenerate series and exit 0 (that would masquerade as a no-edge strategy).
 2. **PIT discipline.** No look-ahead: every weight on day *t* uses only data
    through *t-1* (or *t* for that day's realized return).
-3. **Finite returns only.** Emit `0.0` for a flat day; the helper drops `NA`/`Inf`.
+3. **Finite returns only.** Emit `0.0` for a genuine flat day. `NA`/`Inf` is a
+   strategy failure and must not be silently removed from an otherwise
+   scoreable series.
 4. **Source `_common.R`** for arg parsing, PIT price loading, universe listing,
    and JSONL writing — keep each strategy to its signal logic.
 
@@ -57,14 +64,16 @@ result (the harness skips the round); it is **not** a failure.
 | `garch_vol_target.R` | GARCH vol-targeted time-series momentum | `rugarch` |
 | `var_leadlag.R` | VAR cross-asset lead-lag forecast | `vars` |
 
-In-sample harness-scored PSR at 2026-06-01: reversal 0.99, Kalman 0.92,
-cointegration 0.81, EVT 0.62, GARCH 0.35, VAR 0.39.
+Runtime scores are live artifacts, not part of this contract. Inspect the
+worker's namespaced `rstrat` tournament state after verifying that the audit
+hold above has been cleared.
 
 ### Wave-1 expansion (2026-07-18, research→code from `research/` digests + panel)
 
-Twenty new price-only sleeves, deliberately built BROAD ("more is better; the
-tournament pares"). All PIT-verified + smoke-tested on the price panel; the
-weekly `rstrat` tournament does the real PSR/DSR selection.
+Twenty new price-only sleeves, deliberately built broad so the tournament can
+pare the challenger set. Their implementation inventory is complete, but the
+2026-07-19 full-suite audit found unresolved PIT and scoring-contract defects;
+they are not currently certified as PIT-correct.
 
 | Script | Edge | Specialist package |
 |--------|------|--------------------|
