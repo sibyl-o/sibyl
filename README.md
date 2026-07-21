@@ -586,7 +586,7 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 | OCaml source | 249 files (130 lib + 119 test, ~24K + ~25K LOC) |
 | Unit tests | ~26.5K Python + ~1380 OCaml |
 | Integration tests | 722 |
-| Alembic migrations | 54 |
+| Alembic migrations | 55 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) + futures plugin (ADR-003) |
 | Research items | 408 (across 22 categories) |
 | Trained models | 240+ registered (PG registry is source of truth, ADR-011; 7 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL v4 + MLB v2 + NHL v1 + Weather v2; 1 shadow: Equities v8_use_meta_features IC=0.158/IR=1.221/PBO=0.0 soaking vs v7; v8c demoted). Retention policy: `models/CLEANUP_POLICY.md` |
