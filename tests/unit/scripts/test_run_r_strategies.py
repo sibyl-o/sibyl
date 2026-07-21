@@ -6,7 +6,7 @@ import importlib.util
 from pathlib import Path
 
 from sibyl.research.strategy_tournament import StrategyTournament
-from sibyl.research.tournament import RoundResult
+from sibyl.research.tournament import ChallengerSpec, RoundResult
 
 # scripts/ is not an importable package — load the runner module by path.
 _RUNNER = Path(__file__).resolve().parents[3] / "scripts" / "run_r_strategies.py"
@@ -79,6 +79,69 @@ def test_run_registers_and_records(tmp_path, monkeypatch) -> None:
     # (the one with a recorded round) sorts to the top by mean_ic.
     assert rows[0]["challenger_name"] == "alpha"
     assert {r["challenger_name"] for r in rows} == {"alpha", "beta"}
+
+
+def test_run_registers_more_than_default_cap(tmp_path, monkeypatch) -> None:
+    """Regression (gmk 2026-07-21): 26 discovered strategies vs the class default
+    max_active=10 — the 11th register_challenger raised ValueError and crashed
+    the weekly scoring loop. run() must size the roster cap to the discovered
+    suite so every strategy registers and scores."""
+    d = tmp_path / "r_strategies"
+    d.mkdir()
+    names = [f"strat_{i:02d}" for i in range(14)]  # > default cap of 10
+    for nm in names:
+        (d / f"{nm}.R").write_text("# strategy\n")
+    monkeypatch.chdir(tmp_path)
+
+    def fake_scorer(script, *, challenger_name, as_of, out_path, domain, data_dir):
+        return _round(challenger_name, ic=0.5)
+
+    t = runner.run(
+        as_of="2026-06-01",
+        r_dir=str(d),
+        data_dir=str(tmp_path),
+        out_dir=str(tmp_path / "out"),
+        state_path=str(tmp_path / "state.json"),
+        auto_promote=False,
+        scorer=fake_scorer,
+    )
+    assert set(names) <= set(t.state.challengers)  # all 14 registered, no cap crash
+    assert len(t.state.rounds) == len(names)  # and every one scored a round
+
+
+def test_run_resumes_state_registered_at_old_cap(tmp_path, monkeypatch) -> None:
+    """The exact production incident shape: a state file already holding
+    challengers registered under the old cap-10 run, resumed by a run that
+    discovers MORE strategies. Already-registered names must be skipped (no
+    duplicate registration), the new ones must register past the old cap, and
+    every strategy scores a round."""
+    d = tmp_path / "r_strategies"
+    d.mkdir()
+    names = [f"strat_{i:02d}" for i in range(14)]
+    for nm in names:
+        (d / f"{nm}.R").write_text("# strategy\n")
+    monkeypatch.chdir(tmp_path)
+    state = str(tmp_path / "state.json")
+
+    # Pre-populate the state with the first 10 (as the crashed cap-10 run left it).
+    pre = StrategyTournament(domain="rstrat", state_path=state, max_active=10)
+    for nm in names[:10]:
+        pre.register_challenger(ChallengerSpec(name=nm, parent_model_id=f"rstrat_{nm}"))
+
+    def fake_scorer(script, *, challenger_name, as_of, out_path, domain, data_dir):
+        return _round(challenger_name, ic=0.5)
+
+    t = runner.run(
+        as_of="2026-06-01",
+        r_dir=str(d),
+        data_dir=str(tmp_path),
+        out_dir=str(tmp_path / "out"),
+        state_path=state,
+        auto_promote=False,
+        scorer=fake_scorer,
+    )
+    assert set(names) <= set(t.state.challengers)  # 10 resumed + 4 new, no crash
+    assert len(t.state.rounds) == len(names)  # every strategy scored exactly once
 
 
 def test_failed_run_records_nothing(tmp_path) -> None:

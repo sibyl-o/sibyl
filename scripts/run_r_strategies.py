@@ -21,7 +21,7 @@ from pathlib import Path
 
 from sibyl.research.r_strategy_runner import score_r_strategy
 from sibyl.research.strategy_tournament import StrategyTournament
-from sibyl.research.tournament import ChallengerSpec, RoundResult
+from sibyl.research.tournament import MAX_ACTIVE_CHALLENGERS, ChallengerSpec, RoundResult
 
 logger = logging.getLogger(__name__)
 
@@ -147,7 +147,15 @@ def run(
 ) -> StrategyTournament:
     """Score all discovered strategies into the ``rstrat`` tournament + recompute
     the leaderboard. Returns the tournament (for inspection/tests)."""
-    tournament = StrategyTournament(domain=DOMAIN, state_path=state_path)
+    strategies = discover_strategies(r_dir)
+    # Size the roster cap to the DISCOVERED suite (+headroom), never below the
+    # class default. The default max_active=10 was sized for the original
+    # 6-strategy suite; wave-1's 26 strategies hit the cap mid-run and the 11th
+    # register_challenger raised, crashing the weekly scoring loop (gmk,
+    # 2026-07-21). A larger concurrent roster honestly RAISES the DSR
+    # multiple-testing n_trials — that is the correct semantic, not a loophole.
+    cap = max(len(strategies) + 4, MAX_ACTIVE_CHALLENGERS)
+    tournament = StrategyTournament(domain=DOMAIN, state_path=state_path, max_active=cap)
     Path(out_dir).mkdir(parents=True, exist_ok=True)
     registry = None
     if auto_promote:
@@ -158,7 +166,7 @@ def run(
         except Exception:  # noqa: BLE001 — registry init is best-effort
             logger.warning("run_r_strategies: could not init model registry", exc_info=True)
             registry = None
-    for name, script in discover_strategies(r_dir):
+    for name, script in strategies:
         model_id = _ensure_registry_entry(registry, name=name, script_path=script)
         rr = score_into_tournament(
             tournament,
