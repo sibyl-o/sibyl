@@ -218,7 +218,28 @@ class TabularCohortShadowRunner:
         # mirror is measurement plumbing and must never break a cohort cycle.
         self._alpha_ledger = alpha_ledger
         self._alpha_ledger_failed = False
+        self._alpha_ledger_write_failures = 0
+        self._alpha_ledger_warned: set[str] = set()
+        # VERSION-AT-CONSTRUCTION (panel: stale-version misattribution): the
+        # daemon loads its model artifacts at startup, so the registry version
+        # AT CONSTRUCTION is the version of the code actually predicting. A
+        # mid-run registry bump (retrain) must NOT relabel this process's
+        # rows — resolving lazily at mirror time would do exactly that.
+        # Unresolvable at construction (no PG, unregistered id) → that
+        # predictor's mirror is OFF for this process lifetime (skip honestly,
+        # never fabricate an identity).
         self._model_versions: dict[str, int] = dict(model_versions or {})
+        for mid in index:
+            if mid in self._model_versions:
+                continue
+            try:
+                from sibyl.models.registry import ModelRegistry
+
+                entry = ModelRegistry().get(mid)
+                if entry is not None:
+                    self._model_versions[mid] = int(entry.version)
+            except Exception:  # noqa: BLE001
+                logger.debug("%s cohort: version resolution failed for %s", domain, mid)
 
     @property
     def model_ids(self) -> tuple[str, ...]:
@@ -351,15 +372,20 @@ class TabularCohortShadowRunner:
         if self._alpha_ledger_failed:
             return
         try:
+            # Version was resolved AT CONSTRUCTION (never mid-run — a registry
+            # bump after startup must not relabel this process's predictions).
             version = self._model_versions.get(model_id)
             if version is None:
-                from sibyl.models.registry import ModelRegistry
-
-                entry = ModelRegistry().get(model_id)
-                if entry is None:
-                    return
-                version = int(entry.version)
-                self._model_versions[model_id] = version
+                if model_id not in self._alpha_ledger_warned:
+                    self._alpha_ledger_warned.add(model_id)
+                    logger.warning(
+                        "%s cohort: no registry version for %s at construction — "
+                        "its alpha-ledger mirror is OFF this run (rows would be "
+                        "unpairable); register the model + restart to enable",
+                        self.domain,
+                        model_id,
+                    )
+                return
             if self._alpha_ledger is None:
                 from sibyl.learning.alpha_event_ledger import AlphaEventLedger
 
@@ -370,15 +396,36 @@ class TabularCohortShadowRunner:
             self._alpha_ledger.record_prediction(signal, record_only=True)
         except Exception:  # noqa: BLE001
             # Latch construction-class failures (no PG on this host); leave
-            # per-row failures unlatch-ed so a transient blip self-heals.
+            # per-row failures unlatch-ed so a transient blip self-heals — but
+            # make them VISIBLE (panel: DEBUG-only = a silent multi-week gap
+            # that wastes a trial window): first failure per model_id warns,
+            # the counter feeds the runner's stats.
+            self._alpha_ledger_write_failures += 1
             if self._alpha_ledger is None:
                 self._alpha_ledger_failed = True
-            logger.debug(
-                "%s cohort alpha-ledger mirror failed for %s",
-                self.domain,
-                model_id,
-                exc_info=True,
-            )
+                logger.warning(
+                    "%s cohort: alpha-ledger unavailable — mirror latched OFF "
+                    "for this process (challenger rows will not accrue)",
+                    self.domain,
+                    exc_info=True,
+                )
+            elif model_id not in self._alpha_ledger_warned:
+                self._alpha_ledger_warned.add(model_id)
+                logger.warning(
+                    "%s cohort alpha-ledger mirror write failed for %s "
+                    "(failure #%d; further failures for this model log at debug)",
+                    self.domain,
+                    model_id,
+                    self._alpha_ledger_write_failures,
+                    exc_info=True,
+                )
+            else:
+                logger.debug(
+                    "%s cohort alpha-ledger mirror failed for %s",
+                    self.domain,
+                    model_id,
+                    exc_info=True,
+                )
 
     def _build_synthetic_signal(
         self,

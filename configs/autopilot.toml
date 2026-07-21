@@ -168,11 +168,12 @@ min_shadow_weeks = 4
 canary_metric = "hit_rate"
 backtest_window_days = 180
 # WS1 PR-3 binary live gate — see docs/preregistration/2026-07-binary-domains-live-gate.md.
-# NFL is WEEKLY (~16 games/wk, ~285 regular-season games): 50/150 would consume
-# most of a season, so the floors are 30/60 (≈2wk / ≈4wk of games).
+# NFL is WEEKLY (~16 games/wk, ~285 regular-season games). Panel review raised
+# the floors from 30/60 (a 2-week NFL sample is dominated by one weather
+# weekend / injury cascade): 50/100 ≈ 3wk / 6-7wk — still decidable in-season.
 live_gate_mode = "advisory"
-live_min_n = 30
-live_superiority_n = 60
+live_min_n = 50
+live_superiority_n = 100
 live_epsilon_degradation = 0.02
 live_margin = 0.01
 live_max_mismatch_frac = 0.5

@@ -34,8 +34,14 @@ at shadow-promotion time.
 |-----------|----------|-------|---------------|---------------------|--------|-------------------|-------------------|
 | mlb       | advisory | 50    | 150           | 0.02                | 0.01   | 0.5               | ~12-15 games/day in season; floors reachable ~1-2wk |
 | nhl       | advisory | 50    | 150           | 0.02                | 0.01   | 0.5               | ≈ MLB cadence in season |
-| nfl       | advisory | 30    | 60            | 0.02                | 0.01   | 0.5               | weekly (~16 games/wk, ~285/season); 50/150 would consume most of a season |
+| nfl       | advisory | 50    | 100           | 0.02                | 0.01   | 0.5               | weekly (~16 games/wk, ~285/season); ≈3wk/6-7wk — panel raised from 30/60 (a 2-week sample is dominated by one weather weekend) |
 | economics | advisory | 20    | 40            | 0.02                | 0.01   | 0.5               | sparse scheduled releases; higher floors would never decide in-trial |
+
+**CI method (locked with the bars):** the delta CI is a **settle-date cluster
+bootstrap** — same-day games are cross-sectionally correlated and an iid
+bootstrap would understate the CI (panel consensus). A single-cluster sample
+is uncomputable → `low_sample` → INSUFFICIENT. Trials whose registration is
+older than 365 days are refused (re-register) — no unbounded evidence windows.
 
 Epsilon/margin are the crypto-lineage conservative placeholders (Brier units),
 NOT calibrated claims — calibration happens on the advisory soak (see §4).

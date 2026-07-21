@@ -117,6 +117,10 @@ LIVE_GATE_DOMAINS: frozenset[str] = frozenset({"equities", "crypto"}) | BINARY_L
 # constant rather than by real data availability.
 _CRYPTO_LEDGER_WINDOW_DAYS = 365
 
+# Binary-domain trial-age ceiling (WS1 PR-3, panel L2): a registration older
+# than this is refused (re-register) — no unbounded evidence accrual.
+_BINARY_REGISTRATION_MAX_AGE_DAYS = 365
+
 # The metric the paired comparison + pre-registration key on, per domain. Equities
 # is the composite rank-IC (EQUITIES_COMPOSITE_METRIC_KIND) — the persist
 # (scoreboard.persist_equities_rank_ic_point), the paired read (scoreboard_pairs),
@@ -921,6 +925,25 @@ def live_confirmation(
                 reason=(
                     f"INSUFFICIENT: registered_at={prereg.registered_at!r} is "
                     "unparseable; cannot establish the out-of-sample window"
+                ),
+                pre_registered=True,
+            )
+        # STALE-REGISTRATION guard (panel: no unbounded evidence windows — a
+        # trial accruing indefinitely lets old regime-shifted data carry a
+        # marginal challenger over the line). Mirrors the crypto ceiling.
+        if since_dt < datetime.now(UTC) - timedelta(days=_BINARY_REGISTRATION_MAX_AGE_DAYS):
+            return _insufficient(
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                metric_kind=prereg.metric_kind,
+                config=gate_cfg,
+                verdict=INSUFFICIENT,
+                reason=(
+                    f"INSUFFICIENT: registration ({since_dt}) is older than the "
+                    f"{_BINARY_REGISTRATION_MAX_AGE_DAYS}d ceiling; re-register"
                 ),
                 pre_registered=True,
             )

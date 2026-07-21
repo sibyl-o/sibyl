@@ -1146,7 +1146,7 @@ _BINARY_LEDGER_MATCH_KEY = ("contract_id",)
 BINARY_LEDGER_DOMAINS = frozenset({"mlb", "nfl", "nhl", "economics"})
 
 
-def _binary_ledger_rows_sql(since: datetime | None) -> str:
+def _binary_ledger_rows_sql(since: datetime | None, *, incumbent: bool) -> str:
     """Per-identity settled-row fetch for the binary ledger comparator.
 
     ``predicted_at`` is the PRIMARY OOS bound (same argument as the crypto
@@ -1154,19 +1154,69 @@ def _binary_ledger_rows_sql(since: datetime | None) -> str:
     if it settles after); ``settled_at >= since`` rides along so the settle is
     post-registration too. Quarantined rows (lookahead-contamination class,
     migration 052) are excluded with the canonical predicate.
+
+    The INCUMBENT side additionally excludes ``record_only`` rows (panel GLM
+    M1): a model promoted to production WITHOUT a version bump keeps its old
+    cohort-mirror rows under the same (model_id, model_version) — without this
+    filter, first-by-predicted_at would shadow its production records with its
+    own challenger-era mirrors. The CHALLENGER side stays unfiltered (mirror
+    rows are record_only by construction; a future in-process shadow path
+    would be too).
     """
     where_since = "AND predicted_at >= %s AND settled_at >= %s " if since is not None else ""
+    where_incumbent = "AND NOT COALESCE(record_only, FALSE) " if incumbent else ""
     return (
         "SELECT contract_id, event_ticker, predicted_prob, outcome, predicted_at, settled_at "
         "FROM alpha_event_ledger "
         "WHERE model_id = %s AND model_version = %s AND domain = %s "
         "AND NOT is_backtest "
         "AND NOT COALESCE(quarantined, FALSE) "
+        f"{where_incumbent}"
         "AND outcome IS NOT NULL AND settled_at IS NOT NULL "
         "AND predicted_prob IS NOT NULL "
         f"{where_since}"
         "ORDER BY predicted_at ASC, contract_id ASC"
     )
+
+
+def _date_cluster_bootstrap_mean_ci(
+    deltas: list[float],
+    cluster_keys: list[Any],
+    *,
+    bootstrap_n: int,
+    seed: int,
+    confidence: float,
+) -> tuple[float | None, float | None]:
+    """Cluster bootstrap of the mean delta, resampling DATE clusters.
+
+    Same-day games are cross-sectionally correlated (weather, slates,
+    league-wide effects) — an iid bootstrap over per-game deltas understates
+    the CI and manufactures false significance (panel consensus, WS1 PR-3).
+    Resampling whole settle-date clusters with replacement keeps within-day
+    correlation intact. Degenerates gracefully: with one cluster per unit it
+    IS the iid bootstrap; with a single cluster no CI is computable → (None,
+    None) (the caller's low_sample/insufficient handling takes over).
+    """
+    if len(deltas) < 2:
+        return None, None
+    clusters: dict[Any, list[float]] = {}
+    for key, delta in zip(cluster_keys, deltas, strict=True):
+        clusters.setdefault(key, []).append(delta)
+    groups = list(clusters.values())
+    if len(groups) < 2:
+        return None, None
+    rng = np.random.default_rng(seed)
+    n_groups = len(groups)
+    means: list[float] = []
+    for _ in range(bootstrap_n):
+        picks = rng.integers(0, n_groups, size=n_groups)
+        sample: list[float] = []
+        for gi in picks:
+            sample.extend(groups[int(gi)])
+        means.append(float(np.mean(sample)))
+    lo = (1.0 - confidence) / 2.0 * 100.0
+    hi = 100.0 - lo
+    return float(np.percentile(means, lo)), float(np.percentile(means, hi))
 
 
 def _binary_ledger_contracts(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -1297,14 +1347,18 @@ def binary_paired_comparison_ledger(
         if since_ts.tzinfo is None:
             since_ts = since_ts.replace(tzinfo=UTC)
 
-    sql = _binary_ledger_rows_sql(since_ts)
-
     def _params(model_id: str, version: int) -> tuple[Any, ...]:
         base: tuple[Any, ...] = (model_id, version, d)
         return base + ((since_ts, since_ts) if since_ts is not None else ())
 
-    chal_rows = db.fetch_all_dicts(sql, _params(challenger_id, challenger_version))
-    inc_rows = db.fetch_all_dicts(sql, _params(incumbent_id, incumbent_version))
+    chal_rows = db.fetch_all_dicts(
+        _binary_ledger_rows_sql(since_ts, incumbent=False),
+        _params(challenger_id, challenger_version),
+    )
+    inc_rows = db.fetch_all_dicts(
+        _binary_ledger_rows_sql(since_ts, incumbent=True),
+        _params(incumbent_id, incumbent_version),
+    )
     if not chal_rows and not inc_rows:
         # Nothing to look at (vs "looked, not enough") — a missing comparison.
         return None
@@ -1351,6 +1405,13 @@ def binary_paired_comparison_ledger(
         return (p - y) ** 2
 
     deltas = [_brier(inc_by_cid[cid]) - _brier(chal_by_cid[cid]) for cid in paired_cids]
+    # Settle-DATE cluster keys for the correlated-games bootstrap (falls back
+    # to the contract itself when the timestamp is unparseable — that pair
+    # then forms its own singleton cluster, the conservative direction).
+    cluster_keys: list[Any] = []
+    for cid in paired_cids:
+        ts = _parse_row_ts(inc_by_cid[cid].get("settled_at"))
+        cluster_keys.append(ts.date() if ts is not None else cid)
 
     n_matched = len(deltas)
     if n_matched < min_n:
@@ -1395,21 +1456,22 @@ def binary_paired_comparison_ledger(
 
     arr = np.asarray(deltas, dtype=float)
     mean_delta = float(np.mean(arr))
-    ci_low, ci_high = bootstrap_mean_ci(
-        arr,
+    # DATE-CLUSTER bootstrap (never iid): same-day games are correlated.
+    ci_low, ci_high = _date_cluster_bootstrap_mean_ci(
+        deltas,
+        cluster_keys,
         bootstrap_n=config.bootstrap_n,
         seed=config.bootstrap_seed,
         confidence=config.confidence,
     )
     low_sample = False
-    if (
-        config.max_ci_halfwidth is not None
-        and ci_low is not None
-        and ci_high is not None
-        and (ci_high - ci_low) / 2.0 > config.max_ci_halfwidth
-    ):
+    if ci_low is None or ci_high is None:
+        # A single date cluster: no honest CI is computable — underpowered.
+        low_sample = True
+    elif config.max_ci_halfwidth is not None and (ci_high - ci_low) / 2.0 > config.max_ci_halfwidth:
         low_sample = True
 
+    n_clusters = len(set(cluster_keys))
     verdict_inputs = {
         "n_matched": n_matched,
         "n_dropped_universe_mismatch": n_unpaired,
@@ -1418,6 +1480,8 @@ def binary_paired_comparison_ledger(
         "n_outcome_mismatch": n_outcome_mismatch,
         "n_lookahead_risk_dropped": n_lookahead_risk_dropped,
         "n_event_dedup_dropped": n_event_dedup_dropped,
+        "n_date_clusters": n_clusters,
+        "bootstrap": "date_cluster",
         "source": "alpha_ledger",
     }
     logger.info(

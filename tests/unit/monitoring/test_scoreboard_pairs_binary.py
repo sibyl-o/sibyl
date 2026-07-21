@@ -234,12 +234,51 @@ def test_sql_carries_exclusion_predicates():
         }
     )
     _run(db)
-    sql = db.queries[0]
-    assert "NOT COALESCE(quarantined, FALSE)" in sql
-    assert "NOT is_backtest" in sql
-    # record_only rows are the SIGNAL paradigm — the SQL must NOT exclude them
-    # (cohort mirror rows are record_only by construction).
-    assert "record_only" not in sql
+    chal_sql, inc_sql = db.queries[0], db.queries[1]
+    for sql in (chal_sql, inc_sql):
+        assert "NOT COALESCE(quarantined, FALSE)" in sql
+        assert "NOT is_backtest" in sql
+    # CHALLENGER side must NOT exclude record_only (cohort mirror rows are
+    # record_only by construction); the INCUMBENT side MUST (a model promoted
+    # without a version bump keeps its challenger-era mirror rows — they must
+    # not shadow its production records).
+    assert "record_only" not in chal_sql
+    assert "NOT COALESCE(record_only, FALSE)" in inc_sql
+
+
+def test_single_date_cluster_is_low_sample_no_ci():
+    """All pairs on ONE settle date: no honest CI is computable — low_sample."""
+    db = FakeBinaryDb(
+        {
+            _CHAL: [_row(f"C{i}", 0.8, True) for i in range(4)],
+            _INC: [_row(f"C{i}", 0.6, True) for i in range(4)],
+        }
+    )
+    pc = _run(db)
+    assert pc.sufficient and pc.n_matched == 4
+    assert pc.delta_ci_low is None and pc.delta_ci_high is None
+    assert pc.low_sample is True
+    assert pc.verdict_inputs["n_date_clusters"] == 1
+    assert pc.verdict_inputs["bootstrap"] == "date_cluster"
+
+
+def test_multi_date_clusters_compute_ci():
+    """Pairs spread across dates: the date-cluster bootstrap yields a CI."""
+    days = [_SETTLE + timedelta(days=k) for k in range(4)]
+    db = FakeBinaryDb(
+        {
+            _CHAL: [_row(f"C{i}", 0.8, True, settled_at=days[i % 4]) for i in range(8)],
+            _INC: [_row(f"C{i}", 0.6, True, settled_at=days[i % 4]) for i in range(8)],
+        }
+    )
+    pc = _run(db)
+    assert pc.sufficient and pc.n_matched == 8
+    assert pc.verdict_inputs["n_date_clusters"] == 4
+    assert pc.delta_ci_low is not None and pc.delta_ci_high is not None
+    # Identical deltas everywhere → a degenerate (point) CI at +0.12.
+    assert pc.delta_ci_low == pytest.approx(0.12)
+    assert pc.delta_ci_high == pytest.approx(0.12)
+    assert pc.low_sample is False
 
 
 def test_unsupported_domain_raises():
