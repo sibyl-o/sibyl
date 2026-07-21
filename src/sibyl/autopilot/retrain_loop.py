@@ -1535,11 +1535,12 @@ def canary_check(
     at most ONE registry mutation per run, in priority order:
 
     1. An existing ``paper_active`` model is graduated-or-demoted FIRST: an
-       explicit ``fail_*`` live verdict demotes it (back to ``shadow_production``
-       when that slot is empty, else ``deprecated`` — never clobbering a newer
-       challenger); otherwise it is the SOURCE for the legacy Layer-0+1
-       graduation below. ``insufficient_*`` never demotes (a data gap is not
-       evidence of degradation — fail-closed in the KEEP direction).
+       explicit ``fail_*`` live verdict demotes it to ``deprecated`` — always
+       (a confirm-refuted model is done; demoting back to shadow invited
+       advance→demote oscillation and could clobber a newer challenger);
+       otherwise it is the SOURCE for the legacy Layer-0+1 graduation below.
+       ``insufficient_*`` never demotes (a data gap is not evidence of
+       degradation — fail-closed in the KEEP direction).
     2. With no paper_active, a ``shadow_production`` model whose live confirm
        PASSES advances to ``paper_active`` (Edge A) and stops there this run —
        a confirmed candidate dwells at least one canary period in paper_active
@@ -1580,16 +1581,6 @@ def canary_check(
 
     shadow = registry.get_shadow_production(domain)
     paper_active = registry.get_paper_active(domain)  # WS1 pure reader — None if absent
-    if shadow is None and paper_active is None:
-        result = {
-            "decision": "no_shadow",
-            "domain": domain,
-            "shadow_id": None,
-            "shadow_age_weeks": 0.0,
-            "reason": f"No shadow_production or paper_active model for {domain}",
-        }
-        _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
-        return result
 
     # WS1 PR-2 priority 1: an in-soak paper_active model is graduated-or-demoted
     # BEFORE any new shadow advance (one registry mutation per run).
@@ -1604,23 +1595,26 @@ def canary_check(
             and str(precomputed_lc.verdict).startswith("fail")
         ):
             # Demotion edge: an EXPLICIT fail_* verdict only. insufficient_* is
-            # a data gap, not evidence of degradation — it never demotes. Demote
-            # back to shadow_production when that slot is empty (the model may
-            # re-prove); to deprecated when a newer challenger holds the slot
-            # (never clobber it — promote()'s sweep would deprecate the newer
-            # challenger otherwise).
-            demote_to = "deprecated" if shadow is not None else "shadow_production"
+            # a data gap, not evidence of degradation — it never demotes.
+            # Demote to DEPRECATED, always (panel-mandated damping): a model
+            # that failed its paired confirm at statistical power is refuted —
+            # sending it back to shadow_production invited an
+            # advance→demote→advance oscillation on threshold-straddling
+            # verdicts, and would clobber a newer challenger holding the slot
+            # (promote()'s sweep). The tournament keeps refilling shadow with
+            # fresh challengers; a refuted model re-enters only via a fresh
+            # challenger cycle.
             if not config.dry_run:
-                registry.promote(paper_active.model_id, demote_to)
+                registry.promote(paper_active.model_id, "deprecated")
             result = {
                 "decision": "paper_active_demoted",
                 "domain": domain,
                 "shadow_id": paper_active.model_id,
                 "source_tier": "paper_active",
-                "demoted_to": demote_to,
+                "demoted_to": "deprecated",
                 "shadow_age_weeks": round(_shadow_age_weeks(paper_active, now), 3),
                 "reason": (
-                    f"paper_active {paper_active.model_id} demoted to {demote_to}: "
+                    f"paper_active {paper_active.model_id} demoted to deprecated: "
                     f"live confirm {precomputed_lc.verdict} — {precomputed_lc.reason}"
                 ),
                 "live_confirmation": precomputed_lc.to_dict(),
@@ -1630,11 +1624,19 @@ def canary_check(
             return result
         source = paper_active
         source_tier = "paper_active"
-    else:
-        # Narrow for mypy: the both-None case early-returned above.
-        assert shadow is not None
+    elif shadow is not None:
         source = shadow
         source_tier = "shadow_production"
+    else:
+        result = {
+            "decision": "no_shadow",
+            "domain": domain,
+            "shadow_id": None,
+            "shadow_age_weeks": 0.0,
+            "reason": f"No shadow_production or paper_active model for {domain}",
+        }
+        _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
+        return result
 
     age_weeks = _shadow_age_weeks(source, now)
     prod = registry.get_production(domain)
@@ -1682,9 +1684,28 @@ def canary_check(
         _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
         return result
 
+    # If we have neither metric, hold rather than promote on faith. This runs
+    # BEFORE Edge A (panel-mandated): a metricless shadow must hold exactly as
+    # legacy did — advancing it on the confirm alone would strand a
+    # paper_active model that can never graduate (graduation needs the
+    # metric) while blocking the tier for new challengers.
+    if shadow_metric is None or prod_metric is None:
+        result = {
+            "decision": "hold",
+            "domain": domain,
+            "shadow_id": source.model_id,
+            "source_tier": source_tier,
+            "production_id": prod.model_id,
+            "shadow_age_weeks": round(age_weeks, 3),
+            "reason": (
+                f"Cannot compare — missing {canary} for "
+                f"{'shadow' if shadow_metric is None else 'production'}"
+            ),
+        }
+        _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
+        return result
+
     # ── WS1 PR-2 Edge A: shadow that self-proved advances to paper_active ───
-    # Runs BEFORE the metric-availability hold: the statistical confirm does
-    # not need the (weak) canary metric — that is the point of the waypoint.
     # Verdict-driven: deferred/insufficient confirms never fire this, so
     # domains without a paired matcher keep the EXACT legacy flow below. One
     # mutation per run: an advanced shadow stops here and graduates on a
@@ -1714,23 +1735,6 @@ def canary_check(
             _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
             return result
 
-    # If we have neither metric, hold rather than promote on faith.
-    if shadow_metric is None or prod_metric is None:
-        result = {
-            "decision": "hold",
-            "domain": domain,
-            "shadow_id": source.model_id,
-            "source_tier": source_tier,
-            "production_id": prod.model_id,
-            "shadow_age_weeks": round(age_weeks, 3),
-            "reason": (
-                f"Cannot compare — missing {canary} for "
-                f"{'shadow' if shadow_metric is None else 'production'}"
-            ),
-        }
-        _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
-        return result
-
     # ── Layer 0: the canary metric comparison (existing behaviour) ──────────
     canary_beats = shadow_metric > prod_metric
     if canary_beats:
@@ -1748,7 +1752,11 @@ def canary_check(
     # Advisory (default): annotate only. Mandatory: a hard AND that can turn a
     # canary-pass into a hold (the statistical soak as primary soak).
     # Reuse the confirm already computed for the source this run (paper_active
-    # priority block / Edge A) — never compute the same verdict twice.
+    # priority block / Edge A) — never compute the same verdict twice. A
+    # non-passing precomputed_lc reaching here is behavior-identical to the
+    # legacy fresh compute: advisory mode NEVER reads the verdict for the
+    # promote decision (live_gate_outcome annotates only), and mandatory mode
+    # fail-closes on it exactly as before (test-pinned).
     live_conf = (
         precomputed_lc
         if precomputed_lc is not None
