@@ -116,9 +116,12 @@ build_active <- function(mat, win_rows) {
   if (length(fitted) == 0L) return(list())
 
   # (3) GREEDY DISJOINT SELECT the top N_PAIRS by correlation from the SUCCESSFUL
-  #     fits. Applying disjointness AFTER the fit (not before) is what makes this
-  #     faithful to the original sequential "fill until N_PAIRS succeed": a failed
-  #     high-corr pair no longer blocks a lower-corr pair that shares its tickers.
+  #     fits. Disjointness applies AFTER fit success, so a failed high-corr pair
+  #     never blocks a lower-corr pair sharing its tickers. NOTE the candidate
+  #     pool is still capped at the top-M ranked pairs: in a hub-dominated
+  #     correlation regime (top-M pairs chained through few tickers) the book can
+  #     fill below N_PAIRS even though fittable disjoint pairs exist past rank M —
+  #     a deliberate cost cap, not "fill until N succeed" (review note 2026-07-18).
   used <- logical(ncol(subc))
   active <- list()
   for (f in fitted) {
@@ -212,4 +215,7 @@ if (!any(port != 0.0)) {
   # Never breached a threshold — a genuine no-signal result, emit nothing.
   rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0)); quit(status = 0)
 }
-rstrat_write_returns(opts$out, all_dates, port)
+# Emit only from the first possible refit day: the >=W-day prefix before any
+# copula could be fit is not decided-flat, and padding the series with 0.0 rows
+# inflated the scored sample vs siblings that slice (review finding, 2026-07-18).
+rstrat_write_returns(opts$out, all_dates[first_refit:n], port[first_refit:n])

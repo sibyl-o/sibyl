@@ -42,10 +42,13 @@ for (t in tickers) {
   if (is.null(px) || nrow(px) < W + 2L) next
   series[[t]] <- data.frame(date = px$date[-1], ret = diff(px$close) / head(px$close, -1))
 }
-if (length(series) > TOP_N) {
-  lens <- vapply(series, nrow, integer(1))
-  series <- series[order(lens, decreasing = TRUE)[seq_len(TOP_N)]]
+# PIT basket selection: rank history ONLY through the first TE window's
+# completion date — ranking through --as-of selects on post-t survival (leak).
+t0 <- rstrat_selection_date(series, W)
+if (is.null(t0)) {
+  rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0)); quit(status = 0)
 }
+series <- rstrat_cap_by_history(series, TOP_N, t0)
 if (length(series) < MIN_NAMES) {
   rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0)); quit(status = 0)
 }

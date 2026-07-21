@@ -160,7 +160,10 @@ for (t in seq_len(n)) {
   if (!is.finite(rvhat) || rvhat <= 0) next          # out-of-sample negative -> flat
 
   vol_hat <- sqrt(rvhat)                             # daily vol forecast for t+1
-  mom <- prod(1 + r[(t - MOM_LOOKBACK + 1L):t]) - 1
+  # Momentum window ends at t-1 to MATCH garch_vol_target/stochvol_timing —
+  # the three sleeves are a same-direction/different-sigma ablation, and a
+  # 1-day-fresher window here confounded the vol-model A/B (review 2026-07-18).
+  mom <- prod(1 + r[(t - MOM_LOOKBACK):(t - 1L)]) - 1
   scale_pos <- max(min(TARGET_VOL / vol_hat, POS_CAP), 0)
   pos[t] <- sign(mom) * scale_pos
 }

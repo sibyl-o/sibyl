@@ -12,7 +12,8 @@
 # fitted half-life sits in a sane band [2,60]d trade — this filters unit-root
 # trenders (b≈1 ⇒ huge half-life) and pure noise. Realize against next-day return.
 
-suppressMessages(library(stats))  # lm/sd — base R; loud error if the toolchain is broken
+# Base R only (lm/sd from the always-attached stats). _common.R's own library()
+# calls (nanoparquet/jsonlite) are the loud-fail points; none is needed here.
 this_file <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))
 this_dir <- if (length(this_file)) dirname(normalizePath(this_file)) else "r_strategies"
 source(file.path(this_dir, "_common.R"))

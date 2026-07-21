@@ -128,9 +128,11 @@ Driven weekly by **`deploy/systemd-user/sibyl-r-strategies.{service,timer}`**
   matrices are too small and the cost is iterative model-fitting, not big
   matmuls; the GPU is for the DL side, not R.
 - **Specialist packages must be provisioned on the host** via
-  [`scripts/install_r_worker_deps.sh`](../scripts/install_r_worker_deps.sh)
-  (`urca`, `extRemes`, `KFAS`, `vars`, `rugarch`, `nanoparquet` — all version-pinned).
-  A host missing one skips that strategy's round loudly; it never silently degrades.
+  [`scripts/install_r_worker_deps.sh`](../scripts/install_r_worker_deps.sh) — the
+  script's `versions` vector is the SoT (26 pinned packages as of wave-1: the
+  original `urca`/`extRemes`/`KFAS`/`vars`/`rugarch`/`nanoparquet` set plus the 16
+  wave-1 additions incl. `wavelets`). A host missing one skips that strategy's
+  round loudly; it never silently degrades.
   Verify with [`scripts/verify_r_worker_libs.py`](../scripts/verify_r_worker_libs.py).
 - **`nanoparquet`, not `arrow`.** `arrow`'s libarrow C++ source build is a fragile
   20–30 min provision on a fresh host; `nanoparquet` (pure C) reads the

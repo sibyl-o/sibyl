@@ -35,10 +35,14 @@ no_signal <- function() {
 }
 
 # --- PIT basket selection: largest-N liquid names by avg dollar-volume. -------
-# Reads parquet DIRECTLY (rstrat_load_prices drops volume) but ONLY rows on/before
-# --as-of, so membership uses no post-as-of data. Ranks by avg close*volume, falls
-# back to history length when volume is unavailable; requires >= MIN_HISTORY obs.
-select_basket <- function(data_dir, as_of, n_target, min_len) {
+# Reads parquet DIRECTLY (rstrat_load_prices drops volume), rows on/before --as-of.
+# RANKING is computed ONLY through t0 (the day the first W-window completes): a
+# full-sample dollar-volume ranking would put a name whose volume exploded late
+# in the sample into the basket for backtest days years earlier — a hindsight
+# basket that inflates the backtested PSR (review finding, 2026-07-18). The
+# min_len ELIGIBILITY still uses total PIT rows (a data-sufficiency requirement
+# of the intersection-aligned DCC panel; residual survivorship documented).
+select_basket <- function(data_dir, as_of, n_target, min_len, select_window) {
   cand <- list()
   for (tk in rstrat_universe(data_dir)) {
     path <- file.path(data_dir, paste0(tk, ".parquet"))
@@ -48,17 +52,22 @@ select_basket <- function(data_dir, as_of, n_target, min_len) {
     if (!is.null(as_of)) df <- df[df$date <= as.Date(as_of), ]
     df <- df[is.finite(df$close) & df$close > 0, ]
     if (nrow(df) < min_len) next
-    dv <- NA_real_
-    if ("volume" %in% names(df)) {
-      v <- suppressWarnings(as.numeric(df$volume))
-      dv <- mean(df$close * v, na.rm = TRUE)
-    }
-    cand[[tk]] <- c(len = nrow(df), dv = dv)
+    v <- if ("volume" %in% names(df)) suppressWarnings(as.numeric(df$volume)) else rep(NA_real_, nrow(df))
+    cand[[tk]] <- data.frame(date = df$date, close = df$close, volume = v)
   }
   if (length(cand) < MIN_BASKET) return(character(0))
-  len <- vapply(cand, function(x) x[["len"]], numeric(1))
-  dv  <- vapply(cand, function(x) x[["dv"]],  numeric(1))
-  # Rank by dollar-volume when any is measurable, else by longest history.
+  # t0 = the select_window-th earliest distinct date across eligible candidates —
+  # the first day an estimation window could complete; info <= t0 is PIT for all
+  # traded days after it.
+  t0 <- rstrat_selection_date(cand, select_window)
+  if (is.null(t0)) return(character(0))
+  len <- vapply(cand, function(d) sum(d$date <= t0), numeric(1))
+  dv <- vapply(cand, function(d) {
+    d0 <- d[d$date <= t0, ]
+    if (nrow(d0) == 0) return(NA_real_)
+    mean(d0$close * d0$volume, na.rm = TRUE)
+  }, numeric(1))
+  # Rank by through-t0 dollar-volume when measurable, else by through-t0 history.
   key <- if (any(is.finite(dv))) ifelse(is.finite(dv), dv, -Inf) else len
   ord <- order(key, len, decreasing = TRUE)
   head(names(cand)[ord], n_target)
@@ -87,7 +96,7 @@ dcc_avg_corr <- function(win) {
   mean(cm[upper.tri(cm)])
 }
 
-basket <- select_basket(opts$data_dir, opts$as_of, BASKET_N, MIN_HISTORY)
+basket <- select_basket(opts$data_dir, opts$as_of, BASKET_N, MIN_HISTORY, W)
 if (length(basket) < MIN_BASKET) no_signal()
 
 # PIT daily returns per basket name, aligned on the common (intersection) dates so
@@ -109,9 +118,11 @@ R <- matrix(NA_real_, length(common), length(rets),
             dimnames = list(as.character(common), names(rets)))
 for (tk in names(rets)) {
   d <- rets[[tk]]
-  R[match(as.character(d$date), rownames(R)), tk] <- d$ret
+  d <- d[as.character(d$date) %in% rownames(R), , drop = FALSE]  # gap-safe: only common dates
+  R[as.character(d$date), tk] <- d$ret
 }
-R <- R[complete.cases(R), , drop = FALSE]   # intersection => already complete; guard
+# Intersection alignment guarantees a complete rectangle — assert, don't silently drop.
+stopifnot(all(is.finite(R)))
 if (nrow(R) < W + REFIT_EVERY || ncol(R) < MIN_BASKET) no_signal()
 
 R_dates <- as.Date(rownames(R))
@@ -135,4 +146,7 @@ for (t in seq_len(T_n)) {
 
 # Realize pos_{t-1} · idx_ret_t: pos[t] uses data through t-1, applied to day t.
 port <- pos[seq_len(T_n - 1L)] * idx_ret[2:T_n]
-rstrat_write_returns(opts$out, R_dates[2:T_n], port)
+# Emit only post-warmup days — the pos=0 warm-up prefix is not a decided-flat
+# position; padding the series with 0.0 rows inflates the scored sample.
+keep <- seq.int(W + 1L, T_n - 1L)
+rstrat_write_returns(opts$out, R_dates[keep + 1L], port[keep])

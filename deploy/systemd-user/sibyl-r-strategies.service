@@ -2,11 +2,12 @@
 Description=Sibyl R-strategy suite — score r_strategies/*.R into the rstrat StrategyTournament
 After=network-online.target
 Wants=network-online.target
-# Runs each R-authored continuous-PnL strategy (cointegration / EVT / Kalman /
-# GARCH / reversal) through the harness, records its PSR as a tournament round
-# under the 'rstrat' domain, and recomputes the leaderboard — so the paper
-# flywheel tracks the R strategies over time and the autonomous promote-to-shadow
-# machinery considers the winners. Display / paper / research only.
+# Runs each R-authored continuous-PnL strategy (26 as of wave-1: regime / vol /
+# decomposition / pairs / cross-sectional families) through the harness, records
+# its PSR as a tournament round under the 'rstrat' domain, and recomputes the
+# leaderboard — so the paper flywheel tracks the R strategies over time and the
+# autonomous promote-to-shadow machinery considers the winners. Display / paper /
+# research only.
 #
 # A strategy whose run fails (e.g. a missing R package on this host) is skipped
 # loudly, never recorded as a zero round. Specialist packages are provisioned by
@@ -18,7 +19,12 @@ EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/run_r_strategies.py
 
-TimeoutStartSec=1800
+# Whole-run cap: 26 sequential strategies x <=900s per-strategy subprocess budget
+# (r_strategy_runner.DEFAULT_TIMEOUT_S) = 23400s worst case. The old 1800s was
+# sized for the 6-strategy suite and would have killed the weekly run mid-loop
+# (review finding, 2026-07-18). Typical run is far shorter (~30-45 min); this is
+# a hang backstop, not a budget.
+TimeoutStartSec=25200
 MemoryMax=2G
 NoNewPrivileges=yes
 StandardOutput=journal
