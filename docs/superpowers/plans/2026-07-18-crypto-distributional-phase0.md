@@ -535,12 +535,24 @@ def test_headroom_detects_scale_signal_and_rejects_noise():
 Ran live on gmk against BTC+ETH, full 19,970-sample history (2020–2026 hourly), significance floor applied.
 
 - **h=1 (the traded short horizon): STOP.** Baseline tail-CRPS = 7.6e-9 (BTC) / 4e-8 (ETH), far below the 1e-4 floor. The far-tail 13% brackets are **near-deterministic** at a 1-hour horizon (a 13% hourly crypto move ~never happens → realized exceedance 0/1), so the unconditional vol-scaled Student-t already prices them near-perfectly. **No conditional headroom** — a neural distributional head cannot improve brackets that are already essentially certain. This is **information-theoretic, not architectural**; v17's strike-blindness barely mattered for brackets that are all ~0/1.
-- **h=24 (daily, boundary check): GO** (delta 4.4e-5 / 3.4e-4). At a daily horizon 10–13% moves do occur, so headroom exists — confirming the STOP at h=1 is horizon-driven (deterministic short-horizon tails), not a tooling artifact.
+- **h=24 (daily, boundary check): initially read GO** (delta 4.4e-5 / 3.4e-4) — but this was a POINT estimate. **Under the panel-mandated block-bootstrap significance test (see the FINAL VERDICT below), it collapses to STOP.**
 - The `min_baseline_crps` floor was validated: at h=1 the raw `rel_improve` was 94% — but off an already-1e-9 baseline (meaningless); without the floor it would have been a false "go" on noise.
 
-**Decision: Phase 1 (the neural build) is NOT warranted for the traded market.** The actionable levers, if the effort is pursued, are a longer horizon or near-money brackets — not rearchitecting the forecaster. **Phase 0 did its job: it stopped an expensive neural build that could not have beaten vol-scaling on the traded brackets.**
+## FINAL VERDICT (post panel-review, 2026-07-21) — **comprehensive STOP across the whole surface**
 
-The whole-branch review (opus) returned READY with no Critical findings; its I1 (no significance test) and I3 (low power / bar count) are exactly the two gate bugs fixed live before this verdict.
+An expert-panel review of the gate (4 legs) found the `delta>0` go-rule needed a significance test (overlapping h-bar labels ⇒ a point delta is nearly noise) and that the conditional scale was ~2× under-estimated (MoM `log|resid/σ|` absorbs `E[log|T_ν|]`). Both fixed: **conditional-scale debias** (re-anchor to the baseline MLE scale) + a **paired circular block-bootstrap CI** (block ≥ horizon); a GO now requires the CI **lower bound** to clear 0 AND the relative-improvement floor. Re-ran the full surface live on gmk (19,970-sample history), including the **actual live KXBTCD daily ladder moneyness** (0.773→1.152):
+
+| horizon × moneyness | point delta | bootstrap 95% CI (lower bound) | verdict |
+|---|---|---|---|
+| h=1 far-tail (0.87–1.13) | ~1e-9 | — (baseline ~1e-8 ≪ floor) | STOP — near-deterministic brackets |
+| h=1 near-money (0.97–1.03) | BTC +2.1e-5 / ETH +9.7e-5 | BTC CI-lo <0; ETH CI-lo >0 but **0.07% rel** | STOP — below the meaningful floor |
+| h=24 daily (KXBTCD 0.85–1.15) | BTC +1.3e-4 / ETH +3.2e-4 | **both CI-lo < 0** (BTC −1.5e-4, ETH −8e-5) | STOP — **the earlier "GO" was noise** |
+
+**Conclusion: an unconditional vol-scaled Student-t is a *sufficient* forecaster for crypto scalar-bracket markets across the ENTIRE horizon × moneyness surface** (hourly and daily, near-money to far-tail). There is **no statistically-significant, economically-meaningful conditional headroom beyond volatility** anywhere tested. The single flicker — ETH near-money h=1 — is significant but 0.07% relative, negligible. **candidate_4 (a neural distributional forecaster) is NOT warranted; the honest close is "vol-scaling is enough."** The panel-mandated significance test was decisive: without it the daily "GO" would have triggered a full neural build chasing noise.
+
+**Decision: shelve candidate_4.** The unconditional vol-scaled Student-t baseline is itself a clean, coherent replacement for strike-blind v17 if a concrete forecaster is wanted (an optional "v18 baseline" — cheap, near-perfect, derives all bracket probs via the existing `band_probabilities`).
+
+The whole-branch review (opus) returned READY with no Critical findings; its I1 (no significance test) matched the panel's headline and was fixed before this final verdict.
 
 ---
 
