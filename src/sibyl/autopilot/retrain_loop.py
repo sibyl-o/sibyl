@@ -232,12 +232,15 @@ class _DomainConfig:
     canary_metric: str = "ic"
     retrain_cadence_days: int = 7
     backtest_window_days: int = 180
-    # Wall-clock budget (seconds) for a single walk-forward backtest on the
-    # live/generic path (crypto + any future generic-loader domain; the per-
-    # sport dispatchers run their own bounded backtesters). ``<= 0`` disables
-    # it. Caps a slow/degenerate domain so it can't consume the whole
-    # ``autopilot retrain --all`` systemd budget (6h) and trip a SIGTERM
-    # timeout (OPS #2146); a timed-out backtest fails soft to NO_BASELINE.
+    # Wall-clock budget (seconds) for a single walk-forward backtest. ``<= 0``
+    # disables it. Caps a slow/degenerate domain so it can't consume the whole
+    # ``autopilot retrain --all`` systemd budget (12h) and trip a SIGTERM.
+    # Applies to BOTH paths: the generic/live backtester bounds its own event
+    # loop (OPS #2146/#2160), and the per-sport dispatchers (mlb/nhl/nfl) thread
+    # the same budget into their fold loops so an unbounded per-fold retraining
+    # sweep can't blow the budget either (OPS #2306). A breach raises
+    # ``TimeoutError`` → run_once records a distinct ``backtest_timeout``
+    # decision (production left in place, retried next weekly run).
     backtest_timeout_seconds: int = 1800
     # When True, run_once does NOT train its own candidate — it evaluates the
     # newest un-evaluated registry model the domain already produced elsewhere
@@ -749,7 +752,7 @@ def _run_equities_walk_forward(model_dir: str, window_days: int) -> dict[str, fl
     return metrics
 
 
-def _run_nfl_walk_forward(model_dir: str) -> dict[str, float]:
+def _run_nfl_walk_forward(model_dir: str, max_runtime_seconds: int = 0) -> dict[str, float]:
     """Run NFL walk-forward backtest via NFLBacktester.
 
     Audit 2026-05-21 F11.nfl. Unlike equities (which uses a day-window
@@ -758,23 +761,32 @@ def _run_nfl_walk_forward(model_dir: str) -> dict[str, float]:
     ``train_start=2022`` season pattern (modern feature-set horizon;
     earlier seasons have data-quality issues per the train_nfl.R
     history). The window-days parameter is ignored here.
+
+    ``max_runtime_seconds`` bounds the per-fold retraining sweep (OPS #2306);
+    a breach raises ``TimeoutError`` which propagates to ``run_once`` as a
+    ``backtest_timeout`` decision. ``<= 0`` disables the bound.
     """
     from sibyl.domains.nfl.backtest import NFLBacktester
     from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
 
     db = NFLDatabase(NFLDatabaseConfig.from_env())
     backtester = NFLBacktester(db=db, model_dir=model_dir)
-    report = backtester.run(train_start=2022)
+    report = backtester.run(train_start=2022, max_runtime_seconds=max_runtime_seconds)
     return _nfl_metrics_from_report(report)
 
 
-def _run_nhl_walk_forward(model_dir: str) -> dict[str, float]:
+def _run_nhl_walk_forward(model_dir: str, max_runtime_seconds: int = 0) -> dict[str, float]:
     """Run NHL walk-forward backtest via NHLBacktester (F11.nhl).
 
     Season-unit walk-forward over PostgreSQL ``nhl_games``; the window-days
     parameter is ignored (a "window" makes no sense mid-season). Fail-soft:
     any error (missing data, trainer failure) logs and returns ``{}`` so the
     gate reports NO_BASELINE rather than crashing the autopilot.
+
+    ``max_runtime_seconds`` bounds the per-fold retraining sweep (OPS #2306).
+    A budget breach raises ``TimeoutError`` and is re-raised (NOT swallowed to
+    NO_BASELINE) so ``run_once`` records the distinct ``backtest_timeout``
+    decision. ``<= 0`` disables the bound.
     """
     from sibyl.backtesting.winprob import winprob_metrics
 
@@ -783,8 +795,15 @@ def _run_nhl_walk_forward(model_dir: str) -> dict[str, float]:
         from sibyl.domains.nhl.db import NHLDatabase
 
         db = NHLDatabase()
-        report = NHLBacktester(db=db, model_dir=model_dir).run(train_start=2022)
+        report = NHLBacktester(db=db, model_dir=model_dir).run(
+            train_start=2022, max_runtime_seconds=max_runtime_seconds
+        )
         return winprob_metrics(report)
+    except TimeoutError:
+        # Wall-clock breach is an operational skip, not a metric rejection — let
+        # it propagate so run_once records `backtest_timeout` and one runaway
+        # leg can't SIGTERM the whole sweep (OPS #2306).
+        raise
     except Exception as exc:  # noqa: BLE001 — never let a backtest failure halt the loop
         logger.warning(
             "F11.nhl: NHL walk-forward backtest failed (%s); gate will report NO_BASELINE. %s",
@@ -794,11 +813,16 @@ def _run_nhl_walk_forward(model_dir: str) -> dict[str, float]:
         return {}
 
 
-def _run_mlb_walk_forward(model_dir: str) -> dict[str, float]:
+def _run_mlb_walk_forward(model_dir: str, max_runtime_seconds: int = 0) -> dict[str, float]:
     """Run MLB walk-forward backtest via MLBBacktester (F11.mlb).
 
     Season-unit walk-forward over PostgreSQL ``mlb_games``; window-days ignored.
     Fail-soft → ``{}`` (NO_BASELINE) on any error.
+
+    ``max_runtime_seconds`` bounds the per-fold retraining sweep (OPS #2306).
+    A budget breach raises ``TimeoutError`` and is re-raised (NOT swallowed to
+    NO_BASELINE) so ``run_once`` records the distinct ``backtest_timeout``
+    decision. ``<= 0`` disables the bound.
     """
     from sibyl.backtesting.winprob import winprob_metrics
 
@@ -807,8 +831,15 @@ def _run_mlb_walk_forward(model_dir: str) -> dict[str, float]:
         from sibyl.domains.mlb.db import MLBDatabase
 
         db = MLBDatabase()
-        report = MLBBacktester(db=db, model_dir=model_dir).run(train_start=2021)
+        report = MLBBacktester(db=db, model_dir=model_dir).run(
+            train_start=2021, max_runtime_seconds=max_runtime_seconds
+        )
         return winprob_metrics(report)
+    except TimeoutError:
+        # Wall-clock breach is an operational skip, not a metric rejection — let
+        # it propagate so run_once records `backtest_timeout` and one runaway
+        # leg can't SIGTERM the whole sweep (OPS #2306).
+        raise
     except Exception as exc:  # noqa: BLE001 — never let a backtest failure halt the loop
         logger.warning(
             "F11.mlb: MLB walk-forward backtest failed (%s); gate will report NO_BASELINE. %s",
@@ -886,13 +917,13 @@ def _run_walk_forward(
         return _run_equities_walk_forward(model_dir, backtest_window_days)
 
     if domain == "nfl":
-        return _run_nfl_walk_forward(model_dir)
+        return _run_nfl_walk_forward(model_dir, backtest_timeout_seconds)
 
     if domain == "nhl":
-        return _run_nhl_walk_forward(model_dir)
+        return _run_nhl_walk_forward(model_dir, backtest_timeout_seconds)
 
     if domain == "mlb":
-        return _run_mlb_walk_forward(model_dir)
+        return _run_mlb_walk_forward(model_dir, backtest_timeout_seconds)
 
     if domain == "economics":
         return _run_economics_walk_forward(model_dir)

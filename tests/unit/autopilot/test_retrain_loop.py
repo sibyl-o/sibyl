@@ -6,6 +6,7 @@ import json
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -552,6 +553,135 @@ def test_run_walk_forward_disables_budget_when_zero(monkeypatch) -> None:
         backtest_timeout_seconds=0,
     )
     assert captured["max_runtime_seconds"] is None
+
+
+# ---------------------------------------------------------------------------
+# OPS #2306: the per-sport dispatchers (mlb/nhl/nfl) were unbounded — an
+# unbounded per-fold retraining sweep blew the retrain systemd budget and
+# SIGTERM'd the whole run. They now thread the SAME `backtest_timeout_seconds`
+# budget into their fold loops and re-raise TimeoutError (never swallow it to
+# NO_BASELINE) so run_once records the distinct `backtest_timeout` decision.
+# ---------------------------------------------------------------------------
+
+
+class _StubSportBacktester:
+    """Sport walk-forward backtester stub: captures the threaded wall-clock
+    budget and returns an empty (→ NO_BASELINE) report."""
+
+    last_budget: object = None
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        pass
+
+    def run(self, *, train_start: int, max_runtime_seconds: object = None, **kw: object):
+        _StubSportBacktester.last_budget = max_runtime_seconds
+        from sibyl.backtesting.winprob import WinProbReport
+
+        return WinProbReport(season_reports=[])
+
+
+class _TimeoutSportBacktester:
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        pass
+
+    def run(self, **kwargs: object):
+        raise TimeoutError(
+            "walk-forward backtest exceeded its 1800s wall-clock budget after 1 completed fold(s)"
+        )
+
+
+@pytest.mark.parametrize(
+    ("domain", "bt_path", "db_path", "train_start"),
+    [
+        (
+            "mlb",
+            "sibyl.domains.mlb.backtest.MLBBacktester",
+            "sibyl.domains.mlb.db.MLBDatabase",
+            2021,
+        ),
+        (
+            "nhl",
+            "sibyl.domains.nhl.backtest.NHLBacktester",
+            "sibyl.domains.nhl.db.NHLDatabase",
+            2022,
+        ),
+        (
+            "nfl",
+            "sibyl.domains.nfl.backtest.NFLBacktester",
+            "sibyl.domains.nfl.db.NFLDatabase",
+            2022,
+        ),
+    ],
+)
+def test_sport_walk_forward_threads_budget(
+    monkeypatch, domain: str, bt_path: str, db_path: str, train_start: int
+) -> None:
+    """Each sport dispatcher threads `backtest_timeout_seconds` into its
+    backtester's run() so the fold loop is bounded (OPS #2306)."""
+    _StubSportBacktester.last_budget = None
+    monkeypatch.setattr(bt_path, _StubSportBacktester)
+    monkeypatch.setattr(db_path, lambda *a, **k: None)
+    if domain == "nfl":
+        # NFL builds NFLDatabase(NFLDatabaseConfig.from_env()).
+        monkeypatch.setattr("sibyl.domains.nfl.db.NFLDatabaseConfig", MagicMock())
+
+    _run_walk_forward(
+        domain=domain,
+        model_dir=f"models/{domain}_vX",
+        backtest_window_days=180,
+        backtest_timeout_seconds=1234,
+    )
+    assert _StubSportBacktester.last_budget == 1234
+
+
+@pytest.mark.parametrize(
+    ("domain", "bt_path", "db_path"),
+    [
+        ("mlb", "sibyl.domains.mlb.backtest.MLBBacktester", "sibyl.domains.mlb.db.MLBDatabase"),
+        ("nhl", "sibyl.domains.nhl.backtest.NHLBacktester", "sibyl.domains.nhl.db.NHLDatabase"),
+        ("nfl", "sibyl.domains.nfl.backtest.NFLBacktester", "sibyl.domains.nfl.db.NFLDatabase"),
+    ],
+)
+def test_sport_walk_forward_reraises_timeout(
+    monkeypatch, domain: str, bt_path: str, db_path: str
+) -> None:
+    """A budget breach must propagate as TimeoutError (→ `backtest_timeout`),
+    NOT get swallowed to NO_BASELINE by the dispatcher's fail-soft guard."""
+    monkeypatch.setattr(bt_path, _TimeoutSportBacktester)
+    monkeypatch.setattr(db_path, lambda *a, **k: None)
+    if domain == "nfl":
+        monkeypatch.setattr("sibyl.domains.nfl.db.NFLDatabaseConfig", MagicMock())
+
+    with pytest.raises(TimeoutError, match="wall-clock budget"):
+        _run_walk_forward(
+            domain=domain,
+            model_dir=f"models/{domain}_vX",
+            backtest_window_days=180,
+            backtest_timeout_seconds=1800,
+        )
+
+
+def test_mlb_walk_forward_failsoft_preserved_on_non_timeout(monkeypatch) -> None:
+    """The MLB/NHL dispatchers still fail soft to {} (NO_BASELINE) on a REAL
+    backtest error — only TimeoutError is special-cased to propagate."""
+
+    class _BoomBacktester:
+        def __init__(self, *a: object, **k: object) -> None:
+            pass
+
+        def run(self, **kw: object):
+            raise ValueError("mlb_games query failed")
+
+    monkeypatch.setattr("sibyl.domains.mlb.backtest.MLBBacktester", _BoomBacktester)
+    monkeypatch.setattr("sibyl.domains.mlb.db.MLBDatabase", lambda *a, **k: None)
+
+    metrics = _run_walk_forward(
+        domain="mlb",
+        model_dir="models/mlb_vX",
+        backtest_window_days=180,
+        backtest_timeout_seconds=1800,
+    )
+    assert metrics == {}
 
 
 def test_config_default_backtest_timeout_seconds() -> None:

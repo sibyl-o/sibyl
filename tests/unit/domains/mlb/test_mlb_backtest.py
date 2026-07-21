@@ -11,6 +11,7 @@ from datetime import date
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
+import pytest
 
 from sibyl.domains.mlb.backtest import MLBBacktester
 
@@ -130,3 +131,55 @@ def test_run_full_with_mocked_trainer_and_model() -> None:
     assert sr.n_games == 2
     # both home wins (5>2, 0<1 → game2 home lost); prob 0.65 predicts home → 1 right, 1 wrong
     assert sr.win_accuracy == 0.5
+
+
+def test_run_raises_timeout_when_wall_clock_budget_exceeded(monkeypatch) -> None:
+    """A per-fold retraining sweep that outruns ``max_runtime_seconds`` raises
+    TimeoutError *between* folds (OPS #2306) — so ``autopilot retrain`` records a
+    ``backtest_timeout`` decision instead of the service SIGTERM-ing mid-sweep.
+    The first fold completes; the second fold's pre-check trips the budget."""
+    seasons = pd.DataFrame({"season": [2021, 2022, 2023, 2024]})
+    games = pd.DataFrame(
+        {
+            "game_id": [1],
+            "season": [2023],
+            "game_date": [pd.Timestamp("2023-04-10")],
+            "home_team": ["A"],
+            "away_team": ["C"],
+            "home_score": [5],
+            "away_score": [2],
+        }
+    )
+
+    def fetch(query, params=None):  # noqa: ANN001
+        if "DISTINCT season" in query:
+            return seasons
+        if "WHERE season = %s" in query:
+            return games
+        return pd.DataFrame()
+
+    db = MagicMock()
+    db.fetch_dataframe.side_effect = fetch
+
+    fake_model = MagicMock()
+    fake_model._loaded = True
+    fake_model.predict_full.return_value = {"probability": 0.65}
+
+    # Monotonic ticks consumed by WalkForwardDeadline: construction (start=0),
+    # fold-0 pre-check (0 → within budget, fold runs), fold-1 pre-check (10_000
+    # → over the 1800s budget → raise). Held at 10_000 thereafter.
+    ticks = iter([0.0, 0.0, 10_000.0])
+    monkeypatch.setattr(
+        "sibyl.backtesting.winprob.time.monotonic",
+        lambda: next(ticks, 10_000.0),
+    )
+
+    with (
+        patch("sibyl.domains.mlb.trainer.MLBModelTrainer") as mock_trainer,
+        patch("sibyl.domains.mlb.model.MLBPredictionModel", return_value=fake_model),
+    ):
+        mock_trainer.return_value.train.return_value = {}
+        with pytest.raises(TimeoutError, match="mlb walk-forward backtest exceeded"):
+            MLBBacktester(db, model_dir="/tmp/mlb_bt_timeout").run(
+                train_start=2021, min_train_seasons=2, max_runtime_seconds=1800
+            )

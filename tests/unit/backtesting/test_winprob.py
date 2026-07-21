@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from datetime import date
 
+import pytest
+
 from sibyl.backtesting.winprob import (
+    WalkForwardDeadline,
     WinProbPrediction,
     WinProbReport,
     WinProbSeasonReport,
@@ -104,3 +107,53 @@ def test_duck_typed_on_namespaces() -> None:
     )
     metrics = winprob_metrics(rep)
     assert metrics["hit_rate"] == 1.0
+
+
+# ---------------------------------------------------------------------------
+# WalkForwardDeadline — sport fold-loop wall-clock budget (OPS #2306)
+# ---------------------------------------------------------------------------
+
+
+class _FakeClock:
+    """Deterministic clock: returns each queued tick in turn, holding the last
+    value once exhausted (so a caller can over-poll safely)."""
+
+    def __init__(self, ticks: list[float]) -> None:
+        self._ticks = list(ticks)
+        self._last = ticks[0] if ticks else 0.0
+
+    def __call__(self) -> float:
+        if self._ticks:
+            self._last = self._ticks.pop(0)
+        return self._last
+
+
+def test_deadline_disabled_when_none_or_nonpositive() -> None:
+    """A None / zero / negative budget is a no-op — check() never raises, even
+    after an arbitrarily long elapsed time (preserves unbounded behaviour)."""
+    for budget in (None, 0, -5):
+        dl = WalkForwardDeadline(budget, clock=_FakeClock([0.0, 1_000_000.0]))
+        assert dl.enabled is False
+        dl.check(domain="mlb", completed_folds=3)  # no budget → no raise
+
+
+def test_deadline_does_not_raise_within_budget() -> None:
+    dl = WalkForwardDeadline(30.0, clock=_FakeClock([0.0, 10.0]))
+    assert dl.enabled is True
+    dl.check(domain="nhl", completed_folds=1)  # elapsed 10 <= 30 → ok
+
+
+def test_deadline_raises_when_budget_exceeded() -> None:
+    dl = WalkForwardDeadline(30.0, clock=_FakeClock([0.0, 100.0]))
+    with pytest.raises(TimeoutError, match="nfl walk-forward backtest exceeded"):
+        dl.check(domain="nfl", completed_folds=2)
+
+
+def test_deadline_message_names_domain_budget_and_folds() -> None:
+    dl = WalkForwardDeadline(30.0, clock=_FakeClock([0.0, 100.0]))
+    with pytest.raises(TimeoutError) as excinfo:
+        dl.check(domain="mlb", completed_folds=2)
+    msg = str(excinfo.value)
+    assert "mlb" in msg
+    assert "30s wall-clock budget" in msg
+    assert "2 completed fold" in msg
