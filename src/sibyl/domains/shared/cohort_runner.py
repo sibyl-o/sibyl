@@ -188,6 +188,8 @@ class TabularCohortShadowRunner:
         domain: str,
         predictors: list[TabularSingleExpertPredictor],
         decisions_path: str | Path | None = None,
+        alpha_ledger: Any | None = None,
+        model_versions: dict[str, int] | None = None,
     ) -> None:
         if not predictors:
             raise ValueError(
@@ -206,6 +208,17 @@ class TabularCohortShadowRunner:
         self._decisions_path = decisions_path
         self._lock = threading.Lock()
         self.stats = CohortShadowStats()
+        # WS1 PR-3: alpha-ledger mirror. The validator JSONL keys challenger
+        # rows on model_id ALONE — versionless, unusable for the binary live
+        # gate's (model_id, model_version) pairing. Mirror each decision into
+        # alpha_event_ledger as a record_only row under the challenger's FULL
+        # identity so binary_paired_comparison_ledger can pair
+        # challenger-vs-production per contract. Injectable for tests; lazily
+        # constructed on first use otherwise. Fail-soft everywhere — the
+        # mirror is measurement plumbing and must never break a cohort cycle.
+        self._alpha_ledger = alpha_ledger
+        self._alpha_ledger_failed = False
+        self._model_versions: dict[str, int] = dict(model_versions or {})
 
     @property
     def model_ids(self) -> tuple[str, ...]:
@@ -306,6 +319,9 @@ class TabularCohortShadowRunner:
                 ok = self._write_decision(signal)
                 if ok:
                     self.stats.rows_recorded += 1
+                    # WS1 PR-3: mirror into alpha_event_ledger under the
+                    # challenger's full identity (fail-soft, record_only).
+                    self._mirror_to_alpha_ledger(signal, model_id)
                 else:
                     self.stats.rows_skipped += 1
                 results.append(
@@ -318,6 +334,51 @@ class TabularCohortShadowRunner:
                     )
                 )
         return results
+
+    def _mirror_to_alpha_ledger(self, signal: Signal, model_id: str) -> None:
+        """Mirror one cohort decision into ``alpha_event_ledger`` (WS1 PR-3).
+
+        Stamps the challenger's FULL ``(model_id, model_version)`` identity via
+        ``mint_signal_provenance`` and records a ``record_only`` row — the
+        SIGNAL paradigm, never an executed fill — so the binary live gate can
+        pair challenger-vs-production per contract. Fail-soft at every step:
+        no registry version, no PG, any exception → skip silently (debug log);
+        a broken mirror must never break the cohort cycle, and a missing
+        version is skipped HONESTLY rather than fabricated (an unversioned row
+        would be unpairable anyway). A failed ledger construction latches off
+        so a PG-less host doesn't retry per contract.
+        """
+        if self._alpha_ledger_failed:
+            return
+        try:
+            version = self._model_versions.get(model_id)
+            if version is None:
+                from sibyl.models.registry import ModelRegistry
+
+                entry = ModelRegistry().get(model_id)
+                if entry is None:
+                    return
+                version = int(entry.version)
+                self._model_versions[model_id] = version
+            if self._alpha_ledger is None:
+                from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+                self._alpha_ledger = AlphaEventLedger()
+            from sibyl.learning.alpha_event_ledger import mint_signal_provenance
+
+            mint_signal_provenance(signal, model_id=model_id, model_version=version)
+            self._alpha_ledger.record_prediction(signal, record_only=True)
+        except Exception:  # noqa: BLE001
+            # Latch construction-class failures (no PG on this host); leave
+            # per-row failures unlatch-ed so a transient blip self-heals.
+            if self._alpha_ledger is None:
+                self._alpha_ledger_failed = True
+            logger.debug(
+                "%s cohort alpha-ledger mirror failed for %s",
+                self.domain,
+                model_id,
+                exc_info=True,
+            )
 
     def _build_synthetic_signal(
         self,

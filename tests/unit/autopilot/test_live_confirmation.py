@@ -860,3 +860,123 @@ def test_parse_registered_at_accepts_z_suffix_and_datetime_input() -> None:
 
     assert lc_mod._parse_registered_at(None) is None  # empty → None
     assert lc_mod._parse_registered_at("not-a-date") is None  # unparseable → None (fail-closed)
+
+
+# ── Binary domains (WS1 PR-3): routing to binary_paired_comparison_ledger ──
+# The matcher's own semantics (pairing, Brier sign, fairness predicate, event
+# dedup) are unit-tested in tests/unit/monitoring/test_scoreboard_pairs_binary.py.
+# Here: only the routing — LIVE_GATE_DOMAINS membership, the frozen "brier"
+# metric, since-forwarding, the None-guard, and the frozen-metric guard.
+
+
+def _binary_pc(*, n_matched: int, mean_delta: float = 0.03) -> PairedComparison:
+    return PairedComparison(
+        domain="mlb",
+        metric_kind="brier",
+        higher_is_better=False,
+        challenger_id="mlb_chal",
+        challenger_version=2,
+        incumbent_id="mlb_20260712",
+        incumbent_version=1,
+        match_key=("contract_id",),
+        n_matched=n_matched,
+        n_dropped_universe_mismatch=0,
+        mean_delta=mean_delta,
+        delta_ci_low=mean_delta - 0.01,
+        delta_ci_high=mean_delta + 0.01,
+        low_sample=False,
+        sufficient=True,
+        min_n=10,
+        verdict_inputs={"source": "alpha_ledger"},
+    )
+
+
+def _binary_prereg(db: FakeDb, cfg: LiveGateConfig) -> None:
+    created = pre_register_trial(
+        db,
+        model_id="mlb_chal",
+        model_version=2,
+        domain="mlb",
+        incumbent_id="mlb_20260712",
+        incumbent_version=1,
+        config=cfg,
+    )
+    assert created is True
+    prereg = read_pre_registration(db, domain="mlb", model_id="mlb_chal", model_version=2)
+    assert prereg is not None
+    assert prereg.metric_kind == "brier"  # metric_kind_for_domain froze the ledger quantity
+
+
+def test_binary_domains_are_live_gated_weather_still_deferred() -> None:
+    for d in ("mlb", "nfl", "nhl", "economics"):
+        assert d in lc_mod.LIVE_GATE_DOMAINS
+        assert lc_mod.metric_kind_for_domain(d) == "brier"
+    assert "weather" not in lc_mod.LIVE_GATE_DOMAINS
+
+
+def test_binary_ledger_superior_comparison_passes(monkeypatch) -> None:
+    db = FakeDb()
+    cfg = LiveGateConfig(min_n=10, superiority_n=20, epsilon_degradation=0.02, margin=0.01)
+    _binary_prereg(db, cfg)
+    captured: list[dict[str, Any]] = []
+
+    def _fake_matcher(db_arg: Any, **kwargs: Any) -> PairedComparison:
+        captured.append(kwargs)
+        return _binary_pc(n_matched=25, mean_delta=0.05)
+
+    monkeypatch.setattr(lc_mod, "binary_paired_comparison_ledger", _fake_matcher)
+
+    lc = live_confirmation(
+        db, domain="mlb", challenger_id="mlb_chal", challenger_version=2, config=cfg
+    )
+    assert lc.verdict == PASS_SUPERIORITY
+    assert lc.passed is True
+    assert lc.metric_kind == "brier"
+    # since forwarded from the frozen registered_at (the OOS window).
+    assert captured and captured[0].get("since") is not None
+    assert captured[0].get("domain") == "mlb"
+
+
+def test_binary_ledger_none_is_insufficient(monkeypatch, caplog) -> None:
+    db = FakeDb()
+    cfg = LiveGateConfig(min_n=10, superiority_n=20)
+    _binary_prereg(db, cfg)
+    monkeypatch.setattr(lc_mod, "binary_paired_comparison_ledger", lambda db_arg, **kw: None)
+
+    with caplog.at_level(logging.WARNING, logger="sibyl.autopilot.live_confirmation"):
+        lc = live_confirmation(
+            db, domain="mlb", challenger_id="mlb_chal", challenger_version=2, config=cfg
+        )
+    assert lc.verdict == INSUFFICIENT
+    assert lc.passed is False
+    assert "no paired ledger rows" in lc.reason
+
+
+def test_binary_frozen_rank_ic_prereg_unconfirmable_matcher_never_called(monkeypatch) -> None:
+    """A stale pre-PR-3 sports trial frozen with the old default metric
+    ("rank_ic") is permanently unconfirmable — re-register or cancel."""
+    db = FakeDb()
+    cfg = LiveGateConfig(min_n=10, superiority_n=20)
+    pre_register_trial(
+        db,
+        model_id="mlb_chal",
+        model_version=2,
+        domain="mlb",
+        incumbent_id="mlb_20260712",
+        incumbent_version=1,
+        config=cfg,
+        metric_kind="rank_ic",
+    )
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        lc_mod,
+        "binary_paired_comparison_ledger",
+        lambda db_arg, **kw: calls.append(kw) or _binary_pc(n_matched=25),
+    )
+    lc = live_confirmation(
+        db, domain="mlb", challenger_id="mlb_chal", challenger_version=2, config=cfg
+    )
+    assert lc.verdict == INSUFFICIENT
+    assert lc.passed is False
+    assert "unconfirmable" in lc.reason
+    assert calls == []  # the matcher is never consulted on a stale-metric trial
