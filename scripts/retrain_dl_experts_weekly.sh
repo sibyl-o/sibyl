@@ -15,44 +15,123 @@
 # each tagged dl_expert). So the weekly batch was speculative work that never
 # reached the gate. Now it runs the cohort trainer directly.
 #
+# OOM FIX (2026-07-21, OPS #2289): the 2026-06-01 rewrite ran ONE
+# `train_crypto_v17_cohort.py` invocation that trained all 5 archs in a SINGLE
+# Python process. run_cohort() is an in-process `for arch` loop, so each arch's
+# torch/numpy working set (the (n_samples x lookback x n_features) sequence
+# tensors + autograd buffers) stacks on top of the previous arch's — nothing is
+# returned to the OS until the process exits. The working set climbed past the
+# unit's MemoryMax=12G cgroup cap and was OOM-killed mid-run on 2026-07-19, the
+# SAME failure mode the 2026-05-21 incident hit at a 73 GB working set. The
+# PR #573 commit message claimed "the trainer's per-arch processes avoid the
+# OOM", but the trainer has no such isolation.
+#
+# This script now provides that isolation itself, using the driver's
+# purpose-built --samples-cache / --samples-only / single-`--arch` flags:
+#   1. generate the labeled sample frame ONCE into a cache, then
+#   2. train each arch in its OWN process, reading that cache.
+# Process exit is the only reliable way to hand a torch/numpy working set back
+# to the OS, so per-arch peak = one arch's training (well under 12G), never the
+# running sum of all five. Paying sample-gen once (not once per arch) keeps the
+# run inside the 6h TimeoutStartSec.
+#
 # Opt-in: enable via `systemctl --user enable --now sibyl-retrain-dl-experts.timer`.
 #
 # Logs: /home/sibyl/claude-routines/logs/retrain-dl-experts-$(date).log
-# Time budget: ~5-6h CPU for all 5 archs (sequential).
+# Time budget: ~5-6h CPU for all 5 archs (sequential; sample-gen runs once).
+#
+# Operability/test seams (all default to production values — behaviour is
+# unchanged when unset): SIBYL_DL_COHORT_{PY,LOGDIR,CACHE_DIR,MAX_SAMPLES,ENV}.
 
 set -euo pipefail
 
-LOGDIR=/home/sibyl/claude-routines/logs
+LOGDIR="${SIBYL_DL_COHORT_LOGDIR:-/home/sibyl/claude-routines/logs}"
 mkdir -p "$LOGDIR"
 DATE=$(date -u +%F)
 LOG="$LOGDIR/retrain-dl-experts-$DATE.log"
 
-cd /home/sibyl/sibyl
-set -a; source /etc/sibyl/env 2>/dev/null || true; set +a
+# Run from the repo root (where the relative driver path resolves). Derived
+# from the script's own location rather than hard-coded, so it is correct from
+# any checkout (systemd's WorkingDirectory already points here in production).
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR/.."
+ENVFILE="${SIBYL_DL_COHORT_ENV:-/etc/sibyl/env}"
+set -a
+# shellcheck disable=SC1090
+source "$ENVFILE" 2>/dev/null || true
+set +a
 
-PY=/home/sibyl/sibyl/.venv/bin/python
+PY="${SIBYL_DL_COHORT_PY:-/home/sibyl/sibyl/.venv/bin/python}"
+
+# The 5 v17 cohort architectures. Mirrors
+# sibyl.domains.crypto.cohort_training.SUPPORTED_ARCHITECTURES; the post-run
+# count_dl_experts check (expect 5) catches any drift from this list.
+ARCHES=(tft mamba itransformer kan wavenet)
+
+# Row cap applied AFTER generate_samples (see the driver's --max-samples help).
+# Sized so a SINGLE arch's sequence tensors fit the unit's MemoryMax cap with
+# headroom; the per-arch isolation below is what keeps the whole cohort within
+# the cap. Dial down here (or via the env var) if a single arch ever presses
+# the cap on the heavier lookbacks.
+MAX_SAMPLES="${SIBYL_DL_COHORT_MAX_SAMPLES:-150000}"
+
+# Sample-frame cache on REAL disk. NOT under /tmp: gmk's /tmp is tmpfs, whose
+# pages are charged to this unit's memory cgroup and would eat into MemoryMax.
+# /var/tmp is a normal on-disk filesystem on Debian. Generated once, shared by
+# every per-arch process, removed on exit.
+CACHEDIR="${SIBYL_DL_COHORT_CACHE_DIR:-/var/tmp/sibyl-dl-cohort}"
+mkdir -p "$CACHEDIR"
+CACHE="$CACHEDIR/samples-$DATE.parquet"
+cleanup() { rm -f "$CACHE"; }
+trap cleanup EXIT
 
 # CPU-forced + thread-capped + niced so the retrain never starves the live
 # paper traders. XGBoost-on-AMD/ROCm silently falls back to CPU anyway, and
 # the torch DL trainers have no forward-pass probe — forcing CPU is the stable
 # path (a ROCm HIP-kernel failure on Mamba/KAN would otherwise silently drop
-# that arch from the cohort, under-counting the gate). Cohort trainer caps
-# samples (--max-samples) + per-arch processes to avoid the 2026-05-21 OOM.
+# that arch from the cohort, under-counting the gate).
 export SIBYL_DEVICE=cpu CUDA_VISIBLE_DEVICES="" HIP_VISIBLE_DEVICES=""
 export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 NUMEXPR_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4
 
-echo "[dl-retrain] starting $DATE (v17 cohort, CPU)" | tee -a "$LOG"
-nice -n 10 "$PY" scripts/train_crypto_v17_cohort.py \
-    --overwrite --max-samples 150000 --json \
-    >> "$LOG" 2>&1
-RC=$?
+echo "[dl-retrain] starting $DATE (v17 cohort, CPU, per-arch isolated)" | tee -a "$LOG"
+
+RC=0
+
+# Step 1 — generate the labeled sample frame ONCE into the cache. --samples-only
+# exits before training (and before the --max-samples trim, so the cache holds
+# the full frame; each arch trims on load). If this fails, no arch can train.
+echo "[dl-retrain] warming sample cache: $CACHE" | tee -a "$LOG"
+if nice -n 10 "$PY" scripts/train_crypto_v17_cohort.py \
+        --samples-only --samples-cache "$CACHE" --json \
+        >> "$LOG" 2>&1; then
+    # Step 2 — train each arch in its OWN process (memory released on exit).
+    # A single arch failing is logged and does NOT abort the loop: dropping the
+    # other 4 would under-count the gate. Any failure flips RC to 1 so the
+    # Slack alert fires and the trip surfaces.
+    for arch in "${ARCHES[@]}"; do
+        echo "[dl-retrain] training arch=$arch (isolated process)" | tee -a "$LOG"
+        if nice -n 10 "$PY" scripts/train_crypto_v17_cohort.py \
+                --arch "$arch" --overwrite \
+                --samples-cache "$CACHE" --max-samples "$MAX_SAMPLES" --json \
+                >> "$LOG" 2>&1; then
+            echo "[dl-retrain] arch=$arch OK" | tee -a "$LOG"
+        else
+            arch_rc=$?
+            echo "[dl-retrain] arch=$arch FAILED rc=$arch_rc (continuing)" | tee -a "$LOG"
+            RC=1
+        fi
+    done
+else
+    echo "[dl-retrain] FATAL: sample-cache warm failed; aborting before training" | tee -a "$LOG"
+    RC=1
+fi
+
 echo "[dl-retrain] finished rc=$RC $(date -u +%FT%TZ)" | tee -a "$LOG"
 
-# Sanity: confirm the gate still sees 5 dl_experts after the retrain.
-if [[ $RC -eq 0 ]]; then
-    N=$("$PY" -c "from sibyl.learning.adr005_gate import count_dl_experts as c; print(c())" 2>/dev/null || echo "?")
-    echo "[dl-retrain] count_dl_experts=$N (expect 5)" | tee -a "$LOG"
-fi
+# Sanity: report how many dl_experts the gate sees after the retrain. Always
+# run it (even on partial failure) so a dropped arch is visible in the log.
+N=$("$PY" -c "from sibyl.learning.adr005_gate import count_dl_experts as c; print(c())" 2>/dev/null || echo "?")
+echo "[dl-retrain] count_dl_experts=$N (expect 5)" | tee -a "$LOG"
 
 # Alert Slack on failure so a quiet regression doesn't go unnoticed.
 if [[ $RC -ne 0 && -n "${SLACK_WEBHOOK_URL:-}" ]]; then
