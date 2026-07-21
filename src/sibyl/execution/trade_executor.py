@@ -580,8 +580,13 @@ class TradeExecutor:
             import time as _time
 
             now = _time.monotonic()
-            last = self._last_exit_requote_at.get(signal.contract_id, 0.0)
-            if now - last < self._config.exit_requote_min_interval_s:
+            # None sentinel, NOT 0.0: monotonic() is seconds-since-BOOT, so a 0.0
+            # default made "never requoted" indistinguishable from "requoted at
+            # boot" — for the first interval_s of machine uptime the FIRST requote
+            # per contract was wrongly suppressed (surfaced as a deterministic CI
+            # failure on freshly-rebooted runners, 2026-07-21).
+            last = self._last_exit_requote_at.get(signal.contract_id)
+            if last is not None and now - last < self._config.exit_requote_min_interval_s:
                 logger.debug(
                     "exit_requote_cooldown: %s — replaced %.0fs ago, keeping resting exit",
                     signal.contract_id[:24],
