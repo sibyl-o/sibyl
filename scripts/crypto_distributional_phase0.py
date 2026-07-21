@@ -58,8 +58,9 @@ def _asset_rationale(
         return "unconditional baseline tail calibration is degenerate (non-finite tail_crps)"
     if go_contribution:
         return (
-            f"conditional model beats the unconditional baseline at the traded tails by "
-            f"{rel_improve:.1%} (delta={delta:.4g}) — real exploitable tail signal"
+            f"conditional model SIGNIFICANTLY beats the unconditional baseline at the traded "
+            f"tails: bootstrap CI-lower improvement {rel_improve:.1%} (delta={delta:.4g}) — "
+            f"real exploitable tail signal beyond vol"
         )
     if baseline_tail_crps < min_baseline_crps:
         return (
@@ -69,8 +70,9 @@ def _asset_rationale(
             f"~never happens), so no model can improve them"
         )
     return (
-        f"conditional model does not MEANINGFULLY beat the baseline (delta={delta:.4g}, "
-        f"rel_improve={rel_improve:.2%} < {min_rel_improve:.0%}) — no exploitable tail signal"
+        f"conditional model does not SIGNIFICANTLY beat the baseline (delta={delta:.4g}, "
+        f"bootstrap CI-lower rel_improve={rel_improve:.2%} < {min_rel_improve:.0%}) — the "
+        f"apparent lift is not distinguishable from noise on overlapping-label data"
     )
 
 
@@ -119,23 +121,30 @@ def run_phase0(
 
         features = feature_fn(prices, samples.anchors)
         headroom = conditional_headroom(
-            samples, features, embargo=embargo, tail_moneyness=tail_moneyness
+            samples,
+            features,
+            embargo=embargo,
+            tail_moneyness=tail_moneyness,
+            horizon_bars=horizon_bars,
         )
 
-        # A "go" needs a MEANINGFUL improvement, not just delta>0. If the baseline is
-        # already near-perfect (tail_crps below the floor), the traded brackets are
-        # effectively DETERMINISTIC at this horizon (e.g. a 13% hourly move ~never
-        # happens → emp=0/1) and there is NO headroom to capture — that is a STOP, not a
-        # noise-go. Also require a minimum RELATIVE improvement so a ~1e-9 delta on an
-        # already-tiny baseline CRPS doesn't trip "go".
-        rel_improve = (
-            headroom.delta / headroom.baseline_tail_crps if headroom.baseline_tail_crps > 0 else 0.0
+        # A "go" needs a STATISTICALLY MEANINGFUL improvement, gated on the LOWER bound of
+        # the block-bootstrap CI (not a raw point estimate — a point delta on overlapping
+        # h-bar labels nearly-noise). And if the baseline is already near-perfect
+        # (tail_crps below the floor), the brackets are effectively DETERMINISTIC at this
+        # horizon (a 13% hourly move ~never happens → emp=0/1) → NO headroom → STOP. The
+        # relative-improvement floor is applied to the CI LOWER bound so a tiny-but-
+        # significant delta on a near-perfect baseline doesn't count.
+        rel_improve_lo = (
+            headroom.delta_ci_lo / headroom.baseline_tail_crps
+            if headroom.baseline_tail_crps > 0
+            else 0.0
         )
         go_contribution = bool(
             not baseline_degenerate
             and headroom.baseline_tail_crps >= min_baseline_crps
-            and headroom.delta > 0.0
-            and rel_improve >= min_rel_improve
+            and headroom.delta_ci_lo > 0.0
+            and rel_improve_lo >= min_rel_improve
         )
         if go_contribution:
             go_votes += 1
@@ -155,7 +164,9 @@ def run_phase0(
                 "baseline_tail_crps": headroom.baseline_tail_crps,
                 "conditional_tail_crps": headroom.conditional_tail_crps,
                 "delta": headroom.delta,
-                "rel_improve": rel_improve,
+                "delta_ci_lo": headroom.delta_ci_lo,
+                "delta_ci_hi": headroom.delta_ci_hi,
+                "rel_improve_lo": rel_improve_lo,
             },
             "go_contribution": go_contribution,
             "rationale": _asset_rationale(
@@ -164,7 +175,7 @@ def run_phase0(
                 delta=headroom.delta,
                 baseline_tail_crps=headroom.baseline_tail_crps,
                 min_baseline_crps=min_baseline_crps,
-                rel_improve=rel_improve,
+                rel_improve=rel_improve_lo,
                 min_rel_improve=min_rel_improve,
             ),
         }
@@ -306,8 +317,12 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\ncrypto distributional Phase-0 -> {out}")
     print(f"  verdict: {rep['verdict']} -- {rep['summary']['rationale']}")
     for asset, r in rep["assets"].items():
-        delta = r["headroom"]["delta"]
-        print(f"  {asset:6s} go_contribution={r['go_contribution']} delta={delta:.6g}")
+        h = r["headroom"]
+        print(
+            f"  {asset:6s} go={r['go_contribution']} delta={h['delta']:.4g} "
+            f"CI=[{h['delta_ci_lo']:.4g}, {h['delta_ci_hi']:.4g}] "
+            f"base_crps={h['baseline_tail_crps']:.4g}"
+        )
     return 0
 
 

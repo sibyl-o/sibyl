@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from sibyl.domains.crypto.models.distributional.baseline import (
     UnconditionalBaseline,
@@ -55,3 +56,45 @@ def test_headroom_detects_scale_signal_and_rejects_noise():
     s_noise = ReturnSamples(np.arange(n), y_noise, sig, np.full(n, 60000.0))
     r_noise = conditional_headroom(s_noise, rng.normal(size=(n, 1)), embargo=10, tail_moneyness=tm)
     assert r_noise.delta < r_sig.delta
+
+
+def test_significance_gate_and_debias():
+    # (1) beats_baseline is now gated on the bootstrap CI LOWER bound (significance), not
+    #     just the point delta. A strong planted scale signal clears it; noise does not.
+    # (2) the conditional scale is DEBIASED: without re-anchoring, OLS on log(|resid|/sigma)
+    #     shrinks the conditional scale ~2x. We assert the CI has a positive lower bound
+    #     for real signal and a non-positive one for noise.
+    rng = np.random.default_rng(7)
+    n = 30_000
+    from scipy.stats import t as st
+
+    sig = rng.uniform(0.01, 0.04, n)
+    feat = rng.normal(size=(n, 1))
+    tm = (0.87, 0.90, 1.10, 1.13)
+    y_sig = sig * np.exp(0.5 * feat[:, 0]) * st.rvs(6.0, size=n, random_state=rng)
+    r_sig = conditional_headroom(
+        ReturnSamples(np.arange(n), y_sig, sig, np.full(n, 6e4)),
+        feat,
+        embargo=10,
+        tail_moneyness=tm,
+    )
+    assert r_sig.delta_ci_lo > 0 and r_sig.beats_baseline  # significant + go
+    y_noise = sig * st.rvs(6.0, size=n, random_state=rng)
+    r_noise = conditional_headroom(
+        ReturnSamples(np.arange(n), y_noise, sig, np.full(n, 6e4)),
+        rng.normal(size=(n, 1)),
+        embargo=10,
+        tail_moneyness=tm,
+    )
+    assert r_noise.delta_ci_lo <= 0 and not r_noise.beats_baseline  # not significant → stop
+
+
+def test_embargo_below_horizon_raises():
+    # Leak guard: passing an embargo smaller than the label horizon must fail loudly.
+    rng = np.random.default_rng(3)
+    n = 2000
+    s = ReturnSamples(np.arange(n), rng.normal(0, 0.02, n), np.full(n, 0.02), np.full(n, 6e4))
+    with pytest.raises(ValueError, match="embargo"):
+        conditional_headroom(
+            s, rng.normal(size=(n, 1)), embargo=5, tail_moneyness=(0.9, 1.1), horizon_bars=24
+        )

@@ -20,12 +20,23 @@ class TailReport:
     n_tail: int
 
 
-def tail_weighted_crps(y, params, sigma_hat, tail_moneyness):
-    # CRPS approximated over the tail grid: mean over strikes K of the Brier score of
-    # the exceedance forecast p_above(logK) vs the realized indicator 1[y>logK].
+def per_sample_tail_brier(y, params, sigma_hat, tail_moneyness):
+    """Per-sample mean Brier score over the tail-moneyness threshold grid.
+
+    Returns an array (one value per sample) of the mean over strikes K of the Brier
+    score of the exceedance forecast p_above(logK) vs the realized indicator 1[y>logK].
+    A sample with no finite predictions is NaN. This is the paired per-sample quantity
+    the block bootstrap resamples; `tail_weighted_crps` is its nanmean.
+
+    NOTE: this is a discrete threshold-grid Brier score (a proper scoring rule, and a
+    grid approximation to CRPS), NOT the continuous CRPS. Both models are scored on the
+    IDENTICAL grid, so the paired delta is a fair comparison; the absolute magnitude is
+    grid-dependent.
+    """
     y = np.asarray(y, float)
-    total, cnt = 0.0, 0
-    for (loc, c, nu), yi, s in zip(params, y, sigma_hat, strict=True):
+    out = np.full(len(y), np.nan)
+    for idx, ((loc, c, nu), yi, s) in enumerate(zip(params, y, sigma_hat, strict=True)):
+        total, cnt = 0.0, 0
         for m in tail_moneyness:
             lm = np.log(m)
             p = p_above(loc, c, nu, s, lm)
@@ -33,7 +44,18 @@ def tail_weighted_crps(y, params, sigma_hat, tail_moneyness):
                 continue
             total += (p - (1.0 if yi > lm else 0.0)) ** 2
             cnt += 1
-    return total / cnt if cnt else float("nan")
+        if cnt:
+            out[idx] = total / cnt
+    return out
+
+
+def tail_weighted_crps(y, params, sigma_hat, tail_moneyness):
+    # Mean per-sample tail Brier over the moneyness grid (see per_sample_tail_brier:
+    # this is a grid Brier / discrete-CRPS approximation, not continuous CRPS; the name
+    # is kept for back-compat). Both models scored on the same grid → fair paired delta.
+    per = per_sample_tail_brier(y, params, sigma_hat, tail_moneyness)
+    finite = per[np.isfinite(per)]
+    return float(finite.mean()) if finite.size else float("nan")
 
 
 def tail_calibration(*, spot, sigma_hat, y, params, tail_moneyness) -> TailReport:
