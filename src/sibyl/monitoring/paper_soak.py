@@ -21,8 +21,9 @@ in :mod:`sibyl.monitoring.portal_routes` consumes it.
 Design notes
 ------------
 * Soak start = the earliest ``registered_at`` of any model with status
-  ``shadow_production`` or ``production`` for that domain. If none exists,
-  the domain isn't in soak yet (``status='not_in_soak'``).
+  ``shadow_production``, ``paper_active`` (WS1 confirmed tier — still
+  mid-soak), or ``production`` for that domain. If none exists, the domain
+  isn't in soak yet (``status='not_in_soak'``).
 * Settlement count is pulled from ``sibyl_events`` directly so we don't
   depend on the lessons store.
 * Reconciliation status is derived from the newest ``broker_reconciled_ts`` in
@@ -182,7 +183,9 @@ def _soak_start_from_registry(
     is_live = False
     for entry in entries:
         status = getattr(entry, "status", None)
-        if status in ("production", "shadow_production"):
+        # paper_active (WS1) is mid-soak by definition — a shadow that advanced
+        # via the confirm edge must not flip its domain to not_in_soak.
+        if status in ("production", "shadow_production", "paper_active"):
             soak_entries.append(entry)
 
     if not soak_entries:

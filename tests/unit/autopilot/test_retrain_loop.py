@@ -1035,9 +1035,12 @@ def test_canary_mandatory_blocks_canary_winner_on_failing_live(
     assert tmp_registry.get_production("equities").model_id == "eq_v7"
 
 
-def test_canary_mandatory_promotes_when_live_passes(
+def test_canary_mandatory_two_hop_via_paper_active_when_live_passes(
     tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
 ) -> None:
+    """WS1 PR-2 contract: a shadow that PASSES the live confirm advances to
+    paper_active (run 1) and graduates to production on the NEXT run — never
+    both hops in one tick (the paper_active dwell is real)."""
     _soaked_shadow_registry(tmp_registry, tmp_path)
     cfg = AutopilotConfig(
         min_shadow_weeks=4,
@@ -1049,6 +1052,7 @@ def test_canary_mandatory_promotes_when_live_passes(
     def lookup(domain, model_id, metric):  # noqa: ANN001
         return 0.12 if model_id == "eq_v8c" else 0.1
 
+    # Run 1: Edge A — shadow → paper_active, production untouched.
     result = canary_check(
         "equities",
         cfg,
@@ -1056,8 +1060,267 @@ def test_canary_mandatory_promotes_when_live_passes(
         metric_lookup=lookup,
         live_confirmation_fn=lambda **kw: _fake_live_conf(passed=True),
     )
-    assert result["decision"] == "promoted"
+    assert result["decision"] == "paper_active_advanced"
+    assert tmp_registry.get("eq_v8c").status == "paper_active"
+    assert tmp_registry.get_production("equities").model_id == "eq_v7"
+
+    # Run 2: graduation — paper_active → production via the legacy Layer 0+1.
+    result2 = canary_check(
+        "equities",
+        cfg,
+        tmp_registry,
+        metric_lookup=lookup,
+        live_confirmation_fn=lambda **kw: _fake_live_conf(passed=True),
+    )
+    assert result2["decision"] == "promoted"
+    assert result2["source_tier"] == "paper_active"
     assert tmp_registry.get_production("equities").model_id == "eq_v8c"
+
+
+# ── WS1 PR-2: paper_active confirm / demotion edges ─────────────────────
+
+
+def _fake_insufficient_conf():  # noqa: ANN202
+    """An INSUFFICIENT verdict (data gap) — must NEVER demote."""
+    from dataclasses import replace
+
+    from sibyl.autopilot.live_confirmation import INSUFFICIENT
+
+    return replace(_fake_live_conf(passed=False), verdict=INSUFFICIENT, stage="insufficient")
+
+
+def _soaked_paper_active_registry(tmp_registry: ModelRegistry, tmp_path: Path) -> None:
+    old_ts = (datetime.now(UTC) - timedelta(days=8 * 7)).isoformat()
+    tmp_registry.register(_entry("eq_v7", "equities", 7, tmp_path / "eq_v7", status="production"))
+    tmp_registry.register(
+        _entry(
+            "eq_v8c",
+            "equities",
+            8,
+            tmp_path / "eq_v8c",
+            status="paper_active",
+            registered_at=old_ts,
+        )
+    )
+
+
+def test_canary_demotes_failing_paper_active_to_deprecated_always(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """Panel-mandated damping: a confirm-refuted paper_active is DEPRECATED,
+    never sent back to shadow (which invited advance→demote oscillation)."""
+    _soaked_paper_active_registry(tmp_registry, tmp_path)
+    cfg = AutopilotConfig(
+        min_shadow_weeks=4,
+        canary_metric="ic",
+        audit_path=str(audit_path),
+        live_gate_mode="mandatory",
+    )
+    result = canary_check(
+        "equities",
+        cfg,
+        tmp_registry,
+        metric_lookup=lambda d, m, c: 0.1,
+        live_confirmation_fn=lambda **kw: _fake_live_conf(passed=False),  # fail_degradation
+    )
+    assert result["decision"] == "paper_active_demoted"
+    assert result["demoted_to"] == "deprecated"
+    assert tmp_registry.get("eq_v8c").status == "deprecated"
+    assert tmp_registry.get_production("equities").model_id == "eq_v7"  # untouched
+
+
+def test_canary_demotes_failing_paper_active_to_deprecated_when_shadow_occupied(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """A newer challenger holds the shadow slot — the failed paper_active must
+    NOT clobber it (promote()'s sweep would deprecate the newer challenger)."""
+    _soaked_paper_active_registry(tmp_registry, tmp_path)
+    old_ts = (datetime.now(UTC) - timedelta(days=8 * 7)).isoformat()
+    tmp_registry.register(
+        _entry(
+            "eq_v9",
+            "equities",
+            9,
+            tmp_path / "eq_v9",
+            status="shadow_production",
+            registered_at=old_ts,
+        )
+    )
+    cfg = AutopilotConfig(
+        min_shadow_weeks=4,
+        canary_metric="ic",
+        audit_path=str(audit_path),
+        live_gate_mode="mandatory",
+    )
+    result = canary_check(
+        "equities",
+        cfg,
+        tmp_registry,
+        metric_lookup=lambda d, m, c: 0.1,
+        live_confirmation_fn=lambda **kw: _fake_live_conf(passed=False),
+    )
+    assert result["decision"] == "paper_active_demoted"
+    assert result["demoted_to"] == "deprecated"
+    assert tmp_registry.get("eq_v8c").status == "deprecated"
+    assert tmp_registry.get("eq_v9").status == "shadow_production"  # newer challenger safe
+
+
+def test_canary_insufficient_never_demotes_paper_active(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """INSUFFICIENT = data gap, not degradation evidence — fail-closed KEEP."""
+    _soaked_paper_active_registry(tmp_registry, tmp_path)
+    cfg = AutopilotConfig(
+        min_shadow_weeks=4,
+        canary_metric="ic",
+        audit_path=str(audit_path),
+        live_gate_mode="mandatory",
+    )
+    result = canary_check(
+        "equities",
+        cfg,
+        tmp_registry,
+        metric_lookup=lambda d, m, c: 0.12 if m == "eq_v8c" else 0.1,
+        live_confirmation_fn=lambda **kw: _fake_insufficient_conf(),
+    )
+    # Not demoted; graduation attempt runs and mandatory mode holds (lc not passed).
+    assert result["decision"] == "hold"
+    assert tmp_registry.get("eq_v8c").status == "paper_active"
+
+
+def test_canary_deferred_domain_keeps_exact_legacy_flow(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """A domain whose paired confirm is deferred (insufficient_*) must keep the
+    EXACT pre-WS1 flow: advisory mode + canary-beats promotes shadow straight
+    to production (no paper_active detour, no new strictness)."""
+    _soaked_shadow_registry(tmp_registry, tmp_path)
+    cfg = AutopilotConfig(
+        min_shadow_weeks=4,
+        canary_metric="ic",
+        audit_path=str(audit_path),
+        live_gate_mode="advisory",
+    )
+    result = canary_check(
+        "equities",
+        cfg,
+        tmp_registry,
+        metric_lookup=lambda d, m, c: 0.12 if m == "eq_v8c" else 0.1,
+        live_confirmation_fn=lambda **kw: _fake_insufficient_conf(),
+    )
+    assert result["decision"] == "promoted"  # legacy advisory behavior, unchanged
+    assert result["source_tier"] == "shadow_production"
+    assert tmp_registry.get_production("equities").model_id == "eq_v8c"
+
+
+def test_canary_paper_active_priority_one_mutation_per_run(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """With BOTH a paper_active and a shadow present, the run handles the
+    paper_active (graduation) and leaves the shadow untouched — one registry
+    mutation per run."""
+    _soaked_paper_active_registry(tmp_registry, tmp_path)
+    old_ts = (datetime.now(UTC) - timedelta(days=8 * 7)).isoformat()
+    tmp_registry.register(
+        _entry(
+            "eq_v9",
+            "equities",
+            9,
+            tmp_path / "eq_v9",
+            status="shadow_production",
+            registered_at=old_ts,
+        )
+    )
+    cfg = AutopilotConfig(
+        min_shadow_weeks=4,
+        canary_metric="ic",
+        audit_path=str(audit_path),
+        live_gate_mode="mandatory",
+    )
+    result = canary_check(
+        "equities",
+        cfg,
+        tmp_registry,
+        metric_lookup=lambda d, m, c: 0.12 if m == "eq_v8c" else 0.1,
+        live_confirmation_fn=lambda **kw: _fake_live_conf(passed=True),
+    )
+    assert result["decision"] == "promoted"
+    assert result["source_tier"] == "paper_active"
+    assert tmp_registry.get_production("equities").model_id == "eq_v8c"
+    assert tmp_registry.get("eq_v9").status == "shadow_production"  # untouched this run
+
+
+def test_canary_edge_a_fail_verdict_advisory_keeps_legacy_promote(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """GLM pin: Edge A's failing confirm is REUSED for Layer 1, and advisory
+    mode NEVER reads the verdict for the promote decision — a canary-beating
+    shadow with a fail_* confirm still promotes in advisory mode, exactly as
+    the legacy fresh-compute path did."""
+    _soaked_shadow_registry(tmp_registry, tmp_path)
+    cfg = AutopilotConfig(
+        min_shadow_weeks=4,
+        canary_metric="ic",
+        audit_path=str(audit_path),
+        live_gate_mode="advisory",
+    )
+    result = canary_check(
+        "equities",
+        cfg,
+        tmp_registry,
+        metric_lookup=lambda d, m, c: 0.12 if m == "eq_v8c" else 0.1,
+        live_confirmation_fn=lambda **kw: _fake_live_conf(passed=False),  # fail_degradation
+    )
+    assert result["decision"] == "promoted"  # advisory annotates, never blocks
+    assert result["source_tier"] == "shadow_production"
+    assert tmp_registry.get_production("equities").model_id == "eq_v8c"
+
+
+def test_canary_metricless_shadow_holds_never_advances(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """Stranding fix (panel): a shadow with NO canary metric holds exactly as
+    legacy — even with a PASSING confirm it must not advance to paper_active
+    (a metricless paper_active could never graduate and would block the tier)."""
+    _soaked_shadow_registry(tmp_registry, tmp_path)
+    cfg = AutopilotConfig(
+        min_shadow_weeks=4,
+        canary_metric="ic",
+        audit_path=str(audit_path),
+        live_gate_mode="mandatory",
+    )
+    result = canary_check(
+        "equities",
+        cfg,
+        tmp_registry,
+        metric_lookup=lambda d, m, c: None if m == "eq_v8c" else 0.1,  # shadow metric missing
+        live_confirmation_fn=lambda **kw: _fake_live_conf(passed=True),
+    )
+    assert result["decision"] == "hold"
+    assert "Cannot compare" in result["reason"]
+    assert tmp_registry.get("eq_v8c").status == "shadow_production"  # NOT advanced
+
+
+def test_canary_edge_a_respects_dry_run(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    _soaked_shadow_registry(tmp_registry, tmp_path)
+    cfg = AutopilotConfig(
+        min_shadow_weeks=4,
+        canary_metric="ic",
+        audit_path=str(audit_path),
+        live_gate_mode="mandatory",
+        dry_run=True,
+    )
+    result = canary_check(
+        "equities",
+        cfg,
+        tmp_registry,
+        metric_lookup=lambda d, m, c: 0.1,
+        live_confirmation_fn=lambda **kw: _fake_live_conf(passed=True),
+    )
+    assert result["decision"] == "paper_active_advanced"
+    assert tmp_registry.get("eq_v8c").status == "shadow_production"  # dry run — no mutation
 
 
 class _CaptureDb:
