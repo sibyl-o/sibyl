@@ -55,10 +55,13 @@ for (t in tickers) {
   series[[t]] <- data.frame(date = px$date, logp = log(px$close))
 }
 # Keep the LONGEST-history names so the common-date axis spans the full sample.
-if (length(series) > MAX_UNIVERSE) {
-  lens <- vapply(series, nrow, integer(1))
-  series <- series[order(lens, decreasing = TRUE)[seq_len(MAX_UNIVERSE)]]
+# PIT: rank history ONLY through the first estimation window's completion date —
+# ranking through --as-of would select on post-t survival (survivorship leak).
+t0 <- rstrat_selection_date(series, W)
+if (is.null(t0)) {
+  rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0)); quit(status = 0)
 }
+series <- rstrat_cap_by_history(series, MAX_UNIVERSE, t0)
 if (length(series) < 4) {
   rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0)); quit(status = 0)
 }

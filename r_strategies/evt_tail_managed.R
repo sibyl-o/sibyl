@@ -61,6 +61,9 @@ for (t in seq_len(n)) {
   pos[t] <- if (trend_up) cur_mult else 0
 }
 
-# Realized: yesterday's position times today's index return.
+# Realized: yesterday's position times today's index return. Emit only
+# post-warmup days — the pos=0 warm-up prefix is not a decided-flat position;
+# padding the series with 0.0 rows inflates the scored sample (review 2026-07-18).
 port <- pos[seq_len(n - 1L)] * r[2:n]
-rstrat_write_returns(opts$out, idx$date[2:n], port)
+keep <- seq.int(W + 1L, n - 1L)
+rstrat_write_returns(opts$out, idx$date[keep + 1L], port[keep])

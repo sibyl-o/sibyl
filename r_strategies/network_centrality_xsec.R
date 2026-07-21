@@ -1,9 +1,9 @@
 #!/usr/bin/env Rscript
-# Strategy: correlation-network peripheral tilt (igraph, glasso-optional).
+# Strategy: correlation-network peripheral tilt (igraph + glasso).
 #
 # Genuine R edge: on a trailing window we estimate a SPARSE partial-correlation
-# network (glasso::glasso on the return-correlation matrix, else a thresholded
-# |corr| graph) and score each name's eigenvector centrality with igraph. We
+# network (glasso::glasso on the return-correlation matrix; glasso is REQUIRED —
+# fails loudly if absent) and score each name's eigenvector centrality with igraph. We
 # take a short-horizon cross-sectional reversal base signal and TILT it INVERSELY
 # to centrality — over-weighting peripheral, less-crowded names (which carry a
 # lower shared-factor / crowding load) and shrinking the central hubs. Dollar-
@@ -22,10 +22,12 @@ source(file.path(this_dir, "_common.R"))
 opts <- rstrat_parse_args()
 stopifnot(!is.null(opts$out))
 
-# glasso is optional — a sparse-precision network is preferred, but a thresholded
-# correlation graph is the fail-soft fallback so a missing glasso is not fatal.
-# (igraph, loaded above, IS required and errors loudly if absent.)
-has_glasso <- requireNamespace("glasso", quietly = TRUE)
+# glasso is REQUIRED and fails loudly when absent (CONTRACT rule 1). The earlier
+# fail-soft corr-threshold fallback silently substituted a different estimator —
+# the tournament would score a "glasso partial-correlation network" series that
+# glasso never produced (review finding, 2026-07-18). Missing package => the
+# harness skips this strategy's round, never a masquerade.
+suppressMessages(library(glasso))
 
 WIN_NET        <- 120L   # trailing window for the network / covariance estimate
 REFIT_EVERY    <- 21L    # network refit cadence (glasso is not cheap — monthly)
@@ -34,7 +36,6 @@ REV_LOOKBACK   <- 5L     # base reversal signal: prior 1-week cumulative return
 MIN_NET_NAMES  <- 10L    # min complete names in the window to estimate a network
 MIN_BOOK       <- 5L     # min names to form a cross-sectional book
 GLASSO_RHO     <- 0.15   # L1 penalty on the correlation-scale precision matrix
-CORR_THRESHOLD <- 0.30   # |corr| edge threshold for the fallback graph
 TILT_EPS       <- 0.10   # centrality floor so peripheral names don't blow up
 TILT_CAP       <- 5.0    # bound the cross-sectional tilt multiplier (× and 1/×)
 
@@ -50,23 +51,16 @@ estimate_centrality <- function(win_mat) {
   if (ncol(m) < MIN_NET_NAMES) return(NULL)
 
   adj <- tryCatch({
-    if (has_glasso) {
-      # glasso on the CORRELATION matrix (O(1) scale) so RHO is meaningful;
-      # partial correlations from the sparse precision give the edge weights.
-      C <- cor(m)
-      gl <- glasso::glasso(C, rho = GLASSO_RHO, penalize.diagonal = FALSE)
-      wi <- gl$wi
-      d <- sqrt(pmax(diag(wi), .Machine$double.eps))
-      pcor <- -wi / outer(d, d)
-      a <- abs(pcor)
-      diag(a) <- 0
-      a
-    } else {
-      C <- abs(cor(m))
-      C[C < CORR_THRESHOLD] <- 0
-      diag(C) <- 0
-      C
-    }
+    # glasso on the CORRELATION matrix (O(1) scale) so RHO is meaningful;
+    # partial correlations from the sparse precision give the edge weights.
+    C <- cor(m)
+    gl <- glasso::glasso(C, rho = GLASSO_RHO, penalize.diagonal = FALSE)
+    wi <- gl$wi
+    d <- sqrt(pmax(diag(wi), .Machine$double.eps))
+    pcor <- -wi / outer(d, d)
+    a <- abs(pcor)
+    diag(a) <- 0
+    a
   }, error = function(e) NULL)
   if (is.null(adj) || !all(is.finite(adj)) || all(adj == 0)) return(NULL)
   adj <- (adj + t(adj)) / 2  # defensive symmetrization for undirected igraph
@@ -78,7 +72,10 @@ estimate_centrality <- function(win_mat) {
   )
   if (is.null(g)) return(NULL)
   cen <- tryCatch(
-    igraph::eigen_centrality(g, weights = igraph::E(g)$weights, scale = TRUE)$vector,
+    # No explicit weights arg: eigen_centrality defaults to the graph's `weight`
+    # edge attribute. (The old `E(g)$weights` — plural — named a NON-existent
+    # attribute, silently passing NULL; inert only by accident of that default.)
+    igraph::eigen_centrality(g, scale = TRUE)$vector,
     error = function(e) NULL
   )
   if (is.null(cen) || any(!is.finite(cen))) return(NULL)

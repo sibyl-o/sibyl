@@ -3,8 +3,8 @@
 #
 # A dollar-neutral daily strategy that buys yesterday's relative losers and sells
 # yesterday's relative winners across the equity universe — the canonical
-# short-horizon mean-reversion premium. Uses only base R + arrow/jsonlite (the
-# _common.R deps), so it validates the harness + contract end-to-end without any
+# short-horizon mean-reversion premium. Uses only base R + nanoparquet/jsonlite
+# (the _common.R deps), so it validates the harness + contract end-to-end without any
 # specialist package, and gives the flywheel a first real R entrant immediately.
 #
 # Signal:   w_{i,t} ∝ -(r_{i,t-1} - mean_t r_{·,t-1})         (demeaned reversal)
@@ -42,19 +42,26 @@ for (t in names(rets)) {
   mat[match(as.character(d$date), rownames(mat)), t] <- d$ret
 }
 
-# For each day t (from the 2nd), weight by the demeaned negative of t-1 returns,
-# over names present on BOTH days; realize against day-t returns.
+# For each day t (from the 2nd), weight by the demeaned negative of t-1 returns.
+# PIT membership: the day-t book is formed from the t-1 cross-section ONLY —
+# conditioning membership on day t's own return availability (the old
+# `is.finite(cur)` term) dropped halted/missing names exactly on the days they
+# would have realized the loss, overstating the reversal premium (review
+# finding, 2026-07-18). A name with no day-t bar now stays in the book and
+# realizes 0 for the day (flat carry), never re-selection.
 port <- rep(NA_real_, length(all_dates))
 for (i in 2:length(all_dates)) {
   prev <- mat[i - 1, ]
   cur <- mat[i, ]
-  ok <- is.finite(prev) & is.finite(cur)
+  ok <- is.finite(prev)
   if (sum(ok) < 5) next
   signal <- -(prev[ok] - mean(prev[ok]))
   gross <- sum(abs(signal))
   if (gross <= 0) next
   w <- signal / gross
-  port[i] <- sum(w * cur[ok])
+  realized <- cur[ok]
+  realized[!is.finite(realized)] <- 0   # missing day-t bar: carry flat, realize 0
+  port[i] <- sum(w * realized)
 }
 
 valid <- is.finite(port)

@@ -14,17 +14,25 @@ suppressMessages(library(nanoparquet))
 suppressMessages(library(jsonlite))
 
 # Parse the standard --as-of / --data-dir / --out flags from the command line.
+# --as-of and --out are REQUIRED and fail LOUDLY when missing/duplicated: a NULL
+# as_of would silently disable every date<=as_of PIT filter downstream and run
+# the backtest on future-inclusive data while exiting 0 — the exact silent
+# contract breach CONTRACT.md rule 1 exists to prevent.
 rstrat_parse_args <- function() {
   args <- commandArgs(trailingOnly = TRUE)
   get_opt <- function(flag, default = NULL) {
     i <- which(args == flag)
+    if (length(i) > 1) stop("duplicated flag: ", flag)   # 2nd copy would silently win NULL
     if (length(i) == 1 && i < length(args)) args[i + 1] else default
   }
-  list(
+  opts <- list(
     as_of    = get_opt("--as-of"),
     data_dir = get_opt("--data-dir", "data/equities/prices"),
     out      = get_opt("--out")
   )
+  if (is.null(opts$as_of)) stop("--as-of is required (PIT cutoff; NULL would disable the date filter)")
+  if (is.null(opts$out)) stop("--out is required")
+  opts
 }
 
 # Tickers available in the price cache (parquet stems).
@@ -69,6 +77,12 @@ rstrat_write_returns <- function(out_path, dates, returns) {
 # price) where price is the cumulative (1+ret) level (starts at 1). PIT — only
 # data on/before as_of. NULL if fewer than `min_names` names are available.
 # Shared by the single-series timing strategies (EVT / Kalman / GARCH).
+#
+# Per-date coverage floor: only dates where >= min_names names actually have a
+# return are kept. Without it the real price cache's sparse prefix (a handful of
+# tickers reach back to 2019; the bulk starts 2020-07) made the "market index"
+# literally 1-5 stocks for its first ~year — a single-name, survivor-selected
+# series silently fed to every index-timing strategy as the market.
 rstrat_market_index <- function(data_dir, as_of = NULL, min_names = 20) {
   tickers <- rstrat_universe(data_dir)
   rets <- list()
@@ -84,9 +98,37 @@ rstrat_market_index <- function(data_dir, as_of = NULL, min_names = 20) {
   for (t in names(rets)) {
     mat[match(as.character(rets[[t]]$date), rownames(mat)), t] <- rets[[t]]$ret
   }
+  coverage <- rowSums(is.finite(mat))
+  keep <- coverage >= min_names
+  if (!any(keep)) return(NULL)
+  mat <- mat[keep, , drop = FALSE]
+  all_dates <- all_dates[keep]
   idx <- rowMeans(mat, na.rm = TRUE)
   idx[!is.finite(idx)] <- 0
   data.frame(date = all_dates, ret = idx, price = cumprod(1 + idx))
+}
+
+# PIT-safe universe cap: keep the `n_keep` series with the longest history
+# measured ONLY through `t0` (the backtest's selection date — typically the day
+# the first estimation window completes), never through --as-of. Ranking by
+# full-sample length through as_of selects names on their post-t0 survival
+# (survivorship look-ahead): a name that delisted mid-sample is excluded from
+# early backtest days when it was alive and competitive, inflating PSR. Ranking
+# through t0 uses only information available when trading starts, and is
+# therefore PIT for every traded day > t0. Each `series[[i]]` needs a $date.
+rstrat_cap_by_history <- function(series, n_keep, t0) {
+  if (length(series) <= n_keep) return(series)
+  lens <- vapply(series, function(s) sum(s$date <= t0), numeric(1))
+  series[order(lens, decreasing = TRUE)[seq_len(n_keep)]]
+}
+
+# The selection date for rstrat_cap_by_history: the `window_len`-th earliest
+# distinct date across the candidate series (the first day an estimation window
+# of that length could complete). NULL when there is not enough history yet.
+rstrat_selection_date <- function(series, window_len) {
+  u <- sort(unique(do.call(c, lapply(series, function(s) s$date))))
+  if (length(u) < window_len) return(NULL)
+  u[window_len]
 }
 
 # Worker count for the strategies' embarrassingly-parallel inner loops (per-pair

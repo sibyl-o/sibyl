@@ -70,4 +70,7 @@ for (t in seq_len(n)) {
 
 # Position decided at close of day t earns day t+1's return (pos[t-1]*ret[t]) — PIT, no look-ahead.
 port <- pos[seq_len(n - 1L)] * r[2:n]
-rstrat_write_returns(opts$out, idx$date[2:n], port)
+# Emit only post-warmup days — the pos=0 warm-up prefix is not a decided-flat
+# position; padding the series with 0.0 rows inflates the scored sample.
+keep <- seq.int(W + 1L, n - 1L)
+rstrat_write_returns(opts$out, idx$date[keep + 1L], port[keep])
