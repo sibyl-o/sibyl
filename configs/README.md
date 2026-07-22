@@ -9,7 +9,7 @@ Paper trading configuration profiles for local development and testing. Each TOM
   ├── paper_crypto.toml        Crypto-only (v16b), $10K bankroll, 30s poll
   ├── paper_crypto_v11.toml    Crypto v11 (+ChronosLite+NeuralRegime+HMM), isolated state
   ├── paper_crypto_v14.toml    Crypto v14 A/B experiment, isolated state
-  ├── paper_crypto_v17_cohort.toml  Crypto v17 challenger cohort, isolated state
+  ├── paper_crypto_v17_cohort.toml  Crypto v17 challenger cohort declaration — SUBSTRATE ONLY (no bankroll/risk knobs; not a runnable trading profile), shadow-only, superseded by v18 (2026-07-21, see docs/superpowers/specs/2026-07-21-crypto-rv-overlay-design.md)
   ├── paper_crypto_dx.toml     Crypto + OCaml DX bridge, isolated state
   ├── live_crypto.toml         Crypto LIVE ($100 real money, conservative risk)
   ├── paper_economics.toml     Economics-only, $10K bankroll, 60s poll
@@ -18,10 +18,10 @@ Paper trading configuration profiles for local development and testing. Each TOM
   ├── paper_nfl_futures.toml   NFL futures (Elo+MC), $1K bankroll, 30s poll
   ├── paper_mlb.toml           MLB game-level, $1K bankroll
   ├── paper_nhl.toml           NHL game-level, $1K bankroll
-  ├── paper_weather_v1.toml    Weather v1 (bias-corrected GFS), $1K bankroll
+  ├── paper_weather_v1.toml    Weather v1 (bias-corrected GFS), $5K bankroll
   ├── paper_weather_v2.toml    Weather v2 (ensemble + strategies), $1K bankroll
-  ├── paper_equities.toml      Equities (Claude analyst + LightGBM), $15K bankroll
-  ├── paper_all_domains.toml   All 7 domains, $20K bankroll, multi-domain
+  ├── paper_equities.toml      Equities (Claude analyst + LightGBM), $25K bankroll
+  ├── paper_all_domains.toml   All 7 domains, $5K bankroll, multi-domain
   └── paper_copy_trader.toml   Copy trader (Polymarket wallet mirroring), $100 bankroll
 ```
 
@@ -43,7 +43,6 @@ Paper trading configuration profiles for local development and testing. Each TOM
 | `paper_crypto` | crypto (v16b) | $10,000 | 10% | 0.15 | 30s | auto-generated |
 | `paper_crypto_v11` | crypto (v11) | $10,000 | 10% | 0.15 | 30s | auto-generated |
 | `paper_crypto_v14` | crypto (v14) | $10,000 | 10% | 0.15 | 30s | auto-generated |
-| `paper_crypto_v17_cohort` | crypto (v17) | $10,000 | 10% | 0.15 | 30s | auto-generated |
 | `paper_crypto_dx` | crypto (DX) | $10,000 | 10% | 0.15 | 30s | auto-generated |
 | `live_crypto` | crypto (v16b) | **$100** | **1%** | **0.10** | 60s | real only |
 | `paper_economics` | economics | $10,000 | 5% | 0.10 | 60s | manual list |
@@ -52,10 +51,10 @@ Paper trading configuration profiles for local development and testing. Each TOM
 | `paper_nfl_futures` | nfl (futures) | $1,000 | 5% | 0.15 | 30s | manual list |
 | `paper_mlb` | mlb | $1,000 | 5% | 0.15 | 30s | manual list |
 | `paper_nhl` | nhl | $1,000 | 5% | 0.15 | 30s | manual list |
-| `paper_weather_v1` | weather (v1) | $1,000 | 5% | 0.15 | 30s | auto-generated |
-| `paper_weather_v2` | weather (v2) | $1,000 | 5% | 0.15 | 30s | auto-generated |
-| `paper_equities` | equities | $15,000 | 5% | 0.10 | 300s | universe scan |
-| `paper_all_domains` | all 7 | $20,000 | 10% | 0.15 | 30s | mixed |
+| `paper_weather_v1` | weather (v1) | $5,000 | 5% | 0.10 | 300s | auto-generated |
+| `paper_weather_v2` | weather (v2) | $1,000 | 10% | 0.15 | 300s | auto-generated |
+| `paper_equities` | equities | $25,000 | 5% | 0.10 | 86400s (daily) | universe scan |
+| `paper_all_domains` | all 7 | $5,000 | 5% | 0.12 | 30s | mixed |
 
 ## Usage
 

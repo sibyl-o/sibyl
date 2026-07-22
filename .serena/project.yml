@@ -102,13 +102,14 @@ default_modes:
 # (contrary to the memories, which are loaded on demand).
 initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026-04-18)
   to disciplined weekly equity value investing as the production thrust (Festina operating
-  mode). 8 exchanges: Kalshi, Polymarket, Alpaca, Kraken, IBKR, Public.com (primary
+  mode). 9 exchanges: Kalshi, Polymarket, Alpaca, Kraken, IBKR, Public.com (primary
   brokerage, SDK-wrapped, commission-free; Festina executor target), Bybit (crypto
-  funding-harvest LOB capture), Tradier (US equities+options, sandbox/live). 7 domains: NFL
+  funding-harvest LOB capture), Tradier (US equities+options, sandbox/live), Ironbeam
+  (CME futures execution). 7 domains: NFL
   (XGBoost, PostgreSQL), Crypto (XGBoost+BetaCal, parquet), Economics (rule-based
   + Bayesian, FRED), MLB (XGBoost, 151 features, PostgreSQL), NHL (XGBoost, PostgreSQL),
   Weather (bias-corrected GFS+XGBoost, Open-Meteo+NWS+GFS Ensemble), Equities (LightGBM
-  LambdaRank, Polygon/FMP/SEC EDGAR/UW). OCaml sibyl-dx derivatives engine (~249 .ml
+  LambdaRank, Polygon/FMP/SEC EDGAR/UW) + futures plugin (ADR-003, CME contract parser). OCaml sibyl-dx derivatives engine (~249 .ml
   lib+test files, pricing/Greeks/vol arb/market making) kept as Greeks library for
   equity options overlays + 10 measured paper options arms (sibyl-strat@, ADR-023). Production models: NFL v4 (92 features, 62.5% holdout acc,
   AUC 0.677, supersedes v3), Crypto

@@ -101,10 +101,11 @@ Driven weekly by **`deploy/systemd-user/sibyl-r-strategies.{service,timer}`**
   refit-window parallelization (`mclapply`, 33s→8s / 92s→15s on gmk).
 - **Live on gmk, 26-strategy roster.** `sibyl-r-strategies.timer` `enabled` +
   `active`, `TimeoutStartSec=25200` (sized for 26 sequential strategies).
-  **Post-consolidation round (2026-07-21) scored PSRs bit-identical to
+  **Post-consolidation round (2026-07-22) scored PSRs bit-identical to
   pre-consolidation for every deterministic strategy** — the regression proof:
   `kalman_trend 0.9554` · `ibs_mean_reversion 0.9932` ·
   `dcc_garch_corr_timing 0.9773` · `hmm_regime_timing 0.9510` ·
+  `quantile_reg_tail 0.9431` ·
   `reference_xsec_reversal 0.9378` · `rmt_denoised_minvar 0.9368` ·
   `copula_tail_hrp 0.9072` · `frac_diff_longmemory 0.7893` ·
   `network_centrality_xsec 0.7116` · `evt_tail_managed 0.7108` ·

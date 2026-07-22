@@ -1,11 +1,11 @@
 # Deploy
 
-Production deployment infrastructure for Sibyl. 3 bootstrap strategies, 438 systemd units (229 system-scope under `deploy/systemd/` + 209 user-scope under `deploy/systemd-user/`, including the previously gmk-only `ibgateway.service` checked in after the 2026-06-09 audit). User-scope is the active growth lane — newly added per-domain ingest timers, allocate timer (PR #84 follow-up), zombie-check timer (PM #13), paper-trader unit guards (PM #14), Festina stack, fill reconciler, freshness alerter, IBKR Gateway + connectivity probe, file-ownership drift sweep, `sibyl-options-sleeves.{service,timer}` (per-strategy options sleeve-NAV attribution, #1199/#1201), the Phase-4/5 strategy-sleeve family — templated `sibyl-strat@.service` (10 OCaml options arms), `sibyl-strat-returns.{service,timer}`, `sibyl-benchmark-putwrite.{service,timer}` (#1223/#1224/#1225), and the wave-3 pair `sibyl-fill-calibration.{service,timer}` (Fri 23:05 UTC, protocol §6) + `sibyl-dispatch-draft-sweep.{service,timer}` (daily 13:10 UTC) (#1239/#1241). All user-scope units installed via `scripts/sync_user_units.sh` after `git pull`. PostgreSQL tuning + git-based deploy pipeline with atomic symlink swaps + rollback. `deploy.conf` references only `--extra prod` (single source of truth in `pyproject.toml`); validate with `scripts/check-deploy-extras.sh`.
+Production deployment infrastructure for Sibyl. 3 bootstrap strategies, 466 systemd units (238 system-scope under `deploy/systemd/` + 228 user-scope under `deploy/systemd-user/`, including the previously gmk-only `ibgateway.service` checked in after the 2026-06-09 audit). User-scope is the active growth lane — newly added per-domain ingest timers, allocate timer (PR #84 follow-up), zombie-check timer (PM #13), paper-trader unit guards (PM #14), Festina stack, fill reconciler, freshness alerter, IBKR Gateway + connectivity probe, file-ownership drift sweep, `sibyl-options-sleeves.{service,timer}` (per-strategy options sleeve-NAV attribution, #1199/#1201), the Phase-4/5 strategy-sleeve family — templated `sibyl-strat@.service` (10 OCaml options arms), `sibyl-strat-returns.{service,timer}`, `sibyl-benchmark-putwrite.{service,timer}` (#1223/#1224/#1225), and the wave-3 pair `sibyl-fill-calibration.{service,timer}` (Fri 23:05 UTC, protocol §6) + `sibyl-dispatch-draft-sweep.{service,timer}` (daily 13:10 UTC) (#1239/#1241). All user-scope units installed via `scripts/sync_user_units.sh` after `git pull`. PostgreSQL tuning + git-based deploy pipeline with atomic symlink swaps + rollback. `deploy.conf` references only `--extra prod` (single source of truth in `pyproject.toml`); validate with `scripts/check-deploy-extras.sh`.
 
 ## Actual deploy path (gmk) — START HERE
 
 > Audit 2026-05-29 (DEP-1): the `/opt/sibyl` push-deploy pipeline diagrammed
-> below is **NOT what runs in production**. Every one of the ~229 systemd
+> below is **NOT what runs in production**. Every one of the ~238 systemd
 > units uses `WorkingDirectory=/home/sibyl/sibyl` + `ExecStart=/home/sibyl/
 > sibyl/.venv/bin/...`; nothing reads `/opt/sibyl/current`. The legacy
 > pipeline is kept (with its logic bugs fixed) but is dormant.
@@ -147,7 +147,7 @@ All bootstraps:
 
 ## Systemd Units
 
-45 units (33 services + 12 timers) across 8 categories:
+A curated, representative subset (52 units across 11 categories below) — **not exhaustive**: the fleet has grown to 466 units total (238 system-scope + 228 user-scope, see the summary at the top of this file); newer additions (per-domain flywheel timers, options sleeves, the R-strategy suite, dispatch/reconcile daemons, etc.) are tracked in their owning subsystem's docs, not restated here.
 
 | Unit | Type | Schedule | Purpose |
 |------|------|----------|---------|
