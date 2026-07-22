@@ -206,7 +206,7 @@ def test_fit_params_recovers_heavy_tail():
 ---
 
 ## GATE — before running any of this live/on gmk (controller, not implementer)
-1. Run `scripts/fit_crypto_v18_density.py` on gmk to produce `models/crypto_v18/params.json` from real history.
+1. Run `scripts/fit_crypto_v18_density.py` on gmk to produce `models/crypto_v18/params.json` from real history. (The model loads v18 params from `SIBYL_CRYPTO_V18_PARAMS_DIR`, default `models/crypto_v18` — decoupled from the serving `model_dir=crypto_v16b`, per the final-review fix. `params.json` must live there, not in the serving model dir.)
 2. Register v18 (`shadow_production`) + run `retire_crypto_v17_cohort.py --apply`; operator disables the gmk units.
 3. Leave `SIBYL_CRYPTO_V18_DENSITY` OFF in production until **Phase C** shadow-proves v18's live-settled calibration + the RV overlay's P&L (per the panel guardrail: gate on the strategy, not the forecaster).
 
