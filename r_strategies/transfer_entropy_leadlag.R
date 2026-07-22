@@ -68,24 +68,30 @@ n <- nrow(R)
 # between refits is replayed sequentially below with the ORIGINAL semantics
 # (assigned unconditionally at each refit day, exactly as the serial loop did).
 net_for <- function(d) {
-  win <- R[(d - W):(d - 1L), , drop = FALSE]   # strictly-prior window (PIT)
-  idx_win <- rowMeans(win)                     # equal-weight basket index
-  net <- rep(NA_real_, ncol(R))
-  for (j in seq_len(ncol(R))) {
-    xj <- win[, j]
-    out_flow <- tryCatch(
-      calc_ete(xj, idx_win, lx = TE_LAG, ly = TE_LAG, entropy = "Shannon",
-               shuffles = TE_SHUFFLES, type = "quantiles", quantiles = c(5, 95),
-               seed = TE_SEED),
-      error = function(e) NA_real_)
-    in_flow <- tryCatch(
-      calc_ete(idx_win, xj, lx = TE_LAG, ly = TE_LAG, entropy = "Shannon",
-               shuffles = TE_SHUFFLES, type = "quantiles", quantiles = c(5, 95),
-               seed = TE_SEED),
-      error = function(e) NA_real_)
-    net[j] <- out_flow - in_flow   # NA if either direction failed → name dropped
-  }
-  net
+  # Top-level tryCatch (panel hardening, 2026-07-22): a FORK-level failure
+  # (OOM/signal/pre-loop error) degrades to this refit's all-NA vector instead
+  # of a try-error object bubbling out of mclapply — the per-name tryCatches
+  # below still give serial-identical partial-NA behavior on the normal path.
+  tryCatch({
+    win <- R[(d - W):(d - 1L), , drop = FALSE]   # strictly-prior window (PIT)
+    idx_win <- rowMeans(win)                     # equal-weight basket index
+    net <- rep(NA_real_, ncol(R))
+    for (j in seq_len(ncol(R))) {
+      xj <- win[, j]
+      out_flow <- tryCatch(
+        calc_ete(xj, idx_win, lx = TE_LAG, ly = TE_LAG, entropy = "Shannon",
+                 shuffles = TE_SHUFFLES, type = "quantiles", quantiles = c(5, 95),
+                 seed = TE_SEED),
+        error = function(e) NA_real_)
+      in_flow <- tryCatch(
+        calc_ete(idx_win, xj, lx = TE_LAG, ly = TE_LAG, entropy = "Shannon",
+                 shuffles = TE_SHUFFLES, type = "quantiles", quantiles = c(5, 95),
+                 seed = TE_SEED),
+        error = function(e) NA_real_)
+      net[j] <- out_flow - in_flow   # NA if either direction failed → name dropped
+    }
+    net
+  }, error = function(e) rep(NA_real_, ncol(R)))
 }
 refit_ds <- seq.int(W + 1L, n)
 refit_ds <- refit_ds[(refit_ds - W - 1L) %% REFIT_EVERY == 0L]
