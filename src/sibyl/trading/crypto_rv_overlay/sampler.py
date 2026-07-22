@@ -1,0 +1,183 @@
+"""Phase-C sampler: evaluate one live bracket under one density variant through
+the full 8-rule taker chain. Pure w.r.t. network I/O — callers (Task 9's
+daemon) fetch live market dicts/spot/vol and hand them in here; nothing in
+this module makes a network call.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Literal
+
+from sibyl.domains.crypto.density_v18 import V18Density, density_source_for
+from sibyl.domains.crypto.event_ladder import band_probability_single
+from sibyl.trading.crypto_rv_overlay.as_state import AsStateTracker, CooldownTracker
+from sibyl.trading.crypto_rv_overlay.rules import (
+    TakerDecision,
+    bounded_size_cents,
+    bracket_type_ok,
+    cadence_of,
+    confidence_asymmetry_side,
+    edge_threshold_ok,
+    kelly_size_cents,
+    net_edge_cents_after_fees,
+    spread_band_ok,
+    staleness_ok,
+)
+
+DensityVariant = Literal["v18", "lognormal"]
+
+_TAKER_FEE_RATE = 0.07  # KalshiCostModel.taker_rate convention (execution/trade_executor.py)
+
+
+def _kalshi_fee_cents(price_cents: int, n_contracts: int) -> int:
+    """Mirrors KalshiCostModel.fee_cents's formula (round once, then scale by
+    quantity) without importing execution.trade_executor to avoid coupling
+    this paper-only module to the live order-cost stack."""
+    p = price_cents / 100.0
+    per_contract = round(_TAKER_FEE_RATE * p * (1 - p) * 100)
+    return per_contract * n_contracts
+
+
+@dataclass
+class SamplerState:
+    """Daemon-lifetime state: per-symbol AS/cooldown trackers + the ACTUAL open
+    positions (not just a membership flag) keyed by (event_ticker,
+    density_variant) — rule 7's no-pyramiding guard AND the settlement sweep
+    (Task 9) both need the real OpenLeg (entry price, size, fees, expiry) to
+    do their job, not a boolean. One ledger row is written per position, once,
+    at SETTLEMENT time — see Task 9's settle_expired_positions for why
+    decision-time rows are never written for traded positions (JSONL is
+    append-only; there is no "update this row later" operation)."""
+
+    bankroll_cents: int
+    _as_trackers: dict[str, AsStateTracker] = field(default_factory=dict)
+    _cooldown_trackers: dict[str, CooldownTracker] = field(default_factory=dict)
+    _open_legs: dict[tuple[str, str], Any] = field(default_factory=dict)  # -> settlement.OpenLeg
+
+    def as_tracker(self, asset: str) -> AsStateTracker:
+        return self._as_trackers.setdefault(asset, AsStateTracker())
+
+    def cooldown_tracker(self, asset: str) -> CooldownTracker:
+        return self._cooldown_trackers.setdefault(asset, CooldownTracker())
+
+    def has_open_position(self, event_ticker: str, density_variant: DensityVariant) -> bool:
+        return (event_ticker, density_variant) in self._open_legs
+
+    def open_leg(self, event_ticker: str, density_variant: DensityVariant) -> Any | None:
+        return self._open_legs.get((event_ticker, density_variant))
+
+    def mark_open(self, event_ticker: str, density_variant: DensityVariant, leg: Any) -> None:
+        """``leg`` is a ``settlement.OpenLeg`` — stored by the caller (Task 9)
+        once a fill is confirmed, so the settlement sweep can later find it."""
+        self._open_legs[(event_ticker, density_variant)] = leg
+
+    def mark_closed(self, event_ticker: str, density_variant: DensityVariant) -> None:
+        self._open_legs.pop((event_ticker, density_variant), None)
+
+    def open_legs_past_expiry(self, now: datetime) -> list[tuple[tuple[str, str], Any]]:
+        """(key, leg) pairs whose leg.expiry has passed -- what the settlement
+        sweep (Task 9) iterates each cycle."""
+        return [(k, leg) for k, leg in self._open_legs.items() if leg.expiry <= now]
+
+
+def evaluate_bracket(
+    market: dict[str, Any],
+    *,
+    spot: float,
+    vol: float,
+    tte: float,
+    v18: dict[str, V18Density] | None,
+    density_variant: DensityVariant,
+    state: SamplerState,
+    now: datetime,
+    now_monotonic: float,
+    asset: str = "BTC",
+) -> TakerDecision:
+    """Run the full 8-rule chain (in spec order) for one bracket under one
+    density variant. Rules are checked cheapest/most-decisive first so a skip
+    short-circuits before the (slightly) more expensive edge/sizing math."""
+    ticker = market["ticker"]
+    event_ticker = market["event_ticker"]
+    strike_type = market["strike_type"]
+
+    # Rule 6: interior brackets only (MVP).
+    if not bracket_type_ok(strike_type):
+        return TakerDecision(should_trade=False, side=None, reason="bracket_type_not_between")
+
+    # Rule 7 (no-pyramiding half): already holding this event under this variant.
+    if state.has_open_position(event_ticker, density_variant):
+        return TakerDecision(should_trade=False, side=None, reason="already_open_this_event")
+
+    # Rule 4: AS-state halt.
+    if state.as_tracker(asset).halted:
+        return TakerDecision(should_trade=False, side=None, reason="as_halted")
+
+    # Rule 8: cooldown.
+    if state.cooldown_tracker(asset).in_cooldown(now_monotonic):
+        return TakerDecision(should_trade=False, side=None, reason="cooldown_active")
+
+    bid_cents = int(market["yes_bid"])
+    ask_cents = int(market["yes_ask"])
+
+    # Rule 2: spread band.
+    if not spread_band_ok(bid_cents, ask_cents):
+        return TakerDecision(should_trade=False, side=None, reason="spread_out_of_band")
+
+    # Rule 3: staleness.
+    cadence = cadence_of(ticker)
+    quote_age = float(market.get("quote_age_seconds", 0.0))
+    if not staleness_ok(quote_age, cadence):
+        return TakerDecision(should_trade=False, side=None, reason="stale_quote")
+
+    # Model probability for THIS density variant, THIS bracket.
+    p_above = density_source_for(asset, spot=spot, vol=vol, tte=tte, v18=v18)
+    model_prob = band_probability_single(
+        strike_type=strike_type,
+        floor=market.get("floor_strike"),
+        cap=market.get("cap_strike"),
+        p_above=p_above,
+    )
+    model_prob_cents = round(model_prob * 100)
+    market_prob_cents = round((bid_cents + ask_cents) / 2)
+
+    # Rule 1: confidence-asymmetry (the critical gate).
+    side = confidence_asymmetry_side(model_prob_cents, market_prob_cents)
+    if side is None:
+        return TakerDecision(should_trade=False, side=None, reason="not_more_confident_than_market")
+
+    entry_price_cents = ask_cents if side == "yes" else (100 - bid_cents)
+    spread_cents = ask_cents - bid_cents
+    est_fee = _kalshi_fee_cents(entry_price_cents, n_contracts=1)
+    net_edge = net_edge_cents_after_fees(
+        model_prob_cents, entry_price_cents=entry_price_cents, side=side, fee_cents=est_fee
+    )
+
+    # Rule 5: edge threshold with rent cushion.
+    if not edge_threshold_ok(net_edge, spread_cents):
+        return TakerDecision(
+            should_trade=False, side=side, reason="edge_below_threshold", net_edge_cents=net_edge
+        )
+
+    # Rule 7 (size half).
+    edge_prob = net_edge / 100.0
+    kelly = kelly_size_cents(
+        edge_prob=edge_prob, price_cents=entry_price_cents, bankroll_cents=state.bankroll_cents
+    )
+    visible_depth = int(market.get("visible_depth_contracts", 0))
+    size_cents = bounded_size_cents(
+        kelly_cents=kelly, visible_depth_contracts=visible_depth, price_cents=entry_price_cents
+    )
+    if size_cents <= 0:
+        return TakerDecision(
+            should_trade=False, side=side, reason="zero_size_after_bounds", net_edge_cents=net_edge
+        )
+
+    return TakerDecision(
+        should_trade=True,
+        side=side,
+        reason="all_rules_passed",
+        net_edge_cents=net_edge,
+        size_cents=size_cents,
+    )
