@@ -135,30 +135,22 @@ build_active <- function(mat, win_rows) {
 
 # ---- load PIT returns → wide [date × ticker] matrix -------------------------
 
-tickers <- rstrat_universe(opts$data_dir)
-
-rets <- list()
-for (t in tickers) {
-  px <- rstrat_load_prices(opts$data_dir, t, opts$as_of)
-  if (is.null(px) || nrow(px) < 2L) next
-  rets[[t]] <- data.frame(date = px$date[-1],
-                          ret = diff(px$close) / head(px$close, -1L))
-}
-if (length(rets) < 4L) {
+# rstrat_panel rows are dated at the return's REALIZATION date — the same
+# convention the hand-rolled diff(close) matrix here used (rows at px$date[-1]),
+# so all downstream indexing (win_rows ending t-1, day-t realization) is
+# unchanged. Returns spanning > GAP_MAX_CAL_DAYS calendar days are now dropped
+# by the shared loader (intended halt-gap guard).
+panel <- rstrat_panel(opts$data_dir, opts$as_of, value = "ret",
+                      align = "union", min_names = 4L)
+if (is.null(panel)) {
   # Too few names to form pairs — a no-signal result, not an error.
   rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0)); quit(status = 0)
 }
-
-all_dates <- sort(unique(do.call(c, lapply(rets, function(d) d$date))))
+all_dates <- panel$dates
+mat <- panel$mat
 n <- length(all_dates)
 if (n < W + REFIT_EVERY) {
   rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0)); quit(status = 0)
-}
-mat <- matrix(NA_real_, nrow = n, ncol = length(rets),
-              dimnames = list(as.character(all_dates), names(rets)))
-for (t in names(rets)) {
-  d <- rets[[t]]
-  mat[match(as.character(d$date), rownames(mat)), t] <- d$ret
 }
 
 # ---- walk forward: refit monthly, trade each pair's mispricing flag ---------

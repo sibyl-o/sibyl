@@ -83,29 +83,20 @@ estimate_centrality <- function(win_mat) {
   cen
 }
 
-tickers <- rstrat_universe(opts$data_dir)
-
-# Collect PIT daily returns per ticker → align into a wide [date × ticker] matrix.
-rets <- list()
-for (t in tickers) {
-  px <- rstrat_load_prices(opts$data_dir, t, opts$as_of)
-  if (is.null(px) || nrow(px) < 2) next
-  r <- diff(px$close) / head(px$close, -1)
-  rets[[t]] <- data.frame(date = px$date[-1], ret = r)
-}
-if (length(rets) < MIN_NET_NAMES) {
+# PIT daily returns → union-aligned wide [date × ticker] matrix (halt-gap
+# guarded upstream: returns spanning > GAP_MAX_CAL_DAYS calendar days are
+# dropped). Panel rows are dated at each return's REALIZATION date — the same
+# convention the previous hand-rolled diff(close) matrix used (date = px$date[-1]),
+# so all t-indexing below is unchanged.
+panel <- rstrat_panel(opts$data_dir, opts$as_of, value = "ret",
+                      align = "union", min_names = MIN_NET_NAMES)
+if (is.null(panel)) {
   # Too thin to form a network cross-section — emit nothing (no-signal, not error).
   rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0))
   quit(status = 0)
 }
-
-all_dates <- sort(unique(do.call(c, lapply(rets, function(d) d$date))))
-mat <- matrix(NA_real_, nrow = length(all_dates), ncol = length(rets),
-              dimnames = list(as.character(all_dates), names(rets)))
-for (t in names(rets)) {
-  d <- rets[[t]]
-  mat[match(as.character(d$date), rownames(mat)), t] <- d$ret
-}
+all_dates <- panel$dates
+mat <- panel$mat
 n <- length(all_dates)
 
 t0 <- WIN_NET + 1L  # first day with a full trailing network window through t-1
@@ -141,11 +132,9 @@ for (t in t0:n) {
         tilt <- tilt / mean(tilt)
         tilt <- pmin(pmax(tilt, 1 / TILT_CAP), TILT_CAP)
         raw <- base * tilt
-        raw <- raw - mean(raw)                        # enforce dollar-neutral (Σw=0)
-        gross <- sum(abs(raw))
-        if (is.finite(gross) && gross > 0) {
-          w_current[book] <- raw / gross              # gross-normalize (Σ|w|=1)
-        }
+        # Demean (Σw=0) + gross-normalize (Σ|w|=1); NULL (degenerate) => stay flat.
+        w_new <- rstrat_neutralize_weights(raw)
+        if (!is.null(w_new)) w_current[names(w_new)] <- w_new
       }
     }
   }

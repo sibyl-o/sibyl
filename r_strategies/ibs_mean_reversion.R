@@ -14,8 +14,8 @@
 # Return:  port_t = mean_{i in held_t} r_{i,t}   (0.0 when no name is held)
 # PIT:     the position over day t uses only OHLC through t-1; realize r_t.
 
-# Base R only (no specialist package). read_parquet comes from nanoparquet, which
-# _common.R already loads; there is no extra library() to fail loudly here.
+# Base R only (no specialist package); all parquet IO goes through _common.R's
+# rstrat_load_ohlcv, so there is no extra library() to fail loudly here.
 this_file <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))
 this_dir <- if (length(this_file)) dirname(normalizePath(this_file)) else "r_strategies"
 source(file.path(this_dir, "_common.R"))
@@ -48,22 +48,6 @@ roll_max <- function(x, k) {
   if (n < k) return(out)
   for (i in k:n) out[i] <- max(x[(i - k + 1L):i])
   out
-}
-
-# PIT OHLC for one ticker: rows on/before as_of, ascending, sane bars only.
-load_ohlc <- function(data_dir, ticker, as_of) {
-  path <- file.path(data_dir, paste0(ticker, ".parquet"))
-  if (!file.exists(path)) return(NULL)
-  df <- as.data.frame(read_parquet(path))
-  if (!all(c("date", "high", "low", "close") %in% names(df))) return(NULL)
-  df$date <- as.Date(df$date)
-  if (!is.null(as_of)) df <- df[df$date <= as.Date(as_of), ]
-  df <- df[order(df$date), , drop = FALSE]
-  ok <- is.finite(df$high) & is.finite(df$low) & is.finite(df$close) &
-    df$close > 0 & df$low > 0 & df$high >= df$low
-  df <- df[ok, c("date", "high", "low", "close"), drop = FALSE]
-  if (nrow(df) < 2) return(NULL)
-  df
 }
 
 # Per-name enter/exit state machine -> data.frame(date, pos, ret) of realized days.
@@ -111,7 +95,11 @@ tickers <- rstrat_universe(opts$data_dir)
 frames <- list()
 n_names <- 0L
 for (t in tickers) {
-  df <- tryCatch(load_ohlc(opts$data_dir, t, opts$as_of), error = function(e) NULL)
+  # Shared PIT OHLCV loader (_common.R): date<=as_of cut, ascending, finite/>0
+  # bars with high>=low — the same sanity contract the old local loader enforced.
+  # tryCatch kept: per-name skip on ANY load error (not just the read the helper
+  # guards internally) — one bad file must not kill the universe.
+  df <- tryCatch(rstrat_load_ohlcv(opts$data_dir, t, opts$as_of), error = function(e) NULL)
   if (is.null(df) || nrow(df) < MIN_HISTORY + 1L) next  # need the band + a return day
   rows <- tryCatch(name_positions(df), error = function(e) NULL)
   if (is.null(rows) || nrow(rows) == 0) next

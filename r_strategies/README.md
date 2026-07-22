@@ -25,7 +25,7 @@ shared scaffold; the full per-file edge/package table lives in
 
 | File | Edge | Specialist package |
 |------|------|--------------------|
-| `_common.R` | Shared helpers: arg parsing, PIT price loading (`date <= as_of`), universe listing, equal-weight market index, JSONL writing. **Source this; keep each strategy to its signal logic.** | `nanoparquet`, `jsonlite` |
+| `_common.R` | Shared helpers (2026-07-21 consolidation): arg parsing (loud `--as-of`/`--out`), PIT price/return/OHLCV loading (`rstrat_load_prices`/`rstrat_load_returns`/`rstrat_load_ohlcv` — the SINGLE `date <= as_of` + halt-gap boundary), wide-panel builders (`rstrat_panel`/`rstrat_align`), market index (coverage-floored), PIT universe cap (`rstrat_cap_by_history`/`rstrat_selection_date`), book weights (`rstrat_neutralize_weights`), AR(1)/OU (`rstrat_fit_ar1`), MP edge (`rstrat_mp_edge`), GK variance (`rstrat_gk_var`), worker count (`rstrat_cores`), JSONL writing. **Source this; keep each strategy to its signal logic — never hand-roll these.** | `nanoparquet`, `jsonlite` |
 | `reference_xsec_reversal.R` | Short-horizon cross-sectional reversal (the reference implementation) | none (base R) |
 | `cointegration_basket.R` | Johansen cointegrating-basket mean-reversion | `urca` |
 | `kalman_trend.R` | State-space local-linear-trend following | `KFAS` |
@@ -112,6 +112,19 @@ Driven weekly by **`deploy/systemd-user/sibyl-r-strategies.{service,timer}`**
 - **PIT discipline.** Every weight on day *t* uses only data through *t-1* (or *t*
   for that day's realized return). `_common.R::rstrat_load_prices` enforces
   `date <= as_of`; don't defeat it.
+- **Halt-gap guard (2026-07-21).** The shared return loaders drop any "daily"
+  return spanning > `GAP_MAX_CAL_DAYS = 5` calendar days between available rows —
+  a halt/gap reopen move booked as a 1-day return is the classic short-horizon
+  reversal-Sharpe inflator (review finding). All 26 strategies inherit this via
+  `rstrat_load_returns`/`rstrat_panel`/`rstrat_market_index`.
+- **Scaffold is consolidated — don't fork it back.** The wide [date × ticker]
+  matrix, OHLCV loading, dollar-neutral weights, AR(1)/MP-edge/GK math each had
+  2–13 divergent per-file copies before 2026-07-21 (each copy could drift
+  PIT-wrong independently). They now live once in `_common.R`; a new strategy
+  that hand-rolls any of them should be rejected in review. `dcc` and
+  `transfer_entropy` additionally fan their refit windows across
+  `rstrat_cores()` via `mclapply` (each refit is a pure function of its own
+  strictly-prior window; carry-forward state is replayed sequentially).
 - **Compute / parallelism.** Per-strategy Rscript timeout is **900s**
   (`DEFAULT_TIMEOUT_S`). R already links multi-threaded OpenBLAS on gmk, so
   matrix ops (eigen/cov/regression) fan across cores for free. For the

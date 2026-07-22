@@ -45,15 +45,12 @@ no_signal <- function() {
 select_basket <- function(data_dir, as_of, n_target, min_len, select_window) {
   cand <- list()
   for (tk in rstrat_universe(data_dir)) {
-    path <- file.path(data_dir, paste0(tk, ".parquet"))
-    df <- tryCatch(as.data.frame(read_parquet(path)), error = function(e) NULL)
-    if (is.null(df) || !all(c("date", "close") %in% names(df))) next
-    df$date <- as.Date(df$date)
-    if (!is.null(as_of)) df <- df[df$date <= as.Date(as_of), ]
-    df <- df[is.finite(df$close) & df$close > 0, ]
-    if (nrow(df) < min_len) next
-    v <- if ("volume" %in% names(df)) suppressWarnings(as.numeric(df$volume)) else rep(NA_real_, nrow(df))
-    cand[[tk]] <- data.frame(date = df$date, close = df$close, volume = v)
+    # Shared PIT boundary (rstrat_load_ohlcv): date<=as_of + full-bar sanity —
+    # the per-file direct read this replaced only sanity-checked close (review
+    # consolidation, 2026-07-21).
+    df <- rstrat_load_ohlcv(data_dir, tk, as_of)
+    if (is.null(df) || nrow(df) < min_len) next
+    cand[[tk]] <- df[, c("date", "close", "volume")]
   }
   if (length(cand) < MIN_BASKET) return(character(0))
   # t0 = the select_window-th earliest distinct date across eligible candidates —
@@ -99,46 +96,49 @@ dcc_avg_corr <- function(win) {
 basket <- select_basket(opts$data_dir, opts$as_of, BASKET_N, MIN_HISTORY, W)
 if (length(basket) < MIN_BASKET) no_signal()
 
-# PIT daily returns per basket name, aligned on the common (intersection) dates so
-# the DCC sees a complete rectangular matrix with no NAs.
+# PIT daily returns per basket name (shared loader: halt-gap guarded), aligned on
+# the common (intersection) dates so the DCC sees a complete rectangle, no NAs.
 rets <- list()
 for (tk in basket) {
-  px <- rstrat_load_prices(opts$data_dir, tk, opts$as_of)
-  if (is.null(px) || nrow(px) < 2) next
-  rets[[tk]] <- data.frame(date = px$date[-1],
-                           ret = diff(px$close) / head(px$close, -1))
+  d <- rstrat_load_returns(opts$data_dir, tk, opts$as_of)
+  if (is.null(d)) next
+  rets[[tk]] <- d
 }
 if (length(rets) < MIN_BASKET) no_signal()
 
-common <- Reduce(intersect, lapply(rets, function(d) as.character(d$date)))
-common <- sort(as.Date(common))
-if (length(common) < W + REFIT_EVERY) no_signal()
-
-R <- matrix(NA_real_, length(common), length(rets),
-            dimnames = list(as.character(common), names(rets)))
-for (tk in names(rets)) {
-  d <- rets[[tk]]
-  d <- d[as.character(d$date) %in% rownames(R), , drop = FALSE]  # gap-safe: only common dates
-  R[as.character(d$date), tk] <- d$ret
-}
+al <- rstrat_align(rets, "intersect")
+if (is.null(al) || nrow(al$mat) < W + REFIT_EVERY || ncol(al$mat) < MIN_BASKET) no_signal()
+R <- al$mat
 # Intersection alignment guarantees a complete rectangle — assert, don't silently drop.
 stopifnot(all(is.finite(R)))
-if (nrow(R) < W + REFIT_EVERY || ncol(R) < MIN_BASKET) no_signal()
 
-R_dates <- as.Date(rownames(R))
+R_dates <- al$dates
 idx_ret <- rowMeans(R)                       # equal-weight basket index return
 T_n <- nrow(R)
+
+# Each refit's DCC fit is a pure function of its own window (the only cross-
+# iteration state, avg_corr carry-forward, is replayed sequentially below) —
+# so fit ALL refit windows in parallel across rstrat_cores() (review
+# parallelization, 2026-07-21; was ~48 sequential dccfits at seconds each).
+refit_ts <- seq.int(W + 1L, T_n)
+refit_ts <- refit_ts[(refit_ts - W - 1L) %% REFIT_EVERY == 0L]
+ac_list <- parallel::mclapply(refit_ts, function(t) {
+  tryCatch(dcc_avg_corr(R[(t - W):(t - 1L), , drop = FALSE]), error = function(e) NA_real_)
+}, mc.cores = rstrat_cores())
+ac_at <- vapply(ac_list, function(x) {
+  if (is.numeric(x) && length(x) == 1L && is.finite(x)) x else NA_real_  # try-error safe
+}, numeric(1))
+names(ac_at) <- as.character(refit_ts)
 
 pos <- rep(0, T_n)
 avg_corr <- NA_real_
 for (t in seq_len(T_n)) {
   if (t <= W) next
-  # PIT: refit only on the window ending at t-1; carry avg_corr forward between refits.
-  if ((t - W - 1L) %% REFIT_EVERY == 0L) {
-    win <- R[(t - W):(t - 1L), , drop = FALSE]
-    ac <- tryCatch(dcc_avg_corr(win), error = function(e) NA_real_)
-    if (is.finite(ac)) avg_corr <- ac
-  }
+  # PIT: each refit used only the window ending at t-1 (computed above); the
+  # carry-forward replay preserves the exact sequential semantics — a failed
+  # refit keeps the previous block's avg_corr, never fabricates.
+  key <- as.character(t)
+  if (key %in% names(ac_at) && is.finite(ac_at[[key]])) avg_corr <- ac_at[[key]]
   if (!is.finite(avg_corr)) next
   # HIGH exposure when correlation LOW; scale linearly to 0 as it spikes.
   pos[t] <- max(min((CORR_HIGH - avg_corr) / (CORR_HIGH - CORR_LOW), 1), 0)

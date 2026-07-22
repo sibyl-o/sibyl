@@ -66,13 +66,19 @@ if (length(series) < 4) {
   rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0)); quit(status = 0)
 }
 
-all_dates <- sort(Reduce(intersect, lapply(series, function(s) as.character(s$date))))
-all_dates <- as.Date(all_dates)
-if (length(all_dates) < W + T_TRADE) {
+# Complete-rectangle alignment of the CAPPED frames (shared scaffold; align
+# AFTER the cap so short-history names can't collapse the common-date axis).
+# No gap guard here: these are log-price LEVELS — diffs are taken below on the
+# aligned axis, exactly as before.
+aligned <- rstrat_align(series, "intersect")
+if (is.null(aligned) || length(aligned$dates) < W + T_TRADE) {
   rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0)); quit(status = 0)
 }
-P <- sapply(series, function(s) s$logp[match(as.character(all_dates), as.character(s$date))])
-rownames(P) <- as.character(all_dates)
+all_dates <- aligned$dates
+P <- aligned$mat
+# Row-date convention: P rows are LEVEL dates (not rstrat_panel's realization-
+# dated returns). R = diff(P) keeps the file's original offset — row k is the
+# return realized on day k+1, so R[d - 1L, ] below is the return INTO day d.
 R <- diff(P)  # log returns; row k = return realized on day k+1 (into day k+1)
 
 # Quick Engle-Granger cointegration screen: OLS logp1 ~ logp2 over the window,

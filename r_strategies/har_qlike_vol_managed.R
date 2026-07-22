@@ -6,7 +6,7 @@
 # (RV/s2 - log(RV/s2) - 1) rather than OLS — QLIKE is the variance-forecast-proper
 # scoring rule (scale-invariant, asymmetrically penalizes under-prediction of vol),
 # so the sigma we size on is calibrated for exactly this vol-targeting use. RV is a
-# Garman-Klass RANGE estimator (OHLC read straight from parquet), far tighter than
+# Garman-Klass RANGE estimator (OHLC via rstrat_load_ohlcv), far tighter than
 # squared daily returns (which are the fail-safe fallback where OHLC is unusable).
 #
 # Position_t = sign(mom_{60d,t}) * clip(target_vol / sqrt(RVhat_{t+1}), 0, 3);
@@ -32,32 +32,21 @@ POS_CAP      <- 3.0      # max leverage from the inverse-vol scaler
 RV_FLOOR     <- 1e-8     # variance floor (~0.01% daily vol) so QLIKE's log stays finite
 
 # ---- Index-level Garman-Klass range RV proxy --------------------------------
-# For each name, per day: GK = 0.5*(ln H/L)^2 - (2 ln2 - 1)*(ln C/O)^2 (a range
-# variance estimator, ~8x more efficient than squared returns). Average across the
-# universe -> one index-level daily RV series. PIT (date <= as_of). Reads OHLC
-# directly from parquet since rstrat_load_prices returns only (date, close).
+# For each name, per day: GK via rstrat_gk_var (a range variance estimator, ~8x
+# more efficient than squared returns). Average across the universe -> one
+# index-level daily RV series. OHLC comes from rstrat_load_ohlcv (the shared PIT
+# date<=as_of cut + bar-sanity contract: finite, >0, high>=low) since
+# rstrat_load_prices returns only (date, close).
 build_rv_gk <- function(data_dir, as_of) {
   tickers <- rstrat_universe(data_dir)
   dfs <- list()
   for (t in tickers) {
-    path <- file.path(data_dir, paste0(t, ".parquet"))
-    if (!file.exists(path)) next
-    df <- tryCatch(as.data.frame(read_parquet(path)), error = function(e) NULL)
+    df <- rstrat_load_ohlcv(data_dir, t, as_of)
     if (is.null(df)) next
-    if (!all(c("date", "open", "high", "low", "close") %in% names(df))) next
-    df$date <- as.Date(df$date)
-    if (!is.null(as_of)) df <- df[df$date <= as.Date(as_of), ]
-    if (nrow(df) == 0) next
-    o <- df$open; h <- df$high; l <- df$low; c <- df$close
-    ok <- is.finite(o) & is.finite(h) & is.finite(l) & is.finite(c) &
-      o > 0 & h > 0 & l > 0 & c > 0 & h >= l
-    if (!any(ok)) next
-    hl <- log(h[ok] / l[ok])
-    co <- log(c[ok] / o[ok])
-    gk <- 0.5 * hl^2 - (2 * log(2) - 1) * co^2
+    gk <- rstrat_gk_var(df$open, df$high, df$low, df$close)
     keep <- is.finite(gk) & gk > 0        # drop degenerate (zero-range) name-days
     if (!any(keep)) next
-    dfs[[t]] <- data.frame(date = df$date[ok][keep], gk = gk[keep])
+    dfs[[t]] <- data.frame(date = df$date[keep], gk = gk[keep])
   }
   if (length(dfs) == 0) return(NULL)
   all <- do.call(rbind, dfs)

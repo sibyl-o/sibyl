@@ -73,6 +73,39 @@ rstrat_write_returns <- function(out_path, dates, returns) {
   invisible(length(returns))
 }
 
+# Halt-gap guard for daily returns: a return spanning more than this many
+# CALENDAR days between consecutive available rows (weekend=3, long weekend=4)
+# is a multi-day gap return (halt / missing rows / rows dropped by the sanity
+# filter) masquerading as a 1-day move — the classic short-horizon-reversal
+# Sharpe inflator (review finding, 2026-07-18). Such returns are DROPPED, not
+# spliced into the daily series.
+GAP_MAX_CAL_DAYS <- 5L
+
+# Point-in-time per-ticker daily returns: (date, ret), ascending, PIT via
+# rstrat_load_prices (date <= as_of), gap-guarded per GAP_MAX_CAL_DAYS. This is
+# THE single source for daily return series — strategies must not hand-roll
+# diff(close)/head(close,-1) (each copy re-derives the splice bug independently).
+#
+# Why DROP the gapped row rather than keep it as NA (panel question, 2026-07-21):
+# for every union-aligned consumer the two are identical (the matrix cell is NA
+# either way); for intersect-aligned consumers an NA row would poison the
+# complete-rectangle invariant (dcc's stopifnot) whereas dropping correctly
+# removes the date from the common axis. No consumer runs positional windows
+# over the raw return FRAME, so no window silently "stitches" across the seam
+# at the frame level. The reopen move itself is deliberately excluded from
+# realization: booking a multi-day halt move as 1-day P&L is the exact artifact
+# the guard exists to kill, and no PIT strategy could have traded into it.
+rstrat_load_returns <- function(data_dir, ticker, as_of, max_gap_days = GAP_MAX_CAL_DAYS) {
+  px <- rstrat_load_prices(data_dir, ticker, as_of)
+  if (is.null(px) || nrow(px) < 2L) return(NULL)
+  ret <- diff(px$close) / head(px$close, -1)
+  gap <- as.numeric(diff(px$date))
+  keep <- is.finite(ret) & gap <= max_gap_days
+  d <- data.frame(date = px$date[-1], ret = ret)[keep, , drop = FALSE]
+  if (nrow(d) == 0L) return(NULL)
+  d
+}
+
 # Equal-weight daily market index across the universe: a data.frame(date, ret,
 # price) where price is the cumulative (1+ret) level (starts at 1). PIT — only
 # data on/before as_of. NULL if fewer than `min_names` names are available.
@@ -87,9 +120,9 @@ rstrat_market_index <- function(data_dir, as_of = NULL, min_names = 20) {
   tickers <- rstrat_universe(data_dir)
   rets <- list()
   for (t in tickers) {
-    px <- rstrat_load_prices(data_dir, t, as_of)
-    if (is.null(px) || nrow(px) < 2) next
-    rets[[t]] <- data.frame(date = px$date[-1], ret = diff(px$close) / head(px$close, -1))
+    d <- rstrat_load_returns(data_dir, t, as_of)   # PIT + halt-gap guarded
+    if (is.null(d)) next
+    rets[[t]] <- d
   }
   if (length(rets) < min_names) return(NULL)
   all_dates <- sort(unique(do.call(c, lapply(rets, function(d) d$date))))
@@ -106,6 +139,163 @@ rstrat_market_index <- function(data_dir, as_of = NULL, min_names = 20) {
   idx <- rowMeans(mat, na.rm = TRUE)
   idx[!is.finite(idx)] <- 0
   data.frame(date = all_dates, ret = idx, price = cumprod(1 + idx))
+}
+
+# Aligned [date x ticker] panel — the wide-matrix scaffold every cross-sectional
+# strategy previously hand-rolled (~13 divergent copies; review 2026-07-18).
+#   value: "ret"  -> daily returns (PIT + halt-gap guarded), row dated at the
+#                    return's REALIZATION date (the only supported convention);
+#          "logp" -> log close levels (PIT; gap guard N/A to levels — diffs are
+#                    the caller's own business on the aligned axis).
+#   align: "union"     -> all dates any name has; missing cells NA;
+#          "intersect" -> only dates EVERY name has (complete rectangle).
+# Returns list(dates, mat, frames) or NULL when < min_names usable names.
+# NOTE for align="intersect" + value="ret": a gap-dropped return removes that
+# date from the name's frame, so the intersection drops the date for ALL names.
+rstrat_panel <- function(data_dir, as_of, value = c("ret", "logp"),
+                         align = c("union", "intersect"), min_names = 2L,
+                         max_gap_days = GAP_MAX_CAL_DAYS) {
+  value <- match.arg(value)
+  align <- match.arg(align)
+  frames <- list()
+  for (tk in rstrat_universe(data_dir)) {
+    if (value == "ret") {
+      d <- rstrat_load_returns(data_dir, tk, as_of, max_gap_days = max_gap_days)
+      if (is.null(d)) next
+      frames[[tk]] <- d
+    } else {
+      px <- rstrat_load_prices(data_dir, tk, as_of)
+      if (is.null(px) || nrow(px) < 2L) next
+      frames[[tk]] <- data.frame(date = px$date, val = log(px$close))
+    }
+  }
+  if (length(frames) < min_names) return(NULL)
+  aligned <- rstrat_align(frames, align)
+  if (is.null(aligned)) return(NULL)
+  c(aligned, list(frames = frames))
+}
+
+# Align a named list of per-ticker frames (each with $date + one value column)
+# into a [date x ticker] matrix. Split out of rstrat_panel so the PIT-capped
+# strategies can load frames -> rstrat_cap_by_history -> align the capped set.
+rstrat_align <- function(frames, align = c("union", "intersect")) {
+  align <- match.arg(align)
+  dts <- lapply(frames, function(d) d$date)
+  dates <- if (align == "union") {
+    sort(unique(do.call(c, dts)))
+  } else {
+    sort(as.Date(Reduce(intersect, lapply(dts, as.character))))
+  }
+  if (length(dates) < 2L) return(NULL)
+  mat <- matrix(NA_real_, length(dates), length(frames),
+                dimnames = list(as.character(dates), names(frames)))
+  key <- as.character(dates)
+  for (tk in names(frames)) {
+    d <- frames[[tk]]
+    stopifnot(ncol(d) == 2L)               # frames are (date, value) by contract
+    if (anyDuplicated(d$date)) {
+      # Duplicate rowname assignment would silently keep the LAST row — corrupt
+      # data must fail loudly, not win quietly (panel review, 2026-07-21).
+      stop("rstrat_align: duplicate dates in frame '", tk, "'")
+    }
+    d <- d[as.character(d$date) %in% key, , drop = FALSE]  # gap-safe assignment
+    mat[as.character(d$date), tk] <- d[[2L]]
+  }
+  list(dates = dates, mat = mat)
+}
+
+# Direct-parquet OHLCV loader — the PIT boundary for strategies needing more
+# than close (rstrat_load_prices is close-only). Previously copy-pasted in 4
+# files with DRIFTED sanity filters (review 2026-07-18); this is now the single
+# place the date<=as_of cut + bar-sanity contract lives. An unreadable/corrupt
+# file returns NULL (per-name skip) — one bad file must not kill the universe.
+rstrat_load_ohlcv <- function(data_dir, ticker, as_of, require_hl = TRUE) {
+  path <- file.path(data_dir, paste0(ticker, ".parquet"))
+  if (!file.exists(path)) return(NULL)
+  df <- tryCatch(as.data.frame(read_parquet(path)), error = function(e) NULL)
+  need <- c("date", "open", "high", "low", "close")
+  if (is.null(df) || !all(need %in% names(df))) return(NULL)
+  df$date <- as.Date(df$date)
+  if (!is.null(as_of)) df <- df[df$date <= as.Date(as_of), ]
+  if (!("volume" %in% names(df))) df$volume <- NA_real_
+  df <- df[order(df$date), c("date", "open", "high", "low", "close", "volume")]
+  ok <- is.finite(df$open) & df$open > 0 & is.finite(df$high) & df$high > 0 &
+    is.finite(df$low) & df$low > 0 & is.finite(df$close) & df$close > 0
+  if (require_hl) ok <- ok & df$high >= df$low
+  df <- df[ok, , drop = FALSE]
+  if (nrow(df) == 0L) return(NULL)
+  df
+}
+
+# Dollar-neutral, gross-normalized book weights from a raw signal vector:
+# demean (sum w = 0) then scale to sum|w| = 1. Names preserved; non-finite
+# entries dropped. NULL when fewer than 2 finite names or a degenerate gross —
+# the caller goes flat. Previously ~6 drifted copies (review 2026-07-18).
+rstrat_neutralize_weights <- function(raw) {
+  # FULL-LENGTH return (panel review, 2026-07-21): non-finite entries become 0
+  # weight instead of being dropped, so the output always aligns positionally
+  # with the input — a shortened vector invited silent recycling misalignment
+  # in future callers (`w * returns` with mismatched lengths). For callers that
+  # pass an already-masked all-finite vector (all current ones), the output is
+  # byte-identical to the old drop version.
+  m <- is.finite(raw)
+  if (sum(m) < 2L) return(NULL)
+  w <- raw
+  w[!m] <- 0
+  w[m] <- w[m] - mean(w[m])
+  g <- sum(abs(w[m]))
+  if (!is.finite(g) || g <= 0) return(NULL)
+  w / g
+}
+
+# Garman-Klass single-bar variance from OHLC (all > 0, high >= low — enforced
+# upstream by rstrat_load_ohlcv). Previously duplicated verbatim in two files.
+rstrat_gk_var <- function(o, h, l, c) {
+  0.5 * (log(h / l))^2 - (2 * log(2) - 1) * (log(c / o))^2
+}
+
+# Marchenko-Pastur upper support edge for a unit-variance correlation matrix
+# with aspect ratio q = n_names/n_obs. Uses RMTstat::qmp (the reference
+# implementation) when installed; the analytic (1+sqrt(q))^2 is the SAME
+# mathematical bound (exact support edge), not a different estimator, so the
+# fallback is not a silent model substitution. Previously two drifted copies.
+rstrat_mp_edge <- function(n_names, n_obs) {
+  edge <- NA_real_
+  if (requireNamespace("RMTstat", quietly = TRUE)) {
+    edge <- tryCatch(RMTstat::qmp(1, ndf = n_obs, pdim = n_names, var = 1),
+                     error = function(e) NA_real_)
+  }
+  if (!is.finite(edge) || edge <= 0) edge <- (1 + sqrt(n_names / n_obs))^2
+  edge
+}
+
+# Discrete-OU / AR(1) fit on a level series x (moment estimators; n-2 residual
+# variance convention). Returns NULL unless 0 < b < 1 with finite, positive
+# equilibrium sigma — i.e. a trustworthy mean-reverting fit. Previously two
+# drifted copies (lm-based vs moment-based) with different variance conventions.
+rstrat_fit_ar1 <- function(x) {
+  n <- length(x)
+  if (n < 3L || any(!is.finite(x))) return(NULL)
+  x0 <- x[-n]
+  x1 <- x[-1]
+  mx0 <- mean(x0)
+  vx0 <- mean((x0 - mx0)^2)
+  if (!is.finite(vx0) || vx0 <= 0) return(NULL)
+  b <- mean((x0 - mx0) * (x1 - mean(x1))) / vx0
+  if (!is.finite(b) || b <= 0 || b >= 1) return(NULL)
+  a <- mean(x1) - b * mx0
+  zeta <- x1 - (a + b * x0)
+  var_zeta <- sum(zeta^2) / (length(zeta) - 2L)
+  if (!is.finite(var_zeta) || var_zeta <= 0) return(NULL)
+  sigma_eq <- sqrt(var_zeta / (1 - b^2))
+  if (!is.finite(sigma_eq) || sigma_eq <= 0) return(NULL)
+  list(
+    b = b,
+    mu = a / (1 - b),
+    sigma_eq = sigma_eq,
+    kappa_ann = -log(b) * 252,
+    halflife_days = log(2) / -log(b)
+  )
 }
 
 # PIT-safe universe cap: keep the `n_keep` series with the longest history

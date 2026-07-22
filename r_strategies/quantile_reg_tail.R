@@ -34,22 +34,21 @@ MIN_NAMES     <- 20L    # min cross-section width to form a decile book
 MIN_TRAIN_OBS <- 250L   # min pooled panel rows before an rq fit is trustworthy
 BETA_NAMES    <- c("(Intercept)", "mom20", "gkvol", "c2v", "ret5")
 
-# Read one ticker's PIT OHLCV+vwap frame directly (rstrat_load_prices is close-only).
+# PIT OHLCV via the shared loader (rstrat_load_prices is close-only), which also
+# enforces high >= low — a sanity bar the old private copy lacked (INTENDED
+# behavior change, helper consolidation). vwap sits outside rstrat_load_ohlcv's
+# OHLCV contract, so it is re-read and joined by date onto the sanity-filtered
+# bars; a missing vwap column still skips the name (as before), while per-row
+# NA/Inf vwap flows into c2v and drops that obs downstream (also as before).
 load_ohlcv <- function(data_dir, ticker, as_of) {
+  bars <- rstrat_load_ohlcv(data_dir, ticker, as_of)
+  if (is.null(bars)) return(NULL)
   path <- file.path(data_dir, paste0(ticker, ".parquet"))
-  if (!file.exists(path)) return(NULL)
-  df <- tryCatch(as.data.frame(read_parquet(path)), error = function(e) NULL)
-  if (is.null(df)) return(NULL)
-  need <- c("date", "open", "high", "low", "close", "vwap")
-  if (!all(need %in% names(df))) return(NULL)
-  df$date <- as.Date(df$date)
-  if (!is.null(as_of)) df <- df[df$date <= as.Date(as_of), ]
-  df <- df[order(df$date), ]
-  ok <- is.finite(df$close) & df$close > 0 & is.finite(df$open) & df$open > 0 &
-        is.finite(df$high) & df$high > 0 & is.finite(df$low) & df$low > 0
-  df <- df[ok, ]
-  if (nrow(df) < max(LOOKBACK_MOM, GK_WINDOW) + 2L) return(NULL)
-  df
+  raw <- tryCatch(as.data.frame(read_parquet(path)), error = function(e) NULL)
+  if (is.null(raw) || !("vwap" %in% names(raw))) return(NULL)
+  bars$vwap <- raw$vwap[match(bars$date, as.Date(raw$date))]
+  if (nrow(bars) < max(LOOKBACK_MOM, GK_WINDOW) + 2L) return(NULL)
+  bars
 }
 
 # Per-ticker frame of realized daily return + as-of-date factors.
@@ -60,7 +59,7 @@ build_ticker <- function(df) {
   mom20 <- c(rep(NA, LOOKBACK_MOM), C[(LOOKBACK_MOM + 1):n] / C[1:(n - LOOKBACK_MOM)] - 1)
   ret5  <- c(rep(NA, REV_LOOKBACK), C[(REV_LOOKBACK + 1):n] / C[1:(n - REV_LOOKBACK)] - 1)
   c2v   <- C / vw - 1                                                          # NA/Inf if vwap absent → obs dropped
-  gk1   <- 0.5 * (log(H / L))^2 - (2 * log(2) - 1) * (log(C / O))^2            # per-day Garman-Klass variance
+  gk1   <- rstrat_gk_var(O, H, L, C)                                           # per-day Garman-Klass variance
   gk1[!is.finite(gk1)] <- NA
   gk_roll <- stats::filter(gk1, rep(1 / GK_WINDOW, GK_WINDOW), sides = 1)
   gkvol <- sqrt(pmax(as.numeric(gk_roll), 0))
