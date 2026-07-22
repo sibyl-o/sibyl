@@ -85,6 +85,16 @@ GAP_MAX_CAL_DAYS <- 5L
 # rstrat_load_prices (date <= as_of), gap-guarded per GAP_MAX_CAL_DAYS. This is
 # THE single source for daily return series — strategies must not hand-roll
 # diff(close)/head(close,-1) (each copy re-derives the splice bug independently).
+#
+# Why DROP the gapped row rather than keep it as NA (panel question, 2026-07-21):
+# for every union-aligned consumer the two are identical (the matrix cell is NA
+# either way); for intersect-aligned consumers an NA row would poison the
+# complete-rectangle invariant (dcc's stopifnot) whereas dropping correctly
+# removes the date from the common axis. No consumer runs positional windows
+# over the raw return FRAME, so no window silently "stitches" across the seam
+# at the frame level. The reopen move itself is deliberately excluded from
+# realization: booking a multi-day halt move as 1-day P&L is the exact artifact
+# the guard exists to kill, and no PIT strategy could have traded into it.
 rstrat_load_returns <- function(data_dir, ticker, as_of, max_gap_days = GAP_MAX_CAL_DAYS) {
   px <- rstrat_load_prices(data_dir, ticker, as_of)
   if (is.null(px) || nrow(px) < 2L) return(NULL)
@@ -182,6 +192,12 @@ rstrat_align <- function(frames, align = c("union", "intersect")) {
   key <- as.character(dates)
   for (tk in names(frames)) {
     d <- frames[[tk]]
+    stopifnot(ncol(d) == 2L)               # frames are (date, value) by contract
+    if (anyDuplicated(d$date)) {
+      # Duplicate rowname assignment would silently keep the LAST row — corrupt
+      # data must fail loudly, not win quietly (panel review, 2026-07-21).
+      stop("rstrat_align: duplicate dates in frame '", tk, "'")
+    }
     d <- d[as.character(d$date) %in% key, , drop = FALSE]  # gap-safe assignment
     mat[as.character(d$date), tk] <- d[[2L]]
   }
@@ -216,10 +232,18 @@ rstrat_load_ohlcv <- function(data_dir, ticker, as_of, require_hl = TRUE) {
 # entries dropped. NULL when fewer than 2 finite names or a degenerate gross —
 # the caller goes flat. Previously ~6 drifted copies (review 2026-07-18).
 rstrat_neutralize_weights <- function(raw) {
-  raw <- raw[is.finite(raw)]
-  if (length(raw) < 2L) return(NULL)
-  w <- raw - mean(raw)
-  g <- sum(abs(w))
+  # FULL-LENGTH return (panel review, 2026-07-21): non-finite entries become 0
+  # weight instead of being dropped, so the output always aligns positionally
+  # with the input — a shortened vector invited silent recycling misalignment
+  # in future callers (`w * returns` with mismatched lengths). For callers that
+  # pass an already-masked all-finite vector (all current ones), the output is
+  # byte-identical to the old drop version.
+  m <- is.finite(raw)
+  if (sum(m) < 2L) return(NULL)
+  w <- raw
+  w[!m] <- 0
+  w[m] <- w[m] - mean(w[m])
+  g <- sum(abs(w[m]))
   if (!is.finite(g) || g <= 0) return(NULL)
   w / g
 }
