@@ -31,6 +31,7 @@ import logging
 import os
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from sibyl.domains.crypto.llm_signals.narrative_regime import (
@@ -46,6 +47,10 @@ from sibyl.domains.crypto.llm_signals.signal_cache import (
     LLMSignalCache,
     LLMSignalCacheConfig,
     LLMSignalSnapshot,
+)
+from sibyl.domains.crypto.llm_signals.snapshot_log import (
+    DEFAULT_SNAPSHOT_LOG_PATH,
+    persisting_refresh_fn,
 )
 
 logger = logging.getLogger(__name__)
@@ -224,11 +229,27 @@ def make_llm_signal_cache(
             assets=list(cfg.get("llm_signals_assets", ["BTC", "ETH"])),
             max_daily_cost_usd=float(cfg.get("llm_signals_max_daily_cost_usd", 5.0)),
         )
-        cache = LLMSignalCache(cache_cfg, refresh_fn=refresher)
+        # WS2-A PR-A2: persist every served snapshot so a future challenger can
+        # train on EXACTLY what was served (the #1363 skew fix). The decorator
+        # wraps the pure refresher; one row per refresh cycle per asset (NOT per
+        # get(), which re-serves the cached snapshot for the whole TTL). The
+        # write is fail-soft — a disk failure degrades to "no accrual", never to
+        # "no signal", so production trading is unaffected.
+        snapshot_log_path = Path(
+            cfg.get("llm_signals_snapshot_log_path", str(DEFAULT_SNAPSHOT_LOG_PATH))
+        )
+        persisting_refresher = persisting_refresh_fn(
+            refresher,
+            path=snapshot_log_path,
+            llm_backed=analyzer._use_llm,  # noqa: SLF001 — provenance stamp
+            ttl_seconds=cache_cfg.ttl_seconds,
+        )
+        cache = LLMSignalCache(cache_cfg, refresh_fn=persisting_refresher)
         logger.info(
-            "LLM signal cache enabled (assets=%s, llm_backed=%s)",
+            "LLM signal cache enabled (assets=%s, llm_backed=%s, snapshot_log=%s)",
             cache_cfg.assets,
             analyzer._use_llm,  # noqa: SLF001 — observability only
+            snapshot_log_path,
         )
         return cache
     except Exception:  # noqa: BLE001
