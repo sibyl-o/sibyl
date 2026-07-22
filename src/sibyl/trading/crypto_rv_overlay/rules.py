@@ -1,4 +1,6 @@
-"""Phase-C taker rules (panel-designed, docs/superpowers/specs/2026-07-21-crypto-rv-overlay-design.md).
+"""Phase-C taker rules (panel-designed).
+
+See docs/superpowers/specs/2026-07-21-crypto-rv-overlay-design.md.
 
 Pure, stateless gates 1/2/3/5/6/7 from the MVP taker rule set. Rules 4 (AS-state
 halt) and 8 (realized-AS cooldown) are STATEFUL and live in as_state.py — they
