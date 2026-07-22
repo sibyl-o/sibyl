@@ -157,6 +157,44 @@ class NewsSentimentAnalyzer:
                 )
                 return NewsSentimentSnapshot()
 
+    def fetch_headlines(self, asset: str = "BTC", limit: int = 20) -> list[str]:
+        """Fetch recent raw headline titles (lookback-filtered, capped).
+
+        WS2-A: the LLM signal pipeline (``llm_signals/refresh.py``) needs the
+        raw titles for :class:`ClaudeNewsAnalyzer` — ``fetch`` aggregates and
+        discards them. Same endpoint, same fail-soft contract: any error →
+        ``[]`` (the analyzer then returns its neutral default), never raises.
+        """
+        try:
+            params: dict[str, str] = {"lang": "EN", "categories": asset.upper()}
+            if self._config.api_key:
+                params["api_key"] = self._config.api_key
+            with httpx.Client(timeout=self._config.timeout) as client:
+                self._limiter.acquire()
+                resp = client.get(self._config.base_url, params=params)
+                if self._limiter.handle_response(resp):
+                    self._limiter.acquire()
+                    resp = client.get(self._config.base_url, params=params)
+                resp.raise_for_status()
+                data = resp.json()
+            articles = data.get("Data", [])
+            if not isinstance(articles, list):
+                return []
+            cutoff = time.time() - self._config.lookback_hours * 3600
+            titles: list[str] = []
+            for a in articles:
+                if not isinstance(a, dict) or a.get("published_on", 0) < cutoff:
+                    continue
+                title = a.get("title", "")
+                if isinstance(title, str) and title:
+                    titles.append(title)
+                if len(titles) >= limit:
+                    break
+            return titles
+        except Exception:
+            logger.warning("News headline fetch failed for %s", asset, exc_info=True)
+            return []
+
     # ── Scoring ─────────────────────────────────────────────────────
 
     @staticmethod

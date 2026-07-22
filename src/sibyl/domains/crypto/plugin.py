@@ -46,6 +46,22 @@ class CryptoDomainPlugin(DomainPlugin):
         # production (audit 2026-05-24).
         self._data_store = data_store
         self._correlation_tracker = EWMACorrelationTracker()
+        # WS2-A: LLM signal cache (news/narrative/social → the extractor's 12
+        # llm_* features). None unless SIBYL_CRYPTO_LLM_SIGNALS=1 — the
+        # extractor then NaN-fills exactly as before. Fail-soft: construction
+        # errors disable the cache, never the plugin. Earn-through-the-gate:
+        # production's frozen feature list excludes llm_* columns, so enabling
+        # this changes NOTHING for the production model — only a tournament
+        # challenger trained WITH the columns can consume them.
+        self._llm_signal_cache = None
+        try:
+            from sibyl.domains.crypto.llm_signals.refresh import make_llm_signal_cache
+
+            self._llm_signal_cache = make_llm_signal_cache(self._config)
+            if self._llm_signal_cache is not None:
+                self._llm_signal_cache.start_background_refresh()
+        except Exception:
+            logger.debug("LLM signal cache init failed — disabled", exc_info=True)
 
     @property
     def name(self) -> str:
@@ -89,6 +105,16 @@ class CryptoDomainPlugin(DomainPlugin):
             "as_of": datetime.now(UTC),
             "spot_price": spot,
         }
+
+        # WS2-A: LLM signals (O(1) cache read; the background thread does the
+        # slow work). Absent when the flag is off → extractor NaN-fills.
+        # getattr: several tests construct the plugin without __init__.
+        llm_cache = getattr(self, "_llm_signal_cache", None)
+        if llm_cache is not None:
+            try:
+                ctx["llm_signals"] = llm_cache.get(asset)
+            except Exception:
+                logger.debug("LLM signal cache read failed", exc_info=True)
 
         # Cross-asset data (BTC↔ETH spread features)
         cross_asset = "ETH" if asset == "BTC" else "BTC"
