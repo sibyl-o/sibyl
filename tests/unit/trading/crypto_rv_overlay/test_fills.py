@@ -6,8 +6,13 @@ from sibyl.trading.crypto_rv_overlay.fills import confirm_fill, propose_fill
 class TestProposeFill:
     def test_yes_side_prices_at_ask(self):
         p = propose_fill(
-            contract_id="KXBTC-1", side="yes", bid_cents=40, ask_cents=45,
-            size_cents=500, visible_depth_contracts=100, requested_contracts=10,
+            contract_id="KXBTC-1",
+            side="yes",
+            bid_cents=40,
+            ask_cents=45,
+            size_cents=500,
+            visible_depth_contracts=100,
+            requested_contracts=10,
             now_monotonic=0.0,
         )
         assert p is not None
@@ -15,8 +20,13 @@ class TestProposeFill:
 
     def test_no_side_prices_at_100_minus_bid(self):
         p = propose_fill(
-            contract_id="KXBTC-1", side="no", bid_cents=40, ask_cents=45,
-            size_cents=500, visible_depth_contracts=100, requested_contracts=10,
+            contract_id="KXBTC-1",
+            side="no",
+            bid_cents=40,
+            ask_cents=45,
+            size_cents=500,
+            visible_depth_contracts=100,
+            requested_contracts=10,
             now_monotonic=0.0,
         )
         assert p is not None
@@ -24,16 +34,26 @@ class TestProposeFill:
 
     def test_exceeds_depth_returns_none(self):
         p = propose_fill(
-            contract_id="KXBTC-1", side="yes", bid_cents=40, ask_cents=45,
-            size_cents=500, visible_depth_contracts=5, requested_contracts=10,
+            contract_id="KXBTC-1",
+            side="yes",
+            bid_cents=40,
+            ask_cents=45,
+            size_cents=500,
+            visible_depth_contracts=5,
+            requested_contracts=10,
             now_monotonic=0.0,
         )
         assert p is None
 
     def test_exactly_at_depth_is_allowed(self):
         p = propose_fill(
-            contract_id="KXBTC-1", side="yes", bid_cents=40, ask_cents=45,
-            size_cents=500, visible_depth_contracts=10, requested_contracts=10,
+            contract_id="KXBTC-1",
+            side="yes",
+            bid_cents=40,
+            ask_cents=45,
+            size_cents=500,
+            visible_depth_contracts=10,
+            requested_contracts=10,
             now_monotonic=0.0,
         )
         assert p is not None
@@ -42,8 +62,13 @@ class TestProposeFill:
 class TestConfirmFill:
     def test_unmoved_quote_fills_at_original_price(self):
         p = propose_fill(
-            contract_id="KXBTC-1", side="yes", bid_cents=40, ask_cents=45,
-            size_cents=500, visible_depth_contracts=100, requested_contracts=10,
+            contract_id="KXBTC-1",
+            side="yes",
+            bid_cents=40,
+            ask_cents=45,
+            size_cents=500,
+            visible_depth_contracts=100,
+            requested_contracts=10,
             now_monotonic=0.0,
         )
         assert p is not None
@@ -54,8 +79,13 @@ class TestConfirmFill:
 
     def test_small_move_still_fills_at_original_price(self):
         p = propose_fill(
-            contract_id="KXBTC-1", side="yes", bid_cents=40, ask_cents=45,
-            size_cents=500, visible_depth_contracts=100, requested_contracts=10,
+            contract_id="KXBTC-1",
+            side="yes",
+            bid_cents=40,
+            ask_cents=45,
+            size_cents=500,
+            visible_depth_contracts=100,
+            requested_contracts=10,
             now_monotonic=0.0,
         )
         assert p is not None
@@ -66,8 +96,13 @@ class TestConfirmFill:
 
     def test_quote_moved_against_us_marks_picked_off_fills_at_moved_price(self):
         p = propose_fill(
-            contract_id="KXBTC-1", side="yes", bid_cents=40, ask_cents=45,
-            size_cents=500, visible_depth_contracts=100, requested_contracts=10,
+            contract_id="KXBTC-1",
+            side="yes",
+            bid_cents=40,
+            ask_cents=45,
+            size_cents=500,
+            visible_depth_contracts=100,
+            requested_contracts=10,
             now_monotonic=0.0,
         )
         assert p is not None
@@ -78,8 +113,13 @@ class TestConfirmFill:
 
     def test_crossed_requote_does_not_fill(self):
         p = propose_fill(
-            contract_id="KXBTC-1", side="yes", bid_cents=40, ask_cents=45,
-            size_cents=500, visible_depth_contracts=100, requested_contracts=10,
+            contract_id="KXBTC-1",
+            side="yes",
+            bid_cents=40,
+            ask_cents=45,
+            size_cents=500,
+            visible_depth_contracts=100,
+            requested_contracts=10,
             now_monotonic=0.0,
         )
         assert p is not None
@@ -90,8 +130,13 @@ class TestConfirmFill:
 
     def test_no_side_uses_100_minus_bid_for_move_detection(self):
         p = propose_fill(
-            contract_id="KXBTC-1", side="no", bid_cents=40, ask_cents=45,
-            size_cents=500, visible_depth_contracts=100, requested_contracts=10,
+            contract_id="KXBTC-1",
+            side="no",
+            bid_cents=40,
+            ask_cents=45,
+            size_cents=500,
+            visible_depth_contracts=100,
+            requested_contracts=10,
             now_monotonic=0.0,
         )
         assert p is not None
