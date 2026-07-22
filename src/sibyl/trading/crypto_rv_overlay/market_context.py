@@ -31,9 +31,15 @@ def realized_vol_annualized(prices: pd.DataFrame, *, lookback: int = 31) -> floa
     if len(prices) < lookback:
         return None
     close = prices["close"].to_numpy(float)[-lookback:]
+    # Reject a bad tick (zero/negative/non-finite close) BEFORE the log — a
+    # non-positive close makes np.log emit -inf and np.std then raise a numpy
+    # RuntimeWarning while (correctly) yielding NaN. Guarding here keeps the
+    # same return-None behavior with pristine output.
+    if not np.all(np.isfinite(close)) or np.any(close <= 0):
+        return None
     log_returns = np.diff(np.log(close))
     daily_vol = float(np.std(log_returns))
-    if daily_vol <= 0:
+    if not np.isfinite(daily_vol) or daily_vol <= 0:
         return None
 
     annualization_factor = 365

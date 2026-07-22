@@ -47,6 +47,14 @@ class TestRealizedVolAnnualized:
         df["close"] = 100.0  # flat -> zero vol
         assert realized_vol_annualized(df) is None
 
+    def test_zero_price_tick_returns_none(self):
+        """Regression: zero price produces log(-inf), std=nan, should return None."""
+        df = _daily_frame(n=40)
+        # Insert a zero close in the middle of the lookback window
+        df.loc[df.index[15], "close"] = 0.0
+        result = realized_vol_annualized(df)
+        assert result is None
+
 
 class TestRefreshAssetContext:
     @pytest.mark.asyncio
