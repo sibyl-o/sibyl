@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -60,6 +61,45 @@ logger = logging.getLogger(__name__)
 _RECENCY_CAP_HOURS = 168.0
 
 LLM_SIGNALS_ENV = "SIBYL_CRYPTO_LLM_SIGNALS"
+
+# Explicit override for the snapshot writer-id (a systemd unit may pin one).
+WRITER_ID_ENV = "SIBYL_LLM_SNAPSHOT_WRITER_ID"
+
+
+def _resolve_writer_id() -> str:
+    """Identify which paper process is writing snapshot rows.
+
+    Every crypto paper writer shares one ``data/crypto/llm_signal_snapshots.jsonl``
+    under the common WorkingDirectory — production ``sibyl-paper-crypto`` plus
+    the tournament ``crypto_*`` configs and the v17-cohort shadow — so their rows
+    commingle. The writer-id tags each row so a training run can isolate exactly
+    one process's served sequence (production's, for the same-tick train==serve
+    join) instead of the several-times-redundant union.
+
+    Resolution order:
+      1. ``SIBYL_LLM_SNAPSHOT_WRITER_ID`` env — an explicit pin wins.
+      2. the ``--config`` path's stem — every writer is launched
+         ``sibyl run --paper --config <path>`` and the stem uniquely names it
+         (``paper-crypto`` vs ``crypto_aggressive``/…), stable across restarts.
+      3. ``"unknown"`` — a fallback that never raises; an unattributed row is
+         still a valid, honest row.
+
+    Fail-soft: any unexpected error resolving the id degrades to ``"unknown"``
+    rather than propagating into the (otherwise fail-soft) cache constructor.
+    """
+    try:
+        pinned = os.environ.get(WRITER_ID_ENV, "").strip()
+        if pinned:
+            return pinned
+        argv = sys.argv or []
+        for i, tok in enumerate(argv):
+            if tok == "--config" and i + 1 < len(argv):
+                return Path(argv[i + 1]).stem
+            if tok.startswith("--config="):
+                return Path(tok.split("=", 1)[1]).stem
+        return "unknown"
+    except Exception:  # noqa: BLE001 — provenance is best-effort, never fatal
+        return "unknown"
 
 
 def build_snapshot(
@@ -205,7 +245,10 @@ def make_llm_signal_cache(
     try:
         if os.environ.get(LLM_SIGNALS_ENV) != "1":
             return None
-        from sibyl.domains.crypto.data.news_sentiment import NewsSentimentAnalyzer
+        from sibyl.domains.crypto.data.news_sentiment import (
+            NewsSentimentAnalyzer,
+            NewsSentimentConfig,
+        )
         from sibyl.domains.crypto.llm_signals.news_analyzer import NewsAnalyzerConfig
 
         cfg = config or {}
@@ -213,7 +256,25 @@ def make_llm_signal_cache(
             NewsAnalyzerConfig(api_key=os.environ.get("ANTHROPIC_API_KEY", ""))
         )
         detector = NarrativeRegimeDetector()
-        fetcher = NewsSentimentAnalyzer()
+        # The CryptoCompare News v2 endpoint 401s unauthenticated — WITHOUT a key
+        # every fetch_headlines() returns [], the analyzer short-circuits to the
+        # neutral all-zero snapshot, and the accrual log fills with degenerate
+        # rows a challenger can't learn from (a tree never splits on a constant).
+        # So the key is what makes the 12 llm_* features carry real signal.
+        # .strip() defends against a trailing newline in /etc/sibyl/env (a
+        # whitespace-padded key still 401s — the silent-degeneration trap).
+        cryptocompare_key = os.environ.get("CRYPTOCOMPARE_API_KEY", "").strip()
+        if not cryptocompare_key:
+            # Loud, not silent: an empty key reproduces EXACTLY the degenerate
+            # all-zero accrual this wiring exists to end (the flag looks healthy
+            # while the challenger's training set fills with a constant). Warn so
+            # the missing key surfaces in the journal instead of as dead features.
+            logger.warning(
+                "CRYPTOCOMPARE_API_KEY empty/unset — news fetch will 401 and the "
+                "12 llm_* features accrue as degenerate all-zero rows a challenger "
+                "cannot learn from. Set the key in /etc/sibyl/env to light them up."
+            )
+        fetcher = NewsSentimentAnalyzer(NewsSentimentConfig(api_key=cryptocompare_key))
         refresher = LLMSignalRefresher(
             news_analyzer=analyzer,
             regime_detector=detector,
@@ -238,17 +299,20 @@ def make_llm_signal_cache(
         snapshot_log_path = Path(
             cfg.get("llm_signals_snapshot_log_path", str(DEFAULT_SNAPSHOT_LOG_PATH))
         )
+        writer_id = _resolve_writer_id()
         persisting_refresher = persisting_refresh_fn(
             refresher,
             path=snapshot_log_path,
+            writer_id=writer_id,
             llm_backed=analyzer._use_llm,  # noqa: SLF001 — provenance stamp
             ttl_seconds=cache_cfg.ttl_seconds,
         )
         cache = LLMSignalCache(cache_cfg, refresh_fn=persisting_refresher)
         logger.info(
-            "LLM signal cache enabled (assets=%s, llm_backed=%s, snapshot_log=%s)",
+            "LLM signal cache enabled (assets=%s, llm_backed=%s, writer_id=%s, snapshot_log=%s)",
             cache_cfg.assets,
             analyzer._use_llm,  # noqa: SLF001 — observability only
+            writer_id,
             snapshot_log_path,
         )
         return cache

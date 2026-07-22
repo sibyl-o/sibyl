@@ -9,6 +9,8 @@ before; production's frozen feature list keeps this earn-through-the-gate).
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from sibyl.domains.crypto.llm_signals.narrative_regime import NarrativeRegime
@@ -20,7 +22,9 @@ from sibyl.domains.crypto.llm_signals.news_analyzer import (
 from sibyl.domains.crypto.llm_signals.refresh import (
     _RECENCY_CAP_HOURS,
     LLM_SIGNALS_ENV,
+    WRITER_ID_ENV,
     LLMSignalRefresher,
+    _resolve_writer_id,
     build_snapshot,
     make_llm_signal_cache,
 )
@@ -213,3 +217,97 @@ def test_plugin_injects_only_when_cache_present(monkeypatch):
     meta = SimpleNamespace(extra={"asset": "BTC"})
     ctx = plugin.get_prediction_context(meta)
     assert ctx["llm_signals"] is snap
+
+
+# ── _resolve_writer_id (snapshot provenance) ────────────────────────────
+
+
+def test_writer_id_env_pin_wins(monkeypatch):
+    # An explicit SIBYL_LLM_SNAPSHOT_WRITER_ID pin overrides the --config stem
+    # (a unit may pin a canonical id even when launched with a shared config).
+    monkeypatch.setenv(WRITER_ID_ENV, "pinned-writer")
+    monkeypatch.setattr(
+        sys, "argv", ["sibyl", "run", "--paper", "--config", "/etc/sibyl/paper-crypto.toml"]
+    )
+    assert _resolve_writer_id() == "pinned-writer"
+
+
+def test_writer_id_from_spaced_config_stem(monkeypatch):
+    # `--config <path>`: the writer-id is the config-file stem — the natural,
+    # restart-stable discriminator across the several crypto paper writers.
+    monkeypatch.delenv(WRITER_ID_ENV, raising=False)
+    monkeypatch.setattr(
+        sys, "argv", ["sibyl", "run", "--paper", "--config", "/etc/sibyl/paper-crypto.toml"]
+    )
+    assert _resolve_writer_id() == "paper-crypto"
+
+
+def test_writer_id_from_equals_config_stem(monkeypatch):
+    # `--config=<path>` (the =-joined form) resolves to the same stem.
+    monkeypatch.delenv(WRITER_ID_ENV, raising=False)
+    monkeypatch.setattr(
+        sys, "argv", ["sibyl", "run", "--config=/home/sibyl/sibyl/configs/crypto_aggressive.toml"]
+    )
+    assert _resolve_writer_id() == "crypto_aggressive"
+
+
+def test_writer_id_falls_back_to_unknown(monkeypatch):
+    # No pin and no --config token → "unknown" (a valid, honest, never-raising
+    # fallback — an unattributed row is still a valid row).
+    monkeypatch.delenv(WRITER_ID_ENV, raising=False)
+    monkeypatch.setattr(sys, "argv", ["sibyl", "run", "--paper"])
+    assert _resolve_writer_id() == "unknown"
+
+
+# ── CryptoCompare key wiring (the degenerate-accrual fix) ────────────────
+
+
+def test_cryptocompare_key_wired_from_env(monkeypatch):
+    """The CryptoCompare News v2 endpoint 401s unauthenticated — WITHOUT a key
+    every fetch returns [] and the accrual fills with degenerate all-zero rows a
+    challenger can't learn from. make_llm_signal_cache must thread
+    CRYPTOCOMPARE_API_KEY into the news fetcher's config."""
+    monkeypatch.setenv(LLM_SIGNALS_ENV, "1")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)  # keyword-fallback path
+    # Whitespace-padded (an /etc/sibyl/env trailing newline) — must be stripped,
+    # else the padded key still 401s and we're back to degenerate rows.
+    monkeypatch.setenv("CRYPTOCOMPARE_API_KEY", "  cc-test-key-123\n")
+
+    captured: dict[str, str | None] = {}
+
+    import sibyl.domains.crypto.data.news_sentiment as ns
+
+    class _CapturingFetcher:
+        def __init__(self, config=None):
+            # The real NewsSentimentConfig is built inside make_llm_signal_cache;
+            # capture the api_key it carried in from the env.
+            captured["api_key"] = config.api_key if config is not None else None
+
+        def fetch_headlines(self, asset="BTC", limit=20):  # noqa: ARG002
+            return []
+
+    # refresh.py imports NewsSentimentAnalyzer at call time from this module, so
+    # patching the source attribute intercepts the real construction.
+    monkeypatch.setattr(ns, "NewsSentimentAnalyzer", _CapturingFetcher)
+
+    cache = make_llm_signal_cache({"llm_signals_assets": ["BTC"]})
+    assert cache is not None
+    assert captured["api_key"] == "cc-test-key-123"
+
+
+def test_missing_cryptocompare_key_warns(monkeypatch, caplog):
+    """An empty CRYPTOCOMPARE_API_KEY reproduces the degenerate all-zero accrual
+    this wiring exists to end — the flag looks healthy while the challenger's
+    training set fills with a constant. The construction path must WARN loudly so
+    the missing key surfaces in the journal, not as silently dead features."""
+    import logging
+
+    monkeypatch.setenv(LLM_SIGNALS_ENV, "1")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)  # keyword-fallback path
+    monkeypatch.delenv("CRYPTOCOMPARE_API_KEY", raising=False)
+
+    with caplog.at_level(logging.WARNING, logger="sibyl.domains.crypto.llm_signals.refresh"):
+        cache = make_llm_signal_cache({"llm_signals_assets": ["BTC"]})
+
+    assert cache is not None  # still constructs (fail-open); it just warns
+    assert any("CRYPTOCOMPARE_API_KEY" in r.message for r in caplog.records)

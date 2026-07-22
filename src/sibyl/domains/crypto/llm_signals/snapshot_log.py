@@ -18,12 +18,20 @@ same neutral, not a gap. A row is therefore the ground truth of "what the model
 saw", never an idealized reading.
 
 Dedup by construction: the write is wired around the cache's ``refresh_fn``, so
-one row is written per refresh cycle per asset (~1/300s/asset), NOT per
-``get()`` (which re-serves the same cached snapshot for the whole 900s TTL).
+one row is written per refresh cycle per asset (~1/300s/asset) PER PROCESS, NOT
+per ``get()`` (which re-serves the same cached snapshot for the whole 900s TTL).
 
-Concurrency: a single daemon thread in one process (``sibyl-paper-crypto``) is
-the sole writer — no file locking. POSIX ``O_APPEND`` keeps sub-``PIPE_BUF``
-line writes atomic; if a second writer is ever added this needs ``flock``.
+Concurrency: MULTIPLE paper processes share one WorkingDirectory and append to
+this single file — production ``sibyl-paper-crypto`` plus the tournament
+``crypto_*`` configs and the v17-cohort shadow, each launched
+``sibyl run --paper --config <path>``. POSIX ``O_APPEND`` keeps each sub-
+``PIPE_BUF`` line write atomic (a row is ~0.4-0.9 KiB, well under the 4 KiB
+limit), so interleaving never corrupts a line — but rows from the different
+processes commingle. The ``writer_id`` column (the config-file stem) tags each
+row so a training run can isolate ONE process's served sequence (production's,
+for the same-tick train==serve join); without it the file is a several-times-
+redundant union of indistinguishable rows. No ``flock`` is needed BECAUSE the
+appends are already atomic — writer_id solves provenance, not corruption.
 """
 
 from __future__ import annotations
@@ -44,9 +52,12 @@ DEFAULT_SNAPSHOT_LOG_PATH = Path("data/crypto/llm_signal_snapshots.jsonl")
 
 # Bump when the row shape changes so a training loader can branch on it. The 12
 # snapshot fields are flattened at top level (a clean tabular row); the join
-# keys (refreshed_at, asset) and provenance (llm_backed, ttl_seconds) sit beside
-# them.
-SNAPSHOT_LOG_SCHEMA_VERSION = 1
+# keys (refreshed_at, asset) and provenance (writer_id, llm_backed, ttl_seconds)
+# sit beside them.
+#   v1 → v2: added ``writer_id`` (the config-file stem of the writing process)
+#   so commingled rows from the several paper writers sharing this file are
+#   attributable. A loader can treat v1 rows as unattributed-provenance.
+SNAPSHOT_LOG_SCHEMA_VERSION = 2
 
 
 def _json_safe(value: object) -> object:
@@ -68,6 +79,7 @@ def append_snapshot(
     *,
     asset: str,
     snapshot: LLMSignalSnapshot,
+    writer_id: str,
     llm_backed: bool,
     ttl_seconds: float,
 ) -> None:
@@ -79,7 +91,9 @@ def append_snapshot(
     ``refreshed_at <= tick_time < next(refreshed_at)`` (a backward as-of join),
     NOT an exact-time match. ``llm_backed`` records whether the analyzer used
     the LLM or its keyword fallback, so a training run can filter to one
-    consistent regime.
+    consistent regime. ``writer_id`` identifies the writing process (the
+    config-file stem) so a training run can isolate one process's rows out of
+    the several paper writers that commingle in this one file.
 
     The entire body is inside the try/except: row construction (``asdict`` /
     ``datetime``) must not be able to raise into the single refresh-daemon
@@ -91,6 +105,7 @@ def append_snapshot(
             "schema_version": SNAPSHOT_LOG_SCHEMA_VERSION,
             "refreshed_at": datetime.now(UTC).isoformat(),
             "asset": asset,
+            "writer_id": writer_id,
             "llm_backed": bool(llm_backed),
             # Sanitized like the snapshot floats: a non-finite TTL (exotic
             # config) must degrade to null, not raise json.dumps into a
@@ -118,6 +133,7 @@ def persisting_refresh_fn(
     inner: Callable[[str], LLMSignalSnapshot],
     *,
     path: Path,
+    writer_id: str,
     llm_backed: bool,
     ttl_seconds: float,
 ) -> Callable[[str], LLMSignalSnapshot]:
@@ -127,7 +143,9 @@ def persisting_refresh_fn(
     decorator around its output. Returns the snapshot unchanged so the cache
     behaves identically to the unwrapped path — the write is a pure side
     effect and :func:`append_snapshot` swallows its own failures, so a broken
-    disk degrades to "no accrual", never to "no signal".
+    disk degrades to "no accrual", never to "no signal". ``writer_id`` is
+    stamped onto every row so commingled rows from the several paper writers
+    remain attributable.
     """
 
     def _wrapped(asset: str) -> LLMSignalSnapshot:
@@ -136,6 +154,7 @@ def persisting_refresh_fn(
             path,
             asset=asset,
             snapshot=snapshot,
+            writer_id=writer_id,
             llm_backed=llm_backed,
             ttl_seconds=ttl_seconds,
         )
