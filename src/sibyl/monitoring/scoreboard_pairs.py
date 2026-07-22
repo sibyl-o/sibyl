@@ -1136,6 +1136,394 @@ def crypto_paired_comparison_ledger(
     )
 
 
+# ---------------------------------------------------------------------------
+# WS1 PR-3 — binary domains (mlb/nfl/nhl/economics): per-contract Brier pairing
+# from alpha_event_ledger, keyed on the FULL (model_id, model_version) tuple.
+# ---------------------------------------------------------------------------
+
+BINARY_LEDGER_METRIC_KIND = "brier"
+_BINARY_LEDGER_MATCH_KEY = ("contract_id",)
+BINARY_LEDGER_DOMAINS = frozenset({"mlb", "nfl", "nhl", "economics"})
+
+
+def _binary_ledger_rows_sql(since: datetime | None, *, incumbent: bool) -> str:
+    """Per-identity settled-row fetch for the binary ledger comparator.
+
+    ``predicted_at`` is the PRIMARY OOS bound (same argument as the crypto
+    matcher: a forecast MADE before trial registration must never count even
+    if it settles after); ``settled_at >= since`` rides along so the settle is
+    post-registration too. Quarantined rows (lookahead-contamination class,
+    migration 052) are excluded with the canonical predicate.
+
+    The INCUMBENT side additionally excludes ``record_only`` rows (panel GLM
+    M1): a model promoted to production WITHOUT a version bump keeps its old
+    cohort-mirror rows under the same (model_id, model_version) — without this
+    filter, first-by-predicted_at would shadow its production records with its
+    own challenger-era mirrors. The CHALLENGER side stays unfiltered (mirror
+    rows are record_only by construction; a future in-process shadow path
+    would be too).
+    """
+    where_since = "AND predicted_at >= %s AND settled_at >= %s " if since is not None else ""
+    where_incumbent = "AND NOT COALESCE(record_only, FALSE) " if incumbent else ""
+    return (
+        "SELECT contract_id, event_ticker, predicted_prob, outcome, predicted_at, settled_at "
+        "FROM alpha_event_ledger "
+        "WHERE model_id = %s AND model_version = %s AND domain = %s "
+        "AND NOT is_backtest "
+        "AND NOT COALESCE(quarantined, FALSE) "
+        f"{where_incumbent}"
+        "AND outcome IS NOT NULL AND settled_at IS NOT NULL "
+        "AND predicted_prob IS NOT NULL "
+        f"{where_since}"
+        "ORDER BY predicted_at ASC, contract_id ASC"
+    )
+
+
+def _date_cluster_bootstrap_mean_ci(
+    deltas: list[float],
+    cluster_keys: list[Any],
+    *,
+    bootstrap_n: int,
+    seed: int,
+    confidence: float,
+) -> tuple[float | None, float | None]:
+    """Cluster bootstrap of the mean delta, resampling DATE clusters.
+
+    Same-day games are cross-sectionally correlated (weather, slates,
+    league-wide effects) — an iid bootstrap over per-game deltas understates
+    the CI and manufactures false significance (panel consensus, WS1 PR-3).
+    Resampling whole settle-date clusters with replacement keeps within-day
+    correlation intact. Degenerates gracefully: with one cluster per unit it
+    IS the iid bootstrap; with a single cluster no CI is computable → (None,
+    None) (the caller's low_sample/insufficient handling takes over).
+    """
+    if len(deltas) < 2:
+        return None, None
+    clusters: dict[Any, list[float]] = {}
+    for key, delta in zip(cluster_keys, deltas, strict=True):
+        clusters.setdefault(key, []).append(delta)
+    groups = list(clusters.values())
+    if len(groups) < 2:
+        return None, None
+    rng = np.random.default_rng(seed)
+    n_groups = len(groups)
+    means: list[float] = []
+    for _ in range(bootstrap_n):
+        picks = rng.integers(0, n_groups, size=n_groups)
+        sample: list[float] = []
+        for gi in picks:
+            sample.extend(groups[int(gi)])
+        means.append(float(np.mean(sample)))
+    lo = (1.0 - confidence) / 2.0 * 100.0
+    hi = 100.0 - lo
+    return float(np.percentile(means, lo)), float(np.percentile(means, hi))
+
+
+def _binary_ledger_contracts(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """{contract_id -> first-recorded row} for one identity.
+
+    These domains are record-once at the ledger (natural-key ON CONFLICT), so
+    duplicates should not exist — the first-by-predicted_at keep is defensive,
+    matching the pre-game-guard semantics (the FIRST genuine forecast is the
+    scored one, never a later revision).
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        cid = r.get("contract_id")
+        if not cid or cid in out:
+            continue
+        out[str(cid)] = r
+    return out
+
+
+def binary_paired_comparison_ledger(
+    db: _DbLike,
+    *,
+    domain: str,
+    challenger: tuple[str, int],
+    incumbent: tuple[str, int],
+    since: datetime | None = None,
+    min_n: int = DEFAULT_MIN_N_FOR_CI,
+    config: PairedComparisonConfig | None = None,
+) -> PairedComparison | None:
+    """Ledger-backed BINARY paired comparison (mlb/nfl/nhl/economics).
+
+    THE UNIT is a settled binary CONTRACT both identities predicted PRE-GATE in
+    ``alpha_event_ledger`` (match_key = ``contract_id``): unlike crypto there is
+    no same-tick requirement — the game/release outcome is fixed, so any
+    pre-game (game-start-guarded at record time, #1337-45) forecast pair on the
+    same contract is a fair comparison. Brier is lower-is-better → delta =
+    incumbent − challenger (positive = challenger better, the module's sign
+    convention).
+
+    EVENT DEDUP (the correlated-bet trap, .claude/rules/kalshi-betting.md):
+    Kalshi binaries list each contest as TWO contracts, and although the
+    scanner-level dedup means normally only one side flows, a pair set with
+    both sides of one game would double-count the SAME outcome and narrow the
+    bootstrap CI dishonestly. After pairing, at most ONE contract per
+    ``event_ticker`` is kept (min contract_id, deterministic); the rest are
+    counted in ``verdict_inputs["n_event_dedup_dropped"]``.
+
+    OUTCOME INTEGRITY: a paired contract whose two rows disagree on ``outcome``
+    is a data-integrity failure — dropped and counted
+    (``n_outcome_mismatch``), never scored.
+
+    INFORMATION-SET FAIRNESS (the lookahead predicate): the INCUMBENT's rows
+    are game-start-guarded at record time (#1337-45), but challenger writers
+    (cohort daemons) have no resolver-backed guard — so a pair is admissible
+    ONLY when ``challenger.predicted_at <= incumbent.predicted_at``: the
+    challenger provably forecast on an equal-or-earlier information set than a
+    known-pre-game moment. Conservative (a legitimate challenger row between
+    the incumbent's forecast and game start is dropped — unprovable without a
+    resolver), counted in ``verdict_inputs["n_lookahead_risk_dropped"]``,
+    never guessed.
+
+    SELF-COMPARISON GUARD on the FULL (model_id, model_version) tuple —
+    distinct versions of one lineage are distinct identities here (the whole
+    point of ledger pairing).
+
+    EMPTY (zero rows for BOTH identities) → ``None`` — a missing comparison,
+    never a fabricated one. Thin-but-present → the normal INSUFFICIENT
+    ``PairedComparison`` (flag it, don't hide it).
+
+    ``verdict_inputs["source"] = "alpha_ledger"`` marks provenance, matching
+    the crypto ledger comparator.
+    """
+    config = config or PairedComparisonConfig()
+    d = (domain or "").lower()
+    if d not in BINARY_LEDGER_DOMAINS:
+        raise ValueError(f"binary_paired_comparison_ledger: unsupported domain {domain!r}")
+    challenger_id, challenger_version = challenger[0], int(challenger[1])
+    incumbent_id, incumbent_version = incumbent[0], int(incumbent[1])
+
+    if challenger_id == incumbent_id and challenger_version == incumbent_version:
+        logger.warning(
+            "binary_paired_comparison_ledger SELF-COMPARISON refused: %s v%s vs itself (%s)",
+            challenger_id,
+            challenger_version,
+            d,
+        )
+        return _insufficient(
+            domain=d,
+            metric_kind=BINARY_LEDGER_METRIC_KIND,
+            higher_is_better=False,
+            challenger_id=challenger_id,
+            challenger_version=challenger_version,
+            incumbent_id=incumbent_id,
+            incumbent_version=incumbent_version,
+            match_key=_BINARY_LEDGER_MATCH_KEY,
+            n_matched=0,
+            n_dropped=0,
+            min_n=min_n,
+            reason=SELF_COMPARISON_REASON,
+        )
+
+    since_ts: datetime | None = None
+    if since is not None:
+        since_ts = since if isinstance(since, datetime) else _parse_row_ts(since)
+        if since_ts is None:
+            # OOS bound requested but unparseable — reading the whole ledger
+            # would readmit pre-registration rows; fail closed.
+            logger.warning(
+                "binary_paired_comparison_ledger %s: unparseable since=%r — failing "
+                "closed to INSUFFICIENT (refusing to widen the OOS window)",
+                d,
+                since,
+            )
+            return _insufficient(
+                domain=d,
+                metric_kind=BINARY_LEDGER_METRIC_KIND,
+                higher_is_better=False,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=incumbent_id,
+                incumbent_version=incumbent_version,
+                match_key=_BINARY_LEDGER_MATCH_KEY,
+                n_matched=0,
+                n_dropped=0,
+                min_n=min_n,
+                reason="invalid_since_timestamp",
+            )
+        if since_ts.tzinfo is None:
+            since_ts = since_ts.replace(tzinfo=UTC)
+
+    def _params(model_id: str, version: int) -> tuple[Any, ...]:
+        base: tuple[Any, ...] = (model_id, version, d)
+        return base + ((since_ts, since_ts) if since_ts is not None else ())
+
+    chal_rows = db.fetch_all_dicts(
+        _binary_ledger_rows_sql(since_ts, incumbent=False),
+        _params(challenger_id, challenger_version),
+    )
+    inc_rows = db.fetch_all_dicts(
+        _binary_ledger_rows_sql(since_ts, incumbent=True),
+        _params(incumbent_id, incumbent_version),
+    )
+    if not chal_rows and not inc_rows:
+        # Nothing to look at (vs "looked, not enough") — a missing comparison.
+        return None
+
+    chal_by_cid = _binary_ledger_contracts(chal_rows)
+    inc_by_cid = _binary_ledger_contracts(inc_rows)
+    shared = sorted(set(chal_by_cid) & set(inc_by_cid))
+    n_challenger_only = len(set(chal_by_cid) - set(inc_by_cid))
+    n_incumbent_only = len(set(inc_by_cid) - set(chal_by_cid))
+
+    # Outcome-integrity + information-set fairness + event dedup.
+    n_outcome_mismatch = 0
+    n_lookahead_risk_dropped = 0
+    by_event: dict[str, str] = {}
+    n_event_dedup_dropped = 0
+    paired_cids: list[str] = []
+    for cid in shared:
+        c, i = chal_by_cid[cid], inc_by_cid[cid]
+        if bool(c.get("outcome")) != bool(i.get("outcome")):
+            n_outcome_mismatch += 1
+            continue
+        # Fairness predicate: challenger must have forecast no later than the
+        # (game-start-guarded) incumbent row. Unparseable timestamps on either
+        # side → inadmissible (fail-closed), counted with the lookahead drops.
+        c_at = _parse_row_ts(c.get("predicted_at"))
+        i_at = _parse_row_ts(i.get("predicted_at"))
+        if c_at is None or i_at is None or c_at > i_at:
+            n_lookahead_risk_dropped += 1
+            continue
+        event = str(c.get("event_ticker") or cid)
+        if event in by_event:
+            n_event_dedup_dropped += 1
+            continue
+        by_event[event] = cid
+        paired_cids.append(cid)
+
+    n_unpaired = (
+        n_challenger_only + n_incumbent_only + n_outcome_mismatch + n_lookahead_risk_dropped
+    )
+
+    def _brier(row: dict[str, Any]) -> float:
+        p = float(row["predicted_prob"])
+        y = 1.0 if bool(row["outcome"]) else 0.0
+        return (p - y) ** 2
+
+    deltas = [_brier(inc_by_cid[cid]) - _brier(chal_by_cid[cid]) for cid in paired_cids]
+    # Settle-DATE cluster keys for the correlated-games bootstrap (falls back
+    # to the contract itself when the timestamp is unparseable — that pair
+    # then forms its own singleton cluster, the conservative direction).
+    cluster_keys: list[Any] = []
+    for cid in paired_cids:
+        ts = _parse_row_ts(inc_by_cid[cid].get("settled_at"))
+        cluster_keys.append(ts.date() if ts is not None else cid)
+
+    n_matched = len(deltas)
+    if n_matched < min_n:
+        mean_delta = float(np.mean(deltas)) if deltas else None
+        logger.info(
+            "binary_paired_comparison_ledger %s INSUFFICIENT: challenger=%s v%s "
+            "incumbent=%s v%s n_matched=%d (<%d) challenger_only=%d incumbent_only=%d "
+            "outcome_mismatch=%d event_dedup=%d",
+            d,
+            challenger_id,
+            challenger_version,
+            incumbent_id,
+            incumbent_version,
+            n_matched,
+            min_n,
+            n_challenger_only,
+            n_incumbent_only,
+            n_outcome_mismatch,
+            n_event_dedup_dropped,
+        )
+        result = _insufficient(
+            domain=d,
+            metric_kind=BINARY_LEDGER_METRIC_KIND,
+            higher_is_better=False,
+            challenger_id=challenger_id,
+            challenger_version=challenger_version,
+            incumbent_id=incumbent_id,
+            incumbent_version=incumbent_version,
+            match_key=_BINARY_LEDGER_MATCH_KEY,
+            n_matched=n_matched,
+            n_dropped=n_unpaired,
+            min_n=min_n,
+            mean_delta=mean_delta,
+        )
+        result.verdict_inputs["n_challenger_only_contracts"] = n_challenger_only
+        result.verdict_inputs["n_incumbent_only_contracts"] = n_incumbent_only
+        result.verdict_inputs["n_outcome_mismatch"] = n_outcome_mismatch
+        result.verdict_inputs["n_lookahead_risk_dropped"] = n_lookahead_risk_dropped
+        result.verdict_inputs["n_event_dedup_dropped"] = n_event_dedup_dropped
+        result.verdict_inputs["source"] = "alpha_ledger"
+        return result
+
+    arr = np.asarray(deltas, dtype=float)
+    mean_delta = float(np.mean(arr))
+    # DATE-CLUSTER bootstrap (never iid): same-day games are correlated.
+    ci_low, ci_high = _date_cluster_bootstrap_mean_ci(
+        deltas,
+        cluster_keys,
+        bootstrap_n=config.bootstrap_n,
+        seed=config.bootstrap_seed,
+        confidence=config.confidence,
+    )
+    low_sample = False
+    if ci_low is None or ci_high is None:
+        # A single date cluster: no honest CI is computable — underpowered.
+        low_sample = True
+    elif config.max_ci_halfwidth is not None and (ci_high - ci_low) / 2.0 > config.max_ci_halfwidth:
+        low_sample = True
+
+    n_clusters = len(set(cluster_keys))
+    verdict_inputs = {
+        "n_matched": n_matched,
+        "n_dropped_universe_mismatch": n_unpaired,
+        "n_challenger_only_contracts": n_challenger_only,
+        "n_incumbent_only_contracts": n_incumbent_only,
+        "n_outcome_mismatch": n_outcome_mismatch,
+        "n_lookahead_risk_dropped": n_lookahead_risk_dropped,
+        "n_event_dedup_dropped": n_event_dedup_dropped,
+        "n_date_clusters": n_clusters,
+        "bootstrap": "date_cluster",
+        "source": "alpha_ledger",
+    }
+    logger.info(
+        "binary_paired_comparison_ledger %s: challenger=%s v%s incumbent=%s v%s "
+        "n_matched=%d challenger_only=%d incumbent_only=%d outcome_mismatch=%d "
+        "event_dedup=%d mean_delta=%.5f ci=[%s, %s] low_sample=%s",
+        d,
+        challenger_id,
+        challenger_version,
+        incumbent_id,
+        incumbent_version,
+        n_matched,
+        n_challenger_only,
+        n_incumbent_only,
+        n_outcome_mismatch,
+        n_event_dedup_dropped,
+        mean_delta,
+        f"{ci_low:.5f}" if ci_low is not None else "n/a",
+        f"{ci_high:.5f}" if ci_high is not None else "n/a",
+        low_sample,
+    )
+    return PairedComparison(
+        domain=d,
+        metric_kind=BINARY_LEDGER_METRIC_KIND,
+        higher_is_better=False,
+        challenger_id=challenger_id,
+        challenger_version=challenger_version,
+        incumbent_id=incumbent_id,
+        incumbent_version=incumbent_version,
+        match_key=_BINARY_LEDGER_MATCH_KEY,
+        n_matched=n_matched,
+        n_dropped_universe_mismatch=n_unpaired,
+        mean_delta=mean_delta,
+        delta_ci_low=ci_low,
+        delta_ci_high=ci_high,
+        low_sample=low_sample,
+        sufficient=True,
+        min_n=min_n,
+        verdict_inputs=verdict_inputs,
+    )
+
+
 def paired_comparison(
     db: _DbLike,
     *,
@@ -1342,13 +1730,16 @@ def paired_comparison(
         )
 
     if d in ("nfl", "mlb", "nhl", "economics", "weather_binary"):
-        # DEFERRED (follow-up): per-prediction pairing from alpha_event_ledger on
-        # match_key = (contract_id, settled_at) — the rolled-up brier series row is
-        # NOT pairable per-event. Brier is lower-is-better → delta = incumbent −
-        # challenger. Abstraction (PairedComparison + this dispatch) is ready.
+        # IMPLEMENTED for mlb/nfl/nhl/economics as a LEDGER-source comparator —
+        # ``binary_paired_comparison_ledger`` above (WS1 PR-3), which
+        # live_confirmation calls DIRECTLY (mirroring the crypto ledger
+        # comparator's wiring). This legacy dispatch intentionally still raises:
+        # its callers pass no db-ledger context and the rolled-up brier series
+        # row remains non-pairable per-event.
         raise NotImplementedError(
-            f"paired_comparison for binary domain {domain!r} is deferred to a "
-            "follow-up (per-prediction ledger pairing on contract_id+settled_at)."
+            f"paired_comparison for binary domain {domain!r}: use "
+            "binary_paired_comparison_ledger (alpha_event_ledger pairing on "
+            "contract_id) — wired via live_confirmation, not this dispatch."
         )
 
     if d == "weather":

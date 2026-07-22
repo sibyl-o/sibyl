@@ -148,6 +148,18 @@ min_improvement_pct = 0.03
 min_shadow_weeks = 6
 canary_metric = "hit_rate"
 backtest_window_days = 365
+# WS1 PR-3 binary live gate (per-contract Brier pairing, alpha_event_ledger).
+# ADVISORY first — mirroring crypto's soak-before-binding path; thresholds are
+# Brier-unit conservative placeholders, pre-registered in
+# docs/preregistration/2026-07-binary-domains-live-gate.md BEFORE any pairing
+# data existed. Economics events are SPARSE (scheduled releases): n floors are
+# deliberately low or the gate would never decide inside a trial's lifetime.
+live_gate_mode = "advisory"
+live_min_n = 20
+live_superiority_n = 40
+live_epsilon_degradation = 0.02
+live_margin = 0.01
+live_max_mismatch_frac = 0.5
 
 [domains.nfl]
 # Sport seasons are bursty; widen the soak window to span more weeks.
@@ -155,18 +167,45 @@ min_improvement_pct = 0.05
 min_shadow_weeks = 4
 canary_metric = "hit_rate"
 backtest_window_days = 180
+# WS1 PR-3 binary live gate — see docs/preregistration/2026-07-binary-domains-live-gate.md.
+# NFL is WEEKLY (~16 games/wk, ~285 regular-season games). Panel review raised
+# the floors from 30/60 (a 2-week NFL sample is dominated by one weather
+# weekend / injury cascade): 50/100 ≈ 3wk / 6-7wk — still decidable in-season.
+live_gate_mode = "advisory"
+live_min_n = 50
+live_superiority_n = 100
+live_epsilon_degradation = 0.02
+live_margin = 0.01
+live_max_mismatch_frac = 0.5
 
 [domains.mlb]
 min_improvement_pct = 0.05
 min_shadow_weeks = 4
 canary_metric = "hit_rate"
 backtest_window_days = 180
+# WS1 PR-3 binary live gate — see docs/preregistration/2026-07-binary-domains-live-gate.md.
+# MLB is DAILY in season (~12-15 games/day, event-deduped to one contract/game):
+# crypto-class floors are reachable in ~1-2wk.
+live_gate_mode = "advisory"
+live_min_n = 50
+live_superiority_n = 150
+live_epsilon_degradation = 0.02
+live_margin = 0.01
+live_max_mismatch_frac = 0.5
 
 [domains.nhl]
 min_improvement_pct = 0.05
 min_shadow_weeks = 4
 canary_metric = "hit_rate"
 backtest_window_days = 180
+# WS1 PR-3 binary live gate — see docs/preregistration/2026-07-binary-domains-live-gate.md.
+# NHL cadence ≈ MLB in season.
+live_gate_mode = "advisory"
+live_min_n = 50
+live_superiority_n = 150
+live_epsilon_degradation = 0.02
+live_margin = 0.01
+live_max_mismatch_frac = 0.5
 
 [domains.weather]
 # Bias-corrected GFS — calibration moves quickly with model fixes.

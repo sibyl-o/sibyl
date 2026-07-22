@@ -202,3 +202,68 @@ class TestLoadCohortUntilReady:
                 log=logging.getLogger("t"),
                 sleeper=lambda _s: None,
             )
+
+
+class _FakeAlphaLedger:
+    def __init__(self) -> None:
+        self.calls: list[tuple[Any, dict[str, Any]]] = []
+
+    def record_prediction(self, signal: Any, **kw: Any) -> str:
+        self.calls.append((signal, kw))
+        return "pred-id"
+
+
+class TestAlphaLedgerMirror:
+    """WS1 PR-3: cohort decisions mirror into alpha_event_ledger under the
+    challenger's FULL (model_id, model_version) identity, record_only, fail-soft."""
+
+    def _runner(self, ledger: Any, versions: dict[str, int]) -> TabularCohortShadowRunner:
+        p = _FakeTabularPredictor(model_id="mlb_chal", architecture="xgboost", prob=0.61)
+        return TabularCohortShadowRunner(
+            domain="mlb",
+            predictors=[p],
+            alpha_ledger=ledger,
+            model_versions=versions,
+        )
+
+    def _record(self, runner: TabularCohortShadowRunner) -> None:
+        with patch.object(runner, "_write_decision", return_value=True):
+            runner.record_contract(
+                contract_id="KXMLBGAME-Y",
+                features={"mlb_chal": {"a": 1.0}},
+                base_signal={"side": "yes", "price_cents": 45},
+                strategy="mlb_cohort_shadow",
+            )
+
+    def test_mirror_records_with_full_identity_record_only(self) -> None:
+        ledger = _FakeAlphaLedger()
+        runner = self._runner(ledger, {"mlb_chal": 3})
+        self._record(runner)
+        assert len(ledger.calls) == 1
+        signal, kw = ledger.calls[0]
+        assert kw.get("record_only") is True
+        assert signal.metadata["model_id"] == "mlb_chal"
+        assert signal.metadata["model_version"] == 3
+        assert signal.metadata.get("prediction_id")  # provenance minted
+
+    def test_mirror_skips_honestly_without_a_registry_version(self, monkeypatch) -> None:
+        """No version → no fabricated identity; the row is skipped, never guessed."""
+
+        class _EmptyRegistry:
+            def get(self, model_id: str):  # noqa: ANN202
+                return None
+
+        monkeypatch.setattr("sibyl.models.registry.ModelRegistry", lambda *a, **k: _EmptyRegistry())
+        ledger = _FakeAlphaLedger()
+        runner = self._runner(ledger, {})  # no injected versions → registry path
+        self._record(runner)
+        assert ledger.calls == []
+
+    def test_mirror_failure_never_breaks_the_cycle(self) -> None:
+        class _BoomLedger:
+            def record_prediction(self, signal: Any, **kw: Any) -> str:
+                raise OSError("pg down")
+
+        runner = self._runner(_BoomLedger(), {"mlb_chal": 3})
+        self._record(runner)  # must not raise
+        assert runner.stats.rows_recorded == 1  # JSONL write still counted

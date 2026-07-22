@@ -67,9 +67,12 @@ from typing import Any, Protocol
 
 from sibyl.monitoring.scoreboard_metrics import EQUITIES_COMPOSITE_METRIC_KIND
 from sibyl.monitoring.scoreboard_pairs import (
+    BINARY_LEDGER_DOMAINS,
+    BINARY_LEDGER_METRIC_KIND,
     CRYPTO_LEDGER_METRIC_KIND,
     PairedComparison,
     PairedComparisonConfig,
+    binary_paired_comparison_ledger,
     crypto_paired_comparison_ledger,
     paired_comparison,
 )
@@ -101,17 +104,22 @@ FAIL_SUPERIORITY = "fail_superiority"
 
 _PASSING_VERDICTS = frozenset({PASS_NON_INFERIORITY, PASS_SUPERIORITY})
 
-# Domains whose paired_comparison() read-path is implemented (equities = PR-B,
-# crypto = validator-outcomes contract pairing). Other domains defer to a
-# per-prediction ledger matcher (NotImplementedError), so the live gate reports
-# INSUFFICIENT (deferred) for them rather than crashing.
-LIVE_GATE_DOMAINS: frozenset[str] = frozenset({"equities", "crypto"})
+# Domains whose paired read-path is implemented: equities (series pairing,
+# PR-B), crypto (shadow-forecaster ledger RPS), and the binary ledger domains
+# (mlb/nfl/nhl/economics — per-contract Brier pairing from alpha_event_ledger,
+# WS1 PR-3). weather defers (scalar-bracket matcher is a follow-up), so its
+# live gate reports INSUFFICIENT (deferred) rather than crashing.
+LIVE_GATE_DOMAINS: frozenset[str] = frozenset({"equities", "crypto"}) | BINARY_LEDGER_DOMAINS
 
 # Generous ceiling on the ledger matcher's calendar window (independent of, and
 # always looser than, the ``since=registered_at`` OOS bound the trial actually
 # enforces) -- big enough that a long-soaking trial is never truncated by this
 # constant rather than by real data availability.
 _CRYPTO_LEDGER_WINDOW_DAYS = 365
+
+# Binary-domain trial-age ceiling (WS1 PR-3, panel L2): a registration older
+# than this is refused (re-register) — no unbounded evidence accrual.
+_BINARY_REGISTRATION_MAX_AGE_DAYS = 365
 
 # The metric the paired comparison + pre-registration key on, per domain. Equities
 # is the composite rank-IC (EQUITIES_COMPOSITE_METRIC_KIND) — the persist
@@ -126,6 +134,8 @@ _CRYPTO_LEDGER_WINDOW_DAYS = 365
 _METRIC_KIND: dict[str, str] = {
     "equities": EQUITIES_COMPOSITE_METRIC_KIND,
     "crypto": CRYPTO_LEDGER_METRIC_KIND,
+    # Binary ledger domains (WS1 PR-3): per-contract Brier from alpha_event_ledger.
+    **{d: BINARY_LEDGER_METRIC_KIND for d in BINARY_LEDGER_DOMAINS},
 }
 
 
@@ -866,6 +876,96 @@ def live_confirmation(
                 prereg.incumbent_version,
                 since_dt,
                 _CRYPTO_LEDGER_WINDOW_DAYS,
+            )
+            return _insufficient(
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                metric_kind=prereg.metric_kind,
+                config=gate_cfg,
+                verdict=INSUFFICIENT,
+                reason="INSUFFICIENT: no paired ledger rows in the OOS window",
+                pre_registered=True,
+            )
+    elif d in BINARY_LEDGER_DOMAINS:
+        # Binary ledger branch (WS1 PR-3) — mirrors the crypto branch's guard
+        # ladder: frozen-metric, unparseable-registration, matcher-None, all
+        # fail-closed to INSUFFICIENT (non-terminal, re-evaluated next sweep).
+        if prereg.metric_kind != BINARY_LEDGER_METRIC_KIND:
+            return _insufficient(
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                metric_kind=prereg.metric_kind,
+                config=gate_cfg,
+                verdict=INSUFFICIENT,
+                reason=(
+                    f"INSUFFICIENT: {d} pre-registration frozen with "
+                    f"metric_kind={prereg.metric_kind!r} != {BINARY_LEDGER_METRIC_KIND!r} "
+                    "-- unconfirmable via the binary ledger source; re-register or "
+                    "cancel this stale trial"
+                ),
+                pre_registered=True,
+            )
+        since_dt = _parse_registered_at(prereg.registered_at)
+        if since_dt is None:
+            return _insufficient(
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                metric_kind=prereg.metric_kind,
+                config=gate_cfg,
+                verdict=INSUFFICIENT,
+                reason=(
+                    f"INSUFFICIENT: registered_at={prereg.registered_at!r} is "
+                    "unparseable; cannot establish the out-of-sample window"
+                ),
+                pre_registered=True,
+            )
+        # STALE-REGISTRATION guard (panel: no unbounded evidence windows — a
+        # trial accruing indefinitely lets old regime-shifted data carry a
+        # marginal challenger over the line). Mirrors the crypto ceiling.
+        if since_dt < datetime.now(UTC) - timedelta(days=_BINARY_REGISTRATION_MAX_AGE_DAYS):
+            return _insufficient(
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                metric_kind=prereg.metric_kind,
+                config=gate_cfg,
+                verdict=INSUFFICIENT,
+                reason=(
+                    f"INSUFFICIENT: registration ({since_dt}) is older than the "
+                    f"{_BINARY_REGISTRATION_MAX_AGE_DAYS}d ceiling; re-register"
+                ),
+                pre_registered=True,
+            )
+        pc = binary_paired_comparison_ledger(
+            db,
+            domain=d,
+            challenger=(challenger_id, challenger_version),
+            incumbent=(prereg.incumbent_id, prereg.incumbent_version),
+            since=since_dt,
+            min_n=gate_cfg.min_n,
+            config=gate_cfg.paired_config(),
+        )
+        if pc is None:
+            logger.warning(
+                "%s live-gate: binary ledger matcher returned None -- INSUFFICIENT "
+                "(no paired OOS rows). challenger=%s v%s incumbent=%s v%s since=%s",
+                d,
+                challenger_id,
+                challenger_version,
+                prereg.incumbent_id,
+                prereg.incumbent_version,
+                since_dt,
             )
             return _insufficient(
                 domain=d,
