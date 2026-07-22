@@ -406,7 +406,7 @@
 - `GNNTrainer` (`domains/crypto/gnn_trainer.py`) — trains GNNCryptoModel: graph construction from correlation matrix, BCE loss, early stopping
 - `CryptoRAGAssistant` (`domains/crypto/rag_assistant.py`) — retrieval-augmented generation for market research: document ingestion, semantic search, LLM-powered synthesis
 - `FinancialPatternRetriever` (`domains/crypto/rag_retriever.py`) — vector store retriever: TF-IDF + optional transformer embeddings, similarity search, relevance scoring
-- `ChartPatternVLM` (`domains/crypto/chart_vision.py`) — CNN-based chart pattern recognition: OHLCV-to-image rendering, pattern classification, confidence scoring
+- `ChartPatternVLM` (`domains/crypto/chart_vision.py`) — vision-language-model chart pattern recognition: renders OHLCV as a candlestick+volume image, sends it to Claude's vision API for pattern classification (14-pattern taxonomy incl. head-and-shoulders/double-top/wedges/flags/breakout), TTL-cached
 - `OnChainLLMAnalyzer` (`domains/crypto/onchain_llm.py`) — LLM-powered on-chain flow analysis: whale tracking, exchange flow interpretation, structured JSON output
 
 ### TFT v2 Improvements
