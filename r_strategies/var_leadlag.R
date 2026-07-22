@@ -24,13 +24,16 @@ W <- 252L        # trailing estimation window
 N_ASSETS <- 10L  # keep the VAR small: params ≈ N² · p, so a tight basket
 LAG <- 1L        # 1-day lead-lag (interpretable; daily refit keeps it current)
 
-# Aligned daily-return matrix for the N longest-history names.
-tickers <- rstrat_universe(opts$data_dir)
+# Aligned daily-return matrix for the N longest-history names. Per-ticker
+# frames come from rstrat_load_returns (PIT + halt-gap guarded: multi-day
+# gap returns are DROPPED, not spliced in as 1-day moves). Rows are dated at
+# the return's REALIZATION date — this file's original convention, unchanged.
+# The W + 1L returns floor == the original W + 2L price-row floor.
 series <- list()
-for (t in tickers) {
-  px <- rstrat_load_prices(opts$data_dir, t, opts$as_of)
-  if (is.null(px) || nrow(px) < W + 2L) next
-  series[[t]] <- data.frame(date = px$date[-1], ret = diff(px$close) / head(px$close, -1))
+for (t in rstrat_universe(opts$data_dir)) {
+  d <- rstrat_load_returns(opts$data_dir, t, opts$as_of)
+  if (is.null(d) || nrow(d) < W + 1L) next
+  series[[t]] <- d
 }
 # PIT basket selection: rank history ONLY through the first estimation window's
 # completion date — ranking through --as-of selects on post-t survival (leak).
@@ -43,12 +46,14 @@ if (length(series) < 3) {
   rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0)); quit(status = 0)
 }
 
-all_dates <- sort(Reduce(intersect, lapply(series, function(s) as.character(s$date))))
-all_dates <- as.Date(all_dates)
-if (length(all_dates) < W + 21L) {
+# Complete rectangle across the capped basket (align AFTER the cap): only
+# dates on which EVERY basket name has a gap-guarded return survive.
+aligned <- rstrat_align(series, "intersect")
+if (is.null(aligned) || length(aligned$dates) < W + 21L) {
   rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0)); quit(status = 0)
 }
-R <- sapply(series, function(s) s$ret[match(as.character(all_dates), as.character(s$date))])
+all_dates <- aligned$dates
+R <- aligned$mat
 n <- nrow(R)
 
 port_dates <- as.Date(character(0))

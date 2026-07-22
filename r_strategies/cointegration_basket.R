@@ -52,13 +52,18 @@ if (length(series) < 4) {
   rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0)); quit(status = 0)
 }
 
-all_dates <- sort(Reduce(intersect, lapply(series, function(s) as.character(s$date))))
-all_dates <- as.Date(all_dates)
-if (length(all_dates) < W + T_TRADE) {
+# Align the capped log-price frames on their common (intersect) date axis.
+# rstrat_align reads each frame's 2nd column, i.e. the logp built above.
+aligned <- rstrat_align(series, "intersect")
+if (is.null(aligned) || length(aligned$dates) < W + T_TRADE) {
   rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0)); quit(status = 0)
 }
-P <- sapply(series, function(s) s$logp[match(as.character(all_dates), as.character(s$date))])
-rownames(P) <- as.character(all_dates)
+all_dates <- aligned$dates
+P <- aligned$mat
+# R keeps this file's OWN diff(P) offset convention (NOT rstrat_panel's
+# realization-date rows): R[r, ] is the return realized on all_dates[r + 1],
+# hence the est_R <- R[est_idx[-1] - 1L, ] slicing and the "R row d-1 = return
+# into day d" trade-loop indexing below. Do not re-date these rows.
 R <- diff(P) / 1.0  # log returns ≈ diff of log prices
 
 port_dates <- as.Date(character(0))

@@ -29,8 +29,9 @@ MIN_NAMES <- 10L     # need a real cross-section for diversification to mean any
 RIDGE_FRAC <- 1e-6   # relative PD floor added to Sigma's diagonal before solve.QP
 
 # Marchenko-Pastur eigenvalue clipping on the correlation matrix (RMT fallback):
-# eigenvalues below the noise bound lambda+ = sigma^2 (1 + sqrt(N/T))^2 (sigma^2=1
-# on a correlation matrix) are indistinguishable from noise, so clip them to their
+# eigenvalues below the noise bound lambda+ (rstrat_mp_edge: RMTstat::qmp when
+# installed, else the same analytic (1+sqrt(N/T))^2 support edge; sigma^2=1 on a
+# correlation matrix) are indistinguishable from noise, so clip them to their
 # mean (trace-preserving), reconstruct, and rescale by the sample std devs.
 mp_clip_cov <- function(X) {
   Tn <- nrow(X); N <- ncol(X)
@@ -40,7 +41,7 @@ mp_clip_cov <- function(X) {
   if (is.null(C) || any(!is.finite(C))) return(NULL)
   eg <- eigen(C, symmetric = TRUE)
   vals <- eg$values
-  lambda_plus <- (1 + sqrt(N / Tn))^2
+  lambda_plus <- rstrat_mp_edge(N, Tn)
   noise <- vals < lambda_plus
   if (any(noise)) vals[noise] <- mean(vals[noise])
   C_clean <- eg$vectors %*% diag(vals) %*% t(eg$vectors)
@@ -77,28 +78,22 @@ minvar_weights <- function(Sigma) {
 }
 
 # --- Build the PIT wide [date x ticker] daily-return matrix --------------------
-tickers <- rstrat_universe(opts$data_dir)
-rets <- list()
-for (t in tickers) {
-  px <- rstrat_load_prices(opts$data_dir, t, opts$as_of)
-  if (is.null(px) || nrow(px) < 2) next
-  rets[[t]] <- data.frame(date = px$date[-1], ret = diff(px$close) / head(px$close, -1))
-}
-if (length(rets) < MIN_NAMES) {
+# rstrat_panel(value="ret") dates each row at the return's REALIZATION date —
+# the same convention as the old inline diff(close)/head(close,-1) scaffold
+# (row date = px$date[-1]), so the rebalance/hold indexing below is unchanged.
+# It also applies the shared halt-gap guard (returns spanning > GAP_MAX_CAL_DAYS
+# calendar days are dropped, not spliced in as 1-day moves).
+panel <- rstrat_panel(opts$data_dir, opts$as_of, value = "ret", align = "union",
+                      min_names = MIN_NAMES)
+if (is.null(panel)) {
   # Too thin a cross-section to denoise — a no-signal, not an error.
   rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0)); quit(status = 0)
 }
-
-all_dates <- sort(unique(do.call(c, lapply(rets, function(d) d$date))))
+all_dates <- panel$dates
+mat <- panel$mat
 n <- length(all_dates)
 if (n <= W) {
   rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0)); quit(status = 0)
-}
-mat <- matrix(NA_real_, nrow = n, ncol = length(rets),
-              dimnames = list(as.character(all_dates), names(rets)))
-for (t in names(rets)) {
-  d <- rets[[t]]
-  mat[match(as.character(d$date), rownames(mat)), t] <- d$ret
 }
 
 # --- Rebalance / hold loop (strict PIT) ---------------------------------------

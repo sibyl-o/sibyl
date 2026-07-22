@@ -34,13 +34,13 @@ TE_SHUFFLES <- 50L    # shuffled surrogates for the effective-TE bias correction
 TE_SEED <- 1L         # fix the surrogate RNG so the backtest is reproducible
 MIN_NAMES <- 6L       # need enough valid-TE names to split leaders vs followers
 
-# Aligned daily-return matrix for the TOP_N longest-history names (shared calendar).
-tickers <- rstrat_universe(opts$data_dir)
+# Aligned daily-return matrix for the TOP_N longest-history names (shared calendar,
+# via the consolidated loaders: PIT + halt-gap guarded).
 series <- list()
-for (t in tickers) {
-  px <- rstrat_load_prices(opts$data_dir, t, opts$as_of)
-  if (is.null(px) || nrow(px) < W + 2L) next
-  series[[t]] <- data.frame(date = px$date[-1], ret = diff(px$close) / head(px$close, -1))
+for (t in rstrat_universe(opts$data_dir)) {
+  d <- rstrat_load_returns(opts$data_dir, t, opts$as_of)
+  if (is.null(d) || nrow(d) < W + 1L) next
+  series[[t]] <- d
 }
 # PIT basket selection: rank history ONLY through the first TE window's
 # completion date — ranking through --as-of selects on post-t survival (leak).
@@ -53,67 +53,91 @@ if (length(series) < MIN_NAMES) {
   rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0)); quit(status = 0)
 }
 
-all_dates <- as.Date(sort(Reduce(intersect, lapply(series, function(s) as.character(s$date)))))
-if (length(all_dates) < W + REFIT_EVERY + 1L) {
+al <- rstrat_align(series, "intersect")
+if (is.null(al) || nrow(al$mat) < W + REFIT_EVERY + 1L) {
   rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0)); quit(status = 0)
 }
-R <- sapply(series, function(s) s$ret[match(as.character(all_dates), as.character(s$date))])
+R <- al$mat
+all_dates <- al$dates
 n <- nrow(R)
 
-port_dates <- as.Date(character(0))
-port_rets  <- numeric(0)
-te_net <- rep(NA_real_, ncol(R))   # cached per-name net information out-flow to the index
+# --- weekly TE-network refits, ALL IN PARALLEL (review parallelization,
+# 2026-07-21). Each refit's net-flow vector is a pure function of its
+# strictly-prior window (calc_ete's surrogate RNG is pinned per call via
+# seed=TE_SEED, so forking cannot change results); the te_net carry-forward
+# between refits is replayed sequentially below with the ORIGINAL semantics
+# (assigned unconditionally at each refit day, exactly as the serial loop did).
+net_for <- function(d) {
+  win <- R[(d - W):(d - 1L), , drop = FALSE]   # strictly-prior window (PIT)
+  idx_win <- rowMeans(win)                     # equal-weight basket index
+  net <- rep(NA_real_, ncol(R))
+  for (j in seq_len(ncol(R))) {
+    xj <- win[, j]
+    out_flow <- tryCatch(
+      calc_ete(xj, idx_win, lx = TE_LAG, ly = TE_LAG, entropy = "Shannon",
+               shuffles = TE_SHUFFLES, type = "quantiles", quantiles = c(5, 95),
+               seed = TE_SEED),
+      error = function(e) NA_real_)
+    in_flow <- tryCatch(
+      calc_ete(idx_win, xj, lx = TE_LAG, ly = TE_LAG, entropy = "Shannon",
+               shuffles = TE_SHUFFLES, type = "quantiles", quantiles = c(5, 95),
+               seed = TE_SEED),
+      error = function(e) NA_real_)
+    net[j] <- out_flow - in_flow   # NA if either direction failed → name dropped
+  }
+  net
+}
+refit_ds <- seq.int(W + 1L, n)
+refit_ds <- refit_ds[(refit_ds - W - 1L) %% REFIT_EVERY == 0L]
+net_list <- parallel::mclapply(refit_ds, net_for, mc.cores = rstrat_cores())
+names(net_list) <- as.character(refit_ds)
+
+port <- rep(NA_real_, n)               # preallocated; NA = non-traded day (helper drops)
+te_net <- rep(NA_real_, ncol(R))       # per-name net information out-flow to the index
+have_book <- FALSE
+lead_cut <- NA_real_
+leaders <- logical(ncol(R))
+fw <- numeric(0)
 
 for (d in (W + 1L):n) {
-  # --- weekly TE-network refit (expensive): net out-flow name -> basket index ---
-  if ((d - W - 1L) %% REFIT_EVERY == 0L) {
-    win <- R[(d - W):(d - 1L), , drop = FALSE]   # strictly-prior window (PIT)
-    idx_win <- rowMeans(win)                     # equal-weight basket index
-    net <- rep(NA_real_, ncol(R))
-    for (j in seq_len(ncol(R))) {
-      xj <- win[, j]
-      out_flow <- tryCatch(
-        calc_ete(xj, idx_win, lx = TE_LAG, ly = TE_LAG, entropy = "Shannon",
-                 shuffles = TE_SHUFFLES, type = "quantiles", quantiles = c(5, 95),
-                 seed = TE_SEED),
-        error = function(e) NA_real_)
-      in_flow <- tryCatch(
-        calc_ete(idx_win, xj, lx = TE_LAG, ly = TE_LAG, entropy = "Shannon",
-                 shuffles = TE_SHUFFLES, type = "quantiles", quantiles = c(5, 95),
-                 seed = TE_SEED),
-        error = function(e) NA_real_)
-      net[j] <- out_flow - in_flow   # NA if either direction failed → name dropped
+  key <- as.character(d)
+  if (key %in% names(net_list)) {
+    nl <- net_list[[key]]
+    # try-error safe: a failed fork slot degrades to all-NA (name-dropped), same
+    # as the serial tryCatch path — never fabricated.
+    te_net <- if (is.numeric(nl) && length(nl) == ncol(R)) nl else rep(NA_real_, ncol(R))
+    # Refit-invariant derivations live HERE, not in the daily loop (review
+    # cleanup): ok/lead_cut/leaders/fw are pure functions of te_net.
+    ok <- is.finite(te_net)
+    if (sum(ok) >= MIN_NAMES) {
+      # leaders = top-half net out-flow; followers converge to their recent move.
+      lead_cut <- median(te_net[ok])
+      leaders <- ok & (te_net >= lead_cut)
+      # Follower-ness (low net out-flow → positive), centered on the ok names.
+      fw <- -(te_net[ok] - mean(te_net[ok]))
+      have_book <- sum(leaders) >= 1L
+    } else {
+      have_book <- FALSE
     }
-    te_net <- net
   }
-
-  ok <- is.finite(te_net)
-  if (sum(ok) < MIN_NAMES) next
-
-  # leaders = top-half net out-flow; their recent move is what followers converge to.
-  lead_cut <- median(te_net[ok])
-  leaders  <- ok & (te_net >= lead_cut)
-  if (sum(leaders) < 1L) next
+  if (!have_book) next
 
   recent    <- R[(d - MOVE_LOOKBACK):(d - 1L), , drop = FALSE]  # recent move, data ≤ t-1
   name_move <- apply(recent, 2, function(v) prod(1 + v) - 1)
   leader_move <- mean(name_move[leaders])
   if (!is.finite(leader_move)) next
 
-  # Follower-ness (low net out-flow → positive): long the followers in the leaders'
-  # recent-move direction, short the leaders (the already-realized leg). Demeaning
-  # makes it exactly dollar-neutral; gross-normalize to a stable unit book.
-  fw <- -(te_net[ok] - mean(te_net[ok]))
-  s  <- fw * leader_move
-  s  <- s - mean(s)
-  gross <- sum(abs(s))
-  if (!is.finite(gross) || gross <= 0) next
-  w <- s / gross
+  # Long followers in the leaders' recent-move direction, short the leaders —
+  # dollar-neutral + gross-normalized via the shared helper (identical math:
+  # fw is already centered, so the helper's demean is a no-op + gross-norm).
+  ok <- is.finite(te_net)
+  w <- rstrat_neutralize_weights(fw * leader_move)
+  if (is.null(w)) next
 
   realized <- R[d, ok]
   if (any(!is.finite(realized))) next
-  port_dates <- c(port_dates, all_dates[d])
-  port_rets  <- c(port_rets, sum(w * realized))
+  port[d] <- sum(w * realized)
 }
 
-rstrat_write_returns(opts$out, port_dates, port_rets)
+valid <- is.finite(port)
+rstrat_write_returns(opts$out, all_dates[valid], port[valid])

@@ -18,29 +18,20 @@ source(file.path(this_dir, "_common.R"))
 opts <- rstrat_parse_args()
 stopifnot(!is.null(opts$out))
 
-tickers <- rstrat_universe(opts$data_dir)
-
-# Collect PIT daily returns per ticker → align into a wide [date × ticker] matrix.
-rets <- list()
-for (t in tickers) {
-  px <- rstrat_load_prices(opts$data_dir, t, opts$as_of)
-  if (is.null(px) || nrow(px) < 2) next
-  r <- diff(px$close) / head(px$close, -1)
-  rets[[t]] <- data.frame(date = px$date[-1], ret = r)
-}
-if (length(rets) < 5) {
+# PIT + halt-gap-guarded daily returns, aligned into a wide [date × ticker]
+# union matrix. Rows are dated at the return's REALIZATION date — the same
+# convention the hand-rolled diff(close)/head(close,-1) matrix used here, so
+# the day-t/day-(t-1) indexing below is unchanged. The gap guard is the
+# intended halt-splice fix: multi-day gap returns are dropped, not spliced.
+panel <- rstrat_panel(opts$data_dir, opts$as_of,
+                      value = "ret", align = "union", min_names = 5)
+if (is.null(panel)) {
   # Too thin to form a cross-section — emit nothing (a no-signal, not an error).
   rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0))
   quit(status = 0)
 }
-
-all_dates <- sort(unique(do.call(c, lapply(rets, function(d) d$date))))
-mat <- matrix(NA_real_, nrow = length(all_dates), ncol = length(rets),
-              dimnames = list(as.character(all_dates), names(rets)))
-for (t in names(rets)) {
-  d <- rets[[t]]
-  mat[match(as.character(d$date), rownames(mat)), t] <- d$ret
-}
+all_dates <- panel$dates
+mat <- panel$mat
 
 # For each day t (from the 2nd), weight by the demeaned negative of t-1 returns.
 # PIT membership: the day-t book is formed from the t-1 cross-section ONLY —
@@ -55,10 +46,12 @@ for (i in 2:length(all_dates)) {
   cur <- mat[i, ]
   ok <- is.finite(prev)
   if (sum(ok) < 5) next
-  signal <- -(prev[ok] - mean(prev[ok]))
-  gross <- sum(abs(signal))
-  if (gross <= 0) next
-  w <- signal / gross
+  # Demean + gross-normalize the negated t-1 cross-section. Identical to the
+  # former -(prev - mean(prev)) / gross: demeaning is affine-invariant, so
+  # negate-then-demean == demean-then-negate. NULL (degenerate gross) skips
+  # the day, exactly like the old `gross <= 0` gate.
+  w <- rstrat_neutralize_weights(-prev[ok])
+  if (is.null(w)) next
   realized <- cur[ok]
   realized[!is.finite(realized)] <- 0   # missing day-t bar: carry flat, realize 0
   port[i] <- sum(w * realized)

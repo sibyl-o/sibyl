@@ -99,24 +99,18 @@ hrp_tail_weights <- function(R) {
 
 # --- assemble the PIT wide returns matrix -----------------------------------
 
-tickers <- rstrat_universe(opts$data_dir)
-rets <- list()
-for (t in tickers) {
-  px <- rstrat_load_prices(opts$data_dir, t, opts$as_of)
-  if (is.null(px) || nrow(px) < 2) next
-  rets[[t]] <- data.frame(date = px$date[-1], ret = diff(px$close) / head(px$close, -1))
-}
-if (length(rets) < MIN_NAMES) {
+# rstrat_panel rows are dated at each return's REALIZATION date — identical to
+# the previous hand-rolled convention here (date = px$date[-1]), so the day-i
+# indexing in the backtest loop is unchanged. New (intended, gap guard): returns
+# spanning > GAP_MAX_CAL_DAYS become NA cells, so a name with a halt/gap inside
+# the trailing window is no longer "complete" for that rebalance.
+panel <- rstrat_panel(opts$data_dir, opts$as_of, value = "ret", align = "union",
+                      min_names = MIN_NAMES)
+if (is.null(panel)) {
   rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0)); quit(status = 0)
 }
-
-all_dates <- sort(unique(do.call(c, lapply(rets, function(d) d$date))))
-mat <- matrix(NA_real_, length(all_dates), length(rets),
-              dimnames = list(as.character(all_dates), names(rets)))
-for (t in names(rets)) {
-  d <- rets[[t]]
-  mat[match(as.character(d$date), rownames(mat)), t] <- d$ret
-}
+all_dates <- panel$dates
+mat <- panel$mat
 n <- length(all_dates)
 if (n < W + 1L) {
   rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0)); quit(status = 0)

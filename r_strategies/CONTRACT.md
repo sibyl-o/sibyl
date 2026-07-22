@@ -41,8 +41,18 @@ result (the harness skips the round); it is **not** a failure.
 2. **PIT discipline.** No look-ahead: every weight on day *t* uses only data
    through *t-1* (or *t* for that day's realized return).
 3. **Finite returns only.** Emit `0.0` for a flat day; the helper drops `NA`/`Inf`.
-4. **Source `_common.R`** for arg parsing, PIT price loading, universe listing,
-   and JSONL writing — keep each strategy to its signal logic.
+4. **Source `_common.R`** and use its helpers — keep each strategy to its
+   signal logic. In particular (2026-07-21 consolidation): daily returns come
+   from `rstrat_load_returns` / `rstrat_panel` (PIT **and halt-gap guarded** —
+   never hand-roll `diff(close)/head(close,-1)`, each copy re-derives the
+   multi-day-gap splice bug); OHLCV reads go through `rstrat_load_ohlcv` (the
+   single `date <= as_of` + bar-sanity boundary); wide matrices through
+   `rstrat_panel`/`rstrat_align`; dollar-neutral books through
+   `rstrat_neutralize_weights`; AR(1)/OU fits through `rstrat_fit_ar1`;
+   MP edges through `rstrat_mp_edge`; GK variance through `rstrat_gk_var`.
+5. **Halt-gap guard**: a return spanning more than `GAP_MAX_CAL_DAYS = 5`
+   calendar days between consecutive available rows is a halt/gap artifact, not
+   a daily return — the shared loaders DROP it. Do not defeat this.
 
 ## Strategies
 
