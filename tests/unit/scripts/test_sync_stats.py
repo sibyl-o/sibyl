@@ -44,6 +44,7 @@ _FAKE_STATS = {
     "systemd_user_units": 20,
     "systemd_total": 30,
     "alembic_migrations": 7,
+    "r_files": 44,
 }
 
 
@@ -60,6 +61,11 @@ def test_compute_stats_invariants():
     assert s["systemd_total"] > 100
     assert s["alembic_migrations"] > 0
     assert s["src_loc_k"] == round(s["src_loc"] / 1000)
+    # r_strategies/ alone (26 strategies + _common.R) plus domain bayesian/
+    # ingestion R scripts — regression guard for the "computed, not
+    # pass-through" fix (2026-07-22): a stale hardcoded/dormant counter
+    # would silently read 0 or freeze at a stale value.
+    assert s["r_files"] > 40
 
 
 # ── rewrite_doc string surgery ──────────────────────────────────────
@@ -75,17 +81,18 @@ def test_rewrite_claude_md_corrects_numbers():
     assert missing == []
     assert "30 systemd units (10 system + 20 user)" in updated
     assert (
-        "~999 Python src + 43 R + 7 SQL + 6 Stan + 3 OCaml + 30 deploy units, "
+        "~999 Python src + 44 R + 7 SQL + 6 Stan + 3 OCaml + 30 deploy units, "
         "~111K LOC src, 7 alembic migrations" in updated
     )
-    # R/SQL/Stan are preserved verbatim (not tracked by the generator).
-    assert "43 R + 7 SQL + 6 Stan" in updated
+    # R is COMPUTED (r_files); SQL/Stan are preserved verbatim (not tracked).
+    assert "44 R + 7 SQL + 6 Stan" in updated
 
 
 def test_rewrite_readme_corrects_numbers():
     doc = (
         "423 systemd units (228 system-scope + 195 user-scope) manage ingestion.\n"
         "| Python source | ~1123 files, ~374K LOC |\n"
+        "| R scripts | 50 files |\n"
         "| OCaml source | 235 files (124 lib + 111 test, ~24K + ~25K LOC) |\n"
         "| Alembic migrations | 46 |\n"
         "| Systemd units | 423 (228 system-scope + 195 user-scope after GA) |\n"
@@ -94,6 +101,7 @@ def test_rewrite_readme_corrects_numbers():
     assert missing == []
     assert "30 systemd units (10 system-scope + 20 user-scope) manage" in updated
     assert "| Python source | ~999 files, ~111K LOC |" in updated
+    assert "| R scripts | 44 files |" in updated
     assert "| OCaml source | 3 files (1 lib + 2 test, ~24K + ~25K LOC) |" in updated
     assert "| Alembic migrations | 7 |" in updated
     assert "| Systemd units | 30 (10 system-scope + 20 user-scope after GA) |" in updated

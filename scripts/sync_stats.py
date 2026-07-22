@@ -22,11 +22,14 @@ no pytest collection or network:
   * OCaml ``.ml`` count under ``ocaml/lib`` + ``ocaml/test`` (with lib/test split)
   * systemd unit counts (system + user scope) and their total
   * alembic migration count
+  * R script count repo-wide (r_strategies/ flywheel suite + domain scripts) —
+    added 2026-07-22 after the R-strategy wave grew it 50->70 across 3 syncs
+    while a pass-through regex silently echoed the stale "50" (see count_r_files)
 
 Deliberately NOT tracked: test-suite counts (need pytest collection — slow +
-flaky), R/SQL/Stan counts (near-static; left literal in the doc patterns), and
-the model registry (``models/registry.json`` is gitignored + absent under the
-PG backend per ADR-011, so it can't be a reliable gate input).
+flaky), SQL/Stan counts (near-static, single-digit, left literal in the doc
+patterns), and the model registry (``models/registry.json`` is gitignored +
+absent under the PG backend per ADR-011, so it can't be a reliable gate input).
 
 ``--check`` fails on TWO conditions, so a doc reformat can't silently disable
 the gate:
@@ -102,6 +105,17 @@ def count_alembic_migrations() -> int:
     return sum(1 for p in d.glob("*.py") if not p.name.startswith("__"))
 
 
+def count_r_files() -> int:
+    """R scripts repo-wide (r_strategies/ flywheel suite + domain bayesian/
+    ingestion scripts), excluding .venv/renv/.git — matches /sync Layer 1."""
+    skip = {".venv", "renv", ".git"}
+    return sum(
+        1
+        for p in REPO_ROOT.rglob("*.R")
+        if not skip & set(p.relative_to(REPO_ROOT).parts)
+    )
+
+
 def compute_stats() -> dict[str, int]:
     """Compute the canonical stats dict (all integers)."""
     ocaml = count_ocaml_files()
@@ -118,6 +132,7 @@ def compute_stats() -> dict[str, int]:
         "systemd_user_units": user,
         "systemd_total": system + user,
         "alembic_migrations": count_alembic_migrations(),
+        "r_files": count_r_files(),
     }
 
 
@@ -146,14 +161,20 @@ def _rules_for(rel_path: str) -> list[tuple[re.Pattern[str], object]]:
             ),
             # Stats bullet:  ~1123 Python src + 43 R + 7 SQL + 6 Stan + 235 OCaml
             #                + 423 deploy units, ~374K LOC src, 46 alembic migrations
+            # R is COMPUTED (count_r_files), not passed through — a prior version
+            # captured the old R count via m.group(1) and echoed it back verbatim,
+            # so it silently rotted at "50" while the true count grew to 70 across
+            # 3 syncs (r_strategies/ wave-1 + review-remediation waves, 2026-07-21;
+            # caught + fixed by /sync 2026-07-22). SQL/Stan stay pass-through
+            # (no counter below; they change rarely and by hand).
             (
                 re.compile(
-                    r"~\d+ Python src \+ (\d+) R \+ (\d+) SQL \+ (\d+) Stan \+ "
+                    r"~\d+ Python src \+ \d+ R \+ (\d+) SQL \+ (\d+) Stan \+ "
                     r"\d+ OCaml \+ \d+ deploy units, ~\d+K LOC src, \d+ alembic migrations"
                 ),
                 lambda m, s: (
-                    f"~{s['python_src_files']} Python src + {m.group(1)} R + {m.group(2)} SQL "
-                    f"+ {m.group(3)} Stan + {s['ocaml_files']} OCaml + {s['systemd_total']} "
+                    f"~{s['python_src_files']} Python src + {s['r_files']} R + {m.group(1)} SQL "
+                    f"+ {m.group(2)} Stan + {s['ocaml_files']} OCaml + {s['systemd_total']} "
                     f"deploy units, ~{s['src_loc_k']}K LOC src, "
                     f"{s['alembic_migrations']} alembic migrations"
                 ),
@@ -176,6 +197,13 @@ def _rules_for(rel_path: str) -> list[tuple[re.Pattern[str], object]]:
                 lambda m, s: (
                     f"| Python source | ~{s['python_src_files']} files, ~{s['src_loc_k']}K LOC |"
                 ),
+            ),
+            # Stats table:  | R scripts | 70 files |
+            # (previously UNANCHORED — no rule matched this row at all, so it
+            # silently rotted at "50 files"; added 2026-07-22.)
+            (
+                re.compile(r"\| R scripts \| \d+ files \|"),
+                lambda m, s: f"| R scripts | {s['r_files']} files |",
             ),
             # Stats table:  | OCaml source | 235 files (124 lib + 111 test, ~24K + ~25K LOC) |
             (

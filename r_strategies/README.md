@@ -77,7 +77,7 @@ data/research/tournament_state_rstrat.json          ← accumulating PSR/DSR lea
 Driven weekly by **`deploy/systemd-user/sibyl-r-strategies.{service,timer}`**
 (Sunday 03:00 UTC, after the week's price-cache ingest).
 
-## Status (2026-07-18)
+## Status (2026-07-21)
 
 - **Wave-1 expansion (2026-07-18): +20 price-only sleeves → 26 total.** Built
   BFS-style (research→code from `research/` digests + a full expert-panel consult);
@@ -85,20 +85,45 @@ Driven weekly by **`deploy/systemd-user/sibyl-r-strategies.{service,timer}`**
   the local synthetic panel; the 8 package-heavy ones run on gmk against the real
   455-ticker cache). Packages provisioned on gmk + pinned in
   `scripts/install_r_worker_deps.sh`. `depmixS4` (archived off CRAN) → `HiddenMarkov`.
-  The weekly `rstrat` tournament does the real PSR/DSR paring.
 - **Original suite shipped & stable.** #1036 (harness + contract + reference) →
   #1037 (the four specialists + tournament runner) → #1045 (read parquet via
   `nanoparquet`, not `arrow`) → #1098 (auto-promote winners to shadow).
-- **Live on gmk.** `sibyl-r-strategies.timer` is `enabled` + `active`; last run
-  **2026-07-11, exit 0**, wrote all six fresh return series (46–57 KB each, ~1200–1500
-  daily observations). The `rstrat` tournament holds **53 accumulated rounds**.
-- **Current PSR leaderboard** (last round, higher = better):
-  `kalman_trend 0.96` · `reference_xsec_reversal 0.94` · `evt_tail_managed 0.72` ·
-  `cointegration_basket 0.57` · `garch_vol_target 0.50` · `var_leadlag 0.33`.
-- **No promotions.** The model registry currently holds **0 `rstrat_` entries and
-  0 shadow promotions** — the tournament is accumulating rounds, but no strategy
-  has cleared the strict shadow-soak gate (and a promotion would only flip a
-  research label regardless).
+- **Review remediation + consolidation (2026-07-21, #1419/#1420/#1423/#1424).** An
+  8-angle local review found a systemic selection-level PIT leak (universe caps
+  ranked through `--as-of` = survivorship selection) — fixed via
+  `rstrat_cap_by_history`/`rstrat_selection_date`. Two live-caught bugs: the
+  tournament's `max_active` roster cap crashed on the 26-strategy run (now sized
+  to the discovered suite); a "CI flake" was a real `TradeExecutor` bug (the
+  exit-requote cooldown's `monotonic()` 0.0-sentinel suppressed the first
+  requote after every reboot — fixed fleet-wide). Consolidation: nine shared
+  `_common.R` helpers replaced ~30 divergent per-file copies, a halt-gap guard
+  (>5 calendar-day gaps dropped, not booked as 1-day returns), and dcc/TE
+  refit-window parallelization (`mclapply`, 33s→8s / 92s→15s on gmk).
+- **Live on gmk, 26-strategy roster.** `sibyl-r-strategies.timer` `enabled` +
+  `active`, `TimeoutStartSec=25200` (sized for 26 sequential strategies).
+  **Post-consolidation round (2026-07-21) scored PSRs bit-identical to
+  pre-consolidation for every deterministic strategy** — the regression proof:
+  `kalman_trend 0.9554` · `ibs_mean_reversion 0.9932` ·
+  `dcc_garch_corr_timing 0.9773` · `hmm_regime_timing 0.9510` ·
+  `reference_xsec_reversal 0.9378` · `rmt_denoised_minvar 0.9368` ·
+  `copula_tail_hrp 0.9072` · `frac_diff_longmemory 0.7893` ·
+  `network_centrality_xsec 0.7116` · `evt_tail_managed 0.7108` ·
+  `hurst_regime_switch 0.6448` · `cointegration_basket 0.5507` ·
+  `transfer_entropy_leadlag 0.5463` · `var_leadlag 0.4922` ·
+  `garch_vol_target 0.4853` · `tvecm_asym_pairs 0.4261` ·
+  `har_qlike_vol_managed 0.4241` · `changepoint_trend_reset 0.3860` ·
+  `threshold_ar_router 0.1832` · `wavelet_multiscale_trend 0.1176` ·
+  `pca_residual_reversal 0.0933` (bsts/stochvol/ou moved within MCMC sampling
+  noise / the intended AR(1)-convention unification).
+- **`copula_pairs` has 0 rounds so far** — timed out (900s cap) on both
+  post-deploy runs purely from CPU contention with the deploy's own
+  51-daemon post-merge restart (170–186s on a quiet box); the next Sunday
+  03:00 UTC idle run scores it. No code change needed.
+- **No promotions yet.** The tournament is accumulating rounds with the DSR
+  multiple-testing correction now honestly sized to the 26-strategy roster
+  (`n_trials` raised accordingly) — no strategy has cleared the strict
+  shadow-soak gate yet (and a promotion would only flip a research label
+  regardless — see the honesty-layer framing at the top of this README).
 
 ## Operative Thresholds & Gotchas
 
