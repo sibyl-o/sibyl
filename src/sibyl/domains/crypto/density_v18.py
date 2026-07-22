@@ -1,0 +1,67 @@
+"""v18 crypto density: vol-scaled Student-t survival, a fail-safe swap for the
+production lognormal_p_above. Heavy (nu~3) tails better-calibrate the near-money
+KXBTCD ladder (Phase-A: -35%/-50% calibration error vs lognormal). Reuses the
+validated studentt.p_above; feeds band_probabilities exactly like lognormal_p_above."""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from sibyl.domains.crypto.event_ladder import lognormal_p_above
+from sibyl.domains.crypto.models.distributional.studentt import p_above as _studentt_p_above
+
+
+def studentt_p_above(
+    spot: float,
+    vol: float,
+    tte_years: float,
+    *,
+    c: float,
+    nu: float,
+    loc: float = 0.0,
+    rate: float = 0.0,
+) -> Callable[[float], float]:
+    # r = log(S_T/spot) ~ loc + c*sigma_h*T(nu), sigma_h = vol*sqrt(tte). p_above(K) =
+    # P(r > log(K/spot)) = studentt.p_above(loc, c, nu, sigma_hat=sigma_h, log_moneyness).
+    sigma_h = vol * math.sqrt(tte_years) if (vol > 0 and tte_years > 0) else 0.0
+
+    def _p(strike: float) -> float:
+        if strike <= 0 or spot <= 0 or sigma_h <= 0:
+            return 0.5
+        return _studentt_p_above(loc, c, nu, sigma_h, math.log(strike / spot))
+
+    return _p
+
+
+@dataclass(frozen=True)
+class V18Density:
+    loc: float
+    c: float
+    nu: float
+
+
+def load_v18_density(model_dir: str | Path) -> dict[str, V18Density] | None:
+    p = Path(model_dir) / "params.json"
+    if not p.exists():
+        return None
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    return {a: V18Density(**d) for a, d in raw.get("assets", {}).items()}
+
+
+def density_source_for(
+    asset: str,
+    *,
+    spot: float,
+    vol: float,
+    tte: float,
+    v18: dict[str, V18Density] | None,
+    rate: float = 0.0,
+) -> Callable[[float], float]:
+    d = v18.get(asset) if v18 else None
+    if d is None:
+        return lognormal_p_above(spot, vol, tte, rate)
+    return studentt_p_above(spot, vol, tte, c=d.c, nu=d.nu, loc=d.loc, rate=rate)
