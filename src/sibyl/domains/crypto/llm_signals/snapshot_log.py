@@ -1,0 +1,144 @@
+"""Append-only served-snapshot log (data/crypto/llm_signal_snapshots.jsonl).
+
+WS2-A PR-A2 — the accrual clock. #1425 produced the 12 ``llm_*`` features but
+persisted nothing: :class:`LLMSignalCache` is in-memory, ``record_prediction``
+stores no feature vector, and the raw headlines are fetched-and-discarded — so
+flipping ``SIBYL_CRYPTO_LLM_SIGNALS=1`` served the features to a frozen
+production model that ignores them, then threw them away. Nothing accrued, and
+nothing was reconstructable offline (headlines aren't stored with timestamps).
+
+This module closes that gap: one JSONL row per *refreshed* snapshot, stamped
+with a wall-clock ``refreshed_at`` so a future challenger's training run can
+as-of-join the exact ``llm_*`` values that were live at each market tick.
+
+TRAIN==SERVE EXACT (the #1363 skew trap): we log what the cache would *serve*,
+degraded neutrals included. On a refresh failure the refresher returns the
+neutral snapshot and the model consumes neutral — so training must see that
+same neutral, not a gap. A row is therefore the ground truth of "what the model
+saw", never an idealized reading.
+
+Dedup by construction: the write is wired around the cache's ``refresh_fn``, so
+one row is written per refresh cycle per asset (~1/300s/asset), NOT per
+``get()`` (which re-serves the same cached snapshot for the whole 900s TTL).
+
+Concurrency: a single daemon thread in one process (``sibyl-paper-crypto``) is
+the sole writer — no file locking. POSIX ``O_APPEND`` keeps sub-``PIPE_BUF``
+line writes atomic; if a second writer is ever added this needs ``flock``.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+from collections.abc import Callable
+from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
+
+from sibyl.domains.crypto.llm_signals.signal_cache import LLMSignalSnapshot
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_SNAPSHOT_LOG_PATH = Path("data/crypto/llm_signal_snapshots.jsonl")
+
+# Bump when the row shape changes so a training loader can branch on it. The 12
+# snapshot fields are flattened at top level (a clean tabular row); the join
+# keys (refreshed_at, asset) and provenance (llm_backed, ttl_seconds) sit beside
+# them.
+SNAPSHOT_LOG_SCHEMA_VERSION = 1
+
+
+def _json_safe(value: object) -> object:
+    """Non-finite floats (NaN/±Inf) → None so every row stays valid JSON.
+
+    ``json.dumps`` emits bare ``NaN``/``Infinity`` tokens for non-finite floats
+    — invalid per the JSON spec, and a single such row silently breaks the
+    downstream training parse (the exact "looks healthy, poisons training"
+    failure mode this accrual exists to avoid). ``null`` faithfully records
+    "the served value was degenerate/missing" while keeping the file parseable.
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def append_snapshot(
+    path: Path,
+    *,
+    asset: str,
+    snapshot: LLMSignalSnapshot,
+    llm_backed: bool,
+    ttl_seconds: float,
+) -> None:
+    """Append one refreshed-snapshot row; best-effort (a write failure never raises).
+
+    ``refreshed_at`` is wall-clock UTC stamped the instant the refresh produced
+    this snapshot — i.e. its VALID-FROM time. The snapshot is then served
+    unchanged until the next refresh, so a point-in-time training join is
+    ``refreshed_at <= tick_time < next(refreshed_at)`` (a backward as-of join),
+    NOT an exact-time match. ``llm_backed`` records whether the analyzer used
+    the LLM or its keyword fallback, so a training run can filter to one
+    consistent regime.
+
+    The entire body is inside the try/except: row construction (``asdict`` /
+    ``datetime``) must not be able to raise into the single refresh-daemon
+    thread that calls this — a broken write degrades to "no accrual", never to
+    a dead daemon.
+    """
+    try:
+        row = {
+            "schema_version": SNAPSHOT_LOG_SCHEMA_VERSION,
+            "refreshed_at": datetime.now(UTC).isoformat(),
+            "asset": asset,
+            "llm_backed": bool(llm_backed),
+            # Sanitized like the snapshot floats: a non-finite TTL (exotic
+            # config) must degrade to null, not raise json.dumps into a
+            # silently-dropped row — the "every row is valid JSON" invariant
+            # has to hold for EVERY float in the row, not just the 12 fields.
+            "ttl_seconds": _json_safe(float(ttl_seconds)),
+            **{k: _json_safe(v) for k, v in asdict(snapshot).items()},
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+    except Exception:
+        # WARNING, not debug: this IS the accrual — a persistent write failure
+        # (disk full, permissions) silently starves the future challenger's
+        # training set while the flag looks healthy.
+        logger.warning(
+            "LLM snapshot log write FAILED for %s (path=%s) — NOT accrued",
+            asset,
+            path,
+            exc_info=True,
+        )
+
+
+def persisting_refresh_fn(
+    inner: Callable[[str], LLMSignalSnapshot],
+    *,
+    path: Path,
+    llm_backed: bool,
+    ttl_seconds: float,
+) -> Callable[[str], LLMSignalSnapshot]:
+    """Wrap a ``refresh_fn`` so each produced snapshot is appended to *path*.
+
+    The refresher stays pure (it never touches disk); persistence is a
+    decorator around its output. Returns the snapshot unchanged so the cache
+    behaves identically to the unwrapped path — the write is a pure side
+    effect and :func:`append_snapshot` swallows its own failures, so a broken
+    disk degrades to "no accrual", never to "no signal".
+    """
+
+    def _wrapped(asset: str) -> LLMSignalSnapshot:
+        snapshot = inner(asset)
+        append_snapshot(
+            path,
+            asset=asset,
+            snapshot=snapshot,
+            llm_backed=llm_backed,
+            ttl_seconds=ttl_seconds,
+        )
+        return snapshot
+
+    return _wrapped
