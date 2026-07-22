@@ -333,12 +333,15 @@ class CryptoPredictionModel(PredictionModel):
         # price_between/price_above/price_below serve paths. DEFAULT OFF and
         # FAIL-SAFE — this touches the live crypto serve path, so with the
         # flag off (or params.json absent) ``density_source_for`` falls back
-        # to EXACTLY ``lognormal_p_above``, byte-identical to today.
-        self._use_v18_density = os.getenv("SIBYL_CRYPTO_V18_DENSITY", "") not in (
-            "",
-            "0",
-            "false",
-            "False",
+        # to EXACTLY ``lognormal_p_above``, byte-identical to today. Allowlist,
+        # not a denylist (panel-review fix): a denylist of ("0","false","False")
+        # would silently ENABLE v18 on any unrecognized spelling incl. the
+        # extremely common all-caps "FALSE" — fail-CLOSED on anything unrecognized.
+        self._use_v18_density = os.getenv("SIBYL_CRYPTO_V18_DENSITY", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
         )
         # v18 params live in their OWN dir (models/crypto_v18), NOT the serving model_dir
         # (which is crypto_v16b) — the fit + register_crypto_v18 both target crypto_v18.

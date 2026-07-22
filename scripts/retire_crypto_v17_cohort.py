@@ -72,12 +72,19 @@ def retire_v17(*, registry: Any, tournament: Any, dry_run: bool = True) -> dict[
             try:
                 tournament.deactivate_challenger(model_id)
                 deactivated.append(model_id)
-            except Exception as exc:  # noqa: BLE001 — fail-soft: the challenger may
-                # never have been registered in tournament state (KeyError) or the
-                # tournament backend may be unavailable. The registry untag above
-                # (the side count_dl_experts reads) already happened; don't let a
-                # tournament-side failure mask that success or abort the remaining ids.
-                logger.warning("retire_v17: deactivate_challenger(%s) failed: %s", model_id, exc)
+            except KeyError as exc:
+                # The challenger was never registered in tournament state — the
+                # ONLY failure mode CryptoTournament.deactivate_challenger raises
+                # (it looks the name up in state.challengers and raises KeyError
+                # if absent; see research/tournament.py). Narrowed from a bare
+                # `except Exception` in panel review: a broad catch here would
+                # also swallow a real bug (bad tournament interface, backend
+                # exception) as a silent warning while still reporting success
+                # via the registry untag. The registry untag above (the side
+                # count_dl_experts reads) already happened; don't let this
+                # expected, narrow failure mask that success or abort the
+                # remaining ids.
+                logger.warning("retire_v17: %s not in tournament state: %s", model_id, exc)
 
     return {
         "untagged": untagged,

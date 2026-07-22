@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sibyl.domains.crypto.event_ladder import lognormal_p_above
-from sibyl.domains.crypto.models.distributional.studentt import p_above as _studentt_p_above
 
 
 def studentt_p_above(
@@ -27,6 +26,14 @@ def studentt_p_above(
     # rate; kept only for signature parity with lognormal_p_above so density_source_for
     # can pass `rate` uniformly to whichever density it selects.
 ) -> Callable[[float], float]:
+    # Lazy import (panel-review fix): studentt.py pulls in scipy.optimize/scipy.stats.
+    # density_source_for falls back to lognormal_p_above (this module's only other
+    # dependency) whenever v18 is inactive, so a module-level import here would make
+    # scipy an import-time dependency of CryptoPredictionModel even with the flag OFF
+    # — a behavior change the "flag off = byte-identical" safety property must not
+    # allow. Only paid when a density is actually constructed (flag on + asset present).
+    from sibyl.domains.crypto.models.distributional.studentt import p_above as _studentt_p_above
+
     # r = log(S_T/spot) ~ loc + c*sigma_h*T(nu), sigma_h = vol*sqrt(tte). p_above(K) =
     # P(r > log(K/spot)) = studentt.p_above(loc, c, nu, sigma_hat=sigma_h, log_moneyness).
     sigma_h = vol * math.sqrt(tte_years) if (vol > 0 and tte_years > 0) else 0.0
