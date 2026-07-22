@@ -83,7 +83,14 @@ def build_snapshot(
         recency = 0.0
     else:
         event_type_encoded = 0
-        recency = min(hours_since_last_event or 0.0, _RECENCY_CAP_HOURS)
+        # Panel consensus (5/5): "never seen an event" must NOT read as 0.0 —
+        # that is "event happening NOW". No-history reads as the CAP
+        # (semantically "no recent event"), so 0.0 strictly means fresh.
+        recency = (
+            _RECENCY_CAP_HOURS
+            if hours_since_last_event is None
+            else min(hours_since_last_event, _RECENCY_CAP_HOURS)
+        )
 
     social = float(analysis.social_sentiment) if analysis.social_sentiment is not None else 0.0
     social_momentum = social - float(prev.social_sentiment) if prev is not None else 0.0
@@ -114,23 +121,38 @@ class LLMSignalRefresher:
     until it expires).
     """
 
+    # A previous snapshot older than this is NOT a valid momentum baseline —
+    # after sustained refresh failures, "current − hours-old prev" would
+    # inject a spurious momentum spike on recovery (panel GLM H3).
+    _PREV_FRESH_SECONDS = 1800.0
+
+    # Assets come from LLMSignalCacheConfig.assets (a small fixed list), so the
+    # per-asset state dicts are bounded by construction. Single-writer: only
+    # the cache's one refresh daemon calls __call__; get() never touches this
+    # state — plain dicts are safe (GIL-atomic assignment).
     def __init__(
         self,
         *,
         news_analyzer: ClaudeNewsAnalyzer,
         regime_detector: NarrativeRegimeDetector,
         headline_fn: Callable[[str], list[str]],
-        clock: Callable[[], float] = time.time,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._news_analyzer = news_analyzer
         self._regime_detector = regime_detector
         self._headline_fn = headline_fn
-        self._clock = clock
-        self._prev: dict[str, LLMSignalSnapshot] = {}
+        self._clock = clock  # monotonic: deltas immune to NTP wall-clock jumps
+        self._prev: dict[str, tuple[float, LLMSignalSnapshot]] = {}
         self._last_event_ts: dict[str, float] = {}
 
     def __call__(self, asset: str) -> LLMSignalSnapshot:
         try:
+            if not asset or not asset.replace("-", "").isalnum() or len(asset) > 12:
+                # Defensive: the asset rides into an LLM prompt — never let a
+                # malformed/adversarial symbol through (headlines are sanitized
+                # by the analyzer; the symbol must be shaped like one).
+                logger.warning("LLM signal refresh: rejecting malformed asset %r", asset)
+                return LLMSignalSnapshot()
             headlines = self._headline_fn(asset)
             analysis = self._news_analyzer.analyze(headlines, asset=asset)
             regime = self._regime_detector.classify(analysis)
@@ -139,13 +161,19 @@ class LLMSignalRefresher:
                 self._last_event_ts[asset] = now
             last_ts = self._last_event_ts.get(asset)
             hours_since = ((now - last_ts) / 3600.0) if last_ts is not None else None
+            # Momentum baseline only if the previous snapshot is FRESH — a
+            # prev stranded by refresh failures must not fabricate a spike.
+            prev_entry = self._prev.get(asset)
+            prev = None
+            if prev_entry is not None and (now - prev_entry[0]) <= self._PREV_FRESH_SECONDS:
+                prev = prev_entry[1]
             snapshot = build_snapshot(
                 analysis,
                 regime,
-                prev=self._prev.get(asset),
+                prev=prev,
                 hours_since_last_event=hours_since,
             )
-            self._prev[asset] = snapshot
+            self._prev[asset] = (now, snapshot)
             return snapshot
         except Exception:  # noqa: BLE001
             logger.warning("LLM signal refresh failed for %s", asset, exc_info=True)
@@ -187,7 +215,11 @@ def make_llm_signal_cache(
             headline_fn=fetcher.fetch_headlines,
         )
         cache_cfg = LLMSignalCacheConfig(
-            ttl_seconds=float(cfg.get("llm_signals_ttl_seconds", 300.0)),
+            # TTL = 3× the refresh interval (panel consensus): with TTL ==
+            # interval, every refresh's network latency opened a window where
+            # get() served the neutral default — a periodic fabricated
+            # signal-dropout, worse than briefly-stale data.
+            ttl_seconds=float(cfg.get("llm_signals_ttl_seconds", 900.0)),
             refresh_interval_seconds=float(cfg.get("llm_signals_refresh_seconds", 300.0)),
             assets=list(cfg.get("llm_signals_assets", ["BTC", "ETH"])),
             max_daily_cost_usd=float(cfg.get("llm_signals_max_daily_cost_usd", 5.0)),
