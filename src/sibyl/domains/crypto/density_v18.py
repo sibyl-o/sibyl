@@ -23,7 +23,9 @@ def studentt_p_above(
     c: float,
     nu: float,
     loc: float = 0.0,
-    rate: float = 0.0,
+    rate: float = 0.0,  # unused: the Student-t drift is the fitted `loc`, not a risk-free
+    # rate; kept only for signature parity with lognormal_p_above so density_source_for
+    # can pass `rate` uniformly to whichever density it selects.
 ) -> Callable[[float], float]:
     # r = log(S_T/spot) ~ loc + c*sigma_h*T(nu), sigma_h = vol*sqrt(tte). p_above(K) =
     # P(r > log(K/spot)) = studentt.p_above(loc, c, nu, sigma_hat=sigma_h, log_moneyness).

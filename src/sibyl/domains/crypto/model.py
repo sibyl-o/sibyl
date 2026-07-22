@@ -340,7 +340,12 @@ class CryptoPredictionModel(PredictionModel):
             "false",
             "False",
         )
-        self._v18_density = load_v18_density(self._model_dir) if self._use_v18_density else None
+        # v18 params live in their OWN dir (models/crypto_v18), NOT the serving model_dir
+        # (which is crypto_v16b) — the fit + register_crypto_v18 both target crypto_v18.
+        # Reading from self._model_dir would silently never find params.json at Phase-C
+        # activation. Overridable via SIBYL_CRYPTO_V18_PARAMS_DIR.
+        _v18_params_dir = os.getenv("SIBYL_CRYPTO_V18_PARAMS_DIR", "models/crypto_v18")
+        self._v18_density = load_v18_density(_v18_params_dir) if self._use_v18_density else None
         self._spot_prices = {
             "BTC": btc_price,
             "ETH": eth_price,
@@ -1903,7 +1908,10 @@ class CryptoPredictionModel(PredictionModel):
         from sibyl.domains.crypto.density_v18 import density_source_for
         from sibyl.domains.crypto.event_ladder import band_probability_single
 
-        asset = metadata.extra.get("asset", "BTC")
+        # Uppercase at source (mirrors the coherent path) so the v18 density routing AND
+        # the band_prob_method provenance below read the same asset key (params keys are
+        # uppercase); the parser already normalizes, so this is a no-op safety net.
+        asset = str(metadata.extra.get("asset", "BTC")).upper()
         floor = metadata.extra.get("floor")
         cap = metadata.extra.get("cap")
         spot = self._spot_prices.get(asset, 0.0)
