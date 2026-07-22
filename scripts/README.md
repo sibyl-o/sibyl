@@ -150,6 +150,27 @@ Scripts for experimental analysis and model development:
 | `verify_release_criteria.sh` | Scorecard for the 12 mechanical ADR-006 v1.0-GA criteria (PASS/FAIL/WARN/SKIP); gmk-side checks ssh-wrapped (SKIP, never fake-PASS); `--v11` runs the 9-criterion ADR-026 v1.1 readiness scorecard | `just release-check [--remote gmk] [--at-cut]` / `just release-check-v11` |
 | `git_skip_worktree_seeds.sh` | `git update-index --skip-worktree` the 5 committed-but-runtime-mutated `tournament_state_*.json` seeds on prod so flywheel rewrites don't dirty the gmk checkout | `deploy-local.sh` Step 2.6 / once per fresh prod clone |
 
+### Session, sync & ops tooling (added 2026-07-22 `/sync` pass)
+
+Referenced elsewhere in `CLAUDE.md` but previously absent from this inventory (`scripts/` has grown to ~365 files; this closes the gap for the ones with standing cross-references, not a full re-inventory):
+
+| Script | Purpose | Used by |
+|--------|---------|---------|
+| `new-claude-session.sh` | Bootstrap a new Claude Code session in an isolated git worktree (branch/hooks/signing setup) | `sibyl <tag>` shell alias |
+| `end-claude-session.sh` | Tear down a session started by `new-claude-session.sh` — push, remove worktree, deregister, optional `--pr` | `sibyl <tag>` session teardown |
+| `sync_stats.py` | Regenerate the Stats lines in `CLAUDE.md`/`README.md` from live repo counts (`--check` for CI drift-gate, `--apply` to write) | `just stats` / `just stats-fix` / `/sync` |
+| `zombie_check.sh` | Detect zombie/orphaned Sibyl paper-trader processes | manual / incident diagnosis |
+| `audit_unit_drift.py` | Audit user-scope vs system-scope systemd unit installs on a host for cross-scope drift | `just audit-wiring` / gmk operator checks |
+| `install_post_merge_hook.sh` | Install the git post-merge hook that restarts stale daemons after `git pull` (run once per daemon host, e.g. gmk) | one-time gmk setup |
+| `restart_stale_daemons.sh` | Restart Sibyl daemons (user + system scope) running stale code after a `git pull`, staggered/soak-safe | post-merge hook / `/gmk` skill |
+| `run_deep_hedger_cycle.py` | Deep-hedger training cycle: calibrate → train(staging) → evaluate → gate → promote (ADR-012) | scheduled/manual deep-hedger runs |
+| `migrate_json_to_pg.py` | One-time migration of JSON-backed registries into PostgreSQL (ADR-011 PG cutover) | one-time, post `alembic upgrade head` |
+| `test_ibkr_connection.py` | Smoke-test the IBKR (IB Gateway/TWS) connection and validate the local socket | manual IBKR connectivity check |
+| `build_futures_continuous_parquet.py` | Build the continuous-futures parquet series feeding TSMOM (ADR-003 Phase 1) | manual rebuild after `cleanup_models`-class parquet loss |
+| `install_r_worker_deps.sh` | Install the warm R worker's accelerator + strategy packages into the user R library | gmk R-worker provisioning |
+| `check_mlb_live_secondary.py` | ADR-025 §4 live-secondary promotion check (MLB/NHL forward gate vs anchor/market baseline) | manual operator run |
+| `write_options_sleeve_returns.py` | Oneshot: options trade log → per-strategy sleeve NAV → returns → tournament + scoreboard | `sibyl-options-sleeves.{service,timer}` |
+
 ### Safety
 
 The wallet scripts (`return_funds_to_ledger.py`, `swap_usdc_to_usdce.py`) default to **dry-run mode** and require explicit `--execute` to perform transactions.
