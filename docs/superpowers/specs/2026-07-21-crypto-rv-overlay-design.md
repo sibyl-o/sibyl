@@ -39,3 +39,31 @@ Run the crypto **paper** book on the live KXBTCD ladder with the chosen density;
 - No maker/quoting layer yet (taker-first; maker is the documented evolution).
 - No lifting the live venue guard in this effort (operator/ADR decision, gated on Phase C).
 - No new neural forecaster (candidate_4 shelved; density is analytic).
+
+## Phase C — taker rules + shadow-proof soak (panel-designed 2026-07-22, 5 legs)
+
+**Framing (all legs):** v18 is a CALIBRATION model with zero conditional edge, so any apparent taker edge is either (RV) an uninformed LP mispricing the density — tradeable — or (AS) the market pricing information v18 lacks — a pickoff. The taker cannot filter for signal quality; it can only filter for **contexts where the counterparty is plausibly uninformed**. The live-snapshot "+17.5¢ edge on a 37/41 near-money hourly bracket" is the canonical AS pickoff → do not take.
+
+### MVP taker rule set (apply in order; ALL must pass)
+1. **Confidence-asymmetry (THE critical gate):** trade only where v18 is MORE confident/extreme than the market in the trade direction — BUY iff `v18_prob > market_prob AND v18_prob > 0.5`; SELL(NO) iff `v18_prob < market_prob AND v18_prob < 0.5`. SKIP if v18 is *less* extreme than the market (market knows something v18 doesn't = toxic direction).
+2. **Spread band:** trade only `spread ∈ [2,8]¢`. Tighter → informed LP (pickoff); wider → LP defending against something.
+3. **Staleness:** quote age < 1.5s (hourly) / < 60s (daily); skip if spot moved since the vol/model snapshot.
+4. **AS-state halt:** halt the symbol if VPIN/PIN z > 1.5 (or an intraday spot jump); resume when z<0.5 for 60s.
+5. **Edge threshold with rent cushion:** `net_edge ≥ max(6¢, 1.5×spread)` after Kalshi fees (0.07·P·(1−P)/side).
+6. **Interior `between` brackets ONLY for the MVP** — tails are where information events live; v18's calibration advantage is in the interior where vol-scaling dominates. Tails reopen only after the interior soak passes.
+7. **Size:** `min(bounded-Kelly, 0.25×visible_depth, $25/leg)`, ONE exposure unit per event (BracketExposure), ≤$100/event. No leg pyramiding.
+8. **Realized-AS cooldown:** 3 consecutive edge-opposite settlements on a symbol → halt it 1h.
+
+### Shadow-proof soak (the panel guardrail: gate on STRATEGY P&L, not calibration)
+- **Fills:** conservative assume-fill-at-quote + anti-pickoff guard (if the quote is cancelled/crossed within 500ms, mark picked-off and fill at the moved price) AND size ≤ displayed depth (or `fill_probability ≥ 0.90`). Not naive fill-at-quote.
+- **Settlement:** hold to expiry; `leg_pnl = side·(outcome − entry) − fees`; `event_pnl = Σ legs` (one exposure unit/event = the independent observation; NO leg-level tests — legs are negatively correlated by construction).
+- **Baselines (paired):** (1) v18-overlay vs no-trade (beats fees+AS at all?) + (2) v18-overlay vs **lognormal-overlay** same gates (does the calibration edge CONVERT to P&L?). Optional (3) naive-taker (no gates) to prove the filters matter.
+- **Power/N:** the paired-vs-lognormal test is the powered one (σ_diff ≈ $15 → **~440 events**, ~14 days across KXBTC/KXETH hourly + KXBTCD daily ≈ 50 events/day); the unpaired-vs-no-trade needs ~4900, so lean on the paired test. (DeepSeek/Kimi argue 1000 for a lower-edge one-sample; 440–1000 is the range.)
+- **STOP (early kill, n≈100):** AS-rate (fills settling opposite edge sign) > 60% OR mean event P&L < −$3 → shelve. Also paper-drawdown sanity cap.
+- **GO (n≈440–1000):** v18-overlay mean event P&L 95%-CI-lower > 0 (beats no-trade) AND paired v18−lognormal 95%-CI-lower > 0 (calibration converts) AND AS-rate ≤ 55% AND picked-off-fill rate ≤ 15%. → promote to **live paper** ($5/event, 200 more events) → then operator sign-off for real capital.
+- **Interpretation if GO not met:** (1)-fails-but-(2)-holds → v18 better-calibrated than lognormal but neither beats fees+AS → taker structurally unprofitable, revisit as maker-only. (2)-fails-but-(1)-holds → the gates capture generic rent not v18-specific edge → revisit gates R1/R4/R6.
+
+### Phase-C progress (2026-07-22)
+- Real v18 params fit on gmk (BTC c=0.810/ν=3.38, ETH c=0.784/ν=2.83, n=19947); artifact validated (round-trips into `V18Density`).
+- Live-ladder chain validated end-to-end (live Kalshi KXBTC → parse → `CryptoPredictionModel.predict_full` → bracket probs → fee-net edges). The density difference is confirmed real + horizon-dependent (daily K=+2%: v18 0.244 vs lognormal 0.259; hourly far tail: v18 13× more mass). NOTE: the snapshot's live contracts routed through a non-density model path (`band_prob_method=None`) — a soak must ensure the coherent-ladder (live-spot) density path is exercised.
+- NEXT (build): the taker overlay (rules above) + the soak harness (sampler/logger/settlement/paired-stats, ~300 LOC) → run the ~14-day soak. THEN (after #1422 panel-review+merge): register v18 + retire v17.
