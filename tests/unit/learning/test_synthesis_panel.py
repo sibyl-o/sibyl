@@ -312,6 +312,16 @@ class TestEvidenceMaps:
         assert ids == {42, 57}
         assert created[57] > created[42]
 
+    def test_naive_iso_string_coerced_to_utc(self):
+        # A naive ISO stamp must not poison max() with naive/aware mixing
+        lessons = [
+            {"id": 1, "created_at": "2026-07-20T10:00:00"},  # naive
+            {"id": 2, "created_at": "2026-07-21T10:00:00+00:00"},  # aware
+        ]
+        ids, created = evidence_maps(lessons)
+        assert created[1].tzinfo is not None
+        assert created[2] > created[1]  # comparison must not raise
+
 
 class TestRanker:
     def _rep(self, cid, lenses, ids, subset=None):

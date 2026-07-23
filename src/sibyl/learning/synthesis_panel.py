@@ -414,7 +414,7 @@ _RECENCY_SENTINEL = datetime.min.replace(tzinfo=UTC)
 def evidence_maps(lessons: list[dict[str, Any]]) -> tuple[set[int], dict[int, datetime]]:
     """(valid id set, id → created_at) from gathered lesson dicts.
 
-    created_at arrives as an ISO string (Lesson.to_dict uses default=str);
+    created_at arrives as an ISO string (Lesson.to_dict calls created_at.isoformat());
     unparseable/missing timestamps fall back to the recency sentinel.
     """
     ids: set[int] = set()
@@ -431,9 +431,11 @@ def evidence_maps(lessons: list[dict[str, Any]]) -> tuple[set[int], dict[int, da
             created[lid] = ts if ts.tzinfo else ts.replace(tzinfo=UTC)
             continue
         try:
-            created[lid] = datetime.fromisoformat(str(ts))
+            parsed_ts = datetime.fromisoformat(str(ts))
         except (TypeError, ValueError):
             created[lid] = _RECENCY_SENTINEL
+        else:
+            created[lid] = parsed_ts if parsed_ts.tzinfo else parsed_ts.replace(tzinfo=UTC)
     return ids, created
 
 
