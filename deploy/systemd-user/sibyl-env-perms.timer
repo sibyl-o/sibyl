@@ -1,5 +1,5 @@
 [Unit]
-Description=Run env-perms invariant check every 5 minutes
+Description=Run env perm/owner + /etc/sibyl/env well-formedness check every 5 minutes
 
 # Tier-2 audit (2026-05-21): the 2026-05-13 outage chain root cause was
 # PR #65 silently regressing /etc/sibyl/env from 0640 to 0600. tests/

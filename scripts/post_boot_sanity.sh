@@ -52,12 +52,12 @@ record() {
     esac
 }
 
-# ─── Check 1: env-perm invariants ─────────────────────────────────
+# ─── Check 1: env-perm invariants + /etc/sibyl/env well-formedness ─
 if [ -x "$REPO_ROOT/scripts/check_env_perms.sh" ]; then
     if "$REPO_ROOT/scripts/check_env_perms.sh" >/dev/null 2>&1; then
-        record "env_perms" pass "/etc/sibyl/*.env modes + owners OK"
+        record "env_perms" pass "/etc/sibyl/*.env modes + owners OK; env well-formed"
     else
-        record "env_perms" fail "see data/env_perms.json for violations"
+        record "env_perms" fail "see data/env_perms.json (perm/owner violations or malformed env lines)"
     fi
 else
     record "env_perms" skip "check_env_perms.sh not present"
