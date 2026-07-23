@@ -47,6 +47,17 @@ DEFAULT_ASSETS = ("BTC", "ETH")
 DEFAULT_BANKROLL_CENTS = 10_000  # $100 paper bankroll, matching live_crypto.toml's real-money cap
 
 
+def _asset_of_event(event_ticker: str) -> str:
+    """Asset from an event ticker: KXBTCD (daily) and KXBTC (hourly) both -> BTC,
+    KXETH(D) -> ETH, etc. Panel-review fix: settle and discover previously derived
+    the asset two DIFFERENT ways (raw string-strip vs series prefix), which agree
+    for the current whitelist but would silently key the cooldown/AS trackers under
+    different assets if they ever diverged. Both paths now call THIS one function.
+    The trailing-``D`` daily suffix strip is safe because the Kalshi crypto series
+    are a fixed whitelist (KXBTC/KXBTCD/KXETH)."""
+    return event_ticker.split("-")[0].removeprefix("KX").removesuffix("D")
+
+
 async def settle_expired_positions(
     *, client: Any, state: Any, ledger_path: Path, now: datetime, now_monotonic: float
 ) -> int:
@@ -78,7 +89,7 @@ async def settle_expired_positions(
         edge_agreed = (leg.side == "yes" and result == "yes") or (
             leg.side == "no" and result == "no"
         )
-        asset = event_ticker.split("-")[0].removeprefix("KX").removesuffix("D")
+        asset = _asset_of_event(event_ticker)
         state.cooldown_tracker(asset).record_settlement(
             edge_agreed=edge_agreed, now_monotonic=now_monotonic
         )
@@ -138,6 +149,37 @@ async def evaluate_and_open_positions(
 
     n_opened = 0
     n_logged = 0
+
+    def _log_skip(event_ticker: str, variant: _DensityVariant, asset: str, reason: str) -> None:
+        """One complete traded=False row + the n_logged bump. Panel-review fix
+        (#5): fill-stage rejections (depth gate, crossed requote, sub-contract
+        stake) were previously silent `continue`s, so the soak couldn't tell 'no
+        edge' from 'wanted to trade but couldn't fill' — a key input for the
+        live-trading GO decision. The increment lives HERE (re-review polish) so a
+        future skip caller can't log a row and forget to count it."""
+        nonlocal n_logged
+        append_soak_event(
+            ledger_path,
+            SoakEvent(
+                event_ticker=event_ticker,
+                density_variant=variant,
+                cycle_id=now.isoformat(),
+                traded=False,
+                side=None,
+                entry_price_cents=None,
+                n_contracts=None,
+                fee_cents=None,
+                picked_off=False,
+                as_halted=state.as_tracker(asset).halted,
+                skip_reason=reason,
+                opened_at=None,
+                settled_at=None,
+                outcome_yes=None,
+                event_pnl_cents=None,
+            ),
+        )
+        n_logged += 1
+
     for event_ticker, markets in markets_by_event.items():
         asset = asset_of_event.get(event_ticker, "BTC")
         ctx = asset_contexts.get(asset)
@@ -170,33 +212,21 @@ async def evaluate_and_open_positions(
                 )
 
                 if not decision.should_trade:
-                    append_soak_event(
-                        ledger_path,
-                        SoakEvent(
-                            event_ticker=event_ticker,
-                            density_variant=variant,
-                            cycle_id=now.isoformat(),
-                            traded=False,
-                            side=None,
-                            entry_price_cents=None,
-                            n_contracts=None,
-                            fee_cents=None,
-                            picked_off=False,
-                            as_halted=state.as_tracker(asset).halted,
-                            skip_reason=decision.reason,
-                            opened_at=None,
-                            settled_at=None,
-                            outcome_yes=None,
-                            event_pnl_cents=None,
-                        ),
-                    )
-                    n_logged += 1
+                    _log_skip(event_ticker, variant, asset, decision.reason)
                     continue
 
                 assert decision.side is not None and decision.size_cents is not None
                 bid_cents, ask_cents = int(market["yes_bid"]), int(market["yes_ask"])
                 price_cents = ask_cents if decision.side == "yes" else (100 - bid_cents)
-                n_contracts = max(1, decision.size_cents // max(price_cents, 1))
+                # Panel-review fix (#1): NO `max(1, ...)`. A sub-contract stake
+                # (Kelly/depth cap prescribes < 1 whole contract) must SKIP, not
+                # get force-rounded up to 1 contract — that overran the 0.25x-depth
+                # cap and the Kelly budget on illiquid brackets (up to 100% of the
+                # book), biasing the soak's absolute P&L.
+                n_contracts = decision.size_cents // max(price_cents, 1)
+                if n_contracts < 1:
+                    _log_skip(event_ticker, variant, asset, "sub_contract_size")
+                    continue
                 depth = int(market.get("visible_depth_contracts", 0))
 
                 pending = propose_fill(
@@ -210,12 +240,14 @@ async def evaluate_and_open_positions(
                     now_monotonic=now_monotonic,
                 )
                 if pending is None:
-                    continue  # exceeded displayed depth -- not logged, just skipped this cycle
+                    _log_skip(event_ticker, variant, asset, "depth_gate_rejected")
+                    continue
 
                 fill = confirm_fill(
                     pending, requote_bid_cents=bid_cents, requote_ask_cents=ask_cents
                 )
                 if not fill.filled or fill.fill_price_cents is None:
+                    _log_skip(event_ticker, variant, asset, "fill_sim_rejected")
                     continue
 
                 expiry_raw = market.get("expiry")
@@ -262,6 +294,7 @@ def print_verdict(ledger_path: Path) -> None:
         f"v18_mean_pnl_cents={result.v18_mean_pnl_cents:.1f} "
         f"paired_mean_delta_cents={result.paired_mean_delta_cents} "
         f"as_rate={result.as_rate:.2%} picked_off_rate={result.picked_off_rate:.2%} "
+        f"(pooled: as={result.as_rate_pooled:.2%} pickoff={result.picked_off_rate_pooled:.2%}) "
         f"verdict={verdict}"
     )
 
@@ -289,8 +322,8 @@ async def _discover_and_snapshot(
             if not markets:
                 continue
             markets_by_event[event_ticker] = markets
-            asset = "BTC" if series.startswith("KXBTC") else "ETH"
-            asset_of_event[event_ticker] = asset
+            # Same derivation the settle path uses (panel-review fix — one helper).
+            asset_of_event[event_ticker] = _asset_of_event(event_ticker)
             expiry_raw = markets[0].get("expiry")
             if expiry_raw:
                 try:

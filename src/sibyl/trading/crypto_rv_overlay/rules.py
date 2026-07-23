@@ -28,9 +28,13 @@ class TakerDecision:
 
 
 def cadence_of(ticker: str) -> Cadence:
-    """KXBTCD-* is the daily series; KXBTC-*/KXETH-* are hourly (spec coverage:
-    "KXBTC/KXETH hourly + KXBTCD daily")."""
-    return "daily" if ticker.startswith("KXBTCD") else "hourly"
+    """Daily iff the Kalshi series prefix ends in ``D`` (KXBTCD, and a future
+    KXETHD/etc.); KXBTC-*/KXETH-* are hourly. Panel-review fix: the prior
+    ``startswith("KXBTCD")`` hard-coded BTC as the only daily series, so a daily
+    ETH bracket would be mis-classified hourly and then fail the 1.5s staleness
+    gate (Rule 3), silently excluding it from the soak. Series are a fixed
+    whitelist (CRYPTO_SERIES), so the trailing-``D`` daily convention is safe."""
+    return "daily" if ticker.split("-")[0].endswith("D") else "hourly"
 
 
 def confidence_asymmetry_side(model_prob_cents: int, market_prob_cents: int) -> Side | None:

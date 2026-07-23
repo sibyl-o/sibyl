@@ -227,6 +227,55 @@ class TestEvaluateAndOpenPositions:
         # v18 already open -> only lognormal is evaluated (and it skips, wide spread)
         assert n_logged == 1
 
+    @pytest.mark.asyncio
+    async def test_sub_contract_stake_is_skipped_not_forced_to_one_contract(
+        self, tmp_path, monkeypatch
+    ):
+        # panel-review fix #1: a decision whose bounded stake is below one whole
+        # contract must SKIP (logged sub_contract_size), NOT get force-rounded up
+        # to 1 contract (which overran the 0.25x-depth / Kelly cap). Force a
+        # should_trade=True with a tiny size_cents < price via a stubbed
+        # evaluate_bracket (the daemon re-imports it from the sampler module at
+        # call time, so patching the module attribute takes effect).
+        import sibyl.trading.crypto_rv_overlay.sampler as sampler_mod
+        from sibyl.trading.crypto_rv_overlay.rules import TakerDecision
+
+        def _fake_eval(market, **kw):
+            # size_cents=11 with an ask of 45 -> 11 // 45 == 0 contracts -> sub-contract.
+            return TakerDecision(
+                should_trade=True,
+                side="yes",
+                reason="all_rules_passed",
+                net_edge_cents=13,
+                size_cents=11,
+            )
+
+        monkeypatch.setattr(sampler_mod, "evaluate_bracket", _fake_eval)
+
+        state = SamplerState(bankroll_cents=10_000)
+        ledger_path = tmp_path / "events.jsonl"
+        markets_by_event = {"KXBTC-260722EVT": [_between_market(bid=40, ask=45)]}
+        asset_ctx = {"BTC": MagicMock(spot=64_500.0, vol=0.60, log_return=0.001)}
+
+        n_opened, n_logged = await evaluate_and_open_positions(
+            markets_by_event=markets_by_event,
+            asset_of_event={"KXBTC-260722EVT": "BTC"},
+            tte_of_event={"KXBTC-260722EVT": 1.0 / 365},
+            asset_contexts=asset_ctx,
+            v18_density=None,
+            state=state,
+            ledger_path=ledger_path,
+            now=datetime(2026, 7, 22, tzinfo=UTC),
+            now_monotonic=0.0,
+        )
+        import json
+
+        assert n_opened == 0  # nothing forced open
+        assert state.has_open_position("KXBTC-260722EVT", "v18") is False
+        assert state.has_open_position("KXBTC-260722EVT", "lognormal") is False
+        reasons = {json.loads(r)["skip_reason"] for r in ledger_path.read_text().splitlines()}
+        assert reasons == {"sub_contract_size"}
+
 
 class TestScoreMode:
     def test_print_verdict_reports_continue_on_empty_ledger(self, tmp_path, capsys):

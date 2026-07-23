@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from sibyl.trading.crypto_rv_overlay.ledger import SoakEvent
 from sibyl.trading.crypto_rv_overlay.paired_stats import compute_paired_comparison, evaluate_stop_go
 
@@ -75,6 +77,20 @@ class TestComputePairedComparison:
         ]
         result = compute_paired_comparison(events)
         assert result.as_rate == 0.5
+
+    def test_as_rate_is_v18_scoped_not_pooled(self):
+        # panel-review fix: the gate-driving as_rate must reflect ONLY v18's
+        # trades (the promotion decision is about v18). A lognormal adverse trade
+        # must NOT inflate the gate's as_rate — but it IS visible in the pooled
+        # diagnostic. Here v18 has 0 adverse (as_rate=0) while pooled sees 1/3.
+        events = [
+            _settled("E1", "v18", 55, side="yes", outcome_yes=True),  # v18, not adverse
+            _settled("E2", "v18", 55, side="yes", outcome_yes=True),  # v18, not adverse
+            _settled("E3", "lognormal", -45, side="yes", outcome_yes=False),  # lognormal adverse
+        ]
+        result = compute_paired_comparison(events)
+        assert result.as_rate == 0.0  # v18-scoped: no v18 adverse
+        assert result.as_rate_pooled == pytest.approx(1 / 3)  # pooled: the lognormal one
 
     def test_picked_off_rate(self):
         e1 = _settled("E1", "v18", 10)

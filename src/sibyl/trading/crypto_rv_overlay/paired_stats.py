@@ -6,6 +6,7 @@ Phase C "Shadow-proof soak": gate on STRATEGY P&L, not calibration.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, cast
 
@@ -35,8 +36,15 @@ class PairedSoakResult:
     paired_mean_delta_cents: float | None
     paired_ci_low: float | None
     paired_ci_high: float | None
-    as_rate: float
-    picked_off_rate: float
+    # GATE-DRIVING rates are V18-SCOPED (panel-review fix): the STOP/GO decision
+    # is about promoting v18, so its adverse-selection / pickoff guardrails must
+    # reflect v18's own trades, not a v18+lognormal pool where lognormal's trades
+    # could dilute a bad v18 AS-rate into a false GO (or inflate it into a false
+    # STOP). The *_pooled fields are kept as operator diagnostics only.
+    as_rate: float  # v18-scoped — fed to evaluate_stop_go
+    picked_off_rate: float  # v18-scoped — fed to evaluate_stop_go
+    as_rate_pooled: float  # diagnostic: over both variants
+    picked_off_rate_pooled: float  # diagnostic: over both variants
 
 
 def _traded_settled(events: list[SoakEvent], variant: str | None = None) -> list[SoakEvent]:
@@ -79,13 +87,15 @@ def compute_paired_comparison(events: list[SoakEvent]) -> PairedSoakResult:
     paired_mean = float(np.mean(delta_arr)) if n_paired else None
     paired_ci_low, paired_ci_high = bootstrap_mean_ci(delta_arr) if n_paired >= 2 else (None, None)
 
+    def _rate(subset: list[SoakEvent], pred: Callable[[SoakEvent], bool]) -> float:
+        return (sum(1 for e in subset if pred(e)) / len(subset)) if subset else 0.0
+
     all_traded = _traded_settled(events)
-    as_rate = (
-        (sum(1 for e in all_traded if _is_adverse(e)) / len(all_traded)) if all_traded else 0.0
-    )
-    picked_off_rate = (
-        (sum(1 for e in all_traded if e.picked_off) / len(all_traded)) if all_traded else 0.0
-    )
+    # v18-scoped (gate-driving) + pooled (diagnostic)
+    as_rate = _rate(v18_events, _is_adverse)
+    picked_off_rate = _rate(v18_events, lambda e: e.picked_off)
+    as_rate_pooled = _rate(all_traded, _is_adverse)
+    picked_off_rate_pooled = _rate(all_traded, lambda e: e.picked_off)
 
     return PairedSoakResult(
         n_v18=n_v18,
@@ -98,6 +108,8 @@ def compute_paired_comparison(events: list[SoakEvent]) -> PairedSoakResult:
         paired_ci_high=paired_ci_high,
         as_rate=as_rate,
         picked_off_rate=picked_off_rate,
+        as_rate_pooled=as_rate_pooled,
+        picked_off_rate_pooled=picked_off_rate_pooled,
     )
 
 

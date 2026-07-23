@@ -67,6 +67,11 @@ class TestCadenceOf:
     def test_hourly_eth(self):
         assert cadence_of("KXETH-26JAN0214-B3000") == "hourly"
 
+    def test_daily_eth_is_daily_not_hourly(self):
+        # panel-review fix: a daily-ETH series must classify as daily (60s
+        # staleness), not hourly (1.5s) — the old startswith("KXBTCD") missed it.
+        assert cadence_of("KXETHD-26JAN02-B3000") == "daily"
+
 
 class TestBracketTypeOk:
     def test_between_ok(self):
