@@ -481,3 +481,107 @@ class TestJudge:
         out = select_by_judge(labeled, scores)
         assert len(out) == 5
         assert all(lab != "c1" for lab, c in labeled if c in out)
+
+
+class TestHardeningBatch:
+    def test_assemble_final_title_collision_dedupes(self):
+        a = _cand(cid="d-formula-0", title="same-title")
+        b = _cand(
+            cid="d-pruner-0",
+            lens="pruner",
+            title="same-title",
+            rationale="different mechanism entirely",
+            contributing_lenses=["pruner"],
+        )
+        c = _cand(
+            cid="d-regime-0", lens="regime", title="other-title", contributing_lenses=["regime"]
+        )
+        final, extras = assemble_final(
+            [a, b, c], [], tier="full_panel", n_raw_candidates=3, n_lenses=3
+        )
+        titles = [h["title"] for h in final["hypotheses"]]
+        assert titles == ["same-title", "other-title"]  # b deduped, a kept (rank order)
+        assert extras["same-title"]["origin_candidate_id"] == "d-formula-0"
+
+    def test_parse_judge_keep_string_false_is_false(self):
+        scores = parse_judge_response(
+            {
+                "c1": {
+                    "novelty": 5,
+                    "evidence": 5,
+                    "computability": 5,
+                    "keep": "false",
+                    "drop_reason": "dup",
+                }
+            },
+            ["c1"],
+        )
+        assert scores["c1"]["keep"] is False
+        scores2 = parse_judge_response(
+            {
+                "c1": {
+                    "novelty": 1,
+                    "evidence": 1,
+                    "computability": 1,
+                    "keep": "true",
+                    "drop_reason": "",
+                }
+            },
+            ["c1"],
+        )
+        assert scores2["c1"]["keep"] is True
+
+    def test_select_by_judge_numeric_label_tiebreak(self):
+        reps = [_cand(cid=f"d-formula-{i}", title=f"idea-{i}") for i in range(12)]
+        labeled = [(f"c{i + 1}", c) for i, c in enumerate(reps)]  # no shuffle: direct
+        scores = {
+            lab: {"novelty": 3, "evidence": 3, "computability": 3, "keep": True, "drop_reason": ""}
+            for lab, _ in labeled
+        }
+        out = select_by_judge(labeled, scores)
+        # numeric tie-break: c1..c5 win, NOT c1,c10,c11,c12,c2
+        assert [c.candidate_id for c in out] == [f"d-formula-{i}" for i in range(5)]
+
+    def test_representative_numeric_id_tiebreak_double_digit(self):
+        a = _cand(cid="2026-07-27-formula-10")
+        b = _cand(cid="2026-07-27-formula-2")
+        rep = select_representative([a, b], evidence_ids={42})
+        assert rep.candidate_id == "2026-07-27-formula-2"  # 2 < 10 numerically
+
+    def test_validate_non_list_feature_additions_dropped(self):
+        parsed = {"patterns": [], "hypotheses": [_hyp(feature_additions="vol_ratio")]}
+        v = validate_leg_output("formula", parsed, "2026-07-27", max_hypotheses=5)
+        # non-list additions -> [] -> formula axis requires non-empty -> axis drop
+        assert v.candidates == [] and v.n_dropped_axis == 1
+
+    def test_validate_empty_dict_elements_fail_axis(self):
+        parsed = {"patterns": [], "hypotheses": [_hyp(feature_additions=[{}])]}
+        v = validate_leg_output("formula", parsed, "2026-07-27", max_hypotheses=5)
+        assert v.candidates == [] and v.n_dropped_axis == 1
+
+    def test_evidence_maps_rejects_bool_ids(self):
+        ids, _ = evidence_maps([{"id": True, "created_at": "2026-07-20T10:00:00+00:00"}])
+        assert ids == set()
+
+    def test_duplicate_citations_count_once(self):
+        c = _cand(source_lesson_ids=[42, 42, 42])
+        d = _cand(cid="d-formula-1", source_lesson_ids=[42, 57])
+        rep = select_representative([c, d], evidence_ids={42, 57})
+        assert rep.candidate_id == "d-formula-1"  # 2 unique beats 3 duplicated
+
+    def test_empty_token_candidates_do_not_cluster(self):
+        a = _cand(cid="d-formula-0", title="a-b", rationale="", feature_additions=[])
+        b = _cand(
+            cid="d-pruner-0",
+            lens="pruner",
+            title="c-d",
+            rationale="",
+            feature_additions=[],
+            contributing_lenses=["pruner"],
+        )
+        assert len(cluster_candidates([a, b])) == 2  # not merged via jaccard(∅,∅)=1.0
+
+    def test_judge_prompt_reprs_feature_items(self):
+        c = _cand(feature_additions=[{"name": "weird, name"}])
+        prompt = build_judge_prompt([("c1", c)])
+        assert "'weird, name'" in prompt

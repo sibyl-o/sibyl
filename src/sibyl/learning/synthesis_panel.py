@@ -159,9 +159,13 @@ def validate_leg_output(
     for hyp in parsed.get("hypotheses") or []:
         if not isinstance(hyp, dict):
             continue
-        additions = list(hyp.get("feature_additions") or [])
+        additions_raw = hyp.get("feature_additions")
+        additions = list(additions_raw) if isinstance(additions_raw, list) else []
         subset_raw = hyp.get("feature_subset")
         subset = list(subset_raw) if isinstance(subset_raw, list) else None
+        additions = [x for x in additions if x not in ({}, "", None)]
+        if subset is not None:
+            subset = [x for x in subset if x not in ({}, "", None)]
 
         # 1. axis enforcement
         if axis is not None:
@@ -226,7 +230,7 @@ _LENS_CONSTRAINTS: dict[str, str] = {
         "AXIS CONSTRAINT — lens `formula`: you may ONLY propose hypotheses "
         "whose `feature_additions` contain NEW DSL-formula objects built from "
         "the ADDABLE catalog in the base prompt below. `feature_subset` MUST "
-        "be null. Non-empty `feature_additions` is REQUIRED on every "
+        "be null/empty. Non-empty `feature_additions` is REQUIRED on every "
         "hypothesis."
     ),
     "pruner": (
@@ -241,7 +245,7 @@ _LENS_CONSTRAINTS: dict[str, str] = {
         "regime/interaction-conditioned DSL wrappers over features that "
         "ALREADY exist (the V7 and ADDABLE lists). `feature_additions` is "
         "REQUIRED non-empty (formula objects referencing existing columns); "
-        "`feature_subset` MUST be null. Lean on the CONDITIONING EVAL lift "
+        "`feature_subset` MUST be null/empty. Lean on the CONDITIONING EVAL lift "
         "data."
     ),
     "transfer": (
@@ -375,6 +379,9 @@ def cluster_candidates(
     token_cache = {c.candidate_id: candidate_tokens(c) for c in cands}
     clusters: list[list[Candidate]] = []
     for c in cands:
+        if not token_cache[c.candidate_id]:
+            clusters.append([c])
+            continue
         placed = False
         for cluster in clusters:
             if all(
@@ -390,7 +397,13 @@ def cluster_candidates(
 
 
 def _n_valid_citations(c: Candidate, evidence_ids: set[int]) -> int:
-    return sum(1 for i in c.source_lesson_ids if i in evidence_ids)
+    return len({i for i in c.source_lesson_ids if i in evidence_ids})
+
+
+def _cid_sort_key(candidate_id: str) -> tuple[str, int]:
+    """Sort key honoring the numeric idx suffix: {run_date}-{lens}-{idx}."""
+    prefix, _, idx = candidate_id.rpartition("-")
+    return (prefix, int(idx)) if idx.isdigit() else (candidate_id, 0)
 
 
 def select_representative(cluster: list[Candidate], evidence_ids: set[int]) -> Candidate:
@@ -398,7 +411,7 @@ def select_representative(cluster: list[Candidate], evidence_ids: set[int]) -> C
     contributing_lenses = sorted union of the cluster's lenses."""
     rep = min(
         cluster,
-        key=lambda c: (-_n_valid_citations(c, evidence_ids), c.candidate_id),
+        key=lambda c: (-_n_valid_citations(c, evidence_ids), _cid_sort_key(c.candidate_id)),
     )
     rep.contributing_lenses = sorted({lens for m in cluster for lens in m.contributing_lenses})
     return rep
@@ -421,6 +434,8 @@ def evidence_maps(lessons: list[dict[str, Any]]) -> tuple[set[int], dict[int, da
     created: dict[int, datetime] = {}
     for lesson in lessons:
         raw_id = lesson.get("id")
+        if isinstance(raw_id, bool):
+            continue
         try:
             lid = int(raw_id)  # type: ignore[arg-type]
         except (TypeError, ValueError):
@@ -461,7 +476,7 @@ def rank_representatives(
             -_n_valid_citations(c, evidence_ids),
             -int(bool(c.feature_subset)),
             -recency(c).timestamp(),
-            c.candidate_id,
+            _cid_sort_key(c.candidate_id),
         ),
     )
 
@@ -501,9 +516,18 @@ def assemble_final(
 
     The legacy dict NEVER carries source_lesson_ids/lens (normative —
     spec §Per-leg JSON contract); enrichment travels only via extras +
-    provenance. Marks .selected on the enqueued candidates.
+    provenance. Marks .selected on the enqueued candidates. Same-title
+    representatives are deduped rank-order-first so the title-keyed
+    extras contract cannot silently drop provenance.
     """
-    selected = ranked[:FINAL_HYPOTHESIS_CAP]
+    seen_titles: set[str] = set()
+    deduped: list[Candidate] = []
+    for c in ranked:
+        if c.title in seen_titles:
+            continue
+        seen_titles.add(c.title)
+        deduped.append(c)
+    selected = deduped[:FINAL_HYPOTHESIS_CAP]
     for c in selected:
         c.selected = True
     if not selected:
@@ -581,10 +605,10 @@ def build_judge_prompt(labeled: list[tuple[str, Candidate]]) -> str:
     bodies = []
     for label, c in labeled:
         adds = ", ".join(
-            (fa.get("name", "?") if isinstance(fa, dict) else str(fa))
+            repr(fa.get("name", "?")) if isinstance(fa, dict) else repr(str(fa))
             for fa in (c.feature_additions or [])
         )
-        subs = ", ".join(str(s) for s in (c.feature_subset or []))
+        subs = ", ".join(repr(str(s)) for s in (c.feature_subset or []))
         bodies.append(
             f'"{label}": title={c.title!r} rationale={c.rationale!r} '
             f"domain={c.domain} additions=[{adds}] subset=[{subs}] "
@@ -595,7 +619,7 @@ def build_judge_prompt(labeled: list[tuple[str, Candidate]]) -> str:
 
 Score EVERY candidate. Return ONLY a JSON object keyed by candidate label — no prose, no markdown fences:
 
-{{"c1": {{"novelty": 1-5, "evidence": 1-5, "computability": 1-5, "keep": true/false, "drop_reason": "required when keep is false"}}, ...}}
+{{"c1": {{"novelty": 1-5, "evidence": 1-5, "computability": 1-5, "keep": true or false (JSON booleans, never strings), "drop_reason": "required when keep is false"}}, ...}}
 
 Penalize near-duplicates of other candidates even if phrased differently.
 
@@ -618,7 +642,11 @@ def parse_judge_response(parsed: dict[str, Any], labels: list[str]) -> dict[str,
                 norm[k] = int(entry.get(k, 0))
             except (TypeError, ValueError):
                 norm[k] = 0
-        norm["keep"] = bool(entry.get("keep", False))
+        raw_keep = entry.get("keep", False)
+        if isinstance(raw_keep, str):
+            norm["keep"] = raw_keep.strip().lower() == "true"
+        else:
+            norm["keep"] = raw_keep is True
         norm["drop_reason"] = str(entry.get("drop_reason") or "")
         out[label] = norm
     return out
@@ -638,7 +666,7 @@ def select_by_judge(
                 + scores[lc[0]]["evidence"]
                 + scores[lc[0]]["computability"]
             ),
-            lc[0],
+            int(lc[0][1:]),
         )
     )
     return [c for _, c in kept[:FINAL_HYPOTHESIS_CAP]]
