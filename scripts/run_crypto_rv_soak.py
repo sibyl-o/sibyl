@@ -42,6 +42,7 @@ _DensityVariant = Literal["v18", "lognormal"]
 logger = logging.getLogger(__name__)
 
 DEFAULT_LEDGER_PATH = Path("data/research/crypto_rv_soak_events.jsonl")
+DEFAULT_OPEN_LEGS_PATH = Path("data/research/crypto_rv_soak_open_legs.json")  # beside the ledger
 DEFAULT_POLL_INTERVAL_S = 900.0  # 15 min -- comfortably ahead of hourly-bracket cadence
 DEFAULT_ASSETS = ("BTC", "ETH")
 DEFAULT_BANKROLL_CENTS = 10_000  # $100 paper bankroll, matching live_crypto.toml's real-money cap
@@ -343,7 +344,7 @@ async def _discover_and_snapshot(
     return markets_by_event, asset_of_event, tte_of_event, asset_contexts
 
 
-async def _daemon_loop(*, ledger_path: Path, poll_interval_s: float) -> None:
+async def _daemon_loop(*, ledger_path: Path, poll_interval_s: float, open_legs_path: Path) -> None:
     from sibyl.domains.crypto.data.price_service import CryptoPriceService
     from sibyl.domains.crypto.data.store import CryptoDataStore
     from sibyl.domains.crypto.density_v18 import load_v18_density
@@ -355,7 +356,11 @@ async def _daemon_loop(*, ledger_path: Path, poll_interval_s: float) -> None:
     client = KalshiClient(auth)
     price_service = CryptoPriceService(CryptoDataStore())
     v18_density = load_v18_density("models/crypto_v18")
-    state = SamplerState(bankroll_cents=DEFAULT_BANKROLL_CENTS)
+    state = SamplerState(bankroll_cents=DEFAULT_BANKROLL_CENTS, open_legs_path=open_legs_path)
+    # Recover any traded-but-unsettled legs from a prior process's sidecar --
+    # otherwise a Restart=on-failure silently drops in-flight positions while
+    # their skip rows are already durable, biasing the soak's paired PnL.
+    state.rehydrate()
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -417,16 +422,24 @@ def main(argv: list[str] | None = None) -> int:
         "--score", action="store_true", help="Print the current paired-stats verdict"
     )
     parser.add_argument("--ledger-path", default=str(DEFAULT_LEDGER_PATH))
+    parser.add_argument("--open-legs-path", default=str(DEFAULT_OPEN_LEGS_PATH))
     parser.add_argument("--poll-interval-s", type=float, default=DEFAULT_POLL_INTERVAL_S)
     args = parser.parse_args(argv)
 
     ledger_path = Path(args.ledger_path)
+    open_legs_path = Path(args.open_legs_path)
     if args.score:
         print_verdict(ledger_path)
         return 0
     if args.run:
         logging.basicConfig(level=logging.INFO)
-        asyncio.run(_daemon_loop(ledger_path=ledger_path, poll_interval_s=args.poll_interval_s))
+        asyncio.run(
+            _daemon_loop(
+                ledger_path=ledger_path,
+                poll_interval_s=args.poll_interval_s,
+                open_legs_path=open_legs_path,
+            )
+        )
         return 0
 
     parser.print_help()

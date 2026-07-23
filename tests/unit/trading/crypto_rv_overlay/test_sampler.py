@@ -232,3 +232,53 @@ class TestSamplerStateOneExposurePerEvent:
         state.mark_open("E2", "v18", future)
         due = state.open_legs_past_expiry(now=datetime(2026, 7, 22, tzinfo=UTC))
         assert [k for k, _ in due] == [("E1", "v18")]
+
+
+class TestSamplerStateOpenLegPersistence:
+    """A Restart=on-failure must not silently drop traded-but-unsettled legs
+    while their skip rows are already durable -- mark_open/mark_closed must
+    persist to the sidecar so a fresh SamplerState().rehydrate() recovers the
+    exact same open-legs state."""
+
+    def test_mark_open_persists_and_a_fresh_state_rehydrates_it(self, tmp_path):
+        path = tmp_path / "open_legs.json"
+        leg = _open_leg()
+        state = SamplerState(bankroll_cents=10_000, open_legs_path=path)
+        state.mark_open("KXBTC-1EVT", "v18", leg)
+        assert path.exists()  # persisted synchronously, before the process could die
+
+        rehydrated = SamplerState(bankroll_cents=10_000, open_legs_path=path)
+        assert rehydrated.has_open_position("KXBTC-1EVT", "v18") is False  # not loaded yet
+        rehydrated.rehydrate()
+        assert rehydrated.has_open_position("KXBTC-1EVT", "v18") is True
+        assert rehydrated.open_leg("KXBTC-1EVT", "v18") == leg  # identity by fields
+
+    def test_mark_closed_removes_it_from_the_sidecar(self, tmp_path):
+        path = tmp_path / "open_legs.json"
+        state = SamplerState(bankroll_cents=10_000, open_legs_path=path)
+        state.mark_open("KXBTC-1EVT", "v18", _open_leg())
+        state.mark_closed("KXBTC-1EVT", "v18")
+
+        rehydrated = SamplerState(bankroll_cents=10_000, open_legs_path=path)
+        rehydrated.rehydrate()
+        assert rehydrated.has_open_position("KXBTC-1EVT", "v18") is False
+
+    def test_no_path_set_never_touches_disk(self, tmp_path):
+        state = SamplerState(bankroll_cents=10_000)  # open_legs_path=None (default)
+        state.mark_open("KXBTC-1EVT", "v18", _open_leg())
+        state.mark_closed("KXBTC-1EVT", "v18")
+        state.rehydrate()  # must be a no-op, not raise, with no path configured
+        assert list(tmp_path.iterdir()) == []
+
+    def test_rehydrate_recovers_multiple_legs_across_variants(self, tmp_path):
+        path = tmp_path / "open_legs.json"
+        leg_v18 = _open_leg("E1", variant="v18")
+        leg_lognormal = _open_leg("E1", variant="lognormal")
+        state = SamplerState(bankroll_cents=10_000, open_legs_path=path)
+        state.mark_open("E1", "v18", leg_v18)
+        state.mark_open("E1", "lognormal", leg_lognormal)
+
+        rehydrated = SamplerState(bankroll_cents=10_000, open_legs_path=path)
+        rehydrated.rehydrate()
+        assert rehydrated.open_leg("E1", "v18") == leg_v18
+        assert rehydrated.open_leg("E1", "lognormal") == leg_lognormal

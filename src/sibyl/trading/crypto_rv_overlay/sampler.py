@@ -8,11 +8,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Literal
 
 from sibyl.domains.crypto.density_v18 import V18Density, density_source_for
 from sibyl.domains.crypto.event_ladder import band_probability_single
 from sibyl.trading.crypto_rv_overlay.as_state import AsStateTracker, CooldownTracker
+from sibyl.trading.crypto_rv_overlay.open_leg_store import load_from, save_to
 from sibyl.trading.crypto_rv_overlay.rules import (
     TakerDecision,
     bounded_size_cents,
@@ -49,9 +51,20 @@ class SamplerState:
     do their job, not a boolean. One ledger row is written per position, once,
     at SETTLEMENT time — see Task 9's settle_expired_positions for why
     decision-time rows are never written for traded positions (JSONL is
-    append-only; there is no "update this row later" operation)."""
+    append-only; there is no "update this row later" operation).
+
+    ``open_legs_path``, when set, makes ``_open_legs`` durable across a
+    daemon restart: ``mark_open``/``mark_closed`` persist to that sidecar
+    synchronously (before returning), so a caller can never mark a position
+    open/closed and forget to save -- the persist-on-change invariant lives
+    HERE, not in the daemon loop. ``rehydrate()`` loads the sidecar back into
+    ``_open_legs`` (call once, before the daemon's poll loop starts). Persist
+    itself is a pure sidecar write (``open_leg_store.save_to``, fail-soft,
+    never raises); the daemon's per-cycle try/except is the second line of
+    defense, not the only one."""
 
     bankroll_cents: int
+    open_legs_path: Path | None = None
     _as_trackers: dict[str, AsStateTracker] = field(default_factory=dict)
     _cooldown_trackers: dict[str, CooldownTracker] = field(default_factory=dict)
     _open_legs: dict[tuple[str, str], Any] = field(default_factory=dict)  # -> settlement.OpenLeg
@@ -72,9 +85,22 @@ class SamplerState:
         """``leg`` is a ``settlement.OpenLeg`` — stored by the caller (Task 9)
         once a fill is confirmed, so the settlement sweep can later find it."""
         self._open_legs[(event_ticker, density_variant)] = leg
+        self._persist()
 
     def mark_closed(self, event_ticker: str, density_variant: DensityVariant) -> None:
         self._open_legs.pop((event_ticker, density_variant), None)
+        self._persist()
+
+    def _persist(self) -> None:
+        if self.open_legs_path is not None:
+            save_to(self.open_legs_path, self._open_legs)
+
+    def rehydrate(self) -> None:
+        """Load the sidecar into ``_open_legs``. No-op with no path
+        configured; a missing/corrupt sidecar loads as ``{}`` (fail-soft --
+        see ``open_leg_store.load_from``), never raises."""
+        if self.open_legs_path is not None:
+            self._open_legs = load_from(self.open_legs_path)
 
     def open_legs_past_expiry(self, now: datetime) -> list[tuple[tuple[str, str], Any]]:
         """(key, leg) pairs whose leg.expiry has passed -- what the settlement
