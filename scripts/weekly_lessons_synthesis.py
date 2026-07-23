@@ -46,12 +46,21 @@ MAX_HYPOTHESES_PER_SYNTHESIS = 5
 SYNTHESIS_WINDOW_DAYS = 7
 
 
-def _gather_lessons(days: int) -> list[dict[str, Any]]:
-    """Pull the last ``days`` of lessons via LessonsStore."""
+def _gather_lessons(days: int, kinds: list[str] | None = None) -> list[dict[str, Any]]:
+    """Pull the last ``days`` of lessons via LessonsStore.
+
+    ``kinds=None`` (the legacy/daily path) forwards NO kinds filter —
+    byte-identical behavior, synthesis rows included. The panel path
+    passes an explicit allowlist that excludes ``synthesis`` (the WS2-B
+    echo-loop fix).
+    """
     from sibyl.learning.lessons import LessonsStore
 
     store = LessonsStore()
-    lessons = store.list_recent(days=days, limit=500)
+    if kinds is None:
+        lessons = store.list_recent(days=days, limit=500)
+    else:
+        lessons = store.list_recent(days=days, limit=500, kinds=kinds)
     return [lesson.to_dict() for lesson in lessons]
 
 
@@ -91,6 +100,36 @@ def _gather_conditioning_eval() -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         return {"present": False, "error": f"eval failed: {exc}"}
     return {"present": True, "report": report.to_dict()}
+
+
+def _gather_recent_synthesis_titles(days: int = 28) -> list[str]:
+    """Hypothesis titles from recent synthesis rows (weekly AND daily) for
+    the ALREADY-PROPOSED anti-list. Panel path only — never called from
+    ``_gather_lessons``. Defensive: rows missing/malformed on
+    ``detail.hypotheses`` are skipped, never fatal. ``list_recent`` returns
+    newest-first; cap at MAX_ANTI_LIST_TITLES after extraction.
+    """
+    from sibyl.learning.lessons import LessonsStore
+    from sibyl.learning.synthesis_panel import MAX_ANTI_LIST_TITLES
+
+    store = LessonsStore()
+    titles: list[str] = []
+    try:
+        rows = store.list_recent(kinds=["synthesis"], days=days, limit=200)
+    except Exception as exc:  # noqa: BLE001 — anti-list is best-effort
+        logger.warning("anti-list gather failed (%s); proceeding without", exc)
+        return []
+    for row in rows:
+        detail = row.to_dict().get("detail")
+        hyps = detail.get("hypotheses") if isinstance(detail, dict) else None
+        if not isinstance(hyps, list):
+            continue
+        for h in hyps:
+            if isinstance(h, dict) and h.get("title"):
+                titles.append(str(h["title"]))
+        if len(titles) >= MAX_ANTI_LIST_TITLES:
+            break
+    return titles[:MAX_ANTI_LIST_TITLES]
 
 
 def _build_synthesis_prompt(
@@ -315,6 +354,7 @@ def _call_ollama(
     model: str | None = None,
     timeout_s: int = 600,
     base_url: str | None = None,
+    temperature: float | None = None,
 ) -> str | None:
     """Free local fallback when claude is unavailable.
 
@@ -338,7 +378,10 @@ def _call_ollama(
             "model": chosen_model,
             "prompt": prompt,
             "stream": False,
-            "options": {"temperature": 0.2, "num_ctx": 16384},
+            "options": {
+                "temperature": 0.2 if temperature is None else temperature,
+                "num_ctx": 16384,
+            },
         }
     ).encode("utf-8")
     req = urllib.request.Request(
@@ -394,13 +437,18 @@ def _record_provider_use(provider: str, *, ok: bool) -> None:
         logger.debug("synth: could not write provider counter", exc_info=True)
 
 
-def _call_llm(prompt: str, *, timeout_s: int = 600) -> tuple[str | None, str]:
+def _call_llm(
+    prompt: str, *, timeout_s: int = 600, ollama_temp: float | None = None
+) -> tuple[str | None, str]:
     """Try claude (Max plan subscription) first, fall back to local Ollama.
 
     Order matters: claude has stronger structured-output discipline + the
     operator already pays for it. Ollama is the resilience layer — when
     claude is unreachable (network, billing, expired session), the
     synthesizer keeps running rather than going dark for a week.
+
+    ``ollama_temp`` is forwarded only to the Ollama branch (the claude
+    branch is untouched — ``claude --print`` has no temperature flag).
 
     Returns (output, provider_used) so the caller can log/print which
     backend actually answered. provider_used is one of 'claude', 'ollama',
@@ -412,7 +460,7 @@ def _call_llm(prompt: str, *, timeout_s: int = 600) -> tuple[str | None, str]:
         return out, "claude"
     _record_provider_use("claude", ok=False)
     logger.info("synth: claude unavailable, falling back to local ollama")
-    out = _call_ollama(prompt, timeout_s=timeout_s)
+    out = _call_ollama(prompt, timeout_s=timeout_s, temperature=ollama_temp)
     if out:
         _record_provider_use("ollama", ok=True)
         return out, "ollama"

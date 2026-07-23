@@ -233,3 +233,84 @@ class TestEndToEndViaInject:
         assert rc == 0
         mock_lessons.return_value.write.assert_called_once()
         mock_queue.return_value.enqueue.assert_called_once()
+
+
+# ── WS2-B plumbing ────────────────────────────────────────────────
+
+
+class TestGatherLessonsKinds:
+    def test_default_call_omits_kinds_kwarg(self, synth_module) -> None:
+        """Echo-loop regression guard: legacy path must NOT filter kinds."""
+        calls = {}
+
+        class FakeStore:
+            def list_recent(self, **kw):
+                calls.update(kw)
+                return []
+
+        with patch("sibyl.learning.lessons.LessonsStore", return_value=FakeStore()):
+            synth_module._gather_lessons(7)
+        assert "kinds" not in calls
+
+    def test_kinds_forwarded_when_given(self, synth_module) -> None:
+        calls = {}
+
+        class FakeStore:
+            def list_recent(self, **kw):
+                calls.update(kw)
+                return []
+
+        with patch("sibyl.learning.lessons.LessonsStore", return_value=FakeStore()):
+            synth_module._gather_lessons(7, kinds=["anomaly"])
+        assert calls["kinds"] == ["anomaly"]
+
+
+class TestGatherRecentSynthesisTitles:
+    def test_extracts_titles_defensively_and_caps(self, synth_module) -> None:
+        class FakeLesson:
+            def __init__(self, detail):
+                self._d = detail
+
+            def to_dict(self):
+                return {"detail": self._d}
+
+        rows = [FakeLesson({"hypotheses": [{"title": f"t-{i}"}]}) for i in range(35)] + [
+            FakeLesson({}),
+            FakeLesson({"hypotheses": "junk"}),
+            FakeLesson(None),
+        ]
+
+        class FakeStore:
+            def list_recent(self, **kw):
+                assert kw["kinds"] == ["synthesis"] and kw["days"] == 28
+                return rows
+
+        with patch("sibyl.learning.lessons.LessonsStore", return_value=FakeStore()):
+            titles = synth_module._gather_recent_synthesis_titles()
+        assert titles[:2] == ["t-0", "t-1"]  # newest-first order preserved
+        assert len(titles) == 30  # capped, malformed rows skipped
+
+
+class TestCallLlmOllamaTemp:
+    def test_temp_forwarded_to_ollama_branch(self, synth_module) -> None:
+        with (
+            patch.object(synth_module, "_call_claude", return_value=None),
+            patch.object(synth_module, "_call_ollama", return_value="ok") as ol,
+            patch.object(synth_module, "_record_provider_use"),
+        ):
+            out, provider = synth_module._call_llm("p", ollama_temp=0.9)
+        assert out == "ok" and provider == "ollama"
+        assert ol.call_args.kwargs["temperature"] == 0.9
+
+    def test_temp_none_preserves_default(self, synth_module) -> None:
+        captured = {}
+
+        def fake_urlopen(req, timeout):
+            captured["body"] = json.loads(req.data.decode())
+            raise OSError("stop here")  # short-circuit after capturing body
+
+        import urllib.request
+
+        with patch.object(urllib.request, "urlopen", side_effect=fake_urlopen):
+            synth_module._call_ollama("p", temperature=None)
+        assert captured["body"]["options"]["temperature"] == 0.2
