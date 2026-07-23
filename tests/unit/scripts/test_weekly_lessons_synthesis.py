@@ -710,3 +710,25 @@ class TestFallbackAndJudge:
         assert rc == 0
         assert written["panel"]["judge"]["outcome"] == "parse_fail"
         assert len(written["parsed"]["hypotheses"]) <= 5  # ranker fallback capped
+
+    def test_judge_provider_failure_is_provider_none(self, synth_module) -> None:
+        def llm(prompt, **kw):
+            if prompt.startswith("You are a blind judge"):
+                return None, "none"  # provider failure, not a parse failure
+            i = min(llm.calls, 3)
+            llm.calls += 1
+            body = json.loads(_leg_json(i))
+            h2 = dict(body["hypotheses"][0])
+            h2["title"] = f"second-{i}-totally-other-thing"
+            h2["rationale"] = f"other mechanism entirely {i} " + " ".join(
+                f"tok{i}{j}" for j in range(6)
+            )
+            body["hypotheses"].append(h2)
+            return json.dumps(body), "claude"
+
+        llm.calls = 0
+
+        rc, written, *_ = _run_main_panel(synth_module, ["--panel", "4", "--judge"], llm)
+        assert rc == 0
+        assert written["panel"]["judge"]["outcome"] == "provider_none"
+        assert len(written["parsed"]["hypotheses"]) <= 5  # ranker fallback

@@ -715,7 +715,7 @@ def _maybe_judge(
     raw, provider = _call_llm(build_judge_prompt(labeled), ollama_temp=0.2)
     judge_info: dict[str, Any] = {
         "provider": provider,
-        "outcome": "parse_fail",
+        "outcome": "provider_none",
         "scores": None,
     }
     if raw is not None:
@@ -725,6 +725,8 @@ def _maybe_judge(
             kept = select_by_judge(labeled, scores)
             judge_info.update(outcome="ok", scores=scores)
             return (kept if kept else reps), judge_info
+        else:
+            judge_info["outcome"] = "parse_fail"
     return reps, judge_info
 
 
