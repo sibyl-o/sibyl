@@ -36,6 +36,7 @@ from typing import Any
 import pandas as pd
 
 from sibyl.backtesting.winprob import (
+    WalkForwardDeadline,
     WinProbPrediction,
     WinProbReport,
     WinProbSeasonReport,
@@ -65,8 +66,15 @@ class NHLBacktester:
         train_start: int = 2022,
         test_seasons: list[int] | None = None,
         min_train_seasons: int = 2,
+        max_runtime_seconds: float | None = None,
     ) -> WinProbReport:
-        """Run the walk-forward backtest. Returns a :class:`WinProbReport`."""
+        """Run the walk-forward backtest. Returns a :class:`WinProbReport`.
+
+        ``max_runtime_seconds`` bounds the (per-fold model-retraining) sweep so a
+        slow leg can't blow ``autopilot retrain --all``'s systemd budget and trip
+        a SIGTERM (OPS #2306); it raises :class:`TimeoutError` between folds when
+        the budget is spent. ``None`` / ``<= 0`` disables the bound.
+        """
         available = self._available_seasons()
         if not available:
             raise ValueError("No completed NHL regular-season games found in database")
@@ -87,8 +95,10 @@ class NHLBacktester:
             min_train_seasons,
         )
 
+        deadline = WalkForwardDeadline(max_runtime_seconds)
         season_reports: list[WinProbSeasonReport] = []
         for test_season in test_seasons:
+            deadline.check(domain="nhl", completed_folds=len(season_reports))
             train_seasons = [s for s in available if train_start <= s < test_season]
             if len(train_seasons) < min_train_seasons:
                 logger.warning(
