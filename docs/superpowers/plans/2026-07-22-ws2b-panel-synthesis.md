@@ -1805,21 +1805,21 @@ def _run_panel(
 
     clusters = cluster_candidates(all_candidates)
     reps = [select_representative(cl, evidence_ids) for cl in clusters]
-    reps = _maybe_judge(args, reps, run_date)  # Task 8; identity until then
+    reps, judge_info = _maybe_judge(args, reps, run_date)  # Task 8; (reps, None) until then
     ranked = rank_representatives(reps, evidence_ids, evidence_created)
     final, extras = assemble_final(
         ranked, all_patterns,
         tier=tier, n_raw_candidates=len(all_candidates), n_lenses=n_parsed,
     )
-    provenance = _panel_provenance(tier, leg_meta, all_candidates)
+    provenance = _panel_provenance(tier, leg_meta, all_candidates, judge=judge_info)
     return final, extras, provenance
 
 
 def _maybe_judge(
     args: argparse.Namespace, reps: list[Candidate], run_date: str
-) -> list[Candidate]:
-    """Task 8 wires the blind judge; identity passthrough until then."""
-    return reps
+) -> tuple[list[Candidate], dict[str, Any] | None]:
+    """Task 8 wires the blind judge; (reps, None) passthrough until then."""
+    return reps, None
 
 
 def _run_fallback(
@@ -2166,17 +2166,16 @@ Replace the `_maybe_judge` stub:
 ```python
 def _maybe_judge(
     args: argparse.Namespace, reps: list[Candidate], run_date: str
-) -> list[Candidate]:
+) -> tuple[list[Candidate], dict[str, Any] | None]:
     """Blind judge (spec §--judge): fires iff --judge AND >5 clusters.
 
     Receives ALL representatives uncapped; top-5 cap applies after
-    scoring. Any failure → identity (the code ranker downstream is the
-    default anyway). Returns possibly-filtered reps; stores the judge
-    provenance on _maybe_judge.last_judge for _run_panel to pick up.
+    scoring. Returns (possibly-filtered reps, judge provenance dict or
+    None). Any failure → (reps, judge_info with outcome) — the code
+    ranker downstream is the default anyway.
     """
-    _maybe_judge.last_judge = None  # type: ignore[attr-defined]
     if not args.judge or len(reps) <= 5:
-        return reps
+        return reps, None
     import random
 
     labeled = blind_labels(reps, random.Random(run_date))
@@ -2190,19 +2189,11 @@ def _maybe_judge(
             scores = parse_judge_response(parsed, labels)
             kept = select_by_judge(labeled, scores)
             judge_info.update(outcome="ok", scores=scores)
-            _maybe_judge.last_judge = judge_info  # type: ignore[attr-defined]
-            return kept if kept else reps
-    _maybe_judge.last_judge = judge_info  # type: ignore[attr-defined]
-    return reps
+            return (kept if kept else reps), judge_info
+    return reps, judge_info
 ```
 
-In `_run_panel`, after the `reps = _maybe_judge(...)` line, thread the judge provenance into `_panel_provenance`:
-
-```python
-    judge_info = getattr(_maybe_judge, "last_judge", None)
-    ...
-    provenance = _panel_provenance(tier, leg_meta, all_candidates, judge=judge_info)
-```
+(`_run_panel` already threads `judge_info` into `_panel_provenance` from Task 7 — no further wiring needed.)
 
 - [ ] **Step 4: Run both test files**
 
