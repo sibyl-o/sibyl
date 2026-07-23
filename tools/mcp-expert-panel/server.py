@@ -160,9 +160,15 @@ def _error_payload_message(data) -> str | None:
     """
     if not isinstance(data, dict):
         return None
+    if data.get("choices"):
+        # A chunk with choices is content, full stop — stray top-level metadata (e.g. a
+        # "detail" trace id) must never be classified as an error mid-stream (panel-review
+        # 2026-07-23: false-positive here would kill a healthy stream and drop its parts).
+        return None
     err = data.get("error")
     if isinstance(err, dict):
-        return str(err.get("message", err))
+        msg = err.get("message")
+        return str(msg) if msg else str(err)  # message:null must not render as "None"
     if err:
         return str(err)
     if data.get("detail"):
@@ -205,8 +211,12 @@ def _delta_text(chunk: dict) -> tuple[str, str | None]:
     if isinstance(content, str):
         text = content
     elif isinstance(content, list):
+        # (b.get("text") or ""): a {"type":"text","text":null} block must not TypeError
+        # the join — one malformed chunk must not kill the leg.
         text = "".join(
-            b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"
+            (b.get("text") or "")
+            for b in content
+            if isinstance(b, dict) and b.get("type") == "text"
         )
     else:
         text = ""
@@ -353,6 +363,7 @@ async def _chat_compat_respond(
         body.update(extra_body)
     parts: list[str] = []
     finish: str | None = None
+    completed = False  # saw [DONE] or a finish_reason — anything else is a truncated stream
     try:
         async with asyncio.timeout(STREAM_TOTAL_TIMEOUT):
             async with httpx.AsyncClient(timeout=STREAM_TIMEOUT) as client:
@@ -362,30 +373,43 @@ async def _chat_compat_respond(
                     headers={
                         "Authorization": f"Bearer {api_key}",
                         "Content-Type": "application/json",
+                        "Accept": "text/event-stream",
                     },
                     json=body,
                 ) as resp:
-                    if resp.status_code >= 400:
+                    # >= 300: httpx doesn't follow redirects by default — a 301 would
+                    # otherwise stream the redirect body into a bogus "empty content".
+                    if resp.status_code >= 300:
                         raw = (await resp.aread()).decode("utf-8", errors="replace")
                         try:
                             msg = _error_payload_message(json.loads(raw)) or raw[:300]
                         except ValueError:
                             msg = raw[:300]
+                        msg = msg or "(empty response body)"
                         return f"[ERROR] {label} ({model}) HTTP {resp.status_code}: {msg}"
                     async for line in resp.aiter_lines():
                         data = _parse_sse_data(line)
                         if data is None:
                             continue
                         if data is _SSE_DONE:
+                            completed = True
                             break
                         err = _error_payload_message(data)
                         if err:
+                            # Same policy as disconnect: paid-for partial is returned, flagged.
+                            partial = "".join(parts)
+                            if partial:
+                                return partial + (
+                                    f"\n\n[WARN] {label} ({model}) "
+                                    f"stream error after partial content: {err}"
+                                )
                             return f"[ERROR] {label} ({model}) {err}"
                         piece, fr = _delta_text(data)
                         if piece:
                             parts.append(piece)
                         if fr:
                             finish = fr
+                            completed = True
     except Exception as exc:  # noqa: BLE001
         partial = "".join(parts)
         if partial:
@@ -396,6 +420,12 @@ async def _chat_compat_respond(
     if not text:
         # Typical cause: thinking consumed the whole max_tokens budget (finish_reason=length).
         return f"[ERROR] {label} ({model}) empty content (finish_reason={finish})"
+    if finish not in (None, "stop"):
+        # length/content_filter/...: a cut answer must not look complete and authoritative.
+        return text + f"\n\n[WARN] {label} ({model}) truncated: finish_reason={finish}"
+    if not completed:
+        # Clean EOF with no [DONE] and no finish_reason: silent-truncation guard.
+        return text + f"\n\n[WARN] {label} ({model}) stream ended without finish_reason"
     return text
 
 

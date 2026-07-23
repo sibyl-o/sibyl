@@ -282,3 +282,129 @@ def test_stream_disconnect_before_any_content_is_error_with_exc_type(monkeypatch
 def test_missing_key_short_circuits(monkeypatch):
     monkeypatch.delenv("MOONSHOT_API_KEY", raising=False)
     assert _call() == "[ERROR] MOONSHOT_API_KEY not set"
+
+
+# ---------------------------------------------------------------------------
+# Panel-review hardening (2026-07-23 review of this diff)
+# ---------------------------------------------------------------------------
+
+
+def test_error_payload_bypasses_chunks_with_choices():
+    # A content chunk carrying stray top-level metadata (e.g. "detail") must NOT be
+    # classified as an error — that would kill a healthy stream mid-flight.
+    chunk = {"choices": [{"delta": {"content": "hi"}}], "detail": "trace-id-abc"}
+    assert server._error_payload_message(chunk) is None
+
+
+def test_error_payload_null_message_not_rendered_as_None():
+    out = server._error_payload_message({"error": {"message": None}})
+    assert out != "None"
+
+
+def test_default_models_pass_reasoning_gates():
+    # The #1431 regression detector: bumping a default model MUST keep the effort gate
+    # open, or the leg silently degrades (Grok absent => "low"). This test fails loudly
+    # at the moment of the bump instead.
+    assert server._grok_extra(server.GROK_DEFAULT, "max") is not None
+    assert server._mistral_extra(server.MISTRAL_DEFAULT, "max") is not None
+
+
+def test_delta_text_null_text_block_is_safe():
+    # {"type": "text", "text": null} must not TypeError the join (one malformed chunk
+    # must not kill the leg).
+    blocks = [{"type": "text", "text": None}, {"type": "text", "text": "ok"}]
+    assert server._delta_text(_chunk({"content": blocks})) == ("ok", None)
+
+
+def test_stream_mid_stream_error_after_partial_keeps_partial(monkeypatch):
+    # Same policy as disconnect: paid-for tokens are returned, flagged — not discarded.
+    def handler(request: httpx.Request) -> httpx.Response:
+        events = [
+            json.dumps(_chunk({"content": "half an answer"})),
+            json.dumps({"error": {"message": "capacity exceeded"}}),
+        ]
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=_sse_bytes(*events)
+        )
+
+    _install_transport(monkeypatch, handler)
+    out = _call()
+    assert out.startswith("half an answer")
+    assert "[WARN] Kimi (kimi-k3) stream error after partial content: capacity exceeded" in out
+
+
+def test_stream_length_truncation_with_content_warns(monkeypatch):
+    # finish_reason=length with text = a truncated answer; must not look complete.
+    def handler(request: httpx.Request) -> httpx.Response:
+        events = [
+            json.dumps(_chunk({"content": "truncated ans"}, finish="length")),
+            "[DONE]",
+        ]
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=_sse_bytes(*events)
+        )
+
+    _install_transport(monkeypatch, handler)
+    out = _call()
+    assert out.startswith("truncated ans")
+    assert "[WARN] Kimi (kimi-k3) truncated: finish_reason=length" in out
+
+
+def test_stream_eof_without_done_or_finish_warns(monkeypatch):
+    # Clean TCP FIN mid-stream (no exception, no [DONE], no finish_reason) must not
+    # return a truncated answer indistinguishable from a complete one.
+    def handler(request: httpx.Request) -> httpx.Response:
+        events = [json.dumps(_chunk({"content": "cut off"}))]
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=_sse_bytes(*events)
+        )
+
+    _install_transport(monkeypatch, handler)
+    out = _call()
+    assert out.startswith("cut off")
+    assert "[WARN] Kimi (kimi-k3) stream ended without finish_reason" in out
+
+
+def test_stream_finish_reason_without_done_is_complete(monkeypatch):
+    # finish_reason present but no [DONE] frame = legitimate end, no warning.
+    def handler(request: httpx.Request) -> httpx.Response:
+        events = [json.dumps(_chunk({"content": "full answer"}, finish="stop"))]
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=_sse_bytes(*events)
+        )
+
+    _install_transport(monkeypatch, handler)
+    assert _call() == "full answer"
+
+
+def test_stream_redirect_status_is_error_not_empty_content(monkeypatch):
+    # httpx does not follow redirects by default: a 301 would otherwise stream the
+    # redirect body and end as a misleading "empty content".
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(301, headers={"location": "https://elsewhere"}, text="moved")
+
+    _install_transport(monkeypatch, handler)
+    assert _call() == "[ERROR] Kimi (kimi-k3) HTTP 301: moved"
+
+
+def test_stream_http_error_empty_body_not_blank(monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(502, content=b"")
+
+    _install_transport(monkeypatch, handler)
+    assert _call() == "[ERROR] Kimi (kimi-k3) HTTP 502: (empty response body)"
+
+
+def test_stream_sends_accept_event_stream_header(monkeypatch):
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["accept"] = request.headers.get("accept")
+        events = [json.dumps(_chunk({"content": "ok"}, finish="stop")), "[DONE]"]
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=_sse_bytes(*events)
+        )
+
+    _install_transport(monkeypatch, handler)
+    assert _call() == "ok"
+    assert seen["accept"] == "text/event-stream"
