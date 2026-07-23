@@ -53,7 +53,9 @@ def _between_market(
     }
 
 
-def _open_leg(event_ticker="KXBTC-260722EVT", variant="v18", expiry=None, side="yes"):
+def _open_leg(
+    event_ticker="KXBTC-260722EVT", variant="v18", expiry=None, side="yes", picked_off=False
+):
     return OpenLeg(
         contract_id="KXBTC-260722-B64000",
         event_ticker=event_ticker,
@@ -64,6 +66,7 @@ def _open_leg(event_ticker="KXBTC-260722EVT", variant="v18", expiry=None, side="
         density_variant=variant,
         opened_at=datetime(2026, 7, 21, tzinfo=UTC),
         expiry=expiry or datetime(2026, 7, 22, tzinfo=UTC),
+        picked_off=picked_off,
     )
 
 
@@ -98,6 +101,34 @@ class TestSettleExpiredPositions:
         assert row["traded"] is True
         assert row["outcome_yes"] is True
         assert row["event_pnl_cents"] is not None
+
+    @pytest.mark.asyncio
+    async def test_picked_off_flag_flows_to_the_ledger_row(self, tmp_path):
+        # OpenLeg.picked_off must reach the settled SoakEvent row, not the
+        # hardcoded picked_off=False the pre-fix code wrote.
+        ledger_path = tmp_path / "events.jsonl"
+        state = SamplerState(bankroll_cents=10_000)
+        state.mark_open("KXBTC-260722EVT", "v18", _open_leg(picked_off=True))
+
+        client = MagicMock()
+
+        async def _get_markets(*, event_ticker):
+            return [_between_market(result="yes")]
+
+        client.get_markets = _get_markets
+
+        n_settled = await settle_expired_positions(
+            client=client,
+            state=state,
+            ledger_path=ledger_path,
+            now=datetime(2026, 7, 22, 1, tzinfo=UTC),
+            now_monotonic=1000.0,
+        )
+        assert n_settled == 1
+        import json
+
+        row = json.loads(ledger_path.read_text().strip())
+        assert row["picked_off"] is True
 
     @pytest.mark.asyncio
     async def test_unresolved_market_is_left_open(self, tmp_path):
@@ -275,6 +306,234 @@ class TestEvaluateAndOpenPositions:
         assert state.has_open_position("KXBTC-260722EVT", "lognormal") is False
         reasons = {json.loads(r)["skip_reason"] for r in ledger_path.read_text().splitlines()}
         assert reasons == {"sub_contract_size"}
+
+
+def _always_trade_eval(market, **kw):
+    """Stub for sampler_mod.evaluate_bracket: always proposes a 10-contract
+    yes trade at whatever ask/bid the caller's market dict carries (bid=40,
+    ask=45 by default -> price 45, size 450 -> 450 // 45 == 10 contracts,
+    comfortably inside the default 500-contract visible depth)."""
+    from sibyl.trading.crypto_rv_overlay.rules import TakerDecision
+
+    return TakerDecision(
+        should_trade=True,
+        side="yes",
+        reason="all_rules_passed",
+        net_edge_cents=13,
+        size_cents=450,
+    )
+
+
+class TestCrossCyclePickoffGuard:
+    """The bug this task fixes: propose_fill/confirm_fill were called
+    back-to-back in ONE cycle against the SAME quote, so confirm_fill's
+    'moved against us' check could never fire and picked_off was structurally
+    always False. These tests drive TWO cycles of evaluate_and_open_positions
+    against the SAME SamplerState, mirroring how the daemon loop calls it."""
+
+    def _common_kwargs(self, state, ledger_path, event_ticker="KXBTC-260722EVT"):
+        return dict(
+            asset_of_event={event_ticker: "BTC"},
+            tte_of_event={event_ticker: 1.0 / 365},
+            asset_contexts={"BTC": MagicMock(spot=64_500.0, vol=0.60, log_return=0.001)},
+            v18_density=None,
+            state=state,
+            ledger_path=ledger_path,
+        )
+
+    @pytest.mark.asyncio
+    async def test_propose_does_not_open_unchanged_quote_confirms_next_cycle(
+        self, tmp_path, monkeypatch
+    ):
+        import sibyl.trading.crypto_rv_overlay.sampler as sampler_mod
+
+        monkeypatch.setattr(sampler_mod, "evaluate_bracket", _always_trade_eval)
+
+        state = SamplerState(bankroll_cents=10_000)
+        ledger_path = tmp_path / "events.jsonl"
+        market = _between_market(bid=40, ask=45)
+        markets_by_event = {"KXBTC-260722EVT": [market]}
+        kwargs = self._common_kwargs(state, ledger_path)
+
+        # Cycle N: proposes for both variants, opens nothing.
+        n_opened_1, n_logged_1 = await evaluate_and_open_positions(
+            markets_by_event=markets_by_event,
+            now=datetime(2026, 7, 22, tzinfo=UTC),
+            now_monotonic=0.0,
+            **kwargs,
+        )
+        assert n_opened_1 == 0
+        assert n_logged_1 == 0  # no skip -- both variants proposed successfully
+        assert state.has_pending_fill("KXBTC-260722EVT", "v18") is True
+        assert state.has_open_position("KXBTC-260722EVT", "v18") is False
+
+        # Cycle N+1: SAME quote -> confirms -> opens, picked_off=False.
+        n_opened_2, n_logged_2 = await evaluate_and_open_positions(
+            markets_by_event=markets_by_event,
+            now=datetime(2026, 7, 22, 0, 15, tzinfo=UTC),
+            now_monotonic=900.0,
+            **kwargs,
+        )
+        assert n_opened_2 == 2  # both v18 and lognormal pending fills confirm
+        assert n_logged_2 == 0
+        assert state.has_pending_fill("KXBTC-260722EVT", "v18") is False
+        leg = state.open_leg("KXBTC-260722EVT", "v18")
+        assert leg is not None
+        assert leg.picked_off is False
+        assert leg.entry_price_cents == 45
+        assert leg.n_contracts == 10
+
+    @pytest.mark.asyncio
+    async def test_quote_moved_against_opens_picked_off_and_reaches_the_ledger(
+        self, tmp_path, monkeypatch
+    ):
+        import sibyl.trading.crypto_rv_overlay.sampler as sampler_mod
+
+        monkeypatch.setattr(sampler_mod, "evaluate_bracket", _always_trade_eval)
+
+        state = SamplerState(bankroll_cents=10_000)
+        ledger_path = tmp_path / "events.jsonl"
+        event_ticker = "KXBTC-260722EVT"
+        kwargs = self._common_kwargs(state, ledger_path, event_ticker)
+
+        # Cycle N: propose at ask=45.
+        markets_n = {event_ticker: [_between_market(bid=40, ask=45)]}
+        await evaluate_and_open_positions(
+            markets_by_event=markets_n,
+            now=datetime(2026, 7, 22, tzinfo=UTC),
+            now_monotonic=0.0,
+            **kwargs,
+        )
+        assert state.has_pending_fill(event_ticker, "v18") is True
+
+        # Cycle N+1: ask moved UP by 3c (against a yes-side taker) -> fills at
+        # the moved price, picked_off=True (never silently at the stale 45c).
+        now_2 = datetime(2026, 7, 22, 0, 15, tzinfo=UTC)
+        markets_n1 = {event_ticker: [_between_market(bid=40, ask=48)]}
+        n_opened_2, n_logged_2 = await evaluate_and_open_positions(
+            markets_by_event=markets_n1,
+            now=now_2,
+            now_monotonic=900.0,
+            **kwargs,
+        )
+        assert n_opened_2 == 2
+        assert n_logged_2 == 0
+        leg = state.open_leg(event_ticker, "v18")
+        assert leg is not None
+        assert leg.picked_off is True
+        assert leg.entry_price_cents == 48  # filled at the MOVED price, not the stale 45c
+        assert leg.n_contracts == 10  # unchanged -- sized off the propose-time quote
+
+        # The flag survives through to settlement -- not silently dropped.
+        client = MagicMock()
+
+        async def _get_markets(*, event_ticker):
+            return [_between_market(bid=40, ask=48, result="yes")]
+
+        client.get_markets = _get_markets
+
+        n_settled = await settle_expired_positions(
+            client=client,
+            state=state,
+            ledger_path=ledger_path,
+            now=now_2,  # leg.expiry defaults to its opened_at (no "expiry" key on the fixture)
+            now_monotonic=901.0,
+        )
+        assert n_settled == 2  # both v18 and lognormal legs opened + are past expiry
+        import json
+
+        rows = [json.loads(line) for line in ledger_path.read_text().strip().splitlines()]
+        settled_rows = [r for r in rows if r["traded"] and r["settled_at"] is not None]
+        assert len(settled_rows) == 2
+        assert all(r["picked_off"] is True for r in settled_rows)
+
+    @pytest.mark.asyncio
+    async def test_crossed_requote_logs_skip_and_opens_nothing(self, tmp_path, monkeypatch):
+        import sibyl.trading.crypto_rv_overlay.sampler as sampler_mod
+
+        monkeypatch.setattr(sampler_mod, "evaluate_bracket", _always_trade_eval)
+
+        state = SamplerState(bankroll_cents=10_000)
+        ledger_path = tmp_path / "events.jsonl"
+        event_ticker = "KXBTC-260722EVT"
+        kwargs = self._common_kwargs(state, ledger_path, event_ticker)
+
+        # Cycle N: propose at bid=40/ask=45.
+        markets_n = {event_ticker: [_between_market(bid=40, ask=45)]}
+        await evaluate_and_open_positions(
+            markets_by_event=markets_n,
+            now=datetime(2026, 7, 22, tzinfo=UTC),
+            now_monotonic=0.0,
+            **kwargs,
+        )
+        assert state.has_pending_fill(event_ticker, "v18") is True
+
+        # Cycle N+1: the requote is CROSSED (ask <= bid) -- a stale/bad
+        # snapshot. evaluate_bracket stays stubbed to _always_trade_eval
+        # (unlike the pre-fix version of this test, no monkeypatch.undo() is
+        # needed): the handled_this_cycle guard suppresses Phase B for this
+        # (event, variant) once Phase A has logged fill_crossed_requote, so
+        # Phase B's evaluate_bracket is never even called for this bracket --
+        # it doesn't matter whether it's stubbed or real.
+        markets_n1 = {event_ticker: [_between_market(bid=50, ask=48)]}
+        n_opened_2, n_logged_2 = await evaluate_and_open_positions(
+            markets_by_event=markets_n1,
+            now=datetime(2026, 7, 22, 0, 15, tzinfo=UTC),
+            now_monotonic=900.0,
+            **kwargs,
+        )
+        assert n_opened_2 == 0
+        assert state.has_open_position(event_ticker, "v18") is False
+        assert state.has_pending_fill(event_ticker, "v18") is False  # always cleared
+
+        import json
+
+        rows = [json.loads(r) for r in ledger_path.read_text().splitlines()]
+        # Cycle N proposed successfully for both variants -> no rows logged
+        # yet. Cycle N+1's crossed requote must produce EXACTLY ONE skip row
+        # per (event, variant) -- the Phase-A fill_crossed_requote row -- not
+        # a second Phase-B row for the same bracket-cycle (the double-log bug
+        # this fix closes, which would have broken the soak's paired stats).
+        assert len(rows) == 2  # one row per density variant, no double-log
+        assert n_logged_2 == 2
+        v18_rows = [r for r in rows if r["density_variant"] == "v18"]
+        assert len(v18_rows) == 1
+        assert v18_rows[0]["skip_reason"] == "fill_crossed_requote"
+        lognormal_rows = [r for r in rows if r["density_variant"] == "lognormal"]
+        assert len(lognormal_rows) == 1
+        assert lognormal_rows[0]["skip_reason"] == "fill_crossed_requote"
+
+    @pytest.mark.asyncio
+    async def test_two_brackets_same_event_variant_produce_at_most_one_pending(
+        self, tmp_path, monkeypatch
+    ):
+        import sibyl.trading.crypto_rv_overlay.sampler as sampler_mod
+
+        monkeypatch.setattr(sampler_mod, "evaluate_bracket", _always_trade_eval)
+
+        state = SamplerState(bankroll_cents=10_000)
+        ledger_path = tmp_path / "events.jsonl"
+        event_ticker = "KXBTC-260722EVT"
+        market_1 = _between_market(ticker="KXBTC-260722-B64000", bid=40, ask=45)
+        market_2 = _between_market(ticker="KXBTC-260722-B65000", bid=40, ask=45)
+        markets_by_event = {event_ticker: [market_1, market_2]}
+        kwargs = self._common_kwargs(state, ledger_path, event_ticker)
+
+        n_opened, n_logged = await evaluate_and_open_positions(
+            markets_by_event=markets_by_event,
+            now=datetime(2026, 7, 22, tzinfo=UTC),
+            now_monotonic=0.0,
+            **kwargs,
+        )
+        assert n_opened == 0
+        assert n_logged == 0  # the second bracket's skip is silent (mirrors "already_open")
+
+        items = dict(state.pending_items())
+        # Exactly one pending fill per density variant -- the second bracket
+        # did not get its own proposal once the first claimed the slot.
+        assert set(items.keys()) == {(event_ticker, "v18"), (event_ticker, "lognormal")}
+        assert items[(event_ticker, "v18")].contract_id == "KXBTC-260722-B64000"
+        assert items[(event_ticker, "lognormal")].contract_id == "KXBTC-260722-B64000"
 
 
 class TestScoreMode:

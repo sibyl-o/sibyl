@@ -42,6 +42,7 @@ _DensityVariant = Literal["v18", "lognormal"]
 logger = logging.getLogger(__name__)
 
 DEFAULT_LEDGER_PATH = Path("data/research/crypto_rv_soak_events.jsonl")
+DEFAULT_OPEN_LEGS_PATH = Path("data/research/crypto_rv_soak_open_legs.json")  # beside the ledger
 DEFAULT_POLL_INTERVAL_S = 900.0  # 15 min -- comfortably ahead of hourly-bracket cadence
 DEFAULT_ASSETS = ("BTC", "ETH")
 DEFAULT_BANKROLL_CENTS = 10_000  # $100 paper bankroll, matching live_crypto.toml's real-money cap
@@ -103,7 +104,7 @@ async def settle_expired_positions(
             entry_price_cents=leg.entry_price_cents,
             n_contracts=leg.n_contracts,
             fee_cents=leg.fee_cents,
-            picked_off=False,
+            picked_off=leg.picked_off,
             as_halted=state.as_tracker(asset).halted,
             skip_reason=None,
             opened_at=leg.opened_at.isoformat(),
@@ -130,11 +131,36 @@ async def evaluate_and_open_positions(
     now: datetime,
     now_monotonic: float,
 ) -> tuple[int, int]:
-    """Evaluate every (event, bracket) with NO open position under both
-    density variants. A skip is logged immediately (complete as-is). A trade
-    gets a simulated fill; if filled, an OpenLeg is stored on ``state`` (NOT
-    logged -- settle_expired_positions logs it once it resolves). Returns
-    (n_opened, n_logged).
+    """Two-phase per cycle -- the cross-cycle anti-pickoff guard.
+
+    PHASE A (confirm): every ``PendingFill`` carried on ``state`` from the
+    PREVIOUS cycle is confirmed against THIS cycle's fresh quote for the same
+    contract (``fills.confirm_fill``) -- the guard that makes ``picked_off``
+    non-trivial: a quote that moved against us since the propose cycle fills
+    at the moved price with ``picked_off=True`` instead of silently filling at
+    the stale, favorable price. A crossed requote does not fill at all. If the
+    contract's event is no longer live this cycle, the pending fill is logged
+    as gone rather than guessed at. Every pending fill is cleared after
+    handling, whatever the outcome.
+
+    PHASE B (propose): every (event, bracket) with NO open position AND NO
+    pending fill is evaluated under both density variants. A skip is logged
+    immediately (complete as-is). A trade proposes a fill (``fills.
+    propose_fill``) and stores the ``PendingFill`` on ``state`` for Phase A to
+    confirm NEXT cycle -- it is deliberately NOT confirmed in the same cycle
+    it was proposed (that back-to-back call against the identical quote is
+    the bug this two-phase split fixes: ``confirm_fill``'s "moved against us"
+    check can never be True against the quote it was just proposed from).
+
+    Pending fills are intentionally NOT persisted to the open-legs sidecar
+    (see ``SamplerState``'s docstring): a restart simply drops any in-flight
+    proposal and the bracket -- having no open position and no pending fill
+    -- is re-evaluated and re-proposed next cycle. Losing a pending fill
+    writes no ledger row at all (neither traded nor skipped), so it
+    introduces no asymmetric bias, unlike a lost OPEN leg.
+
+    Returns (n_opened, n_logged) -- ``n_opened`` now counts Phase-A opens
+    (a Phase-B propose does not open anything in the same cycle).
 
     Feeds each asset's AS-state tracker with the cycle's log_return BEFORE
     evaluating brackets, so a fresh jump halts the symbol for THIS cycle too.
@@ -180,6 +206,76 @@ async def evaluate_and_open_positions(
         )
         n_logged += 1
 
+    # PHASE A -- confirm pending fills carried from the previous cycle.
+    # handled_this_cycle records EVERY (event_ticker, variant) Phase A takes
+    # an action on (opened, fill_crossed_requote, or pending_event_gone) --
+    # Phase A's row is the complete decision record for that bracket-cycle,
+    # so Phase B below must not re-evaluate it and log a SECOND row for the
+    # same (event, variant, cycle) key (that double-log broke the soak's
+    # paired stats, which pair on that key). The suppression doubles as a
+    # one-cycle post-pickoff cooldown for that bracket.
+    handled_this_cycle: set[tuple[str, str]] = set()
+    for (event_ticker, variant), pending in state.pending_items():
+        handled_this_cycle.add((event_ticker, variant))
+        asset = asset_of_event.get(event_ticker, "BTC")
+        markets = markets_by_event.get(event_ticker)
+        market = (
+            next((m for m in markets if m["ticker"] == pending.contract_id), None)
+            if markets is not None
+            else None
+        )
+        if market is None:
+            # Event/contract no longer live this cycle -- don't guess at a
+            # requote that doesn't exist.
+            _log_skip(event_ticker, variant, asset, "pending_event_gone")
+        else:
+            fresh_bid, fresh_ask = int(market["yes_bid"]), int(market["yes_ask"])
+            fill = confirm_fill(pending, requote_bid_cents=fresh_bid, requote_ask_cents=fresh_ask)
+            if not fill.filled or fill.fill_price_cents is None:
+                _log_skip(event_ticker, variant, asset, "fill_crossed_requote")
+            else:
+                # n_contracts is the exact PROPOSE-time value the PendingFill
+                # was minted with (fills.PendingFill.requested_contracts) --
+                # not recomputed here, so this is byte-identical to the
+                # propose-time size/price math by construction, not by
+                # implicit coupling. Fees are computed off the ACTUAL fill
+                # price (which may be the moved, picked-off price), not the
+                # original quote price.
+                n_contracts = pending.requested_contracts
+                fee_cents = (
+                    round(
+                        0.07
+                        * (fill.fill_price_cents / 100)
+                        * (1 - fill.fill_price_cents / 100)
+                        * 100
+                    )
+                    * n_contracts
+                )
+                expiry_raw = market.get("expiry")
+                expiry = (
+                    datetime.fromisoformat(str(expiry_raw).replace("Z", "+00:00"))
+                    if expiry_raw
+                    else now
+                )
+                leg = OpenLeg(
+                    contract_id=pending.contract_id,
+                    event_ticker=event_ticker,
+                    side=pending.side,
+                    entry_price_cents=fill.fill_price_cents,
+                    n_contracts=n_contracts,
+                    fee_cents=fee_cents,
+                    density_variant=variant,
+                    opened_at=now,
+                    expiry=expiry,
+                    picked_off=fill.picked_off,
+                )
+                state.mark_open(event_ticker, variant, leg)
+                n_opened += 1
+        state.clear_pending(event_ticker, variant)  # always, whatever the outcome
+
+    # PHASE B -- propose fills for brackets with no open position and no
+    # pending fill. Never confirmed in this same cycle -- Phase A confirms it
+    # against a FRESH quote next cycle.
     for event_ticker, markets in markets_by_event.items():
         asset = asset_of_event.get(event_ticker, "BTC")
         ctx = asset_contexts.get(asset)
@@ -195,8 +291,19 @@ async def evaluate_and_open_positions(
                 ("lognormal", None),
             )
             for variant, v18_arg in _variants:
-                if state.has_open_position(event_ticker, variant):
-                    continue  # rule 7: no pyramiding -- settlement will log it later
+                if (
+                    (event_ticker, variant) in handled_this_cycle
+                    or state.has_open_position(event_ticker, variant)
+                    or state.has_pending_fill(event_ticker, variant)
+                ):
+                    # rule 7 (no pyramiding) / at-most-one-proposal-per-cycle
+                    # (restores the serialization the old single-cycle
+                    # mark_open gave for free -- two brackets of the SAME
+                    # (event, variant) must not both propose in one cycle).
+                    # handled_this_cycle additionally suppresses a Phase-A-
+                    # handled bracket from being re-evaluated (and re-logged)
+                    # in this same cycle's Phase B -- see the Phase A comment.
+                    continue
 
                 decision = evaluate_bracket(
                     market,
@@ -243,38 +350,9 @@ async def evaluate_and_open_positions(
                     _log_skip(event_ticker, variant, asset, "depth_gate_rejected")
                     continue
 
-                fill = confirm_fill(
-                    pending, requote_bid_cents=bid_cents, requote_ask_cents=ask_cents
-                )
-                if not fill.filled or fill.fill_price_cents is None:
-                    _log_skip(event_ticker, variant, asset, "fill_sim_rejected")
-                    continue
-
-                expiry_raw = market.get("expiry")
-                expiry = (
-                    datetime.fromisoformat(str(expiry_raw).replace("Z", "+00:00"))
-                    if expiry_raw
-                    else now
-                )
-                leg = OpenLeg(
-                    contract_id=market["ticker"],
-                    event_ticker=event_ticker,
-                    side=decision.side,
-                    entry_price_cents=fill.fill_price_cents,
-                    n_contracts=n_contracts,
-                    fee_cents=round(
-                        0.07
-                        * (fill.fill_price_cents / 100)
-                        * (1 - fill.fill_price_cents / 100)
-                        * 100
-                    )
-                    * n_contracts,
-                    density_variant=variant,
-                    opened_at=now,
-                    expiry=expiry,
-                )
-                state.mark_open(event_ticker, variant, leg)
-                n_opened += 1
+                state.mark_pending(event_ticker, variant, pending)
+                # Do NOT confirm this cycle -- Phase A confirms it next cycle
+                # against a fresh requote.
 
     return n_opened, n_logged
 
@@ -343,7 +421,7 @@ async def _discover_and_snapshot(
     return markets_by_event, asset_of_event, tte_of_event, asset_contexts
 
 
-async def _daemon_loop(*, ledger_path: Path, poll_interval_s: float) -> None:
+async def _daemon_loop(*, ledger_path: Path, poll_interval_s: float, open_legs_path: Path) -> None:
     from sibyl.domains.crypto.data.price_service import CryptoPriceService
     from sibyl.domains.crypto.data.store import CryptoDataStore
     from sibyl.domains.crypto.density_v18 import load_v18_density
@@ -355,7 +433,11 @@ async def _daemon_loop(*, ledger_path: Path, poll_interval_s: float) -> None:
     client = KalshiClient(auth)
     price_service = CryptoPriceService(CryptoDataStore())
     v18_density = load_v18_density("models/crypto_v18")
-    state = SamplerState(bankroll_cents=DEFAULT_BANKROLL_CENTS)
+    state = SamplerState(bankroll_cents=DEFAULT_BANKROLL_CENTS, open_legs_path=open_legs_path)
+    # Recover any traded-but-unsettled legs from a prior process's sidecar --
+    # otherwise a Restart=on-failure silently drops in-flight positions while
+    # their skip rows are already durable, biasing the soak's paired PnL.
+    state.rehydrate()
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -417,16 +499,24 @@ def main(argv: list[str] | None = None) -> int:
         "--score", action="store_true", help="Print the current paired-stats verdict"
     )
     parser.add_argument("--ledger-path", default=str(DEFAULT_LEDGER_PATH))
+    parser.add_argument("--open-legs-path", default=str(DEFAULT_OPEN_LEGS_PATH))
     parser.add_argument("--poll-interval-s", type=float, default=DEFAULT_POLL_INTERVAL_S)
     args = parser.parse_args(argv)
 
     ledger_path = Path(args.ledger_path)
+    open_legs_path = Path(args.open_legs_path)
     if args.score:
         print_verdict(ledger_path)
         return 0
     if args.run:
         logging.basicConfig(level=logging.INFO)
-        asyncio.run(_daemon_loop(ledger_path=ledger_path, poll_interval_s=args.poll_interval_s))
+        asyncio.run(
+            _daemon_loop(
+                ledger_path=ledger_path,
+                poll_interval_s=args.poll_interval_s,
+                open_legs_path=open_legs_path,
+            )
+        )
         return 0
 
     parser.print_help()

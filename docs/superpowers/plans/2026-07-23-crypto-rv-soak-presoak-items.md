@@ -1,0 +1,86 @@
+# Crypto RV Soak — Pre-Soak Items Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Close the two documented pre-soak limitations of the crypto RV overlay soak (design doc lines 79–82) so the 14-day shadow-proof soak cannot corrupt its own paired-PnL evidence.
+
+**Architecture:** Two independent-but-adjacent fixes to `src/sibyl/trading/crypto_rv_overlay/` + `scripts/run_crypto_rv_soak.py`. Item 1 makes open-position state durable across a `Restart=on-failure`. Item 2 makes the anti-pickoff guard actually fire by carrying a `PendingFill` across poll cycles.
+
+**Tech Stack:** Python 3, stdlib `json`, existing dataclasses. No new deps.
+
+## Global Constraints
+
+- Paper-only; the daemon is read-only against Kalshi and NEVER places an order. Nothing here changes that.
+- Monetary values in integer cents. No floats for money.
+- Settlement-first ledger: a traded row is written ONCE, at settlement. Do not add decision-time writes for traded positions.
+- The `crypto_rv_overlay` modules stay import-light and network-free (callers inject live data). Persistence I/O is file-only (a local JSON sidecar), no network.
+- Preserve existing behavior verified by the current 2246/0 crypto-domain suite + `tests/unit/trading/crypto_rv_overlay/` + `tests/unit/scripts/test_run_crypto_rv_soak.py`.
+
+---
+
+### Task 1: Open-leg persistence (durable open positions across restart)
+
+**Files:**
+- Create: `src/sibyl/trading/crypto_rv_overlay/open_leg_store.py`
+- Modify: `src/sibyl/trading/crypto_rv_overlay/sampler.py` (SamplerState gains an optional sidecar path + persist-on-change + rehydrate)
+- Modify: `scripts/run_crypto_rv_soak.py` (`_daemon_loop` constructs SamplerState with the sidecar path and rehydrates before the loop)
+- Test: `tests/unit/trading/crypto_rv_overlay/test_open_leg_store.py`, extend `tests/unit/trading/crypto_rv_overlay/test_sampler.py`
+
+**Interfaces:**
+- Consumes: `settlement.OpenLeg` (frozen dataclass: contract_id, event_ticker, side, entry_price_cents, n_contracts, fee_cents, density_variant, opened_at: datetime, expiry: datetime — plus `picked_off: bool` added in Task 2; author Task 1 against the CURRENT OpenLeg and let Task 2's field flow through the round-trip generically).
+- Produces:
+  - `open_leg_store.dump_legs(legs: dict[tuple[str, str], OpenLeg]) -> str` (JSON; datetimes → ISO 8601; tuple keys → "event_tickervariant" or a list-of-records form).
+  - `open_leg_store.load_legs(text: str) -> dict[tuple[str, str], OpenLeg]` (inverse; tolerant of an empty/missing/corrupt file → returns `{}` with a logged warning, never raises into the daemon).
+  - `open_leg_store.save_to(path: Path, legs) -> None` (atomic: write temp + `os.replace`).
+  - `open_leg_store.load_from(path: Path) -> dict[...]` (missing file → `{}`).
+  - `SamplerState(bankroll_cents, open_legs_path: Path | None = None)`; `mark_open`/`mark_closed` call `self._persist()` when a path is set; `SamplerState.rehydrate() -> None` loads the sidecar into `_open_legs`.
+
+**Design decisions (fixed — do not deviate):**
+- Serialize as a JSON **list of leg records**, each carrying its `event_ticker` + `density_variant` (the dict key is derivable from the record, avoiding a fragile composite-key string). `dump_legs`/`load_legs` are pure (string in/out) and unit-tested independently of the filesystem.
+- Persistence lives IN SamplerState (not the daemon) so the persist-on-change invariant is airtight — a caller cannot mark_open/closed and forget to save. The pure serialization lives in `open_leg_store.py`; SamplerState only calls it.
+- `load_from`/`load_legs` are FAIL-SOFT: a corrupt sidecar logs a warning and yields `{}` (a fresh start) rather than crashing the soak — a corrupt sidecar must not wedge the daemon on every restart. (Losing legs on a corrupt file is the same failure the persistence prevents in the common case; it is strictly better than a crash-loop.)
+- Sidecar path default in the daemon: `data/research/crypto_rv_soak_open_legs.json` (beside the ledger).
+
+- [ ] **Step 1: Write failing tests for pure round-trip** — `dump_legs`/`load_legs` round-trip a 2-leg dict (one v18, one lognormal, distinct datetimes) to identical dict; empty dict → `"[]"`/`{}`; corrupt text → `{}`.
+- [ ] **Step 2: Implement `open_leg_store.py`** — pure `dump_legs`/`load_legs` + atomic `save_to`/`load_from`.
+- [ ] **Step 3: Failing test for SamplerState persistence** — with a tmp `open_legs_path`, `mark_open` writes the sidecar; a second `SamplerState(...).rehydrate()` on the same path recovers the leg (identity by fields); `mark_closed` removes it from the sidecar.
+- [ ] **Step 4: Wire persistence into SamplerState** — optional `open_legs_path`; `_persist()` after mark_open/mark_closed; `rehydrate()`.
+- [ ] **Step 5: Daemon wiring** — `_daemon_loop` builds `SamplerState(bankroll_cents=..., open_legs_path=<ledger dir>/crypto_rv_soak_open_legs.json)` and calls `state.rehydrate()` before the loop. A `--open-legs-path` CLI override mirrors `--ledger-path`.
+- [ ] **Step 6: Run the full overlay + script suites; commit.**
+
+---
+
+### Task 2: Cross-cycle pickoff (make the anti-pickoff guard fire)
+
+**Files:**
+- Modify: `src/sibyl/trading/crypto_rv_overlay/settlement.py` (`OpenLeg` gains `picked_off: bool`)
+- Modify: `src/sibyl/trading/crypto_rv_overlay/sampler.py` (SamplerState gains a `_pending_fills` store + accessors)
+- Modify: `scripts/run_crypto_rv_soak.py` (`evaluate_and_open_positions` split into confirm-then-propose; `settle_expired_positions` reads `leg.picked_off`)
+- Test: extend `tests/unit/trading/crypto_rv_overlay/test_sampler.py`, `tests/unit/scripts/test_run_crypto_rv_soak.py`
+
+**Interfaces:**
+- Consumes: `fills.PendingFill`, `fills.propose_fill`, `fills.confirm_fill`, `fills.FillResult` (all EXISTING and correct — the bug is purely in how the daemon calls them).
+- Produces:
+  - `settlement.OpenLeg.picked_off: bool` (default `False`), threaded into the settlement `SoakEvent` row (`picked_off=leg.picked_off`, replacing the hardcoded `False` at run_crypto_rv_soak.py:106).
+  - `SamplerState`: `_pending_fills: dict[tuple[str, str], PendingFill]`; `mark_pending`, `pending_fill`, `has_pending_fill`, `clear_pending` (mirroring the open-leg accessors), plus `pending_items() -> list[(key, PendingFill)]` for the confirm phase.
+
+**Design decisions (fixed — do not deviate):**
+- `evaluate_and_open_positions` becomes two phases:
+  - **Phase A — confirm** pending fills carried from the PREVIOUS cycle. For each `(event, variant) -> PendingFill`, find that contract's FRESH quote in THIS cycle's `markets_by_event`. If found → `confirm_fill(pending, requote_bid, requote_ask)`; on `filled` build `OpenLeg(picked_off=fill.picked_off, ...)` + `mark_open`; on not-filled (crossed) `_log_skip(..., "fill_crossed_requote")`. If the contract's event is no longer live this cycle → `_log_skip(..., "pending_event_gone")`. Always `clear_pending` after handling.
+  - **Phase B — propose:** a bracket with NO open position AND NO pending fill → `evaluate_bracket` → skip (log) OR `propose_fill` → `mark_pending` (do NOT confirm this cycle). Guard the propose loop with BOTH `has_open_position` and `has_pending_fill` so two brackets of one (event, variant) cannot both propose in one cycle (the old single-cycle mark_open naturally serialized this; the split must restore that guard).
+- Pending fills are TRANSIENT and NOT persisted to the sidecar — a restart re-derives them next cycle (the bracket has no open position and no pending → it is simply re-evaluated and re-proposed). Losing a pending fill writes NO ledger row (neither trade nor skip), so it introduces no asymmetric bias (unlike a lost OPEN leg). Document this explicitly in the daemon.
+- `picked_off` semantics unchanged from `fills.confirm_fill`: filled-but-moved-against → `picked_off=True` (still a fill, at the moved price); crossed requote → not filled.
+
+- [ ] **Step 1: Failing test — `OpenLeg.picked_off` flows to the ledger row** — a settled leg with `picked_off=True` produces a `SoakEvent` with `picked_off=True`.
+- [ ] **Step 2: Add `OpenLeg.picked_off`** (default False) + read it in `settle_expired_positions`.
+- [ ] **Step 3: Failing tests for `_pending_fills`** on SamplerState (mark/has/get/clear/items).
+- [ ] **Step 4: Add the pending-fill store** to SamplerState.
+- [ ] **Step 5: Failing daemon tests** — (a) a propose in cycle N does NOT open; cycle N+1 with an UNCHANGED quote confirms → opens with `picked_off=False`; (b) cycle N+1 with the quote moved AGAINST by >1c opens with `picked_off=True`; (c) cycle N+1 with a crossed quote logs `fill_crossed_requote` and opens nothing; (d) two brackets of one (event, variant) in one cycle produce at most one pending.
+- [ ] **Step 6: Restructure `evaluate_and_open_positions`** into confirm-then-propose per the design.
+- [ ] **Step 7: Run full overlay + script suites; commit.**
+
+---
+
+## Self-Review notes
+- Task 1 and Task 2 both touch `sampler.py` (SamplerState) and `run_crypto_rv_soak.py`; implement Task 1 first, then Task 2 on top. Both extend the SAME dataclass with parallel stores (`_open_legs` durable, `_pending_fills` transient) — keep their accessors symmetric.
+- `OpenLeg` gains `picked_off` in Task 2; Task 1's `dump_legs`/`load_legs` must round-trip ALL current OpenLeg fields generically (e.g. via `dataclasses.asdict` + datetime handling) so Task 2's new field flows through without a Task-1 edit.

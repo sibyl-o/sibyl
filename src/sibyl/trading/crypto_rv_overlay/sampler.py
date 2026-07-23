@@ -8,11 +8,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Literal
 
 from sibyl.domains.crypto.density_v18 import V18Density, density_source_for
 from sibyl.domains.crypto.event_ladder import band_probability_single
 from sibyl.trading.crypto_rv_overlay.as_state import AsStateTracker, CooldownTracker
+from sibyl.trading.crypto_rv_overlay.fills import PendingFill
+from sibyl.trading.crypto_rv_overlay.open_leg_store import load_from, save_to
 from sibyl.trading.crypto_rv_overlay.rules import (
     TakerDecision,
     bounded_size_cents,
@@ -49,12 +52,36 @@ class SamplerState:
     do their job, not a boolean. One ledger row is written per position, once,
     at SETTLEMENT time — see Task 9's settle_expired_positions for why
     decision-time rows are never written for traded positions (JSONL is
-    append-only; there is no "update this row later" operation)."""
+    append-only; there is no "update this row later" operation).
+
+    ``open_legs_path``, when set, makes ``_open_legs`` durable across a
+    daemon restart: ``mark_open``/``mark_closed`` persist to that sidecar
+    synchronously (before returning), so a caller can never mark a position
+    open/closed and forget to save -- the persist-on-change invariant lives
+    HERE, not in the daemon loop. ``rehydrate()`` loads the sidecar back into
+    ``_open_legs`` (call once, before the daemon's poll loop starts). Persist
+    itself is a pure sidecar write (``open_leg_store.save_to``, fail-soft,
+    never raises); the daemon's per-cycle try/except is the second line of
+    defense, not the only one.
+
+    ``_pending_fills`` is a SEPARATE, deliberately TRANSIENT store (mirroring
+    ``_open_legs``'s key shape, ``(event_ticker, density_variant)``) for a
+    ``fills.PendingFill`` proposed in cycle N and awaiting confirmation
+    against cycle N+1's fresh quote (the cross-cycle anti-pickoff guard --
+    see ``scripts/run_crypto_rv_soak.py::evaluate_and_open_positions``). It is
+    NOT persisted to the sidecar and its accessors never call ``_persist()``:
+    a restart simply drops any in-flight proposal, and the bracket (having no
+    open position and no pending fill) is re-evaluated and re-proposed next
+    cycle. Losing a pending fill writes NO ledger row (neither a trade nor a
+    skip), so -- unlike a lost OPEN leg -- it introduces no asymmetric bias in
+    the soak's paired PnL."""
 
     bankroll_cents: int
+    open_legs_path: Path | None = None
     _as_trackers: dict[str, AsStateTracker] = field(default_factory=dict)
     _cooldown_trackers: dict[str, CooldownTracker] = field(default_factory=dict)
     _open_legs: dict[tuple[str, str], Any] = field(default_factory=dict)  # -> settlement.OpenLeg
+    _pending_fills: dict[tuple[str, str], PendingFill] = field(default_factory=dict)
 
     def as_tracker(self, asset: str) -> AsStateTracker:
         return self._as_trackers.setdefault(asset, AsStateTracker())
@@ -72,14 +99,50 @@ class SamplerState:
         """``leg`` is a ``settlement.OpenLeg`` — stored by the caller (Task 9)
         once a fill is confirmed, so the settlement sweep can later find it."""
         self._open_legs[(event_ticker, density_variant)] = leg
+        self._persist()
 
     def mark_closed(self, event_ticker: str, density_variant: DensityVariant) -> None:
         self._open_legs.pop((event_ticker, density_variant), None)
+        self._persist()
+
+    def _persist(self) -> None:
+        if self.open_legs_path is not None:
+            save_to(self.open_legs_path, self._open_legs)
+
+    def rehydrate(self) -> None:
+        """Load the sidecar into ``_open_legs``. No-op with no path
+        configured; a missing/corrupt sidecar loads as ``{}`` (fail-soft --
+        see ``open_leg_store.load_from``), never raises."""
+        if self.open_legs_path is not None:
+            self._open_legs = load_from(self.open_legs_path)
 
     def open_legs_past_expiry(self, now: datetime) -> list[tuple[tuple[str, str], Any]]:
         """(key, leg) pairs whose leg.expiry has passed -- what the settlement
         sweep (Task 9) iterates each cycle."""
         return [(k, leg) for k, leg in self._open_legs.items() if leg.expiry <= now]
+
+    def has_pending_fill(self, event_ticker: str, density_variant: DensityVariant) -> bool:
+        return (event_ticker, density_variant) in self._pending_fills
+
+    def pending_fill(
+        self, event_ticker: str, density_variant: DensityVariant
+    ) -> PendingFill | None:
+        return self._pending_fills.get((event_ticker, density_variant))
+
+    def mark_pending(
+        self, event_ticker: str, density_variant: DensityVariant, pending: PendingFill
+    ) -> None:
+        """Deliberately does NOT persist -- see the class docstring: pending
+        fills are transient, re-derived next cycle on a restart."""
+        self._pending_fills[(event_ticker, density_variant)] = pending
+
+    def clear_pending(self, event_ticker: str, density_variant: DensityVariant) -> None:
+        self._pending_fills.pop((event_ticker, density_variant), None)
+
+    def pending_items(self) -> list[tuple[tuple[str, str], PendingFill]]:
+        """(key, pending) pairs for the confirm phase -- a snapshot list, not a
+        live view, so the caller can safely ``clear_pending`` while iterating."""
+        return list(self._pending_fills.items())
 
 
 def evaluate_bracket(
