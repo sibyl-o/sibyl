@@ -51,7 +51,7 @@ def test_run_registers_and_records(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
 
     # Stub scorer: alpha scores, beta "fails" (None → no round recorded).
-    def fake_scorer(script, *, challenger_name, as_of, out_path, domain, data_dir):
+    def fake_scorer(script, *, challenger_name, as_of, out_path, domain, data_dir, **_kw):
         return _round(challenger_name, ic=0.7) if challenger_name == "alpha" else None
 
     t = runner.run(
@@ -93,7 +93,7 @@ def test_run_registers_more_than_default_cap(tmp_path, monkeypatch) -> None:
         (d / f"{nm}.R").write_text("# strategy\n")
     monkeypatch.chdir(tmp_path)
 
-    def fake_scorer(script, *, challenger_name, as_of, out_path, domain, data_dir):
+    def fake_scorer(script, *, challenger_name, as_of, out_path, domain, data_dir, **_kw):
         return _round(challenger_name, ic=0.5)
 
     t = runner.run(
@@ -128,7 +128,7 @@ def test_run_resumes_state_registered_at_old_cap(tmp_path, monkeypatch) -> None:
     for nm in names[:10]:
         pre.register_challenger(ChallengerSpec(name=nm, parent_model_id=f"rstrat_{nm}"))
 
-    def fake_scorer(script, *, challenger_name, as_of, out_path, domain, data_dir):
+    def fake_scorer(script, *, challenger_name, as_of, out_path, domain, data_dir, **_kw):
         return _round(challenger_name, ic=0.5)
 
     t = runner.run(
@@ -278,3 +278,58 @@ def test_run_without_db_is_unchanged(tmp_path, monkeypatch):
         scorer=lambda *a, **k: None,
     )
     assert t.n_trials_floor == 0
+
+
+def test_run_passes_roster_cost_and_weights_params_to_scorer(tmp_path, monkeypatch):
+    """wave-2 P0 T8: run() must load r_strategies/roster.toml and thread each
+    sleeve's cost_bps/assumed_daily_turnover/timeout_s/weights_out through
+    score_into_tournament -> scorer. A LISTED sleeve gets its declared row; an
+    UNLISTED sleeve (no roster.toml entry) still gets the pre-registered
+    RosterRow defaults (fail-open, per rstrat_roster's own contract) rather
+    than the old hardcoded-zero/None behavior."""
+    from scripts import run_r_strategies as rrs
+
+    # run() persists the leaderboard to a RELATIVE data/research/ path — chdir
+    # into tmp so the test never writes into the real repo's data/.
+    monkeypatch.chdir(tmp_path)
+    r_dir = tmp_path / "r_strategies"
+    r_dir.mkdir()
+    (r_dir / "listed_strat.R").write_text("# stub\n")
+    (r_dir / "unlisted_strat.R").write_text("# stub\n")
+    (r_dir / "roster.toml").write_text(
+        "[listed_strat]\n"
+        'kind = "strategy"\n'
+        "timeout_s = 120\n"
+        "cost_bps = 12.5\n"
+        "assumed_daily_turnover = 0.4\n"
+        "weights = true\n"
+    )
+    out_dir = tmp_path / "out"
+
+    captured: dict[str, dict] = {}
+
+    def spy_scorer(script, *, challenger_name, as_of, out_path, domain, data_dir, **kw):
+        captured[challenger_name] = kw
+        return _round(challenger_name, ic=0.5)
+
+    rrs.run(
+        as_of="2026-07-23",
+        r_dir=str(r_dir),
+        data_dir=str(tmp_path),
+        out_dir=str(out_dir),
+        state_path=str(tmp_path / "state.json"),
+        auto_promote=False,
+        scorer=spy_scorer,
+    )
+
+    listed = captured["listed_strat"]
+    assert listed["cost_bps"] == 12.5
+    assert listed["assumed_daily_turnover"] == 0.4
+    assert listed["timeout_s"] == 120
+    assert listed["weights_out"] == str(out_dir / "weights" / "listed_strat.jsonl")
+
+    unlisted = captured["unlisted_strat"]
+    assert unlisted["cost_bps"] == 5.0  # RosterRow pre-registered default
+    assert unlisted["assumed_daily_turnover"] == 0.25
+    assert unlisted["timeout_s"] == 900
+    assert unlisted["weights_out"] is None

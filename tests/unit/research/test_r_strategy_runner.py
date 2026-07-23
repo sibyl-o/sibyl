@@ -182,3 +182,84 @@ def test_load_weights_parses_and_fails_soft(tmp_path):
     bad = tmp_path / "bad.jsonl"
     bad.write_text("not json\n")
     assert load_weights(str(bad)) == []
+
+
+def test_cost_model_with_weights():
+    from sibyl.research.r_strategy_runner import apply_cost_model
+
+    returns = [("d1", 0.010), ("d2", 0.020), ("d3", -0.005)]
+    weights = [
+        ("d1", {"A": 0.5, "B": -0.5}),  # entry: turnover 0.5
+        ("d2", {"A": 0.25, "B": -0.25, "C": 0.5}),  # 0.5*(0.25+0.25+0.5)=0.5
+    ]
+    net = apply_cost_model(returns, weights, cost_bps=10.0, assumed_daily_turnover=0.0)
+    # d1: no weight date precedes it → uncharged.
+    assert net[0] == 0.010
+    # d2 follows w[d1] (entry): 0.020 − 0.5×10/1e4 = 0.0195
+    assert abs(net[1] - 0.0195) < 1e-12
+    # d3 follows w[d2]: −0.005 − 0.5×10/1e4 = −0.0055
+    assert abs(net[2] - (-0.0055)) < 1e-12
+
+
+def test_cost_model_gap_accumulates_all_pending_turnover():
+    """PANEL FINDING (3 legs): several weight dates inside one return gap
+    (exactly what halt-gap-dropped days produce) must ALL land on the next
+    return row — the charge-only-the-latest walker stranded the rest."""
+    from sibyl.research.r_strategy_runner import apply_cost_model
+
+    returns = [("d3", 0.020)]
+    weights = [("d1", {"A": 1.0}), ("d2", {"A": 0.0, "B": 1.0})]
+    net = apply_cost_model(returns, weights, cost_bps=10.0, assumed_daily_turnover=0.0)
+    # entry 0.5 + full swap 1.0 = 1.5 turnover → 0.020 − 1.5×10/1e4 = 0.0185
+    assert abs(net[0] - 0.0185) < 1e-12
+
+
+def test_cost_model_duplicate_weight_dates_accumulate():
+    from sibyl.research.r_strategy_runner import apply_cost_model
+
+    returns = [("d2", 0.010)]
+    weights = [("d1", {"A": 1.0}), ("d1", {"A": 0.0})]  # two books, one date
+    net = apply_cost_model(returns, weights, cost_bps=10.0, assumed_daily_turnover=0.0)
+    # entry 0.5 + reversal 0.5 = 1.0 turnover → 0.010 − 1.0×10/1e4 = 0.009
+    assert abs(net[0] - 0.009) < 1e-12
+
+
+def test_cost_model_trailing_weight_uncharged():
+    from sibyl.research.r_strategy_runner import apply_cost_model
+
+    returns = [("d2", 0.010)]
+    weights = [("d1", {"A": 1.0}), ("d3", {"A": 0.0})]  # d3 after last return
+    net = apply_cost_model(returns, weights, cost_bps=10.0, assumed_daily_turnover=0.0)
+    assert abs(net[0] - (0.010 - 0.5 * 10 / 1e4)) < 1e-12  # only d1 charged
+
+
+def test_cost_model_without_weights_flat_drag():
+    from sibyl.research.r_strategy_runner import apply_cost_model
+
+    net = apply_cost_model(
+        [("d1", 0.01), ("d2", 0.01)], [], cost_bps=5.0, assumed_daily_turnover=0.25
+    )
+    drag = 0.25 * 5.0 / 1e4
+    assert all(abs(n - (0.01 - drag)) < 1e-12 for n in net)
+
+
+def test_zero_cost_is_bit_identical_gross(tmp_path, monkeypatch):
+    from sibyl.research import r_strategy_runner as rr
+
+    out = tmp_path / "r.jsonl"
+    out.write_text('{"date":"d1","return":0.01}\n{"date":"d2","return":0.02}\n')
+    monkeypatch.setattr(
+        rr,
+        "run_r_strategy",
+        lambda *a, **k: rr.RStrategyResult(name="x", returns_path=str(out), n_returns=2, ok=True),
+    )
+    r_gross = rr.score_r_strategy("s.R", challenger_name="x", as_of="2026-07-23", out_path=str(out))
+    r_net0 = rr.score_r_strategy(
+        "s.R",
+        challenger_name="x",
+        as_of="2026-07-23",
+        out_path=str(out),
+        cost_bps=0.0,
+        assumed_daily_turnover=0.25,
+    )
+    assert r_gross.ic == r_net0.ic  # cost_bps=0 → no drag regardless of turnover default

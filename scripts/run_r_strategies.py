@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from sibyl.research.r_strategy_runner import score_r_strategy
+from sibyl.research.rstrat_roster import load_roster, roster_row
 from sibyl.research.strategy_tournament import StrategyTournament
 from sibyl.research.tournament import MAX_ACTIVE_CHALLENGERS, ChallengerSpec, RoundResult
 
@@ -57,15 +58,33 @@ def score_into_tournament(
     out_dir: str,
     model_id: str | None = None,
     scorer: Callable[..., RoundResult | None] = score_r_strategy,
+    timeout_s: int | None = None,
+    cost_bps: float = 0.0,
+    assumed_daily_turnover: float = 0.0,
+    weights_out: str | None = None,
 ) -> RoundResult | None:
     """Register (if new), run, and record one strategy's round. Returns the round
-    (or ``None`` when the run failed / was too short — then nothing is recorded)."""
+    (or ``None`` when the run failed / was too short — then nothing is recorded).
+
+    ``timeout_s``/``cost_bps``/``assumed_daily_turnover``/``weights_out`` are the
+    per-sleeve roster params (wave-2 P0 T8); their defaults (``None``/0.0/0.0/
+    ``None``) preserve the old fixed-kwarg call to ``scorer`` bit-identically
+    when the caller doesn't pass them (``timeout_s=None`` in particular is never
+    forwarded — the scorer keeps its own 900s default).
+    """
     if name not in tournament.state.challengers:
         # R sleeves have no parent/incumbent — empty lineage. (The old
         # parent_model_id=rstrat_<name> equalled the promotion target after the
         # B2 prefix fix and tripped the incumbent self-promotion refusal.)
         tournament.register_challenger(ChallengerSpec(name=name, parent_model_id=""))
     out_path = str(Path(out_dir) / f"{name}.jsonl")
+    extra: dict[str, object] = {
+        "cost_bps": cost_bps,
+        "assumed_daily_turnover": assumed_daily_turnover,
+        "weights_out": weights_out,
+    }
+    if timeout_s is not None:
+        extra["timeout_s"] = timeout_s
     result = scorer(
         script,
         challenger_name=name,
@@ -73,6 +92,7 @@ def score_into_tournament(
         out_path=out_path,
         domain=DOMAIN,
         data_dir=data_dir,
+        **extra,
     )
     if result is not None:
         tournament.record_round(result)
@@ -220,6 +240,11 @@ def run(
     )
     _reconcile_state(tournament, discovered={name for name, _ in strategies})
     Path(out_dir).mkdir(parents=True, exist_ok=True)
+    # Sidecar manifest (wave-2 §3.3/§3.5): per-sleeve cost/timeout/weights params.
+    # Fail-open on a missing roster.toml or an unlisted sleeve — roster_row()
+    # falls back to the pre-registered RosterRow defaults, so an unmanifested
+    # strategy still scores (net of the default cost model), never wedges.
+    roster = load_roster(Path(r_dir) / "roster.toml")
     registry = None
     if auto_promote:
         try:
@@ -231,6 +256,8 @@ def run(
             registry = None
     for name, script in strategies:
         model_id = _ensure_registry_entry(registry, name=name, script_path=script)
+        row = roster_row(roster, name)
+        weights_out = str(Path(out_dir) / "weights" / f"{name}.jsonl") if row.weights else None
         rr = score_into_tournament(
             tournament,
             name,
@@ -240,6 +267,10 @@ def run(
             out_dir=out_dir,
             model_id=model_id,
             scorer=scorer,
+            timeout_s=row.timeout_s,
+            cost_bps=row.cost_bps,
+            assumed_daily_turnover=row.assumed_daily_turnover,
+            weights_out=weights_out,
         )
         if rr is None:
             logger.warning("run_r_strategies: %s — skipped (run failed/too short)", name)

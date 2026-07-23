@@ -25,7 +25,7 @@ import logging
 import os
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from sibyl.research.strategy_tournament import (
@@ -94,6 +94,73 @@ def load_weights(path: str | None) -> list[tuple[str, dict[str, float]]]:
     except (json.JSONDecodeError, OSError, ValueError, TypeError, KeyError):
         return []
     return sorted(out, key=lambda t: t[0])
+
+
+def _load_dated_returns(path: str | None) -> list[tuple[str, float]]:
+    """(date, return) rows — the date-keeping twin of _load_returns (which
+    stays untouched for its other callers). Same fail-soft → []."""
+    if not path:
+        return []
+    p = Path(path)
+    if not p.exists():
+        return []
+    out: list[tuple[str, float]] = []
+    try:
+        for line in p.read_text().splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            val = row.get("return", row.get("daily_return"))
+            if val is not None:
+                out.append((str(row.get("date", "")), float(val)))
+    except (json.JSONDecodeError, OSError, ValueError, TypeError):
+        return []
+    return out
+
+
+def apply_cost_model(
+    returns: list[tuple[str, float]],
+    weights: list[tuple[str, dict[str, float]]],
+    *,
+    cost_bps: float,
+    assumed_daily_turnover: float,
+) -> list[float]:
+    """Net a GROSS dated return series by the pre-registered cost model
+    (spec 2026-07-23 §3.5). With weights: every weight date's turnover
+    (0.5·Σ|Δw|; entry turnover 0.5·Σ|w_0| on the first) is charged on the
+    FIRST return row strictly after it. A return row that follows SEVERAL
+    weight dates (halt-gap-dropped days) accumulates ALL of them — panel
+    finding 2026-07-23: a charge-only-the-latest walker silently stranded
+    the intermediate turnovers (cost evasion for churny sleeves). Trailing
+    weight dates with no later return row are uncharged by design (w[t]
+    pays on the interval it opens; an unrealized interval has no return to
+    net). Without weights: flat assumed-turnover drag every day.
+    cost_bps=0 → identity."""
+    if cost_bps <= 0:
+        return [r for _, r in returns]
+    if not weights:
+        drag = assumed_daily_turnover * cost_bps / 1e4
+        return [r - drag for _, r in returns]
+    turnover_by_date: dict[str, float] = {}
+    prev: dict[str, float] = {}
+    for d, w in weights:
+        keys = set(prev) | set(w)
+        step = 0.5 * sum(abs(w.get(k, 0.0) - prev.get(k, 0.0)) for k in keys)
+        # Duplicate weight dates ACCUMULATE — a buggy sleeve emitting two
+        # books for one date must not silently lose the first hop's cost.
+        turnover_by_date[d] = turnover_by_date.get(d, 0.0) + step
+        prev = w
+    wdates = sorted(turnover_by_date)
+    net: list[float] = []
+    wi = -1  # highest weight-date index already charged
+    for d, r in returns:
+        turned = 0.0
+        while wi + 1 < len(wdates) and wdates[wi + 1] < d:
+            wi += 1
+            turned += turnover_by_date[wdates[wi]]  # each date charged exactly once
+        net.append(r - turned * cost_bps / 1e4)
+    return net
 
 
 def run_r_strategy(
@@ -187,6 +254,8 @@ def score_r_strategy(
     cohort_label: str = "",
     extra_args: tuple[str, ...] = (),
     weights_out: str | None = None,
+    cost_bps: float = 0.0,
+    assumed_daily_turnover: float = 0.0,
 ) -> RoundResult | None:
     """Run an R strategy and score it as one continuous-PnL tournament round.
 
@@ -195,6 +264,13 @@ def score_r_strategy(
     *omitted* from the leaderboard, not recorded as a zero-PSR round. Otherwise
     returns the :class:`~sibyl.research.strategy_tournament.RoundResult` (``ic`` =
     PSR), ready to feed into the tournament's round/leaderboard machinery.
+
+    ``cost_bps``/``assumed_daily_turnover`` (default 0.0/0.0 — today's gross
+    behavior, bit-identical) apply the pre-registered net-of-cost model
+    (:func:`apply_cost_model`) to an in-memory copy of the return series before
+    scoring. The on-disk JSONL at ``out_path`` stays GROSS either way —
+    snapshots and the meta-layer consume gross and apply their own declared
+    costs; only the round fed to the tournament here is net.
     """
     result = run_r_strategy(
         script_path,
@@ -217,6 +293,21 @@ def score_r_strategy(
             MIN_SCOREABLE_RETURNS,
         )
         return None
+    if cost_bps > 0:
+        dated = _load_dated_returns(out_path)
+        w = load_weights(result.weights_path)
+        rets = apply_cost_model(
+            dated, w, cost_bps=cost_bps, assumed_daily_turnover=assumed_daily_turnover
+        )
+        rr = score_round_for_strategy_pnl(
+            challenger_name=challenger_name,
+            as_of=as_of,
+            domain=domain,
+            returns=rets,
+            n_trials=n_trials,
+            cohort_label=cohort_label,
+        )
+        return replace(rr, notes=rr.notes + f" net_of_cost(cost_bps={cost_bps:g})")
     return score_round_for_strategy_pnl(
         challenger_name=challenger_name,
         as_of=as_of,
