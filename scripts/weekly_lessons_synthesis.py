@@ -855,9 +855,11 @@ def main() -> int:
         "--panel",
         type=int,
         default=0,
+        choices=range(0, 5),
         help=(
             "Number of panel ideation legs (0 = legacy single-shot, the "
-            "default and the daily wrapper's path). Weekly wrapper passes 4."
+            "default and the daily wrapper's path). Weekly wrapper passes 4. "
+            "1-3 run degraded tiers (1 degenerates to the legacy-template fallback, a 2-call week)."
         ),
     )
     parser.add_argument(
@@ -905,6 +907,7 @@ def main() -> int:
             anti_titles = _gather_recent_synthesis_titles()
             result = _run_panel(args, lessons, tournament, conditioning, anti_titles, run_date)
             if result is None:
+                print(json.dumps({"synthesis_lesson_id": None, "error": "panel_abort"}))
                 return 1
             parsed, ticket_extras, panel_provenance = result
         else:

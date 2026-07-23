@@ -732,3 +732,24 @@ class TestFallbackAndJudge:
         assert rc == 0
         assert written["panel"]["judge"]["outcome"] == "provider_none"
         assert len(written["parsed"]["hypotheses"]) <= 5  # ranker fallback
+
+
+class TestPanelGateRiders:
+    def test_panel_rejects_out_of_range(self, synth_module) -> None:
+        import pytest as _pytest
+
+        for bad in ("-1", "5"):
+            with (
+                patch.object(sys, "argv", ["weekly_lessons_synthesis.py", "--panel", bad]),
+                _pytest.raises(SystemExit) as exc,
+            ):
+                synth_module.main()
+            assert exc.value.code == 2  # argparse usage error
+
+    def test_panel_abort_emits_json_error_line(self, synth_module, capsys) -> None:
+        outs = [(None, "none")] * 4
+        rc, *_ = _run_main_panel(synth_module, ["--panel", "4"], outs)
+        assert rc == 1
+        out_lines = [ln for ln in capsys.readouterr().out.strip().splitlines() if ln]
+        last = json.loads(out_lines[-1])
+        assert last == {"synthesis_lesson_id": None, "error": "panel_abort"}
