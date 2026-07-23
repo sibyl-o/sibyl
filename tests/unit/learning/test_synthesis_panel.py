@@ -241,11 +241,34 @@ class TestClustering:
         assert len(cluster_candidates([a, b])) == 2
 
     def test_complete_link_resists_chaining(self):
-        # a~b and b~c above threshold, a~c far below → complete-link keeps
-        # a|b together and c separate (single-link would chain all three).
-        a = _cand(title="alpha-one", rationale="alpha beta gamma delta epsilon zeta")
-        b = _cand(cid="x-b", title="alpha-two", rationale="alpha beta gamma delta epsilon eta")
-        c = _cand(cid="x-c", title="theta-one", rationale="epsilon eta theta iota kappa lambda")
+        # Engineered sliding overlap: a~b = 4/8 = 0.5, b~c = 4/8 = 0.5,
+        # a~c = 2/10 = 0.2. Single-link would chain all three through b;
+        # complete-link must keep c out (c fails vs a).
+        # feature_additions overridden to [] so ONLY prose tokens count.
+        a = _cand(
+            cid="x-a",
+            title="wordaa-wordbb",
+            rationale="wordcc worddd wordee wordff",
+            feature_additions=[],
+        )
+        b = _cand(
+            cid="x-b",
+            title="wordcc-worddd",
+            rationale="wordee wordff wordgg wordhh",
+            feature_additions=[],
+        )
+        c = _cand(
+            cid="x-c",
+            title="wordee-wordff",
+            rationale="wordgg wordhh wordii wordjj",
+            feature_additions=[],
+        )
+        ta, tb, tc = (candidate_tokens(x) for x in (a, b, c))
+        # Self-verifying scenario: if tokenization rules ever change and the
+        # geometry degrades, fail loudly instead of passing vacuously.
+        assert jaccard(ta, tb) >= 0.5
+        assert jaccard(tb, tc) >= 0.5
+        assert jaccard(ta, tc) < 0.5
         clusters = cluster_candidates([a, b, c], threshold=0.5)
         sizes = sorted(len(cl) for cl in clusters)
         assert sizes == [1, 2]
