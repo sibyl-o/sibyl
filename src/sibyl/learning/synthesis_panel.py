@@ -511,6 +511,7 @@ def assemble_final(
     tier: str,
     n_raw_candidates: int,
     n_lenses: int,
+    cap: int = FINAL_HYPOTHESIS_CAP,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """Top-5 → (legacy-shape synthesis dict, ticket extras by title).
 
@@ -527,7 +528,7 @@ def assemble_final(
             continue
         seen_titles.add(c.title)
         deduped.append(c)
-    selected = deduped[:FINAL_HYPOTHESIS_CAP]
+    selected = deduped[:cap]
     for c in selected:
         c.selected = True
     if not selected:

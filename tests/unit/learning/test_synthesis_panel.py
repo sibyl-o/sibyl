@@ -421,6 +421,14 @@ class TestPatternsAndAssembly:
         # selected flag set on the enqueued 5 only
         assert all(c.selected for c in cands[:5]) and not any(c.selected for c in cands[5:])
 
+    def test_assemble_final_respects_lower_cap(self):
+        cands = [_cand(cid=f"d-formula-{i}", title=f"idea-{i}") for i in range(5)]
+        final, extras = assemble_final(
+            cands, [], tier="full_panel", n_raw_candidates=5, n_lenses=4, cap=2
+        )
+        assert len(final["hypotheses"]) == 2 and len(extras) == 2
+        assert sum(c.selected for c in cands) == 2
+
     def test_assemble_final_quiet_week(self):
         final, extras = assemble_final(
             [], [], tier="degraded_panel", n_raw_candidates=0, n_lenses=2

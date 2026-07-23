@@ -36,6 +36,7 @@ from typing import Any
 from sibyl.domains.equities.feature_catalog import parent_features, under_used_features
 from sibyl.learning.synthesis_panel import (
     EXTENSION_INSTRUCTION,
+    FINAL_HYPOTHESIS_CAP,
     LENS_OLLAMA_TEMPS,
     LENS_ORDER,
     Candidate,
@@ -689,6 +690,7 @@ def _run_panel(
         tier=tier,
         n_raw_candidates=len(all_candidates),
         n_lenses=n_parsed,
+        cap=min(FINAL_HYPOTHESIS_CAP, args.max_hypotheses),
     )
     provenance = _panel_provenance(tier, leg_meta, all_candidates, judge=judge_info)
     return final, extras, provenance
@@ -741,6 +743,8 @@ def _run_fallback(
     here, never threaded through the builder (--panel 0 byte-identity).
     5th call, allowed: budget is advisory. --judge is ignored on this tier.
     """
+    if args.judge:
+        logger.warning("--judge ignored on single_shot_fallback tier")
     parts = [base_prompt, EXTENSION_INSTRUCTION]
     anti = build_anti_list_block(anti_titles)
     if anti:
@@ -776,6 +780,7 @@ def _run_fallback(
         tier="single_shot_fallback",
         n_raw_candidates=len(v.candidates),
         n_lenses=1,
+        cap=min(FINAL_HYPOTHESIS_CAP, args.max_hypotheses),
     )
     provenance = _panel_provenance("single_shot_fallback", leg_meta, v.candidates)
     return final, extras, provenance

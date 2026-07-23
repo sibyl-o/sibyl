@@ -150,6 +150,43 @@ class TestEnqueueHypotheses:
         # Continues past the failure, returns the two successes
         assert ids == [10, 11]
 
+    def test_enqueue_merges_extras_into_payload(self, synth_module) -> None:
+        captured = []
+
+        class FakeQueue:
+            def enqueue(self, kind, payload, caused_by_lesson_id=None):
+                captured.append(payload)
+                return 1
+
+        parsed = {
+            "hypotheses": [
+                {
+                    "title": "vol-ratio-signal",
+                    "rationale": "r",
+                    "domain": "equities",
+                    "feature_additions": [],
+                    "feature_subset": None,
+                }
+            ]
+        }
+        extras = {
+            "vol-ratio-signal": {
+                "lens": "formula",
+                "contributing_lenses": ["formula"],
+                "origin_candidate_id": "2026-07-27-formula-0",
+                "source_lesson_ids": [42],
+            }
+        }
+        with patch("sibyl.research.queue.ResearchQueue", return_value=FakeQueue()):
+            ids = synth_module._enqueue_hypotheses(
+                parsed, synth_lesson_id=7, max_n=5, extras=extras
+            )
+        assert ids == [1]
+        assert captured[0]["lens"] == "formula"
+        assert captured[0]["origin_candidate_id"] == "2026-07-27-formula-0"
+        assert captured[0]["source_lesson_ids"] == [42]
+        assert captured[0]["origin"] == "weekly_synthesis"  # legacy fields intact
+
 
 # ── _write_synthesis_lesson ───────────────────────────────────────
 
@@ -274,11 +311,16 @@ class TestGatherRecentSynthesisTitles:
             def to_dict(self):
                 return {"detail": self._d}
 
-        rows = [FakeLesson({"hypotheses": [{"title": f"t-{i}"}]}) for i in range(35)] + [
+        good = [FakeLesson({"hypotheses": [{"title": f"t-{i}"}]}) for i in range(35)]
+        malformed = [
             FakeLesson({}),
             FakeLesson({"hypotheses": "junk"}),
             FakeLesson(None),
         ]
+        # Malformed rows interleaved among the first 10 good rows so the
+        # cap-break can't make them unreachable — they must actually be
+        # skipped by the defensive isinstance checks, not just absent.
+        rows = good[:5] + malformed + good[5:]
 
         class FakeStore:
             def list_recent(self, **kw):
@@ -412,6 +454,14 @@ class TestPanelPath:
         assert written["panel"]["tier"] == "degraded_panel"
         outcomes = [leg["outcome"] for leg in written["panel"]["legs"]]
         assert outcomes.count("provider_none") == 2
+        legs = written["panel"]["legs"]
+        ok_legs = [leg for leg in legs if leg["outcome"] == "ok"]
+        assert all(leg["ollama_temp"] is None for leg in ok_legs if leg["provider"] == "claude")
+        ollama_legs = [leg for leg in legs if leg["provider"] == "ollama"]
+        assert all(isinstance(leg["ollama_temp"], float) for leg in ollama_legs)
+        assert all(
+            {"n_dropped_axis", "n_dropped_title", "n_dropped_oversize"} <= set(leg) for leg in legs
+        )
 
     def test_zero_legs_exit_1(self, synth_module) -> None:
         outs = [(None, "none")] * 4
