@@ -183,6 +183,7 @@ Cost is deducted from edge before sizing: `effective_edge = edge - cost_model.pe
 | `hedging/` | Deep-hedger cross-domain glue (ADR-012): gate, promote, policy inference, registry sync |
 | `basis/` | US-legal CME cash-and-carry basis-harvest paper track (#1200) |
 | `futures/` | TSMOM + beta-overlay futures strategies (ADR-003) |
+| `crypto_rv_overlay/` | US-legal paper-only Kalshi crypto scalar-bracket RV-overlay taker + shadow-proof soak (#1422/#1437): pure Phase-C taker gates `rules.py` (`TakerDecision`) + stateful `as_state.py` (`JumpZTracker`/`AsStateTracker`/`CooldownTracker`, rules 4 & 8), conservative poll-cadence anti-pickoff `fills.py` (`PendingFill`→`FillResult`), per-event exposure `settlement.py` (`OpenLeg`/`SettledLeg`), `sampler.py` (`SamplerState`, full 8-rule chain), append-only JSONL `ledger.py` (`SoakEvent`), STOP/GO P&L gate `paired_stats.py`, durable open-leg sidecar `open_leg_store.py`. Density variant selected via `domains/crypto/density_v18.py` (`V18Density`, flag `SIBYL_CRYPTO_V18_DENSITY`) |
 | `strategy.py` | `TradingStrategy` ABC, `StrategyConfig`, lifecycle hooks, `update_bankroll()` for dynamic Kelly sizing |
 | `signal.py` | `Signal` dataclass: contract_id, side, quantity, price, edge, model_prob, metadata |
 | `directional.py` | `DirectionalStrategy`: domain-agnostic edge trading via DomainRegistry |
