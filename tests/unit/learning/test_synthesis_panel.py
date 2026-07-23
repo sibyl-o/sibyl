@@ -13,7 +13,13 @@ from sibyl.learning.synthesis_panel import (
     build_anti_list_block,
     build_divergence_block,
     build_lens_prompt,
+    candidate_tokens,
+    cluster_candidates,
+    extract_formula_identifiers,
+    jaccard,
     normalize_title,
+    select_representative,
+    tokenize_prose,
     validate_leg_output,
 )
 
@@ -191,3 +197,74 @@ class TestPromptBuilders:
         prior = [_cand(), _cand(cid="2026-07-27-pruner-0", lens="pruner", title="drop-stale")]
         p = build_lens_prompt("regime", self.BASE, prior, [])
         assert "vol-ratio-signal" in p and "drop-stale" in p
+
+
+class TestTokenization:
+    def test_prose_drops_short_words_and_stopwords(self):
+        toks = tokenize_prose("The volume of the market is rising fast")
+        assert "volume" in toks and "market" in toks and "rising" in toks
+        assert "the" not in toks and "of" not in toks and "is" not in toks
+
+    def test_formula_identifiers_exclude_dsl_functions(self):
+        ids = extract_formula_identifiers("ratio(volume_30d, volume_90d) * sign(close_return_5d)")
+        assert ids == frozenset({"volume_30d", "volume_90d", "close_return_5d"})
+
+    def test_short_feature_names_survive_as_exact_tokens(self):
+        c = _cand(feature_additions=["vix"], rationale="macro stress proxy")
+        assert "vix" in candidate_tokens(c)  # would be dropped by prose ≤3-char rule
+
+    def test_feature_subset_names_tokenized(self):
+        c = _cand(lens="pruner", feature_additions=[], feature_subset=["dxy"])
+        assert "dxy" in candidate_tokens(c)
+
+
+class TestClustering:
+    def test_near_identical_cluster_and_union_lenses(self):
+        a = _cand()
+        b = _cand(cid="2026-07-27-regime-0", lens="regime", contributing_lenses=["regime"])
+        clusters = cluster_candidates([a, b])
+        assert len(clusters) == 1
+        rep = select_representative(clusters[0], evidence_ids={42})
+        assert rep.contributing_lenses == ["formula", "regime"]
+
+    def test_distinct_candidates_stay_separate(self):
+        a = _cand()
+        b = _cand(
+            cid="2026-07-27-pruner-0",
+            lens="pruner",
+            title="drop-stale-macro",
+            rationale="macro columns rotted since ingest change",
+            feature_additions=[],
+            feature_subset=["fed_funds_rate"],
+            contributing_lenses=["pruner"],
+        )
+        assert len(cluster_candidates([a, b])) == 2
+
+    def test_complete_link_resists_chaining(self):
+        # a~b and b~c above threshold, a~c far below → complete-link keeps
+        # a|b together and c separate (single-link would chain all three).
+        a = _cand(title="alpha-one", rationale="alpha beta gamma delta epsilon zeta")
+        b = _cand(cid="x-b", title="alpha-two", rationale="alpha beta gamma delta epsilon eta")
+        c = _cand(cid="x-c", title="theta-one", rationale="epsilon eta theta iota kappa lambda")
+        clusters = cluster_candidates([a, b, c], threshold=0.5)
+        sizes = sorted(len(cl) for cl in clusters)
+        assert sizes == [1, 2]
+        for cl in clusters:  # invariant: every intra-cluster pair ≥ threshold
+            for i, x in enumerate(cl):
+                for y in cl[i + 1 :]:
+                    assert jaccard(candidate_tokens(x), candidate_tokens(y)) >= 0.5
+
+    def test_representative_most_citations_then_lowest_id(self):
+        a = _cand(cid="2026-07-27-formula-1", source_lesson_ids=[42])
+        b = _cand(
+            cid="2026-07-27-regime-0",
+            lens="regime",
+            source_lesson_ids=[42, 57, 99],
+            contributing_lenses=["regime"],
+        )
+        rep = select_representative([a, b], evidence_ids={42, 57})
+        assert rep.candidate_id == "2026-07-27-regime-0"  # 2 valid vs 1 (99 invalid)
+        tie_a = _cand(cid="2026-07-27-formula-0")
+        tie_b = _cand(cid="2026-07-27-regime-0", lens="regime", contributing_lenses=["regime"])
+        rep2 = select_representative([tie_b, tie_a], evidence_ids={42})
+        assert rep2.candidate_id == "2026-07-27-formula-0"  # tie → lowest id

@@ -295,3 +295,109 @@ def build_lens_prompt(
         base_prompt,
     ]
     return "\n\n".join(p for p in parts if p)
+
+
+# ── tokenization + clustering ─────────────────────────────────────
+
+# Local stopword set: self-consistent (both sides of every Jaccard use it);
+# mirrors news_dedup._tokenize's *semantics* (lowercase, punctuation-strip,
+# >3-char, stopword-drop) without importing its private statics.
+_STOPWORDS = frozenset(
+    "the a an and or of to in for with on by from is are was were this that "
+    "these those it its as at be been being has have had not no will would "
+    "should could than then when where which while into over under more most "
+    "less least very such only also".split()
+)
+
+_IDENT_RE = re.compile(r"[a-z_][a-z0-9_]*")
+
+
+def tokenize_prose(text: str) -> frozenset[str]:
+    """news_dedup-style content words: >3 chars, punctuation-stripped, no stopwords."""
+    out: set[str] = set()
+    for w in text.lower().split():
+        w = w.strip(".,;:!?\"'()-")
+        if len(w) > 3 and w not in _STOPWORDS:
+            out.add(w)
+    return frozenset(out)
+
+
+def extract_formula_identifiers(expr: str) -> frozenset[str]:
+    """Feature identifiers in a DSL expression, minus DSL functions/operators.
+
+    ``ratio(volume_30d, volume_90d) * sign(close_return_5d)`` →
+    ``{volume_30d, volume_90d, close_return_5d}``.
+    """
+    return frozenset(m for m in _IDENT_RE.findall(expr.lower()) if m not in _DSL_EXCLUDE)
+
+
+def candidate_tokens(c: Candidate) -> frozenset[str]:
+    """Cluster token set: prose tokens ∪ EXACT feature tokens (no length filter).
+
+    Short feature names (vix, dxy, rsi) are precisely the tokens that must
+    cluster — they bypass the prose >3-char rule (spec §Selection.1).
+    """
+    toks = set(tokenize_prose(f"{c.title.replace('-', ' ')} {c.rationale}"))
+    for fa in c.feature_additions or []:
+        if isinstance(fa, str):
+            toks.add(fa.lower())
+        elif isinstance(fa, dict):
+            name = fa.get("name")
+            if name:
+                toks.add(str(name).lower())
+            formula = fa.get("formula")
+            if formula:
+                toks |= extract_formula_identifiers(str(formula))
+    for fs in c.feature_subset or []:
+        if isinstance(fs, str):
+            toks.add(fs.lower())
+    return frozenset(toks)
+
+
+def jaccard(a: frozenset[str], b: frozenset[str]) -> float:
+    """|A∩B| / |A∪B|; both-empty → 1.0 (mirrors news_dedup)."""
+    if not a and not b:
+        return 1.0
+    union = len(a | b)
+    return len(a & b) / union if union else 0.0
+
+
+def cluster_candidates(
+    cands: list[Candidate],
+    threshold: float = JACCARD_THRESHOLD,
+) -> list[list[Candidate]]:
+    """Complete-link greedy clustering: a candidate joins the first cluster
+    where it is ≥ threshold similar to EVERY member (single-link chains
+    unrelated hypotheses through shared boilerplate). O(n²), n ≤ 20.
+    Iteration order is input order → deterministic.
+    """
+    token_cache = {c.candidate_id: candidate_tokens(c) for c in cands}
+    clusters: list[list[Candidate]] = []
+    for c in cands:
+        placed = False
+        for cluster in clusters:
+            if all(
+                jaccard(token_cache[c.candidate_id], token_cache[m.candidate_id]) >= threshold
+                for m in cluster
+            ):
+                cluster.append(c)
+                placed = True
+                break
+        if not placed:
+            clusters.append([c])
+    return clusters
+
+
+def _n_valid_citations(c: Candidate, evidence_ids: set[int]) -> int:
+    return sum(1 for i in c.source_lesson_ids if i in evidence_ids)
+
+
+def select_representative(cluster: list[Candidate], evidence_ids: set[int]) -> Candidate:
+    """Most valid citations wins; ties → lowest candidate_id. Body verbatim;
+    contributing_lenses = sorted union of the cluster's lenses."""
+    rep = min(
+        cluster,
+        key=lambda c: (-_n_valid_citations(c, evidence_ids), c.candidate_id),
+    )
+    rep.contributing_lenses = sorted({lens for m in cluster for lens in m.contributing_lenses})
+    return rep
