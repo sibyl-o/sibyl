@@ -373,14 +373,20 @@ class TestPatternsAndAssembly:
         assert len(out) == 1 and len(out[0]["evidence"]) == 2
 
     def test_dedupe_patterns_caps_at_10(self):
+        # 14 token-disjoint patterns (zero pairwise overlap) → all survive
+        # dedup → cap trims to MAX_PATTERNS.
         pats = [
             self._pat(
-                f"unique headline number {i} about topic-{i}",
-                f"totally distinct detail body {i} {'x' * i}",
+                f"headline{i}a headline{i}b headline{i}c",
+                f"detail{i}d detail{i}e detail{i}f",
             )
             for i in range(14)
         ]
-        assert len(dedupe_patterns(pats)) == 10
+        out = dedupe_patterns(pats)
+        assert len(out) == 10
+        # cap keeps first-seen order: patterns 0..9 survive
+        assert out[0]["headline"].startswith("headline0")
+        assert out[-1]["headline"].startswith("headline9")
 
     def test_assemble_final_strips_enrichment_and_caps(self):
         cands = [_cand(cid=f"d-formula-{i}", title=f"idea-{i}") for i in range(7)]
