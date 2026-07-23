@@ -101,7 +101,7 @@ OPENAI_CODE_DEFAULT = "gpt-5.5-pro"  # gpt-5.3-codex sunset 2026-06; 5.5-pro for
 OPENAI_PRO = "gpt-5.5-pro"
 OPENAI_API_BASE = "https://api.openai.com/v1"
 
-GROK_DEFAULT = "grok-4.3"  # flagship; grok-4.20-0309-reasoning is a cheaper tier
+GROK_DEFAULT = "grok-4.5"  # flagship (frontier as of 2026-07-22; was grok-4.3)
 GROK_API_BASE = "https://api.x.ai/v1"
 
 DEEPSEEK_DEFAULT = "deepseek-v4-pro"  # deepseek-v4-flash is cheaper
@@ -110,11 +110,12 @@ DEEPSEEK_API_BASE = "https://api.deepseek.com"
 GLM_DEFAULT = "glm-5.2"  # z.ai flagship coder; glm-4.7 / glm-4.6 are cheaper
 GLM_API_BASE = "https://api.z.ai/api/paas/v4"  # coding-plan quota base is /api/coding/paas/v4
 
-KIMI_DEFAULT = "kimi-k2.7-code"  # Moonshot coder (256K ctx, always-on thinking)
+KIMI_DEFAULT = "kimi-k3"  # Moonshot frontier (2026-07-22; was kimi-k2.7-code — k3 is newer gen)
 KIMI_API_BASE = "https://api.moonshot.ai/v1"  # China override: https://api.moonshot.cn/v1
 
-# mistral-medium-3-5 = the EU REASONING flagship (plain mistral-large is non-reasoning).
-MISTRAL_DEFAULT = "mistral-medium-3-5"  # pin mistral-medium-3-5-26-04 for reproducible reviews
+# mistral-medium = the EU REASONING flagship (plain mistral-large is NON-reasoning, wrong for a
+# review panel). Stay in the medium/reasoning tier; -2604 is the frontier medium as of 2026-07-22.
+MISTRAL_DEFAULT = "mistral-medium-2604"  # was mistral-medium-3-5
 MISTRAL_API_BASE = "https://api.mistral.ai/v1"
 
 # DEFAULT_MAX_TOKENS: headroom so MAX-thinking answers don't truncate. Reasoning tokens bill as
