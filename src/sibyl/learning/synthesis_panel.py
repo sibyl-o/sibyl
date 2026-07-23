@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from typing import Any
 
 # ── constants ─────────────────────────────────────────────────────
@@ -38,8 +37,18 @@ MAX_FEATURE_ADDITIONS = 5
 # tokens (they carry no feature identity).
 _DSL_EXCLUDE = frozenset(
     {
-        "ratio", "sign", "log", "abs", "clip", "rolling_mean", "rolling_std",
-        "pct_change", "z_score", "and", "or", "not",
+        "ratio",
+        "sign",
+        "log",
+        "abs",
+        "clip",
+        "rolling_mean",
+        "rolling_std",
+        "pct_change",
+        "z_score",
+        "and",
+        "or",
+        "not",
     }
 )
 

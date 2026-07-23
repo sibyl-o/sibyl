@@ -6,10 +6,7 @@ docs/superpowers/specs/2026-07-22-ws2b-panel-synthesis-design.md
 
 from __future__ import annotations
 
-import pytest
-
 from sibyl.learning.synthesis_panel import (
-    Candidate,
     normalize_title,
     validate_leg_output,
 )
