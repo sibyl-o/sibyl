@@ -12,6 +12,7 @@ WorkingDirectory=/home/sibyl/sibyl
 # unaffected by the /etc/sibyl/env line-93 issue.
 EnvironmentFile=/etc/sibyl/env
 ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/run_crypto_rv_soak.py --run
+# allow-restart-on-failure: soak-evidence daemon — a repeatedly-crashing soak must stay down rather than silently pollute the >=14d shadow-proof record; on-failure restarts real crashes only, never clean exits (operator restarts deliberately)
 Restart=on-failure
 RestartSec=30
 Environment=SIBYL_CRYPTO_V18_PARAMS_DIR=models/crypto_v18
