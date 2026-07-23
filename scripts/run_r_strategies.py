@@ -87,9 +87,11 @@ def _ensure_registry_entry(
 ) -> str:
     """Ensure the strategy has a model-registry row; return its model_id.
 
-    The tournament's auto-promote path promotes by ``parent_model_id``. R
-    strategies are script-based, so we register lightweight entries once
-    (experimental status) to give the gate a real id to promote to shadow.
+    The tournament's auto-promote path promotes by
+    ``model_id_for(challenger_name)`` (= ``rstrat_<name>``), so the registry
+    row registered here is the promotion target. R strategies are
+    script-based, so we register lightweight entries once (experimental
+    status) to give the gate a real id to promote to shadow.
     """
     model_id = strategy_model_id(name)
     if registry is None:
@@ -121,6 +123,32 @@ def _ensure_registry_entry(
             "run_r_strategies: failed to ensure model-registry entry for %s", name, exc_info=True
         )
     return model_id
+
+
+def _reconcile_state(tournament: StrategyTournament, discovered: set[str]) -> None:
+    """Repair persisted tournament state against the on-disk suite.
+
+    (a) Ghost challengers: a deleted/retired ``.R`` file left its challenger
+    active=True forever — stale leaderboard rows AND a permanently inflated
+    n_active → DSR n_trials for every live sleeve. Deactivate them (rounds and
+    the trial-ledger entry survive; only the ACTIVE flag drops).
+
+    (b) Bogus lineage: wave-1 registered parent_model_id = rstrat_<name>,
+    which equals the (fixed) promotion target and trips the incumbent
+    self-promotion refusal. R sleeves have no parent — clear it.
+    """
+    changed = False
+    for name, spec in tournament.state.challengers.items():
+        if spec.get("active", True) and name not in discovered:
+            spec["active"] = False
+            changed = True
+            logger.info("run_r_strategies: deactivated ghost challenger %s (no .R on disk)", name)
+        if spec.get("parent_model_id") == strategy_model_id(name):
+            spec["parent_model_id"] = ""
+            changed = True
+            logger.info("run_r_strategies: cleared bogus parent lineage on %s", name)
+    if changed:
+        tournament.state.save(tournament.state_path)
 
 
 def _maybe_auto_promote(tournament: StrategyTournament, registry: object | None) -> None:
@@ -160,6 +188,7 @@ def run(
     tournament = StrategyTournament(
         domain=DOMAIN, state_path=state_path, max_active=cap, model_id_prefix=MODEL_ID_PREFIX
     )
+    _reconcile_state(tournament, discovered={name for name, _ in strategies})
     Path(out_dir).mkdir(parents=True, exist_ok=True)
     registry = None
     if auto_promote:

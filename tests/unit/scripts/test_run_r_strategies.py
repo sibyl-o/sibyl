@@ -180,3 +180,43 @@ def test_score_into_tournament_registers_empty_parent_lineage(tmp_path) -> None:
     )
     assert rr is not None
     assert t.state.challengers["alpha"]["parent_model_id"] == ""
+
+
+def test_reconcile_deactivates_ghost_challengers(tmp_path):
+    from scripts.run_r_strategies import _reconcile_state
+    from sibyl.research.strategy_tournament import StrategyTournament
+    from sibyl.research.tournament import ChallengerSpec
+
+    t = StrategyTournament(domain="rstrat", state_path=tmp_path / "s.json")
+    t.register_challenger(ChallengerSpec(name="alive", parent_model_id=""))
+    t.register_challenger(ChallengerSpec(name="deleted_sleeve", parent_model_id=""))
+    _reconcile_state(t, discovered={"alive"})
+    assert t.state.challengers["alive"]["active"] is True
+    assert t.state.challengers["deleted_sleeve"]["active"] is False
+
+
+def test_reconcile_clears_bogus_parent_lineage(tmp_path):
+    from scripts.run_r_strategies import _reconcile_state
+    from sibyl.research.strategy_tournament import StrategyTournament
+    from sibyl.research.tournament import ChallengerSpec
+
+    t = StrategyTournament(domain="rstrat", state_path=tmp_path / "s.json")
+    # The wave-1 registration shape: parent_model_id == rstrat_<name>.
+    t.register_challenger(
+        ChallengerSpec(name="kalman_trend", parent_model_id="rstrat_kalman_trend")
+    )
+    _reconcile_state(t, discovered={"kalman_trend"})
+    assert t.state.challengers["kalman_trend"]["parent_model_id"] == ""
+
+
+def test_reconcile_is_idempotent(tmp_path):
+    from scripts.run_r_strategies import _reconcile_state
+    from sibyl.research.strategy_tournament import StrategyTournament
+    from sibyl.research.tournament import ChallengerSpec
+
+    t = StrategyTournament(domain="rstrat", state_path=tmp_path / "s.json")
+    t.register_challenger(ChallengerSpec(name="a", parent_model_id=""))
+    _reconcile_state(t, discovered={"a"})
+    before = dict(t.state.challengers)
+    _reconcile_state(t, discovered={"a"})
+    assert t.state.challengers == before
