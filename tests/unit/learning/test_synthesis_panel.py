@@ -6,18 +6,26 @@ docs/superpowers/specs/2026-07-22-ws2b-panel-synthesis-design.md
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from sibyl.learning.synthesis_panel import (
     DATA_FRAMING,
     EXTENSION_INSTRUCTION,
+    QUIET_WEEK_SUMMARY,
     Candidate,
+    assemble_final,
     build_anti_list_block,
     build_divergence_block,
     build_lens_prompt,
     candidate_tokens,
     cluster_candidates,
+    dedupe_patterns,
+    evidence_maps,
     extract_formula_identifiers,
     jaccard,
     normalize_title,
+    quorum_tier,
+    rank_representatives,
     select_representative,
     tokenize_prose,
     validate_leg_output,
@@ -291,3 +299,119 @@ class TestClustering:
         tie_b = _cand(cid="2026-07-27-regime-0", lens="regime", contributing_lenses=["regime"])
         rep2 = select_representative([tie_b, tie_a], evidence_ids={42})
         assert rep2.candidate_id == "2026-07-27-formula-0"  # tie → lowest id
+
+
+class TestEvidenceMaps:
+    def test_maps_ids_and_created_at(self):
+        lessons = [
+            {"id": 42, "created_at": "2026-07-20T10:00:00+00:00"},
+            {"id": "57", "created_at": "2026-07-21T10:00:00+00:00"},
+            {"summary": "no id"},
+        ]
+        ids, created = evidence_maps(lessons)
+        assert ids == {42, 57}
+        assert created[57] > created[42]
+
+
+class TestRanker:
+    def _rep(self, cid, lenses, ids, subset=None):
+        return _cand(
+            cid=cid, contributing_lenses=lenses, source_lesson_ids=ids, feature_subset=subset
+        )
+
+    def test_lens_count_dominates(self):
+        a = self._rep("d-formula-0", ["formula", "regime"], [])
+        b = self._rep("d-formula-1", ["formula"], [42, 57])
+        out = rank_representatives([b, a], {42, 57}, {})
+        assert out[0].candidate_id == "d-formula-0"
+
+    def test_citations_break_lens_tie(self):
+        a = self._rep("d-formula-0", ["formula"], [42])
+        b = self._rep("d-formula-1", ["formula"], [42, 57])
+        out = rank_representatives([a, b], {42, 57}, {})
+        assert out[0].candidate_id == "d-formula-1"
+
+    def test_prune_bonus_breaks_citation_tie(self):
+        a = self._rep("d-formula-0", ["formula"], [42])
+        b = self._rep("d-pruner-0", ["pruner"], [42], subset=["stale"])
+        out = rank_representatives([a, b], {42}, {})
+        assert out[0].candidate_id == "d-pruner-0"
+
+    def test_zero_citation_recency_sentinel_sorts_last(self):
+        created = {42: datetime(2026, 7, 20, tzinfo=UTC)}
+        a = self._rep("d-formula-0", ["formula"], [42])
+        b = self._rep("d-formula-1", ["formula"], [999])  # invalid → 0 valid, sentinel
+        out = rank_representatives([b, a], {42}, created)
+        assert out[0].candidate_id == "d-formula-0"
+
+    def test_final_tie_stable_by_candidate_id(self):
+        a = self._rep("d-formula-1", ["formula"], [])
+        b = self._rep("d-formula-0", ["formula"], [])
+        out = rank_representatives([a, b], set(), {})
+        assert [c.candidate_id for c in out] == ["d-formula-0", "d-formula-1"]
+
+
+class TestPatternsAndAssembly:
+    def _pat(self, headline, detail="", evidence=()):
+        return {
+            "kind": "pattern",
+            "headline": headline,
+            "detail": detail,
+            "evidence": list(evidence),
+        }
+
+    def test_dedupe_patterns_keeps_most_evidenced(self):
+        p1 = self._pat(
+            "drift alarms firing weekly again", "conformal drift alarms firing", ["lesson_id 1"]
+        )
+        p2 = self._pat(
+            "drift alarms firing weekly again",
+            "conformal drift alarms firing",
+            ["lesson_id 1", "lesson_id 2"],
+        )
+        out = dedupe_patterns([p1, p2])
+        assert len(out) == 1 and len(out[0]["evidence"]) == 2
+
+    def test_dedupe_patterns_caps_at_10(self):
+        pats = [
+            self._pat(
+                f"unique headline number {i} about topic-{i}",
+                f"totally distinct detail body {i} {'x' * i}",
+            )
+            for i in range(14)
+        ]
+        assert len(dedupe_patterns(pats)) == 10
+
+    def test_assemble_final_strips_enrichment_and_caps(self):
+        cands = [_cand(cid=f"d-formula-{i}", title=f"idea-{i}") for i in range(7)]
+        final, extras = assemble_final(
+            cands, [], tier="full_panel", n_raw_candidates=12, n_lenses=4
+        )
+        assert len(final["hypotheses"]) == 5
+        for h in final["hypotheses"]:
+            assert "source_lesson_ids" not in h and "lens" not in h
+            assert set(h) == {"title", "rationale", "domain", "feature_additions", "feature_subset"}
+        assert "full_panel" in final["summary"]
+        ex = extras["idea-0"]
+        assert ex["lens"] == "formula"
+        assert ex["origin_candidate_id"] == "d-formula-0"
+        assert ex["contributing_lenses"] == ["formula"]
+        assert ex["source_lesson_ids"] == [42]
+        # selected flag set on the enqueued 5 only
+        assert all(c.selected for c in cands[:5]) and not any(c.selected for c in cands[5:])
+
+    def test_assemble_final_quiet_week(self):
+        final, extras = assemble_final(
+            [], [], tier="degraded_panel", n_raw_candidates=0, n_lenses=2
+        )
+        assert final == {"summary": QUIET_WEEK_SUMMARY, "patterns": [], "hypotheses": []}
+        assert extras == {}
+
+
+class TestQuorumTier:
+    def test_table(self):
+        assert quorum_tier(4) == "full_panel"
+        assert quorum_tier(3) == "degraded_panel"
+        assert quorum_tier(2) == "degraded_panel"
+        assert quorum_tier(1) == "single_shot_fallback"
+        assert quorum_tier(0) == "abort"

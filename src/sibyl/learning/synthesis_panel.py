@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 # ── constants ─────────────────────────────────────────────────────
@@ -401,3 +402,149 @@ def select_representative(cluster: list[Candidate], evidence_ids: set[int]) -> C
     )
     rep.contributing_lenses = sorted({lens for m in cluster for lens in m.contributing_lenses})
     return rep
+
+
+# ── ranking + assembly + quorum ───────────────────────────────────
+
+QUIET_WEEK_SUMMARY = "quiet week, no new themes"
+
+_RECENCY_SENTINEL = datetime.min.replace(tzinfo=UTC)
+
+
+def evidence_maps(lessons: list[dict[str, Any]]) -> tuple[set[int], dict[int, datetime]]:
+    """(valid id set, id → created_at) from gathered lesson dicts.
+
+    created_at arrives as an ISO string (Lesson.to_dict uses default=str);
+    unparseable/missing timestamps fall back to the recency sentinel.
+    """
+    ids: set[int] = set()
+    created: dict[int, datetime] = {}
+    for lesson in lessons:
+        raw_id = lesson.get("id")
+        try:
+            lid = int(raw_id)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            continue
+        ids.add(lid)
+        ts = lesson.get("created_at")
+        if isinstance(ts, datetime):
+            created[lid] = ts if ts.tzinfo else ts.replace(tzinfo=UTC)
+            continue
+        try:
+            created[lid] = datetime.fromisoformat(str(ts))
+        except (TypeError, ValueError):
+            created[lid] = _RECENCY_SENTINEL
+    return ids, created
+
+
+def rank_representatives(
+    reps: list[Candidate],
+    evidence_ids: set[int],
+    created_at: dict[int, datetime],
+) -> list[Candidate]:
+    """Spec §Selection.4 sort: (lens count, valid citations, prune bonus,
+    cited recency) all DESC; sentinel datetime.min when zero valid
+    citations; final tie → candidate_id ASC (stable)."""
+
+    def recency(c: Candidate) -> datetime:
+        stamps = [
+            created_at.get(i, _RECENCY_SENTINEL) for i in c.source_lesson_ids if i in evidence_ids
+        ]
+        return max(stamps) if stamps else _RECENCY_SENTINEL
+
+    return sorted(
+        reps,
+        key=lambda c: (
+            -len(c.contributing_lenses),
+            -_n_valid_citations(c, evidence_ids),
+            -int(bool(c.feature_subset)),
+            -recency(c).timestamp(),
+            c.candidate_id,
+        ),
+    )
+
+
+def dedupe_patterns(
+    patterns: list[dict[str, Any]],
+    threshold: float = JACCARD_THRESHOLD,
+) -> list[dict[str, Any]]:
+    """Jaccard-dedupe patterns over headline+detail prose tokens; keep the
+    most-evidenced of each near-dupe pair (ties → first seen, i.e. leg
+    order); cap at MAX_PATTERNS."""
+    kept: list[dict[str, Any]] = []
+    for pat in patterns:
+        toks = tokenize_prose(f"{pat.get('headline', '')} {pat.get('detail', '')}")
+        dup_at = None
+        for i, existing in enumerate(kept):
+            etoks = tokenize_prose(f"{existing.get('headline', '')} {existing.get('detail', '')}")
+            if jaccard(toks, etoks) >= threshold:
+                dup_at = i
+                break
+        if dup_at is None:
+            kept.append(pat)
+        elif len(pat.get("evidence") or []) > len(kept[dup_at].get("evidence") or []):
+            kept[dup_at] = pat
+    return kept[:MAX_PATTERNS]
+
+
+def assemble_final(
+    ranked: list[Candidate],
+    all_patterns: list[dict[str, Any]],
+    *,
+    tier: str,
+    n_raw_candidates: int,
+    n_lenses: int,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """Top-5 → (legacy-shape synthesis dict, ticket extras by title).
+
+    The legacy dict NEVER carries source_lesson_ids/lens (normative —
+    spec §Per-leg JSON contract); enrichment travels only via extras +
+    provenance. Marks .selected on the enqueued candidates.
+    """
+    selected = ranked[:FINAL_HYPOTHESIS_CAP]
+    for c in selected:
+        c.selected = True
+    if not selected:
+        return {"summary": QUIET_WEEK_SUMMARY, "patterns": [], "hypotheses": []}, {}
+
+    hypotheses = [
+        {
+            "title": c.title,
+            "rationale": c.rationale,
+            "domain": c.domain,
+            "feature_additions": c.feature_additions,
+            "feature_subset": c.feature_subset,
+        }
+        for c in selected
+    ]
+    extras = {
+        c.title: {
+            "lens": c.lens,
+            "contributing_lenses": c.contributing_lenses,
+            "origin_candidate_id": c.candidate_id,
+            "source_lesson_ids": c.source_lesson_ids,
+        }
+        for c in selected
+    }
+    summary = (
+        f"panel synthesis ({tier}): {n_raw_candidates} candidates from "
+        f"{n_lenses} lenses -> top {len(selected)}"
+    )
+    final = {
+        "summary": summary,
+        "patterns": dedupe_patterns(all_patterns),
+        "hypotheses": hypotheses,
+    }
+    return final, extras
+
+
+def quorum_tier(n_parsed: int) -> str:
+    """Spec §Quorum table. 'Parsed' = schema-valid JSON, candidate count
+    irrelevant."""
+    if n_parsed >= 4:
+        return "full_panel"
+    if n_parsed >= 2:
+        return "degraded_panel"
+    if n_parsed == 1:
+        return "single_shot_fallback"
+    return "abort"
