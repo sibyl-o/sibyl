@@ -20,11 +20,13 @@ the failure is visible in logs and the round is *skipped*, never scored as 0.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
 import subprocess
 from dataclasses import dataclass
+from pathlib import Path
 
 from sibyl.research.strategy_tournament import (
     RoundResult,
@@ -59,11 +61,39 @@ class RStrategyResult:
     n_returns: int
     ok: bool
     error: str | None = None
+    weights_path: str | None = None
+    n_weights: int = 0
 
 
 def _stderr_tail(stderr: str, max_lines: int = 12) -> str:
     lines = [ln for ln in stderr.splitlines() if ln.strip()]
     return "\n".join(lines[-max_lines:])
+
+
+def load_weights(path: str | None) -> list[tuple[str, dict[str, float]]]:
+    """(date, {ticker: weight}) rows from a contract-v2 weights JSONL,
+    ascending. Missing/unreadable/malformed → [] — same fail-soft convention
+    as _load_returns (a broken weights file must not fail the RETURNS round;
+    it only makes the sleeve promotion-ineligible this run)."""
+    if not path:
+        return []
+    p = Path(path)
+    if not p.exists():
+        return []
+    out: list[tuple[str, dict[str, float]]] = []
+    try:
+        for line in p.read_text().splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            w = row.get("weights")
+            if not isinstance(w, dict):
+                return []
+            out.append((str(row["date"]), {str(k): float(v) for k, v in w.items()}))
+    except (json.JSONDecodeError, OSError, ValueError, TypeError, KeyError):
+        return []
+    return sorted(out, key=lambda t: t[0])
 
 
 def run_r_strategy(
@@ -75,6 +105,7 @@ def run_r_strategy(
     rscript: str = DEFAULT_RSCRIPT,
     timeout_s: int = DEFAULT_TIMEOUT_S,
     extra_args: tuple[str, ...] = (),
+    weights_out: str | None = None,
 ) -> RStrategyResult:
     """Invoke an R strategy script and load its emitted return series.
 
@@ -99,8 +130,10 @@ def run_r_strategy(
         data_dir,
         "--out",
         out_path,
-        *extra_args,
     ]
+    if weights_out is not None:
+        cmd += ["--weights-out", weights_out]
+    cmd += list(extra_args)
     # Match the gmk/CI worker convention: disable the renv autoloader so the
     # shared user library is used deterministically (the renv lib is gitignored
     # and absent in those contexts).
@@ -128,8 +161,15 @@ def run_r_strategy(
         return RStrategyResult(name=name, returns_path=out_path, n_returns=0, ok=False, error=msg)
 
     returns = _load_returns(out_path)
+    n_weights = len(load_weights(weights_out)) if weights_out is not None else 0
     return RStrategyResult(
-        name=name, returns_path=out_path, n_returns=len(returns), ok=True, error=None
+        name=name,
+        returns_path=out_path,
+        n_returns=len(returns),
+        ok=True,
+        error=None,
+        weights_path=weights_out,
+        n_weights=n_weights,
     )
 
 
@@ -146,6 +186,7 @@ def score_r_strategy(
     n_trials: int = 1,
     cohort_label: str = "",
     extra_args: tuple[str, ...] = (),
+    weights_out: str | None = None,
 ) -> RoundResult | None:
     """Run an R strategy and score it as one continuous-PnL tournament round.
 
@@ -163,6 +204,7 @@ def score_r_strategy(
         rscript=rscript,
         timeout_s=timeout_s,
         extra_args=extra_args,
+        weights_out=weights_out,
     )
     if not result.ok:
         logger.warning("score_r_strategy[%s]: run failed — round skipped", challenger_name)

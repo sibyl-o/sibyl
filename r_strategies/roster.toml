@@ -125,6 +125,7 @@ theme = "xsec"
 book = "neutral"
 cost_bps = 5.0
 assumed_daily_turnover = 0.25
+weights = true
 
 [pca_residual_reversal]
 kind = "strategy"

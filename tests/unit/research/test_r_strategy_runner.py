@@ -123,3 +123,62 @@ def test_score_skips_failed_run(tmp_path) -> None:
         out_path=str(tmp_path / "out.jsonl"),
     )
     assert rr is None  # failed run → no round recorded (not a zero score)
+
+
+def test_run_passes_weights_out_flag(tmp_path, monkeypatch):
+    from sibyl.research import r_strategy_runner as rr
+
+    captured = {}
+
+    def fake_run(cmd, **kw):
+        captured["cmd"] = cmd
+
+        class P:
+            returncode = 0
+            stderr = ""
+
+        return P()
+
+    monkeypatch.setattr(rr.subprocess, "run", fake_run)
+    monkeypatch.setattr(rr.shutil, "which", lambda _: "/usr/bin/Rscript")
+    wpath = str(tmp_path / "w.jsonl")
+    res = rr.run_r_strategy("s.R", "2026-07-23", str(tmp_path / "r.jsonl"), weights_out=wpath)
+    assert "--weights-out" in captured["cmd"]
+    assert wpath in captured["cmd"]
+    assert res.weights_path == wpath
+
+
+def test_no_weights_flag_when_unset(tmp_path, monkeypatch):
+    from sibyl.research import r_strategy_runner as rr
+
+    captured = {}
+
+    def fake_run(cmd, **kw):
+        captured["cmd"] = cmd
+
+        class P:
+            returncode = 0
+            stderr = ""
+
+        return P()
+
+    monkeypatch.setattr(rr.subprocess, "run", fake_run)
+    monkeypatch.setattr(rr.shutil, "which", lambda _: "/usr/bin/Rscript")
+    rr.run_r_strategy("s.R", "2026-07-23", str(tmp_path / "r.jsonl"))
+    assert "--weights-out" not in captured["cmd"]
+
+
+def test_load_weights_parses_and_fails_soft(tmp_path):
+    from sibyl.research.r_strategy_runner import load_weights
+
+    p = tmp_path / "w.jsonl"
+    p.write_text(
+        '{"date": "2026-07-01", "weights": {"AAA": 0.5, "BBB": -0.5}}\n'
+        '{"date": "2026-07-02", "weights": {"AAA": 0.25, "BBB": -0.25, "CCC": 0.5}}\n'
+    )
+    ws = load_weights(str(p))
+    assert ws[0][0] == "2026-07-01" and ws[0][1]["BBB"] == -0.5
+    assert load_weights(str(tmp_path / "absent.jsonl")) == []
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text("not json\n")
+    assert load_weights(str(bad)) == []
