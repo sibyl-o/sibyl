@@ -1,0 +1,437 @@
+"""Phase-C shadow-proof soak daemon: paper-only, evaluates every live crypto
+scalar-bracket event under BOTH the v18 and lognormal densities via the
+Phase-C taker rule chain, simulates conservative fills, tracks positions to
+settlement, and logs every FULLY-RESOLVED decision to a JSONL ledger.
+
+SETTLEMENT-FIRST DESIGN: ledger.jsonl is append-only, so a SoakEvent row is
+written exactly once, fully populated -- traded=True rows are written only at
+settlement (settle_expired_positions), never at decision time; traded=False
+(skip) rows are complete as-is and logged immediately
+(evaluate_and_open_positions). See this task's plan entry for the full
+rationale -- a decision-time write for a still-open trade has nowhere to
+record the eventual outcome under an append-only ledger.
+
+Read-only against Kalshi (get_events/get_markets) -- NEVER places an order.
+See docs/superpowers/specs/2026-07-21-crypto-rv-overlay-design.md Phase C for
+the full spec this implements.
+
+Usage:
+    # Long-lived daemon (systemd sibyl-crypto-rv-soak.service):
+    python scripts/run_crypto_rv_soak.py --run
+
+    # One-shot scoring report against the accumulated ledger:
+    python scripts/run_crypto_rv_soak.py --score
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import signal
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+# The two density variants, as the exact Literal the ledger/settlement dataclasses
+# require — annotating the loop tuple keeps mypy's Literal narrowing across the
+# variant loop (a bare ("v18", ...) tuple infers `str`, which the SoakEvent/
+# OpenLeg/evaluate_bracket Literal params reject).
+_DensityVariant = Literal["v18", "lognormal"]
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_LEDGER_PATH = Path("data/research/crypto_rv_soak_events.jsonl")
+DEFAULT_POLL_INTERVAL_S = 900.0  # 15 min -- comfortably ahead of hourly-bracket cadence
+DEFAULT_ASSETS = ("BTC", "ETH")
+DEFAULT_BANKROLL_CENTS = 10_000  # $100 paper bankroll, matching live_crypto.toml's real-money cap
+
+
+def _asset_of_event(event_ticker: str) -> str:
+    """Asset from an event ticker: KXBTCD (daily) and KXBTC (hourly) both -> BTC,
+    KXETH(D) -> ETH, etc. Panel-review fix: settle and discover previously derived
+    the asset two DIFFERENT ways (raw string-strip vs series prefix), which agree
+    for the current whitelist but would silently key the cooldown/AS trackers under
+    different assets if they ever diverged. Both paths now call THIS one function.
+    The trailing-``D`` daily suffix strip is safe because the Kalshi crypto series
+    are a fixed whitelist (KXBTC/KXBTCD/KXETH)."""
+    return event_ticker.split("-")[0].removeprefix("KX").removesuffix("D")
+
+
+async def settle_expired_positions(
+    *, client: Any, state: Any, ledger_path: Path, now: datetime, now_monotonic: float
+) -> int:
+    """Resolve every open position past its expiry against Kalshi's own
+    settlement result; write ONE complete ledger row per settled leg. Returns
+    the number settled (0 if Kalshi hasn't posted a result yet -- left open
+    for the next cycle to retry, never guessed).
+
+    ``now`` (wall-clock) drives expiry comparison + settled_at stamping;
+    ``now_monotonic`` (loop.time(), the SAME clock ``evaluate_bracket`` checks
+    the cooldown in) drives the CooldownTracker record. These MUST NOT be
+    conflated: recording the cooldown with a wall-clock epoch (~1.75e9) while
+    it is later checked against a monotonic clock (~1e5) would make
+    ``in_cooldown`` read True forever, freezing the symbol for the whole soak.
+    """
+    from sibyl.trading.crypto_rv_overlay.ledger import SoakEvent, append_soak_event
+    from sibyl.trading.crypto_rv_overlay.settlement import event_pnl_cents, settle_leg
+
+    n_settled = 0
+    for (event_ticker, variant), leg in state.open_legs_past_expiry(now):
+        markets = await client.get_markets(event_ticker=event_ticker)
+        market = next((m for m in markets if m["ticker"] == leg.contract_id), None)
+        result = market.get("result") if market else None
+        if result not in ("yes", "no"):
+            continue  # not yet resolved on Kalshi's side -- retry next cycle
+
+        settled = settle_leg(leg, outcome_yes=(result == "yes"), settled_at=now)
+        pnl = event_pnl_cents([settled])
+        edge_agreed = (leg.side == "yes" and result == "yes") or (
+            leg.side == "no" and result == "no"
+        )
+        asset = _asset_of_event(event_ticker)
+        state.cooldown_tracker(asset).record_settlement(
+            edge_agreed=edge_agreed, now_monotonic=now_monotonic
+        )
+
+        row = SoakEvent(
+            event_ticker=event_ticker,
+            density_variant=variant,
+            cycle_id=f"settle-{now.isoformat()}",
+            traded=True,
+            side=leg.side,
+            entry_price_cents=leg.entry_price_cents,
+            n_contracts=leg.n_contracts,
+            fee_cents=leg.fee_cents,
+            picked_off=False,
+            as_halted=state.as_tracker(asset).halted,
+            skip_reason=None,
+            opened_at=leg.opened_at.isoformat(),
+            settled_at=now.isoformat(),
+            outcome_yes=settled.outcome_yes,
+            event_pnl_cents=float(pnl),
+        )
+        append_soak_event(ledger_path, row)
+        state.mark_closed(event_ticker, variant)
+        n_settled += 1
+
+    return n_settled
+
+
+async def evaluate_and_open_positions(
+    *,
+    markets_by_event: dict[str, list[dict[str, Any]]],
+    asset_of_event: dict[str, str],
+    tte_of_event: dict[str, float],
+    asset_contexts: dict[str, Any],  # asset -> AssetContext (spot/vol/log_return)
+    v18_density: dict[str, Any] | None,
+    state: Any,  # SamplerState
+    ledger_path: Path,
+    now: datetime,
+    now_monotonic: float,
+) -> tuple[int, int]:
+    """Evaluate every (event, bracket) with NO open position under both
+    density variants. A skip is logged immediately (complete as-is). A trade
+    gets a simulated fill; if filled, an OpenLeg is stored on ``state`` (NOT
+    logged -- settle_expired_positions logs it once it resolves). Returns
+    (n_opened, n_logged).
+
+    Feeds each asset's AS-state tracker with the cycle's log_return BEFORE
+    evaluating brackets, so a fresh jump halts the symbol for THIS cycle too.
+    """
+    from sibyl.trading.crypto_rv_overlay.fills import confirm_fill, propose_fill
+    from sibyl.trading.crypto_rv_overlay.ledger import SoakEvent, append_soak_event
+    from sibyl.trading.crypto_rv_overlay.sampler import evaluate_bracket
+    from sibyl.trading.crypto_rv_overlay.settlement import OpenLeg
+
+    for asset, ctx in asset_contexts.items():
+        state.as_tracker(asset).observe(ctx.log_return, now_monotonic=now_monotonic)
+
+    n_opened = 0
+    n_logged = 0
+
+    def _log_skip(event_ticker: str, variant: _DensityVariant, asset: str, reason: str) -> None:
+        """One complete traded=False row + the n_logged bump. Panel-review fix
+        (#5): fill-stage rejections (depth gate, crossed requote, sub-contract
+        stake) were previously silent `continue`s, so the soak couldn't tell 'no
+        edge' from 'wanted to trade but couldn't fill' — a key input for the
+        live-trading GO decision. The increment lives HERE (re-review polish) so a
+        future skip caller can't log a row and forget to count it."""
+        nonlocal n_logged
+        append_soak_event(
+            ledger_path,
+            SoakEvent(
+                event_ticker=event_ticker,
+                density_variant=variant,
+                cycle_id=now.isoformat(),
+                traded=False,
+                side=None,
+                entry_price_cents=None,
+                n_contracts=None,
+                fee_cents=None,
+                picked_off=False,
+                as_halted=state.as_tracker(asset).halted,
+                skip_reason=reason,
+                opened_at=None,
+                settled_at=None,
+                outcome_yes=None,
+                event_pnl_cents=None,
+            ),
+        )
+        n_logged += 1
+
+    for event_ticker, markets in markets_by_event.items():
+        asset = asset_of_event.get(event_ticker, "BTC")
+        ctx = asset_contexts.get(asset)
+        if ctx is None:
+            continue
+        tte = tte_of_event.get(event_ticker)
+        if tte is None or tte <= 0:
+            continue
+
+        for market in markets:
+            _variants: tuple[tuple[_DensityVariant, dict[str, Any] | None], ...] = (
+                ("v18", v18_density),
+                ("lognormal", None),
+            )
+            for variant, v18_arg in _variants:
+                if state.has_open_position(event_ticker, variant):
+                    continue  # rule 7: no pyramiding -- settlement will log it later
+
+                decision = evaluate_bracket(
+                    market,
+                    spot=ctx.spot,
+                    vol=ctx.vol,
+                    tte=tte,
+                    v18=v18_arg,
+                    density_variant=variant,
+                    state=state,
+                    now=now,
+                    now_monotonic=now_monotonic,
+                    asset=asset,
+                )
+
+                if not decision.should_trade:
+                    _log_skip(event_ticker, variant, asset, decision.reason)
+                    continue
+
+                assert decision.side is not None and decision.size_cents is not None
+                bid_cents, ask_cents = int(market["yes_bid"]), int(market["yes_ask"])
+                price_cents = ask_cents if decision.side == "yes" else (100 - bid_cents)
+                # Panel-review fix (#1): NO `max(1, ...)`. A sub-contract stake
+                # (Kelly/depth cap prescribes < 1 whole contract) must SKIP, not
+                # get force-rounded up to 1 contract — that overran the 0.25x-depth
+                # cap and the Kelly budget on illiquid brackets (up to 100% of the
+                # book), biasing the soak's absolute P&L.
+                n_contracts = decision.size_cents // max(price_cents, 1)
+                if n_contracts < 1:
+                    _log_skip(event_ticker, variant, asset, "sub_contract_size")
+                    continue
+                depth = int(market.get("visible_depth_contracts", 0))
+
+                pending = propose_fill(
+                    contract_id=market["ticker"],
+                    side=decision.side,
+                    bid_cents=bid_cents,
+                    ask_cents=ask_cents,
+                    size_cents=decision.size_cents,
+                    visible_depth_contracts=depth,
+                    requested_contracts=n_contracts,
+                    now_monotonic=now_monotonic,
+                )
+                if pending is None:
+                    _log_skip(event_ticker, variant, asset, "depth_gate_rejected")
+                    continue
+
+                fill = confirm_fill(
+                    pending, requote_bid_cents=bid_cents, requote_ask_cents=ask_cents
+                )
+                if not fill.filled or fill.fill_price_cents is None:
+                    _log_skip(event_ticker, variant, asset, "fill_sim_rejected")
+                    continue
+
+                expiry_raw = market.get("expiry")
+                expiry = (
+                    datetime.fromisoformat(str(expiry_raw).replace("Z", "+00:00"))
+                    if expiry_raw
+                    else now
+                )
+                leg = OpenLeg(
+                    contract_id=market["ticker"],
+                    event_ticker=event_ticker,
+                    side=decision.side,
+                    entry_price_cents=fill.fill_price_cents,
+                    n_contracts=n_contracts,
+                    fee_cents=round(
+                        0.07
+                        * (fill.fill_price_cents / 100)
+                        * (1 - fill.fill_price_cents / 100)
+                        * 100
+                    )
+                    * n_contracts,
+                    density_variant=variant,
+                    opened_at=now,
+                    expiry=expiry,
+                )
+                state.mark_open(event_ticker, variant, leg)
+                n_opened += 1
+
+    return n_opened, n_logged
+
+
+def print_verdict(ledger_path: Path) -> None:
+    from sibyl.trading.crypto_rv_overlay.ledger import load_soak_events
+    from sibyl.trading.crypto_rv_overlay.paired_stats import (
+        compute_paired_comparison,
+        evaluate_stop_go,
+    )
+
+    events = load_soak_events(ledger_path)
+    result = compute_paired_comparison(events)
+    verdict = evaluate_stop_go(result, n=result.n_v18)
+    print(
+        f"n_v18={result.n_v18} n_paired={result.n_paired} "
+        f"v18_mean_pnl_cents={result.v18_mean_pnl_cents:.1f} "
+        f"paired_mean_delta_cents={result.paired_mean_delta_cents} "
+        f"as_rate={result.as_rate:.2%} picked_off_rate={result.picked_off_rate:.2%} "
+        f"(pooled: as={result.as_rate_pooled:.2%} pickoff={result.picked_off_rate_pooled:.2%}) "
+        f"verdict={verdict}"
+    )
+
+
+async def _discover_and_snapshot(
+    client: Any, price_service: Any
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, str], dict[str, float], dict[str, Any]]:
+    """Live discovery + snapshot for one cycle: enumerate events across
+    KXBTC/KXETH/KXBTCD, fetch each event's live markets, refresh spot/vol per
+    asset. Isolated from the two pure-ish halves above so their evaluation
+    logic (tested with plain dicts) never needs a live client."""
+    from sibyl.domains.crypto.market_scanner import CRYPTO_SERIES
+    from sibyl.trading.crypto_rv_overlay.market_context import refresh_asset_context
+
+    markets_by_event: dict[str, list[dict[str, Any]]] = {}
+    asset_of_event: dict[str, str] = {}
+    tte_of_event: dict[str, float] = {}
+    now = datetime.now(UTC)
+
+    for series in CRYPTO_SERIES:
+        events = await client.get_events(series_ticker=series, status="open")
+        for ev in events:
+            event_ticker = ev["event_ticker"]
+            markets = await client.get_markets(event_ticker=event_ticker)
+            if not markets:
+                continue
+            markets_by_event[event_ticker] = markets
+            # Same derivation the settle path uses (panel-review fix — one helper).
+            asset_of_event[event_ticker] = _asset_of_event(event_ticker)
+            expiry_raw = markets[0].get("expiry")
+            if expiry_raw:
+                try:
+                    expiry = datetime.fromisoformat(str(expiry_raw).replace("Z", "+00:00"))
+                    tte_of_event[event_ticker] = max(
+                        0.0, (expiry - now).total_seconds() / (365 * 86400)
+                    )
+                except ValueError:
+                    continue
+
+    asset_contexts: dict[str, Any] = {}
+    for asset in DEFAULT_ASSETS:
+        ctx = await refresh_asset_context(price_service, asset)
+        if ctx is not None:
+            asset_contexts[asset] = ctx
+
+    return markets_by_event, asset_of_event, tte_of_event, asset_contexts
+
+
+async def _daemon_loop(*, ledger_path: Path, poll_interval_s: float) -> None:
+    from sibyl.domains.crypto.data.price_service import CryptoPriceService
+    from sibyl.domains.crypto.data.store import CryptoDataStore
+    from sibyl.domains.crypto.density_v18 import load_v18_density
+    from sibyl.exchanges.kalshi.auth import KalshiAuth
+    from sibyl.exchanges.kalshi.client import KalshiClient
+    from sibyl.trading.crypto_rv_overlay.sampler import SamplerState
+
+    auth = KalshiAuth.from_env()
+    client = KalshiClient(auth)
+    price_service = CryptoPriceService(CryptoDataStore())
+    v18_density = load_v18_density("models/crypto_v18")
+    state = SamplerState(bankroll_cents=DEFAULT_BANKROLL_CENTS)
+
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+
+    cycle_n = 0
+    while not stop.is_set():
+        cycle_n += 1
+        try:
+            now = datetime.now(UTC)
+            mono = loop.time()  # single monotonic stamp for BOTH settle + evaluate this cycle
+            n_settled = await settle_expired_positions(
+                client=client,
+                state=state,
+                ledger_path=ledger_path,
+                now=now,
+                now_monotonic=mono,
+            )
+            (
+                markets_by_event,
+                asset_of_event,
+                tte_of_event,
+                asset_contexts,
+            ) = await _discover_and_snapshot(client, price_service)
+            n_opened, n_logged = await evaluate_and_open_positions(
+                markets_by_event=markets_by_event,
+                asset_of_event=asset_of_event,
+                tte_of_event=tte_of_event,
+                asset_contexts=asset_contexts,
+                v18_density=v18_density,
+                state=state,
+                ledger_path=ledger_path,
+                now=now,
+                now_monotonic=mono,
+            )
+            logger.info(
+                "crypto_rv_soak cycle-%06d: settled=%d opened=%d skips_logged=%d",
+                cycle_n,
+                n_settled,
+                n_opened,
+                n_logged,
+            )
+        except Exception:  # noqa: BLE001 — one bad cycle must not kill the soak daemon
+            logger.warning("crypto_rv_soak cycle-%06d: cycle failed", cycle_n, exc_info=True)
+
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=poll_interval_s)
+        except TimeoutError:
+            pass
+
+    await client.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Phase-C crypto RV overlay shadow-proof soak")
+    parser.add_argument("--run", action="store_true", help="Run the long-lived soak daemon")
+    parser.add_argument(
+        "--score", action="store_true", help="Print the current paired-stats verdict"
+    )
+    parser.add_argument("--ledger-path", default=str(DEFAULT_LEDGER_PATH))
+    parser.add_argument("--poll-interval-s", type=float, default=DEFAULT_POLL_INTERVAL_S)
+    args = parser.parse_args(argv)
+
+    ledger_path = Path(args.ledger_path)
+    if args.score:
+        print_verdict(ledger_path)
+        return 0
+    if args.run:
+        logging.basicConfig(level=logging.INFO)
+        asyncio.run(_daemon_loop(ledger_path=ledger_path, poll_interval_s=args.poll_interval_s))
+        return 0
+
+    parser.print_help()
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

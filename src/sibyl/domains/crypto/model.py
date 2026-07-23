@@ -28,6 +28,7 @@ from typing import Any
 import numpy as np
 
 from sibyl.domains.base import ContractMetadata, PredictionModel
+from sibyl.domains.crypto.density_v18 import load_v18_density
 from sibyl.domains.crypto.feature_history import FeatureHistoryBuffer
 from sibyl.learning.calibration import BayesianCalibrationTracker
 from sibyl.log_config import log_timing
@@ -327,6 +328,27 @@ class CryptoPredictionModel(PredictionModel):
         interval: str = "1d",
     ) -> None:
         self._model_dir = model_dir
+        # v18 density (Phase B, flag-gated): swaps the production lognormal
+        # p_above for a per-asset Student-t survival function at the
+        # price_between/price_above/price_below serve paths. DEFAULT OFF and
+        # FAIL-SAFE — this touches the live crypto serve path, so with the
+        # flag off (or params.json absent) ``density_source_for`` falls back
+        # to EXACTLY ``lognormal_p_above``, byte-identical to today. Allowlist,
+        # not a denylist (panel-review fix): a denylist of ("0","false","False")
+        # would silently ENABLE v18 on any unrecognized spelling incl. the
+        # extremely common all-caps "FALSE" — fail-CLOSED on anything unrecognized.
+        self._use_v18_density = os.getenv("SIBYL_CRYPTO_V18_DENSITY", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        # v18 params live in their OWN dir (models/crypto_v18), NOT the serving model_dir
+        # (which is crypto_v16b) — the fit + register_crypto_v18 both target crypto_v18.
+        # Reading from self._model_dir would silently never find params.json at Phase-C
+        # activation. Overridable via SIBYL_CRYPTO_V18_PARAMS_DIR.
+        _v18_params_dir = os.getenv("SIBYL_CRYPTO_V18_PARAMS_DIR", "models/crypto_v18")
+        self._v18_density = load_v18_density(_v18_params_dir) if self._use_v18_density else None
         self._spot_prices = {
             "BTC": btc_price,
             "ETH": eth_price,
@@ -1073,17 +1095,26 @@ class CryptoPredictionModel(PredictionModel):
         result: dict[str, Any] | None = None
         try:
             from sibyl.domains.crypto.bracket_scan import scanned_event_ladder
-            from sibyl.domains.crypto.event_ladder import band_probabilities, lognormal_p_above
+            from sibyl.domains.crypto.density_v18 import density_source_for
+            from sibyl.domains.crypto.event_ladder import band_probabilities
 
             markets = scanned_event_ladder(event_ticker)
             if len(markets) >= 2:
-                p_above = lognormal_p_above(spot, vol, tte)
+                asset = str(base_metadata.extra.get("asset", "")).upper()
+                p_above = density_source_for(
+                    asset, spot=spot, vol=vol, tte=tte, v18=self._v18_density
+                )
                 ladder = band_probabilities(markets, p_above)
                 result = {
                     "probs": ladder.probs,
                     "prob_sum": ladder.prob_sum,
                     "n_violations": ladder.n_violations,
                     "boundaries": ladder.boundaries,
+                    "band_prob_method": (
+                        "studentt_ladder"
+                        if self._v18_density and asset in self._v18_density
+                        else "lognormal_ladder"
+                    ),
                 }
         except _PAboveUnavailable:
             logger.debug("crypto coherent partition unavailable for %s", event_ticker)
@@ -1203,7 +1234,9 @@ class CryptoPredictionModel(PredictionModel):
                             # under a monotone lognormal p_above (zero corrections).
                             "confidence": max(0.1, min(0.8, 1.0 / (1.0 + _tte * 365))),
                             "model_type": "crypto_coherent_ladder",
-                            "band_prob_method": "lognormal_ladder",
+                            "band_prob_method": _partition.get(
+                                "band_prob_method", "lognormal_ladder"
+                            ),
                             "asset": _asset,
                             "spot": _spot,
                             "coherent_prob_sum": round(_partition["prob_sum"], 4),
@@ -1875,12 +1908,13 @@ class CryptoPredictionModel(PredictionModel):
         invalid for a band probability (``cal(a)-cal(b) != cal(a-b)``). Vol
         priority mirrors ``_predict_baseline`` (live IV > realized > default).
         """
-        from sibyl.domains.crypto.event_ladder import (
-            band_probability_single,
-            lognormal_p_above,
-        )
+        from sibyl.domains.crypto.density_v18 import density_source_for
+        from sibyl.domains.crypto.event_ladder import band_probability_single
 
-        asset = metadata.extra.get("asset", "BTC")
+        # Uppercase at source (mirrors the coherent path) so the v18 density routing AND
+        # the band_prob_method provenance below read the same asset key (params keys are
+        # uppercase); the parser already normalizes, so this is a no-op safety net.
+        asset = str(metadata.extra.get("asset", "BTC")).upper()
         floor = metadata.extra.get("floor")
         cap = metadata.extra.get("cap")
         spot = self._spot_prices.get(asset, 0.0)
@@ -1926,7 +1960,9 @@ class CryptoPredictionModel(PredictionModel):
                 "expired": True,
             }
 
-        p_above = lognormal_p_above(spot, vol, tte, rate=self._r)
+        p_above = density_source_for(
+            asset, spot=spot, vol=vol, tte=tte, v18=self._v18_density, rate=self._r
+        )
         prob = band_probability_single(
             strike_type="between",
             floor=float(floor),
@@ -1940,7 +1976,11 @@ class CryptoPredictionModel(PredictionModel):
             "confidence": confidence,
             "model_type": "crypto_band_bs",
             "should_trade": True,
-            "band_prob_method": "bs_digital_spread",
+            "band_prob_method": (
+                "studentt_digital_spread"
+                if self._v18_density and asset in self._v18_density
+                else "bs_digital_spread"
+            ),
             "asset": asset,
             "spot": spot,
             "floor": floor,

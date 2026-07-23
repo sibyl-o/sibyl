@@ -1,0 +1,15 @@
+# deploy/systemd-user/sibyl-crypto-rv-soak.service
+[Unit]
+Description=Sibyl Phase-C crypto RV overlay shadow-proof soak (paper-only, PR #1422 follow-up)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/run_crypto_rv_soak.py --run
+Restart=on-failure
+RestartSec=30
+Environment=SIBYL_CRYPTO_V18_PARAMS_DIR=models/crypto_v18
+
+[Install]
+WantedBy=default.target
