@@ -1,0 +1,49 @@
+"""Wave-2 P0: the inherited D2 pred_std floor (0.05, tuned for prediction-
+probability std) rejected EVERY healthy PnL sleeve (daily return vol
+~0.005-0.02) as a 'hollow expert'. StrategyTournament must carry a
+PnL-scale floor instead; the base Tournament keeps 0.05."""
+
+import math
+
+from sibyl.research.strategy_tournament import StrategyTournament
+from sibyl.research.tournament import LeaderboardEntry, Tournament
+
+
+def _entry(pred_std: float | None) -> LeaderboardEntry:
+    return LeaderboardEntry(
+        challenger_name="kalman_trend",
+        n_rounds=8,
+        mean_ic=0.95,
+        std_ic=0.01,
+        ic_ir=2.0,
+        deflated_sharpe=0.9,
+        last_ic=0.95,
+        consecutive_lead_rounds=6,
+        eligible_for_shadow_soak=True,
+        last_updated="2026-07-23T00:00:00+00:00",
+        source_ticket_id=None,
+        pred_std=pred_std,
+    )
+
+
+def test_pnl_floor_is_return_vol_scale():
+    assert math.isclose(
+        StrategyTournament.AUTO_PROMOTE_MIN_PRED_STD, 0.01 / math.sqrt(252), rel_tol=1e-9
+    )
+
+
+def test_healthy_daily_vol_passes_gate(tmp_path):
+    t = StrategyTournament(domain="rstrat", state_path=tmp_path / "s.json")
+    ok, reason = t.is_auto_promotable(_entry(pred_std=0.008))  # 0.8% daily vol — typical
+    assert ok, reason
+
+
+def test_flat_series_still_rejected(tmp_path):
+    t = StrategyTournament(domain="rstrat", state_path=tmp_path / "s.json")
+    ok, reason = t.is_auto_promotable(_entry(pred_std=0.0001))  # ~flat
+    assert not ok
+    assert "degenerate" in reason
+
+
+def test_base_tournament_floor_unchanged():
+    assert Tournament.AUTO_PROMOTE_MIN_PRED_STD == 0.05

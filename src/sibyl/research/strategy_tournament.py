@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import statistics
 from collections.abc import Sequence
 from pathlib import Path
@@ -291,6 +292,15 @@ class StrategyTournament(Tournament):
     is the PSR coin-flip point (0.5), so a challenger must demonstrate a
     real, selection-bias-discounted edge to be shadow-eligible.
     """
+
+    # Wave-2 P0 B1 fix: the inherited D2 degeneracy floor (0.05) is tuned for
+    # prediction-PROBABILITY std (healthy band 0.18-0.34). Here pred_std carries
+    # DAILY RETURN VOL (healthy band ~0.005-0.02), so the inherited floor
+    # rejected every real sleeve as a "hollow expert" — the gate was
+    # structurally impassable. Keep the degeneracy protection at the right
+    # scale: a strategy with under 1% ANNUALIZED vol is flat/degenerate.
+    MIN_RETURN_VOL_ANN = 0.01
+    AUTO_PROMOTE_MIN_PRED_STD = MIN_RETURN_VOL_ANN / math.sqrt(252)
 
     def __init__(
         self,
