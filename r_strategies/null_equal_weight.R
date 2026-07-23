@@ -22,12 +22,8 @@ source(file.path(this_dir, "_common.R"))
 opts <- rstrat_parse_args()
 stopifnot(!is.null(opts$out))
 
-# Lower coverage floor than rstrat_market_index's default (min_names = 20):
-# this null holds whatever is in the universe on a given day, so a
-# thinly-covered day is still a legitimate "the whole market that day" read —
-# unlike a timing signal, there is no decision logic here for sparse coverage
-# to corrupt. Also keeps this sleeve smoke-testable against small panels.
-MIN_NAMES <- 2L
+# production default coverage floor — the nulls must see the SAME index every real sleeve sees
+MIN_NAMES <- 20L
 
 idx <- rstrat_market_index(opts$data_dir, opts$as_of, min_names = MIN_NAMES)
 if (is.null(idx) || nrow(idx) < 2L) {

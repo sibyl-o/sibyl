@@ -17,7 +17,8 @@ source(file.path(this_dir, "_common.R"))
 opts <- rstrat_parse_args()
 stopifnot(!is.null(opts$out))
 
-MIN_NAMES <- 2L    # see null_equal_weight.R for rationale
+# production default coverage floor — the nulls must see the SAME index every real sleeve sees
+MIN_NAMES <- 20L
 BLOCK_LEN <- 5L    # block size for the block-bootstrap shuffle
 SEED <- 20260723L  # FIXED — this null must be byte-identical across runs
 

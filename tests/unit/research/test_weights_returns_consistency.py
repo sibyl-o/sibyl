@@ -14,12 +14,19 @@ pytestmark = pytest.mark.skipif(shutil.which("Rscript") is None, reason="Rscript
 R_DIR = Path(__file__).resolve().parents[3] / "r_strategies"
 
 
-def _write_panel(data_dir: Path) -> None:
-    """5 tickers x 260 business days of deterministic OHLCV parquet."""
+def _write_panel(data_dir: Path, n_tickers: int = 5) -> None:
+    """n_tickers x 260 business days of deterministic OHLCV parquet.
+
+    Default of 5 keeps the reference-sleeve reconciliation test's fixture
+    byte-identical in behavior; the null-sleeve smoke test passes 25 so the
+    real production coverage floor (min_names = 20 in rstrat_market_index)
+    is satisfied.
+    """
     import pandas as pd
 
     dates = pd.bdate_range("2025-06-02", periods=260)
-    for i, tick in enumerate(["AAA", "BBB", "CCC", "DDD", "EEE"]):
+    tickers = [f"T{i:02d}" for i in range(n_tickers)]
+    for i, tick in enumerate(tickers):
         base = 100.0 + 10 * i
         close = [base * (1 + 0.001 * ((j * (i + 3)) % 7 - 3)) for j in range(len(dates))]
         df = pd.DataFrame(
@@ -105,7 +112,9 @@ def test_reference_sleeve_weights_reconcile(tmp_path):
 def test_null_sleeves_smoke(tmp_path, sleeve):
     data_dir = tmp_path / "prices"
     data_dir.mkdir()
-    _write_panel(data_dir)
+    # 25 tickers so the real production coverage floor (min_names = 20 in
+    # rstrat_market_index) is satisfied — the nulls no longer override it.
+    _write_panel(data_dir, n_tickers=25)
     out = tmp_path / "r.jsonl"
     proc = subprocess.run(
         [
