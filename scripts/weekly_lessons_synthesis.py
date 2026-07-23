@@ -34,6 +34,26 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.domains.equities.feature_catalog import parent_features, under_used_features
+from sibyl.learning.synthesis_panel import (
+    EXTENSION_INSTRUCTION,
+    FINAL_HYPOTHESIS_CAP,
+    LENS_OLLAMA_TEMPS,
+    LENS_ORDER,
+    Candidate,
+    assemble_final,
+    blind_labels,
+    build_anti_list_block,
+    build_judge_prompt,
+    build_lens_prompt,
+    cluster_candidates,
+    evidence_maps,
+    parse_judge_response,
+    quorum_tier,
+    rank_representatives,
+    select_by_judge,
+    select_representative,
+    validate_leg_output,
+)
 
 logger = logging.getLogger("weekly_lessons_synthesis")
 
@@ -46,12 +66,21 @@ MAX_HYPOTHESES_PER_SYNTHESIS = 5
 SYNTHESIS_WINDOW_DAYS = 7
 
 
-def _gather_lessons(days: int) -> list[dict[str, Any]]:
-    """Pull the last ``days`` of lessons via LessonsStore."""
+def _gather_lessons(days: int, kinds: list[str] | None = None) -> list[dict[str, Any]]:
+    """Pull the last ``days`` of lessons via LessonsStore.
+
+    ``kinds=None`` (the legacy/daily path) forwards NO kinds filter —
+    byte-identical behavior, synthesis rows included. The panel path
+    passes an explicit allowlist that excludes ``synthesis`` (the WS2-B
+    echo-loop fix).
+    """
     from sibyl.learning.lessons import LessonsStore
 
     store = LessonsStore()
-    lessons = store.list_recent(days=days, limit=500)
+    if kinds is None:
+        lessons = store.list_recent(days=days, limit=500)
+    else:
+        lessons = store.list_recent(days=days, limit=500, kinds=kinds)
     return [lesson.to_dict() for lesson in lessons]
 
 
@@ -91,6 +120,36 @@ def _gather_conditioning_eval() -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         return {"present": False, "error": f"eval failed: {exc}"}
     return {"present": True, "report": report.to_dict()}
+
+
+def _gather_recent_synthesis_titles(days: int = 28) -> list[str]:
+    """Hypothesis titles from recent synthesis rows (weekly AND daily) for
+    the ALREADY-PROPOSED anti-list. Panel path only — never called from
+    ``_gather_lessons``. Defensive: rows missing/malformed on
+    ``detail.hypotheses`` are skipped, never fatal. ``list_recent`` returns
+    newest-first; cap at MAX_ANTI_LIST_TITLES after extraction.
+    """
+    from sibyl.learning.lessons import LessonsStore
+    from sibyl.learning.synthesis_panel import MAX_ANTI_LIST_TITLES
+
+    store = LessonsStore()
+    titles: list[str] = []
+    try:
+        rows = store.list_recent(kinds=["synthesis"], days=days, limit=200)
+    except Exception as exc:  # noqa: BLE001 — anti-list is best-effort
+        logger.warning("anti-list gather failed (%s); proceeding without", exc)
+        return []
+    for row in rows:
+        detail = row.to_dict().get("detail")
+        hyps = detail.get("hypotheses") if isinstance(detail, dict) else None
+        if not isinstance(hyps, list):
+            continue
+        for h in hyps:
+            if isinstance(h, dict) and h.get("title"):
+                titles.append(str(h["title"]))
+        if len(titles) >= MAX_ANTI_LIST_TITLES:
+            break
+    return titles[:MAX_ANTI_LIST_TITLES]
 
 
 def _build_synthesis_prompt(
@@ -315,6 +374,7 @@ def _call_ollama(
     model: str | None = None,
     timeout_s: int = 600,
     base_url: str | None = None,
+    temperature: float | None = None,
 ) -> str | None:
     """Free local fallback when claude is unavailable.
 
@@ -338,7 +398,10 @@ def _call_ollama(
             "model": chosen_model,
             "prompt": prompt,
             "stream": False,
-            "options": {"temperature": 0.2, "num_ctx": 16384},
+            "options": {
+                "temperature": 0.2 if temperature is None else temperature,
+                "num_ctx": 16384,
+            },
         }
     ).encode("utf-8")
     req = urllib.request.Request(
@@ -394,13 +457,18 @@ def _record_provider_use(provider: str, *, ok: bool) -> None:
         logger.debug("synth: could not write provider counter", exc_info=True)
 
 
-def _call_llm(prompt: str, *, timeout_s: int = 600) -> tuple[str | None, str]:
+def _call_llm(
+    prompt: str, *, timeout_s: int = 600, ollama_temp: float | None = None
+) -> tuple[str | None, str]:
     """Try claude (Max plan subscription) first, fall back to local Ollama.
 
     Order matters: claude has stronger structured-output discipline + the
     operator already pays for it. Ollama is the resilience layer — when
     claude is unreachable (network, billing, expired session), the
     synthesizer keeps running rather than going dark for a week.
+
+    ``ollama_temp`` is forwarded only to the Ollama branch (the claude
+    branch is untouched — ``claude --print`` has no temperature flag).
 
     Returns (output, provider_used) so the caller can log/print which
     backend actually answered. provider_used is one of 'claude', 'ollama',
@@ -412,7 +480,7 @@ def _call_llm(prompt: str, *, timeout_s: int = 600) -> tuple[str | None, str]:
         return out, "claude"
     _record_provider_use("claude", ok=False)
     logger.info("synth: claude unavailable, falling back to local ollama")
-    out = _call_ollama(prompt, timeout_s=timeout_s)
+    out = _call_ollama(prompt, timeout_s=timeout_s, temperature=ollama_temp)
     if out:
         _record_provider_use("ollama", ok=True)
         return out, "ollama"
@@ -448,6 +516,7 @@ def _write_synthesis_lesson(
     parsed: dict[str, Any],
     *,
     source_lesson_ids: list[int],
+    panel: dict[str, Any] | None = None,
 ) -> int | None:
     """Persist the synthesis as one lesson row + supersede source rows."""
     from sibyl.learning.lessons import LessonsStore
@@ -467,6 +536,7 @@ def _write_synthesis_lesson(
                 "hypotheses": hypotheses,
                 "n_source_lessons": len(source_lesson_ids),
                 "synthesized_at": datetime.now(UTC).isoformat(),
+                **({"panel": panel} if panel is not None else {}),
             },
             domain="meta",
             links={"source_lesson_ids": source_lesson_ids[:200]},
@@ -489,6 +559,7 @@ def _enqueue_hypotheses(
     synth_lesson_id: int | None,
     max_n: int = MAX_HYPOTHESES_PER_SYNTHESIS,
     dry_run: bool = False,
+    extras: dict[str, dict[str, Any]] | None = None,
 ) -> list[int]:
     """Drop HYPOTHESIS tickets for each candidate. Returns ticket_ids."""
     hypotheses = parsed.get("hypotheses") or []
@@ -520,6 +591,8 @@ def _enqueue_hypotheses(
             "feature_subset": h.get("feature_subset"),
             "source_synthesis_lesson_id": synth_lesson_id,
         }
+        if extras and title in extras:
+            payload.update(extras[title])
         try:
             ticket_id = int(
                 queue.enqueue(
@@ -537,6 +610,212 @@ def _enqueue_hypotheses(
         except Exception as exc:  # noqa: BLE001
             logger.warning("failed to enqueue hypothesis %r: %s", title, exc)
     return enqueued
+
+
+def _run_panel(
+    args: argparse.Namespace,
+    lessons: list[dict[str, Any]],
+    tournament: dict[str, Any],
+    conditioning: dict[str, Any],
+    anti_titles: list[str],
+    run_date: str,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]], dict[str, Any]] | None:
+    """WS2-B panel orchestration. Returns (final legacy dict, ticket extras,
+    panel provenance) or None when 0 legs parsed (caller exits 1).
+
+    Legs fail-soft; clustering/ranking are pure and fail-loud by design.
+    """
+    base_prompt = _build_synthesis_prompt(
+        lessons,
+        tournament,
+        max_hypotheses=args.max_hypotheses,
+        conditioning=conditioning,
+    )
+    evidence_ids, evidence_created = evidence_maps(lessons)
+
+    leg_meta: list[dict[str, Any]] = []
+    all_candidates: list[Candidate] = []
+    all_patterns: list[dict[str, Any]] = []
+    prior: list[Candidate] = []
+    n_parsed = 0
+
+    for lens in LENS_ORDER[: args.panel]:
+        prompt = build_lens_prompt(lens, base_prompt, prior, anti_titles)
+        temp = LENS_OLLAMA_TEMPS.get(lens)
+        raw, provider = _call_llm(prompt, ollama_temp=temp)
+        meta = {
+            "lens": lens,
+            "provider": provider,
+            "ollama_temp": temp if provider == "ollama" else None,
+            "n_candidates": 0,
+            "n_dropped_axis": 0,
+            "n_dropped_title": 0,
+            "n_dropped_oversize": 0,
+            "outcome": "provider_none",
+        }
+        if raw is not None:
+            parsed = _parse_synthesis(raw)
+            if parsed is None:
+                meta["outcome"] = "parse_fail"
+            else:
+                n_parsed += 1
+                v = validate_leg_output(lens, parsed, run_date, args.max_hypotheses)
+                meta.update(
+                    outcome="ok",
+                    n_candidates=len(v.candidates),
+                    n_dropped_axis=v.n_dropped_axis,
+                    n_dropped_title=v.n_dropped_title,
+                    n_dropped_oversize=v.n_dropped_oversize,
+                )
+                all_candidates.extend(v.candidates)
+                all_patterns.extend(v.patterns)
+                prior.extend(v.candidates)
+        leg_meta.append(meta)
+        print(f"[synthesis] leg {lens}: {meta['outcome']} ({meta['n_candidates']} candidates)")
+
+    tier = quorum_tier(n_parsed)
+    if tier == "abort":
+        print("[synthesis] panel: 0 legs parsed; aborting", file=sys.stderr)
+        return None
+    if tier == "single_shot_fallback":
+        return _run_fallback(args, lessons, base_prompt, anti_titles, run_date, leg_meta)
+
+    clusters = cluster_candidates(all_candidates)
+    reps = [select_representative(cl, evidence_ids) for cl in clusters]
+    reps, judge_info = _maybe_judge(args, reps, run_date)
+    ranked = rank_representatives(reps, evidence_ids, evidence_created)
+    final, extras = assemble_final(
+        ranked,
+        all_patterns,
+        tier=tier,
+        n_raw_candidates=len(all_candidates),
+        n_lenses=n_parsed,
+        cap=min(FINAL_HYPOTHESIS_CAP, args.max_hypotheses),
+    )
+    provenance = _panel_provenance(tier, leg_meta, all_candidates, judge=judge_info)
+    return final, extras, provenance
+
+
+def _maybe_judge(
+    args: argparse.Namespace, reps: list[Candidate], run_date: str
+) -> tuple[list[Candidate], dict[str, Any] | None]:
+    """Blind judge (spec §--judge): fires iff --judge AND >5 clusters.
+
+    Receives ALL representatives uncapped; top-5 cap applies after
+    scoring. Returns (possibly-filtered reps, judge provenance dict or
+    None). Any failure → (reps, judge_info with outcome) — the code
+    ranker downstream is the default anyway.
+    """
+    if not args.judge or len(reps) <= 5:
+        return reps, None
+    import random
+
+    labeled = blind_labels(reps, random.Random(run_date))
+    labels = [label for label, _ in labeled]
+    raw, provider = _call_llm(build_judge_prompt(labeled), ollama_temp=0.2)
+    judge_info: dict[str, Any] = {
+        "provider": provider,
+        "outcome": "provider_none",
+        "scores": None,
+    }
+    if raw is not None:
+        parsed = _parse_synthesis(raw)
+        if isinstance(parsed, dict):
+            scores = parse_judge_response(parsed, labels)
+            kept = select_by_judge(labeled, scores)
+            judge_info.update(outcome="ok", scores=scores)
+            return (kept if kept else reps), judge_info
+        else:
+            judge_info["outcome"] = "parse_fail"
+    return reps, judge_info
+
+
+def _run_fallback(
+    args: argparse.Namespace,
+    lessons: list[dict[str, Any]],
+    base_prompt: str,
+    anti_titles: list[str],
+    run_date: str,
+    leg_meta: list[dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]], dict[str, Any]] | None:
+    """Quorum tier single_shot_fallback (spec §Fallback call composition).
+
+    Legacy prompt template over the ALREADY-gathered panel-cleansed
+    evidence + the source_lesson_ids extension + anti-list — both appended
+    here, never threaded through the builder (--panel 0 byte-identity).
+    5th call, allowed: budget is advisory. --judge is ignored on this tier.
+    """
+    if args.judge:
+        logger.warning("--judge ignored on single_shot_fallback tier")
+    parts = [base_prompt, EXTENSION_INSTRUCTION]
+    anti = build_anti_list_block(anti_titles)
+    if anti:
+        parts.append(anti)
+    prompt = "\n\n".join(parts)
+    print("[synthesis] quorum fallback: 1 leg parsed; running legacy template (5th call)")
+    raw, provider = _call_llm(prompt)
+    if raw is None:
+        print("[synthesis] fallback call failed; aborting", file=sys.stderr)
+        return None
+    parsed = _parse_synthesis(raw)
+    if parsed is None:
+        print("[synthesis] fallback output not valid JSON; aborting", file=sys.stderr)
+        return None
+    v = validate_leg_output("fallback", parsed, run_date, args.max_hypotheses)
+    leg_meta.append(
+        {
+            "lens": "fallback",
+            "provider": provider,
+            "ollama_temp": None,
+            "n_candidates": len(v.candidates),
+            "n_dropped_axis": v.n_dropped_axis,
+            "n_dropped_title": v.n_dropped_title,
+            "n_dropped_oversize": v.n_dropped_oversize,
+            "outcome": "ok",
+        }
+    )
+    evidence_ids, evidence_created = evidence_maps(lessons)
+    ranked = rank_representatives(v.candidates, evidence_ids, evidence_created)
+    final, extras = assemble_final(
+        ranked,
+        v.patterns,
+        tier="single_shot_fallback",
+        n_raw_candidates=len(v.candidates),
+        n_lenses=1,
+        cap=min(FINAL_HYPOTHESIS_CAP, args.max_hypotheses),
+    )
+    provenance = _panel_provenance("single_shot_fallback", leg_meta, v.candidates)
+    return final, extras, provenance
+
+
+def _panel_provenance(
+    tier: str,
+    leg_meta: list[dict[str, Any]],
+    candidates: list[Candidate],
+    judge: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """The detail.panel block (spec §Provenance schema). ALL candidate
+    bodies persisted — the denominator for per-lens hit-rate analytics."""
+    return {
+        "tier": tier,
+        "legs": leg_meta,
+        "candidates": [
+            {
+                "candidate_id": c.candidate_id,
+                "lens": c.lens,
+                "title": c.title,
+                "rationale": c.rationale,
+                "domain": c.domain,
+                "feature_additions": c.feature_additions,
+                "feature_subset": c.feature_subset,
+                "source_lesson_ids": c.source_lesson_ids,
+                "contributing_lenses": c.contributing_lenses,
+                "selected": c.selected,
+            }
+            for c in candidates
+        ],
+        "judge": judge,
+    }
 
 
 def main() -> int:
@@ -572,6 +851,22 @@ def main() -> int:
         default=None,
         help="Path to a pre-built synthesis JSON file; overrides claude. For tests.",
     )
+    parser.add_argument(
+        "--panel",
+        type=int,
+        default=0,
+        choices=range(0, 5),
+        help=(
+            "Number of panel ideation legs (0 = legacy single-shot, the "
+            "default and the daily wrapper's path). Weekly wrapper passes 4. "
+            "1-3 run degraded tiers (1 degenerates to the legacy-template fallback, a 2-call week)."
+        ),
+    )
+    parser.add_argument(
+        "--judge",
+        action="store_true",
+        help="Enable the blind LLM judge leg (only meaningful with --panel).",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -589,6 +884,8 @@ def main() -> int:
     # Get the synthesis JSON: from injection path (tests), from claude,
     # or skip.
     parsed: dict[str, Any] | None = None
+    ticket_extras: dict[str, dict[str, Any]] | None = None
+    panel_provenance: dict[str, Any] | None = None
     if args.inject_synthesis_json:
         from pathlib import Path
 
@@ -601,25 +898,41 @@ def main() -> int:
         print("[synthesis] --no-claude set; skipping claude call")
         return 0
     else:
-        prompt = _build_synthesis_prompt(
-            lessons,
-            tournament,
-            max_hypotheses=args.max_hypotheses,
-            conditioning=conditioning,
-        )
-        print(f"[synthesis] calling LLM (claude → ollama fallback) ({len(prompt)} chars)...")
-        raw, provider = _call_llm(prompt)
-        if raw is None:
-            print("[synthesis] both claude and ollama unavailable; aborting", file=sys.stderr)
-            return 1
-        print(f"[synthesis] used: {provider}")
-        parsed = _parse_synthesis(raw)
-        if parsed is None:
-            print(
-                f"[synthesis] LLM output ({provider}) not valid JSON; aborting",
-                file=sys.stderr,
+        run_date = datetime.now(UTC).strftime("%Y-%m-%d")  # frozen at entry
+        if args.panel > 0:
+            from sibyl.learning.lessons import VALID_KINDS
+
+            panel_kinds = sorted(VALID_KINDS - {"synthesis"})
+            lessons = _gather_lessons(args.days, kinds=panel_kinds)
+            anti_titles = _gather_recent_synthesis_titles()
+            result = _run_panel(args, lessons, tournament, conditioning, anti_titles, run_date)
+            if result is None:
+                print(json.dumps({"synthesis_lesson_id": None, "error": "panel_abort"}))
+                return 1
+            parsed, ticket_extras, panel_provenance = result
+        else:
+            if args.judge:
+                logger.warning("--judge ignored without --panel; running legacy path")
+            prompt = _build_synthesis_prompt(
+                lessons,
+                tournament,
+                max_hypotheses=args.max_hypotheses,
+                conditioning=conditioning,
             )
-            return 1
+            print(f"[synthesis] calling LLM (claude → ollama fallback) ({len(prompt)} chars)...")
+            raw, provider = _call_llm(prompt)
+            if raw is None:
+                print("[synthesis] both claude and ollama unavailable; aborting", file=sys.stderr)
+                return 1
+            print(f"[synthesis] used: {provider}")
+            parsed = _parse_synthesis(raw)
+            if parsed is None:
+                print(
+                    f"[synthesis] LLM output ({provider}) not valid JSON; aborting",
+                    file=sys.stderr,
+                )
+                return 1
+            ticket_extras, panel_provenance = None, None
 
     summary = parsed.get("summary", "(no summary)")
     n_patterns = len(parsed.get("patterns") or [])
@@ -636,10 +949,11 @@ def main() -> int:
             synth_lesson_id=None,
             max_n=args.max_hypotheses,
             dry_run=True,
+            extras=ticket_extras,
         )
         return 0
 
-    synth_id = _write_synthesis_lesson(parsed, source_lesson_ids=source_ids)
+    synth_id = _write_synthesis_lesson(parsed, source_lesson_ids=source_ids, panel=panel_provenance)
     if synth_id is not None:
         print(f"[synthesis] wrote lesson_id={synth_id}")
 
@@ -647,6 +961,7 @@ def main() -> int:
         parsed,
         synth_lesson_id=synth_id,
         max_n=args.max_hypotheses,
+        extras=ticket_extras,
     )
     if ticket_ids:
         print(f"[synthesis] enqueued HYPOTHESIS tickets: {ticket_ids}")

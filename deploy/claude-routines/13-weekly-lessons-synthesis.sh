@@ -11,8 +11,8 @@
 #                                                           ↓
 #   tournament round ← HYPOTHESIS ticket ← (auto-enqueued by synthesis)
 #
-# Cost: 1 claude --print call/week. Capped at 5 hypotheses to bound
-# downstream tournament-runtime cost.
+# Cost: 4 claude --print calls/week (panel legs; 5 on quorum fallback).
+# Capped at 5 hypotheses to bound downstream tournament-runtime cost.
 
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
@@ -38,7 +38,7 @@ source /etc/sibyl/env 2>/dev/null
 set +a
 
 # Run the synthesizer; capture the structured JSON last-line via tail -1.
-SYNTH_OUT=$(uv run python scripts/weekly_lessons_synthesis.py 2>&1 | tee -a "$LOG" | tail -1)
+SYNTH_OUT=$(uv run python scripts/weekly_lessons_synthesis.py --panel 4 2>&1 | tee -a "$LOG" | tail -1)
 
 # Parse the structured outcome (tolerate non-JSON last line on error)
 N_PATTERNS=$(echo "$SYNTH_OUT" | jq -r '.n_patterns // 0' 2>/dev/null || echo 0)

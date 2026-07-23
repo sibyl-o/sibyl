@@ -10,7 +10,7 @@ Conventions:
 * ``source`` follows ``<host>:<actor>`` — e.g. ``mac:claude-code``,
   ``gmk:07-research-audit``, ``auto:tournament``,
   ``auto:anomaly_subscriber``.
-* ``kind`` is one of seven enum values (see :data:`VALID_KINDS`).
+* ``kind`` is one of eight enum values (see :data:`VALID_KINDS`).
 * ``detail`` is JSONB — schema-on-read.
 * ``links`` carries pointers to the canonical source row
   (``audit_id``, ``ticket_id``, ``commit``, ``session_id``); lessons
