@@ -455,3 +455,87 @@ def test_promotion_filter_blocks_null_and_weightless(tmp_path):
     # weights-emitting strategy MUST come through the FILTERED production
     # entry point; the null and the weightless sleeve must never appear.
     assert reg.promotions == ["rstrat_good_sleeve"]
+
+
+def test_weights_emitted_ignores_stale_file_on_failed_run(tmp_path, monkeypatch) -> None:
+    """FINDING 1 (review, T10): a stale weights file left on disk by a PRIOR
+    successful run must NOT count as 'weights emitted this run' when THIS
+    run's scorer fails/times out (returns None) for that sleeve. Verified via
+    a spy on _maybe_auto_promote (run()'s only consumer of weights_emitted)."""
+    from scripts import run_r_strategies as rrs
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")  # never hit a real PG
+    r_dir = tmp_path / "r_strategies"
+    r_dir.mkdir()
+    (r_dir / "flaky.R").write_text("# stub\n")
+    (r_dir / "roster.toml").write_text('[flaky]\nkind = "strategy"\nweights = true\n')
+    out_dir = tmp_path / "out"
+    weights_dir = out_dir / "weights"
+    weights_dir.mkdir(parents=True)
+    # STALE weights file from last week's successful run of this sleeve.
+    (weights_dir / "flaky.jsonl").write_text('{"date":"2026-06-01","weights":{"AAPL":1.0}}\n')
+
+    captured: dict[str, object] = {}
+
+    def spy_maybe_auto_promote(tournament, registry, *, roster=None, weights_emitted=None):
+        captured["weights_emitted"] = dict(weights_emitted or {})
+
+    monkeypatch.setattr(rrs, "_maybe_auto_promote", spy_maybe_auto_promote)
+
+    rrs.run(
+        as_of="2026-07-23",
+        r_dir=str(r_dir),
+        data_dir=str(tmp_path),
+        out_dir=str(out_dir),
+        state_path=str(tmp_path / "state.json"),
+        auto_promote=True,
+        scorer=lambda *a, **k: None,  # THIS run's scoring failed for flaky
+    )
+
+    assert captured["weights_emitted"]["flaky"] == 0
+
+
+def test_filter_does_not_shrink_sidak_n_active(tmp_path) -> None:
+    """FINDING 2 (review, T10): on the PG-outage path (n_trials_floor=0),
+    filtering the leaderboard down to fewer eligible entries must not shrink
+    the Sidak multiple-testing correction below the FULL scored board size —
+    eligibility filtering changes WHO may promote, never HOW MANY hypotheses
+    were tested."""
+    from scripts.run_r_strategies import _maybe_auto_promote
+    from sibyl.research.rstrat_roster import RosterRow
+    from sibyl.research.strategy_tournament import StrategyTournament
+
+    t = StrategyTournament(
+        domain="rstrat",
+        state_path=tmp_path / "s.json",
+        model_id_prefix="rstrat_",
+        n_trials_floor=0,  # simulates PG unreachable this run
+    )
+
+    class Reg:
+        def get(self, mid):
+            class E:
+                status = "experimental"
+
+            return E()
+
+        def promote(self, mid, to_status):
+            pass
+
+    for name in ("eligible_sleeve", "ineligible_2", "ineligible_3"):
+        t.register_challenger(ChallengerSpec(name=name, parent_model_id=""))
+    roster = {
+        "eligible_sleeve": RosterRow(name="eligible_sleeve", weights=True),
+        "ineligible_2": RosterRow(name="ineligible_2"),  # weights=False default
+        "ineligible_3": RosterRow(name="ineligible_3"),  # weights=False default
+    }
+    assert t.n_trials_floor == 0
+    board = t.compute_leaderboard()
+    assert len(board) == 3  # all 3 challengers on the board (0 rounds still counts)
+
+    _maybe_auto_promote(t, Reg(), roster=roster, weights_emitted={"eligible_sleeve": 200})
+
+    # Only 1 of 3 board entries is eligible, but the floor must ratchet to the
+    # FULL board size regardless — not shrink to len(eligible)==1.
+    assert t.n_trials_floor >= 3

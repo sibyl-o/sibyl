@@ -235,6 +235,16 @@ def _maybe_auto_promote(
         eligible.append(entry)
     if not eligible:
         return
+    # Ratchet the Sidak floor by the FULL unfiltered leaderboard size before
+    # calling auto_promote_eligible (which derives effective_n_active from
+    # len(<passed list>) — i.e. len(eligible) here). The concurrent-hypothesis
+    # count for the multiple-testing correction is the full scored board:
+    # eligibility filtering changes WHO may promote, never HOW MANY hypotheses
+    # were tested. When PG is reachable, Task 5's n_trials_floor (ever-tried
+    # count >= full roster) already backstops this; when PG is down (fail-soft
+    # floor=0), the correction would otherwise shrink to len(eligible) — weaker
+    # than pre-filter behavior. This line keeps the correction honest either way.
+    tournament.n_trials_floor = max(tournament.n_trials_floor, len(leaderboard))
     decisions = tournament.auto_promote_eligible(eligible, registry)
     promoted = [d.model_id for d in decisions if d.promoted and d.model_id]
     if promoted:
@@ -337,7 +347,13 @@ def run(
             assumed_daily_turnover=row.assumed_daily_turnover,
             weights_out=weights_out,
         )
-        weights_emitted[name] = len(load_weights(weights_out)) if row.weights else 0
+        # Gate the count on THIS run's success (same ok_names discipline the
+        # snapshot call below uses, for the same panel-finding reason): a
+        # failed/timed-out sleeve leaves LAST week's weights file on disk,
+        # and counting it here would make a failed run look weights-emitting.
+        weights_emitted[name] = (
+            len(load_weights(weights_out)) if (row.weights and rr is not None) else 0
+        )
         if rr is None:
             logger.warning("run_r_strategies: %s — skipped (run failed/too short)", name)
         else:
