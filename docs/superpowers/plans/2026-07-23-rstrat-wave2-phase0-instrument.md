@@ -16,7 +16,7 @@
 - All prices/money stay integer cents where applicable (not applicable to return fractions).
 - Tournament state files / leaderboards are tool-owned artifacts — tests use `tmp_path`, never repo `data/`.
 - Behavior preservation: every change to shared `Tournament` machinery must leave non-rstrat domains byte-identical (regression tests included per task).
-- The 2026-07-22 PSR table (kalman 0.9554, reference 0.9378, ibs 0.9932, dcc 0.9773, hmm 0.9510, quantile 0.9431, rmt 0.9368) is the deploy-verification reference: gross PSRs must reproduce bit-identical with `cost_bps=0` after the runner refactor.
+- The 2026-07-22 PSR table (kalman 0.9554, reference 0.9378, ibs 0.9932, dcc 0.9773, hmm 0.9510, quantile 0.9431, rmt 0.9368) is the deploy-verification reference — **AMENDED after T7**: `rstrat_write_returns` now serializes at `digits=10` (jsonlite's default 4 decimal places truncated sub-1% daily returns to ~2 significant figures; the 1e-9 reconciliation invariant was structurally impossible against it). Post-deploy PSRs therefore shift ONCE, slightly, for every sleeve (the scorer loads the emitted JSONL). Deploy check is now: `--workers 1` vs `--workers 4` bit-identical on the deterministic set (same code, same serialization); vs the 2026-07-22 table within |ΔPSR| ≤ 0.02 with the shift documented; the first post-deploy leaderboard becomes the NEW baseline table.
 - Spec constants (verbatim): `MIN_RETURN_VOL_ANN = 0.01`; cost model `net_t = gross_t − turnover_t × cost_bps/1e4`; snapshot dir `data/research/r_strategy_returns/snapshots/asof=<run-date>/`; `TimeoutStartSec=21600`; workers default 4.
 
 ---
@@ -2126,7 +2126,7 @@ git commit -m "chore(rstrat): determinism pins, parallel-sized unit budget, wave
 
 - [ ] **Step 1: Full local CI mirror.** Run `just pre-push` from the worktree. Expected: green (ruff, mypy+pytest on the branch diff, config validate, OpenAPI/guard drift). Fix anything red before proceeding.
 
-- [ ] **Step 2: Gross-PSR regression proof (the deploy-verification invariant).** On gmk (or any host with the real price cache), run BOTH:
+- [ ] **Step 2: Gross-PSR regression proof (per the AMENDED Global Constraints entry: workers-1-vs-4 bit-identity on the deterministic set; vs the 2026-07-22 production table only within |ΔPSR| ≤ 0.02 — T7's digits=10 serialization fix shifts every sleeve's PSR once; capture the first post-deploy leaderboard as the new baseline).** On gmk (or any host with the real price cache), run BOTH:
 
 ```bash
 python scripts/run_r_strategies.py --as-of <today> --skip-promote --workers 1 --state-path /tmp/p0_check_seq.json --out-dir /tmp/p0_out_seq
