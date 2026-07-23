@@ -100,6 +100,24 @@ class NewsSentimentConfig:
     max_articles: int = 50
     lookback_hours: int = 24
     base_url: str = CRYPTOCOMPARE_NEWS_URL
+    # Raw-response TTL (per asset): one HTTP call per asset per window serves BOTH
+    # fetch() and fetch_headlines(), bounding daily quota regardless of caller cadence.
+    # Quota incident 2026-07-23: the 5-min signal-cache refresh drove 484 calls/day
+    # against the account's 100/day cap. 1800s x 2 assets = 96 calls/day — fits.
+    # 0 disables the cache (tests / ad-hoc CLI).
+    ttl_seconds: float = 1800.0
+
+
+def _rate_limit_message(data) -> str | None:
+    """CryptoCompare signals rate limiting as an HTTP **200** body (Type=99) —
+    invisible to raise_for_status/429 handling. Return its message, else None."""
+    if not isinstance(data, dict):
+        return None
+    if data.get("Type") == 99 or (
+        data.get("Response") == "Error" and "rate limit" in str(data.get("Message", "")).lower()
+    ):
+        return str(data.get("Message") or "rate limited")
+    return None
 
 
 class NewsSentimentAnalyzer:
@@ -117,6 +135,52 @@ class NewsSentimentAnalyzer:
     def __init__(self, config: NewsSentimentConfig | None = None) -> None:
         self._config = config or NewsSentimentConfig()
         self._limiter = SyncRateLimiter(requests_per_second=10)
+        # asset -> (monotonic timestamp, raw response dict). Rate-limited bodies are
+        # cached too: re-fetching every cycle during a limited window burns quota
+        # for nothing (and the tripwire warning re-fires on the next real fetch).
+        self._response_cache: dict[str, tuple[float, dict]] = {}
+
+    # ── Shared fetch (TTL-cached) ───────────────────────────────────
+
+    def _get_response(self, asset: str) -> dict:
+        """Return the raw News v2 response for one asset, TTL-cached per asset.
+
+        Raises on transport/HTTP errors (callers wrap in their fail-soft
+        try/except). Rate-limited 200-bodies (Type=99) trip a LOUD warning at
+        fetch time — once per TTL window per asset, not once per caller cycle.
+        """
+        key = asset.upper()
+        now = time.monotonic()
+        hit = self._response_cache.get(key)
+        if hit is not None and now - hit[0] < self._config.ttl_seconds:
+            return hit[1]
+        params: dict[str, str] = {"lang": "EN", "categories": key}
+        if self._config.api_key:
+            params["api_key"] = self._config.api_key
+        with httpx.Client(timeout=self._config.timeout) as client:
+            self._limiter.acquire()
+            resp = client.get(self._config.base_url, params=params)
+            if self._limiter.handle_response(resp):
+                self._limiter.acquire()
+                resp = client.get(self._config.base_url, params=params)
+            resp.raise_for_status()
+            data = resp.json()
+        if not isinstance(data, dict):
+            data = {}
+        rl_msg = _rate_limit_message(data)
+        if rl_msg:
+            # The PR-A2b degeneration class in a new disguise: HTTP 200 + zero
+            # articles. Without this warning the accrual silently fills with
+            # all-zero rows while every health signal looks green.
+            logger.warning(
+                "CryptoCompare rate limited (HTTP 200 Type=99) for %s — news features "
+                "will degrade to zero-article defaults until quota resets: %s",
+                key,
+                rl_msg,
+            )
+        if self._config.ttl_seconds > 0:
+            self._response_cache[key] = (now, data)
+        return data
 
     # ── Public API ──────────────────────────────────────────────────
 
@@ -132,23 +196,7 @@ class NewsSentimentAnalyzer:
         """
         with log_timing(logger, "news_sentiment_fetch", asset=asset):
             try:
-                params: dict[str, str] = {
-                    "lang": "EN",
-                    "categories": asset.upper(),
-                }
-                if self._config.api_key:
-                    params["api_key"] = self._config.api_key
-
-                with httpx.Client(timeout=self._config.timeout) as client:
-                    self._limiter.acquire()
-                    resp = client.get(self._config.base_url, params=params)
-                    if self._limiter.handle_response(resp):
-                        self._limiter.acquire()
-                        resp = client.get(self._config.base_url, params=params)
-                    resp.raise_for_status()
-                    data = resp.json()
-
-                return self._parse_response(data)
+                return self._parse_response(self._get_response(asset))
             except Exception:
                 logger.warning(
                     "News sentiment fetch failed for %s",
@@ -164,19 +212,10 @@ class NewsSentimentAnalyzer:
         raw titles for :class:`ClaudeNewsAnalyzer` — ``fetch`` aggregates and
         discards them. Same endpoint, same fail-soft contract: any error →
         ``[]`` (the analyzer then returns its neutral default), never raises.
+        Shares the per-asset TTL response cache with :meth:`fetch`.
         """
         try:
-            params: dict[str, str] = {"lang": "EN", "categories": asset.upper()}
-            if self._config.api_key:
-                params["api_key"] = self._config.api_key
-            with httpx.Client(timeout=self._config.timeout) as client:
-                self._limiter.acquire()
-                resp = client.get(self._config.base_url, params=params)
-                if self._limiter.handle_response(resp):
-                    self._limiter.acquire()
-                    resp = client.get(self._config.base_url, params=params)
-                resp.raise_for_status()
-                data = resp.json()
+            data = self._get_response(asset)
             articles = data.get("Data", [])
             if not isinstance(articles, list):
                 return []
