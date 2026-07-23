@@ -417,3 +417,147 @@ class TestKeywordLists:
         """All terms should be lowercase for consistent matching."""
         for term in BULLISH_TERMS + BEARISH_TERMS:
             assert term == term.lower(), f"Term not lowercase: {term}"
+
+
+# ── Rate-limit tripwire + response TTL cache (quota incident 2026-07-23) ──
+
+
+def _mock_client(monkeypatch, body: dict):
+    """Patch httpx.Client so every GET returns `body` as HTTP 200; return the mock."""
+    client = MagicMock()
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.json.return_value = body
+    resp.raise_for_status.return_value = None
+    client.get.return_value = resp
+    cm = MagicMock()
+    cm.__enter__.return_value = client
+    cm.__exit__.return_value = False
+    monkeypatch.setattr(
+        "sibyl.domains.crypto.data.news_sentiment.httpx.Client", MagicMock(return_value=cm)
+    )
+    return client
+
+
+_RATE_LIMITED_BODY = {
+    "Response": "Error",
+    "Message": "You are over your rate limit please upgrade your account!",
+    "Type": 99,
+    "Data": {},
+}
+
+
+class TestRateLimitTripwire:
+    """CryptoCompare returns rate-limit errors as HTTP 200 bodies (Type=99) —
+    they must be LOUD, not silent all-zero degradation (the PR-A2b class)."""
+
+    def test_rate_limited_fetch_logs_warning(self, monkeypatch, caplog):
+        _mock_client(monkeypatch, _RATE_LIMITED_BODY)
+        analyzer = NewsSentimentAnalyzer(NewsSentimentConfig(api_key="k"))
+        with caplog.at_level("WARNING"):
+            snap = analyzer.fetch("BTC")
+        assert snap.is_default
+        assert any("rate limit" in r.message.lower() for r in caplog.records)
+
+    def test_rate_limited_headlines_logs_warning_returns_empty(self, monkeypatch, caplog):
+        _mock_client(monkeypatch, _RATE_LIMITED_BODY)
+        analyzer = NewsSentimentAnalyzer(NewsSentimentConfig(api_key="k"))
+        with caplog.at_level("WARNING"):
+            titles = analyzer.fetch_headlines("ETH")
+        assert titles == []
+        assert any("rate limit" in r.message.lower() for r in caplog.records)
+
+    def test_rate_limited_response_is_cached_no_hammering(self, monkeypatch):
+        # During a limited window, re-fetching every cycle burns quota for nothing —
+        # the limited body must be cached like any other response.
+        client = _mock_client(monkeypatch, _RATE_LIMITED_BODY)
+        analyzer = NewsSentimentAnalyzer(NewsSentimentConfig(api_key="k"))
+        analyzer.fetch("BTC")
+        analyzer.fetch("BTC")
+        analyzer.fetch_headlines("BTC")
+        assert client.get.call_count == 1
+
+    def test_normal_body_no_warning(self, monkeypatch, caplog):
+        body = {"Data": [{"title": "BTC rally", "published_on": int(time.time())}]}
+        _mock_client(monkeypatch, body)
+        analyzer = NewsSentimentAnalyzer(NewsSentimentConfig(api_key="k"))
+        with caplog.at_level("WARNING"):
+            snap = analyzer.fetch("BTC")
+        assert not snap.is_default
+        assert not any("rate limit" in r.message.lower() for r in caplog.records)
+
+
+class TestResponseTTLCache:
+    """One HTTP call per asset per TTL window serves both fetch() and
+    fetch_headlines() — bounds daily quota regardless of caller cadence
+    (the 5-min signal-cache refresh burned 484 calls/day against a 100/day cap)."""
+
+    def test_config_default_ttl(self):
+        assert NewsSentimentConfig().ttl_seconds == 1800.0
+
+    def test_second_fetch_within_ttl_uses_cache(self, monkeypatch):
+        body = {"Data": [{"title": "BTC surge", "published_on": int(time.time())}]}
+        client = _mock_client(monkeypatch, body)
+        analyzer = NewsSentimentAnalyzer(NewsSentimentConfig(api_key="k"))
+        s1 = analyzer.fetch("BTC")
+        s2 = analyzer.fetch("BTC")
+        assert client.get.call_count == 1
+        assert s1 == s2
+
+    def test_cache_shared_between_fetch_and_headlines(self, monkeypatch):
+        body = {"Data": [{"title": "BTC surge", "published_on": int(time.time())}]}
+        client = _mock_client(monkeypatch, body)
+        analyzer = NewsSentimentAnalyzer(NewsSentimentConfig(api_key="k"))
+        analyzer.fetch("BTC")
+        titles = analyzer.fetch_headlines("BTC")
+        assert client.get.call_count == 1
+        assert titles == ["BTC surge"]
+
+    def test_assets_cached_independently(self, monkeypatch):
+        body = {"Data": []}
+        client = _mock_client(monkeypatch, body)
+        analyzer = NewsSentimentAnalyzer(NewsSentimentConfig(api_key="k"))
+        analyzer.fetch("BTC")
+        analyzer.fetch("ETH")
+        assert client.get.call_count == 2
+
+    def test_ttl_zero_disables_cache(self, monkeypatch):
+        body = {"Data": []}
+        client = _mock_client(monkeypatch, body)
+        analyzer = NewsSentimentAnalyzer(NewsSentimentConfig(api_key="k", ttl_seconds=0.0))
+        analyzer.fetch("BTC")
+        analyzer.fetch("BTC")
+        assert client.get.call_count == 2
+
+    def test_expired_entry_refetches(self, monkeypatch):
+        body = {"Data": []}
+        client = _mock_client(monkeypatch, body)
+        analyzer = NewsSentimentAnalyzer(NewsSentimentConfig(api_key="k", ttl_seconds=1800.0))
+        analyzer.fetch("BTC")
+        # Age the cache entry past the TTL
+        key, (ts, data) = next(iter(analyzer._response_cache.items()))
+        analyzer._response_cache[key] = (ts - 1801.0, data)
+        analyzer.fetch("BTC")
+        assert client.get.call_count == 2
+
+
+class TestNonRateLimitErrorBodies:
+    """Panel (GLM): a non-rate-limit Error body (e.g. invalid key) cached silently
+    for the full TTL would make a config error look like 'no news' for 30 minutes."""
+
+    def test_error_body_logs_warning(self, monkeypatch, caplog):
+        body = {"Response": "Error", "Message": "Invalid api key", "Type": 1, "Data": {}}
+        _mock_client(monkeypatch, body)
+        analyzer = NewsSentimentAnalyzer(NewsSentimentConfig(api_key="bad"))
+        with caplog.at_level("WARNING"):
+            snap = analyzer.fetch("BTC")
+        assert snap.is_default
+        assert any("Invalid api key" in r.message for r in caplog.records)
+
+    def test_error_body_not_double_warned_as_rate_limit(self, monkeypatch, caplog):
+        body = {"Response": "Error", "Message": "Invalid api key", "Type": 1, "Data": {}}
+        _mock_client(monkeypatch, body)
+        analyzer = NewsSentimentAnalyzer(NewsSentimentConfig(api_key="bad"))
+        with caplog.at_level("WARNING"):
+            analyzer.fetch("BTC")
+        assert not any("rate limit" in r.message.lower() for r in caplog.records)
