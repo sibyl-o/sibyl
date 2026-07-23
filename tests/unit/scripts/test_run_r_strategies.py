@@ -225,6 +225,7 @@ def test_reconcile_is_idempotent(tmp_path):
 def test_run_seeds_trials_and_floors_n_trials(tmp_path, monkeypatch):
     """run() must (fail-soft) seed strategy_trials for each discovered sleeve
     and pass the domain ever-tried count as the tournament's n_trials_floor."""
+    monkeypatch.chdir(tmp_path)
     from scripts import run_r_strategies as rrs
 
     calls = {"seeded": [], "floor": None}
@@ -262,6 +263,7 @@ def test_run_seeds_trials_and_floors_n_trials(tmp_path, monkeypatch):
 
 
 def test_run_without_db_is_unchanged(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     from scripts import run_r_strategies as rrs
 
     monkeypatch.setattr(rrs, "_get_db", lambda: (_ for _ in ()).throw(RuntimeError("no db")))
@@ -333,3 +335,45 @@ def test_run_passes_roster_cost_and_weights_params_to_scorer(tmp_path, monkeypat
     assert unlisted["assumed_daily_turnover"] == 0.25
     assert unlisted["timeout_s"] == 900
     assert unlisted["weights_out"] is None
+
+
+def test_snapshot_returns_copies_and_is_vintage_scoped(tmp_path):
+    from scripts.run_r_strategies import snapshot_returns
+
+    out = tmp_path / "returns"
+    (out / "weights").mkdir(parents=True)
+    (out / "alpha.jsonl").write_text('{"date":"d","return":0.01}\n')
+    (out / "weights" / "alpha.jsonl").write_text('{"date":"d","weights":{"A":1.0}}\n')
+    snap = snapshot_returns(str(out), "2026-07-23", ok_names={"alpha"})
+    assert (snap / "alpha.jsonl").read_text().startswith('{"date"')
+    assert (snap / "weights" / "alpha.jsonl").exists()
+    # A LATER vintage never touches the earlier one.
+    (out / "alpha.jsonl").write_text('{"date":"d","return":0.99}\n')
+    snapshot_returns(str(out), "2026-07-30", ok_names={"alpha"})
+    assert '"return":0.01' in (snap / "alpha.jsonl").read_text()
+
+
+def test_snapshot_excludes_stale_failed_sleeves(tmp_path):
+    """PANEL FINDING (HIGH): a sleeve that FAILED this run leaves last week's
+    file in out_dir — it must NOT enter this week's vintage."""
+    from scripts.run_r_strategies import snapshot_returns
+
+    out = tmp_path / "returns"
+    out.mkdir()
+    (out / "fresh.jsonl").write_text("fresh\n")
+    (out / "stale_from_last_week.jsonl").write_text("stale\n")
+    snap = snapshot_returns(str(out), "2026-07-23", ok_names={"fresh"})
+    assert (snap / "fresh.jsonl").exists()
+    assert not (snap / "stale_from_last_week.jsonl").exists()
+
+
+def test_snapshot_same_asof_replaces_itself(tmp_path):
+    from scripts.run_r_strategies import snapshot_returns
+
+    out = tmp_path / "returns"
+    out.mkdir()
+    (out / "a.jsonl").write_text("v1\n")
+    snapshot_returns(str(out), "2026-07-23", ok_names={"a"})
+    (out / "a.jsonl").write_text("v2\n")
+    snap = snapshot_returns(str(out), "2026-07-23", ok_names={"a"})
+    assert (snap / "a.jsonl").read_text() == "v2\n"
