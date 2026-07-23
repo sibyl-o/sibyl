@@ -314,3 +314,143 @@ class TestCallLlmOllamaTemp:
         with patch.object(urllib.request, "urlopen", side_effect=fake_urlopen):
             synth_module._call_ollama("p", temperature=None)
         assert captured["body"]["options"]["temperature"] == 0.2
+
+
+# ── WS2-B panel orchestration ─────────────────────────────────────
+
+
+def _leg_json(lens_i: int) -> str:
+    """Distinct valid leg output per lens index (formula/pruner/regime/transfer)."""
+    shapes = [
+        {
+            "feature_additions": [{"name": f"nf_{lens_i}", "formula": "abs(close_return_5d)"}],
+            "feature_subset": None,
+        },
+        {"feature_additions": [], "feature_subset": [f"stale_{lens_i}"]},
+        {
+            "feature_additions": [{"name": f"rg_{lens_i}", "formula": "z_score(vix, 20)"}],
+            "feature_subset": None,
+        },
+        {"feature_additions": [], "feature_subset": None},
+    ]
+    hyp = {
+        "title": f"leg-{lens_i}-completely-distinct-idea-{'x' * lens_i}",
+        "rationale": f"unique rationale body number {lens_i} "
+        + " ".join(f"word{lens_i}{j}" for j in range(6)),
+        "domain": "equities",
+        "source_lesson_ids": [42],
+        **shapes[lens_i],
+    }
+    return json.dumps({"summary": "s", "patterns": [], "hypotheses": [hyp]})
+
+
+LESSONS_STUB = [{"id": 42, "summary": "x", "created_at": "2026-07-20T10:00:00+00:00"}]
+
+
+def _run_main_panel(synth_module, argv_extra, llm_side_effect):
+    """Drive main() with panel flags, everything below _call_llm mocked."""
+    written = {}
+    enqueued = []
+
+    def fake_write(parsed, *, source_lesson_ids, panel=None):
+        written.update({"parsed": parsed, "panel": panel})
+        return 77
+
+    def fake_enqueue(parsed, *, synth_lesson_id, max_n, dry_run=False, extras=None):
+        enqueued.append({"parsed": parsed, "extras": extras})
+        return [1]
+
+    with (
+        patch.object(synth_module, "_gather_lessons", return_value=LESSONS_STUB) as gl,
+        patch.object(synth_module, "_gather_tournament_state", return_value={"present": False}),
+        patch.object(synth_module, "_gather_conditioning_eval", return_value={"present": False}),
+        patch.object(synth_module, "_gather_recent_synthesis_titles", return_value=["old-t"]),
+        patch.object(synth_module, "_call_llm", side_effect=llm_side_effect) as llm,
+        patch.object(synth_module, "_write_synthesis_lesson", side_effect=fake_write),
+        patch.object(synth_module, "_enqueue_hypotheses", side_effect=fake_enqueue),
+        patch.object(sys, "argv", ["weekly_lessons_synthesis.py", *argv_extra]),
+    ):
+        rc = synth_module.main()
+    return rc, written, enqueued, gl, llm
+
+
+class TestPanelPath:
+    def test_full_panel_end_to_end(self, synth_module) -> None:
+        outs = [(_leg_json(i), "claude") for i in range(4)]
+        rc, written, enqueued, gl, llm = _run_main_panel(synth_module, ["--panel", "4"], outs)
+        assert rc == 0
+        assert llm.call_count == 4
+        # panel gather excludes synthesis kind
+        # 2 calls: the unconditional legacy-shape gather at the top of
+        # main() (kept for --panel-0 byte-identity) + the panel branch's
+        # kinds-allowlisted re-gather. The kinds-aware call is the LAST one.
+        panel_call = gl.call_args_list[-1]
+        assert "synthesis" not in (panel_call.kwargs.get("kinds") or [])
+        assert panel_call.kwargs.get("kinds")  # explicit allowlist present
+        # provenance
+        panel = written["panel"]
+        assert panel["tier"] == "full_panel"
+        assert len(panel["legs"]) == 4
+        assert len(panel["candidates"]) == 4
+        # final shape is legacy — no enrichment leakage
+        for h in written["parsed"]["hypotheses"]:
+            assert "source_lesson_ids" not in h and "lens" not in h
+        # ticket extras carry enrichment
+        extras = enqueued[0]["extras"]
+        any_extra = next(iter(extras.values()))
+        assert set(any_extra) == {
+            "lens",
+            "contributing_lenses",
+            "origin_candidate_id",
+            "source_lesson_ids",
+        }
+
+    def test_degraded_panel_two_legs(self, synth_module) -> None:
+        outs = [(_leg_json(0), "claude"), (None, "none"), (_leg_json(2), "ollama"), (None, "none")]
+        rc, written, *_ = _run_main_panel(synth_module, ["--panel", "4"], outs)
+        assert rc == 0
+        assert written["panel"]["tier"] == "degraded_panel"
+        outcomes = [leg["outcome"] for leg in written["panel"]["legs"]]
+        assert outcomes.count("provider_none") == 2
+
+    def test_zero_legs_exit_1(self, synth_module) -> None:
+        outs = [(None, "none")] * 4
+        rc, written, enqueued, *_ = _run_main_panel(synth_module, ["--panel", "4"], outs)
+        assert rc == 1 and not written and not enqueued
+
+    def test_quiet_week_two_parsed_zero_candidates(self, synth_module) -> None:
+        empty = json.dumps({"summary": "q", "patterns": [], "hypotheses": []})
+        outs = [(empty, "claude"), (empty, "claude"), (None, "none"), (None, "none")]
+        rc, written, *_ = _run_main_panel(synth_module, ["--panel", "4"], outs)
+        assert rc == 0
+        assert written["parsed"]["summary"] == "quiet week, no new themes"
+        assert written["panel"]["tier"] == "degraded_panel"
+
+    def test_panel_0_byte_identical_legacy(self, synth_module) -> None:
+        """THE regression guard: --panel 0 must produce exactly today's prompt."""
+        captured = {}
+
+        def fake_llm(prompt, **kw):
+            captured["prompt"] = prompt
+            captured.setdefault("n", 0)
+            captured["n"] += 1
+            return json.dumps({"summary": "s", "patterns": [], "hypotheses": []}), "claude"
+
+        with (
+            patch.object(synth_module, "_gather_lessons", return_value=LESSONS_STUB) as gl,
+            patch.object(synth_module, "_gather_tournament_state", return_value={"present": False}),
+            patch.object(
+                synth_module, "_gather_conditioning_eval", return_value={"present": False}
+            ),
+            patch.object(synth_module, "_call_llm", side_effect=fake_llm),
+            patch.object(synth_module, "_write_synthesis_lesson", return_value=1),
+            patch.object(synth_module, "_enqueue_hypotheses", return_value=[]),
+            patch.object(sys, "argv", ["weekly_lessons_synthesis.py"]),
+        ):
+            rc = synth_module.main()
+        assert rc == 0 and captured["n"] == 1
+        expected = synth_module._build_synthesis_prompt(
+            LESSONS_STUB, {"present": False}, max_hypotheses=5, conditioning={"present": False}
+        )
+        assert captured["prompt"] == expected  # byte-identical
+        assert gl.call_args.kwargs.get("kinds") is None or "kinds" not in gl.call_args.kwargs
