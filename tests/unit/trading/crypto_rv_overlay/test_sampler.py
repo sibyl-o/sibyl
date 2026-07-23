@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from sibyl.domains.crypto.density_v18 import V18Density
+from sibyl.trading.crypto_rv_overlay.fills import PendingFill
 from sibyl.trading.crypto_rv_overlay.sampler import SamplerState, evaluate_bracket
 
 _NOW = datetime(2026, 7, 22, 12, 0, tzinfo=UTC)
@@ -282,3 +283,67 @@ class TestSamplerStateOpenLegPersistence:
         rehydrated.rehydrate()
         assert rehydrated.open_leg("E1", "v18") == leg_v18
         assert rehydrated.open_leg("E1", "lognormal") == leg_lognormal
+
+
+def _pending_fill(contract_id="KXBTC-1", side="yes", quote_price_cents=45, size_cents=450):
+    return PendingFill(
+        contract_id=contract_id,
+        side=side,
+        quote_price_cents=quote_price_cents,
+        quote_bid_cents=40,
+        quote_ask_cents=45,
+        size_cents=size_cents,
+        proposed_at=0.0,
+    )
+
+
+class TestSamplerStatePendingFills:
+    """The cross-cycle pickoff guard's transient store -- mirrors the
+    ``_open_legs`` accessors' shape, but (per the class docstring) is never
+    persisted to the sidecar."""
+
+    def test_has_pending_fill_false_until_marked(self):
+        state = SamplerState(bankroll_cents=10_000)
+        assert state.has_pending_fill("KXBTC-1EVT", "v18") is False
+        state.mark_pending("KXBTC-1EVT", "v18", _pending_fill())
+        assert state.has_pending_fill("KXBTC-1EVT", "v18") is True
+        # a different density variant on the SAME event is a separate slot
+        assert state.has_pending_fill("KXBTC-1EVT", "lognormal") is False
+
+    def test_pending_fill_returns_the_stored_object(self):
+        state = SamplerState(bankroll_cents=10_000)
+        pending = _pending_fill()
+        state.mark_pending("KXBTC-1EVT", "v18", pending)
+        assert state.pending_fill("KXBTC-1EVT", "v18") == pending
+        assert state.pending_fill("KXBTC-1EVT", "lognormal") is None
+
+    def test_clear_pending_removes_it(self):
+        state = SamplerState(bankroll_cents=10_000)
+        state.mark_pending("KXBTC-1EVT", "v18", _pending_fill())
+        state.clear_pending("KXBTC-1EVT", "v18")
+        assert state.has_pending_fill("KXBTC-1EVT", "v18") is False
+        assert state.pending_fill("KXBTC-1EVT", "v18") is None
+
+    def test_clear_pending_missing_key_is_a_noop(self):
+        state = SamplerState(bankroll_cents=10_000)
+        state.clear_pending("KXBTC-1EVT", "v18")  # must not raise
+
+    def test_pending_items_lists_all_entries(self):
+        state = SamplerState(bankroll_cents=10_000)
+        p1 = _pending_fill(contract_id="KXBTC-1")
+        p2 = _pending_fill(contract_id="KXBTC-2")
+        state.mark_pending("E1", "v18", p1)
+        state.mark_pending("E2", "lognormal", p2)
+        items = dict(state.pending_items())
+        assert items[("E1", "v18")] == p1
+        assert items[("E2", "lognormal")] == p2
+
+    def test_pending_fills_are_not_persisted_to_the_open_legs_sidecar(self, tmp_path):
+        path = tmp_path / "open_legs.json"
+        state = SamplerState(bankroll_cents=10_000, open_legs_path=path)
+        state.mark_pending("KXBTC-1EVT", "v18", _pending_fill())
+        assert not path.exists()  # transient -- no sidecar write at all
+
+        rehydrated = SamplerState(bankroll_cents=10_000, open_legs_path=path)
+        rehydrated.rehydrate()
+        assert rehydrated.has_pending_fill("KXBTC-1EVT", "v18") is False

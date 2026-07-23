@@ -27,6 +27,12 @@ class OpenLeg:
     density_variant: DensityVariant
     opened_at: datetime
     expiry: datetime
+    # MUST keep the `= False` default: open_leg_store reconstructs legs via
+    # `OpenLeg(**kwargs)` from a JSON sidecar, and a sidecar written before
+    # this field existed lacks the key -- a non-default field would raise
+    # TypeError there and (via that module's fail-soft path) silently wipe
+    # the recovered book on the first restart after this field ships.
+    picked_off: bool = False
 
 
 @dataclass(frozen=True)
