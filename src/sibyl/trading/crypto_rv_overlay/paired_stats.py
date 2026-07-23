@@ -47,6 +47,41 @@ class PairedSoakResult:
     picked_off_rate_pooled: float  # diagnostic: over both variants
 
 
+def _dedup_settled_rows(events: list[SoakEvent]) -> list[SoakEvent]:
+    """Collapse duplicate TRADED settlement rows.
+
+    ``settle_expired_positions`` does ``append_soak_event(row)`` THEN
+    ``state.mark_closed(...)`` -- a crash between those two calls leaves the
+    leg in the open-legs sidecar, so a restart re-settles the SAME rehydrated
+    leg and appends a second, duplicate traded row for it. Left undeduped,
+    that duplicate double-counts the leg in every paired-PnL stat below --
+    exactly the silent bias this soak exists to eliminate.
+
+    A traded position is uniquely identified by ``(event_ticker,
+    density_variant, opened_at)`` (rule 7: at most one leg per event per
+    variant; ``opened_at`` is fixed at open time and a re-settle reuses the
+    same rehydrated leg, so it carries the SAME ``opened_at``). Keeps the
+    FIRST occurrence per key.
+
+    ``traded=False`` (skip) rows are passed through untouched -- multiple
+    skip rows per (event, variant) across cycles are legitimate (one per
+    poll cycle the bracket was evaluated-and-skipped) and must all be
+    counted.
+    """
+    seen: set[tuple[str, str, str | None]] = set()
+    deduped: list[SoakEvent] = []
+    for e in events:
+        if not e.traded:
+            deduped.append(e)
+            continue
+        key = (e.event_ticker, e.density_variant, e.opened_at)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(e)
+    return deduped
+
+
 def _traded_settled(events: list[SoakEvent], variant: str | None = None) -> list[SoakEvent]:
     return [
         e
@@ -66,6 +101,7 @@ def _is_adverse(e: SoakEvent) -> bool:
 
 
 def compute_paired_comparison(events: list[SoakEvent]) -> PairedSoakResult:
+    events = _dedup_settled_rows(events)
     v18_events = _traded_settled(events, "v18")
     n_v18 = len(v18_events)
     v18_pnls = np.array([e.event_pnl_cents for e in v18_events], dtype=float)

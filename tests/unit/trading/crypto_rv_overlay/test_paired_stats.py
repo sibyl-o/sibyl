@@ -3,10 +3,24 @@ from __future__ import annotations
 import pytest
 
 from sibyl.trading.crypto_rv_overlay.ledger import SoakEvent
-from sibyl.trading.crypto_rv_overlay.paired_stats import compute_paired_comparison, evaluate_stop_go
+from sibyl.trading.crypto_rv_overlay.paired_stats import (
+    _dedup_settled_rows,
+    compute_paired_comparison,
+    evaluate_stop_go,
+)
 
 
-def _settled(event_ticker, variant, pnl, *, cycle="c1", outcome_yes=True, side="yes"):
+def _settled(
+    event_ticker,
+    variant,
+    pnl,
+    *,
+    cycle="c1",
+    outcome_yes=True,
+    side="yes",
+    opened_at="2026-07-22T00:00:00+00:00",
+    settled_at="2026-07-22T01:00:00+00:00",
+):
     return SoakEvent(
         event_ticker=event_ticker,
         density_variant=variant,
@@ -19,10 +33,30 @@ def _settled(event_ticker, variant, pnl, *, cycle="c1", outcome_yes=True, side="
         picked_off=False,
         as_halted=False,
         skip_reason=None,
-        opened_at="2026-07-22T00:00:00+00:00",
-        settled_at="2026-07-22T01:00:00+00:00",
+        opened_at=opened_at,
+        settled_at=settled_at,
         outcome_yes=outcome_yes,
         event_pnl_cents=float(pnl),
+    )
+
+
+def _skip(event_ticker, variant, reason, *, cycle="c1"):
+    return SoakEvent(
+        event_ticker=event_ticker,
+        density_variant=variant,
+        cycle_id=cycle,
+        traded=False,
+        side=None,
+        entry_price_cents=None,
+        n_contracts=None,
+        fee_cents=None,
+        picked_off=False,
+        as_halted=False,
+        skip_reason=reason,
+        opened_at=None,
+        settled_at=None,
+        outcome_yes=None,
+        event_pnl_cents=None,
     )
 
 
@@ -103,6 +137,65 @@ class TestComputePairedComparison:
         result = compute_paired_comparison([])
         assert result.n_v18 == 0
         assert result.n_paired == 0
+
+    def test_duplicate_traded_row_from_crash_resettle_counted_once(self):
+        # Simulates the settle-then-mark-closed crash window: append_soak_event
+        # durably wrote the traded row, then the process died before
+        # state.mark_closed removed the leg from the sidecar -- restart
+        # re-settles the same rehydrated leg (same event_ticker/variant/
+        # opened_at) and appends a second, duplicate traded row.
+        events = [
+            _settled(
+                "E1",
+                "v18",
+                100,
+                opened_at="2026-07-22T00:00:00+00:00",
+                settled_at="2026-07-22T01:00:00+00:00",
+            ),
+            _settled(
+                "E1",
+                "v18",
+                100,
+                opened_at="2026-07-22T00:00:00+00:00",
+                settled_at="2026-07-22T02:00:00+00:00",
+            ),
+            _settled("E1", "lognormal", 40, opened_at="2026-07-22T00:00:00+00:00"),
+        ]
+        result = compute_paired_comparison(events)
+        assert result.n_v18 == 1
+        assert result.v18_mean_pnl_cents == 100.0
+        assert result.n_paired == 1
+        assert result.paired_mean_delta_cents == 60.0
+
+    def test_distinct_reentry_legs_both_counted(self):
+        # Same event+variant but a DIFFERENT opened_at is a legitimate
+        # re-entry (the bracket closed, then traded again later) -- the
+        # dedup must not collapse these.
+        events = [
+            _settled("E1", "v18", 100, opened_at="2026-07-22T00:00:00+00:00"),
+            _settled("E1", "v18", -50, opened_at="2026-07-22T05:00:00+00:00"),
+        ]
+        result = compute_paired_comparison(events)
+        assert result.n_v18 == 2
+        assert result.v18_mean_pnl_cents == 25.0
+
+    def test_duplicate_skip_rows_not_deduped(self):
+        # Multiple skip rows per (event, variant) across cycles are
+        # legitimate (one per poll cycle the bracket was evaluated) and must
+        # all be counted -- the dedup is traded-only.
+        events = [
+            _skip("E1", "v18", "spread_out_of_band", cycle="c1"),
+            _skip("E1", "v18", "spread_out_of_band", cycle="c2"),
+            _skip("E1", "v18", "spread_out_of_band", cycle="c3"),
+            _settled("E1", "v18", 100),
+        ]
+        result = compute_paired_comparison(events)
+        # Skip rows don't feed compute_paired_comparison's counters directly,
+        # so assert via the dedup helper itself for a direct, unambiguous check.
+        deduped = _dedup_settled_rows(events)
+        skip_rows = [e for e in deduped if not e.traded]
+        assert len(skip_rows) == 3
+        assert result.n_v18 == 1
 
 
 class TestEvaluateStopGo:

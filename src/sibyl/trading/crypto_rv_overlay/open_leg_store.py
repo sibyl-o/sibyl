@@ -116,7 +116,7 @@ def save_to(path: Path, legs: dict[tuple[str, str], OpenLeg]) -> None:
             os.fsync(f.fileno())
         os.replace(tmp, path)
     except Exception:
-        logger.warning("save_to: write failed for %s", path, exc_info=True)
+        logger.error("save_to: write failed for %s", path, exc_info=True)
 
 
 def load_from(path: Path) -> dict[tuple[str, str], OpenLeg]:
