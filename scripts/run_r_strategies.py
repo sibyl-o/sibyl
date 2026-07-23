@@ -60,9 +60,11 @@ def score_into_tournament(
 ) -> RoundResult | None:
     """Register (if new), run, and record one strategy's round. Returns the round
     (or ``None`` when the run failed / was too short — then nothing is recorded)."""
-    parent_model_id = model_id or strategy_model_id(name)
     if name not in tournament.state.challengers:
-        tournament.register_challenger(ChallengerSpec(name=name, parent_model_id=parent_model_id))
+        # R sleeves have no parent/incumbent — empty lineage. (The old
+        # parent_model_id=rstrat_<name> equalled the promotion target after the
+        # B2 prefix fix and tripped the incumbent self-promotion refusal.)
+        tournament.register_challenger(ChallengerSpec(name=name, parent_model_id=""))
     out_path = str(Path(out_dir) / f"{name}.jsonl")
     result = scorer(
         script,
@@ -155,7 +157,9 @@ def run(
     # 2026-07-21). A larger concurrent roster honestly RAISES the DSR
     # multiple-testing n_trials — that is the correct semantic, not a loophole.
     cap = max(len(strategies) + 4, MAX_ACTIVE_CHALLENGERS)
-    tournament = StrategyTournament(domain=DOMAIN, state_path=state_path, max_active=cap)
+    tournament = StrategyTournament(
+        domain=DOMAIN, state_path=state_path, max_active=cap, model_id_prefix=MODEL_ID_PREFIX
+    )
     Path(out_dir).mkdir(parents=True, exist_ok=True)
     registry = None
     if auto_promote:

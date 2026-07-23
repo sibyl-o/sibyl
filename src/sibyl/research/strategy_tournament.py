@@ -311,6 +311,7 @@ class StrategyTournament(Tournament):
         promotion_psr_delta: float = DEFAULT_PROMOTION_PSR_DELTA,
         promotion_streak_required: int = 4,
         max_active: int = MAX_ACTIVE_CHALLENGERS,
+        model_id_prefix: str = "",
     ) -> None:
         super().__init__(
             domain=domain,
@@ -320,6 +321,10 @@ class StrategyTournament(Tournament):
             promotion_streak_required=promotion_streak_required,
             max_active=max_active,
         )
+        self.model_id_prefix = model_id_prefix
+
+    def model_id_for(self, challenger_name: str) -> str:
+        return f"{self.model_id_prefix}{challenger_name}"
 
 
 class FuturesTournament(StrategyTournament):

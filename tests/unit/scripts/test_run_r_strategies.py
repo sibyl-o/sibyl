@@ -161,7 +161,12 @@ def test_failed_run_records_nothing(tmp_path) -> None:
     assert "alpha" in t.state.challengers  # but it was registered
 
 
-def test_score_into_tournament_sets_strategy_model_id(tmp_path) -> None:
+def test_score_into_tournament_registers_empty_parent_lineage(tmp_path) -> None:
+    """R sleeves have NO parent/incumbent model (wave-2 P0 B2): the old
+    parent_model_id=rstrat_<name> equalled the promotion target once
+    model_id_for prefixes it, tripping the incumbent self-promotion refusal
+    in auto_promote_eligible. score_into_tournament now registers with an
+    empty lineage regardless of the (now lineage-unused) model_id arg."""
     r_dir = _fake_r_dir(tmp_path)
     t = StrategyTournament(domain="rstrat", state_path=str(tmp_path / "s.json"))
     rr = runner.score_into_tournament(
@@ -174,4 +179,4 @@ def test_score_into_tournament_sets_strategy_model_id(tmp_path) -> None:
         scorer=lambda *a, **k: _round("alpha", ic=0.4),
     )
     assert rr is not None
-    assert t.state.challengers["alpha"]["parent_model_id"] == "rstrat_alpha"
+    assert t.state.challengers["alpha"]["parent_model_id"] == ""
