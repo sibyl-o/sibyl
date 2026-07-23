@@ -10,3 +10,10 @@ dependencies = [
 
 [project.scripts]
 expert-panel = "server:main"
+
+# Self-contained pytest config: stops rootdir discovery from climbing to the repo-root
+# pyproject (whose addopts require plugins this tool env doesn't carry). Run tests with:
+#   uv run --directory tools/mcp-expert-panel --with pytest python -m pytest -q
+[tool.pytest.ini_options]
+addopts = ""
+testpaths = ["test_server.py"]

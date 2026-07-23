@@ -9,11 +9,15 @@ Defaults = STRONGEST model + MAXIMUM thinking on every leg (the panel is only in
 HARD problems). Each leg is pinned to its best reasoning model and its top effort tier:
     Gemini    gemini-3.1-pro-preview      thinkingLevel=high   (max for 3.x; also the default)
     OpenAI    gpt-5.5-pro                 reasoning.effort=xhigh
-    Grok      grok-4.3                    reasoning_effort=high (the /chat/completions ceiling)
+    Grok      grok-4.5                    reasoning_effort=high (the /chat/completions ceiling)
     DeepSeek  deepseek-v4-pro             reasoning_effort=max  ("Think Max")
     GLM       glm-5.2                     reasoning_effort=max + thinking enabled
-    Kimi      kimi-k2.7-code              forced full thinking  (no dial to raise)
-    Mistral   mistral-medium-3-5          reasoning_effort=high  (EU reasoning flagship)
+    Kimi      kimi-k3                     forced full thinking  (no dial to raise)
+    Mistral   mistral-medium-2604         reasoning_effort=high  (EU reasoning flagship)
+
+The five /chat/completions legs STREAM (2026-07-23): long always-on-thinking generations
+used to die idle (blank ReadTimeouts, edge disconnects); streamed reasoning deltas keep the
+wire hot and a mid-stream death after partial content returns the partial + [WARN] tail.
 
 POLICY / COST
     - All PAID. Defaults deliberately MAXIMIZE thinking — economy is NOT the goal; correctness
@@ -123,7 +127,91 @@ MISTRAL_API_BASE = "https://api.mistral.ai/v1"
 # safe ceiling across all 7 (< Gemini's 65536 hard cap & DeepSeek's ~64K thinking cap). Billed per
 # actual token, so the generous cap is free insurance.
 DEFAULT_MAX_TOKENS = 64000
-HTTP_TIMEOUT = 600.0
+HTTP_TIMEOUT = 600.0  # non-streaming legs (Gemini, OpenAI /responses)
+
+# Streaming timeouts for the chat-completions legs (2026-07-23): the historical drop class
+# was 20+ blank ReadTimeouts + "Server disconnected" — long always-on-thinking generations
+# with ZERO bytes on the wire for minutes got killed (by us at 600s, or by provider edges).
+# Streaming keeps the wire hot (thinking models stream reasoning deltas), so `read` only
+# bounds the gap BETWEEN chunks; the asyncio cap bounds total wall time (> old 600s, so a
+# long k3/medium-2604 think is no longer a death sentence — but still bounded).
+STREAM_TIMEOUT = httpx.Timeout(connect=30.0, read=300.0, write=60.0, pool=30.0)
+STREAM_TOTAL_TIMEOUT = 1800.0
+
+# ---------------------------------------------------------------------------
+# Small pure helpers (unit-tested in test_server.py)
+# ---------------------------------------------------------------------------
+
+
+def _exc_str(exc: BaseException) -> str:
+    """Render an exception with its type name — httpx timeout classes str() to ''
+    which produced the historical blank '[ERROR] ... request failed: ' messages."""
+    msg = str(exc).strip()
+    return f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+
+
+def _error_payload_message(data) -> str | None:
+    """Extract an error message from a provider JSON body, or None if it isn't one.
+
+    Shapes: OpenAI-compat {"error": {"message": ...}} / {"error": "..."},
+    Mistral auth {"detail": "Unauthorized"} (no "error" key — this masqueraded as
+    'Unexpected Mistral response' 63 times), Mistral capacity {"object": "error",
+    "message": ...}.
+    """
+    if not isinstance(data, dict):
+        return None
+    err = data.get("error")
+    if isinstance(err, dict):
+        return str(err.get("message", err))
+    if err:
+        return str(err)
+    if data.get("detail"):
+        return str(data["detail"])
+    if data.get("object") == "error" and data.get("message"):
+        return str(data["message"])
+    return None
+
+
+_SSE_DONE = object()  # sentinel: the "data: [DONE]" terminator
+
+
+def _parse_sse_data(line: str):
+    """One SSE line -> chunk dict | _SSE_DONE | None (blank/comment/event/malformed)."""
+    if not line.startswith("data:"):
+        return None
+    payload = line[5:].strip()
+    if payload == "[DONE]":
+        return _SSE_DONE
+    try:
+        data = json.loads(payload)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _delta_text(chunk: dict) -> tuple[str, str | None]:
+    """Answer text + finish_reason from one stream chunk.
+
+    delta.content may be a str (most legs) or typed blocks (Mistral reasoning models:
+    keep type=="text", drop the thinking trace). delta.reasoning_content (DeepSeek/GLM/
+    Kimi/Grok thinking) is deliberately ignored — it isn't answer text, but its chunks
+    still reset the read timer, which is exactly why streaming fixes the drop class.
+    """
+    choices = chunk.get("choices") or []
+    if not choices:
+        return "", None
+    first = choices[0]
+    content = (first.get("delta") or {}).get("content")
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        text = "".join(
+            b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"
+        )
+    else:
+        text = ""
+    return text, first.get("finish_reason")
+
 
 # ---------------------------------------------------------------------------
 # Provider clients — each returns text or an "[ERROR] ..." string (never raises)
@@ -161,7 +249,7 @@ async def _gemini_respond(
             )
         data = resp.json()
     except Exception as exc:  # noqa: BLE001
-        return f"[ERROR] Gemini ({model}) request failed: {exc}"
+        return f"[ERROR] Gemini ({model}) request failed: {_exc_str(exc)}"
     if isinstance(data, dict) and data.get("error"):
         return f"[ERROR] Gemini ({model}): {data['error'].get('message', data['error'])}"
     try:
@@ -207,7 +295,7 @@ async def _openai_respond(
             )
         data = resp.json()
     except Exception as exc:  # noqa: BLE001
-        return f"[ERROR] OpenAI ({model}) request failed: {exc}"
+        return f"[ERROR] OpenAI ({model}) request failed: {_exc_str(exc)}"
     if isinstance(data, dict) and data.get("error"):
         return f"[ERROR] OpenAI ({model}): {data['error'].get('message', data['error'])}"
     try:
@@ -240,6 +328,15 @@ async def _chat_compat_respond(
 ) -> str:
     """Shared OpenAI-compatible /chat/completions client (Grok, DeepSeek, GLM, Kimi, Mistral).
 
+    STREAMING (2026-07-23): requests are sent with stream=True and accumulated chunk-by-chunk.
+    Rationale: the dominant historical failure was long always-on-thinking generations dying
+    with zero bytes on the wire — 20+ blank ReadTimeouts at the old 600s cap plus "Server
+    disconnected without sending a response" (provider edges killing idle connections).
+    Streamed reasoning deltas keep the connection hot, so only the gap BETWEEN chunks is
+    timeout-bounded; total wall time is capped at STREAM_TOTAL_TIMEOUT. A mid-stream death
+    after partial content returns the partial answer + a [WARN] tail instead of discarding
+    paid-for tokens.
+
     Reasoning is per-provider: forced/model-encoded for some (Kimi), a top-level dial for the
     rest (Grok/DeepSeek/GLM/Mistral). Each caller passes its OWN `extra_body` (e.g.
     {"reasoning_effort": "max"}) gated to its model id, so a reasoning param never leaks to a
@@ -251,37 +348,55 @@ async def _chat_compat_respond(
     messages = ([{"role": "system", "content": system}] if system else []) + [
         {"role": "user", "content": prompt}
     ]
-    body = {"model": model, "messages": messages, "max_tokens": max_tokens}
+    body = {"model": model, "messages": messages, "max_tokens": max_tokens, "stream": True}
     if extra_body:
         body.update(extra_body)
+    parts: list[str] = []
+    finish: str | None = None
     try:
-        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
-            resp = await client.post(
-                f"{base}/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json=body,
-            )
-        data = resp.json()
+        async with asyncio.timeout(STREAM_TOTAL_TIMEOUT):
+            async with httpx.AsyncClient(timeout=STREAM_TIMEOUT) as client:
+                async with client.stream(
+                    "POST",
+                    f"{base}/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=body,
+                ) as resp:
+                    if resp.status_code >= 400:
+                        raw = (await resp.aread()).decode("utf-8", errors="replace")
+                        try:
+                            msg = _error_payload_message(json.loads(raw)) or raw[:300]
+                        except ValueError:
+                            msg = raw[:300]
+                        return f"[ERROR] {label} ({model}) HTTP {resp.status_code}: {msg}"
+                    async for line in resp.aiter_lines():
+                        data = _parse_sse_data(line)
+                        if data is None:
+                            continue
+                        if data is _SSE_DONE:
+                            break
+                        err = _error_payload_message(data)
+                        if err:
+                            return f"[ERROR] {label} ({model}) {err}"
+                        piece, fr = _delta_text(data)
+                        if piece:
+                            parts.append(piece)
+                        if fr:
+                            finish = fr
     except Exception as exc:  # noqa: BLE001
-        return f"[ERROR] {label} ({model}) request failed: {exc}"
-    if isinstance(data, dict) and data.get("error"):
-        err = data["error"]
-        msg = err.get("message", err) if isinstance(err, dict) else err
-        return f"[ERROR] {label} ({model}): {msg}"
-    try:
-        content = data["choices"][0]["message"].get("content")
-        if isinstance(content, list):
-            # Reasoning models (e.g. Mistral medium-3-5) return content as typed blocks:
-            # [{"type":"thinking",...}, {"type":"text","text":...}] — keep only the answer text,
-            # drop the thinking trace. (DeepSeek/GLM/Kimi use a separate reasoning_content field.)
-            content = "".join(
-                b.get("text", "")
-                for b in content
-                if isinstance(b, dict) and b.get("type") == "text"
-            )
-        return content or f"[ERROR] {label} ({model}) empty content"
-    except (KeyError, IndexError, TypeError):
-        return f"[ERROR] Unexpected {label} response: {str(data)[:400]}"
+        partial = "".join(parts)
+        if partial:
+            # Paid-for tokens: return what arrived, flagged, instead of discarding it.
+            return partial + f"\n\n[WARN] {label} ({model}) stream interrupted: {_exc_str(exc)}"
+        return f"[ERROR] {label} ({model}) request failed: {_exc_str(exc)}"
+    text = "".join(parts)
+    if not text:
+        # Typical cause: thinking consumed the whole max_tokens budget (finish_reason=length).
+        return f"[ERROR] {label} ({model}) empty content (finish_reason={finish})"
+    return text
 
 
 def _reasoning_on(effort) -> bool:
@@ -307,18 +422,46 @@ _DEEPSEEK_EFFORT = {
 }
 
 
+# Models live-verified to accept top-level reasoning_effort (absent ⇒ "low", so omitting it
+# on a supported model silently degrades the leg — the #1431 regression: defaults bumped to
+# grok-4.5 while the gate still said 4.3-only, running every panel Grok leg at LOW effort).
+# Extend this tuple only after a live probe confirms the param doesn't 400.
+_GROK_REASONING_MODELS = ("grok-4.3", "grok-4.5")
+
+
+def _grok_extra(model: str, effort: str) -> dict | None:
+    """reasoning_effort extra_body for Grok, or None when gated off/unsupported."""
+    if not (_reasoning_on(effort) and any(v in model for v in _GROK_REASONING_MODELS)):
+        return None
+    return {"reasoning_effort": _GROK_EFFORT.get(effort, "high")}
+
+
+def _mistral_extra(model: str, effort: str) -> dict | None:
+    """reasoning_effort extra_body for Mistral, or None when gated off/unsupported.
+
+    The medium tier IS Mistral's reasoning tier (plain mistral-large is non-reasoning and
+    400s on the param), so gate on the tier prefix — not a pinned version like the old
+    "medium-3-5" gate, which went stale the moment #1431 bumped the default to medium-2604.
+    """
+    if not (_reasoning_on(effort) and "mistral-medium" in model):
+        return None
+    return {"reasoning_effort": "high"}
+
+
 async def _grok_respond(
     system, prompt, model=GROK_DEFAULT, max_tokens=DEFAULT_MAX_TOKENS, effort="max"
 ) -> str:
-    # grok-4.3 ONLY: top-level reasoning_effort (none|low|medium|high); absent ⇒ "low".
-    # Gate to grok-4.3 so an override can't 400. Reasoning tokens don't count against output.
-    extra = (
-        {"reasoning_effort": _GROK_EFFORT.get(effort, "high")}
-        if (_reasoning_on(effort) and "grok-4.3" in model)
-        else None
-    )
+    # Top-level reasoning_effort (none|low|medium|high); absent ⇒ "low". Gated to verified
+    # models so an override can't 400. Reasoning tokens don't count against output.
     return await _chat_compat_respond(
-        "Grok", GROK_API_BASE, "GROK_API_KEY", system, prompt, model, max_tokens, extra
+        "Grok",
+        GROK_API_BASE,
+        "GROK_API_KEY",
+        system,
+        prompt,
+        model,
+        max_tokens,
+        _grok_extra(model, effort),
     )
 
 
@@ -358,8 +501,8 @@ async def _glm_respond(
 async def _kimi_respond(
     system, prompt, model=KIMI_DEFAULT, max_tokens=DEFAULT_MAX_TOKENS, effort="max"
 ) -> str:
-    # kimi-k2.7-code forces full thinking (preserve_thinking) — no dial, nothing to send.
-    # NEVER send thinking={"type":"disabled"} — the one param that 400s on k2.7-code.
+    # kimi-k3 (like k2.7-code) forces full thinking — no dial, nothing to send.
+    # NEVER send thinking={"type":"disabled"} — the one param that 400s on these models.
     return await _chat_compat_respond(
         "Kimi", KIMI_API_BASE, "MOONSHOT_API_KEY", system, prompt, model, max_tokens
     )
@@ -368,14 +511,17 @@ async def _kimi_respond(
 async def _mistral_respond(
     system, prompt, model=MISTRAL_DEFAULT, max_tokens=DEFAULT_MAX_TOKENS, effort="max"
 ) -> str:
-    # mistral-medium-3-5 is the REASONING flagship; reasoning_effort="high" = full thinking chunk
-    # (its documented max). The param REQUIRES a reasoning model — gate to medium-3-5 so it can't
-    # 400 on a non-reasoning generalist (plain mistral-large). EU = the only non-US/China voice.
-    extra = (
-        {"reasoning_effort": "high"} if (_reasoning_on(effort) and "medium-3-5" in model) else None
-    )
+    # mistral-medium-* is the REASONING tier; reasoning_effort="high" = full thinking chunk
+    # (its documented max). EU = the only non-US/China voice. Gate detail: _mistral_extra.
     return await _chat_compat_respond(
-        "Mistral", MISTRAL_API_BASE, "MISTRAL_API_KEY", system, prompt, model, max_tokens, extra
+        "Mistral",
+        MISTRAL_API_BASE,
+        "MISTRAL_API_KEY",
+        system,
+        prompt,
+        model,
+        max_tokens,
+        _mistral_extra(model, effort),
     )
 
 
@@ -465,7 +611,7 @@ async def ask_openai(
 async def ask_grok(
     prompt: str, system: str = "", model: str = GROK_DEFAULT, max_tokens: int = DEFAULT_MAX_TOKENS
 ) -> str:
-    """Ask xAI Grok (PAID; default grok-4-fast-reasoning — economical reasoning tier)."""
+    """Ask xAI Grok (PAID; default grok-4.5 flagship at reasoning_effort=high)."""
     return await _grok_respond(system, prompt, model, max_tokens)
 
 
@@ -492,7 +638,7 @@ async def ask_glm(
 async def ask_kimi(
     prompt: str, system: str = "", model: str = KIMI_DEFAULT, max_tokens: int = DEFAULT_MAX_TOKENS
 ) -> str:
-    """Ask Moonshot Kimi (PAID; OpenAI-compatible; kimi-k2.7-code, 256K, always-on thinking)."""
+    """Ask Moonshot Kimi (PAID; OpenAI-compatible; default kimi-k3, always-on thinking)."""
     return await _kimi_respond(system, prompt, model, max_tokens)
 
 
@@ -503,7 +649,7 @@ async def ask_mistral(
     model: str = MISTRAL_DEFAULT,
     max_tokens: int = DEFAULT_MAX_TOKENS,
 ) -> str:
-    """Ask Mistral (PAID, EU; OpenAI-compatible; default mistral-medium-3-5 reasoning model)."""
+    """Ask Mistral (PAID, EU; OpenAI-compatible; default mistral-medium-2604 reasoning model)."""
     return await _mistral_respond(system, prompt, model, max_tokens)
 
 
