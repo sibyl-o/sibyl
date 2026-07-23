@@ -160,22 +160,36 @@ def _error_payload_message(data) -> str | None:
     """
     if not isinstance(data, dict):
         return None
-    if data.get("choices"):
-        # A chunk with choices is content, full stop — stray top-level metadata (e.g. a
-        # "detail" trace id) must never be classified as an error mid-stream (panel-review
-        # 2026-07-23: false-positive here would kill a healthy stream and drop its parts).
-        return None
+    # An explicit error envelope is unambiguous — honor it even if the frame also
+    # carries a choices array (pass-2 DeepSeek). "error": null falls through.
     err = data.get("error")
     if isinstance(err, dict):
         msg = err.get("message")
         return str(msg) if msg else str(err)  # message:null must not render as "None"
     if err:
         return str(err)
+    if "choices" in data:
+        # Any frame carrying a choices KEY — content chunks AND empty-choices usage
+        # tails — is stream furniture, never an error envelope. The loose shapes below
+        # (bare "detail", object=="error") exist for HTTP error bodies only; evaluating
+        # them against stream frames is pure false-positive surface (pass-1 Grok
+        # CRITICAL, pass-2 Kimi usage-tail refinement).
+        return None
     if data.get("detail"):
         return str(data["detail"])
     if data.get("object") == "error" and data.get("message"):
         return str(data["message"])
     return None
+
+
+# WARN "truncated" only on POSITIVE evidence (pass-2 GLM/Kimi): a blacklist, not a
+# whitelist — legitimate non-"stop" completions (tool_calls, end_turn, gateway-cased
+# STOP) must not read as cut answers. Case-normalized: some gateways shout MAX_TOKENS.
+_TRUNCATING_FINISH = frozenset({"length", "max_tokens", "content_filter"})
+
+
+def _is_truncating(finish: str | None) -> bool:
+    return (finish or "").lower() in _TRUNCATING_FINISH
 
 
 _SSE_DONE = object()  # sentinel: the "data: [DONE]" terminator
@@ -412,6 +426,14 @@ async def _chat_compat_respond(
                             completed = True
     except Exception as exc:  # noqa: BLE001
         partial = "".join(parts)
+        if completed and partial:
+            # Completion state beats transport state (pass-2 Kimi): the model already
+            # declared its end (finish_reason seen) — a hiccup in the finish->[DONE] gap
+            # must not stamp a false "interrupted" WARN on a complete answer. Truncating
+            # finish reasons still get their honest tail below.
+            if _is_truncating(finish):
+                return partial + f"\n\n[WARN] {label} ({model}) truncated: finish_reason={finish}"
+            return partial
         if partial:
             # Paid-for tokens: return what arrived, flagged, instead of discarding it.
             return partial + f"\n\n[WARN] {label} ({model}) stream interrupted: {_exc_str(exc)}"
@@ -420,8 +442,8 @@ async def _chat_compat_respond(
     if not text:
         # Typical cause: thinking consumed the whole max_tokens budget (finish_reason=length).
         return f"[ERROR] {label} ({model}) empty content (finish_reason={finish})"
-    if finish not in (None, "stop"):
-        # length/content_filter/...: a cut answer must not look complete and authoritative.
+    if _is_truncating(finish):
+        # A cut answer must not look complete and authoritative.
         return text + f"\n\n[WARN] {label} ({model}) truncated: finish_reason={finish}"
     if not completed:
         # Clean EOF with no [DONE] and no finish_reason: silent-truncation guard.

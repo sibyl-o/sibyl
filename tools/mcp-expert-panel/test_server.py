@@ -395,6 +395,83 @@ def test_stream_http_error_empty_body_not_blank(monkeypatch):
     assert _call() == "[ERROR] Kimi (kimi-k3) HTTP 502: (empty response body)"
 
 
+def test_error_payload_error_key_wins_even_with_choices():
+    # DeepSeek pass-2: an explicit error envelope is unambiguous — must be detected even
+    # if the frame also carries a choices array.
+    frame = {"choices": [{"delta": {}}], "error": {"message": "boom"}}
+    assert server._error_payload_message(frame) == "boom"
+
+
+def test_error_payload_usage_tail_with_stray_detail_is_not_error():
+    # Kimi pass-2: usage tails have choices: [] (falsy but PRESENT) — a stray trace
+    # "detail" on one must not classify as a mid-stream error.
+    frame = {"choices": [], "usage": {"total_tokens": 42}, "detail": "trace-id"}
+    assert server._error_payload_message(frame) is None
+
+
+def test_stream_tool_calls_finish_is_clean(monkeypatch):
+    # GLM/Kimi pass-2: tool_calls/end_turn are legitimate completions — WARN only on
+    # positive truncation evidence (length/max_tokens/content_filter).
+    def handler(request: httpx.Request) -> httpx.Response:
+        events = [json.dumps(_chunk({"content": "done"}, finish="tool_calls")), "[DONE]"]
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=_sse_bytes(*events)
+        )
+
+    _install_transport(monkeypatch, handler)
+    assert _call() == "done"
+
+
+def test_stream_uppercase_truncation_reason_still_warns(monkeypatch):
+    # Case-normalized blacklist: a gateway shouting MAX_TOKENS is still truncation.
+    def handler(request: httpx.Request) -> httpx.Response:
+        events = [json.dumps(_chunk({"content": "cut"}, finish="MAX_TOKENS")), "[DONE]"]
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=_sse_bytes(*events)
+        )
+
+    _install_transport(monkeypatch, handler)
+    out = _call()
+    assert "[WARN] Kimi (kimi-k3) truncated: finish_reason=MAX_TOKENS" in out
+
+
+def test_stream_disconnect_after_finish_stop_is_clean(monkeypatch):
+    # Kimi pass-2 M1: the model declared completion (finish_reason=stop); a hiccup in
+    # the finish->[DONE] gap must not stamp a false "interrupted" WARN on a full answer.
+    class HiccupStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield _sse_bytes(json.dumps(_chunk({"content": "full answer"}, finish="stop")))
+            raise httpx.RemoteProtocolError("dropped in the finish->DONE gap")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=HiccupStream()
+        )
+
+    _install_transport(monkeypatch, handler)
+    assert _call() == "full answer"
+
+
+def test_stream_disconnect_after_finish_length_warns_truncated_not_interrupted(monkeypatch):
+    # Completion state beats transport state: finish=length then disconnect is a
+    # TRUNCATED answer, not an interrupted stream.
+    class HiccupStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield _sse_bytes(json.dumps(_chunk({"content": "cut ans"}, finish="length")))
+            raise httpx.RemoteProtocolError("dropped after finish")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=HiccupStream()
+        )
+
+    _install_transport(monkeypatch, handler)
+    out = _call()
+    assert out.startswith("cut ans")
+    assert "truncated: finish_reason=length" in out
+    assert "stream interrupted" not in out
+
+
 def test_stream_sends_accept_event_stream_header(monkeypatch):
     seen = {}
 
