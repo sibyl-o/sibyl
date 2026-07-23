@@ -1,0 +1,17 @@
+# deploy/systemd-user/sibyl-crypto-rv-soak-score.service
+# Daily scorer + STOP/GO threshold alerter for the crypto RV overlay soak
+# (paper-only). Complements sibyl-crypto-rv-soak.service (the --run daemon,
+# which only accumulates) so the soak's verdict is pushed to the operator at
+# decision points instead of deploy-and-forget. Fired by the matching .timer.
+[Unit]
+Description=Sibyl crypto RV soak — daily score + STOP/GO alert (paper-only)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+# TELEGRAM_BOT_TOKEN (delivery) lives here, same as the freshness alerter.
+EnvironmentFile=/etc/sibyl/env
+# Skip the 1.6 GB OpenClaw Node spawn; use the direct Bot API (~50ms).
+Environment=SIBYL_TELEGRAM_FAST=1
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/crypto_rv_soak_score_alert.py
