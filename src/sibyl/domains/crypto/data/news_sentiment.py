@@ -138,6 +138,8 @@ class NewsSentimentAnalyzer:
         # asset -> (monotonic timestamp, raw response dict). Rate-limited bodies are
         # cached too: re-fetching every cycle during a limited window burns quota
         # for nothing (and the tripwire warning re-fires on the next real fetch).
+        # Single-threaded by contract (one refresh daemon); no lock. Cached dicts
+        # are shared between fetch()/fetch_headlines() — consumers must NOT mutate.
         self._response_cache: dict[str, tuple[float, dict]] = {}
 
     # ── Shared fetch (TTL-cached) ───────────────────────────────────
@@ -177,6 +179,15 @@ class NewsSentimentAnalyzer:
                 "will degrade to zero-article defaults until quota resets: %s",
                 key,
                 rl_msg,
+            )
+        elif data.get("Response") == "Error":
+            # Non-rate-limit error body (e.g. invalid key): cached like any other
+            # response (quota protection), so without this warning a config error
+            # would look identical to "no news" for a full TTL window per asset.
+            logger.warning(
+                "CryptoCompare error body (HTTP 200) for %s: %s",
+                key,
+                data.get("Message", "(no message)"),
             )
         if self._config.ttl_seconds > 0:
             self._response_cache[key] = (now, data)

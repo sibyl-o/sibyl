@@ -539,3 +539,25 @@ class TestResponseTTLCache:
         analyzer._response_cache[key] = (ts - 1801.0, data)
         analyzer.fetch("BTC")
         assert client.get.call_count == 2
+
+
+class TestNonRateLimitErrorBodies:
+    """Panel (GLM): a non-rate-limit Error body (e.g. invalid key) cached silently
+    for the full TTL would make a config error look like 'no news' for 30 minutes."""
+
+    def test_error_body_logs_warning(self, monkeypatch, caplog):
+        body = {"Response": "Error", "Message": "Invalid api key", "Type": 1, "Data": {}}
+        _mock_client(monkeypatch, body)
+        analyzer = NewsSentimentAnalyzer(NewsSentimentConfig(api_key="bad"))
+        with caplog.at_level("WARNING"):
+            snap = analyzer.fetch("BTC")
+        assert snap.is_default
+        assert any("Invalid api key" in r.message for r in caplog.records)
+
+    def test_error_body_not_double_warned_as_rate_limit(self, monkeypatch, caplog):
+        body = {"Response": "Error", "Message": "Invalid api key", "Type": 1, "Data": {}}
+        _mock_client(monkeypatch, body)
+        analyzer = NewsSentimentAnalyzer(NewsSentimentConfig(api_key="bad"))
+        with caplog.at_level("WARNING"):
+            analyzer.fetch("BTC")
+        assert not any("rate limit" in r.message.lower() for r in caplog.records)
