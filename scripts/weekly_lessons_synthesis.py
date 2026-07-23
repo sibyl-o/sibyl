@@ -756,6 +756,18 @@ def _run_fallback(
         print("[synthesis] fallback output not valid JSON; aborting", file=sys.stderr)
         return None
     v = validate_leg_output("fallback", parsed, run_date, args.max_hypotheses)
+    leg_meta.append(
+        {
+            "lens": "fallback",
+            "provider": provider,
+            "ollama_temp": None,
+            "n_candidates": len(v.candidates),
+            "n_dropped_axis": v.n_dropped_axis,
+            "n_dropped_title": v.n_dropped_title,
+            "n_dropped_oversize": v.n_dropped_oversize,
+            "outcome": "ok",
+        }
+    )
     evidence_ids, evidence_created = evidence_maps(lessons)
     ranked = rank_representatives(v.candidates, evidence_ids, evidence_created)
     final, extras = assemble_final(

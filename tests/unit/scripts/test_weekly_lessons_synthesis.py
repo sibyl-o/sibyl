@@ -492,7 +492,9 @@ class TestFallbackAndJudge:
         assert "ALREADY PROPOSED" in fb  # anti-list survives
         panel = written["panel"]
         assert panel["tier"] == "single_shot_fallback"
-        assert len(panel["legs"]) == 4  # all leg attempts recorded
+        assert len(panel["legs"]) == 5  # 4 leg attempts + the fallback outcome
+        assert panel["legs"][-1]["lens"] == "fallback"
+        assert panel["legs"][-1]["outcome"] == "ok"
         assert panel["candidates"][0]["lens"] == "fallback"
         extras = enqueued[0]["extras"]
         assert extras["fallback-idea"]["lens"] == "fallback"
@@ -599,3 +601,62 @@ class TestFallbackAndJudge:
         ):
             rc = synth_module.main()
         assert rc == 0 and mock_llm.call_count == 1  # legacy single call, judge ignored
+
+    def test_judge_all_keep_false_keeps_ranker_output(self, synth_module) -> None:
+        def llm(prompt, **kw):
+            if prompt.startswith("You are a blind judge"):
+                import re as _re
+
+                labels = set(_re.findall(r'"(c\d+)"', prompt))
+                return json.dumps(
+                    {
+                        lab: {
+                            "novelty": 1,
+                            "evidence": 1,
+                            "computability": 1,
+                            "keep": False,
+                            "drop_reason": "weak",
+                        }
+                        for lab in labels
+                    }
+                ), "claude"
+            i = min(llm.calls, 3)
+            llm.calls += 1
+            body = json.loads(_leg_json(i))
+            h2 = dict(body["hypotheses"][0])
+            h2["title"] = f"second-{i}-totally-other-thing"
+            h2["rationale"] = f"other mechanism entirely {i} " + " ".join(
+                f"tok{i}{j}" for j in range(6)
+            )
+            body["hypotheses"].append(h2)
+            return json.dumps(body), "claude"
+
+        llm.calls = 0
+
+        rc, written, *_ = _run_main_panel(synth_module, ["--panel", "4", "--judge"], llm)
+        assert rc == 0
+        # empty kept → reps unchanged → ranker still selects/caps
+        assert written["panel"]["judge"]["outcome"] == "ok"
+        assert 1 <= len(written["parsed"]["hypotheses"]) <= 5
+
+    def test_judge_array_response_is_parse_fail(self, synth_module) -> None:
+        def llm(prompt, **kw):
+            if prompt.startswith("You are a blind judge"):
+                return json.dumps([{"label": "c1", "keep": True}]), "claude"  # array, not object
+            i = min(llm.calls, 3)
+            llm.calls += 1
+            body = json.loads(_leg_json(i))
+            h2 = dict(body["hypotheses"][0])
+            h2["title"] = f"second-{i}-totally-other-thing"
+            h2["rationale"] = f"other mechanism entirely {i} " + " ".join(
+                f"tok{i}{j}" for j in range(6)
+            )
+            body["hypotheses"].append(h2)
+            return json.dumps(body), "claude"
+
+        llm.calls = 0
+
+        rc, written, *_ = _run_main_panel(synth_module, ["--panel", "4", "--judge"], llm)
+        assert rc == 0
+        assert written["panel"]["judge"]["outcome"] == "parse_fail"
+        assert len(written["parsed"]["hypotheses"]) <= 5  # ranker fallback capped
