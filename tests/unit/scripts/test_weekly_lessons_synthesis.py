@@ -454,3 +454,148 @@ class TestPanelPath:
         )
         assert captured["prompt"] == expected  # byte-identical
         assert gl.call_args.kwargs.get("kinds") is None or "kinds" not in gl.call_args.kwargs
+
+
+class TestFallbackAndJudge:
+    def test_one_leg_triggers_fallback_with_extension_and_antilist(self, synth_module) -> None:
+        prompts = []
+
+        def llm(prompt, **kw):
+            prompts.append(prompt)
+            if len(prompts) <= 4:
+                # only leg 1 parses; legs 2-4 fail
+                return (_leg_json(0), "claude") if len(prompts) == 1 else (None, "none")
+            return json.dumps(
+                {
+                    "summary": "fb",
+                    "patterns": [],
+                    "hypotheses": [
+                        {
+                            "title": "fallback-idea",
+                            "rationale": "r",
+                            "domain": "equities",
+                            "feature_additions": [],
+                            "feature_subset": None,
+                            "source_lesson_ids": [42],
+                        }
+                    ],
+                }
+            ), "claude"
+
+        rc, written, enqueued, gl, _ = _run_main_panel(
+            synth_module, ["--panel", "4", "--judge"], llm
+        )
+        assert rc == 0
+        assert len(prompts) == 5  # 4 legs + 1 fallback call
+        fb = prompts[4]
+        assert synth_module.EXTENSION_INSTRUCTION in fb  # ticket contract survives
+        assert "ALREADY PROPOSED" in fb  # anti-list survives
+        panel = written["panel"]
+        assert panel["tier"] == "single_shot_fallback"
+        assert len(panel["legs"]) == 4  # all leg attempts recorded
+        assert panel["candidates"][0]["lens"] == "fallback"
+        extras = enqueued[0]["extras"]
+        assert extras["fallback-idea"]["lens"] == "fallback"
+        assert extras["fallback-idea"]["origin_candidate_id"].endswith("-fallback-0")
+        # --judge ignored on this tier: no 6th call happened
+        assert len(prompts) == 5
+
+    def test_one_leg_zero_candidates_still_falls_back(self, synth_module) -> None:
+        """Kimi #1 precedence: exactly-1-parsed → fallback even with 0 candidates."""
+        empty = json.dumps({"summary": "q", "patterns": [], "hypotheses": []})
+        calls = {"n": 0}
+
+        def llm(prompt, **kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return empty, "claude"
+            if calls["n"] <= 4:
+                return None, "none"
+            return empty, "claude"  # fallback also quiet
+
+        rc, written, *_ = _run_main_panel(synth_module, ["--panel", "4"], llm)
+        assert rc == 0 and calls["n"] == 5
+        assert written["panel"]["tier"] == "single_shot_fallback"
+
+    def test_judge_fires_over_5_clusters_and_caps(self, synth_module) -> None:
+        judge_prompts = []
+
+        def llm(prompt, **kw):
+            if prompt.startswith("You are a blind judge"):
+                judge_prompts.append(prompt)
+                # keep every label with flat scores → cap must trim to 5
+                import re as _re
+
+                labels = _re.findall(r'"(c\d+)"', prompt)
+                return json.dumps(
+                    {
+                        lab: {
+                            "novelty": 3,
+                            "evidence": 3,
+                            "computability": 3,
+                            "keep": True,
+                            "drop_reason": "",
+                        }
+                        for lab in set(labels)
+                    }
+                ), "claude"
+            # each leg returns 2 distinct hypotheses → 8 candidates, 8 clusters
+            i = min(llm.calls, 3)
+            llm.calls += 1
+            body = json.loads(_leg_json(i))
+            h2 = dict(body["hypotheses"][0])
+            h2["title"] = f"second-{i}-totally-other-thing"
+            h2["rationale"] = f"other mechanism entirely {i} " + " ".join(
+                f"tok{i}{j}" for j in range(6)
+            )
+            body["hypotheses"].append(h2)
+            return json.dumps(body), "claude"
+
+        llm.calls = 0
+
+        rc, written, enqueued, *_ = _run_main_panel(synth_module, ["--panel", "4", "--judge"], llm)
+        assert rc == 0
+        assert len(judge_prompts) == 1
+        assert len(written["parsed"]["hypotheses"]) <= 5
+        assert written["panel"]["judge"] is not None
+        assert written["panel"]["judge"]["provider"] == "claude"
+
+    def test_judge_malformed_falls_back_to_ranker(self, synth_module) -> None:
+        def llm(prompt, **kw):
+            if prompt.startswith("You are a blind judge"):
+                return "not json at all", "claude"
+            i = min(llm.calls, 3)
+            llm.calls += 1
+            body = json.loads(_leg_json(i))
+            h2 = dict(body["hypotheses"][0])
+            h2["title"] = f"second-{i}-totally-other-thing"
+            h2["rationale"] = f"other mechanism entirely {i} " + " ".join(
+                f"tok{i}{j}" for j in range(6)
+            )
+            body["hypotheses"].append(h2)
+            return json.dumps(body), "claude"
+
+        llm.calls = 0
+
+        rc, written, *_ = _run_main_panel(synth_module, ["--panel", "4", "--judge"], llm)
+        assert rc == 0
+        assert written["panel"]["judge"]["outcome"] == "parse_fail"
+        assert len(written["parsed"]["hypotheses"]) <= 5  # ranker still capped
+
+    def test_judge_with_panel_0_warns_and_noops(self, synth_module) -> None:
+        def llm(prompt, **kw):
+            return json.dumps({"summary": "s", "patterns": [], "hypotheses": []}), "claude"
+
+        with (
+            patch.object(synth_module, "_gather_lessons", return_value=LESSONS_STUB),
+            patch.object(synth_module, "_gather_tournament_state", return_value={"present": False}),
+            patch.object(
+                synth_module, "_gather_conditioning_eval", return_value={"present": False}
+            ),
+            patch.object(synth_module, "_call_llm", side_effect=llm) as mock_llm,
+            patch.object(synth_module, "_write_synthesis_lesson", return_value=1),
+            patch.object(synth_module, "_enqueue_hypotheses", return_value=[]),
+            patch.object(sys, "argv", ["weekly_lessons_synthesis.py", "--judge"]),
+        ):
+            rc = synth_module.main()
+        assert rc == 0 and mock_llm.call_count == 1  # legacy single call, judge ignored

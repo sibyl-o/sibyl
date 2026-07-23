@@ -35,19 +35,21 @@ from typing import Any
 
 from sibyl.domains.equities.feature_catalog import parent_features, under_used_features
 from sibyl.learning.synthesis_panel import (
+    EXTENSION_INSTRUCTION,
     LENS_OLLAMA_TEMPS,
     LENS_ORDER,
     Candidate,
     assemble_final,
-    blind_labels,  # noqa: F401 — wired by Task 8's --judge leg
-    build_judge_prompt,  # noqa: F401 — wired by Task 8's --judge leg
+    blind_labels,
+    build_anti_list_block,
+    build_judge_prompt,
     build_lens_prompt,
     cluster_candidates,
     evidence_maps,
-    parse_judge_response,  # noqa: F401 — wired by Task 8's --judge leg
+    parse_judge_response,
     quorum_tier,
     rank_representatives,
-    select_by_judge,  # noqa: F401 — wired by Task 8's --judge leg
+    select_by_judge,
     select_representative,
     validate_leg_output,
 )
@@ -675,12 +677,11 @@ def _run_panel(
         print("[synthesis] panel: 0 legs parsed; aborting", file=sys.stderr)
         return None
     if tier == "single_shot_fallback":
-        # Task 8 wires the legacy-template fallback; until then treat as abort.
         return _run_fallback(args, lessons, base_prompt, anti_titles, run_date, leg_meta)
 
     clusters = cluster_candidates(all_candidates)
     reps = [select_representative(cl, evidence_ids) for cl in clusters]
-    reps, judge_info = _maybe_judge(args, reps, run_date)  # Task 8; (reps, None) until then
+    reps, judge_info = _maybe_judge(args, reps, run_date)
     ranked = rank_representatives(reps, evidence_ids, evidence_created)
     final, extras = assemble_final(
         ranked,
@@ -696,8 +697,33 @@ def _run_panel(
 def _maybe_judge(
     args: argparse.Namespace, reps: list[Candidate], run_date: str
 ) -> tuple[list[Candidate], dict[str, Any] | None]:
-    """Task 8 wires the blind judge; (reps, None) passthrough until then."""
-    return reps, None
+    """Blind judge (spec §--judge): fires iff --judge AND >5 clusters.
+
+    Receives ALL representatives uncapped; top-5 cap applies after
+    scoring. Returns (possibly-filtered reps, judge provenance dict or
+    None). Any failure → (reps, judge_info with outcome) — the code
+    ranker downstream is the default anyway.
+    """
+    if not args.judge or len(reps) <= 5:
+        return reps, None
+    import random
+
+    labeled = blind_labels(reps, random.Random(run_date))
+    labels = [label for label, _ in labeled]
+    raw, provider = _call_llm(build_judge_prompt(labeled), ollama_temp=0.2)
+    judge_info: dict[str, Any] = {
+        "provider": provider,
+        "outcome": "parse_fail",
+        "scores": None,
+    }
+    if raw is not None:
+        parsed = _parse_synthesis(raw)
+        if isinstance(parsed, dict):
+            scores = parse_judge_response(parsed, labels)
+            kept = select_by_judge(labeled, scores)
+            judge_info.update(outcome="ok", scores=scores)
+            return (kept if kept else reps), judge_info
+    return reps, judge_info
 
 
 def _run_fallback(
@@ -708,9 +734,39 @@ def _run_fallback(
     run_date: str,
     leg_meta: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]], dict[str, Any]] | None:
-    """Task 8 implements the legacy-template fallback (5th call)."""
-    print("[synthesis] panel: 1 leg parsed; fallback not yet wired", file=sys.stderr)
-    return None
+    """Quorum tier single_shot_fallback (spec §Fallback call composition).
+
+    Legacy prompt template over the ALREADY-gathered panel-cleansed
+    evidence + the source_lesson_ids extension + anti-list — both appended
+    here, never threaded through the builder (--panel 0 byte-identity).
+    5th call, allowed: budget is advisory. --judge is ignored on this tier.
+    """
+    parts = [base_prompt, EXTENSION_INSTRUCTION]
+    anti = build_anti_list_block(anti_titles)
+    if anti:
+        parts.append(anti)
+    prompt = "\n\n".join(parts)
+    print("[synthesis] quorum fallback: 1 leg parsed; running legacy template (5th call)")
+    raw, provider = _call_llm(prompt)
+    if raw is None:
+        print("[synthesis] fallback call failed; aborting", file=sys.stderr)
+        return None
+    parsed = _parse_synthesis(raw)
+    if parsed is None:
+        print("[synthesis] fallback output not valid JSON; aborting", file=sys.stderr)
+        return None
+    v = validate_leg_output("fallback", parsed, run_date, args.max_hypotheses)
+    evidence_ids, evidence_created = evidence_maps(lessons)
+    ranked = rank_representatives(v.candidates, evidence_ids, evidence_created)
+    final, extras = assemble_final(
+        ranked,
+        v.patterns,
+        tier="single_shot_fallback",
+        n_raw_candidates=len(v.candidates),
+        n_lenses=1,
+    )
+    provenance = _panel_provenance("single_shot_fallback", leg_meta, v.candidates)
+    return final, extras, provenance
 
 
 def _panel_provenance(
