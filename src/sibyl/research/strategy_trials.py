@@ -23,6 +23,7 @@ _INSERT_SEED = """
 """
 
 _COUNT = "SELECT COUNT(*) AS n FROM strategy_trials"
+_COUNT_DOMAIN = "SELECT COUNT(*) FROM strategy_trials WHERE domain = %s"
 
 
 def register_seed_trial(db: Any, *, strategy: str, domain: str) -> bool:
@@ -35,3 +36,15 @@ def current_n_trials(db: Any) -> int:
     """The global monotonic trial count (append-only table -> COUNT(*) is monotonic)."""
     row = db.fetch_one_dict(_COUNT)
     return int(row["n"]) if row else 0
+
+
+def domain_n_trials(db: Any, domain: str) -> int:
+    """Ever-tried trial count for ONE domain (the per-domain DSR floor —
+    the global current_n_trials() spans all domains and would over-deflate).
+
+    Uses ``execute_returning`` (a fetchone()-shaped single row, e.g. ``(9,)``
+    for a COUNT(*) — mirrors the convention ``register_seed_trial`` uses
+    above), not ``fetch_one_dict`` as ``current_n_trials`` does.
+    """
+    row = db.execute_returning(_COUNT_DOMAIN, (domain,))
+    return int(row[0]) if row else 0

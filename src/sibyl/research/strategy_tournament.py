@@ -37,6 +37,7 @@ from typing import Any
 
 from sibyl.execution.csp_executor.expectancy import ExpectancyReport, expectancy_fitness
 from sibyl.research.tournament import (
+    DSR_TRIALS_CAP,
     MAX_ACTIVE_CHALLENGERS,
     RoundResult,
     Tournament,
@@ -312,6 +313,7 @@ class StrategyTournament(Tournament):
         promotion_streak_required: int = 4,
         max_active: int = MAX_ACTIVE_CHALLENGERS,
         model_id_prefix: str = "",
+        n_trials_floor: int = 0,
     ) -> None:
         super().__init__(
             domain=domain,
@@ -322,9 +324,17 @@ class StrategyTournament(Tournament):
             max_active=max_active,
         )
         self.model_id_prefix = model_id_prefix
+        self.n_trials_floor = max(int(n_trials_floor), 0)
 
     def model_id_for(self, challenger_name: str) -> str:
         return f"{self.model_id_prefix}{challenger_name}"
+
+    def _effective_n_trials(self, concurrent: int) -> int:
+        """Wave-2 P0: deflate by the EVER-TRIED count, never just the current
+        roster — culling a dud frees compute, not statistical penalty (the
+        cull-then-DSR-weakens laundering the panel flagged). Floor comes from
+        the append-only PG strategy_trials ledger; 0 (no DB) = base behavior."""
+        return max(min(max(concurrent, self.n_trials_floor), DSR_TRIALS_CAP), 1)
 
 
 class FuturesTournament(StrategyTournament):

@@ -125,6 +125,31 @@ def _ensure_registry_entry(
     return model_id
 
 
+def _get_db():
+    from sibyl.db import get_db
+
+    return get_db()
+
+
+def _seed_trials_and_floor(strategies: list[tuple[str, str]]) -> int:
+    """Best-effort: seed the append-only trial ledger for each discovered
+    sleeve and return the domain's ever-tried count (the DSR floor).
+    Fail-soft to 0 — a missing DB must never block the weekly scoring."""
+    try:
+        from sibyl.research import strategy_trials
+
+        db = _get_db()
+        for name, _ in strategies:
+            try:
+                strategy_trials.register_seed_trial(db, strategy=name, domain=DOMAIN)
+            except Exception:  # noqa: BLE001 — per-row dedup/infra noise is fine
+                logger.debug("trial seed skipped for %s", name, exc_info=True)
+        return strategy_trials.domain_n_trials(db, DOMAIN)
+    except Exception:  # noqa: BLE001 — no PG on this host
+        logger.warning("run_r_strategies: strategy_trials unavailable — n_trials floor = 0")
+        return 0
+
+
 def _reconcile_state(tournament: StrategyTournament, discovered: set[str]) -> None:
     """Repair persisted tournament state against the on-disk suite.
 
@@ -185,8 +210,13 @@ def run(
     # 2026-07-21). A larger concurrent roster honestly RAISES the DSR
     # multiple-testing n_trials — that is the correct semantic, not a loophole.
     cap = max(len(strategies) + 4, MAX_ACTIVE_CHALLENGERS)
+    floor = _seed_trials_and_floor(strategies)
     tournament = StrategyTournament(
-        domain=DOMAIN, state_path=state_path, max_active=cap, model_id_prefix=MODEL_ID_PREFIX
+        domain=DOMAIN,
+        state_path=state_path,
+        max_active=cap,
+        model_id_prefix=MODEL_ID_PREFIX,
+        n_trials_floor=floor,
     )
     _reconcile_state(tournament, discovered={name for name, _ in strategies})
     Path(out_dir).mkdir(parents=True, exist_ok=True)

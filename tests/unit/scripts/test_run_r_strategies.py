@@ -220,3 +220,61 @@ def test_reconcile_is_idempotent(tmp_path):
     before = dict(t.state.challengers)
     _reconcile_state(t, discovered={"a"})
     assert t.state.challengers == before
+
+
+def test_run_seeds_trials_and_floors_n_trials(tmp_path, monkeypatch):
+    """run() must (fail-soft) seed strategy_trials for each discovered sleeve
+    and pass the domain ever-tried count as the tournament's n_trials_floor."""
+    from scripts import run_r_strategies as rrs
+
+    calls = {"seeded": [], "floor": None}
+
+    class FakeDB:
+        pass
+
+    def fake_get_db():
+        return FakeDB()
+
+    def fake_seed(db, *, strategy, domain):
+        calls["seeded"].append((strategy, domain))
+        return True
+
+    def fake_count(db, domain):
+        return 31
+
+    monkeypatch.setattr(rrs, "_get_db", fake_get_db)
+    monkeypatch.setattr("sibyl.research.strategy_trials.register_seed_trial", fake_seed)
+    monkeypatch.setattr("sibyl.research.strategy_trials.domain_n_trials", fake_count)
+    r_dir = tmp_path / "r"
+    r_dir.mkdir()
+    (r_dir / "alpha.R").write_text("# stub")
+    t = rrs.run(
+        as_of="2026-07-23",
+        r_dir=str(r_dir),
+        data_dir=str(tmp_path),
+        out_dir=str(tmp_path / "out"),
+        state_path=str(tmp_path / "state.json"),
+        auto_promote=False,
+        scorer=lambda *a, **k: None,
+    )
+    assert ("alpha", "rstrat") in calls["seeded"]
+    assert t.n_trials_floor == 31
+
+
+def test_run_without_db_is_unchanged(tmp_path, monkeypatch):
+    from scripts import run_r_strategies as rrs
+
+    monkeypatch.setattr(rrs, "_get_db", lambda: (_ for _ in ()).throw(RuntimeError("no db")))
+    r_dir = tmp_path / "r"
+    r_dir.mkdir()
+    (r_dir / "alpha.R").write_text("# stub")
+    t = rrs.run(
+        as_of="2026-07-23",
+        r_dir=str(r_dir),
+        data_dir=str(tmp_path),
+        out_dir=str(tmp_path / "out"),
+        state_path=str(tmp_path / "state.json"),
+        auto_promote=False,
+        scorer=lambda *a, **k: None,
+    )
+    assert t.n_trials_floor == 0

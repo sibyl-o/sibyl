@@ -2,7 +2,12 @@
 
 import pytest
 
-from sibyl.research.strategy_trials import SEED_REASON, current_n_trials, register_seed_trial
+from sibyl.research.strategy_trials import (
+    SEED_REASON,
+    current_n_trials,
+    domain_n_trials,
+    register_seed_trial,
+)
 
 
 class _FakeDb:
@@ -51,3 +56,18 @@ def test_current_n_trials_counts():
     assert current_n_trials(db) == 17
     sql, _ = db.calls[0]
     assert "COUNT(*)" in sql.upper() and "strategy_trials" in sql
+
+
+def test_domain_n_trials_counts_via_execute_returning():
+    # execute_returning is fetchone()-shaped: ONE row tuple, e.g. (9,) for a
+    # COUNT(*) — NOT a list of rows. Mirrors register_seed_trial's shape.
+    db = _FakeDb(insert_returns=(9,))
+    assert domain_n_trials(db, "rstrat") == 9
+    sql, params = db.calls[0]
+    assert "COUNT(*)" in sql.upper() and "WHERE domain" in sql
+    assert params == ("rstrat",)
+
+
+def test_domain_n_trials_no_row_returns_zero():
+    db = _FakeDb(insert_returns=None)
+    assert domain_n_trials(db, "rstrat") == 0

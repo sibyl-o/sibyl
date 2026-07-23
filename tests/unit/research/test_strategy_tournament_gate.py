@@ -47,3 +47,14 @@ def test_flat_series_still_rejected(tmp_path):
 
 def test_base_tournament_floor_unchanged():
     assert Tournament.AUTO_PROMOTE_MIN_PRED_STD == 0.05
+
+
+def test_n_trials_floor_pins_deflation(tmp_path):
+    t = StrategyTournament(domain="rstrat", state_path=tmp_path / "s.json", n_trials_floor=30)
+    assert t._effective_n_trials(26) == 30  # ever-tried > concurrent → floor wins
+    assert t._effective_n_trials(40) == 40  # concurrent > floor → concurrent wins
+
+
+def test_n_trials_floor_default_is_no_op(tmp_path):
+    t = StrategyTournament(domain="rstrat", state_path=tmp_path / "s.json")
+    assert t._effective_n_trials(26) == 26
