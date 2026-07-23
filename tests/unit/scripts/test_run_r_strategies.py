@@ -539,3 +539,76 @@ def test_filter_does_not_shrink_sidak_n_active(tmp_path) -> None:
     # Only 1 of 3 board entries is eligible, but the floor must ratchet to the
     # FULL board size regardless — not shrink to len(eligible)==1.
     assert t.n_trials_floor >= 3
+
+
+def test_parallel_run_records_in_discovery_order(tmp_path, monkeypatch):
+    """Scoring may finish out of order; record_round order must stay
+    deterministic (discovery order) so state files are reproducible."""
+    import time
+
+    from scripts import run_r_strategies as rrs
+    from sibyl.research.strategy_tournament import score_round_for_strategy_pnl
+
+    monkeypatch.chdir(tmp_path)
+    r_dir = tmp_path / "r"
+    r_dir.mkdir()
+    for n in ("aaa", "bbb", "ccc"):
+        (r_dir / f"{n}.R").write_text("# stub")
+
+    def slow_scorer(script, *, challenger_name, **kw):
+        time.sleep(0.2 if challenger_name == "aaa" else 0.0)  # aaa finishes LAST
+        return score_round_for_strategy_pnl(
+            challenger_name=challenger_name,
+            as_of="2026-07-23",
+            domain="rstrat",
+            returns=[0.01, -0.005, 0.02],
+        )
+
+    t = rrs.run(
+        as_of="2026-07-23",
+        r_dir=str(r_dir),
+        data_dir=str(tmp_path),
+        out_dir=str(tmp_path / "out"),
+        state_path=str(tmp_path / "s.json"),
+        auto_promote=False,
+        scorer=slow_scorer,
+        workers=3,
+    )
+    names = [r["challenger_name"] for r in t.state.rounds]
+    assert names == ["aaa", "bbb", "ccc"]
+
+
+def test_roster_timeout_and_cores_env_reach_scorer(tmp_path, monkeypatch):
+    """The roster timeout tier AND all four thread-partitioning env pins
+    (SIBYL_RSTRAT_CORES governs R-side mclapply; OMP/OPENBLAS/MKL_NUM_THREADS
+    govern BLAS) must reach the scorer, all set to the same per-worker value."""
+    from scripts import run_r_strategies as rrs
+
+    monkeypatch.chdir(tmp_path)
+    r_dir = tmp_path / "r"
+    r_dir.mkdir()
+    (r_dir / "heavy.R").write_text("# stub")
+    (r_dir / "roster.toml").write_text('[heavy]\nkind = "strategy"\ntimeout_s = 1800\n')
+    seen = {}
+
+    def spy_scorer(script, *, challenger_name, timeout_s=None, extra_env=None, **kw):
+        seen["timeout_s"] = timeout_s
+        seen["extra_env"] = dict(extra_env or {})
+        return None
+
+    rrs.run(
+        as_of="2026-07-23",
+        r_dir=str(r_dir),
+        data_dir=str(tmp_path),
+        out_dir=str(tmp_path / "out"),
+        state_path=str(tmp_path / "s.json"),
+        auto_promote=False,
+        scorer=spy_scorer,
+        workers=4,
+    )
+    assert seen["timeout_s"] == 1800
+    env = seen["extra_env"]
+    pins = ("SIBYL_RSTRAT_CORES", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
+    assert all(k in env for k in pins)  # all four thread pins present
+    assert len({env[k] for k in pins}) == 1  # and set to the SAME value
+    assert int(env["SIBYL_RSTRAT_CORES"]) >= 1

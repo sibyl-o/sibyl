@@ -14,7 +14,9 @@ recorded as a zero round (see ``r_strategy_runner``).
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import logging
+import os
 import shutil
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -286,9 +288,27 @@ def run(
     state_path: str | None = None,
     auto_promote: bool = True,
     scorer: Callable[..., RoundResult | None] = score_r_strategy,
+    workers: int = 4,
 ) -> StrategyTournament:
     """Score all discovered strategies into the ``rstrat`` tournament + recompute
-    the leaderboard. Returns the tournament (for inspection/tests)."""
+    the leaderboard. Returns the tournament (for inspection/tests).
+
+    Three stages (``workers=1`` reproduces the old sequential behavior exactly —
+    same rounds, same order, same state):
+
+    * **A (sequential):** register every discovered sleeve + its model-registry
+      row — single-threaded so Stage C always finds a registered challenger and
+      the concurrent scorers never touch shared tournament state.
+    * **B (parallel):** a ``ThreadPoolExecutor(max_workers=workers)`` runs the
+      SCORER ONLY over every sleeve (each is a blocking ``subprocess.run``). Each
+      call carries the roster timeout tier + a per-worker thread-partitioning env
+      (``SIBYL_RSTRAT_CORES`` for the R-side ``mclapply`` fan-outs plus the BLAS
+      ``OMP/OPENBLAS/MKL_NUM_THREADS`` pins, all one value) so W concurrent
+      sleeves don't oversubscribe the box or reorder BLAS FP reductions.
+    * **C (sequential, DISCOVERY order):** ``record_round`` for non-None results
+      in the already-sorted discovery order — state mutation stays
+      single-threaded and deterministic even when scoring finishes out of order.
+    """
     strategies = discover_strategies(r_dir)
     # Size the roster cap to the DISCOVERED suite (+headroom), never below the
     # class default. The default max_active=10 was sized for the original
@@ -321,42 +341,84 @@ def run(
         except Exception:  # noqa: BLE001 — registry init is best-effort
             logger.warning("run_r_strategies: could not init model registry", exc_info=True)
             registry = None
-    ok_names: set[str] = set()
-    # Promotion-eligibility pre-filter input (wave-2 P0 T10, spec §3.2): how
-    # many contract-v2 weight rows THIS RUN actually emitted per sleeve.
-    # score_into_tournament forwards weights_out for roster rows with
-    # weights=True (T8); score_r_strategy returns a RoundResult, not the
-    # RStrategyResult carrying n_weights, so read the count back off disk
-    # directly rather than threading it through the scorer's return shape.
-    weights_emitted: dict[str, int] = {}
+    # ---- Stage A (sequential): register every discovered sleeve -----------
+    # Registration + model-registry rows are single-threaded and precede all
+    # scoring, so Stage C's record_round always finds a registered challenger
+    # (it raises KeyError otherwise) and the concurrent scorers in Stage B never
+    # mutate shared tournament state. This is registration pulled OUT of
+    # score_into_tournament's path — the wrapper keeps its own copy for the
+    # wave-1 direct callers.
     for name, script in strategies:
-        model_id = _ensure_registry_entry(registry, name=name, script_path=script)
+        _ensure_registry_entry(registry, name=name, script_path=script)
+        if name not in tournament.state.challengers:
+            # R sleeves have no parent/incumbent — empty lineage (the old
+            # parent_model_id=rstrat_<name> equalled the promotion target and
+            # tripped the incumbent self-promotion refusal).
+            tournament.register_challenger(ChallengerSpec(name=name, parent_model_id=""))
+
+    # ---- Stage B (parallel): score-only, no tournament mutation -----------
+    # SIBYL_RSTRAT_CORES governs the R-side mclapply fan-outs (rstrat_cores());
+    # the *_NUM_THREADS pins govern BLAS — unpinned BLAS both oversubscribes and
+    # changes FP reduction order across --workers settings (panel finding). All
+    # four share one per-worker value.
+    cores_s = str(max(1, (os.cpu_count() or 4) // max(workers, 1)))
+    extra_env = {
+        "SIBYL_RSTRAT_CORES": cores_s,
+        "OMP_NUM_THREADS": cores_s,
+        "OPENBLAS_NUM_THREADS": cores_s,
+        "MKL_NUM_THREADS": cores_s,
+    }
+
+    def _score_one(name: str, script: str) -> tuple[str, RoundResult | None]:
         row = roster_row(roster, name)
         weights_out = str(Path(out_dir) / "weights" / f"{name}.jsonl") if row.weights else None
-        rr = score_into_tournament(
-            tournament,
-            name,
+        return name, scorer(
             script,
+            challenger_name=name,
             as_of=as_of,
+            out_path=str(Path(out_dir) / f"{name}.jsonl"),
+            domain=DOMAIN,
             data_dir=data_dir,
-            out_dir=out_dir,
-            model_id=model_id,
-            scorer=scorer,
             timeout_s=row.timeout_s,
             cost_bps=row.cost_bps,
             assumed_daily_turnover=row.assumed_daily_turnover,
             weights_out=weights_out,
+            extra_env=extra_env,
         )
+
+    results: dict[str, RoundResult | None] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(workers, 1)) as pool:
+        futures = {pool.submit(_score_one, name, script): name for name, script in strategies}
+        for fut in concurrent.futures.as_completed(futures):
+            name, rr = fut.result()
+            results[name] = rr
+
+    # ---- Stage C (sequential, DISCOVERY order): record deterministically --
+    # ``strategies`` is already sorted (discover_strategies), so recording in
+    # this order — NOT scoring-completion order — keeps state files reproducible
+    # and workers=1 bit-identical to the old sequential loop.
+    ok_names: set[str] = set()
+    # Promotion-eligibility pre-filter input (wave-2 P0 T10, spec §3.2): how
+    # many contract-v2 weight rows THIS RUN actually emitted per sleeve.
+    # score_r_strategy returns a RoundResult, not the RStrategyResult carrying
+    # n_weights, so read the count back off disk directly rather than threading
+    # it through the scorer's return shape.
+    weights_emitted: dict[str, int] = {}
+    for name, _script in strategies:
+        rr = results.get(name)
+        row = roster_row(roster, name)
+        weights_out = str(Path(out_dir) / "weights" / f"{name}.jsonl") if row.weights else None
         # Gate the count on THIS run's success (same ok_names discipline the
         # snapshot call below uses, for the same panel-finding reason): a
-        # failed/timed-out sleeve leaves LAST week's weights file on disk,
-        # and counting it here would make a failed run look weights-emitting.
+        # failed/timed-out sleeve leaves LAST week's weights file on disk, and
+        # counting it here would make a failed run look weights-emitting.
         weights_emitted[name] = (
             len(load_weights(weights_out)) if (row.weights and rr is not None) else 0
         )
         if rr is None:
             logger.warning("run_r_strategies: %s — skipped (run failed/too short)", name)
         else:
+            tournament.record_round(rr)
             logger.info(
                 "run_r_strategies: %s PSR=%.4f n=%d", name, rr.ic or float("nan"), rr.n_observations
             )
@@ -395,6 +457,12 @@ def main() -> int:
         action="store_true",
         help="Score rounds and recompute leaderboard, but skip auto-promotion to shadow.",
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=4,
+        help="Parallel scoring workers (threads). 1 = sequential (deploy-verification path).",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     t = run(
@@ -404,6 +472,7 @@ def main() -> int:
         out_dir=args.out_dir,
         state_path=args.state_path,
         auto_promote=not args.skip_promote,
+        workers=args.workers,
     )
     for entry in t.compute_leaderboard():
         logger.info("leaderboard: %s", entry)

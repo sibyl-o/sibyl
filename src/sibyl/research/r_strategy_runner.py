@@ -173,6 +173,7 @@ def run_r_strategy(
     timeout_s: int = DEFAULT_TIMEOUT_S,
     extra_args: tuple[str, ...] = (),
     weights_out: str | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> RStrategyResult:
     """Invoke an R strategy script and load its emitted return series.
 
@@ -181,6 +182,11 @@ def run_r_strategy(
     timeout, or a missing R package — never a silent empty success. ``ok=True``
     with ``n_returns`` otherwise (which may legitimately be 0 if the strategy had
     no signal in-window; that is distinct from a *failure*).
+
+    ``extra_env`` (default None) is merged LAST over the base subprocess env —
+    the parallel runner uses it to pin the R-side ``SIBYL_RSTRAT_CORES`` and the
+    BLAS ``*_NUM_THREADS`` counts per worker so W concurrent sleeves don't
+    oversubscribe the box (and BLAS FP reduction order stays stable).
     """
     name = os.path.basename(script_path)
     if shutil.which(rscript) is None and not os.path.exists(rscript):
@@ -203,8 +209,9 @@ def run_r_strategy(
     cmd += list(extra_args)
     # Match the gmk/CI worker convention: disable the renv autoloader so the
     # shared user library is used deterministically (the renv lib is gitignored
-    # and absent in those contexts).
-    env = {**os.environ, "RENV_CONFIG_AUTOLOADER_ENABLED": "FALSE"}
+    # and absent in those contexts). ``extra_env`` (per-worker thread pins) is
+    # merged LAST so it wins over any inherited value.
+    env = {**os.environ, "RENV_CONFIG_AUTOLOADER_ENABLED": "FALSE", **(extra_env or {})}
 
     try:
         proc = subprocess.run(
@@ -256,6 +263,7 @@ def score_r_strategy(
     weights_out: str | None = None,
     cost_bps: float = 0.0,
     assumed_daily_turnover: float = 0.0,
+    extra_env: dict[str, str] | None = None,
 ) -> RoundResult | None:
     """Run an R strategy and score it as one continuous-PnL tournament round.
 
@@ -281,6 +289,7 @@ def score_r_strategy(
         timeout_s=timeout_s,
         extra_args=extra_args,
         weights_out=weights_out,
+        extra_env=extra_env,
     )
     if not result.ok:
         logger.warning("score_r_strategy[%s]: run failed — round skipped", challenger_name)
