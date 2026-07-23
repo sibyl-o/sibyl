@@ -99,3 +99,29 @@ def test_reference_sleeve_weights_reconcile(tmp_path):
         checked += 1
     assert checked >= 20, "too few overlapping weight/return dates to trust the reconciliation"
     assert returns  # returns loaded fine through the standard reader too
+
+
+@pytest.mark.parametrize("sleeve", ["null_equal_weight.R", "null_shuffled.R"])
+def test_null_sleeves_smoke(tmp_path, sleeve):
+    data_dir = tmp_path / "prices"
+    data_dir.mkdir()
+    _write_panel(data_dir)
+    out = tmp_path / "r.jsonl"
+    proc = subprocess.run(
+        [
+            "Rscript",
+            str(R_DIR / sleeve),
+            "--as-of",
+            "2026-06-01",
+            "--data-dir",
+            str(data_dir),
+            "--out",
+            str(out),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={"RENV_CONFIG_AUTOLOADER_ENABLED": "FALSE", "PATH": __import__("os").environ["PATH"]},
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert out.exists() and len(out.read_text().splitlines()) > 100

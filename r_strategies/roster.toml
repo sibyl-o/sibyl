@@ -191,3 +191,15 @@ theme = "forecast"
 book = "neutral"
 cost_bps = 5.0
 assumed_daily_turnover = 0.25
+
+# Null sleeves (wave-2 P0 T11) — frozen benchmark/false-positive-floor anchors.
+# nulls: promotion-ineligible by kind; DO count in n_trials (intentional, conservative)
+[null_equal_weight]
+kind = "null"
+theme = "null"
+book = "long_only"
+
+[null_shuffled]
+kind = "null"
+theme = "null"
+book = "long_only"
