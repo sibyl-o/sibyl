@@ -64,7 +64,13 @@ log_dir = "logs/trading"
 
 [domains.crypto]
 enabled = true
-model_dir = "models/crypto_v16b"
+# Follow the registry's PAPER ladder (flywheel actuation close, 2026-07-23):
+# serves the paper_active tier when the WS1 canary promotes a self-proved
+# challenger, else falls back to production (crypto_v16b today — identical to
+# the previous pin). This is what makes shadow_production → paper_active
+# auto-promotion actually change the served model. PAPER-only: the live book
+# (live_crypto.toml) stays hardcode-pinned and must never use a sentinel.
+model_dir = "@paper_active"
 price_interval = "1h"
 
 [trader]

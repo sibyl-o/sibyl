@@ -462,48 +462,91 @@ def create_market_client(config: SibylConfig, exchange: str, paper: bool) -> Mar
     )
 
 
-# Sentinels a config's ``model_dir`` may use to follow the registry's production
-# pointer instead of pinning a fixed path. Paper sports domains use this so an
-# autonomous promotion (the sports_promotion gate) actually reaches the running
-# flywheel on the next service start. The equities LIVE path deliberately keeps
-# an explicit pin (registry-independent, ADR-011) and must NOT use a sentinel.
-_REGISTRY_MODEL_DIR_SENTINELS = frozenset({"@production", "registry", "registry:production"})
+# Sentinels a config's ``model_dir`` may use to follow the registry instead of
+# pinning a fixed path. Paper sports domains use ``@production`` so an autonomous
+# promotion (the sports_promotion gate) actually reaches the running flywheel on
+# the next service start. ``@paper_active`` (flywheel actuation close,
+# 2026-07-23) is the PAPER-ONLY tier below production: it serves a WS1
+# canary-promoted challenger, falling back to production while the tier is
+# empty. The equities LIVE path deliberately keeps an explicit pin
+# (registry-independent, ADR-011) and must NOT use a sentinel —
+# TestLiveConfigsRegistryIndependence fails CI if any live config tries.
+_REGISTRY_MODEL_DIR_SENTINELS = frozenset(
+    {"@production", "registry", "registry:production", "@paper_active"}
+)
+
+
+def _resolve_registry_model(domain: str, model_dir: str) -> tuple[Any, str]:
+    """Resolve a registry sentinel to ``(entry, tier)`` — the shared core of
+    ``_resolve_model_dir`` (artifact path) and ``_resolve_production_model_id``
+    (measurement identity), so the served model and its attribution can never
+    diverge.
+
+    ``@paper_active`` resolves ``get_paper_active(domain) or
+    get_production(domain)`` — the exact fallback the registry's
+    ``get_paper_active`` docstring prescribes. This is the wire that makes the
+    WS1 ``shadow_production → paper_active`` auto-promotion actually change
+    which model the PAPER trader serves; before it the tier was a label with no
+    reader on any trader path (the same dead seam ``shadow_production`` was
+    before WS1). PAPER-only by construction: ``get_paper_active`` can never
+    surface on the live path (registry.py SAFETY note).
+
+    Raises ValueError when nothing resolves — a loud misconfiguration beats
+    silently loading nothing.
+    """
+    from sibyl.models.registry import ModelRegistry
+
+    registry = ModelRegistry()
+    tier = "production"
+    if model_dir == "@paper_active":
+        entry = registry.get_paper_active(domain)
+        if entry is not None and entry.path:
+            tier = "paper_active"
+        else:
+            entry = registry.get_production(domain)
+    else:
+        entry = registry.get_production(domain)
+    if entry is None or not entry.path:
+        tiers = "paper_active or production" if model_dir == "@paper_active" else "production"
+        msg = (
+            f"config model_dir='{model_dir}' for domain '{domain}' follows the "
+            f"registry, but no {tiers} model is registered for it"
+        )
+        raise ValueError(msg)
+    return entry, tier
 
 
 def _resolve_model_dir(domain: str, model_dir: str) -> str:
-    """Resolve a ``model_dir`` that follows the registry's production model.
+    """Resolve a ``model_dir`` that follows the registry.
 
-    A config may set ``model_dir = "@production"`` to load whichever model the
-    registry currently marks ``production`` for ``domain`` — so a promotion
-    auto-propagates to the next service start instead of being stranded behind a
-    hardcoded path. A plain filesystem path is returned unchanged.
+    A config may set ``model_dir = "@production"`` (or ``"@paper_active"`` for
+    paper books that should serve a self-proved challenger the moment the WS1
+    canary promotes it) to load whichever model the registry currently marks
+    for that tier — so a promotion auto-propagates to the next service start
+    instead of being stranded behind a hardcoded path. A plain filesystem path
+    is returned unchanged.
 
-    Raises ValueError if the sentinel is used but no production model exists for
-    the domain — a loud misconfiguration beats silently loading nothing.
+    Raises ValueError if a sentinel is used but nothing resolves for the
+    domain — a loud misconfiguration beats silently loading nothing.
     """
     if model_dir not in _REGISTRY_MODEL_DIR_SENTINELS:
         return model_dir
-    from sibyl.models.registry import ModelRegistry
-
-    prod = ModelRegistry().get_production(domain)
-    if prod is None or not getattr(prod, "path", ""):
-        msg = (
-            f"config model_dir='{model_dir}' for domain '{domain}' follows the "
-            f"registry, but no production model is registered for it"
-        )
-        raise ValueError(msg)
+    entry, tier = _resolve_registry_model(domain, model_dir)
     logger.info(
-        "factory: %s model_dir follows registry → production %s (%s)",
+        "factory: %s model_dir=%s follows registry → %s %s (%s)",
         domain,
-        prod.model_id,
-        prod.path,
+        model_dir,
+        tier,
+        entry.model_id,
+        entry.path,
     )
-    return prod.path
+    return str(entry.path)
 
 
 def _resolve_production_model_id(domain: str | None, config: SibylConfig) -> str:
-    """The registry's production ``model_id`` for ``domain`` IFF its config follows
-    the registry (``model_dir`` is an ``@production`` sentinel).
+    """The registry ``model_id`` for ``domain`` IFF its config follows the
+    registry (``model_dir`` is a registry sentinel) — sentinel-aware, so an
+    ``@paper_active`` book attributes to the model it actually serves.
 
     ADR-021 PR-3b: binary sports paper books (mlb/nhl) set ``model_dir="@production"``
     with NO ``[tournament]`` block, so they have no alpha-ledger ``model_id`` source
@@ -519,15 +562,64 @@ def _resolve_production_model_id(domain: str | None, config: SibylConfig) -> str
         return ""
     try:
         dc = config.domains.get(domain)
-        if dc is None or getattr(dc, "model_dir", "") not in _REGISTRY_MODEL_DIR_SENTINELS:
+        model_dir = getattr(dc, "model_dir", "") if dc is not None else ""
+        if model_dir not in _REGISTRY_MODEL_DIR_SENTINELS:
             return ""
-        from sibyl.models.registry import ModelRegistry
-
-        prod = ModelRegistry().get_production(domain)
-        return (getattr(prod, "model_id", "") or "") if prod is not None else ""
+        entry, _tier = _resolve_registry_model(domain, model_dir)
+        return getattr(entry, "model_id", "") or ""
     except Exception:
-        logger.debug("production_model_id resolution failed for %s", domain, exc_info=True)
+        logger.debug("registry model_id resolution failed for %s", domain, exc_info=True)
         return ""
+
+
+def _effective_tournament_model_id(domain: str | None, config: SibylConfig) -> str:
+    """``[tournament].model_id``, unless the domain's ``model_dir`` follows a
+    registry sentinel that resolves to a DIFFERENT model — then the resolved id
+    wins, loudly.
+
+    Rationale (flywheel actuation close): ``paper_crypto.toml`` hardcodes
+    ``[tournament].model_id = "crypto_v16b"`` so the settlement bridge
+    attributes outcomes to the baseline. Once ``model_dir = "@paper_active"``
+    serves a canary-promoted challenger, that hardcode would keep crediting the
+    OLD model — the ADR-021 mis-key class, which would poison the paired
+    comparison the promotion itself depends on. Attribution must track the
+    SERVED model. Behavior-preserving while the tier is empty: the fallback
+    resolves production, whose ``model_id`` equals the hardcode.
+
+    Deliberately returns ``""`` when ``[tournament].model_id`` is unset — an
+    empty tournament id must stay empty (it gates the validator-outcome bridge;
+    arming it implicitly for the no-``[tournament]`` sports books would be a
+    behavior change; their identity flows via ``production_model_id`` instead).
+    """
+    configured = config.tournament.model_id
+    if not configured:
+        return configured
+    resolved = _resolve_production_model_id(domain, config)
+    if not resolved:
+        # Panel gate #1446 (Kimi): a sentinel-following book whose resolution
+        # failed keeps the TOML hardcode — that may be stale if the served tier
+        # changed. Never silent: the fail-soft "" must leave a trace.
+        dc = config.domains.get(domain) if domain else None
+        if dc is not None and getattr(dc, "model_dir", "") in _REGISTRY_MODEL_DIR_SENTINELS:
+            logger.warning(
+                "factory: [tournament].model_id=%r kept, but registry resolution "
+                "FAILED for sentinel-following domain %s — attribution may be "
+                "stale if the served tier changed this boot",
+                configured,
+                domain,
+            )
+        return configured
+    if resolved != configured:
+        logger.warning(
+            "factory: [tournament].model_id=%r overridden by registry-resolved %r "
+            "for domain %s (model_dir follows the registry; attribution tracks "
+            "the served model)",
+            configured,
+            resolved,
+            domain,
+        )
+        return resolved
+    return configured
 
 
 def create_domain_plugin(
@@ -554,8 +646,25 @@ def create_domain_plugin(
         A configured DomainPlugin.
 
     Raises:
-        ValueError: Unknown domain name.
+        ValueError: Unknown domain name, or a LIVE config following the
+            registry (see the runtime belt below).
     """
+    # Runtime live-independence belt (panel gate #1446, defense-in-depth beside
+    # the CI-time TestLiveConfigsRegistryIndependence glob): a real-capital
+    # config must pin a hardcoded model_dir — a registry sentinel on a live
+    # book (copy-paste of a paper config, say) must refuse to BOOT, not follow
+    # a promotion. ADR-011 live independence, enforced at both CI and runtime.
+    _dc = config.domains.get(domain)
+    if (
+        not config.paper_mode
+        and _dc is not None
+        and getattr(_dc, "model_dir", "") in _REGISTRY_MODEL_DIR_SENTINELS
+    ):
+        raise ValueError(
+            f"LIVE config (paper_mode=false) must not follow the registry: domain "
+            f"'{domain}' model_dir={_dc.model_dir!r} must be a hardcoded pin "
+            f"(ADR-011 live independence)"
+        )
     if domain == "nfl":
         from sibyl.domains.nfl.plugin import NFLDomainPlugin
 
@@ -575,7 +684,15 @@ def create_domain_plugin(
             data_store=data_store,
         )
         if domain_cfg:
-            crypto_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
+            # Route through the registry resolver so paper_crypto's
+            # model_dir="@paper_active" serves a canary-promoted challenger
+            # (flywheel actuation close). Plain paths pass through unchanged.
+            crypto_plugin.configure(
+                {
+                    "model_dir": _resolve_model_dir("crypto", domain_cfg.model_dir),
+                    **domain_cfg.extra,
+                }
+            )
         return crypto_plugin
 
     if domain == "economics":
@@ -3278,7 +3395,9 @@ def create_live_trader(
         # sibyl-tournament@<variant>.service. See configs/tournament.toml +
         # scripts/tournament_runner.py for how the [tournament] block lands.
         tournament_variant=config.tournament.variant_name,
-        tournament_model_id=config.tournament.model_id,
+        # Sentinel-aware: a registry-following book's attribution tracks the
+        # SERVED model (override warns on mismatch); plain configs unchanged.
+        tournament_model_id=_effective_tournament_model_id(primary_domain, config),
         # ADR-021 PR-3b: @production model_id source for binary sports books that
         # have no [tournament] block (mlb/nhl). Sentinel-gated, fail-soft.
         production_model_id=_resolve_production_model_id(primary_domain, config),

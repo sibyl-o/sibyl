@@ -1,0 +1,25 @@
+[Unit]
+Description=Sibyl crypto LLM-challenger accrual check (WS2-A maturity gate)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# --check: accrual status only; the (idempotent) spec seed is a one-time
+# deploy step. Exit 0 = NOT_READY (expected for ~4 weeks after key
+# provisioning 2026-07-22); exit 2 = READY — run the printed train command.
+# SuccessExitStatus=2 keeps the READY flip from painting the unit failed;
+# it surfaces via the journal line + the JSON status instead.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/seed_crypto_llm_challenger.py --check
+SuccessExitStatus=0 2
+TimeoutStartSec=300
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-crypto-llm-challenger
+
+[Install]
+WantedBy=default.target

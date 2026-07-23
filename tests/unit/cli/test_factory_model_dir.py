@@ -23,15 +23,26 @@ class _Entry:
 
 
 class _FakeRegistry:
-    def __init__(self, prod: _Entry | None) -> None:
+    def __init__(self, prod: _Entry | None, paper_active: _Entry | None = None) -> None:
         self._prod = prod
+        self._paper_active = paper_active
 
     def get_production(self, domain: str) -> _Entry | None:  # noqa: ARG002
         return self._prod
 
+    def get_paper_active(self, domain: str) -> _Entry | None:  # noqa: ARG002
+        return self._paper_active
 
-def _patch_registry(monkeypatch: pytest.MonkeyPatch, prod: _Entry | None) -> None:
-    monkeypatch.setattr("sibyl.models.registry.ModelRegistry", lambda *a, **k: _FakeRegistry(prod))
+
+def _patch_registry(
+    monkeypatch: pytest.MonkeyPatch,
+    prod: _Entry | None,
+    paper_active: _Entry | None = None,
+) -> None:
+    monkeypatch.setattr(
+        "sibyl.models.registry.ModelRegistry",
+        lambda *a, **k: _FakeRegistry(prod, paper_active),
+    )
 
 
 def test_plain_path_passthrough(monkeypatch) -> None:
@@ -60,6 +71,133 @@ def test_sentinel_with_pathless_entry_raises(monkeypatch) -> None:
     _patch_registry(monkeypatch, _Entry("mlb_v1", ""))
     with pytest.raises(ValueError, match="follows the registry"):
         _resolve_model_dir("mlb", "@production")
+
+
+class TestPaperActiveSentinel:
+    """``@paper_active`` (flywheel actuation close): the wire that makes the WS1
+    ``shadow_production → paper_active`` promotion actually change the served
+    model. Tier present → its path; tier empty → production fallback (the
+    registry docstring's prescribed pattern); neither → loud error."""
+
+    def test_paper_active_tier_wins_when_present(self, monkeypatch) -> None:
+        _patch_registry(
+            monkeypatch,
+            prod=_Entry("crypto_v16b", "models/crypto_v16b"),
+            paper_active=_Entry("crypto_20260704_1900", "models/crypto_20260704_1900"),
+        )
+        assert _resolve_model_dir("crypto", "@paper_active") == "models/crypto_20260704_1900"
+
+    def test_empty_tier_falls_back_to_production(self, monkeypatch) -> None:
+        # Today's live state: paper_active has zero rows — the flip must be
+        # byte-identical to the old hardcoded pin.
+        _patch_registry(monkeypatch, prod=_Entry("crypto_v16b", "models/crypto_v16b"))
+        assert _resolve_model_dir("crypto", "@paper_active") == "models/crypto_v16b"
+
+    def test_pathless_paper_active_falls_back_to_production(self, monkeypatch) -> None:
+        # A paper_active row with no on-disk artifact must not be served.
+        _patch_registry(
+            monkeypatch,
+            prod=_Entry("crypto_v16b", "models/crypto_v16b"),
+            paper_active=_Entry("broken", ""),
+        )
+        assert _resolve_model_dir("crypto", "@paper_active") == "models/crypto_v16b"
+
+    def test_neither_tier_raises(self, monkeypatch) -> None:
+        _patch_registry(monkeypatch, prod=None, paper_active=None)
+        with pytest.raises(ValueError, match="paper_active or production"):
+            _resolve_model_dir("crypto", "@paper_active")
+
+    def test_production_sentinel_never_reads_paper_active(self, monkeypatch) -> None:
+        # @production books (sports) must be unaffected by a populated
+        # paper_active tier — only the @paper_active sentinel opts in.
+        _patch_registry(
+            monkeypatch,
+            prod=_Entry("mlb_v2", "models/mlb_v2"),
+            paper_active=_Entry("mlb_challenger", "models/mlb_challenger"),
+        )
+        assert _resolve_model_dir("mlb", "@production") == "models/mlb_v2"
+
+
+class TestEffectiveTournamentModelId:
+    """Attribution must track the SERVED model (ADR-021 mis-key class): a
+    registry-following book's ``[tournament].model_id`` hardcode is overridden
+    when the resolved model differs; empty stays empty (arming the validator
+    bridge implicitly would be a behavior change for the sports books)."""
+
+    @staticmethod
+    def _config(model_dir: str, tournament_model_id: str):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            domains={"crypto": SimpleNamespace(model_dir=model_dir)},
+            tournament=SimpleNamespace(model_id=tournament_model_id),
+        )
+
+    def test_hardcode_kept_while_tier_empty(self, monkeypatch) -> None:
+        from sibyl.cli.factory import _effective_tournament_model_id
+
+        _patch_registry(monkeypatch, prod=_Entry("crypto_v16b", "models/crypto_v16b"))
+        cfg = self._config("@paper_active", "crypto_v16b")
+        assert _effective_tournament_model_id("crypto", cfg) == "crypto_v16b"
+
+    def test_resolved_model_overrides_stale_hardcode(self, monkeypatch) -> None:
+        from sibyl.cli.factory import _effective_tournament_model_id
+
+        _patch_registry(
+            monkeypatch,
+            prod=_Entry("crypto_v16b", "models/crypto_v16b"),
+            paper_active=_Entry("crypto_20260704_1900", "models/crypto_20260704_1900"),
+        )
+        cfg = self._config("@paper_active", "crypto_v16b")
+        assert _effective_tournament_model_id("crypto", cfg) == "crypto_20260704_1900"
+
+    def test_empty_tournament_id_stays_empty(self, monkeypatch) -> None:
+        # No-[tournament] sports books: identity flows via production_model_id;
+        # arming tournament_model_id here would flip the validator bridge on.
+        from sibyl.cli.factory import _effective_tournament_model_id
+
+        _patch_registry(monkeypatch, prod=_Entry("mlb_v2", "models/mlb_v2"))
+        cfg = self._config("@production", "")
+        assert _effective_tournament_model_id("mlb", cfg) == ""
+
+    def test_pinned_config_keeps_hardcode(self, monkeypatch) -> None:
+        # A pinned model_dir never consults the registry for attribution.
+        from sibyl.cli.factory import _effective_tournament_model_id
+
+        def _boom(*a, **k):  # pragma: no cover - must not be called
+            raise AssertionError("registry should not be consulted for a plain path")
+
+        monkeypatch.setattr("sibyl.models.registry.ModelRegistry", _boom)
+        cfg = self._config("models/crypto_v16b", "crypto_v16b")
+        assert _effective_tournament_model_id("crypto", cfg) == "crypto_v16b"
+
+
+class TestLiveRuntimeBelt:
+    """Panel gate #1446: a LIVE config following a registry sentinel must
+    refuse to BOOT (runtime belt beside the CI-time config glob guard)."""
+
+    @staticmethod
+    def _config(paper_mode: bool, model_dir: str):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            paper_mode=paper_mode,
+            domains={"crypto": SimpleNamespace(model_dir=model_dir, extra={})},
+        )
+
+    def test_live_config_with_sentinel_refuses_boot(self) -> None:
+        from sibyl.cli.factory import create_domain_plugin
+
+        cfg = self._config(paper_mode=False, model_dir="@paper_active")
+        with pytest.raises(ValueError, match="LIVE config .* must not follow the registry"):
+            create_domain_plugin("crypto", cfg)  # type: ignore[arg-type]
+
+    def test_live_config_with_production_sentinel_refuses_boot(self) -> None:
+        from sibyl.cli.factory import create_domain_plugin
+
+        cfg = self._config(paper_mode=False, model_dir="@production")
+        with pytest.raises(ValueError, match="ADR-011 live independence"):
+            create_domain_plugin("crypto", cfg)  # type: ignore[arg-type]
 
 
 class TestLiveConfigsRegistryIndependence:

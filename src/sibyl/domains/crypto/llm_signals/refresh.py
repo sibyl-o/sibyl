@@ -306,6 +306,11 @@ def make_llm_signal_cache(
             writer_id=writer_id,
             llm_backed=analyzer._use_llm,  # noqa: SLF001 — provenance stamp
             ttl_seconds=cache_cfg.ttl_seconds,
+            # v3 provenance (#1442): stamp whether the backing news fetch was a
+            # rate-limited body so the training join can exclude those rows.
+            # getattr-safe: an injected/test fetcher without the probe degrades
+            # to "unknown" provenance, never to a dead cache construction.
+            rate_limited_fn=getattr(fetcher, "last_fetch_rate_limited", None),
         )
         cache = LLMSignalCache(cache_cfg, refresh_fn=persisting_refresher)
         logger.info(

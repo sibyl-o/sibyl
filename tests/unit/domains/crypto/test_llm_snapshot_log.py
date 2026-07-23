@@ -35,10 +35,11 @@ def _snap(**kw) -> LLMSignalSnapshot:
 # ── schema version ──────────────────────────────────────────────────────
 
 
-def test_schema_version_is_2():
-    # Pin the v1→v2 bump (added writer_id). A training loader branches on this,
-    # so a change to the row shape without a version bump must fail here.
-    assert SNAPSHOT_LOG_SCHEMA_VERSION == 2
+def test_schema_version_is_3():
+    # Pin the current bump (v2→v3: added news_rate_limited, the #1442
+    # limited-window training-exclusion marker). A training loader branches on
+    # this, so a change to the row shape without a version bump must fail here.
+    assert SNAPSHOT_LOG_SCHEMA_VERSION == 3
 
 
 # ── append_snapshot ─────────────────────────────────────────────────────
