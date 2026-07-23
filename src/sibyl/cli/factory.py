@@ -533,8 +533,9 @@ def _resolve_model_dir(domain: str, model_dir: str) -> str:
         return model_dir
     entry, tier = _resolve_registry_model(domain, model_dir)
     logger.info(
-        "factory: %s model_dir follows registry → %s %s (%s)",
+        "factory: %s model_dir=%s follows registry → %s %s (%s)",
         domain,
+        model_dir,
         tier,
         entry.model_id,
         entry.path,
@@ -594,7 +595,21 @@ def _effective_tournament_model_id(domain: str | None, config: SibylConfig) -> s
     if not configured:
         return configured
     resolved = _resolve_production_model_id(domain, config)
-    if resolved and resolved != configured:
+    if not resolved:
+        # Panel gate #1446 (Kimi): a sentinel-following book whose resolution
+        # failed keeps the TOML hardcode — that may be stale if the served tier
+        # changed. Never silent: the fail-soft "" must leave a trace.
+        dc = config.domains.get(domain) if domain else None
+        if dc is not None and getattr(dc, "model_dir", "") in _REGISTRY_MODEL_DIR_SENTINELS:
+            logger.warning(
+                "factory: [tournament].model_id=%r kept, but registry resolution "
+                "FAILED for sentinel-following domain %s — attribution may be "
+                "stale if the served tier changed this boot",
+                configured,
+                domain,
+            )
+        return configured
+    if resolved != configured:
         logger.warning(
             "factory: [tournament].model_id=%r overridden by registry-resolved %r "
             "for domain %s (model_dir follows the registry; attribution tracks "
@@ -631,8 +646,25 @@ def create_domain_plugin(
         A configured DomainPlugin.
 
     Raises:
-        ValueError: Unknown domain name.
+        ValueError: Unknown domain name, or a LIVE config following the
+            registry (see the runtime belt below).
     """
+    # Runtime live-independence belt (panel gate #1446, defense-in-depth beside
+    # the CI-time TestLiveConfigsRegistryIndependence glob): a real-capital
+    # config must pin a hardcoded model_dir — a registry sentinel on a live
+    # book (copy-paste of a paper config, say) must refuse to BOOT, not follow
+    # a promotion. ADR-011 live independence, enforced at both CI and runtime.
+    _dc = config.domains.get(domain)
+    if (
+        not config.paper_mode
+        and _dc is not None
+        and getattr(_dc, "model_dir", "") in _REGISTRY_MODEL_DIR_SENTINELS
+    ):
+        raise ValueError(
+            f"LIVE config (paper_mode=false) must not follow the registry: domain "
+            f"'{domain}' model_dir={_dc.model_dir!r} must be a hardcoded pin "
+            f"(ADR-011 live independence)"
+        )
     if domain == "nfl":
         from sibyl.domains.nfl.plugin import NFLDomainPlugin
 

@@ -46,9 +46,13 @@ SNAPSHOT_FIELDS: tuple[str, ...] = tuple(f.name for f in fields(LLMSignalSnapsho
 # Serving staleness ceiling for the as-of join: beyond this, serving would have
 # handed the extractor a neutral/expired snapshot, so training must too (return
 # None → extractor emits its NaN defaults — the degraded-serving twin). Default
-# = 4× the 900s serve TTL, generous enough for refresh jitter, tight enough
-# that a multi-hour outage gap doesn't smear one stale snapshot across it.
-DEFAULT_MAX_STALENESS_SECONDS = 3600.0
+# = the 900s serve-cache TTL exactly (panel gate #1446, 6-leg consensus):
+# training must be AT LEAST as strict as serving — a looser bound would train
+# on delayed signals the live system structurally never sees (the #1363 skew
+# class in a new disguise). Healthy accrual writes every ~300s, so this costs
+# nothing in normal operation; it only bites in degraded windows, where biting
+# is correct.
+DEFAULT_MAX_STALENESS_SECONDS = 900.0
 
 # Pre-registered maturity thresholds (declared before the accrual existed to
 # argue with). Span: 4 weeks of forward accrual so the set crosses multiple
@@ -226,15 +230,15 @@ def accrual_status(
     )
     p = path or DEFAULT_SNAPSHOT_LOG_PATH
     n_total = 0
-    n_rate_limited = 0
     if p.exists():
         with open(p, encoding="utf-8") as f:
-            for line in f:
-                if line.strip():
-                    n_total += 1
-                    if '"news_rate_limited": true' in line:
-                        n_rate_limited += 1
-    kept = load_snapshots(p)
+            n_total = sum(1 for line in f if line.strip())
+    # Parse-based counting (panel gate: a substring scan can false-match other
+    # fields): n_rate_limited = rows that pass every OTHER filter but carry the
+    # marker — i.e. exactly the rows the exclusion removed from the kept set.
+    kept_incl = load_snapshots(p, include_rate_limited=True)
+    kept = [r for r in kept_incl if r.get("news_rate_limited") is not True]
+    n_rate_limited = len(kept_incl) - len(kept)
     n_diff = sum(1 for r in kept if _row_is_differentiated(r))
     span = 0.0
     if len(kept) >= 2:

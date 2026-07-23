@@ -172,6 +172,34 @@ class TestEffectiveTournamentModelId:
         assert _effective_tournament_model_id("crypto", cfg) == "crypto_v16b"
 
 
+class TestLiveRuntimeBelt:
+    """Panel gate #1446: a LIVE config following a registry sentinel must
+    refuse to BOOT (runtime belt beside the CI-time config glob guard)."""
+
+    @staticmethod
+    def _config(paper_mode: bool, model_dir: str):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            paper_mode=paper_mode,
+            domains={"crypto": SimpleNamespace(model_dir=model_dir, extra={})},
+        )
+
+    def test_live_config_with_sentinel_refuses_boot(self) -> None:
+        from sibyl.cli.factory import create_domain_plugin
+
+        cfg = self._config(paper_mode=False, model_dir="@paper_active")
+        with pytest.raises(ValueError, match="LIVE config .* must not follow the registry"):
+            create_domain_plugin("crypto", cfg)  # type: ignore[arg-type]
+
+    def test_live_config_with_production_sentinel_refuses_boot(self) -> None:
+        from sibyl.cli.factory import create_domain_plugin
+
+        cfg = self._config(paper_mode=False, model_dir="@production")
+        with pytest.raises(ValueError, match="ADR-011 live independence"):
+            create_domain_plugin("crypto", cfg)  # type: ignore[arg-type]
+
+
 class TestLiveConfigsRegistryIndependence:
     """SAFETY GUARANTEE (WS1): no LIVE (real-capital) config may follow the
     registry via a ``model_dir`` sentinel.

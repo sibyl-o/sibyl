@@ -119,7 +119,10 @@ class TestLlmSignalLookup:
         lookup = LlmSignalLookup(load_snapshots(_write(tmp_path, rows)))
         assert lookup("BTC", T0 + timedelta(minutes=5)).news_sentiment == 0.1
         assert lookup("BTC", T0 + timedelta(minutes=10)).news_sentiment == 0.2
-        assert lookup("BTC", T0 + timedelta(minutes=59)).news_sentiment == 0.2
+        # Within the 900s serve-TTL default the last row still serves...
+        assert lookup("BTC", T0 + timedelta(minutes=24)).news_sentiment == 0.2
+        # ...past it, serving would have degraded to neutral → None (parity).
+        assert lookup("BTC", T0 + timedelta(minutes=26)) is None
         # Before the first row: nothing was being served → None.
         assert lookup("BTC", T0 - timedelta(minutes=1)) is None
 
