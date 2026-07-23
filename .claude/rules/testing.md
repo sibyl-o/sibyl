@@ -1,7 +1,7 @@
 ---
 paths:
   - "tests/**"
-  - "conftest.py"
+  - "**/conftest.py"
 ---
 
 # Testing Rules
