@@ -171,6 +171,17 @@ Referenced elsewhere in `CLAUDE.md` but previously absent from this inventory (`
 | `check_mlb_live_secondary.py` | ADR-025 §4 live-secondary promotion check (MLB/NHL forward gate vs anchor/market baseline) | manual operator run |
 | `write_options_sleeve_returns.py` | Oneshot: options trade log → per-strategy sleeve NAV → returns → tournament + scoreboard | `sibyl-options-sleeves.{service,timer}` |
 
+### Crypto v18 density + RV-overlay soak (#1422/#1437)
+
+The crypto-v18 analytic Student-t tail density (`src/sibyl/domains/crypto/density_v18.py`, `V18Density`, flag `SIBYL_CRYPTO_V18_DENSITY`) plus its Phase-C paper-only shadow-proof soak (`src/sibyl/trading/crypto_rv_overlay/`):
+
+| Script | Purpose | Used by |
+|--------|---------|---------|
+| `fit_crypto_v18_density.py` | Fit per-asset vol-scaled Student-t params (loc/c/nu) from forward log-returns → `models/crypto_v18/{params,metadata}.json` | Phase-A/B fit, manual/gmk |
+| `register_crypto_v18.py` | Register `crypto_v18` (analytic tail density, no `dl_expert` tag) as `shadow_production` in the model registry | one-time, post-fit |
+| `retire_crypto_v17_cohort.py` | Retire the 5-member v17 DL cohort — strip `dl_expert` tags + deactivate tournament challengers (dry-run default, `--apply`) | one-time, Phase-B |
+| `run_crypto_rv_soak.py` | Phase-C shadow-proof soak daemon: score every live crypto scalar-bracket under v18 vs lognormal through the taker rule chain, conservative fills → settlement → append-only JSONL ledger; `--run` daemon, `--score` verdict | `sibyl-crypto-rv-soak.service` |
+
 ### Safety
 
 The wallet scripts (`return_funds_to_ledger.py`, `swap_usdc_to_usdce.py`) default to **dry-run mode** and require explicit `--execute` to perform transactions.

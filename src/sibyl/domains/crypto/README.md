@@ -178,6 +178,7 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 | `polymarket_parser.py` | `PolymarketCryptoParser` -- registry-backed token lookup |
 | `options_implied.py` | `OptionsImpliedCalculator` -- 4-method probability extraction (vertical spread, z-score, touch, BAW American) |
 | `implied_density.py` | `FittedVolSurface` + TTL-cached live surface fit (eSSVI/SVI) -- options-implied bracket priors; 1h horizon is an extrapolation (documented approximation) |
+| `density_v18.py` | `V18Density` -- vol-scaled Student-t tail density (v18), flag-gated fail-safe swap for `lognormal_p_above` in `model.py`; gate `SIBYL_CRYPTO_V18_DENSITY` (default off), params dir `SIBYL_CRYPTO_V18_PARAMS_DIR` (default `models/crypto_v18`). Consumed by the paper-only RV-overlay soak (`trading/crypto_rv_overlay/`) |
 | `settlement_rules.py` | `SettlementRuleEngine` -- timezone-aware settlement zone detection, edge boost |
 | `features/extractor.py` | `CryptoFeatureExtractor` -- 217 features across 23+ groups |
 | `features/denoising.py` | `SavitzkyGolayDenoiser` -- S-G smoothing on training features |
