@@ -342,7 +342,13 @@ class StrategyTournament(Tournament):
         it — the sleeve wasn't beaten, it wasn't measured. A SCORED non-lead
         round still resets. Base (binary) tournaments keep reset-on-absent:
         their challengers score every settlement round by construction, so
-        absence there really is signal."""
+        absence there really is signal.
+
+        Known game surface (panel, accepted for Phase 0): a sleeve author
+        could intentionally fail (timeout/non-zero exit) to freeze a streak
+        before a bad week; acceptable while promotion routes no capital
+        (ADR-021) — revisit with a max-pause cap before the first real
+        promotion season."""
         from sibyl.research.tournament import RoundResult
 
         rounds_by_at: dict[str, dict[str, RoundResult]] = {}

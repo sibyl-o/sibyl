@@ -215,6 +215,18 @@ def _maybe_auto_promote(
     roster = roster or {}
     weights_emitted = weights_emitted or {}
     leaderboard = tournament.compute_leaderboard()
+    if leaderboard and not roster:
+        # Fail-closed on the DECISION path (measurement above already ran):
+        # an empty roster with a non-empty board means roster.toml is missing/
+        # unreadable — every row would silently default to a promotable
+        # kind="strategy", stripping the nulls' protection. Skip promotion
+        # this run rather than decide on defaulted metadata.
+        logger.warning(
+            "run_r_strategies: roster empty but %d challengers on the board — "
+            "skipping auto-promote (roster.toml missing on this host?)",
+            len(leaderboard),
+        )
+        return
     eligible = []
     for entry in leaderboard:
         row = roster_row(roster, entry.challenger_name)

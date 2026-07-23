@@ -443,6 +443,58 @@ def test_promotion_filter_blocks_null_and_weightless(tmp_path):
     assert reg.promotions == ["rstrat_good_sleeve"]
 
 
+def test_empty_roster_skips_promotion(tmp_path) -> None:
+    """PANEL FINDING (fail-closed): an empty roster on a non-empty board means
+    roster.toml is missing/unreadable on this host — roster_row's fail-open
+    default would silently hand every entry kind="strategy" (a promotable
+    default), stripping the nulls' protection. _maybe_auto_promote must refuse
+    to decide on defaulted metadata and skip promotion entirely this run."""
+    from sibyl.research.strategy_tournament import (
+        StrategyTournament,
+        score_round_for_strategy_pnl,
+    )
+    from sibyl.research.tournament import ChallengerSpec
+
+    t = StrategyTournament(
+        domain="rstrat", state_path=tmp_path / "s.json", model_id_prefix="rstrat_"
+    )
+
+    class Reg:
+        def __init__(self):
+            self.promotions = []
+
+        def get(self, mid):
+            class E:
+                status = "experimental"
+
+            return E()
+
+        def promote(self, mid, to_status):
+            self.promotions.append(mid)
+
+    reg = Reg()
+
+    # "x" gets the WINNING shape (week-varied high Sharpe — reuse the T3/T10
+    # fixture pattern) so it would gate-pass and be promotion-eligible if the
+    # roster were readable — the guard must trip on the empty roster alone,
+    # not on any gate failure.
+    def winning(week):
+        return [0.0007 + 0.0001 * week + 0.01 * ((i % 5) - 2) / 2 for i in range(300)]
+
+    t.register_challenger(ChallengerSpec(name="x", parent_model_id=""))
+    for wk in range(6):
+        as_of = f"2026-06-{wk + 1:02d}"
+        t.record_round(
+            score_round_for_strategy_pnl(
+                challenger_name="x", as_of=as_of, domain="rstrat", returns=winning(wk)
+            )
+        )
+
+    runner._maybe_auto_promote(t, reg, roster={}, weights_emitted={"x": 10})
+
+    assert reg.promotions == []
+
+
 def test_weights_emitted_ignores_stale_file_on_failed_run(tmp_path, monkeypatch) -> None:
     """FINDING 1 (review, T10): a stale weights file left on disk by a PRIOR
     successful run must NOT count as 'weights emitted this run' when THIS

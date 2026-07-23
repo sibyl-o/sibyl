@@ -43,9 +43,15 @@ rstrat_parse_args <- function() {
 # would draw the SAME random sequence in all stochastic sleeves — artificial
 # cross-sleeve correlation the tournament would misread as structure (panel
 # finding). Sleeves with any stochastic step MUST call this immediately
-# after rstrat_parse_args(), passing their own script stem.
-rstrat_seed <- function(as_of, strategy_name = "", offset = 0L) {
-  set.seed((sum(utf8ToInt(paste0(as_of, "|", strategy_name))) %% 999983L) * 1000L + offset)
+# after rstrat_parse_args(), passing their own script stem. The hash is
+# position-weighted (character index as weight) so anagram strategy names
+# (e.g. "strat_ab" vs "strat_ba") don't collide into one RNG stream.
+rstrat_seed <- function(as_of, strategy_name, offset = 0L) {
+  stopifnot(nzchar(strategy_name))  # REQUIRED: as_of-only seeding would give every sleeve one stream
+  chars <- utf8ToInt(paste0(as_of, "|", strategy_name))
+  # position-weighted so anagram names don't collide into one RNG stream
+  h <- sum(chars * seq_along(chars)) %% 999983L
+  set.seed(h * 1000L + offset)
 }
 
 # Tickers available in the price cache (parquet stems).

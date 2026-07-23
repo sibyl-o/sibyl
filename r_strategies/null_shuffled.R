@@ -10,6 +10,12 @@
 # Determinism is the entire point of this sleeve: set.seed(20260723) is fixed
 # so re-running it against the same panel/as-of reproduces byte-identical
 # output — a "frozen" null, not a fresh random draw per tournament round.
+#
+# CAVEAT (panel): frozen means per-(as_of, panel) — NOT longitudinally stable.
+# The permutation depends on the series LENGTH, so as new weeks extend the
+# index, earlier shuffled returns change too. Fine for a false-positive floor
+# (expected Sharpe ~0 either way); do NOT treat its per-date history as a PIT
+# series.
 this_file <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))
 this_dir <- if (length(this_file)) dirname(normalizePath(this_file)) else "r_strategies"
 source(file.path(this_dir, "_common.R"))
