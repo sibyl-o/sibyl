@@ -550,3 +550,95 @@ def quorum_tier(n_parsed: int) -> str:
     if n_parsed == 1:
         return "single_shot_fallback"
     return "abort"
+
+
+# ── judge (flag-gated, default OFF) ───────────────────────────────
+
+_UNSCORED = {
+    "novelty": 0,
+    "evidence": 0,
+    "computability": 0,
+    "keep": False,
+    "drop_reason": "unscored",
+}
+
+
+def blind_labels(
+    reps: list[Candidate],
+    rng: Any,
+) -> list[tuple[str, Candidate]]:
+    """Opaque shuffled labels c1..cN. candidate_id is NEVER shown to the
+    judge — it embeds the lens and would unblind (spec §--judge). ``rng``
+    is an injected random.Random for deterministic tests."""
+    shuffled = list(reps)
+    rng.shuffle(shuffled)
+    return [(f"c{i + 1}", c) for i, c in enumerate(shuffled)]
+
+
+def build_judge_prompt(labeled: list[tuple[str, Candidate]]) -> str:
+    """Blind judge prompt: bodies without lens/candidate_id; object-keyed
+    response schema (arrays invite reordering/omission)."""
+    bodies = []
+    for label, c in labeled:
+        adds = ", ".join(
+            (fa.get("name", "?") if isinstance(fa, dict) else str(fa))
+            for fa in (c.feature_additions or [])
+        )
+        subs = ", ".join(str(s) for s in (c.feature_subset or []))
+        bodies.append(
+            f'"{label}": title={c.title!r} rationale={c.rationale!r} '
+            f"domain={c.domain} additions=[{adds}] subset=[{subs}] "
+            f"cited_lessons={len(c.source_lesson_ids)}"
+        )
+    joined = "\n".join(bodies)
+    return f"""You are a blind judge scoring hypothesis candidates for a trading-research tournament. You do not know which generator produced which candidate.
+
+Score EVERY candidate. Return ONLY a JSON object keyed by candidate label — no prose, no markdown fences:
+
+{{"c1": {{"novelty": 1-5, "evidence": 1-5, "computability": 1-5, "keep": true/false, "drop_reason": "required when keep is false"}}, ...}}
+
+Penalize near-duplicates of other candidates even if phrased differently.
+
+CANDIDATES:
+{joined}"""  # noqa: E501
+
+
+def parse_judge_response(parsed: dict[str, Any], labels: list[str]) -> dict[str, dict[str, Any]]:
+    """Normalize a judge response: every label present; missing/malformed
+    entries default to unscored keep=False (spec: 'unscored')."""
+    out: dict[str, dict[str, Any]] = {}
+    for label in labels:
+        entry = parsed.get(label)
+        if not isinstance(entry, dict):
+            out[label] = dict(_UNSCORED)
+            continue
+        norm = dict(_UNSCORED)
+        for k in ("novelty", "evidence", "computability"):
+            try:
+                norm[k] = int(entry.get(k, 0))
+            except (TypeError, ValueError):
+                norm[k] = 0
+        norm["keep"] = bool(entry.get("keep", False))
+        norm["drop_reason"] = str(entry.get("drop_reason") or "")
+        out[label] = norm
+    return out
+
+
+def select_by_judge(
+    labeled: list[tuple[str, Candidate]],
+    scores: dict[str, dict[str, Any]],
+) -> list[Candidate]:
+    """keep==True → sort by novelty+evidence+computability DESC (ties by
+    label) → top FINAL_HYPOTHESIS_CAP."""
+    kept = [(label, c) for label, c in labeled if scores.get(label, _UNSCORED)["keep"]]
+    kept.sort(
+        key=lambda lc: (
+            -(
+                scores[lc[0]]["novelty"]
+                + scores[lc[0]]["evidence"]
+                + scores[lc[0]]["computability"]
+            ),
+            lc[0],
+        )
+    )
+    return [c for _, c in kept[:FINAL_HYPOTHESIS_CAP]]

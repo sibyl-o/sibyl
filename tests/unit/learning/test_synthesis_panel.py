@@ -6,6 +6,7 @@ docs/superpowers/specs/2026-07-22-ws2b-panel-synthesis-design.md
 
 from __future__ import annotations
 
+import random
 from datetime import UTC, datetime
 
 from sibyl.learning.synthesis_panel import (
@@ -14,8 +15,10 @@ from sibyl.learning.synthesis_panel import (
     QUIET_WEEK_SUMMARY,
     Candidate,
     assemble_final,
+    blind_labels,
     build_anti_list_block,
     build_divergence_block,
+    build_judge_prompt,
     build_lens_prompt,
     candidate_tokens,
     cluster_candidates,
@@ -24,8 +27,10 @@ from sibyl.learning.synthesis_panel import (
     extract_formula_identifiers,
     jaccard,
     normalize_title,
+    parse_judge_response,
     quorum_tier,
     rank_representatives,
+    select_by_judge,
     select_representative,
     tokenize_prose,
     validate_leg_output,
@@ -431,3 +436,48 @@ class TestQuorumTier:
         assert quorum_tier(2) == "degraded_panel"
         assert quorum_tier(1) == "single_shot_fallback"
         assert quorum_tier(0) == "abort"
+
+
+class TestJudge:
+    def _labeled(self, n=7):
+        reps = [_cand(cid=f"d-formula-{i}", title=f"idea-{i}") for i in range(n)]
+        return blind_labels(reps, random.Random("2026-07-27"))
+
+    def test_blind_labels_shuffled_deterministically_and_complete(self):
+        l1 = self._labeled()
+        l2 = self._labeled()
+        # labels are always sequential c1..cN; the SHUFFLE is of candidates
+        assert [lab for lab, _ in l1] == [f"c{i}" for i in range(1, 8)]
+        # order actually shuffled vs input (7! = 5040, seed chosen non-identity)
+        assert [c.candidate_id for _, c in l1] != [f"d-formula-{i}" for i in range(7)]
+        # same seed → same order (deterministic for provenance/tests)
+        assert [c.candidate_id for _, c in l1] == [c.candidate_id for _, c in l2]
+
+    def test_judge_prompt_blind_no_lens_or_candidate_id(self):
+        prompt = build_judge_prompt(self._labeled())
+        assert "formula" not in prompt and "d-formula-0" not in prompt
+        assert "novelty" in prompt and "keep" in prompt and '"c1"' in prompt
+
+    def test_parse_fills_unscored_labels(self):
+        labels = ["c1", "c2", "c3"]
+        parsed = {
+            "c1": {"novelty": 5, "evidence": 4, "computability": 5, "keep": True, "drop_reason": ""}
+        }
+        scores = parse_judge_response(parsed, labels)
+        assert scores["c2"]["keep"] is False
+        assert scores["c2"]["drop_reason"] == "unscored"
+
+    def test_select_by_judge_keep_filter_then_total_desc_top5(self):
+        labeled = self._labeled(7)
+        scores = {}
+        for i, (lab, _) in enumerate(labeled):
+            scores[lab] = {
+                "novelty": i % 6,
+                "evidence": 3,
+                "computability": 3,
+                "keep": lab != "c1",
+                "drop_reason": "",
+            }
+        out = select_by_judge(labeled, scores)
+        assert len(out) == 5
+        assert all(lab != "c1" for lab, c in labeled if c in out)
