@@ -377,3 +377,81 @@ def test_snapshot_same_asof_replaces_itself(tmp_path):
     (out / "a.jsonl").write_text("v2\n")
     snap = snapshot_returns(str(out), "2026-07-23", ok_names={"a"})
     assert (snap / "a.jsonl").read_text() == "v2\n"
+
+
+def test_promotion_filter_blocks_null_and_weightless(tmp_path):
+    from scripts.run_r_strategies import _maybe_auto_promote
+    from sibyl.research.rstrat_roster import RosterRow
+    from sibyl.research.strategy_tournament import StrategyTournament, score_round_for_strategy_pnl
+    from sibyl.research.tournament import ChallengerSpec
+
+    t = StrategyTournament(
+        domain="rstrat", state_path=tmp_path / "s.json", model_id_prefix="rstrat_"
+    )
+
+    class Reg:
+        def __init__(self):
+            self.promotions = []
+
+        def get(self, mid):
+            class E:
+                status = "experimental"
+
+            return E()
+
+        def promote(self, mid, to_status):
+            self.promotions.append(mid)
+
+    reg = Reg()
+
+    # good_sleeve gets the WINNING shape (week-varied high Sharpe — reuse the
+    # T3 fixture pattern); the others get flat/noise shapes so good_sleeve
+    # leads every scored round. NOT scaled copies (Sharpe is scale-invariant).
+    #
+    # NOTE (T10, adopting the T3-proven mean per the wave-2 KNOWN FIXTURE
+    # RISK): the brief's literal mean (0.004 + 0.0001*week) saturates every
+    # round's PSR to exactly 1.0 (n_trials=1 default) -> std_ic=0 -> DSR fails
+    # for a test-fixture artifact, not gate behavior (same failure T3's own
+    # docstring diagnosed). Using T3's proven mean (0.0007 + 0.0001*week)
+    # keeps per-round PSR in (0, 1) so std_ic > 0 and the DSR gate is
+    # exercised for real. Fixture-only change; production gate code untouched.
+    def winning(week):
+        return [0.0007 + 0.0001 * week + 0.01 * ((i % 5) - 2) / 2 for i in range(300)]
+
+    def flat():
+        return [0.002 * ((i % 3) - 1) for i in range(300)]
+
+    for name in ("null_equal_weight", "no_weights_sleeve", "good_sleeve"):
+        t.register_challenger(ChallengerSpec(name=name, parent_model_id=""))
+    for wk in range(6):
+        as_of = f"2026-06-{wk + 1:02d}"
+        t.record_round(
+            score_round_for_strategy_pnl(
+                challenger_name="good_sleeve",
+                as_of=as_of,
+                domain="rstrat",
+                returns=winning(wk),
+            )
+        )
+        for name in ("null_equal_weight", "no_weights_sleeve"):
+            t.record_round(
+                score_round_for_strategy_pnl(
+                    challenger_name=name, as_of=as_of, domain="rstrat", returns=flat()
+                )
+            )
+    roster = {
+        "null_equal_weight": RosterRow(name="null_equal_weight", kind="null"),
+        "no_weights_sleeve": RosterRow(name="no_weights_sleeve", weights=True),
+        "good_sleeve": RosterRow(name="good_sleeve", weights=True),
+    }
+    _maybe_auto_promote(
+        t,
+        reg,
+        roster=roster,
+        weights_emitted={"good_sleeve": 200, "no_weights_sleeve": 0, "null_equal_weight": 200},
+    )
+    # POSITIVE assertion (panel finding — a "nothing bad promoted" check alone
+    # is vacuous when nothing promotes at all): the gate-passing,
+    # weights-emitting strategy MUST come through the FILTERED production
+    # entry point; the null and the weightless sleeve must never appear.
+    assert reg.promotions == ["rstrat_good_sleeve"]

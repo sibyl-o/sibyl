@@ -20,8 +20,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sibyl.research.r_strategy_runner import score_r_strategy
-from sibyl.research.rstrat_roster import load_roster, roster_row
+from sibyl.research.r_strategy_runner import load_weights, score_r_strategy
+from sibyl.research.rstrat_roster import RosterRow, load_roster, roster_row
 from sibyl.research.strategy_tournament import StrategyTournament
 from sibyl.research.tournament import MAX_ACTIVE_CHALLENGERS, ChallengerSpec, RoundResult
 
@@ -197,15 +197,45 @@ def _reconcile_state(tournament: StrategyTournament, discovered: set[str]) -> No
         tournament.state.save(tournament.state_path)
 
 
-def _maybe_auto_promote(tournament: StrategyTournament, registry: object | None) -> None:
-    """Run the tournament strict-gate promotion step (best-effort)."""
+def _maybe_auto_promote(
+    tournament: StrategyTournament,
+    registry: object | None,
+    *,
+    roster: dict[str, RosterRow] | None = None,
+    weights_emitted: dict[str, int] | None = None,
+) -> None:
+    """Strict-gate promotion, with the wave-2 eligibility pre-filter: only
+    kind=strategy, pit_confidence=high, weights-emitting sleeves may reach the
+    gate (spec §3.2). Nulls/metas measure; they never promote."""
     if registry is None:
         logger.warning("run_r_strategies: model registry unavailable — skipping auto-promote")
         return
+    roster = roster or {}
+    weights_emitted = weights_emitted or {}
     leaderboard = tournament.compute_leaderboard()
-    if not leaderboard:
+    eligible = []
+    for entry in leaderboard:
+        row = roster_row(roster, entry.challenger_name)
+        if row.kind != "strategy":
+            logger.info("promotion-ineligible: %s (kind=%s)", entry.challenger_name, row.kind)
+            continue
+        if row.pit_confidence != "high":
+            logger.info(
+                "promotion-ineligible: %s (pit_confidence=%s)",
+                entry.challenger_name,
+                row.pit_confidence,
+            )
+            continue
+        if weights_emitted.get(entry.challenger_name, 0) <= 0:
+            logger.info(
+                "promotion-ineligible: %s (no contract-v2 weights this run)",
+                entry.challenger_name,
+            )
+            continue
+        eligible.append(entry)
+    if not eligible:
         return
-    decisions = tournament.auto_promote_eligible(leaderboard, registry)
+    decisions = tournament.auto_promote_eligible(eligible, registry)
     promoted = [d.model_id for d in decisions if d.promoted and d.model_id]
     if promoted:
         logger.info("run_r_strategies: auto-promoted to shadow: %s", ", ".join(promoted))
@@ -282,6 +312,13 @@ def run(
             logger.warning("run_r_strategies: could not init model registry", exc_info=True)
             registry = None
     ok_names: set[str] = set()
+    # Promotion-eligibility pre-filter input (wave-2 P0 T10, spec §3.2): how
+    # many contract-v2 weight rows THIS RUN actually emitted per sleeve.
+    # score_into_tournament forwards weights_out for roster rows with
+    # weights=True (T8); score_r_strategy returns a RoundResult, not the
+    # RStrategyResult carrying n_weights, so read the count back off disk
+    # directly rather than threading it through the scorer's return shape.
+    weights_emitted: dict[str, int] = {}
     for name, script in strategies:
         model_id = _ensure_registry_entry(registry, name=name, script_path=script)
         row = roster_row(roster, name)
@@ -300,6 +337,7 @@ def run(
             assumed_daily_turnover=row.assumed_daily_turnover,
             weights_out=weights_out,
         )
+        weights_emitted[name] = len(load_weights(weights_out)) if row.weights else 0
         if rr is None:
             logger.warning("run_r_strategies: %s — skipped (run failed/too short)", name)
         else:
@@ -321,7 +359,7 @@ def run(
     board = tournament.compute_leaderboard()
     tournament.save_leaderboard(board)
     if auto_promote:
-        _maybe_auto_promote(tournament, registry)
+        _maybe_auto_promote(tournament, registry, roster=roster, weights_emitted=weights_emitted)
     return tournament
 
 
