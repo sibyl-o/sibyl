@@ -5176,12 +5176,14 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             if env_perms_path.is_file():
                 snap = json.loads(env_perms_path.read_text())
                 vc = snap.get("violation_count", 0)
+                mlc = snap.get("malformed_line_count", 0)
                 body["checks"]["env_perms"] = {
                     "violations": vc,
                     "missing": snap.get("missing_count", 0),
+                    "malformed": mlc,
                     "ts": snap.get("ts"),
                 }
-                if vc > 0:
+                if vc > 0 or mlc > 0:
                     overall_ok = False
         except (OSError, json.JSONDecodeError) as exc:
             body["checks"]["env_perms"] = {"violations": -1, "error": _safe_error(exc)}
