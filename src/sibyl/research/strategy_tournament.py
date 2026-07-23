@@ -336,6 +336,37 @@ class StrategyTournament(Tournament):
         the append-only PG strategy_trials ledger; 0 (no DB) = base behavior."""
         return max(min(max(concurrent, self.n_trials_floor), DSR_TRIALS_CAP), 1)
 
+    def _consecutive_lead_streak(self, challenger_name: str) -> int:
+        """Wave-2 P0 scored-vs-skipped protocol: an UNSCORED week (timeout /
+        deploy-storm / missing package) PAUSES the streak instead of resetting
+        it — the sleeve wasn't beaten, it wasn't measured. A SCORED non-lead
+        round still resets. Base (binary) tournaments keep reset-on-absent:
+        their challengers score every settlement round by construction, so
+        absence there really is signal."""
+        from sibyl.research.tournament import RoundResult
+
+        rounds_by_at: dict[str, dict[str, RoundResult]] = {}
+        for raw in self.state.rounds:
+            r = RoundResult(**{k: raw[k] for k in raw if k in RoundResult.__dataclass_fields__})
+            rounds_by_at.setdefault(r.round_at, {})[r.challenger_name] = r
+        streak = 0
+        for at in sorted(rounds_by_at.keys(), reverse=True):
+            cohort = rounds_by_at[at]
+            this_r = cohort.get(challenger_name)
+            if this_r is None or this_r.ic is None:
+                continue  # unscored round for THIS sleeve → pause, not reset
+            best_other = max(
+                (r.ic for n, r in cohort.items() if n != challenger_name and r.ic is not None),
+                default=None,
+            )
+            if this_r.ic > self._baseline_reference_ic() + self.promotion_ic_delta and (
+                best_other is None or this_r.ic > best_other
+            ):
+                streak += 1
+            else:
+                break
+        return streak
+
 
 class FuturesTournament(StrategyTournament):
     """Futures TSMOM / beta-overlay continuous-PnL tournament."""
