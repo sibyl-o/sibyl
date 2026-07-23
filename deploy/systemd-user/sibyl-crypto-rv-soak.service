@@ -6,6 +6,11 @@ After=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=/home/sibyl/sibyl
+# Kalshi read creds (KALSHI_KEY_ID/KALSHI_PRIVATE_KEY) + data keys live here, same as
+# sibyl-paper-crypto.service — the soak's KalshiClient(get_events/get_markets) needs them.
+# systemd parses EnvironmentFile leniently (a malformed line is skipped), so this is
+# unaffected by the /etc/sibyl/env line-93 issue.
+EnvironmentFile=/etc/sibyl/env
 ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/run_crypto_rv_soak.py --run
 Restart=on-failure
 RestartSec=30
