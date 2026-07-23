@@ -27,7 +27,9 @@ telegram/openclaw/network call is made.
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -42,6 +44,21 @@ def _write_stub_curl(bindir: Path) -> None:
     # script reads as "dashboard unreachable".
     curl.write_text('#!/usr/bin/env bash\nprintf %s "$(cat "${FAKE_CURL_PAYLOAD}" 2>/dev/null)"\n')
     curl.chmod(0o755)
+
+
+def _write_python3_shim(bindir: Path) -> None:
+    """Shim `python3` -> the test interpreter.
+
+    The script parses its JSON payload with a bare `python3`. The hermetic PATH
+    below is deliberately minimal, so `python3` must be provided here rather than
+    leaked from the host — some self-hosted CI runners have no /usr/bin/python3
+    (their python lives only in the Actions toolcache / a uv venv). A wrapper
+    (not a symlink) sidesteps filesystems where symlinks are restricted.
+    """
+    bindir.mkdir(parents=True, exist_ok=True)
+    py3 = bindir / "python3"
+    py3.write_text(f'#!/usr/bin/env bash\nexec {shlex.quote(sys.executable)} "$@"\n')
+    py3.chmod(0o755)
 
 
 def _write_fake_telegram_repo(repo: Path) -> None:
@@ -100,13 +117,22 @@ def _run(
     telegram_token: str = "",
     fake_repo: Path | None = None,
     tg_capture: Path | None = None,
+    env_file: Path | None = None,
 ) -> subprocess.CompletedProcess:
     bindir = tmp_path / "fakebin"
     _write_stub_curl(bindir)
+    _write_python3_shim(bindir)
     payload_file = tmp_path / "payload.json"
     payload_file.write_text(payload)
+    # Isolate from the host's real /etc/sibyl/env — present, readable, and (on the
+    # gmk self-hosted runners) sometimes malformed. Default to an empty file so
+    # the script's `source` is a hermetic no-op; a test may pass its own.
+    if env_file is None:
+        env_file = tmp_path / "sibyl_env"
+        env_file.write_text("")
     env = {
         "PATH": f"{bindir}:/usr/bin:/bin:/usr/local/bin",
+        "SIBYL_ENV_FILE": str(env_file),
         "FAKE_CURL_PAYLOAD": str(payload_file),
         "STATE_DIR": str(state_dir),
         "SIBYL_DASHBOARD_TOKEN": "test-token",
@@ -209,3 +235,37 @@ class TestDataFreshnessAlertShell:
         result = _run("", tmp_path=tmp_path, state_dir=tmp_path / "state")
         assert result.returncode == 0, f"unreachable path failed:\n{result.stderr}"
         assert "unreachable" in result.stdout
+
+    def test_malformed_env_file_does_not_crash(self, tmp_path: Path):
+        """A bad line in the sourced env file must not kill this best-effort alerter.
+
+        Regression for the 2026-07-23 gmk incident: /etc/sibyl/env grew a bare
+        64-hex token (a secret value missing its `KEY=` prefix). The old
+        unguarded `set -a; source /etc/sibyl/env` hit it as a command under
+        `set -e` and exited rc=127 — breaking the prod oneshot AND every CI run
+        whose non-domains shard landed on a self-hosted gmk runner (the runners
+        run as user `sibyl`, so they see the real, malformed secrets file). The
+        script now sources under explicit `set +e` AND `set +u` (portable across
+        bash 3.2 and 5.x), surviving both failure modes below while still loading
+        the valid KEY=VALUE entries around them.
+        """
+        bad_env = tmp_path / "bad_env"
+        bad_env.write_text(
+            "SIBYL_DASHBOARD_TOKEN=test-token\n"
+            # bare token — bash tries to EXECUTE this line when sourcing (rc=127,
+            # caught by set +e); this is the actual gmk line-93 shape.
+            "acdd98793eda80c81696e60b2f5cb5b6d794698dfca9c63524504e6bf47d2bc5\n"
+            # a reference to an unset var — trips nounset (caught by set +u).
+            "NEEDS_UNSET=${SOME_DEFINITELY_UNSET_VAR}\n"
+            "TRAILING_VALID=ok\n"
+        )
+        result = _run(
+            _big_payload(n=10),
+            tmp_path=tmp_path,
+            state_dir=tmp_path / "state",
+            env_file=bad_env,
+        )
+        assert result.returncode == 0, (
+            f"a malformed env line crashed the alerter (rc={result.returncode}) — "
+            f"the source-under-set-e regression is back\nstderr: {result.stderr}"
+        )

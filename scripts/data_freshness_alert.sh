@@ -20,10 +20,36 @@ STATE_FILE="$STATE_DIR/last_check.json"
 LAST_ALERT_FILE="$STATE_DIR/last_alert.epoch"
 ALERT_COOLDOWN_S=${ALERT_COOLDOWN_S:-21600}  # 6h between identical alerts
 
-# Load env (DASHBOARD_TOKEN, TELEGRAM_BOT_TOKEN if set).
-set -a
-[ -r /etc/sibyl/env ] && source /etc/sibyl/env
-set +a
+# Load env (DASHBOARD_TOKEN, TELEGRAM_BOT_TOKEN if set). SIBYL_ENV_FILE lets the
+# hermetic test point this at a controlled file; default is the prod secrets.
+# A malformed line must NOT kill this best-effort alerter. Under `set -euo
+# pipefail` a bad line aborts the whole script two ways: a bare token exits 127
+# ("command not found"), and a `KEY=$UNSET` reference trips nounset (the
+# 2026-07-23 gmk /etc/sibyl/env line-93 incident: a bare token, a secret value
+# missing its KEY= prefix). So source under BOTH `set +e` and `set +u` — and a
+# bare `source ... ||` only suspends errexit on bash 5.x, NOT the bash 3.2 that
+# ships on macOS, so the explicit toggle is the portable guard. `$-` is saved so
+# we restore only the options that were actually on (no forcing errexit/nounset
+# if this block is ever reused without them). Valid KEY=VALUE lines still load;
+# a bad line is warned, not fatal. This hardens against a MALFORMED-but-trusted
+# secrets file; the file is root/operator-managed, so file *content* (an `exit`,
+# `set -e`, or `trap` line) is trusted — sourcing is code execution, not a
+# sandbox. `_src_rc` is captured while allexport is on, so unset the temps at the
+# end (before any child spawns) to keep them out of child environments.
+SIBYL_ENV_FILE=${SIBYL_ENV_FILE:-/etc/sibyl/env}
+if [ -r "$SIBYL_ENV_FILE" ]; then
+  _saved_opts="$-"
+  set -a
+  set +eu
+  # shellcheck disable=SC1090  # runtime-resolved secrets path
+  source "$SIBYL_ENV_FILE"
+  _src_rc=$?
+  set +a
+  case "$_saved_opts" in *e*) set -e ;; esac
+  case "$_saved_opts" in *u*) set -u ;; esac
+  [ "$_src_rc" -eq 0 ] || echo "[freshness_alert] warning: errors sourcing $SIBYL_ENV_FILE (rc=$_src_rc)" >&2
+  unset _src_rc _saved_opts
+fi
 
 DASHBOARD_TOKEN=${SIBYL_DASHBOARD_TOKEN:-}
 if [ -z "$DASHBOARD_TOKEN" ]; then
