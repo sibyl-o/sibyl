@@ -29,6 +29,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from sibyl.backtesting.winprob import WalkForwardDeadline
+
 logger = logging.getLogger(__name__)
 
 
@@ -351,6 +353,7 @@ class NFLBacktester:
         train_start: int = 2022,
         test_seasons: list[int] | None = None,
         min_train_seasons: int = 2,
+        max_runtime_seconds: float | None = None,
     ) -> BacktestReport:
         """Run walk-forward backtest.
 
@@ -358,6 +361,11 @@ class NFLBacktester:
             train_start: First season of training data.
             test_seasons: Seasons to test on. Defaults to [train_start+min_train, ...latest].
             min_train_seasons: Minimum training seasons before first test.
+            max_runtime_seconds: Wall-clock budget for the (per-fold
+                model-retraining) sweep. Raises :class:`TimeoutError` between
+                folds once spent, so a slow leg can't blow ``autopilot retrain
+                --all``'s systemd budget and trip a SIGTERM (OPS #2306). ``None``
+                / ``<= 0`` disables the bound.
 
         Returns:
             BacktestReport with per-season and aggregate metrics.
@@ -383,9 +391,11 @@ class NFLBacktester:
             min_train_seasons,
         )
 
+        deadline = WalkForwardDeadline(max_runtime_seconds)
         season_reports: list[SeasonReport] = []
 
         for test_season in test_seasons:
+            deadline.check(domain="nfl", completed_folds=len(season_reports))
             train_seasons = [s for s in available if train_start <= s < test_season]
             if len(train_seasons) < min_train_seasons:
                 logger.warning(

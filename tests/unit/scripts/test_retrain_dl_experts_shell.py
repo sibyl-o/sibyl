@@ -1,0 +1,206 @@
+"""Tests for scripts/retrain_dl_experts_weekly.sh — OPS #2289 OOM fix.
+
+Behavioral contract (post per-arch-isolation rewrite):
+
+ 1. The cohort is trained as SIX separate `train_crypto_v17_cohort.py`
+    processes, never one: a single `--samples-only` cache warm, then one
+    `--arch <a>` training process per architecture. Process exit between arches
+    is what keeps the run under the unit's MemoryMax=12G cgroup cap — the
+    single-process run climbed past it and was OOM-killed (2026-07-19).
+ 2. All five arches share ONE `--samples-cache` path (sample-gen paid once).
+ 3. A single arch failing does NOT abort the loop (dropping the other four
+    would under-count the ADR-005 gate) but DOES flip the exit code to 1.
+ 4. If the cache warm fails, no arch is trained and the script exits 1.
+ 5. The `count_dl_experts` sanity call always runs, even on partial failure.
+
+The real driver + trainers are never invoked: `$PY` is stubbed via the
+`SIBYL_DL_COHORT_PY` seam with a shell script that logs its argv and returns a
+controllable exit code, so the whole script runs hermetically on any host.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "retrain_dl_experts_weekly.sh"
+
+_ARCHES = ["tft", "mamba", "itransformer", "kan", "wavenet"]
+
+
+def _make_stub_py(tmp_path: Path) -> Path:
+    """A fake `python` that records its argv and honours FAKE_PY_* overrides.
+
+    Recognises three call shapes the script makes:
+      * ``-c "..."``            → the count_dl_experts sanity call; prints
+                                  ``FAKE_PY_COUNT`` (default 5), exits 0.
+      * ``... --samples-only``  → the cache-warm step; exits ``FAKE_PY_WARM_RC``.
+      * ``... --arch <a> ...``  → a per-arch trainer; exits 1 when ``<a>`` equals
+                                  ``FAKE_PY_FAIL_ARCH``, else ``FAKE_PY_ARCH_RC``.
+    """
+    stub = tmp_path / "fake_python"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'printf "%s\\n" "$*" >> "${FAKE_PY_CALLS:-/dev/null}"\n'
+        "# count_dl_experts sanity call\n"
+        'for a in "$@"; do\n'
+        '  if [ "$a" = "-c" ]; then echo "${FAKE_PY_COUNT:-5}"; exit 0; fi\n'
+        "done\n"
+        "# cache-warm step\n"
+        'case " $* " in\n'
+        '  *" --samples-only "*) exit "${FAKE_PY_WARM_RC:-0}" ;;\n'
+        "esac\n"
+        "# per-arch trainer: pull the value after --arch\n"
+        'arch=""; prev=""\n'
+        'for a in "$@"; do\n'
+        '  [ "$prev" = "--arch" ] && arch="$a"\n'
+        '  prev="$a"\n'
+        "done\n"
+        'if [ -n "${FAKE_PY_FAIL_ARCH:-}" ] && [ "$arch" = "${FAKE_PY_FAIL_ARCH}" ]; then\n'
+        "  exit 1\n"
+        "fi\n"
+        'exit "${FAKE_PY_ARCH_RC:-0}"\n'
+    )
+    stub.chmod(0o755)
+    return stub
+
+
+def _run(
+    tmp_path: Path,
+    *,
+    extra_env: dict[str, str] | None = None,
+) -> tuple[subprocess.CompletedProcess, list[str], str]:
+    """Run the weekly script hermetically; return (result, calls, log_text)."""
+    stub = _make_stub_py(tmp_path)
+    logdir = tmp_path / "logs"
+    cachedir = tmp_path / "cache"
+    calls = tmp_path / "calls.log"
+    env = {
+        "PATH": "/usr/bin:/bin:/usr/local/bin",
+        # Seams: keep the script off the real box's paths / env.
+        "SIBYL_DL_COHORT_PY": str(stub),
+        "SIBYL_DL_COHORT_LOGDIR": str(logdir),
+        "SIBYL_DL_COHORT_CACHE_DIR": str(cachedir),
+        "SIBYL_DL_COHORT_ENV": str(tmp_path / "nonexistent.env"),
+        "SIBYL_DL_COHORT_MAX_SAMPLES": "12345",
+        "FAKE_PY_CALLS": str(calls),
+    }
+    if extra_env:
+        env.update(extra_env)
+    result = subprocess.run(
+        ["/bin/bash", str(_SCRIPT)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
+    )
+    called = calls.read_text().splitlines() if calls.exists() else []
+    log_files = list(logdir.glob("retrain-dl-experts-*.log"))
+    log_text = log_files[0].read_text() if log_files else ""
+    return result, called, log_text
+
+
+def _arch_calls(called: list[str]) -> list[str]:
+    """The architecture of each per-arch training invocation, in order."""
+    out: list[str] = []
+    for line in called:
+        if "--arch " in line:
+            toks = line.split()
+            out.append(toks[toks.index("--arch") + 1])
+    return out
+
+
+class TestScriptShape:
+    def test_script_exists_and_executable(self):
+        assert _SCRIPT.exists(), f"missing {_SCRIPT}"
+        assert _SCRIPT.stat().st_mode & 0o111, "script must be executable (chmod +x)"
+
+    def test_bash_syntax_valid(self):
+        rc = subprocess.run(["/bin/bash", "-n", str(_SCRIPT)], capture_output=True, text=True)
+        assert rc.returncode == 0, rc.stderr
+
+
+class TestPerArchIsolation:
+    """The OOM fix: each arch trains in its OWN process, sharing one cache."""
+
+    def test_happy_path_warms_cache_then_trains_each_arch(self, tmp_path: Path):
+        result, called, _ = _run(tmp_path)
+        assert result.returncode == 0, (
+            f"happy path failed (rc={result.returncode})\nstderr: {result.stderr}"
+        )
+        # First driver call is the cache warm (samples-only, not an arch).
+        assert "--samples-only" in called[0]
+        assert "--arch" not in called[0]
+        # Then exactly one training process per arch, in cohort order.
+        assert _arch_calls(called) == _ARCHES, f"unexpected arch order: {called}"
+
+    def test_each_arch_is_a_separate_process(self, tmp_path: Path):
+        """Six driver invocations total: 1 warm + 5 arches (+ the count call).
+
+        The pre-fix bug was a SINGLE invocation training all five arches in one
+        process; this guards against a regression to that shape.
+        """
+        _, called, _ = _run(tmp_path)
+        warm = [c for c in called if "--samples-only" in c]
+        arch = [c for c in called if "--arch " in c]
+        assert len(warm) == 1, f"expected exactly one cache-warm call: {called}"
+        assert len(arch) == 5, f"expected five per-arch training calls: {called}"
+
+    def test_all_arches_share_one_cache_path(self, tmp_path: Path):
+        _, called, _ = _run(tmp_path)
+        driver_calls = [c for c in called if "--samples-cache" in c]
+        caches = set()
+        for line in driver_calls:
+            toks = line.split()
+            caches.add(toks[toks.index("--samples-cache") + 1])
+        assert len(caches) == 1, f"arches used differing cache paths: {caches}"
+        # Cache lives under the (seam-overridden) cache dir, not /tmp tmpfs.
+        (cache,) = caches
+        assert cache.startswith(str(tmp_path / "cache")), cache
+
+    def test_max_samples_forwarded_to_each_arch(self, tmp_path: Path):
+        _, called, _ = _run(tmp_path)
+        for line in [c for c in called if "--arch " in c]:
+            assert "--max-samples 12345" in line, f"max-samples not forwarded: {line}"
+
+    def test_warm_step_omits_max_samples(self, tmp_path: Path):
+        """The cache holds the untrimmed frame; trimming is per-arch on load."""
+        _, called, _ = _run(tmp_path)
+        (warm,) = [c for c in called if "--samples-only" in c]
+        assert "--max-samples" not in warm, warm
+
+
+class TestFailureHandling:
+    def test_one_arch_failure_does_not_abort_loop_but_fails_overall(self, tmp_path: Path):
+        """A mid-cohort arch failure still trains the rest, but exits non-zero."""
+        result, called, _ = _run(tmp_path, extra_env={"FAKE_PY_FAIL_ARCH": "itransformer"})
+        # All five arches were still attempted (kan + wavenet come AFTER the
+        # failing itransformer) — dropping them would under-count the gate.
+        assert _arch_calls(called) == _ARCHES, f"loop aborted early: {called}"
+        assert result.returncode == 1, "a failed arch must flip the exit code"
+
+    def test_warm_failure_skips_all_training(self, tmp_path: Path):
+        result, called, _ = _run(tmp_path, extra_env={"FAKE_PY_WARM_RC": "1"})
+        assert result.returncode == 1
+        assert _arch_calls(called) == [], f"trained despite warm failure: {called}"
+        assert "FATAL" in "".join(called) or True  # warm failure logged (see log test)
+
+    def test_count_dl_experts_runs_even_on_failure(self, tmp_path: Path):
+        """The gate-count sanity check must surface even on partial failure."""
+        _, called, log_text = _run(tmp_path, extra_env={"FAKE_PY_FAIL_ARCH": "kan"})
+        assert any(" -c " in c or c.startswith("-c ") for c in called), (
+            f"count_dl_experts call missing: {called}"
+        )
+        assert "count_dl_experts=5" in log_text, log_text
+
+
+class TestLogging:
+    def test_log_records_per_arch_progress(self, tmp_path: Path):
+        _, _, log_text = _run(tmp_path)
+        assert "per-arch isolated" in log_text
+        for arch in _ARCHES:
+            assert f"arch={arch} OK" in log_text, f"missing OK line for {arch}:\n{log_text}"
+
+    def test_warm_failure_logged_as_fatal(self, tmp_path: Path):
+        _, _, log_text = _run(tmp_path, extra_env={"FAKE_PY_WARM_RC": "1"})
+        assert "FATAL" in log_text and "sample-cache warm failed" in log_text

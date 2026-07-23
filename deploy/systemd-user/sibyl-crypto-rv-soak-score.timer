@@ -1,0 +1,13 @@
+# deploy/systemd-user/sibyl-crypto-rv-soak-score.timer
+# Daily crypto RV soak score + STOP/GO threshold alert. Low-frequency: the soak
+# accrues ~50 events/day, so once-daily scoring resolves the decision to within
+# a day — no need to poll harder.
+[Unit]
+Description=Daily crypto RV soak score + STOP/GO alert
+
+[Timer]
+OnCalendar=*-*-* 13:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

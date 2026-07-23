@@ -89,6 +89,16 @@ class TestCuratedCatalog:
         ]
         assert len(match) == 1, "mlb drawdown curated baseline must exist (OPS #2215)"
 
+    def test_weather_drawdown_entry_exists(self) -> None:
+        match = [
+            pb
+            for pb in CURATED_PLAYBOOKS
+            if pb["trigger_kind"] == "kill_switch"
+            and pb["signature"] == "drawdown"
+            and pb["domain"] == "weather"
+        ]
+        assert len(match) == 1, "weather drawdown curated baseline must exist (OPS #2271)"
+
     def test_all_entries_are_well_formed(self) -> None:
         # Every curated entry must satisfy the same enums PlaybookStore.write
         # validates, so a real distilled supersede stays type-compatible.
@@ -143,18 +153,36 @@ class TestCuratedLookup:
         assert "id" not in out[0]
         assert any(s["phase"] == "fix" for s in out[0]["steps"])
 
+    def test_matches_weather_drawdown(self) -> None:
+        out = curated_lookup("kill_switch", "drawdown", "weather")
+        assert len(out) == 1
+        assert out[0]["signature"] == "drawdown"
+        assert out[0]["domain"] == "weather"
+        assert "id" not in out[0]
+        assert any(s["phase"] == "fix" for s in out[0]["steps"])
+
     def test_drawdown_entries_are_domain_isolated(self) -> None:
-        # drawdown is curated separately for crypto, equities and mlb (different
-        # root causes — bracket concentration vs market selloff/factor decay vs
-        # correlated-bet doubling). Each domain must surface ONLY its own entry.
+        # drawdown is curated separately for crypto, equities, mlb and weather
+        # (different root causes — bracket concentration vs market selloff/factor
+        # decay vs correlated-bet doubling vs threshold-ladder concentration +
+        # forecast error). Each domain must surface ONLY its own entry.
         crypto = curated_lookup("kill_switch", "drawdown", "crypto")
         equities = curated_lookup("kill_switch", "drawdown", "equities")
         mlb = curated_lookup("kill_switch", "drawdown", "mlb")
+        weather = curated_lookup("kill_switch", "drawdown", "weather")
         assert len(crypto) == 1 and crypto[0]["domain"] == "crypto"
         assert len(equities) == 1 and equities[0]["domain"] == "equities"
         assert len(mlb) == 1 and mlb[0]["domain"] == "mlb"
+        assert len(weather) == 1 and weather[0]["domain"] == "weather"
         assert mlb[0]["applies_to"]["class"] != crypto[0]["applies_to"]["class"]
         assert mlb[0]["applies_to"]["class"] != equities[0]["applies_to"]["class"]
+        # Weather's root cause is distinct from every other curated drawdown class.
+        weather_class = weather[0]["applies_to"]["class"]
+        assert weather_class not in {
+            crypto[0]["applies_to"]["class"],
+            equities[0]["applies_to"]["class"],
+            mlb[0]["applies_to"]["class"],
+        }
         # An uncurated drawdown domain (nhl) must still miss so its gap ticket is
         # preserved, and a domain-agnostic query never picks up a domain-specific
         # entry.
@@ -284,6 +312,17 @@ class TestPlaybookStoreFallback:
         assert len(out) == 1
         assert out[0]["signature"] == "drawdown"
         assert out[0]["domain"] == "mlb"
+
+    def test_weather_drawdown_falls_back_to_curated(self) -> None:
+        # OPS #2271: a weather drawdown trip with PG dry must surface the curated
+        # baseline so KSI's `elif not playbooks` branch suppresses the gap ticket.
+        with patch(
+            "sibyl.learning.playbook_store.PlaybookStore", side_effect=RuntimeError("no pg")
+        ):
+            out = lookup_by_signature("kill_switch", "drawdown", "weather")
+        assert len(out) == 1
+        assert out[0]["signature"] == "drawdown"
+        assert out[0]["domain"] == "weather"
 
     def test_non_curated_signature_still_empty_on_error(self) -> None:
         # Backward-compat: a signature with no curated baseline still returns []

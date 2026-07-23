@@ -19,6 +19,8 @@ one metric mapper.
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -130,3 +132,63 @@ def winprob_metrics(report: Any) -> dict[str, float]:
     brier = sum((p.predicted_win_prob - (1.0 if p.home_won else 0.0)) ** 2 for p in all_preds) / n
     skill = 1.0 - brier / 0.25
     return {"hit_rate": float(hit_rate), "ic": float(skill)}
+
+
+class WalkForwardDeadline:
+    """Cooperative wall-clock budget for the sport walk-forward fold loops.
+
+    The MLB/NHL/NFL walk-forward backtesters retrain a model **per test-season
+    fold** — an unbounded, multi-hour leg of ``autopilot retrain --all``. Left
+    unchecked a slow fold sweep blows the retrain service's systemd
+    ``TimeoutStartSec`` and trips a SIGTERM mid-sweep (OPS #2306). The generic
+    ``WalkForwardLiveBacktester`` already guards against exactly this with its
+    ``max_runtime_seconds`` bound (OPS #2146/#2160), but the sport dispatchers
+    returned early — before that guard — and ran unbounded.
+
+    This gives the sport backtesters the same guard at **fold granularity**:
+    call :meth:`check` at the top of the fold loop and it raises
+    :class:`TimeoutError` once the budget is spent, so
+    ``autopilot.retrain_loop.run_once`` records the distinct ``backtest_timeout``
+    decision (production left in place, retried next weekly run) instead of the
+    whole sweep dying. The budget is checked *before* each fold starts, so a fold
+    already in flight always finishes — the bound caps how many folds a slow leg
+    may START, which is what protects the systemd budget.
+
+    ``max_runtime_seconds`` of ``None`` or ``<= 0`` disables the bound (the
+    default for direct / test callers); only the autopilot dispatcher threads a
+    positive budget. ``clock`` is injectable for deterministic tests.
+    """
+
+    def __init__(
+        self,
+        max_runtime_seconds: float | None,
+        *,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self._budget: float | None = (
+            float(max_runtime_seconds)
+            if max_runtime_seconds is not None and max_runtime_seconds > 0
+            else None
+        )
+        # Resolve ``time.monotonic`` at call time (not as a default arg bound at
+        # import) so it stays monkeypatchable and never captures a stale clock.
+        self._clock = clock if clock is not None else time.monotonic
+        self._start = self._clock()
+
+    @property
+    def enabled(self) -> bool:
+        """True when a positive budget is in force."""
+        return self._budget is not None
+
+    def elapsed(self) -> float:
+        """Seconds elapsed since construction."""
+        return self._clock() - self._start
+
+    def check(self, *, domain: str, completed_folds: int) -> None:
+        """Raise :class:`TimeoutError` if the wall-clock budget is exhausted."""
+        if self._budget is not None and self.elapsed() > self._budget:
+            raise TimeoutError(
+                f"{domain} walk-forward backtest exceeded its "
+                f"{self._budget:.0f}s wall-clock budget after "
+                f"{completed_folds} completed fold(s)"
+            )

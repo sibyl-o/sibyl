@@ -1,5 +1,5 @@
 [Unit]
-Description=Assert /etc/sibyl/*.env files match perm/owner invariants
+Description=Assert /etc/sibyl/*.env perm/owner invariants + /etc/sibyl/env well-formedness
 Documentation=file:/home/sibyl/sibyl/scripts/check_env_perms.sh
 Documentation=file:/home/sibyl/sibyl/docs/postmortems/2026-05-13-multi-domain-outage.md
 StartLimitBurst=5

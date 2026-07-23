@@ -57,7 +57,11 @@ DEFAULT_SNAPSHOT_LOG_PATH = Path("data/crypto/llm_signal_snapshots.jsonl")
 #   v1 → v2: added ``writer_id`` (the config-file stem of the writing process)
 #   so commingled rows from the several paper writers sharing this file are
 #   attributable. A loader can treat v1 rows as unattributed-provenance.
-SNAPSHOT_LOG_SCHEMA_VERSION = 2
+#   v2 → v3: added ``news_rate_limited`` (#1442 follow-through) — whether the
+#   news fetch backing this snapshot was a CryptoCompare rate-limited body
+#   (HTTP 200 Type=99). Such rows carry degraded zero-article news signal; the
+#   training join excludes them. ``None`` = unknown (no fetch yet / older row).
+SNAPSHOT_LOG_SCHEMA_VERSION = 3
 
 
 def _json_safe(value: object) -> object:
@@ -82,6 +86,7 @@ def append_snapshot(
     writer_id: str,
     llm_backed: bool,
     ttl_seconds: float,
+    news_rate_limited: bool | None = None,
 ) -> None:
     """Append one refreshed-snapshot row; best-effort (a write failure never raises).
 
@@ -112,6 +117,8 @@ def append_snapshot(
             # silently-dropped row — the "every row is valid JSON" invariant
             # has to hold for EVERY float in the row, not just the 12 fields.
             "ttl_seconds": _json_safe(float(ttl_seconds)),
+            # v3: was the backing news fetch rate-limited? None = unknown.
+            "news_rate_limited": news_rate_limited,
             **{k: _json_safe(v) for k, v in asdict(snapshot).items()},
         }
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -136,6 +143,7 @@ def persisting_refresh_fn(
     writer_id: str,
     llm_backed: bool,
     ttl_seconds: float,
+    rate_limited_fn: Callable[[str], bool | None] | None = None,
 ) -> Callable[[str], LLMSignalSnapshot]:
     """Wrap a ``refresh_fn`` so each produced snapshot is appended to *path*.
 
@@ -150,6 +158,15 @@ def persisting_refresh_fn(
 
     def _wrapped(asset: str) -> LLMSignalSnapshot:
         snapshot = inner(asset)
+        # Rate-limit provenance (v3, #1442): asked AFTER the refresh so the
+        # probe reflects the fetch that produced THIS snapshot. Fail-soft — a
+        # broken probe degrades to "unknown", never to a dead refresh thread.
+        rate_limited: bool | None = None
+        if rate_limited_fn is not None:
+            try:
+                rate_limited = rate_limited_fn(asset)
+            except Exception:  # noqa: BLE001 — provenance only, never blocks
+                rate_limited = None
         append_snapshot(
             path,
             asset=asset,
@@ -157,6 +174,7 @@ def persisting_refresh_fn(
             writer_id=writer_id,
             llm_backed=llm_backed,
             ttl_seconds=ttl_seconds,
+            news_rate_limited=rate_limited,
         )
         return snapshot
 
