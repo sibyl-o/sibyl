@@ -1,0 +1,192 @@
+# r_strategies/roster.toml — wave-2 sidecar manifest (see rstrat_roster.py)
+
+# Trend family (long_only timing)
+[kalman_trend]
+kind = "strategy"
+theme = "trend"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+
+[bsts_trend_timing]
+kind = "strategy"
+theme = "trend"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+
+[wavelet_multiscale_trend]
+kind = "strategy"
+theme = "trend"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+
+[changepoint_trend_reset]
+kind = "strategy"
+theme = "trend"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+
+# Regime family (long_only timing)
+[hmm_regime_timing]
+kind = "strategy"
+theme = "regime"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+
+[threshold_ar_router]
+kind = "strategy"
+theme = "regime"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+
+[hurst_regime_switch]
+kind = "strategy"
+theme = "regime"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+
+# Vol family (long_only timing)
+[garch_vol_target]
+kind = "strategy"
+theme = "vol"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+
+[dcc_garch_corr_timing]
+kind = "strategy"
+theme = "vol"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+
+[stochvol_timing]
+kind = "strategy"
+theme = "vol"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+
+[har_qlike_vol_managed]
+kind = "strategy"
+theme = "vol"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+
+[evt_tail_managed]
+kind = "strategy"
+theme = "vol"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+
+# Forecast family (long_only timing)
+[frac_diff_longmemory]
+kind = "strategy"
+theme = "forecast"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+
+# Pairs family (neutral cross-sectional)
+[cointegration_basket]
+kind = "strategy"
+theme = "pairs"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+
+[copula_pairs]
+kind = "strategy"
+theme = "pairs"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+timeout_s = 1800
+
+[tvecm_asym_pairs]
+kind = "strategy"
+theme = "pairs"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+
+# Cross-sectional family (neutral)
+[reference_xsec_reversal]
+kind = "strategy"
+theme = "xsec"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+
+[pca_residual_reversal]
+kind = "strategy"
+theme = "xsec"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+
+[rmt_denoised_minvar]
+kind = "strategy"
+theme = "xsec"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+
+[quantile_reg_tail]
+kind = "strategy"
+theme = "xsec"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+
+[network_centrality_xsec]
+kind = "strategy"
+theme = "xsec"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+
+[copula_tail_hrp]
+kind = "strategy"
+theme = "xsec"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+
+[transfer_entropy_leadlag]
+kind = "strategy"
+theme = "xsec"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+
+# Mean reversion family (neutral)
+[ou_meanreversion]
+kind = "strategy"
+theme = "meanrev"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+
+[ibs_mean_reversion]
+kind = "strategy"
+theme = "meanrev"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+
+# Forecast family (neutral)
+[var_leadlag]
+kind = "strategy"
+theme = "forecast"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
