@@ -181,6 +181,7 @@ The crypto-v18 analytic Student-t tail density (`src/sibyl/domains/crypto/densit
 | `register_crypto_v18.py` | Register `crypto_v18` (analytic tail density, no `dl_expert` tag) as `shadow_production` in the model registry | one-time, post-fit |
 | `retire_crypto_v17_cohort.py` | Retire the 5-member v17 DL cohort — strip `dl_expert` tags + deactivate tournament challengers (dry-run default, `--apply`) | one-time, Phase-B |
 | `run_crypto_rv_soak.py` | Phase-C shadow-proof soak daemon: score every live crypto scalar-bracket under v18 vs lognormal through the taker rule chain, conservative fills → settlement → append-only JSONL ledger; `--run` daemon, `--score` verdict | `sibyl-crypto-rv-soak.service` |
+| `crypto_rv_soak_score_alert.py` | Daily scorer + STOP/GO threshold alerter (#1443): scores the soak ledger, journals the verdict, and Telegram-alerts (freshness-alerter channel) only on a milestone cross (n=100/440/1000) or STOP/GO verdict flip (`last_decision` latch, no spam); silent otherwise, fail-soft | `sibyl-crypto-rv-soak-score.timer` (daily) |
 
 ### Safety
 
