@@ -24,8 +24,10 @@ import dataclasses
 import json
 import logging
 import os
+import typing
 from datetime import datetime
 from pathlib import Path
+from types import UnionType
 from typing import get_type_hints
 
 from sibyl.trading.crypto_rv_overlay.settlement import OpenLeg
@@ -33,7 +35,22 @@ from sibyl.trading.crypto_rv_overlay.settlement import OpenLeg
 logger = logging.getLogger(__name__)
 
 _FIELD_NAMES = {f.name for f in dataclasses.fields(OpenLeg)}
-_DATETIME_FIELDS = {name for name, typ in get_type_hints(OpenLeg).items() if typ is datetime}
+
+
+def _is_datetime_hint(hint: object) -> bool:
+    """True for ``datetime`` and any ``datetime | None`` / ``Optional[datetime]``
+    union, so a future nullable-datetime field on ``OpenLeg`` is still
+    recognized for ISO 8601 round-tripping without an edit here."""
+    if hint is datetime:
+        return True
+    if typing.get_origin(hint) in (typing.Union, UnionType):
+        return any(arg is datetime for arg in typing.get_args(hint))
+    return False
+
+
+_DATETIME_FIELDS = {
+    name for name, hint in get_type_hints(OpenLeg).items() if _is_datetime_hint(hint)
+}
 
 
 def dump_legs(legs: dict[tuple[str, str], OpenLeg]) -> str:
@@ -43,10 +60,11 @@ def dump_legs(legs: dict[tuple[str, str], OpenLeg]) -> str:
     records = []
     for leg in legs.values():
         record = dataclasses.asdict(leg)
-        for name in _DATETIME_FIELDS:
-            value = record.get(name)
-            if isinstance(value, datetime):
-                record[name] = value.isoformat()
+        # Value-driven, not field-name-driven: convert ANY datetime value so
+        # one can never slip through unserialized and make json.dumps raise.
+        for k, v in record.items():
+            if isinstance(v, datetime):
+                record[k] = v.isoformat()
         records.append(record)
     return json.dumps(records)
 
@@ -64,12 +82,19 @@ def load_legs(text: str) -> dict[tuple[str, str], OpenLeg]:
             raise ValueError(f"expected a JSON list, got {type(records).__name__}")
         legs: dict[tuple[str, str], OpenLeg] = {}
         for record in records:
-            kwargs = {k: v for k, v in record.items() if k in _FIELD_NAMES}
-            for name in _DATETIME_FIELDS:
-                if isinstance(kwargs.get(name), str):
-                    kwargs[name] = datetime.fromisoformat(kwargs[name])
-            leg = OpenLeg(**kwargs)
-            legs[(leg.event_ticker, leg.density_variant)] = leg
+            # Per-record recovery: one malformed record must not wipe the
+            # rest of the book -- skip+log it and keep loading the others.
+            try:
+                kwargs = {k: v for k, v in record.items() if k in _FIELD_NAMES}
+                for name in _DATETIME_FIELDS:
+                    if isinstance(kwargs.get(name), str):
+                        kwargs[name] = datetime.fromisoformat(kwargs[name])
+                leg = OpenLeg(**kwargs)
+                legs[(leg.event_ticker, leg.density_variant)] = leg
+            except Exception:
+                logger.warning(
+                    "load_legs: skipping malformed leg record: %r", record, exc_info=True
+                )
         return legs
     except Exception:
         logger.warning("load_legs: corrupt open-legs sidecar -> starting fresh", exc_info=True)
@@ -85,7 +110,10 @@ def save_to(path: Path, legs: dict[tuple[str, str], OpenLeg]) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(dump_legs(legs), encoding="utf-8")
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(dump_legs(legs))
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
     except Exception:
         logger.warning("save_to: write failed for %s", path, exc_info=True)
@@ -100,7 +128,7 @@ def load_from(path: Path) -> dict[tuple[str, str], OpenLeg]:
         return {}
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         logger.warning("load_from: failed to read %s -> starting fresh", path, exc_info=True)
         return {}
     return load_legs(text)

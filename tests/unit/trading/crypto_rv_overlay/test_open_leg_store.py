@@ -53,6 +53,34 @@ class TestDumpLoadLegsRoundTrip:
     def test_corrupt_text_returns_empty_dict(self):
         assert load_legs("not json at all") == {}
 
+    def test_one_malformed_record_does_not_wipe_the_rest(self):
+        # Per-record recovery: a single bad record (missing a required
+        # field) is skipped+logged, not fatal to the whole load.
+        good = _leg(
+            "KXBTC-1EVT",
+            "v18",
+            datetime(2026, 7, 22, tzinfo=UTC),
+            datetime(2026, 7, 23, tzinfo=UTC),
+        )
+        good_record = json.loads(dump_legs({("KXBTC-1EVT", "v18"): good}))[0]
+        bad_record = dict(good_record)
+        del bad_record["contract_id"]  # missing required field -> OpenLeg(**kwargs) raises
+        text = json.dumps([good_record, bad_record])
+        assert load_legs(text) == {("KXBTC-1EVT", "v18"): good}
+
+    def test_one_record_with_bad_datetime_does_not_wipe_the_rest(self):
+        good = _leg(
+            "KXETH-2EVT",
+            "lognormal",
+            datetime(2026, 7, 22, tzinfo=UTC),
+            datetime(2026, 7, 23, tzinfo=UTC),
+        )
+        good_record = json.loads(dump_legs({("KXETH-2EVT", "lognormal"): good}))[0]
+        bad_record = dict(good_record)
+        bad_record["opened_at"] = "not-a-datetime"
+        text = json.dumps([bad_record, good_record])
+        assert load_legs(text) == {("KXETH-2EVT", "lognormal"): good}
+
     def test_records_carry_event_ticker_and_density_variant(self):
         # Design decision: the dict key is DERIVABLE from each record's own
         # event_ticker + density_variant fields, not stored as a fragile
@@ -98,4 +126,9 @@ class TestSaveLoadFromDisk:
     def test_corrupt_file_returns_empty_dict(self, tmp_path):
         path = tmp_path / "open_legs.json"
         path.write_text("{not valid json")
+        assert load_from(path) == {}
+
+    def test_non_utf8_file_returns_empty_dict(self, tmp_path):
+        path = tmp_path / "open_legs.json"
+        path.write_bytes(b"\xff\xfe\x00\x01not utf-8 at all")
         assert load_from(path) == {}
