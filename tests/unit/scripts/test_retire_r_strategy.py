@@ -10,9 +10,18 @@ penalty it already accrued.
 
 from __future__ import annotations
 
+import importlib.util
+from pathlib import Path
+
+# scripts/ is not an importable package — load the retire module by path.
+_RETIRE = Path(__file__).resolve().parents[3] / "scripts" / "retire_r_strategy.py"
+_spec = importlib.util.spec_from_file_location("retire_r_strategy", _RETIRE)
+assert _spec and _spec.loader
+retire_mod = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(retire_mod)
+
 
 def test_retire_moves_deactivates_and_tickets(tmp_path, monkeypatch):
-    from scripts.retire_r_strategy import retire
     from sibyl.research.strategy_tournament import StrategyTournament
     from sibyl.research.tournament import ChallengerSpec
 
@@ -31,7 +40,7 @@ def test_retire_moves_deactivates_and_tickets(tmp_path, monkeypatch):
             tickets.append((kind, payload))
             return 1
 
-    retire(
+    retire_mod.retire(
         "dud",
         reason="8 rounds PSR<0.30",
         r_dir=str(r_dir),
@@ -49,7 +58,6 @@ def test_retire_moves_deactivates_and_tickets(tmp_path, monkeypatch):
 
 
 def test_retire_without_queue_still_moves(tmp_path):
-    from scripts.retire_r_strategy import retire
     from sibyl.research.strategy_tournament import StrategyTournament
 
     r_dir = tmp_path / "r_strategies"
@@ -57,13 +65,14 @@ def test_retire_without_queue_still_moves(tmp_path):
     (r_dir / "dud.R").write_text("# sleeve")
     state = tmp_path / "state.json"
     StrategyTournament(domain="rstrat", state_path=state)  # empty state
-    retire("dud", reason="x", r_dir=str(r_dir), state_path=str(state), queue=None, dedup=None)
+    retire_mod.retire(
+        "dud", reason="x", r_dir=str(r_dir), state_path=str(state), queue=None, dedup=None
+    )
     assert (r_dir / "retired" / "dud.R").exists()
 
 
 def test_retire_dedup_skips_ticket_when_recently_seen(tmp_path):
     """A recently-seen dedup key must skip the enqueue — no duplicate autopsy."""
-    from scripts.retire_r_strategy import retire
     from sibyl.research.strategy_tournament import StrategyTournament
     from sibyl.research.tournament import ChallengerSpec
 
@@ -89,7 +98,7 @@ def test_retire_dedup_skips_ticket_when_recently_seen(tmp_path):
         def record(self, **kw):
             raise AssertionError("record() must not be called when already seen")
 
-    retire(
+    retire_mod.retire(
         "dud",
         reason="x",
         r_dir=str(r_dir),
@@ -104,7 +113,6 @@ def test_retire_dedup_records_after_successful_enqueue(tmp_path):
     """Not-recently-seen -> ticket enqueued -> dedup.record() called with the
     real PgDedupStore.record keyword-only signature (key/ticket_id/kind/origin/
     payload), not positionally."""
-    from scripts.retire_r_strategy import retire
     from sibyl.research.strategy_tournament import StrategyTournament
     from sibyl.research.tournament import ChallengerSpec
 
@@ -132,7 +140,7 @@ def test_retire_dedup_records_after_successful_enqueue(tmp_path):
             recorded["origin"] = origin
             recorded["payload"] = payload
 
-    retire(
+    retire_mod.retire(
         "dud",
         reason="x",
         r_dir=str(r_dir),
@@ -148,7 +156,6 @@ def test_retire_dedup_records_after_successful_enqueue(tmp_path):
 
 def test_retire_missing_challenger_warns_and_continues(tmp_path, capsys):
     """No registered challenger for the name -> warn, still move + still ticket."""
-    from scripts.retire_r_strategy import retire
     from sibyl.research.strategy_tournament import StrategyTournament
 
     r_dir = tmp_path / "r_strategies"
@@ -164,7 +171,7 @@ def test_retire_missing_challenger_warns_and_continues(tmp_path, capsys):
             tickets.append((kind, payload))
             return 7
 
-    retire(
+    retire_mod.retire(
         "dud",
         reason="x",
         r_dir=str(r_dir),
@@ -181,7 +188,6 @@ def test_retire_missing_challenger_warns_and_continues(tmp_path, capsys):
 def test_retire_missing_source_file_warns_and_continues(tmp_path, capsys):
     """Sleeve already moved / typo'd name -> warn, don't crash; other actions
     (deactivate, ticket) still proceed."""
-    from scripts.retire_r_strategy import retire
     from sibyl.research.strategy_tournament import StrategyTournament
     from sibyl.research.tournament import ChallengerSpec
 
@@ -191,7 +197,7 @@ def test_retire_missing_source_file_warns_and_continues(tmp_path, capsys):
     t = StrategyTournament(domain="rstrat", state_path=state)
     t.register_challenger(ChallengerSpec(name="ghost", parent_model_id=""))
 
-    retire(
+    retire_mod.retire(
         "ghost",
         reason="x",
         r_dir=str(r_dir),
@@ -210,7 +216,6 @@ def test_retire_never_touches_strategy_trials(tmp_path, monkeypatch):
     write it. Guard both entry points with a sentinel that fails loudly on
     ANY attribute access."""
     import sibyl.research.strategy_trials as strategy_trials
-    from scripts.retire_r_strategy import retire
     from sibyl.research.strategy_tournament import StrategyTournament
     from sibyl.research.tournament import ChallengerSpec
 
@@ -227,7 +232,7 @@ def test_retire_never_touches_strategy_trials(tmp_path, monkeypatch):
     t = StrategyTournament(domain="rstrat", state_path=state)
     t.register_challenger(ChallengerSpec(name="dud", parent_model_id=""))
 
-    retire(
+    retire_mod.retire(
         "dud",
         reason="x",
         r_dir=str(r_dir),
@@ -245,7 +250,6 @@ def test_retire_refuses_null_kind(tmp_path):
     """Frozen nulls/metas are non-cullable by design: a `kind="null"` roster
     row must make retire() refuse before it moves the file, deactivates the
     challenger, or enqueues an autopsy ticket."""
-    from scripts.retire_r_strategy import retire
     from sibyl.research.strategy_tournament import StrategyTournament
     from sibyl.research.tournament import ChallengerSpec
 
@@ -264,7 +268,7 @@ def test_retire_refuses_null_kind(tmp_path):
             tickets.append((kind, payload))
             return 1
 
-    retire(
+    retire_mod.retire(
         "nullish",
         reason="8 rounds PSR<0.30",
         r_dir=str(r_dir),
