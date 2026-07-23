@@ -8,8 +8,11 @@ theme-autopsy AUDIT ticket. NEVER touches the strategy_trials ledger — the
 ever-tried count is append-only; culling frees compute, not the DSR penalty.
 
 Evidence bar (pre-registered): 8 consecutive SCORED rounds with PSR < 0.30.
-This CLI does not verify the bar — the operator does (it also serves the
-one-time wave-2 dud amnesty).
+This CLI does not verify the bar itself — that's an operator judgment call
+(it also serves the one-time wave-2 dud amnesty) — but it DOES enforce the
+`kind` guard: `roster.toml`'s frozen nulls/metas are non-cullable by design,
+so a `kind != "strategy"` row refuses before touching the filesystem, the
+tournament, or the ticket queue.
 """
 
 from __future__ import annotations
@@ -33,6 +36,17 @@ def retire(
     dedup: object | None = "auto",
 ) -> None:
     rd = Path(r_dir)
+
+    from sibyl.research.rstrat_roster import load_roster, roster_row
+
+    row = roster_row(load_roster(rd / "roster.toml"), name)
+    if row.kind != "strategy":
+        print(
+            f"refusing to retire {name}: kind={row.kind} (nulls/metas are non-cullable by design)"
+        )
+        return
+    theme = row.theme
+
     src = rd / f"{name}.R"
     retired = rd / "retired"
     if src.exists():
@@ -50,10 +64,6 @@ def retire(
         print(f"deactivated challenger {name}")
     except KeyError:
         print(f"WARNING: challenger {name} not in tournament state")
-
-    from sibyl.research.rstrat_roster import load_roster, roster_row
-
-    theme = roster_row(load_roster(rd / "roster.toml"), name).theme
 
     if queue == "auto":
         try:

@@ -239,3 +239,42 @@ def test_retire_never_touches_strategy_trials(tmp_path, monkeypatch):
     assert (r_dir / "retired" / "dud.R").exists()
     t2 = StrategyTournament(domain="rstrat", state_path=state)
     assert t2.state.challengers["dud"]["active"] is False
+
+
+def test_retire_refuses_null_kind(tmp_path):
+    """Frozen nulls/metas are non-cullable by design: a `kind="null"` roster
+    row must make retire() refuse before it moves the file, deactivates the
+    challenger, or enqueues an autopsy ticket."""
+    from scripts.retire_r_strategy import retire
+    from sibyl.research.strategy_tournament import StrategyTournament
+    from sibyl.research.tournament import ChallengerSpec
+
+    r_dir = tmp_path / "r_strategies"
+    r_dir.mkdir()
+    (r_dir / "nullish.R").write_text("# frozen null sleeve")
+    (r_dir / "roster.toml").write_text('[nullish]\nkind = "null"\ntheme = "xsec"\n')
+    state = tmp_path / "state.json"
+    t = StrategyTournament(domain="rstrat", state_path=state)
+    t.register_challenger(ChallengerSpec(name="nullish", parent_model_id=""))
+
+    tickets = []
+
+    class FakeQueue:
+        def enqueue(self, kind, payload, **kw):
+            tickets.append((kind, payload))
+            return 1
+
+    retire(
+        "nullish",
+        reason="8 rounds PSR<0.30",
+        r_dir=str(r_dir),
+        state_path=str(state),
+        queue=FakeQueue(),
+        dedup=None,
+    )
+
+    assert (r_dir / "nullish.R").exists()
+    assert not (r_dir / "retired" / "nullish.R").exists()
+    t2 = StrategyTournament(domain="rstrat", state_path=state)
+    assert t2.state.challengers["nullish"]["active"] is True
+    assert tickets == []

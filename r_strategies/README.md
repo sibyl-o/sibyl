@@ -198,11 +198,13 @@ immediate follow-up commit).
   universe index) and `null_shuffled` (the same index, 5-day-block-shuffled,
   fixed seed 20260723) anchor the tournament's false-positive floor —
   `kind="null"` in `roster.toml` makes both permanently promotion-ineligible
-  and non-cullable, but they still count toward `n_trials` (intentionally
-  conservative). Both use the production `min_names=20` coverage floor so
-  they see the same index every real sleeve sees, and both are costless by
-  roster convention (a passive/frozen book has ~zero real turnover, so a
-  costless null is the *harder*, more conservative bar).
+  and non-cullable (the retire CLI's own `kind` guard refuses outright on any
+  row whose `kind != "strategy"`, before it moves a file, deactivates a
+  challenger, or enqueues a ticket), but they still count toward `n_trials`
+  (intentionally conservative). Both use the production `min_names=20`
+  coverage floor so they see the same index every real sleeve sees, and both
+  are costless by roster convention (a passive/frozen book has ~zero real
+  turnover, so a costless null is the *harder*, more conservative bar).
 - **Parallel runner.** `scripts/run_r_strategies.py --workers 4` (now the
   service default) runs a three-stage pipeline — sequential register, parallel
   score (`ThreadPoolExecutor`, each subprocess call carrying a per-worker
@@ -213,12 +215,16 @@ immediate follow-up commit).
   `roster.toml`'s `timeout_s` gives heavy sleeves their own tier (`copula_pairs`
   = 1800s vs the 900s default).
 - **Retire CLI + evidence bar.** `scripts/retire_r_strategy.py <name> --reason
-  ...` moves the script to `r_strategies/retired/`, deactivates its
-  challenger, and enqueues a theme-autopsy `AUDIT` ticket (90-day dedup);
-  it never touches the `strategy_trials` ledger (culling frees compute, not
-  the DSR penalty already paid). Pre-registered evidence bar: 8 consecutive
-  *scored* rounds with PSR < 0.30 — the CLI doesn't verify the bar itself,
-  the operator does.
+  ...` first resolves the sleeve's `roster.toml` row and refuses outright
+  (prints `refusing to retire ...`, returns without touching the filesystem,
+  the tournament, or the queue) on any `kind != "strategy"` row — nulls/metas
+  are non-cullable by design, in code, not just by convention. For a real
+  `kind="strategy"` sleeve it moves the script to `r_strategies/retired/`,
+  deactivates its challenger, and enqueues a theme-autopsy `AUDIT` ticket
+  (90-day dedup); it never touches the `strategy_trials` ledger (culling
+  frees compute, not the DSR penalty already paid). Pre-registered evidence
+  bar: 8 consecutive *scored* rounds with PSR < 0.30 — the CLI doesn't verify
+  the bar itself, the operator does.
 
 ## Operative Thresholds & Gotchas
 
@@ -262,12 +268,17 @@ immediate follow-up commit).
 - **Frozen nulls never promote, never get culled.** `null_equal_weight` /
   `null_shuffled` are permanently `kind="null"` in `roster.toml`; they DO
   count toward `n_trials` (intentional — a harder promotion bar for everyone
-  else), but the retire CLI's evidence bar and the promotion pre-filter both
-  key off `kind`, so neither path ever touches them.
+  else), but the retire CLI's own `kind` guard (a real code check —
+  `retire()` resolves the roster row first and returns immediately, before
+  touching the file/tournament/queue, on any `kind != "strategy"` row) and
+  the promotion pre-filter both key off `kind`, so neither path ever touches
+  them.
 - **Retire CLI evidence bar (pre-registered): 8 consecutive scored rounds with
-  PSR < 0.30.** `scripts/retire_r_strategy.py` doesn't check the bar itself —
-  it's an operator judgment call the CLI executes on. It never writes to
-  `strategy_trials` (the ever-tried count is permanent regardless of culling).
+  PSR < 0.30.** That threshold check is a separate concern from the `kind`
+  guard above — `scripts/retire_r_strategy.py` doesn't verify the bar itself,
+  it's an operator judgment call the CLI executes on once a `kind="strategy"`
+  row clears the guard. It never writes to `strategy_trials` (the ever-tried
+  count is permanent regardless of culling).
 - **Loud failure is the contract.** A missing package or a data error MUST exit
   non-zero — never write a degenerate series and exit 0 (that masquerades as a
   no-edge strategy the PSR scorer can't distinguish). `run_r_strategy` special-cases
