@@ -7,6 +7,12 @@ docs/superpowers/specs/2026-07-22-ws2b-panel-synthesis-design.md
 from __future__ import annotations
 
 from sibyl.learning.synthesis_panel import (
+    DATA_FRAMING,
+    EXTENSION_INSTRUCTION,
+    Candidate,
+    build_anti_list_block,
+    build_divergence_block,
+    build_lens_prompt,
     normalize_title,
     validate_leg_output,
 )
@@ -123,3 +129,65 @@ class TestValidateLegOutput:
         parsed = {"patterns": [], "hypotheses": ["junk", None, _hyp()]}
         v = validate_leg_output("formula", parsed, "2026-07-27", max_hypotheses=5)
         assert len(v.candidates) == 1
+
+
+def _cand(
+    cid="2026-07-27-formula-0",
+    lens="formula",
+    title="vol-ratio-signal",
+    rationale="volume regime shift",
+    **over,
+):
+    base = dict(
+        candidate_id=cid,
+        lens=lens,
+        title=title,
+        rationale=rationale,
+        domain="equities",
+        feature_additions=[{"name": "vol_ratio", "formula": "ratio(volume_30d, volume_90d)"}],
+        feature_subset=None,
+        source_lesson_ids=[42],
+        contributing_lenses=[lens],
+    )
+    base.update(over)
+    return Candidate(**base)
+
+
+class TestPromptBuilders:
+    BASE = "You are the Sibyl trading system's weekly synthesizer.\nLESSONS: []"
+
+    def test_blocks_empty_when_no_input(self):
+        assert build_anti_list_block([]) == ""
+        assert build_divergence_block([]) == ""
+
+    def test_anti_list_caps_at_30(self):
+        block = build_anti_list_block([f"t-{i}" for i in range(40)])
+        assert "t-29" in block and "t-30" not in block
+        assert "ALREADY PROPOSED" in block
+
+    def test_divergence_block_lists_prior_titles_and_rationales(self):
+        block = build_divergence_block([_cand()])
+        assert "MUST NOT duplicate" in block
+        assert "vol-ratio-signal" in block and "volume regime shift" in block
+
+    def test_each_lens_prompt_contains_its_axis_constraint(self):
+        p_formula = build_lens_prompt("formula", self.BASE, [], [])
+        p_pruner = build_lens_prompt("pruner", self.BASE, [], [])
+        p_regime = build_lens_prompt("regime", self.BASE, [], [])
+        p_transfer = build_lens_prompt("transfer", self.BASE, [], [])
+        assert "feature_subset` MUST be null" in p_formula
+        assert "feature_additions` MUST be empty" in p_pruner
+        assert "ALREADY exist" in p_regime
+        assert "pattern-level" in p_transfer
+
+    def test_prompt_contains_extension_framing_and_base(self):
+        p = build_lens_prompt("formula", self.BASE, [], ["old-idea"])
+        assert EXTENSION_INSTRUCTION in p
+        assert DATA_FRAMING in p
+        assert p.endswith(self.BASE)  # base prompt last, untouched
+        assert "old-idea" in p
+
+    def test_divergence_accumulates_across_legs(self):
+        prior = [_cand(), _cand(cid="2026-07-27-pruner-0", lens="pruner", title="drop-stale")]
+        p = build_lens_prompt("regime", self.BASE, prior, [])
+        assert "vol-ratio-signal" in p and "drop-stale" in p
