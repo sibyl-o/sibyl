@@ -7,7 +7,9 @@ Standalone **MCP (Model Context Protocol) servers** that extend a Claude Code se
 | File / Module | Purpose |
 |---------------|---------|
 | `mcp-expert-panel/server.py` | FastMCP server `"expert-panel"`: bridges Claude Code to **7 non-Claude frontier models** (Gemini, OpenAI, Grok, DeepSeek, GLM, Kimi, Mistral) via raw REST/httpx (no SDK). Defaults to the strongest model + max thinking per leg. Tools: `ask_{gemini,openai,grok,deepseek,glm,kimi,mistral}`, `panel_consult`, `panel_review`, `panel_status`. |
-| `mcp-expert-panel/pyproject.toml` | Project metadata (`mcp[cli]>=1.0.0`, `httpx>=0.27.0`); `expert-panel = "server:main"` console script. |
+| `mcp-expert-panel/pyproject.toml` | Project metadata (`mcp[cli]>=1.0.0`, `httpx>=0.27.0`); `expert-panel = "server:main"` console script. Self-contained `[tool.pytest.ini_options]` so `test_server.py` runs without the repo-root addopts. |
+| `mcp-expert-panel/check_frontier_models.py` | Frontier-audit CLI: queries each provider's `/models` endpoint (keys via the same `.env` bridge) and flags any pinned `*_DEFAULT` that drifted behind its flagship family. Run `uv run python tools/mcp-expert-panel/check_frontier_models.py`. Advisory, read-only. |
+| `mcp-expert-panel/test_server.py` | Unit tests for the pure helpers + streaming client (fake-SSE over `httpx.MockTransport`, no network): SSE parsing, error-shape classification, truncation warnings, reasoning-gate defaults. |
 | `mcp-public/server.py` | FastMCP server `"public"`: read-only Public.com brokerage interface (portfolio, market data, options chains/greeks, pre-trade preflight) via the `publicdotcom-py` SDK. 16 tools across 3 tiers. |
 | `mcp-public/pyproject.toml` | Project metadata (`mcp[cli]>=1.0.0`, `publicdotcom-py>=0.1.10`); `mcp-public = "server:main"` console script. |
 
@@ -65,11 +67,11 @@ uv run --directory /path/to/<server> python server.py
 |-----|-------------|---------------|-------------------|
 | Gemini | `GEMINI_API_KEY` | `gemini-3.1-pro-preview` | `thinkingLevel=high` (the 3.x ceiling) |
 | OpenAI | `OPENAI_API_KEY` | `gpt-5.5-pro` | `reasoning.effort=xhigh` (via `/v1/responses`) |
-| Grok | `GROK_API_KEY` | `grok-4.3` | `reasoning_effort=high` |
+| Grok | `GROK_API_KEY` | `grok-4.5` | `reasoning_effort=high` |
 | DeepSeek | `DEEPSEEK_API_KEY` | `deepseek-v4-pro` | `reasoning_effort=max` + thinking enabled |
 | GLM (z.ai) | `ZAI_API_KEY` | `glm-5.2` | `reasoning_effort=max` + thinking enabled |
-| Kimi (Moonshot) | `MOONSHOT_API_KEY` | `kimi-k2.7-code` | forced full thinking (no param) |
-| Mistral (EU) | `MISTRAL_API_KEY` | `mistral-medium-3-5` | `reasoning_effort=high` (its REASONING flagship) |
+| Kimi (Moonshot) | `MOONSHOT_API_KEY` | `kimi-k3` | forced full thinking (no param) |
+| Mistral (EU) | `MISTRAL_API_KEY` | `mistral-medium-2604` | `reasoning_effort=high` (its REASONING flagship; the medium tier IS the reasoning tier) |
 
 | Shared const | Value | Effect |
 |--------------|-------|--------|
@@ -77,7 +79,8 @@ uv run --directory /path/to/<server> python server.py
 | `HTTP_TIMEOUT` | `600.0`s | Per external API call (max thinking on a hard problem can run tens of seconds). |
 | `_KEY_NAMES` | tuple | The key-var names the repo-root `.env` bridge loads. Add a new provider's key name here so editing `.env` suffices. |
 
-- Per-leg reasoning params are **gated to the model id** (`"glm-5.2" in model`, `"grok-4.3" in model`, `"medium-3-5" in model`, …) so an override model can't carry a param that would 400, and nothing leaks across the shared `/chat/completions` client. OpenAI's mapper clamps `gpt-5.5-pro` to `{medium,high,xhigh}` (it rejects lower) to avoid a wasted 400.
+- Per-leg reasoning params are **gated to the model id** so an override model can't carry a param that would 400, and nothing leaks across the shared `/chat/completions` client. Grok gates on a verified-model tuple `_GROK_REASONING_MODELS = ("grok-4.3", "grok-4.5")`; Mistral gates on the tier prefix `"mistral-medium" in model` (not a pinned version — the medium tier IS the reasoning tier, so a version bump can't strand the gate); GLM on `"glm-5.2"`. A regression test (`test_default_models_pass_reasoning_gates`) asserts each current default still passes its gate — the tripwire for the "bumped the default, forgot the gate → silent LOW effort" bug (the #1431 class). OpenAI's mapper clamps `gpt-5.5-pro` to `{medium,high,xhigh}` (it rejects lower) to avoid a wasted 400.
+- The five `/chat/completions` legs (Grok/DeepSeek/GLM/Kimi/Mistral) **stream** (`stream=True`, chunk-accumulated): long always-on-thinking generations used to die idle (blank ReadTimeouts, edge disconnects) — streamed reasoning deltas keep the wire hot (read timeout bounds only the gap *between* chunks; total wall capped). A mid-stream death after partial content returns the partial + a `[WARN]` tail; truncating `finish_reason`s (`length`/`content_filter`) and silent EOF are flagged. Rate-limit/error bodies render as `[ERROR] <label> (<model>) HTTP <code>: <msg>` — see `test_server.py`.
 - Reasoning models surface their answer differently: DeepSeek/GLM/Kimi put the trace in a separate `reasoning_content` field (clean string `content`); Mistral packs typed blocks into `content`, so the shared client keeps the `type:"text"` blocks and drops the thinking trace.
 - Unset key → `ask_<provider>` returns `"[ERROR] <KEY> not set"` and the leg is excluded from panel tools. With no configured legs, `panel_consult` / `panel_review` return `"[ERROR] No external models configured/selected. Set keys or widen \`providers\`."` — they never raise.
 
