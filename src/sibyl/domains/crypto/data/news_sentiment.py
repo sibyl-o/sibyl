@@ -193,6 +193,21 @@ class NewsSentimentAnalyzer:
             self._response_cache[key] = (now, data)
         return data
 
+    def last_fetch_rate_limited(self, asset: str) -> bool | None:
+        """Whether the most recent cached response for ``asset`` was a
+        rate-limited body (HTTP 200 Type=99). ``None`` = no cached response
+        yet (unknown), so callers can distinguish "fine" from "can't tell".
+
+        Provenance hook for the LLM-signal accrual log (#1442 follow-through):
+        rows written during a limited window carry degraded zero-article news
+        signal, and the training join must be able to exclude them — this is
+        the read side of that marker. Never raises; never triggers a fetch.
+        """
+        hit = self._response_cache.get(asset.upper())
+        if hit is None:
+            return None
+        return _rate_limit_message(hit[1]) is not None
+
     # ── Public API ──────────────────────────────────────────────────
 
     def fetch(self, asset: str = "BTC") -> NewsSentimentSnapshot:

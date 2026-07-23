@@ -29,6 +29,7 @@ def generate_samples(
     *,
     include_fear_greed: bool = False,
     mev_cache: Any = None,
+    llm_signal_lookup: Any = None,
 ) -> pd.DataFrame:
     """Generate labeled training samples from price data.
 
@@ -38,6 +39,15 @@ def generate_samples(
 
     When duckdb is available, uses SQL LEAD() window for label generation
     (faster than the O(N x S x E) Python loop).
+
+    ``llm_signal_lookup`` (flywheel actuation close): an optional
+    ``(asset, as_of) -> LLMSignalSnapshot | None`` backward as-of lookup over
+    the WS2-A accrual log (``llm_signals.training_join.LlmSignalLookup``).
+    When set, each row's extraction receives ``llm_signals=`` exactly as the
+    serve path does — the 12 ``llm_*`` features flow through the SAME
+    ``_llm_signal_features`` mapping at train and serve (the #1363 parity
+    contract). ``None`` (the default) leaves them NaN, byte-identical to the
+    pre-seam behavior.
     """
     all_rows: list[dict[str, Any]] = []
 
@@ -156,6 +166,7 @@ def generate_samples(
                     defi_data=defi_data,
                     onchain_data=onchain_data,
                     mev_cache=mev_cache,
+                    llm_signal_lookup=llm_signal_lookup,
                 )
             )
         else:
@@ -180,6 +191,7 @@ def generate_samples(
                     defi_data=defi_data,
                     onchain_data=onchain_data,
                     mev_cache=mev_cache,
+                    llm_signal_lookup=llm_signal_lookup,
                 )
             )
 
@@ -219,6 +231,7 @@ def _generate_samples_duckdb(
     defi_data: dict[str, pd.DataFrame] | None = None,
     onchain_data: dict[str, pd.DataFrame] | None = None,
     mev_cache: Any = None,
+    llm_signal_lookup: Any = None,
 ) -> list[dict[str, Any]]:
     """Fast label generation via DuckDB LEAD(), then feature extraction."""
     from sibyl.domains.base import ContractMetadata
@@ -320,6 +333,9 @@ def _generate_samples_duckdb(
             defi_data=defi_data,
             onchain_data=onchain_data,
             mev_signals=mev_signals or None,
+            # Backward as-of joined accrual snapshot (or None → NaN defaults),
+            # through the SAME extractor path serving uses (train==serve).
+            llm_signals=llm_signal_lookup(asset, as_of) if llm_signal_lookup else None,
         )
         # vol_features needed by _contract_features for iv_rv_gap (invariant, but
         # recomputed in the per-cell call for byte-identity with the old path).
@@ -405,6 +421,7 @@ def _generate_samples_pandas(
     defi_data: dict[str, pd.DataFrame] | None = None,
     onchain_data: dict[str, pd.DataFrame] | None = None,
     mev_cache: Any = None,
+    llm_signal_lookup: Any = None,
 ) -> list[dict[str, Any]]:
     """Original pandas-based label generation (fallback when no DuckDB)."""
     from sibyl.domains.base import ContractMetadata
@@ -486,6 +503,9 @@ def _generate_samples_pandas(
             defi_data=defi_data,
             onchain_data=onchain_data,
             mev_signals=mev_signals or None,
+            # Backward as-of joined accrual snapshot (or None → NaN defaults),
+            # through the SAME extractor path serving uses (train==serve).
+            llm_signals=llm_signal_lookup(asset, as_of) if llm_signal_lookup else None,
         )
         shared_vol = {"vol_30d": shared_features.get("vol_30d")}
 

@@ -1,0 +1,13 @@
+[Unit]
+Description=Weekly crypto LLM-challenger accrual maturity check (Mon 07:00 UTC)
+
+[Timer]
+# Monday morning, after the Sunday synthesis + weekend tournament rounds —
+# a weekly cadence matches the ~28-day maturity horizon (a daily check would
+# just log NOT_READY 27 extra times).
+OnCalendar=Mon 07:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
