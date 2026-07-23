@@ -81,6 +81,28 @@ class TestDumpLoadLegsRoundTrip:
         text = json.dumps([bad_record, good_record])
         assert load_legs(text) == {("KXETH-2EVT", "lognormal"): good}
 
+    def test_missing_picked_off_key_loads_with_default_false(self):
+        # Back-compat regression: a sidecar written before OpenLeg.picked_off
+        # existed has records with NO picked_off key at all (not a null, an
+        # absent key). OpenLeg.picked_off's `= False` default (settlement.py)
+        # must let `OpenLeg(**kwargs)` construct from that old-format record
+        # instead of raising a missing-argument TypeError, which -- via
+        # load_legs's per-record fail-soft path -- would silently drop the
+        # leg (and, at file-load granularity, wipe the whole recovered book).
+        leg = _leg(
+            "KXBTC-1EVT",
+            "v18",
+            datetime(2026, 7, 22, tzinfo=UTC),
+            datetime(2026, 7, 23, tzinfo=UTC),
+        )
+        record = json.loads(dump_legs({("KXBTC-1EVT", "v18"): leg}))[0]
+        assert "picked_off" in record  # sanity: the current format DOES emit it
+        del record["picked_off"]
+        text = json.dumps([record])
+        loaded = load_legs(text)
+        assert loaded == {("KXBTC-1EVT", "v18"): leg}
+        assert loaded[("KXBTC-1EVT", "v18")].picked_off is False
+
     def test_records_carry_event_ticker_and_density_variant(self):
         # Design decision: the dict key is DERIVABLE from each record's own
         # event_ticker + density_variant fields, not stored as a fragile

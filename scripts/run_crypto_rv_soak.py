@@ -207,7 +207,16 @@ async def evaluate_and_open_positions(
         n_logged += 1
 
     # PHASE A -- confirm pending fills carried from the previous cycle.
+    # handled_this_cycle records EVERY (event_ticker, variant) Phase A takes
+    # an action on (opened, fill_crossed_requote, or pending_event_gone) --
+    # Phase A's row is the complete decision record for that bracket-cycle,
+    # so Phase B below must not re-evaluate it and log a SECOND row for the
+    # same (event, variant, cycle) key (that double-log broke the soak's
+    # paired stats, which pair on that key). The suppression doubles as a
+    # one-cycle post-pickoff cooldown for that bracket.
+    handled_this_cycle: set[tuple[str, str]] = set()
     for (event_ticker, variant), pending in state.pending_items():
+        handled_this_cycle.add((event_ticker, variant))
         asset = asset_of_event.get(event_ticker, "BTC")
         markets = markets_by_event.get(event_ticker)
         market = (
@@ -225,12 +234,14 @@ async def evaluate_and_open_positions(
             if not fill.filled or fill.fill_price_cents is None:
                 _log_skip(event_ticker, variant, asset, "fill_crossed_requote")
             else:
-                # n_contracts is recomputed from the PROPOSE-time size/price
-                # (both preserved on PendingFill) -- identical to the value
-                # the old single-cycle code computed inline. Fees are computed
-                # off the ACTUAL fill price (which may be the moved,
-                # picked-off price), not the original quote price.
-                n_contracts = pending.size_cents // max(pending.quote_price_cents, 1)
+                # n_contracts is the exact PROPOSE-time value the PendingFill
+                # was minted with (fills.PendingFill.requested_contracts) --
+                # not recomputed here, so this is byte-identical to the
+                # propose-time size/price math by construction, not by
+                # implicit coupling. Fees are computed off the ACTUAL fill
+                # price (which may be the moved, picked-off price), not the
+                # original quote price.
+                n_contracts = pending.requested_contracts
                 fee_cents = (
                     round(
                         0.07
@@ -280,13 +291,18 @@ async def evaluate_and_open_positions(
                 ("lognormal", None),
             )
             for variant, v18_arg in _variants:
-                if state.has_open_position(event_ticker, variant) or state.has_pending_fill(
-                    event_ticker, variant
+                if (
+                    (event_ticker, variant) in handled_this_cycle
+                    or state.has_open_position(event_ticker, variant)
+                    or state.has_pending_fill(event_ticker, variant)
                 ):
                     # rule 7 (no pyramiding) / at-most-one-proposal-per-cycle
                     # (restores the serialization the old single-cycle
                     # mark_open gave for free -- two brackets of the SAME
                     # (event, variant) must not both propose in one cycle).
+                    # handled_this_cycle additionally suppresses a Phase-A-
+                    # handled bracket from being re-evaluated (and re-logged)
+                    # in this same cycle's Phase B -- see the Phase A comment.
                     continue
 
                 decision = evaluate_bracket(

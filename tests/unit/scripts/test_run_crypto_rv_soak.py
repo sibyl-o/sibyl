@@ -468,13 +468,13 @@ class TestCrossCyclePickoffGuard:
         )
         assert state.has_pending_fill(event_ticker, "v18") is True
 
-        # Cycle N+1: the requote is CROSSED (ask <= bid) -- a stale/bad snapshot.
-        # Restore the REAL evaluate_bracket for this cycle: a crossed quote
-        # (spread -2c) also fails Rule 2 (spread band [2,8]), so Phase B does
-        # not immediately re-propose against the same bad quote once Phase A
-        # frees the slot -- isolating what THIS test cares about (Phase A's
-        # crossed-requote handling) from Phase B's independent re-evaluation.
-        monkeypatch.undo()
+        # Cycle N+1: the requote is CROSSED (ask <= bid) -- a stale/bad
+        # snapshot. evaluate_bracket stays stubbed to _always_trade_eval
+        # (unlike the pre-fix version of this test, no monkeypatch.undo() is
+        # needed): the handled_this_cycle guard suppresses Phase B for this
+        # (event, variant) once Phase A has logged fill_crossed_requote, so
+        # Phase B's evaluate_bracket is never even called for this bracket --
+        # it doesn't matter whether it's stubbed or real.
         markets_n1 = {event_ticker: [_between_market(bid=50, ask=48)]}
         n_opened_2, n_logged_2 = await evaluate_and_open_positions(
             markets_by_event=markets_n1,
@@ -489,12 +489,19 @@ class TestCrossCyclePickoffGuard:
         import json
 
         rows = [json.loads(r) for r in ledger_path.read_text().splitlines()]
-        crossed_reasons = {
-            r["skip_reason"] for r in rows if r["skip_reason"] == "fill_crossed_requote"
-        }
-        assert crossed_reasons == {"fill_crossed_requote"}  # Phase A logged the crossed confirm
-        crossed_rows = [r for r in rows if r["skip_reason"] == "fill_crossed_requote"]
-        assert len(crossed_rows) == 2  # v18 + lognormal both logged as crossed
+        # Cycle N proposed successfully for both variants -> no rows logged
+        # yet. Cycle N+1's crossed requote must produce EXACTLY ONE skip row
+        # per (event, variant) -- the Phase-A fill_crossed_requote row -- not
+        # a second Phase-B row for the same bracket-cycle (the double-log bug
+        # this fix closes, which would have broken the soak's paired stats).
+        assert len(rows) == 2  # one row per density variant, no double-log
+        assert n_logged_2 == 2
+        v18_rows = [r for r in rows if r["density_variant"] == "v18"]
+        assert len(v18_rows) == 1
+        assert v18_rows[0]["skip_reason"] == "fill_crossed_requote"
+        lognormal_rows = [r for r in rows if r["density_variant"] == "lognormal"]
+        assert len(lognormal_rows) == 1
+        assert lognormal_rows[0]["skip_reason"] == "fill_crossed_requote"
 
     @pytest.mark.asyncio
     async def test_two_brackets_same_event_variant_produce_at_most_one_pending(

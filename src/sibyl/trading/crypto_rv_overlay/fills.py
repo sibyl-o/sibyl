@@ -30,6 +30,7 @@ class PendingFill:
     quote_bid_cents: int
     quote_ask_cents: int
     size_cents: int
+    requested_contracts: int  # the propose-time contract count -- SSOT, see confirm-side callers
     proposed_at: float  # monotonic
 
 
@@ -69,6 +70,7 @@ def propose_fill(
         quote_bid_cents=bid_cents,
         quote_ask_cents=ask_cents,
         size_cents=size_cents,
+        requested_contracts=requested_contracts,
         proposed_at=now_monotonic,
     )
 

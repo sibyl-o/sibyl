@@ -285,7 +285,9 @@ class TestSamplerStateOpenLegPersistence:
         assert rehydrated.open_leg("E1", "lognormal") == leg_lognormal
 
 
-def _pending_fill(contract_id="KXBTC-1", side="yes", quote_price_cents=45, size_cents=450):
+def _pending_fill(
+    contract_id="KXBTC-1", side="yes", quote_price_cents=45, size_cents=450, requested_contracts=10
+):
     return PendingFill(
         contract_id=contract_id,
         side=side,
@@ -293,6 +295,7 @@ def _pending_fill(contract_id="KXBTC-1", side="yes", quote_price_cents=45, size_
         quote_bid_cents=40,
         quote_ask_cents=45,
         size_cents=size_cents,
+        requested_contracts=requested_contracts,
         proposed_at=0.0,
     )
 
