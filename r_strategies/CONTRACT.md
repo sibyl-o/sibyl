@@ -105,6 +105,20 @@ file = no-signal convention).
    calendar days between consecutive available rows is a halt/gap artifact, not
    a daily return — the shared loaders DROP it. Do not defeat this.
 
+## Null sleeves (wave-2)
+
+Not every entrant is a strategy. `roster.toml` rows with `kind = "null"`
+(`null_equal_weight.R`, `null_shuffled.R`) obey this same output contract —
+same invocation, same daily-fractional-return JSONL — but are **returns-only,
+never promoted**: they exist to anchor the tournament's DSR `n_trials` count
+and expose its false-positive floor, not to win. `_maybe_auto_promote`
+pre-filters on `kind != "strategy"` before a round ever reaches the DSR/streak
+gate, so a null can never be auto-promoted regardless of its scored PSR. A
+new `kind = "null"` (or `"meta"`) entrant should follow the same convention:
+satisfy the wire contract, skip weights emission (no book to verify), and
+rely on `roster.toml`'s `kind` field — not a special case in the harness — to
+stay permanently promotion-ineligible.
+
 ## Strategies
 
 ### Original suite (shipped)

@@ -36,6 +36,18 @@ rstrat_parse_args <- function() {
   opts
 }
 
+# Deterministic per-run, PER-SLEEVE seed: same (as_of, strategy) => same RNG
+# stream, so a re-run of the same vintage reproduces byte-identical output
+# (weights/returns consistency disputes become decidable). strategy_name is
+# REQUIRED in spirit: seeding every sleeve identically from as_of alone
+# would draw the SAME random sequence in all stochastic sleeves — artificial
+# cross-sleeve correlation the tournament would misread as structure (panel
+# finding). Sleeves with any stochastic step MUST call this immediately
+# after rstrat_parse_args(), passing their own script stem.
+rstrat_seed <- function(as_of, strategy_name = "", offset = 0L) {
+  set.seed((sum(utf8ToInt(paste0(as_of, "|", strategy_name))) %% 999983L) * 1000L + offset)
+}
+
 # Tickers available in the price cache (parquet stems).
 rstrat_universe <- function(data_dir) {
   files <- list.files(data_dir, pattern = "\\.parquet$", full.names = FALSE)
