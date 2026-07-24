@@ -181,3 +181,64 @@ Four-leg auditor vs the real 455-ticker gmk cache:
 - The one surviving signature — CRWD 2023-06-29 (144.98→35.98, ratio 0.248, $vol-continuous) — is a confirmed **data error**, not a split: CRWD never split, no such crash occurred, and the series continues at the new scale (pre-seam prefix ~4× mis-scaled; likely a source seam at ingest start). Every sleeve panel has been eating a fake −75% CRWD day. **OPS ticket 2368** filed for full-history re-ingest + audit re-run.
 
 **GATE DECISION: T14–T17 volume sleeves UNBLOCKED** — the gate's question ("is the cache raw?") is answered NO with direct evidence; the single hit is a tracked per-ticker data bug, orthogonal to adjustment status.
+
+## T8 `MSGARCH::CreateSpec` — RESOLVED (2026-07-24)
+
+Both candidates were actually tried against the installed 2.51 build (`args(MSGARCH::CreateSpec)` inspected first, then both call shapes executed):
+
+- Candidate 1, `CreateSpec(switch.spec = list(K = 2))` alone — **FAILS**:
+  ```
+  Error: you can only use the variable K if you specified one regime
+         in variance.spec and distribution.spec
+  ```
+  `args(MSGARCH::CreateSpec)` shows the DEFAULT `variance.spec` is already
+  `list(model = c("sGARCH", "sGARCH"))` (a 2-element vector, i.e. already
+  2 regimes) — `switch.spec$K` is documented as an auto-EXPAND convenience
+  for a caller who supplies a SINGLE-regime `variance.spec`/
+  `distribution.spec`, not a free-standing "set K regimes" switch. Since
+  candidate 1 leaves `variance.spec` at its own (already 2-regime) default
+  while ALSO setting `K = 2`, the package's own guard rejects the
+  redundant/ambiguous combination.
+- Candidate 2, `CreateSpec(variance.spec = list(model = c("sGARCH",
+  "sGARCH")))` — **WORKS**, returns `spec$K == 2`. This is in fact
+  identical to `CreateSpec()`'s own bare default. **`msgarch_regime.R` uses
+  this form** (with an explicit `distribution.spec = list(distribution =
+  c("std", "std"))` added — a T8 design choice, not part of the disputed
+  API question; see the sleeve's header for the rationale).
+- (For completeness, a third combination — `CreateSpec(variance.spec =
+  list(model = "sGARCH"), switch.spec = list(K = 2))`, i.e. single-regime
+  `variance.spec` + the `K` auto-expand — ALSO works and produces an
+  identical two-regime sGARCH spec. Not used in the sleeve since candidate
+  2's explicit two-element vector is more direct and self-documenting.)
+
+**Determinism (FitML):** verified empirically, not assumed. `FitML(spec,
+win)` run twice on identical data (with default `ctr` and again with
+`ctr = list(do.se = FALSE)`) produced `identical(fit1$par, fit2$par)` ==
+`TRUE` and `identical(fit1$loglik, fit2$loglik)` == `TRUE` in all
+combinations tried, max abs parameter diff `0`. `MSGARCH::FitML` optimizes
+via `optim(method = "BFGS")` from automatically-chosen (non-random) starting
+parameters (`?MSGARCH::FitML`'s Details, citing Ardia et al. 2019) — there
+is no randomized-restart/stochastic-init step in the ML path (that class of
+concern is `FitMCMC`-only, which this sleeve never calls per the plan). No
+seed control exists or is needed. The sleeve's own end-to-end byte-identity
+check (full `Rscript msgarch_regime.R` invocation, twice, on the same
+synthetic fixture) also came back with `diff`-clean, byte-identical
+`returns.jsonl`/`weights.jsonl` output.
+
+**Regime-identification label-invariance check:** low-vol regime is
+identified each refit from the CLOSED-FORM sGARCH(1,1) unconditional
+variance `sigma_k^2 = alpha0_k / (1 - alpha1_k - beta_k)` computed directly
+from that refit's fitted `alpha0_k`/`alpha1_k`/`beta_k` (NOT
+`MSGARCH::UncVol()`, which simulates the full MIXED/regime-averaged process
+and returns one number, not a per-regime disaggregation). Verified the
+identification is invariant to which numeric label (1 or 2) the optimizer
+happens to assign: fit a synthetic two-vol-regime series (chunked
+alternating N(0, 0.005^2) / N(0, 0.03^2) blocks), then construct a
+hand-swapped "regime 1 <-> regime 2" parameter vector (swapping
+`alpha0`/`alpha1`/`beta`/`nu` AND the transition-probability
+parametrization consistently via the fitted `TransMat`), and re-ran
+`MSGARCH::State(spec, par = par_swapped, data = ret)` directly — the
+RECOVERED low-vol-regime filtered probability (via the same sigma-ranking
+method, now selecting the OTHER numeric index) was `1.05e-45`-close (float
+noise) to the original, i.e. identical. See `msgarch_regime.R`'s header for
+the summary and the T8 report for the full executed R trace.

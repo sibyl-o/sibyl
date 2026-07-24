@@ -246,6 +246,27 @@ def test_tail_damped_vol_target_weights_reconcile(tmp_path):
     assert flat_checked > 0, "Pre-floor (avail < GARCH_WINDOW_FLOOR) dates should be flat"
 
 
+def test_msgarch_regime_weights_reconcile(tmp_path):
+    """msgarch_regime.R (wave-2 P1 T8) — 2-regime MS-GARCH (MSGARCH) low-vol-
+    regime-probability x momentum timing on the rstrat_scaled_ew_book
+    scaffold. Reuses the `_write_garch_panel` fixture (T7's dedicated fixture
+    mechanism, per the plan) rather than a third divergent copy: this
+    sleeve's MSGARCH_WINDOW_FLOOR=378 needs the same long, fat-tailed-return
+    panel shape T7's GARCH_WINDOW_FLOOR=252 needed (the shared 260-bar
+    sawtooth fixture never even reaches 378 bars). On this fixture the floor
+    is crossed with several hundred panel bars remaining, giving both a
+    flat prefix (avail < 378, before any refit converges) and a substantial
+    non-flat suffix once MS-GARCH refits start succeeding."""
+    checked, flat_checked = _run_sleeve_and_reconcile(
+        tmp_path,
+        "msgarch_regime.R",
+        n_tickers=25,
+        panel_writer=_write_garch_panel,
+    )
+    assert checked >= 20
+    assert flat_checked > 0, "Pre-floor (avail < MSGARCH_WINDOW_FLOOR) dates should be flat"
+
+
 @pytest.mark.parametrize(
     "sleeve",
     [
@@ -254,6 +275,7 @@ def test_tail_damped_vol_target_weights_reconcile(tmp_path):
         "range_vol_timing.R",
         "ssa_trend.R",
         "tail_damped_vol_target.R",
+        "msgarch_regime.R",
     ],
 )
 def test_wave2_sleeves_smoke(tmp_path, sleeve):

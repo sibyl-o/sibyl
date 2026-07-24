@@ -174,6 +174,7 @@ Contract-v2 from day one (weights emission required, `book`/`cost_bps`/
 | `range_vol_timing.R` | range-vol (Yang-Zhang)-managed momentum, scaled-EW book (`rstrat_scaled_ew_book`) | none (base R) |
 | `ssa_trend.R` | SSA eigentriple-reconstruction trend-slope timing, scaled-EW book (`rstrat_scaled_ew_book`) | `Rssa` |
 | `tail_damped_vol_target.R` | GARCH-t vol target damped by conditional tail thickness (fitted Student-t df), scaled-EW book (`rstrat_scaled_ew_book`) | `rugarch` (already wave-1-pinned) |
+| `msgarch_regime.R` | 2-regime Markov-switching GARCH low-vol-regime filtered probability x momentum timing, scaled-EW book (`rstrat_scaled_ew_book`) | `MSGARCH` |
 
 All strategies are scored into the `rstrat` `StrategyTournament` by
 `scripts/run_r_strategies.py` (weekly via `sibyl-r-strategies.timer`) — the
