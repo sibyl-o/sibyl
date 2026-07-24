@@ -96,7 +96,7 @@ class IncidentStore:
                 f"WHERE id=%s AND state IN {_ACTIVE_STATES}",
                 (incident_id,),
             )
-            changed = cur.rowcount > 0
+            changed: bool = cur.rowcount > 0
         if changed:
             self._emit(incident_id=incident_id, state="recovery_pending")
         return changed
@@ -124,7 +124,7 @@ class IncidentStore:
                 f"WHERE id=%s AND state IN {_ACTIVE_STATES}",
                 (close_reason, incident_id),
             )
-            changed = cur.rowcount > 0
+            changed: bool = cur.rowcount > 0
         if changed:
             self._emit(incident_id=incident_id, state="resolved", close_reason=close_reason)
         return changed
