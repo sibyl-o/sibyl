@@ -105,7 +105,41 @@ versions <- c(
   quantreg         = "6.1",       # quantile_reg_tail
   pracma           = "2.4.4",     # hurst_regime_switch (hurstexp)
   igraph           = "2.1.4",     # network_centrality_xsec
-  glasso           = "1.11"       # network_centrality_xsec (sparse precision matrix)
+  glasso           = "1.11",      # network_centrality_xsec (sparse precision matrix)
+  # R-strategy suite Wave-2 Phase-1 (r_strategies/, 2026-07-24): 6 of the 7
+  # panel-backlog sleeves gated on this package-risk check (T1; VineCopula
+  # was DROPPED in panel review, never pinned — see plan T12). MSGARCH and
+  # dtwclust are heavy RcppArmadillo(+RcppParallel) source compiles, ~10-20
+  # min cold each, same class as rmgarch/bsts above. Rssa is pinned WITHOUT
+  # the fftw system dep — its ssa() default decomposition falls back to base
+  # eigen/svd, a deliberate pure-R fallback path rather than a new system-lib
+  # provisioning step for one sleeve. EMD is used (NOT Rlibeemd) because
+  # Rlibeemd links its OWN GSL binding that hits the exact stale-ABI trap the
+  # gsl pin above works around for copula — base EMD has no GSL dependency at
+  # all. rEDM was the design spec's flagged archival-risk package
+  # (depmixS4-class); VERIFIED STILL ON CRAN at this snapshot
+  # (available.packages() + the canonical CRAN page both show 1.15.4 as of
+  # 2026-07-23/24) — ships normally, T13 is NOT skipped. Swap-protocol if it
+  # re-archives later: the edm_nonlinear sleeve (T13) must fail loud-and-skip
+  # (never silently degrade to a stub), with a base-R simplex-projection
+  # analog as the replacement candidate — do NOT source rEDM from GitHub.
+  #
+  # GAS is EXCLUDED from this vector (do not add it without re-verifying):
+  # it would have been another heavy RcppArmadillo compile like
+  # MSGARCH/dtwclust above, but CRAN ARCHIVED it 2025-12-19 (last archived
+  # version 0.3.4.1; confirmed via an available.packages() miss against this
+  # same snapshot AND the CRAN removal notice at
+  # https://cran.r-project.org/package=GAS). gas_higher_moment (T7) is
+  # BLOCKED pending an operator decision (install the archived 0.3.4.1
+  # tarball off CRAN's Archive/, or retire T7) — this is the ONE genuinely
+  # missing package of the 7, NOT rEDM as the design spec anticipated. See
+  # docs/runbooks/rstrat_wave2_p1_packages.md for the full verdict table.
+  Rssa      = "1.1",      # ssa_trend (T6) — SSA trend extraction
+  MSGARCH   = "2.51",     # msgarch_regime (T8) — Markov-switching GARCH, heavy compile
+  EMD       = "1.5.9",    # emd_multiscale (T9) — empirical mode decomposition trend
+  fastICA   = "1.2-7",    # ica_residual_xsec (T10) — ICA-cleaned residual reversal
+  dtwclust  = "6.0.0",    # dtw_pattern (T11) — DTW nearest-neighbor continuation, heavy compile
+  rEDM      = "1.15.4"    # edm_nonlinear (T13) — empirical dynamic modeling forecast
 )
 if (!requireNamespace("remotes", quietly = TRUE)) {
   cat("→ installing remotes (needed for pinned install_version) …\n")

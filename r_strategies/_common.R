@@ -248,6 +248,15 @@ rstrat_align <- function(frames, align = c("union", "intersect")) {
 # files with DRIFTED sanity filters (review 2026-07-18); this is now the single
 # place the date<=as_of cut + bar-sanity contract lives. An unreadable/corrupt
 # file returns NULL (per-name skip) — one bad file must not kill the universe.
+#
+# `vwap` (wave-2 P1 T17): surfaced the same way as `volume` — defaulted to
+# NA_real_ when the column is absent from the parquet, NOT required, and NOT
+# subject to any additional bar-sanity filter here (finiteness passthrough
+# only): the `ok` gate below is OHLC-only, so a row with a non-finite or
+# non-positive vwap still passes as long as its open/high/low/close are sane.
+# Any vwap coverage/positivity requirement is the CALLER's business (e.g.
+# `vwap_pressure.R`'s own coverage guard), not this shared loader's. Existing
+# callers that ignore the extra column (everything before T17) are unaffected.
 rstrat_load_ohlcv <- function(data_dir, ticker, as_of, require_hl = TRUE) {
   path <- file.path(data_dir, paste0(ticker, ".parquet"))
   if (!file.exists(path)) return(NULL)
@@ -257,7 +266,8 @@ rstrat_load_ohlcv <- function(data_dir, ticker, as_of, require_hl = TRUE) {
   df$date <- as.Date(df$date)
   if (!is.null(as_of)) df <- df[df$date <= as.Date(as_of), ]
   if (!("volume" %in% names(df))) df$volume <- NA_real_
-  df <- df[order(df$date), c("date", "open", "high", "low", "close", "volume")]
+  if (!("vwap" %in% names(df))) df$vwap <- NA_real_
+  df <- df[order(df$date), c("date", "open", "high", "low", "close", "volume", "vwap")]
   ok <- is.finite(df$open) & df$open > 0 & is.finite(df$high) & df$high > 0 &
     is.finite(df$low) & df$low > 0 & is.finite(df$close) & df$close > 0
   if (require_hl) ok <- ok & df$high >= df$low
@@ -287,10 +297,164 @@ rstrat_neutralize_weights <- function(raw) {
   w / g
 }
 
+# Shared timing-sleeve book/return path (panel-mandated, wave-2 P1 T4 — closes
+# the index-decomposition break): turns a scalar exposure signal w[t] (e.g. a
+# vol-target or trend-timing overlay, keyed by DECISION date t as a character
+# string) into a PIT per-name equal-weight book and its realized returns, using
+# the CALLER'S OWN `rstrat_panel` result as the sole return source. Timing
+# sleeves (T5-T9, T13) must call this instead of reconciling against
+# `rstrat_market_index` — the index applies its own per-date coverage floor
+# (rstrat_market_index's min_names), so its constituent set at t can differ
+# from the sleeve's own panel, breaking the Σw·r == return reconciliation
+# invariant. `rstrat_market_index` remains a valid SIGNAL input (momentum/vol
+# estimation) — it must never be the return source.
+#
+# panel: an rstrat_panel(..., value = "ret") result: list(dates, mat, frames).
+# w:     a named numeric vector (or list) of scalar exposures keyed by
+#        as.character(decision date); a date absent from `w`, or present with
+#        an NA/non-finite/zero value, is treated as "no exposure" (see below).
+#        w[t] is the exposure HELD OVER t -> t+1 (earned on t+1's return).
+#
+# For each decision date t = panel$dates[i] (i = 1..length(dates)-1; the LAST
+# panel date is never a decision date — there is no t+1 realization for it):
+#   - constituent set S_t = names with a FINITE return AT t in panel$mat (PIT:
+#     day t's own return is fully realized by day t's close, i.e. known before
+#     trading into t+1 — the same membership rule as reference_xsec_reversal.R)
+#   - N_t = |S_t|; w_i[t] = w[t] / N_t for every i in S_t (equal split)
+#   - return[t+1] = Σ_i w_i[t] · r_i[t+1], read from the SAME panel$mat row
+#     t+1, with a name missing its t+1 bar realizing 0 (reference-sleeve
+#     convention: carry flat, never re-select)
+# A decision date with w[t] absent/NA/non-finite/zero, or with an empty S_t,
+# emits an EMPTY book at t (weights_list[[t]] is a zero-length named vector)
+# and realizes exactly 0 at t+1 — a valid flat day, not a skipped one, so a
+# full-length exposure signal that occasionally goes to 0 produces a
+# continuous, gap-free return series.
+#
+# Output: list(dates=, returns=, weights_list=). dates/returns are
+# REALIZATION-dated (t+1) and length-matched, ready for rstrat_write_returns;
+# weights_list is keyed by DECISION date (t) and ready for rstrat_write_weights
+# directly — this is the ONE shared book/return path, not a per-sleeve copy.
+rstrat_scaled_ew_book <- function(panel, w) {
+  stopifnot(is.matrix(panel$mat), length(panel$dates) == nrow(panel$mat))
+  all_dates <- panel$dates
+  mat <- panel$mat
+  n <- length(all_dates)
+  key <- as.character(all_dates)
+  w_names <- names(w)
+
+  returns <- rep(NA_real_, n)
+  weights_list <- list()
+
+  if (n < 2L) {
+    return(list(dates = all_dates[0], returns = numeric(0), weights_list = weights_list))
+  }
+
+  for (i in seq_len(n - 1L)) {
+    d_t <- key[i]
+    # Safe named lookup: match() (not `[[`) so an absent date returns NA
+    # rather than erroring, for either a named vector or a named list.
+    wi <- match(d_t, w_names)
+    wt <- if (is.na(wi)) NA_real_ else suppressWarnings(as.numeric(w[[wi]]))
+
+    cur <- mat[i, ]
+    ok <- is.finite(cur)
+    n_t <- sum(ok)
+
+    if (is.na(wt) || !is.finite(wt) || wt == 0 || n_t == 0L) {
+      weights_list[[d_t]] <- stats::setNames(numeric(0), character(0))
+      returns[i + 1L] <- 0
+      next
+    }
+
+    w_i <- stats::setNames(rep(wt / n_t, n_t), names(cur)[ok])
+    weights_list[[d_t]] <- w_i
+
+    nxt <- mat[i + 1L, ]
+    realized <- nxt[ok]
+    realized[!is.finite(realized)] <- 0  # missing t+1 bar: carry flat, realize 0
+    returns[i + 1L] <- sum(w_i * realized)
+  }
+
+  valid <- is.finite(returns)
+  list(dates = all_dates[valid], returns = returns[valid], weights_list = weights_list)
+}
+
 # Garman-Klass single-bar variance from OHLC (all > 0, high >= low — enforced
 # upstream by rstrat_load_ohlcv). Previously duplicated verbatim in two files.
 rstrat_gk_var <- function(o, h, l, c) {
   0.5 * (log(h / l))^2 - (2 * log(2) - 1) * (log(c / o))^2
+}
+
+# Parkinson single-bar variance from the high/low range. Unlike rstrat_gk_var
+# (which trusts rstrat_load_ohlcv's upstream bar-sanity filter), the range-vol
+# helpers below carry their OWN bar-sanity guard: NA on non-positive/non-finite
+# inputs, never stop() — a single corrupt bar in a rolling window must not
+# crash the sleeve, only NA that bar's estimate (wave-2 P1 T4 convention).
+rstrat_parkinson_var <- function(h, l) {
+  bad <- !(is.finite(h) & h > 0 & is.finite(l) & l > 0)
+  v <- suppressWarnings((log(h / l))^2 / (4 * log(2)))
+  v[bad] <- NA_real_
+  v
+}
+
+# Rogers-Satchell single-bar variance from OHLC. Drift-aware (unlike Parkinson):
+# non-zero for a trending bar even absent range info beyond H/L. Same
+# bar-sanity convention as rstrat_parkinson_var.
+rstrat_rs_var <- function(o, h, l, c) {
+  bad <- !(is.finite(o) & o > 0 & is.finite(h) & h > 0 &
+             is.finite(l) & l > 0 & is.finite(c) & c > 0)
+  v <- suppressWarnings(log(h / c) * log(h / o) + log(l / c) * log(l / o))
+  v[bad] <- NA_real_
+  v
+}
+
+# Yang-Zhang rolling variance over aligned o/h/l/c/c_prev vectors (c_prev[i] is
+# the PRIOR bar's close, i.e. c_prev[i] == c[i-1] for a contiguous series —
+# callers pass it explicitly rather than this helper re-deriving it, so a
+# caller with its own gap-guarded return series controls what "prior" means).
+# Composition (the brief's fixed-k convention, not Yang & Zhang (2000)'s
+# n-dependent optimal k* = 0.34 / (1.34 + (n+1)/(n-1)); k*  ->  0.34 as n grows,
+# so the fixed constant is that large-window limit, deliberately simplified
+# here since every sleeve's YZ window is well above the range where the two
+# diverge materially):
+#   sigma_YZ^2 = sigma_o^2 + k*sigma_c^2 + (1-k)*sigma_rs^2
+# where, over each rolling window of length n ending at index i:
+#   sigma_o^2  = sample variance (var(), n-1 divisor) of the overnight
+#                log-returns  o_j = log(open_j / c_prev_j)
+#   sigma_c^2  = sample variance of the open-to-close log-returns
+#                c_j = log(close_j / open_j)
+#   sigma_rs^2 = mean single-bar Rogers-Satchell variance (rstrat_rs_var) over
+#                the window
+# Result index i covers bars (i-n+1):i (the standard "window ending at i"
+# convention, matching every other rolling estimator in this file — the
+# caller's own PIT offset, e.g. "window ends t-1", is applied by indexing this
+# output, not by this function). NA for i < n (insufficient history) and for
+# any window containing an invalid bar (non-finite/non-positive o/h/l/c/c_prev)
+# — one bad bar poisons its window rather than silently shrinking the sample.
+rstrat_yz_var <- function(o, h, l, c, c_prev, n, k = 0.34) {
+  m <- length(o)
+  stopifnot(length(h) == m, length(l) == m, length(c) == m, length(c_prev) == m)
+  out <- rep(NA_real_, m)
+  if (n < 2L || m < n) return(out)
+
+  bad <- !(is.finite(o) & o > 0 & is.finite(h) & h > 0 & is.finite(l) & l > 0 &
+             is.finite(c) & c > 0 & is.finite(c_prev) & c_prev > 0)
+  overnight <- suppressWarnings(log(o / c_prev))
+  oc <- suppressWarnings(log(c / o))
+  rs <- rstrat_rs_var(o, h, l, c)
+  overnight[bad] <- NA_real_
+  oc[bad] <- NA_real_
+  rs[bad] <- NA_real_
+
+  for (i in n:m) {
+    w <- (i - n + 1L):i
+    if (anyNA(overnight[w]) || anyNA(oc[w]) || anyNA(rs[w])) next
+    sigma_o2 <- var(overnight[w])
+    sigma_c2 <- var(oc[w])
+    sigma_rs2 <- mean(rs[w])
+    out[i] <- sigma_o2 + k * sigma_c2 + (1 - k) * sigma_rs2
+  }
+  out
 }
 
 # Marchenko-Pastur upper support edge for a unit-variance correlation matrix
