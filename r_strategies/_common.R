@@ -248,6 +248,15 @@ rstrat_align <- function(frames, align = c("union", "intersect")) {
 # files with DRIFTED sanity filters (review 2026-07-18); this is now the single
 # place the date<=as_of cut + bar-sanity contract lives. An unreadable/corrupt
 # file returns NULL (per-name skip) — one bad file must not kill the universe.
+#
+# `vwap` (wave-2 P1 T17): surfaced the same way as `volume` — defaulted to
+# NA_real_ when the column is absent from the parquet, NOT required, and NOT
+# subject to any additional bar-sanity filter here (finiteness passthrough
+# only): the `ok` gate below is OHLC-only, so a row with a non-finite or
+# non-positive vwap still passes as long as its open/high/low/close are sane.
+# Any vwap coverage/positivity requirement is the CALLER's business (e.g.
+# `vwap_pressure.R`'s own coverage guard), not this shared loader's. Existing
+# callers that ignore the extra column (everything before T17) are unaffected.
 rstrat_load_ohlcv <- function(data_dir, ticker, as_of, require_hl = TRUE) {
   path <- file.path(data_dir, paste0(ticker, ".parquet"))
   if (!file.exists(path)) return(NULL)
@@ -257,7 +266,8 @@ rstrat_load_ohlcv <- function(data_dir, ticker, as_of, require_hl = TRUE) {
   df$date <- as.Date(df$date)
   if (!is.null(as_of)) df <- df[df$date <= as.Date(as_of), ]
   if (!("volume" %in% names(df))) df$volume <- NA_real_
-  df <- df[order(df$date), c("date", "open", "high", "low", "close", "volume")]
+  if (!("vwap" %in% names(df))) df$vwap <- NA_real_
+  df <- df[order(df$date), c("date", "open", "high", "low", "close", "volume", "vwap")]
   ok <- is.finite(df$open) & df$open > 0 & is.finite(df$high) & df$high > 0 &
     is.finite(df$low) & df$low > 0 & is.finite(df$close) & df$close > 0
   if (require_hl) ok <- ok & df$high >= df$low

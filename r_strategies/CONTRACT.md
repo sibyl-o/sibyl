@@ -17,6 +17,9 @@ Rscript <strategy>.R --as-of YYYY-MM-DD --data-dir <prices_dir> --out <returns.j
   date** (the helpers' `rstrat_load_prices` enforces `date <= as_of`).
 - `--data-dir` — directory of `<TICKER>.parquet` files with columns
   `date, open, high, low, close, volume, vwap` (the `EquityDataStore` layout).
+  `rstrat_load_ohlcv` surfaces `vwap` (default `NA_real_` when absent from the
+  parquet, mirroring the `volume` default — wave-2 P1 T17); prior to T17 the
+  loader ignored the column even though it was already part of this layout.
 - `--out` — path to write the result.
 
 ## Output
@@ -182,6 +185,7 @@ Contract-v2 from day one (weights emission required, `book`/`cost_bps`/
 | `amihud_illiquidity_xsec.R` | Amihud (2002) illiquidity-premium tilt — rolling 63-bar mean of `\|ret\|/(close×volume)` (window ending t−1, >=42-of-63 valid-bar floor per name else excluded that rebalance), cross-sectional `zscore(log(amihud))`, 21-bar-refit book carried + re-emitted daily, neutralized book (`rstrat_neutralize_weights`, long illiquid/short liquid) | none (base R) |
 | `volume_price_confirm.R` | volume-confirmed momentum continuation — 21-bar cumulative return (t−22, t−1] × sign of trailing-21-bar dollar-volume mean vs that name's own trailing-63-bar dollar-volume mean/sd (both windows ending t−1, >=21-of-21 momentum floor + >=42-of-63 dollar-volume floor per name else excluded that rebalance), confirmed moves (z>0) keep full momentum, unconfirmed (z<=0) faded ×(−0.5), 5-bar-refit book carried + re-emitted daily, neutralized book (`rstrat_neutralize_weights`) | none (base R) |
 | `dollar_volume_reversal.R` | Campbell-Grossman-Wang high-volume reversal — literal `-ret_5d × dollar_vol_z_5d` (5-bar cumulative return over (t−6, t−1] × trailing-5-bar dollar-volume mean vs that name's own trailing-63-bar dollar-volume mean/sd, both windows ending t−1, >=5-of-5 return floor + >=42-of-63 dollar-volume floor per name else excluded that rebalance), no sign gate — high-volume moves revert, low-volume moves drift by construction — book recomputed FRESH every day (no refit/carry cadence, daily rebalance), neutralized book (`rstrat_neutralize_weights`) | none (base R) |
+| `vwap_pressure.R` | VWAP-pressure continuation — per-bar `(close−vwap)/vwap`, cross-sectional zscore of the trailing 5-bar mean pressure (window ending t−1) over names clearing a LOUD >=80%-of-63-bar finite-AND-positive vwap coverage floor (vwap<=0 treated as missing), 5-bar-refit book carried + re-emitted daily, neutralized book (`rstrat_neutralize_weights`); <20 coverage-gated survivors on a refit is an ABSENT day (no weights row, no return row — a deliberate deviation from the wave's other carried-book sleeves' empty-book-realizes-0 convention, since real vwap coverage is unverified) | none (base R); companion `_common.R::rstrat_load_ohlcv` extension surfaces `vwap` (previously ignored despite being named in this file's own data-layout line above) |
 
 All strategies are scored into the `rstrat` `StrategyTournament` by
 `scripts/run_r_strategies.py` (weekly via `sibyl-r-strategies.timer`) — the

@@ -760,6 +760,196 @@ def test_dollar_volume_reversal_weights_reconcile(tmp_path):
     assert checked >= 150
 
 
+def _write_panel_with_vwap_pressure(data_dir: Path, n_tickers: int = 25) -> None:
+    """Same OHLCV shape as the shared `_write_panel` fixture, but `vwap !=
+    close` -- `_write_panel`'s own `vwap == close` makes `vwap_pressure.R`'s
+    per-bar pressure `(close-vwap)/vwap` identically 0.0 for EVERY name at
+    EVERY bar, which degenerates the cross-sectional zscore step (a constant
+    input has `sd == 0`, so every refit fails the sleeve's `sdv > 0` guard and
+    every date is ABSENT per this sleeve's own convention) -- i.e. the shared
+    fixture gives this sleeve ZERO output rows, testing nothing (noted in the
+    T17 plan itself). `vwap_j = close_j * (1 + 0.002 * sin(2*pi*(j + 3*i)/17))`
+    is a deterministic, seeded-free per-bar (`j`)/per-ticker (`i`) sinusoidal
+    dislocation: DENSE (every bar differs from close, not just occasionally),
+    small (+-0.2%, realistic relative to typical intraday vwap/close spreads),
+    and varies by ticker index too so the cross-section is genuinely dispersed
+    at any single date (not just over time for one name) -- no random draw
+    anywhere."""
+    dates = pd.bdate_range("2025-06-02", periods=260)
+    tickers = [f"T{i:02d}" for i in range(n_tickers)]
+    for i, tick in enumerate(tickers):
+        base = 100.0 + 10 * i
+        close = [base * (1 + 0.001 * ((j * (i + 3)) % 7 - 3)) for j in range(len(dates))]
+        vwap = [
+            c * (1 + 0.002 * math.sin(2 * math.pi * (j + 3 * i) / 17)) for j, c in enumerate(close)
+        ]
+        df = pd.DataFrame(
+            {
+                "date": dates,
+                "open": close,
+                "high": [c * 1.01 for c in close],
+                "low": [c * 0.99 for c in close],
+                "close": close,
+                "volume": [1e6] * len(dates),
+                "vwap": vwap,
+            }
+        )
+        df.to_parquet(data_dir / f"{tick}.parquet", index=False)
+
+
+def test_vwap_pressure_smoke(tmp_path):
+    """vwap_pressure.R (wave-2 P1 T17, the wave's LAST sleeve) -- per-bar
+    `(close-vwap)/vwap` continuation, the wave's FIFTH xsec entrant. Plain
+    --out invocation (no --weights-out) exercises the contract-v1-compatible
+    backward path, mirroring the other base-R xsec sleeves' own smoke test
+    shape. Uses the DEDICATED `_write_panel_with_vwap_pressure` fixture (NOT
+    the shared `_write_panel`, whose `vwap == close` would degenerate this
+    sleeve to zero rows -- see that fixture's own docstring), so the sleeve is
+    genuinely non-degenerate here (verified empirically: 196 written rows,
+    non-zero return variance, no exactly-flat day, all 25 names surviving
+    every refit's 100%-coverage vwap)."""
+    data_dir = tmp_path / "prices"
+    data_dir.mkdir()
+    _write_panel_with_vwap_pressure(data_dir, n_tickers=25)
+    out = tmp_path / "r.jsonl"
+    proc = subprocess.run(
+        [
+            "Rscript",
+            str(R_DIR / "vwap_pressure.R"),
+            "--as-of",
+            "2026-06-01",
+            "--data-dir",
+            str(data_dir),
+            "--out",
+            str(out),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={"RENV_CONFIG_AUTOLOADER_ENABLED": "FALSE", "PATH": os.environ["PATH"]},
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert out.exists() and len(out.read_text().splitlines()) > 100
+
+
+def test_vwap_pressure_weights_reconcile(tmp_path):
+    """vwap_pressure.R (wave-2 P1 T17) -- per name, cross-sectional zscore of
+    the trailing 5-bar mean pressure `(close-vwap)/vwap` (window ending t-1)
+    over names clearing a >=80%-of-63-bar finite-and-positive vwap coverage
+    floor (vwap<=0 treated as missing). Dollar-neutral book
+    (`rstrat_neutralize_weights`) recomputed every REFIT_EVERY=5 bars (the
+    T11/T15 cadence) and CARRIED + re-emitted EVERY day between refits. On the
+    dedicated `_write_panel_with_vwap_pressure` fixture (100% vwap coverage
+    for every name, every bar) every refit's surviving cross-section is all 25
+    names (well above MIN_SURVIVORS=20), so this run reconciles all 196
+    possible decision/realization date pairs with ZERO absent days on this
+    fixture (`flat_checked` is expected to be 0 -- unlike the T14/T15/T16
+    empty-book convention, an absent day here contributes NEITHER a weights
+    row NOR a return row, so there is nothing for `flat_checked`'s
+    empty-dict-equals-0 check to ever match against on a fixture with no
+    coverage shortfall). Verified byte-identical across two full-script
+    invocations (determinism, no `rstrat_seed()` call in this sleeve)."""
+    checked, flat_checked = _run_sleeve_and_reconcile(
+        tmp_path,
+        "vwap_pressure.R",
+        n_tickers=25,
+        min_checked=150,
+        panel_writer=_write_panel_with_vwap_pressure,
+    )
+    assert checked >= 150
+    assert flat_checked == 0  # absent-day convention: no fixture coverage shortfall here
+
+
+def _write_panel_with_zero_vwap_name(
+    data_dir: Path, n_good: int = 25, zero_ticker: str = "ZVWAP", n_valid_tail: int = 10
+) -> str:
+    """`_write_panel_with_vwap_pressure`'s `n_good` full-vwap-coverage names,
+    plus one additional ticker whose vwap is EXACTLY 0.0 for all but its
+    trailing `n_valid_tail` bars -- the Polygon zero-vwap case the plan
+    explicitly flags ("vwap <= 0 treated as missing"). Since 0.0 fails the
+    `vwap > 0` guard, this ticker's own trailing-63-bar coverage-window
+    valid-bar count never exceeds `n_valid_tail` (=10, far under
+    MIN_VWAP_VALID_BARS=51-of-63) on ANY window across this 260-bar panel, so
+    it must NEVER clear the 63-bar coverage gate and must NEVER appear in any
+    emitted weights entry, at any refit, for the sleeve's entire run. Returns
+    the zero-vwap ticker's name."""
+    _write_panel_with_vwap_pressure(data_dir, n_tickers=n_good)
+    dates = pd.bdate_range("2025-06-02", periods=260)
+    i = n_good
+    base = 100.0 + 10 * i
+    close = [base * (1 + 0.001 * ((j * (i + 3)) % 7 - 3)) for j in range(len(dates))]
+    vwap_full = [
+        c * (1 + 0.002 * math.sin(2 * math.pi * (j + 3 * i) / 17)) for j, c in enumerate(close)
+    ]
+    vwap = [0.0] * (len(dates) - n_valid_tail) + vwap_full[-n_valid_tail:]
+    df = pd.DataFrame(
+        {
+            "date": dates,
+            "open": close,
+            "high": [c * 1.01 for c in close],
+            "low": [c * 0.99 for c in close],
+            "close": close,
+            "volume": [1e6] * len(dates),
+            "vwap": vwap,
+        }
+    )
+    df.to_parquet(data_dir / f"{zero_ticker}.parquet", index=False)
+    return zero_ticker
+
+
+def test_vwap_pressure_coverage_guard(tmp_path):
+    """vwap_pressure.R (wave-2 P1 T17, CRITICAL coverage-guard test) --
+    reproduces the plan-flagged "Polygon rows may carry a literal 0.0 vwap"
+    case: one ticker (`ZVWAP`) whose vwap is 0.0 for all but its trailing 10
+    bars, mixed into an otherwise fully-vwap-covered 25-name universe. Because
+    0.0 fails the sleeve's `vwap > 0` guard (treated as missing, not a valid
+    degenerate reference level), `ZVWAP` can never clear the >=80%-of-63-bar
+    coverage floor and must NEVER appear in any emitted weights entry --
+    neither with a nonzero weight NOR force-zeroed at 0.0 (unlike
+    `dtw_pattern.R`'s thin-name convention, this sleeve EXCLUDES a
+    coverage-gate failure from the cross-section entirely rather than
+    including it at a forced-zero weight, since it never even reaches
+    `rstrat_neutralize_weights`)."""
+    data_dir = tmp_path / "prices"
+    data_dir.mkdir()
+    zero_ticker = _write_panel_with_zero_vwap_name(data_dir, n_good=25)
+    out = tmp_path / "returns.jsonl"
+    wout = tmp_path / "weights.jsonl"
+    proc = subprocess.run(
+        [
+            "Rscript",
+            str(R_DIR / "vwap_pressure.R"),
+            "--as-of",
+            "2026-06-01",
+            "--data-dir",
+            str(data_dir),
+            "--out",
+            str(out),
+            "--weights-out",
+            str(wout),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={"RENV_CONFIG_AUTOLOADER_ENABLED": "FALSE", "PATH": os.environ["PATH"]},
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+
+    from sibyl.research.r_strategy_runner import load_weights
+
+    weights = load_weights(str(wout))
+    assert weights, "vwap_pressure.R must emit weights under --weights-out"
+
+    for d_t, w in weights:
+        assert zero_ticker not in w, (
+            zero_ticker,
+            d_t,
+            w.get(zero_ticker),
+            "a name failing the 63-bar vwap-coverage floor must never appear in an "
+            "emitted book at all (excluded pre-signal, not force-zeroed)",
+        )
+
+
 @pytest.mark.parametrize(
     "sleeve",
     [
