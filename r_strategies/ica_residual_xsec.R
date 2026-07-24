@@ -87,7 +87,8 @@
 #   the tradable residual (masked back out via `ok`, see below) -- it never
 #   contributes to that day's book on the strength of a fabricated value,
 #   only (mildly) perturbs the OTHER names' shared systematic-component
-#   estimate for that single day.
+#   estimate for that single day when >=80% of the basis is present; sparser
+#   days are skipped entirely (no row written).
 #
 #   On a refit attempt: if fewer than MIN_SURVIVORS names have a complete
 #   126-bar window, OR the fastICA fit itself errors, the frozen basis is
@@ -111,7 +112,8 @@
 # is refit only every 21 bars, but the residual projection -- and hence the
 # book -- is recomputed fresh every day from that basis).
 #
-# Book/return/weights emission mirrors `reference_xsec_reversal.R` EXACTLY
+# Book/return/weights emission mirrors `reference_xsec_reversal.R` EXCEPT the
+# interim viability floor is stricter (80% of frozen basis vs reference's ≥5 absolute)
 # (per plan instruction -- NOT the `rstrat_scaled_ew_book` timing-sleeve
 # idiom used by T5-T9): weights_list is keyed at the DECISION date
 # (`all_dates[i-1]`) with the exact book used to realize that date's return;
@@ -203,7 +205,7 @@ for (i in first_i:n) {
   # empirical verification that this is fastICA's own S/A relationship). ---
   xt_full <- mat[i - 1L, frozen$names]
   ok <- is.finite(xt_full)
-  if (sum(ok) < 2L) next   # too few present names to even form a 2-name book
+  if (sum(ok) < max(2L, ceiling(0.8 * length(frozen$names)))) next   # interim viability: >=80% of the frozen basis must be present — zero-filling a large fraction of the basis inputs contaminates the shared systematic estimate (T10 review); a sparse day is skipped (untraded), not fabricated.
 
   x_centered <- xt_full - frozen$mu
   x_proj <- x_centered

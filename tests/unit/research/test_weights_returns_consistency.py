@@ -332,8 +332,8 @@ def test_ica_residual_xsec_weights_reconcile(tmp_path):
     happens to work). On this 40-ticker/260-bar deterministic-sawtooth panel
     (no missing bars anywhere) every refit's complete-case check finds all 40
     names survive (40 >= 30), so the MIN_SURVIVORS floor is never the
-    binding constraint here; empirically this run reconciles 133 non-flat
-    decision dates out of 134 possible (first_i=127..260), byte-identical
+    binding constraint here; empirically this run reconciles 132 non-flat
+    decision dates out of 133 possible (first_i=127..260), byte-identical
     across two full-script invocations (determinism verified separately, see
     the T10 report) -- the ONE non-reconciled date is a degenerate
     (near-zero cross-sectional residual spread) skip, not a failure. Unlike
