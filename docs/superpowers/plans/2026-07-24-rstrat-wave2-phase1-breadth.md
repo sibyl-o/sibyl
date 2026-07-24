@@ -1,0 +1,154 @@
+# R-Strategy Wave-2 Phase 1 — Breadth — Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Grow the rstrat roster from 23 scoring strategies to ~36 — the 9 panel-backlog sleeves + 4 volume/microstructure sleeves — all on contract v2 from day one, per spec `docs/superpowers/specs/2026-07-23-rstrat-wave2-design.md` §4, on the Phase-0 scaffold shipped in #1448.
+
+**Architecture:** Every sleeve is a self-contained `r_strategies/<name>.R` obeying `CONTRACT.md` v2 (source `_common.R`, PIT via the shared loaders, emit returns + weights from ONE signal pass, `rstrat_seed(as_of, "<name>")` before any stochastic step). Python-side changes are minimal: one loader extension (vwap), one leaderboard-metadata sidecar, one audit script. No tournament/runner changes.
+
+**Tech Stack:** R 4.x (8 new CRAN packages, pinned via the Posit dated snapshot), base-R range-vol helpers, Python 3.12 for audits/sidecar, pytest + Rscript smoke tests.
+
+## Global Constraints
+
+- Work in the `sibyl-rstrat-wave2-p1` worktree; git via literal `git -C /Users/dro/rice/sibyl-rstrat-wave2-p1`; never push/PR/merge from a subagent; never touch the primary checkout.
+- Tests: `env -u VIRTUAL_ENV uv run pytest <paths> -q -o addopts=""` from the worktree (BOTH this and `.venv/bin/python -m pytest` must pass — the scripts-import lesson) after `uv sync --extra dev`.
+- Every new sleeve: (1) sources `_common.R` with the 3-line `this_file`/`this_dir` preamble (copy from `null_equal_weight.R`); (2) obeys CONTRACT v2 — weights and returns from the same signal vector, `return[t+1] = Σ w[t]·r[t+1]` gross; (3) calls `rstrat_seed(opts$as_of, "<script-stem>")` immediately after `rstrat_parse_args()` if it has ANY stochastic step; (4) gets a `roster.toml` row with `weights = true` and the correct kind/theme/book/cost/timeout; (5) gets its package pinned in `scripts/install_r_worker_deps.sh`; (6) gets a CONTRACT.md table row; (7) passes the smoke + reconciliation tests below.
+- Smoke/reconciliation harness: `tests/unit/research/test_weights_returns_consistency.py` — extend the parametrized smoke test with each new sleeve; xsec sleeves additionally join the full `Σw·r == return` reconciliation parametrization (1e-9 rel). Timing (long_only index) sleeves reconcile against the EW index return instead where exact decomposition applies; where it does not (vol-scaled exposure of the index), assert `return[t+1] == w[t] × index_ret[t+1]` with w the scalar exposure — same invariant, 1-asset book.
+- Cost/turnover conventions (pre-registered, spec §3.5): xsec/neutral books `cost_bps = 5.0`; long_only timing books `cost_bps = 2.0`. All new sleeves emit weights, so turnover is REAL (the assumed-turnover fallback should never fire for them).
+- Sleeve output on the synthetic panel must be non-degenerate: ≥100 return rows, non-zero variance (the smoke test asserts both).
+- PIT discipline: weights at t use data ≤ t−1 only; realized return at t. The synthetic-panel reconciliation test IS the PIT tripwire for the weights path; per-sleeve review must additionally check every rolling-window fit uses strictly-prior rows.
+- DSR honesty: 13 new sleeves raise `n_trials` to ~38 automatically (roster count + trial seeds). This is intentional; do not "optimize" it.
+- `r_strategies/retired/` is off-limits (retired sleeves stay retired; themes trend/regime/xsec each lost a member to the amnesty — the new sleeves in those themes are NEW hypotheses, not rebuilds of the retired ones; say so in each such sleeve's header).
+
+---
+
+### Task 1: Package-risk gate + pins
+
+**Files:** Modify `scripts/install_r_worker_deps.sh`; Create `docs/runbooks/rstrat_wave2_p1_packages.md`
+
+- [ ] **Step 1 (execution-time verification):** For each of `Rssa`, `GAS`, `MSGARCH`, `EMD`, `fastICA`, `dtwclust`, `VineCopula`, `rEDM`: check current CRAN availability + latest version (`https://cran.r-project.org/package=<name>`, via the Posit snapshot mirror the script pins). Record verdicts in the runbook. rEDM is the known archival risk (depmixS4-class): if absent/archived, SKIP its sleeve (T13) and note the deferral — do NOT source from GitHub.
+- [ ] **Step 2:** Append the 8 pins to the `versions` vector in `install_r_worker_deps.sh` (exact versions found in Step 1), with comments flagging: `EMD` deliberately over `Rlibeemd` (GSL ABI trap), `Rssa` WITHOUT the fftw system dep (pure-R fallback path), `rEDM` + swap-protocol pointer, heavy-compile note on `MSGARCH`/`GAS`/`dtwclust` (RcppArmadillo, ~10-20 min cold builds).
+- [ ] **Step 3:** Runbook: per-package verdict table + the gmk provisioning command (`bash scripts/install_r_worker_deps.sh`) + verification (run each new sleeve once on gmk; a missing package fails LOUD in the weekly run, never silently).
+- [ ] **Step 4:** Install the 8 packages LOCALLY (user lib, same script) so the smoke tests in later tasks actually run on this machine. If a local install fails for toolchain reasons, note it and mark that sleeve's smoke test skip-on-missing-package (runner-verified on gmk instead).
+- [ ] **Step 5:** Commit `chore(rstrat): wave-2 P1 package pins + risk runbook (T1)`.
+
+### Task 2: Price-cache split-adjustment audit (BLOCKING for T14-T17)
+
+**Files:** Create `scripts/audit_price_cache_adjustment.py`; Test `tests/unit/scripts/test_audit_price_cache_adjustment.py`
+
+**Spec §4.2:** volume sleeves multiply price×volume; if the cache holds RAW (unadjusted) bars, split dates fabricate −50%-style "returns" and volume discontinuities. The halt-gap guard does NOT catch splits (same-day rows exist).
+
+- [ ] **Step 1:** Write the auditor: for each `<TICKER>.parquet` in `--data-dir`, flag any 1-day close ratio outside [0.55, 1.8] (split-shaped jump) and report ticker/date/ratio; summary = flagged-count / total. Pure function + CLI, testable on synthetic frames (one clean, one with a fabricated 2:1 split).
+- [ ] **Step 2:** Tests: clean panel → 0 flags; split panel → exactly the fabricated date flagged.
+- [ ] **Step 3 (execution-time, gmk):** run against the real cache: `ssh gmk '... audit_price_cache_adjustment.py --data-dir data/equities/prices'`. Record the verdict in the runbook + `r_strategies/README.md`. **Gate:** if flagged-count > ~2% of tickers, the cache is raw → T14-T17 volume sleeves are BLOCKED pending an adjustment decision (escalate to operator); if clean (Alpaca daily bars are split-adjusted by default), proceed.
+- [ ] **Step 4:** Commit `feat(rstrat): price-cache split-adjustment auditor (wave-2 P1 T2)`.
+
+### Task 3: Survivorship stamp
+
+**Files:** Modify `scripts/run_r_strategies.py` (leaderboard meta sidecar); Modify `r_strategies/README.md`; Test: extend `tests/unit/scripts/test_run_r_strategies.py`
+
+- [ ] **Step 1:** After `save_leaderboard(board)` in `run()`, write `data/research/tournament_leaderboard_rstrat.meta.json` (same dir as the board, atomic tmp+rename): `{"universe": "survivor", "note": "455-ticker Alpaca-actives cache; membership is as-of-today (survivor-shaped) — PSRs are optimistic vs a delisted-inclusive universe (spec 2026-07-23 §4.3)", "as_of": <as_of>, "n_scored": <len(ok_names)>}`. Fail-soft (WARNING, never blocks).
+- [ ] **Step 2:** Test: run() with fake scorer → sidecar exists, `universe == "survivor"`, `as_of` correct. Use the module-level `runner` idiom.
+- [ ] **Step 3:** README: add the survivorship-bias statement to Operative Thresholds (the cache lacks delisted names; ingestion of delisted data is out of wave-2 scope; every leaderboard artifact carries the stamp).
+- [ ] **Step 4:** Commit `feat(rstrat): survivor-universe stamp on leaderboard artifacts (wave-2 P1 T3)`.
+
+### Task 4: Range-based vol helpers (base R, zero deps)
+
+**Files:** Modify `r_strategies/_common.R`; smoke via T5's sleeve
+
+- [ ] **Step 1:** Add next to `rstrat_gk_var`, same conventions (single-bar variance, vectorized over OHLC vectors):
+  - `rstrat_parkinson_var(h, l)` = `(log(h/l))^2 / (4*log(2))`
+  - `rstrat_rs_var(o, h, l, c)` = `log(h/c)*log(h/o) + log(l/c)*log(l/o)` (Rogers-Satchell)
+  - `rstrat_yz_var(o, h, l, c, c_prev, k = 0.34)` = Yang-Zhang: `sigma_o^2 + k*sigma_c^2 + (1-k)*sigma_rs^2` composed from overnight `log(o/c_prev)`, open-to-close `log(c/o)`, and RS terms — implement the standard rolling composition as a helper that takes aligned vectors and a window `n`, returning the rolling YZ variance series (document the k convention).
+  All three: `NA` on non-positive inputs (bar-sanity), never `stop()`.
+- [ ] **Step 2:** Verify against hand-computed single-bar values in an Rscript -e snippet (record in commit body): a bar with h=l ⇒ parkinson 0; a doji o=c at mid-range ⇒ RS ≥ 0.
+- [ ] **Step 3:** Commit `feat(rstrat): Parkinson/Rogers-Satchell/Yang-Zhang range-vol helpers (wave-2 P1 T4)`.
+
+---
+
+## Sleeve tasks (T5–T17)
+
+Common shape for EVERY sleeve task (the checklist below is implied by the Global Constraints; each task's spec gives only the signal math + package calls + roster row):
+1. Write `r_strategies/<name>.R` (preamble → `rstrat_parse_args` → `rstrat_seed` if stochastic → PIT data load via shared loaders → walk-forward signal → book → same-pass returns+weights emission → CONTRACT-v1-compatible empty-write on thin data).
+2. Roster row + CONTRACT.md table row + pin (already in T1).
+3. Extend the smoke parametrization; xsec sleeves join the reconciliation parametrization.
+4. Run: `env -u VIRTUAL_ENV uv run pytest tests/unit/research/test_weights_returns_consistency.py -q -o addopts="" -k <name>` → smoke (and reconciliation where applicable) PASS on this machine.
+5. Commit `feat(rstrat): <name> sleeve (wave-2 P1 T<N>)`.
+
+### Task 5: `range_vol_timing.R` — range-vol-managed momentum (base R, T4 helpers)
+
+- Signal: index returns via `rstrat_market_index`; no index-level OHLC exists, so the market-vol estimate is the MEDIAN cross-name Yang-Zhang vol (per-name `rstrat_load_ohlcv` → T4 rolling YZ over 21 bars → cross-name median). Momentum = sign of index 63d return. Exposure `w[t] = clamp(target_vol / yz_vol_ann[t], 0, 1) × 1{mom > 0}` with `target_vol = 0.10` ann. Book: contract weights are per-ticker, so emit the equal-weight book scaled by w: `w_i[t] = w[t]/N_t` over the index constituents that date; then `return[t+1] = Σ w_i[t]·r_i[t+1] = w[t] × index_ret[t+1]` exactly (the index is the equal-weight mean of the same constituents — document the decomposition in the header).
+- Roster: theme `vol`, book long_only, cost 2.0, timeout 900. Deterministic (no seed).
+
+### Task 6: `ssa_trend.R` — SSA trend extraction (`Rssa`)
+
+- Signal: rolling window (L=252) SSA on the index log-price (`ssa(x, L = 126, neig = 8)` default non-fftw decomposition); reconstruct groups 1:2 (`reconstruct(s, groups = list(1:2))`) = smooth trend; long when the reconstructed trend's 5-bar slope > 0, flat otherwise. Refit every 21 bars (pure-window refits; carry exposure between refits). Weights: scaled EW book as in T5 (w ∈ {0,1}).
+- Roster: theme `trend` (new hypothesis vs the retired wavelet — say so in header: trend EXTRACTION via eigentriple reconstruction, not multiscale band-pass), book long_only, cost 2.0, timeout 1800 (SSA on 252×126 is heavy-ish). Deterministic.
+
+### Task 7: `gas_higher_moment.R` — GAS time-varying tail (`GAS`)
+
+- Signal: `UniGASSpec(Dist = "std", GASPar = list(scale = TRUE, shape = TRUE))`; rolling fit (504-bar window, refit every 21) on index returns; one-step-ahead `UniGASFor` → predicted scale σ̂ and shape ν̂. Exposure `w[t] = clamp(0.10/ (σ̂_ann), 0, 1) × clamp((ν̂ − 4)/6, 0, 1)` — vol-target damped by tail thickness (ν̂ ≤ 4 ⇒ flat). Scaled EW book.
+- Roster: theme `vol`, long_only, cost 2.0, timeout 1800. Deterministic given data (ML fit) — no seed needed; verify `UniGASFit` has no stochastic init, else seed.
+
+### Task 8: `msgarch_regime.R` — Markov-switching GARCH regime (`MSGARCH`)
+
+- Signal: 2-regime `CreateSpec(variance.spec = list(model = "sGARCH"), distribution.spec = list(distribution = "norm"), switch.spec = list(K = 2))`; rolling ML fit (`FitML`, 756-bar window, refit every 42); `State` filtered probabilities → P(low-vol regime) (identify low-vol as the regime with smaller unconditional σ). Exposure `w[t] = P_lowvol[t] × 1{index 126d mom > 0}`. Scaled EW book.
+- Roster: theme `regime` (new hypothesis vs retired threshold_ar: LATENT-state vol switching, not observable-threshold routing — header note), long_only, cost 2.0, timeout 1800. `FitML` deterministic; if `FitMCMC` were used it would need the seed — use FitML.
+
+### Task 9: `emd_multiscale.R` — empirical mode decomposition trend (`EMD`)
+
+- Signal: rolling `emd(xt = log_price_window, boundary = "wave")` on the index (504-bar window, refit every 21); trend = residue + last IMF; long when `log_price > trend` at the window end. Scaled EW book, w ∈ {0,1}.
+- Roster: theme `trend`, long_only, cost 2.0, timeout 1800. EMD sifting is deterministic.
+
+### Task 10: `ica_residual_xsec.R` — ICA-cleaned residual reversal (`fastICA`)
+
+- Signal: cross-sectional; `rstrat_panel` returns matrix, rolling 126-bar window; `fastICA(X, n.comp = 5)` (STOCHASTIC init → `rstrat_seed(opts$as_of, "ica_residual_xsec")` mandatory); reconstruct the 5-component systematic part, residual = X − systematic; book = `rstrat_neutralize_weights(−residual_zscore_last_day)` (reversal on de-noised residuals). PIT: the ICA fit window ends at t−1; day-t realized returns only in the return sum.
+- Roster: theme `xsec` (new hypothesis vs retired pca_residual: ICA non-Gaussian factors vs PCA eigenportfolios — header note), book neutral, cost 5.0, timeout 1800. Joins the FULL reconciliation parametrization.
+
+### Task 11: `dtw_pattern.R` — DTW nearest-neighbor continuation (`dtwclust`)
+
+- Signal: per-name: z-normalized trailing 20-bar return path; DTW distance (`dtwclust::dtw_basic`, window.size = 5) to that SAME name's historical 20-bar windows (stride 5, lookback 504); k = 25 nearest neighbors' next-5-bar forward returns → forecast = their mean. Book = `rstrat_neutralize_weights(forecast)` across names, rebalanced every 5 bars (held between). Cap universe via `rstrat_cap_by_history(..., n_keep = 100, t0 = rstrat_selection_date(...))` for compute.
+- Roster: theme `xsec`, neutral, cost 5.0, timeout 1800. Deterministic (pure distance math — no clustering step, deliberately: k-medoids init would add stochasticity for no edge). Reconciliation parametrization: YES (5-bar holds decompose per-day exactly — weights persist across the hold).
+
+### Task 12: `vine_copula_xsec.R` — vine-copula conditional mispricing (`VineCopula`)
+
+- Signal: top-20 names by `rstrat_cap_by_history`; rolling 252-bar window: pseudo-observations (`pobs`), `RVineStructureSelect` (familyset = c(1,3,4,5) — Gaussian/Clayton/Gumbel/Frank; keep it small for runtime) refit every 21 bars; per name i, the conditional CDF value `u_i|rest` on day t−1's return via the fitted vine (use `RVinePIT` on the last row) → mispricing = u − 0.5; book = `rstrat_neutralize_weights(−(u − 0.5))` (reversal on conditionally-extreme names).
+- Roster: theme `pairs` (dependence-structure family), neutral, cost 5.0, timeout 1800. `RVineStructureSelect` is deterministic. Reconciliation: YES.
+
+### Task 13: `edm_nonlinear.R` — empirical dynamic modeling forecast (`rEDM`) — CONDITIONAL on T1's CRAN verdict
+
+- Signal: `EmbedDimension` (E search 1..8) on a 504-bar training window of index returns, then `Simplex(..., E = best)` one-step forecast each day (refit E every 63 bars). Exposure `w[t] = 1{forecast > 0}` scaled EW book. Use the rEDM ≥1.x API (`Simplex(dataFrame=, lib=, pred=, E=)`) — the 0.7→1.x API rewrite is the documented trap; pin the T1 version and write against IT.
+- Roster: theme `forecast`, long_only, cost 2.0, timeout 1800. Deterministic. Header: swap-protocol note (if rEDM re-archives, the sleeve fails loud-and-skipped; replacement candidate = base-R analog of simplex projection).
+
+### Task 14: `amihud_illiquidity_xsec.R` — illiquidity-premium tilt (base R)
+
+- Signal: per name, Amihud = rolling 63-bar mean of `|ret| / (close × volume)` (guard volume > 0; NA-drop); book = `rstrat_neutralize_weights(zscore(log(amihud)))` — long illiquid, short liquid, monthly rebalance (every 21 bars, held between).
+- Roster: theme `xsec`, neutral, cost 5.0 — note in header: the REAL cost of trading illiquid names is higher than 5bps; the pre-registered flat model understates it, which the README survivorship/cost caveats already cover. Timeout 900. Deterministic. Reconciliation: YES.
+
+### Task 15: `volume_price_confirm.R` — volume-confirmed continuation (base R)
+
+- Signal: per name, 21-bar return × 1{21-bar dollar-volume z > 0} = confirmed momentum; unconfirmed (z < 0) moves get −0.5 weight multiplier (fade). Book = `rstrat_neutralize_weights(signal)`, rebalance every 5 bars.
+- Roster: theme `xsec`, neutral, cost 5.0, timeout 900. Deterministic. Reconciliation: YES.
+
+### Task 16: `dollar_volume_reversal.R` — high-volume reversal (base R)
+
+- Signal: classic Campbell-Grossman-Wang: 5-bar return reversal CONDITIONED on abnormal volume — signal = `−ret_5d × dollar_vol_z_5d` (only high-volume moves revert; low-volume moves drift). Book = `rstrat_neutralize_weights(signal)`, daily rebalance.
+- Roster: theme `meanrev`, neutral, cost 5.0, timeout 900. Deterministic. Reconciliation: YES.
+
+### Task 17: `vwap_pressure.R` + `rstrat_load_ohlcv` vwap extension (base R)
+
+- [ ] **Step 1 (loader):** extend `_common.R::rstrat_load_ohlcv` to also surface `vwap` (default `NA_real_` when the column is absent — mirrors the volume default; do NOT make it required). One-line CONTRACT.md data-layout note. Existing callers unaffected (they ignore extra columns).
+- [ ] **Step 2 (sleeve):** per name, pressure = `(close − vwap)/vwap` (close above vwap = buying pressure); 5-bar mean pressure → continuation signal; book = `rstrat_neutralize_weights(pressure_z)`. LOUD coverage guard: a name with < 80% finite-and-positive vwap over the window is excluded; if < 20 names survive on a date, that date's book is empty (flat) — vwap coverage in the cache is unverified (Polygon rows may carry 0.0) and this sleeve must degrade honestly, not fabricate.
+- Roster: theme `xsec`, neutral, cost 5.0, timeout 900. Deterministic. Reconciliation: YES.
+
+---
+
+### Task 18: Docs + integration gate + deploy
+
+- [ ] **Step 1:** CONTRACT.md wave-2-P1 table (13 rows), README Status subsection + Components additions, SESSION_LOG entry (include the T2 audit verdict + any T13 deferral).
+- [ ] **Step 2:** Full gate: `env -u VIRTUAL_ENV just pre-push` from the worktree — green required.
+- [ ] **Step 3:** Local full-suite scoring dry-run against the synthetic panel is NOT meaningful for PSRs; instead verify discovery: `.venv/bin/python -c "from pathlib import Path; import sys; sys.path.insert(0, '.'); ns=[p.stem for p in Path('r_strategies').glob('*.R') if not p.name.startswith('_')]; print(len(ns), sorted(ns))"` → 36 (or 35 if T13 deferred).
+- [ ] **Step 4:** Draft PR via `scripts/end-claude-session.sh rstrat-wave2-p1 --pr`; panel_review the behavioral diff (all legs) before merge; `just safe-merge` on green.
+- [ ] **Step 5 (gmk deploy):** pull; `bash scripts/install_r_worker_deps.sh` (the 8 new packages — budget ~1-2h of compiles); seed trials for the new sleeves (same one-liner as P0 deploy — or just let Sunday's run seed them); verify the next Sunday 03:00 UTC run: ~36 scored, `n_trials_floor >= 41` (28 P0 + 13 new), zero promotions still expected (new sleeves need 4-round streaks), runtime and MemoryMax headroom watched (13 more sleeves at workers=4; several in the 1800s tier — if wall-clock approaches 3h investigate before raising budgets).
+
+**Deferred (explicitly NOT this plan):** contract-v2 retrofit of the remaining 22 wave-1 sleeves (incremental; promotion-eligibility is the forcing function); Phase 2 (cull-bar automation + HRP meta entrant on the accumulating vintages); Phases 3-5 per the spec; the "2 consecutive unscored weeks → ops ticket" tripwire.
