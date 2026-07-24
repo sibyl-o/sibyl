@@ -176,6 +176,7 @@ Contract-v2 from day one (weights emission required, `book`/`cost_bps`/
 | `tail_damped_vol_target.R` | GARCH-t vol target damped by conditional tail thickness (fitted Student-t df), scaled-EW book (`rstrat_scaled_ew_book`) | `rugarch` (already wave-1-pinned) |
 | `msgarch_regime.R` | 2-regime Markov-switching GARCH low-vol-regime filtered probability x momentum timing, scaled-EW book (`rstrat_scaled_ew_book`) | `MSGARCH` |
 | `emd_multiscale.R` | EMD (empirical mode decomposition) trend extraction — residue + last/lowest-frequency IMF vs log-price timing, scaled-EW book (`rstrat_scaled_ew_book`) | `EMD` |
+| `ica_residual_xsec.R` | fastICA-cleaned cross-sectional residual reversal — frozen-basis (mu/K/W/A) out-of-sample projection between 21-bar refits, neutralized book (`rstrat_neutralize_weights`, reference-sleeve idiom — the wave's FIRST neutral-book sleeve) | `fastICA` |
 
 All strategies are scored into the `rstrat` `StrategyTournament` by
 `scripts/run_r_strategies.py` (weekly via `sibyl-r-strategies.timer`) — the

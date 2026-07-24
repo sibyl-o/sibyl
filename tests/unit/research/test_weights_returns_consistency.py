@@ -285,6 +285,68 @@ def test_emd_multiscale_weights_reconcile(tmp_path):
     assert flat_checked > 0, "Timing sleeve should have at least one flat day in the synthetic run"
 
 
+def test_ica_residual_xsec_smoke(tmp_path):
+    """ica_residual_xsec.R (wave-2 P1 T10) -- fastICA-cleaned cross-sectional
+    residual reversal, the wave's FIRST neutral-book (xsec) sleeve. NOT added
+    to the shared `test_wave2_sleeves_smoke` parametrization below: that test
+    hardcodes the shared `_write_panel(..., n_tickers=25)` fixture, but this
+    sleeve's MIN_SURVIVORS = 30 complete-case floor can never be met with only
+    25 tickers in the universe -- every refit would fail the floor, `frozen`
+    would stay NULL for the entire panel, and (per this sleeve's
+    reference-sleeve SKIP idiom -- no synthesized flat-0 row, unlike the
+    scaled-EW timing sleeves) ZERO rows would ever be written, failing the
+    shared smoke test's `> 100 lines` assertion for a reason that has nothing
+    to do with a real sleeve defect. This dedicated smoke test instead uses a
+    40-ticker panel (`_write_panel` already accepts `n_tickers` -- no fixture
+    extension needed), comfortably above the 30-survivor floor."""
+    data_dir = tmp_path / "prices"
+    data_dir.mkdir()
+    _write_panel(data_dir, n_tickers=40)
+    out = tmp_path / "r.jsonl"
+    proc = subprocess.run(
+        [
+            "Rscript",
+            str(R_DIR / "ica_residual_xsec.R"),
+            "--as-of",
+            "2026-06-01",
+            "--data-dir",
+            str(data_dir),
+            "--out",
+            str(out),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={"RENV_CONFIG_AUTOLOADER_ENABLED": "FALSE", "PATH": os.environ["PATH"]},
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert out.exists() and len(out.read_text().splitlines()) > 100
+
+
+def test_ica_residual_xsec_weights_reconcile(tmp_path):
+    """ica_residual_xsec.R (wave-2 P1 T10) -- fastICA cross-sectional residual
+    reversal on a dedicated 40-ticker fixture (same reasoning as the smoke
+    test above: the shared 25-ticker fixture caps survivors at 25, below this
+    sleeve's MIN_SURVIVORS = 30 floor, which would make every window
+    untradeable -- "honest" per the plan's own callout, not a fixture that
+    happens to work). On this 40-ticker/260-bar deterministic-sawtooth panel
+    (no missing bars anywhere) every refit's complete-case check finds all 40
+    names survive (40 >= 30), so the MIN_SURVIVORS floor is never the
+    binding constraint here; empirically this run reconciles 133 non-flat
+    decision dates out of 134 possible (first_i=127..260), byte-identical
+    across two full-script invocations (determinism verified separately, see
+    the T10 report) -- the ONE non-reconciled date is a degenerate
+    (near-zero cross-sectional residual spread) skip, not a failure. Unlike
+    the scaled-EW timing sleeves, this sleeve's SKIPPED dates are never
+    written at all (reference-sleeve idiom) so `flat_checked` is expected to
+    be 0 on this fixture -- not asserted, only noted."""
+    checked, flat_checked = _run_sleeve_and_reconcile(
+        tmp_path, "ica_residual_xsec.R", n_tickers=40, min_checked=100
+    )
+    assert checked >= 100
+    assert flat_checked == 0  # this fixture has no missing bars; observed empirically
+
+
 @pytest.mark.parametrize(
     "sleeve",
     [

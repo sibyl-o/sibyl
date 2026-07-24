@@ -137,6 +137,15 @@ assumed_daily_turnover = 0.05
 timeout_s = 1800
 weights = true
 
+[ica_residual_xsec]
+kind = "strategy"
+theme = "xsec"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+timeout_s = 1800
+weights = true
+
 # Forecast family (long_only timing)
 [frac_diff_longmemory]
 kind = "strategy"
