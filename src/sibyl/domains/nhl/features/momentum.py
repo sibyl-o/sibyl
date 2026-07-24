@@ -119,7 +119,7 @@ class MomentumFeatureExtractor:
                 return combined
             return combined.sort_values(gd_col)
 
-        def _win_streak(tg: pd.DataFrame) -> float | None:
+        def _win_streak(tg: pd.DataFrame) -> float:
             """Compute signed win streak. OT losses count as losses."""
             if tg.empty:
                 return nan
@@ -135,13 +135,13 @@ class MomentumFeatureExtractor:
                     break
             return float(streak)
 
-        def _goal_diff(tg: pd.DataFrame, n_games: int) -> float | None:
+        def _goal_diff(tg: pd.DataFrame, n_games: int) -> float:
             subset = tg.tail(n_games)
             if subset.empty:
                 return nan
             return float((subset["gf"] - subset["ga"]).sum())
 
-        def _pythagorean(tg: pd.DataFrame) -> float | None:
+        def _pythagorean(tg: pd.DataFrame) -> float:
             if len(tg) < 3:
                 return nan
             gf = float(tg["gf"].sum())
@@ -155,7 +155,7 @@ class MomentumFeatureExtractor:
                 return nan
             return float(gf_p / denom)
 
-        def _scoring_trend(tg: pd.DataFrame, n_games: int) -> float | None:
+        def _scoring_trend(tg: pd.DataFrame, n_games: int) -> float:
             subset = tg.tail(n_games)
             if len(subset) < 2:
                 return nan
