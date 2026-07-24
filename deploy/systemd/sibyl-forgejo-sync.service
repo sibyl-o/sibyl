@@ -1,5 +1,5 @@
 [Unit]
-Description=Mirror github.com/raold/sibyl to local Forgejo (T2.4)
+Description=Mirror github.com/sibyl-o/sibyl to local Forgejo (T2.4)
 After=network-online.target sibyl-forgejo.service
 Wants=network-online.target
 

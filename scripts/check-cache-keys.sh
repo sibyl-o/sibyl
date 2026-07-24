@@ -64,7 +64,7 @@ while IFS= read -r -d '' workflow; do
         echo "$workflow:$line_num: prefix-match bug — restore-keys ends with \`runner.name }}-\`" >&2
         echo "    line: ${line_body# }" >&2
         echo "    fix:  add a second hyphen so the key is \`runner.name }}--<rest>\`" >&2
-        echo "    why:  https://github.com/raold/sibyl/pull/118 (cache prefix-match bug class)" >&2
+        echo "    why:  https://github.com/sibyl-o/sibyl/pull/118 (cache prefix-match bug class)" >&2
         violations=$((violations + 1))
     done < <(grep -nE 'runner\.name \}\}-[[:space:]]*$' "$workflow" || true)
 done < <(find "$WORKFLOW_DIR" -maxdepth 2 -name '*.yml' -print0)

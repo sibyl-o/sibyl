@@ -14,7 +14,7 @@ WorkingDirectory=/home/sibyl/sibyl
 # with SIBYL_GH_METRICS_OUT in /etc/systemd/system if running as a
 # system service that writes /var/lib/prometheus-textfile/.
 Environment=SIBYL_GH_METRICS_OUT=%h/.local/share/sibyl-metrics/sibyl_ci.prom
-Environment=SIBYL_GH_REPO=raold/sibyl
+Environment=SIBYL_GH_REPO=sibyl-o/sibyl
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/gh_workflow_metrics.py
 
 # Capped runtime — gh API calls should never take 60s.

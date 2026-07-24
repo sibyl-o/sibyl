@@ -59,7 +59,7 @@ All four are **read-only**. No state mutation.
 **C-1 (LOW) — Unescaped `databaseId` in href.**
 `cicd.html:142`:
 ```js
-`<a class="muted" href="https://github.com/raold/sibyl/actions/runs/${r.databaseId}" target="_blank" rel="noopener">${r.databaseId}</a>`
+`<a class="muted" href="https://github.com/sibyl-o/sibyl/actions/runs/${r.databaseId}" target="_blank" rel="noopener">${r.databaseId}</a>`
 ```
 `databaseId` comes from `gh run list --json …,databaseId,…` and gh's docs type it as an integer, so in practice this is `123456789`. But the value is not coerced or escaped — a compromised gh binary returning a non-numeric value (e.g. `"123\" onmouseover=alert(1) x=\""`) would break out of the attribute. Threat surface is the locally-installed `gh` binary, so impact is minimal. Mitigation: wrap with `App.escapeHtml(String(r.databaseId))` or coerce via `Number(r.databaseId) | 0`. Same fix recommendation applies to the text-node usage at the end of the same template literal (also unescaped, same source).
 

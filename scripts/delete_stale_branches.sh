@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# delete_stale_branches.sh — cleanup script for raold/sibyl
+# delete_stale_branches.sh — cleanup script for sibyl-o/sibyl
 #
 # Generated 2026-05-10 by the branch-cleanup session.
 # Deletes 42 remote branches whose content is on main (or superseded).
@@ -9,7 +9,7 @@
 # branches but doesn't break the script with `set +e`).
 
 set +e
-echo "=== Deleting 42 stale remote branches on raold/sibyl ==="
+echo "=== Deleting 42 stale remote branches on sibyl-o/sibyl ==="
 
 # ---------------------------------------------------------------------------
 # Group A: PR head branches whose PRs merged this session

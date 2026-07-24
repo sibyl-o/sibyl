@@ -502,7 +502,7 @@
         },
         {
           key: "_link", label: "",
-          render: r => `<a class="muted" href="${r.url || ('https://github.com/raold/sibyl/pull/' + r.number)}" target="_blank" rel="noopener" title="Open on github.com">↗</a>`,
+          render: r => `<a class="muted" href="${r.url || ('https://github.com/sibyl-o/sibyl/pull/' + r.number)}" target="_blank" rel="noopener" title="Open on github.com">↗</a>`,
         },
       ],
     });
@@ -557,7 +557,7 @@
     if (!backdrop) return;
 
     title.textContent = row ? `#${prNumber} ${truncate(row.title || "", 60)}` : `#${prNumber}`;
-    ghLink.href = (row && row.url) || `https://github.com/raold/sibyl/pull/${prNumber}`;
+    ghLink.href = (row && row.url) || `https://github.com/sibyl-o/sibyl/pull/${prNumber}`;
     mergeBtn.style.display = "none";
     body.innerHTML = `<div class="muted" style="padding:16px">Loading PR detail…</div>`;
     backdrop.classList.add("open");

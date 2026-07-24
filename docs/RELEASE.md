@@ -1,7 +1,7 @@
 # Sibyl Release Process
 
 Sibyl is a private, closed-source trading system. Releases are git tags +
-GitHub releases on `raold/sibyl`, not PyPI packages. Versioning tracks
+GitHub releases on `sibyl-o/sibyl`, not PyPI packages. Versioning tracks
 **operational stability** (production-grade autonomous operation guarantees),
 not public API contracts.
 
@@ -20,7 +20,7 @@ the in-tree version is never mistaken for the latest tagged release.
 
 - All P0 audit items from `docs/audits/<latest>/00-summary.md` closed.
 - CI green on `main`: `gh run list --workflow ci.yml --limit 5` shows all `completed/success`.
-- Dependabot HIGH alerts at 0: `gh api repos/raold/sibyl/dependabot/alerts --jq '[.[] | select(.state == "open" and .security_advisory.severity == "high")] | length'`.
+- Dependabot HIGH alerts at 0: `gh api repos/sibyl-o/sibyl/dependabot/alerts --jq '[.[] | select(.state == "open" and .security_advisory.severity == "high")] | length'`.
 - gmk production runs latest `main` without P0/P1 incidents for the soak window.
 
 ### 2. Bump version

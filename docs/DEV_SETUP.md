@@ -15,7 +15,7 @@ runs on `gmk` via systemd; this page covers the development half of the loop.
 ## First-time setup (≤2 minutes)
 
 ```bash
-git clone git@github.com:raold/sibyl.git
+git clone git@github.com:sibyl-o/sibyl.git
 cd sibyl
 cp .env.example .env       # then edit DB_PASSWORD to any value before running bootstrap
 uv sync                    # install Python deps

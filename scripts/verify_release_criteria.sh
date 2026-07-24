@@ -79,7 +79,7 @@ USE_REMOTE=1
 FULL=0
 AT_CUT=0
 V11=0
-REPO="raold/sibyl"
+REPO="sibyl-o/sibyl"
 REMOTE_REPO="/home/sibyl/sibyl"
 
 # Print the header comment block as help (skip only the shebang; stop at the
