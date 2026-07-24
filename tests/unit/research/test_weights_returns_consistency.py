@@ -9,6 +9,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -44,6 +45,51 @@ def _write_panel(data_dir: Path, n_tickers: int = 5) -> None:
         df.to_parquet(data_dir / f"{tick}.parquet", index=False)
 
 
+def _write_garch_panel(data_dir: Path, n_tickers: int = 25) -> None:
+    """900-business-day, fat-tailed-random-return OHLCV panel (wave-2 P1 T7).
+
+    `tail_damped_vol_target.R`'s GARCH-t fit needs a window ending t-1 of at
+    least GARCH_WINDOW_FLOOR=252 index-return bars before it ever emits a
+    non-flat exposure -- the shared `_write_panel`'s 260-bar deterministic
+    sawtooth fixture crosses that floor only in its LAST ~6 bars (avail=253 at
+    the final refit) and its near-periodic, near-zero-variance return series
+    fits a Student-t degrees-of-freedom estimate around 2.1 there (this
+    sleeve's NU_FLOOR=4 gate then keeps it flat for the entire panel -- a real
+    but unhelpful-for-reconciliation-testing consequence of that fixture's
+    shape, not a sleeve defect). This dedicated fixture instead uses a fixed-
+    seed NumPy Generator to draw genuinely fat-tailed (Student-t df=5 common
+    factor + df=8 idiosyncratic noise) daily returns over a 900-bar span, so
+    the GARCH_WINDOW_FLOOR is crossed with ~630 panel bars still remaining and
+    the fitted nu_hat lands in a realistic 5-12 range (see the T7 report for
+    the empirical trace) -- comfortably both above NU_FLOOR (non-flat days to
+    reconcile) and, for the pre-floor prefix, deterministically flat (a pure
+    position-count comparison, not a numeric fit, so that count is stable
+    across platforms/BLAS builds).
+    """
+    n_periods = 900
+    dates = pd.bdate_range("2023-01-03", periods=n_periods)
+    rng = np.random.default_rng(20260724)
+    tickers = [f"T{i:02d}" for i in range(n_tickers)]
+    common = rng.standard_t(df=5, size=n_periods) * 0.006
+    for i, tick in enumerate(tickers):
+        idio = rng.standard_t(df=8, size=n_periods) * 0.010
+        ret = 0.4 * common + idio
+        ret[0] = 0.0
+        close = 100.0 * (1 + 10 * i / 100) * np.cumprod(1 + ret)
+        df = pd.DataFrame(
+            {
+                "date": dates,
+                "open": close,
+                "high": close * 1.01,
+                "low": close * 0.99,
+                "close": close,
+                "volume": [1e6] * n_periods,
+                "vwap": close,
+            }
+        )
+        df.to_parquet(data_dir / f"{tick}.parquet", index=False)
+
+
 def _run_sleeve_and_reconcile(
     tmp_path: Path,
     sleeve: str,
@@ -51,6 +97,7 @@ def _run_sleeve_and_reconcile(
     n_tickers: int = 5,
     as_of: str = "2026-06-01",
     min_checked: int = 20,
+    panel_writer=_write_panel,
 ) -> tuple[int, int]:
     """Shared reconciliation runner (factored out of the original
     reference-sleeve test, wave-2 P1 T5): invoke `sleeve` with --weights-out
@@ -62,10 +109,14 @@ def _run_sleeve_and_reconcile(
     (checked, flat_checked) where `checked` is the number of non-flat dates
     reconciled and `flat_checked` is the number of flat days (empty weights ⇒
     return must be exactly 0) explicitly asserted. Callers assert their own
-    confidence floor via `min_checked` on `checked` alone."""
+    confidence floor via `min_checked` on `checked` alone. `panel_writer`
+    defaults to the shared `_write_panel` fixture; a sleeve whose signal needs
+    a materially different panel shape (e.g. `tail_damped_vol_target.R`'s
+    GARCH_WINDOW_FLOOR — see `_write_garch_panel`) passes its own writer
+    rather than hand-rolling a second copy of this reconciliation runner."""
     data_dir = tmp_path / "prices"
     data_dir.mkdir()
-    _write_panel(data_dir, n_tickers=n_tickers)
+    panel_writer(data_dir, n_tickers=n_tickers)
     out = tmp_path / "returns.jsonl"
     wout = tmp_path / "weights.jsonl"
     proc = subprocess.run(
@@ -171,8 +222,39 @@ def test_ssa_trend_weights_reconcile(tmp_path):
     assert checked >= 20
 
 
+def test_tail_damped_vol_target_weights_reconcile(tmp_path):
+    """tail_damped_vol_target.R (wave-2 P1 T7) — rugarch GARCH-t vol target
+    damped by conditional tail thickness, on the rstrat_scaled_ew_book
+    scaffold. Uses the dedicated `_write_garch_panel` fixture (NOT the shared
+    `_write_panel`): on the shared 260-bar deterministic-sawtooth fixture this
+    sleeve's GARCH_WINDOW_FLOOR=252 is reached only in the panel's last ~6
+    bars, and that fixture's near-periodic, near-zero-variance return series
+    fits a Student-t nu_hat around 2.1 there — below this sleeve's NU_FLOOR=4
+    gate, so it stays flat for the ENTIRE panel on that fixture (0 non-flat
+    dates; verified empirically, see the T7 report). The dedicated fixture's
+    900 bars of fat-tailed random returns cross the floor with ~630 panel
+    bars still remaining and fit nu_hat in a realistic 5-12 range, giving 635
+    non-flat and 253 flat (pre-floor, deterministic position-count) dates in
+    this run."""
+    checked, flat_checked = _run_sleeve_and_reconcile(
+        tmp_path,
+        "tail_damped_vol_target.R",
+        n_tickers=25,
+        panel_writer=_write_garch_panel,
+    )
+    assert checked >= 20
+    assert flat_checked > 0, "Pre-floor (avail < GARCH_WINDOW_FLOOR) dates should be flat"
+
+
 @pytest.mark.parametrize(
-    "sleeve", ["null_equal_weight.R", "null_shuffled.R", "range_vol_timing.R", "ssa_trend.R"]
+    "sleeve",
+    [
+        "null_equal_weight.R",
+        "null_shuffled.R",
+        "range_vol_timing.R",
+        "ssa_trend.R",
+        "tail_damped_vol_target.R",
+    ],
 )
 def test_wave2_sleeves_smoke(tmp_path, sleeve):
     """Basic invocation-contract smoke test: exit 0, non-empty >100-row
