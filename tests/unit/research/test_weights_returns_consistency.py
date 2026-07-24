@@ -687,6 +687,79 @@ def test_volume_price_confirm_weights_reconcile(tmp_path):
     assert checked >= 150
 
 
+def test_dollar_volume_reversal_smoke(tmp_path):
+    """dollar_volume_reversal.R (wave-2 P1 T16) -- Campbell-Grossman-Wang
+    high-volume reversal (literal `-ret_5d * dollar_vol_z_5d`), the wave's
+    THIRD "meanrev"-theme entrant. Plain --out invocation (no --weights-out)
+    exercises the contract-v1-compatible backward path, mirroring
+    amihud_illiquidity_xsec.R's/volume_price_confirm.R's own smoke test shape
+    (a base-R xsec-style sleeve on the SAME 25-ticker `_write_panel` fixture).
+    Unlike T14/T15 this sleeve recomputes its book fresh EVERY day (no
+    refit/carry cadence -- the plan's "daily rebalance" convention), so the
+    row count is driven purely by FIRST_I = max(RET_WINDOW, DV_REF_WINDOW) =
+    63, same floor as T14/T15. Even with the fixture's constant
+    `volume = 1e6` column, dollar volume = close * volume still varies
+    cross-sectionally and over time (close differs by ticker base price and
+    follows the fixture's own per-ticker 7-bar sawtooth period), so the
+    sleeve is NOT degenerate on this fixture (verified empirically: 196
+    written rows, non-zero return variance, no exactly-flat day)."""
+    data_dir = tmp_path / "prices"
+    data_dir.mkdir()
+    _write_panel(data_dir, n_tickers=25)
+    out = tmp_path / "r.jsonl"
+    proc = subprocess.run(
+        [
+            "Rscript",
+            str(R_DIR / "dollar_volume_reversal.R"),
+            "--as-of",
+            "2026-06-01",
+            "--data-dir",
+            str(data_dir),
+            "--out",
+            str(out),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={"RENV_CONFIG_AUTOLOADER_ENABLED": "FALSE", "PATH": os.environ["PATH"]},
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert out.exists() and len(out.read_text().splitlines()) > 100
+
+
+def test_dollar_volume_reversal_weights_reconcile(tmp_path):
+    """dollar_volume_reversal.R (wave-2 P1 T16) -- per name, the LITERAL
+    Campbell-Grossman-Wang product `-ret_5d * z` (5-bar cumulative return
+    over (t-6, t-1] times the trailing-5-bar dollar-volume mean vs that
+    name's OWN trailing-63-bar dollar-volume mean/sd, both windows ending
+    t-1) -- no confirm/fade branching and no sign-of-z gate, unlike T15's
+    fixed -0.5x fade. Dollar-neutral book (`rstrat_neutralize_weights`)
+    recomputed FRESH every day (the plan's "daily rebalance" convention --
+    no REFIT_EVERY cadence, no carried state between days, unlike T14/T15).
+    On the SHARED 25-ticker `_write_panel` fixture: the SAME 3 tickers
+    (T04/T11/T18, whose `(j*(i+3)) % 7` sawtooth term is identically 0 for
+    every `j` because `i+3` is itself a multiple of 7 there) have a perfectly
+    CONSTANT close price for the entire panel, i.e. `ret == 0` and a
+    perfectly constant dollar-volume series every bar -- their 63-bar
+    dollar-volume sd is exactly 0, so `z` is non-finite (0/0 == NaN) and they
+    are excluded every day at the finite-z guard (never by the
+    MIN_DV_VALID_BARS floor, since all 63 bars are finite for them, just
+    uniformly constant; nor by the MIN_RET_VALID_BARS floor, since ret_5d ==
+    0 is itself finite). Every day's surviving cross-section is therefore 22
+    of 25 names. Empirically this run reconciles 195 of 196 possible
+    decision/realization date pairs (the one unreconciled pair is the very
+    first written return, whose decision date predates the first
+    weights_list key) with ZERO flat days on this fixture (every day clears
+    the >= 2-survivor floor with room to spare) -- `flat_checked` is observed
+    but not asserted, since a future fixture change could legitimately
+    introduce a flat day. Verified byte-identical across two full-script
+    invocations (determinism, no `rstrat_seed()` call in this sleeve)."""
+    checked, _flat_checked = _run_sleeve_and_reconcile(
+        tmp_path, "dollar_volume_reversal.R", n_tickers=25, min_checked=150
+    )
+    assert checked >= 150
+
+
 @pytest.mark.parametrize(
     "sleeve",
     [
