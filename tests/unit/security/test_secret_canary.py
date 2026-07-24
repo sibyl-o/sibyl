@@ -1,0 +1,107 @@
+"""Tests for the provider-agnostic secret-value canary (src/sibyl/security/secret_canary.py).
+
+The canary greps the working tree for the *actual live values* of known
+credentials and reports matches WITHOUT ever surfacing the value — the
+belt-and-suspenders that catches an opaque key gitleaks' pattern rules miss
+(the #1435 CryptoCompare class). It runs only in a trusted context (post-merge /
+self-hosted) where the live values already exist, never in a PR-authored job.
+"""
+
+from __future__ import annotations
+
+from sibyl.security.secret_canary import collect_secret_env, find_leaked_secrets, run
+
+_SECRET = "cc_live_9f3aQ7bZ2xR8nK4wL6pT0yV"  # 26-char opaque token, no branded prefix
+
+
+def test_finds_planted_secret_value(tmp_path):
+    (tmp_path / "fixture.json").write_text(f'{{"api_key": "{_SECRET}"}}\n')
+    leaks = find_leaked_secrets({"CRYPTOCOMPARE_API_KEY": _SECRET}, tmp_path)
+    assert len(leaks) == 1
+    assert leaks[0].env_var == "CRYPTOCOMPARE_API_KEY"
+    assert leaks[0].path == "fixture.json"
+    assert leaks[0].line == 1
+
+
+def test_leak_never_exposes_the_secret_value(tmp_path):
+    (tmp_path / "f.txt").write_text(_SECRET)
+    leak = find_leaked_secrets({"K": _SECRET}, tmp_path)[0]
+    # Redaction guarantee: no attribute, and the repr, must contain the raw value.
+    assert _SECRET not in repr(leak)
+    for value in vars(leak).values():
+        assert _SECRET not in str(value)
+
+
+def test_ignores_short_and_empty_values(tmp_path):
+    # Non-secret config (ports, booleans, usernames) must never false-positive.
+    (tmp_path / "config.txt").write_text("port=5433\nsandbox=true\nuser=sibyl\n")
+    leaks = find_leaked_secrets(
+        {"DB_PORT": "5433", "TRADIER_SANDBOX": "true", "DB_USER": "sibyl", "EMPTY": ""},
+        tmp_path,
+    )
+    assert leaks == []
+
+
+def test_no_leak_when_value_absent(tmp_path):
+    (tmp_path / "f.txt").write_text("nothing sensitive here\n")
+    assert find_leaked_secrets({"K": "absent_live_value_1234567890"}, tmp_path) == []
+
+
+def test_skips_dot_git_directory(tmp_path):
+    gitdir = tmp_path / ".git"
+    gitdir.mkdir()
+    (gitdir / "COMMIT_EDITMSG").write_text(_SECRET)  # git internals may hold the value
+    (tmp_path / "clean.txt").write_text("ok\n")
+    assert find_leaked_secrets({"K": _SECRET}, tmp_path) == []
+
+
+def test_reports_every_offending_file(tmp_path):
+    (tmp_path / "a.py").write_text(f"KEY = '{_SECRET}'\n")
+    (tmp_path / "b.env").write_text(f"line0\nCRYPTOCOMPARE_API_KEY={_SECRET}\n")
+    leaks = find_leaked_secrets({"CRYPTOCOMPARE_API_KEY": _SECRET}, tmp_path)
+    assert {(lk.path, lk.line) for lk in leaks} == {("a.py", 1), ("b.env", 2)}
+
+
+def test_collect_secret_env_selects_credentials_with_real_values():
+    env = {
+        "KALSHI_PRIVATE_KEY": "-----BEGIN KEY-----\n" + "a" * 40,  # substring: private_key
+        "KALSHI_KEY_ID": "b" * 20,  # no secret substring -> matched via known-names set
+        "CRYPTOCOMPARE_API_KEY": "cc_" + "c" * 24,  # substring: api_key
+        "PUBLIC_API_SECRET": "s" * 20,  # substring: secret
+    }
+    assert set(collect_secret_env(env)) == {
+        "KALSHI_PRIVATE_KEY",
+        "KALSHI_KEY_ID",
+        "CRYPTOCOMPARE_API_KEY",
+        "PUBLIC_API_SECRET",
+    }
+
+
+def test_collect_secret_env_skips_non_secret_names_and_short_values():
+    env = {
+        "DB_HOST": "localhost",
+        "DB_PORT": "5433",
+        "TRADIER_SANDBOX": "true",
+        "PATH": "/usr/local/bin:/usr/bin",  # long, but not a secret name
+        "HOME": "/home/sibyl",
+        "FMP_API_KEY": "short",  # secret name, value too short -> skipped as noise
+        "ANTHROPIC_API_KEY": "",  # empty -> skipped
+    }
+    assert collect_secret_env(env) == {}
+
+
+def test_run_exits_nonzero_and_redacts_on_leak(tmp_path, capsys):
+    (tmp_path / "fixture.json").write_text(f'{{"api_key": "{_SECRET}"}}\n')
+    rc = run(root=tmp_path, environ={"CRYPTOCOMPARE_API_KEY": _SECRET})
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "CRYPTOCOMPARE_API_KEY" in out  # names the offending var
+    assert "fixture.json:1" in out  # and the location
+    assert _SECRET not in out  # but NEVER the value
+
+
+def test_run_exits_zero_when_clean(tmp_path, capsys):
+    (tmp_path / "code.py").write_text("value = os.environ['CRYPTOCOMPARE_API_KEY']\n")
+    rc = run(root=tmp_path, environ={"CRYPTOCOMPARE_API_KEY": _SECRET})
+    assert rc == 0
+    assert _SECRET not in capsys.readouterr().out

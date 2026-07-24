@@ -153,6 +153,43 @@ jobs:
         #     --report-path .gitleaks-baseline.json
         run: gitleaks detect --source . --config .gitleaks.toml --baseline-path .gitleaks-baseline.json --redact --no-banner --exit-code 1
 
+  # Provider-agnostic secret-VALUE canary (scripts/secret_value_canary.py) —
+  # belt-and-suspenders to gitleaks. It greps the checkout for the ACTUAL live
+  # values of the credentials in /etc/sibyl/env, catching an opaque key with no
+  # branded prefix (a bare CryptoCompare token — the #1435 leak class) that a
+  # pattern rule can miss. Redacted output; never prints a value.
+  #
+  # TRUST BOUNDARY — push events ONLY (post-merge, trusted). It is NOT a
+  # pull_request gate: a PR runs untrusted head code on the self-hosted pool, and
+  # this job sources live secret values, so exposing them to a PR-authored job
+  # would itself be the leak. This is a post-merge TRIPWIRE (a hit reds main →
+  # notify-red-main + ci-fail-dispatch fire → rotate). The PR-time secret gates
+  # are `secret-scan` (gitleaks) + the fixture-lint unit tests.
+  secret-canary:
+    if: github.event_name == 'push'
+    runs-on: self-hosted
+    needs: workflow-lint
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # SEC-4
+      - uses: ./.github/actions/clean-runner-tmp
+      - uses: ./.github/actions/setup-sibyl-venv
+        with:
+          extras: --extra dev
+          cache-suffix: dev
+      - name: Secret-value canary (redacted — never prints a value)
+        run: |
+          set -euo pipefail
+          set +x   # never echo live secret values into the job log
+          if [ -r /etc/sibyl/env ]; then
+            set -a; . /etc/sibyl/env; set +a
+          fi
+          uv run python scripts/secret_value_canary.py
+
   # `lint:` job lives in test.yml — it runs the broader `src/ tests/`
   # variant plus the drift-lint gates. Audit 2026-05-16 consolidated the
   # duplicate ruff run.
