@@ -1,7 +1,7 @@
 # DB backup & restore — encrypted weekly releases (panel-designed 2026-07-10)
 
 Weekly encrypted `pg_dump` of the gmk prod database, uploaded as **GitHub
-Release assets** on the dedicated private repo **`raold/sibyl-db-backups`**.
+Release assets** on the dedicated private repo **`sibyl-o/sibyl-db-backups`**.
 Born from the 2026-07-10 incident where a months-old LFS dump in the
 nfl-analytics repo recovered 117K rows of paid-API odds data — this makes
 that recoverability a standing, one-command capability. The borg repo on
@@ -24,7 +24,7 @@ TrueNAS remains the deep-history archive; this is the *gh-ready* layer.
 2. `pg_dump -Fc --no-owner --no-acl` full DB + `pg_dumpall --roles-only`.
 3. `age -r $AGE_BACKUP_RECIPIENT` both files; plaintext deleted immediately.
 4. `sha256sum` manifest.
-5. `gh release create backup-YYYY-MM-DD` on `raold/sibyl-db-backups` with the
+5. `gh release create backup-YYYY-MM-DD` on `sibyl-o/sibyl-db-backups` with the
    three assets.
 6. Prune per the retention rule (`backup_retention.py` decides, `gh release
    delete --cleanup-tag` executes).

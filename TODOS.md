@@ -106,7 +106,7 @@ Provenance: a 5-agent read-only `Explore` sweep (flywheel / equities / risk-exec
 
 **Status:** waived for v1.0.0 cut. Re-visit at v1.1.
 
-GitHub Pro ($4/mo) is required to enable rulesets / branch protection on private repos — `gh api repos/raold/sibyl/branches/main/protection` returns 403 "Upgrade to GitHub Pro or make this repository public to enable this feature." Without Pro, the criterion (signed commits + required CI checks + force-push protection on `main`) cannot be enforced at the GitHub layer.
+GitHub Pro ($4/mo) is required to enable rulesets / branch protection on private repos — `gh api repos/sibyl-o/sibyl/branches/main/protection` returns 403 "Upgrade to GitHub Pro or make this repository public to enable this feature." Without Pro, the criterion (signed commits + required CI checks + force-push protection on `main`) cannot be enforced at the GitHub layer.
 
 **Decision:** waive at v1.0 cut and mitigate at the local layer:
 - Yubikey GPG / Touch ID via Secretive signs every operator commit (configured in `~/.gitconfig`).
@@ -115,9 +115,20 @@ GitHub Pro ($4/mo) is required to enable rulesets / branch protection on private
 - 2 write-access collaborators (`jtyree`, `jixo434`) accept the same trust model.
 - CI checks remain advisory — merge-with-failing-CI requires explicit operator approval (audit-trackable via `gh pr view`).
 
-**Upgrade path:** Pay $4/mo, enable rulesets, run `gh api -X PUT repos/raold/sibyl/branches/main/protection ...` with required-checks list, then strike this waiver.
+**Upgrade path:** Pay $4/mo, enable rulesets, run `gh api -X PUT repos/sibyl-o/sibyl/branches/main/protection ...` with required-checks list, then strike this waiver.
 
 **ADR-006 §C8 verification:** "Either GitHub Pro rulesets enabled, OR explicit operator waiver documented in `TODOS.md`." → **this block satisfies the OR clause for the v1.0.0 cut.**
+
+## ADR-006 §C8 waiver — v1.1 revisit (2026-07-24): WAIVER STRUCK
+
+**Disposition:** operator purchased GitHub Enterprise (org `sibyl-o`); the repo was
+transferred `raold/sibyl` → `sibyl-o/sibyl` on 2026-07-24 and **branch protection is
+now ENABLED on `main`**: 7 required status checks (lint, typecheck, config-validate,
+ocaml, test×2, integration), force-pushes and deletions blocked, `enforce_admins=false`
+(operator retains the audited `safe-merge --force` escape for verified-unrelated reds —
+the same discipline the waiver-era mitigation used, now as the exception rather than
+the rule). Local-layer mitigations (Yubikey/Secretive signing, session guards) remain
+in force. M8 satisfied via the protection branch of the check, not the waiver branch.
 
 ---
 
@@ -514,7 +525,7 @@ Auto-memory: `feedback_branch_switch_hook_collision.md` (recovery pattern when t
 
 **Shipped this session (7 PRs + 1 release):**
 - [x] **Phase A — versioning hygiene** → PR #132. `pyproject.toml` 0.1.0→0.4.0-dev (closes the 3-month stale-version lie), new `CHANGELOG.md` (Keep-a-Changelog format, v0.2/v0.3 backfilled), new `docs/RELEASE.md` (process doc).
-- [x] **Phase B1 — v0.4.0 cut** → PR #134 + signed tag `v0.4.0` + [GH release](https://github.com/raold/sibyl/releases/tag/v0.4.0). Captures 1,915 commits from v0.3.0→HEAD (~3 months, +1.7M lines): 7th domain (Equities + Festina ADR-002), 4 new exchanges, OCaml DX engine (199 files), autonomous learning ADR-005, multi-domain fanout ADR-004, futures overlay ADR-003, ChatOps × Portal, production hardening from 2026-05-13 outage.
+- [x] **Phase B1 — v0.4.0 cut** → PR #134 + signed tag `v0.4.0` + [GH release](https://github.com/sibyl-o/sibyl/releases/tag/v0.4.0). Captures 1,915 commits from v0.3.0→HEAD (~3 months, +1.7M lines): 7th domain (Equities + Festina ADR-002), 4 new exchanges, OCaml DX engine (199 files), autonomous learning ADR-005, multi-domain fanout ADR-004, futures overlay ADR-003, ChatOps × Portal, production hardening from 2026-05-13 outage.
 - [x] **Phase B2 — `scripts/release.sh`** → PR #135. Idempotent automated release pipeline: validate version arg → bump pyproject → promote CHANGELOG [Unreleased]→[X.Y.Z] → commit → sign tag (Yubikey) → push → `gh release create`. Closes 1.0 criterion C9.
 - [x] **Phase D — ADR-006 v1.0 GA criteria** → PR #137. 12 mechanical acceptance criteria (C1-C12) with verification commands. No vibes-based "1.0 by July" — twelve gates.
 - [x] **Phase D — P1-8 ibgateway pre-restart timer** → PR #136. Daily 03:14 UTC controlled restart, 30min before IB's mandatory clean exit at 03:44 UTC.

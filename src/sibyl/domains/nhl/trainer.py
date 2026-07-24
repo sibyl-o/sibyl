@@ -96,12 +96,8 @@ class NHLModelTrainer:
         ADR-025: the season-cumulative frames (nhl_goalie_stats /
         nhl_skater_stats — no date column, look-ahead by construction) are
         no longer queried; their feature blocks were removed. Honest
-        replacements require a game-log ingest (gated iteration candidate).
-
-        October games may see a goalie's full-season SV%/GAA (including
-        future games). In production inference, live stats are naturally
-        point-in-time. Fixing requires schema migration to add
-        stats_as_of_date and per-game stat snapshots.
+        replacements require a game-log ingest with a stats_as_of_date /
+        per-game snapshot schema (gated iteration candidate).
         """
         result: dict[str, pd.DataFrame] = {}
 

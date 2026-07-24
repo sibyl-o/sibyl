@@ -17,7 +17,7 @@
 #   - sibyl user can read /etc/sibyl/env (for any env propagation).
 #   - You have a GitHub registration token. Generate from your local box
 #     (NOT this machine) with:
-#       gh api -X POST repos/raold/sibyl/actions/runners/registration-token --jq .token
+#       gh api -X POST repos/sibyl-o/sibyl/actions/runners/registration-token --jq .token
 #     Tokens are 1-hour TTL — use immediately.
 #
 # Usage:
@@ -35,12 +35,12 @@
 #
 # When done:
 #   - `systemctl --user list-units 'gh-runner*'` shows N active services
-#   - `gh api repos/raold/sibyl/actions/runners --jq '.runners[].name'`
+#   - `gh api repos/sibyl-o/sibyl/actions/runners --jq '.runners[].name'`
 #     should list gmk-nucbox + gmk-nucbox-2 ... gmk-nucbox-N
 
 set -euo pipefail
 
-REPO_URL='https://github.com/raold/sibyl'
+REPO_URL='https://github.com/sibyl-o/sibyl'
 SOURCE_RUNNER='/home/sibyl/gh-runner'
 TARGET_COUNT="${1:-8}"
 
@@ -48,7 +48,7 @@ if [ -z "${RUNNER_TOKEN:-}" ]; then
     cat >&2 <<EOF
 ERROR: RUNNER_TOKEN env var not set.
 Generate from a box with gh CLI auth:
-    gh api -X POST repos/raold/sibyl/actions/runners/registration-token --jq .token
+    gh api -X POST repos/sibyl-o/sibyl/actions/runners/registration-token --jq .token
 Then re-run:
     RUNNER_TOKEN='...' bash $0 [count]
 EOF

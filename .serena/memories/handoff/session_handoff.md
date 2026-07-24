@@ -1,60 +1,21 @@
-# Session handoff — 2026-07-17 (mac, domain workstreams while the arcs soak + /sync)
+# Session handoff — 2026-07-24 (M5 settlement reconciler + sibyl-o migration day)
 
-All paper, no live-capital change. This session ran the interstitial work while the
-major arcs soak (ADR-025 MLB look-1 accruing, Aug-19 prereg frozen, crypto v17
-post-fix). A 7-agent per-domain audit + full panel consult produced a ranked plan;
-executed top-down, every item panel-reviewed + gmk-deployed + live-verified.
+## What shipped today (all merged + gmk-deployed)
 
-## Shipped this session (all merged + deployed)
-- **#1379 weather settler city-code + series refresh** — `normalize_city` in the
-  settler (NY had 678 legs/0 settled ever = the fleet's only measurement FAIL) +
-  `_WEATHER_SERIES` to the 5 live mapped cities. NY 0→328 settled in 90s.
-- **#1380 economics KXGDP settler + release-date parser + live contract list**;
-  **#1381 E3 Phase A** — settler carries realized scalars for the ladder-CRPS scorer.
-  Deadline: FOMC Jul-29 + Q2 GDP Jul-30 settle the 3,983-recorded/0-settled chain.
-- **#1382 NFL prep** — tournament bar 0.62→0.636 (ADR-024 honest) + Sat injuries
-  refresh unit; gmk ops: deployed the never-deployed #1253 retrain timer + fixed the
-  dead-idling cohort daemon config (3 real predictors).
-- **#1383 basis tick 86→588** — un-dead the IBKR futures quote path (Error 300 since
-  Jul-13; 86 was never legal for FUT).
-- **#1384 E4 quarantine + sleeve kills** (operator-approved, panel 6/7) — 3,226
-  strike-less economics orphans quarantined `unresolvable_instrument:`; measurement_health
-  now excludes quarantined rows (defuses the mid-Aug stale_open trip). Killed
-  sibyl-strat@{butterfly,gamma_scalp} per ADR-023 §3-D4; `docs/preregistration/2026-08-19-campaign-log.md`
-  records both + the mark-noise structural observation (all strat@ arms 4-12x levered).
-- **#1390 weather IEM archive fallback** — settled the ~296 aged NY legs
-  (api.weather.gov ~1wk retention); **measurement-health FAIL→warn (last FAIL cleared)**,
-  settled events 24→36 → **W-c ≥25 trigger FIRED**.
-- **#1392 weather W-c PAVA coherence** — Option A model-side memoized coherent ladder
-  (panel 6/6 + 2 impl rounds); `ladder_cache.py` + `_coherent_ladder_probability`
-  finally call the tested PAVA. Live proof: NY/CHI exceedance ladders strictly monotone.
+- **PR #1459 — M5 aged-open settlement reconciler + NFL class-aware stale-open window** (merge `2bd9835e`). THE sole v1.1 code gate (ADR-026 M5) closed:
+  - `src/sibyl/learning/settlement_reconciler.py`: cache replay (`data/settled_crypto_results.jsonl`) → ONE bounded Kalshi bulk-API attempt (`/markets?tickers=` chunks of 50 + `/events/{ticker}` ≤60/run) → quarantine (`reconciler:api_lost_pre_capture`) ONLY for API-verified-gone contracts. Three no-unverified-quarantine guards: 404=authoritative vs transport-error=unchecked; returned-without-result → `unresolved` set (never quarantine-eligible); 404 on a GUESSED event ticker promotes nothing.
+  - `settle_reason` param on `mark_settled_forecasts` (`reconciler_cache`/`reconciler_api` vs `'forecast'`); no scoreboard reader filters on it.
+  - `measurement_health.aged_open_predicate()` = SINGLE source of truth for stale_open invariant AND reconciler discovery; `STALE_OPEN_CLASS_OVERRIDES = {"nfl": (("KXNFL-%", 24*240),)}` (season futures age on their own 240d window — never excluded, still page in March).
+  - Ops: `scripts/run_settlement_reconciler.py` (dry-run default) + `sibyl-settlement-reconciler.timer` daily 14:30 UTC (enabled on gmk).
+  - **EXECUTED on gmk**: 3,833 aged rows / 139 contracts → 87 cache + **45 live API-recovered** (the event/list endpoints DO retain results the single-market GET 404s on!) + 7 quarantined (254 rows). 0 errors, 0 unresolved. crypto stale_open FAIL→pass; scorecard M5 FAIL→WARN(non-blocking). v1.1 remaining: M1/M2/M4 calendar-locked Aug-19, M6 at-cut.
+  - Panel: design consult (6 legs) + implementation review (6 legs; OpenAI quota-dead). Both consensus blockers fixed pre-merge (unresolved-market guard; class-aware discovery); 4 claims refuted with evidence (param order, int(row[0]), TZ, pagination).
+- **PR #1457** — v1.1 close plan (`docs/superpowers/plans/2026-07-24-v11-close-plan.md`) + sibyl-o URL sweep (36 files). **PR #1458** — TODOS C8 waiver struck + ADR-026 → Accepted.
+- **Repo migrated to sibyl-o/sibyl** (GitHub Enterprise). Branch protection classic, 7 required checks. Full quirk list in mac auto-memory `reference_sibyl_o_migration.md`.
 
-## Open / soaking (untouched, waiting)
-- ADR-025 MLB look-1: accruing toward n=100 (daily `sibyl-adr025-mlb-look1.timer`,
-  verdict ~late-Jul-Aug); NHL forward-gate wired (#1389, parallel session), data-bound
-  until Oct-7.
-- Aug-19 prereg §§1-8 FROZEN (options sleeves booking/manifest/cost/control_1n + crypto
-  paired ledger). Weather CRPS is observe-only, NOT frozen.
-- Economics E3 Phase B (Fed-partition RPS + ladder-CRPS scoreboard routes) — the
-  follow-up to #1381's scalars. Crypto v17 calibrator refit — accrual-gated post-fix.
-- Weather residual: weather_v2 stale_open (~300 June legs beyond IEM reach) may need the
-  same quarantine-class disposition if they never drain.
+## Live state / open threads
 
-## STRAND resolved (#1395, merged 2026-07-17)
-The v1.1 promotion-evidence strand stashed on the primary was RECOVERED — scoped, not
-wholesale. Diffing it vs current main showed its release-check scaffolding
-(`verify_v1_1_release.py` + `just v1-1-release-check`, R1-R6) was **superseded by #1388's
-landed `release-check-v11` → `verify_release_criteria.sh --v11`** (9 ADR-026 M-criteria).
-So #1395 kept only the net-new substance — `tournament.py`'s `effective_*` hoist +
-`promotion_evidence()` stamping a complete audit record into BOTH the auto_promotion lesson
-and the auto-executed chat-action — plus its test, the honest-framing doc reframes
-(seed_equities_challenger + runbook + KEY_CLASSES + ADR-019 #1142 reconciliation), and two
-rescued Serena memories. Dropped the superseded validator/justfile/release-doc + TODOS/ROADMAP
-planning prose. Panel-reviewed (6/7); every "blocker" (hoist equivalence, closure late-binding,
-lost coverage) was refuted against source. Stash dropped post-merge. See
-[[feedback_scoped_recovery_of_stranded_work]], [[feedback_serena_memories_stranded_in_primary]].
-
-## Lessons this session
-- fix one link → re-verify LIVE → expect another (weather settler → back-settle → IEM aged-leg gap → then W-c coherence, a 4-link chain all live-verified).
-- pre-decided fix shapes can be RIGHT in intent yet wrong in mechanism once grounded (W-c "crypto-#1352 memoized ladder" was right, but weather has no scan cache → had to BUILD the sibling-threshold plumbing crypto got free).
-- panel = prior, source = proof (refuted xgb-bleed + concurrent-collision against source/deployment; accepted stale-memo + event-tear and fixed with the panel's own remedies).
+- v1.1 P0 remainder (next sessions, plan §): P0-2 economics evaluator model_dir fix (weekly retrain DISCARDED since May-19); P0-3 MLB serve-health conf-0 stub subset + MLB/NHL dual-writer race; P0-4 dead-daemon alerting + promotion try-restart. P1 hygiene batch (weather retrain honesty, NHL EDGE seasons hardcode, SIBYL_RETRAIN_CONSUMER, alpha_decay wire, worktree-ify gmk routines).
+- External checkpoints: **Sun 2026-07-26 ~16:00 UTC** first panel-of-N synthesizer run (verify); Mon 07:00 UTC LLM-challenger maturity; **2026-08-19** pre-registered decision look → M1/M2/M4.
+- gmk uv.lock churn: uv-version theory DISPROVEN (gmk=0.11.6=CI; controlled repro clean). Writer = 02:00 research-audit routine editing the shared checkout. Durable fix = worktree-ify routines (P1).
+- measurement-health residual warns (all pre-existing/benign): reemission (informational, scoreboard dedups), mlb_v1 freshness (deprecated model residue).
+- Crypto RV soak (`sibyl-crypto-rv-soak.service`) continues; v18 flag stays OFF until soak GO + operator sign-off.

@@ -24,7 +24,7 @@
 # this whole system exists because of). Restore fully, then copy tables out.
 set -euo pipefail
 
-BACKUP_REPO="${SIBYL_BACKUP_REPO:-raold/sibyl-db-backups}"
+BACKUP_REPO="${SIBYL_BACKUP_REPO:-sibyl-o/sibyl-db-backups}"
 TARGET_DB="sibyl_restore"
 IDENTITY="${HOME}/.age/sibyl-db-backup.key"
 TAG=""

@@ -156,7 +156,7 @@ pathlib.Path('$RELEASE_NOTES').write_text(m.group(1).rstrip() + '\n')
 "
 
 gh release create "$TAG" --title "$TAG" --notes-file "$RELEASE_NOTES" >/dev/null
-echo "info: GitHub release created: https://github.com/raold/sibyl/releases/tag/$TAG"
+echo "info: GitHub release created: https://github.com/sibyl-o/sibyl/releases/tag/$TAG"
 
 cat <<EOF
 

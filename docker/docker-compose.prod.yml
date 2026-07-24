@@ -25,7 +25,7 @@ services:
     restart: unless-stopped
 
   sibyl:
-    image: ghcr.io/raold/sibyl:latest
+    image: ghcr.io/sibyl-o/sibyl:latest
     depends_on:
       db:
         condition: service_healthy

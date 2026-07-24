@@ -315,7 +315,7 @@ if you need to reopen the same session later without re-cloning.
 
 The remote branch stays alive only as long as its PR is open. The Sibyl repo
 has GitHub's "Automatically delete head branches" enabled (verify with
-`gh api repos/raold/sibyl --jq .delete_branch_on_merge` → `true`), so merging
+`gh api repos/sibyl-o/sibyl --jq .delete_branch_on_merge` → `true`), so merging
 a PR auto-removes the `origin/claude/...` ref.
 
 To sweep stale *local* mirrors of `origin/*` refs that GitHub has already

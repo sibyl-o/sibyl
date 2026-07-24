@@ -2014,7 +2014,7 @@ async def _read_cicd_payload(project_root: Path | None = None) -> dict[str, Any]
     # Pull 100 runs (server-side for sparklines/p95); frontend slices
     # to the most-recent 20 for the table.
     #
-    # 2026-05-20 fix: `--repo raold/sibyl` is explicit so the call works
+    # 2026-05-20 fix: `--repo sibyl-o/sibyl` is explicit so the call works
     # regardless of the dashboard process's cwd (without it, gh's
     # repo-detection walks .git/ from cwd and errors if it lands at a
     # filesystem boundary). `attempt` removed from --json fields —
@@ -2031,7 +2031,7 @@ async def _read_cicd_payload(project_root: Path | None = None) -> dict[str, Any]
             "run",
             "list",
             "--repo",
-            "raold/sibyl",
+            "sibyl-o/sibyl",
             "--limit",
             "100",
             "--json",
@@ -2074,7 +2074,7 @@ async def _read_cicd_payload(project_root: Path | None = None) -> dict[str, Any]
             proc = await _asyncio.create_subprocess_exec(
                 "gh",
                 "api",
-                "repos/raold/sibyl/actions/runs?per_page=100",
+                "repos/sibyl-o/sibyl/actions/runs?per_page=100",
                 "--jq",
                 "[.workflow_runs[] | {id: .id, actor: .actor.login, "
                 "runner_name: .runner_name, runner_group_name: .runner_group_name}]",
@@ -2268,7 +2268,7 @@ async def _sample_job_queue_waits(run_ids: list[int]) -> dict[str, Any] | None:
             proc = await _asyncio.create_subprocess_exec(
                 "gh",
                 "api",
-                f"repos/raold/sibyl/actions/runs/{run_id}/jobs?per_page=100",
+                f"repos/sibyl-o/sibyl/actions/runs/{run_id}/jobs?per_page=100",
                 "--jq",
                 "[.jobs[] | {id, created_at, started_at}]",
                 stdout=_asyncio.subprocess.PIPE,
@@ -2369,7 +2369,7 @@ async def _read_prs_payload() -> dict[str, Any]:
             "pr",
             "list",
             "--repo",
-            "raold/sibyl",
+            "sibyl-o/sibyl",
             "--state",
             "open",
             "--limit",
@@ -2559,7 +2559,7 @@ async def _read_pr_detail(pr_number: int) -> dict[str, Any]:
             "view",
             str(pr_number),
             "--repo",
-            "raold/sibyl",
+            "sibyl-o/sibyl",
             "--json",
             fields,
             stdout=_asyncio.subprocess.PIPE,
@@ -2682,7 +2682,7 @@ async def _read_cicd_run_detail(run_id: int) -> dict[str, Any]:
             "view",
             str(run_id),
             "--repo",
-            "raold/sibyl",
+            "sibyl-o/sibyl",
             "--json",
             "jobs,conclusion,status,headBranch,headSha,displayTitle,name,number,"
             "createdAt,updatedAt,startedAt,workflowName,event",
@@ -2768,7 +2768,7 @@ async def _read_cicd_run_detail(run_id: int) -> dict[str, Any]:
                 "view",
                 str(run_id),
                 "--repo",
-                "raold/sibyl",
+                "sibyl-o/sibyl",
                 "--log-failed",
                 stdout=_asyncio.subprocess.PIPE,
                 stderr=_asyncio.subprocess.DEVNULL,
@@ -5006,7 +5006,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "rerun",
                 str(run_id),
                 "--repo",
-                "raold/sibyl",
+                "sibyl-o/sibyl",
                 "--failed",
                 stdout=_asyncio.subprocess.PIPE,
                 stderr=_asyncio.subprocess.PIPE,
@@ -5085,7 +5085,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "merge",
                 str(pr_number),
                 "--repo",
-                "raold/sibyl",
+                "sibyl-o/sibyl",
                 "--squash",
                 "--delete-branch",
                 stdout=_asyncio.subprocess.PIPE,

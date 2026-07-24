@@ -20,11 +20,12 @@ but adapted to the NHL schema and model contract:
 Per-fold training reuses ``NHLModelTrainer``. Seasons are single end-year ints
 (e.g. ``2026`` = the 2025-26 season).
 
-Leakage caveat (shared with ``NHLModelTrainer``): goalie/skater supporting
-stats are season-cumulative with no as-of date, so within-test-season features
-see full-season aggregates. This matches the trainer's own behaviour and the
-production feature pipeline; treat the resulting metrics as an optimistic
-in-sample-ish estimate of the live feature set, consistent across folds.
+Point-in-time note (shared with ``NHLModelTrainer``): the season-cumulative
+goalie/skater feature blocks — ``nhl_goalie_stats`` / ``nhl_skater_stats``,
+which have no as-of date and leaked full-season aggregates into test-season
+features — were removed per ADR-025. The remaining ``games_df``-derived
+features are sliced strictly ``< game_date``, so metrics are no longer
+optimistic for that reason.
 """
 
 from __future__ import annotations
@@ -191,8 +192,6 @@ class NHLBacktester:
                 "AND away_score IS NOT NULL",
                 (history_min,),
             ),
-            ("goalie_df", "SELECT * FROM nhl_goalie_stats WHERE season = ANY(%s)", (seasons,)),
-            ("skater_df", "SELECT * FROM nhl_skater_stats WHERE season = ANY(%s)", (seasons,)),
             ("rosters_df", "SELECT * FROM nhl_rosters WHERE season = ANY(%s)", (seasons,)),
             ("standings_df", "SELECT * FROM nhl_standings WHERE season = ANY(%s)", (seasons,)),
         )
@@ -245,8 +244,6 @@ class NHLBacktester:
                 "game_date": game_date,
                 "game_type": "R",
                 "games_df": sliced,
-                "goalie_df": supporting.get("goalie_df"),
-                "skater_df": supporting.get("skater_df"),
                 "rosters_df": supporting.get("rosters_df"),
                 "standings_df": supporting.get("standings_df"),
             }

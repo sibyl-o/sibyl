@@ -7,7 +7,7 @@
 # Prereqs (one-time bootstrap — see deploy/README.md):
 #   1. Forgejo container running (docker compose -f deploy/docker-compose.forgejo.yml up -d)
 #   2. Register admin + generate personal access token via http://127.0.0.1:3000
-#   3. Create empty repo at http://127.0.0.1:3000/raold/sibyl (or set FORGEJO_ORG/REPO)
+#   3. Create empty repo at http://127.0.0.1:3000/sibyl-o/sibyl (or set FORGEJO_ORG/REPO)
 #   4. Drop credentials in /etc/sibyl/forgejo.env:
 #        FORGEJO_URL=http://127.0.0.1:3000
 #        FORGEJO_USER=raold
@@ -21,7 +21,7 @@ set -euo pipefail
 : "${FORGEJO_TOKEN:?FORGEJO_TOKEN not set (see deploy/README.md)}"
 : "${FORGEJO_ORG:=raold}"
 : "${FORGEJO_REPO:=sibyl}"
-: "${UPSTREAM_URL:=https://github.com/raold/sibyl.git}"
+: "${UPSTREAM_URL:=https://github.com/sibyl-o/sibyl.git}"
 : "${MIRROR_DIR:=/home/sibyl/data/forgejo-mirror/sibyl.git}"
 
 # URL with token in-path (stripped from logs below).

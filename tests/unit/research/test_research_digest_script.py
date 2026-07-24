@@ -67,7 +67,7 @@ class TestDigestRenderer:
                         "description": "missing NaN guard",
                     },
                 ],
-                "pr_url": "https://github.com/raold/sibyl/pull/123",
+                "pr_url": "https://github.com/sibyl-o/sibyl/pull/123",
             },
         )
 

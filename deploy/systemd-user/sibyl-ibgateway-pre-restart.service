@@ -1,6 +1,6 @@
 [Unit]
 Description=Sibyl ibgateway controlled pre-restart (avoids IB daily clean-exit storm)
-Documentation=https://github.com/raold/sibyl/blob/main/docs/postmortems/2026-05-13-multi-domain-outage.md
+Documentation=https://github.com/sibyl-o/sibyl/blob/main/docs/postmortems/2026-05-13-multi-domain-outage.md
 After=ibgateway.service
 # NO Requires=ibgateway.service here — deliberately. The original
 # Requires= coupling propagated the stop half of our own

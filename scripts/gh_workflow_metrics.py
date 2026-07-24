@@ -194,7 +194,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--repo",
-        default=os.environ.get("SIBYL_GH_REPO", "raold/sibyl"),
+        default=os.environ.get("SIBYL_GH_REPO", "sibyl-o/sibyl"),
     )
     parser.add_argument("--limit", type=int, default=100)
     args = parser.parse_args()
