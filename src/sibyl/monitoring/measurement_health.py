@@ -130,6 +130,21 @@ STALE_OPEN_THRESHOLD_HOURS: dict[str, int] = {
     "economics": 24 * 60,  # monthly-ish FRED/Fed releases; 60d grace
 }
 
+# Per-(domain, contract-class) stale-open OVERRIDES. Some contract CLASSES are
+# open-by-DESIGN far longer than their domain's window — e.g. NFL season-long
+# futures (``KXNFL-26-WIN-KC``: champion markets recorded in July that resolve
+# at the Super Bowl in February). EXCLUDING them would blind the invariant, so
+# instead each class gets its OWN conservative window and still pages when its
+# real resolution date passes (a WIN future still open in March is a genuine
+# settlement-stream drop). First matching SQL ``LIKE`` pattern wins; rows
+# matching no pattern use the domain window. Game contracts are a different
+# series (``KXNFLGAME-…``) and never match ``KXNFL-%``.
+STALE_OPEN_CLASS_OVERRIDES: dict[str, tuple[tuple[str, int], ...]] = {
+    # KXNFL-<yy>-… season futures: predicted pre-season (Jul), champion resolves
+    # early Feb (~215d open by design) + grace ⇒ 240d.
+    "nfl": (("KXNFL-%", 24 * 240),),
+}
+
 # Stale-open WARN→FAIL escalation. A handful of aged-open rows is plausibly
 # benign (a void/no-settle that legitimately never resolves), so >0 is WARN. A
 # large ABSOLUTE count, OR a meaningful RATE relative to the domain's settled
@@ -567,6 +582,41 @@ _STALE_OPEN_SELECT = (
 )
 
 
+def _stale_open_query(domain: str, now: datetime) -> tuple[str, tuple[Any, ...]]:
+    """Build the stale-open query + params for one domain.
+
+    Domains without class overrides get the static ``_STALE_OPEN_SELECT`` with a
+    single domain-window cutoff. Domains WITH ``STALE_OPEN_CLASS_OVERRIDES`` get
+    a per-row CASE cutoff: rows whose ``contract_id`` matches an override
+    pattern age against that class's window; all other rows age against the
+    domain window. Patterns are bound as parameters (never interpolated).
+    """
+    window_h = STALE_OPEN_THRESHOLD_HOURS.get(domain, DEFAULT_STALE_OPEN_THRESHOLD_HOURS)
+    default_cutoff = now - timedelta(hours=window_h)
+    overrides = STALE_OPEN_CLASS_OVERRIDES.get(domain, ())
+    if not overrides:
+        return _STALE_OPEN_SELECT, (default_cutoff, domain)
+    params: list[Any] = []
+    case_parts: list[str] = []
+    for pattern, hours in overrides:
+        case_parts.append("WHEN contract_id LIKE %s THEN predicted_at < %s")
+        params.extend([pattern, now - timedelta(hours=hours)])
+    case_sql = "CASE " + " ".join(case_parts) + " ELSE predicted_at < %s END"
+    params.append(default_cutoff)
+    params.append(domain)
+    sql = (
+        "SELECT model_id, model_version, domain, "
+        "COUNT(*) AS open_rows, "
+        f"COUNT(*) FILTER (WHERE {case_sql}) AS aged_open, "
+        "MIN(predicted_at) AS oldest_open "
+        "FROM alpha_event_ledger "
+        "WHERE COALESCE(is_backtest, FALSE) = FALSE AND domain = %s AND settled_at IS NULL "
+        "AND COALESCE(quarantined, FALSE) = FALSE "
+        "GROUP BY model_id, model_version, domain"
+    )
+    return sql, tuple(params)
+
+
 # ── Pure invariant evaluation (DB-free, unit-testable) ──────────────────────
 
 
@@ -800,13 +850,16 @@ def evaluate_series_invariants(
     # single stale row stays WARN (could be a benign void), never FAIL.
     window_h = STALE_OPEN_THRESHOLD_HOURS.get(domain, DEFAULT_STALE_OPEN_THRESHOLD_HOURS)
     window_d = window_h / 24
+    # Class-override domains age some contract classes on their OWN window
+    # (e.g. NFL season futures) — flag it so the message doesn't overclaim.
+    class_note = " (class overrides apply)" if domain in STALE_OPEN_CLASS_OVERRIDES else ""
     if aged_open <= 0:
         checks.append(
             InvariantCheck(
                 "stale_open",
                 "pass",
                 f"no open prediction has aged past the {window_d:.0f}d {domain} "
-                "resolution window — settlements arriving on time.",
+                f"resolution window{class_note} — settlements arriving on time.",
             )
         )
     else:
@@ -984,10 +1037,9 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
     #    join the series row. Domains derive from the ledger-health rollup.
     stale_by_key: dict[tuple[str, int, str], dict[str, Any]] = {}
     for dom in {d for (_mid, _mver, d) in ledger_by_key}:
-        window_h = STALE_OPEN_THRESHOLD_HOURS.get(dom, DEFAULT_STALE_OPEN_THRESHOLD_HOURS)
-        cutoff = now - timedelta(hours=window_h)
+        stale_sql, stale_params = _stale_open_query(dom, now)
         try:
-            for row in db.fetch_all_dicts(_STALE_OPEN_SELECT, (cutoff, dom)):
+            for row in db.fetch_all_dicts(stale_sql, stale_params):
                 mid, mver, rdom = (
                     row.get("model_id"),
                     row.get("model_version"),

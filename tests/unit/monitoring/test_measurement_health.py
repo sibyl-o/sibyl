@@ -10,6 +10,7 @@ predictions → FAIL, the real #1133 score-time-dedup regression guard).
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -74,9 +75,25 @@ class FakeDb:
                 if n_settled > 0 and n_open > 0:
                     counts[dom] = counts.get(dom, 0) + 1
             return [{"domain": d, "n_incomplete_events": c} for d, c in counts.items()]
-        if "aged_open" in query:  # per-domain stale-open (params = (cutoff, domain))
+        if "aged_open" in query:  # per-domain stale-open (default or class-override CASE)
             assert params is not None
-            cutoff, domain = params
+            # Two shapes, mirroring ``_stale_open_query``: (cutoff, domain) for
+            # plain domains; (pat1, cut1, …, default_cutoff, domain) for
+            # ``STALE_OPEN_CLASS_OVERRIDES`` domains (per-row CASE cutoff).
+            domain = params[-1]
+            if len(params) == 2:
+                overrides: list[tuple[str, Any]] = []
+                default_cutoff = params[0]
+            else:
+                default_cutoff = params[-2]
+                overrides = [(params[i], params[i + 1]) for i in range(0, len(params) - 2, 2)]
+
+            def _cutoff_for(cid: Any) -> Any:
+                for pat, cut in overrides:
+                    if re.fullmatch(str(pat).replace("%", ".*"), str(cid or "")):
+                        return cut
+                return default_cutoff
+
             stale_by_key: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = {}
             for r in self._ledger:
                 if r.get("is_backtest") or r["domain"] != domain:
@@ -90,7 +107,8 @@ class FakeDb:
                 aged = [
                     x
                     for x in opened
-                    if x.get("predicted_at") is not None and x["predicted_at"] < cutoff
+                    if x.get("predicted_at") is not None
+                    and x["predicted_at"] < _cutoff_for(x.get("contract_id"))
                 ]
                 oldest = min(
                     (x["predicted_at"] for x in opened if x.get("predicted_at") is not None),
@@ -785,3 +803,100 @@ class TestQuarantineFilterPresence:
                 "(lookahead_contaminated / unresolvable_instrument) must be "
                 "excluded from all health accounting, mirroring the scoreboard"
             )
+
+
+# ── class-aware stale-open windows (M5: NFL season futures) ──────────────────
+
+
+class TestStaleOpenClassOverrides:
+    """``STALE_OPEN_CLASS_OVERRIDES``: open-by-design contract classes age on
+    their OWN window instead of being excluded (exclusion = a blind spot; a
+    KXNFL WIN future still open in March must still page)."""
+
+    def test_query_builder_plain_domain_uses_static_select(self) -> None:
+        from sibyl.monitoring import measurement_health as mh
+
+        now = datetime(2026, 7, 24, tzinfo=UTC)
+        sql, params = mh._stale_open_query("crypto", now)
+        assert sql == mh._STALE_OPEN_SELECT
+        cutoff, domain = params
+        assert domain == "crypto"
+        assert cutoff == now - timedelta(hours=mh.STALE_OPEN_THRESHOLD_HOURS["crypto"])
+
+    def test_query_builder_nfl_builds_case_with_bound_patterns(self) -> None:
+        from sibyl.monitoring import measurement_health as mh
+
+        now = datetime(2026, 7, 24, tzinfo=UTC)
+        sql, params = mh._stale_open_query("nfl", now)
+        assert "CASE WHEN contract_id LIKE %s THEN predicted_at < %s" in sql
+        assert "ELSE predicted_at < %s END" in sql
+        # Quarantine exclusion must survive the dynamic build too.
+        assert "COALESCE(quarantined, FALSE) = FALSE" in sql
+        (pattern, hours) = mh.STALE_OPEN_CLASS_OVERRIDES["nfl"][0]
+        assert params == (
+            pattern,
+            now - timedelta(hours=hours),
+            now - timedelta(hours=mh.STALE_OPEN_THRESHOLD_HOURS["nfl"]),
+            "nfl",
+        )
+
+    def test_nfl_pattern_matches_futures_not_games(self) -> None:
+        from sibyl.monitoring.measurement_health import STALE_OPEN_CLASS_OVERRIDES
+
+        (pattern, hours) = STALE_OPEN_CLASS_OVERRIDES["nfl"][0]
+        like = re.compile(pattern.replace("%", ".*") + r"\Z")
+        assert like.match("KXNFL-26-WIN-KC")  # season champion future (live shape)
+        assert like.match("KXNFL-27-AFCCHAMP-BUF")  # future season classes too
+        assert not like.match("KXNFLGAME-26SEP10DETGB-DET")  # weekly game series
+        # The class window must exceed a July→February open span (~215d).
+        assert hours >= 24 * 220
+
+    def test_report_nfl_futures_age_on_class_window(self) -> None:
+        """A 20-day-old open WIN future is IN-window (240d) — stale_open passes;
+        a 20-day-old open GAME row on the same series still trips (48h)."""
+        series = [
+            _series_row(
+                model_id="nfl_v4",
+                model_version=4,
+                domain="nfl",
+                metric_kind="brier",
+                n=30,
+                computed_at=_NOW,
+                brier=0.2,
+                brier_ci_low=0.18,
+                brier_ci_high=0.22,
+            )
+        ]
+        old = _NOW - timedelta(days=20)
+        ledger = [
+            _ledger_row(domain="nfl", contract_id=f"C{i}", model_id="nfl_v4", model_version=4)
+            for i in range(30)
+        ]
+        futures_only = ledger + [
+            _ledger_row(
+                domain="nfl",
+                contract_id=f"KXNFL-26-WIN-T{i}",
+                model_id="nfl_v4",
+                model_version=4,
+                settled=False,
+                predicted_at=old,
+            )
+            for i in range(15)
+        ]
+        report = measurement_health(FakeDb(series_rows=series, ledger_rows=futures_only))
+        s = report.series[0]
+        assert next(c for c in s.checks if c.name == "stale_open").status == "pass"
+
+        with_game_row = futures_only + [
+            _ledger_row(
+                domain="nfl",
+                contract_id="KXNFLGAME-26JUL04DETGB-DET",
+                model_id="nfl_v4",
+                model_version=4,
+                settled=False,
+                predicted_at=old,
+            )
+        ]
+        report2 = measurement_health(FakeDb(series_rows=series, ledger_rows=with_game_row))
+        s2 = report2.series[0]
+        assert next(c for c in s2.checks if c.name == "stale_open").status == "warn"
