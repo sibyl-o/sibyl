@@ -32,7 +32,11 @@ shared scaffold; the full per-file edge/package table lives in
 | `evt_tail_managed.R` | EVT (GPD/POT) tail-managed trend | `extRemes` |
 | `garch_vol_target.R` | eGARCH vol-targeted time-series momentum | `rugarch` |
 | `var_leadlag.R` | VAR cross-asset lead-lag forecast | `vars` |
+| `null_equal_weight.R` | Frozen null: always-long equal-weight universe index (wave-2 P0) | none (base R) |
+| `null_shuffled.R` | Frozen null: index returns block-shuffled, seed 20260723 (wave-2 P0) | none (base R) |
 | `CONTRACT.md` | The invocation/output/exit-code contract every strategy must satisfy | — |
+| `roster.toml` | Wave-2 sidecar manifest — per-sleeve kind/theme/timeout/cost/turnover/book/pit_confidence/weights, loaded fail-closed by `sibyl.research.rstrat_roster` | — |
+| `../scripts/retire_r_strategy.py` | Retire CLI — move a dud script to `retired/`, deactivate its challenger, enqueue a theme-autopsy AUDIT ticket (90d dedup) | — |
 
 **Wave-1 (2026-07-18) — 20 new price-only sleeves** (research→code from the
 `research/` digests + a full expert-panel consult), by theme:
@@ -126,8 +130,155 @@ Driven weekly by **`deploy/systemd-user/sibyl-r-strategies.{service,timer}`**
   shadow-soak gate yet (and a promotion would only flip a research label
   regardless — see the honesty-layer framing at the top of this README).
 
+### Wave-2 Phase 0 (2026-07-23)
+
+Fixed the instrument before feeding it more sleeves — the shadow-promotion
+gate had never actually been passable, so wave-1's leaderboard was
+accumulating rounds no strategy could ever clear. Two design-phase
+expert-panel consults (a 5-leg meta-layer consult + a 4-leg plan-critique
+review) shaped the plan; every one of the 13 execution tasks got its own
+adversarial code review before merge (`.superpowers/sdd/progress.md`; two
+escalated to opus-adjudicated approval, two surfaced findings closed in an
+immediate follow-up commit).
+
+- **Three promotion blockers fixed.** (1) `pred_std` degeneracy floor — the
+  inherited 0.05 threshold was tuned for prediction-*probability* std and
+  rejected every real sleeve (daily-return-vol scale is ~0.005–0.02); the
+  `StrategyTournament` subclass now floors at `MIN_RETURN_VOL_ANN = 0.01`
+  (annualized). (2) `model_id_for` hook + `rstrat_` model-id prefix — the
+  registry was being asked to promote the bare stem while sleeves registered
+  under `rstrat_<name>`, a permanent `no_registered_artifact` hard-fail. (3)
+  Empty parent lineage + `_reconcile_state` — R sleeves have no incumbent, so
+  wave-1's `parent_model_id = rstrat_<name>` equalled the promotion target and
+  tripped the self-promotion refusal; `_reconcile_state` also deactivates
+  "ghost" challengers (a deleted `.R` left `active=True` forever, permanently
+  inflating `n_active` for everyone's DSR correction).
+- **`roster.toml` sidecar manifest.** Per-sleeve `kind`/`theme`/`timeout_s`/
+  `cost_bps`/`assumed_daily_turnover`/`book`/`pit_confidence`/`weights`,
+  loaded fail-closed by `sibyl.research.rstrat_roster` (unknown `kind`/`book`/
+  `pit_confidence` values raise; a missing file or an unlisted sleeve falls
+  back to the pre-registered defaults, so the manifest can never wedge the
+  weekly run).
+- **Net-of-cost scoring.** The round fed to the tournament is netted by the
+  pre-registered cost model — turnover computed from actual contract-v2
+  weights (`0.5·Σ|Δw|`, charged on the first return strictly after each
+  weight date) where a sleeve emits them, else a flat assumed-daily-turnover
+  drag. The on-disk JSONL always stays GROSS; only the scored round is net,
+  and its `notes` carry a `net_of_cost(cost_bps=...)` marker.
+- **Contract v2 — same-run weights emission.** An optional `--weights-out`
+  captures the exact book the return series already consumed, in the same
+  script pass (no reconstructed-from-returns path allowed). Promotion now
+  *requires* `kind="strategy"` + `pit_confidence="high"` + a weights-emitting
+  run this cycle (pre-filtered in `_maybe_auto_promote` before the round even
+  reaches the DSR/streak gate). `reference_xsec_reversal` is the retrofitted
+  exemplar; the `Σw·r == return` reconciliation invariant is test-pinned to
+  1e-9.
+- **Honesty note — one-time PSR shift.** `rstrat_write_returns` now
+  serializes at `digits=10`; jsonlite's default (4 decimal places) was
+  truncating sub-1% daily returns to ~2 significant figures. Every sleeve's
+  historical JSONL gets slightly more precise at the next deploy, which
+  shifts every PSR once, slightly, at that run — not a regression, a
+  precision fix. (It also made the reconciliation invariant above possible;
+  4dp truncation made 1e-9 exactness structurally unreachable.)
+- **Ever-tried `n_trials` floor.** `strategy_trials` (PG-backed, append-only)
+  seeds one row per discovered sleeve and floors the DSR multiple-testing
+  correction at the domain's all-time ever-tried count — culling a dud frees
+  a roster slot and compute, never shrinks the multiple-testing penalty
+  everyone else pays.
+- **Streak pauses, doesn't reset, on an unscored week.** A round a sleeve
+  didn't produce this cycle (timeout, missing package, deploy-storm
+  contention) pauses its consecutive-lead streak instead of zeroing it; a
+  round it produced and lost still resets the streak normally.
+- **Vintage snapshots.** Each weekly run appends an immutable
+  `snapshots/asof=<date>/` copy (returns + weights) containing only sleeves
+  that succeeded *this* run — a failed/timed-out sleeve's stale prior-week
+  file is never copied in as if fresh (the mixed-vintage leak a panel review
+  caught). This is the code-PIT substrate the future meta-layer entrant reads.
+- **Frozen null sleeves.** `null_equal_weight` (always long the equal-weight
+  universe index) and `null_shuffled` (the same index, 5-day-block-shuffled,
+  fixed seed 20260723) anchor the tournament's false-positive floor —
+  `kind="null"` in `roster.toml` makes both permanently promotion-ineligible
+  and non-cullable (the retire CLI's own `kind` guard refuses outright on any
+  row whose `kind != "strategy"`, before it moves a file, deactivates a
+  challenger, or enqueues a ticket), but they still count toward `n_trials`
+  (intentionally conservative). Both use the production `min_names=20`
+  coverage floor so they see the same index every real sleeve sees, and both
+  are costless by roster convention (a passive/frozen book has ~zero real
+  turnover, so a costless null is the *harder*, more conservative bar).
+- **Parallel runner.** `scripts/run_r_strategies.py --workers 4` (now the
+  service default) runs a three-stage pipeline — sequential register, parallel
+  score (`ThreadPoolExecutor`, each subprocess call carrying a per-worker
+  `SIBYL_RSTRAT_CORES`/`OMP_NUM_THREADS`/`OPENBLAS_NUM_THREADS`/
+  `MKL_NUM_THREADS` thread pin so W concurrent sleeves can't oversubscribe the
+  box or reorder BLAS FP reductions), sequential record in discovery order
+  (state mutation stays deterministic regardless of scoring-completion order).
+  `roster.toml`'s `timeout_s` gives heavy sleeves their own tier (`copula_pairs`
+  = 1800s vs the 900s default).
+- **Retire CLI + evidence bar.** `scripts/retire_r_strategy.py <name> --reason
+  ...` first resolves the sleeve's `roster.toml` row and refuses outright
+  (prints `refusing to retire ...`, returns without touching the filesystem,
+  the tournament, or the queue) on any `kind != "strategy"` row — nulls/metas
+  are non-cullable by design, in code, not just by convention. For a real
+  `kind="strategy"` sleeve it moves the script to `r_strategies/retired/`,
+  deactivates its challenger, and enqueues a theme-autopsy `AUDIT` ticket
+  (90-day dedup); it never touches the `strategy_trials` ledger (culling
+  frees compute, not the DSR penalty already paid). Pre-registered evidence
+  bar: 8 consecutive *scored* rounds with PSR < 0.30 — the CLI doesn't verify
+  the bar itself, the operator does.
+
 ## Operative Thresholds & Gotchas
 
+- **`MIN_RETURN_VOL_ANN = 0.01`** (`strategy_tournament.py::StrategyTournament`)
+  — the promotion-eligibility degeneracy floor, in ANNUALIZED daily-return-vol
+  units (`AUTO_PROMOTE_MIN_PRED_STD = MIN_RETURN_VOL_ANN / sqrt(252)` is what
+  actually gates `pred_std`). Don't confuse this with the base `Tournament`
+  class's 0.05 floor, which is prediction-*probability* std for the binary
+  domains — a different scale entirely.
+- **Cost model constants** (`roster.toml`, consumed by
+  `r_strategy_runner.apply_cost_model`): long-only timing themes (trend/
+  regime/vol/forecast-long_only) run `cost_bps = 2.0`,
+  `assumed_daily_turnover = 0.05`; neutral cross-sectional/pairs/mean-reversion
+  themes run `cost_bps = 5.0`, `assumed_daily_turnover = 0.25`; the two frozen
+  nulls are `cost_bps = 0.0` (a costless null is the conservative/harder false-
+  positive floor, not a free pass). `net_t = gross_t − turnover_t × cost_bps /
+  1e4`.
+- **Snapshot path:** `data/research/r_strategy_returns/snapshots/asof=<run-date>/`
+  — append-only, one immutable directory per weekly run, only this-run-
+  successful sleeves (returns + `weights/` where emitted).
+- **Workers / timeout tiers.** `run_r_strategies.py --workers 4` is the service
+  default (`sibyl-r-strategies.service`); `--workers 1` reproduces the exact
+  old sequential behavior for deploy verification. Per-sleeve timeout defaults
+  to 900s (`r_strategy_runner.DEFAULT_TIMEOUT_S`); `roster.toml`'s `timeout_s`
+  overrides per sleeve (`copula_pairs = 1800`). Unit `TimeoutStartSec=21600`
+  (6h) sizes the whole run for ~40 sleeves / 4 workers at the heavy tier fully
+  hung, not for 40 sequential.
+- **`rstrat_write_returns` serializes at `digits=10`**, not jsonlite's default
+  4 decimal places — the old default truncated sub-1% daily returns to ~2
+  significant figures, silently degrading the on-disk return series and
+  making the contract-v2 `Σw·r == return` reconciliation invariant
+  structurally unreachable at any tolerance tighter than the truncation
+  error. This shifted every historical sleeve's PSR once, slightly, at the
+  deploy that shipped it — a precision fix, not a regression; don't mistake a
+  post-deploy leaderboard delta of that shape for a real behavior change.
+- **`roster.toml`** is the sidecar manifest (see `sibyl.research.rstrat_roster`)
+  — fail-closed on an unknown `kind`/`book`/`pit_confidence` value or an
+  unknown field (typo protection), fail-open (pre-registered defaults) on a
+  missing file or an unlisted sleeve. `kind="strategy"` is the only
+  promotion-eligible value; `kind="null"`/`"meta"` measure but never promote.
+- **Frozen nulls never promote, never get culled.** `null_equal_weight` /
+  `null_shuffled` are permanently `kind="null"` in `roster.toml`; they DO
+  count toward `n_trials` (intentional — a harder promotion bar for everyone
+  else), but the retire CLI's own `kind` guard (a real code check —
+  `retire()` resolves the roster row first and returns immediately, before
+  touching the file/tournament/queue, on any `kind != "strategy"` row) and
+  the promotion pre-filter both key off `kind`, so neither path ever touches
+  them.
+- **Retire CLI evidence bar (pre-registered): 8 consecutive scored rounds with
+  PSR < 0.30.** That threshold check is a separate concern from the `kind`
+  guard above — `scripts/retire_r_strategy.py` doesn't verify the bar itself,
+  it's an operator judgment call the CLI executes on once a `kind="strategy"`
+  row clears the guard. It never writes to `strategy_trials` (the ever-tried
+  count is permanent regardless of culling).
 - **Loud failure is the contract.** A missing package or a data error MUST exit
   non-zero — never write a degenerate series and exit 0 (that masquerades as a
   no-edge strategy the PSR scorer can't distinguish). `run_r_strategy` special-cases

@@ -20,11 +20,13 @@ the failure is visible in logs and the round is *skipped*, never scored as 0.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
 
 from sibyl.research.strategy_tournament import (
     RoundResult,
@@ -59,11 +61,106 @@ class RStrategyResult:
     n_returns: int
     ok: bool
     error: str | None = None
+    weights_path: str | None = None
+    n_weights: int = 0
 
 
 def _stderr_tail(stderr: str, max_lines: int = 12) -> str:
     lines = [ln for ln in stderr.splitlines() if ln.strip()]
     return "\n".join(lines[-max_lines:])
+
+
+def load_weights(path: str | None) -> list[tuple[str, dict[str, float]]]:
+    """(date, {ticker: weight}) rows from a contract-v2 weights JSONL,
+    ascending. Missing/unreadable/malformed → [] — same fail-soft convention
+    as _load_returns (a broken weights file must not fail the RETURNS round;
+    it only makes the sleeve promotion-ineligible this run)."""
+    if not path:
+        return []
+    p = Path(path)
+    if not p.exists():
+        return []
+    out: list[tuple[str, dict[str, float]]] = []
+    try:
+        for line in p.read_text().splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            w = row.get("weights")
+            if not isinstance(w, dict):
+                return []
+            out.append((str(row["date"]), {str(k): float(v) for k, v in w.items()}))
+    except (json.JSONDecodeError, OSError, ValueError, TypeError, KeyError):
+        return []
+    return sorted(out, key=lambda t: t[0])
+
+
+def _load_dated_returns(path: str | None) -> list[tuple[str, float]]:
+    """(date, return) rows — the date-keeping twin of _load_returns (which
+    stays untouched for its other callers). Same fail-soft → []."""
+    if not path:
+        return []
+    p = Path(path)
+    if not p.exists():
+        return []
+    out: list[tuple[str, float]] = []
+    try:
+        for line in p.read_text().splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            val = row.get("return", row.get("daily_return"))
+            if val is not None:
+                out.append((str(row.get("date", "")), float(val)))
+    except (json.JSONDecodeError, OSError, ValueError, TypeError):
+        return []
+    return out
+
+
+def apply_cost_model(
+    returns: list[tuple[str, float]],
+    weights: list[tuple[str, dict[str, float]]],
+    *,
+    cost_bps: float,
+    assumed_daily_turnover: float,
+) -> list[float]:
+    """Net a GROSS dated return series by the pre-registered cost model
+    (spec 2026-07-23 §3.5). With weights: every weight date's turnover
+    (0.5·Σ|Δw|; entry turnover 0.5·Σ|w_0| on the first) is charged on the
+    FIRST return row strictly after it. A return row that follows SEVERAL
+    weight dates (halt-gap-dropped days) accumulates ALL of them — panel
+    finding 2026-07-23: a charge-only-the-latest walker silently stranded
+    the intermediate turnovers (cost evasion for churny sleeves). Trailing
+    weight dates with no later return row are uncharged by design (w[t]
+    pays on the interval it opens; an unrealized interval has no return to
+    net). Without weights: flat assumed-turnover drag every day.
+    cost_bps=0 → identity."""
+    if cost_bps <= 0:
+        return [r for _, r in returns]
+    if not weights:
+        drag = assumed_daily_turnover * cost_bps / 1e4
+        return [r - drag for _, r in returns]
+    turnover_by_date: dict[str, float] = {}
+    prev: dict[str, float] = {}
+    for d, w in weights:
+        keys = set(prev) | set(w)
+        step = 0.5 * sum(abs(w.get(k, 0.0) - prev.get(k, 0.0)) for k in keys)
+        # Duplicate weight dates ACCUMULATE — a buggy sleeve emitting two
+        # books for one date must not silently lose the first hop's cost.
+        turnover_by_date[d] = turnover_by_date.get(d, 0.0) + step
+        prev = w
+    wdates = sorted(turnover_by_date)
+    net: list[float] = []
+    wi = -1  # highest weight-date index already charged
+    for d, r in returns:
+        turned = 0.0
+        while wi + 1 < len(wdates) and wdates[wi + 1] < d:
+            wi += 1
+            turned += turnover_by_date[wdates[wi]]  # each date charged exactly once
+        net.append(r - turned * cost_bps / 1e4)
+    return net
 
 
 def run_r_strategy(
@@ -75,6 +172,8 @@ def run_r_strategy(
     rscript: str = DEFAULT_RSCRIPT,
     timeout_s: int = DEFAULT_TIMEOUT_S,
     extra_args: tuple[str, ...] = (),
+    weights_out: str | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> RStrategyResult:
     """Invoke an R strategy script and load its emitted return series.
 
@@ -83,6 +182,11 @@ def run_r_strategy(
     timeout, or a missing R package — never a silent empty success. ``ok=True``
     with ``n_returns`` otherwise (which may legitimately be 0 if the strategy had
     no signal in-window; that is distinct from a *failure*).
+
+    ``extra_env`` (default None) is merged LAST over the base subprocess env —
+    the parallel runner uses it to pin the R-side ``SIBYL_RSTRAT_CORES`` and the
+    BLAS ``*_NUM_THREADS`` counts per worker so W concurrent sleeves don't
+    oversubscribe the box (and BLAS FP reduction order stays stable).
     """
     name = os.path.basename(script_path)
     if shutil.which(rscript) is None and not os.path.exists(rscript):
@@ -99,12 +203,15 @@ def run_r_strategy(
         data_dir,
         "--out",
         out_path,
-        *extra_args,
     ]
+    if weights_out is not None:
+        cmd += ["--weights-out", weights_out]
+    cmd += list(extra_args)
     # Match the gmk/CI worker convention: disable the renv autoloader so the
     # shared user library is used deterministically (the renv lib is gitignored
-    # and absent in those contexts).
-    env = {**os.environ, "RENV_CONFIG_AUTOLOADER_ENABLED": "FALSE"}
+    # and absent in those contexts). ``extra_env`` (per-worker thread pins) is
+    # merged LAST so it wins over any inherited value.
+    env = {**os.environ, "RENV_CONFIG_AUTOLOADER_ENABLED": "FALSE", **(extra_env or {})}
 
     try:
         proc = subprocess.run(
@@ -128,8 +235,15 @@ def run_r_strategy(
         return RStrategyResult(name=name, returns_path=out_path, n_returns=0, ok=False, error=msg)
 
     returns = _load_returns(out_path)
+    n_weights = len(load_weights(weights_out)) if weights_out is not None else 0
     return RStrategyResult(
-        name=name, returns_path=out_path, n_returns=len(returns), ok=True, error=None
+        name=name,
+        returns_path=out_path,
+        n_returns=len(returns),
+        ok=True,
+        error=None,
+        weights_path=weights_out,
+        n_weights=n_weights,
     )
 
 
@@ -146,6 +260,10 @@ def score_r_strategy(
     n_trials: int = 1,
     cohort_label: str = "",
     extra_args: tuple[str, ...] = (),
+    weights_out: str | None = None,
+    cost_bps: float = 0.0,
+    assumed_daily_turnover: float = 0.0,
+    extra_env: dict[str, str] | None = None,
 ) -> RoundResult | None:
     """Run an R strategy and score it as one continuous-PnL tournament round.
 
@@ -154,6 +272,13 @@ def score_r_strategy(
     *omitted* from the leaderboard, not recorded as a zero-PSR round. Otherwise
     returns the :class:`~sibyl.research.strategy_tournament.RoundResult` (``ic`` =
     PSR), ready to feed into the tournament's round/leaderboard machinery.
+
+    ``cost_bps``/``assumed_daily_turnover`` (default 0.0/0.0 — today's gross
+    behavior, bit-identical) apply the pre-registered net-of-cost model
+    (:func:`apply_cost_model`) to an in-memory copy of the return series before
+    scoring. The on-disk JSONL at ``out_path`` stays GROSS either way —
+    snapshots and the meta-layer consume gross and apply their own declared
+    costs; only the round fed to the tournament here is net.
     """
     result = run_r_strategy(
         script_path,
@@ -163,6 +288,8 @@ def score_r_strategy(
         rscript=rscript,
         timeout_s=timeout_s,
         extra_args=extra_args,
+        weights_out=weights_out,
+        extra_env=extra_env,
     )
     if not result.ok:
         logger.warning("score_r_strategy[%s]: run failed — round skipped", challenger_name)
@@ -175,6 +302,21 @@ def score_r_strategy(
             MIN_SCOREABLE_RETURNS,
         )
         return None
+    if cost_bps > 0:
+        dated = _load_dated_returns(out_path)
+        w = load_weights(result.weights_path)
+        rets = apply_cost_model(
+            dated, w, cost_bps=cost_bps, assumed_daily_turnover=assumed_daily_turnover
+        )
+        rr = score_round_for_strategy_pnl(
+            challenger_name=challenger_name,
+            as_of=as_of,
+            domain=domain,
+            returns=rets,
+            n_trials=n_trials,
+            cohort_label=cohort_label,
+        )
+        return replace(rr, notes=rr.notes + f" net_of_cost(cost_bps={cost_bps:g})")
     return score_round_for_strategy_pnl(
         challenger_name=challenger_name,
         as_of=as_of,

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import statistics
 from collections.abc import Sequence
 from pathlib import Path
@@ -36,6 +37,7 @@ from typing import Any
 
 from sibyl.execution.csp_executor.expectancy import ExpectancyReport, expectancy_fitness
 from sibyl.research.tournament import (
+    DSR_TRIALS_CAP,
     MAX_ACTIVE_CHALLENGERS,
     RoundResult,
     Tournament,
@@ -292,6 +294,15 @@ class StrategyTournament(Tournament):
     real, selection-bias-discounted edge to be shadow-eligible.
     """
 
+    # Wave-2 P0 B1 fix: the inherited D2 degeneracy floor (0.05) is tuned for
+    # prediction-PROBABILITY std (healthy band 0.18-0.34). Here pred_std carries
+    # DAILY RETURN VOL (healthy band ~0.005-0.02), so the inherited floor
+    # rejected every real sleeve as a "hollow expert" — the gate was
+    # structurally impassable. Keep the degeneracy protection at the right
+    # scale: a strategy with under 1% ANNUALIZED vol is flat/degenerate.
+    MIN_RETURN_VOL_ANN = 0.01
+    AUTO_PROMOTE_MIN_PRED_STD = MIN_RETURN_VOL_ANN / math.sqrt(252)
+
     def __init__(
         self,
         *,
@@ -301,6 +312,8 @@ class StrategyTournament(Tournament):
         promotion_psr_delta: float = DEFAULT_PROMOTION_PSR_DELTA,
         promotion_streak_required: int = 4,
         max_active: int = MAX_ACTIVE_CHALLENGERS,
+        model_id_prefix: str = "",
+        n_trials_floor: int = 0,
     ) -> None:
         super().__init__(
             domain=domain,
@@ -310,6 +323,55 @@ class StrategyTournament(Tournament):
             promotion_streak_required=promotion_streak_required,
             max_active=max_active,
         )
+        self.model_id_prefix = model_id_prefix
+        self.n_trials_floor = max(int(n_trials_floor), 0)
+
+    def model_id_for(self, challenger_name: str) -> str:
+        return f"{self.model_id_prefix}{challenger_name}"
+
+    def _effective_n_trials(self, concurrent: int) -> int:
+        """Wave-2 P0: deflate by the EVER-TRIED count, never just the current
+        roster — culling a dud frees compute, not statistical penalty (the
+        cull-then-DSR-weakens laundering the panel flagged). Floor comes from
+        the append-only PG strategy_trials ledger; 0 (no DB) = base behavior."""
+        return max(min(max(concurrent, self.n_trials_floor), DSR_TRIALS_CAP), 1)
+
+    def _consecutive_lead_streak(self, challenger_name: str) -> int:
+        """Wave-2 P0 scored-vs-skipped protocol: an UNSCORED week (timeout /
+        deploy-storm / missing package) PAUSES the streak instead of resetting
+        it — the sleeve wasn't beaten, it wasn't measured. A SCORED non-lead
+        round still resets. Base (binary) tournaments keep reset-on-absent:
+        their challengers score every settlement round by construction, so
+        absence there really is signal.
+
+        Known game surface (panel, accepted for Phase 0): a sleeve author
+        could intentionally fail (timeout/non-zero exit) to freeze a streak
+        before a bad week; acceptable while promotion routes no capital
+        (ADR-021) — revisit with a max-pause cap before the first real
+        promotion season."""
+        from sibyl.research.tournament import RoundResult
+
+        rounds_by_at: dict[str, dict[str, RoundResult]] = {}
+        for raw in self.state.rounds:
+            r = RoundResult(**{k: raw[k] for k in raw if k in RoundResult.__dataclass_fields__})
+            rounds_by_at.setdefault(r.round_at, {})[r.challenger_name] = r
+        streak = 0
+        for at in sorted(rounds_by_at.keys(), reverse=True):
+            cohort = rounds_by_at[at]
+            this_r = cohort.get(challenger_name)
+            if this_r is None or this_r.ic is None:
+                continue  # unscored round for THIS sleeve → pause, not reset
+            best_other = max(
+                (r.ic for n, r in cohort.items() if n != challenger_name and r.ic is not None),
+                default=None,
+            )
+            if this_r.ic > self._baseline_reference_ic() + self.promotion_ic_delta and (
+                best_other is None or this_r.ic > best_other
+            ):
+                streak += 1
+            else:
+                break
+        return streak
 
 
 class FuturesTournament(StrategyTournament):

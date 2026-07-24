@@ -33,6 +33,57 @@ gross is acceptable for a first cut). This is exactly what
 `strategy_tournament._load_returns` reads. An empty file is a valid *no-signal*
 result (the harness skips the round); it is **not** a failure.
 
+## Output v2 — target weights (wave-2)
+
+An optional second output, the sleeve's held book, so the flywheel can verify
+*what was actually traded* instead of trusting the return series on faith:
+
+```
+Rscript <strategy>.R --as-of YYYY-MM-DD --data-dir <prices_dir> \
+  --out <returns.jsonl> --weights-out <weights.jsonl>
+```
+
+`--weights-out` is **optional** — its absence is backward-compatible (old
+invocations, and sleeves that haven't been retrofitted yet, are unaffected;
+`rstrat_parse_args()$weights_out` is `NULL` when the flag is not passed).
+
+JSONL — one line per rebalance date, ascending:
+
+```
+{"date": "2024-01-03", "weights": {"AAPL": 0.12, "MSFT": -0.12}}
+{"date": "2024-01-04", "weights": {"AAPL": 0.08, "MSFT": -0.08, "GOOG": 0.04}}
+```
+
+`weights[t]` is the book **HELD OVER the return interval ending at the next
+emitted return date** — i.e.
+
+```
+return[t+1] = Σ_i weights[t][i] × asset_return_i[t+1]        (gross)
+```
+
+**Same-pass invariant.** Weights and returns MUST be produced from the same
+signal vector in the same script pass — capture the exact weight vector the
+return sum already consumes, in place, as it is computed. Emitting weights
+from a second/reconstructed code path (a separate refit, a recomputation from
+the return series, etc.) is **forbidden**: it can silently drift from what was
+actually used to realize the return, defeating the entire point of this
+output.
+
+**Promotion eligibility.** Weights emission is **required** for promotion
+eligibility (wave-2 onward) — a sleeve without `--weights-out` support cannot
+be trusted at shadow/live gates, only paper-scored. `roster.toml` marks
+retrofitted sleeves with `weights = true`.
+
+**Book convention** (also declared per-sleeve in `roster.toml`'s `book` field):
+- `neutral` — dollar-neutral book, `Σ|w| = 1` (gross-normalized, e.g. via
+  `rstrat_neutralize_weights`).
+- `long_only` — `Σw ∈ [0, 1]` (no shorts, at most fully invested).
+
+Non-finite weights are dropped per-date by `rstrat_write_weights` before
+writing; a date with no survivors after that filter still writes with an empty
+`weights: {}` object (a valid flat day, mirroring the returns contract's empty
+file = no-signal convention).
+
 ## Rules
 
 1. **Exit 0 on success, non-zero on failure.** A missing package or a data error
@@ -53,6 +104,20 @@ result (the harness skips the round); it is **not** a failure.
 5. **Halt-gap guard**: a return spanning more than `GAP_MAX_CAL_DAYS = 5`
    calendar days between consecutive available rows is a halt/gap artifact, not
    a daily return — the shared loaders DROP it. Do not defeat this.
+
+## Null sleeves (wave-2)
+
+Not every entrant is a strategy. `roster.toml` rows with `kind = "null"`
+(`null_equal_weight.R`, `null_shuffled.R`) obey this same output contract —
+same invocation, same daily-fractional-return JSONL — but are **returns-only,
+never promoted**: they exist to anchor the tournament's DSR `n_trials` count
+and expose its false-positive floor, not to win. `_maybe_auto_promote`
+pre-filters on `kind != "strategy"` before a round ever reaches the DSR/streak
+gate, so a null can never be auto-promoted regardless of its scored PSR. A
+new `kind = "null"` (or `"meta"`) entrant should follow the same convention:
+satisfy the wire contract, skip weights emission (no book to verify), and
+rely on `roster.toml`'s `kind` field — not a special case in the harness — to
+stay permanently promotion-ineligible.
 
 ## Strategies
 

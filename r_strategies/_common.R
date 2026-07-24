@@ -26,13 +26,32 @@ rstrat_parse_args <- function() {
     if (length(i) == 1 && i < length(args)) args[i + 1] else default
   }
   opts <- list(
-    as_of    = get_opt("--as-of"),
-    data_dir = get_opt("--data-dir", "data/equities/prices"),
-    out      = get_opt("--out")
+    as_of       = get_opt("--as-of"),
+    data_dir    = get_opt("--data-dir", "data/equities/prices"),
+    out         = get_opt("--out"),
+    weights_out = get_opt("--weights-out")
   )
   if (is.null(opts$as_of)) stop("--as-of is required (PIT cutoff; NULL would disable the date filter)")
   if (is.null(opts$out)) stop("--out is required")
   opts
+}
+
+# Deterministic per-run, PER-SLEEVE seed: same (as_of, strategy) => same RNG
+# stream, so a re-run of the same vintage reproduces byte-identical output
+# (weights/returns consistency disputes become decidable). strategy_name is
+# REQUIRED in spirit: seeding every sleeve identically from as_of alone
+# would draw the SAME random sequence in all stochastic sleeves — artificial
+# cross-sleeve correlation the tournament would misread as structure (panel
+# finding). Sleeves with any stochastic step MUST call this immediately
+# after rstrat_parse_args(), passing their own script stem. The hash is
+# position-weighted (character index as weight) so anagram strategy names
+# (e.g. "strat_ab" vs "strat_ba") don't collide into one RNG stream.
+rstrat_seed <- function(as_of, strategy_name, offset = 0L) {
+  stopifnot(nzchar(strategy_name))  # REQUIRED: as_of-only seeding would give every sleeve one stream
+  chars <- utf8ToInt(paste0(as_of, "|", strategy_name))
+  # position-weighted so anagram names don't collide into one RNG stream
+  h <- sum(chars * seq_along(chars)) %% 999983L
+  set.seed(h * 1000L + offset)
 }
 
 # Tickers available in the price cache (parquet stems).
@@ -66,11 +85,31 @@ rstrat_write_returns <- function(out_path, dates, returns) {
   on.exit(close(con))
   for (i in seq_along(returns)) {
     writeLines(
-      toJSON(list(date = as.character(dates[i]), return = returns[i]), auto_unbox = TRUE),
+      toJSON(list(date = as.character(dates[i]), return = returns[i]),
+              auto_unbox = TRUE, digits = 10),
       con
     )
   }
   invisible(length(returns))
+}
+
+# Contract v2 (wave-2): emit the book HELD OVER the next return interval.
+# weights_list: named list keyed by date string -> named numeric vector of
+# per-ticker weights. Non-finite weights are dropped per-date; an empty book
+# writes the date with an empty object (a valid flat day).
+rstrat_write_weights <- function(out_path, weights_list) {
+  dir.create(dirname(out_path), recursive = TRUE, showWarnings = FALSE)
+  con <- file(out_path, open = "w")
+  on.exit(close(con))
+  for (d in names(weights_list)) {
+    w <- weights_list[[d]]
+    w <- w[is.finite(w)]
+    writeLines(jsonlite::toJSON(
+      list(date = d, weights = as.list(w)),
+      auto_unbox = TRUE, digits = 10
+    ), con)
+  }
+  invisible(out_path)
 }
 
 # Halt-gap guard for daily returns: a return spanning more than this many

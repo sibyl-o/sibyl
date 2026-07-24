@@ -813,6 +813,13 @@ class Tournament:
     # with the IC point check below — it can only make promotion harder.
     AUTO_PROMOTE_P_THRESHOLD = 0.90
 
+    def model_id_for(self, challenger_name: str) -> str:
+        """Registry model_id for a challenger. Base: identity. Subclasses whose
+        registry rows are namespaced (rstrat_<name>, ocaml_<name>) override so
+        auto_promote_eligible promotes the id that actually exists (wave-2 P0
+        B2 — the bare-stem lookup hard-failed with no_registered_artifact)."""
+        return challenger_name
+
     def is_auto_promotable(
         self,
         entry: LeaderboardEntry,
@@ -1127,7 +1134,7 @@ class Tournament:
             # legitimate shadow), so the variant never shipped. parent_model_id
             # stays on the spec purely as lineage; it must never be a target.
             parent_model_id = spec.get("parent_model_id") or ""
-            model_id = entry.challenger_name
+            model_id = self.model_id_for(entry.challenger_name)
             # An entry whose own name IS its parent is the incumbent, not a
             # distinct challenger — promoting it to shadow_production would
             # re-shadow production. Refuse (the exact mis-key symptom).

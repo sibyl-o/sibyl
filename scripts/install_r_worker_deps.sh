@@ -43,7 +43,16 @@ export RENV_CONFIG_AUTOLOADER_ENABLED=FALSE
 echo "═══ Installing R worker accelerator deps into the USER lib on $(hostname) ═══"
 
 Rscript - <<'EOF'
-options(repos = c(CRAN = "https://cloud.r-project.org"))
+# Dated Posit Package Manager snapshot, not the rolling CRAN mirror —
+# reproducibility for the whole dependency CLOSURE (wave-2 P0 T14). A bare
+# version pin (versions <- c(...) below) only fixes the named packages;
+# remotes::install_version still resolves each package's OWN dependencies
+# against whatever CRAN has *today*, so a transitive dep can drift out from
+# under a pinned top-level version on a future host. Snapshotting the repo
+# freezes the entire closure to one point in time. Set before the
+# remotes::install_version loop (and before remotes itself installs) so both
+# paths resolve against the frozen snapshot.
+options(repos = c(CRAN = "https://packagemanager.posit.co/cran/2026-07-23"))
 target <- .libPaths()[1]
 cat(sprintf("target library: %s\n", target))
 if (grepl("renv/library", target, fixed = TRUE)) {

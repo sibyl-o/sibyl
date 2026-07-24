@@ -17,15 +17,14 @@ Wants=network-online.target
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
-ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/run_r_strategies.py
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/run_r_strategies.py --workers 4
 
-# Whole-run cap: 26 sequential strategies x <=900s per-strategy subprocess budget
-# (r_strategy_runner.DEFAULT_TIMEOUT_S) = 23400s worst case. The old 1800s was
-# sized for the 6-strategy suite and would have killed the weekly run mid-loop
-# (review finding, 2026-07-18). Typical run is far shorter (~30-45 min); this is
-# a hang backstop, not a budget.
-TimeoutStartSec=25200
-MemoryMax=2G
+# Whole-run cap under the wave-2 4-worker parallel runner: ~40 sleeves / 4
+# workers with the 1800s heavy tier fully hung ~= 18000s worst case; 21600
+# (6h) adds headroom. (25200 was the 26-sequential sizing; 40 sequential
+# would have needed 36000+ — parallelism is what keeps this budget sane.)
+TimeoutStartSec=21600
+MemoryMax=4G
 NoNewPrivileges=yes
 StandardOutput=journal
 StandardError=journal
