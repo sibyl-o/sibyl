@@ -267,6 +267,24 @@ def test_msgarch_regime_weights_reconcile(tmp_path):
     assert flat_checked > 0, "Pre-floor (avail < MSGARCH_WINDOW_FLOOR) dates should be flat"
 
 
+def test_emd_multiscale_weights_reconcile(tmp_path):
+    """emd_multiscale.R (wave-2 P1 T9) — EMD (`EMD::emd`) trend extraction
+    (residue + last/lowest-frequency IMF) timing on the rstrat_scaled_ew_book
+    scaffold. Uses the SHARED 260-bar `_write_panel` fixture (not a dedicated
+    one, unlike T7/T8's GARCH fixtures) — this sleeve's EMD_WINDOW_FLOOR=126
+    is reached well inside the shared panel's 260 dates (like ssa_trend.R/T6),
+    and is NOT all-flat there (verified empirically: 131 non-flat / 127 flat
+    weight-rows across 258 written dates on this fixture), so the shared
+    panel is sufficient per the plan's guidance and no divergent fixture copy
+    is needed. Only every REFIT_EVERY=21-bar decision date is ever in the
+    small-panel-fallback branch here (260 dates never reaches the 504-bar
+    production window), so this test exercises the fallback path exclusively
+    — the production-window branch is gmk/real-cache territory."""
+    checked, flat_checked = _run_sleeve_and_reconcile(tmp_path, "emd_multiscale.R", n_tickers=25)
+    assert checked >= 20
+    assert flat_checked > 0, "Timing sleeve should have at least one flat day in the synthetic run"
+
+
 @pytest.mark.parametrize(
     "sleeve",
     [
@@ -276,6 +294,7 @@ def test_msgarch_regime_weights_reconcile(tmp_path):
         "ssa_trend.R",
         "tail_damped_vol_target.R",
         "msgarch_regime.R",
+        "emd_multiscale.R",
     ],
 )
 def test_wave2_sleeves_smoke(tmp_path, sleeve):
