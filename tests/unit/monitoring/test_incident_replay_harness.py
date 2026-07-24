@@ -82,3 +82,28 @@ def test_fake_store_enforces_single_open_per_signature():
     )
     assert a.inserted is True and b.inserted is False  # partial-index behavior
     assert a.id == b.id
+
+
+def test_fake_store_active_incident_returns_most_recent():
+    store = FakeIncidentStore()
+    a = store.record(
+        signature_hash="s1",
+        signature_debug="d",
+        event_type="risk_breach",
+        domain="crypto",
+        entity="e1",
+        severity="critical",
+        payload={},
+    )
+    b = store.record(
+        signature_hash="s2",
+        signature_debug="d",
+        event_type="risk_breach",
+        domain="crypto",
+        entity="e2",
+        severity="critical",
+        payload={},
+    )
+    # two active incidents share (event_type, domain); most-recent (highest id) wins
+    assert store.active_incident("risk_breach", "crypto") == b.id
+    assert b.id > a.id

@@ -50,10 +50,11 @@ class FakeIncidentStore:
         return IncidentUpsert(id=row["id"], occurrence_count=row["count"], inserted=False)
 
     def active_incident(self, event_type: str, domain: str | None) -> int | None:
-        for r in self._by_sig.values():
-            if r["event_type"] == event_type and r["domain"] == domain:
-                return int(r["id"])
-        return None
+        matching = [r for r in self._by_sig.values()
+                    if r["event_type"] == event_type and r["domain"] == domain]
+        if not matching:
+            return None
+        return int(max(matching, key=lambda r: r["id"])["id"])
 
     def schedule_close(self, incident_id: int) -> bool:
         for r in self._by_sig.values():
@@ -132,12 +133,12 @@ def run_storm(events: list[dict], *, rate_limit_seconds: float) -> StormReport:
 # Coverage inventory: which alert emit sites reach ingress. Grep-derived list
 # from the P0 wiring (webhook stack per-caller in P1; AlertManager wired in P0).
 _EMIT_SITES = [
-    {"stack": "AlertManager", "site": "cli/factory.py:3008", "reaches_ingress": True},
+    {"stack": "AlertManager", "site": "cli/factory.py:3012", "reaches_ingress": True},
     {
         "stack": "WebhookNotifier",
-        "site": "from_env() (~12 callers)",
+        "site": "from_env() (~34 call sites)",
         "reaches_ingress": False,
-        "note": "P1: thread incident_hook through each from_env call site",
+        "note": "P1: thread incident_hook (~34 sites across ~22 files)",
     },
 ]
 
