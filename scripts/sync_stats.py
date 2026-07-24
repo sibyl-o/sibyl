@@ -168,13 +168,17 @@ def _rules_for(rel_path: str) -> list[tuple[re.Pattern[str], object]]:
             # caught + fixed by /sync 2026-07-22). SQL/Stan stay pass-through
             # (no counter below; they change rarely and by hand).
             (
+                # R count may carry a descriptive parenthetical (e.g. "84 R
+                # (r_strategies/, 37 discoverable + ...)") — tolerate it AND
+                # preserve it verbatim on rewrite (group 1), don't drop it.
                 re.compile(
-                    r"~\d+ Python src \+ \d+ R \+ (\d+) SQL \+ (\d+) Stan \+ "
+                    r"~\d+ Python src \+ \d+ R( \([^)]*\))? \+ (\d+) SQL \+ (\d+) Stan \+ "
                     r"\d+ OCaml \+ \d+ deploy units, ~\d+K LOC src, \d+ alembic migrations"
                 ),
                 lambda m, s: (
-                    f"~{s['python_src_files']} Python src + {s['r_files']} R + {m.group(1)} SQL "
-                    f"+ {m.group(2)} Stan + {s['ocaml_files']} OCaml + {s['systemd_total']} "
+                    f"~{s['python_src_files']} Python src + {s['r_files']} R"
+                    f"{m.group(1) or ''} + {m.group(2)} SQL "
+                    f"+ {m.group(3)} Stan + {s['ocaml_files']} OCaml + {s['systemd_total']} "
                     f"deploy units, ~{s['src_loc_k']}K LOC src, "
                     f"{s['alembic_migrations']} alembic migrations"
                 ),
@@ -202,8 +206,10 @@ def _rules_for(rel_path: str) -> list[tuple[re.Pattern[str], object]]:
             # (previously UNANCHORED — no rule matched this row at all, so it
             # silently rotted at "50 files"; added 2026-07-22.)
             (
-                re.compile(r"\| R scripts \| \d+ files \|"),
-                lambda m, s: f"| R scripts | {s['r_files']} files |",
+                # Tolerate + preserve an optional descriptive parenthetical
+                # (see the matching CLAUDE.md rule above for why).
+                re.compile(r"\| R scripts \| \d+ files( \([^)]*\))? \|"),
+                lambda m, s: f"| R scripts | {s['r_files']} files{m.group(1) or ''} |",
             ),
             # Stats table:  | OCaml source | 235 files (124 lib + 111 test, ~24K + ~25K LOC) |
             (
