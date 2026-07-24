@@ -1,7 +1,7 @@
 #!/usr/bin/env Rscript
 # Strategy: tail-damped GARCH-t vol target (rugarch).
 #
-# PIT convention (verbatim, plan-mandated): decision t: inputs <= t-1; earns
+# PIT convention (verbatim, matching the established T5/T6 codebase convention): decision t: inputs <= t-1; earns
 # r[t+1].
 #
 # AMENDED at T1 (plan note, verbatim): `GAS` (the originally-planned package
@@ -88,7 +88,11 @@ garch_exposure_signal <- function(idx_ret, pos, spec) {
     max(GARCH_WINDOW_FLOOR, avail - 1L)   # small-panel fallback (thin-data convention)
   }
   win <- idx_ret[(pos - window_eff + 1L):pos]
-  fit <- tryCatch(ugarchfit(spec, win, solver = "hybrid"), error = function(e) NULL)
+  fit <- tryCatch(
+    ugarchfit(spec, win, solver = "hybrid",
+              solver.control = list(rseed = 20260724L)),  # rseed: gosolnp (hybrid's last-resort fallback) seeds from wall-clock when unset — a fired fallback would break vintage reproducibility; solver.control$rseed is the only lever that reaches it (verified in rugarch internals, T7 review)
+    error = function(e) NULL
+  )
   if (is.null(fit) || fit@fit$convergence != 0) return(NA_real_)
   fc <- tryCatch(ugarchforecast(fit, n.ahead = 1), error = function(e) NULL)
   if (is.null(fc)) return(NA_real_)

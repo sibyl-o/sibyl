@@ -234,7 +234,7 @@ def test_tail_damped_vol_target_weights_reconcile(tmp_path):
     dates; verified empirically, see the T7 report). The dedicated fixture's
     900 bars of fat-tailed random returns cross the floor with ~630 panel
     bars still remaining and fit nu_hat in a realistic 5-12 range, giving 635
-    non-flat and 253 flat (pre-floor, deterministic position-count) dates in
+    non-flat and 252 flat (pre-floor, deterministic position-count) dates in
     this run."""
     checked, flat_checked = _run_sleeve_and_reconcile(
         tmp_path,
