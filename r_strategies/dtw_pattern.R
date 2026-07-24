@@ -102,6 +102,11 @@
 # anywhere in this file. No `rstrat_seed()` call (no stochastic step).
 suppressMessages(library(dtwclust))
 suppressMessages(library(proxy))
+# proxy registration is dtwclust's .onLoad side effect -- fail LOUD at startup
+# if absent (a mid-universe error in the 1800s tier would silently cost the
+# Sunday scored-count). Verified empirically: proxy::pr_DB$get_entry_names()
+# returns the registered name in UPPERCASE ("DTW_BASIC"), hence tolower().
+stopifnot("dtw_basic" %in% tolower(proxy::pr_DB$get_entry_names()))
 this_file <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))
 this_dir <- if (length(this_file)) dirname(normalizePath(this_file)) else "r_strategies"
 source(file.path(this_dir, "_common.R"))

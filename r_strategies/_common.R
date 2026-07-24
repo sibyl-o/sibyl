@@ -330,6 +330,10 @@ rstrat_neutralize_weights <- function(raw) {
 # full-length exposure signal that occasionally goes to 0 produces a
 # continuous, gap-free return series.
 #
+# Membership asymmetry (documented for reproducibility): a name finite at t
+# but missing t+1 realizes 0; a name missing at t but newly finite at t+1 is
+# NOT in the t book — standard reference-sleeve convention.
+#
 # Output: list(dates=, returns=, weights_list=). dates/returns are
 # REALIZATION-dated (t+1) and length-matched, ready for rstrat_write_returns;
 # weights_list is keyed by DECISION date (t) and ready for rstrat_write_weights
@@ -341,6 +345,9 @@ rstrat_scaled_ew_book <- function(panel, w) {
   n <- length(all_dates)
   key <- as.character(all_dates)
   w_names <- names(w)
+  if (length(w) > 0L && is.null(w_names)) {
+    stop("rstrat_scaled_ew_book: w must be a NAMED vector/list keyed by as.character(decision date) — an unnamed w would silently produce an all-flat book")
+  }
 
   returns <- rep(NA_real_, n)
   weights_list <- list()
@@ -355,6 +362,7 @@ rstrat_scaled_ew_book <- function(panel, w) {
     # rather than erroring, for either a named vector or a named list.
     wi <- match(d_t, w_names)
     wt <- if (is.na(wi)) NA_real_ else suppressWarnings(as.numeric(w[[wi]]))
+    if (length(wt) != 1L) wt <- NA_real_  # a length-0/multi element from a list w must not crash the loop mid-panel
 
     cur <- mat[i, ]
     ok <- is.finite(cur)
@@ -412,11 +420,18 @@ rstrat_rs_var <- function(o, h, l, c) {
 # the PRIOR bar's close, i.e. c_prev[i] == c[i-1] for a contiguous series —
 # callers pass it explicitly rather than this helper re-deriving it, so a
 # caller with its own gap-guarded return series controls what "prior" means).
-# Composition (the brief's fixed-k convention, not Yang & Zhang (2000)'s
-# n-dependent optimal k* = 0.34 / (1.34 + (n+1)/(n-1)); k*  ->  0.34 as n grows,
-# so the fixed constant is that large-window limit, deliberately simplified
-# here since every sleeve's YZ window is well above the range where the two
-# diverge materially):
+# Composition (Yang & Zhang (2000)'s n-DEPENDENT optimal weight, computed
+# per rolling window length — corrected 2026-07-24 panel review; a prior
+# revision here hard-coded k=0.34 and mislabeled it "the large-n limit of
+# k*", but 0.34 is the FORMULA'S NUMERATOR, not the limit:
+#   k* = 0.34 / (1.34 + (n+1)/(n-1))
+# As n -> infinity, (n+1)/(n-1) -> 1, so k* -> 0.34/2.34 ~= 0.1453 — NOT
+# 0.34. At n=21 (every current caller's window length), k* ~= 0.139. The old
+# fixed k=0.34 therefore over-weighted sigma_c^2 by roughly 0.34/0.139 ~= 2.4x
+# relative to the paper's own optimum at that window length. `k = NULL` (the
+# new default) computes k* from n exactly as above; a caller may still pass a
+# fixed k explicitly (e.g. to reproduce a specific published parametrization
+# or an old backtest) and this function will use it as given, unweighted):
 #   sigma_YZ^2 = sigma_o^2 + k*sigma_c^2 + (1-k)*sigma_rs^2
 # where, over each rolling window of length n ending at index i:
 #   sigma_o^2  = sample variance (var(), n-1 divisor) of the overnight
@@ -431,11 +446,12 @@ rstrat_rs_var <- function(o, h, l, c) {
 # output, not by this function). NA for i < n (insufficient history) and for
 # any window containing an invalid bar (non-finite/non-positive o/h/l/c/c_prev)
 # — one bad bar poisons its window rather than silently shrinking the sample.
-rstrat_yz_var <- function(o, h, l, c, c_prev, n, k = 0.34) {
+rstrat_yz_var <- function(o, h, l, c, c_prev, n, k = NULL) {
   m <- length(o)
   stopifnot(length(h) == m, length(l) == m, length(c) == m, length(c_prev) == m)
   out <- rep(NA_real_, m)
   if (n < 2L || m < n) return(out)
+  if (is.null(k)) k <- 0.34 / (1.34 + (n + 1) / (n - 1))
 
   bad <- !(is.finite(o) & o > 0 & is.finite(h) & h > 0 & is.finite(l) & l > 0 &
              is.finite(c) & c > 0 & is.finite(c_prev) & c_prev > 0)

@@ -555,6 +555,73 @@ def test_edm_nonlinear_weights_reconcile(tmp_path):
     assert flat_checked > 0, "Timing sleeve should have at least one flat day in the synthetic run"
 
 
+def test_edm_tau_backward_only():
+    """edm_nonlinear.R (wave-2 P1 T13, pre-merge panel review) -- direct proof
+    that rEDM's `tau = -1` Simplex embedding never reads forward in time, the
+    leak class edm_nonlinear.R's own `stopifnot(pos_boundary <= pos_min)` /
+    `stopifnot(pos_boundary < target_min)` PIT assertions CANNOT see (those
+    only pin index ARITHMETIC on the sleeve's own anchor/lib bookkeeping --
+    they say nothing about whether rEDM's internal embedding or neighbor
+    search actually honors the `lib=`/`tau=` boundaries it's told). Builds a
+    ~200-row synthetic series directly (no panel/parquet fixture -- this is
+    an rEDM-library-behavior proof, not a sleeve-invocation test) and calls
+    `rEDM::Simplex` with the sleeve's own parametrization (E=3, tau=-1, Tp=1,
+    `lib = "1 150"`).
+
+    Note on `pred`: the plan's `pred "160 160"` is a single-point range, which
+    this rEDM build (1.15.4) rejects outright ("prediction start 160 exceeds
+    end 160" -- verified empirically). `pred = "160 161"` is the minimal valid
+    range that still isolates ONE forecast: with `Tp = 1` the output's `time`
+    column is the TARGET time (anchor + Tp), so `time == 161` is exactly the
+    anchor-160 forecast the plan intends -- verified empirically identical
+    across several wider pred ranges that all include anchor 160.
+
+    Test: compute that anchor-160 forecast once, then PERTURB rows 165:200
+    (strictly after both the anchor (160) and its Tp=1 target (161), and
+    strictly outside `lib = "1 150"`) by adding a huge constant, and recompute.
+    If tau=-1 embeddings or the neighbor search ever read past the anchor (or
+    past the lib boundary), the forecast would change. A `identical()`
+    positive control (perturbing the anchor row itself, not committed here as
+    a separate test -- verified manually during authoring) confirms this
+    harness DOES detect a real change when one exists, so an unchanged result
+    here is a meaningful backward-only proof, not a vacuously-passing no-op."""
+    r_code = """
+suppressMessages(library(rEDM))
+set.seed(20260724)
+n <- 200
+x <- cumsum(rnorm(n, sd = 1)) + sin(seq_len(n) / 7)
+df <- data.frame(time = seq_len(n), ret = x)
+
+fc <- function(d) {
+  sx <- rEDM::Simplex(dataFrame = d, lib = "1 150", pred = "160 161",
+                       E = 3, tau = -1, Tp = 1, columns = "ret", target = "ret",
+                       showPlot = FALSE)
+  sx$Predictions[sx$time == 161]
+}
+
+before <- fc(df)
+
+df_perturbed <- df
+df_perturbed$ret[165:200] <- df_perturbed$ret[165:200] + 1e6
+after <- fc(df_perturbed)
+
+cat(sprintf("BEFORE=%.17g AFTER=%.17g\\n", before, after))
+if (!identical(before, after)) {
+  stop("LEAK: anchor-160 forecast changed after perturbing rows 165:200 (future of the pred anchor)")
+}
+cat("BACKWARD_ONLY_OK\\n")
+"""
+    proc = subprocess.run(
+        ["Rscript", "-e", r_code],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={"RENV_CONFIG_AUTOLOADER_ENABLED": "FALSE", "PATH": os.environ["PATH"]},
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "BACKWARD_ONLY_OK" in proc.stdout
+
+
 def test_amihud_illiquidity_xsec_smoke(tmp_path):
     """amihud_illiquidity_xsec.R (wave-2 P1 T14) -- Amihud (2002) illiquidity-
     premium cross-sectional tilt (base R, no specialist package), the wave's

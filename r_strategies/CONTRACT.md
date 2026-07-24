@@ -187,6 +187,12 @@ Contract-v2 from day one (weights emission required, `book`/`cost_bps`/
 | `dollar_volume_reversal.R` | Campbell-Grossman-Wang high-volume reversal — literal `-ret_5d × dollar_vol_z_5d` (5-bar cumulative return over (t−6, t−1] × trailing-5-bar dollar-volume mean vs that name's own trailing-63-bar dollar-volume mean/sd, both windows ending t−1, >=5-of-5 return floor + >=42-of-63 dollar-volume floor per name else excluded that rebalance), no sign gate — high-volume moves revert, low-volume moves drift by construction — book recomputed FRESH every day (no refit/carry cadence, daily rebalance), neutralized book (`rstrat_neutralize_weights`) | none (base R) |
 | `vwap_pressure.R` | VWAP-pressure continuation — per-bar `(close−vwap)/vwap`, cross-sectional zscore of the trailing 5-bar mean pressure (window ending t−1) over names clearing a LOUD >=80%-of-63-bar finite-AND-positive vwap coverage floor (vwap<=0 treated as missing), 5-bar-refit book carried + re-emitted daily, neutralized book (`rstrat_neutralize_weights`); <20 coverage-gated survivors on a refit is an ABSENT day (no weights row, no return row — a deliberate deviation from the wave's other carried-book sleeves' empty-book-realizes-0 convention, since real vwap coverage is unverified) | none (base R); companion `_common.R::rstrat_load_ohlcv` extension surfaces `vwap` (previously ignored despite being named in this file's own data-layout line above) |
 
+Scoring-window convention: wave-2 timing sleeves emit exact-0 returns through
+their warmup (continuous series from panel start); wave-1 sleeves emit from
+first-active-date (variable n). Zero-padding DEFLATES per-period Sharpe while
+raising n — conservative, but the two conventions are not directly
+comparable; noted for the tournament reader.
+
 All strategies are scored into the `rstrat` `StrategyTournament` by
 `scripts/run_r_strategies.py` (weekly via `sibyl-r-strategies.timer`) — the
 flywheel ranks them; only sustained leaders become shadow-soak eligible.
