@@ -1,0 +1,19 @@
+[Unit]
+Description=Sibyl aged-open settlement reconciler (M5: cache replay + bulk-API backstop)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/run_settlement_reconciler.py --execute
+TimeoutStartSec=600
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-settlement-reconciler
+
+[Install]
+WantedBy=default.target

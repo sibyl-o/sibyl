@@ -509,6 +509,7 @@ class AlphaEventLedger:
         outcome: bool,
         realized_value: float | None,
         settled_at: datetime,
+        settle_reason: str = "forecast",
     ) -> int:
         """Back-fill EVERY open forecast row for one contract — ADR-021 #52-weather.
 
@@ -528,14 +529,16 @@ class AlphaEventLedger:
         settled_price = 100 if outcome_b else 0
         try:
             # CTE so a multi-row ``UPDATE ... RETURNING`` collapses to a single count row
-            # (``execute_returning`` is fetchone). settle_reason='forecast' marks the
-            # observe-only provenance; pnl/gross/cost are zeroed (never traded).
+            # (``execute_returning`` is fetchone). settle_reason marks the observe-only
+            # provenance — 'forecast' for the live settle sweep (default), or a
+            # 'reconciler_*' value when the M5 settlement reconciler back-fills an
+            # aged-open row from cache/API; pnl/gross/cost are zeroed (never traded).
             row = db.execute_returning(
                 "WITH upd AS ("
                 "UPDATE alpha_event_ledger SET "
                 "outcome=%s, settled_price_cents=%s, gross_pnl_cents=0, "
                 "cost_cents=NULL, realized_pnl_cents=0, settled_at=%s, "
-                "settle_reason='forecast', realized_value=%s "
+                "settle_reason=%s, realized_value=%s "
                 "WHERE contract_id=%s AND model_id=%s AND model_version=%s "
                 "AND settled_at IS NULL AND COALESCE(is_backtest, FALSE)=FALSE "
                 "RETURNING 1) SELECT count(*) FROM upd",
@@ -543,6 +546,7 @@ class AlphaEventLedger:
                     outcome_b,
                     settled_price,
                     settled_at,
+                    str(settle_reason),
                     realized_value,
                     str(contract_id),
                     str(model_id),
