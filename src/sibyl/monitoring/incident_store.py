@@ -82,3 +82,57 @@ class IncidentStore:
             incident_id=incident_id, inserted=inserted, state=row_state, severity=row_severity
         )
         return IncidentUpsert(id=incident_id, occurrence_count=count, inserted=inserted)
+
+    def schedule_close(self, incident_id: int) -> bool:
+        """Recovery seen — SCHEDULE a close (hysteresis). Any later fault cancels it."""
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE incidents SET recovery_pending_since = now() "
+                f"WHERE id=%s AND state IN {_ACTIVE_STATES}",
+                (incident_id,),
+            )
+            changed = cur.rowcount > 0
+        if changed:
+            self._emit(incident_id=incident_id, state="recovery_pending")
+        return changed
+
+    def due_closes(self, stability_seconds: int) -> list[int]:
+        """Ids whose scheduled close has been stable for the window (no re-fault)."""
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id FROM incidents "
+                f"WHERE state IN {_ACTIVE_STATES} "
+                "AND recovery_pending_since IS NOT NULL "
+                "AND recovery_pending_since < now() - (%s * interval '1 second')",
+                (stability_seconds,),
+            )
+            return [int(r[0]) for r in cur.fetchall()]
+
+    def close(self, incident_id: int, *, close_reason: str) -> bool:
+        """Mark resolved. Guarded so only an active row transitions (idempotent)."""
+        if close_reason not in {"auto_resolved", "operator_resolved", "superseded"}:
+            raise ValueError(f"bad close_reason: {close_reason!r}")
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE incidents SET state='resolved', close_reason=%s, "
+                "recovery_pending_since=NULL "
+                f"WHERE id=%s AND state IN {_ACTIVE_STATES}",
+                (close_reason, incident_id),
+            )
+            changed = cur.rowcount > 0
+        if changed:
+            self._emit(incident_id=incident_id, state="resolved", close_reason=close_reason)
+        return changed
+
+    def active_incident(self, event_type: str, domain: str | None) -> int | None:
+        """Id of an active incident of this (event_type, domain), for inhibition."""
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id FROM incidents "
+                "WHERE event_type=%s AND domain IS NOT DISTINCT FROM %s "
+                f"AND state IN {_ACTIVE_STATES} "
+                "ORDER BY id DESC LIMIT 1",
+                (event_type, domain),
+            )
+            row = cur.fetchone()
+            return int(row[0]) if row else None

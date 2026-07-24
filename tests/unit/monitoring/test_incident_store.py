@@ -105,3 +105,54 @@ def test_record_event_hook_failure_does_not_break_write(fake_db):
             signature_hash="s", signature_debug="d", event_type="x",
             domain="d", entity="e", severity="critical", payload={},
         )  # must not raise
+
+
+def test_schedule_close_sets_recovery_pending_and_guards_active(fake_db):
+    db, cur = fake_db
+    cur.rowcount = 1
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        ok = IncidentStore().schedule_close(7)
+    assert ok is True
+    sql, args = cur.execute.call_args[0]
+    assert "UPDATE incidents SET recovery_pending_since = now()" in sql
+    assert "WHERE id=%s AND state IN" in sql
+    assert args == (7,)
+
+
+def test_schedule_close_returns_false_when_no_row(fake_db):
+    db, cur = fake_db
+    cur.rowcount = 0
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        assert IncidentStore().schedule_close(7) is False
+
+
+def test_due_closes_reads_pending_older_than_window(fake_db):
+    db, cur = fake_db
+    cur.fetchall.return_value = [(3,), (9,)]
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        ids = IncidentStore().due_closes(stability_seconds=120)
+    assert ids == [3, 9]
+    sql, args = cur.execute.call_args[0]
+    assert "recovery_pending_since < now() - " in sql
+    assert args == (120,)
+
+
+def test_close_marks_resolved_with_reason(fake_db):
+    db, cur = fake_db
+    cur.rowcount = 1
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        ok = IncidentStore().close(7, close_reason="auto_resolved")
+    assert ok is True
+    sql, args = cur.execute.call_args[0]
+    assert "SET state='resolved', close_reason=%s" in sql
+    assert args[0] == "auto_resolved"
+
+
+def test_active_incident_returns_id_or_none(fake_db):
+    db, cur = fake_db
+    cur.fetchone.return_value = (5,)
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        assert IncidentStore().active_incident("kill_switch", "crypto") == 5
+    cur.fetchone.return_value = None
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        assert IncidentStore().active_incident("kill_switch", "crypto") is None
