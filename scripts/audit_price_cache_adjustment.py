@@ -11,8 +11,20 @@ day — the halt-gap guard (`GAP_MAX_CAL_DAYS` in `r_strategies/_common.R`)
 does not catch this because the row is present, just wrong.
 
 A bare close-ratio band both false-positives on real crashes and
-false-negatives on odd-lot splits (e.g. 3:2). Per the panel correction, a
-(ticker, date) is flagged as a SPLIT SIGNATURE only when ALL THREE hold:
+false-negatives on odd-lot splits (e.g. 3:2). A three-leg signature
+((a) ratio match, (b) volume inverse, (c) no retrace) is STILL not enough:
+an empirical run of legs (a)-(c) against the real 455-ticker gmk cache
+turned up 16 signature hits, and ALL 16 were false positives — every one an
+earnings/news CRASH that happens to land near a dyadic ratio, with
+naturally elevated volume and no 3-bar bounce (META -25.6% ~= 3/4, TGT
+2022-05-18 -24.9% ~= 3/4, SMCI 2024-10-30 -33% ~= 2/3, VTRS, CRWD, ...).
+Meanwhile the five KNOWN real splits in that same cache (NVDA 10:1
+2024-06-10, SMCI 10:1 2024-10-01, AVGO 10:1 2024-07-15, WMT 3:1 2024-02-26,
+CMG 50:1 2024-06-26) all show a close ratio ~= 1.0 — the cache IS already
+split-adjusted for these names. Legs (a)-(c) alone cannot tell a crash from
+a split because crash volume is ALSO "inverse" to the price move.
+
+A (ticker, date) is flagged as a SPLIT SIGNATURE only when ALL FOUR hold:
 
   (a) **Ratio match** — the same-day close ratio `close[t] / close[t-1]` is
       within `tolerance` (relative, default +/-1.5%) of one of the dyadic
@@ -23,12 +35,31 @@ false-negatives on odd-lot splits (e.g. 3:2). Per the panel correction, a
       double; a price RISE (ratio > 1, a reverse split) requires volume to at
       most halve. A genuine crash/gap has no reason to double same-day
       volume in lockstep with a dyadic price ratio — this is what separates
-      a split from an earnings-gap coincidence.
+      a split from an earnings-gap coincidence. In practice this alone is
+      NOT sufficient: crash volume is routinely 3-10x, easily clearing this
+      bar.
   (c) **No retrace** — the move does not reverse >=50% of itself (in log
       space) within the next `retrace_bars` bars. See `_max_retrace_fraction`
       for the exact definition. This is the crash-bounce discriminator: a
       split is permanent (the "loss" never comes back because there was
-      never a real loss), a crash-then-recovery is not.
+      never a real loss), a crash-then-recovery is not. This also isn't
+      sufficient alone — several of the 16 empirical false positives never
+      bounced (the underlying business was actually impaired).
+  (d) **Dollar-volume continuity** — the same-day dollar-volume ratio
+      `(close[t] * volume[t]) / (close[t-1] * volume[t-1])` stays within
+      `[dollar_volume_low, dollar_volume_high]` (default [0.5, 2.0]). This is
+      the discriminator legs (a)-(c) miss and the fix for the 16 empirical
+      false positives above: a genuine RAW split keeps price x volume
+      roughly continuous — the same shares trade, so a price that halves
+      and a reported volume that doubles nets to ~1x $-volume. A crash has
+      no such constraint, because it's driven by NEW selling, not an
+      accounting artifact of the share count: the TGT 2022-05-18 gap-down
+      (close ratio 0.751 ~= 3/4, volume 3.37x) computes to a dollar-volume
+      ratio of 0.751 * 3.37 = 2.53x; the SMCI 2024-10-30 crash (close ratio
+      0.667 ~= 2/3, volume 10.7x) computes to 0.667 * 10.7 = 7.2x. Both
+      clear legs (a)-(c) and are only rejected by leg (d). Leg (d) closes
+      all 16 empirical false positives without losing any of the 5 known
+      real splits (each ~1.0x dollar-volume ratio by construction).
 
 Extreme moves (close ratio outside `[extreme_low, extreme_high]`, default
 [0.5, 2.0]) are separately COUNTED as context — not flagged — regardless of
@@ -80,18 +111,25 @@ RETRACE_BARS = 3  # look this many bars forward for a bounce
 RETRACE_FRACTION = 0.5  # >=50% log-move retrace disqualifies the signature
 EXTREME_LOW = 0.5  # context-only extreme-move band (strictly outside this)
 EXTREME_HIGH = 2.0
+# Leg (d): same-day dollar-volume ratio must stay in this band. Numerically
+# the same [0.5, 2.0] band as EXTREME_LOW/HIGH but a DIFFERENT quantity (this
+# gates close*volume continuity, not the close ratio alone) — kept as
+# separate named constants so the two bands can be tuned independently.
+DOLLAR_VOLUME_LOW = 0.5
+DOLLAR_VOLUME_HIGH = 2.0
 
 REQUIRED_COLUMNS = ("date", "close")
 
 
 @dataclass(frozen=True)
 class SplitSignatureHit:
-    """One (ticker-implicit, date) row that satisfies all three signature legs."""
+    """One (ticker-implicit, date) row that satisfies all four signature legs."""
 
     date: str  # ISO date, e.g. "2024-03-15"
     close_ratio: float
     volume_ratio: float
     matched_split_ratio: float
+    dollar_volume_ratio: float  # leg (d): (close_t*vol_t)/(close_{t-1}*vol_{t-1})
 
 
 @dataclass(frozen=True)
@@ -169,15 +207,24 @@ def detect_split_signatures(
     retrace_fraction: float = RETRACE_FRACTION,
     extreme_low: float = EXTREME_LOW,
     extreme_high: float = EXTREME_HIGH,
+    dollar_volume_low: float = DOLLAR_VOLUME_LOW,
+    dollar_volume_high: float = DOLLAR_VOLUME_HIGH,
 ) -> SeriesAuditResult:
     """Detect split-signature dates in one ticker's (date, close, volume) series.
 
     `df` must carry `date` and `close` columns; `volume` is optional (absent
-    or all-NaN volume means the volume-inverse leg (b) can never confirm, so
-    no signature can be flagged for this series — the conservative default).
-    Rows are sorted ascending by `date`; non-finite/non-positive closes are
-    dropped before ratios are computed (mirrors `rstrat_load_prices`'s sanity
-    filter, so day-over-day ratios never divide by a zero/NaN close).
+    or all-NaN volume means the volume-inverse leg (b) — and therefore leg
+    (d), which also needs volume — can never confirm, so no signature can be
+    flagged for this series — the conservative default). Rows are sorted
+    ascending by `date`; non-finite/non-positive closes are dropped before
+    ratios are computed (mirrors `rstrat_load_prices`'s sanity filter, so
+    day-over-day ratios never divide by a zero/NaN close).
+
+    Leg (d) (dollar-volume continuity) is the empirically-required
+    crash-vs-split discriminator: legs (a)-(c) alone flagged 16/16 false
+    positives (earnings/news crashes near a dyadic ratio) against the real
+    gmk cache. See the module docstring for the full rationale and the
+    TGT/SMCI worked examples.
     """
     missing = [c for c in REQUIRED_COLUMNS if c not in df.columns]
     if missing:
@@ -233,12 +280,22 @@ def detect_split_signatures(
         if _max_retrace_fraction(closes, i, retrace_bars) >= retrace_fraction:
             continue  # crash-bounce discriminator: this reversed itself
 
+        # Leg (d): dollar-volume continuity. A genuine raw split keeps
+        # price x volume roughly flat (same shares trade); a crash does not
+        # (new selling, not a share-count artifact). Equivalent to
+        # (cur_close*cur_vol)/(prev_close*prev_vol) since close_ratio and
+        # volume_ratio are each already a same-day ratio.
+        dollar_volume_ratio = close_ratio * volume_ratio
+        if dollar_volume_ratio < dollar_volume_low or dollar_volume_ratio > dollar_volume_high:
+            continue  # crash discriminator: $-volume exploded, this isn't a split
+
         signatures.append(
             SplitSignatureHit(
                 date=dates[i].date().isoformat(),
                 close_ratio=close_ratio,
                 volume_ratio=volume_ratio,
                 matched_split_ratio=matched,
+                dollar_volume_ratio=dollar_volume_ratio,
             )
         )
 
@@ -254,6 +311,8 @@ def audit_data_dir(
     retrace_fraction: float = RETRACE_FRACTION,
     extreme_low: float = EXTREME_LOW,
     extreme_high: float = EXTREME_HIGH,
+    dollar_volume_low: float = DOLLAR_VOLUME_LOW,
+    dollar_volume_high: float = DOLLAR_VOLUME_HIGH,
 ) -> dict[str, SeriesAuditResult]:
     """Audit every `<TICKER>.parquet` under `data_dir`. One unreadable/malformed
     file is skipped (logged) rather than killing the whole audit — mirrors
@@ -281,6 +340,8 @@ def audit_data_dir(
             retrace_fraction=retrace_fraction,
             extreme_low=extreme_low,
             extreme_high=extreme_high,
+            dollar_volume_low=dollar_volume_low,
+            dollar_volume_high=dollar_volume_high,
         )
     return results
 
@@ -302,6 +363,7 @@ def format_report(results: dict[str, SeriesAuditResult]) -> str:
                 lines.append(
                     f"    {hit.date}: close_ratio={hit.close_ratio:.4f} "
                     f"volume_ratio={hit.volume_ratio:.2f} "
+                    f"dollar_volume_ratio={hit.dollar_volume_ratio:.2f} "
                     f"matched_split_ratio={hit.matched_split_ratio:.4f}"
                 )
         elif r.extreme_move_count:
@@ -326,7 +388,9 @@ def format_report(results: dict[str, SeriesAuditResult]) -> str:
             f"VERDICT: 0 split signatures across {len(results)} ticker(s) "
             f"({total_extreme} extreme move(s), context only)."
         )
-        lines.append("GATE: proceed — cache appears split-adjusted.")
+        lines.append(
+            "GATE: cache appears split-ADJUSTED — volume sleeves UNBLOCKED (plan T2 gate)."
+        )
     return "\n".join(lines)
 
 
@@ -337,6 +401,8 @@ def main() -> int:
     ap.add_argument("--volume-multiplier", type=float, default=VOLUME_INVERSE_MULTIPLIER)
     ap.add_argument("--retrace-bars", type=int, default=RETRACE_BARS)
     ap.add_argument("--retrace-fraction", type=float, default=RETRACE_FRACTION)
+    ap.add_argument("--dollar-volume-low", type=float, default=DOLLAR_VOLUME_LOW)
+    ap.add_argument("--dollar-volume-high", type=float, default=DOLLAR_VOLUME_HIGH)
     args = ap.parse_args()
 
     results = audit_data_dir(
@@ -345,6 +411,8 @@ def main() -> int:
         volume_multiplier=args.volume_multiplier,
         retrace_bars=args.retrace_bars,
         retrace_fraction=args.retrace_fraction,
+        dollar_volume_low=args.dollar_volume_low,
+        dollar_volume_high=args.dollar_volume_high,
     )
     print(format_report(results))
     return 0  # auditor only — the BLOCK/PROCEED gate call is the operator's
