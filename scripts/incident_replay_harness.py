@@ -1,0 +1,165 @@
+"""P0 shadow-soak replay harness (no DB, no GitHub).
+
+Feeds synthetic alert streams through IncidentIngress backed by an in-memory
+FakeIncidentStore that emulates the partial-unique-index semantics, and reports
+whether the run meets the spec's P0 exit criteria:
+  500-event storm -> <=5 issues, <=2 transitions/signature/hr, zero double-creates.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from sibyl.monitoring.incident_ingress import IncidentIngress
+from sibyl.monitoring.incident_store import IncidentUpsert
+
+
+class FakeIncidentStore:
+    """In-memory emulation of the incidents table's active-uniqueness contract."""
+
+    def __init__(self) -> None:
+        self._by_sig: dict[str, dict[str, Any]] = {}  # active incidents
+        self._next_id = 1
+
+    def record(
+        self,
+        *,
+        signature_hash: str,
+        signature_debug: str,
+        event_type: str,
+        domain: str | None,
+        entity: str | None,
+        severity: str,
+        payload: dict[str, Any],
+    ) -> IncidentUpsert:
+        row = self._by_sig.get(signature_hash)
+        if row is None:
+            row = {
+                "id": self._next_id,
+                "event_type": event_type,
+                "domain": domain,
+                "count": 1,
+                "pending_close": False,
+            }
+            self._by_sig[signature_hash] = row
+            self._next_id += 1
+            return IncidentUpsert(id=row["id"], occurrence_count=1, inserted=True)
+        row["count"] += 1
+        row["pending_close"] = False  # a new fault cancels a scheduled close
+        return IncidentUpsert(id=row["id"], occurrence_count=row["count"], inserted=False)
+
+    def active_incident(self, event_type: str, domain: str | None) -> int | None:
+        for r in self._by_sig.values():
+            if r["event_type"] == event_type and r["domain"] == domain:
+                return int(r["id"])
+        return None
+
+    def schedule_close(self, incident_id: int) -> bool:
+        for r in self._by_sig.values():
+            if r["id"] == incident_id:
+                r["pending_close"] = True
+                return True
+        return False
+
+    def due_closes(self, stability_seconds: int) -> list[int]:
+        return [r["id"] for r in self._by_sig.values() if r["pending_close"]]
+
+    def close(self, incident_id: int, *, close_reason: str) -> bool:
+        for sig, r in list(self._by_sig.items()):
+            if r["id"] == incident_id:
+                del self._by_sig[sig]
+                return True
+        return False
+
+
+class _CountingProjector:
+    def __init__(self) -> None:
+        self.opens = 0
+        self.recurrences = 0
+        self.per_sig: dict[str, int] = {}
+        self.opens_per_sig: dict[str, int] = {}
+
+    def project(self, action: dict[str, Any]) -> None:
+        act = action.get("action")
+        sig = action.get("signature", str(action.get("incident_id")))
+        if act == "open":
+            self.opens += 1
+            self.opens_per_sig[sig] = self.opens_per_sig.get(sig, 0) + 1
+        elif act == "recurrence":
+            self.recurrences += 1
+        if act in ("open", "recurrence"):
+            self.per_sig[sig] = self.per_sig.get(sig, 0) + 1
+
+
+@dataclass
+class StormReport:
+    opens: int
+    recurrences: int
+    transitions_per_sig: dict[str, int] = field(default_factory=dict)
+    double_creates: int = 0
+
+
+def run_storm(events: list[dict], *, rate_limit_seconds: float) -> StormReport:
+    store = FakeIncidentStore()
+    projector = _CountingProjector()
+    t = {"v": 0.0}
+    ingress = IncidentIngress(
+        store, projector, rate_limit_seconds=rate_limit_seconds, clock=lambda: t["v"]
+    )
+    for i, ev in enumerate(events):
+        t["v"] = float(i)  # 1 simulated second between events
+        ingress.handle(
+            event_type=ev["event_type"],
+            message=ev["message"],
+            severity=ev["severity"],
+            domain=ev.get("domain"),
+            entity=ev.get("entity"),
+            details=ev.get("details", {}),
+        )
+    # A double-create is a signature that received MORE THAN ONE "open". The
+    # partial unique index makes that impossible in the real store; the harness
+    # asserts the ingress never even requests it.
+    double_creates = sum(1 for v in projector.opens_per_sig.values() if v > 1)
+    return StormReport(
+        opens=projector.opens,
+        recurrences=projector.recurrences,
+        transitions_per_sig=dict(projector.per_sig),
+        double_creates=double_creates,
+    )
+
+
+# Coverage inventory: which alert emit sites reach ingress. Grep-derived list
+# from the P0 wiring (webhook stack per-caller in P1; AlertManager wired in P0).
+_EMIT_SITES = [
+    {"stack": "AlertManager", "site": "cli/factory.py:3008", "reaches_ingress": True},
+    {
+        "stack": "WebhookNotifier",
+        "site": "from_env() (~12 callers)",
+        "reaches_ingress": False,
+        "note": "P1: thread incident_hook through each from_env call site",
+    },
+]
+
+
+def coverage_inventory() -> list[dict]:
+    return list(_EMIT_SITES)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    import json as _json
+
+    demo = [
+        {
+            "event_type": "ledger_drift",
+            "domain": "crypto",
+            "entity": "kraken",
+            "message": f"drift {i}",
+            "severity": "critical",
+            "details": {},
+        }
+        for i in range(500)
+    ]
+    rep = run_storm(demo, rate_limit_seconds=3600.0)
+    print(_json.dumps(rep.__dict__, default=str, indent=2))
+    print("coverage:", _json.dumps(coverage_inventory(), indent=2))
