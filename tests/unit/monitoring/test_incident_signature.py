@@ -1,0 +1,46 @@
+"""Tests for incident signature normalization (pure)."""
+
+from __future__ import annotations
+
+from sibyl.monitoring.incident_signature import (
+    canonical_scope,
+    compute_signature,
+    template_reason,
+)
+
+
+def test_canonical_scope_folds_case_and_trims():
+    assert canonical_scope("  IBKR ") == "ibkr"
+    assert canonical_scope(None) == ""
+    assert canonical_scope("Alpaca") == "alpaca"
+
+
+def test_template_reason_strips_volatile_tokens():
+    # Numbers, percentages, and ids collapse so recurrences share a signature.
+    a = template_reason("drawdown -8.1% (equity: $92000)")
+    b = template_reason("drawdown -8.4% (equity: $88123)")
+    assert a == b
+    assert "<n>" in a  # magnitudes replaced by <n> placeholder
+
+
+def test_template_reason_strips_uuid_and_hex():
+    a = template_reason("order 3f2a9c1e-0b7d-4a11-9c2e-aaaa failed")
+    b = template_reason("order 91bc77de-1111-2222-3333-bbbb failed")
+    assert a == b
+
+
+def test_signature_stable_across_volatile_recurrence():
+    h1, _ = compute_signature("ledger_drift", "crypto", "kraken", "drift 3.50 at 12:01:02")
+    h2, _ = compute_signature("ledger_drift", "crypto", "Kraken", "drift 4.10 at 13:59:59")
+    assert h1 == h2  # entity case-folded + magnitudes/time stripped
+
+
+def test_signature_distinguishes_entity_and_type():
+    h_kraken, _ = compute_signature("broker_connectivity", "crypto", "kraken", "down")
+    h_ibkr, _ = compute_signature("broker_connectivity", "futures", "ibkr", "down")
+    assert h_kraken != h_ibkr
+
+
+def test_signature_debug_is_human_readable():
+    _, dbg = compute_signature("ledger_drift", "crypto", "kraken", "drift 3.50")
+    assert "ledger_drift" in dbg and "crypto" in dbg and "kraken" in dbg
