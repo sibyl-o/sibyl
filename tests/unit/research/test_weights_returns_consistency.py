@@ -159,7 +159,20 @@ def test_range_vol_timing_weights_reconcile(tmp_path):
     assert flat_checked > 0, "Timing sleeve should have at least one flat day in the synthetic run"
 
 
-@pytest.mark.parametrize("sleeve", ["null_equal_weight.R", "null_shuffled.R", "range_vol_timing.R"])
+def test_ssa_trend_weights_reconcile(tmp_path):
+    """ssa_trend.R (wave-2 P1 T6) — SSA (Rssa) trend-slope timing on the
+    rstrat_scaled_ew_book scaffold, exercising the small-panel window-shrink
+    fallback (the synthetic ~260-bar panel can never satisfy the production
+    504-bar SSA window). Only asserts checked >= 20 — SSA may be long most of
+    the synthetic panel, so flat_checked == 0 is an acceptable outcome here
+    (unlike range_vol_timing, this sleeve does not guarantee a flat day)."""
+    checked, _flat_checked = _run_sleeve_and_reconcile(tmp_path, "ssa_trend.R", n_tickers=25)
+    assert checked >= 20
+
+
+@pytest.mark.parametrize(
+    "sleeve", ["null_equal_weight.R", "null_shuffled.R", "range_vol_timing.R", "ssa_trend.R"]
+)
 def test_wave2_sleeves_smoke(tmp_path, sleeve):
     """Basic invocation-contract smoke test: exit 0, non-empty >100-row
     returns file. Covers both the frozen nulls and wave-2 P1+ strategy

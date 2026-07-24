@@ -172,6 +172,7 @@ Contract-v2 from day one (weights emission required, `book`/`cost_bps`/
 | Script | Edge | Specialist package |
 |--------|------|--------------------|
 | `range_vol_timing.R` | range-vol (Yang-Zhang)-managed momentum, scaled-EW book (`rstrat_scaled_ew_book`) | none (base R) |
+| `ssa_trend.R` | SSA eigentriple-reconstruction trend-slope timing, scaled-EW book (`rstrat_scaled_ew_book`) | `Rssa` |
 
 All strategies are scored into the `rstrat` `StrategyTournament` by
 `scripts/run_r_strategies.py` (weekly via `sibyl-r-strategies.timer`) — the
