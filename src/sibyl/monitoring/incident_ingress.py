@@ -1,0 +1,150 @@
+"""IncidentIngress — the single consumption point for BOTH alert stacks.
+
+Normalizes an alert into a signature, applies policy (actionable? recovery?
+inhibited?), drives the IncidentStore, and hands the resulting transition to a
+dry-run projector. A per-signature rate limiter coalesces storms. Every public
+entry point is fail-soft: the alert path must never break.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Callable
+from typing import Any
+
+from sibyl.monitoring import incident_policy as policy
+from sibyl.monitoring.incident_signature import compute_signature
+
+logger = logging.getLogger(__name__)
+
+
+def _extract_entity(details: dict[str, Any]) -> str | None:
+    """Pull the scoping entity from an alert's details (broker/account/model/symbol)."""
+    for key in ("entity", "broker", "account", "account_id", "model", "symbol", "ticker"):
+        val = details.get(key)
+        if val:
+            return str(val)
+    return None
+
+
+class IncidentIngress:
+    def __init__(
+        self,
+        store: Any,
+        projector: Any,
+        *,
+        rate_limit_seconds: float = 3600.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._store = store
+        self._projector = projector
+        self._rate_limit_s = rate_limit_seconds
+        self._clock = clock
+        self._last_projected: dict[str, float] = {}
+
+    # -- Adapters for the two stacks' native hook shapes --------------------
+
+    def webhook_hook(self, event_type: str, message: str, severity: str, details: dict) -> None:
+        try:
+            details = details or {}
+            self.handle(
+                event_type=event_type,
+                message=message,
+                severity=severity,
+                domain=details.get("domain"),
+                entity=_extract_entity(details),
+                details=details,
+            )
+        except Exception:  # noqa: BLE001 — alert path is sacrosanct
+            logger.warning("incident webhook_hook raised", exc_info=True)
+
+    def alert_hook(self, level: str, title: str, message: str, metadata: dict) -> None:
+        try:
+            details = metadata or {}
+            self.handle(
+                event_type=details.get("event_type", title),
+                message=message,
+                severity=level,  # AlertLevel.value: info/warning/error/critical
+                domain=details.get("domain"),
+                entity=_extract_entity(details),
+                details=details,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("incident alert_hook raised", exc_info=True)
+
+    # -- Core ---------------------------------------------------------------
+
+    def handle(
+        self,
+        *,
+        event_type: str,
+        message: str,
+        severity: str,
+        domain: str | None,
+        entity: str | None,
+        details: dict[str, Any],
+    ) -> None:
+        # AlertManager uses 'error' — fold it into 'critical' for our vocabulary.
+        if severity == "error":
+            severity = "critical"
+
+        # 1. Recovery events schedule a close on their paired fault's active incident.
+        if policy.is_recovery_event(event_type):
+            fault = policy.fault_for_recovery(event_type)
+            active = self._store.active_incident(fault, domain) if fault else None
+            if active is not None and self._store.schedule_close(active):
+                self._project({"action": "schedule_close", "incident_id": active})
+            return
+
+        # 2. Only critical/warning become incidents.
+        if not policy.is_actionable(severity):
+            return
+
+        # 3. Inhibition: a consequence event with an active inhibitor is recorded nowhere.
+        for inhibitor in policy.inhibited_by(event_type):
+            if self._store.active_incident(inhibitor, domain) is not None:
+                logger.info("incident %s inhibited by active %s", event_type, inhibitor)
+                return
+
+        # 4. Upsert-or-bump.
+        sig_hash, sig_debug = compute_signature(event_type, domain, entity, message)
+        res = self._store.record(
+            signature_hash=sig_hash,
+            signature_debug=sig_debug,
+            event_type=event_type,
+            domain=domain,
+            entity=entity,
+            severity=severity,
+            payload={"message": message, "details": details},
+        )
+
+        # 5. Storm coalescing: project a NEW incident always; project a recurrence
+        #    at most once per rate-limit window per signature.
+        now = self._clock()
+        if res.inserted:
+            self._last_projected[sig_hash] = now
+            self._project({
+                "action": "open",
+                "incident_id": res.id,
+                "inserted": True,
+                "signature": sig_debug,
+                "occurrence_count": res.occurrence_count,
+            })
+        else:
+            last = self._last_projected.get(sig_hash, float("-inf"))
+            if now - last >= self._rate_limit_s:
+                self._last_projected[sig_hash] = now
+                self._project({
+                    "action": "recurrence",
+                    "incident_id": res.id,
+                    "inserted": False,
+                    "signature": sig_debug,
+                    "occurrence_count": res.occurrence_count,
+                })
+
+    def _project(self, action: dict[str, Any]) -> None:
+        try:
+            self._projector.project(action)
+        except Exception:  # noqa: BLE001 — projector is dry-run; never break ingress
+            logger.warning("incident projector raised", exc_info=True)
