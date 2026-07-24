@@ -130,9 +130,16 @@ def config_validate_impl(config: str | None, strict: bool) -> None:
         domain_table.add_column("model_dir")
         domain_table.add_column("Status")
 
+        # Registry sentinels resolve at boot, not to a path — the existence
+        # check is meaningless for them (it warned "'@production' does not
+        # exist" on every registry-following paper config).
+        from sibyl.cli.factory import _REGISTRY_MODEL_DIR_SENTINELS
+
         for name, dcfg in cfg.domains.items():
             enabled_str = "[green]yes[/]" if dcfg.enabled else "[dim]no[/]"
-            if dcfg.enabled and dcfg.model_dir:
+            if dcfg.enabled and dcfg.model_dir in _REGISTRY_MODEL_DIR_SENTINELS:
+                status = "[cyan]registry[/]"
+            elif dcfg.enabled and dcfg.model_dir:
                 exists = Path(dcfg.model_dir).exists()
                 status = "[green]exists[/]" if exists else "[red]missing[/]"
                 if not exists:
