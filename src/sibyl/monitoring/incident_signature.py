@@ -13,8 +13,12 @@ import hashlib
 import re
 
 # Order matters: UUID before the generic hex rule, hex before the number rule.
-_UUID_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]+\b")
-_HEX_RE = re.compile(r"\b[0-9a-fA-F]{8,}\b")
+_UUID_RE = re.compile(
+    r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]+\b"
+)
+# Require at least one hex LETTER so pure-digit magnitudes (e.g. cents values
+# >=8 digits) fall through to _NUM_RE and template identically to shorter ones.
+_HEX_RE = re.compile(r"\b(?=[0-9a-fA-F]*[a-fA-F])[0-9a-fA-F]{8,}\b")
 _TIME_RE = re.compile(r"\b\d{1,2}:\d{2}(:\d{2})?\b")
 _NUM_RE = re.compile(r"[-+]?\d[\d,]*\.?\d*%?")
 
@@ -43,7 +47,7 @@ def compute_signature(
     reason: str,
 ) -> tuple[str, str]:
     """Return (signature_hash, signature_debug) for an incident."""
-    dom = (domain or "").strip().lower()
+    dom = canonical_scope(domain)
     ent = canonical_scope(entity)
     tmpl = template_reason(reason)
     debug = f"{event_type}|{dom}|{ent}|{tmpl}"

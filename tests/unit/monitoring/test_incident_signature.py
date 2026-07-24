@@ -44,3 +44,18 @@ def test_signature_distinguishes_entity_and_type():
 def test_signature_debug_is_human_readable():
     _, dbg = compute_signature("ledger_drift", "crypto", "kraken", "drift 3.50")
     assert "ledger_drift" in dbg and "crypto" in dbg and "kraken" in dbg
+
+
+def test_signature_distinguishes_event_type_alone():
+    # Same domain/entity/reason; only event_type differs -> different hash.
+    h1, _ = compute_signature("ledger_drift", "crypto", "kraken", "problem")
+    h2, _ = compute_signature("broker_connectivity", "crypto", "kraken", "problem")
+    assert h1 != h2
+
+
+def test_signature_stable_across_large_digit_magnitudes():
+    # A 7-digit and an 8-digit all-numeric magnitude must template identically
+    # (cents values >= $100k are >=8 digits — they must still dedupe).
+    a = template_reason("equity=9200000")    # 7 digits
+    b = template_reason("equity=92000000")   # 8 digits
+    assert a == b
