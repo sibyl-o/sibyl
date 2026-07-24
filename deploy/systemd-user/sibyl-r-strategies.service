@@ -24,7 +24,9 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/run_r_str
 # (6h) adds headroom. (25200 was the 26-sequential sizing; 40 sequential
 # would have needed 36000+ — parallelism is what keeps this budget sane.)
 TimeoutStartSec=21600
-MemoryMax=4G
+# 6G: first wave-2-P1 Sunday headroom — 4 workers × heavier R stacks
+# (MSGARCH/Rssa/dtwclust); revisit after the first clean run.
+MemoryMax=6G
 NoNewPrivileges=yes
 StandardOutput=journal
 StandardError=journal

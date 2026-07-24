@@ -87,6 +87,125 @@ book = "long_only"
 cost_bps = 2.0
 assumed_daily_turnover = 0.05
 
+# Wave-2 Phase 1 (2026-07-24 breadth) — vol family addition
+[range_vol_timing]
+kind = "strategy"
+theme = "vol"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+timeout_s = 900
+weights = true
+
+# Wave-2 Phase 1 (2026-07-24 breadth) — trend family addition (T6)
+[ssa_trend]
+kind = "strategy"
+theme = "trend"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+timeout_s = 1800
+weights = true
+
+# Wave-2 Phase 1 (2026-07-24 breadth) — vol family addition (T7)
+[tail_damped_vol_target]
+kind = "strategy"
+theme = "vol"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+timeout_s = 1800
+weights = true
+
+# Wave-2 Phase 1 (2026-07-24 breadth) — regime family addition (T8)
+[msgarch_regime]
+kind = "strategy"
+theme = "regime"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+timeout_s = 1800
+weights = true
+
+# Wave-2 Phase 1 (2026-07-24 breadth) — trend family addition (T9)
+[emd_multiscale]
+kind = "strategy"
+theme = "trend"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+timeout_s = 1800
+weights = true
+
+[ica_residual_xsec]
+kind = "strategy"
+theme = "xsec"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+timeout_s = 1800
+weights = true
+
+# Wave-2 Phase 1 (2026-07-24 breadth) — xsec family addition (T11)
+[dtw_pattern]
+kind = "strategy"
+theme = "xsec"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+timeout_s = 1800
+weights = true
+
+# Wave-2 Phase 1 (2026-07-24 breadth) — forecast family addition (T13)
+[edm_nonlinear]
+kind = "strategy"
+theme = "forecast"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+timeout_s = 1800
+weights = true
+
+# Wave-2 Phase 1 (2026-07-24 breadth) — xsec family addition (T14)
+[amihud_illiquidity_xsec]
+kind = "strategy"
+theme = "xsec"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+timeout_s = 900
+weights = true
+
+# Wave-2 Phase 1 (2026-07-24 breadth) — xsec family addition (T15)
+[volume_price_confirm]
+kind = "strategy"
+theme = "xsec"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+timeout_s = 900
+weights = true
+
+# Wave-2 Phase 1 (2026-07-24 breadth) — meanrev family addition (T16)
+[dollar_volume_reversal]
+kind = "strategy"
+theme = "meanrev"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+timeout_s = 900
+weights = true
+
+# Wave-2 Phase 1 (2026-07-24 breadth) — xsec family addition, LAST sleeve of the wave (T17)
+[vwap_pressure]
+kind = "strategy"
+theme = "xsec"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+timeout_s = 900
+weights = true
+
 # Forecast family (long_only timing)
 [frac_diff_longmemory]
 kind = "strategy"
