@@ -49,25 +49,36 @@
 #     - at each refit's decision date t, "t-1" is the immediately preceding
 #       panel decision date; avail = count of index log-price points with
 #       index date <= that t-1 (PIT: never look past t-1).
-#     - PRODUCTION sizing: avail >= 504 -> window = 504, L = 126 (the spec's
-#       `ssa(x, L = 126, neig = 8)`).
-#     - SMALL-PANEL FALLBACK (plan-mandated thin-data convention -- the
-#       504-bar window + 21-bar refit cadence needs ~520 usable panel dates
-#       before a single PRODUCTION-sized refit could ever complete, but the
-#       synthetic ~260-business-day test panel cannot reach that; rather than
-#       gating the whole sleeve behind an unreachable-on-thin-data floor,
-#       shrink gracefully): when avail < 504, window = max(126, avail - 1)
-#       and L = round(window / 4) (the production ratio, 126 = 504/4, held
-#       constant as the window shrinks). `neig = 8` is unchanged in both
-#       regimes -- even the floor window (126) with L = round(126/4) = 32
-#       leaves min(L, K) = 32 eigentriples available, comfortably above 8.
+#     - PRODUCTION sizing: avail >= 252 -> window = 252, L = 126 (the spec's
+#       `ssa(x, L = 126, neig = 8)`) -- 252x126 is the textbook L=N/2
+#       separability sizing for SSA's trajectory matrix. (T6 review note: an
+#       earlier plan-amendment pass had drifted this to a 504-bar window
+#       while leaving L=126 unchanged -- a non-standard L/N=0.25 aspect ratio
+#       -- and the first sleeve implementation followed that drift. Corrected
+#       here to 252/126 = L=N/2, matching the plan.)
+#     - SMALL-PANEL FALLBACK (plan-mandated thin-data convention -- rather
+#       than gating the whole sleeve behind a floor the synthetic test panel
+#       can't reach, shrink gracefully): when avail < 252, window =
+#       max(126, avail - 1) and L = round(window / 2) (the production ratio,
+#       126 = 252/2 = L=N/2, held constant as the window shrinks). `neig = 8`
+#       is unchanged in both regimes -- even the floor window (126) with
+#       L = round(126/2) = 63 leaves min(L, K) = 63 eigentriples available,
+#       comfortably above 8. On the ~260-business-day synthetic test panel,
+#       avail crosses 252 near the END of the panel (roughly the last 1-2
+#       refits, REFIT_EVERY=21 apart) -- so the PRODUCTION 252/126 sizing
+#       path is actually exercised there, not just the shrunk-window
+#       fallback; only the EARLY refits (avail < 252) take the fallback
+#       branch. (Under the prior, incorrect 504-bar window this branch was
+#       unreachable on that panel -- see the report's determinism re-check
+#       for a dedicated ~700-bar panel that holds the production branch
+#       throughout.)
 #     - a floor below the fallback's own minimum (avail < 126, i.e. not even
 #       enough history to fill the SHRUNK window) is INSUFFICIENT DATA for
 #       that refit: skip it, carrying the previous refit's exposure forward
 #       (or the initial flat 0 if no refit has yet succeeded) -- same
 #       never-a-partial-fallback convention as every other refit-based
 #       sleeve in this wave (T7/T8/T9).
-#     - `Rssa::ssa(x, L = <window/4>, neig = 8)` (default non-centered
+#     - `Rssa::ssa(x, L = <window/2>, neig = 8)` (default non-centered
 #       decomposition, see above) -> `reconstruct(s, groups = list(1:2))`'s
 #       single component (unnamed group -> "F1") is the smooth trend, one
 #       value per window point.
@@ -94,20 +105,20 @@ source(file.path(this_dir, "_common.R"))
 opts <- rstrat_parse_args()
 stopifnot(!is.null(opts$out))
 
-SSA_WINDOW_FULL  <- 504L   # production SSA window, bars, ending t-1
-SSA_L_FULL       <- 126L   # production window length L (= window/4)
+SSA_WINDOW_FULL  <- 252L   # production SSA window, bars, ending t-1
+SSA_L_FULL       <- 126L   # production window length L (= window/2 = N/2)
 SSA_WINDOW_FLOOR <- 126L   # small-panel fallback floor -- never shrink below this
 SSA_NEIG         <- 8L     # eigentriples requested (both regimes)
 REFIT_EVERY      <- 21L    # refit cadence, bars, keyed on decision date
 SLOPE_TAIL       <- 5L     # trailing in-window points used for the slope test
 
 # MIN_PANEL_DATES: a basic sanity floor on the sleeve's OWN return panel, NOT
-# the production 504-window + 21-bar-cadence requirement (that full
-# requirement needs ~520 usable panel dates before a single PRODUCTION-sized
-# refit -- window=504, L=126 -- could ever complete). This sleeve ALSO
-# implements the small-panel fallback above (window shrinks to
-# max(126, avail-1) with L = round(window/4)), so it does not need to gate
-# behind that unreachable-on-thin-data ~520 floor: this constant only guards
+# the production 252-window + 21-bar-cadence requirement (that full
+# requirement needs roughly window + one refit cadence, i.e. ~270-280 usable
+# panel dates, before a single PRODUCTION-sized refit -- window=252, L=126 --
+# could ever complete). This sleeve ALSO implements the small-panel fallback
+# above (window shrinks to max(126, avail-1) with L = round(window/2)), so
+# it does not need to gate behind that floor: this constant only guards
 # against a truly degenerate panel (a handful of dates, not even enough to
 # start the refit loop), the same role MIN_PANEL_DATES plays in
 # range_vol_timing.R.
@@ -146,7 +157,7 @@ ssa_trend_signal <- function(idx_logp, pos) {
     l_eff <- SSA_L_FULL
   } else {
     window_eff <- max(SSA_WINDOW_FLOOR, avail - 1L)
-    l_eff <- max(2L, as.integer(round(window_eff / 4)))
+    l_eff <- max(2L, as.integer(round(window_eff / 2)))
   }
   x <- idx_logp[(pos - window_eff + 1L):pos]
   trend <- tryCatch({
