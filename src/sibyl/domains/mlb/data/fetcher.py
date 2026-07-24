@@ -164,11 +164,24 @@ class MLBFetcher:
                 if not game_id:
                     continue
 
+                # Prefer statsapi's officialDate (the game's LOCAL calendar
+                # date — what schedules, Kalshi tickers, and the MLB parser's
+                # ET game_date all mean). The old fallback-only path took
+                # .date() of the UTC gameDate, which rolls games starting
+                # ≥20:00 ET onto the NEXT day: the (game_date, home, away)
+                # join then misses, the evening slate serves starved stubs,
+                # and re-fetches mint duplicate rows under both dates
+                # (P0-3a, 2026-07-24). Fetcher fix ⇒ season re-ingest
+                # (delete-season-then-insert; parquet/PG are the trainer SoT).
+                official_date_str: str = g.get("officialDate", "")
                 game_date_str: str = g.get("gameDate", "")
                 try:
-                    game_date: date = datetime.fromisoformat(
-                        game_date_str.replace("Z", "+00:00")
-                    ).date()
+                    if official_date_str:
+                        game_date: date = date.fromisoformat(official_date_str)
+                    else:
+                        game_date = datetime.fromisoformat(
+                            game_date_str.replace("Z", "+00:00")
+                        ).date()
                 except (ValueError, AttributeError):
                     game_date = date(season, 1, 1)
 
