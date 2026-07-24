@@ -63,7 +63,7 @@ class TestParseWin:
     def test_win_two_char_team(self, parser: MLBContractParser) -> None:
         meta = parser.parse("KXMLB-26-WIN-SF")
         assert meta is not None
-        assert meta.extra["team"] == "SF"
+        assert meta.extra["team"] == "SFG"  # Kalshi SF → BR code (P0-3a normalization)
 
     def test_win_team_uppercase_normalized(self, parser: MLBContractParser) -> None:
         meta = parser.parse("KXMLB-26-WIN-lad")
@@ -111,7 +111,7 @@ class TestParseSpread:
     def test_spread_two_char_team(self, parser: MLBContractParser) -> None:
         meta = parser.parse("KXMLB-26-SPREAD-SF-1.5")
         assert meta is not None
-        assert meta.extra["team"] == "SF"
+        assert meta.extra["team"] == "SFG"  # Kalshi SF → BR code (P0-3a normalization)
 
 
 class TestParseTotal:
@@ -160,7 +160,7 @@ class TestParseWorldSeries:
     def test_world_series_two_char_team(self, parser: MLBContractParser) -> None:
         meta = parser.parse("KXMLB-26-WS-SF")
         assert meta is not None
-        assert meta.extra["team"] == "SF"
+        assert meta.extra["team"] == "SFG"  # Kalshi SF → BR code (P0-3a normalization)
 
     def test_world_series_year(self, parser: MLBContractParser) -> None:
         meta = parser.parse("KXMLB-25-WS-LAD")
@@ -183,7 +183,7 @@ class TestParseWorldSeries:
         meta = parser.parse("KXMLB-26-SF")
         assert meta is not None
         assert meta.contract_type == "world_series"
-        assert meta.extra["team"] == "SF"
+        assert meta.extra["team"] == "SFG"  # Kalshi SF → BR code (P0-3a normalization)
 
     def test_world_series_short_form_lowercase(self, parser: MLBContractParser) -> None:
         meta = parser.parse("kxmlb-26-nyy")
@@ -225,7 +225,7 @@ class TestParsePennant:
     def test_pennant_two_char_team(self, parser: MLBContractParser) -> None:
         meta = parser.parse("KXMLB-26-PENNANT-NL-SF")
         assert meta is not None
-        assert meta.extra["team"] == "SF"
+        assert meta.extra["team"] == "SFG"  # Kalshi SF → BR code (P0-3a normalization)
 
 
 class TestParseDivision:
@@ -259,7 +259,7 @@ class TestParseDivision:
     def test_division_two_char_team(self, parser: MLBContractParser) -> None:
         meta = parser.parse("KXMLB-26-DIV-NLW-SF")
         assert meta is not None
-        assert meta.extra["team"] == "SF"
+        assert meta.extra["team"] == "SFG"  # Kalshi SF → BR code (P0-3a normalization)
 
 
 class TestParseUnknown:
@@ -321,3 +321,52 @@ class TestGameMoneylineStartUtc:
         expected = mlb_game_start_utc(contract)
         assert expected is not None
         assert datetime.fromisoformat(meta.extra["game_start_utc"]) == expected
+
+
+class TestKalshiToBRNormalization:
+    """P0-3a: Kalshi tickers use 7 team codes that differ from the
+    Baseball-Reference codes every DB frame is keyed by. The parser is the
+    normalization boundary — every emitted team field speaks BR, so the
+    (game_date, home, away) joins can't miss on vocabulary."""
+
+    def test_game_moneyline_normalizes_all_team_fields(self, parser: MLBContractParser) -> None:
+        # away=SD (Kalshi) → SDP; home=MIA unchanged; YES-side team SD → SDP.
+        meta = parser.parse("KXMLBGAME-26JUL242010SDMIA-SD")
+        assert meta is not None
+        assert meta.extra["away_team"] == "SDP"
+        assert meta.extra["home_team"] == "MIA"
+        assert meta.extra["team"] == "SDP"
+        assert meta.extra["is_home"] is False
+
+    def test_game_moneyline_alias_home_side(self, parser: MLBContractParser) -> None:
+        # AZ@WSH — BOTH sides aliased (ARI@WSN), YES on the home side.
+        meta = parser.parse("KXMLBGAME-26JUL241905AZWSH-WSH")
+        assert meta is not None
+        assert meta.extra["away_team"] == "ARI"
+        assert meta.extra["home_team"] == "WSN"
+        assert meta.extra["team"] == "WSN"
+        assert meta.extra["is_home"] is True
+
+    def test_legacy_win_futures_normalized(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-WIN-KC")
+        assert meta is not None
+        assert meta.extra["team"] == "KCR"
+
+    def test_non_alias_codes_pass_through(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLBGAME-26JUL241905BOSNYY-NYY")
+        assert meta is not None
+        assert meta.extra["away_team"] == "BOS"
+        assert meta.extra["home_team"] == "NYY"
+        assert meta.extra["team"] == "NYY"
+
+    def test_all_seven_aliases_map_into_team_map_vocabulary(self) -> None:
+        from sibyl.domains.mlb.data.fetcher import TEAM_MAP
+        from sibyl.domains.mlb.parser import _KALSHI_TO_BR
+
+        db_codes = set(TEAM_MAP.values())
+        assert len(_KALSHI_TO_BR) == 7
+        for kalshi, br in _KALSHI_TO_BR.items():
+            assert br in db_codes, f"{kalshi}->{br}: not a TEAM_MAP code"
+            assert kalshi not in db_codes, (
+                f"{kalshi} IS a TEAM_MAP code — aliasing it would corrupt a legitimate BR code"
+            )
