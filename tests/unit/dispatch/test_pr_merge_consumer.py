@@ -63,7 +63,7 @@ def _action_verbs(calls):
 
 
 def test_pr_number_from_url() -> None:
-    assert pmc._pr_number({"pr_url": "https://github.com/raold/sibyl/pull/643"}) == "643"
+    assert pmc._pr_number({"pr_url": "https://github.com/sibyl-o/sibyl/pull/643"}) == "643"
 
 
 def test_pr_number_explicit_field_wins() -> None:
@@ -80,7 +80,7 @@ def test_pr_number_none_when_unresolvable() -> None:
 def test_confirmed_merges_squash_and_marks_consumed() -> None:
     gh = _recording_gh()
     ca = _fake_chat_actions(
-        [_action(7, "confirmed", {"pr_url": "https://github.com/raold/sibyl/pull/643"})]
+        [_action(7, "confirmed", {"pr_url": "https://github.com/sibyl-o/sibyl/pull/643"})]
     )
     counts = pmc.consume_pending_prs(chat_actions=ca, gh_runner=gh)
     assert counts == {"merged": 1, "closed": 0, "errors": 0}
@@ -95,7 +95,7 @@ def test_confirmed_update_branch_conflict_is_needs_manual_no_merge() -> None:
     we do NOT attempt the doomed merge."""
     gh = _recording_gh(ub_rc=1, ub_err="merge conflict between base and head")
     ca = _fake_chat_actions(
-        [_action(21, "confirmed", {"pr_url": "https://github.com/raold/sibyl/pull/648"})]
+        [_action(21, "confirmed", {"pr_url": "https://github.com/sibyl-o/sibyl/pull/648"})]
     )
     counts = pmc.consume_pending_prs(chat_actions=ca, gh_runner=gh)
     assert counts == {"merged": 0, "closed": 0, "errors": 1}
@@ -109,7 +109,7 @@ def test_confirmed_update_branch_conflict_is_needs_manual_no_merge() -> None:
 def test_denied_closes_and_marks_consumed() -> None:
     gh = _recording_gh()
     ca = _fake_chat_actions(
-        [_action(8, "denied", {"pr_url": "https://github.com/raold/sibyl/pull/644"})]
+        [_action(8, "denied", {"pr_url": "https://github.com/sibyl-o/sibyl/pull/644"})]
     )
     counts = pmc.consume_pending_prs(chat_actions=ca, gh_runner=gh)
     assert counts == {"merged": 0, "closed": 1, "errors": 0}
@@ -123,7 +123,7 @@ def test_denied_closes_and_marks_consumed() -> None:
 def test_confirmed_already_merged_is_idempotent_no_merge_call() -> None:
     gh = _recording_gh(state="MERGED")
     ca = _fake_chat_actions(
-        [_action(11, "confirmed", {"pr_url": "https://github.com/raold/sibyl/pull/646"})]
+        [_action(11, "confirmed", {"pr_url": "https://github.com/sibyl-o/sibyl/pull/646"})]
     )
     counts = pmc.consume_pending_prs(chat_actions=ca, gh_runner=gh)
     assert counts == {"merged": 1, "closed": 0, "errors": 0}
@@ -134,7 +134,7 @@ def test_confirmed_already_merged_is_idempotent_no_merge_call() -> None:
 def test_denied_already_closed_is_idempotent_no_close_call() -> None:
     gh = _recording_gh(state="CLOSED")
     ca = _fake_chat_actions(
-        [_action(12, "denied", {"pr_url": "https://github.com/raold/sibyl/pull/647"})]
+        [_action(12, "denied", {"pr_url": "https://github.com/sibyl-o/sibyl/pull/647"})]
     )
     counts = pmc.consume_pending_prs(chat_actions=ca, gh_runner=gh)
     assert counts == {"merged": 0, "closed": 1, "errors": 0}
@@ -160,7 +160,7 @@ def test_gh_merge_failure_raises_and_counts_error() -> None:
     # (matches promote/halt consumers; no silent "consumed-but-failed").
     gh = _recording_gh(action_rc=1, action_err="merge conflict")
     ca = _fake_chat_actions(
-        [_action(10, "confirmed", {"pr_url": "https://github.com/raold/sibyl/pull/645"})]
+        [_action(10, "confirmed", {"pr_url": "https://github.com/sibyl-o/sibyl/pull/645"})]
     )
     counts = pmc.consume_pending_prs(chat_actions=ca, gh_runner=gh)
     assert counts == {"merged": 0, "closed": 0, "errors": 1}

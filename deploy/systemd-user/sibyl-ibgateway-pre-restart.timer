@@ -1,6 +1,6 @@
 [Unit]
 Description=Daily controlled ibgateway pre-restart (30 min before IB protocol's clean exit)
-Documentation=https://github.com/raold/sibyl/blob/main/docs/postmortems/2026-05-13-multi-domain-outage.md
+Documentation=https://github.com/sibyl-o/sibyl/blob/main/docs/postmortems/2026-05-13-multi-domain-outage.md
 
 [Timer]
 # IB Gateway's mandatory daily exit is ~03:44 UTC. Restart 30 min ahead

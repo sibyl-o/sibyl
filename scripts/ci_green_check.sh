@@ -18,7 +18,7 @@
 set -uo pipefail
 
 sha="${1:?usage: ci_green_check.sh <commit-sha> [repo]}"
-repo="${2:-raold/sibyl}"
+repo="${2:-sibyl-o/sibyl}"
 GATING_WORKFLOWS=("CI" "Test")
 
 if ! command -v gh >/dev/null 2>&1; then

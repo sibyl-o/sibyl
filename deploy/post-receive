@@ -67,7 +67,7 @@ if command -v gh >/dev/null 2>&1; then
     gate_red=0
     gate_any_green=0
     for wf in CI Test; do
-        pending=$(gh run list --repo raold/sibyl --workflow "$wf" --commit "$newrev" \
+        pending=$(gh run list --repo sibyl-o/sibyl --workflow "$wf" --commit "$newrev" \
             --json status --jq '[.[] | select(.status != "completed")] | length' 2>&1) || pending="err"
         if [ "$pending" = "err" ]; then
             log "WARN: gh query failed for $wf on $newrev — CI status unverified"
@@ -77,7 +77,7 @@ if command -v gh >/dev/null 2>&1; then
             log "WARN: $wf still running for $newrev — CI status unverified"
             continue
         fi
-        conclusion=$(gh run list --repo raold/sibyl --workflow "$wf" --commit "$newrev" \
+        conclusion=$(gh run list --repo sibyl-o/sibyl --workflow "$wf" --commit "$newrev" \
             --status completed --limit 1 --json conclusion --jq '.[0].conclusion // ""' 2>/dev/null || echo "")
         if [ -z "$conclusion" ]; then
             log "No completed $wf run for $newrev (paths-ignored or never triggered)"

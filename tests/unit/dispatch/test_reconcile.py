@@ -96,7 +96,7 @@ def test_run_id_extraction() -> None:
     c = rc.Check(
         name="x",
         bucket="fail",
-        link="https://github.com/raold/sibyl/actions/runs/26971917677/job/79589093526",
+        link="https://github.com/sibyl-o/sibyl/actions/runs/26971917677/job/79589093526",
     )
     assert c.run_id == "26971917677"
     assert rc.Check(name="x", bucket="fail", link="").run_id is None
@@ -125,7 +125,7 @@ def test_check_bucket_semantics() -> None:
 
 
 def _chk(name: str, bucket: str, run_id: str | None = "100") -> rc.Check:
-    link = f"https://github.com/raold/sibyl/actions/runs/{run_id}/job/1" if run_id else ""
+    link = f"https://github.com/sibyl-o/sibyl/actions/runs/{run_id}/job/1" if run_id else ""
     return rc.Check(name=name, bucket=bucket, link=link)
 
 
@@ -268,7 +268,7 @@ def _task(dispatch_id: int, pr_num: int, *, merge_action: str = "ci_failed") -> 
         priority=5,
         retry_count=0,
         created_at=datetime.now(UTC),
-        pr_url=f"https://github.com/raold/sibyl/pull/{pr_num}",
+        pr_url=f"https://github.com/sibyl-o/sibyl/pull/{pr_num}",
         outcome={"merge_action": merge_action, "branch": f"claude/dispatch-{dispatch_id}"},
     )
 
@@ -320,7 +320,7 @@ class FakeGh:
 
 
 def _check(name: str, bucket: str, run_id: str | None = "100") -> dict:
-    link = f"https://github.com/raold/sibyl/actions/runs/{run_id}/job/1" if run_id else ""
+    link = f"https://github.com/sibyl-o/sibyl/actions/runs/{run_id}/job/1" if run_id else ""
     return {"name": name, "bucket": bucket, "state": bucket.upper(), "link": link, "workflow": "CI"}
 
 

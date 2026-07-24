@@ -394,7 +394,7 @@ After installing the original runner per [GH docs](https://docs.github.com/en/ac
 
 ```bash
 # Local box (one-time, generates a 1-hour-TTL token):
-gh api -X POST repos/raold/sibyl/actions/runners/registration-token --jq .token
+gh api -X POST repos/sibyl-o/sibyl/actions/runners/registration-token --jq .token
 
 # On gmk:
 export RUNNER_TOKEN='AABBCCDD...'   # paste output above
@@ -436,7 +436,7 @@ Three supporting services run on the GMK NucBox (Debian 13) alongside the trader
 | Service | Compose file | Port (loopback) | Data dir | Purpose |
 |---------|--------------|-----------------|----------|---------|
 | Docker registry (T2.3) | `deploy/docker-compose.registry.yml` | 5000 | `/home/sibyl/data/registry` | Private container image storage |
-| Forgejo (T2.4) | `deploy/docker-compose.forgejo.yml` | 3000 (web), 2222 (ssh) | `/home/sibyl/data/forgejo` | Git mirror of github.com/raold/sibyl |
+| Forgejo (T2.4) | `deploy/docker-compose.forgejo.yml` | 3000 (web), 2222 (ssh) | `/home/sibyl/data/forgejo` | Git mirror of github.com/sibyl-o/sibyl |
 | Uptime Kuma (T3.3) | `deploy/docker-compose.uptime-kuma.yml` | 3001 | `/home/sibyl/data/uptime-kuma` | External uptime monitoring |
 
 ### Start / stop
@@ -480,7 +480,7 @@ Delete-by-digest is enabled via `REGISTRY_STORAGE_DELETE_ENABLED=true`; run `reg
 
 ### Forgejo (T2.4) — one-time bootstrap
 
-The mirror sync script assumes an empty `raold/sibyl` repo exists on Forgejo. On a fresh volume:
+The mirror sync script assumes an empty `sibyl-o/sibyl` repo exists on Forgejo. On a fresh volume:
 
 1. `docker compose -f deploy/docker-compose.forgejo.yml up -d`
 2. Browse to `http://127.0.0.1:3000` (via Tailscale / tunnel) and complete the installer. Keep defaults for the internal SQLite database — the data lives in `/home/sibyl/data/forgejo`.

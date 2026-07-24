@@ -808,7 +808,7 @@
         },
         {
           key: "databaseId", label: "",
-          render: r => `<a class="muted" href="https://github.com/raold/sibyl/actions/runs/${App.escapeHtml(String(r.databaseId))}" target="_blank" rel="noopener" title="Open run on github.com">↗</a>`,
+          render: r => `<a class="muted" href="https://github.com/sibyl-o/sibyl/actions/runs/${App.escapeHtml(String(r.databaseId))}" target="_blank" rel="noopener" title="Open run on github.com">↗</a>`,
         },
       ],
     });
@@ -946,7 +946,7 @@
     const hdrName = (headerRow && (headerRow.workflowName || headerRow.name)) || "Run";
     const hdrNum = headerRow && headerRow.number != null ? "#" + headerRow.number : "";
     title.textContent = (hdrName + " " + hdrNum).trim();
-    ghLink.href = "https://github.com/raold/sibyl/actions/runs/" + runId;
+    ghLink.href = "https://github.com/sibyl-o/sibyl/actions/runs/" + runId;
     rerunBtn.style.display = "none";
     body.replaceChildren(el("div", { cls: "muted", style: "padding:16px", text: "Loading run detail…" }));
     backdrop.classList.add("open");

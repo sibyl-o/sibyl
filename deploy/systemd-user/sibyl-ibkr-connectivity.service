@@ -1,6 +1,6 @@
 [Unit]
 Description=Sibyl IBKR Gateway connectivity probe
-Documentation=https://github.com/raold/sibyl
+Documentation=https://github.com/sibyl-o/sibyl
 # Independent of the gateway service — runs even when ibgateway is down,
 # which is precisely when we need to alert.
 After=network-online.target

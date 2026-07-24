@@ -2151,7 +2151,7 @@ class TestPRsEndpoint:
                     "merge_state": "clean",
                     "parent_pr_number": None,
                     "is_stale": False,
-                    "url": "https://github.com/raold/sibyl/pull/250",
+                    "url": "https://github.com/sibyl-o/sibyl/pull/250",
                 },
             ],
             "summary": {

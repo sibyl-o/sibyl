@@ -20,7 +20,7 @@
 #   SIBYL_BACKUP_REPO                             — override target repo (default below)
 set -euo pipefail
 
-BACKUP_REPO="${SIBYL_BACKUP_REPO:-raold/sibyl-db-backups}"
+BACKUP_REPO="${SIBYL_BACKUP_REPO:-sibyl-o/sibyl-db-backups}"
 REPO_DIR="${SIBYL_REPO_DIR:-/home/sibyl/sibyl}"
 LOCK_FILE="/tmp/sibyl-db-backup.lock"
 STAMP="$(date -u +%Y-%m-%d)"
@@ -98,7 +98,7 @@ rm -f "$DUMP" "$ROLES" # never upload or leave plaintext
 echo "[db-backup] creating draft release $TAG on $BACKUP_REPO"
 gh release create "$TAG" --repo "$BACKUP_REPO" --draft \
     --title "sibyl DB backup ${STAMP}" \
-    --notes "Encrypted weekly pg_dump (-Fc, TimescaleDB-complete). Restore: scripts/restore_db_from_github.sh in raold/sibyl. Dump: $((DUMP_BYTES / 1024 / 1024)) MiB plaintext." \
+    --notes "Encrypted weekly pg_dump (-Fc, TimescaleDB-complete). Restore: scripts/restore_db_from_github.sh in sibyl-o/sibyl. Dump: $((DUMP_BYTES / 1024 / 1024)) MiB plaintext." \
     "$WORK_DIR/sibyl_${STAMP}.dump.age" \
     "$WORK_DIR/roles_${STAMP}.sql.age" \
     "$WORK_DIR/manifest_${STAMP}.sha256"

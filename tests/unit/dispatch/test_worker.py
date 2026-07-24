@@ -296,7 +296,7 @@ def test_maybe_request_pr_approval_enqueues_and_notifies(monkeypatch) -> None:
 
     worker._maybe_request_pr_approval(
         _task(dispatch_id=7, brief="do X"),
-        "https://github.com/raold/sibyl/pull/658",
+        "https://github.com/sibyl-o/sibyl/pull/658",
         reason="skipped_red",
         green=False,
     )
@@ -319,7 +319,7 @@ def test_maybe_request_pr_approval_failsoft_on_enqueue_error(monkeypatch) -> Non
     monkeypatch.setattr("sibyl.chat_ops.actions.ChatActions", lambda: _BoomCA())
     # must not raise
     worker._maybe_request_pr_approval(
-        _task(), "https://github.com/raold/sibyl/pull/1", reason="x", green=True
+        _task(), "https://github.com/sibyl-o/sibyl/pull/1", reason="x", green=True
     )
 
 
@@ -345,7 +345,7 @@ def test_maybe_request_pr_approval_suppressed_when_disabled(monkeypatch) -> None
 
     worker._maybe_request_pr_approval(
         _task(dispatch_id=99),
-        "https://github.com/raold/sibyl/pull/9",
+        "https://github.com/sibyl-o/sibyl/pull/9",
         reason="left_for_human",
         green=True,
     )
