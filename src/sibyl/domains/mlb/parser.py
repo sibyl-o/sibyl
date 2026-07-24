@@ -64,7 +64,12 @@ _KALSHI_TO_BR: dict[str, str] = {
 
 
 def _br(team: str) -> str:
-    """Kalshi ticker team code → the canonical Baseball-Reference code."""
+    """Kalshi ticker team code → the canonical Baseball-Reference code.
+
+    One-way by design: nothing reconstructs a Kalshi ticker from parser
+    output (tickers always come from Kalshi API listings; ``game_key`` is a
+    process-local cache key), so discarding the raw code is safe.
+    """
     return _KALSHI_TO_BR.get(team, team)
 
 

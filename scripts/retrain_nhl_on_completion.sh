@@ -30,10 +30,20 @@ STATE_DIR=/home/sibyl/claude-routines/state
 STATE_FILE="$STATE_DIR/nhl_last_trigger.json"
 LOG_DIR=/home/sibyl/claude-routines/logs
 LOG="$LOG_DIR/retrain-nhl-trigger.log"
-NEW_MODEL_DIR="$REPO/models/nhl_$(date -u +%Y%m%d_%H%M)"
+NEW_MODEL_DIR="$REPO/models/nhl_$(date -u +%Y%m%d_%H%M%S)"
 MIN_NEW_GAMES=8  # ≥8 settled games (≈ a typical NHL slate)
 
 mkdir -p "$STATE_DIR" "$LOG_DIR"
+
+# Single-instance guard (panel 3-leg consensus): an overlapping run —
+# slow training past the hourly timer, or a manual invocation — must
+# exit immediately, not race the watermark/state file or share an
+# output dir.
+exec 9> "$STATE_FILE.lock"
+if ! flock -n 9; then
+    echo "another on-completion run holds $STATE_FILE.lock; exiting" >&2
+    exit 0
+fi
 
 # shellcheck disable=SC1091
 set -a; source /etc/sibyl/env 2>/dev/null; set +a
@@ -56,11 +66,12 @@ if [ -f "$STATE_FILE" ]; then
     LAST_TOTAL=$(jq -r '.settled_total // ""' "$STATE_FILE" 2>/dev/null || echo "")
 fi
 
-RESULT=$("$PY_BIN" - <<PYEOF 2>&1 || echo '{"status":"pg_error"}'
+RESULT=$("$PY_BIN" - <<PYEOF 2>>"$LOG" || echo '{"status":"pg_error"}'
 import json
-from sibyl.db import get_db
 
 try:
+    from sibyl.db import get_db
+
     with get_db().get_connection() as c, c.cursor() as cur:
         # NHL: game_state column tracks FINAL/LIVE/SCHEDULED. Belt-and-
         # suspenders: also require home_score IS NOT NULL because some
@@ -80,9 +91,24 @@ PYEOF
 
 log "query: $RESULT"
 STATUS=$(echo "$RESULT" | "$PY_BIN" -c 'import json,sys; print(json.loads(sys.stdin.read()).get("status",""))' 2>/dev/null || echo "")
-if [ "$STATUS" = "pg_error" ]; then exit 2; fi
+# Fail CLOSED on anything but a clean ok: a polluted/empty RESULT must
+# never fall through to TOTAL=0 (that would read as a count shrink and
+# re-anchor the watermark to zero — the panel-flagged mega-fire path).
+if [ "$STATUS" != "ok" ]; then
+    log "probe not ok (status='$STATUS') — exiting without touching the watermark"
+    exit 2
+fi
 
 TOTAL=$(echo "$RESULT" | "$PY_BIN" -c 'import json,sys; print(json.loads(sys.stdin.read()).get("settled_total", 0))' 2>/dev/null || echo 0)
+case "$TOTAL" in
+    ''|*[!0-9]*)
+        log "probe returned non-numeric settled_total '$TOTAL' — exiting"
+        exit 2 ;;
+esac
+if [ "$TOTAL" -eq 0 ] && [ -n "$LAST_TOTAL" ] && [ "$LAST_TOTAL" -gt 0 ]; then
+    log "probe returned settled_total=0 with watermark $LAST_TOTAL — refusing to re-anchor to zero"
+    exit 2
+fi
 
 if [ -z "$LAST_TOTAL" ]; then
     log "sentinel migrate: no settled_total watermark (fresh or legacy game_id state) — anchoring at $TOTAL without firing"
@@ -93,6 +119,13 @@ fi
 N_NEW=$(( TOTAL - LAST_TOTAL ))
 if [ "$N_NEW" -lt 0 ]; then
     log "watermark reset: settled_total shrank ($LAST_TOTAL -> $TOTAL; season re-ingest) — re-anchoring without firing"
+    write_state "$TOTAL" reanchored 0
+    exit 0
+fi
+
+MAX_BATCH_GAMES=150  # >> any real slate; a bigger delta = re-ingest echo
+if [ "$N_NEW" -gt "$MAX_BATCH_GAMES" ]; then
+    log "watermark jump: $N_NEW new settled games (> $MAX_BATCH_GAMES) — re-ingest echo, re-anchoring without firing"
     write_state "$TOTAL" reanchored 0
     exit 0
 fi
@@ -113,7 +146,13 @@ else
     OUTCOME=fail; SUMMARY=$(tail -20 "$LOG")
 fi
 
-write_state "$TOTAL" "$OUTCOME" "$N_NEW"
+if [ "$OUTCOME" = fail ]; then
+    # Hold the watermark back: the batch retries next hour (bounded by
+    # the hourly timer; the FAILED notify below keeps it observable).
+    write_state "$LAST_TOTAL" "$OUTCOME" "$N_NEW"
+else
+    write_state "$TOTAL" "$OUTCOME" "$N_NEW"
+fi
 
 if [ "$OUTCOME" = fail ]; then notify "sibyl nhl retrain FAILED" "Tail:\n\`\`\`\n$SUMMARY\n\`\`\`"; exit 1; fi
 [ "$OUTCOME" = dry_run ] && exit 0
