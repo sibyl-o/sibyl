@@ -164,6 +164,15 @@ weekly `rstrat` tournament does the real PSR/DSR selection.
 | `ou_meanreversion.R` | Ornstein-Uhlenbeck half-life single-name mean-reversion | none (base R) |
 | `ibs_mean_reversion.R` | Internal Bar Strength intra-bar exhaustion mean-reversion | none (base R) |
 
+### Wave-2 Phase 1 expansion (2026-07-24, breadth — see `r_strategies/README.md` for the panel/design-review narrative)
+
+Contract-v2 from day one (weights emission required, `book`/`cost_bps`/
+`timeout_s` declared in `roster.toml`), on the Phase-0 scaffold.
+
+| Script | Edge | Specialist package |
+|--------|------|--------------------|
+| `range_vol_timing.R` | range-vol (Yang-Zhang)-managed momentum, scaled-EW book (`rstrat_scaled_ew_book`) | none (base R) |
+
 All strategies are scored into the `rstrat` `StrategyTournament` by
 `scripts/run_r_strategies.py` (weekly via `sibyl-r-strategies.timer`) — the
 flywheel ranks them; only sustained leaders become shadow-soak eligible.
