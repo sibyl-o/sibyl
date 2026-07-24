@@ -1,8 +1,9 @@
 """Pure policy tables for incident handling (spec §7).
 
-These map the ~15 registered webhook event types (webhooks.ALL_EVENT_TYPES) to
-recovery pairings and inhibition rules. Unmapped recovery pairs return None; the
-ingress warns loudly on an unmapped RECOVERY-shaped event so gaps aren't silent.
+These map registered webhook event types to recovery pairings and inhibition
+rules. Only faults with a REGISTERED recovery event are paired here; the rest
+use TTL/manual close fallback. Unmapped recovery pairs return None; the ingress
+warns loudly on an unmapped RECOVERY-shaped event so gaps aren't silent.
 """
 
 from __future__ import annotations
@@ -10,10 +11,14 @@ from __future__ import annotations
 INCIDENT_SEVERITIES: frozenset[str] = frozenset({"critical", "warning"})
 
 # fault event_type -> the recovery event_type that schedules its close.
+# ONLY pairings whose recovery event is a REGISTERED webhook event
+# (webhooks.ALL_EVENT_TYPES) belong here — a pairing to a never-emitted event
+# is dead and the incident would silently never auto-close. Today only
+# `paper_daemon_recovered` is registered. `broker_connectivity` and
+# `memory_pressure` have NO recovery event yet, so they rely on the TTL/manual
+# close fallback (spec §7.6); add a producer recovery event + a pairing here in P1.
 RECOVERY_PAIRS: dict[str, str] = {
     "paper_daemon_down": "paper_daemon_recovered",
-    "broker_connectivity": "broker_connectivity_recovered",
-    "memory_pressure": "memory_pressure_recovered",
 }
 
 # Reverse: recovery event_type -> the fault it resolves.
