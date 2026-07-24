@@ -4,6 +4,10 @@ Feeds synthetic alert streams through IncidentIngress backed by an in-memory
 FakeIncidentStore that emulates the partial-unique-index semantics, and reports
 whether the run meets the spec's P0 exit criteria:
   500-event storm -> <=5 issues, <=2 transitions/signature/hr, zero double-creates.
+
+Coverage inventory documents which alert emit sites reach ingress. The AlertManager
+path in P0 validates dedup only; inhibition & recovery require the event_type-aware
+WebhookNotifier stack (P1 wiring).
 """
 
 from __future__ import annotations
@@ -133,7 +137,20 @@ def run_storm(events: list[dict], *, rate_limit_seconds: float) -> StormReport:
 # Coverage inventory: which alert emit sites reach ingress. Grep-derived list
 # from the P0 wiring (webhook stack per-caller in P1; AlertManager wired in P0).
 _EMIT_SITES = [
-    {"stack": "AlertManager", "site": "cli/factory.py:3012", "reaches_ingress": True},
+    {
+        "stack": "AlertManager",
+        "site": "cli/factory.py:3012",
+        "reaches_ingress": True,
+        "note": (
+            "P0 validates DEDUP ONLY via this stack: inhibition & recovery/auto-close "
+            "key on webhook event_type CONSTANTS (kill_switch, paper_daemon_recovered, "
+            "...), but AlertManager callers pass prose titles with no event_type "
+            "metadata, so alert_hook falls back to event_type=title and those policy "
+            "paths never match. Inhibition/recovery activate in P1 when the "
+            "event_type-carrying WebhookNotifier stack is wired (or alert_hook learns "
+            "a title->event_type map)."
+        ),
+    },
     {
         "stack": "WebhookNotifier",
         "site": "from_env() (~34 call sites)",
