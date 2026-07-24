@@ -555,6 +555,69 @@ def test_edm_nonlinear_weights_reconcile(tmp_path):
     assert flat_checked > 0, "Timing sleeve should have at least one flat day in the synthetic run"
 
 
+def test_amihud_illiquidity_xsec_smoke(tmp_path):
+    """amihud_illiquidity_xsec.R (wave-2 P1 T14) -- Amihud (2002) illiquidity-
+    premium cross-sectional tilt (base R, no specialist package), the wave's
+    FOURTH xsec entrant. Plain --out invocation (no --weights-out) exercises
+    the contract-v1-compatible backward path, mirroring dtw_pattern.R's own
+    smoke test shape (a carried-book, REFIT_EVERY-cadence xsec sleeve, same
+    structural family). Uses the SHARED 25-ticker `_write_panel` fixture --
+    even with its constant `volume = 1e6` column, Amihud = |ret| / (close *
+    volume) still varies cross-sectionally (close differs by ticker base
+    price, and |ret| follows the fixture's own per-ticker sawtooth period), so
+    the sleeve is NOT degenerate on this fixture (verified empirically: 196
+    written rows, non-zero return variance, no exactly-flat day)."""
+    data_dir = tmp_path / "prices"
+    data_dir.mkdir()
+    _write_panel(data_dir, n_tickers=25)
+    out = tmp_path / "r.jsonl"
+    proc = subprocess.run(
+        [
+            "Rscript",
+            str(R_DIR / "amihud_illiquidity_xsec.R"),
+            "--as-of",
+            "2026-06-01",
+            "--data-dir",
+            str(data_dir),
+            "--out",
+            str(out),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={"RENV_CONFIG_AUTOLOADER_ENABLED": "FALSE", "PATH": os.environ["PATH"]},
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert out.exists() and len(out.read_text().splitlines()) > 100
+
+
+def test_amihud_illiquidity_xsec_weights_reconcile(tmp_path):
+    """amihud_illiquidity_xsec.R (wave-2 P1 T14) -- rolling-63-bar Amihud
+    illiquidity mean (window ending t-1, >= 42-of-63 valid-bar floor per
+    name), cross-sectional zscore(log(amihud)), dollar-neutral book
+    (`rstrat_neutralize_weights`) recomputed every REFIT_EVERY=21 bars and
+    CARRIED + re-emitted EVERY day between refits (the T11 daily-emission
+    convention `dtw_pattern.R` established). On the SHARED 25-ticker
+    `_write_panel` fixture: 3 of the 25 tickers (T04/T11/T18, whose
+    `(j*(i+3)) % 7` sawtooth term is identically 0 for every `j` because
+    `i+3` is itself a multiple of 7 there) have a perfectly CONSTANT close
+    price for the entire panel, i.e. `ret == 0` every bar, so their 63-bar
+    Amihud mean is exactly 0 -- excluded every refit by the log-guard
+    (`amihud > 0`), never by the `MIN_VALID_BARS` floor (all 63 bars are
+    finite for them, just uniformly zero). Every refit's surviving
+    cross-section is therefore 22 of 25 names. Empirically this run
+    reconciles 195 of 196 possible decision/realization date pairs (the one
+    unreconciled pair is the very first written return, whose decision date
+    predates the first weights_list key) with ZERO flat days on this fixture
+    (every refit clears the >= 2-survivor floor with room to spare) --
+    `flat_checked` is observed but not asserted, since a future fixture change
+    could legitimately introduce a flat refit."""
+    checked, _flat_checked = _run_sleeve_and_reconcile(
+        tmp_path, "amihud_illiquidity_xsec.R", n_tickers=25, min_checked=150
+    )
+    assert checked >= 150
+
+
 @pytest.mark.parametrize(
     "sleeve",
     [
