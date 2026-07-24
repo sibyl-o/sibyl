@@ -71,8 +71,13 @@ class IncidentStore:
                 "    ELSE 'info' END "
                 "RETURNING id, occurrence_count, (xmax = 0) AS inserted, state, severity",
                 (
-                    signature_hash, signature_debug, event_type, domain, entity,
-                    severity, json.dumps(payload),
+                    signature_hash,
+                    signature_debug,
+                    event_type,
+                    domain,
+                    entity,
+                    severity,
+                    json.dumps(payload),
                 ),
             )
             row = cur.fetchone()

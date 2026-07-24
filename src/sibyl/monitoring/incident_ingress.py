@@ -124,24 +124,28 @@ class IncidentIngress:
         now = self._clock()
         if res.inserted:
             self._last_projected[sig_hash] = now
-            self._project({
-                "action": "open",
-                "incident_id": res.id,
-                "inserted": True,
-                "signature": sig_debug,
-                "occurrence_count": res.occurrence_count,
-            })
+            self._project(
+                {
+                    "action": "open",
+                    "incident_id": res.id,
+                    "inserted": True,
+                    "signature": sig_debug,
+                    "occurrence_count": res.occurrence_count,
+                }
+            )
         else:
             last = self._last_projected.get(sig_hash, float("-inf"))
             if now - last >= self._rate_limit_s:
                 self._last_projected[sig_hash] = now
-                self._project({
-                    "action": "recurrence",
-                    "incident_id": res.id,
-                    "inserted": False,
-                    "signature": sig_debug,
-                    "occurrence_count": res.occurrence_count,
-                })
+                self._project(
+                    {
+                        "action": "recurrence",
+                        "incident_id": res.id,
+                        "inserted": False,
+                        "signature": sig_debug,
+                        "occurrence_count": res.occurrence_count,
+                    }
+                )
 
     def _project(self, action: dict[str, Any]) -> None:
         try:

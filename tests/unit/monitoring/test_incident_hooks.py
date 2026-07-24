@@ -52,10 +52,12 @@ def test_alert_manager_incident_hook_failure_never_breaks_alert():
 def test_build_ingress_returns_none_when_flag_unset(monkeypatch):
     monkeypatch.delenv("SIBYL_INCIDENTS_ENABLED", raising=False)
     from sibyl.monitoring.incident_hook import build_ingress
+
     assert build_ingress() is None
 
 
 def test_build_ingress_returns_none_when_flag_false(monkeypatch):
     monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "0")
     from sibyl.monitoring.incident_hook import build_ingress
+
     assert build_ingress() is None

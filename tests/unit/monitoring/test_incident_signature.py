@@ -56,6 +56,6 @@ def test_signature_distinguishes_event_type_alone():
 def test_signature_stable_across_large_digit_magnitudes():
     # A 7-digit and an 8-digit all-numeric magnitude must template identically
     # (cents values >= $100k are >=8 digits — they must still dedupe).
-    a = template_reason("equity=9200000")    # 7 digits
-    b = template_reason("equity=92000000")   # 8 digits
+    a = template_reason("equity=9200000")  # 7 digits
+    b = template_reason("equity=92000000")  # 8 digits
     assert a == b

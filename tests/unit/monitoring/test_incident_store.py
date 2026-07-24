@@ -26,7 +26,13 @@ def fake_db():
 
 def test_record_new_incident_reports_inserted(fake_db):
     db, cur = fake_db
-    cur.fetchone.return_value = (42, 1, True, "open", "critical")  # id, occurrence_count, inserted, state, severity
+    cur.fetchone.return_value = (
+        42,
+        1,
+        True,
+        "open",
+        "critical",
+    )  # id, occurrence_count, inserted, state, severity
     with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
         store = IncidentStore()
         res = store.record(
@@ -70,8 +76,13 @@ def test_record_escalates_severity_not_downgrades(fake_db):
     cur.fetchone.return_value = (1, 2, False, "open", "critical")
     with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
         IncidentStore().record(
-            signature_hash="s", signature_debug="d", event_type="drawdown",
-            domain="crypto", entity=None, severity="critical", payload={},
+            signature_hash="s",
+            signature_debug="d",
+            event_type="drawdown",
+            domain="crypto",
+            entity=None,
+            severity="critical",
+            payload={},
         )
     sql, _ = cur.execute.call_args[0]
     # Severity update takes the MAX of stored vs incoming (escalate only).
@@ -85,25 +96,37 @@ def test_record_fires_event_hook_with_returned_state_and_severity(fake_db):
     events = []
     with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
         IncidentStore(event_hook=events.append).record(
-            signature_hash="s", signature_debug="d", event_type="ledger_drift",
-            domain="crypto", entity="kraken", severity="warning", payload={},
+            signature_hash="s",
+            signature_debug="d",
+            event_type="ledger_drift",
+            domain="crypto",
+            entity="kraken",
+            severity="warning",
+            payload={},
         )
     assert len(events) == 1
     evt = events[0]
     assert evt["incident_id"] == 7 and evt["inserted"] is False
-    assert evt["state"] == "investigating"   # from RETURNING, not hardcoded "open"
-    assert evt["severity"] == "critical"     # escalated value from DB, not input "warning"
+    assert evt["state"] == "investigating"  # from RETURNING, not hardcoded "open"
+    assert evt["severity"] == "critical"  # escalated value from DB, not input "warning"
 
 
 def test_record_event_hook_failure_does_not_break_write(fake_db):
     db, cur = fake_db
     cur.fetchone.return_value = (1, 1, True, "open", "critical")
+
     def bad_hook(_evt):
         raise RuntimeError("hook broken")
+
     with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
         IncidentStore(event_hook=bad_hook).record(
-            signature_hash="s", signature_debug="d", event_type="x",
-            domain="d", entity="e", severity="critical", payload={},
+            signature_hash="s",
+            signature_debug="d",
+            event_type="x",
+            domain="d",
+            entity="e",
+            severity="critical",
+            payload={},
         )  # must not raise
 
 
