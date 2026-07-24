@@ -69,7 +69,7 @@ class IncidentStore:
                 "    WHEN EXCLUDED.severity = 'warning'  OR incidents.severity = 'warning' "
                 "      THEN 'warning' "
                 "    ELSE 'info' END "
-                "RETURNING id, occurrence_count, (xmax = 0) AS inserted",
+                "RETURNING id, occurrence_count, (xmax = 0) AS inserted, state, severity",
                 (
                     signature_hash, signature_debug, event_type, domain, entity,
                     severity, json.dumps(payload),
@@ -77,5 +77,8 @@ class IncidentStore:
             )
             row = cur.fetchone()
             incident_id, count, inserted = int(row[0]), int(row[1]), bool(row[2])
-        self._emit(incident_id=incident_id, inserted=inserted, state="open", severity=severity)
+            row_state, row_severity = str(row[3]), str(row[4])
+        self._emit(
+            incident_id=incident_id, inserted=inserted, state=row_state, severity=row_severity
+        )
         return IncidentUpsert(id=incident_id, occurrence_count=count, inserted=inserted)
