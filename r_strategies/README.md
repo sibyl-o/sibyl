@@ -19,9 +19,14 @@ it before adding or editing a strategy.
 
 ## Components
 
-**26 strategies** (6 original + 20 Wave-1). `_common.R` + `CONTRACT.md` are the
-shared scaffold; the full per-file edge/package table lives in
-[`CONTRACT.md`](CONTRACT.md#strategies).
+**37 discoverable `*.R` files** — 35 scoring strategies + 2 frozen nulls (6
+original + 17 Wave-1 survivors + 2 frozen nulls + 12 Wave-2 Phase-1). Wave-1
+shipped 20 sleeves; 3 (`threshold_ar_router`, `wavelet_multiscale_trend`,
+`pca_residual_reversal`) were moved to `r_strategies/retired/` in the wave-2
+"dud amnesty" (#1450) via `scripts/retire_r_strategy.py` — retired scripts are
+excluded from `discover_strategies()` and don't count here. `_common.R` +
+`CONTRACT.md` are the shared scaffold; the full per-file edge/package table
+lives in [`CONTRACT.md`](CONTRACT.md#strategies).
 
 | File | Edge | Specialist package |
 |------|------|--------------------|
@@ -41,18 +46,31 @@ shared scaffold; the full per-file edge/package table lives in
 **Wave-1 (2026-07-18) — 20 new price-only sleeves** (research→code from the
 `research/` digests + a full expert-panel consult), by theme:
 
-- **Regime / change-point:** `hmm_regime_timing` (`HiddenMarkov`), `threshold_ar_router` (`tsDyn`), `changepoint_trend_reset` (`changepoint`), `hurst_regime_switch` (`pracma`)
+- **Regime / change-point:** `hmm_regime_timing` (`HiddenMarkov`), `threshold_ar_router` (`tsDyn`, **retired** — wave-2 dud amnesty), `changepoint_trend_reset` (`changepoint`), `hurst_regime_switch` (`pracma`)
 - **Volatility:** `dcc_garch_corr_timing` (`rmgarch`), `stochvol_timing` (`stochvol`), `har_qlike_vol_managed` (base R)
-- **Decomposition / forecast:** `wavelet_multiscale_trend` (`wavelets`), `bsts_trend_timing` (`bsts`), `frac_diff_longmemory` (`fracdiff`)
+- **Decomposition / forecast:** `wavelet_multiscale_trend` (`wavelets`, **retired** — wave-2 dud amnesty), `bsts_trend_timing` (`bsts`), `frac_diff_longmemory` (`fracdiff`)
 - **Pairs / cointegration / dependence:** `copula_pairs` (`copula`), `tvecm_asym_pairs` (`tsDyn`), `copula_tail_hrp` (`copula`)
-- **Cross-sectional stat-arb / factor:** `pca_residual_reversal` (`RMTstat`), `rmt_denoised_minvar` (`nlshrink`), `quantile_reg_tail` (`quantreg`), `network_centrality_xsec` (`igraph`/`glasso`), `transfer_entropy_leadlag` (`RTransferEntropy`), `ou_meanreversion` (base R), `ibs_mean_reversion` (base R)
+- **Cross-sectional stat-arb / factor:** `pca_residual_reversal` (`RMTstat`, **retired** — wave-2 dud amnesty), `rmt_denoised_minvar` (`nlshrink`), `quantile_reg_tail` (`quantreg`), `network_centrality_xsec` (`igraph`/`glasso`), `transfer_entropy_leadlag` (`RTransferEntropy`), `ou_meanreversion` (base R), `ibs_mean_reversion` (base R)
 
-**Backlog (panel-surfaced, not yet built):** SSA trend (`Rssa`), GAS higher-moment
-(`GAS`), Markov-switching GARCH (`MSGARCH`), EMD (`EMD`), ICA residual (`fastICA`),
-DTW pattern (`dtwclust`), vine copula (`VineCopula`), empirical dynamic modeling
-(`rEDM`), range-based vol (Garman-Klass). Panel flagged `frac_diff`/`hurst` as
-thin-edge (daily-equity long-memory ≈ 0 / noisy H); kept for BFS — the tournament
-pares. See the panel notes in `docs/SESSION_LOG.md`.
+**Wave-2 Phase 1 (2026-07-24) — 12 new sleeves**, closing most of the wave-1
+panel-surfaced backlog (SSA/MSGARCH/EMD/fastICA/dtwclust/rEDM/range-based vol —
+see the Status subsection below for the full narrative), by theme:
+
+- **Volatility:** `range_vol_timing` (Yang-Zhang-managed momentum, base R), `tail_damped_vol_target` (GARCH-t vol target × fitted tail thickness, `rugarch` — the backlog's "GAS higher-moment" slot, substituted after `GAS` was found archived off CRAN; see the T7 note below)
+- **Trend / decomposition:** `ssa_trend` (SSA eigentriple-reconstruction trend, `Rssa`), `emd_multiscale` (empirical mode decomposition residue+IMF trend, `EMD`)
+- **Regime:** `msgarch_regime` (2-regime Markov-switching GARCH filtered-probability timing, `MSGARCH`)
+- **Forecast:** `edm_nonlinear` (Takens-embedding simplex-projection nonlinear forecast, `rEDM`)
+- **Cross-sectional stat-arb:** `ica_residual_xsec` (fastICA-cleaned residual reversal, `fastICA`, the wave's first neutralized-book sleeve), `dtw_pattern` (per-name DTW k-NN pattern continuation, `dtwclust`)
+- **Volume / microstructure (base R, all unblocked by the T2 price-cache audit):** `amihud_illiquidity_xsec`, `volume_price_confirm`, `dollar_volume_reversal`, `vwap_pressure`
+
+**Backlog closed out.** `VineCopula` (vine copula, T12) was **dropped in panel
+review**, not built — a sequential Rosenblatt transform makes the "mispricing
+given the rest" cross-sectional comparison it was meant to produce not
+actually computable per-name without N separate vine fits per refit
+(compute-prohibitive); the dependence family stays represented by wave-1's
+`copula_pairs`/`copula_tail_hrp`. Panel flagged `frac_diff`/`hurst` as
+thin-edge (daily-equity long-memory ≈ 0 / noisy H); kept for BFS — the
+tournament pares. See the panel notes in `docs/SESSION_LOG.md`.
 
 ## Data Flow
 
@@ -226,6 +244,88 @@ immediate follow-up commit).
   bar: 8 consecutive *scored* rounds with PSR < 0.30 — the CLI doesn't verify
   the bar itself, the operator does.
 
+### Wave-2 Phase 1 (2026-07-24) — breadth
+
+Grew the roster from 25 to 37 discoverable files (23 wave-1-survivor scoring
+sleeves + 2 frozen nulls → 35 scoring + 2 nulls), closing most of wave-1's
+panel-surfaced exotic-methods backlog. Per
+`docs/superpowers/plans/2026-07-24-rstrat-wave2-phase1-breadth.md`, on the
+Phase-0 scaffold (contract v2 from day one — every new sleeve emits weights).
+
+- **T1 — package-risk gate.** Verified all 7 candidate CRAN packages against
+  the pinned Posit snapshot *before* any sleeve code was written against them.
+  6 of 7 pinned clean (`Rssa`, `MSGARCH`, `EMD`, `fastICA`, `dtwclust`,
+  `rEDM`) — `rEDM`, the package the design spec flagged BY NAME as the
+  archival risk (depmixS4-class), turned out fine. **The actual surprise ran
+  the other way: `GAS` (the planned higher-moment package for T7) was
+  discovered archived off CRAN on 2025-12-19**, a package the spec hadn't
+  flagged at all. T7 was amended in-flight: the hypothesis (vol target damped
+  by conditional tail thickness) survives via `rugarch` (already wave-1-pinned,
+  Student-t shape parameter standing in for GAS's higher-moment score) —
+  `tail_damped_vol_target.R` ships as designed, just on a different package.
+- **T2 — price-cache split-adjustment audit (live, blocking gate for the 4
+  volume sleeves).** A 3-leg draft signature auditor flagged 16 tickers on the
+  real 455-ticker gmk cache — all 16 turned out to be crash false-positives
+  (TGT/SMCI/META/VTRS-style large-but-real down days that happened to land
+  near a dyadic ratio); a 4th leg (dollar-volume continuity — a real split
+  moves price and volume in *inverse* lockstep, a crash doesn't) eliminated
+  15 of them outright. The one surviving signature, CRWD on 2023-06-29
+  (144.98→35.98, ratio 0.248), is a confirmed **data error, not a split**:
+  CRWD never split, no such crash occurred, and the series continues at the
+  new scale afterward (a source-ingest seam, not price action) — tracked as
+  **OPS ticket 2368** for a full-history re-ingest; every sleeve's panel
+  carries one fake −75% CRWD day until that lands (bounded: 1 name of 455,
+  dollar-neutral books). All five known real splits (NVDA/SMCI/AVGO 10:1,
+  WMT 3:1, CMG 50:1) showed ratio ≈1.0, confirming **the cache IS
+  split-adjusted** — gate passed, T14–T17 volume sleeves unblocked.
+- **T3 — survivor-universe leaderboard sidecar.** Every leaderboard artifact
+  now carries `tournament_leaderboard_rstrat.meta.json` stamped
+  `universe="survivor"` + run date + scored-sleeve count, making the
+  455-ticker Alpaca-actives survivorship bias an explicit, machine-readable
+  provenance marker rather than an unstated caveat.
+- **T4 — range-vol helpers + the shared scaled-EW book.** `rstrat_parkinson_var`/
+  `rstrat_rs_var`/`rstrat_yz_var` join `rstrat_gk_var` in `_common.R`. The
+  panel-mandated `rstrat_scaled_ew_book(panel, w)` is the bigger structural
+  addition — see the Operative Thresholds entry below.
+- **The 12 sleeves** (edge + package; full per-file table in the "Wave-2
+  Phase 1 expansion" section of [`CONTRACT.md`](CONTRACT.md#strategies)):
+  `range_vol_timing` (Yang-Zhang vol-managed momentum; base R),
+  `ssa_trend` (SSA eigentriple trend-slope timing, 252/126 `L=N/2`; `Rssa`),
+  `tail_damped_vol_target` (GARCH-t vol target × tail damping; `rugarch`),
+  `msgarch_regime` (2-regime MS-GARCH low-vol-probability × momentum;
+  `MSGARCH`), `emd_multiscale` (EMD residue+IMF trend extraction; `EMD`),
+  `ica_residual_xsec` (fastICA-cleaned cross-sectional residual reversal,
+  neutralized book — the wave's first; `fastICA`), `dtw_pattern` (per-name
+  DTW k-NN pattern continuation, ≤t−6 neighbor exclusion; `dtwclust`),
+  `edm_nonlinear` (Takens-embedding simplex-projection forecast; `rEDM`),
+  `amihud_illiquidity_xsec` (illiquidity-premium tilt; base R),
+  `volume_price_confirm` (volume-confirmed momentum continuation; base R),
+  `dollar_volume_reversal` (Campbell-Grossman-Wang high-volume reversal; base
+  R), `vwap_pressure` (VWAP-pressure continuation; base R + the
+  `rstrat_load_ohlcv` vwap surface).
+- **T12 (`vine_copula_xsec`) — DROPPED in panel review**, not built. Three
+  legs independently found `RVinePIT`'s sequential Rosenblatt transform makes
+  the advertised "mispricing given the rest" comparison not actually
+  cross-sectionally comparable (only the last-conditioned variable in the
+  vine order is symmetric); a per-name-symmetric version would need N
+  separate vine fits per refit — compute-prohibitive. The dependence family
+  stays covered by wave-1's `copula_pairs`/`copula_tail_hrp`.
+- **Review process.** Every task got its own adversarial code review before
+  merge (`.superpowers/sdd/progress.md`); two escalated to opus-adjudicated
+  approval (T8 MSGARCH API dispute, T13 rEDM API dispute — both resolved by
+  inspecting the *installed* package's exports rather than trusting either
+  disputing panel leg). T11 (`dtw_pattern`) surfaced the wave's most serious
+  finding: a fabricated-position bug where thin-neighbor-pool names were
+  zero-fed instead of excluded, caught by an adversarial fixture and fixed
+  pre-merge with a regression test. Full detail + the T2/T8/T13 empirical
+  resolutions: `docs/runbooks/rstrat_wave2_p1_packages.md`.
+- **Verification.** All 12 sleeves pass the shared reconciliation harness
+  (`tests/unit/research/test_weights_returns_consistency.py`, 30 tests, both
+  `uv run pytest` and `.venv/bin/python -m pytest` modes) — every sleeve
+  reruns byte-identical on its synthetic fixture. Discovery count: 37
+  non-underscore `.R` files (`tests/unit/scripts/test_run_r_strategies.py`,
+  22 tests).
+
 ## Operative Thresholds & Gotchas
 
 - **Survivorship bias — 455-ticker Alpaca-actives cache (wave-2 P1 T3).** The
@@ -244,6 +344,62 @@ immediate follow-up commit).
   until repaired, every sleeve's panel contains one fake −75% CRWD day (bounded: 1 name of
   455, dollar-neutral books). Volume sleeves cleared to ship. Full evidence chain:
   `docs/runbooks/rstrat_wave2_p1_packages.md`.
+- **`rstrat_scaled_ew_book(panel, w)` is the ONE book/return path for every
+  timing sleeve (wave-2 P1 T4, `_common.R`).** A timing sleeve (T5
+  `range_vol_timing`, T6 `ssa_trend`, T7 `tail_damped_vol_target`, T8
+  `msgarch_regime`, T9 `emd_multiscale`, T13 `edm_nonlinear`) computes a
+  scalar exposure `w[t]` and must turn it into a book via this helper —
+  **never** reconcile a timing sleeve's realized return against
+  `rstrat_market_index` directly. The index's per-date coverage floor can
+  drop names the sleeve's own panel still carries, so the two constituent
+  sets can silently diverge and break `Σw·r == return` (a panel finding, not
+  a hypothetical). `rstrat_scaled_ew_book` fixes the constituent set PIT from
+  the sleeve's OWN panel, equal-splits `w[t]` over it, and computes
+  `return[t+1]` from that SAME panel (a name missing its t+1 bar realizes 0)
+  — reconciliation holds by construction and the index stays a SIGNAL input
+  only (momentum/vol estimation), never the return source. Any future timing
+  sleeve that hand-rolls its own index-reconciled book is a review-rejectable
+  offense, same class as the wave-1 divergent-`_common.R`-copies lesson.
+- **`rugarch`/`gosolnp` hybrid-solver seed must be pinned via
+  `solver.control = list(rseed = <fixed>)` (T7 review finding).**
+  `ugarchfit(..., solver = "hybrid")`'s last-resort fallback path
+  (`gosolnp`) seeds its random restarts from wall-clock time when no seed is
+  given — a fired fallback on any given historical vintage would make that
+  day's refit non-reproducible, silently breaking the "same `--as-of` ⇒
+  byte-identical output" invariant the whole suite relies on for
+  deploy-verification diffing. `tail_damped_vol_target.R` pins
+  `solver.control = list(rseed = 20260724L)`. **Latent open item, not fixed
+  in this wave:** wave-1's `garch_vol_target.R` uses the identical
+  `solver = "hybrid"` call with no `solver.control` rseed pin — same hole,
+  pre-existing, out of wave-2 P1 scope. Any future hybrid-solver sleeve MUST
+  pin this; fixing `garch_vol_target.R` is a follow-up.
+- **`vwap_pressure`'s absent-day convention is a deliberate outlier — watch
+  the first real-cache run.** Every other carried-book sleeve in this wave
+  treats "book computed to empty this refit" as a valid flat day (0 weights,
+  0 return, per the reference-sleeve convention). `vwap_pressure` instead
+  emits **no weights row and no return row at all** when fewer than
+  `MIN_SURVIVORS = 20` names clear its LOUD ≥80%-of-63-bar
+  finite-and-positive vwap coverage floor on a refit — an explicitly
+  *different*, more conservative convention, adopted because real vwap
+  coverage in the cache is unverified (Polygon rows may carry `0.0`) and this
+  sleeve must degrade honestly rather than fabricate a flat day it can't
+  actually vouch for. Confirm on gmk's first real-cache run whether this
+  ever actually fires (the synthetic fixture can't tell us); if it fires
+  often, that's a cache-coverage finding in its own right, not a bug in the
+  sleeve.
+- **DTW's `≤ t−6` neighbor-window exclusion is the pattern for any future
+  forward-return-neighbor method (T11 review).** `dtw_pattern.R`'s k-NN
+  historical-window search must exclude any candidate window ending later
+  than `t − MIN_GAP_BARS` (5), i.e. `e_max <- i - MIN_GAP_BARS`: a window
+  ending later than that has an unrealized next-5-bar forward return at
+  decision time, which is look-ahead baked into the training pool, not just
+  the query point. The wave's first draft got this wrong (a plan-level
+  amendment caught it before code, and the T11 review then caught a second
+  bug — thin-neighbor-pool names silently zero-fed instead of excluded,
+  fabricating a position). Any sleeve whose signal is "find historical
+  analogs and use their subsequent realized outcome" needs the equivalent
+  gap — the exclusion isn't specific to DTW, it's structural to
+  forward-return-labeled nearest-neighbor methods.
 - **`MIN_RETURN_VOL_ANN = 0.01`** (`strategy_tournament.py::StrategyTournament`)
   — the promotion-eligibility degeneracy floor, in ANNUALIZED daily-return-vol
   units (`AUTO_PROMOTE_MIN_PRED_STD = MIN_RETURN_VOL_ANN / sqrt(252)` is what
@@ -308,8 +464,8 @@ immediate follow-up commit).
 - **Halt-gap guard (2026-07-21).** The shared return loaders drop any "daily"
   return spanning > `GAP_MAX_CAL_DAYS = 5` calendar days between available rows —
   a halt/gap reopen move booked as a 1-day return is the classic short-horizon
-  reversal-Sharpe inflator (review finding). All 26 strategies inherit this via
-  `rstrat_load_returns`/`rstrat_panel`/`rstrat_market_index`.
+  reversal-Sharpe inflator (review finding). All scoring strategies inherit this
+  via `rstrat_load_returns`/`rstrat_panel`/`rstrat_market_index`.
 - **Scaffold is consolidated — don't fork it back.** The wide [date × ticker]
   matrix, OHLCV loading, dollar-neutral weights, AR(1)/MP-edge/GK math each had
   2–13 divergent per-file copies before 2026-07-21 (each copy could drift
@@ -335,9 +491,12 @@ immediate follow-up commit).
   matmuls; the GPU is for the DL side, not R.
 - **Specialist packages must be provisioned on the host** via
   [`scripts/install_r_worker_deps.sh`](../scripts/install_r_worker_deps.sh) — the
-  script's `versions` vector is the SoT (26 pinned packages as of wave-1: the
-  original `urca`/`extRemes`/`KFAS`/`vars`/`rugarch`/`nanoparquet` set plus the 16
-  wave-1 additions incl. `wavelets`). A host missing one skips that strategy's
+  script's `versions` vector is the SoT (32 pinned packages as of wave-2 P1:
+  the original `urca`/`extRemes`/`KFAS`/`vars`/`rugarch`/`nanoparquet` set,
+  the 16 wave-1 additions incl. `wavelets`, plus 6 wave-2 P1 additions —
+  `Rssa`/`MSGARCH`/`EMD`/`fastICA`/`dtwclust`/`rEDM`; `GAS` was verified
+  ARCHIVED off CRAN 2025-12-19 and deliberately never pinned, see the wave-2
+  P1 Status subsection above). A host missing one skips that strategy's
   round loudly; it never silently degrades.
   Verify with [`scripts/verify_r_worker_libs.py`](../scripts/verify_r_worker_libs.py).
 - **`nanoparquet`, not `arrow`.** `arrow`'s libarrow C++ source build is a fragile

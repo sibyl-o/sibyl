@@ -90,7 +90,7 @@
 #       out as an in-window validation slice; `EmbedDimension(dataFrame=...,
 #       lib=<first 75%>, pred=<last 25%>, maxE=8, Tp=1, columns="ret",
 #       target="ret")` evaluates E=1..8 in ONE call; E_frozen <- the E with
-#       the max finite rho (ties broop to the lowest E via `which.max`'s
+#       the max finite rho (ties break to the lowest E via `which.max`'s
 #       first-max convention). A search error, an empty/all-non-finite rho
 #       result, or too-thin a window leaves E_frozen unchanged (carry the
 #       last successfully searched E forward -- or "no forecast yet" if none
@@ -203,7 +203,6 @@ idx_dates <- idx$date
 # column is only ever used internally by rEDM to align its own output rows
 # back to a row position, never surfaced to Sibyl's own date axis.
 full_df <- data.frame(time = seq_along(idx_ret), ret = idx_ret)
-n_idx <- nrow(full_df)
 
 # PIT anchor position for EVERY panel decision date's "t-1", vectorized
 # (findInterval is the vectorized equivalent of the T5-T9 precedent's
