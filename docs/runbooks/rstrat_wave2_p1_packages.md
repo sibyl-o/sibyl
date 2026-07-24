@@ -171,3 +171,13 @@ comment) for the actual verification.
   package-risk table (predates this verification; superseded by the table above
   for `GAS`/`rEDM`)
 - `scripts/install_r_worker_deps.sh` — the pinned `versions` vector itself
+
+
+## T2 split-adjustment audit — LIVE VERDICT (2026-07-24)
+
+Four-leg auditor vs the real 455-ticker gmk cache:
+- 3-leg draft flagged 16 tickers — ALL crash false-positives (TGT −24.9%≈3/4 ×3.37 vol, SMCI −33%≈2/3 ×10.7, META, VTRS, ...). Leg (d) dollar-volume continuity eliminated 15/16.
+- All five KNOWN real splits (NVDA/SMCI/AVGO 10:1, WMT 3:1, CMG 50:1) show ratio ≈1.0 → **the cache IS split-adjusted**.
+- The one surviving signature — CRWD 2023-06-29 (144.98→35.98, ratio 0.248, $vol-continuous) — is a confirmed **data error**, not a split: CRWD never split, no such crash occurred, and the series continues at the new scale (pre-seam prefix ~4× mis-scaled; likely a source seam at ingest start). Every sleeve panel has been eating a fake −75% CRWD day. **OPS ticket 2368** filed for full-history re-ingest + audit re-run.
+
+**GATE DECISION: T14–T17 volume sleeves UNBLOCKED** — the gate's question ("is the cache raw?") is answered NO with direct evidence; the single hit is a tracked per-ticker data bug, orthogonal to adjustment status.
