@@ -228,6 +228,14 @@ immediate follow-up commit).
 
 ## Operative Thresholds & Gotchas
 
+- **Price-cache adjustment verdict (wave-2 P1 T2, 2026-07-24).** The 455-ticker
+  cache IS split-adjusted — verified by the 4-leg `scripts/audit_price_cache_adjustment.py`
+  signature audit (0 split signatures after the dollar-volume-continuity leg; all five known
+  real splits show ratio ≈1.0). One data-error exception: CRWD's pre-2023-06-29 prefix is
+  ~4× mis-scaled (a source seam, not a split — OPS ticket 2368 tracks the re-ingest);
+  until repaired, every sleeve's panel contains one fake −75% CRWD day (bounded: 1 name of
+  455, dollar-neutral books). Volume sleeves cleared to ship. Full evidence chain:
+  `docs/runbooks/rstrat_wave2_p1_packages.md`.
 - **`MIN_RETURN_VOL_ANN = 0.01`** (`strategy_tournament.py::StrategyTournament`)
   — the promotion-eligibility degeneracy floor, in ANNUALIZED daily-return-vol
   units (`AUTO_PROMOTE_MIN_PRED_STD = MIN_RETURN_VOL_ANN / sqrt(252)` is what

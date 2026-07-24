@@ -323,6 +323,55 @@ def test_audit_data_dir_and_cli_report_flags_split_and_leaves_clean_ticker_alone
     assert "BLOCKED" in captured.out
 
 
+def test_dollar_volume_ratio_exactly_two_is_flagged():
+    """Leg (d) uses STRICT comparisons: dollar_volume_ratio < 0.5 OR > 2.0 flags
+    as a crash (not a split). Exactly 2.0 is NOT strictly > 2.0, so it does NOT
+    flag -> exactly 2.0 is INSIDE the accepted [0.5, 2.0] continuity band and
+    should be flagged as a genuine split signature."""
+    dates = _dates(8)
+    closes = [100.0, 100.0, 50.0, 49.0, 48.0, 49.0, 48.0, 49.0]
+    volumes = [
+        1_000_000.0,
+        1_000_000.0,
+        4_000_000.0,  # ratio = 4.0, dollar_volume_ratio = 0.5 * 4.0 = 2.0
+        1_000_000.0,
+        1_000_000.0,
+        1_000_000.0,
+        1_000_000.0,
+        1_000_000.0,
+    ]
+    df = _panel(dates, closes, volumes)
+
+    result = audit_mod.detect_split_signatures(df)
+
+    assert [h.date for h in result.signatures] == [dates[2]]
+    hit = result.signatures[0]
+    assert hit.dollar_volume_ratio == pytest.approx(2.0)
+
+
+def test_dollar_volume_ratio_just_above_two_is_not_flagged():
+    """Leg (d) uses STRICT comparisons: dollar_volume_ratio < 0.5 OR > 2.0 flags
+    as a crash. Exactly 2.1 is strictly > 2.0, so it DOES flag as outside the
+    continuity band -> should NOT be flagged as a split signature."""
+    dates = _dates(8)
+    closes = [100.0, 100.0, 50.0, 49.0, 48.0, 49.0, 48.0, 49.0]
+    volumes = [
+        1_000_000.0,
+        1_000_000.0,
+        4_200_000.0,  # ratio = 4.2, dollar_volume_ratio = 0.5 * 4.2 = 2.1
+        1_000_000.0,
+        1_000_000.0,
+        1_000_000.0,
+        1_000_000.0,
+        1_000_000.0,
+    ]
+    df = _panel(dates, closes, volumes)
+
+    result = audit_mod.detect_split_signatures(df)
+
+    assert result.signatures == []
+
+
 def test_audit_data_dir_skips_unreadable_file_without_raising(tmp_path):
     data_dir = tmp_path / "prices"
     data_dir.mkdir()
