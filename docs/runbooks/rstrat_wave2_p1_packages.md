@@ -242,3 +242,77 @@ RECOVERED low-vol-regime filtered probability (via the same sigma-ranking
 method, now selecting the OTHER numeric index) was `1.05e-45`-close (float
 noise) to the original, i.e. identical. See `msgarch_regime.R`'s header for
 the summary and the T8 report for the full executed R trace.
+
+## T13 `rEDM` export names — RESOLVED (2026-07-24)
+
+Per the plan's instruction ("do not guess; inspect the installed package"),
+listed the installed 1.15.4 build's actual exports:
+
+```bash
+RENV_CONFIG_AUTOLOADER_ENABLED=FALSE Rscript -e 'library(rEDM); print(sort(ls("package:rEDM")))'
+```
+
+```
+ [1] "block_3sp"           "CCM"                 "circle"
+ [4] "ComputeError"        "Embed"               "EmbedDimension"
+ [7] "EvergladesFlow"      "Lorenz5D"            "MakeBlock"
+[10] "Multiview"           "paramecium_didinium" "PredictInterval"
+[13] "PredictNonlinear"    "sardine_anchovy_sst" "Simplex"
+[16] "SMap"                "SurrogateData"       "TentMap"
+[19] "TentMapNoise"        "Thrips"
+```
+
+**Resolved: candidate 1 — `EmbedDimension` / `Simplex` (PascalCase),
+NOT `EmbedDim` / `simplex`.** `edm_nonlinear.R` (T13) calls both exactly as
+exported. `args()` on both confirmed the parameter names the sleeve uses:
+
+```
+EmbedDimension(pathIn, dataFile, dataFrame, pathOut, predictFile, lib, pred,
+  maxE, Tp, tau, exclusionRadius, columns, target, embedded, verbose,
+  validLib, numThreads, showPlot, noTime)
+
+Simplex(pathIn, dataFile, dataFrame, pathOut, predictFile, lib, pred, E, Tp,
+  knn, tau, exclusionRadius, columns, target, embedded, verbose, validLib,
+  generateSteps, parameterList, showPlot, noTime)
+```
+
+**`lib`/`pred` semantics — reverse-engineered empirically** (neither help
+page fully specifies the output-row mapping): both take 1-based row-index
+range strings `"start stop"` into `dataFrame` (not dates). Given
+`Simplex(..., lib="A B", pred="C D", Tp=1)`, the output covers TARGET times
+`C .. D+Tp` (one more row than the requested `pred` width — the leading row
+at `C` is always `Predictions = NaN`, a padding artifact whose own anchor
+`C - Tp` was never requested). The `Predictions` value at output row
+`time = T` is the forecast of `x[T]` from the anchor at `T - Tp`, valid when
+that anchor is in `[C, D]`. Forecasting genuinely beyond the last row present
+in `dataFrame` is supported directly (`Observations` comes back `NaN` but
+`Predictions` is still computed) — verified with `pred="198 200"` against a
+200-row `dataFrame` and `Tp=1` (target 201 doesn't exist): `Predictions[time
+=201]` was a real, non-NaN number.
+
+**The classic rEDM leak — confirmed as a real, exploitable failure mode on
+this installed version, not a theoretical concern:** expanding `lib` to
+include rows chronologically AFTER a given anchor's own state (rows that
+would be "future" relative to that anchor) measurably changes that anchor's
+`Predictions`/`Pred_Variance` (checked directly: `lib="1 90"` vs `lib="1
+105"` against the identical `pred="95 110"` request differ). `edm_nonlinear.R`
+therefore always pins `lib` to `"1 <the earliest anchor position in the
+current forecast batch>"` and asserts it in code every cycle
+(`stopifnot(pos_boundary <= pos_min)`, `stopifnot(pos_boundary < pos_min +
+1L)` — see the sleeve's header and the T13 report for the full derivation).
+
+**Determinism:** `identical()` across two runs of `Simplex` with identical
+arguments — `TRUE`. Same for `EmbedDimension`, including across
+`numThreads=1` vs the default `4` — `TRUE`. Neither has an RNG step (pure
+k-NN / least-squares math); `edm_nonlinear.R` never calls `rstrat_seed()`.
+The sleeve's own end-to-end byte-identity check (full `Rscript
+edm_nonlinear.R` invocation, twice, on the same synthetic fixture) also came
+back `diff`-clean, byte-identical `returns.jsonl`/`weights.jsonl` output.
+
+**Performance (microbench, run before committing to the batched-per-cycle
+design):** one `EmbedDimension` call (`maxE=8`, 378-row lib / 126-row pred —
+the production 504-bar-window E-search split) took ~0.04s; one `Simplex`
+call (`lib` spanning 1500 rows, a 63-row batched `pred` — the production
+forecast-batch size) took ~0.003s. A full ~1500-bar production history needs
+~24 cycles of each (1500/63) — ~1s total, far under the 1800s budget. See the
+T13 report for the full executed trace.
