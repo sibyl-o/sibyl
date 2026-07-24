@@ -1,0 +1,173 @@
+# R-Strategy Wave-2 Phase-1 — Package-Risk Gate (T1)
+
+**Status:** verified 2026-07-24 · CRAN Posit-snapshot check `https://packagemanager.posit.co/cran/2026-07-23`
+**Plan:** `docs/superpowers/plans/2026-07-24-rstrat-wave2-phase1-breadth.md` (Task 1)
+**Spec:** `docs/superpowers/specs/2026-07-23-rstrat-wave2-design.md` §4.1
+
+## What this is
+
+Wave-2 Phase-1 adds 12 new `r_strategies/*.R` sleeves (`VineCopula`/T12 dropped in panel
+review — see plan Task 12). Seven of those sleeves need CRAN packages Sibyl has never
+pinned before. This gate verifies each package is actually resolvable against the SAME
+dated Posit snapshot `scripts/install_r_worker_deps.sh` pins for every other worker
+dependency (`options(repos = c(CRAN = "https://packagemanager.posit.co/cran/2026-07-23"))`)
+**before** any sleeve code is written against it — a package that silently isn't there
+is a much worse failure mode discovered at T6-T13 implementation time than at T1 gate
+time.
+
+## Verdict table
+
+| Package | Sleeve (task) | On snapshot? | Version | Risk notes |
+|---|---|---|---|---|
+| `Rssa` | `ssa_trend` (T6) | **YES** | 1.1 | `NeedsCompilation: yes`, `SystemRequirements: fftw (>=3.2)` in the CRAN DESCRIPTION — but `ssa()`'s default (non-`svd.method="propack"`) decomposition path does NOT require the fftw *system library* to be installed at pin time; the package build itself compiles clean without it (base eigen/svd fallback). Pin **without** adding an fftw system dep — a new system-lib provisioning step for one sleeve is not worth it. |
+| `GAS` | `gas_higher_moment` (T7) | **NO — ARCHIVED** | last archived `0.3.4.1` | **BLOCKED.** CRAN removed `GAS` on **2025-12-19** ("issues were not corrected despite reminders" — see `https://cran.r-project.org/package=GAS`). Confirmed two ways: (1) `available.packages()` against the pinned 2026-07-23 snapshot has no `GAS` row; (2) the canonical CRAN page 303-redirects to a removal notice pointing at `src/contrib/Archive/GAS/` (last tarball `GAS_0.3.4.1.tar.gz`, 2025-??). This is the design spec's **inverse** of what it anticipated — the spec flagged `rEDM` as the archival risk (depmixS4-class) and did not flag `GAS` at all. **T7 (`gas_higher_moment.R`) cannot ship as designed** until an operator decides between: (a) pin the last archived tarball via `remotes::install_version("GAS", version = "0.3.4.1")` (works — CRAN archive `install_version` resolves out of `Archive/` same as any other pinned version — but ships a package CRAN itself has flagged as having uncorrected issues, and it will need a `RcppArmadillo`-toolchain-heavy cold compile like MSGARCH/dtwclust below), or (b) retire T7 from this wave (same disposition as T12/`VineCopula`). **Not pinned in this commit** pending that call. |
+| `MSGARCH` | `msgarch_regime` (T8) | **YES** | 2.51 | `NeedsCompilation: yes`, `LinkingTo: Rcpp, RcppArmadillo` — heavy compile, ~10-20 min cold (same class as `rmgarch`/`bsts` already pinned). Maintained (current release, no archive-history gaps). |
+| `EMD` | `emd_multiscale` (T9) | **YES** | 1.5.9 | Deliberately `EMD`, **not** `Rlibeemd` — `Rlibeemd` links its own GSL binding and hits the exact stale-ABI trap (`undefined symbol: EXTPTR_PTR`) that the `gsl` pin above works around for `copula`; base `EMD` has **no** GSL dependency at all, so it sidesteps the whole class of failure. `NeedsCompilation: yes` but light (depends on `fields`, `locfit` — no C++ toolchain beyond what's already provisioned). |
+| `fastICA` | `ica_residual_xsec` (T10) | **YES** | 1.2-7 | Safest of the nine — small dependency footprint (`Suggests: MASS` only), no exotic system libs. Installs fast even cold. |
+| `dtwclust` | `dtw_pattern` (T11) | **YES** | 6.0.0 | Spec flagged "archival churn history — verify CRAN status pre-pin"; **verified clean** — continuous version history from `0.1.0` through `6.0.0` in `src/contrib/Archive/dtwclust/` with no removal gap, currently on CRAN at 6.0.0. `NeedsCompilation: yes`, `LinkingTo: Rcpp, RcppArmadillo, RcppParallel, RcppThread`, `SystemRequirements: GNU make` — heavy compile, ~10-20 min cold, same class as `MSGARCH`. |
+| `rEDM` | `edm_nonlinear` (T13) | **YES** | 1.15.4 | Spec's flagged archival-risk package (depmixS4-class) — **verified STILL ON CRAN**, not archived. Confirmed two ways: `available.packages()` hit against the pinned snapshot, and the canonical CRAN page (`https://cran.r-project.org/package=rEDM`) resolves to the live package page at 1.15.4, not a removal notice. Continuous archive history (`0.4.4` → `1.15.4`, no gaps) — no evidence of a prior full removal-and-return cycle either. **T13 ships, is NOT skipped.** Swap-protocol (per plan T13 note, restated here for T13's implementer): if `rEDM` re-archives on a *future* snapshot bump, the `edm_nonlinear` sleeve must fail loud-and-skip (never silently degrade to a stub); the pre-identified replacement candidate is a base-R simplex-projection analog. Do **not** source `rEDM` from GitHub as a stopgap — pin discipline (the whole point of the dated snapshot) breaks the moment any package's provenance isn't the snapshot. |
+
+**Bottom line: 6 of 7 packages verified available and pinned. `GAS` is the one
+genuinely missing package — BLOCKED, not pinned, T7 needs an operator call.**
+`rEDM`, the package the design spec called out by name as the archival risk, is
+in fact fine; the actual risk was in an unflagged package. Re-run this check at
+whatever later date the CRAN snapshot gets bumped again, for both reasons.
+
+## How the check was run
+
+Two independent methods, cross-checked to agree exactly:
+
+```bash
+# Method 1: available.packages() against the exact pinned snapshot
+RENV_CONFIG_AUTOLOADER_ENABLED=FALSE Rscript -e '
+options(repos=c(CRAN="https://packagemanager.posit.co/cran/2026-07-23"))
+ap <- available.packages()
+pkgs <- c("Rssa","GAS","MSGARCH","EMD","fastICA","dtwclust","rEDM")
+present <- pkgs[pkgs %in% rownames(ap)]
+missing <- pkgs[!pkgs %in% rownames(ap)]
+cat("PRESENT:\n"); print(ap[present, "Version", drop=FALSE])
+cat("MISSING:\n"); print(missing)
+'
+
+# Method 2: canonical CRAN package page (redirects to a removal notice if archived)
+curl -sL "https://cran.r-project.org/package=<name>"
+```
+
+Both agreed: `GAS` missing (archived), the other six present at the versions in the
+table above, and those six versions are IDENTICAL between the Posit snapshot and
+CRAN's live page (no drift between the dated mirror and upstream for this closure).
+
+## Pins
+
+Appended to the `versions` vector in `scripts/install_r_worker_deps.sh` (6 of 7 —
+see the file's own comment block for the full per-package rationale, including the
+`GAS` exclusion note):
+
+```r
+Rssa      = "1.1",      # ssa_trend (T6)
+MSGARCH   = "2.51",     # msgarch_regime (T8)
+EMD       = "1.5.9",    # emd_multiscale (T9)
+fastICA   = "1.2-7",    # ica_residual_xsec (T10)
+dtwclust  = "6.0.0",    # dtw_pattern (T11)
+rEDM      = "1.15.4"    # edm_nonlinear (T13)
+```
+
+## gmk provisioning
+
+```bash
+ssh gmk bash -s < scripts/install_r_worker_deps.sh
+# or, on gmk directly:
+bash /home/sibyl/sibyl/scripts/install_r_worker_deps.sh
+```
+
+Idempotent — already-pinned-and-matching packages are skipped (`requireNamespace` +
+exact-version check). `MSGARCH` and `dtwclust` are cold source compiles, ~10-20 min
+each; budget ~30-40 min total for this batch on a clean host.
+
+**Verification claim:** a missing package fails LOUD, never silently. The script's
+own final-state loop (`for (p in names(versions)) { present <- requireNamespace(p, ...) }`)
+prints `MISSING` per package and `quit(status = 1)` if any are absent — a non-zero
+exit fails the calling job (weekly retrain / CI / manual provisioning run) rather
+than letting a sleeve silently fall back to a stub. At the sleeve level, each new
+`r_strategies/<name>.R` should `library(<pkg>)` (not `requireNamespace` swallowed)
+at its top so a missing package aborts that sleeve's weekly run with a visible
+R error, not a quiet no-op — run each new sleeve once on gmk after provisioning to
+confirm this (`Rscript r_strategies/<name>.R --as-of <date> ...`, per `CONTRACT.md`'s
+CLI convention) before trusting it in the weekly roster.
+
+## Open API disputes for T8 / T13 (recorded here so those tasks find them without re-litigating)
+
+Per the plan, both are leg-contradicted panel disputes to resolve empirically once
+the packages are actually installed and their exports can be inspected — **do not
+guess; inspect the installed package**.
+
+- **`MSGARCH::CreateSpec` form (T8, `msgarch_regime.R`):** two candidate call
+  shapes were proposed by different panel legs and contradict each other:
+  1. `CreateSpec(switch.spec = list(K = 2))`
+  2. `CreateSpec(variance.spec = list(model = c("sGARCH", "sGARCH")))`
+
+  Resolve at T8 implementation time against the INSTALLED 2.51 build: `args(MSGARCH::CreateSpec)`
+  and/or `?MSGARCH::CreateSpec` to see which parameter name and shape the 2.51
+  API actually accepts, then record the working call inline in the sleeve's
+  header comment (not just here) so a future re-read of the sleeve doesn't have
+  to rediscover it.
+
+- **`rEDM` export names (T13, `edm_nonlinear.R`):** two candidate naming
+  conventions were proposed and contradict each other:
+  1. `EmbedDimension` / `Simplex` (PascalCase, older rEDM API style)
+  2. `EmbedDim` / `simplex` (mixed/lowercase, newer style)
+
+  Resolve at T13 implementation time by listing the installed 1.15.4 package's
+  actual exports: `library(rEDM); ls("package:rEDM")` (grep for `mbed`/`implex`
+  case-insensitively) — write the sleeve against whatever is ACTUALLY exported,
+  and record the resolved names in the sleeve header. The plan also requires a
+  code-level assertion that the `lib` window ends ≤ t−1 and strictly excludes
+  the `pred` target rows (the classic rEDM look-ahead leak).
+
+## Local install (this machine, user R lib)
+
+Ran the SAME pinned-version install expression the script uses (`options(repos=...)`,
+`remotes::install_version(p, version = want, ...)`), split by weight:
+
+- **Light packages (`fastICA`, `EMD`, `Rssa`) — installed inline, synchronously.**
+  Verified loadable:
+  ```bash
+  RENV_CONFIG_AUTOLOADER_ENABLED=FALSE Rscript -e 'library(fastICA); library(EMD); library(Rssa); cat("light ok\n")'
+  ```
+- **Heavy packages (`MSGARCH`, `dtwclust`, `rEDM`) — launched via `nohup` in the
+  background** (RcppArmadillo/RcppParallel cold compiles, 10-20+ min each; do not
+  block the session waiting on them):
+  ```bash
+  nohup env RENV_CONFIG_AUTOLOADER_ENABLED=FALSE Rscript -e '
+  options(repos=c(CRAN="https://packagemanager.posit.co/cran/2026-07-23"))
+  for (p in c("MSGARCH","dtwclust","rEDM")) {
+    want <- c(MSGARCH="2.51", dtwclust="6.0.0", rEDM="1.15.4")[[p]]
+    if (!requireNamespace("remotes", quietly=TRUE)) install.packages("remotes")
+    remotes::install_version(p, version = want, dependencies = TRUE, upgrade = "never")
+  }
+  ' > /tmp/rstrat_p1_pkg_install.log 2>&1 &
+  ```
+  Log: `/tmp/rstrat_p1_pkg_install.log`. Check completion:
+  ```bash
+  tail -f /tmp/rstrat_p1_pkg_install.log        # follow live
+  pgrep -fl "MSGARCH|dtwclust|rEDM"              # still running?
+  RENV_CONFIG_AUTOLOADER_ENABLED=FALSE Rscript -e 'library(MSGARCH); library(dtwclust); library(rEDM); cat("heavy ok\n")'   # once done
+  ```
+- **`GAS` was NOT attempted locally** — it is archived off CRAN entirely (not a
+  toolchain/compile failure), so there is no pinned version to install pending
+  the T7 operator decision above.
+
+If a local heavy install fails for toolchain reasons on this Mac (missing
+gfortran/Rcpp headers etc. — Linux-tuned pins can behave differently on macOS),
+mark that sleeve's smoke test skip-on-missing-package locally and rely on the gmk
+provisioning run (Linux, already toolchain-provisioned per the script's header
+comment) for the actual verification.
+
+## See also
+
+- `docs/superpowers/plans/2026-07-24-rstrat-wave2-phase1-breadth.md` — Task 1 (this
+  gate), Tasks 6-13 (the sleeves this gate unblocks)
+- `docs/superpowers/specs/2026-07-23-rstrat-wave2-design.md` §4.1 — original
+  package-risk table (predates this verification; superseded by the table above
+  for `GAS`/`rEDM`)
+- `scripts/install_r_worker_deps.sh` — the pinned `versions` vector itself
