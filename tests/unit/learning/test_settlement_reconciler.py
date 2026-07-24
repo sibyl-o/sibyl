@@ -360,3 +360,114 @@ def test_find_aged_open_uses_measurement_health_window(tmp_path) -> None:
     assert domain == "crypto"
     age_hours = (NOW - cutoff).total_seconds() / 3600
     assert age_hours == pytest.approx(STALE_OPEN_THRESHOLD_HOURS["crypto"])
+
+
+# ── panel-review fixes (2026-07-24): unresolved markets, class windows ────────
+
+
+def test_present_but_unresolved_market_never_quarantined(tmp_path) -> None:
+    """Panel blocker: a market the API RETURNS without a terminal result exists
+    and is live — it must land in ``unresolved`` and never be quarantined."""
+    g = _group("KXBTC-26DEC3117-B150000")
+    rec, db, ledger = _reconciler([g], tmp_path / "empty.jsonl")
+    client = _FakeClient(
+        markets_by_chunk=[[{"ticker": "KXBTC-26DEC3117-B150000", "result": None}]],
+        events={},
+    )
+
+    out = _fetch(rec, client, [g])
+    assert "KXBTC-26DEC3117-B150000" in out.checked  # chunk succeeded
+    assert "KXBTC-26DEC3117-B150000" in out.unresolved  # returned, not finalized
+    assert out.results == {}
+
+    s = rec.reconcile("crypto", dry_run=False, api=out)
+    assert s.n_quarantined == 0
+    assert s.n_api_unresolved == 1
+    assert s.n_left_open == 1
+    assert db.quarantine_calls == [] and ledger.calls == []
+
+
+def test_event_404_on_guessed_ticker_does_not_promote_checked(tmp_path) -> None:
+    """A 404 on a ticker we merely DERIVED (ledger event_ticker NULL) proves
+    nothing about the contract — it must stay unchecked (never quarantined)."""
+    g = _group("KXBTC-26JUL0517-B118000")
+    g["event_ticker"] = None  # ledger column missing → pass 2 guesses
+    rec, _db, _ledger = _reconciler([g], tmp_path / "empty.jsonl")
+    client = _FakeClient(markets_by_chunk=[RuntimeError("chunk down")], events={})
+
+    out = _fetch(rec, client, [g])
+
+    assert out.checked == set()  # guessed-404 promotes nothing
+    assert out.n_errors == 1  # only the chunk failure counts
+
+
+def test_find_aged_open_applies_class_overrides(tmp_path) -> None:
+    """The discovery query shares aged_open_predicate — NFL gets the CASE
+    per-class cutoff, so in-window season futures are never swept."""
+    from sibyl.monitoring.measurement_health import (
+        STALE_OPEN_CLASS_OVERRIDES,
+        STALE_OPEN_THRESHOLD_HOURS,
+    )
+
+    captured: dict[str, Any] = {}
+
+    class _Db(_FakeDb):
+        def fetch_all_dicts(self, query, params=()):
+            captured["query"] = query
+            captured["params"] = params
+            return []
+
+    rec = SettlementReconciler(
+        _Db([]), ledger=_FakeLedger([]), cache_path=tmp_path / "c.jsonl", now_fn=lambda: NOW
+    )
+    rec.find_aged_open("nfl")
+    assert "CASE WHEN contract_id LIKE %s THEN predicted_at < %s" in captured["query"]
+    (pattern, hours) = STALE_OPEN_CLASS_OVERRIDES["nfl"][0]
+    domain, p_pattern, p_class_cutoff, p_default_cutoff = captured["params"]
+    assert domain == "nfl"
+    assert p_pattern == pattern
+    assert (NOW - p_class_cutoff).total_seconds() / 3600 == pytest.approx(hours)
+    assert (NOW - p_default_cutoff).total_seconds() / 3600 == pytest.approx(
+        STALE_OPEN_THRESHOLD_HOURS["nfl"]
+    )
+
+    # Explicit window_hours is the operator escape hatch — plain cutoff.
+    rec.find_aged_open("nfl", window_hours=12)
+    assert "CASE" not in captured["query"]
+    domain2, cutoff2 = captured["params"]
+    assert domain2 == "nfl"
+    assert (NOW - cutoff2).total_seconds() / 3600 == pytest.approx(12)
+
+
+def test_quarantine_zero_rows_is_surfaced(tmp_path) -> None:
+    cid = "KXBTC-26JUL0517-B118000"
+    rec, db, _ledger = _reconciler([_group(cid)], tmp_path / "empty.jsonl")
+
+    def _zero_rows(query, params=()):
+        db.quarantine_calls.append(params)
+        return (0,)
+
+    db.execute_returning = _zero_rows  # racing settle / anomaly
+
+    s = rec.reconcile("crypto", dry_run=False, api=ApiFetchResult(checked={cid}))
+
+    assert s.n_quarantined == 1 and s.n_rows_quarantined == 0
+    assert any(cid in e for e in s.errors)
+
+
+def test_pass2_result_resolves_pass1_unresolved(tmp_path) -> None:
+    """A market unresolved in pass 1 but finalized per the event endpoint must
+    settle, not stay stuck in ``unresolved``."""
+    g = _group("KXETH-26JUL0517-B1500")
+    rec, _db, _ledger = _reconciler([g], tmp_path / "empty.jsonl")
+    client = _FakeClient(
+        markets_by_chunk=[[{"ticker": "KXETH-26JUL0517-B1500", "result": ""}]],
+        events={
+            "KXETH-26JUL0517": {"markets": [{"ticker": "KXETH-26JUL0517-B1500", "result": "yes"}]}
+        },
+    )
+
+    out = _fetch(rec, client, [g])
+
+    assert out.results == {"KXETH-26JUL0517-B1500": "yes"}
+    assert "KXETH-26JUL0517-B1500" not in out.unresolved

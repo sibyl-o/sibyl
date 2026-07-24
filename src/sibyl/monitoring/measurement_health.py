@@ -582,20 +582,26 @@ _STALE_OPEN_SELECT = (
 )
 
 
-def _stale_open_query(domain: str, now: datetime) -> tuple[str, tuple[Any, ...]]:
-    """Build the stale-open query + params for one domain.
+def aged_open_predicate(domain: str, now: datetime) -> tuple[str, tuple[Any, ...]]:
+    """SQL predicate (fragment, params) deciding whether an OPEN row is *aged*.
 
-    Domains without class overrides get the static ``_STALE_OPEN_SELECT`` with a
-    single domain-window cutoff. Domains WITH ``STALE_OPEN_CLASS_OVERRIDES`` get
-    a per-row CASE cutoff: rows whose ``contract_id`` matches an override
-    pattern age against that class's window; all other rows age against the
-    domain window. Patterns are bound as parameters (never interpolated).
+    The SINGLE source of truth for both the ``stale_open`` invariant and the M5
+    settlement reconciler's discovery query (``learning/settlement_reconciler``)
+    — class overrides included, so the reconciler acts on exactly the set this
+    invariant pages about, and a future exclusion added here reaches both
+    consumers (panel finding: two hand-maintained copies silently drift).
+
+    Plain domains → ``"predicted_at < %s"`` with one cutoff param. Domains with
+    ``STALE_OPEN_CLASS_OVERRIDES`` → a CASE expression: rows whose
+    ``contract_id`` matches an override pattern age against that class's
+    window; all other rows age against the domain window. Patterns are bound
+    as parameters (never interpolated).
     """
     window_h = STALE_OPEN_THRESHOLD_HOURS.get(domain, DEFAULT_STALE_OPEN_THRESHOLD_HOURS)
     default_cutoff = now - timedelta(hours=window_h)
     overrides = STALE_OPEN_CLASS_OVERRIDES.get(domain, ())
     if not overrides:
-        return _STALE_OPEN_SELECT, (default_cutoff, domain)
+        return "predicted_at < %s", (default_cutoff,)
     params: list[Any] = []
     case_parts: list[str] = []
     for pattern, hours in overrides:
@@ -603,18 +609,30 @@ def _stale_open_query(domain: str, now: datetime) -> tuple[str, tuple[Any, ...]]
         params.extend([pattern, now - timedelta(hours=hours)])
     case_sql = "CASE " + " ".join(case_parts) + " ELSE predicted_at < %s END"
     params.append(default_cutoff)
-    params.append(domain)
+    return case_sql, tuple(params)
+
+
+def _stale_open_query(domain: str, now: datetime) -> tuple[str, tuple[Any, ...]]:
+    """Build the stale-open query + params for one domain.
+
+    Domains without class overrides get the static ``_STALE_OPEN_SELECT`` with a
+    single domain-window cutoff; override domains get the CASE predicate from
+    ``aged_open_predicate`` inlined into the aged-open FILTER.
+    """
+    predicate, pred_params = aged_open_predicate(domain, now)
+    if predicate == "predicted_at < %s":
+        return _STALE_OPEN_SELECT, (*pred_params, domain)
     sql = (
         "SELECT model_id, model_version, domain, "
         "COUNT(*) AS open_rows, "
-        f"COUNT(*) FILTER (WHERE {case_sql}) AS aged_open, "
+        f"COUNT(*) FILTER (WHERE {predicate}) AS aged_open, "
         "MIN(predicted_at) AS oldest_open "
         "FROM alpha_event_ledger "
         "WHERE COALESCE(is_backtest, FALSE) = FALSE AND domain = %s AND settled_at IS NULL "
         "AND COALESCE(quarantined, FALSE) = FALSE "
         "GROUP BY model_id, model_version, domain"
     )
-    return sql, tuple(params)
+    return sql, (*pred_params, domain)
 
 
 # ── Pure invariant evaluation (DB-free, unit-testable) ──────────────────────
@@ -881,8 +899,8 @@ def evaluate_series_invariants(
                     "stale_open",
                     "fail",
                     f"{aged_open} open prediction(s) aged past the {window_d:.0f}d {domain} "
-                    f"resolution window ({oldest_txt}) and never settled — a settlement-stream "
-                    f"drop; these predictions are permanently un-scored "
+                    f"resolution window{class_note} ({oldest_txt}) and never settled — a "
+                    f"settlement-stream drop; these predictions are permanently un-scored "
                     f"(> {STALE_OPEN_FAIL_COUNT} rows or "
                     f"> {STALE_OPEN_FAIL_FRACTION:.0%} of {settled_rows} settled).",
                 )
@@ -893,8 +911,9 @@ def evaluate_series_invariants(
                     "stale_open",
                     "warn",
                     f"{aged_open} open prediction(s) aged past the {window_d:.0f}d {domain} "
-                    f"resolution window ({oldest_txt}) and never settled — possible benign "
-                    "voids or a settlement-stream drop; these predictions are un-scored.",
+                    f"resolution window{class_note} ({oldest_txt}) and never settled — "
+                    "possible benign voids or a settlement-stream drop; these predictions "
+                    "are un-scored.",
                 )
             )
 
