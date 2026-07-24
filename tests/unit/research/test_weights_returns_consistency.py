@@ -51,16 +51,18 @@ def _run_sleeve_and_reconcile(
     n_tickers: int = 5,
     as_of: str = "2026-06-01",
     min_checked: int = 20,
-) -> int:
+) -> tuple[int, int]:
     """Shared reconciliation runner (factored out of the original
     reference-sleeve test, wave-2 P1 T5): invoke `sleeve` with --weights-out
     on a synthetic panel and assert Σ w[t]·r[t+1] == return[t+1] (gross,
     1e-9 rel) over every overlapping weight/return date. Used by both xsec
     and timing (long_only, rstrat_scaled_ew_book) sleeves alike — per the
     plan's Global Constraints, timing sleeves reconcile via this SAME full
-    parametrization, no index-based or 1-asset shortcut. Returns the number
-    of dates actually checked (callers assert their own confidence floor via
-    `min_checked`)."""
+    parametrization, no index-based or 1-asset shortcut. Returns a tuple
+    (checked, flat_checked) where `checked` is the number of non-flat dates
+    reconciled and `flat_checked` is the number of flat days (empty weights ⇒
+    return must be exactly 0) explicitly asserted. Callers assert their own
+    confidence floor via `min_checked` on `checked` alone."""
     data_dir = tmp_path / "prices"
     data_dir.mkdir()
     _write_panel(data_dir, n_tickers=n_tickers)
@@ -102,10 +104,23 @@ def _run_sleeve_and_reconcile(
     wd = dict(weights)
     dates = sorted(ret_by_date)
     checked = 0
+    flat_checked = 0
     for t_prev, t_cur in zip(dates, dates[1:]):
         w = wd.get(t_prev)
-        if not w:
+        # If key is absent entirely, skip (reference-sleeve convention).
+        if w is None:
             continue
+        # If key is present but empty dict (flat day), assert return is exactly 0.
+        if w == {}:
+            assert math.isclose(ret_by_date[t_cur], 0.0, abs_tol=1e-12), (
+                sleeve,
+                t_cur,
+                ret_by_date[t_cur],
+                "empty book must earn exactly 0",
+            )
+            flat_checked += 1
+            continue
+        # Non-empty weights: reconcile Σ w[t]·r[t+1] == return[t+1].
         implied = 0.0
         for tick, wt in w.items():
             s = panel[tick]
@@ -122,11 +137,14 @@ def _run_sleeve_and_reconcile(
         f"{sleeve}: too few overlapping weight/return dates to trust the reconciliation"
     )
     assert returns  # returns loaded fine through the standard reader too
-    return checked
+    return checked, flat_checked
 
 
 def test_reference_sleeve_weights_reconcile(tmp_path):
-    _run_sleeve_and_reconcile(tmp_path, "reference_xsec_reversal.R", n_tickers=5)
+    checked, flat_checked = _run_sleeve_and_reconcile(
+        tmp_path, "reference_xsec_reversal.R", n_tickers=5
+    )
+    assert checked >= 1  # reference sleeve should have at least one non-flat date
 
 
 def test_range_vol_timing_weights_reconcile(tmp_path):
@@ -134,9 +152,11 @@ def test_range_vol_timing_weights_reconcile(tmp_path):
     rstrat_scaled_ew_book (T4) scaffold. A long_only timing sleeve reconciles
     via the SAME full Σw·r == return parametrization as the xsec reference
     sleeve (no index-based/1-asset shortcut — the book comes from THIS
-    script's own rstrat_panel, never rstrat_market_index)."""
-    checked = _run_sleeve_and_reconcile(tmp_path, "range_vol_timing.R", n_tickers=25)
+    script's own rstrat_panel, never rstrat_market_index). Synthetic run has
+    92 flat days (empty weights) that must earn exactly 0 return."""
+    checked, flat_checked = _run_sleeve_and_reconcile(tmp_path, "range_vol_timing.R", n_tickers=25)
     assert checked >= 20
+    assert flat_checked > 0, "Timing sleeve should have at least one flat day in the synthetic run"
 
 
 @pytest.mark.parametrize("sleeve", ["null_equal_weight.R", "null_shuffled.R", "range_vol_timing.R"])
