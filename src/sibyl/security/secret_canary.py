@@ -15,9 +15,14 @@ Pure planner (this module) + impure CLI wrapper (``scripts/secret_value_canary.p
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+
+# Strips a leading ``export`` (with any following whitespace: space or tab) from
+# an env-file line, without mangling a var literally named ``exports``.
+_EXPORT_RE = re.compile(r"^export\s+")
 
 # Values shorter than this are treated as non-secret config (ports, booleans,
 # usernames like "sibyl", "5433", "true") and skipped to avoid false positives.
@@ -113,15 +118,27 @@ def load_env_file(path: Path | str) -> dict[str, str]:
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
-        if line.startswith("export "):
-            line = line[len("export ") :]
+        line = _EXPORT_RE.sub("", line, count=1)
         name, _, value = line.partition("=")
         name = name.strip()
         if not name:
             continue
         value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
+        if value[:1] in ("'", '"'):
+            # Quoted: take the content up to the closing quote; ignore any trailing
+            # inline comment. A '#' *inside* the quotes stays part of the value.
+            quote = value[0]
+            end = value.find(quote, 1)
+            value = value[1:end] if end != -1 else value[1:]
+        else:
+            # Unquoted: a whitespace-preceded '#' begins a comment (shell semantics);
+            # a '#' with no leading space (e.g. ``a#b``) is a literal part of the value.
+            comment = value.find(" #")
+            if comment != -1:
+                value = value[:comment].rstrip()
+        if not value:
+            # Skip empty values so an unset line can't shadow a real value on merge.
+            continue
         out[name] = value
     return out
 

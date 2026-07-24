@@ -152,3 +152,43 @@ def test_load_env_file_parses_key_values(tmp_path):
 
 def test_load_env_file_missing_returns_empty(tmp_path):
     assert load_env_file(tmp_path / "does-not-exist") == {}
+
+
+def test_load_env_file_strips_inline_comment_on_unquoted_value(tmp_path):
+    # A whitespace-preceded '#' begins a comment (shell semantics). Keeping it in
+    # the value would make the canary search the wrong string and MISS a leak.
+    p = tmp_path / "env"
+    p.write_text("KEY=abc123def456ghi # rotate quarterly\n")
+    assert load_env_file(p) == {"KEY": "abc123def456ghi"}
+
+
+def test_load_env_file_keeps_hash_without_leading_space(tmp_path):
+    # '#' NOT preceded by whitespace is a literal part of the value.
+    p = tmp_path / "env"
+    p.write_text("KEY=abc#123def456\n")
+    assert load_env_file(p) == {"KEY": "abc#123def456"}
+
+
+def test_load_env_file_strips_comment_after_quoted_value(tmp_path):
+    p = tmp_path / "env"
+    p.write_text('KEY="abc 123 value" # note\n')
+    assert load_env_file(p) == {"KEY": "abc 123 value"}
+
+
+def test_load_env_file_keeps_hash_inside_quotes(tmp_path):
+    p = tmp_path / "env"
+    p.write_text('KEY="pa#ss word here"\n')
+    assert load_env_file(p) == {"KEY": "pa#ss word here"}
+
+
+def test_load_env_file_handles_export_with_tab_or_multi_space(tmp_path):
+    p = tmp_path / "env"
+    p.write_text("export\tKEY=val_1234567890\nexport   KEY2=val_2345678901\n")
+    assert load_env_file(p) == {"KEY": "val_1234567890", "KEY2": "val_2345678901"}
+
+
+def test_load_env_file_skips_empty_values(tmp_path):
+    # An empty file value must not shadow a real value in the process env on merge.
+    p = tmp_path / "env"
+    p.write_text("EMPTY=\nSET=realvalue1234567\n")
+    assert load_env_file(p) == {"SET": "realvalue1234567"}
