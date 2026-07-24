@@ -42,12 +42,20 @@ Do not open a public issue for anything security-sensitive.
 |---|---|---|
 | **gitleaks** | `.pre-commit-config.yaml` (local, opt-in) + CI `secret-scan` job (full history) | known-pattern secrets + a custom `sibyl-cryptocompare-api-key` rule for the opaque #1435 class |
 | **fixture-lint** | `tests/unit/security/test_fixture_lint*.py` (runs in the PR test suite) | a real credential hardcoded on a secret-named field in a data fixture |
-| **secret-value canary** | `scripts/secret_value_canary.py`, CI `secret-canary` job (**push/trusted only**) | any live secret *value* from the environment appearing verbatim in the tree — provider-agnostic, no pattern needed |
+| **secret-value canary** | `scripts/secret_value_canary.py`, the **Secret Canary** workflow (default-branch push + daily schedule) | any live secret *value* from `/etc/sibyl/env` appearing verbatim in the tree — provider-agnostic, no pattern needed |
 | **push protection** | GitHub native (enable in repo settings) | recognized secrets blocked server-side at `git push`, for every pusher including the bot |
 
-The canary runs **only on trusted push builds on the self-hosted runner**, where
-the live values already exist — never on a pull-request job, where injecting
-those values into untrusted head code would itself be the exposure.
+The canary is a **post-merge / scheduled DETECTION tripwire, not a pre-merge
+gate** — by the time it reds `main`, the value is already in git history, so the
+response is *rotate the key*. It runs **only against the trusted default branch**
+(never a pull-request head, whose untrusted code must never see live values), and
+reads `/etc/sibyl/env` by **parsing it in Python**, so live values touch only that
+one process. Known residuals (accepted; gitleaks + rotation are the backstop): it
+scans HEAD not history; a value split across lines or stored encoded/base64 is not
+matched; and — because the canary's own code is repo content — a *merged* PR could
+alter it. The preventive control for that last one is account-side: scope the
+dispatch bot to a non-admin GitHub App and require review (CODEOWNERS) on
+`scripts/secret_value_canary.py`, `src/sibyl/security/**`, and the workflows.
 
 ## Automation / bot credentials
 

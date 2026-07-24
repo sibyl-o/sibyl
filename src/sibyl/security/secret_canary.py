@@ -23,6 +23,15 @@ from pathlib import Path
 # usernames like "sibyl", "5433", "true") and skipped to avoid false positives.
 DEFAULT_MIN_LEN = 12
 
+# Known credentials (see _KNOWN_SECRET_ENV_VARS) may legitimately be short IDs
+# (e.g. KALSHI_KEY_ID), so they get a lower floor than the heuristic names — a
+# short *known* secret must never be silently dropped.
+KNOWN_SECRET_MIN_LEN = 6
+
+# Files larger than this are skipped: a pasted key lives in source/config, not a
+# multi-MB data blob, and reading such files whole risks OOM / a slow-job red.
+MAX_FILE_BYTES = 5_000_000
+
 # Directory names never scanned — git internals legitimately hold historical
 # values, and scanning them would report the very thing we already rotated.
 DEFAULT_SKIP_DIRS: frozenset[str] = frozenset({".git"})
@@ -72,13 +81,49 @@ def collect_secret_env(
 
     Keeps only names that look like credentials (:func:`is_secret_name`) whose
     value is long enough to be a real secret — filtering out ports, booleans,
-    hostnames, and unset placeholders that would otherwise false-positive.
+    hostnames, and unset placeholders that would otherwise false-positive. Known
+    credentials use a lower floor (:data:`KNOWN_SECRET_MIN_LEN`) so a short ID
+    is not dropped.
     """
-    return {
-        name: value
-        for name, value in environ.items()
-        if is_secret_name(name) and len(value.strip()) >= min_len
-    }
+    out: dict[str, str] = {}
+    for name, value in environ.items():
+        if not is_secret_name(name):
+            continue
+        floor = KNOWN_SECRET_MIN_LEN if name in _KNOWN_SECRET_ENV_VARS else min_len
+        if len(value.strip()) >= floor:
+            out[name] = value
+    return out
+
+
+def load_env_file(path: Path | str) -> dict[str, str]:
+    """Parse a ``KEY=VALUE`` env file in Python — no shell execution.
+
+    Reads ``/etc/sibyl/env``-style files directly, so the canary never sources an
+    untrusted file into a shell: this avoids ``set -u`` aborts on self-referencing
+    vars and the log-echo leak of a malformed line (values that aren't GitHub
+    secrets are not masked in logs). Skips comment/blank lines, honours an
+    optional ``export`` prefix, strips one layer of surrounding quotes. A missing
+    file returns ``{}`` (the caller decides whether that is fatal).
+    """
+    path = Path(path)
+    if not path.is_file():
+        return {}
+    out: dict[str, str] = {}
+    for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :]
+        name, _, value = line.partition("=")
+        name = name.strip()
+        if not name:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        out[name] = value
+    return out
 
 
 @dataclass(frozen=True)
@@ -133,16 +178,28 @@ def run(
     environ: Mapping[str, str],
     min_len: int = DEFAULT_MIN_LEN,
     skip_dirs: Iterable[str] = DEFAULT_SKIP_DIRS,
+    require_secrets: bool = False,
 ) -> int:
     """CLI core: scan ``root`` for live secret values from ``environ``.
 
-    Prints a redacted report and returns a POSIX exit code (0 = clean,
-    1 = at least one live secret value found). Never prints a secret value.
+    Prints a redacted report and returns a POSIX exit code: 0 = clean,
+    1 = a live secret value was found, 2 = ``require_secrets`` and none were
+    collected (fail-closed: a misconfigured runner must red, not report OK on
+    zero coverage). Never prints a secret value.
     """
     secrets = collect_secret_env(environ, min_len=min_len)
-    leaks = find_leaked_secrets(secrets, root, min_len=min_len, skip_dirs=skip_dirs)
+    if require_secrets and not secrets:
+        print(
+            "secret-canary: FAIL — no credentials found in the environment "
+            "(runner misconfigured, or /etc/sibyl/env missing/unreadable?)"
+        )
+        return 2
+    # collect_secret_env already applied the per-name floors; scan for whatever it
+    # kept (min_len=1) so a short KNOWN credential is not re-dropped here.
+    leaks = find_leaked_secrets(secrets, root, min_len=1, skip_dirs=skip_dirs)
     if not leaks:
-        print(f"secret-canary: OK ({len(secrets)} credential(s) checked, no leaks)")
+        names = ", ".join(sorted(secrets)) or "none"
+        print(f"secret-canary: OK — {len(secrets)} credential(s) checked ({names}), no leaks")
         return 0
     print(f"secret-canary: FAIL — {len(leaks)} live secret value(s) in the tree:")
     for leak in sorted(leaks, key=lambda lk: (lk.path, lk.line, lk.env_var)):
@@ -156,5 +213,10 @@ def _iter_text_files(root: Path, skip_dirs: set[str]) -> Iterator[Path]:
         if not path.is_file() or path.is_symlink():
             continue
         if any(part in skip_dirs for part in path.relative_to(root).parts):
+            continue
+        try:
+            if path.stat().st_size > MAX_FILE_BYTES:
+                continue
+        except OSError:
             continue
         yield path

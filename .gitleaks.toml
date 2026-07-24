@@ -62,6 +62,6 @@ paths = [
 [[rules]]
 id = "sibyl-cryptocompare-api-key"
 description = "CryptoCompare API key assigned to a cryptocompare-named field (#1435 class)"
-regex = '''(?i)cryptocompare[_a-z0-9]*['"]?\s*[:=]\s*['"]?([a-z0-9]{32,})['"]?'''
+regex = '''(?i)cryptocompare[-_.a-z0-9]*['"]?\s*[:=]\s*['"]?([a-zA-Z0-9]{32,})['"]?'''
 secretGroup = 1
 keywords = ["cryptocompare"]

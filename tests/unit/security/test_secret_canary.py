@@ -9,7 +9,12 @@ self-hosted) where the live values already exist, never in a PR-authored job.
 
 from __future__ import annotations
 
-from sibyl.security.secret_canary import collect_secret_env, find_leaked_secrets, run
+from sibyl.security.secret_canary import (
+    collect_secret_env,
+    find_leaked_secrets,
+    load_env_file,
+    run,
+)
 
 _SECRET = "cc_live_9f3aQ7bZ2xR8nK4wL6pT0yV"  # 26-char opaque token, no branded prefix
 
@@ -105,3 +110,45 @@ def test_run_exits_zero_when_clean(tmp_path, capsys):
     rc = run(root=tmp_path, environ={"CRYPTOCOMPARE_API_KEY": _SECRET})
     assert rc == 0
     assert _SECRET not in capsys.readouterr().out
+
+
+def test_collect_secret_env_keeps_short_known_credential():
+    # KALSHI_KEY_ID is a real credential that may be a short ID — the substring
+    # heuristic min_len (12) must NOT silently drop it (the panel's H1 gap).
+    env = {"KALSHI_KEY_ID": "a1b2c3d4"}  # 8 chars
+    assert collect_secret_env(env) == {"KALSHI_KEY_ID": "a1b2c3d4"}
+
+
+def test_collect_secret_env_still_drops_short_heuristic_credential():
+    # A heuristic-matched (non-known) name keeps the higher floor, so a truncated
+    # value doesn't become noise.
+    assert collect_secret_env({"SOME_API_KEY": "a1b2c3d4"}) == {}  # 8 < 12
+
+
+def test_run_leak_survives_for_short_known_credential(tmp_path):
+    (tmp_path / "f.env").write_text("KALSHI_KEY_ID=a1b2c3d4\n")
+    rc = run(root=tmp_path, environ={"KALSHI_KEY_ID": "a1b2c3d4"})
+    assert rc == 1  # the short known value is scanned for, not dropped by run()
+
+
+def test_run_fails_closed_when_required_and_no_secrets(tmp_path, capsys):
+    rc = run(root=tmp_path, environ={"HOME": "/home/x"}, require_secrets=True)
+    assert rc == 2
+    assert "no credentials" in capsys.readouterr().out.lower()
+
+
+def test_load_env_file_parses_key_values(tmp_path):
+    p = tmp_path / "env"
+    p.write_text(
+        "# comment\n\nFOO=bar\nexport BAZ=qux\nQUOTED=\"quoted value\"\nSINGLE='sv'\nNOEQUALS\n"
+    )
+    assert load_env_file(p) == {
+        "FOO": "bar",
+        "BAZ": "qux",
+        "QUOTED": "quoted value",
+        "SINGLE": "sv",
+    }
+
+
+def test_load_env_file_missing_returns_empty(tmp_path):
+    assert load_env_file(tmp_path / "does-not-exist") == {}

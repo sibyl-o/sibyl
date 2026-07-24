@@ -53,3 +53,23 @@ def test_ignores_short_values():
 
 def test_ignores_empty_assignment():
     assert scan_for_hardcoded_secrets("CRYPTOCOMPARE_API_KEY=\n") == []
+
+
+def test_flags_hex_key_that_merely_contains_placeholder_substring():
+    # Real 64-hex keys that happen to contain "0000"/"abcdef" must be FLAGGED,
+    # not waved through — substring markers are a hex-key bypass (panel H2).
+    for value in (
+        "a1b2c30000ddeeff112233445566778899aabbccddeeff00112233445566aabb",
+        "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
+    ):
+        assert len(scan_for_hardcoded_secrets(f'api_key = "{value}"\n')) == 1, value
+
+
+def test_placeholder_must_be_at_value_start():
+    # A real-looking value that merely embeds "test" mid-string is not a placeholder.
+    assert len(scan_for_hardcoded_secrets('token = "prodTokenAbc1234567890XY"\n')) == 1
+
+
+def test_allows_all_filler_values():
+    for value in ("xxxxxxxxxxxxxxxx", "0000000000000000", "<your-token-here>"):
+        assert scan_for_hardcoded_secrets(f'api_key = "{value}"\n') == [], value

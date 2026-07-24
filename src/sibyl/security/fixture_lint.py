@@ -26,34 +26,34 @@ _ASSIGNMENT_RE = re.compile(
     """
 )
 
-# Substrings that mark a value as an intentional placeholder (case-insensitive).
-# A real, freshly-issued credential contains none of these; being generous on the
-# ALLOW side keeps the lint from blocking legitimate dev fixtures.
-_PLACEHOLDER_MARKERS: tuple[str, ...] = (
+# Prefixes that mark a value as an intentional placeholder (case-insensitive).
+# Matched ONLY at the START of the value, never as a substring: a real key can
+# contain "0000"/"abcdef" mid-string (hex keys routinely do), so substring
+# markers were a bypass (panel H2). A genuine placeholder announces itself up
+# front (``TESTONLY_…``, ``your_…``, ``${VAR}``).
+_PLACEHOLDER_PREFIXES: tuple[str, ...] = (
     "testonly",
-    "test",
+    "test_",
+    "test-",
+    "your_",
+    "your-",
     "dummy",
     "fake",
     "example",
     "placeholder",
     "changeme",
     "changethis",
-    "your",
-    "redacted",
     "sample",
+    "redacted",
     "notreal",
-    "here",
-    "xxxx",
-    "0000",
-    "abcdef",
-    "foobar",
     "<",
-    ">",
     "${",
     "{{",
     "%(",
-    "...",
 )
+
+# Characters that make up "all-filler" placeholders (xxxx…, 0000…, <…>, ----).
+_FILLER_CHARS = set("x0<>-_.* ")
 
 
 @dataclass(frozen=True)
@@ -66,7 +66,10 @@ class HardcodedSecret:
 
 def _is_placeholder(value: str) -> bool:
     lowered = value.lower()
-    return any(marker in lowered for marker in _PLACEHOLDER_MARKERS)
+    if lowered.startswith(_PLACEHOLDER_PREFIXES):
+        return True
+    # All-filler values (xxxx…, 0000…, <…>) are obvious placeholders.
+    return set(lowered) <= _FILLER_CHARS
 
 
 def scan_for_hardcoded_secrets(text: str) -> list[HardcodedSecret]:
