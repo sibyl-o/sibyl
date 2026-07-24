@@ -1,8 +1,21 @@
-# Sibyl -- Crypto-Only Paper Trading Config
-# Usage: uv run sibyl run --paper --config configs/paper_crypto.toml --domain crypto
+# Sibyl -- Crypto Paper Trading (CANONICAL — the production paper-crypto config)
 #
-# Cost model: KALSHI_COSTS is hardcoded in factory.py create_strategy().
-# Edge gate runs on NET edge (gross - RT cost). No TOML override needed.
+# DEPLOY CONTRACT: gmk's `sibyl-paper-crypto.service` reads
+# /etc/sibyl/paper-crypto.toml (HYPHEN name), which must be a byte-copy of THIS
+# file:   sudo cp configs/paper_crypto.toml /etc/sibyl/paper-crypto.toml
+#         systemctl --user restart sibyl-paper-crypto.service
+#
+# DRIFT HISTORY (reconciled 2026-07-24): from 2026-07-04 the /etc copy was a
+# v11-derived config that had diverged MATERIALLY from this repo file — the
+# repo version would have (among 13 divergences) halted trading via the
+# feature-health fail-safe, silently killed the ADR-023 ShadowForecaster
+# (paired-comparison stream), and dropped VPIN/stop-loss/exit controls.
+# This file is now the live-effective config verbatim, minus dead knobs
+# (per-knob resolution table in PR; every value below is consumed by code or
+# explicitly pins a code default against drift). Change knobs via PR only.
+#
+# Cost model: static KALSHI_COSTS hardcoded in factory.py create_strategy().
+# Edge gate runs on NET edge (gross - RT cost).
 
 paper_mode = true
 
@@ -12,124 +25,162 @@ max_daily_loss_pct = 0.10
 max_drawdown_pct = 0.10
 max_consecutive_errors = 10
 max_total_exposure_pct = 0.50
-max_position_pct = 0.10            # 10% per contract ($1,000 max per position)
-enforce_feature_health = true      # Block signals when feature pipeline is degraded
+max_position_pct = 0.10
+# DELIBERATELY OFF: no check_signal() call site passes features=, so with the
+# gate on + feature groups configured the fail-safe branch (risk_manager.py)
+# BLOCKS EVERY SIGNAL. Re-enable only after wiring features into check_signal.
+enforce_feature_health = false
 enforce_kill_switch = true
 enforce_position_limits = true
+enforce_vpin_gate = true
+vpin_bucket_volume = 500           # Crypto has high volume; 50 filled too fast
+vpin_n_buckets = 100               # Wider window for smoother VPIN
+vpin_toxicity_threshold = 0.7
+vpin_scale_threshold = 0.5
+vpin_min_scale = 0.3
+vpin_classification = "bvc"        # BVC better without trade-level data
 
 [strategy.directional]
 enabled = true
-min_edge_cents = 8                 # NET edge after Kalshi variable fees + slippage
-use_dynamic_cost_model = true      # Order-book-aware slippage estimation
-use_pin_filter = true              # Block entries during high informed trading
-pin_pause_threshold = 0.40         # PIN threshold for entry blocking
+min_edge_cents = 8
 max_contracts_per_signal = 100
 kelly_fraction_cap = 0.15
 use_meta_labeling = true
-min_meta_prob = 0.30               # Was 0.40 — accept more signals, cost model provides base protection
-prediction_cache_seconds = 60      # 1 min cache
-cooldown_seconds = 30              # Paper mode: 1 cycle cooldown
-# Correlation-aware Kelly — relaxed for paper mode learning
-group_kelly_cap = 0.20             # Was 0.12 — allow larger per-underlying positions
-portfolio_kelly_cap = 0.30         # Was 0.20 — allow more total exposure in paper
-cross_group_correlation = 0.70     # BTC/ETH ~0.6-0.8
-# Wasserstein-Kelly DRO sizing
+min_meta_prob = 0.40
+prediction_cache_seconds = 60
+cooldown_seconds = 30
+group_kelly_cap = 0.12
+portfolio_kelly_cap = 0.20
+cross_group_correlation = 0.70
+stop_loss_cents = 8
+partial_exit_enabled = true
+partial_exit_edge_cents = 5
+dynamic_exit_enabled = true
+dynamic_exit_ramp_hours = 24.0
 use_wasserstein_kelly = true
 wasserstein_default_radius = 0.05
 wasserstein_min_radius = 0.01
-# Regime execution tactics: scale min_edge and Kelly by HMM regime
-use_regime_tactics = true
-bull_min_edge_mult = 1.25          # Require more edge in bull (overconfidence trap)
-neutral_min_edge_mult = 1.0
-bear_min_edge_mult = 0.75          # Accept less edge in bear (value opportunities)
-bull_kelly_scale = 0.8
-neutral_kelly_scale = 1.0
-bear_kelly_scale = 0.6
+# NEVER-LIVE ASPIRATIONS, pinned explicitly to the live-effective values so a
+# future code-default change cannot silently flip them. The pre-reconciliation
+# repo file set these true/looser but was never deployed; each is a real
+# behavior change (cost/edge math, regime-scaled gates, longshot penalties) —
+# enable via its own deliberate PR, not as a config-sync side effect.
+use_dynamic_cost_model = false     # static KALSHI_COSTS (dynamic = order-book impact model)
+use_regime_tactics = false         # HMM regime-scaled min-edge/Kelly layer
 
-# Crypto-specific price bucket multipliers: reduced from code defaults.
-# Cost model already deducts RT fees (~3-5.5¢), so aggressive bucket
-# multipliers cause redundant filtering. These halve the longshot penalties.
-[strategy.directional.price_bucket_edges]
-"0-5" = 2.5      # Was 4.0 — extreme longshots still penalized but tradeable
-"5-15" = 1.5     # Was 2.2 — longshots: cost model provides base protection
-"15-30" = 1.2    # Was 1.4 — low-mid
-"30-70" = 1.0    # Mid-range: standard
-"70-85" = 0.6    # Favorites: structurally underpriced
-"85-95" = 0.8    # Strong favorites
-"95-100" = 1.5   # Near-certainties: wide spreads
+[strategy.mean_reversion]
+# enabled=true wraps DirectionalStrategy in SignalEnsembleStrategy with a
+# MeanReversionStrategy leg (factory._wrap_with_mean_reversion) — a strategy-
+# composition change, not a tweak. All params below match code defaults.
+enabled = true
+entry_z_threshold = 2.0
+exit_z_threshold = 0.5
+lookback_window = 50
+velocity_lookback = 5
+min_observations = 20
+min_days_to_expiry = 1.0
+reversion_confidence = 0.6
+kelly_fraction_cap = 0.10
+max_contracts_per_signal = 50
+cooldown_seconds = 120
+
+[maker_taker]
+enabled = false
+fee_cents = 1.0
+expected_queue_hours = 0.5
+
+[hawkes]
+enabled = true
+mu = 1.0
+alpha = 0.3
+beta = 1.0
 
 [monitoring]
 log_trades = true
-log_dir = "logs/trading"
+# _v11-suffixed paths are LOAD-BEARING history: dashboards + accumulated trade
+# logs point here. Renaming orphans that state — don't "clean this up".
+log_dir = "logs/trading_v11"
 
 [domains.crypto]
 enabled = true
-# Follow the registry's PAPER ladder (flywheel actuation close, 2026-07-23):
-# serves the paper_active tier when the WS1 canary promotes a self-proved
-# challenger, else falls back to production (crypto_v16b today — identical to
-# the previous pin). This is what makes shadow_production → paper_active
-# auto-promotion actually change the served model. PAPER-only: the live book
-# (live_crypto.toml) stays hardcode-pinned and must never use a sentinel.
+# Follow the registry's PAPER ladder (PR #1446): serves the paper_active tier
+# when the WS1 canary promotes a self-proved challenger, else falls back to
+# production (crypto_v16b today). This is what makes shadow_production →
+# paper_active auto-promotion actually change the served model. PAPER-only:
+# live_crypto.toml stays hardcode-pinned (runtime belt refuses a live sentinel).
 model_dir = "@paper_active"
 price_interval = "1h"
 
 [trader]
+# 99 = reconciliation kill-switch escalation effectively disabled for paper
+# (the default 3 was too trigger-happy against paper-ledger drift noise).
+reconciliation_escalation_threshold = 99
+domain = "crypto"
 mode = "paper"
 poll_interval_seconds = 30.0
+paper_spread_cents = 2             # tighter simulated spread than the 6¢ default
 auto_generate_contracts = true
 contract_refresh_interval_seconds = 3600.0
 checkpoint_path = "data/paper_crypto_state.json"
 empty_cycle_warn_threshold = 10
-reconciliation_auto_fix = true
 
-# Mid-band trade filter: trade only where the measured edge lives.
-# Provenance (S1 skill map, live gmk, n=384 side-reconstructed settled v16b
-# contracts): v16b skill vs Kalshi mid = +0.017 overall; +0.105 with 80.6% hit
-# in the MID band |market_prob - 0.5| in [0.15, 0.35] (n=103); ~zero near-money
-# (<0.15); NEGATIVE (-0.065) far-OTM (>0.35). Trading is blocked outside the
-# band; measurement is NOT — crypto records every scanned contract to the alpha
-# ledger BEFORE this gate (pre-gate record-once), so the band structure stays
-# observable on the RPS scoreboard.
+[ppo_tuner]
+enabled = true
+update_every_n_cycles = 50
+model_path = "models/ppo_tuner_v11.zip"
+min_edge_floor = 3
+min_edge_ceiling = 15
+kelly_cap_floor = 0.05
+kelly_cap_ceiling = 0.25
+sharpe_window_hours = 24.0
+
+[monitor]
+enabled = true
+check_interval_seconds = 1800
+# _v11-suffixed paths carry accumulated adaptive-override state — keep.
+overrides_path = "data/monitor_overrides_v11.json"
+experiment_log_path = "data/monitor_experiment_v11.jsonl"
+min_edge_floor = 3
+min_edge_ceiling = 15
+kelly_cap_floor = 0.02
+kelly_cap_ceiling = 0.25
+cooldown_cycles = 2
+
+[tournament]
+# Attribute this trader's settled outcomes to the v16b baseline so the flywheel
+# scores it against challengers. When model_dir's registry sentinel resolves a
+# DIFFERENT served model (paper_active populated), factory's
+# _effective_tournament_model_id overrides this hardcode — attribution tracks
+# the SERVED model (PR #1446).
+model_id = "crypto_v16b"
+
 [trader.market_band_filter]
+# S1 evidence (2026-07-02, n=384): skill +0.105 in the mid band, ~0 near-money,
+# negative far-OTM. NOTE: measured under pre-quote-fix contaminated quotes;
+# needs re-derivation on clean data; stays enabled meanwhile as a conservative
+# gate. Measurement is NOT blocked — crypto records every scanned contract to
+# the alpha ledger BEFORE this gate.
 enabled = true
 domains = ["crypto"]
 band_min = 0.15
 band_max = 0.35
 
-# Real-quote provenance gate (quote-fix): this book has NEVER traded against
-# real Kalshi quotes — model-seeded paper quotes gave edge ≡ 0 (15h signal
-# droughts) and 50¢ defaults gave fantasy 35-45¢ edges (1300 signals/hr).
-# require_real_quotes: trade ONLY contracts whose paper quote is a fresh
-# (<= max_quote_age_s), tight (<= max_spread_cents), REAL kalshi_live quote
-# (scan harvest + throttled public-endpoint sweep). Skipped contracts are
-# still recorded to the alpha ledger pre-gate (measure-everything).
-# use_touchable_edge: edge vs the tradeable price (YES: ask, NO: bid) and
-# entries priced to cross the spread — no more edge-vs-untouchable-mid.
-# NOTE: the S1 mid-band skill map above (+0.105) was measured under
-# CONTAMINATED quotes and needs re-derivation on clean post-fix data; the
-# band filter stays enabled meanwhile as a conservative gate.
 [trader.quote_quality]
+# Real-quote gating (PR #1194): trade only against fresh two-sided kalshi_live
+# quotes; edge vs the touchable price (YES: ask, NO: bid), entries priced to
+# cross the spread. Skipped contracts still recorded pre-gate.
 require_real_quotes = true
-domains = ["crypto"]
-max_quote_age_s = 240.0
-max_spread_cents = 20
 use_touchable_edge = true
-sweep_interval_s = 120.0
+domains = ["crypto"]
+max_quote_age_s = 240
+max_spread_cents = 20
+sweep_interval_s = 120
 
-[monitor]
+[trader.shadow_predictor]
+# ADR-023 Phase 1 ShadowForecaster: the domain's shadow_production model
+# predicts in-process on production's own tick/context, recording under its
+# own identity — the paired-comparison stream live_confirmation's mandatory
+# gate needs for statistical power. Schema default is FALSE: this block being
+# present is what keeps the promotion ladder's measurement alive. NEVER remove.
 enabled = true
-check_interval_seconds = 1800      # 30 minutes
-overrides_path = "data/monitor_overrides.json"
-experiment_log_path = "data/monitor_experiment.jsonl"
-min_edge_floor = 3
-min_edge_ceiling = 15
-kelly_cap_floor = 0.02
-kelly_cap_ceiling = 0.25
-cooldown_cycles = 2                # Min 2 cycles between adjustments
-
-[tournament]
-# Attribute this production paper trader's settled outcomes to the v16b baseline
-# so the flywheel scores it against the v17 cohort challengers. Without this the
-# settlement bridge (_write_validator_outcome_row) is a permanent no-op and the
-# baseline never gets an IC (the comparative promote gate has nothing to beat).
-model_id = "crypto_v16b"
+domains = ["crypto"]
