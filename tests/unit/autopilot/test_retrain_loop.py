@@ -1861,6 +1861,84 @@ class TestEconomicsDispatch:
             )
         assert metrics == {}
 
+    def test_economics_threads_model_dir_into_model(self) -> None:
+        """P0-2 regression: the evaluator MUST construct the model with the
+        model_dir it was given — that dir holds the Bayesian posterior (the
+        entire weekly-retrain artifact). The pre-fix default-construction
+        scored the SAME rule-based model for prod AND candidate → identical
+        metrics → certain rejection → posterior frozen for months."""
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        import sibyl.domains.economics.backtest  # noqa: F401
+        import sibyl.domains.economics.model  # noqa: F401
+        from sibyl.autopilot.retrain_loop import _run_walk_forward
+
+        mock_backtester = MagicMock()
+        mock_backtester.run.return_value = SimpleNamespace(
+            n_events=4, accuracy=0.5, brier_score=0.25
+        )
+
+        with (
+            patch(
+                "sibyl.domains.economics.backtest.EconomicsBacktester",
+                return_value=mock_backtester,
+            ) as mock_bt_cls,
+            patch("sibyl.domains.economics.model.EconomicsPredictionModel") as mock_model_cls,
+        ):
+            mock_bt_cls.generate_fed_events.return_value = []
+            mock_bt_cls.generate_cpi_events.return_value = []
+            mock_bt_cls.generate_gdp_events.return_value = []
+            mock_bt_cls.generate_payrolls_events.return_value = []
+            _run_walk_forward(
+                domain="economics",
+                model_dir="models/economics_bayesian_20260726_0230",
+                backtest_window_days=30,
+            )
+
+        mock_model_cls.assert_called_once_with(model_dir="models/economics_bayesian_20260726_0230")
+
+
+class TestEconomicsCandidateOutputDir:
+    """P0-2: economics candidates must train into a DURABLE dated models/ dir
+    (its trainer honors --output; a tempdir candidate dies on reboot — gmk /tmp
+    is tmpfs — and a promoted one would leave production pointing at a vanished
+    path). The dir name keeps the ``_bayesian`` token so the registry scanner's
+    domain inference (split on "_bayesian") resolves to "economics"."""
+
+    def test_economics_output_dir_is_dated_models_dir(
+        self, tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path, monkeypatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)  # the trainer mkdirs output_dir relative to cwd
+        captured: dict = {}
+
+        def fake_runner(cmd, **kwargs):  # noqa: ANN001
+            captured["cmd"] = list(cmd)
+            return _make_completed(returncode=1, stderr="stop here — cmd captured")
+
+        cfg = AutopilotConfig(audit_path=str(audit_path))
+        outcome = run_once("economics", cfg, tmp_registry, train_runner=fake_runner)
+
+        assert outcome.decision == "train_failed"  # deliberate short-circuit
+        out_flag = captured["cmd"][captured["cmd"].index("--output") + 1]
+        assert out_flag.startswith(str(Path("models") / "economics_bayesian_"))
+        assert "tmp" not in out_flag.split("/")[0]
+
+    def test_non_economics_domains_keep_tempdir(
+        self, tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path, monkeypatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        captured: dict = {}
+
+        def fake_runner(cmd, **kwargs):  # noqa: ANN001
+            captured["cmd"] = list(cmd)
+            return _make_completed(returncode=1, stderr="stop here")
+
+        cfg = AutopilotConfig(audit_path=str(audit_path))
+        run_once("nfl", cfg, tmp_registry, train_runner=fake_runner)
+        out_flag = captured["cmd"][captured["cmd"].index("--output") + 1]
+        assert "sibyl_autopilot_nfl_" in out_flag
+
 
 # ---------------------------------------------------------------------------
 # §3 Leaderboard-based canary lookup
