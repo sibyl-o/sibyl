@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from sibyl.monitoring.incident_signature import (
     canonical_scope,
     compute_signature,
@@ -59,3 +61,29 @@ def test_signature_stable_across_large_digit_magnitudes():
     a = template_reason("equity=9200000")  # 7 digits
     b = template_reason("equity=92000000")  # 8 digits
     assert a == b
+
+
+@pytest.mark.parametrize(
+    "a,b",
+    [
+        ("equity=9200000", "equity=99999999"),  # 7- vs 8-digit cents magnitude (>=$100k)
+        ("id 3f2a9c1e-0b7d-4a11-9c2e-aaaa done", "id 91bc77de-1111-2222-3333-bbbb done"),  # UUID
+        ("pid 12345 crashed", "pid 98 crashed"),  # PID
+        ("at 2026-07-24 13:01:02", "at 2026-01-01 09:59:59"),  # date + time
+        ("hash a1b2c3d4e5 ok", "hash ffffffffff ok"),  # pure-hex >=8 (has letters)
+        ("count 42 items", "count 7 items"),  # pure-digit <8
+    ],
+)
+def test_template_reason_collapses_volatile_token_families(a, b):
+    assert template_reason(a) == template_reason(b)
+
+
+@pytest.mark.parametrize(
+    "a,b",
+    [
+        ("disk full", "network down"),
+        ("broker kraken down", "broker alpaca down"),
+    ],
+)
+def test_template_reason_keeps_structurally_distinct_messages_distinct(a, b):
+    assert template_reason(a) != template_reason(b)

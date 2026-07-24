@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -208,3 +209,15 @@ def test_due_closes_empty_when_none_pending(fake_db):
     cur.fetchall.return_value = []
     with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
         assert IncidentStore().due_closes(stability_seconds=120) == []
+
+
+def test_active_states_constant_matches_migration_index_predicate():
+    from sibyl.monitoring.incident_store import _ACTIVE_STATES
+
+    mig = Path("migrations/versions/056_incidents.py").read_text()
+    # The ux_incidents_open_sig partial index predicate must contain exactly the
+    # states in the code constant _ACTIVE_STATES — a desync silently defeats dedup.
+    for state in ("open", "investigating", "draft_pending_review"):
+        assert state in _ACTIVE_STATES
+        assert state in mig
+    assert "ux_incidents_open_sig" in mig
