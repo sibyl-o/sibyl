@@ -178,6 +178,7 @@ Contract-v2 from day one (weights emission required, `book`/`cost_bps`/
 | `emd_multiscale.R` | EMD (empirical mode decomposition) trend extraction — residue + last/lowest-frequency IMF vs log-price timing, scaled-EW book (`rstrat_scaled_ew_book`) | `EMD` |
 | `ica_residual_xsec.R` | fastICA-cleaned cross-sectional residual reversal — frozen-basis (mu/K/W/A) out-of-sample projection between 21-bar refits, neutralized book (`rstrat_neutralize_weights`, reference-sleeve idiom — the wave's FIRST neutral-book sleeve) | `fastICA` |
 | `dtw_pattern.R` | per-name DTW nearest-neighbor pattern continuation — z-normalized 20-bar query vs that name's own historical windows (stride 5, lookback 504, restricted to windows ending ≤ t−6), k=25-NN mean forward return, 5-bar-refit book carried + re-emitted daily, neutralized book (`rstrat_neutralize_weights`) | `dtwclust` |
+| `edm_nonlinear.R` | empirical dynamic modeling — Takens-embedding simplex-projection nonlinear one-step forecast on index returns (E=1..8 search every 63 bars, frozen-E daily forecast batched into one `Simplex` call per cycle, `lib` fixed at the cycle's earliest anchor — PIT-asserted to exclude every pred target row), scaled-EW book (`rstrat_scaled_ew_book`) | `rEDM` |
 
 All strategies are scored into the `rstrat` `StrategyTournament` by
 `scripts/run_r_strategies.py` (weekly via `sibyl-r-strategies.timer`) — the

@@ -156,6 +156,16 @@ assumed_daily_turnover = 0.25
 timeout_s = 1800
 weights = true
 
+# Wave-2 Phase 1 (2026-07-24 breadth) — forecast family addition (T13)
+[edm_nonlinear]
+kind = "strategy"
+theme = "forecast"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+timeout_s = 1800
+weights = true
+
 # Forecast family (long_only timing)
 [frac_diff_longmemory]
 kind = "strategy"

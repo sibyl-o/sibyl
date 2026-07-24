@@ -538,6 +538,23 @@ def test_dtw_pattern_thin_name_untraded(tmp_path):
     )
 
 
+def test_edm_nonlinear_weights_reconcile(tmp_path):
+    """edm_nonlinear.R (wave-2 P1 T13) -- rEDM simplex-projection nonlinear
+    forecast timing on the rstrat_scaled_ew_book scaffold. Uses the SHARED
+    260-bar `_write_panel` fixture (like ssa_trend.R/emd_multiscale.R) --
+    this sleeve's EDM_WINDOW_FLOOR=126 is reached well inside the shared
+    panel's 260 dates, and is NOT all-flat there (verified empirically: 37
+    non-flat / 221 flat weight-rows across 258 written dates on this
+    fixture), so the shared panel is sufficient per the plan's guidance and
+    no dedicated fixture is needed. Only the small-panel-fallback E-search
+    window is ever exercised on 260 bars (the 504-bar production window is
+    gmk/real-cache territory, same limitation as ssa_trend.R/T6 and
+    emd_multiscale.R/T9's shared-fixture notes)."""
+    checked, flat_checked = _run_sleeve_and_reconcile(tmp_path, "edm_nonlinear.R", n_tickers=25)
+    assert checked >= 20
+    assert flat_checked > 0, "Timing sleeve should have at least one flat day in the synthetic run"
+
+
 @pytest.mark.parametrize(
     "sleeve",
     [
@@ -548,6 +565,7 @@ def test_dtw_pattern_thin_name_untraded(tmp_path):
         "tail_damped_vol_target.R",
         "msgarch_regime.R",
         "emd_multiscale.R",
+        "edm_nonlinear.R",
     ],
 )
 def test_wave2_sleeves_smoke(tmp_path, sleeve):
