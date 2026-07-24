@@ -228,6 +228,14 @@ immediate follow-up commit).
 
 ## Operative Thresholds & Gotchas
 
+- **Survivorship bias — 455-ticker Alpaca-actives cache (wave-2 P1 T3).** The
+  leaderboard's PSRs are optimistic vs a universe that includes delisted names.
+  The price cache (`data/equities/prices/`) holds only currently-trading Alpaca
+  actives, so a strategy that would have been stopped out by a delisted name never
+  sees that loss. Every leaderboard artifact carries a metadata sidecar
+  (`tournament_leaderboard_rstrat.meta.json`) stamped with `universe="survivor"`,
+  the run date, and the count of scored sleeves — that sidecar is the canonical
+  provenance marker. Ingestion of historical delisted data is out of wave-2 scope.
 - **Price-cache adjustment verdict (wave-2 P1 T2, 2026-07-24).** The 455-ticker
   cache IS split-adjusted — verified by the 4-leg `scripts/audit_price_cache_adjustment.py`
   signature audit (0 split signatures after the dollar-volume-continuity leg; all five known
