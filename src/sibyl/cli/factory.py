@@ -3005,7 +3005,12 @@ def create_live_trader(
     pnl_tracker = PnLTracker(initial_equity_cents=bankroll)
     drawdown_monitor = DrawdownMonitor(initial_equity_cents=bankroll)
     trade_logger = TradeLogger(TradeLoggerConfig(log_dir=config.monitoring.log_dir))
-    alert_manager = AlertManager()
+    from sibyl.monitoring.incident_hook import build_ingress as _build_incident_ingress
+
+    _incident_ingress = _build_incident_ingress()
+    alert_manager = AlertManager(
+        incident_hook=_incident_ingress.alert_hook if _incident_ingress is not None else None,
+    )
 
     # Online learning: settlement bus + domain-specific refit triggers
     settlement_bus, learning_subscribers = create_settlement_subscribers(

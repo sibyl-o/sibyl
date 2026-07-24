@@ -107,7 +107,7 @@ class AlertManager:
     and counted to avoid silent alert loss.
     """
 
-    def __init__(self, config: AlertConfig | None = None):
+    def __init__(self, config: AlertConfig | None = None, *, incident_hook: Any = None):
         self.config = config or AlertConfig()
         self._last_alert_time: dict[str, datetime] = {}
         self._total_alerts = 0
@@ -121,6 +121,9 @@ class AlertManager:
         # Telegram has a separate semaphore so a slow webhook doesn't
         # starve the path that pages a human.
         self._telegram_semaphore = threading.BoundedSemaphore(2)
+        # Incident bridge: callable (level, title, message, metadata) fired
+        # fail-soft after routing. `level` is AlertLevel.value (str).
+        self._incident_hook = incident_hook
 
     def alert(
         self,
@@ -186,6 +189,14 @@ class AlertManager:
         # Telegram fan-out (independent of webhook, gated by min_level)
         if self._meets_telegram_threshold(level):
             self._send_telegram(alert)
+
+        # Incident bridge (spec §5): fan into the incident source-of-truth.
+        # Fail-soft — a broken hook must never break alert dispatch.
+        if self._incident_hook is not None:
+            try:
+                self._incident_hook(level.value, title, message, metadata or {})
+            except Exception:  # noqa: BLE001
+                logger.warning("incident_hook raised", exc_info=True)
 
         return alert
 
