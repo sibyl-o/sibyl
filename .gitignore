@@ -345,3 +345,10 @@ data/research/fill_calibration.jsonl
 # Wave-3 futures paired comparison (protocol §3 Family B; MOP vs vanilla book)
 data/research/futures_paper_book.jsonl
 data/research/futures_paired.json
+
+# Compiled Stan executables (cmdstanr build artifacts) — platform/toolchain
+# specific; a checkout-restored stale binary silently kills MCMC ("No chains
+# finished") after any toolchain upgrade (P0-2 postmortem, 2026-07-24).
+src/sibyl/domains/*/bayesian/regime_switching
+src/sibyl/domains/*/bayesian/regime_switching_distributional
+src/sibyl/domains/*/bayesian/single_regime_distributional
