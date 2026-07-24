@@ -176,6 +176,16 @@ assumed_daily_turnover = 0.25
 timeout_s = 900
 weights = true
 
+# Wave-2 Phase 1 (2026-07-24 breadth) — xsec family addition (T15)
+[volume_price_confirm]
+kind = "strategy"
+theme = "xsec"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+timeout_s = 900
+weights = true
+
 # Forecast family (long_only timing)
 [frac_diff_longmemory]
 kind = "strategy"
