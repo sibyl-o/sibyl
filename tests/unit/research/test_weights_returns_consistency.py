@@ -5,6 +5,7 @@ on hosts without Rscript+nanoparquet (gmk runners have both)."""
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -403,6 +404,138 @@ def test_dtw_pattern_weights_reconcile(tmp_path):
     )
     assert checked >= 150
     assert flat_checked > 0, "Thin-neighbor-pool prefix should be flat on this fixture"
+
+
+def test_dtw_pattern_lookahead_boundary():
+    """dtw_pattern.R (wave-2 P1 T11 review) -- pins the e_max/look-ahead
+    arithmetic WITHOUT running R: reads the committed source and asserts (a)
+    MIN_GAP_BARS == FORECAST_HORIZON, the invariant that makes
+    `e_max = i - MIN_GAP_BARS` exclude exactly the candidate windows whose
+    own +FORECAST_HORIZON-bar forward target is still unrealized at decision
+    position i (PIT: e + FORECAST_HORIZON <= i requires e <= i - MIN_GAP_BARS
+    only when MIN_GAP_BARS == FORECAST_HORIZON -- see the header's own
+    derivation), and (b) the literal `e_max <- i - MIN_GAP_BARS` line is
+    still present verbatim. Cheap textual pin -- a refactor that decouples
+    the two constants or rewrites the e_max line changes PIT behavior and
+    must fail loudly here, not silently in a numeric fit."""
+    src = (R_DIR / "dtw_pattern.R").read_text()
+
+    def _const(name: str) -> int:
+        m = re.search(rf"^{name}\s*<-\s*(\d+)L?\b", src, re.MULTILINE)
+        assert m, f"could not find constant {name} in dtw_pattern.R"
+        return int(m.group(1))
+
+    query_len = _const("QUERY_LEN")
+    min_gap_bars = _const("MIN_GAP_BARS")
+    forecast_horizon = _const("FORECAST_HORIZON")
+    assert query_len == 20
+    assert min_gap_bars == 5
+    assert forecast_horizon == 5
+    assert min_gap_bars == forecast_horizon, (
+        "MIN_GAP_BARS must equal FORECAST_HORIZON for e_max = i - MIN_GAP_BARS "
+        "to exclude exactly the unrealized-forward-return candidate windows"
+    )
+    assert "e_max <- i - MIN_GAP_BARS" in src, (
+        "the look-ahead-fix line's exact form changed -- re-verify the PIT "
+        "derivation in the header before updating this pin"
+    )
+
+
+def _write_panel_with_thin_name(
+    data_dir: Path, n_full: int = 15, thin_ticker: str = "THIN", thin_bars: int = 55
+) -> str:
+    """15 full-history (260-bar) tickers via the shared `_write_panel` writer,
+    plus one additional ticker whose parquet has data ONLY in the trailing
+    `thin_bars` business days (reviewer's T11 adversarial fixture -- a thin
+    name's parquet simply has fewer rows; everything else about its OHLCV
+    shape follows `_write_panel`'s own formula). `thin_bars=55` clears
+    dtw_pattern.R's own MIN_HISTORY_FLOOR=30-return floor (so the name is
+    never dropped pre-ranking) while staying far short of the ~504-bar
+    lookback needed to ever accumulate MIN_NEIGHBORS=10 valid stride-5
+    candidates -- this name's own forecast is structurally thin-pool for
+    the sleeve's ENTIRE run once its query becomes computable. Returns the
+    thin ticker's name."""
+    _write_panel(data_dir, n_tickers=n_full)
+    dates_full = pd.bdate_range("2025-06-02", periods=260)
+    dates_thin = dates_full[-thin_bars:]
+    i = n_full  # continue the same base-price/shape formula, next free index
+    base = 100.0 + 10 * i
+    close_full = [base * (1 + 0.001 * ((j * (i + 3)) % 7 - 3)) for j in range(len(dates_full))]
+    close = close_full[-thin_bars:]
+    df = pd.DataFrame(
+        {
+            "date": dates_thin,
+            "open": close,
+            "high": [c * 1.01 for c in close],
+            "low": [c * 0.99 for c in close],
+            "close": close,
+            "volume": [1e6] * len(dates_thin),
+            "vwap": close,
+        }
+    )
+    df.to_parquet(data_dir / f"{thin_ticker}.parquet", index=False)
+    return thin_ticker
+
+
+def test_dtw_pattern_thin_name_untraded(tmp_path):
+    """dtw_pattern.R (wave-2 P1 T11 review, CRITICAL fix) -- reproduces the
+    reviewer's adversarial fixture: 15 full-history names + 1 thin name whose
+    own history never accumulates MIN_NEIGHBORS=10 valid DTW candidates. Pre-
+    fix, `dtw_forecast_one` returned a literal finite `0` for the thin name --
+    a real cross-sectional entry that `rstrat_neutralize_weights` demeaned
+    against, hidden an active (non-zero) position onto a name with no actual
+    view (measured -11% of gross in the reviewer's fixture). Post-fix it
+    returns NA_real_, which `rstrat_neutralize_weights` excludes from both the
+    mean and the gross before force-zeroing its weight -- so the thin name
+    must NEVER carry a nonzero weight in any emitted book: either force-
+    zeroed (present, weight == 0.0) or entirely absent from that day's dict,
+    both acceptable per the exclusion contract."""
+    data_dir = tmp_path / "prices"
+    data_dir.mkdir()
+    thin_ticker = _write_panel_with_thin_name(data_dir, n_full=15)
+    out = tmp_path / "returns.jsonl"
+    wout = tmp_path / "weights.jsonl"
+    proc = subprocess.run(
+        [
+            "Rscript",
+            str(R_DIR / "dtw_pattern.R"),
+            "--as-of",
+            "2026-06-01",
+            "--data-dir",
+            str(data_dir),
+            "--out",
+            str(out),
+            "--weights-out",
+            str(wout),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={"RENV_CONFIG_AUTOLOADER_ENABLED": "FALSE", "PATH": os.environ["PATH"]},
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+
+    from sibyl.research.r_strategy_runner import load_weights
+
+    weights = load_weights(str(wout))
+    assert weights, "dtw_pattern.R must emit weights under --weights-out"
+
+    seen_thin = False
+    for d_t, w in weights:
+        if thin_ticker in w:
+            seen_thin = True
+            assert w[thin_ticker] == 0.0, (
+                thin_ticker,
+                d_t,
+                w[thin_ticker],
+                "thin-pool name must never carry a nonzero weight -- a finite "
+                "fabricated forecast would enter the demean step and hand a "
+                "no-view name an active position (T11 review)",
+            )
+    assert seen_thin, (
+        "thin ticker never appeared in any emitted book -- fixture did not "
+        "exercise the thin-pool boundary at all"
+    )
 
 
 @pytest.mark.parametrize(

@@ -56,12 +56,18 @@
 #      FORECAST_HORIZON=5-bar forward return fully realized (both the window
 #      and its forward target all-finite) to count as a valid neighbor.
 #   3. FLOOR: fewer than MIN_NEIGHBORS=10 valid candidates this refit -> that
-#      name contributes forecast = 0 ("0 signal", per the plan's own wording
-#      -- a real, finite cross-sectional entry, not an exclusion) rather than
-#      NA. This is DISTINCT from step 1's NA case (query itself uncomputable
-#      -- genuinely no observation, excluded) vs this case (query fine, but
-#      its own history hasn't accumulated enough neighbor candidates yet --
-#      contributes a neutral/zero view instead of a real forecast).
+#      name's forecast is NA_real_ (T11 review -- corrects an earlier
+#      forecast=0 convention that was misattributed to "the plan's own
+#      wording"; no such plan text exists). A thin-pool name is EXCLUDED from
+#      this refit's book (NA -> untraded): `rstrat_neutralize_weights` drops
+#      any non-finite entry from both the demean and the gross-normalization
+#      before force-zeroing its weight, so the name never carries an active
+#      position it has no actual view to justify. This matches the T10/
+#      reference-sleeve convention of excluding, not zero-feeding, an
+#      uncomputable name. Same disposition as step 1's NA case (query itself
+#      uncomputable) -- the two are merged at the caller (both mean "no
+#      tradeable view this name, this refit"), distinguished only for
+#      diagnostic clarity in this function's own return-value doc below.
 #   4. NEIGHBORS: else, bulk DTW distance (`dtw_basic`, Sakoe-Chiba
 #      `window.size = DTW_WINDOW = 5`) from the z-normalized query to every
 #      valid z-normalized candidate window, k = min(K_NEIGHBORS=25, n_valid)
@@ -110,7 +116,7 @@ FORECAST_HORIZON <- 5L    # bars used to realize each neighbor's continuation re
 MIN_GAP_BARS    <- 5L     # candidate window end <= i - MIN_GAP_BARS (== t-6, look-ahead fix)
 DTW_WINDOW      <- 5L     # dtw_basic Sakoe-Chiba window.size
 K_NEIGHBORS     <- 25L    # target neighbor count
-MIN_NEIGHBORS   <- 10L    # floor below which a name contributes 0 signal this rebalance
+MIN_NEIGHBORS   <- 10L    # floor below which a name is excluded (NA) from this rebalance's book
 REFIT_EVERY     <- 5L     # forecast recompute cadence, bars; carried + re-emitted daily between
 N_KEEP          <- 100L   # universe cap
 SELECTION_WINDOW <- 70L   # PIT ranking window for rstrat_selection_date (see header derivation)
@@ -125,9 +131,10 @@ znorm <- function(x) {
 }
 
 # Per-name forecast at refit position i (== t-1) against the sleeve's own
-# aligned union matrix `mat`. Returns NA_real_ (query itself uncomputable),
-# 0 (valid query, but fewer than MIN_NEIGHBORS valid historical candidates --
-# "0 signal", per plan), or the k-NN mean forward return.
+# aligned union matrix `mat`. Returns NA_real_ (either the query itself is
+# uncomputable, or fewer than MIN_NEIGHBORS valid historical candidates exist
+# -- both mean "exclude this name from this refit's book", see the header),
+# or the k-NN mean forward return.
 dtw_forecast_one <- function(mat, i, name) {
   q_raw <- mat[(i - QUERY_LEN + 1L):i, name]
   if (any(!is.finite(q_raw))) return(NA_real_)
@@ -155,7 +162,10 @@ dtw_forecast_one <- function(mat, i, name) {
     keep[k] <- TRUE
   }
   n_valid <- sum(keep)
-  if (n_valid < MIN_NEIGHBORS) return(0)   # thin neighbor pool -> 0 signal, not NA (plan-mandated)
+  # NA, never 0: a finite 0 would enter the demeaning and hand a no-view name
+  # an active position (T11 review -- adversarial fixture showed -11% gross
+  # on a thin name).
+  if (n_valid < MIN_NEIGHBORS) return(NA_real_)
 
   valid_windows <- win_list[keep]
   valid_fwd <- fwd[keep]
@@ -188,7 +198,7 @@ if (length(series) < 5) {
 }
 
 aligned <- rstrat_align(series, "union")
-FIRST_I <- QUERY_LEN + STRIDE   # 25L: earliest i with e_max = i - MIN_GAP_BARS >= QUERY_LEN
+FIRST_I <- QUERY_LEN + MIN_GAP_BARS   # 25L: earliest i with e_max = i - MIN_GAP_BARS >= QUERY_LEN
 if (is.null(aligned) || length(aligned$dates) <= FIRST_I) {
   rstrat_write_returns(opts$out, as.Date(character(0)), numeric(0))
   if (!is.null(opts$weights_out)) rstrat_write_weights(opts$weights_out, list())
