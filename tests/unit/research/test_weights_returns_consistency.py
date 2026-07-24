@@ -347,6 +347,64 @@ def test_ica_residual_xsec_weights_reconcile(tmp_path):
     assert flat_checked == 0  # this fixture has no missing bars; observed empirically
 
 
+def test_dtw_pattern_smoke(tmp_path):
+    """dtw_pattern.R (wave-2 P1 T11) -- DTW k-NN pattern continuation, the
+    wave's per-NAME analog to ica_residual_xsec.R's per-FACTOR-BASIS xsec
+    entrant (no shared cross-sectional basis fit here -- every name's
+    forecast is entirely self-contained pattern-matching against its OWN
+    history). Plain --out invocation (no --weights-out) exercises the
+    contract-v1-compatible backward path. This sleeve passed the panel-
+    mandated microbench gate BEFORE any of its code was written (see the T11
+    report): 0.06 sec/refit-date on 100 names x ~97 historical windows each
+    via bulk proxy::dist(method="dtw_basic"), extrapolated to ~30 sec at the
+    real ~1500-bar/~500-rebalance-date production cache -- far under the
+    1200s gate, no shrink-and-rebench needed."""
+    data_dir = tmp_path / "prices"
+    data_dir.mkdir()
+    _write_panel(data_dir, n_tickers=25)
+    out = tmp_path / "r.jsonl"
+    proc = subprocess.run(
+        [
+            "Rscript",
+            str(R_DIR / "dtw_pattern.R"),
+            "--as-of",
+            "2026-06-01",
+            "--data-dir",
+            str(data_dir),
+            "--out",
+            str(out),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={"RENV_CONFIG_AUTOLOADER_ENABLED": "FALSE", "PATH": os.environ["PATH"]},
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert out.exists() and len(out.read_text().splitlines()) > 100
+
+
+def test_dtw_pattern_weights_reconcile(tmp_path):
+    """dtw_pattern.R (wave-2 P1 T11) -- k=25 nearest-neighbor DTW continuation
+    on the SHARED 25-ticker fixture (sufficient for a per-name method --
+    unlike ica_residual_xsec's fastICA fit, there is no cross-name
+    complete-case floor to satisfy). Weights are recomputed every
+    REFIT_EVERY=5 bars but CARRIED and re-emitted EVERY day between refits
+    (daily weights.jsonl lines, per the plan) -- this reconciliation
+    therefore checks the Sigma w*r == return identity on every one of those
+    daily rows, not just the 1-in-5 refit days. Empirically on this fixture:
+    189 non-flat checked dates (once each name's own history accumulates >=
+    MIN_NEIGHBORS=10 valid stride-5 candidates, around refit position i=70)
+    and 44 flat dates (the initial thin-neighbor-pool period, i=25..69,
+    where EVERY name's forecast is the same 0 "no signal" floor value -- an
+    all-identical cross-section, hence a degenerate/zero-gross book, i.e.
+    still a VALID flat period per the contract, not a defect)."""
+    checked, flat_checked = _run_sleeve_and_reconcile(
+        tmp_path, "dtw_pattern.R", n_tickers=25, min_checked=150
+    )
+    assert checked >= 150
+    assert flat_checked > 0, "Thin-neighbor-pool prefix should be flat on this fixture"
+
+
 @pytest.mark.parametrize(
     "sleeve",
     [

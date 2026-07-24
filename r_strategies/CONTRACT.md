@@ -177,6 +177,7 @@ Contract-v2 from day one (weights emission required, `book`/`cost_bps`/
 | `msgarch_regime.R` | 2-regime Markov-switching GARCH low-vol-regime filtered probability x momentum timing, scaled-EW book (`rstrat_scaled_ew_book`) | `MSGARCH` |
 | `emd_multiscale.R` | EMD (empirical mode decomposition) trend extraction — residue + last/lowest-frequency IMF vs log-price timing, scaled-EW book (`rstrat_scaled_ew_book`) | `EMD` |
 | `ica_residual_xsec.R` | fastICA-cleaned cross-sectional residual reversal — frozen-basis (mu/K/W/A) out-of-sample projection between 21-bar refits, neutralized book (`rstrat_neutralize_weights`, reference-sleeve idiom — the wave's FIRST neutral-book sleeve) | `fastICA` |
+| `dtw_pattern.R` | per-name DTW nearest-neighbor pattern continuation — z-normalized 20-bar query vs that name's own historical windows (stride 5, lookback 504, restricted to windows ending ≤ t−6), k=25-NN mean forward return, 5-bar-refit book carried + re-emitted daily, neutralized book (`rstrat_neutralize_weights`) | `dtwclust` |
 
 All strategies are scored into the `rstrat` `StrategyTournament` by
 `scripts/run_r_strategies.py` (weekly via `sibyl-r-strategies.timer`) — the
