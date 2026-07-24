@@ -156,3 +156,32 @@ def test_active_incident_returns_id_or_none(fake_db):
     cur.fetchone.return_value = None
     with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
         assert IncidentStore().active_incident("kill_switch", "crypto") is None
+
+
+def test_close_rejects_invalid_reason(fake_db):
+    db, cur = fake_db
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        with pytest.raises(ValueError):
+            IncidentStore().close(7, close_reason="bogus")
+
+
+def test_close_accepts_operator_and_superseded_reasons(fake_db):
+    db, cur = fake_db
+    cur.rowcount = 1
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        assert IncidentStore().close(7, close_reason="operator_resolved") is True
+        assert IncidentStore().close(8, close_reason="superseded") is True
+
+
+def test_close_returns_false_when_no_active_row(fake_db):
+    db, cur = fake_db
+    cur.rowcount = 0
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        assert IncidentStore().close(7, close_reason="auto_resolved") is False
+
+
+def test_due_closes_empty_when_none_pending(fake_db):
+    db, cur = fake_db
+    cur.fetchall.return_value = []
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        assert IncidentStore().due_closes(stability_seconds=120) == []
