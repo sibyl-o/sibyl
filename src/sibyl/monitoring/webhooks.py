@@ -366,11 +366,14 @@ class WebhookNotifier:
         threshold = int(os.environ.get("SIBYL_WEBHOOK_LARGE_TRADE_CENTS", "500"))
 
         if incident_hook is None:
-            from sibyl.monitoring.incident_hook import get_ingress
+            try:
+                from sibyl.monitoring.incident_hook import get_ingress
 
-            ingress = get_ingress()
-            if ingress is not None:
-                incident_hook = ingress.webhook_hook
+                ingress = get_ingress()
+                if ingress is not None:
+                    incident_hook = ingress.webhook_hook
+            except Exception:  # noqa: BLE001 — incidents must never break notifier construction
+                logger.warning("incident ingress auto-attach failed", exc_info=True)
 
         return cls(
             WebhookConfig(

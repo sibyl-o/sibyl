@@ -63,6 +63,7 @@ class IncidentStore:
                 "DO UPDATE SET "
                 "  occurrence_count = incidents.occurrence_count + 1, "
                 "  last_seen_at = now(), "
+                "  recovery_pending_since = NULL, "
                 "  severity = CASE "
                 "    WHEN EXCLUDED.severity = 'critical' OR incidents.severity = 'critical' "
                 "      THEN 'critical' "

@@ -101,3 +101,16 @@ async def test_from_env_auto_attaches_ingress(monkeypatch):
     monkeypatch.setattr(ih, "get_ingress", lambda: type("I", (), {"webhook_hook": sentinel})())
     n = WebhookNotifier.from_env()
     assert n._incident_hook is sentinel
+
+
+def test_from_env_auto_attach_is_fail_soft(monkeypatch):
+    """A broken incident ingress must never break notifier construction (I2)."""
+    from sibyl.monitoring import incident_hook as ih
+    from sibyl.monitoring.webhooks import WebhookNotifier
+
+    def _raise():
+        raise RuntimeError("ingress import/build broke")
+
+    monkeypatch.setattr(ih, "get_ingress", _raise)
+    n = WebhookNotifier.from_env()  # must not raise
+    assert n._incident_hook is None

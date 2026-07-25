@@ -55,6 +55,29 @@ def test_record_new_incident_reports_inserted(fake_db):
     assert json.loads(args[-1]) == {"message": "drift 3.50"}  # payload last, json.dumps'd
 
 
+def test_record_do_update_cancels_pending_close(fake_db):
+    """A new fault (recurrence bump) must cancel any scheduled close (I3).
+
+    schedule_close()'s docstring promises "Any later fault cancels it" — the
+    DO UPDATE SET must clear recovery_pending_since, else due_closes() would
+    auto-close an incident that just re-faulted.
+    """
+    db, cur = fake_db
+    cur.fetchone.return_value = (42, 2, False, "open", "critical")
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        IncidentStore().record(
+            signature_hash="abc",
+            signature_debug="d",
+            event_type="ledger_drift",
+            domain="crypto",
+            entity="kraken",
+            severity="critical",
+            payload={},
+        )
+    sql, _ = cur.execute.call_args[0]
+    assert "recovery_pending_since = NULL" in sql
+
+
 def test_record_recurrence_reports_not_inserted(fake_db):
     db, cur = fake_db
     cur.fetchone.return_value = (42, 5, False, "open", "warning")

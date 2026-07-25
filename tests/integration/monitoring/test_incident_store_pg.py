@@ -148,6 +148,47 @@ def test_recovery_close_reopen_by_close_reason(db):
     assert r2.inserted is True and r2.id != r1.id
 
 
+def test_record_cancels_pending_close_on_new_fault(db):
+    """A recurrence bump (new fault) after schedule_close() must cancel the
+    pending close, so due_closes() no longer auto-closes it (I3)."""
+    sig = _SIG + "cancel_close"
+    db.execute("DELETE FROM incidents WHERE signature_hash = %s", (sig,))
+    store = _store()
+    try:
+        r = store.record(
+            signature_hash=sig,
+            signature_debug="d",
+            event_type="ledger_drift",
+            domain="crypto",
+            entity="k",
+            severity="critical",
+            payload={},
+        )
+        assert store.schedule_close(r.id) is True
+        # Age the pending close so it would otherwise be past the stability window.
+        db.execute(
+            "UPDATE incidents SET recovery_pending_since = now() - interval '2 hours' WHERE id=%s",
+            (r.id,),
+        )
+        assert r.id in store.due_closes(0)  # would auto-close without a new fault
+
+        # New fault recurs on the same signature.
+        r2 = store.record(
+            signature_hash=sig,
+            signature_debug="d",
+            event_type="ledger_drift",
+            domain="crypto",
+            entity="k",
+            severity="critical",
+            payload={},
+        )
+        assert r2.id == r.id and r2.inserted is False
+
+        assert r.id not in store.due_closes(0)  # pending close was cancelled
+    finally:
+        db.execute("DELETE FROM incidents WHERE signature_hash = %s", (sig,))
+
+
 def test_end_to_end_inhibition_real_pg(db):
     from sibyl.monitoring.incident_ingress import IncidentIngress
     from sibyl.monitoring.incident_projector_dryrun import DryRunProjector
