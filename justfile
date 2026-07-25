@@ -109,6 +109,18 @@ stats:
 stats-fix:
     uv run python scripts/sync_stats.py --apply
 
+# Show whether r_strategies/README.md's theme-grouped sleeve tables drift
+# from roster.toml (the single source of truth for edge/specialist-package
+# text). Exit 1 on drift.
+rstrat-roster:
+    uv run python scripts/sync_rstrat_roster.py --check
+
+# Regenerate r_strategies/README.md's sleeve roster tables from roster.toml.
+# Edit roster.toml's edge/pkg fields, then run this — never hand-edit the
+# generated block. Run on /sync + whenever roster.toml changes.
+rstrat-roster-fix:
+    uv run python scripts/sync_rstrat_roster.py --apply
+
 # Local mirror of CI gates — run before `git push` to catch reds in ~2 min
 # instead of waiting ~25 min for ci.yml + test.yml. Composes `check` (ruff)
 # with mypy/pytest scoped to the branch's diff vs origin/main, plus the

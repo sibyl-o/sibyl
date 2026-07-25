@@ -3523,6 +3523,12 @@
       "Version": "1.3-6",
       "Source": "Repository"
     },
+    "nanoparquet": {
+      "Package": "nanoparquet",
+      "Version": "0.5.1",
+      "Source": "Repository",
+      "Repository": "CRAN"
+    },
     "nflfastR": {
       "Package": "nflfastR",
       "Version": "5.1.0",

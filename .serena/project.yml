@@ -93,11 +93,13 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   under /api/portal/chatops/* + Bloomberg- density chatops.html (4-pane, /ws/live
   live updates) + migration 010 PG LISTEN/NOTIFY for cross-process state-change fan-out.
   Also: 7 SQL schemas, 6 Stan Bayesian models (no LSP). Python 3.13 + OCaml, src layout,
-  ~1216 source files, ~1644 test .py files (~26.5K unit collected + 722 integration),
-  ~404K src LOC, 55 alembic migrations, 467 deploy units (as of 2026-07-23). R-strategy
-  flywheel suite (r_strategies/, 70 .R files incl. 26 strategies + shared _common.R
-  helpers) feeds the `rstrat` PSR/DSR tournament weekly (sibyl-r-strategies.timer)
-  — research/ paper-only, no capital routed (#1411/#1419/#1420/#1423/#1424). Fast-domain
+  ~1220 source files, ~1658 test .py files (~27.6K unit collected + 775 integration),
+  ~408K src LOC, 55 alembic migrations, 473 deploy units (238 system + 235 user, as of
+  2026-07-24). R-strategy
+  flywheel suite (r_strategies/, 84 .R files — 37 discoverable wave-2-P1 sleeves
+  [35 scoring + 2 null] + shared _common.R + 3 retired) feeds the `rstrat`
+  PSR/DSR tournament weekly (sibyl-r-strategies.timer) — research/ paper-only, no
+  capital routed (#1411/#1419/#1420/#1423/#1424/#1448/#1466). Fast-domain
   flywheel COMPLETE (phases 0-5 + ADR-023, #1199..#1226): 12 pre-registered paper
   sleeves accruing net-of-cost PnL vs control_1n/benchmark_putwrite; falsification
   bar decidable ~2026-08-19. Self-improving flywheel + cross-side lessons store live

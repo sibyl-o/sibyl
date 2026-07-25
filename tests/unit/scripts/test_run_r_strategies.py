@@ -644,3 +644,40 @@ def test_roster_timeout_and_cores_env_reach_scorer(tmp_path, monkeypatch):
     assert all(k in env for k in pins)  # all four thread pins present
     assert len({env[k] for k in pins}) == 1  # and set to the SAME value
     assert int(env["SIBYL_RSTRAT_CORES"]) >= 1
+
+
+def test_run_writes_survivorship_bias_sidecar(tmp_path, monkeypatch) -> None:
+    """run() must write a survivorship-bias metadata sidecar next to the
+    leaderboard. The sidecar is fail-soft (never blocks scoring), contains
+    universe='survivor', correct as_of date, and n_scored == len(ok_names)."""
+    r_dir = _fake_r_dir(tmp_path)
+    state = str(tmp_path / "state.json")
+    monkeypatch.chdir(tmp_path)
+
+    def fake_scorer(script, *, challenger_name, as_of, out_path, domain, data_dir, **_kw):
+        # alpha scores, beta fails (None → no round recorded)
+        return _round(challenger_name, ic=0.7) if challenger_name == "alpha" else None
+
+    runner.run(
+        as_of="2026-07-23",
+        r_dir=r_dir,
+        data_dir=str(tmp_path),
+        out_dir=str(tmp_path / "out"),
+        state_path=state,
+        auto_promote=False,
+        scorer=fake_scorer,
+    )
+
+    # Sidecar must exist next to the leaderboard
+    meta_path = tmp_path / "data/research/tournament_leaderboard_rstrat.meta.json"
+    assert meta_path.exists(), f"sidecar not found at {meta_path}"
+
+    import json
+
+    meta = json.loads(meta_path.read_text())
+    # Verify content
+    assert meta["universe"] == "survivor"
+    assert meta["as_of"] == "2026-07-23"
+    assert meta["n_scored"] == 1  # only alpha scored
+    assert "455-ticker Alpaca-actives" in meta["note"]
+    assert "survivor-shaped" in meta["note"]

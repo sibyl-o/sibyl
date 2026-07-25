@@ -1,4 +1,11 @@
 # r_strategies/roster.toml — wave-2 sidecar manifest (see rstrat_roster.py)
+#
+# `edge` + `pkg` (added alongside the doc-generation script,
+# scripts/sync_rstrat_roster.py) are the single source of truth for
+# r_strategies/README.md's generated sleeve-roster tables — edit them HERE,
+# then run `just rstrat-roster-fix`, never hand-edit the generated table.
+# `edge` is a short (~10-word) scannable label, not a full spec — the wire
+# contract's fuller per-sleeve description stays in CONTRACT.md.
 
 # Trend family (long_only timing)
 [kalman_trend]
@@ -7,6 +14,8 @@ theme = "trend"
 book = "long_only"
 cost_bps = 2.0
 assumed_daily_turnover = 0.05
+edge = "State-space local-linear-trend following"
+pkg = "KFAS"
 
 [bsts_trend_timing]
 kind = "strategy"
@@ -14,6 +23,8 @@ theme = "trend"
 book = "long_only"
 cost_bps = 2.0
 assumed_daily_turnover = 0.05
+edge = "Bayesian structural time-series trend"
+pkg = "bsts"
 
 [wavelet_multiscale_trend]
 kind = "strategy"
@@ -21,6 +32,8 @@ theme = "trend"
 book = "long_only"
 cost_bps = 2.0
 assumed_daily_turnover = 0.05
+edge = "MODWT scale-separated multi-resolution trend"
+pkg = "wavelets"
 
 [changepoint_trend_reset]
 kind = "strategy"
@@ -28,6 +41,8 @@ theme = "trend"
 book = "long_only"
 cost_bps = 2.0
 assumed_daily_turnover = 0.05
+edge = "PELT change-point trend/vol regime reset"
+pkg = "changepoint"
 
 # Regime family (long_only timing)
 [hmm_regime_timing]
@@ -36,6 +51,8 @@ theme = "regime"
 book = "long_only"
 cost_bps = 2.0
 assumed_daily_turnover = 0.05
+edge = "Gaussian-HMM regime risk-on/off index timing"
+pkg = "HiddenMarkov"
 
 [threshold_ar_router]
 kind = "strategy"
@@ -43,6 +60,8 @@ theme = "regime"
 book = "long_only"
 cost_bps = 2.0
 assumed_daily_turnover = 0.05
+edge = "SETAR/LSTAR threshold momentum/reversion router"
+pkg = "tsDyn"
 
 [hurst_regime_switch]
 kind = "strategy"
@@ -50,6 +69,8 @@ theme = "regime"
 book = "long_only"
 cost_bps = 2.0
 assumed_daily_turnover = 0.05
+edge = "Rolling-Hurst momentum-vs-mean-reversion router"
+pkg = "pracma"
 
 # Vol family (long_only timing)
 [garch_vol_target]
@@ -58,6 +79,8 @@ theme = "vol"
 book = "long_only"
 cost_bps = 2.0
 assumed_daily_turnover = 0.05
+edge = "eGARCH vol-targeted time-series momentum"
+pkg = "rugarch"
 
 [dcc_garch_corr_timing]
 kind = "strategy"
@@ -65,6 +88,8 @@ theme = "vol"
 book = "long_only"
 cost_bps = 2.0
 assumed_daily_turnover = 0.05
+edge = "DCC-GARCH conditional-correlation risk-on/off"
+pkg = "rmgarch"
 
 [stochvol_timing]
 kind = "strategy"
@@ -72,6 +97,8 @@ theme = "vol"
 book = "long_only"
 cost_bps = 2.0
 assumed_daily_turnover = 0.05
+edge = "Bayesian stochastic-volatility vol-managed momentum"
+pkg = "stochvol"
 
 [har_qlike_vol_managed]
 kind = "strategy"
@@ -79,6 +106,8 @@ theme = "vol"
 book = "long_only"
 cost_bps = 2.0
 assumed_daily_turnover = 0.05
+edge = "QLIKE-fit HAR realized-vol vol-managed timing"
+pkg = "none (base R)"
 
 [evt_tail_managed]
 kind = "strategy"
@@ -86,6 +115,151 @@ theme = "vol"
 book = "long_only"
 cost_bps = 2.0
 assumed_daily_turnover = 0.05
+edge = "EVT (GPD/POT) tail-managed trend"
+pkg = "extRemes"
+
+# Wave-2 Phase 1 (2026-07-24 breadth) — vol family addition
+[range_vol_timing]
+kind = "strategy"
+theme = "vol"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+timeout_s = 900
+weights = true
+edge = "Yang-Zhang vol-managed momentum"
+pkg = "none (base R)"
+
+# Wave-2 Phase 1 (2026-07-24 breadth) — trend family addition (T6)
+[ssa_trend]
+kind = "strategy"
+theme = "trend"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+timeout_s = 1800
+weights = true
+edge = "SSA eigentriple-reconstruction trend-slope timing"
+pkg = "Rssa"
+
+# Wave-2 Phase 1 (2026-07-24 breadth) — vol family addition (T7)
+[tail_damped_vol_target]
+kind = "strategy"
+theme = "vol"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+timeout_s = 1800
+weights = true
+edge = "GARCH-t vol target damped by tail thickness"
+pkg = "rugarch"
+
+# Wave-2 Phase 1 (2026-07-24 breadth) — regime family addition (T8)
+[msgarch_regime]
+kind = "strategy"
+theme = "regime"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+timeout_s = 1800
+weights = true
+edge = "2-regime MS-GARCH low-vol-probability momentum timing"
+pkg = "MSGARCH"
+
+# Wave-2 Phase 1 (2026-07-24 breadth) — trend family addition (T9)
+[emd_multiscale]
+kind = "strategy"
+theme = "trend"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+timeout_s = 1800
+weights = true
+edge = "EMD residue+IMF trend extraction"
+pkg = "EMD"
+
+[ica_residual_xsec]
+kind = "strategy"
+theme = "xsec"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+timeout_s = 1800
+weights = true
+edge = "fastICA-cleaned cross-sectional residual reversal"
+pkg = "fastICA"
+
+# Wave-2 Phase 1 (2026-07-24 breadth) — xsec family addition (T11)
+[dtw_pattern]
+kind = "strategy"
+theme = "xsec"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+timeout_s = 1800
+weights = true
+edge = "Per-name DTW k-NN pattern continuation"
+pkg = "dtwclust"
+
+# Wave-2 Phase 1 (2026-07-24 breadth) — forecast family addition (T13)
+[edm_nonlinear]
+kind = "strategy"
+theme = "forecast"
+book = "long_only"
+cost_bps = 2.0
+assumed_daily_turnover = 0.05
+timeout_s = 1800
+weights = true
+edge = "Takens-embedding simplex-projection nonlinear forecast"
+pkg = "rEDM"
+
+# Wave-2 Phase 1 (2026-07-24 breadth) — xsec family addition (T14)
+[amihud_illiquidity_xsec]
+kind = "strategy"
+theme = "xsec"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+timeout_s = 900
+weights = true
+edge = "Amihud illiquidity-premium cross-sectional tilt"
+pkg = "none (base R)"
+
+# Wave-2 Phase 1 (2026-07-24 breadth) — xsec family addition (T15)
+[volume_price_confirm]
+kind = "strategy"
+theme = "xsec"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+timeout_s = 900
+weights = true
+edge = "Volume-confirmed momentum continuation"
+pkg = "none (base R)"
+
+# Wave-2 Phase 1 (2026-07-24 breadth) — meanrev family addition (T16)
+[dollar_volume_reversal]
+kind = "strategy"
+theme = "meanrev"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+timeout_s = 900
+weights = true
+edge = "High-volume reversal (Campbell-Grossman-Wang)"
+pkg = "none (base R)"
+
+# Wave-2 Phase 1 (2026-07-24 breadth) — xsec family addition, LAST sleeve of the wave (T17)
+[vwap_pressure]
+kind = "strategy"
+theme = "xsec"
+book = "neutral"
+cost_bps = 5.0
+assumed_daily_turnover = 0.25
+timeout_s = 900
+weights = true
+edge = "VWAP-pressure continuation"
+pkg = "none (base R)"
 
 # Forecast family (long_only timing)
 [frac_diff_longmemory]
@@ -94,6 +268,8 @@ theme = "forecast"
 book = "long_only"
 cost_bps = 2.0
 assumed_daily_turnover = 0.05
+edge = "ARFIMA fractional-differencing long-memory forecast"
+pkg = "fracdiff"
 
 # Pairs family (neutral cross-sectional)
 [cointegration_basket]
@@ -102,6 +278,8 @@ theme = "pairs"
 book = "neutral"
 cost_bps = 5.0
 assumed_daily_turnover = 0.25
+edge = "Johansen cointegrating-basket mean-reversion"
+pkg = "urca"
 
 [copula_pairs]
 kind = "strategy"
@@ -110,6 +288,8 @@ book = "neutral"
 cost_bps = 5.0
 assumed_daily_turnover = 0.25
 timeout_s = 1800
+edge = "Copula mispricing-index pairs (nonlinear/tail dependence)"
+pkg = "copula"
 
 [tvecm_asym_pairs]
 kind = "strategy"
@@ -117,6 +297,8 @@ theme = "pairs"
 book = "neutral"
 cost_bps = 5.0
 assumed_daily_turnover = 0.25
+edge = "Threshold-VECM asymmetric cointegration pairs"
+pkg = "tsDyn"
 
 # Cross-sectional family (neutral)
 [reference_xsec_reversal]
@@ -126,6 +308,8 @@ book = "neutral"
 cost_bps = 5.0
 assumed_daily_turnover = 0.25
 weights = true
+edge = "Short-horizon cross-sectional reversal (reference implementation)"
+pkg = "none (base R)"
 
 [pca_residual_reversal]
 kind = "strategy"
@@ -133,6 +317,8 @@ theme = "xsec"
 book = "neutral"
 cost_bps = 5.0
 assumed_daily_turnover = 0.25
+edge = "Avellaneda-Lee RMT-cleaned eigenportfolio residual stat-arb"
+pkg = "RMTstat"
 
 [rmt_denoised_minvar]
 kind = "strategy"
@@ -140,6 +326,8 @@ theme = "xsec"
 book = "neutral"
 cost_bps = 5.0
 assumed_daily_turnover = 0.25
+edge = "Marchenko-Pastur/nonlinear-shrinkage min-variance"
+pkg = "nlshrink, quadprog"
 
 [quantile_reg_tail]
 kind = "strategy"
@@ -147,6 +335,8 @@ theme = "xsec"
 book = "neutral"
 cost_bps = 5.0
 assumed_daily_turnover = 0.25
+edge = "Cross-sectional conditional-quantile (tail) alpha"
+pkg = "quantreg"
 
 [network_centrality_xsec]
 kind = "strategy"
@@ -154,6 +344,8 @@ theme = "xsec"
 book = "neutral"
 cost_bps = 5.0
 assumed_daily_turnover = 0.25
+edge = "Graphical-lasso correlation-network peripheral tilt"
+pkg = "igraph, glasso"
 
 [copula_tail_hrp]
 kind = "strategy"
@@ -161,6 +353,8 @@ theme = "xsec"
 book = "neutral"
 cost_bps = 5.0
 assumed_daily_turnover = 0.25
+edge = "HRP clustered on copula lower-tail-dependence distance"
+pkg = "copula"
 
 [transfer_entropy_leadlag]
 kind = "strategy"
@@ -168,6 +362,8 @@ theme = "xsec"
 book = "neutral"
 cost_bps = 5.0
 assumed_daily_turnover = 0.25
+edge = "Nonlinear information-flow lead-lag network"
+pkg = "RTransferEntropy"
 
 # Mean reversion family (neutral)
 [ou_meanreversion]
@@ -176,6 +372,8 @@ theme = "meanrev"
 book = "neutral"
 cost_bps = 5.0
 assumed_daily_turnover = 0.25
+edge = "Ornstein-Uhlenbeck half-life single-name mean-reversion"
+pkg = "none (base R)"
 
 [ibs_mean_reversion]
 kind = "strategy"
@@ -183,6 +381,8 @@ theme = "meanrev"
 book = "neutral"
 cost_bps = 5.0
 assumed_daily_turnover = 0.25
+edge = "Internal Bar Strength intra-bar exhaustion mean-reversion"
+pkg = "none (base R)"
 
 # Forecast family (neutral)
 [var_leadlag]
@@ -191,6 +391,8 @@ theme = "forecast"
 book = "neutral"
 cost_bps = 5.0
 assumed_daily_turnover = 0.25
+edge = "VAR cross-asset lead-lag forecast"
+pkg = "vars"
 
 # Null sleeves (wave-2 P0 T11) — frozen benchmark/false-positive-floor anchors.
 # nulls: promotion-ineligible by kind; DO count in n_trials (intentional, conservative)
@@ -201,6 +403,8 @@ book = "long_only"
 # costless floor: passive/frozen books have ~zero real turnover; a costless null is the CONSERVATIVE (harder) bar
 cost_bps = 0.0
 assumed_daily_turnover = 0.0
+edge = "Frozen null: always-long equal-weight universe index"
+pkg = "none (base R)"
 
 [null_shuffled]
 kind = "null"
@@ -209,3 +413,5 @@ book = "long_only"
 # costless floor: passive/frozen books have ~zero real turnover; a costless null is the CONSERVATIVE (harder) bar
 cost_bps = 0.0
 assumed_daily_turnover = 0.0
+edge = "Frozen null: index returns block-shuffled, seed 20260723"
+pkg = "none (base R)"
