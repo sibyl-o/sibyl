@@ -208,6 +208,9 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | `KrakenClient` + `KrakenAuth` | `exchanges/kraken/{client,auth}.py` |
 | `IBKRClient` | `exchanges/ibkr/client.py` |
 | `PublicClient` + `PublicAuth` | `exchanges/public/{client,auth}.py` (SDK-wrapped, Festina executor target) |
+| `TradierClient` + `TradierAuth` | `exchanges/tradier/{client,auth}.py` |
+| `IronbeamClient` + `IronbeamAuth` | `exchanges/ironbeam/{client,auth}.py` (CME futures, IBKR alternative) |
+| `BybitClient` + `BybitAuth` | `exchanges/bybit/{client,auth}.py` (standalone, not a `MarketClient` subclass) |
 
 ## Monitoring (`monitoring/`)
 
