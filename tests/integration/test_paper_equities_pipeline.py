@@ -1199,6 +1199,91 @@ class TestRetryLogic:
         resp = await pe._request_with_retry(client, "get", "http://test.com", max_retries=3)
         assert resp.status_code == 200
 
+    @pytest.mark.asyncio
+    async def test_retries_on_read_timeout(self, monkeypatch):
+        """A transient ReadTimeout (OPS #2363) is retried, not propagated.
+
+        The /v2/orders GET timed out once and crashed the snapshot oneshot
+        because _request_with_retry only caught 429/5xx, never transport-level
+        timeouts. It now retries httpx.TransportError (ReadTimeout's base).
+        """
+        monkeypatch.setenv("ALPACA_API_KEY", "test-key")
+        monkeypatch.setenv("ALPACA_API_SECRET", "test-secret")
+        monkeypatch.setattr(pe.asyncio, "sleep", AsyncMock())  # skip real backoff
+        import httpx
+
+        call_count = 0
+
+        async def mock_get(url, headers=None, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            if call_count < 2:
+                raise httpx.ReadTimeout("read timed out")
+            return httpx.Response(200, json={"ok": True}, request=httpx.Request("GET", url))
+
+        client = MagicMock()
+        client.get = mock_get
+
+        resp = await pe._request_with_retry(
+            client, "get", "http://test.com/v2/orders", max_retries=3
+        )
+        assert resp.status_code == 200
+        assert call_count == 2  # first attempt raised, retry succeeded
+
+    @pytest.mark.asyncio
+    async def test_retries_on_connect_error(self, monkeypatch):
+        """A transient ConnectError (also an httpx.TransportError) is retried."""
+        monkeypatch.setenv("ALPACA_API_KEY", "test-key")
+        monkeypatch.setenv("ALPACA_API_SECRET", "test-secret")
+        monkeypatch.setattr(pe.asyncio, "sleep", AsyncMock())
+        import httpx
+
+        call_count = 0
+
+        async def mock_get(url, headers=None, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            if call_count < 2:
+                raise httpx.ConnectError("connection refused")
+            return httpx.Response(200, json={"ok": True}, request=httpx.Request("GET", url))
+
+        client = MagicMock()
+        client.get = mock_get
+
+        resp = await pe._request_with_retry(
+            client, "get", "http://test.com/v2/account", max_retries=3
+        )
+        assert resp.status_code == 200
+        assert call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_persistent_transport_error_raises(self, monkeypatch):
+        """A sustained outage still fails loudly (no silent swallow).
+
+        Every attempt times out → the final, uncaught attempt re-raises, so the
+        oneshot exits non-zero and the operator sees a real outage rather than a
+        stale-but-"successful" snapshot.
+        """
+        monkeypatch.setenv("ALPACA_API_KEY", "test-key")
+        monkeypatch.setenv("ALPACA_API_SECRET", "test-secret")
+        monkeypatch.setattr(pe.asyncio, "sleep", AsyncMock())
+        import httpx
+
+        call_count = 0
+
+        async def mock_get(url, headers=None, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            raise httpx.ReadTimeout("read timed out")
+
+        client = MagicMock()
+        client.get = mock_get
+
+        with pytest.raises(httpx.ReadTimeout):
+            await pe._request_with_retry(client, "get", "http://test.com/v2/orders", max_retries=3)
+        # 3 in-loop attempts (all caught + retried) + 1 final uncaught attempt
+        assert call_count == 4
+
 
 # ---------------------------------------------------------------------------
 # Layer 9: Feature pipeline alignment
