@@ -12,6 +12,7 @@ WebhookNotifier stack (P1 wiring).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -20,11 +21,18 @@ from sibyl.monitoring.incident_store import IncidentUpsert
 
 
 class FakeIncidentStore:
-    """In-memory emulation of the incidents table's active-uniqueness contract."""
+    """In-memory emulation of the incidents table's active-uniqueness contract.
 
-    def __init__(self) -> None:
+    Also emulates ``claim_projection_slot`` (durable per-incident coalesce),
+    keyed off an injected clock so the harness can simulate the rate-limit
+    window without wall-clock sleeps.
+    """
+
+    def __init__(self, clock: Callable[[], float] | None = None) -> None:
         self._by_sig: dict[str, dict[str, Any]] = {}  # active incidents
         self._next_id = 1
+        self._clock = clock or (lambda: 0.0)
+        self._last_projected: dict[int, float] = {}  # incident_id -> last claim time
 
     def record(
         self,
@@ -48,14 +56,26 @@ class FakeIncidentStore:
             }
             self._by_sig[signature_hash] = row
             self._next_id += 1
+            self._last_projected[row["id"]] = self._clock()
             return IncidentUpsert(id=row["id"], occurrence_count=1, inserted=True)
         row["count"] += 1
         row["pending_close"] = False  # a new fault cancels a scheduled close
         return IncidentUpsert(id=row["id"], occurrence_count=row["count"], inserted=False)
 
+    def claim_projection_slot(self, incident_id: int, window_seconds: float) -> bool:
+        """Emulates the store's atomic UPDATE ... WHERE last_projected_at < now() - window."""
+        last = self._last_projected.get(incident_id, float("-inf"))
+        if self._clock() - last >= window_seconds:
+            self._last_projected[incident_id] = self._clock()
+            return True
+        return False
+
     def active_incident(self, event_type: str, domain: str | None) -> int | None:
-        matching = [r for r in self._by_sig.values()
-                    if r["event_type"] == event_type and r["domain"] == domain]
+        matching = [
+            r
+            for r in self._by_sig.values()
+            if r["event_type"] == event_type and r["domain"] == domain
+        ]
         if not matching:
             return None
         return int(max(matching, key=lambda r: r["id"])["id"])
@@ -106,12 +126,10 @@ class StormReport:
 
 
 def run_storm(events: list[dict], *, rate_limit_seconds: float) -> StormReport:
-    store = FakeIncidentStore()
-    projector = _CountingProjector()
     t = {"v": 0.0}
-    ingress = IncidentIngress(
-        store, projector, rate_limit_seconds=rate_limit_seconds, clock=lambda: t["v"]
-    )
+    store = FakeIncidentStore(clock=lambda: t["v"])
+    projector = _CountingProjector()
+    ingress = IncidentIngress(store, projector, rate_limit_seconds=rate_limit_seconds)
     for i, ev in enumerate(events):
         t["v"] = float(i)  # 1 simulated second between events
         ingress.handle(
