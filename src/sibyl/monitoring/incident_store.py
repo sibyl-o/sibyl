@@ -56,7 +56,7 @@ class IncidentStore:
         with self._db.transaction() as conn, conn.cursor() as cur:
             # NOTE: last_projected_at=now() here is INTENT-to-project (the recurrence
             # rate-limit cursor), NOT proof a projection succeeded. P1b's real GitHub
-            # projection MUST gate issue creation on `github_issue_number IS NULL`, never
+            # projection MUST gate issue creation on `gh_issue_number IS NULL`, never
             # on last_projected_at — a crash between this commit and the external write
             # would otherwise permanently suppress the issue.
             cur.execute(

@@ -1,0 +1,27 @@
+[Unit]
+Description=Sibyl incident sweep — close-sweep + PG↔GitHub reconcile (P1b)
+After=network-online.target
+Wants=network-online.target
+
+# Oneshot: executes scheduled incident closes (due_closes → gh close → PG close)
+# and reconciles the incidents table against GitHub Issues both directions.
+# Self-inert: scripts/incident_sweep.py exits 3 ("disabled — nothing to do")
+# until SIBYL_INCIDENTS_ENABLED + SIBYL_INCIDENTS_GITHUB are truthy AND a
+# SIBYL_INCIDENTS_GH_TOKEN PAT is present in /etc/sibyl/env. Exit 3 is mapped
+# to success below so an unconfigured timer does not log a failure every cycle.
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/incident_sweep.py
+SuccessExitStatus=3
+TimeoutStartSec=300
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-incident-sweep
+
+[Install]
+WantedBy=default.target

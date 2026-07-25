@@ -100,6 +100,7 @@ from the example file (would prompt the wrong "set this" instinct in dev):
 | `SLACK_WEBHOOK_URL` | `deploy/claude-routines/*.sh` Slack notifications | Slack admin → Incoming Webhooks → regenerate; secret URL — never log it |
 | `WEBHOOK_URL` | Generic structured-webhook alerts via `monitoring/webhooks.py` | Depends on receiver; rotate at receiver UI |
 | `TELEGRAM_BOT_TOKEN` | `src/sibyl/chat_ops/` Telegram integration | BotFather `/revoke` then `/token` |
+| `SIBYL_INCIDENTS_GH_TOKEN` | `scripts/incident_sweep.py` / `src/sibyl/monitoring/incident_github.py` | Fine-scoped GitHub PAT, single-repo `sibyl-o/sibyl` only, Issues + Pull requests write ONLY — no other repo/org scopes. GitHub → Settings → Developer settings → Fine-grained tokens → regenerate. **Never logged**: the redaction pass in `incident_redact.py` strips it from projected issue bodies before they reach GitHub. |
 
 ### Misc (4 keys)
 

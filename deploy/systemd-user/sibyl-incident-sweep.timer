@@ -1,0 +1,11 @@
+[Unit]
+Description=Sibyl incident sweep — reconcile on boot + every 10 min
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=10min
+RandomizedDelaySec=60
+Unit=sibyl-incident-sweep.service
+
+[Install]
+WantedBy=timers.target
