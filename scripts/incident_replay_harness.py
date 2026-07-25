@@ -6,8 +6,10 @@ whether the run meets the spec's P0 exit criteria:
   500-event storm -> <=5 issues, <=2 transitions/signature/hr, zero double-creates.
 
 Coverage inventory documents which alert emit sites reach ingress. The AlertManager
-path in P0 validates dedup only; inhibition & recovery require the event_type-aware
-WebhookNotifier stack (P1 wiring).
+path validates full state machine behavior (dedup, inhibition, recovery) via explicit
+event_type metadata on convenience methods (alert_kill_switch, alert_drawdown_warning,
+alert_risk_breach); the WebhookNotifier stack is auto-wired via from_env. Free-title
+AlertManager callers remain title-keyed (distinct incidents within the stack).
 """
 
 from __future__ import annotations
@@ -160,13 +162,12 @@ _EMIT_SITES = [
         "site": "cli/factory.py:3012",
         "reaches_ingress": True,
         "note": (
-            "P0 validates DEDUP ONLY via this stack: inhibition & recovery/auto-close "
-            "key on webhook event_type CONSTANTS (kill_switch, paper_daemon_recovered, "
-            "...), but AlertManager callers pass prose titles with no event_type "
-            "metadata, so alert_hook falls back to event_type=title and those policy "
-            "paths never match. Inhibition/recovery activate in P1 when the "
-            "event_type-carrying WebhookNotifier stack is wired (or alert_hook learns "
-            "a title->event_type map)."
+            "Validates full state machine (dedup, inhibition, recovery): the 3 "
+            "convenience methods alert_kill_switch, alert_drawdown_warning, "
+            "alert_risk_breach stamp explicit event_type, so inhibition/recovery "
+            "gates fire. WebhookNotifier stack is auto-wired via from_env. "
+            "Free-title AlertManager callers without a convenience-method equivalent "
+            "remain title-keyed for dedup (distinct incidents within the stack)."
         ),
     },
     {
