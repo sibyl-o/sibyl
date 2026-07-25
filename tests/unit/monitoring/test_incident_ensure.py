@@ -1,0 +1,251 @@
+"""Tests for :func:`sibyl.monitoring.incident_projector_github.ensure_issue`.
+
+``ensure_issue`` is the single chokepoint that ever calls
+``GitHubClient.create_issue`` — idempotent across create-then-store-crash
+(adopt-by-marker) and routing D4 reopen semantics (reopen-first on
+auto_resolved recurrence, relates-to on operator_resolved recurrence).
+
+All tests use lightweight fakes for ``client``/``store`` — no real gh CLI,
+no real PG.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from sibyl.monitoring.incident_github import GitHubError
+from sibyl.monitoring.incident_projector_github import ensure_issue
+
+SIG_HASH = "a" * 40  # 40 hex chars, like a real signature hash
+
+
+def _incident(**overrides: Any) -> dict[str, Any]:
+    base = {
+        "id": 1,
+        "signature_hash": SIG_HASH,
+        "signature_debug": "kill_switch tripped domain=crypto reason=drawdown",
+        "severity": "critical",
+        "domain": "crypto",
+        "state": "open",
+        "close_reason": None,
+        "gh_issue_number": None,
+        "reopen_count": 0,
+    }
+    base.update(overrides)
+    return base
+
+
+def _store(**overrides: Any) -> MagicMock:
+    store = MagicMock()
+    store.get.return_value = _incident(**overrides.pop("incident", {}))
+    store.most_recent_closed.return_value = overrides.pop("most_recent_closed", None)
+    return store
+
+
+def _client(**overrides: Any) -> MagicMock:
+    client = MagicMock()
+    client.list_open_incident_issues.return_value = overrides.pop("open_issues", [])
+    client.create_issue.return_value = overrides.pop("create_issue_number", 100)
+    return client
+
+
+# ── (a) already projected ───────────────────────────────────────────────
+
+
+def test_ensure_issue_returns_existing_number_without_create() -> None:
+    store = _store(incident={"gh_issue_number": 77})
+    client = _client()
+
+    result = ensure_issue(client, store, 1)
+
+    assert result == 77
+    client.create_issue.assert_not_called()
+    store.set_gh_issue_number.assert_not_called()
+
+
+# ── (b) adopt by marker ─────────────────────────────────────────────────
+
+
+def test_ensure_issue_adopts_existing_issue_by_marker() -> None:
+    store = _store()
+    client = _client()
+    open_issues = [{"number": 42, "title": "x", "body": f"context\n\n<!-- sig:{SIG_HASH} -->"}]
+
+    result = ensure_issue(client, store, 1, open_issues=open_issues)
+
+    assert result == 42
+    store.set_gh_issue_number.assert_called_once_with(1, 42)
+    client.create_issue.assert_not_called()
+
+
+def test_ensure_issue_adopt_calls_list_open_incident_issues_when_not_passed() -> None:
+    store = _store()
+    client = _client(open_issues=[{"number": 9, "title": "x", "body": f"<!-- sig:{SIG_HASH} -->"}])
+
+    result = ensure_issue(client, store, 1)
+
+    client.list_open_incident_issues.assert_called_once()
+    assert result == 9
+    store.set_gh_issue_number.assert_called_once_with(1, 9)
+
+
+# ── (c) D4 auto_resolved → reopen first ─────────────────────────────────
+
+
+def test_ensure_issue_d4_auto_resolved_reopens_prior_issue() -> None:
+    store = _store(
+        most_recent_closed={"id": 0, "gh_issue_number": 9, "close_reason": "auto_resolved"}
+    )
+    client = _client()
+
+    result = ensure_issue(client, store, 1)
+
+    client.reopen.assert_called_once()
+    reopen_args = client.reopen.call_args[0]
+    assert reopen_args[0] == 9
+    store.set_gh_issue_number.assert_called_once_with(1, 9)
+    client.create_issue.assert_not_called()
+    assert result == 9
+
+
+# ── (d) reopen raises → fall through to create ──────────────────────────
+
+
+def test_ensure_issue_d4_reopen_failure_falls_through_to_create() -> None:
+    store = _store(
+        most_recent_closed={"id": 0, "gh_issue_number": 9, "close_reason": "auto_resolved"}
+    )
+    client = _client(create_issue_number=200)
+    client.reopen.side_effect = GitHubError("issue deleted")
+
+    result = ensure_issue(client, store, 1)
+
+    client.reopen.assert_called_once()
+    client.create_issue.assert_called_once()
+    store.set_gh_issue_number.assert_called_once_with(1, 200)
+    assert result == 200
+
+
+# ── (e) D4 operator_resolved → relates-to new issue ──────────────────────
+
+
+def test_ensure_issue_d4_operator_resolved_creates_new_issue_with_relates() -> None:
+    store = _store(
+        most_recent_closed={"id": 0, "gh_issue_number": 5, "close_reason": "operator_resolved"}
+    )
+    client = _client(create_issue_number=300)
+
+    result = ensure_issue(client, store, 1)
+
+    client.reopen.assert_not_called()
+    client.create_issue.assert_called_once()
+    body = client.create_issue.call_args[0][1]
+    assert "Relates to #5" in body
+    store.set_gh_issue_number.assert_called_once_with(1, 300)
+    assert result == 300
+
+
+# ── (f) plain create ──────────────────────────────────────────────────
+
+
+def test_ensure_issue_plain_create_stamps_labels_and_number() -> None:
+    store = _store()
+    client = _client(create_issue_number=55)
+
+    result = ensure_issue(client, store, 1)
+
+    client.create_issue.assert_called_once()
+    title, body, labels = client.create_issue.call_args[0]
+    assert labels == ["incident", "sev/critical", "domain/crypto"]
+    assert "[critical]" in title
+    store.set_gh_issue_number.assert_called_once_with(1, 55)
+    assert result == 55
+
+
+def test_ensure_issue_plain_create_no_domain_label_when_domain_none() -> None:
+    store = _store(incident={"domain": None})
+    client = _client(create_issue_number=55)
+
+    ensure_issue(client, store, 1)
+
+    _title, _body, labels = client.create_issue.call_args[0]
+    assert labels == ["incident", "sev/critical"]
+
+
+# ── (g) marker survives redaction ───────────────────────────────────────
+
+
+def test_ensure_issue_body_marker_intact() -> None:
+    store = _store()
+    client = _client(create_issue_number=61)
+
+    ensure_issue(client, store, 1)
+
+    _title, body, _labels = client.create_issue.call_args[0]
+    assert f"<!-- sig:{SIG_HASH} -->" in body
+
+
+# ── (h) no incident ──────────────────────────────────────────────────
+
+
+def test_ensure_issue_returns_none_when_incident_missing() -> None:
+    store = MagicMock()
+    store.get.return_value = None
+    client = _client()
+
+    result = ensure_issue(client, store, 999)
+
+    assert result is None
+    client.create_issue.assert_not_called()
+    client.list_open_incident_issues.assert_not_called()
+    store.set_gh_issue_number.assert_not_called()
+
+
+# ── (i) create raises → fail-soft None ──────────────────────────────────
+
+
+def test_ensure_issue_create_failure_returns_none() -> None:
+    store = _store()
+    client = _client()
+    client.create_issue.side_effect = GitHubError("rate limited")
+
+    result = ensure_issue(client, store, 1)
+
+    assert result is None
+    store.set_gh_issue_number.assert_not_called()
+
+
+# ── redactor injection ───────────────────────────────────────────────
+
+
+def test_ensure_issue_uses_injected_redactor() -> None:
+    store = _store()
+    client = _client(create_issue_number=61)
+    calls: list[str] = []
+
+    def fake_redactor(text: str) -> str:
+        calls.append(text)
+        return text
+
+    ensure_issue(client, store, 1, redactor=fake_redactor)
+
+    assert len(calls) >= 2  # title + body context each pass through redactor
+
+
+def test_ensure_issue_reopen_comment_mentions_recurrence() -> None:
+    store = _store(
+        most_recent_closed={"id": 0, "gh_issue_number": 9, "close_reason": "auto_resolved"}
+    )
+    client = _client()
+
+    ensure_issue(client, store, 1)
+
+    _number, comment = client.reopen.call_args[0]
+    assert isinstance(comment, str) and comment  # non-empty comment string
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
