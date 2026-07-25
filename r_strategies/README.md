@@ -19,58 +19,128 @@ it before adding or editing a strategy.
 
 ## Components
 
-**37 discoverable `*.R` files** — 35 scoring strategies + 2 frozen nulls (6
-original + 17 Wave-1 survivors + 2 frozen nulls + 12 Wave-2 Phase-1). Wave-1
-shipped 20 sleeves; 3 (`threshold_ar_router`, `wavelet_multiscale_trend`,
-`pca_residual_reversal`) were moved to `r_strategies/retired/` in the wave-2
-"dud amnesty" (#1450) via `scripts/retire_r_strategy.py` — retired scripts are
-excluded from `discover_strategies()` and don't count here. `_common.R` +
-`CONTRACT.md` are the shared scaffold; the full per-file edge/package table
-lives in [`CONTRACT.md`](CONTRACT.md#strategies).
+### Infrastructure (shared scaffold, not scored)
+
+| File | Purpose |
+|------|---------|
+| `_common.R` | Shared helpers (2026-07-21 consolidation): arg parsing (loud `--as-of`/`--out`), PIT price/return/OHLCV loading (`rstrat_load_prices`/`rstrat_load_returns`/`rstrat_load_ohlcv` — the SINGLE `date <= as_of` + halt-gap boundary), wide-panel builders (`rstrat_panel`/`rstrat_align`), market index (coverage-floored), PIT universe cap (`rstrat_cap_by_history`/`rstrat_selection_date`), book weights (`rstrat_neutralize_weights`), AR(1)/OU (`rstrat_fit_ar1`), MP edge (`rstrat_mp_edge`), GK + range-vol variance (`rstrat_gk_var`/`rstrat_parkinson_var`/`rstrat_rs_var`/`rstrat_yz_var`), scaled-EW book (`rstrat_scaled_ew_book`), worker count (`rstrat_cores`), JSONL writing. **Source this; keep each strategy to its signal logic — never hand-roll these.** |
+| `CONTRACT.md` | The invocation/output/exit-code contract every strategy must satisfy, plus the per-wave shipping-history tables (same 3 columns as below, grouped by *when* a sleeve shipped rather than *what* it does) |
+| `roster.toml` | Sidecar manifest — per-sleeve `kind`/`theme`/`timeout_s`/`cost_bps`/`assumed_daily_turnover`/`book`/`pit_confidence`/`weights`/`edge`/`pkg`, loaded fail-closed by `sibyl.research.rstrat_roster`. **`edge`/`pkg` are the source of truth for the roster tables below** — edit here, then `just rstrat-roster-fix`, never hand-edit the generated block |
+| `../scripts/retire_r_strategy.py` | Retire CLI — move a dud script to `retired/`, deactivate its challenger, enqueue a theme-autopsy AUDIT ticket (90d dedup) |
+| `../scripts/sync_rstrat_roster.py` | Regenerates the roster tables below from `roster.toml` (`--check`/`--apply`); wired into `/sync` + `just rstrat-roster-fix` |
+
+### Sleeve roster
+
+Grouped by **theme** (the axis you actually scan by — "what vol edges do I
+have?"), not by wave (that's a shipping-history question; see
+[`CONTRACT.md`](CONTRACT.md#strategies) for the per-wave tables instead). This
+block is **generated** — edit `roster.toml`'s `edge`/`pkg` fields and run
+`just rstrat-roster-fix`, don't hand-edit it.
+
+<!-- BEGIN GENERATED ROSTER (scripts/sync_rstrat_roster.py) -->
+
+**Roster census:** 35 scoring + 2 frozen-null = 37 discoverable · 3 retired.
+
+### Trend
 
 | File | Edge | Specialist package |
 |------|------|--------------------|
-| `_common.R` | Shared helpers (2026-07-21 consolidation): arg parsing (loud `--as-of`/`--out`), PIT price/return/OHLCV loading (`rstrat_load_prices`/`rstrat_load_returns`/`rstrat_load_ohlcv` — the SINGLE `date <= as_of` + halt-gap boundary), wide-panel builders (`rstrat_panel`/`rstrat_align`), market index (coverage-floored), PIT universe cap (`rstrat_cap_by_history`/`rstrat_selection_date`), book weights (`rstrat_neutralize_weights`), AR(1)/OU (`rstrat_fit_ar1`), MP edge (`rstrat_mp_edge`), GK variance (`rstrat_gk_var`), worker count (`rstrat_cores`), JSONL writing. **Source this; keep each strategy to its signal logic — never hand-roll these.** | `nanoparquet`, `jsonlite` |
-| `reference_xsec_reversal.R` | Short-horizon cross-sectional reversal (the reference implementation) | none (base R) |
-| `cointegration_basket.R` | Johansen cointegrating-basket mean-reversion | `urca` |
-| `kalman_trend.R` | State-space local-linear-trend following | `KFAS` |
-| `evt_tail_managed.R` | EVT (GPD/POT) tail-managed trend | `extRemes` |
-| `garch_vol_target.R` | eGARCH vol-targeted time-series momentum | `rugarch` |
-| `var_leadlag.R` | VAR cross-asset lead-lag forecast | `vars` |
-| `null_equal_weight.R` | Frozen null: always-long equal-weight universe index (wave-2 P0) | none (base R) |
-| `null_shuffled.R` | Frozen null: index returns block-shuffled, seed 20260723 (wave-2 P0) | none (base R) |
-| `CONTRACT.md` | The invocation/output/exit-code contract every strategy must satisfy | — |
-| `roster.toml` | Wave-2 sidecar manifest — per-sleeve kind/theme/timeout/cost/turnover/book/pit_confidence/weights, loaded fail-closed by `sibyl.research.rstrat_roster` | — |
-| `../scripts/retire_r_strategy.py` | Retire CLI — move a dud script to `retired/`, deactivate its challenger, enqueue a theme-autopsy AUDIT ticket (90d dedup) | — |
+| `bsts_trend_timing.R` | Bayesian structural time-series trend | bsts |
+| `changepoint_trend_reset.R` | PELT change-point trend/vol regime reset | changepoint |
+| `emd_multiscale.R` | EMD residue+IMF trend extraction | EMD |
+| `kalman_trend.R` | State-space local-linear-trend following | KFAS |
+| `ssa_trend.R` | SSA eigentriple-reconstruction trend-slope timing | Rssa |
 
-**Wave-1 (2026-07-18) — 20 new price-only sleeves** (research→code from the
-`research/` digests + a full expert-panel consult), by theme:
+### Regime / Change-Point
 
-- **Regime / change-point:** `hmm_regime_timing` (`HiddenMarkov`), `threshold_ar_router` (`tsDyn`, **retired** — wave-2 dud amnesty), `changepoint_trend_reset` (`changepoint`), `hurst_regime_switch` (`pracma`)
-- **Volatility:** `dcc_garch_corr_timing` (`rmgarch`), `stochvol_timing` (`stochvol`), `har_qlike_vol_managed` (base R)
-- **Decomposition / forecast:** `wavelet_multiscale_trend` (`wavelets`, **retired** — wave-2 dud amnesty), `bsts_trend_timing` (`bsts`), `frac_diff_longmemory` (`fracdiff`)
-- **Pairs / cointegration / dependence:** `copula_pairs` (`copula`), `tvecm_asym_pairs` (`tsDyn`), `copula_tail_hrp` (`copula`)
-- **Cross-sectional stat-arb / factor:** `pca_residual_reversal` (`RMTstat`, **retired** — wave-2 dud amnesty), `rmt_denoised_minvar` (`nlshrink`), `quantile_reg_tail` (`quantreg`), `network_centrality_xsec` (`igraph`/`glasso`), `transfer_entropy_leadlag` (`RTransferEntropy`), `ou_meanreversion` (base R), `ibs_mean_reversion` (base R)
+| File | Edge | Specialist package |
+|------|------|--------------------|
+| `hmm_regime_timing.R` | Gaussian-HMM regime risk-on/off index timing | HiddenMarkov |
+| `hurst_regime_switch.R` | Rolling-Hurst momentum-vs-mean-reversion router | pracma |
+| `msgarch_regime.R` | 2-regime MS-GARCH low-vol-probability momentum timing | MSGARCH |
 
-**Wave-2 Phase 1 (2026-07-24) — 12 new sleeves**, closing most of the wave-1
-panel-surfaced backlog (SSA/MSGARCH/EMD/fastICA/dtwclust/rEDM/range-based vol —
-see the Status subsection below for the full narrative), by theme:
+### Volatility
 
-- **Volatility:** `range_vol_timing` (Yang-Zhang-managed momentum, base R), `tail_damped_vol_target` (GARCH-t vol target × fitted tail thickness, `rugarch` — the backlog's "GAS higher-moment" slot, substituted after `GAS` was found archived off CRAN; see the T7 note below)
-- **Trend / decomposition:** `ssa_trend` (SSA eigentriple-reconstruction trend, `Rssa`), `emd_multiscale` (empirical mode decomposition residue+IMF trend, `EMD`)
-- **Regime:** `msgarch_regime` (2-regime Markov-switching GARCH filtered-probability timing, `MSGARCH`)
-- **Forecast:** `edm_nonlinear` (Takens-embedding simplex-projection nonlinear forecast, `rEDM`)
-- **Cross-sectional stat-arb:** `ica_residual_xsec` (fastICA-cleaned residual reversal, `fastICA`, the wave's first neutralized-book sleeve), `dtw_pattern` (per-name DTW k-NN pattern continuation, `dtwclust`)
-- **Volume / microstructure (base R, all unblocked by the T2 price-cache audit):** `amihud_illiquidity_xsec`, `volume_price_confirm`, `dollar_volume_reversal`, `vwap_pressure`
+| File | Edge | Specialist package |
+|------|------|--------------------|
+| `dcc_garch_corr_timing.R` | DCC-GARCH conditional-correlation risk-on/off | rmgarch |
+| `evt_tail_managed.R` | EVT (GPD/POT) tail-managed trend | extRemes |
+| `garch_vol_target.R` | eGARCH vol-targeted time-series momentum | rugarch |
+| `har_qlike_vol_managed.R` | QLIKE-fit HAR realized-vol vol-managed timing | none (base R) |
+| `range_vol_timing.R` | Yang-Zhang vol-managed momentum | none (base R) |
+| `stochvol_timing.R` | Bayesian stochastic-volatility vol-managed momentum | stochvol |
+| `tail_damped_vol_target.R` | GARCH-t vol target damped by tail thickness | rugarch |
 
-**Backlog closed out.** `VineCopula` (vine copula, T12) was **dropped in panel
-review**, not built — a sequential Rosenblatt transform makes the "mispricing
-given the rest" cross-sectional comparison it was meant to produce not
-actually computable per-name without N separate vine fits per refit
-(compute-prohibitive); the dependence family stays represented by wave-1's
-`copula_pairs`/`copula_tail_hrp`. Panel flagged `frac_diff`/`hurst` as
-thin-edge (daily-equity long-memory ≈ 0 / noisy H); kept for BFS — the
-tournament pares. See the panel notes in `docs/SESSION_LOG.md`.
+### Forecast / Nonlinear
+
+| File | Edge | Specialist package |
+|------|------|--------------------|
+| `edm_nonlinear.R` | Takens-embedding simplex-projection nonlinear forecast | rEDM |
+| `frac_diff_longmemory.R` | ARFIMA fractional-differencing long-memory forecast | fracdiff |
+| `var_leadlag.R` | VAR cross-asset lead-lag forecast | vars |
+
+### Pairs / Cointegration
+
+| File | Edge | Specialist package |
+|------|------|--------------------|
+| `cointegration_basket.R` | Johansen cointegrating-basket mean-reversion | urca |
+| `copula_pairs.R` | Copula mispricing-index pairs (nonlinear/tail dependence) | copula |
+| `tvecm_asym_pairs.R` | Threshold-VECM asymmetric cointegration pairs | tsDyn |
+
+### Cross-Sectional Stat-Arb
+
+| File | Edge | Specialist package |
+|------|------|--------------------|
+| `amihud_illiquidity_xsec.R` | Amihud illiquidity-premium cross-sectional tilt | none (base R) |
+| `copula_tail_hrp.R` | HRP clustered on copula lower-tail-dependence distance | copula |
+| `dtw_pattern.R` | Per-name DTW k-NN pattern continuation | dtwclust |
+| `ica_residual_xsec.R` | fastICA-cleaned cross-sectional residual reversal | fastICA |
+| `network_centrality_xsec.R` | Graphical-lasso correlation-network peripheral tilt | igraph, glasso |
+| `quantile_reg_tail.R` | Cross-sectional conditional-quantile (tail) alpha | quantreg |
+| `reference_xsec_reversal.R` | Short-horizon cross-sectional reversal (reference implementation) | none (base R) |
+| `rmt_denoised_minvar.R` | Marchenko-Pastur/nonlinear-shrinkage min-variance | nlshrink, quadprog |
+| `transfer_entropy_leadlag.R` | Nonlinear information-flow lead-lag network | RTransferEntropy |
+| `volume_price_confirm.R` | Volume-confirmed momentum continuation | none (base R) |
+| `vwap_pressure.R` | VWAP-pressure continuation | none (base R) |
+
+### Mean-Reversion
+
+| File | Edge | Specialist package |
+|------|------|--------------------|
+| `dollar_volume_reversal.R` | High-volume reversal (Campbell-Grossman-Wang) | none (base R) |
+| `ibs_mean_reversion.R` | Internal Bar Strength intra-bar exhaustion mean-reversion | none (base R) |
+| `ou_meanreversion.R` | Ornstein-Uhlenbeck half-life single-name mean-reversion | none (base R) |
+
+### Frozen Nulls (non-promotable benchmarks)
+
+| File | Edge | Specialist package |
+|------|------|--------------------|
+| `null_equal_weight.R` | Frozen null: always-long equal-weight universe index | none (base R) |
+| `null_shuffled.R` | Frozen null: index returns block-shuffled, seed 20260723 | none (base R) |
+
+### Retired
+
+Culled via `scripts/retire_r_strategy.py` (evidence bar: 8 consecutive scored rounds with PSR < 0.30); moved to `r_strategies/retired/`, no longer discovered or scored.
+
+| File | Edge | Specialist package |
+|------|------|--------------------|
+| `pca_residual_reversal.R` | Avellaneda-Lee RMT-cleaned eigenportfolio residual stat-arb | RMTstat |
+| `threshold_ar_router.R` | SETAR/LSTAR threshold momentum/reversion router | tsDyn |
+| `wavelet_multiscale_trend.R` | MODWT scale-separated multi-resolution trend | wavelets |
+
+<!-- END GENERATED ROSTER -->
+
+**Backlog closed out (wave-2 Phase 1).** `VineCopula` (vine copula, T12) was
+**dropped in panel review**, not built — a sequential Rosenblatt transform
+makes the "mispricing given the rest" cross-sectional comparison it was
+meant to produce not actually computable per-name without N separate vine
+fits per refit (compute-prohibitive); the dependence family stays
+represented by `copula_pairs`/`copula_tail_hrp` (Pairs / Cointegration,
+above). `tail_damped_vol_target` filled the backlog's "GAS higher-moment"
+slot on `rugarch` after `GAS` was found archived off CRAN (see the Status
+subsection below). Panel flagged `frac_diff_longmemory`/`hurst_regime_switch`
+as thin-edge (daily-equity long-memory ≈ 0 / noisy Hurst estimate); kept for
+BFS — the tournament pares. See the panel notes in `docs/SESSION_LOG.md`.
 
 ## Data Flow
 
