@@ -281,3 +281,175 @@ def test_claim_projection_slot_false_when_coalesced(fake_db):
     cur.fetchone.return_value = None
     with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
         assert IncidentStore().claim_projection_slot(7, 3600.0) is False
+
+
+# --- P1b: GitHub projection + reconcile helpers ---
+
+
+def test_get_returns_dict_with_fixed_column_order(fake_db):
+    db, cur = fake_db
+    cur.fetchone.return_value = (
+        7,
+        "abc",
+        "ledger_drift|crypto|kraken",
+        "critical",
+        "crypto",
+        "open",
+        None,
+        123,
+        0,
+    )
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        inc = IncidentStore().get(7)
+    assert inc == {
+        "id": 7,
+        "signature_hash": "abc",
+        "signature_debug": "ledger_drift|crypto|kraken",
+        "severity": "critical",
+        "domain": "crypto",
+        "state": "open",
+        "close_reason": None,
+        "gh_issue_number": 123,
+        "reopen_count": 0,
+    }
+    sql, args = cur.execute.call_args[0]
+    assert "SELECT id, signature_hash, signature_debug, severity, domain, state" in sql
+    assert "close_reason" in sql and "gh_issue_number" in sql and "reopen_count" in sql
+    assert "FROM incidents WHERE id=%s" in sql
+    assert args == (7,)
+
+
+def test_get_returns_none_when_missing(fake_db):
+    db, cur = fake_db
+    cur.fetchone.return_value = None
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        assert IncidentStore().get(999) is None
+
+
+def test_set_gh_issue_number_updates_number_and_synced_at(fake_db):
+    db, cur = fake_db
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        result = IncidentStore().set_gh_issue_number(7, 99)
+    assert result is None
+    sql, args = cur.execute.call_args[0]
+    assert "UPDATE incidents SET gh_issue_number=%s, gh_last_synced_at=now()" in sql
+    assert "WHERE id=%s" in sql
+    assert args == (99, 7)
+
+
+def test_incidents_needing_issue_returns_active_null_rows(fake_db):
+    db, cur = fake_db
+    cur.fetchall.return_value = [(1, "sig1"), (2, "sig2")]
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        rows = IncidentStore().incidents_needing_issue()
+    assert rows == [
+        {"id": 1, "signature_hash": "sig1"},
+        {"id": 2, "signature_hash": "sig2"},
+    ]
+    sql = cur.execute.call_args[0][0]
+    assert "state IN" in sql
+    assert "gh_issue_number IS NULL" in sql
+
+
+def test_incidents_needing_issue_empty(fake_db):
+    db, cur = fake_db
+    cur.fetchall.return_value = []
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        assert IncidentStore().incidents_needing_issue() == []
+
+
+def test_active_with_issue_returns_active_numbered_rows(fake_db):
+    db, cur = fake_db
+    cur.fetchall.return_value = [(3, 111), (4, 222)]
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        rows = IncidentStore().active_with_issue()
+    assert rows == [
+        {"id": 3, "gh_issue_number": 111},
+        {"id": 4, "gh_issue_number": 222},
+    ]
+    sql = cur.execute.call_args[0][0]
+    assert "state IN" in sql
+    assert "gh_issue_number IS NOT NULL" in sql
+
+
+def test_active_with_issue_empty(fake_db):
+    db, cur = fake_db
+    cur.fetchall.return_value = []
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        assert IncidentStore().active_with_issue() == []
+
+
+def test_closed_with_issue_returns_recently_synced_rows(fake_db):
+    db, cur = fake_db
+    cur.fetchall.return_value = [(5, 333)]
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        rows = IncidentStore().closed_with_issue()
+    assert rows == [{"id": 5, "gh_issue_number": 333}]
+    sql = cur.execute.call_args[0][0]
+    assert "state IN ('resolved', 'closed')" in sql
+    assert "gh_issue_number IS NOT NULL" in sql
+    assert "gh_last_synced_at > now() - interval '1 day'" in sql
+
+
+def test_closed_with_issue_empty(fake_db):
+    db, cur = fake_db
+    cur.fetchall.return_value = []
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        assert IncidentStore().closed_with_issue() == []
+
+
+def test_most_recent_closed_returns_dict(fake_db):
+    db, cur = fake_db
+    cur.fetchone.return_value = (9, 444, "auto_resolved")
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        result = IncidentStore().most_recent_closed("abc")
+    assert result == {"id": 9, "gh_issue_number": 444, "close_reason": "auto_resolved"}
+    sql, args = cur.execute.call_args[0]
+    assert "WHERE signature_hash=%s AND state IN ('resolved', 'closed')" in sql
+    assert "ORDER BY id DESC LIMIT 1" in sql
+    assert args == ("abc",)
+
+
+def test_most_recent_closed_returns_none_when_no_prior(fake_db):
+    db, cur = fake_db
+    cur.fetchone.return_value = None
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        assert IncidentStore().most_recent_closed("abc") is None
+
+
+def test_mark_operator_resolved_true_when_row_changed(fake_db):
+    db, cur = fake_db
+    cur.rowcount = 1
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        assert IncidentStore().mark_operator_resolved(7) is True
+    sql, args = cur.execute.call_args[0]
+    assert "SET state='resolved', close_reason='operator_resolved'" in sql
+    assert "WHERE id=%s AND state IN" in sql
+    assert args == (7,)
+
+
+def test_mark_operator_resolved_false_when_no_active_row(fake_db):
+    db, cur = fake_db
+    cur.rowcount = 0
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        assert IncidentStore().mark_operator_resolved(7) is False
+
+
+def test_try_sweep_lock_true_when_acquired(fake_db):
+    db, cur = fake_db
+    cur.fetchone.return_value = (True,)
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        assert IncidentStore().try_sweep_lock() is True
+    sql, args = cur.execute.call_args[0]
+    assert "pg_try_advisory_lock(%s)" in sql
+    from sibyl.monitoring.incident_store import _SWEEP_LOCK_KEY
+
+    assert args == (_SWEEP_LOCK_KEY,)
+    assert isinstance(_SWEEP_LOCK_KEY, int)
+
+
+def test_try_sweep_lock_false_when_not_acquired(fake_db):
+    db, cur = fake_db
+    cur.fetchone.return_value = (False,)
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        assert IncidentStore().try_sweep_lock() is False

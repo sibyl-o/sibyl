@@ -20,6 +20,12 @@ EventHook = Callable[[dict[str, Any]], None]
 
 _ACTIVE_STATES = "('open', 'investigating', 'draft_pending_review')"
 
+# Fixed advisory-lock key so `sibyl-incident-sweep.timer` and any manual/backfill
+# run never overlap. MUST be a literal int, never hash() (randomized per-process
+# via PYTHONHASHSEED, so two processes would disagree on the key and the lock
+# would never actually mutually exclude).
+_SWEEP_LOCK_KEY = 0x51B71C1D
+
 
 @dataclass(frozen=True)
 class IncidentUpsert:
@@ -164,3 +170,99 @@ class IncidentStore:
             )
             row = cur.fetchone()
             return int(row[0]) if row else None
+
+    def get(self, incident_id: int) -> dict[str, Any] | None:
+        """Full row snapshot for the projector/reconcile (fixed column order)."""
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, signature_hash, signature_debug, severity, domain, state, "
+                "close_reason, gh_issue_number, reopen_count "
+                "FROM incidents WHERE id=%s",
+                (incident_id,),
+            )
+            row = cur.fetchone()
+            if row is None:
+                return None
+            return {
+                "id": int(row[0]),
+                "signature_hash": row[1],
+                "signature_debug": row[2],
+                "severity": row[3],
+                "domain": row[4],
+                "state": row[5],
+                "close_reason": row[6],
+                "gh_issue_number": row[7],
+                "reopen_count": row[8],
+            }
+
+    def set_gh_issue_number(self, incident_id: int, number: int) -> None:
+        """Stamp the adopted/created GitHub issue number (idempotency anchor)."""
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE incidents SET gh_issue_number=%s, gh_last_synced_at=now() WHERE id=%s",
+                (number, incident_id),
+            )
+
+    def incidents_needing_issue(self) -> list[dict[str, Any]]:
+        """Active incidents with no GitHub issue yet — reconcile's create pass."""
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, signature_hash FROM incidents "
+                f"WHERE state IN {_ACTIVE_STATES} AND gh_issue_number IS NULL"
+            )
+            return [{"id": int(r[0]), "signature_hash": r[1]} for r in cur.fetchall()]
+
+    def active_with_issue(self) -> list[dict[str, Any]]:
+        """Active incidents with a GitHub issue — reconcile's operator-close pass."""
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, gh_issue_number FROM incidents "
+                f"WHERE state IN {_ACTIVE_STATES} AND gh_issue_number IS NOT NULL"
+            )
+            return [{"id": int(r[0]), "gh_issue_number": int(r[1])} for r in cur.fetchall()]
+
+    def closed_with_issue(self) -> list[dict[str, Any]]:
+        """Recently-synced closed incidents with a GitHub issue — reconcile's re-close pass."""
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, gh_issue_number FROM incidents "
+                "WHERE state IN ('resolved', 'closed') AND gh_issue_number IS NOT NULL "
+                "AND gh_last_synced_at > now() - interval '1 day'"
+            )
+            return [{"id": int(r[0]), "gh_issue_number": int(r[1])} for r in cur.fetchall()]
+
+    def most_recent_closed(self, signature_hash: str) -> dict[str, Any] | None:
+        """Most recent closed incident for this signature — ensure_issue's D4 lookup."""
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, gh_issue_number, close_reason FROM incidents "
+                "WHERE signature_hash=%s AND state IN ('resolved', 'closed') "
+                "ORDER BY id DESC LIMIT 1",
+                (signature_hash,),
+            )
+            row = cur.fetchone()
+            if row is None:
+                return None
+            return {"id": int(row[0]), "gh_issue_number": row[1], "close_reason": row[2]}
+
+    def mark_operator_resolved(self, incident_id: int) -> bool:
+        """CAS: an operator closed the GitHub issue with no matching PG close."""
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE incidents SET state='resolved', close_reason='operator_resolved' "
+                f"WHERE id=%s AND state IN {_ACTIVE_STATES}",
+                (incident_id,),
+            )
+            changed: bool = cur.rowcount > 0
+        return changed
+
+    def try_sweep_lock(self) -> bool:
+        """Non-blocking PG advisory lock so timer + manual sweep runs never overlap.
+
+        Auto-releases on connection close — the sweep script holds its `get_db`
+        connection open for the duration of the run.
+        """
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_lock(%s)", (_SWEEP_LOCK_KEY,))
+            row = cur.fetchone()
+            return bool(row[0])
