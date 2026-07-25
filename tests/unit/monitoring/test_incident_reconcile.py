@@ -393,6 +393,41 @@ def test_reconcile_no_reclose_when_issue_not_in_open_set() -> None:
     assert stats["reclosed"] == 0
 
 
+def test_reconcile_c_skips_issue_owned_by_a_live_incident_after_reopen() -> None:
+    """After a D4 reopen, a PRIOR closed row and the NEW active row can BOTH
+    hold gh_issue_number=5 (the reopened issue). Phase (c) must not re-close
+    it — that would clobber the live issue, and phase (b) would then falsely
+    mark the active row operator_resolved."""
+    store = MagicMock()
+    client = MagicMock()
+    client.list_open_incident_issues.return_value = [{"number": 5, "title": "t", "body": "b"}]
+    store.incidents_needing_issue.return_value = []
+    store.active_with_issue.return_value = [{"id": 2, "gh_issue_number": 5}]
+    store.closed_with_issue.return_value = [{"id": 1, "gh_issue_number": 5}]
+
+    stats = run_reconcile(store, client)
+
+    client.close.assert_not_called()
+    assert stats["reclosed"] == 0
+
+
+def test_reconcile_c_recloses_issue_not_owned_by_any_active_incident() -> None:
+    """Control: an orphaned closed-PG/open-GH issue NOT owned by any active
+    incident is still re-closed (the active_nums guard must not over-trigger
+    and suppress legitimate re-closes)."""
+    store = MagicMock()
+    client = MagicMock()
+    client.list_open_incident_issues.return_value = [{"number": 9, "title": "t", "body": "b"}]
+    store.incidents_needing_issue.return_value = []
+    store.active_with_issue.return_value = []
+    store.closed_with_issue.return_value = [{"id": 5, "gh_issue_number": 9}]
+
+    stats = run_reconcile(store, client)
+
+    client.close.assert_called_once_with(9, "Closing (PG resolved).")
+    assert stats["reclosed"] == 1
+
+
 def test_reconcile_reclose_pass_one_bad_incident_does_not_abort_rest() -> None:
     store = MagicMock()
     client = MagicMock()

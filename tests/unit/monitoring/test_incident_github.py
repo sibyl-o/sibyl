@@ -73,19 +73,43 @@ def test_create_issue_raises_when_number_unparseable() -> None:
         client.create_issue("t", "b", [])
 
 
-# ── retry / backoff ───────────────────────────────────────────────────
+def test_create_issue_is_single_attempt_no_retry_on_retryable_stderr() -> None:
+    """create is non-idempotent — a transient 502 whose create actually
+    SUCCEEDED server-side must not be retried into a second, duplicate issue.
+    A single failed attempt raises immediately: one runner call, no sleep."""
+    runner = _scripted_runner((1, "", "502 Bad Gateway"))
+    client = _client(runner)
+
+    with pytest.raises(GitHubError):
+        client.create_issue("t", "b", [])
+
+    assert len(runner.calls) == 1
+    assert client.sleeps == []  # type: ignore[attr-defined]
 
 
-def test_retryable_error_retries_then_succeeds() -> None:
+def test_create_issue_non_retryable_error_raises_immediately_no_sleep() -> None:
+    runner = _scripted_runner((1, "", "validation failed"))
+    client = _client(runner)
+
+    with pytest.raises(GitHubError):
+        client.create_issue("t", "b", [])
+
+    assert len(runner.calls) == 1
+    assert client.sleeps == []  # type: ignore[attr-defined]
+
+
+# ── retry / backoff (exercised via `comment` — create_issue is single-attempt) ──
+
+
+def test_comment_retryable_error_retries_then_succeeds() -> None:
     runner = _scripted_runner(
         (1, "", "API rate limit exceeded"),
-        (0, "https://github.com/sibyl-o/sibyl/issues/7\n", ""),
+        (0, "", ""),
     )
     client = _client(runner)
 
-    number = client.create_issue("t", "b", [])
+    client.comment(7, "status update")
 
-    assert number == 7
     assert len(runner.calls) == 2
     assert len(client.sleeps) == 1  # type: ignore[attr-defined]
 
@@ -100,20 +124,19 @@ def test_retryable_error_retries_then_succeeds() -> None:
         "503 Service Unavailable",
     ],
 )
-def test_retryable_error_patterns(stderr: str) -> None:
+def test_comment_retryable_error_patterns(stderr: str) -> None:
     runner = _scripted_runner(
         (1, "", stderr),
-        (0, "https://github.com/sibyl-o/sibyl/issues/1\n", ""),
+        (0, "", ""),
     )
     client = _client(runner)
 
-    number = client.create_issue("t", "b", [])
+    client.comment(7, "status update")
 
-    assert number == 1
     assert len(client.sleeps) == 1  # type: ignore[attr-defined]
 
 
-def test_retries_exhausted_raises() -> None:
+def test_comment_retries_exhausted_raises() -> None:
     runner = _scripted_runner(
         (1, "", "502 Bad Gateway"),
         (1, "", "502 Bad Gateway"),
@@ -122,21 +145,10 @@ def test_retries_exhausted_raises() -> None:
     client = _client(runner, max_retries=2)
 
     with pytest.raises(GitHubError):
-        client.create_issue("t", "b", [])
+        client.comment(7, "status update")
 
     assert len(runner.calls) == 3  # initial attempt + 2 retries
     assert len(client.sleeps) == 2  # type: ignore[attr-defined]
-
-
-def test_non_retryable_error_raises_immediately_no_sleep() -> None:
-    runner = _scripted_runner((1, "", "validation failed"))
-    client = _client(runner)
-
-    with pytest.raises(GitHubError):
-        client.create_issue("t", "b", [])
-
-    assert len(runner.calls) == 1
-    assert client.sleeps == []  # type: ignore[attr-defined]
 
 
 # ── comment ────────────────────────────────────────────────────────────
@@ -240,6 +252,24 @@ def test_close_already_checked_before_retry_classification() -> None:
     assert client.sleeps == []  # type: ignore[attr-defined]
 
 
+def test_close_retry_then_already_does_not_raise() -> None:
+    """A transient 502 whose close actually SUCCEEDED server-side, then a
+    retry that comes back 'already closed', must not raise — else
+    run_close_sweep/reconcile would mislabel the incident as still open.
+    The 'already' re-check must happen on EVERY re-run inside the retry
+    loop, not just the first attempt."""
+    runner = _scripted_runner(
+        (1, "", "502 Bad Gateway"),
+        (1, "", "issue #5 already closed"),
+    )
+    client = _client(runner)
+
+    client.close(5, "resolved")  # must not raise
+
+    assert len(runner.calls) == 2
+    assert len(client.sleeps) == 1  # type: ignore[attr-defined]
+
+
 # ── list_open_incident_issues ───────────────────────────────────────────
 
 
@@ -262,6 +292,10 @@ def test_list_open_incident_issues_parses_json_array() -> None:
     assert args[args.index("--label") + 1] == "incident"
     assert "--json" in args
     assert args[args.index("--json") + 1] == "number,title,body"
+    # gh issue list defaults to 30 — >30 open incident issues would silently
+    # truncate the adopt-scan and cause duplicate creates.
+    assert "--limit" in args
+    assert args[args.index("--limit") + 1] == "200"
 
 
 def test_list_open_incident_issues_returns_empty_on_rc_nonzero() -> None:

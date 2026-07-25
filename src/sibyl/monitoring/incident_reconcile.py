@@ -118,10 +118,17 @@ def run_reconcile(
             consecutive_failures += 1
             logger.warning("reconcile create failed for incident %s", inc["id"], exc_info=True)
 
+    # Issue numbers currently owned by an ACTIVE incident — computed ONCE and
+    # reused by both (b) and (c). After a D4 reopen, the PRIOR closed row and
+    # the NEW active row can both hold the same gh_issue_number (the reopened
+    # issue); (c) must not re-close an issue a live incident owns.
+    active = store.active_with_issue()
+    active_nums = {i["gh_issue_number"] for i in active}
+
     # (b) operator-close reconcile: active incident whose issue is NOT in the
     # open set AND gh view confirms CLOSED (missing-from-list alone is not
     # sufficient — the list can lag or labels can be stripped).
-    for inc in store.active_with_issue():
+    for inc in active:
         try:
             if (
                 inc["gh_issue_number"] not in open_nums
@@ -134,12 +141,16 @@ def run_reconcile(
                 "reconcile operator-close failed for incident %s", inc["id"], exc_info=True
             )
 
-    # (c) closed-in-PG but still-open-in-GH orphans → re-close.
+    # (c) closed-in-PG but still-open-in-GH orphans → re-close. Skip issue
+    # numbers a LIVE incident currently owns (post-reopen) — re-closing here
+    # would clobber the live issue, and then (b) would falsely mark the
+    # active row operator_resolved next pass.
     for inc in store.closed_with_issue():
         try:
-            if inc["gh_issue_number"] in open_nums:
+            n = inc["gh_issue_number"]
+            if n in open_nums and n not in active_nums:
                 try:
-                    client.close(inc["gh_issue_number"], "Closing (PG resolved).")
+                    client.close(n, "Closing (PG resolved).")
                     reclosed += 1
                 except GitHubError:
                     pass

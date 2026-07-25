@@ -2,12 +2,17 @@
 
 ``GitHubClient`` is the sole seam between the incident system and GitHub —
 later projector/reconcile code calls it, nothing calls it yet (P1b Task 3).
-Every mutation (``create_issue``/``comment``/``close``/``reopen``) is retried
-with backoff on transient errors (rate limit / abuse / 429 / 502 / 503);
-``close``/``reopen`` are idempotent against an already-closed/already-open
-state so a retried projection never raises on its own prior success. Reads
-(``list_open_incident_issues``/``issue_state``) never retry and never raise —
-callers fail-soft to their existing behavior.
+``comment``/``close``/``reopen`` are retried with backoff on transient errors
+(rate limit / abuse / 429 / 502 / 503); ``close``/``reopen`` are additionally
+idempotent against an already-closed/already-open state — including an
+"already" result observed only after a mid-retry re-run — so a retried
+projection never raises on its own prior success. ``create_issue`` is
+deliberately SINGLE-ATTEMPT, never retried: create is non-idempotent, so a
+transient failure whose create actually succeeded server-side would otherwise
+retry into a second, duplicate issue. Crash-idempotency for create is
+restored by the projector's adopt-by-marker on the next reconcile pass, not
+by retrying here. Reads (``list_open_incident_issues``/``issue_state``) never
+retry and never raise — callers fail-soft to their existing behavior.
 """
 
 from __future__ import annotations
@@ -98,10 +103,16 @@ class GitHubClient:
     # ── mutations (retried) ─────────────────────────────────────────────
 
     def create_issue(self, title: str, body: str, labels: list[str]) -> int:
+        """Single attempt — no retry. Create is non-idempotent: a retried
+        transient failure whose create succeeded server-side would mint a
+        SECOND issue. Crash-idempotency is restored by ensure_issue's
+        adopt-by-marker on the next reconcile pass."""
         args = ["issue", "create", "--title", title, "--body", body]
         for label in labels:
             args += ["--label", label]
-        _rc, out, _err = self._run_with_retry(self._argv(args))
+        rc, out, err = self._runner(self._argv(args))
+        if rc != 0:
+            raise GitHubError(f"gh issue create failed rc={rc}: {err}")
         match = _ISSUE_NUM_RE.search(out)
         if not match:
             raise GitHubError(f"could not parse issue number from gh output: {out!r}")
@@ -133,6 +144,10 @@ class GitHubClient:
                 "incident",
                 "--json",
                 "number,title,body",
+                # gh issue list defaults to 30 — >30 open incident issues would
+                # silently truncate the adopt-scan and cause duplicate creates.
+                "--limit",
+                "200",
             ]
         )
         try:
@@ -201,6 +216,10 @@ class GitHubClient:
             self._sleep(delay)
             attempt += 1
             rc, out, err = self._runner(args)
-            if rc == 0:
+            # Re-check idempotency on EVERY re-run, not just the first attempt:
+            # a 502-on-actual-success followed by a retry that comes back
+            # "already closed" must not raise — else run_close_sweep/reconcile
+            # would mislabel the incident.
+            if rc == 0 or _ALREADY_RE.search(err):
                 return rc, out, err
         raise GitHubError(f"gh {' '.join(args[:2])} failed rc={rc} after retries: {err}")

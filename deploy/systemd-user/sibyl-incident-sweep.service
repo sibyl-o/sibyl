@@ -19,6 +19,11 @@ SuccessExitStatus=3
 TimeoutStartSec=300
 MemoryMax=512M
 NoNewPrivileges=yes
+# Lock lives in the per-user runtime dir (%t=$XDG_RUNTIME_DIR), NOT /tmp: a
+# manual debug run by another user must not leave a root/other-owned lockfile
+# that blocks the daemon. Do NOT add PrivateTmp=yes — it would give each
+# invocation a private /tmp and defeat the flock single-flight guard.
+Environment=SIBYL_INCIDENTS_SWEEP_LOCK=%t/sibyl-incident-sweep.lock
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-incident-sweep

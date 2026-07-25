@@ -390,7 +390,10 @@ def test_active_with_issue_empty(fake_db):
         assert IncidentStore().active_with_issue() == []
 
 
-def test_closed_with_issue_returns_recently_synced_rows(fake_db):
+def test_closed_with_issue_returns_bounded_rows_no_time_predicate(fake_db):
+    """No gh_last_synced_at time-bound: that column reflects last create/reopen,
+    NOT close, so filtering on recency would let an old orphaned closed-PG/
+    open-GH issue permanently escape re-close. Bounded by LIMIT instead."""
     db, cur = fake_db
     cur.fetchall.return_value = [(5, 333)]
     with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
@@ -399,7 +402,8 @@ def test_closed_with_issue_returns_recently_synced_rows(fake_db):
     sql = cur.execute.call_args[0][0]
     assert "state IN ('resolved', 'closed')" in sql
     assert "gh_issue_number IS NOT NULL" in sql
-    assert "gh_last_synced_at > now() - interval '1 day'" in sql
+    assert "gh_last_synced_at" not in sql
+    assert "ORDER BY id DESC LIMIT 500" in sql
 
 
 def test_closed_with_issue_empty(fake_db):

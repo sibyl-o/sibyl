@@ -42,3 +42,51 @@ def test_redact_keeps_financial_context(benign):
 
 def test_redact_empty():
     assert redact("") == ""
+
+
+def test_redact_bearer_tokens_with_space():
+    """Authorization-header form has a SPACE after 'Bearer', not [:=], so the
+    keyword rule alone doesn't catch it — needs the dedicated bearer-space
+    pattern."""
+    raw = "auth failed: Bearer eyJabc.def.ghi and Bearer sk_live_abcdefghij123456"
+    out = redact(raw)
+    assert "eyJabc.def.ghi" not in out
+    assert "sk_live_abcdefghij123456" not in out
+    assert "[redacted]" in out
+
+
+def test_redact_prefix_tolerant_keyword_catches_env_style_secret():
+    """AWS_SECRET_ACCESS_KEY=... — the underscore before 'SECRET'/'ACCESS_KEY'
+    blocks a plain \\b, so the keyword rule must be prefix-tolerant to catch
+    SCREAMING_SNAKE env-var assignments."""
+    raw = "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEYY"
+    out = redact(raw)
+    assert "wJalrXUtnFEMI" not in out
+    assert "[redacted]" in out
+
+
+def test_redact_high_entropy_base64_blob_with_no_keyword_prefix():
+    """A raw 40+ char alnum run (e.g. an AWS secret or bare token) with no
+    recognizable keyword prefix is still caught by the high-entropy catch-all."""
+    blob = "Ab3" * 14  # 42 chars, no keyword, no recognizable prefix
+    raw = "blob " + blob
+    out = redact(raw)
+    assert blob not in out
+    assert "[redacted]" in out
+
+
+@pytest.mark.parametrize(
+    "financial",
+    [
+        "BTC settled at 109750.5, P&L -$1,234.56 (down 8.3%)",
+        "contract KXBTCD-25JUL2517-B109750 expired",
+        "AAPL rose 2.1% to 234.56",
+        "drawdown 12.4% vs HWM",
+    ],
+)
+def test_redact_preserves_financials(financial):
+    """Regression guard for the design invariant ('prices/%/tickers/P&L must
+    survive') against the new broad bearer/high-entropy patterns: none of
+    these have a 40-char contiguous alnum run or a keyword+[:=], so they must
+    come back byte-for-byte unchanged."""
+    assert redact(financial) == financial

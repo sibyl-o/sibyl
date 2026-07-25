@@ -224,12 +224,18 @@ class IncidentStore:
             return [{"id": int(r[0]), "gh_issue_number": int(r[1])} for r in cur.fetchall()]
 
     def closed_with_issue(self) -> list[dict[str, Any]]:
-        """Recently-synced closed incidents with a GitHub issue — reconcile's re-close pass."""
+        """Closed incidents with a GitHub issue — reconcile's re-close pass.
+
+        No time-bound predicate: ``gh_last_synced_at`` reflects the last
+        create/reopen, NOT the close, so filtering on recency lets a
+        closed-PG/open-GH orphan whose last sync is >1 day old permanently
+        escape re-close. Bounded by ``LIMIT`` instead so the scan stays cheap.
+        """
         with self._db.get_connection() as conn, conn.cursor() as cur:
             cur.execute(
                 "SELECT id, gh_issue_number FROM incidents "
                 "WHERE state IN ('resolved', 'closed') AND gh_issue_number IS NOT NULL "
-                "AND gh_last_synced_at > now() - interval '1 day'"
+                "ORDER BY id DESC LIMIT 500"
             )
             return [{"id": int(r[0]), "gh_issue_number": int(r[1])} for r in cur.fetchall()]
 
