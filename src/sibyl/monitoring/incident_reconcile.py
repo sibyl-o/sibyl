@@ -31,6 +31,11 @@ from sibyl.monitoring.incident_projector_github import ensure_issue
 
 logger = logging.getLogger(__name__)
 
+# Stop the reconcile create-pass after this many consecutive ensure_issue
+# failures (a None return) — a systemic GitHub outage/rate-limit should back
+# off, not re-hit the throttled endpoint once per needing-issue incident.
+_MAX_CONSECUTIVE_CREATE_FAILURES = 3
+
 
 class _GitHubClientLike(Protocol):
     def list_open_incident_issues(self) -> list[dict[str, Any]]: ...
@@ -86,15 +91,30 @@ def run_reconcile(
     reclosed = 0
 
     # (a) create/adopt/heal active incidents with no (live) issue — capped;
-    # ensure_issue dedups by marker.
+    # ensure_issue dedups by marker. A run of consecutive failures (None
+    # returns or unexpected raises) trips a circuit breaker so a systemic
+    # GitHub outage/rate-limit doesn't get re-hit once per needing-issue row.
+    consecutive_failures = 0
     for inc in store.incidents_needing_issue():
         if creates >= max_creates:
             break
+        if consecutive_failures >= _MAX_CONSECUTIVE_CREATE_FAILURES:
+            logger.warning(
+                "reconcile: %d consecutive create failures; stopping create pass "
+                "(likely GitHub outage/rate-limit)",
+                consecutive_failures,
+            )
+            break
         try:
             n = ensure_issue(client, store, inc["id"], open_issues=open_issues)
-            if n is not None and n not in open_nums:
-                creates += 1
+            if n is None:
+                consecutive_failures += 1
+            else:
+                consecutive_failures = 0
+                if n not in open_nums:
+                    creates += 1
         except Exception:  # noqa: BLE001
+            consecutive_failures += 1
             logger.warning("reconcile create failed for incident %s", inc["id"], exc_info=True)
 
     # (b) operator-close reconcile: active incident whose issue is NOT in the

@@ -191,6 +191,60 @@ def test_reconcile_create_not_counted_when_ensure_issue_returns_already_open_num
     assert stats["creates"] == 0
 
 
+def test_reconcile_create_pass_stops_after_consecutive_failures() -> None:
+    """A sustained GitHub outage/rate-limit (ensure_issue always returns None)
+    must trip the circuit breaker after 3 consecutive failures instead of
+    hammering the endpoint once per needing-issue incident."""
+    store = MagicMock()
+    client = MagicMock()
+    client.list_open_incident_issues.return_value = []
+    store.incidents_needing_issue.return_value = [
+        {"id": i, "signature_hash": f"sig{i}"} for i in range(10)
+    ]
+    store.active_with_issue.return_value = []
+    store.closed_with_issue.return_value = []
+
+    calls: list[int] = []
+
+    def _fake_ensure_issue(client_arg, store_arg, inc_id, open_issues=None):
+        calls.append(inc_id)
+        return None
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("sibyl.monitoring.incident_reconcile.ensure_issue", _fake_ensure_issue)
+        stats = run_reconcile(store, client, max_creates=5)
+
+    assert len(calls) == 3
+    assert stats["creates"] == 0
+
+
+def test_reconcile_isolated_failure_does_not_trip_breaker() -> None:
+    """One None among otherwise-successful ensure_issue calls must not trip
+    the breaker — only a RUN of consecutive failures should."""
+    store = MagicMock()
+    client = MagicMock()
+    client.list_open_incident_issues.return_value = []
+    store.incidents_needing_issue.return_value = [
+        {"id": i, "signature_hash": f"sig{i}"} for i in range(5)
+    ]
+    store.active_with_issue.return_value = []
+    store.closed_with_issue.return_value = []
+
+    results = iter([None, 11, 12, 13, 14])
+    calls: list[int] = []
+
+    def _fake_ensure_issue(client_arg, store_arg, inc_id, open_issues=None):
+        calls.append(inc_id)
+        return next(results)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("sibyl.monitoring.incident_reconcile.ensure_issue", _fake_ensure_issue)
+        stats = run_reconcile(store, client, max_creates=5)
+
+    assert len(calls) == 5
+    assert stats["creates"] == 4
+
+
 def test_reconcile_create_pass_one_bad_incident_does_not_abort_rest() -> None:
     store = MagicMock()
     client = MagicMock()
