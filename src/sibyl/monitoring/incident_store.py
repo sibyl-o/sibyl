@@ -20,12 +20,6 @@ EventHook = Callable[[dict[str, Any]], None]
 
 _ACTIVE_STATES = "('open', 'investigating', 'draft_pending_review')"
 
-# Fixed advisory-lock key so `sibyl-incident-sweep.timer` and any manual/backfill
-# run never overlap. MUST be a literal int, never hash() (randomized per-process
-# via PYTHONHASHSEED, so two processes would disagree on the key and the lock
-# would never actually mutually exclude).
-_SWEEP_LOCK_KEY = 0x51B71C1D
-
 
 @dataclass(frozen=True)
 class IncidentUpsert:
@@ -254,15 +248,6 @@ class IncidentStore:
                 (incident_id,),
             )
             changed: bool = cur.rowcount > 0
+        if changed:
+            self._emit(incident_id=incident_id, state="resolved", close_reason="operator_resolved")
         return changed
-
-    def try_sweep_lock(self) -> bool:
-        """Non-blocking PG advisory lock so timer + manual sweep runs never overlap.
-
-        Auto-releases on connection close — the sweep script holds its `get_db`
-        connection open for the duration of the run.
-        """
-        with self._db.get_connection() as conn, conn.cursor() as cur:
-            cur.execute("SELECT pg_try_advisory_lock(%s)", (_SWEEP_LOCK_KEY,))
-            row = cur.fetchone()
-            return bool(row[0])

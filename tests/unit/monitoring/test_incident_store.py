@@ -435,21 +435,12 @@ def test_mark_operator_resolved_false_when_no_active_row(fake_db):
         assert IncidentStore().mark_operator_resolved(7) is False
 
 
-def test_try_sweep_lock_true_when_acquired(fake_db):
+def test_mark_operator_resolved_fires_event_hook(fake_db):
     db, cur = fake_db
-    cur.fetchone.return_value = (True,)
+    cur.rowcount = 1
+    events = []
     with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
-        assert IncidentStore().try_sweep_lock() is True
-    sql, args = cur.execute.call_args[0]
-    assert "pg_try_advisory_lock(%s)" in sql
-    from sibyl.monitoring.incident_store import _SWEEP_LOCK_KEY
-
-    assert args == (_SWEEP_LOCK_KEY,)
-    assert isinstance(_SWEEP_LOCK_KEY, int)
-
-
-def test_try_sweep_lock_false_when_not_acquired(fake_db):
-    db, cur = fake_db
-    cur.fetchone.return_value = (False,)
-    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
-        assert IncidentStore().try_sweep_lock() is False
+        IncidentStore(event_hook=events.append).mark_operator_resolved(7)
+    assert len(events) == 1
+    assert events[0]["state"] == "resolved"
+    assert events[0]["close_reason"] == "operator_resolved"
