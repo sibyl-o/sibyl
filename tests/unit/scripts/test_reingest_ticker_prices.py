@@ -205,3 +205,61 @@ def test_format_report_summary_and_gate():
     assert "exit 1" in report
     # dry-run wording differs.
     assert "would repair" in reingest.format_report([ok], dry_run=True)
+
+
+def test_fullness_guard_refuses_truncating_fetch(tmp_path):
+    """A partial/truncated non-empty fetch must NOT overwrite a longer existing
+    series (the panel's data-loss finding): guard on new_rows < existing_rows.
+    """
+    store = EquityDataStore(data_dir=str(tmp_path / "equities"))
+    # Existing: a full 5-row history.
+    store.save_prices("CRWD", _CLEAN)
+    assert len(store.load_prices("CRWD")) == 5
+
+    # A truncated fetch (2 rows) — e.g. an upstream pagination/date-range glitch.
+    truncated = _frame(["2026-01-07", "2026-01-08"], [102.0, 101.0], [1e6, 1e6])
+    result = _run(
+        reingest.reingest_ticker(_FakeFetcher(truncated), store, "CRWD", auditor=audit_mod)
+    )
+
+    assert result.wrote is False
+    assert result.ok is False
+    assert result.error is not None and "truncation" in result.error.lower()
+    # The full existing series is preserved — the short fetch was refused.
+    assert len(store.load_prices("CRWD")) == 5
+
+
+def test_force_overrides_fullness_guard(tmp_path):
+    """--force lets an operator deliberately replace with a shorter series."""
+    store = EquityDataStore(data_dir=str(tmp_path / "equities"))
+    store.save_prices("CRWD", _CLEAN)  # 5 rows
+    truncated = _frame(["2026-01-07", "2026-01-08"], [102.0, 101.0], [1e6, 1e6])
+
+    result = _run(
+        reingest.reingest_ticker(
+            _FakeFetcher(truncated), store, "CRWD", force=True, auditor=audit_mod
+        )
+    )
+    assert result.wrote is True
+    assert len(store.load_prices("CRWD")) == 2  # deliberate override honored
+
+
+def test_equal_or_longer_fetch_passes_guard(tmp_path):
+    """A same-length or longer full-history re-fetch is the normal repair — allowed."""
+    store = EquityDataStore(data_dir=str(tmp_path / "equities"))
+    seed = _frame(["2026-01-07", "2026-01-08"], [102.0, 101.0], [1e6, 1e6])  # 2 rows
+    store.save_prices("CRWD", seed)
+    result = _run(
+        reingest.reingest_ticker(_FakeFetcher(_CLEAN), store, "CRWD", auditor=audit_mod)
+    )  # 5 rows
+    assert result.wrote is True
+    assert len(store.load_prices("CRWD")) == 5
+
+
+def test_backup_written_before_overwrite(tmp_path):
+    """The pre-repair series is backed up before an overwrite so it's recoverable."""
+    store = EquityDataStore(data_dir=str(tmp_path / "equities"))
+    store.save_prices("CRWD", _CLEAN)
+    _run(reingest.reingest_ticker(_FakeFetcher(_CLEAN), store, "CRWD", auditor=audit_mod))
+    backups = list((tmp_path / "equities" / "prices").glob("CRWD.parquet.bak.*"))
+    assert len(backups) == 1, "an overwrite must leave a .bak sidecar of the prior series"

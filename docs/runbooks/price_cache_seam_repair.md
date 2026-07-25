@@ -81,6 +81,13 @@ Runs against `--data-dir data/equities` by default (writes
 
 - An **empty fetch never overwrites** — the tool refuses to replace an existing
   series with nothing (that would destroy the data) and reports it as a failure.
+- **Truncation guard** — a fetch that returns *fewer* rows than the existing
+  series is refused (a full-history repair should return ≥ what you have; fewer
+  means a partial/glitched fetch that would silently replace good history with a
+  short prefix). Pass `--force` only to deliberately shorten a series.
+- **Backup before overwrite** — the prior series is copied to a timestamped
+  `data/equities/prices/<TICKER>.parquet.bak.<ts>` sidecar before the overwrite,
+  so a repair is always reversible.
 - The write is atomic (temp file + `os.replace`) under the store's file lock,
   same as every other `EquityDataStore` write.
 

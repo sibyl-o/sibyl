@@ -17,9 +17,10 @@ from __future__ import annotations
 import fcntl
 import logging
 import os
+import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -453,6 +454,28 @@ class EquityDataStore:
         cannot survive. See ``docs/runbooks/price_cache_seam_repair.md``.
         """
         return self._save_df(self._price_path(ticker), df, overwrite=overwrite)
+
+    def backup_prices(self, ticker: str) -> Path | None:
+        """Copy the existing price parquet to a timestamped ``.bak`` sidecar.
+
+        Returns the backup path, or ``None`` if there was nothing to back up.
+        Called by the repair re-ingest (``scripts/reingest_ticker_prices.py``)
+        immediately before an ``overwrite=True`` write, so the pre-repair series
+        is always recoverable even if the fresh fetch turns out worse. Runs under
+        the same file lock as writes. See ``docs/runbooks/price_cache_seam_repair.md``.
+        """
+        src = self._price_path(ticker)
+        # Check before locking: _file_lock opens `<path>.lock`, which fails if the
+        # prices/ dir doesn't exist yet (nothing to back up in that case anyway).
+        if not src.exists():
+            return None
+        with _file_lock(src):
+            if not src.exists():  # re-check under lock (TOCTOU)
+                return None
+            ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+            dst = src.with_name(f"{src.name}.bak.{ts}")
+            shutil.copy2(src, dst)
+            return dst
 
     def load_prices(
         self,

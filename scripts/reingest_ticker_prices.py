@@ -115,6 +115,7 @@ async def reingest_ticker(
     end: date | None = None,
     verify: bool = True,
     dry_run: bool = False,
+    force: bool = False,
     auditor=None,
 ) -> ReingestResult:
     """Fetch a ticker's full history and OVERWRITE its price parquet.
@@ -123,9 +124,15 @@ async def reingest_ticker(
     ``store`` (needs ``save_prices(ticker, df, overwrite=True)``) so this is
     unit-testable without network or credentials.
 
-    Safety: an empty fetch NEVER writes — overwriting with nothing would destroy
-    the existing series. That case is reported as a (not-ok) failure so the
-    operator investigates instead of silently losing data.
+    Two data-loss guards protect the destructive overwrite:
+      * an empty fetch NEVER writes (overwriting with nothing destroys the series);
+      * a **truncated** fetch — fewer rows than the existing series — is REFUSED
+        unless ``force=True``. A full-history repair should return >= the existing
+        rows; fewer means an upstream pagination/date-range glitch that would
+        silently replace good history with a short prefix (worse than the seam).
+    Before any successful overwrite the prior series is backed up
+    (``store.backup_prices``) so the repair is reversible.
+    Both refusals are reported as (not-ok) failures for operator review.
     """
     ticker = ticker.upper()
     end = end or datetime.now(UTC).date()
@@ -147,6 +154,29 @@ async def reingest_ticker(
             ticker=ticker, rows_fetched=0, wrote=False, error="empty fetch (no write)"
         )
 
+    # Truncation guard: a full-history re-fetch should not be SHORTER than what we
+    # already have. If it is, a partial/glitched fetch would overwrite good history
+    # with a short prefix — the exact silent data-loss the repair must never cause.
+    existing = store.load_prices(ticker)
+    existing_rows = 0 if existing is None or existing.empty else len(existing)
+    if not force and existing_rows > 0 and rows < existing_rows:
+        logger.warning(
+            "reingest %s: fetched %d rows < existing %d — NOT overwriting "
+            "(truncation guard; pass force=True to override)",
+            ticker,
+            rows,
+            existing_rows,
+        )
+        return ReingestResult(
+            ticker=ticker,
+            rows_fetched=rows,
+            wrote=False,
+            error=(
+                f"fetched {rows} rows < existing {existing_rows} rows — refused "
+                "(truncation guard; --force to override)"
+            ),
+        )
+
     residual: list[str] | None = None
     if verify:
         auditor = auditor or _load_auditor()
@@ -155,6 +185,7 @@ async def reingest_ticker(
 
     wrote = False
     if not dry_run:
+        store.backup_prices(ticker)  # reversible: back up the prior series first
         store.save_prices(ticker, df, overwrite=True)
         wrote = True
 
@@ -225,6 +256,7 @@ async def _run(args: argparse.Namespace) -> int:
                     end=end,
                     verify=not args.no_verify,
                     dry_run=args.dry_run,
+                    force=args.force,
                     auditor=auditor,
                 )
             )
@@ -260,6 +292,12 @@ def main(argv: list[str] | None = None) -> int:
         "--no-verify",
         action="store_true",
         help="Skip the post-fetch split-signature verification.",
+    )
+    ap.add_argument(
+        "--force",
+        action="store_true",
+        help="Override the truncation guard — allow overwriting with FEWER rows "
+        "than the existing series (deliberate shortening only).",
     )
     args = ap.parse_args(argv)
     return asyncio.run(_run(args))

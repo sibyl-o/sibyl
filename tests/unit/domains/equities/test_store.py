@@ -607,3 +607,34 @@ class TestCongressional:
     def test_empty_load(self, store: EquityDataStore) -> None:
         loaded = store.load_congressional("NONEXISTENT")
         assert loaded.empty
+
+
+def test_backup_prices_copies_existing(tmp_path):
+    """backup_prices copies the existing parquet to a timestamped .bak sidecar."""
+    from sibyl.domains.equities.data.store import EquityDataStore
+
+    store = EquityDataStore(data_dir=str(tmp_path))
+    df = pd.DataFrame(
+        {
+            "date": pd.to_datetime(["2026-01-02", "2026-01-03"], utc=True),
+            "open": [151.0, 155.0],
+            "high": [156.0, 160.0],
+            "low": [149.0, 153.0],
+            "close": [154.0, 158.0],
+            "volume": [1.2e6, 2e6],
+            "vwap": [153.5, 157.0],
+        }
+    )
+    store.save_prices("CRWD", df)
+    bak = store.backup_prices("CRWD")
+    assert bak is not None and bak.exists()
+    assert bak.name.startswith("CRWD.parquet.bak.")
+    # The backup is a faithful copy of the current series.
+    assert pd.read_parquet(bak)["close"].tolist() == [154.0, 158.0]
+
+
+def test_backup_prices_none_when_absent(tmp_path):
+    from sibyl.domains.equities.data.store import EquityDataStore
+
+    store = EquityDataStore(data_dir=str(tmp_path))
+    assert store.backup_prices("NOPE") is None
