@@ -17,7 +17,7 @@ P1a closes those gaps so the incident core is **production-grade and fully shado
 
 **Goals**
 - Inhibition + recovery/auto-close **actually fire** on the live path (real `event_type` source).
-- The same fault arriving via **either** alert stack collapses into **one** incident (no split-brain).
+- The same fault arriving via **either** alert stack has its **policy vocabulary aligned** via `active_incident(event_type, domain)`, making inhibition/recovery **reachable** across stacks (though residual split-brain remains for message-different emissions — P1b).
 - Coalescing is **durable** (survives restart; coordinates across instances/processes).
 - Flipping `SIBYL_INCIDENTS_ENABLED=1` never adds unbounded latency to the alert path.
 - The `ON CONFLICT`/partial-index/`xmax` behavior is proven against **real Postgres**, not a fake store.
@@ -32,7 +32,7 @@ P1a closes those gaps so the incident core is **production-grade and fully shado
 | # | Decision |
 |---|---|
 | A | Real `event_type` source = **wire the webhook stack** (all `WebhookNotifier.from_env()` notifiers), NOT a fragile title-parsing map. |
-| B | Overlapping `AlertManager` convenience methods get an **explicit** `event_type` in metadata (canonicalization), so both stacks converge on one signature. |
+| B | Overlapping `AlertManager` convenience methods get an **explicit** `event_type` in metadata (canonicalization), so both stacks speak the **policy vocabulary** for inhibition/recovery (`active_incident(event_type, domain)` keys), making those gates **reachable**. |
 | C | Durable coalesce = a `last_projected_at` column on `incidents` + an **atomic claim-slot UPDATE** (cross-process safe), replacing the in-memory map. |
 | D | Bounded PG reachability check in `build_ingress` before returning a wired ingress (flag-on + PG-down ⇒ no-op wiring, not a slow alert path). |
 | E | Add `@pytest.mark.integration` tests against real Postgres: concurrent `record()`, and an end-to-end inhibition assertion. |
@@ -55,7 +55,7 @@ The P0 factory wiring of `AlertManager` switches to the **same** singleton (`get
 
 ### 5.2 Cross-stack canonicalization (Decision B)
 
-Both stacks now feed ingress. The overlapping `AlertManager` convenience methods must declare an explicit `event_type` so the same fault collapses with the webhook stack's signature rather than opening a title-keyed duplicate:
+Both stacks now feed ingress. The overlapping `AlertManager` convenience methods must declare an explicit `event_type` so the same fault's **policy vocabulary is aligned** with the webhook stack rather than opening a title-keyed duplicate. Alignment means inhibition/recovery gates can key off `active_incident(event_type, domain)` and reach both stacks:
 
 | Convenience method | `event_type` to stamp in metadata |
 |---|---|
@@ -64,7 +64,11 @@ Both stacks now feed ingress. The overlapping `AlertManager` convenience methods
 | `alert_risk_breach` | `risk_breach` |
 | `alert_fill` | *(none — INFO, not actionable, ignored)* |
 
-`ingress.alert_hook` already reads `event_type = metadata.get("event_type", title)`, so stamping the metadata is sufficient — no adapter parsing. Free-title `AlertManager` callers with no webhook equivalent (e.g. `"Calibration Drift"`, `"Data Anomaly"`) stay title-keyed: they're distinct incidents, and dedup still works within the stack. This closes the split-brain for the overlapping fault classes (the ones inhibition/recovery care about) without a fragile prose parser.
+`ingress.alert_hook` already reads `event_type = metadata.get("event_type", title)`, so stamping the metadata is sufficient — no adapter parsing. Free-title `AlertManager` callers with no webhook equivalent (e.g. `"Calibration Drift"`, `"Data Anomaly"`) stay title-keyed: they're distinct incidents, and dedup still works within the stack.
+
+**Residual latent split-brain:** if the same fault is emitted by both AlertManager AND the webhook stack with **different templated messages**, the full signature (event_type | domain | entity | templated_message) will differ → two incident rows. Collapsing those requires canonicalizing the message/scope itself — deferred to P1b.
+
+**Recovery pairing note:** `RECOVERY_PAIRS` today apply only to `paper_daemon_down`. The three canonicalized events (`kill_switch`, `drawdown`, `risk_breach`) have no recovery pairs — canonicalization enables **inhibition** for these events (the policy gates that matter); recovery/auto-close is inapplicable to them.
 
 ### 5.3 Durable coalesce (Decision C)
 

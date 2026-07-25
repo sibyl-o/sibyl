@@ -6,10 +6,12 @@ whether the run meets the spec's P0 exit criteria:
   500-event storm -> <=5 issues, <=2 transitions/signature/hr, zero double-creates.
 
 Coverage inventory documents which alert emit sites reach ingress. The AlertManager
-path validates full state machine behavior (dedup, inhibition, recovery) via explicit
-event_type metadata on convenience methods (alert_kill_switch, alert_drawdown_warning,
-alert_risk_breach); the WebhookNotifier stack is auto-wired via from_env. Free-title
-AlertManager callers remain title-keyed (distinct incidents within the stack).
+path validates dedup and inhibition behavior via explicit event_type metadata on
+convenience methods (alert_kill_switch, alert_drawdown_warning, alert_risk_breach);
+the WebhookNotifier stack is auto-wired via from_env. Canonicalization aligns the
+policy vocabulary for inhibition/recovery gates (keyed on active_incident(event_type, domain)),
+making those gates reachable across both stacks. Free-title AlertManager callers remain
+title-keyed (distinct incidents within the stack).
 """
 
 from __future__ import annotations
@@ -162,12 +164,13 @@ _EMIT_SITES = [
         "site": "cli/factory.py:3012",
         "reaches_ingress": True,
         "note": (
-            "Validates full state machine (dedup, inhibition, recovery): the 3 "
-            "convenience methods alert_kill_switch, alert_drawdown_warning, "
-            "alert_risk_breach stamp explicit event_type, so inhibition/recovery "
-            "gates fire. WebhookNotifier stack is auto-wired via from_env. "
-            "Free-title AlertManager callers without a convenience-method equivalent "
-            "remain title-keyed for dedup (distinct incidents within the stack)."
+            "Validates dedup and inhibition: the 3 convenience methods "
+            "alert_kill_switch, alert_drawdown_warning, alert_risk_breach stamp "
+            "explicit event_type, aligning the policy vocabulary (inhibition/recovery "
+            "gates key on active_incident(event_type, domain)) and making those gates "
+            "reachable across both stacks. WebhookNotifier stack is auto-wired via "
+            "from_env. Free-title AlertManager callers without a convenience-method "
+            "equivalent remain title-keyed for dedup (distinct incidents within the stack)."
         ),
     },
     {
