@@ -610,3 +610,30 @@ class TestDefaultLogDir:
         mgr._write_failed_alert({"title": "x", "reason": "test"})
         assert not (tmp_path / "failed_alerts.jsonl").exists()
         assert (tmp_path / "data" / "logs" / "failed_alerts.jsonl").exists()
+
+
+# ============================================================
+# Incident hook event_type canonicalization (Task 5)
+# ============================================================
+
+
+class TestIncidentHookEventType:
+    """Verify convenience methods stamp explicit event_type in metadata."""
+
+    def test_alert_kill_switch_stamps_event_type(self):
+        calls = []
+        am = AlertManager(AlertConfig(), incident_hook=lambda lvl, t, m, meta: calls.append(meta))
+        am.alert_kill_switch("drawdown", 92000)
+        assert calls[0]["event_type"] == "kill_switch"
+
+    def test_alert_drawdown_warning_stamps_event_type(self):
+        calls = []
+        am = AlertManager(AlertConfig(), incident_hook=lambda lvl, t, m, meta: calls.append(meta))
+        am.alert_drawdown_warning(0.08, 92000)
+        assert calls[0]["event_type"] == "drawdown"
+
+    def test_alert_risk_breach_stamps_event_type(self):
+        calls = []
+        am = AlertManager(AlertConfig(), incident_hook=lambda lvl, t, m, meta: calls.append(meta))
+        am.alert_risk_breach("cvar", "limit hit", "KXBTC")
+        assert calls[0]["event_type"] == "risk_breach"
