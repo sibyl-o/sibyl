@@ -160,7 +160,21 @@ def _try_import(module_path: str) -> object | None:
             return _SKIPPED_SENTINEL
         try:
             return importlib.import_module(candidate)
-        except (ImportError, ModuleNotFoundError, ValueError):
+        except ModuleNotFoundError as exc:
+            # Distinguish "the candidate module tree is genuinely absent" (the
+            # "module" segment was really a ClassName, or a parent package
+            # doesn't exist) from "the module exists but a *transitive*
+            # dependency is missing" (e.g. psycopg2 isn't installed in this
+            # lint env). Only the former should fall back one segment; the
+            # latter is UNIMPORTABLE. Falling back on a real transitive
+            # ImportError walks the attr chain against the parent *package* and
+            # misreports the ImportError as a MISSING (renamed) attribute — a
+            # false-positive gate failure whenever an optional dep is absent.
+            missing = exc.name or ""
+            if missing == candidate or candidate.startswith(f"{missing}."):
+                continue
+            return None
+        except (ImportError, ValueError):
             continue
         except Exception:  # noqa: BLE001 - third-party import-time bombs
             # Any other import-time failure (e.g. environment-specific bombs)

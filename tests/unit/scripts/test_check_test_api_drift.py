@@ -132,3 +132,38 @@ def test_unresolved_target_skipped_silently(tmp_path):
     findings = mod.scan_file(test_file)
     # Either UNRESOLVED or nothing — must not be MISSING.
     assert all(f.kind != "MISSING" for f in findings)
+
+
+def test_transitive_import_error_is_unimportable_not_missing(tmp_path, monkeypatch):
+    """A module that fails to import because a *transitive* dependency is
+    missing must be UNIMPORTABLE (non-fatal), never MISSING.
+
+    Regression: with psycopg2 absent from a lint env, every ``sibyl.*`` DB
+    module raised ``ModuleNotFoundError`` on import. The one-segment parent
+    fallback then walked the attr chain against the parent *package* (whose
+    submodule never loaded) and misreported the real ImportError as a MISSING
+    (renamed) attribute — a false-positive gate failure whenever an optional
+    dependency is not installed.
+    """
+    mod = _load_module()
+    # A package that imports cleanly, with a submodule that raises
+    # ModuleNotFoundError for a dependency that isn't installed.
+    pkg = tmp_path / "faketransitive_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "broken.py").write_text("import definitely_missing_dep_xyz\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    test_file = tmp_path / "test_t.py"
+    test_file.write_text(
+        textwrap.dedent(
+            """
+            def test_thing(monkeypatch):
+                monkeypatch.setattr("faketransitive_pkg.broken.some_attr", lambda: None)
+            """
+        )
+    )
+    findings = mod.scan_file(test_file)
+    kinds = [(f.kind, f.target) for f in findings]
+    assert all(f.kind != "MISSING" for f in findings), kinds
+    assert any(f.kind == "UNIMPORTABLE" for f in findings), kinds
