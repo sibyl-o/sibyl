@@ -163,6 +163,8 @@ Check each README against its source of truth; update only if stale.
 
 Directory-level `src/sibyl/*/README.md`: spot-check only directories modified this session.
 
+**`r_strategies/README.md`'s sleeve-roster tables are GENERATED, not hand-checked.** Run `just rstrat-roster` (`scripts/sync_rstrat_roster.py --check`) — it reports drift between `roster.toml`'s `edge`/`pkg` fields and the theme-grouped tables between the `<!-- BEGIN/END GENERATED ROSTER -->` markers. Fix with `just rstrat-roster-fix`. A new sleeve without `edge`/`pkg` set in `roster.toml` renders as `*(undocumented)*` — treat that as a finding, not a style choice.
+
 ---
 
 ## Layer 9: Serena project.yml

@@ -332,6 +332,7 @@ Full rationale, guard internals, escape-var detail, recovery patterns: **`docs/p
 
 When making code changes, keep these in sync:
 - **Stats lines are GENERATED — don't hand-edit them.** The numeric Stats in `CLAUDE.md` (the module-map `deploy/` row + the `~N Python src …` bullet) and `README.md` (Stats table + Deployment line) are regenerated from the live repo by `just stats-fix` (`scripts/sync_stats.py --apply`). Run it on `/sync` + the weekly hygiene sweep; `just stats` (`--check`) reports drift and fails on a missing stat anchor (a doc reformat that orphans a rule — guarded by `tests/unit/scripts/test_sync_stats.py`).
+- **`r_strategies/README.md`'s sleeve-roster tables are GENERATED — don't hand-edit them.** Theme-grouped `| File | Edge | Specialist package |` tables between `<!-- BEGIN/END GENERATED ROSTER -->` markers are regenerated from `r_strategies/roster.toml`'s `edge`/`pkg` fields by `just rstrat-roster-fix` (`scripts/sync_rstrat_roster.py --apply`). Edit the TOML, then run the fix — `just rstrat-roster` (`--check`) reports drift. `CONTRACT.md`'s per-wave tables stay separately hand-maintained (a different axis: shipping history, not theme).
 - `MEMORY.md` (auto-memory index) — one-line pointer per memory file, updated per session; cold detail offloads to Serena `handoff/_archive/` per the offload convention (never `@import`)
 - This `CLAUDE.md` — module map, key ABCs, exchange auth, dependencies, stats
 - `docs/KEY_CLASSES.md` — full class catalog with descriptions
