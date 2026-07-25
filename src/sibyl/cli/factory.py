@@ -3005,9 +3005,9 @@ def create_live_trader(
     pnl_tracker = PnLTracker(initial_equity_cents=bankroll)
     drawdown_monitor = DrawdownMonitor(initial_equity_cents=bankroll)
     trade_logger = TradeLogger(TradeLoggerConfig(log_dir=config.monitoring.log_dir))
-    from sibyl.monitoring.incident_hook import build_ingress as _build_incident_ingress
+    from sibyl.monitoring.incident_hook import get_ingress as _get_incident_ingress
 
-    _incident_ingress = _build_incident_ingress()
+    _incident_ingress = _get_incident_ingress()
     alert_manager = AlertManager(
         incident_hook=_incident_ingress.alert_hook if _incident_ingress is not None else None,
     )

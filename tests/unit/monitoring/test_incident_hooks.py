@@ -61,3 +61,43 @@ def test_build_ingress_returns_none_when_flag_false(monkeypatch):
     from sibyl.monitoring.incident_hook import build_ingress
 
     assert build_ingress() is None
+
+
+def test_get_ingress_none_when_flag_off(monkeypatch):
+    monkeypatch.delenv("SIBYL_INCIDENTS_ENABLED", raising=False)
+    from sibyl.monitoring import incident_hook as ih
+
+    ih.reset_ingress()
+    assert ih.get_ingress() is None
+
+
+def test_get_ingress_none_when_pg_unreachable(monkeypatch):
+    monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "1")
+    from sibyl.monitoring import incident_hook as ih
+
+    ih.reset_ingress()
+    # Force the bounded probe to fail.
+    monkeypatch.setattr(ih, "_pg_reachable", lambda: False)
+    assert ih.get_ingress() is None
+
+
+def test_get_ingress_singleton_cached(monkeypatch):
+    monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "1")
+    from sibyl.monitoring import incident_hook as ih
+
+    ih.reset_ingress()
+    monkeypatch.setattr(ih, "_pg_reachable", lambda: True)
+    a = ih.get_ingress()
+    b = ih.get_ingress()
+    assert a is not None and a is b  # built once, cached
+
+
+@pytest.mark.asyncio
+async def test_from_env_auto_attaches_ingress(monkeypatch):
+    from sibyl.monitoring import incident_hook as ih
+    from sibyl.monitoring.webhooks import WebhookNotifier
+
+    sentinel = object()
+    monkeypatch.setattr(ih, "get_ingress", lambda: type("I", (), {"webhook_hook": sentinel})())
+    n = WebhookNotifier.from_env()
+    assert n._incident_hook is sentinel

@@ -337,9 +337,13 @@ class WebhookNotifier:
         - ``SIBYL_WEBHOOK_TIMEOUT``: timeout in seconds (default 5)
         - ``SIBYL_WEBHOOK_LARGE_TRADE_CENTS``: threshold (default 500)
 
-        ``incident_hook`` is not read from the environment — callers that
-        want the incident bridge wired pass it explicitly (see
-        ``sibyl.monitoring.incident_hook.build_ingress``).
+        ``incident_hook`` is not read from the environment. When the caller
+        passes none, the process-singleton incident ingress is auto-attached
+        via ``sibyl.monitoring.incident_hook.get_ingress()`` — this wires up
+        the ~34 ``from_env()`` callers automatically. Flag-off (or PG
+        unreachable) means ``get_ingress()`` returns None, so this stays
+        inert and byte-identical to prior behavior. Callers that want a
+        different hook (e.g. tests) still pass it explicitly.
         """
         urls_raw = os.environ.get("SIBYL_WEBHOOK_URLS", "")
         urls = [u.strip() for u in urls_raw.split(",") if u.strip()]
@@ -360,6 +364,13 @@ class WebhookNotifier:
 
         timeout_s = float(os.environ.get("SIBYL_WEBHOOK_TIMEOUT", "5"))
         threshold = int(os.environ.get("SIBYL_WEBHOOK_LARGE_TRADE_CENTS", "500"))
+
+        if incident_hook is None:
+            from sibyl.monitoring.incident_hook import get_ingress
+
+            ingress = get_ingress()
+            if ingress is not None:
+                incident_hook = ingress.webhook_hook
 
         return cls(
             WebhookConfig(
