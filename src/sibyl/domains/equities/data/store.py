@@ -348,6 +348,8 @@ class EquityDataStore:
         path: Path,
         new_df: pd.DataFrame,
         dedup_col: str | list[str] = "date",
+        *,
+        overwrite: bool = False,
     ) -> int:
         """Merge-save a DataFrame to parquet, deduplicating by dedup_col.
 
@@ -355,6 +357,15 @@ class EquityDataStore:
             dedup_col: Column name or list of column names for dedup.
                 Use a list for event-level data with multiple records
                 per date (e.g. dark pool prints, options flow).
+            overwrite: when True, REPLACE the file with ``new_df`` (deduped +
+                sorted) instead of merging with the existing rows. The default
+                merge path keeps out-of-window rows and only overwrites
+                overlapping dates via ``keep="last"``, so a *partial* re-fetch
+                can never repair a corrupt/mis-scaled prefix that falls outside
+                the fetch window — a stale prefix silently survives. A
+                full-history repair re-ingest passes ``overwrite=True`` so no
+                stale prefix can survive. See
+                ``docs/runbooks/price_cache_seam_repair.md``.
         """
         if new_df.empty:
             return 0
@@ -373,12 +384,19 @@ class EquityDataStore:
 
         path.parent.mkdir(parents=True, exist_ok=True)
         with _file_lock(path):
-            if path.exists():
+            if path.exists() and not overwrite:
                 existing = pd.read_parquet(path)
                 if _is_date_col and sort_col in existing.columns:
                     existing[sort_col] = pd.to_datetime(existing[sort_col], utc=True)
                 combined = pd.concat([existing, new_df], ignore_index=True)
                 combined = combined.drop_duplicates(subset=dedup_subset, keep="last")
+                if sort_col in combined.columns:
+                    combined = combined.sort_values(sort_col).reset_index(drop=True)
+            elif overwrite:
+                # Full replace: any existing file is discarded so a stale /
+                # mis-scaled prefix cannot survive. Still dedup the incoming
+                # frame (a paginated fetch can repeat a boundary bar) and sort.
+                combined = new_df.drop_duplicates(subset=dedup_subset, keep="last")
                 if sort_col in combined.columns:
                     combined = combined.sort_values(sort_col).reset_index(drop=True)
             else:
@@ -426,9 +444,15 @@ class EquityDataStore:
     def _price_path(self, ticker: str) -> Path:
         return self._dir / "prices" / f"{ticker.upper()}.parquet"
 
-    def save_prices(self, ticker: str, df: pd.DataFrame) -> int:
-        """Save daily OHLCV prices, returns total rows."""
-        return self._save_df(self._price_path(ticker), df)
+    def save_prices(self, ticker: str, df: pd.DataFrame, *, overwrite: bool = False) -> int:
+        """Save daily OHLCV prices, returns total rows.
+
+        ``overwrite=True`` does a full REPLACE rather than a merge — used by the
+        targeted full-history repair re-ingest
+        (``scripts/reingest_ticker_prices.py``) so a corrupt/mis-scaled prefix
+        cannot survive. See ``docs/runbooks/price_cache_seam_repair.md``.
+        """
+        return self._save_df(self._price_path(ticker), df, overwrite=overwrite)
 
     def load_prices(
         self,

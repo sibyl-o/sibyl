@@ -94,6 +94,66 @@ class TestPrices:
         jan02 = loaded[loaded["date"].dt.day == 2].iloc[0]
         assert jan02["close"] == 156.0
 
+    def test_overwrite_replaces_not_merges(self, store: EquityDataStore) -> None:
+        """overwrite=True must REPLACE the file, not merge — so a full-history
+        repair re-ingest cannot leave a stale/mis-scaled prefix behind (the
+        merge path keeps out-of-frame rows and would preserve a corrupt prefix).
+        """
+        # Seed a corrupt prefix: a Jan-01 row at a ~4x-wrong scale (a "seam")
+        # plus a correctly-scaled Jan-02 row.
+        corrupt = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01", "2026-01-02"], utc=True),
+                "open": [600.0, 151.0],
+                "high": [610.0, 156.0],
+                "low": [590.0, 149.0],
+                "close": [612.0, 154.0],  # 612 == the ~4x-wrong prefix value
+                "volume": [1e6, 1.2e6],
+                "vwap": [605.0, 153.5],
+            }
+        )
+        store.save_prices("CRWD", corrupt)
+
+        # Clean full-history re-fetch (Jan-02, Jan-03) — the Jan-01 prefix is
+        # deliberately absent; the repair series is the sole source of truth.
+        clean = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-02", "2026-01-03"], utc=True),
+                "open": [151.0, 155.0],
+                "high": [156.0, 160.0],
+                "low": [149.0, 153.0],
+                "close": [154.0, 158.0],
+                "volume": [1.2e6, 2e6],
+                "vwap": [153.5, 157.0],
+            }
+        )
+        store.save_prices("CRWD", clean, overwrite=True)
+
+        loaded = store.load_prices("CRWD").sort_values("date").reset_index(drop=True)
+        # The corrupt Jan-01 prefix is GONE — a merge would have kept it.
+        assert list(loaded["date"].dt.strftime("%Y-%m-%d")) == ["2026-01-02", "2026-01-03"]
+        assert loaded["close"].tolist() == [154.0, 158.0]
+
+    def test_overwrite_dedups_incoming_frame(self, store: EquityDataStore) -> None:
+        """A paginated fetch can repeat a boundary bar; overwrite still dedups
+        by date (keep='last') and sorts."""
+        dup = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-03", "2026-01-02", "2026-01-02"], utc=True),
+                "open": [155.0, 151.0, 151.5],
+                "high": [160.0, 156.0, 156.5],
+                "low": [153.0, 149.0, 149.5],
+                "close": [158.0, 154.0, 154.9],  # last Jan-02 wins
+                "volume": [2e6, 1.2e6, 1.3e6],
+                "vwap": [157.0, 153.5, 153.9],
+            }
+        )
+        store.save_prices("CRWD", dup, overwrite=True)
+
+        loaded = store.load_prices("CRWD").sort_values("date").reset_index(drop=True)
+        assert list(loaded["date"].dt.strftime("%Y-%m-%d")) == ["2026-01-02", "2026-01-03"]
+        assert loaded["close"].tolist() == [154.9, 158.0]
+
     def test_date_filtering_start(self, store: EquityDataStore) -> None:
         df = pd.DataFrame(
             {
