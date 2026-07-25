@@ -74,7 +74,7 @@ def _load_dotenv() -> dict[str, str]:
     return vals
 
 
-def _connect_host(host: str) -> str:
+def connect_host(host: str) -> str:
     """Resolve a connection host, IPv4-first, for the libpq ``host`` keyword.
 
     Plain ``localhost`` is dual-stack and libpq picks the order from
@@ -90,6 +90,9 @@ def _connect_host(host: str) -> str:
     (and ``to_url``, used by alembic) keep the plain value.
     """
     return "127.0.0.1,::1" if host in ("localhost", "::1") else host
+
+
+_connect_host = connect_host  # back-compat alias for existing internal callers
 
 
 @dataclass

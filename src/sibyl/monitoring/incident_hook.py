@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 
 logger = logging.getLogger(__name__)
 
@@ -36,11 +37,11 @@ def _pg_reachable(timeout_s: int = 3) -> bool:
     try:
         import psycopg2
 
-        from sibyl.db import SibylDatabaseConfig, _connect_host
+        from sibyl.db import SibylDatabaseConfig, connect_host
 
         cfg = SibylDatabaseConfig.from_env()
         conn = psycopg2.connect(
-            host=_connect_host(cfg.host),
+            host=connect_host(cfg.host),
             port=cfg.port,
             dbname=cfg.dbname,
             user=cfg.user,
@@ -70,6 +71,7 @@ def build_ingress():  # -> IncidentIngress | None
         return None
 
 
+_INGRESS_LOCK = threading.Lock()
 _INGRESS: object | None = None
 _BUILT = False
 
@@ -77,14 +79,18 @@ _BUILT = False
 def get_ingress():  # -> IncidentIngress | None
     """Process-singleton ingress (built once, flag-gated + PG-probed)."""
     global _INGRESS, _BUILT  # noqa: PLW0603
-    if not _BUILT:
-        _INGRESS = build_ingress()
-        _BUILT = True
+    if _BUILT:  # fast path, no lock
+        return _INGRESS
+    with _INGRESS_LOCK:
+        if not _BUILT:  # double-checked
+            _INGRESS = build_ingress()
+            _BUILT = True
     return _INGRESS
 
 
 def reset_ingress() -> None:
     """Test-only: drop the cached singleton so the next ``get_ingress()`` rebuilds."""
     global _INGRESS, _BUILT  # noqa: PLW0603
-    _INGRESS = None
-    _BUILT = False
+    with _INGRESS_LOCK:
+        _INGRESS = None
+        _BUILT = False
