@@ -68,10 +68,20 @@ def _retired_names() -> set[str]:
     return {p.stem for p in RETIRED_DIR.glob("*.R")}
 
 
+_KIND_LABELS = [("strategy", "scoring"), ("null", "frozen-null"), ("meta", "meta")]
+
+
+def _cell(text: str) -> str:
+    """Escape a markdown table cell — a literal `|` shifts columns, a
+    literal newline splits the row. Backslash first so escaping doesn't
+    double up on itself."""
+    return text.replace("\\", "\\\\").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+
 def _table(rows: list[tuple[str, str, str]]) -> str:
     lines = ["| File | Edge | Specialist package |", "|------|------|--------------------|"]
     for name, edge, pkg in rows:
-        lines.append(f"| `{name}.R` | {edge} | {pkg} |")
+        lines.append(f"| `{_cell(name)}.R` | {_cell(edge)} | {_cell(pkg)} |")
     return "\n".join(lines)
 
 
@@ -79,6 +89,7 @@ def render_roster_block(roster: dict[str, RosterRow]) -> str:
     retired = _retired_names()
     active_by_theme: dict[str, list[tuple[str, str, str]]] = {}
     retired_rows: list[tuple[str, str, str]] = []
+    active_kinds: dict[str, int] = {}
 
     for name, row in sorted(roster.items()):
         entry = (name, row.edge or "*(undocumented)*", row.pkg or "*(undocumented)*")
@@ -86,16 +97,25 @@ def render_roster_block(roster: dict[str, RosterRow]) -> str:
             retired_rows.append(entry)
         else:
             active_by_theme.setdefault(row.theme, []).append(entry)
+            active_kinds[row.kind] = active_kinds.get(row.kind, 0) + 1
 
-    n_scoring = sum(
-        1 for name, row in roster.items() if name not in retired and row.kind == "strategy"
-    )
-    n_null = sum(1 for name, row in roster.items() if name not in retired and row.kind == "null")
+    known_themes = {theme_key for theme_key, _ in THEME_ORDER}
+    orphan_themes = sorted(set(active_by_theme) - known_themes)
+    if orphan_themes:
+        orphan_sleeves = sorted(n for th in orphan_themes for n, _, _ in active_by_theme[th])
+        raise SystemExit(
+            f"sync_rstrat_roster: theme(s) {orphan_themes} not in THEME_ORDER "
+            f"(sleeves: {orphan_sleeves}) — add a section to THEME_ORDER or fix "
+            f"roster.toml's theme field"
+        )
+
+    n_active = sum(active_kinds.values())
     n_retired = len(retired_rows)
+    census_parts = [f"{active_kinds[k]} {label}" for k, label in _KIND_LABELS if k in active_kinds]
 
     parts = [
-        f"**Roster census:** {n_scoring} scoring + {n_null} frozen-null "
-        f"= {n_scoring + n_null} discoverable · {n_retired} retired.\n",
+        f"**Roster census:** {' + '.join(census_parts)} "
+        f"= {n_active} discoverable · {n_retired} retired.\n",
     ]
     for theme_key, heading in THEME_ORDER:
         rows = active_by_theme.get(theme_key)
@@ -113,13 +133,22 @@ def render_roster_block(roster: dict[str, RosterRow]) -> str:
 
 
 def rewrite_readme(readme_text: str, roster: dict[str, RosterRow]) -> str:
-    if BEGIN_MARKER not in readme_text or END_MARKER not in readme_text:
+    begin_at = readme_text.find(BEGIN_MARKER)
+    end_at = readme_text.find(END_MARKER)
+    malformed = (
+        begin_at < 0
+        or end_at < 0
+        or end_at < begin_at
+        or readme_text.count(BEGIN_MARKER) != 1
+        or readme_text.count(END_MARKER) != 1
+    )
+    if malformed:
         raise SystemExit(
-            f"sync_rstrat_roster: markers not found in {README_PATH} "
-            f"(expected {BEGIN_MARKER!r} ... {END_MARKER!r})"
+            f"sync_rstrat_roster: markers missing, duplicated, or out of order in "
+            f"{README_PATH} (expected exactly one {BEGIN_MARKER!r} ... {END_MARKER!r})"
         )
-    before, rest = readme_text.split(BEGIN_MARKER, 1)
-    _, after = rest.split(END_MARKER, 1)
+    before = readme_text[:begin_at]
+    after = readme_text[end_at + len(END_MARKER) :]
     block = render_roster_block(roster)
     return f"{before}{BEGIN_MARKER}\n\n{block}\n{END_MARKER}{after}"
 
@@ -132,11 +161,13 @@ def main() -> int:
     args = parser.parse_args()
 
     roster = _load_roster_rows()
-    current = README_PATH.read_text()
+    if not roster:
+        raise SystemExit(f"sync_rstrat_roster: {ROSTER_PATH} missing or empty — refusing to render")
+    current = README_PATH.read_text(encoding="utf-8")
     updated = rewrite_readme(current, roster)
 
     if args.apply:
-        README_PATH.write_text(updated)
+        README_PATH.write_text(updated, encoding="utf-8")
         print(f"sync_rstrat_roster: wrote {README_PATH}")
         return 0
 

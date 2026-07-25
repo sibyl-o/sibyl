@@ -1,4 +1,5 @@
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -117,3 +118,84 @@ def test_real_roster_toml_loads_and_renders_without_error():
     block = sync_rstrat_roster.render_roster_block(roster)
     assert "### Retired" in block
     assert "*(undocumented)*" not in block  # every real entry should have edge+pkg filled in
+
+
+def test_every_active_row_appears_in_generated_block(monkeypatch):
+    # Property test: nothing active can silently vanish from the output,
+    # regardless of theme/kind — this is what would have caught the
+    # unknown-theme drop bug if it existed.
+    monkeypatch.setattr(sync_rstrat_roster, "_retired_names", lambda: set())
+    roster = sync_rstrat_roster._load_roster_rows()
+    block = sync_rstrat_roster.render_roster_block(roster)
+    for name in roster:
+        assert f"`{name}.R`" in block
+
+
+def test_meta_kind_counted_in_census_and_total(monkeypatch):
+    monkeypatch.setattr(sync_rstrat_roster, "_retired_names", lambda: set())
+    roster = {
+        "strat_a": _Row(theme="vol", kind="strategy", edge="A", pkg="none (base R)"),
+        "meta_a": _Row(theme="vol", kind="meta", edge="Meta", pkg="none (base R)"),
+    }
+    block = sync_rstrat_roster.render_roster_block(roster)
+    assert "1 scoring + 1 meta = 2 discoverable · 0 retired." in block
+    assert "meta_a.R" in block  # rendered in its theme table, not silently dropped
+
+
+def test_unknown_theme_fails_closed(monkeypatch):
+    monkeypatch.setattr(sync_rstrat_roster, "_retired_names", lambda: set())
+    roster = {"typo_sleeve": _Row(theme="trned", edge="e", pkg="p")}  # typo'd theme
+    try:
+        sync_rstrat_roster.render_roster_block(roster)
+        assert False, "expected SystemExit on an unrecognized theme"
+    except SystemExit as exc:
+        assert "trned" in str(exc)
+        assert "typo_sleeve" in str(exc)
+
+
+def test_table_escapes_pipe_and_newline(monkeypatch):
+    monkeypatch.setattr(sync_rstrat_roster, "_retired_names", lambda: set())
+    roster = {"weird_sleeve": _Row(theme="vol", edge="A | B", pkg="pkg\nwith newline")}
+    block = sync_rstrat_roster.render_roster_block(roster)
+    row_line = next(line for line in block.splitlines() if "weird_sleeve" in line)
+    assert "A \\| B" in row_line  # the pipe is escaped, not a raw column separator
+    assert "pkg with newline" in row_line  # the newline was collapsed to a space
+    # exactly 3 real (unescaped) column separators + the 2 border pipes = 5
+    unescaped_pipes = len(re.findall(r"(?<!\\)\|", row_line))
+    assert unescaped_pipes == 4
+
+
+def test_rewrite_readme_end_before_begin_raises_clean_systemexit():
+    roster = {"kalman_trend": _Row(theme="trend", edge="e", pkg="p")}
+    backwards = f"{sync_rstrat_roster.END_MARKER}\nstuff\n{sync_rstrat_roster.BEGIN_MARKER}\n"
+    try:
+        sync_rstrat_roster.rewrite_readme(backwards, roster)
+        assert False, "expected SystemExit, not an unhandled ValueError"
+    except SystemExit:
+        pass
+
+
+def test_rewrite_readme_duplicate_markers_raises():
+    roster = {"kalman_trend": _Row(theme="trend", edge="e", pkg="p")}
+    dup = (
+        f"{sync_rstrat_roster.BEGIN_MARKER}\na\n{sync_rstrat_roster.END_MARKER}\n"
+        f"{sync_rstrat_roster.BEGIN_MARKER}\nb\n{sync_rstrat_roster.END_MARKER}\n"
+    )
+    try:
+        sync_rstrat_roster.rewrite_readme(dup, roster)
+        assert False, "expected SystemExit on duplicate marker pairs"
+    except SystemExit:
+        pass
+
+
+def test_main_refuses_empty_roster(monkeypatch, tmp_path):
+    monkeypatch.setattr(sync_rstrat_roster, "_load_roster_rows", lambda: {})
+    readme = tmp_path / "README.md"
+    readme.write_text(f"{sync_rstrat_roster.BEGIN_MARKER}\n{sync_rstrat_roster.END_MARKER}\n")
+    monkeypatch.setattr(sync_rstrat_roster, "README_PATH", readme)
+    monkeypatch.setattr(sys, "argv", ["sync_rstrat_roster.py", "--check"])
+    try:
+        sync_rstrat_roster.main()
+        assert False, "expected SystemExit on an empty roster"
+    except SystemExit:
+        pass
