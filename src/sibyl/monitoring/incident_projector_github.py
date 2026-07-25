@@ -33,6 +33,7 @@ class _IncidentStoreLike(Protocol):
     def get(self, incident_id: int) -> dict[str, Any] | None: ...
     def set_gh_issue_number(self, incident_id: int, number: int) -> None: ...
     def most_recent_closed(self, signature_hash: str) -> dict[str, Any] | None: ...
+    def increment_reopen_count(self, incident_id: int) -> None: ...
 
 
 def _issue_body_context(inc: dict[str, Any]) -> str:
@@ -93,6 +94,7 @@ def ensure_issue(
                 )
             else:
                 store.set_gh_issue_number(incident_id, prior_number)
+                store.increment_reopen_count(incident_id)
                 return prior_number
         elif prior["close_reason"] == "operator_resolved":
             relates = prior_number
@@ -120,10 +122,13 @@ def ensure_issue(
 class GitHubProjector:
     """Live drop-in replacement for ``DryRunProjector`` behind ``.project()``.
 
-    Routes incident actions to the ``ensure_issue`` chokepoint plus
-    comment/close. ``project`` never raises — a failure anywhere in routing
+    Routes incident actions to the ``ensure_issue`` chokepoint plus comment.
+    Closes are NOT routed here — ``run_close_sweep`` (``incident_reconcile.py``)
+    calls ``client.close`` directly so a close failure is observable (leaves
+    the PG row active) instead of swallowed by this projector's fail-soft
+    ``project``. ``project`` never raises — a failure anywhere in routing
     (store/client errors, missing keys) is logged and swallowed so a bad
-    projection can never break the ingress or the close sweep that call it.
+    projection can never break the ingress that calls it.
     """
 
     def __init__(
@@ -152,10 +157,5 @@ class GitHubProjector:
             if number is not None:
                 body = self._redactor(f"Recurred (occurrence #{action.get('occurrence_count')}).")
                 self._client.comment(number, body)
-        elif kind == "close":
-            inc = self._store.get(action["incident_id"])
-            if inc is not None and inc.get("gh_issue_number") is not None:
-                body = self._redactor(f"Auto-resolved ({inc.get('close_reason')}).")
-                self._client.close(int(inc["gh_issue_number"]), body)
         else:
             logger.debug("GitHubProjector.project: no-op for action %r", kind)

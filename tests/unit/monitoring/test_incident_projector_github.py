@@ -71,43 +71,6 @@ def test_recurrence_action_no_comment_when_ensure_issue_returns_none() -> None:
     client.comment.assert_not_called()
 
 
-# ── close ────────────────────────────────────────────────────────────
-
-
-def test_close_action_closes_issue_when_gh_issue_number_present() -> None:
-    store = MagicMock()
-    store.get.return_value = {"gh_issue_number": 5, "close_reason": "auto_resolved"}
-    projector, client, _store = _projector(store=store)
-
-    projector.project({"action": "close", "incident_id": 1})
-
-    store.get.assert_called_once_with(1)
-    client.close.assert_called_once()
-    number, body = client.close.call_args[0]
-    assert number == 5
-    assert "auto_resolved" in body
-
-
-def test_close_action_no_close_when_gh_issue_number_none() -> None:
-    store = MagicMock()
-    store.get.return_value = {"gh_issue_number": None, "close_reason": None}
-    projector, client, _store = _projector(store=store)
-
-    projector.project({"action": "close", "incident_id": 1})
-
-    client.close.assert_not_called()
-
-
-def test_close_action_no_close_when_incident_missing() -> None:
-    store = MagicMock()
-    store.get.return_value = None
-    projector, client, _store = _projector(store=store)
-
-    projector.project({"action": "close", "incident_id": 1})
-
-    client.close.assert_not_called()
-
-
 # ── schedule_close / unknown → no-op ────────────────────────────────
 
 
@@ -143,7 +106,7 @@ def test_project_swallows_raising_store_and_returns_none() -> None:
     store.get.side_effect = RuntimeError("db is down")
     projector, _client, _store = _projector(store=store)
 
-    result = projector.project({"action": "close", "incident_id": 1})
+    result = projector.project({"action": "open", "incident_id": 1})
 
     assert result is None
 

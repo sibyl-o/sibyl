@@ -107,6 +107,7 @@ def test_ensure_issue_d4_auto_resolved_reopens_prior_issue() -> None:
     reopen_args = client.reopen.call_args[0]
     assert reopen_args[0] == 9
     store.set_gh_issue_number.assert_called_once_with(1, 9)
+    store.increment_reopen_count.assert_called_once_with(1)
     client.create_issue.assert_not_called()
     assert result == 9
 
@@ -126,6 +127,7 @@ def test_ensure_issue_d4_reopen_failure_falls_through_to_create() -> None:
     client.reopen.assert_called_once()
     client.create_issue.assert_called_once()
     store.set_gh_issue_number.assert_called_once_with(1, 200)
+    store.increment_reopen_count.assert_not_called()
     assert result == 200
 
 
@@ -162,6 +164,7 @@ def test_ensure_issue_plain_create_stamps_labels_and_number() -> None:
     assert labels == ["incident", "sev/critical", "domain/crypto"]
     assert "[critical]" in title
     store.set_gh_issue_number.assert_called_once_with(1, 55)
+    store.increment_reopen_count.assert_not_called()
     assert result == 55
 
 
@@ -245,6 +248,30 @@ def test_ensure_issue_reopen_comment_mentions_recurrence() -> None:
 
     _number, comment = client.reopen.call_args[0]
     assert isinstance(comment, str) and comment  # non-empty comment string
+
+
+# ── (j) D4 null issue number → falls through to create (Minor T4) ───────
+
+
+def test_ensure_issue_auto_resolved_with_null_issue_number_falls_through_to_create() -> None:
+    """A prior auto_resolved incident with gh_issue_number=None can't be reopened.
+
+    Guards the ``prior["gh_issue_number"] is not None`` check in ensure_issue's
+    D4 branch — without it, ``int(None)`` would raise instead of falling
+    through to a normal create.
+    """
+    store = _store(
+        most_recent_closed={"id": 0, "gh_issue_number": None, "close_reason": "auto_resolved"}
+    )
+    client = _client(create_issue_number=400)
+
+    result = ensure_issue(client, store, 1)
+
+    client.reopen.assert_not_called()
+    client.create_issue.assert_called_once()
+    store.set_gh_issue_number.assert_called_once_with(1, 400)
+    store.increment_reopen_count.assert_not_called()
+    assert result == 400
 
 
 if __name__ == "__main__":

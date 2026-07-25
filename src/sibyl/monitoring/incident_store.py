@@ -197,6 +197,14 @@ class IncidentStore:
                 (number, incident_id),
             )
 
+    def increment_reopen_count(self, incident_id: int) -> None:
+        """Bump reopen_count — telemetry for the D4 auto-reopen path (spec Decision D)."""
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE incidents SET reopen_count = reopen_count + 1 WHERE id = %s",
+                (incident_id,),
+            )
+
     def incidents_needing_issue(self) -> list[dict[str, Any]]:
         """Active incidents with no GitHub issue yet — reconcile's create pass."""
         with self._db.get_connection() as conn, conn.cursor() as cur:

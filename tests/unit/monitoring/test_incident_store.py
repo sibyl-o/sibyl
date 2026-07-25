@@ -337,6 +337,17 @@ def test_set_gh_issue_number_updates_number_and_synced_at(fake_db):
     assert args == (99, 7)
 
 
+def test_increment_reopen_count_updates_row(fake_db):
+    db, cur = fake_db
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        result = IncidentStore().increment_reopen_count(7)
+    assert result is None
+    sql, args = cur.execute.call_args[0]
+    assert "UPDATE incidents SET reopen_count = reopen_count + 1" in sql
+    assert "WHERE id = %s" in sql
+    assert args == (7,)
+
+
 def test_incidents_needing_issue_returns_active_null_rows(fake_db):
     db, cur = fake_db
     cur.fetchall.return_value = [(1, "sig1"), (2, "sig2")]
