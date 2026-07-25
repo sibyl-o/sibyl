@@ -48,10 +48,13 @@ def test_redact_bearer_tokens_with_space():
     """Authorization-header form has a SPACE after 'Bearer', not [:=], so the
     keyword rule alone doesn't catch it — needs the dedicated bearer-space
     pattern."""
-    raw = "auth failed: Bearer eyJabc.def.ghi and Bearer sk_live_abcdefghij123456"
+    # Obviously-fake low-entropy placeholders (no real token prefix / no
+    # high-entropy run) so gitleaks doesn't flag the fixture; the bearer-space
+    # rule still fires on any 8+ char token after "Bearer ".
+    raw = "auth failed: Bearer FAKEheaderTOKEN00000 and Bearer PLACEHOLDERbearer0000"
     out = redact(raw)
-    assert "eyJabc.def.ghi" not in out
-    assert "sk_live_abcdefghij123456" not in out
+    assert "FAKEheaderTOKEN00000" not in out
+    assert "PLACEHOLDERbearer0000" not in out
     assert "[redacted]" in out
 
 
@@ -59,9 +62,12 @@ def test_redact_prefix_tolerant_keyword_catches_env_style_secret():
     """AWS_SECRET_ACCESS_KEY=... — the underscore before 'SECRET'/'ACCESS_KEY'
     blocks a plain \\b, so the keyword rule must be prefix-tolerant to catch
     SCREAMING_SNAKE env-var assignments."""
-    raw = "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEYY"
+    # Low-entropy placeholder value (gitleaks-safe); the point is the
+    # prefix-tolerant KEYWORD rule catching the SCREAMING_SNAKE assignment,
+    # not the value's shape.
+    raw = "AWS_SECRET_ACCESS_KEY=PLACEHOLDERvalue000000"
     out = redact(raw)
-    assert "wJalrXUtnFEMI" not in out
+    assert "PLACEHOLDERvalue000000" not in out
     assert "[redacted]" in out
 
 
