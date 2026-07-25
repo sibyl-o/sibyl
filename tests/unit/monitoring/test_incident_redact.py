@@ -17,6 +17,8 @@ from sibyl.monitoring.incident_redact import redact
         ("user@example.com pinged", "@example.com"),
         ("path /home/sibyl/.config/token", "/home/sibyl"),
         ("path /Users/dro/.secret/k.pem", "/Users/dro"),
+        ("openai sk-proj-" + "X" * 40, "sk-proj-"),
+        ("openai sk-svcacct-" + "Y" * 40, "sk-svcacct-"),
     ],
 )
 def test_redact_kills_secrets(raw, dead):
