@@ -43,12 +43,12 @@ sibyl model list                                           # registered models
 sibyl backtest crypto --start-year 2022 --end-year 2025
 
 # OCaml derivatives engine
-cd ocaml && dune exec sibyl-dx -- paper --strategy vol_arb --surface-model heston
+cd ocaml && dune exec sibyl-dx -- paper -config configs/paper_vol_arb.toml
 ```
 
 ## Architecture
 
-The canonical primary production strategy is **Equities v7** — a LightGBM LambdaRank cross-sectional ranker (252d horizon, Rank IC=0.139, IR=1.056) operated under the **Festina** discipline (weekly cadence, conviction composite, shadow portfolio, HOLD/WATCH/TRIM/EXIT gate). Six non-equity domains run autonomous paper-trading flywheels and may promote to live routing via the per-domain ADR-004 gate. A parallel **derivatives & hedging** layer (Phase 3 / WS-D) runs a canonical position book (`src/sibyl/ipc/book_state.py`), an Intent-Ack option-execution engine (OCaml computes order intents, Python validates + executes), and a multi-leg net-Greeks risk check — all paper-first behind fail-closed gates. Current release is **v1.0.0** (2026-06-15) — the **v1.0 GA cut**, with all twelve mechanical criteria in [`docs/adr/006-v1.0-ga-readiness.md`](docs/adr/006-v1.0-ga-readiness.md) met (the 30-day incident-free soak completed). See [`docs/adr/`](docs/adr/) for the strategic ADRs (001 exception discipline · 002 Festina · 003 futures overlay · 004 multi-domain fan-out · 005 autonomous learning loop · 006 GA readiness · 007–010 OCaml kernel + cross-language parity · 011 registry→PG cutover · 012 deep-hedger unfreeze + addendum · 013 canonical paper ledger · 015 continuous-strategy flywheel · 016 carry-forward Bayesian tournament).
+The canonical primary production strategy is **Equities v7** — a LightGBM LambdaRank cross-sectional ranker (252d horizon, Rank IC=0.139, IR=1.056) operated under the **Festina** discipline (weekly cadence, conviction composite, shadow portfolio, HOLD/WATCH/TRIM/EXIT gate). Six non-equity domains run autonomous paper-trading flywheels and may promote to live routing via the per-domain ADR-004 gate. A parallel **derivatives & hedging** layer (Phase 3 / WS-D) runs a canonical position book (`src/sibyl/ipc/book_state.py`), an Intent-Ack option-execution engine (OCaml computes order intents, Python validates + executes), and a multi-leg net-Greeks risk check — all paper-first behind fail-closed gates. Current release is **v1.0.0** (2026-06-15) — the **v1.0 GA cut**, with all twelve mechanical criteria in [`docs/adr/006-v1.0-ga-readiness.md`](docs/adr/006-v1.0-ga-readiness.md) met (the 30-day incident-free soak completed). See [`docs/adr/`](docs/adr/) for the strategic ADRs (001 exception discipline · 002 Festina · 003 futures overlay · 004 multi-domain fan-out · 005 autonomous learning loop · 006 GA readiness · 007–010 OCaml kernel + cross-language parity · 011 registry→PG cutover · 012 deep-hedger unfreeze + addendum · 013 canonical paper ledger · 015 continuous-strategy flywheel · 016 carry-forward Bayesian tournament · 017 options strategy taxonomy · 018 volatility strategy suite · 019 v2.0 GA readiness · 020 equities live-routing path · 021 measurement-first flywheel · 022 CSP executor fold · 023 fast-domain flywheel honesty layer · 024 NFL gate rebaseline · 025 MLB/NHL leakage rebaseline · 026 v1.1 readiness).
 
 ### System Overview
 
@@ -79,8 +79,8 @@ Seven domains route through a shared plugin architecture. Each domain implements
 | Crypto | `KXBTC*`, `KXETH*` + Polymarket tokens | XGBoost + 12-expert DirichletStacker (v16b, 53/104 features, 84.5% acc, 0.934 AUC) | Binance/Deribit/FRED/CoinMetrics → Parquet |
 | Economics | `KXCPI*`, `KXGDP*`, `KXRATE*`, `KXPAY*`, `KXFEDDECISION` | Rule-based + Bayesian R/Stan (v3, 83 extracted features → 15 consumed by the Bayesian model, from 26 FRED series, Rhat 1.003) | FRED API |
 | MLB | `KXMLB-*` | XGBoost win/spread/total + 12 sub-extractors (~151 features incl. Glicko-2/Statcast/platoon) | MLB Stats API → PostgreSQL |
-| NHL | `KXNHLGAME-*`, `KXNHL-*` | XGBoost + NHLFuturesModel (Elo + 10k MC bracket for Cup/conf/div) (~80 features) | NHL Stats API → PostgreSQL |
-| Weather | `KXHIGH-*`, `KXLOW-*`, `KXSNOW-*` | Bias-corrected GFS-Ensemble (42 features, 31-member) + 6 strategies | Open-Meteo + NWS + GFS Ensemble |
+| NHL | `KXNHLGAME-*`, `KXNHL-*` | XGBoost + NHLFuturesModel (Elo + 10k MC bracket for Cup/conf/div) (~89 features) | NHL Stats API → PostgreSQL |
+| Weather | `KXHIGH-*`, `KXLOW-*`, `KXSNOW-*` | Bias-corrected GFS-Ensemble (58 features, 31-member) + 6 strategies | Open-Meteo + NWS + GFS Ensemble |
 | Equities | Stock tickers (S&P 500) | **LightGBM LambdaRank** cross-sectional (v7, IC=0.139, IR=1.056, 97/497 features) + Claude LLM analyst | Polygon + FMP + SEC EDGAR + UW → Parquet |
 
 ### Exchange Abstraction
@@ -313,27 +313,26 @@ Every trade signal passes through six sequential layers (plus the opt-in VPIN ga
      Venn-ABERS Intervals ····· [p_lower, p_upper]
        │                        isotonic regression
        ▼
-     Bayesian Kelly ··········· integrate f* over interval
-       │
-       ▼
+       ├───────────┐
+       ▼ (default) ▼ if use_wasserstein_kelly
+     Bayesian    Wasserstein-Kelly DRO
+     Kelly       L1-ball worst-case,
+     (integrate   regime-scaled radius
+     f* over
+     interval)
+       └─────┬─────┘
+             ▼   exactly one branch runs, selected by config
      Baker-McHale Shrinkage ··· n_effective = 2000
-       │
+       │                        (always applied after either branch)
        ▼
-     Wasserstein-Kelly DRO ···· L1 ball worst-case
-       │                        regime-scaled radius
-       ▼
-     KL-Divergence Bound ······ max deviation cap
-       │
-       ▼
-     BlackLitterman Allocator · cross-domain weights
-       │                        Marchenko-Pastur denoised
-       ▼
-     HRP Allocator ············ Lopez de Prado 2016
-       │                        hierarchical risk parity
-       ▼
-     EntropyPooling ··········· Meucci 2008 KL-divergence
-       │                        view-consistent portfolios
-       ▼
+       ├──────────────┬───────────────┐
+       ▼              ▼               ▼
+     BlackLitterman  HRP Allocator  EntropyPooling
+     cross-domain    Lopez de Prado  Meucci 2008
+     weights, MP-    2016 hier.      KL-divergence
+     denoised        risk parity     view-consistent
+       └──────┬───────┴───────┬───────┘
+              ▼   one allocator selected via config, not serial
      EWMA Correl. Scaling ····· BTC↔ETH, λ=0.94
        │
        ▼
@@ -353,7 +352,7 @@ Every trade signal passes through six sequential layers (plus the opt-in VPIN ga
        XGB-1 · XGB-2 · XGB-3 · LGB · CatBoost
                          │
                          ▼
-     DirichletStacker (up to 12 experts)
+     DirichletStacker (up to 12 experts, DISABLED in production)
        ML Ensemble ····· 5 models voting
        Black-Scholes ··· N(d2) fallback
        OptionsImplied ·· 4 methods
@@ -399,8 +398,8 @@ Every trade signal passes through six sequential layers (plus the opt-in VPIN ga
        F&G ········ index        Sentiment · social
                          │
                          ▼
-     CryptoFeatureExtractor (214 features, 25+ groups)
-       momentum(8) · volatility(6) · volume(4)
+     CryptoFeatureExtractor (223 features, 25+ groups)
+       momentum(8) · volatility(6) · volume(4)    (illustrative subset)
        regime(3) · contract(4) · calendar(3) · micro(3)
        derivs(7) · macro(9) · VRP(3) · events(6)
        cross(2) · S/R(2) · entropy(3) · SVI(5) · eSSVI(3)
@@ -570,7 +569,7 @@ deploy/systemd-user/   (user-scope, growth lane)
   sibyl-dashboard.service     ops portal on :8271
   sibyl-festina-*.service     weekly run · backfill · scoring writers
   sibyl-paper-<domain>        autonomous flywheels
-  gh-runner-{1..8}.service    self-hosted CI pool
+  gh-runner.service (+ -2..8)  self-hosted CI pool (8 runners)
 ```
 
 See `deploy/README.md` for unit descriptions, `scripts/sync_user_units.sh`
@@ -626,20 +625,25 @@ sibyl train crypto --val-season 2025          # + --tune / --regime-moe / --boru
 sibyl model list                   # · model show / compare / promote / scan
 sibyl model auto-promote nfl --dry-run  # sports candidate→production gate (Δacc/ΔAUC thresholds, fail-closed)
 sibyl research list                # · research show / roadmap / status / benchmark
-sibyl logs signals --limit 50      # · logs fills / trace / latency / query
+sibyl logs signals --last 50       # · logs fills / trace / latency / query
 sibyl monitor check --config configs/paper_crypto.toml   # · monitor status / reset / history
 
+# Ops · safety · autonomous dev
+sibyl kill-switches list           # · check / clear — per-strategy kill-switch state
+sibyl dispatch list                # · enqueue / claim / complete / stats — autonomous-dev work queue
+sibyl optimize list                # · build-panel / prompt / enqueue / consume — GEPA-style prompt optimizer
+
 # OCaml derivatives engine · system
-cd ocaml && dune exec sibyl-dx -- price --spot 100 --strike 105 --tte 0.25
-cd ocaml && dune exec sibyl-dx -- paper --strategy vol_arb --surface-model svi
+cd ocaml && dune exec sibyl-dx -- price -spot 100 -strike 105 -vol 0.65 -tte 0.25
+cd ocaml && dune exec sibyl-dx -- paper -config configs/paper_vol_arb.toml
 sibyl config show · sibyl db status · sibyl version
 ```
 
 ## Development
 
 ```bash
-uv run pytest tests/ -q                         # Unit tests (~26.5K)
-uv run pytest tests/ -o "addopts=" -q            # Unit + integration (~26.5K + 722)
+uv run pytest tests/ -q                         # Unit tests (~27.6K)
+uv run pytest tests/ -o "addopts=" -q            # Unit + integration (~27.6K + 775)
 uv run ruff check src/ tests/                    # Lint (must also pass `ruff format --check`)
 uv run mypy src/sibyl/ --ignore-missing-imports  # Type check
 cd ocaml && eval $(opam env) && dune test        # OCaml tests (~1380)
