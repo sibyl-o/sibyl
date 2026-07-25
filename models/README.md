@@ -12,7 +12,7 @@ Local model artifacts for Sibyl's prediction models — **55 directories on disk
 |--------|-------|-----------|-----------|:--------:|------------|
 | Crypto | **crypto_v16b** | Acc **84.49%** | AUC 0.934 · Brier 0.110 · PBO 0.863 | 53 (of 104) | 2026 (n_val 4,780) |
 | Equities | **equities_v7** | Rank IC **0.139** | IR 1.056 · Hit 89.9% · 252d LambdaRank | 97 (of 497) | 148 walk-fwd periods |
-| NFL | **nfl_v3** | Win acc **61.76%** | AUC 0.661 · Brier 0.229 · spread/total MAE 10.49/10.89 | 418 | 2025 (n_val 272) |
+| NFL | **nfl_v4** | Win acc **62.50%** | AUC 0.677 · Brier 0.225 · spread/total MAE 10.33/10.99 | 92 (of 418) | 2025 (n_val 272) |
 | MLB | **mlb_v2** ⚠️ | Win acc **56.12%** | AUC 0.564 · spread/total MAE 3.53/3.52 | 80 | 2025 |
 | NHL | **nhl_v1** | Win acc **59.85%** | AUC 0.630 · spread/total MAE 2.14/1.91 (+ NHLFuturesModel) | 54 (of 89) | 2025 (n_val 1,319) |
 | Weather | **weather_v2** | Acc **92.99%** | AUC 0.967 · Brier 0.066 (bias-corrected GFS-Ensemble) | 34 (of 58) | val_fraction 0.2 |
@@ -118,7 +118,7 @@ graph LR
 ### NFL · MLB · NHL · Weather · Economics
 
 ```
-NFL:   v3 (PROD, 418 ft) ── v4 (exp, 92 ft — pruned, slightly higher acc)
+NFL:   v3 (dep, 418 ft) ── v4 (PROD, 92 ft — pruned, promoted 2026-06-21)
 MLB:   v1 (53 ft) ── v2 (PROD per CLAUDE.md, 80 ft, best) ── v3 (exp, 79 ft, 4-season, regressed)
 NHL:   v1 (PROD, 54 ft) ── v2 (exp, 54 ft, + 2026 season)
 Weather: v2 (PROD, 34 ft)
@@ -127,8 +127,8 @@ Economics: bayesian_v1 (dep) ── bayesian_v2 (dep) ── bayesian_v3 (PROD)
 
 | Domain · Version | Feat | Primary metric | Secondary | Status |
 |------------------|:----:|----------------|-----------|--------|
-| **nfl_v3** | 418 | Win acc 61.76% / AUC 0.661 | Brier 0.229 · spread/total MAE 10.49/10.89 · trained 2020–2025 | **PROD** |
-| nfl_v4 | 92 | Win acc 62.50% / AUC 0.677 | Brier 0.225 · 326 ft pruned; not promoted | exp |
+| nfl_v3 | 418 | Win acc 61.76% / AUC 0.661 | Brier 0.229 · spread/total MAE 10.49/10.89 · trained 2020–2025 | dep |
+| **nfl_v4** | 92 | Win acc 62.50% / AUC 0.677 | Brier 0.225 · 326 ft pruned; promoted 2026-06-21 | **PROD** |
 | mlb_v1 | 53 | Win acc 53.09% / AUC 0.532 | spread/total MAE 3.58/3.57 · trained 2023–2025 | exp ⚠️ |
 | **mlb_v2** | 80 | Win acc 56.12% / AUC 0.564 | spread/total MAE 3.53/3.52 · best variant | **PROD** ⚠️ |
 | mlb_v3 | 79 | Win acc 51.24% / AUC 0.523 | 4-season train (2022–2025); regressed | exp |
@@ -243,7 +243,7 @@ models/
 │   ├── model_config.json        ← target_mode, filters   ├── conformal.json
 │   └── feature_importance.json                           └── psi_reference.npz
 │
-├── nfl_v3/  mlb_v2/  nhl_v1/    ← multi-head sports models
+├── nfl_v4/  mlb_v2/  nhl_v1/    ← multi-head sports models
 │   ├── win_prob_model.json  spread_model.json  total_model.json
 │   ├── feature_names.json   metadata.json
 │   └── beta_cal.json / venn_abers.json
@@ -256,7 +256,7 @@ models/
 │   crypto_20260504_{1200,1900}/    timestamped cohort snapshots
 ├── equities_v1 … v9_*,          ← rankers, horizon sweeps, alpha-lever ablations
 │   equities_v8_levers_2026-05-02/  forensic stub
-├── nfl_v4/  mlb_v1,v3/  nhl_v2/  ← experimental challengers
+├── nfl_v3/  mlb_v1,v3/  nhl_v2/  ← experimental/deprecated challengers
 │
 ├── ppo_tuner_v9.zip             ← PPO RL execution-agent tuner checkpoint (SB3)
 ├── equities_v8_ablation.json    ← v8 alpha-lever ablation grid (v8b–v8g)
