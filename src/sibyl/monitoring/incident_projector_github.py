@@ -25,6 +25,8 @@ class _GitHubClientLike(Protocol):
     def list_open_incident_issues(self) -> list[dict[str, Any]]: ...
     def create_issue(self, title: str, body: str, labels: list[str]) -> int: ...
     def reopen(self, number: int, comment: str) -> None: ...
+    def comment(self, number: int, body: str) -> None: ...
+    def close(self, number: int, comment: str) -> None: ...
 
 
 class _IncidentStoreLike(Protocol):
@@ -113,3 +115,47 @@ def ensure_issue(
         return None
     store.set_gh_issue_number(incident_id, number)
     return number
+
+
+class GitHubProjector:
+    """Live drop-in replacement for ``DryRunProjector`` behind ``.project()``.
+
+    Routes incident actions to the ``ensure_issue`` chokepoint plus
+    comment/close. ``project`` never raises — a failure anywhere in routing
+    (store/client errors, missing keys) is logged and swallowed so a bad
+    projection can never break the ingress or the close sweep that call it.
+    """
+
+    def __init__(
+        self,
+        client: _GitHubClientLike,
+        store: _IncidentStoreLike,
+        *,
+        redactor: Any = redact,
+    ) -> None:
+        self._client = client
+        self._store = store
+        self._redactor = redactor
+
+    def project(self, action: dict[str, Any]) -> None:
+        try:
+            self._project(action)
+        except Exception:
+            logger.warning("GitHubProjector.project failed for action %r", action, exc_info=True)
+
+    def _project(self, action: dict[str, Any]) -> None:
+        kind = action.get("action")
+        if kind == "open":
+            ensure_issue(self._client, self._store, action["incident_id"])
+        elif kind == "recurrence":
+            number = ensure_issue(self._client, self._store, action["incident_id"])
+            if number is not None:
+                body = self._redactor(f"Recurred (occurrence #{action.get('occurrence_count')}).")
+                self._client.comment(number, body)
+        elif kind == "close":
+            inc = self._store.get(action["incident_id"])
+            if inc is not None and inc.get("gh_issue_number") is not None:
+                body = self._redactor(f"Auto-resolved ({inc.get('close_reason')}).")
+                self._client.close(int(inc["gh_issue_number"]), body)
+        else:
+            logger.debug("GitHubProjector.project: no-op for action %r", kind)
