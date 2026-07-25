@@ -1,0 +1,497 @@
+"""Tests for :mod:`sibyl.monitoring.incident_reconcile`.
+
+Covers the two runtime functions the P1b close-sweep timer drives:
+
+* ``run_close_sweep`` — executes ``due_closes`` (gh.close BEFORE store.close,
+  so a gh failure leaves the incident active for retry next sweep).
+* ``run_reconcile`` — phase-ordered PG<->GitHub healing (create/adopt capped,
+  view-verified operator-close, closed-PG/open-GH re-close), each phase
+  isolating a single bad incident from aborting the rest of the pass.
+
+Also covers the ``scripts/incident_sweep.py`` CLI's disabled-gate short
+circuit (loaded via ``importlib.util`` per the ``test_backtest_sweep_cli.py``
+pattern — the repo does not otherwise import ``scripts.*`` as a package).
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock, Mock
+
+import pytest
+
+from sibyl.monitoring.incident_github import GitHubError
+from sibyl.monitoring.incident_reconcile import run_close_sweep, run_reconcile
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_SCRIPT = _REPO_ROOT / "scripts" / "incident_sweep.py"
+
+
+@pytest.fixture(scope="module")
+def sweep_cli():
+    spec = importlib.util.spec_from_file_location("sibyl_incident_sweep_cli", _SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["sibyl_incident_sweep_cli"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# ---------------------------------------------------------------------------
+# run_close_sweep
+# ---------------------------------------------------------------------------
+
+
+def test_close_sweep_closes_gh_before_pg_for_due_incident_with_issue() -> None:
+    manager = Mock()
+    store = manager.store
+    client = manager.client
+
+    store.due_closes.return_value = [1]
+    store.get.return_value = {"id": 1, "gh_issue_number": 42}
+    store.close.return_value = True
+
+    closed = run_close_sweep(store, client, stability_seconds=900)
+
+    assert closed == 1
+    call_names = [c[0] for c in manager.mock_calls]
+    gh_close_idx = call_names.index("client.close")
+    pg_close_idx = call_names.index("store.close")
+    assert gh_close_idx < pg_close_idx
+    client.close.assert_called_once_with(42, "Auto-resolved (recovered).")
+    store.close.assert_called_once_with(1, close_reason="auto_resolved")
+
+
+def test_close_sweep_gh_error_skips_pg_close_and_excludes_from_count() -> None:
+    store = MagicMock()
+    client = MagicMock()
+    store.due_closes.return_value = [1]
+    store.get.return_value = {"id": 1, "gh_issue_number": 42}
+    client.close.side_effect = GitHubError("boom")
+
+    closed = run_close_sweep(store, client, stability_seconds=900)
+
+    assert closed == 0
+    store.close.assert_not_called()
+
+
+def test_close_sweep_no_issue_number_skips_gh_close_but_closes_pg() -> None:
+    store = MagicMock()
+    client = MagicMock()
+    store.due_closes.return_value = [1]
+    store.get.return_value = {"id": 1, "gh_issue_number": None}
+    store.close.return_value = True
+
+    closed = run_close_sweep(store, client, stability_seconds=900)
+
+    assert closed == 1
+    client.close.assert_not_called()
+    store.close.assert_called_once_with(1, close_reason="auto_resolved")
+
+
+def test_close_sweep_one_bad_incident_does_not_abort_the_rest() -> None:
+    store = MagicMock()
+    client = MagicMock()
+    store.due_closes.return_value = [1, 2]
+
+    def _get(inc_id):
+        if inc_id == 1:
+            raise RuntimeError("db hiccup")
+        return {"id": 2, "gh_issue_number": None}
+
+    store.get.side_effect = _get
+    store.close.return_value = True
+
+    closed = run_close_sweep(store, client, stability_seconds=900)
+
+    assert closed == 1
+    store.close.assert_called_once_with(2, close_reason="auto_resolved")
+
+
+def test_close_sweep_store_close_returning_false_not_counted() -> None:
+    store = MagicMock()
+    client = MagicMock()
+    store.due_closes.return_value = [1]
+    store.get.return_value = {"id": 1, "gh_issue_number": None}
+    store.close.return_value = False
+
+    closed = run_close_sweep(store, client, stability_seconds=900)
+
+    assert closed == 0
+
+
+# ---------------------------------------------------------------------------
+# run_reconcile — phase (a) create/adopt, capped
+# ---------------------------------------------------------------------------
+
+
+def test_reconcile_create_pass_capped_at_max_creates() -> None:
+    store = MagicMock()
+    client = MagicMock()
+    client.list_open_incident_issues.return_value = []
+    store.incidents_needing_issue.return_value = [
+        {"id": i, "signature_hash": f"sig{i}"} for i in range(8)
+    ]
+    store.active_with_issue.return_value = []
+    store.closed_with_issue.return_value = []
+
+    fresh_numbers = iter(range(100, 200))
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            "sibyl.monitoring.incident_reconcile.ensure_issue",
+            lambda client, store, inc_id, open_issues=None: next(fresh_numbers),
+        )
+        stats = run_reconcile(store, client, max_creates=5)
+
+    assert stats["creates"] == 5
+
+
+def test_reconcile_create_pass_uses_ensure_issue_chokepoint() -> None:
+    store = MagicMock()
+    client = MagicMock()
+    client.list_open_incident_issues.return_value = []
+    store.incidents_needing_issue.return_value = [{"id": 1, "signature_hash": "sigA"}]
+    store.active_with_issue.return_value = []
+    store.closed_with_issue.return_value = []
+
+    calls = []
+
+    def _fake_ensure_issue(client_arg, store_arg, inc_id, open_issues=None):
+        calls.append((client_arg, store_arg, inc_id))
+        return 55
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("sibyl.monitoring.incident_reconcile.ensure_issue", _fake_ensure_issue)
+        stats = run_reconcile(store, client, max_creates=5)
+
+    assert calls == [(client, store, 1)]
+    assert stats["creates"] == 1
+
+
+def test_reconcile_create_not_counted_when_ensure_issue_returns_already_open_number() -> None:
+    """An adopt-by-marker hit that resolves to a number already in the open
+    set is not a NEW creation — don't double-count it."""
+    store = MagicMock()
+    client = MagicMock()
+    client.list_open_incident_issues.return_value = [{"number": 7, "title": "t", "body": "b"}]
+    store.incidents_needing_issue.return_value = [{"id": 1, "signature_hash": "sigA"}]
+    store.active_with_issue.return_value = []
+    store.closed_with_issue.return_value = []
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            "sibyl.monitoring.incident_reconcile.ensure_issue",
+            lambda client, store, inc_id, open_issues=None: 7,
+        )
+        stats = run_reconcile(store, client, max_creates=5)
+
+    assert stats["creates"] == 0
+
+
+def test_reconcile_create_pass_one_bad_incident_does_not_abort_rest() -> None:
+    store = MagicMock()
+    client = MagicMock()
+    client.list_open_incident_issues.return_value = []
+    store.incidents_needing_issue.return_value = [
+        {"id": 1, "signature_hash": "sigA"},
+        {"id": 2, "signature_hash": "sigB"},
+    ]
+    store.active_with_issue.return_value = []
+    store.closed_with_issue.return_value = []
+
+    def _fake_ensure_issue(client_arg, store_arg, inc_id, open_issues=None):
+        if inc_id == 1:
+            raise RuntimeError("boom")
+        return 99
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("sibyl.monitoring.incident_reconcile.ensure_issue", _fake_ensure_issue)
+        stats = run_reconcile(store, client, max_creates=5)
+
+    assert stats["creates"] == 1
+
+
+# ---------------------------------------------------------------------------
+# run_reconcile — phase (b) operator-close, view-verified
+# ---------------------------------------------------------------------------
+
+
+def test_reconcile_marks_operator_resolved_when_missing_from_list_and_view_confirms_closed() -> (
+    None
+):
+    store = MagicMock()
+    client = MagicMock()
+    client.list_open_incident_issues.return_value = []
+    store.incidents_needing_issue.return_value = []
+    store.active_with_issue.return_value = [{"id": 3, "gh_issue_number": 42}]
+    store.closed_with_issue.return_value = []
+    client.issue_state.return_value = "CLOSED"
+
+    stats = run_reconcile(store, client)
+
+    client.issue_state.assert_called_once_with(42)
+    store.mark_operator_resolved.assert_called_once_with(3)
+    assert stats["operator_resolved"] == 1
+
+
+@pytest.mark.parametrize("view_state", [None, "OPEN"])
+def test_reconcile_does_not_mark_operator_resolved_without_view_confirmation(view_state) -> None:
+    store = MagicMock()
+    client = MagicMock()
+    client.list_open_incident_issues.return_value = []
+    store.incidents_needing_issue.return_value = []
+    store.active_with_issue.return_value = [{"id": 3, "gh_issue_number": 42}]
+    store.closed_with_issue.return_value = []
+    client.issue_state.return_value = view_state
+
+    stats = run_reconcile(store, client)
+
+    store.mark_operator_resolved.assert_not_called()
+    assert stats["operator_resolved"] == 0
+
+
+def test_reconcile_skips_issue_state_check_when_number_in_open_set() -> None:
+    store = MagicMock()
+    client = MagicMock()
+    client.list_open_incident_issues.return_value = [{"number": 42, "title": "t", "body": "b"}]
+    store.incidents_needing_issue.return_value = []
+    store.active_with_issue.return_value = [{"id": 3, "gh_issue_number": 42}]
+    store.closed_with_issue.return_value = []
+
+    stats = run_reconcile(store, client)
+
+    client.issue_state.assert_not_called()
+    store.mark_operator_resolved.assert_not_called()
+    assert stats["operator_resolved"] == 0
+
+
+def test_reconcile_operator_close_pass_one_bad_incident_does_not_abort_rest() -> None:
+    store = MagicMock()
+    client = MagicMock()
+    client.list_open_incident_issues.return_value = []
+    store.incidents_needing_issue.return_value = []
+    store.active_with_issue.return_value = [
+        {"id": 3, "gh_issue_number": 42},
+        {"id": 4, "gh_issue_number": 43},
+    ]
+    store.closed_with_issue.return_value = []
+
+    def _issue_state(number):
+        if number == 42:
+            raise RuntimeError("boom")
+        return "CLOSED"
+
+    client.issue_state.side_effect = _issue_state
+
+    stats = run_reconcile(store, client)
+
+    store.mark_operator_resolved.assert_called_once_with(4)
+    assert stats["operator_resolved"] == 1
+
+
+# ---------------------------------------------------------------------------
+# run_reconcile — phase (c) closed-PG / open-GH orphan re-close
+# ---------------------------------------------------------------------------
+
+
+def test_reconcile_recloses_closed_pg_open_gh_orphan() -> None:
+    store = MagicMock()
+    client = MagicMock()
+    client.list_open_incident_issues.return_value = [{"number": 9, "title": "t", "body": "b"}]
+    store.incidents_needing_issue.return_value = []
+    store.active_with_issue.return_value = []
+    store.closed_with_issue.return_value = [{"id": 5, "gh_issue_number": 9}]
+
+    stats = run_reconcile(store, client)
+
+    client.close.assert_called_once_with(9, "Closing (PG resolved).")
+    assert stats["reclosed"] == 1
+
+
+def test_reconcile_reclose_swallows_github_error() -> None:
+    store = MagicMock()
+    client = MagicMock()
+    client.list_open_incident_issues.return_value = [{"number": 9, "title": "t", "body": "b"}]
+    store.incidents_needing_issue.return_value = []
+    store.active_with_issue.return_value = []
+    store.closed_with_issue.return_value = [{"id": 5, "gh_issue_number": 9}]
+    client.close.side_effect = GitHubError("boom")
+
+    stats = run_reconcile(store, client)
+
+    assert stats["reclosed"] == 0
+
+
+def test_reconcile_no_reclose_when_issue_not_in_open_set() -> None:
+    store = MagicMock()
+    client = MagicMock()
+    client.list_open_incident_issues.return_value = []
+    store.incidents_needing_issue.return_value = []
+    store.active_with_issue.return_value = []
+    store.closed_with_issue.return_value = [{"id": 5, "gh_issue_number": 9}]
+
+    stats = run_reconcile(store, client)
+
+    client.close.assert_not_called()
+    assert stats["reclosed"] == 0
+
+
+def test_reconcile_reclose_pass_one_bad_incident_does_not_abort_rest() -> None:
+    store = MagicMock()
+    client = MagicMock()
+    client.list_open_incident_issues.return_value = [
+        {"number": 9, "title": "t", "body": "b"},
+        {"number": 10, "title": "t", "body": "b"},
+    ]
+    store.incidents_needing_issue.return_value = []
+    store.active_with_issue.return_value = []
+    store.closed_with_issue.return_value = [
+        {"id": 5, "gh_issue_number": 9},
+        {"id": 6, "gh_issue_number": 10},
+    ]
+
+    def _close(number, comment):
+        if number == 9:
+            raise RuntimeError("boom")
+
+    client.close.side_effect = _close
+
+    stats = run_reconcile(store, client)
+
+    assert stats["reclosed"] == 1
+
+
+# ---------------------------------------------------------------------------
+# run_reconcile — stats shape
+# ---------------------------------------------------------------------------
+
+
+def test_reconcile_returns_full_stats_dict() -> None:
+    store = MagicMock()
+    client = MagicMock()
+    client.list_open_incident_issues.return_value = [
+        {"number": 1, "title": "t", "body": "b"},
+        {"number": 2, "title": "t", "body": "b"},
+    ]
+    store.incidents_needing_issue.return_value = []
+    store.active_with_issue.return_value = []
+    store.closed_with_issue.return_value = []
+
+    stats = run_reconcile(store, client)
+
+    assert stats == {
+        "open_issues": 2,
+        "creates": 0,
+        "operator_resolved": 0,
+        "reclosed": 0,
+    }
+
+
+# ---------------------------------------------------------------------------
+# scripts/incident_sweep.py — disabled gate
+# ---------------------------------------------------------------------------
+
+
+def test_sweep_cli_returns_3_when_both_flags_unset(sweep_cli, monkeypatch) -> None:
+    monkeypatch.delenv("SIBYL_INCIDENTS_ENABLED", raising=False)
+    monkeypatch.delenv("SIBYL_INCIDENTS_GITHUB", raising=False)
+
+    assert sweep_cli.main() == 3
+
+
+def test_sweep_cli_returns_3_when_only_enabled_set(sweep_cli, monkeypatch) -> None:
+    monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "1")
+    monkeypatch.delenv("SIBYL_INCIDENTS_GITHUB", raising=False)
+
+    assert sweep_cli.main() == 3
+
+
+def test_sweep_cli_returns_3_when_only_github_set(sweep_cli, monkeypatch) -> None:
+    monkeypatch.delenv("SIBYL_INCIDENTS_ENABLED", raising=False)
+    monkeypatch.setenv("SIBYL_INCIDENTS_GITHUB", "1")
+
+    assert sweep_cli.main() == 3
+
+
+def test_sweep_cli_returns_3_when_enabled_but_no_gh_client(sweep_cli, monkeypatch) -> None:
+    monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "1")
+    monkeypatch.setenv("SIBYL_INCIDENTS_GITHUB", "1")
+    monkeypatch.setattr(sweep_cli.GitHubClient, "from_env", classmethod(lambda cls: None))
+
+    assert sweep_cli.main() == 3
+
+
+def test_sweep_cli_runs_sweep_and_reconcile_under_lock(sweep_cli, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "1")
+    monkeypatch.setenv("SIBYL_INCIDENTS_GITHUB", "1")
+    monkeypatch.setenv("SIBYL_INCIDENTS_SWEEP_LOCK", str(tmp_path / "sweep.lock"))
+
+    fake_client = MagicMock()
+    monkeypatch.setattr(sweep_cli.GitHubClient, "from_env", classmethod(lambda cls: fake_client))
+    monkeypatch.setattr(sweep_cli, "IncidentStore", MagicMock())
+
+    calls: dict[str, object] = {}
+
+    def _fake_close_sweep(store, client, *, stability_seconds):
+        calls["close_sweep"] = (store, client, stability_seconds)
+        return 2
+
+    def _fake_reconcile(store, client, **kwargs):
+        calls["reconcile"] = (store, client)
+        return {"open_issues": 1, "creates": 0, "operator_resolved": 0, "reclosed": 0}
+
+    monkeypatch.setattr(sweep_cli, "run_close_sweep", _fake_close_sweep)
+    monkeypatch.setattr(sweep_cli, "run_reconcile", _fake_reconcile)
+
+    assert sweep_cli.main() == 0
+    assert "close_sweep" in calls
+    assert "reconcile" in calls
+
+
+def test_sweep_cli_skips_when_lock_already_held(sweep_cli, monkeypatch, tmp_path) -> None:
+    import fcntl
+
+    monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "1")
+    monkeypatch.setenv("SIBYL_INCIDENTS_GITHUB", "1")
+    lock_path = tmp_path / "sweep.lock"
+    monkeypatch.setenv("SIBYL_INCIDENTS_SWEEP_LOCK", str(lock_path))
+
+    fake_client = MagicMock()
+    monkeypatch.setattr(sweep_cli.GitHubClient, "from_env", classmethod(lambda cls: fake_client))
+    monkeypatch.setattr(sweep_cli, "IncidentStore", MagicMock())
+    monkeypatch.setattr(sweep_cli, "run_close_sweep", MagicMock())
+    monkeypatch.setattr(sweep_cli, "run_reconcile", MagicMock())
+
+    holder = open(lock_path, "w")
+    try:
+        fcntl.flock(holder.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert sweep_cli.main() == 0
+        sweep_cli.run_close_sweep.assert_not_called()
+    finally:
+        fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
+        holder.close()
+
+
+def test_sweep_cli_fail_soft_returns_1_on_unexpected_error(
+    sweep_cli, monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "1")
+    monkeypatch.setenv("SIBYL_INCIDENTS_GITHUB", "1")
+    monkeypatch.setenv("SIBYL_INCIDENTS_SWEEP_LOCK", str(tmp_path / "sweep.lock"))
+
+    fake_client = MagicMock()
+    monkeypatch.setattr(sweep_cli.GitHubClient, "from_env", classmethod(lambda cls: fake_client))
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(sweep_cli, "IncidentStore", _boom)
+
+    assert sweep_cli.main() == 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
