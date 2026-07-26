@@ -122,7 +122,7 @@ def test_ensure_issue_d4_reopen_failure_falls_through_to_create() -> None:
     client = _client(create_issue_number=200)
     client.reopen.side_effect = GitHubError("issue deleted")
 
-    result = ensure_issue(client, store, 1)
+    result = ensure_issue(client, store, 1, allow_create=True)
 
     client.reopen.assert_called_once()
     client.create_issue.assert_called_once()
@@ -140,7 +140,7 @@ def test_ensure_issue_d4_operator_resolved_creates_new_issue_with_relates() -> N
     )
     client = _client(create_issue_number=300)
 
-    result = ensure_issue(client, store, 1)
+    result = ensure_issue(client, store, 1, allow_create=True)
 
     client.reopen.assert_not_called()
     client.create_issue.assert_called_once()
@@ -157,7 +157,7 @@ def test_ensure_issue_plain_create_stamps_labels_and_number() -> None:
     store = _store()
     client = _client(create_issue_number=55)
 
-    result = ensure_issue(client, store, 1)
+    result = ensure_issue(client, store, 1, allow_create=True)
 
     client.create_issue.assert_called_once()
     title, body, labels = client.create_issue.call_args[0]
@@ -172,7 +172,7 @@ def test_ensure_issue_plain_create_no_domain_label_when_domain_none() -> None:
     store = _store(incident={"domain": None})
     client = _client(create_issue_number=55)
 
-    ensure_issue(client, store, 1)
+    ensure_issue(client, store, 1, allow_create=True)
 
     _title, _body, labels = client.create_issue.call_args[0]
     assert labels == ["incident", "sev/critical"]
@@ -185,7 +185,7 @@ def test_ensure_issue_body_marker_intact() -> None:
     store = _store()
     client = _client(create_issue_number=61)
 
-    ensure_issue(client, store, 1)
+    ensure_issue(client, store, 1, allow_create=True)
 
     _title, body, _labels = client.create_issue.call_args[0]
     assert f"<!-- sig:{SIG_HASH} -->" in body
@@ -215,7 +215,7 @@ def test_ensure_issue_create_failure_returns_none() -> None:
     client = _client()
     client.create_issue.side_effect = GitHubError("rate limited")
 
-    result = ensure_issue(client, store, 1)
+    result = ensure_issue(client, store, 1, allow_create=True)
 
     assert result is None
     store.set_gh_issue_number.assert_not_called()
@@ -233,7 +233,7 @@ def test_ensure_issue_uses_injected_redactor() -> None:
         calls.append(text)
         return text
 
-    ensure_issue(client, store, 1, redactor=fake_redactor)
+    ensure_issue(client, store, 1, redactor=fake_redactor, allow_create=True)
 
     assert len(calls) >= 2  # title + body context each pass through redactor
 
@@ -265,13 +265,72 @@ def test_ensure_issue_auto_resolved_with_null_issue_number_falls_through_to_crea
     )
     client = _client(create_issue_number=400)
 
-    result = ensure_issue(client, store, 1)
+    result = ensure_issue(client, store, 1, allow_create=True)
 
     client.reopen.assert_not_called()
     client.create_issue.assert_called_once()
     store.set_gh_issue_number.assert_called_once_with(1, 400)
     store.increment_reopen_count.assert_not_called()
     assert result == 400
+
+
+# ── (k) allow_create=False gates create, ungated paths still work ───────
+
+
+def test_ensure_issue_default_blocks_create_when_no_candidate() -> None:
+    """The new default (allow_create omitted, i.e. False): no existing
+    number, no adopt candidate, no D4 candidate -> None, create_issue never
+    called. This is the live path's new baseline behavior."""
+    store = _store()
+    client = _client()
+
+    result = ensure_issue(client, store, 1)
+
+    assert result is None
+    client.create_issue.assert_not_called()
+    store.set_gh_issue_number.assert_not_called()
+
+
+def test_ensure_issue_default_blocks_operator_resolved_relates_create() -> None:
+    """allow_create=False (default) + an operator_resolved prior: the
+    Relates-to issue needs a create, which is gated off -> None. No mutation
+    of any kind — repeating this call must be side-effect-free (see next
+    test)."""
+    store = _store(
+        most_recent_closed={"id": 0, "gh_issue_number": 5, "close_reason": "operator_resolved"}
+    )
+    client = _client()
+
+    result = ensure_issue(client, store, 1)
+
+    assert result is None
+    client.create_issue.assert_not_called()
+    client.reopen.assert_not_called()
+    store.set_gh_issue_number.assert_not_called()
+
+
+def test_ensure_issue_repeated_gated_calls_on_operator_resolved_are_pure() -> None:
+    """Repeated allow_create=False calls against an operator_resolved D4
+    prior must produce ZERO GitHub or PG mutations on EITHER call — proves
+    the operator_resolved branch (a local `relates = prior_number`
+    assignment) has no repeatable side effect above the gate. Spec
+    docs/superpowers/specs/2026-07-26-incident-sweep-only-create-design.md
+    §5.1's invariant."""
+    store = _store(
+        most_recent_closed={"id": 0, "gh_issue_number": 5, "close_reason": "operator_resolved"}
+    )
+    client = _client()
+
+    first = ensure_issue(client, store, 1)
+    second = ensure_issue(client, store, 1)
+
+    assert first is None
+    assert second is None
+    client.create_issue.assert_not_called()
+    client.reopen.assert_not_called()
+    client.comment.assert_not_called()
+    store.set_gh_issue_number.assert_not_called()
+    store.increment_reopen_count.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -52,6 +52,7 @@ def ensure_issue(
     *,
     open_issues: list[dict[str, Any]] | None = None,
     redactor: Any = redact,
+    allow_create: bool = False,
 ) -> int | None:
     """Idempotently ensure a GitHub issue exists for ``incident_id``.
 
@@ -60,6 +61,15 @@ def ensure_issue(
     failures during reopen/create are caught and result in ``None`` (leaving
     ``gh_issue_number`` NULL so the next call retries — dedup-safe via the
     adopt-by-marker step).
+
+    ``allow_create`` defaults to ``False`` (fail-closed): unless the caller
+    explicitly opts in, this function never reaches the create block, no
+    matter how many times it's called. The sweep's ``run_reconcile`` is the
+    only caller that passes ``allow_create=True`` — it is single-flighted
+    by an flock, making it the sole place in the system that can ever
+    create a new GitHub issue. Every branch above the create block (return-
+    existing, adopt, D4) must remain pure or idempotent-only so repeated
+    gated calls are always safe to retry.
     """
     inc = store.get(incident_id)
     if inc is None:
@@ -98,6 +108,9 @@ def ensure_issue(
                 return prior_number
         elif prior["close_reason"] == "operator_resolved":
             relates = prior_number
+
+    if not allow_create:
+        return None
 
     # ── CREATE ────────────────────────────────────────────────────────
     sev = inc["severity"]
