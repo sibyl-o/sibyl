@@ -56,7 +56,7 @@ class IncidentStore:
         with self._db.transaction() as conn, conn.cursor() as cur:
             # NOTE: last_projected_at=now() here is INTENT-to-project (the recurrence
             # rate-limit cursor), NOT proof a projection succeeded. P1b's real GitHub
-            # projection MUST gate issue creation on `github_issue_number IS NULL`, never
+            # projection MUST gate issue creation on `gh_issue_number IS NULL`, never
             # on last_projected_at — a crash between this commit and the external write
             # would otherwise permanently suppress the issue.
             cur.execute(
@@ -164,3 +164,104 @@ class IncidentStore:
             )
             row = cur.fetchone()
             return int(row[0]) if row else None
+
+    def get(self, incident_id: int) -> dict[str, Any] | None:
+        """Full row snapshot for the projector/reconcile (fixed column order)."""
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, signature_hash, signature_debug, severity, domain, state, "
+                "close_reason, gh_issue_number, reopen_count "
+                "FROM incidents WHERE id=%s",
+                (incident_id,),
+            )
+            row = cur.fetchone()
+            if row is None:
+                return None
+            return {
+                "id": int(row[0]),
+                "signature_hash": row[1],
+                "signature_debug": row[2],
+                "severity": row[3],
+                "domain": row[4],
+                "state": row[5],
+                "close_reason": row[6],
+                "gh_issue_number": row[7],
+                "reopen_count": row[8],
+            }
+
+    def set_gh_issue_number(self, incident_id: int, number: int) -> None:
+        """Stamp the adopted/created GitHub issue number (idempotency anchor)."""
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE incidents SET gh_issue_number=%s, gh_last_synced_at=now() WHERE id=%s",
+                (number, incident_id),
+            )
+
+    def increment_reopen_count(self, incident_id: int) -> None:
+        """Bump reopen_count — telemetry for the D4 auto-reopen path (spec Decision D)."""
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE incidents SET reopen_count = reopen_count + 1 WHERE id = %s",
+                (incident_id,),
+            )
+
+    def incidents_needing_issue(self) -> list[dict[str, Any]]:
+        """Active incidents with no GitHub issue yet — reconcile's create pass."""
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, signature_hash FROM incidents "
+                f"WHERE state IN {_ACTIVE_STATES} AND gh_issue_number IS NULL"
+            )
+            return [{"id": int(r[0]), "signature_hash": r[1]} for r in cur.fetchall()]
+
+    def active_with_issue(self) -> list[dict[str, Any]]:
+        """Active incidents with a GitHub issue — reconcile's operator-close pass."""
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, gh_issue_number FROM incidents "
+                f"WHERE state IN {_ACTIVE_STATES} AND gh_issue_number IS NOT NULL"
+            )
+            return [{"id": int(r[0]), "gh_issue_number": int(r[1])} for r in cur.fetchall()]
+
+    def closed_with_issue(self) -> list[dict[str, Any]]:
+        """Closed incidents with a GitHub issue — reconcile's re-close pass.
+
+        No time-bound predicate: ``gh_last_synced_at`` reflects the last
+        create/reopen, NOT the close, so filtering on recency lets a
+        closed-PG/open-GH orphan whose last sync is >1 day old permanently
+        escape re-close. Bounded by ``LIMIT`` instead so the scan stays cheap.
+        """
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, gh_issue_number FROM incidents "
+                "WHERE state IN ('resolved', 'closed') AND gh_issue_number IS NOT NULL "
+                "ORDER BY id DESC LIMIT 500"
+            )
+            return [{"id": int(r[0]), "gh_issue_number": int(r[1])} for r in cur.fetchall()]
+
+    def most_recent_closed(self, signature_hash: str) -> dict[str, Any] | None:
+        """Most recent closed incident for this signature — ensure_issue's D4 lookup."""
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, gh_issue_number, close_reason FROM incidents "
+                "WHERE signature_hash=%s AND state IN ('resolved', 'closed') "
+                "ORDER BY id DESC LIMIT 1",
+                (signature_hash,),
+            )
+            row = cur.fetchone()
+            if row is None:
+                return None
+            return {"id": int(row[0]), "gh_issue_number": row[1], "close_reason": row[2]}
+
+    def mark_operator_resolved(self, incident_id: int) -> bool:
+        """CAS: an operator closed the GitHub issue with no matching PG close."""
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE incidents SET state='resolved', close_reason='operator_resolved' "
+                f"WHERE id=%s AND state IN {_ACTIVE_STATES}",
+                (incident_id,),
+            )
+            changed: bool = cur.rowcount > 0
+        if changed:
+            self._emit(incident_id=incident_id, state="resolved", close_reason="operator_resolved")
+        return changed

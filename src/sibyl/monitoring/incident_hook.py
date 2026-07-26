@@ -10,7 +10,10 @@ webhook stack (``webhooks.WebhookNotifier.from_env``) and the alert stack
 ``build_ingress()`` remains the un-cached builder — callers that want a
 fresh instance (or the singleton internals) still use it.
 
-P0 runs dry-run: the projector logs but writes nothing to GitHub.
+P1b selects the projector: ``GitHubProjector`` when ``SIBYL_INCIDENTS_GITHUB``
+is truthy AND a GH token is configured (``SIBYL_INCIDENTS_GH_TOKEN``);
+otherwise (including any selection error) it falls back to ``DryRunProjector``,
+which logs the action and writes nothing to GitHub.
 """
 
 from __future__ import annotations
@@ -55,6 +58,31 @@ def _pg_reachable(timeout_s: int = 3) -> bool:
         return False
 
 
+def _select_projector(store):
+    """Pick the projector: GitHubProjector when SIBYL_INCIDENTS_GITHUB is truthy
+    AND a GH token is configured; otherwise DryRunProjector. Any error → dry-run
+    (fail-soft — a projector-selection failure must never break wiring)."""
+    from sibyl.monitoring.incident_projector_dryrun import DryRunProjector
+
+    if not _truthy("SIBYL_INCIDENTS_GITHUB"):
+        return DryRunProjector()
+    try:
+        from sibyl.monitoring.incident_github import GitHubClient
+        from sibyl.monitoring.incident_projector_github import GitHubProjector
+
+        client = GitHubClient.from_env()
+        if client is None:
+            logger.warning(
+                "SIBYL_INCIDENTS_GITHUB is on but no GH token "
+                "(SIBYL_INCIDENTS_GH_TOKEN unset); falling back to dry-run projection"
+            )
+            return DryRunProjector()
+        return GitHubProjector(client, store)
+    except Exception:  # noqa: BLE001 — projector selection must never break wiring
+        logger.warning("GitHub projector unavailable; falling back to dry-run", exc_info=True)
+        return DryRunProjector()
+
+
 def build_ingress():  # -> IncidentIngress | None
     if not _truthy("SIBYL_INCIDENTS_ENABLED"):
         return None
@@ -62,10 +90,10 @@ def build_ingress():  # -> IncidentIngress | None
         return None
     try:
         from sibyl.monitoring.incident_ingress import IncidentIngress
-        from sibyl.monitoring.incident_projector_dryrun import DryRunProjector
         from sibyl.monitoring.incident_store import IncidentStore
 
-        return IncidentIngress(IncidentStore(), DryRunProjector())
+        store = IncidentStore()
+        return IncidentIngress(store, _select_projector(store))
     except Exception:  # noqa: BLE001 — incidents must never break startup
         logger.warning("incident ingress unavailable; incidents disabled", exc_info=True)
         return None

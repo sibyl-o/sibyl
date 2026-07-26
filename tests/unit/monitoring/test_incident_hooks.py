@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 
 from sibyl.monitoring.alert_manager import AlertConfig, AlertLevel, AlertManager
+from sibyl.monitoring.incident_projector_dryrun import DryRunProjector
+from sibyl.monitoring.incident_projector_github import GitHubProjector
 from sibyl.monitoring.webhooks import WebhookConfig, WebhookNotifier
 
 
@@ -114,3 +118,81 @@ def test_from_env_auto_attach_is_fail_soft(monkeypatch):
     monkeypatch.setattr(ih, "get_ingress", _raise)
     n = WebhookNotifier.from_env()  # must not raise
     assert n._incident_hook is None
+
+
+# ── Task 6: projector selection (SIBYL_INCIDENTS_GITHUB) ────────────────────
+
+
+def test_select_projector_dryrun_when_flag_unset(monkeypatch):
+    monkeypatch.delenv("SIBYL_INCIDENTS_GITHUB", raising=False)
+    from sibyl.monitoring.incident_hook import _select_projector
+
+    assert isinstance(_select_projector(store=object()), DryRunProjector)
+
+
+def test_select_projector_github_when_flag_on_and_token_present(monkeypatch):
+    monkeypatch.setenv("SIBYL_INCIDENTS_GITHUB", "1")
+    from sibyl.monitoring.incident_hook import _select_projector
+
+    fake_client = object()
+    with patch(
+        "sibyl.monitoring.incident_github.GitHubClient.from_env",
+        return_value=fake_client,
+    ):
+        projector = _select_projector(store=object())
+    assert isinstance(projector, GitHubProjector)
+    assert projector._client is fake_client
+
+
+def test_select_projector_dryrun_when_flag_on_but_no_token(monkeypatch, caplog):
+    monkeypatch.setenv("SIBYL_INCIDENTS_GITHUB", "1")
+    from sibyl.monitoring.incident_hook import _select_projector
+
+    with (
+        patch("sibyl.monitoring.incident_github.GitHubClient.from_env", return_value=None),
+        caplog.at_level("WARNING"),
+    ):
+        projector = _select_projector(store=object())
+    assert isinstance(projector, DryRunProjector)
+    assert any("no GH token" in r.message for r in caplog.records)
+
+
+def test_select_projector_dryrun_when_from_env_raises(monkeypatch, caplog):
+    monkeypatch.setenv("SIBYL_INCIDENTS_GITHUB", "1")
+    from sibyl.monitoring.incident_hook import _select_projector
+
+    def _raise():
+        raise RuntimeError("gh token lookup broke")
+
+    with (
+        patch("sibyl.monitoring.incident_github.GitHubClient.from_env", side_effect=_raise),
+        caplog.at_level("WARNING"),
+    ):
+        projector = _select_projector(store=object())  # must not raise
+    assert isinstance(projector, DryRunProjector)
+
+
+def test_build_ingress_selects_github_projector_end_to_end(monkeypatch):
+    """Integration: flag+PG+token all satisfied -> the built ingress carries a
+    GitHubProjector, not the default DryRunProjector."""
+    monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "1")
+    monkeypatch.setenv("SIBYL_INCIDENTS_GITHUB", "1")
+    from sibyl.monitoring import incident_hook as ih
+
+    ih.reset_ingress()
+    fake_store = object()
+    fake_client = object()
+    with (
+        patch.object(ih, "_pg_reachable", return_value=True),
+        patch("sibyl.monitoring.incident_store.IncidentStore", return_value=fake_store),
+        patch(
+            "sibyl.monitoring.incident_github.GitHubClient.from_env",
+            return_value=fake_client,
+        ),
+    ):
+        ingress = ih.build_ingress()
+    ih.reset_ingress()
+    assert ingress is not None
+    assert isinstance(ingress._projector, GitHubProjector)
+    assert ingress._projector._client is fake_client
+    assert ingress._store is fake_store
