@@ -148,10 +148,26 @@ jobs:
         # keys in test fixtures / docs / planning memos — real creds are
         # env-sourced from /etc/sibyl/env, never committed). The full-history
         # scan here is what surfaced them; pre-commit's staged-only mode never
-        # did. Regenerate the baseline after a deliberate triage:
-        #   gitleaks detect --source . --config .gitleaks.toml --redact \
-        #     --report-path .gitleaks-baseline.json
-        run: gitleaks detect --source . --config .gitleaks.toml --baseline-path .gitleaks-baseline.json --redact --no-banner --exit-code 1
+        # did. Regenerate the baseline after a deliberate triage (same
+        # --log-opts as the gate below, so the baseline matches what CI sees):
+        #   gitleaks detect --source . --config .gitleaks.toml --log-opts="HEAD" \
+        #     --redact --report-path .gitleaks-baseline.json
+        #
+        # --log-opts="HEAD" (2026-07-25, root-caused repo-wide-red incident):
+        # actions/checkout's fetch-depth:0 fetches EVERY remote branch, not
+        # just the ref under test (`+refs/heads/*:refs/remotes/origin/*`).
+        # Gitleaks with no --log-opts walks ALL of them, so a fixture-shaped
+        # test literal on any OTHER open branch fails *every* run on *every*
+        # branch, including push-to-main. `--log-opts="HEAD"` restricts the
+        # walk to HEAD's own ancestry — still the ref's FULL history (mid-
+        # branch commits included, per the comment above), just not siblings'.
+        run: gitleaks detect --source . --config .gitleaks.toml --baseline-path .gitleaks-baseline.json --log-opts="HEAD" --redact --no-banner --exit-code 1
+
+  # The secret-VALUE canary (greps the tree for live /etc/sibyl/env values) lives
+  # in its own workflow — .github/workflows/secret-canary.yml — because it must
+  # run ONLY on the trusted default branch (post-merge + scheduled), never on a
+  # pull_request. Keeping it out of this PR-triggered workflow makes that trust
+  # boundary structural, not a per-job `if:`.
 
   # `lint:` job lives in test.yml — it runs the broader `src/ tests/`
   # variant plus the drift-lint gates. Audit 2026-05-16 consolidated the

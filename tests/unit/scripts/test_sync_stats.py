@@ -118,6 +118,29 @@ def test_rewrite_is_idempotent():
     assert once == twice
 
 
+def test_rewrite_claude_md_preserves_r_count_parenthetical():
+    # A doc reformat can add a descriptive parenthetical after the R count
+    # (e.g. "84 R (r_strategies/, 37 discoverable + ...)"). The rule must still
+    # match AND must not silently drop that detail on rewrite.
+    doc = (
+        "| `deploy/` | 423 systemd units (228 system + 195 user), post-receive hook. |\n"
+        "- ~1123 Python src + 43 R (r_strategies/, 40 discoverable + 3 retired) "
+        "+ 7 SQL + 6 Stan + 235 OCaml + 423 deploy units, "
+        "~374K LOC src, 46 alembic migrations (incl. 039 foo)\n"
+    )
+    updated, missing = sync_stats.rewrite_doc("CLAUDE.md", doc, _FAKE_STATS)
+    assert missing == []
+    assert "44 R (r_strategies/, 40 discoverable + 3 retired)" in updated
+    assert "~999 Python src" in updated and "7 SQL + 6 Stan + 3 OCaml" in updated
+
+
+def test_rewrite_readme_preserves_r_count_parenthetical():
+    doc = "| R scripts | 50 files (47 discoverable + 3 retired) |\n"
+    updated, missing = sync_stats.rewrite_doc("README.md", doc, _FAKE_STATS)
+    assert r"\| R scripts \| \d+ files( \([^)]*\))? \|" not in missing
+    assert "| R scripts | 44 files (47 discoverable + 3 retired) |" in updated
+
+
 def test_rewrite_leaves_unrelated_text_alone():
     doc = "Some paragraph mentioning 999 things and 42 other stuff.\n"
     updated, missing = sync_stats.rewrite_doc("CLAUDE.md", doc, _FAKE_STATS)

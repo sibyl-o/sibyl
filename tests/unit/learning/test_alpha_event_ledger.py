@@ -1311,7 +1311,7 @@ def test_mark_settled_forecasts_settles_all_open_rows_for_contract():
             q = query.strip()
             assert q.startswith("WITH upd AS")
             assert "settled_at IS NULL" in q and "COALESCE(is_backtest" in q
-            _outcome, _price, s_at, rv, cid, mid, mv = params
+            _outcome, _price, s_at, reason, rv, cid, mid, mv = params
             n = 0
             for r in self.rows:
                 if (
@@ -1322,11 +1322,13 @@ def test_mark_settled_forecasts_settles_all_open_rows_for_contract():
                     and not r["bt"]
                 ):
                     r["settled"] = s_at
+                    r["reason"] = reason
                     r["rv"] = rv
                     n += 1
             return (n,)
 
-    led = AlphaEventLedger(db=_DB())
+    db = _DB()
+    led = AlphaEventLedger(db=db)
 
     def _settle():
         return led.mark_settled_forecasts(
@@ -1340,6 +1342,24 @@ def test_mark_settled_forecasts_settles_all_open_rows_for_contract():
 
     assert _settle() == 2  # both open non-backtest T79 rows; settled + backtest untouched
     assert _settle() == 0  # idempotent — nothing left open
+    # Default provenance stamp is the live settle sweep's 'forecast'.
+    assert {r.get("reason") for r in db.rows if r.get("settled") == settled_at} == {"forecast"}
+
+    # The M5 reconciler passes its own settle_reason — parameterized through.
+    assert (
+        led.mark_settled_forecasts(
+            contract_id="T83",
+            model_id="weather_v2",
+            model_version=1,
+            outcome=False,
+            realized_value=None,
+            settled_at=settled_at,
+            settle_reason="reconciler_cache",
+        )
+        == 1
+    )
+    (t83,) = [r for r in db.rows if r["cid"] == "T83"]
+    assert t83["reason"] == "reconciler_cache"
 
 
 def test_mark_settled_forecasts_fail_soft():

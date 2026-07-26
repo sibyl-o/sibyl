@@ -38,6 +38,8 @@ class RosterRow:
     book: str = "neutral"
     pit_confidence: str = "high"
     weights: bool = False
+    edge: str = ""
+    pkg: str = ""
 
     def __post_init__(self) -> None:
         if self.kind not in VALID_KINDS:

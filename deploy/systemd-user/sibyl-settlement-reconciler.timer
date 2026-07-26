@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily aged-open settlement reconcile (after the settlement poller's morning pass)
+
+[Timer]
+OnCalendar=*-*-* 14:30 UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
