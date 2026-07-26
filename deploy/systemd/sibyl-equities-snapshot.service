@@ -7,7 +7,11 @@ Type=oneshot
 WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/env
 ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/paper_equities.py --snapshot
-TimeoutStartSec=60
+# Snapshot makes 3 sequential Alpaca GETs, each with transport-error retries
+# (paper_equities._request_with_retry). Give the retries room to complete —
+# 60s was tight enough that a single 30s read timeout + one retry could get
+# SIGTERM'd mid-retry (OPS #2363). Still bounded well under rebalance's 1800s.
+TimeoutStartSec=150
 MemoryMax=512M
 StandardOutput=journal
 StandardError=journal

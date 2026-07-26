@@ -2,8 +2,9 @@ name: Notify red main
 
 # Phase L.28 — Telegram alert when CI on main flips red.
 #
-# Fires whenever CI or Test (the two workflows that gate main) finish
-# in 'failure' state on main. Posts a one-line message to the operator's
+# Fires whenever CI, Test, or Secret Canary finishes in 'failure' state on
+# main (CI/Test gate merges; Secret Canary is a post-merge secret tripwire).
+# Posts a one-line message to the operator's
 # Telegram via the chat-ops bot. If the bot's secrets aren't configured
 # in the repo, the workflow degrades to a GitHub Actions warning
 # annotation so it never red-bars itself.
@@ -18,7 +19,7 @@ name: Notify red main
 
 on:
   workflow_run:
-    workflows: ["CI", "Test"]
+    workflows: ["CI", "Test", "Secret Canary"]
     types: [completed]
 
 # Tier-1 audit (2026-05-21): coalesce notifications when CI flips red

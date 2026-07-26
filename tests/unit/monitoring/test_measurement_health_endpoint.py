@@ -32,9 +32,13 @@ class _FakeDb:
             return list(self._series)
         if "n_incomplete_events" in query:
             return []
-        if "aged_open" in query:  # per-domain stale-open (params = (cutoff, domain))
+        if "aged_open" in query:  # per-domain stale-open (default or class-override CASE)
             assert params is not None
-            cutoff, domain = params
+            # (cutoff, domain) — or (pat1, cut1, …, default_cutoff, domain) for
+            # STALE_OPEN_CLASS_OVERRIDES domains; this endpoint fake only needs
+            # the DEFAULT cutoff (its rows never match an override pattern).
+            domain = params[-1]
+            cutoff = params[0] if len(params) == 2 else params[-2]
             stale_by_key: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = {}
             for r in self._ledger:
                 if r["domain"] != domain:

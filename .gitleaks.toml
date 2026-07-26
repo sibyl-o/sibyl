@@ -27,6 +27,16 @@ regexes = [
   # Test fixture token — explicit string, never used outside the smoke test.
   # tests/integration/dashboard/test_endpoint_smoke.py
   '''test-token-for-smoke-tests-only''',
+
+  # Synthetic fake keys that EXIST to test the secret-canary + fixture-lint
+  # scanners themselves (tests/unit/security/). Not real credentials.
+  '''cc_live_9f3aQ7bZ2xR8nK4wL6pT0yV''',
+  '''aB3xY7zQ9wE2rT5uI8oP1kL4''',
+  # load_env_file parser test fixtures (test_secret_canary.py) — synthetic
+  # KEY=VALUE placeholder values, never real credentials.
+  '''abc123def456ghi''',
+  '''val_1234567890''',
+  '''val_2345678901''',
 ]
 
 # Paths to skip entirely. Use sparingly — skipping a path means we trust
@@ -48,3 +58,15 @@ paths = [
   # JSONs with [REDACTED-*] markers).
   '''^docs/postmortems/2026-05-13-outage/snapshots/''',
 ]
+
+# ─── Custom rules (added to gitleaks' defaults via [extend]) ────────────────
+# A CryptoCompare API key is an opaque token with NO branded prefix, so the
+# default 'generic-api-key' rule can miss it — the exact gap behind the #1435
+# leak (a live key committed into a test fixture). This fires on a long opaque
+# value assigned to a cryptocompare-named field. secretGroup=1 redacts the value.
+[[rules]]
+id = "sibyl-cryptocompare-api-key"
+description = "CryptoCompare API key assigned to a cryptocompare-named field (#1435 class)"
+regex = '''(?i)cryptocompare[-_.a-z0-9]*['"]?\s*[:=]\s*['"]?([a-zA-Z0-9]{32,})['"]?'''
+secretGroup = 1
+keywords = ["cryptocompare"]

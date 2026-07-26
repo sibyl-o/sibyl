@@ -854,15 +854,21 @@ def _run_economics_walk_forward(model_dir: str) -> dict[str, float]:
 
     Economics is event-driven, not season/window based: the rule-based +
     Bayesian model is scored against the known FOMC/CPI/GDP/payrolls event
-    history (``generate_*_events``). ``model_dir`` is unused — the model is
-    rule-based. Maps EconomicsBacktestResult → the canary gate's
-    {hit_rate, ic}: hit_rate ← accuracy, ic ← Brier skill score. Fail-soft → {}.
+    history (``generate_*_events``). ``model_dir`` MUST be threaded into the
+    model: it is where the Bayesian posterior lives
+    (``<model_dir>/bayesian/posterior.json`` + per-indicator posteriors), i.e.
+    the entire artifact the weekly R/Stan retrain produces. Dropping it (the
+    pre-P0-2 bug) scored the same default-constructed rule-based model for
+    BOTH production and candidate — identical metrics, certain rejection, and
+    a production posterior silently frozen for months. Maps
+    EconomicsBacktestResult → the canary gate's {hit_rate, ic}: hit_rate ←
+    accuracy, ic ← Brier skill score. Fail-soft → {}.
     """
     try:
         from sibyl.domains.economics.backtest import EconomicsBacktester
         from sibyl.domains.economics.model import EconomicsPredictionModel
 
-        model = EconomicsPredictionModel()
+        model = EconomicsPredictionModel(model_dir=model_dir)
         backtester = EconomicsBacktester(model=model)
         events = EconomicsBacktester.generate_fed_events()
         events.extend(EconomicsBacktester.generate_cpi_events())
@@ -1252,9 +1258,22 @@ def run_once(
         cand_id = cand.model_id
     else:
         # ── Step 1: train ──────────────────────────────────────────────
-        output_dir = (
-            Path(tempfile.gettempdir()) / f"sibyl_autopilot_{domain}_{int(now.timestamp())}"
-        )
+        # Economics is the one domain whose trainer HONORS --output (the
+        # sports/crypto trainers name their own models/<domain>_<date> dirs and
+        # ignore it), so its candidate must land somewhere DURABLE: a tempdir
+        # candidate is wiped on reboot (gmk /tmp is tmpfs), and a PROMOTED
+        # tempdir candidate would leave production pointing at a vanished path
+        # (P0-2). The dated dir doubles as the registry model_id. It MUST keep
+        # the ``_bayesian`` family token: ``_scan_bayesian_model`` infers the
+        # domain by splitting on ``"_bayesian"`` — a bare ``economics_<ts>``
+        # would register as domain "unknown" and ``_detect_new_model_id``
+        # (which filters by domain) would never find it.
+        if domain == "economics":
+            output_dir = Path("models") / f"economics_bayesian_{now:%Y%m%d_%H%M}"
+        else:
+            output_dir = (
+                Path(tempfile.gettempdir()) / f"sibyl_autopilot_{domain}_{int(now.timestamp())}"
+            )
         train_result = _run_training_subprocess(
             domain,
             output_dir,

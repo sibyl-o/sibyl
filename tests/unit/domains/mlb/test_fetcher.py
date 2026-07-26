@@ -65,6 +65,7 @@ def _make_schedule_response(
     home_pitcher_id: int | None = 592789,
     away_pitcher_id: int | None = 605400,
     game_date: str = "2025-04-05T18:10:00Z",
+    official_date: str | None = None,
     status: str = "Final",
     day_night: str = "night",
     doubleheader: str = "N",
@@ -86,6 +87,7 @@ def _make_schedule_response(
     game: dict = {
         "gamePk": game_pk,
         "gameDate": game_date,
+        **({"officialDate": official_date} if official_date else {}),
         "teams": {"home": home_node, "away": away_node},
         "status": {"detailedState": status},
         "dayNight": day_night,
@@ -121,6 +123,24 @@ class TestParseSchedule:
         raw = _make_schedule_response(game_date="2025-07-04T18:10:00Z")
         games = fetcher._parse_schedule(raw, 2025)
         assert games[0]["game_date"] == date(2025, 7, 4)
+
+    def test_official_date_preferred_over_utc_rollover(self, fetcher: MLBFetcher) -> None:
+        """P0-3a: a 20:05 ET first pitch is 00:05 UTC the NEXT day. Taking
+        .date() of the UTC gameDate stored the evening slate under the wrong
+        day — the (game_date, home, away) join missed, evening games served
+        starved conf-0 stubs, and re-fetches minted duplicate rows under both
+        dates. statsapi's officialDate is the game's local calendar date."""
+        raw = _make_schedule_response(
+            game_date="2026-07-25T00:05:00Z",  # = 2026-07-24 20:05 ET
+            official_date="2026-07-24",
+        )
+        games = fetcher._parse_schedule(raw, 2026)
+        assert games[0]["game_date"] == date(2026, 7, 24)
+
+    def test_missing_official_date_falls_back_to_utc(self, fetcher: MLBFetcher) -> None:
+        raw = _make_schedule_response(game_date="2026-07-25T00:05:00Z")
+        games = fetcher._parse_schedule(raw, 2026)
+        assert games[0]["game_date"] == date(2026, 7, 25)  # legacy behavior
 
     def test_series_fields(self, fetcher: MLBFetcher) -> None:
         raw = _make_schedule_response(series_game_number=2, series_length=3)

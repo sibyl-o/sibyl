@@ -23,6 +23,21 @@ from sibyl.domains.equities.challenger_trainer import (
 from sibyl.models.registry import ModelRegistry
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_registry_backend(monkeypatch):
+    """Pin the JSON backend so these tests never touch a shared DB.
+
+    ``ModelRegistry`` reads ``SIBYL_REGISTRY_BACKEND`` at construction time and
+    ignores an explicit ``path=`` when it is ``pg``. On hosts where the env sets
+    ``pg`` (gmk / dispatch runners), the tmp_path registries below would write to
+    the shared ``model_registry`` table instead, and the monotonic get-or-create
+    version bump would accumulate across runs — so the ``ver == 1`` assertions
+    flake to 3/5/7/…. Forcing ``json`` keeps every registry in this module
+    tmp_path-backed and hermetic, regardless of the ambient env.
+    """
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
+
+
 def _challenger_dir(tmp_path: Path, name: str, features: list[str]) -> Path:
     d = tmp_path / name
     d.mkdir(parents=True, exist_ok=True)

@@ -447,7 +447,34 @@ def run(
     # — NOT the bare equities file. Without this the rstrat leaderboard was
     # computed each run then discarded (only raw rounds survived in state).
     board = tournament.compute_leaderboard()
-    tournament.save_leaderboard(board)
+    leaderboard_path = tournament.save_leaderboard(board)
+    # Write survivorship-bias metadata sidecar next to the leaderboard.
+    try:
+        import tempfile
+
+        meta_path = leaderboard_path.with_suffix(".meta.json")
+        meta = {
+            "universe": "survivor",
+            "note": (
+                "455-ticker Alpaca-actives cache; membership is as-of-today "
+                "(survivor-shaped) — PSRs are optimistic vs a delisted-inclusive "
+                "universe (spec 2026-07-23 §4.3)"
+            ),
+            "as_of": as_of,
+            "n_scored": len(ok_names),
+        }
+        # Atomic write: tmp+rename
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=leaderboard_path.parent, delete=False, suffix=".tmp"
+        ) as tmp:
+            import json
+
+            json.dump(meta, tmp)
+            tmp_path = tmp.name
+        Path(tmp_path).replace(meta_path)
+        logger.info("run_r_strategies: survivorship-bias sidecar written to %s", meta_path)
+    except Exception:  # noqa: BLE001 — sidecar must never block scoring
+        logger.warning("run_r_strategies: failed to write survivorship-bias sidecar", exc_info=True)
     if auto_promote:
         _maybe_auto_promote(tournament, registry, roster=roster, weights_emitted=weights_emitted)
     return tournament

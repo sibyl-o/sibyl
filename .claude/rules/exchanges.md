@@ -19,6 +19,8 @@ paths:
 | IBKR | Socket to IB Gateway (localhost:4001/4002) | `exchanges/ibkr/` |
 | Public.com | Bearer token via SDK (`PUBLIC_API_SECRET`, `PUBLIC_ACCOUNT_ID`) | `exchanges/public/` |
 | Tradier | Bearer access token (`TRADIER_ACCESS_TOKEN`, `TRADIER_ACCOUNT_ID`, `TRADIER_SANDBOX`) | `exchanges/tradier/` |
+| Ironbeam | Username+API-key → Bearer token (`IRONBEAM_USERNAME`, `IRONBEAM_API_KEY`, `IRONBEAM_ACCOUNT_ID`, `IRONBEAM_LIVE`) | `exchanges/ironbeam/` |
+| Bybit | HMAC (`BYBIT_API_KEY`, `BYBIT_API_SECRET`, `BYBIT_TESTNET`) — standalone, NOT a `MarketClient` subclass | `exchanges/bybit/` |
 | Paper | No auth (exchange-agnostic) | `markets/paper_client.py` |
 
 ## Key Patterns

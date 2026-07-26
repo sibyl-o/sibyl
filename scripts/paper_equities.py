@@ -61,9 +61,24 @@ async def _request_with_retry(
     max_retries: int = 3,
     **kwargs: Any,
 ) -> httpx.Response:
-    """HTTP request with exponential backoff for rate limits and transient errors."""
+    """HTTP request with exponential backoff for rate limits and transient errors.
+
+    Retries both HTTP-status transients (429, 5xx) and transport-level
+    transients — timeouts and connection resets. ``httpx.TransportError`` is
+    the base class covering ``ReadTimeout``/``ConnectError``/etc. Those
+    previously propagated uncaught, so a single Alpaca read timeout on the
+    ``/v2/orders`` fetch crashed the daily snapshot oneshot (OPS #2363). The
+    final attempt is left uncaught so a genuine sustained outage still fails
+    loudly rather than being silently swallowed.
+    """
     for attempt in range(max_retries):
-        resp = await getattr(client, method)(url, headers=get_headers(), **kwargs)
+        try:
+            resp = await getattr(client, method)(url, headers=get_headers(), **kwargs)
+        except httpx.TransportError as exc:
+            wait = 2**attempt
+            logger.warning("Transport error (%s), retrying in %ds...", type(exc).__name__, wait)
+            await asyncio.sleep(wait)
+            continue
         if resp.status_code == 429:
             wait = 2 ** (attempt + 1)
             logger.warning("Rate limited (429), retrying in %ds...", wait)
@@ -76,7 +91,8 @@ async def _request_with_retry(
             continue
         resp.raise_for_status()
         return resp
-    # Final attempt without catching
+    # Final attempt without catching — a persistent transport error or bad
+    # status propagates so the operator sees a real outage.
     resp = await getattr(client, method)(url, headers=get_headers(), **kwargs)
     resp.raise_for_status()
     return resp

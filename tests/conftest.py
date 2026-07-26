@@ -67,6 +67,7 @@ _EXTERNAL_CREDENTIAL_ENV_VARS = frozenset(
         "COINMETRICS_API_KEY",
         "CRYPTOQUANT_API_KEY",
         "DATALASTIC_API_KEY",
+        "CRYPTOCOMPARE_API_KEY",  # crypto news/sentiment (#1435 leak class)
         # Brokers / exchanges
         "ALPACA_API_KEY",
         "ALPACA_API_SECRET",

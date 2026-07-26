@@ -499,6 +499,10 @@
     "class": "WIRED_FP",
     "reason": "src/sibyl/cli/__init__.py:1055-1070 - var_backtest() CLI command imports backtest_var and uses it to validate risk forecasts"
   },
+  "src/sibyl/security/fixture_lint.py": {
+    "class": "WIRED_FP",
+    "reason": "Test-time secret-lint (#1435 follow-up): imported+exercised by tests/unit/security/test_fixture_lint.py and test_fixture_lint_repo_guard.py, which scan data fixtures for a real credential on a secret-named field on every PR. Its run path IS the pytest suite (runs in CI); it is intentionally not imported by non-test src."
+  },
   "src/sibyl/supervisor/autonomy_gates.py": {
     "class": "DARK_DEFERRED",
     "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 automation governor; value only as the supervisor scales beyond observe/recommend."
