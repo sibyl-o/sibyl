@@ -172,10 +172,25 @@ class TestBorgExitCodePolicy:
             'sub="$1"\n'
             '[ -n "${FAKE_BORG_CALLS:-}" ] && echo "$sub" >> "$FAKE_BORG_CALLS"\n'
             'case "$sub" in\n'
-            '  create) exit "${FAKE_BORG_CREATE_RC:-0}" ;;\n'
+            "  create)\n"
+            # Model borg's archive atomicity: when FAKE_BORG_ARCHIVES is set and
+            # this create "commits" (default), record the repo::archive name so a
+            # later `borg list` reflects it — even if create then exits >=2. That
+            # is the remote "committed the archive, then the final commit/SSH
+            # teardown dropped" case the script must recover from.
+            '    if [ -n "${FAKE_BORG_ARCHIVES:-}" ] && [ "${FAKE_BORG_CREATE_COMMITS:-1}" = "1" ]; then\n'
+            '      for a in "$@"; do case "$a" in *::*) echo "${a##*::}" >> "$FAKE_BORG_ARCHIVES" ;; esac; done\n'
+            "    fi\n"
+            '    exit "${FAKE_BORG_CREATE_RC:-0}" ;;\n'
             '  prune)  exit "${FAKE_BORG_PRUNE_RC:-0}" ;;\n'
             '  compact) exit "${FAKE_BORG_COMPACT_RC:-0}" ;;\n'
-            '  list) echo "sibyl-archive-1"; exit "${FAKE_BORG_LIST_RC:-0}" ;;\n'
+            "  list)\n"
+            '    if [ -n "${FAKE_BORG_ARCHIVES:-}" ] && [ -f "${FAKE_BORG_ARCHIVES}" ]; then\n'
+            '      cat "${FAKE_BORG_ARCHIVES}"\n'
+            "    else\n"
+            '      echo "sibyl-archive-1"\n'
+            "    fi\n"
+            '    exit "${FAKE_BORG_LIST_RC:-0}" ;;\n'
             '  info) echo \'{"cache":{"stats":{"unique_csize":1024}}}\'; exit 0 ;;\n'
             "  *) exit 0 ;;\n"
             "esac\n"
@@ -197,13 +212,33 @@ class TestBorgExitCodePolicy:
         create_rc: int = 0,
         prune_rc: int = 0,
         list_rc: int = 0,
+        repo_url: str | None = None,
+        track_archives: bool = False,
+        create_commits: bool = True,
     ) -> tuple[subprocess.CompletedProcess, list[str]]:
-        """Run the live path against fake borg/docker; return (result, calls)."""
+        """Run the live path against fake borg/docker; return (result, calls).
+
+        repo_url: use this as BORG_REPO instead of a local dir — pass an
+            ``ssh://`` URL to exercise the remote-repo branches (size check via
+            ``borg info``, and the create-committed recovery). All borg calls
+            still hit the fake binary, so nothing touches the network.
+        track_archives: the fake borg records committed archive names so a later
+            ``borg list`` reflects them (models borg's archive atomicity).
+        create_commits: with ``track_archives``, whether create records the
+            archive BEFORE honoring its exit code — the "committed then dropped"
+            (True) vs "nothing written" (False) distinction.
+        """
         bindir = self._make_fake_bin(tmp_path)
-        repo = tmp_path / "repo"
-        repo.mkdir()  # local repo path -> step 5 uses `du`, not ssh `borg info`
+        if repo_url is not None:
+            repo_value = repo_url
+        else:
+            repo = tmp_path / "repo"
+            repo.mkdir()  # local repo path -> step 5 uses `du`, not ssh `borg info`
+            repo_value = str(repo)
         env_file = tmp_path / "borg.env"
-        env_file.write_text(f"BORG_REPO={repo}\nBORG_PASSPHRASE=testonly\nBACKUP_SIZE_WARN_GB=50\n")
+        env_file.write_text(
+            f"BORG_REPO={repo_value}\nBORG_PASSPHRASE=testonly\nBACKUP_SIZE_WARN_GB=50\n"
+        )
         env_file.chmod(0o600)
         calls = tmp_path / "calls.log"
         env = {
@@ -215,6 +250,9 @@ class TestBorgExitCodePolicy:
             "FAKE_BORG_PRUNE_RC": str(prune_rc),
             "FAKE_BORG_LIST_RC": str(list_rc),
         }
+        if track_archives:
+            env["FAKE_BORG_ARCHIVES"] = str(tmp_path / "committed_archives.log")
+            env["FAKE_BORG_CREATE_COMMITS"] = "1" if create_commits else "0"
         # The live path writes a timestamped dump to /tmp; the prune-error
         # branch aborts before cleaning it up. Sweep any new dumps so the test
         # leaves /tmp as it found it.
@@ -244,6 +282,73 @@ class TestBorgExitCodePolicy:
         assert result.returncode == 2, f"expected abort 2 on create error, got {result.returncode}"
         assert "borg create failed" in result.stderr
         assert "prune" not in called, f"prune ran after a fatal create: {called}"
+
+    def test_create_error_exit2_remote_committed_recovers(self, tmp_path: Path):
+        """Remote (ssh://) repo: create exits 2 but the archive COMMITTED -> continue.
+
+        The offsite borgbase repo can commit the archive (borg prints its
+        --stats block: Repository / Archive name / Archive fingerprint) and THEN
+        exit >=2 when the final repository commit or SSH channel drops on the
+        flaky WAN link (OPS #2407). The archive is safely in the repo, so the run
+        must succeed AND still prune+compact — otherwise the quota-capped offsite
+        repo grows unreclaimed toward its cap (a self-reinforcing failure).
+        """
+        result, called = self._run_live(
+            tmp_path,
+            create_rc=2,
+            repo_url="ssh://fake@offsite.example/./repo",
+            track_archives=True,
+            create_commits=True,
+        )
+        assert result.returncode == 0, (
+            f"committed-archive create error not recovered (rc={result.returncode})\n"
+            f"stderr: {result.stderr}"
+        )
+        assert "prune" in called and "compact" in called, (
+            f"prune/compact skipped after a recoverable remote create blip: {called}"
+        )
+        assert "committed to the remote repo" in result.stderr
+        summary = (tmp_path / "summary.jsonl").read_text()
+        assert '"create_recovered":true' in summary, f"recovery not surfaced in summary: {summary}"
+
+    def test_create_error_exit2_remote_not_committed_is_fatal(self, tmp_path: Path):
+        """Remote repo: create exits 2 and NO archive committed -> abort 2.
+
+        A genuine failure — nothing written; a dropped connection also yields no
+        listable archive — must still fail loud. Recovery never fabricates
+        success from an absent archive (the safe direction).
+        """
+        result, called = self._run_live(
+            tmp_path,
+            create_rc=2,
+            repo_url="ssh://fake@offsite.example/./repo",
+            track_archives=True,
+            create_commits=False,
+        )
+        assert result.returncode == 2, (
+            f"expected abort 2 on a genuine remote create failure, got {result.returncode}\n"
+            f"stderr: {result.stderr}"
+        )
+        assert "borg create failed" in result.stderr
+        assert "prune" not in called, f"prune ran after a fatal create: {called}"
+
+    def test_create_error_exit2_local_committed_still_fatal(self, tmp_path: Path):
+        """Local repo: the committed-archive recovery is remote (ssh://) only.
+
+        A local create exit 2 stays fatal even when the archive would be
+        listable — a local-repo error is likelier a real disk fault worth
+        failing loud on, and the recovery branch is gated on ssh://.
+        """
+        result, called = self._run_live(
+            tmp_path,
+            create_rc=2,
+            track_archives=True,
+            create_commits=True,  # archive "present", but the local repo isn't ssh://
+        )
+        assert result.returncode == 2, (
+            f"local create error must stay fatal, got {result.returncode}\nstderr: {result.stderr}"
+        )
+        assert "prune" not in called, f"prune ran after a fatal local create: {called}"
 
     def test_prune_warning_exit1_is_not_fatal(self, tmp_path: Path):
         """borg prune exit 1 (warning) -> backup succeeds, compact still runs."""
