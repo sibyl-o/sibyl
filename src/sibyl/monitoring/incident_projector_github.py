@@ -66,7 +66,7 @@ def ensure_issue(
     explicitly opts in, this function never reaches the create block, no
     matter how many times it's called. The sweep's ``run_reconcile`` is the
     only caller that passes ``allow_create=True`` — it is single-flighted
-    by an flock, making it the sole place in the system that can ever
+    by a flock, making it the sole place in the system that can ever
     create a new GitHub issue. Every branch above the create block (return-
     existing, adopt, D4) must remain pure or idempotent-only so repeated
     gated calls are always safe to retry.
