@@ -37,7 +37,7 @@ The incident system now records real incidents in PG and projects them to real G
 | # | Decision |
 |---|---|
 | A | New module `src/sibyl/monitoring/incident_slack.py`: `SlackClient` (thin `chat.postMessage` wrapper, mirrors `GitHubClient`'s shape — `from_env()`, injectable runner for tests) + `SlackProjector` (implements the same `.project(action: dict) -> None` interface as `DryRunProjector`/`GitHubProjector`). |
-| B | New tiny module `src/sibyl/monitoring/incident_projector_composite.py`: `CompositeProjector` fans `.project(action)` out to a list of projectors, each independently fail-soft (one raising doesn't stop the others). `incident_hook.py`'s `_select_projector` is extended to build `CompositeProjector([GitHubProjector(...), SlackProjector(...)])` when both are configured, or either alone, or neither (falls back to `DryRunProjector`) — no change to `IncidentIngress` itself. |
+| B | New tiny module `src/sibyl/monitoring/incident_projector_composite.py`: `CompositeProjector` fans `.project(action)` out to a list of projectors, in list order, each independently fail-soft (one raising doesn't stop the others). `incident_hook.py`'s `_select_projector` is extended to build `CompositeProjector([GitHubProjector(...), SlackProjector(...)])` — **`GitHubProjector` always listed first** — when both are configured, or either alone, or neither (falls back to `DryRunProjector`); no change to `IncidentIngress` itself. |
 | C | **Acknowledge** and **Snooze** both write `incidents.muted_until` (Acknowledge = `now() + 1 hour` fixed; Snooze = an explicit duration the operator picks: 4h / 24h / until tomorrow 09:00 **server-local time**, i.e. gmk's system timezone (confirmed US/Eastern from observed `EDT` timestamps) — no new timezone dependency or per-operator preference, matching every other `now()`-based timestamp already used throughout `incident_store.py`). `SlackProjector` checks `muted_until` before posting a `recurrence` notice — if still in the future, skip silently (PG/GitHub recording is completely unaffected; only the Slack *notice* is suppressed). `open` notices are never suppressed (a brand-new incident can't already be muted). |
 | D | **Resolved** button calls `store.mark_operator_resolved(incident_id)` then, if `gh_issue_number` is set, `client.close(number, f"Resolved via Slack by <@{actor}>")` — the exact same store/client methods P1b already built for the reconcile-detected operator-close path, just invoked synchronously and immediately from the button instead of waiting for the sweep to notice a GitHub-side close. |
 | E | **Pin for follow-up** adds a `follow-up` GitHub label to the incident's issue via a new `GitHubClient.add_label(number, label)` method (mirrors `create_issue`'s `gh issue edit <n> --add-label <label>` shape). The `follow-up` label must exist on the repo before use (operator/deploy step, matching how `incident`/`sev/*`/`domain/*` were pre-created for P1b) — `gh` validates label existence client-side and errors otherwise. No PG state. |
@@ -76,6 +76,10 @@ Slack button click (slack_app.py, Socket Mode, separate process)
 
 ## 5. Design
 
+### 5.0 Why `GitHubProjector` must run before `SlackProjector` in the composite
+
+Post-concurrency-fix (#1478), neither `open` nor `recurrence` creates a GitHub issue synchronously on the live path (`allow_create` defaults `False`) — so ordering never affects whether a *create* happens. It does affect **adopt**: `GitHubProjector`'s own `ensure_issue` call can adopt-by-marker (stamping `gh_issue_number` in PG) within the *same* event if the sweep created the ticket moments earlier. If `SlackProjector` ran first and read `store.get(incident_id)` before that adopt landed, its notice would show "pending" for a ticket that, microseconds later, actually exists — cosmetically stale, not a correctness bug (the *next* recurrence's notice would show it correctly), but free to avoid by fixing the list order so `GitHubProjector`'s adopt (if any) commits before `SlackProjector` reads the row.
+
 ### 5.1 `SlackProjector.project(action)` — message content and posting
 
 Reads from the `action` dict (already carries `incident_id`, `occurrence_count` — same shape `GitHubProjector` already consumes, no ingress change needed) plus one `store.get(incident_id)` call for `severity`/`domain`/`signature_debug`/`gh_issue_number`/`state`. Redacts the same way `ensure_issue` does (reuses `sibyl.monitoring.incident_redact.redact` — no new redaction logic).
@@ -112,12 +116,11 @@ Handles `ack`, `snooze_4h`, `snooze_24h`, `snooze_tomorrow`, `resolve`, `pin` �
 
 ```python
 def add_label(self, number: int, label: str) -> None:
-    """gh issue edit <n> --add-label <label>. Idempotent (adding an
-    already-present label is a no-op per gh's own behavior). Retried via
-    the same _run_with_retry path as comment/close."""
+    """gh issue edit <n> --add-label <label>. Retried via the same
+    _run_with_retry path as comment/close."""
 ```
 
-Follows the exact retry/idempotency conventions already established for `comment`/`close` — no new error-handling pattern introduced.
+**Verified against the real repo (2026-07-26):** `gh issue edit 1479 --add-label incident` on an issue that already carries that label returns `rc=0` — genuinely idempotent server-side, unlike `close`/`reopen` (which raise a non-zero exit on repeat and need the `_ALREADY_RE` short-circuit). `add_label` therefore needs **only** the plain retry path (`_run_with_retry`) — no `_ALREADY_RE`-style idempotency check, since there is no "already labeled" error case to special-case.
 
 ## 6. Testing
 
@@ -125,7 +128,7 @@ Follows the exact retry/idempotency conventions already established for `comment
 - `CompositeProjector`: two fake projectors, one raises on `.project()` — assert the other still gets called and the composite itself doesn't raise.
 - `incident_slack_actions.handle_incident_action`: one test per action_id against fake `store`/`gh_client`, mirroring `test_incident_ensure.py`'s fake-based style — `ack`/`snooze_*` assert the right `set_muted_until` argument (exact timestamp math for each duration); `resolve` asserts both `mark_operator_resolved` and `client.close` are called, and that `close` is skipped when `gh_issue_number` is `None`; `pin` asserts `add_label(number, "follow-up")`.
 - `slack_app.py`: one routing test for `INCIDENT_ACTION_RE` mirroring the existing `rec_decision` test's shape (patch `handle_incident_action`, assert it's called with the parsed action + value, assert `respond(replace_original=True)`).
-- `GitHubClient.add_label`: mirrors the existing `comment`/`close` tests (argv shape, retry-on-transient, idempotent-if-already-present via the existing `_ALREADY_RE` path if `gh` reports "already has label" — verify `gh`'s actual behavior/exit code for a duplicate `--add-label` before assuming it needs the idempotency path at all; it may simply no-op with `rc=0`).
+- `GitHubClient.add_label`: argv shape (`gh issue edit <n> --add-label <label>`) + retry-on-transient (via `_run_with_retry`, same as `comment`) — no idempotency-check test needed (verified `rc=0` on a duplicate label, §5.5).
 - `incident_store.get()`: extend the existing test to assert `muted_until` is present in the returned dict; `set_muted_until`: assert the UPDATE SQL + args.
 - No real Slack API calls in any unit test (matches the existing `slack_app.py` test convention — mocked Bolt/`AsyncApp`).
 - `just pre-push` green. No migration (column already exists).
