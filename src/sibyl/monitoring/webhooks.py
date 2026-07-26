@@ -191,6 +191,10 @@ class WebhookConfig:
     # it via `WebhookNotifier(config=..., chat_action_hook=fn)`.
     chat_action_severities: frozenset[str] = frozenset({"warning"})
 
+    # Incident bridge (spec §5). Actionable severities that fan into
+    # IncidentIngress. critical+warning become incidents; info is notice-only.
+    incident_severities: frozenset[str] = frozenset({"critical", "warning"})
+
     def __post_init__(self) -> None:
         if self.require_https:
             for url in self.urls:
@@ -301,6 +305,7 @@ class WebhookNotifier:
         config: WebhookConfig | None = None,
         *,
         chat_action_hook: Any = None,
+        incident_hook: Any = None,
     ) -> None:
         self.config = config or WebhookConfig()
         self._total_sent = 0
@@ -315,11 +320,14 @@ class WebhookNotifier:
         # imports — caller wires the hook to ChatActions().request_alert.
         self._chat_action_hook = chat_action_hook
         self._total_chat_actions = 0
+        # Incident bridge hook: callable (event_type, message, severity, details)
+        # fired fail-soft for severities in config.incident_severities.
+        self._incident_hook = incident_hook
 
     # -- Factory ------------------------------------------------------------
 
     @classmethod
-    def from_env(cls) -> WebhookNotifier:
+    def from_env(cls, *, incident_hook: Any = None) -> WebhookNotifier:
         """Create a notifier from environment variables.
 
         Reads:
@@ -328,6 +336,10 @@ class WebhookNotifier:
         - ``SIBYL_WEBHOOK_ENABLED``: "0" or "false" to disable
         - ``SIBYL_WEBHOOK_TIMEOUT``: timeout in seconds (default 5)
         - ``SIBYL_WEBHOOK_LARGE_TRADE_CENTS``: threshold (default 500)
+
+        ``incident_hook`` is not read from the environment — callers that
+        want the incident bridge wired pass it explicitly (see
+        ``sibyl.monitoring.incident_hook.build_ingress``).
         """
         urls_raw = os.environ.get("SIBYL_WEBHOOK_URLS", "")
         urls = [u.strip() for u in urls_raw.split(",") if u.strip()]
@@ -355,7 +367,8 @@ class WebhookNotifier:
                 enabled=enabled,
                 timeout_s=timeout_s,
                 large_trade_threshold_cents=threshold,
-            )
+            ),
+            incident_hook=incident_hook,
         )
 
     # -- Core ---------------------------------------------------------------
@@ -453,6 +466,14 @@ class WebhookNotifier:
                     )
             except Exception as exc:  # noqa: BLE001 — never break webhook on hook failure
                 logger.warning("chat_action_hook raised: %s", exc)
+
+        # Incident bridge (spec §5): fan actionable alerts into the incident
+        # source-of-truth. Best-effort — never breaks the webhook send path.
+        if self._incident_hook is not None and sev in self.config.incident_severities:
+            try:
+                self._incident_hook(event_type, message, sev, details)
+            except Exception as exc:  # noqa: BLE001 — never break webhook on hook failure
+                logger.warning("incident_hook raised: %s", exc)
 
         channel = channel_for_severity(sev)
         bot_token = os.environ.get("SLACK_BOT_TOKEN", "").strip()
