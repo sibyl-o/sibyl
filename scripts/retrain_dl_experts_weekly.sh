@@ -69,23 +69,24 @@ PY="${SIBYL_DL_COHORT_PY:-/home/sibyl/sibyl/.venv/bin/python}"
 ARCHES=(tft mamba itransformer kan wavenet)
 
 # Row cap applied AFTER generate_samples, per arch (see the driver's
-# --max-samples help). Sized for THIS unit's MemoryMax=12G cgroup cap.
+# --max-samples help). Sized for THIS unit's MemoryMax=12G cgroup cap,
+# against the BINDING arch (wavenet), not a flat rescale of the old constant.
 #
-# OOM FIX (2026-07-26, OPS #2408): the default was 150000 — but that number is
-# the driver help's sizing for a 30 GB cap, NOT this unit's 12G (MemoryMax=12G
-# has been set since 2026-04-23; the 150000 was copied in from the 30 GB help
-# text on 2026-06-01). A single arch's working set — the
-# (samples x lookback x n_features) float32 sequence tensor plus its
-# train/val/normalized copies, all live at once in <arch>Trainer.train — exceeds
-# 12G at 150000 rows, so the FIRST arch (tft) OOM-killed the unit on 2026-07-26,
-# the per-arch-isolation fix's first weekly run. That isolation (below) bounds
-# the cohort to ONE arch's peak, but that peak itself was over-cap. The binding
-# arch is wavenet (lookback=60 — 2x tft's per-sample sequence memory), so the cap
-# must fit IT. 60000 = 150000 * (12/30) rescales the driver's 30G sizing to the
-# 12G cap, keeping even wavenet's tensors under it with headroom. Dial down
-# further (or via the env var) if a single arch ever presses the cap; raise it
-# only alongside the unit's MemoryMax.
-MAX_SAMPLES="${SIBYL_DL_COHORT_MAX_SAMPLES:-60000}"
+# OOM FIX (2026-07-26, OPS #2408): the default was 150000 — the driver help's
+# sizing for a 30 GB cap, copied in on 2026-06-01, NOT this unit's 12G
+# (MemoryMax=12G since 2026-04-23). The FIRST arch (tft) OOM-killed the unit
+# on 2026-07-26. A flat `150000 * (12/30) = 60000` rescale is NOT actually
+# safe: using the driver help's own documented formula (samples x lookback x
+# 214 features x 4 bytes, multiplied 3-4x for torch buffers — the same
+# formula the help text uses to explain the 2026-05-19 872k-sample/73GB
+# incident), the binding arch — wavenet, lookback=60, 2x tft's per-sample
+# sequence memory — lands at 9.2-12.3 GB at 60000 samples: at or over the 12G
+# cap, with ~zero headroom. 40000 gives wavenet 6.2-8.2 GB, real headroom
+# under the same worst-case multiplier (the lighter archs, lookback 24-30,
+# have far more room at 40000 and are not the constraint). Dial down further
+# (or via the env var) if a single arch ever presses the cap; raise it only
+# alongside the unit's MemoryMax, and re-derive against wavenet specifically.
+MAX_SAMPLES="${SIBYL_DL_COHORT_MAX_SAMPLES:-40000}"
 
 # Sample-frame cache on REAL disk. NOT under /tmp: gmk's /tmp is tmpfs, whose
 # pages are charged to this unit's memory cgroup and would eat into MemoryMax.

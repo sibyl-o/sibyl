@@ -177,20 +177,32 @@ class TestPerArchIsolation:
         assert "--max-samples" not in warm, warm
 
     def test_default_max_samples_sized_for_12g_cap(self, tmp_path: Path):
-        """The production default (env unset) must fit the unit's 12G cap.
+        """The production default (env unset) must fit the unit's 12G cap,
+        with headroom, for the BINDING arch (wavenet, lookback=60) — not
+        just the lighter archs.
 
         OPS #2408: the default was 150000 — the driver help's sizing for a
-        30 GB MemoryMax cap — but the unit sets MemoryMax=12G, so a single
-        arch's sequence tensor + its train/val/normalized copies exceeded 12G
-        and the first arch (tft) was OOM-killed. The default must forward a
-        12G-sized cap and never regress to the 30G-sized 150000.
+        30 GB MemoryMax cap — but the unit sets MemoryMax=12G, so the first
+        arch (tft, lookback=30) was OOM-killed. A flat `150000 * (12/30) =
+        60000` rescale (the first fix attempt) is NOT actually safe: using
+        the driver help's own documented formula (samples * lookback *
+        214 features * 4 bytes, multiplied 3-4x for torch buffers — the same
+        formula that explains the 2026-05-19 872k-sample/73GB incident),
+        wavenet at 60000 samples lands at 9.2-12.3 GB — at or over the 12G
+        cap, with ~zero headroom. 40000 gives wavenet 6.2-8.2 GB, real
+        headroom under the same worst-case multiplier. The default must
+        never regress to either the 30G-sized 150000 or the under-margined
+        60000.
         """
         _, called, _ = _run(tmp_path, omit_max_samples=True)
         arch_calls = [c for c in called if "--arch " in c]
         assert arch_calls, f"no per-arch training calls recorded: {called}"
         for line in arch_calls:
-            assert "--max-samples 60000" in line, f"default not 12G-sized: {line}"
+            assert "--max-samples 40000" in line, f"default not sized with wavenet headroom: {line}"
             assert "--max-samples 150000" not in line, f"regressed to the 30 GB-sized cap: {line}"
+            assert "--max-samples 60000" not in line, (
+                f"regressed to the under-margined 60000: {line}"
+            )
 
 
 class TestFailureHandling:
