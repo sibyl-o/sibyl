@@ -163,6 +163,12 @@ jobs:
         # branch commits included, per the comment above), just not siblings'.
         run: gitleaks detect --source . --config .gitleaks.toml --baseline-path .gitleaks-baseline.json --log-opts="HEAD" --redact --no-banner --exit-code 1
 
+  # The secret-VALUE canary (greps the tree for live /etc/sibyl/env values) lives
+  # in its own workflow — .github/workflows/secret-canary.yml — because it must
+  # run ONLY on the trusted default branch (post-merge + scheduled), never on a
+  # pull_request. Keeping it out of this PR-triggered workflow makes that trust
+  # boundary structural, not a per-job `if:`.
+
   # `lint:` job lives in test.yml — it runs the broader `src/ tests/`
   # variant plus the drift-lint gates. Audit 2026-05-16 consolidated the
   # duplicate ruff run.
