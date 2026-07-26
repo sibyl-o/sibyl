@@ -1,46 +1,6 @@
 # the name by which the project can be referenced within Serena/when chatting with the LLM.
 project_name: "sibyl"
 
-# list of languages for which language servers are started (LSP backend only); choose from:
-#   ada                 al                  angular             ansible             bash
-#   bsl                 clojure             cpp                 cpp_ccls            crystal
-#   csharp              csharp_omnisharp    cue                 dart                elixir
-#   elm                 erlang              fortran             fsharp              gdscript
-#   go                  groovy              haskell             haxe                hlsl
-#   html                java                json                julia               kotlin
-#   latex               lean4               lua                 luau                markdown
-#   matlab              msl                 nix                 ocaml               pascal
-#   perl                php                 php_phpactor        php_phpantom        powershell
-#   python              python_jedi         python_pyrefly      python_ty           r
-#   rego                ruby                ruby_solargraph     rust                scala
-#   scss                solidity            svelte              swift               systemverilog
-#   terraform           toml                typescript          typescript_vts      vue
-#   yaml                zig
-#   (This list may be outdated; generated with scripts/print_language_list.py;
-#   For the current list, see values of Language enum here:
-#   https://github.com/oraios/serena/blob/main/src/solidlsp/ls_config.py)
-# For some languages, there are alternative language servers, e.g. csharp_omnisharp, ruby_solargraph.)
-# Note:
-#   - For C, use cpp
-#   - For JavaScript, use typescript
-#   - For Angular projects, use angular (subsumes typescript+html; requires `npm install` in the project root)
-#   - For Svelte projects, use svelte (subsumes typescript/javascript for .svelte projects; requires npm)
-#   - For SCSS / Sass / plain CSS, use scss (some-sass-language-server handles all three)
-#   - For Free Pascal/Lazarus, use pascal
-# Special requirements:
-#   Some languages require additional setup/installations.
-#   See here for details: https://oraios.github.io/serena/01-about/020_programming-languages.html#language-servers
-# When using multiple languages, the first language server that supports a given file will be used for that file.
-# The first language is the default language and the respective language server will be used as a fallback.
-# Note that when using the JetBrains backend, language servers are not used and this list is correspondingly ignored.
-languages:
-- python
-- ocaml
-- r
-- bash
-- toml
-- yaml
-
 # the encoding used by text files in the project
 # For a list of possible encodings, see https://docs.python.org/3.11/library/codecs.html#standard-encodings
 encoding: "utf-8"
@@ -50,6 +10,13 @@ ignore_all_files_in_gitignore: true
 
 # list of additional paths to ignore in this project.
 # Same syntax as gitignore, so you can use * and **.
+# Important: quote patterns that start with `*`, otherwise YAML treats them as aliases.
+# Example:
+#   ignored_paths:
+#     - "examples/**"
+#     - ".worktrees/**"
+#     - "**/bin/**"
+#     - "**/obj/**"
 # Note: global ignored_paths from serena_config.yml are also applied additively.
 ignored_paths:
 - "models/**/*.bin"
@@ -105,18 +72,18 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   mode). 9 exchanges: Kalshi, Polymarket, Alpaca, Kraken, IBKR, Public.com (primary
   brokerage, SDK-wrapped, commission-free; Festina executor target), Bybit (crypto
   funding-harvest LOB capture), Tradier (US equities+options, sandbox/live), Ironbeam
-  (CME futures execution). 7 domains: NFL
-  (XGBoost, PostgreSQL), Crypto (XGBoost+BetaCal, parquet), Economics (rule-based
-  + Bayesian, FRED), MLB (XGBoost, 151 features, PostgreSQL), NHL (XGBoost, PostgreSQL),
-  Weather (bias-corrected GFS+XGBoost, Open-Meteo+NWS+GFS Ensemble), Equities (LightGBM
-  LambdaRank, Polygon/FMP/SEC EDGAR/UW) + futures plugin (ADR-003, CME contract parser). OCaml sibyl-dx derivatives engine (~249 .ml
-  lib+test files, pricing/Greeks/vol arb/market making) kept as Greeks library for
-  equity options overlays + 10 measured paper options arms (sibyl-strat@, ADR-023). Production models: NFL v4 (92 features, 62.5% holdout acc,
-  AUC 0.677, supersedes v3), Crypto
-  v16b (53 features, 84.49% acc, 0.934 AUC), Equities v7 (97 features, IC=0.139, IR=1.056),
-  Equities v8_use_meta_features shadow_production (IC=0.158, IR=1.221, PBO=0.0). Festina loop
-  closed end-to-end on paper 2026-04-18: signals→ConvictionComposite →operator gate
-  (HOLD/WATCH/TRIM/EXIT)→ConvictionAllocator (long-only convex QP via scipy SLSQP)→paper
+  (CME futures execution). 7 domains: NFL (XGBoost, PostgreSQL), Crypto (XGBoost+BetaCal,
+  parquet), Economics (rule-based + Bayesian, FRED), MLB (XGBoost, 151 features, PostgreSQL),
+  NHL (XGBoost, PostgreSQL), Weather (bias-corrected GFS+XGBoost, Open-Meteo+NWS+GFS
+  Ensemble), Equities (LightGBM LambdaRank, Polygon/FMP/SEC EDGAR/UW) + futures plugin
+  (ADR-003, CME contract parser). OCaml sibyl-dx derivatives engine (~249 .ml lib+test
+  files, pricing/Greeks/vol arb/market making) kept as Greeks library for equity options
+  overlays + 10 measured paper options arms (sibyl-strat@, ADR-023). Production models:
+  NFL v4 (92 features, 62.5% holdout acc, AUC 0.677, supersedes v3), Crypto v16b (53
+  features, 84.49% acc, 0.934 AUC), Equities v7 (97 features, IC=0.139, IR=1.056),
+  Equities v8_use_meta_features shadow_production (IC=0.158, IR=1.221, PBO=0.0). Festina
+  loop closed end-to-end on paper 2026-04-18: signals→ConvictionComposite →operator
+  gate (HOLD/WATCH/TRIM/EXIT)→ConvictionAllocator (long-only convex QP via scipy SLSQP)→paper
   executor (idempotent ledger). Closed-loop research factory live on NucBox 2026-04-25:
   research_queue (PG) → claude routines (audit/hypothesis/ tournament) → real walk-forward
   IC tournament → digest delivery via OpenClaw + /promote with 4 gates. OpenClaw ×
@@ -126,20 +93,23 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   under /api/portal/chatops/* + Bloomberg- density chatops.html (4-pane, /ws/live
   live updates) + migration 010 PG LISTEN/NOTIFY for cross-process state-change fan-out.
   Also: 7 SQL schemas, 6 Stan Bayesian models (no LSP). Python 3.13 + OCaml, src layout,
-  ~1216 source files, ~1644 test .py files (~26.5K unit collected + 722 integration), ~404K src
-  LOC, 55 alembic migrations, 467 deploy units (as of 2026-07-23). R-strategy flywheel
-  suite (r_strategies/, 70 .R files incl. 26 strategies + shared _common.R helpers)
-  feeds the `rstrat` PSR/DSR tournament weekly (sibyl-r-strategies.timer) — research/
-  paper-only, no capital routed (#1411/#1419/#1420/#1423/#1424). Fast-domain flywheel
-  COMPLETE (phases 0-5 + ADR-023, #1199..#1226): 12 pre-registered paper sleeves accruing
-  net-of-cost PnL vs control_1n/benchmark_putwrite; falsification bar decidable ~2026-08-19. Self-improving flywheel + cross-side lessons store live as of 2026-04-26:
-  PG-backed lessons table (migration 011), AnomalyToTicketSubscriber, tournament
-  auto-promote on strict gates, weekly_lessons_synthesis (Sun 12:00 UTC) closes the
-  loop end-to-end. Online-learning flywheel completed 2026-05-09 for paper-mode prediction
-  markets: NHL/economics/KXFEDDECISION settlers wired in factory.py, daily kill-switch
-  auto-recovery (00:05 UTC), SettlementEvent.domain fallback via DomainRegistry,
-  FRED MACRO_SERIES expanded with 11 release indicators, ETF OHLCV ingest wired
-  (16 ETFs daily 06:30 UTC), MLB ingest timer wired (07:30 UTC). Entry: src/sibyl/cli/,
+  ~1220 source files, ~1658 test .py files (~27.6K unit collected + 775 integration),
+  ~408K src LOC, 55 alembic migrations, 473 deploy units (238 system + 235 user, as of
+  2026-07-24). R-strategy
+  flywheel suite (r_strategies/, 84 .R files — 37 discoverable wave-2-P1 sleeves
+  [35 scoring + 2 null] + shared _common.R + 3 retired) feeds the `rstrat`
+  PSR/DSR tournament weekly (sibyl-r-strategies.timer) — research/ paper-only, no
+  capital routed (#1411/#1419/#1420/#1423/#1424/#1448/#1466). Fast-domain
+  flywheel COMPLETE (phases 0-5 + ADR-023, #1199..#1226): 12 pre-registered paper
+  sleeves accruing net-of-cost PnL vs control_1n/benchmark_putwrite; falsification
+  bar decidable ~2026-08-19. Self-improving flywheel + cross-side lessons store live
+  as of 2026-04-26: PG-backed lessons table (migration 011), AnomalyToTicketSubscriber,
+  tournament auto-promote on strict gates, weekly_lessons_synthesis (Sun 12:00 UTC)
+  closes the loop end-to-end. Online-learning flywheel completed 2026-05-09 for paper-mode
+  prediction markets: NHL/economics/KXFEDDECISION settlers wired in factory.py, daily
+  kill-switch auto-recovery (00:05 UTC), SettlementEvent.domain fallback via DomainRegistry,
+  FRED MACRO_SERIES expanded with 11 release indicators, ETF OHLCV ingest wired (16
+  ETFs daily 06:30 UTC), MLB ingest timer wired (07:30 UTC). Entry: src/sibyl/cli/,
   Factory: src/sibyl/cli/factory.py. Festina CLI: src/sibyl/cli/festina_cli.py with
   9 subcommands. Festina core: src/sibyl/trading/festina/. Chat-ops core: src/sibyl/chat_ops/.
   Migrations 004-007 Festina; 008 research_queue; 009 chat_actions; 010 chat_actions_notify
@@ -222,3 +192,43 @@ ls_additional_workspace_folders: []
 #     - "./subproject2"
 ls_workspace_folders:
 - .
+
+# list of language servers to start when using the LSP backend; choose from:
+#   ada                 al                  angular             ansible             bash
+#   bsl                 clojure             cpp                 cpp_ccls            crystal
+#   csharp              csharp_omnisharp    cue                 dart                elixir
+#   elm                 erlang              fortran             fsharp              gdscript
+#   go                  groovy              haskell             haxe                hlsl
+#   html                java                json                julia               kotlin
+#   latex               lean4               lua                 luau                markdown
+#   matlab              msl                 nix                 ocaml               pascal
+#   perl                php                 php_phpactor        php_phpantom        powershell
+#   python              python_jedi         python_pyrefly      python_ty           r
+#   rego                ruby                ruby_solargraph     rust                scala
+#   scss                solidity            svelte              swift               systemverilog
+#   terraform           toml                typescript          typescript_vts      vue
+#   yaml                zig
+#   (This list may be outdated; generated with scripts/print_language_list.py;
+#   For the current list, see values of Language enum here:
+#   https://github.com/oraios/serena/blob/main/src/solidlsp/ls_config.py)
+# For some languages, there are several alternative language servers, e.g. csharp_omnisharp, ruby_solargraph.)
+# Note:
+#   - For C, use cpp
+#   - For JavaScript, use typescript
+#   - For Angular projects, use angular (subsumes typescript+html; requires `npm install` in the project root)
+#   - For Svelte projects, use svelte (subsumes typescript/javascript for .svelte projects; requires npm)
+#   - For SCSS / Sass / plain CSS, use scss (some-sass-language-server handles all three)
+#   - For Free Pascal/Lazarus, use pascal
+# Special requirements:
+#   Some language servers require additional setup/installations.
+#   See here for details: https://oraios.github.io/serena/01-about/020_programming-languages.html#language-servers
+# When using multiple language servers, the first language server that supports a given file will be used for that file.
+# The first language server is the default language and the respective language server will be used as a fallback.
+# Note that when using the JetBrains backend, language servers are not used and this list is correspondingly ignored.
+language_servers:
+- python
+- ocaml
+- r
+- bash
+- toml
+- yaml

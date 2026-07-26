@@ -82,6 +82,21 @@ Every out-of-script ssh probe passed while the unit failed "Host key verificatio
 failed" — the diagnostic that finally discriminated was an `ExecStartPre` echo of
 `$BORG_RSH` inside the unit's own environment.
 
+**Offsite create-teardown recovery (OPS #2407, 2026-07-25):** over the flaky home
+upload, `borg create` can COMMIT the archive — it prints its `--stats` block
+(`Repository:` / `Archive name:` / `Archive fingerprint:`) — and THEN exit `>=2`
+when the final repository commit or the SSH channel drops. The archive is safely
+in the repo, so `borg_backup.sh` now (for `ssh://` repos only) checks
+`borg list` for the archive and, if it committed, logs a `WARN` and continues to
+prune/compact instead of aborting — aborting would both cry wolf AND skip
+prune/compact, letting this quota-capped repo grow unreclaimed toward its cap. A
+recovered run exits 0 and stamps `"create_recovered":true` into
+`/var/log/sibyl-borg-backup.jsonl`. A genuine failure (nothing written; a dropped
+connection also lists no archive) still aborts loud. **Operator:** a one-off
+`create_recovered:true` is a benign WAN blip; recurring ones mean a chronically
+flaky link OR the borgbase free tier nearing its 10 GB cap — check
+`borg info "$BORG_REPO"` and tighten offsite retention if so.
+
 ## Drill cadence & how to re-verify
 
 ```bash

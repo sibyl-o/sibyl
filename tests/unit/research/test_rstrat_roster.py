@@ -46,3 +46,15 @@ def test_default_row_for_unlisted():
     assert row == RosterRow(name="brand_new_sleeve")
     assert row.kind == "strategy" and row.timeout_s == 900 and row.cost_bps == 5.0
     assert row.assumed_daily_turnover == 0.25 and row.pit_confidence == "high"
+    assert row.edge == "" and row.pkg == ""
+
+
+def test_edge_and_pkg_parse(tmp_path):
+    p = _write(
+        tmp_path,
+        '[kalman_trend]\nkind = "strategy"\nedge = "State-space local-linear-trend following"\n'
+        'pkg = "KFAS"\n',
+    )
+    roster = load_roster(p)
+    assert roster["kalman_trend"].edge == "State-space local-linear-trend following"
+    assert roster["kalman_trend"].pkg == "KFAS"

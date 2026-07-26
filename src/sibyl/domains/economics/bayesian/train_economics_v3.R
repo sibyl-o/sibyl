@@ -20,8 +20,14 @@
 #   Rscript train_economics_v3.R --test  # Smoke test with synthetic data
 #
 # Dependencies:
-#   install.packages(c("cmdstanr", "posterior", "jsonlite", "arrow"))
+#   install.packages(c("cmdstanr", "posterior", "jsonlite", "nanoparquet"))
 #   cmdstanr::install_cmdstan()
+#
+# Parquet reads use nanoparquet (pure C, zero system deps), NOT arrow: the
+# libarrow C++ toolchain breaks on every R minor upgrade (the 4.6.1 install of
+# 2026-06-24 silently killed this trainer for a month — P0-2), whereas
+# nanoparquet installs in seconds and reads pandas/pyarrow-written files fine.
+# Same rationale as r_strategies/_common.R.
 
 suppressPackageStartupMessages({
   library(cmdstanr)
@@ -127,7 +133,7 @@ load_all_fred_data <- function(data_dir = "data/crypto") {
   for (series_id in FRED_SERIES) {
     path <- file.path(data_dir, paste0("macro_", series_id, ".parquet"))
     if (file.exists(path)) {
-      df <- arrow::read_parquet(path)
+      df <- nanoparquet::read_parquet(path)
       macro_data[[series_id]] <- df
       cat(sprintf("  Loaded %s: %d rows\n", series_id, nrow(df)))
     } else {

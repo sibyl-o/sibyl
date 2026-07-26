@@ -43,6 +43,36 @@ _ET = ZoneInfo("America/New_York")
 # All prefixes that identify MLB contracts on Kalshi.
 MLB_PREFIX = "KXMLB"
 
+# Kalshi's MLB ticker codes for SEVEN teams differ from the Baseball-Reference
+# codes every DB frame is keyed by (``TEAM_MAP`` in ``data/fetcher.py``:
+# mlb_games, mlb_game_pitching/batting, rosters). Emitting the raw Kalshi code
+# made every join for these teams miss → NaN feature families → the starvation
+# guard's honest 0.5/conf-0 stub → the quality gate blocked the contract and it
+# vanished from the alpha ledger (P0-3a, 2026-07-24: the "conf-0 subset" was
+# exactly the matchups involving ≥1 of these seven). Normalize AT THE PARSE
+# BOUNDARY so one canonical (BR) vocabulary flows to the augment join, the
+# extractors, the cohort mirror, and live_secondary.
+_KALSHI_TO_BR: dict[str, str] = {
+    "AZ": "ARI",  # Arizona Diamondbacks
+    "ATH": "OAK",  # Athletics
+    "KC": "KCR",  # Kansas City Royals
+    "SD": "SDP",  # San Diego Padres
+    "SF": "SFG",  # San Francisco Giants
+    "TB": "TBR",  # Tampa Bay Rays
+    "WSH": "WSN",  # Washington Nationals
+}
+
+
+def _br(team: str) -> str:
+    """Kalshi ticker team code → the canonical Baseball-Reference code.
+
+    One-way by design: nothing reconstructs a Kalshi ticker from parser
+    output (tickers always come from Kalshi API listings; ``game_key`` is a
+    process-local cache key), so discarding the raw code is safe.
+    """
+    return _KALSHI_TO_BR.get(team, team)
+
+
 # Month abbreviation -> integer mapping for KXMLBGAME date parsing.
 _MONTH_MAP: dict[str, int] = {
     "JAN": 1,
@@ -120,10 +150,13 @@ class MLBContractParser(ContractParser):
             minute = int(m.group(5))
             combined = m.group(6).upper()
             team = m.group(7).upper()
+            # Split on the RAW Kalshi codes (the ticker's own vocabulary),
+            # THEN normalize everything to BR codes for downstream joins.
             split = self._split_away_home(combined, team)
             if split is None:
                 return None
-            away, home = split
+            away, home = _br(split[0]), _br(split[1])
+            team = _br(team)
             game_date = f"{year}-{month:02d}-{day:02d}"
             # The ticker's HH:MM is ET, not UTC. Convert to a FULL UTC start (not a
             # lossy HH:MM): astimezone carries the date rollover a late game crossing
@@ -154,7 +187,7 @@ class MLBContractParser(ContractParser):
         m = _WIN_PATTERN.match(contract_id)
         if m:
             year = 2000 + int(m.group(1))
-            team = m.group(2).upper()
+            team = _br(m.group(2).upper())
             return ContractMetadata(
                 domain="mlb",
                 contract_type="win",
@@ -169,7 +202,7 @@ class MLBContractParser(ContractParser):
         m = _SPREAD_PATTERN.match(contract_id)
         if m:
             year = 2000 + int(m.group(1))
-            team = m.group(2).upper()
+            team = _br(m.group(2).upper())
             line = float(m.group(3))
             return ContractMetadata(
                 domain="mlb",
@@ -205,7 +238,7 @@ class MLBContractParser(ContractParser):
         m = _WS_PATTERN.match(contract_id)
         if m:
             year = 2000 + int(m.group(1))
-            team = m.group(2).upper()
+            team = _br(m.group(2).upper())
             return ContractMetadata(
                 domain="mlb",
                 contract_type="world_series",
@@ -221,7 +254,7 @@ class MLBContractParser(ContractParser):
         if m:
             year = 2000 + int(m.group(1))
             league = m.group(2).upper()  # "AL" or "NL"
-            team = m.group(3).upper()
+            team = _br(m.group(3).upper())
             return ContractMetadata(
                 domain="mlb",
                 contract_type="pennant",
@@ -238,7 +271,7 @@ class MLBContractParser(ContractParser):
         if m:
             year = 2000 + int(m.group(1))
             division = m.group(2).upper()
-            team = m.group(3).upper()
+            team = _br(m.group(3).upper())
             return ContractMetadata(
                 domain="mlb",
                 contract_type="division",
@@ -256,7 +289,7 @@ class MLBContractParser(ContractParser):
         m = _WS_SHORT_PATTERN.match(contract_id)
         if m:
             year = 2000 + int(m.group(1))
-            team = m.group(2).upper()
+            team = _br(m.group(2).upper())
             return ContractMetadata(
                 domain="mlb",
                 contract_type="world_series",

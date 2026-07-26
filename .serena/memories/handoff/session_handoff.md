@@ -1,60 +1,20 @@
-# Session handoff — 2026-07-17 (mac, domain workstreams while the arcs soak + /sync)
+# Session handoff — 2026-07-24 (R-strategy wave-2 Phase 1 shipped+deployed; M5/sibyl-o migration archived)
 
-All paper, no live-capital change. This session ran the interstitial work while the
-major arcs soak (ADR-025 MLB look-1 accruing, Aug-19 prereg frozen, crypto v17
-post-fix). A 7-agent per-domain audit + full panel consult produced a ranked plan;
-executed top-down, every item panel-reviewed + gmk-deployed + live-verified.
+## What shipped today (all merged + gmk-deployed)
 
-## Shipped this session (all merged + deployed)
-- **#1379 weather settler city-code + series refresh** — `normalize_city` in the
-  settler (NY had 678 legs/0 settled ever = the fleet's only measurement FAIL) +
-  `_WEATHER_SERIES` to the 5 live mapped cities. NY 0→328 settled in 90s.
-- **#1380 economics KXGDP settler + release-date parser + live contract list**;
-  **#1381 E3 Phase A** — settler carries realized scalars for the ladder-CRPS scorer.
-  Deadline: FOMC Jul-29 + Q2 GDP Jul-30 settle the 3,983-recorded/0-settled chain.
-- **#1382 NFL prep** — tournament bar 0.62→0.636 (ADR-024 honest) + Sat injuries
-  refresh unit; gmk ops: deployed the never-deployed #1253 retrain timer + fixed the
-  dead-idling cohort daemon config (3 real predictors).
-- **#1383 basis tick 86→588** — un-dead the IBKR futures quote path (Error 300 since
-  Jul-13; 86 was never legal for FUT).
-- **#1384 E4 quarantine + sleeve kills** (operator-approved, panel 6/7) — 3,226
-  strike-less economics orphans quarantined `unresolvable_instrument:`; measurement_health
-  now excludes quarantined rows (defuses the mid-Aug stale_open trip). Killed
-  sibyl-strat@{butterfly,gamma_scalp} per ADR-023 §3-D4; `docs/preregistration/2026-08-19-campaign-log.md`
-  records both + the mark-noise structural observation (all strat@ arms 4-12x levered).
-- **#1390 weather IEM archive fallback** — settled the ~296 aged NY legs
-  (api.weather.gov ~1wk retention); **measurement-health FAIL→warn (last FAIL cleared)**,
-  settled events 24→36 → **W-c ≥25 trigger FIRED**.
-- **#1392 weather W-c PAVA coherence** — Option A model-side memoized coherent ladder
-  (panel 6/6 + 2 impl rounds); `ladder_cache.py` + `_coherent_ladder_probability`
-  finally call the tested PAVA. Live proof: NY/CHI exceedance ladders strictly monotone.
+- **PR #1459 — M5 aged-open settlement reconciler + NFL class-aware stale-open window.** Sole v1.1 code gate closed. Detail archived: `handoff/_archive/session_handoff_2026-07-24_m5-reconciler-sibylo-migration`.
+- **Repo migrated to `sibyl-o/sibyl`** (GitHub Enterprise, Team plan). Branch protection classic, 7 required checks. Full quirk list in mac auto-memory `reference_sibyl_o_migration.md`.
+- **PR #1448 — R-strategy wave-2 Phase 0** ("fix the instrument"): 3 latent promotion-gate blockers closed (pred_std floor rescaled to return-vol units; `model_id_for` registry-prefix fix so promotion targets the registered id; self-promotion-refusal fix on empty R-sleeve parent lineage), `roster.toml` sidecar manifest, net-of-cost scoring, contract-v2 weights emission (`Σw·r == return` reconciliation @ 1e-9), ever-tried `n_trials` floor (PG `strategy_trials`), parallel runner (`--workers 4`), retire CLI (`scripts/retire_r_strategy.py`), 2 frozen null sleeves. gmk-deployed, dud amnesty retired 3 wave-1 sleeves (#1450: `pca_residual_reversal`/`wavelet_multiscale_trend`/`threshold_ar_router`).
+- **PR #1466 — R-strategy wave-2 Phase 1** ("breadth"): 12 new sleeves (SSA/MSGARCH/EMD/fastICA/dtwclust/rEDM/range-vol themes) → 37 discoverable (35 scoring + 2 null). Panel-mandated `rstrat_scaled_ew_book` shared timing-sleeve book helper (fixes an index-vs-sleeve-panel constituent-set divergence that could break the reconciliation invariant). Live 4-leg price-cache splits audit found the real cache IS split-adjusted, with one genuine data error (CRWD pre-2023-06-29 prefix ~4× mis-scaled — OPS ticket 2368, not a split). `GAS` package found archived off CRAN 2025-12-19 (the design spec's flagged archival risk was `rEDM`, which turned out fine) — substituted via `rugarch`'s Student-t df as the tail-thickness signal. T11 (`dtw_pattern`) caught a fabricated-position bug (thin-neighbor-pool names zero-fed instead of excluded) via an adversarial fixture, fixed pre-merge. Merged via `just safe-merge --force` (see below); gmk-deployed (R packages provisioned, unit synced, 52 stale daemons restarted).
+  - **CI secret-scan false positive, root-caused not worked around.** #1466's `secret-scan` check failed post-merge-worthy on every other check green. Verified via a controlled comparison — an entirely unrelated concurrent PR (#1467) showed the IDENTICAL `leaks found: 9` on a completely disjoint commit set (zero shared commits with #1466), while `origin/main`'s own push-triggered scan was clean (`no leaks found`) with no new commits landing since that clean run. Conclusion: this is a pre-existing, repo-wide PR-vs-push gitleaks-scan discrepancy (not content introduced by wave-2), most likely closed once PR #1464 ("Phase-1 secret-leak hardening," still open, carries the canary-fixture/baseline-regen commits) merges. Matches established repo precedent (`feedback_ci_actions_billing_block` mac memory) for exactly this class of red — merged with `just safe-merge 1466 --force`, reason logged.
+  - **gmk R-package ABI gotcha found + fixed**: `dtwclust` failed to LOAD (not compile) via two stale apt-installed transitive deps (`proxy`, then `htmltools`) whose `.so` files were built against an older R ABI than gmk's current R 4.6.1 — fixed by explicit `install.packages(lib=<user_lib>)` reinstall of each, one level at a time. Full writeup + the reusable diagnostic: Serena `systems/gmk_r_worker_apt_abi_mismatch`.
+- **`/sync` pass (this session)**: stats refreshed (1220 src / 84 R / 473 deploy / 27.6K unit+775 integration tests), CLAUDE.md + `.claude/rules/exchanges.md` + this domain_symbol_index gained the previously-undocumented Ironbeam exchange (+ Bybit in the rules file) and the `observability` (sentry-sdk) pyproject extra, `docs/KEY_CLASSES.md` gained an R-strategy wave-2 section (6 Python-side files had zero prior documentation), `r_strategies/README.md` already comprehensively updated as part of #1466 itself. `research/README.md`'s per-category summaries are stale since 2026-02-27 (missing 6 whole categories, ~46% of items) — flagged, NOT fixed this pass (out of scope for a mechanical sync; needs a dedicated rewrite or generator script).
 
-## Open / soaking (untouched, waiting)
-- ADR-025 MLB look-1: accruing toward n=100 (daily `sibyl-adr025-mlb-look1.timer`,
-  verdict ~late-Jul-Aug); NHL forward-gate wired (#1389, parallel session), data-bound
-  until Oct-7.
-- Aug-19 prereg §§1-8 FROZEN (options sleeves booking/manifest/cost/control_1n + crypto
-  paired ledger). Weather CRPS is observe-only, NOT frozen.
-- Economics E3 Phase B (Fed-partition RPS + ladder-CRPS scoreboard routes) — the
-  follow-up to #1381's scalars. Crypto v17 calibrator refit — accrual-gated post-fix.
-- Weather residual: weather_v2 stale_open (~300 June legs beyond IEM reach) may need the
-  same quarantine-class disposition if they never drain.
+## Live state / open threads
 
-## STRAND resolved (#1395, merged 2026-07-17)
-The v1.1 promotion-evidence strand stashed on the primary was RECOVERED — scoped, not
-wholesale. Diffing it vs current main showed its release-check scaffolding
-(`verify_v1_1_release.py` + `just v1-1-release-check`, R1-R6) was **superseded by #1388's
-landed `release-check-v11` → `verify_release_criteria.sh --v11`** (9 ADR-026 M-criteria).
-So #1395 kept only the net-new substance — `tournament.py`'s `effective_*` hoist +
-`promotion_evidence()` stamping a complete audit record into BOTH the auto_promotion lesson
-and the auto-executed chat-action — plus its test, the honest-framing doc reframes
-(seed_equities_challenger + runbook + KEY_CLASSES + ADR-019 #1142 reconciliation), and two
-rescued Serena memories. Dropped the superseded validator/justfile/release-doc + TODOS/ROADMAP
-planning prose. Panel-reviewed (6/7); every "blocker" (hoist equivalence, closure late-binding,
-lost coverage) was refuted against source. Stash dropped post-merge. See
-[[feedback_scoped_recovery_of_stranded_work]], [[feedback_serena_memories_stranded_in_primary]].
-
-## Lessons this session
-- fix one link → re-verify LIVE → expect another (weather settler → back-settle → IEM aged-leg gap → then W-c coherence, a 4-link chain all live-verified).
-- pre-decided fix shapes can be RIGHT in intent yet wrong in mechanism once grounded (W-c "crypto-#1352 memoized ladder" was right, but weather has no scan cache → had to BUILD the sibling-threshold plumbing crypto got free).
-- panel = prior, source = proof (refuted xgb-bleed + concurrent-collision against source/deployment; accepted stale-memo + event-tear and fixed with the panel's own remedies).
+- v1.1 P0 remainder (next sessions): P0-2 economics evaluator model_dir fix, P0-3 MLB serve-health conf-0 stub subset + MLB/NHL dual-writer race, P0-4 dead-daemon alerting + promotion try-restart. P1 hygiene batch (weather retrain honesty, NHL EDGE seasons hardcode, SIBYL_RETRAIN_CONSUMER, alpha_decay wire, worktree-ify gmk routines).
+- R-strategy wave-2 Phase 2+ (cull-bar automation + HRP-over-vintages meta entrant on the accumulating snapshots) is next per the original 6-phase design spec (`docs/superpowers/specs/2026-07-23-rstrat-wave2-design.md`) — not yet requested/started.
+- PR #1464 (secret-scan/gitleaks baseline hardening) still open — worth checking whether it actually closes the PR-vs-push scan discrepancy once merged (or whether that needs a separate fix).
+- External checkpoints: **Sun 2026-07-26 ~16:00 UTC** first panel-of-N synthesizer run (verify); Sun 2026-07-26 03:00 UTC r-strategies weekly run (~37 scored, `n_trials_floor >= 40`, zero promotions expected — new sleeves need 4-round streaks); Mon 07:00 UTC LLM-challenger maturity; **2026-08-19** pre-registered decision look → M1/M2/M4.
+- research/README.md category-summary staleness (flagged above) — a real but non-urgent gap; consider a generator script (no `research/README.md` sync script currently exists, unlike `just stats-fix` for CLAUDE.md).
+- Crypto RV soak (`sibyl-crypto-rv-soak.service`) continues; v18 flag stays OFF until soak GO + operator sign-off.

@@ -73,7 +73,7 @@ keys not in the example; the `sibyl-env-readable.service` ensures every
 | `PUBLIC_API_SECRET` | `src/sibyl/exchanges/public/` SDK | Public.com web → API → regenerate; SDK auto-refreshes within session |
 | `PUBLIC_ACCOUNT_ID` | Same | Static account ID |
 
-### Market data (5 keys)
+### Market data (6 keys)
 
 | Key | Used by | Rotates how |
 |---|---|---|
@@ -82,6 +82,7 @@ keys not in the example; the `sibyl-env-readable.service` ensures every
 | `POLYGON_API_KEY` | Equities tick + bar data | polygon.io dashboard → regenerate |
 | `ALPHAVANTAGE_API_KEY` | Equities fallback fetcher | alphavantage.co → request new key |
 | `FINNHUB_API_KEY` | Equities sentiment / news | finnhub.io dashboard → regenerate |
+| `CRYPTOCOMPARE_API_KEY` | Crypto news/sentiment (`domains/crypto/llm_signals/refresh.py`) — News v2 | min-api.cryptocompare.com dashboard → regenerate; free tier rate-limited (#1442) |
 
 ### LLM (1 key)
 
