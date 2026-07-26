@@ -9,8 +9,6 @@ entry point is fail-soft: the alert path must never break.
 from __future__ import annotations
 
 import logging
-import time
-from collections.abc import Callable
 from typing import Any
 
 from sibyl.monitoring import incident_policy as policy
@@ -35,13 +33,10 @@ class IncidentIngress:
         projector: Any,
         *,
         rate_limit_seconds: float = 3600.0,
-        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._store = store
         self._projector = projector
         self._rate_limit_s = rate_limit_seconds
-        self._clock = clock
-        self._last_projected: dict[str, float] = {}
 
     # -- Adapters for the two stacks' native hook shapes --------------------
 
@@ -120,10 +115,9 @@ class IncidentIngress:
         )
 
         # 5. Storm coalescing: project a NEW incident always; project a recurrence
-        #    at most once per rate-limit window per signature.
-        now = self._clock()
+        #    at most once per rate-limit window per signature, durably (the store's
+        #    claim_projection_slot is the coalesce clock — no in-memory state here).
         if res.inserted:
-            self._last_projected[sig_hash] = now
             self._project(
                 {
                     "action": "open",
@@ -133,19 +127,16 @@ class IncidentIngress:
                     "occurrence_count": res.occurrence_count,
                 }
             )
-        else:
-            last = self._last_projected.get(sig_hash, float("-inf"))
-            if now - last >= self._rate_limit_s:
-                self._last_projected[sig_hash] = now
-                self._project(
-                    {
-                        "action": "recurrence",
-                        "incident_id": res.id,
-                        "inserted": False,
-                        "signature": sig_debug,
-                        "occurrence_count": res.occurrence_count,
-                    }
-                )
+        elif self._store.claim_projection_slot(res.id, self._rate_limit_s):
+            self._project(
+                {
+                    "action": "recurrence",
+                    "incident_id": res.id,
+                    "inserted": False,
+                    "signature": sig_debug,
+                    "occurrence_count": res.occurrence_count,
+                }
+            )
 
     def _project(self, action: dict[str, Any]) -> None:
         try:

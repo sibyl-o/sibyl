@@ -8,21 +8,9 @@ from sibyl.monitoring.incident_ingress import IncidentIngress
 from sibyl.monitoring.incident_store import IncidentUpsert
 
 
-class _Clock:
-    def __init__(self):
-        self.t = 0.0
-
-    def __call__(self):
-        return self.t
-
-
-def _ingress(store, projector, clock):
-    return IncidentIngress(store, projector, rate_limit_seconds=60.0, clock=clock)
-
-
 def test_info_severity_is_ignored():
     store, projector = MagicMock(), MagicMock()
-    _ingress(store, projector, _Clock()).handle(
+    IncidentIngress(store, projector).handle(
         event_type="system",
         message="fyi",
         severity="info",
@@ -34,56 +22,54 @@ def test_info_severity_is_ignored():
     projector.project.assert_not_called()
 
 
-def test_new_actionable_incident_records_and_projects_open():
+def test_new_incident_projects_open():
     store, projector = MagicMock(), MagicMock()
     store.record.return_value = IncidentUpsert(id=1, occurrence_count=1, inserted=True)
     store.active_incident.return_value = None
-    _ingress(store, projector, _Clock()).handle(
+    IncidentIngress(store, projector).handle(
         event_type="ledger_drift",
-        message="drift 3.5",
+        message="d",
         severity="critical",
         domain="crypto",
-        entity="kraken",
+        entity="k",
         details={},
     )
-    store.record.assert_called_once()
-    action = projector.project.call_args[0][0]
-    assert action["action"] == "open"
-    assert action["inserted"] is True
+    assert projector.project.call_args[0][0]["action"] == "open"
+    store.claim_projection_slot.assert_not_called()  # inserts always project
 
 
-def test_recurrence_within_window_is_coalesced_not_reprojected():
+def test_recurrence_projects_only_when_slot_claimed():
     store, projector = MagicMock(), MagicMock()
     store.record.return_value = IncidentUpsert(id=1, occurrence_count=2, inserted=False)
     store.active_incident.return_value = None
-    clock = _Clock()
-    ing = _ingress(store, projector, clock)
-    ing.handle(
+    store.claim_projection_slot.return_value = False  # coalesced
+    IncidentIngress(store, projector).handle(
         event_type="ledger_drift",
         message="d",
         severity="critical",
         domain="crypto",
-        entity="kraken",
+        entity="k",
         details={},
     )
-    projector.project.reset_mock()
-    clock.t = 5.0  # within the 60s window
-    ing.handle(
+    projector.project.assert_not_called()
+
+    store.claim_projection_slot.return_value = True  # slot won
+    IncidentIngress(store, projector).handle(
         event_type="ledger_drift",
         message="d",
         severity="critical",
         domain="crypto",
-        entity="kraken",
+        entity="k",
         details={},
     )
-    projector.project.assert_not_called()  # coalesced
+    assert projector.project.call_args[0][0]["action"] == "recurrence"
 
 
 def test_recovery_event_schedules_close():
     store, projector = MagicMock(), MagicMock()
     store.active_incident.return_value = 9
     store.schedule_close.return_value = True
-    _ingress(store, projector, _Clock()).handle(
+    IncidentIngress(store, projector).handle(
         event_type="paper_daemon_recovered",
         message="ok",
         severity="info",
@@ -97,7 +83,7 @@ def test_recovery_event_schedules_close():
 def test_inhibited_event_is_not_recorded():
     store, projector = MagicMock(), MagicMock()
     store.active_incident.return_value = 3  # an active kill_switch exists
-    _ingress(store, projector, _Clock()).handle(
+    IncidentIngress(store, projector).handle(
         event_type="risk_breach",
         message="breach",
         severity="critical",
@@ -113,4 +99,4 @@ def test_hooks_are_fail_soft():
     store, projector = MagicMock(), MagicMock()
     store.record.side_effect = RuntimeError("PG down")
     # Must NOT raise — the alert path is sacrosanct.
-    _ingress(store, projector, _Clock()).webhook_hook("ledger_drift", "d", "critical", {})
+    IncidentIngress(store, projector).webhook_hook("ledger_drift", "d", "critical", {})

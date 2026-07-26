@@ -6,12 +6,17 @@ whether the run meets the spec's P0 exit criteria:
   500-event storm -> <=5 issues, <=2 transitions/signature/hr, zero double-creates.
 
 Coverage inventory documents which alert emit sites reach ingress. The AlertManager
-path in P0 validates dedup only; inhibition & recovery require the event_type-aware
-WebhookNotifier stack (P1 wiring).
+path validates dedup and inhibition behavior via explicit event_type metadata on
+convenience methods (alert_kill_switch, alert_drawdown_warning, alert_risk_breach);
+the WebhookNotifier stack is auto-wired via from_env. Canonicalization aligns the
+policy vocabulary for inhibition/recovery gates (keyed on active_incident(event_type, domain)),
+making those gates reachable across both stacks. Free-title AlertManager callers remain
+title-keyed (distinct incidents within the stack).
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -20,11 +25,18 @@ from sibyl.monitoring.incident_store import IncidentUpsert
 
 
 class FakeIncidentStore:
-    """In-memory emulation of the incidents table's active-uniqueness contract."""
+    """In-memory emulation of the incidents table's active-uniqueness contract.
 
-    def __init__(self) -> None:
+    Also emulates ``claim_projection_slot`` (durable per-incident coalesce),
+    keyed off an injected clock so the harness can simulate the rate-limit
+    window without wall-clock sleeps.
+    """
+
+    def __init__(self, clock: Callable[[], float] | None = None) -> None:
         self._by_sig: dict[str, dict[str, Any]] = {}  # active incidents
         self._next_id = 1
+        self._clock = clock or (lambda: 0.0)
+        self._last_projected: dict[int, float] = {}  # incident_id -> last claim time
 
     def record(
         self,
@@ -48,14 +60,26 @@ class FakeIncidentStore:
             }
             self._by_sig[signature_hash] = row
             self._next_id += 1
+            self._last_projected[row["id"]] = self._clock()
             return IncidentUpsert(id=row["id"], occurrence_count=1, inserted=True)
         row["count"] += 1
         row["pending_close"] = False  # a new fault cancels a scheduled close
         return IncidentUpsert(id=row["id"], occurrence_count=row["count"], inserted=False)
 
+    def claim_projection_slot(self, incident_id: int, window_seconds: float) -> bool:
+        """Emulates the store's atomic UPDATE ... WHERE last_projected_at < now() - window."""
+        last = self._last_projected.get(incident_id, float("-inf"))
+        if self._clock() - last >= window_seconds:
+            self._last_projected[incident_id] = self._clock()
+            return True
+        return False
+
     def active_incident(self, event_type: str, domain: str | None) -> int | None:
-        matching = [r for r in self._by_sig.values()
-                    if r["event_type"] == event_type and r["domain"] == domain]
+        matching = [
+            r
+            for r in self._by_sig.values()
+            if r["event_type"] == event_type and r["domain"] == domain
+        ]
         if not matching:
             return None
         return int(max(matching, key=lambda r: r["id"])["id"])
@@ -106,12 +130,10 @@ class StormReport:
 
 
 def run_storm(events: list[dict], *, rate_limit_seconds: float) -> StormReport:
-    store = FakeIncidentStore()
-    projector = _CountingProjector()
     t = {"v": 0.0}
-    ingress = IncidentIngress(
-        store, projector, rate_limit_seconds=rate_limit_seconds, clock=lambda: t["v"]
-    )
+    store = FakeIncidentStore(clock=lambda: t["v"])
+    projector = _CountingProjector()
+    ingress = IncidentIngress(store, projector, rate_limit_seconds=rate_limit_seconds)
     for i, ev in enumerate(events):
         t["v"] = float(i)  # 1 simulated second between events
         ingress.handle(
@@ -142,13 +164,13 @@ _EMIT_SITES = [
         "site": "cli/factory.py:3012",
         "reaches_ingress": True,
         "note": (
-            "P0 validates DEDUP ONLY via this stack: inhibition & recovery/auto-close "
-            "key on webhook event_type CONSTANTS (kill_switch, paper_daemon_recovered, "
-            "...), but AlertManager callers pass prose titles with no event_type "
-            "metadata, so alert_hook falls back to event_type=title and those policy "
-            "paths never match. Inhibition/recovery activate in P1 when the "
-            "event_type-carrying WebhookNotifier stack is wired (or alert_hook learns "
-            "a title->event_type map)."
+            "Validates dedup and inhibition: the 3 convenience methods "
+            "alert_kill_switch, alert_drawdown_warning, alert_risk_breach stamp "
+            "explicit event_type, aligning the policy vocabulary (inhibition/recovery "
+            "gates key on active_incident(event_type, domain)) and making those gates "
+            "reachable across both stacks. WebhookNotifier stack is auto-wired via "
+            "from_env. Free-title AlertManager callers without a convenience-method "
+            "equivalent remain title-keyed for dedup (distinct incidents within the stack)."
         ),
     },
     {

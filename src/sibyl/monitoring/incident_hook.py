@@ -1,14 +1,14 @@
 """Env-gated builder that wires IncidentIngress to the alert stacks.
 
-Returns None (-> no-op wiring) unless SIBYL_INCIDENTS_ENABLED is truthy.
+Returns None (-> no-op wiring) unless SIBYL_INCIDENTS_ENABLED is truthy AND a
+bounded PG reachability probe succeeds (see ``_pg_reachable``).
 
-NOTE: this does NOT verify PG connectivity. SibylDatabase builds its pool
-lazily, so a genuinely-down PG is only discovered on the FIRST alert dispatch
-(swallowed fail-soft, but it pays a synchronous connect-timeout on the
-alert-path tail, e.g. inside AlertManager.alert()).
-P1 TODO before flipping SIBYL_INCIDENTS_ENABLED=1 in prod: add an explicit
-short-timeout PG ping here and return None if it fails, so a down PG degrades
-to no-op wiring instead of adding latency to the alert path.
+``get_ingress()`` is the production entrypoint: a process-singleton built
+once (flag-gated + PG-probed) and cached for the life of the process, so the
+webhook stack (``webhooks.WebhookNotifier.from_env``) and the alert stack
+(``cli.factory``) share exactly one ``IncidentIngress`` instance.
+``build_ingress()`` remains the un-cached builder — callers that want a
+fresh instance (or the singleton internals) still use it.
 
 P0 runs dry-run: the projector logs but writes nothing to GitHub.
 """
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 
 logger = logging.getLogger(__name__)
 
@@ -25,8 +26,39 @@ def _truthy(name: str) -> bool:
     return os.environ.get(name, "0").strip().lower() in ("1", "true", "yes", "on")
 
 
+def _pg_reachable(timeout_s: int = 3) -> bool:
+    """Bounded PG connectivity probe.
+
+    Opens (and immediately closes) a real connection with a short
+    ``connect_timeout`` so a down/unreachable PG degrades ``get_ingress()``
+    to no-op wiring instead of adding latency to the alert-dispatch path the
+    first time an incident-severity alert fires.
+    """
+    try:
+        import psycopg2
+
+        from sibyl.db import SibylDatabaseConfig, connect_host
+
+        cfg = SibylDatabaseConfig.from_env()
+        conn = psycopg2.connect(
+            host=connect_host(cfg.host),
+            port=cfg.port,
+            dbname=cfg.dbname,
+            user=cfg.user,
+            password=cfg.password,
+            connect_timeout=timeout_s,
+        )
+        conn.close()
+        return True
+    except Exception:  # noqa: BLE001 — incidents must never break startup
+        logger.warning("incident: PG unreachable, disabling incident wiring", exc_info=True)
+        return False
+
+
 def build_ingress():  # -> IncidentIngress | None
     if not _truthy("SIBYL_INCIDENTS_ENABLED"):
+        return None
+    if not _pg_reachable():
         return None
     try:
         from sibyl.monitoring.incident_ingress import IncidentIngress
@@ -37,3 +69,28 @@ def build_ingress():  # -> IncidentIngress | None
     except Exception:  # noqa: BLE001 — incidents must never break startup
         logger.warning("incident ingress unavailable; incidents disabled", exc_info=True)
         return None
+
+
+_INGRESS_LOCK = threading.Lock()
+_INGRESS: object | None = None
+_BUILT = False
+
+
+def get_ingress():  # -> IncidentIngress | None
+    """Process-singleton ingress (built once, flag-gated + PG-probed)."""
+    global _INGRESS, _BUILT  # noqa: PLW0603
+    if _BUILT:  # fast path, no lock
+        return _INGRESS
+    with _INGRESS_LOCK:
+        if not _BUILT:  # double-checked
+            _INGRESS = build_ingress()
+            _BUILT = True
+    return _INGRESS
+
+
+def reset_ingress() -> None:
+    """Test-only: drop the cached singleton so the next ``get_ingress()`` rebuilds."""
+    global _INGRESS, _BUILT  # noqa: PLW0603
+    with _INGRESS_LOCK:
+        _INGRESS = None
+        _BUILT = False

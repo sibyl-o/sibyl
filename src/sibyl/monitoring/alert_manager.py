@@ -240,7 +240,7 @@ class AlertManager:
             AlertLevel.WARNING,
             f"Risk Breach: {layer}",
             f"{reason} (contract: {contract_id})",
-            {"layer": layer, "contract_id": contract_id},
+            {"event_type": "risk_breach", "layer": layer, "contract_id": contract_id},
         )
 
     def alert_kill_switch(self, reason: str, equity_cents: int) -> Alert | None:
@@ -249,7 +249,7 @@ class AlertManager:
             AlertLevel.CRITICAL,
             "Kill Switch Activated",
             f"{reason} (equity: ${equity_cents / 100:.2f})",
-            {"reason": reason, "equity_cents": equity_cents},
+            {"event_type": "kill_switch", "reason": reason, "equity_cents": equity_cents},
         )
 
     def alert_drawdown_warning(
@@ -262,7 +262,7 @@ class AlertManager:
             AlertLevel.WARNING,
             "Drawdown Warning",
             f"Drawdown at {drawdown_pct:.1%} (equity: ${equity_cents / 100:.2f})",
-            {"drawdown_pct": drawdown_pct, "equity_cents": equity_cents},
+            {"event_type": "drawdown", "drawdown_pct": drawdown_pct, "equity_cents": equity_cents},
         )
 
     # ------------------------------------------------------------------

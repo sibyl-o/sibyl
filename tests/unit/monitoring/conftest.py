@@ -203,3 +203,21 @@ def _reset_portal_hot_caches():
         _ds._reset_units_cache()
     except Exception:
         pass
+
+
+@pytest.fixture(autouse=True)
+def _reset_incident_ingress_singleton():
+    """Reset the incident-ingress module singleton after each test.
+
+    ``incident_hook.get_ingress()`` caches ``_INGRESS``/``_BUILT`` process-wide;
+    a test that builds it (e.g. the singleton-identity test) would otherwise leak
+    a live ingress into later tests' ``WebhookNotifier.from_env()`` calls under
+    xdist. Mirrors the other singleton-reset fixtures in this file.
+    """
+    yield
+    try:
+        from sibyl.monitoring import incident_hook
+
+        incident_hook.reset_ingress()
+    except Exception:  # noqa: BLE001 — teardown must never fail a test
+        pass

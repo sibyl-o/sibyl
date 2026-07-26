@@ -54,15 +54,21 @@ class IncidentStore:
     ) -> IncidentUpsert:
         """Insert a new incident OR bump an existing active one (atomic)."""
         with self._db.transaction() as conn, conn.cursor() as cur:
+            # NOTE: last_projected_at=now() here is INTENT-to-project (the recurrence
+            # rate-limit cursor), NOT proof a projection succeeded. P1b's real GitHub
+            # projection MUST gate issue creation on `github_issue_number IS NULL`, never
+            # on last_projected_at — a crash between this commit and the external write
+            # would otherwise permanently suppress the issue.
             cur.execute(
                 "INSERT INTO incidents "
                 "(signature_hash, signature_debug, event_type, domain, entity, "
-                " severity, state, occurrence_count, payload) "
-                "VALUES (%s, %s, %s, %s, %s, %s, 'open', 1, %s::jsonb) "
+                " severity, state, occurrence_count, last_projected_at, payload) "
+                "VALUES (%s, %s, %s, %s, %s, %s, 'open', 1, now(), %s::jsonb) "
                 f"ON CONFLICT (signature_hash) WHERE state IN {_ACTIVE_STATES} "
                 "DO UPDATE SET "
                 "  occurrence_count = incidents.occurrence_count + 1, "
                 "  last_seen_at = now(), "
+                "  recovery_pending_since = NULL, "
                 "  severity = CASE "
                 "    WHEN EXCLUDED.severity = 'critical' OR incidents.severity = 'critical' "
                 "      THEN 'critical' "
@@ -87,6 +93,23 @@ class IncidentStore:
             incident_id=incident_id, inserted=inserted, state=row_state, severity=row_severity
         )
         return IncidentUpsert(id=incident_id, occurrence_count=count, inserted=inserted)
+
+    def claim_projection_slot(self, incident_id: int, window_seconds: float) -> bool:
+        """Atomically claim the projection slot for a recurrence (durable coalesce).
+
+        Returns True if this caller won the slot (project now), False if a prior
+        projection is still within ``window_seconds`` (coalesce). Race-safe across
+        processes: two concurrent claims can never both return True.
+        """
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE incidents SET last_projected_at = now() "
+                "WHERE id = %s AND (last_projected_at IS NULL "
+                "OR last_projected_at < now() - (%s * interval '1 second')) "
+                "RETURNING id",
+                (incident_id, window_seconds),
+            )
+            return cur.fetchone() is not None
 
     def schedule_close(self, incident_id: int) -> bool:
         """Recovery seen — SCHEDULE a close (hysteresis). Any later fault cancels it."""

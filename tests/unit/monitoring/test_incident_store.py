@@ -55,6 +55,29 @@ def test_record_new_incident_reports_inserted(fake_db):
     assert json.loads(args[-1]) == {"message": "drift 3.50"}  # payload last, json.dumps'd
 
 
+def test_record_do_update_cancels_pending_close(fake_db):
+    """A new fault (recurrence bump) must cancel any scheduled close (I3).
+
+    schedule_close()'s docstring promises "Any later fault cancels it" — the
+    DO UPDATE SET must clear recovery_pending_since, else due_closes() would
+    auto-close an incident that just re-faulted.
+    """
+    db, cur = fake_db
+    cur.fetchone.return_value = (42, 2, False, "open", "critical")
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        IncidentStore().record(
+            signature_hash="abc",
+            signature_debug="d",
+            event_type="ledger_drift",
+            domain="crypto",
+            entity="kraken",
+            severity="critical",
+            payload={},
+        )
+    sql, _ = cur.execute.call_args[0]
+    assert "recovery_pending_since = NULL" in sql
+
+
 def test_record_recurrence_reports_not_inserted(fake_db):
     db, cur = fake_db
     cur.fetchone.return_value = (42, 5, False, "open", "warning")
@@ -221,3 +244,40 @@ def test_active_states_constant_matches_migration_index_predicate():
         assert state in _ACTIVE_STATES
         assert state in mig
     assert "ux_incidents_open_sig" in mig
+
+
+def test_record_stamps_last_projected_at_on_insert(fake_db):
+    db, cur = fake_db
+    cur.fetchone.return_value = (1, 1, True, "open", "critical")
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        IncidentStore().record(
+            signature_hash="s",
+            signature_debug="d",
+            event_type="ledger_drift",
+            domain="crypto",
+            entity="k",
+            severity="critical",
+            payload={},
+        )
+    sql, _ = cur.execute.call_args[0]
+    assert "last_projected_at" in sql
+    # set on INSERT VALUES (now()), NOT reset on the DO UPDATE bump branch
+    assert sql.count("last_projected_at") == 1
+
+
+def test_claim_projection_slot_true_when_row_returned(fake_db):
+    db, cur = fake_db
+    cur.fetchone.return_value = (7,)
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        assert IncidentStore().claim_projection_slot(7, 3600.0) is True
+    sql, args = cur.execute.call_args[0]
+    assert "UPDATE incidents SET last_projected_at = now()" in sql
+    assert "last_projected_at IS NULL" in sql and "interval '1 second'" in sql
+    assert args == (7, 3600.0)
+
+
+def test_claim_projection_slot_false_when_coalesced(fake_db):
+    db, cur = fake_db
+    cur.fetchone.return_value = None
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        assert IncidentStore().claim_projection_slot(7, 3600.0) is False
