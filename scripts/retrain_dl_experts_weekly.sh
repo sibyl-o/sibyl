@@ -68,12 +68,24 @@ PY="${SIBYL_DL_COHORT_PY:-/home/sibyl/sibyl/.venv/bin/python}"
 # count_dl_experts check (expect 5) catches any drift from this list.
 ARCHES=(tft mamba itransformer kan wavenet)
 
-# Row cap applied AFTER generate_samples (see the driver's --max-samples help).
-# Sized so a SINGLE arch's sequence tensors fit the unit's MemoryMax cap with
-# headroom; the per-arch isolation below is what keeps the whole cohort within
-# the cap. Dial down here (or via the env var) if a single arch ever presses
-# the cap on the heavier lookbacks.
-MAX_SAMPLES="${SIBYL_DL_COHORT_MAX_SAMPLES:-150000}"
+# Row cap applied AFTER generate_samples, per arch (see the driver's
+# --max-samples help). Sized for THIS unit's MemoryMax=12G cgroup cap.
+#
+# OOM FIX (2026-07-26, OPS #2408): the default was 150000 — but that number is
+# the driver help's sizing for a 30 GB cap, NOT this unit's 12G (MemoryMax=12G
+# has been set since 2026-04-23; the 150000 was copied in from the 30 GB help
+# text on 2026-06-01). A single arch's working set — the
+# (samples x lookback x n_features) float32 sequence tensor plus its
+# train/val/normalized copies, all live at once in <arch>Trainer.train — exceeds
+# 12G at 150000 rows, so the FIRST arch (tft) OOM-killed the unit on 2026-07-26,
+# the per-arch-isolation fix's first weekly run. That isolation (below) bounds
+# the cohort to ONE arch's peak, but that peak itself was over-cap. The binding
+# arch is wavenet (lookback=60 — 2x tft's per-sample sequence memory), so the cap
+# must fit IT. 60000 = 150000 * (12/30) rescales the driver's 30G sizing to the
+# 12G cap, keeping even wavenet's tensors under it with headroom. Dial down
+# further (or via the env var) if a single arch ever presses the cap; raise it
+# only alongside the unit's MemoryMax.
+MAX_SAMPLES="${SIBYL_DL_COHORT_MAX_SAMPLES:-60000}"
 
 # Sample-frame cache on REAL disk. NOT under /tmp: gmk's /tmp is tmpfs, whose
 # pages are charged to this unit's memory cgroup and would eat into MemoryMax.
