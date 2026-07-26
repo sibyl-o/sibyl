@@ -78,6 +78,33 @@ run_borg() {
 }
 
 # ---------------------------------------------------------------------------
+# archive_committed — is $ARCHIVE_NAME already present in $BORG_REPO?
+#
+# borg archives are ATOMIC: a name only appears in the repo manifest once its
+# commit fully landed, so `borg list` presence proves a COMPLETE, valid archive
+# even if the `borg create` PROCESS subsequently exited non-zero. On a remote
+# (ssh://) repo borg can commit the archive — it prints its --stats block
+# (Repository / Archive name / Archive fingerprint) — and THEN return >=2 when
+# the final repository commit or the SSH channel drops on a flaky link (the
+# offsite borgbase repo over home upload; OPS #2407). This lets the caller tell
+# that recoverable blip (the backup DID happen) apart from a genuine failure
+# where no archive was written. It never fabricates success: a dropped
+# connection also fails this `borg list`, so the genuine-failure path still
+# aborts. Pure-bash line match (no `grep -q` pipe) to sidestep the SIGPIPE +
+# pipefail interaction that could false-negative an early-exiting grep.
+# ---------------------------------------------------------------------------
+archive_committed() {
+    local name="$1" listing line
+    listing="$(borg list --short "$BORG_REPO" 2>/dev/null)" || return 1
+    while IFS= read -r line; do
+        if [ "$line" = "$name" ]; then
+            return 0
+        fi
+    done <<< "$listing"
+    return 1
+}
+
+# ---------------------------------------------------------------------------
 # Env loading.
 # ---------------------------------------------------------------------------
 # Capture any BORG_REPO already resolved in the environment (systemd merges
@@ -226,15 +253,33 @@ CREATE_SOURCES+=("$PG_DUMP_FILE")
 log INFO "step 2/6 borg create"
 CREATE_START=$(date +%s)
 CREATE_RC=0
+CREATE_RECOVERED=0
 run_borg "borg create" create --stats --compression zstd,6 \
     "${BORG_REPO}::${ARCHIVE_NAME}" \
     "${CREATE_SOURCES[@]}" || CREATE_RC=$?
 if [ "$CREATE_RC" -ne 0 ]; then
-    rm -f "$PG_DUMP_FILE"
-    abort "borg create failed (exit ${CREATE_RC})" 2
+    # A remote (ssh://) repo can COMMIT the archive — borg prints its --stats
+    # block (Repository / Archive name / Archive fingerprint) — and THEN exit
+    # >=2 when the final repository commit or the SSH channel drops on a flaky
+    # link (the offsite borgbase repo over home upload; OPS #2407, 2026-07-25).
+    # The archive is safely in the repo, so aborting here both cries wolf AND
+    # skips prune/compact — which lets the quota-capped offsite repo grow
+    # unreclaimed toward its cap, a self-reinforcing failure. If the archive
+    # provably committed, log loudly and continue (prune/compact reclaim space);
+    # otherwise it is a genuine failure and we abort. A dropped connection also
+    # fails archive_committed, so the truly-broken case still aborts here.
+    # Remote-only: a local-repo create error is likelier a real disk fault worth
+    # failing loud on, and mirrors the ssh:// size-check split at step 5.
+    if [[ "$BORG_REPO" == ssh://* ]] && archive_committed "$ARCHIVE_NAME"; then
+        log WARN "borg create exited ${CREATE_RC} but archive ${ARCHIVE_NAME} committed to the remote repo (transient final-commit/teardown blip) — continuing to prune/compact"
+        CREATE_RECOVERED=1
+    else
+        rm -f "$PG_DUMP_FILE"
+        abort "borg create failed (exit ${CREATE_RC})" 2
+    fi
 fi
 CREATE_DURATION=$(( $(date +%s) - CREATE_START ))
-log INFO "borg create complete (dur=${CREATE_DURATION}s)"
+log INFO "borg create complete (dur=${CREATE_DURATION}s, recovered=${CREATE_RECOVERED})"
 
 # 3) borg prune. Same tri-state exit handling as create: exit 1 is a warning
 # (prune still ran), >=2 is a real failure.
@@ -293,10 +338,15 @@ rm -f "$PG_DUMP_FILE"
 
 TOTAL_DURATION=$(( $(date +%s) - START_EPOCH ))
 
-# Summary JSONL line — single line, no secrets.
-SUMMARY=$(printf '{"ts":"%s","archive_name":"%s","repo_size_gb":%s,"archives_after_prune":%s,"durations_sec":{"pg_dump":%s,"create":%s,"prune":%s,"compact":%s,"total":%s}}\n' \
+# Summary JSONL line — single line, no secrets. create_recovered=true flags a
+# run where borg create exited non-zero but the archive had committed to the
+# remote repo (OPS #2407); recurring true values point at a chronically flaky
+# offsite link or a repo nearing its quota cap.
+if [ "$CREATE_RECOVERED" -eq 1 ]; then CREATE_RECOVERED_JSON=true; else CREATE_RECOVERED_JSON=false; fi
+SUMMARY=$(printf '{"ts":"%s","archive_name":"%s","create_recovered":%s,"repo_size_gb":%s,"archives_after_prune":%s,"durations_sec":{"pg_dump":%s,"create":%s,"prune":%s,"compact":%s,"total":%s}}\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     "$ARCHIVE_NAME" \
+    "$CREATE_RECOVERED_JSON" \
     "$REPO_GB" \
     "$ARCHIVES_AFTER" \
     "$PG_DURATION" \
