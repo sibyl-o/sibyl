@@ -3,6 +3,15 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
+
+# Loading a migration module directly runs its `from alembic import op` import.
+# alembic lives behind the optional `db` extra (pyproject.toml), which the
+# CI `test` job's matrix does not install — skip cleanly there rather than
+# fail, matching the repo's existing importorskip("torch")-style convention
+# for optional-extra-gated tests.
+pytest.importorskip("alembic")
+
 
 def _load(p: Path):
     spec = importlib.util.spec_from_file_location(p.stem, p)
