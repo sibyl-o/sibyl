@@ -107,7 +107,7 @@ def run_reconcile(
             )
             break
         try:
-            n = ensure_issue(client, store, inc["id"], open_issues=open_issues)
+            n = ensure_issue(client, store, inc["id"], open_issues=open_issues, allow_create=True)
             if n is None:
                 consecutive_failures += 1
             else:

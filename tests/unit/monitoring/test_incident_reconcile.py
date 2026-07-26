@@ -142,7 +142,7 @@ def test_reconcile_create_pass_capped_at_max_creates() -> None:
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(
             "sibyl.monitoring.incident_reconcile.ensure_issue",
-            lambda client, store, inc_id, open_issues=None: next(fresh_numbers),
+            lambda client, store, inc_id, open_issues=None, allow_create=False: next(fresh_numbers),
         )
         stats = run_reconcile(store, client, max_creates=5)
 
@@ -159,7 +159,7 @@ def test_reconcile_create_pass_uses_ensure_issue_chokepoint() -> None:
 
     calls = []
 
-    def _fake_ensure_issue(client_arg, store_arg, inc_id, open_issues=None):
+    def _fake_ensure_issue(client_arg, store_arg, inc_id, open_issues=None, allow_create=False):
         calls.append((client_arg, store_arg, inc_id))
         return 55
 
@@ -169,6 +169,33 @@ def test_reconcile_create_pass_uses_ensure_issue_chokepoint() -> None:
 
     assert calls == [(client, store, 1)]
     assert stats["creates"] == 1
+
+
+def test_reconcile_create_pass_passes_allow_create_true_explicitly() -> None:
+    """run_reconcile is the ONLY caller in the system authorized to create a
+    new GitHub issue — it must pass allow_create=True explicitly (never rely
+    on ensure_issue's fail-closed default). Regression guard against a future
+    edit accidentally dropping the system's only opt-in.
+    docs/superpowers/specs/2026-07-26-incident-sweep-only-create-design.md
+    §5.3."""
+    store = MagicMock()
+    client = MagicMock()
+    client.list_open_incident_issues.return_value = []
+    store.incidents_needing_issue.return_value = [{"id": 1, "signature_hash": "sigA"}]
+    store.active_with_issue.return_value = []
+    store.closed_with_issue.return_value = []
+
+    calls = []
+
+    def _fake_ensure_issue(client_arg, store_arg, inc_id, open_issues=None, allow_create=False):
+        calls.append(allow_create)
+        return 55
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("sibyl.monitoring.incident_reconcile.ensure_issue", _fake_ensure_issue)
+        run_reconcile(store, client, max_creates=5)
+
+    assert calls == [True]
 
 
 def test_reconcile_create_not_counted_when_ensure_issue_returns_already_open_number() -> None:
@@ -184,7 +211,7 @@ def test_reconcile_create_not_counted_when_ensure_issue_returns_already_open_num
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(
             "sibyl.monitoring.incident_reconcile.ensure_issue",
-            lambda client, store, inc_id, open_issues=None: 7,
+            lambda client, store, inc_id, open_issues=None, allow_create=False: 7,
         )
         stats = run_reconcile(store, client, max_creates=5)
 
@@ -206,7 +233,7 @@ def test_reconcile_create_pass_stops_after_consecutive_failures() -> None:
 
     calls: list[int] = []
 
-    def _fake_ensure_issue(client_arg, store_arg, inc_id, open_issues=None):
+    def _fake_ensure_issue(client_arg, store_arg, inc_id, open_issues=None, allow_create=False):
         calls.append(inc_id)
         return None
 
@@ -233,7 +260,7 @@ def test_reconcile_isolated_failure_does_not_trip_breaker() -> None:
     results = iter([None, 11, 12, 13, 14])
     calls: list[int] = []
 
-    def _fake_ensure_issue(client_arg, store_arg, inc_id, open_issues=None):
+    def _fake_ensure_issue(client_arg, store_arg, inc_id, open_issues=None, allow_create=False):
         calls.append(inc_id)
         return next(results)
 
@@ -256,7 +283,7 @@ def test_reconcile_create_pass_one_bad_incident_does_not_abort_rest() -> None:
     store.active_with_issue.return_value = []
     store.closed_with_issue.return_value = []
 
-    def _fake_ensure_issue(client_arg, store_arg, inc_id, open_issues=None):
+    def _fake_ensure_issue(client_arg, store_arg, inc_id, open_issues=None, allow_create=False):
         if inc_id == 1:
             raise RuntimeError("boom")
         return 99

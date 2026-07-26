@@ -37,6 +37,20 @@ def test_open_action_calls_ensure_issue() -> None:
     mock_ensure.assert_called_once_with(client, store, 1)
 
 
+def test_open_action_handles_none_from_ensure_issue_cleanly() -> None:
+    """When ensure_issue returns None (the new default behavior — allow_create
+    defaults to False), the open branch must not raise, retry, or attempt to
+    read a gh_issue_number from the return value. It has none to read."""
+    projector, _client, _store = _projector()
+
+    with patch(
+        "sibyl.monitoring.incident_projector_github.ensure_issue", return_value=None
+    ) as mock_ensure:
+        projector.project({"action": "open", "incident_id": 1, "inserted": True})
+
+    mock_ensure.assert_called_once()
+
+
 # ── recurrence ───────────────────────────────────────────────────────
 
 
