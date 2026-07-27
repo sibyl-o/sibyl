@@ -97,6 +97,26 @@ connection also lists no archive) still aborts loud. **Operator:** a one-off
 flaky link OR the borgbase free tier nearing its 10 GB cap — check
 `borg info "$BORG_REPO"` and tighten offsite retention if so.
 
+**Offsite quota-exhaustion deadlock (OPS #2441, 2026-07-27):** the recurring-cap
+risk the note above warned about landed. The offsite repo filled to its 10 GB
+borgbase cap (`The storage quota (10.00 GB) has been exceeded`) and `borg create`
+began failing every day. The wedge was structural: borg runs **create before
+prune**, so a full quota-capped repo can never self-heal — create aborts before
+prune ever reclaims. Two changes broke it:
+1. **Per-repo retention** — retention is now tunable via `BORG_KEEP_{DAILY,WEEKLY,MONTHLY}`
+   (default `7`/`4`/`6`, unchanged for the TrueNAS + external repos). The offsite
+   unit sets a tight `2`/`1`/`1`: a single Sibyl snapshot dedups to ~9 GB, so the
+   10 GB cap holds only a couple of restore points. Deep history lives on the
+   uncapped TrueNAS + external USB repos.
+2. **Quota-reclaim retry** — when `borg create` on an `ssh://` repo fails with a
+   storage-quota error, `borg_backup.sh` reclaims space (prune to the configured
+   retention + `borg compact`, which returns freed segments to the quota) and
+   retries create once. Recovered runs stamp `"create_recovered":true`. If the
+   working set alone still won't fit, it aborts loud — tighten `BORG_KEEP_*`
+   further (e.g. `BORG_KEEP_DAILY=1`) or raise the borgbase quota.
+
+**Deploy:** system-scope unit → `git show origin/main:deploy/systemd/sibyl-borg-backup-offsite.service | sudo cp /dev/stdin /etc/systemd/system/sibyl-borg-backup-offsite.service && sudo systemctl daemon-reload`; the script is read in place, so a `git pull` on the primary checkout suffices for `borg_backup.sh`. Then kick it green immediately with `sudo systemctl start sibyl-borg-backup-offsite.service` (the first post-fix run prunes the backlog to 2/1/1, compacts, and lands today's archive) — otherwise it self-heals at the next 05:30 timer.
+
 ## Drill cadence & how to re-verify
 
 ```bash

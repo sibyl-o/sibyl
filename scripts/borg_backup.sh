@@ -105,6 +105,22 @@ archive_committed() {
 }
 
 # ---------------------------------------------------------------------------
+# run_prune — `borg prune` with the per-repo-configurable retention.
+#
+# Retention is tunable via BORG_KEEP_{DAILY,WEEKLY,MONTHLY} (defaults 7/4/6)
+# so a quota-capped repo can keep far fewer restore points than the primary.
+# Wrapped in run_borg so a warning (exit 1) is non-fatal; call guarded:
+#     rc=0; run_prune "borg prune" || rc=$?
+# ---------------------------------------------------------------------------
+run_prune() {
+    run_borg "$1" prune \
+        --keep-daily="$BORG_KEEP_DAILY" \
+        --keep-weekly="$BORG_KEEP_WEEKLY" \
+        --keep-monthly="$BORG_KEEP_MONTHLY" \
+        "$BORG_REPO"
+}
+
+# ---------------------------------------------------------------------------
 # Env loading.
 # ---------------------------------------------------------------------------
 # Capture any BORG_REPO already resolved in the environment (systemd merges
@@ -140,6 +156,14 @@ if [ -n "$_BORG_RSH_PRESET" ]; then
 fi
 BORG_REPO="${BORG_REPO:-/home/sibyl/backups/borg-repo}"
 BACKUP_SIZE_WARN_GB="${BACKUP_SIZE_WARN_GB:-45}"
+# Retention is per-repo tunable (default 7 daily / 4 weekly / 6 monthly). The
+# quota-capped offsite repo overrides these DOWN via its unit's Environment=
+# (a 10 GB borgbase free-tier cap can't hold the generous primary-repo history;
+# OPS #2441) — the TrueNAS + external repos keep the defaults. borg.env does not
+# set these, so a per-unit Environment= value (already in the process env) wins.
+BORG_KEEP_DAILY="${BORG_KEEP_DAILY:-7}"
+BORG_KEEP_WEEKLY="${BORG_KEEP_WEEKLY:-4}"
+BORG_KEEP_MONTHLY="${BORG_KEEP_MONTHLY:-6}"
 export BORG_REPO
 # borg.env sets vars WITHOUT `export` and is sourced with a bare `.` — under
 # systemd EnvironmentFile= exports everything anyway, but a manual run would
@@ -202,7 +226,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
     log INFO "dry run: repo=${BORG_REPO}"
     log INFO "dry run: archive=${ARCHIVE_NAME}"
     log INFO "dry run: pg_dump target=${PG_DUMP_FILE} (sibyl-db-1: sibyl)"
-    log INFO "dry run: retention 7d / 4w / 6m"
+    log INFO "dry run: retention ${BORG_KEEP_DAILY}d / ${BORG_KEEP_WEEKLY}w / ${BORG_KEEP_MONTHLY}m"
     log INFO "dry run: soft cap ${BACKUP_SIZE_WARN_GB} GB"
     log INFO "dry run: log file ${LOG_FILE}"
     log INFO "dry run: source paths:"
@@ -254,11 +278,16 @@ log INFO "step 2/6 borg create"
 CREATE_START=$(date +%s)
 CREATE_RC=0
 CREATE_RECOVERED=0
+# Capture create's stderr to a temp file so we can distinguish a storage-quota
+# rejection (recoverable — see branch (b) below) from other failures, while
+# still surfacing borg's full output to the journal.
+CREATE_ERR="$(mktemp)"
 run_borg "borg create" create --stats --compression zstd,6 \
     "${BORG_REPO}::${ARCHIVE_NAME}" \
-    "${CREATE_SOURCES[@]}" || CREATE_RC=$?
+    "${CREATE_SOURCES[@]}" 2>"$CREATE_ERR" || CREATE_RC=$?
+cat "$CREATE_ERR" >&2
 if [ "$CREATE_RC" -ne 0 ]; then
-    # A remote (ssh://) repo can COMMIT the archive — borg prints its --stats
+    # (a) A remote (ssh://) repo can COMMIT the archive — borg prints its --stats
     # block (Repository / Archive name / Archive fingerprint) — and THEN exit
     # >=2 when the final repository commit or the SSH channel drops on a flaky
     # link (the offsite borgbase repo over home upload; OPS #2407, 2026-07-25).
@@ -273,20 +302,56 @@ if [ "$CREATE_RC" -ne 0 ]; then
     if [[ "$BORG_REPO" == ssh://* ]] && archive_committed "$ARCHIVE_NAME"; then
         log WARN "borg create exited ${CREATE_RC} but archive ${ARCHIVE_NAME} committed to the remote repo (transient final-commit/teardown blip) — continuing to prune/compact"
         CREATE_RECOVERED=1
+    # (b) A remote repo can REJECT the create outright because its storage quota
+    # is full (the offsite borgbase free tier's 10 GB cap; OPS #2441, 2026-07-27:
+    # "The storage quota (10.00 GB) has been exceeded"). borg runs create BEFORE
+    # prune, so a full quota-capped repo can NEVER self-heal — create aborts
+    # before prune ever reclaims, wedging the unit red every day. Break the
+    # deadlock: reclaim space NOW (prune to the configured retention + compact,
+    # which returns freed segments to the quota) and retry create ONCE. If the
+    # archive still won't fit, abort loud — the operator must tighten the offsite
+    # retention further (BORG_KEEP_* in the unit) or raise the repo quota.
+    # Remote-only + quota-signature-gated so no other failure mode changes.
+    elif [[ "$BORG_REPO" == ssh://* ]] && grep -qiE 'storage quota|quota .*exceeded' "$CREATE_ERR" 2>/dev/null; then
+        log WARN "borg create exited ${CREATE_RC}: remote repo storage quota exceeded — reclaiming space (prune ${BORG_KEEP_DAILY}d/${BORG_KEEP_WEEKLY}w/${BORG_KEEP_MONTHLY}m + compact) and retrying create once"
+        RECLAIM_PRUNE_RC=0
+        run_prune "borg prune (quota reclaim)" || RECLAIM_PRUNE_RC=$?
+        if [ "$RECLAIM_PRUNE_RC" -ne 0 ]; then
+            rm -f "$PG_DUMP_FILE" "$CREATE_ERR"
+            abort "borg prune failed during quota reclaim (exit ${RECLAIM_PRUNE_RC})" 3
+        fi
+        # compact is what actually returns pruned space to the borgbase quota —
+        # without it prune only marks archives deleted and the retry still fails.
+        borg compact "$BORG_REPO" || log WARN "borg compact returned non-zero during quota reclaim (continuing)"
+        CREATE_RETRY_RC=0
+        run_borg "borg create (retry)" create --stats --compression zstd,6 \
+            "${BORG_REPO}::${ARCHIVE_NAME}" \
+            "${CREATE_SOURCES[@]}" || CREATE_RETRY_RC=$?
+        # A retry that exits >=2 but committed is the same benign teardown blip
+        # as branch (a); only a genuinely-absent archive is fatal here.
+        if [ "$CREATE_RETRY_RC" -ne 0 ] && ! archive_committed "$ARCHIVE_NAME"; then
+            rm -f "$PG_DUMP_FILE" "$CREATE_ERR"
+            abort "borg create still failed after quota reclaim (exit ${CREATE_RETRY_RC}) — tighten offsite retention (BORG_KEEP_*) or raise the repo quota" 2
+        fi
+        CREATE_RECOVERED=1
     else
-        rm -f "$PG_DUMP_FILE"
+        rm -f "$PG_DUMP_FILE" "$CREATE_ERR"
         abort "borg create failed (exit ${CREATE_RC})" 2
     fi
 fi
+rm -f "$CREATE_ERR"
 CREATE_DURATION=$(( $(date +%s) - CREATE_START ))
 log INFO "borg create complete (dur=${CREATE_DURATION}s, recovered=${CREATE_RECOVERED})"
 
 # 3) borg prune. Same tri-state exit handling as create: exit 1 is a warning
 # (prune still ran), >=2 is a real failure.
-log INFO "step 3/6 borg prune (keep 7d/4w/6m)"
+log INFO "step 3/6 borg prune (keep ${BORG_KEEP_DAILY}d/${BORG_KEEP_WEEKLY}w/${BORG_KEEP_MONTHLY}m)"
 PRUNE_START=$(date +%s)
 PRUNE_RC=0
-run_borg "borg prune" prune --keep-daily=7 --keep-weekly=4 --keep-monthly=6 "$BORG_REPO" || PRUNE_RC=$?
+# On a quota-reclaim recovery run (branch (b)) this is a second, cheap prune —
+# the reclaim already pruned to make room for the retry create; this trims the
+# freshly-created archive's excess back to the retention floor. Idempotent.
+run_prune "borg prune" || PRUNE_RC=$?
 if [ "$PRUNE_RC" -ne 0 ]; then
     abort "borg prune failed (exit ${PRUNE_RC})" 3
 fi

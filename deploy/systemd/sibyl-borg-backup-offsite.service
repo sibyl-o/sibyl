@@ -21,6 +21,19 @@ EnvironmentFile=/etc/sibyl/borg-offsite.env
 # with the TrueNAS or external caches.
 Environment=BORG_CONFIG_DIR=/home/sibyl/backups/borg-offsite-config
 Environment=BORG_CACHE_DIR=/home/sibyl/backups/borg-offsite-cache
+# Offsite retention is DELIBERATELY tight. This repo is the borgbase free-tier
+# 10 GB-capped "house-level catastrophe" layer, NOT the deep-history archive —
+# that's the TrueNAS primary + external USB repos, which keep borg_backup.sh's
+# 7d/4w/6m default. A single Sibyl snapshot dedups to ~9 GB, so the offsite can
+# hold only a couple of restore points under the cap; keeping the generous
+# default here filled the repo and wedged create-before-prune every day (OPS
+# #2441, 2026-07-27). borg_backup.sh reads these per-repo overrides for prune +
+# its quota-reclaim retry. If the repo stays near the cap (recurring
+# "create_recovered":true in /var/log/sibyl-borg-backup.jsonl), drop
+# BORG_KEEP_DAILY to 1 or raise the borgbase quota.
+Environment=BORG_KEEP_DAILY=2
+Environment=BORG_KEEP_WEEKLY=1
+Environment=BORG_KEEP_MONTHLY=1
 # BORG_RSH (dedicated deploy key + pinned host-key file) lives in
 # /etc/sibyl/borg-offsite.env, NOT here: borg.env defines its own BORG_RSH
 # (the TrueNAS key) and EnvironmentFile= overrides Environment= on this

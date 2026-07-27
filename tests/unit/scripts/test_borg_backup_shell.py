@@ -88,6 +88,20 @@ class TestBorgBackupShell:
             "dry-run should display retention policy (7d/4w/6m)"
         )
 
+    def test_dry_run_retention_reflects_env_override(self, tmp_path: Path):
+        """The offsite unit tightens retention via env — dry-run must reflect it."""
+        env = {
+            "SIBYL_BORG_ENV": str(tmp_path / "nonexistent.env"),
+            "BORG_KEEP_DAILY": "2",
+            "BORG_KEEP_WEEKLY": "1",
+            "BORG_KEEP_MONTHLY": "1",
+        }
+        result = _run(["--dry-run"], env=env)
+        combined = result.stdout + result.stderr
+        assert "2d" in combined and "1w" in combined and "1m" in combined, (
+            f"dry-run should reflect the retention override (2d/1w/1m):\n{combined}"
+        )
+
     def test_dry_run_no_side_effects(self, tmp_path: Path):
         """--dry-run must not create any /tmp/sibyl-pg-dump-*.dump files."""
         env = {"SIBYL_BORG_ENV": str(tmp_path / "nonexistent.env")}
@@ -173,6 +187,19 @@ class TestBorgExitCodePolicy:
             '[ -n "${FAKE_BORG_CALLS:-}" ] && echo "$sub" >> "$FAKE_BORG_CALLS"\n'
             'case "$sub" in\n'
             "  create)\n"
+            # Quota mode: model borgbase rejecting a create because the repo is at
+            # its storage cap ("The storage quota ... has been exceeded"). "always"
+            # -> every create fails on quota; "once" -> only the first, so a
+            # reclaim-then-retry can succeed. A quota reject NEVER commits the
+            # archive. A counter file tells the attempts apart.
+            '    if [ -n "${FAKE_BORG_CREATE_QUOTA:-}" ]; then\n'
+            '      _cc="${FAKE_BORG_CALLS:-/tmp/fbcc}.createcount"\n'
+            '      _n=0; [ -f "$_cc" ] && _n="$(cat "$_cc")"; _n=$((_n + 1)); echo "$_n" > "$_cc"\n'
+            '      if [ "${FAKE_BORG_CREATE_QUOTA}" = "always" ] || [ "$_n" = "1" ]; then\n'
+            '        echo "The storage quota (10.00 GB) has been exceeded (10.00 GB). Try deleting some archives." >&2\n'
+            "        exit 2\n"
+            "      fi\n"
+            "    fi\n"
             # Model borg's archive atomicity: when FAKE_BORG_ARCHIVES is set and
             # this create "commits" (default), record the repo::archive name so a
             # later `borg list` reflects it — even if create then exits >=2. That
@@ -182,7 +209,11 @@ class TestBorgExitCodePolicy:
             '      for a in "$@"; do case "$a" in *::*) echo "${a##*::}" >> "$FAKE_BORG_ARCHIVES" ;; esac; done\n'
             "    fi\n"
             '    exit "${FAKE_BORG_CREATE_RC:-0}" ;;\n'
-            '  prune)  exit "${FAKE_BORG_PRUNE_RC:-0}" ;;\n'
+            "  prune)\n"
+            # Record the full prune argv (so tests can assert the retention flags
+            # the script passes) then honor the configured exit code.
+            '    [ -n "${FAKE_BORG_PRUNE_ARGS:-}" ] && echo "$*" >> "$FAKE_BORG_PRUNE_ARGS"\n'
+            '    exit "${FAKE_BORG_PRUNE_RC:-0}" ;;\n'
             '  compact) exit "${FAKE_BORG_COMPACT_RC:-0}" ;;\n'
             "  list)\n"
             '    if [ -n "${FAKE_BORG_ARCHIVES:-}" ] && [ -f "${FAKE_BORG_ARCHIVES}" ]; then\n'
@@ -215,6 +246,8 @@ class TestBorgExitCodePolicy:
         repo_url: str | None = None,
         track_archives: bool = False,
         create_commits: bool = True,
+        create_quota: str | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> tuple[subprocess.CompletedProcess, list[str]]:
         """Run the live path against fake borg/docker; return (result, calls).
 
@@ -227,6 +260,14 @@ class TestBorgExitCodePolicy:
         create_commits: with ``track_archives``, whether create records the
             archive BEFORE honoring its exit code — the "committed then dropped"
             (True) vs "nothing written" (False) distinction.
+        create_quota: ``"once"`` or ``"always"`` — model borgbase rejecting the
+            create because the repo is at its storage quota. ``"once"`` fails
+            only the first attempt so the reclaim-then-retry path can succeed.
+        extra_env: extra environment vars (e.g. ``BORG_KEEP_DAILY``) merged into
+            the script's env — used to exercise the per-repo retention overrides.
+
+        The full ``borg prune`` argv of every prune call is recorded to
+        ``tmp_path/prune_args.log`` so tests can assert the retention flags.
         """
         bindir = self._make_fake_bin(tmp_path)
         if repo_url is not None:
@@ -249,10 +290,15 @@ class TestBorgExitCodePolicy:
             "FAKE_BORG_CREATE_RC": str(create_rc),
             "FAKE_BORG_PRUNE_RC": str(prune_rc),
             "FAKE_BORG_LIST_RC": str(list_rc),
+            "FAKE_BORG_PRUNE_ARGS": str(tmp_path / "prune_args.log"),
         }
         if track_archives:
             env["FAKE_BORG_ARCHIVES"] = str(tmp_path / "committed_archives.log")
             env["FAKE_BORG_CREATE_COMMITS"] = "1" if create_commits else "0"
+        if create_quota is not None:
+            env["FAKE_BORG_CREATE_QUOTA"] = create_quota
+        if extra_env:
+            env.update(extra_env)
         # The live path writes a timestamped dump to /tmp; the prune-error
         # branch aborts before cleaning it up. Sweep any new dumps so the test
         # leaves /tmp as it found it.
@@ -349,6 +395,107 @@ class TestBorgExitCodePolicy:
             f"local create error must stay fatal, got {result.returncode}\nstderr: {result.stderr}"
         )
         assert "prune" not in called, f"prune ran after a fatal local create: {called}"
+
+    def test_create_quota_exceeded_remote_reclaims_and_retries(self, tmp_path: Path):
+        """Remote repo hits its storage quota -> reclaim (prune+compact) + retry.
+
+        borg runs create BEFORE prune, so a full quota-capped offsite repo can
+        never self-heal — create aborts before prune reclaims, wedging the unit
+        red every day (OPS #2441). On a quota rejection the script must prune to
+        the configured retention, compact (returns freed space to the quota),
+        and retry create ONCE — landing the backup and exiting 0.
+        """
+        result, called = self._run_live(
+            tmp_path,
+            repo_url="ssh://fake@offsite.example/./repo",
+            track_archives=True,
+            create_quota="once",  # first create fails on quota; the retry succeeds
+        )
+        assert result.returncode == 0, (
+            f"quota rejection not recovered (rc={result.returncode})\nstderr: {result.stderr}"
+        )
+        # create attempted twice (initial + retry), with a reclaim prune+compact
+        # BETWEEN them (the archive_committed check's `borg list` runs first).
+        assert called.count("create") == 2, f"expected a single retry create: {called}"
+        retry_at = [i for i, c in enumerate(called) if c == "create"][1]
+        assert "prune" in called[:retry_at] and "compact" in called[:retry_at], (
+            f"reclaim did not prune+compact before the retry create: {called}"
+        )
+        assert "storage quota exceeded" in result.stderr
+        assert "reclaiming space" in result.stderr
+        summary = (tmp_path / "summary.jsonl").read_text()
+        assert '"create_recovered":true' in summary, f"recovery not surfaced in summary: {summary}"
+
+    def test_create_quota_exceeded_retry_still_fails_is_fatal(self, tmp_path: Path):
+        """Quota still exceeded after reclaim -> abort 2, don't fabricate success.
+
+        If even a reclaim+compact can't make room (the working set alone exceeds
+        the quota), the retry create fails again and no archive commits. The run
+        must fail loud so the operator tightens retention further or raises the
+        quota — never silently 'succeed' without a backup.
+        """
+        result, called = self._run_live(
+            tmp_path,
+            repo_url="ssh://fake@offsite.example/./repo",
+            track_archives=True,
+            create_quota="always",  # every create fails on quota, retry included
+        )
+        assert result.returncode == 2, (
+            f"expected abort 2 when quota reclaim can't help, got {result.returncode}\n"
+            f"stderr: {result.stderr}"
+        )
+        assert called.count("create") == 2, f"expected exactly one retry then abort: {called}"
+        assert "prune" in called, f"reclaim prune should have been attempted: {called}"
+        assert "still failed after quota reclaim" in result.stderr
+
+    def test_create_quota_local_repo_stays_fatal(self, tmp_path: Path):
+        """The quota-reclaim retry is remote (ssh://) only — local stays fatal.
+
+        A local repo emitting a quota-like error must NOT trigger the reclaim
+        retry (the branch is gated on ssh://); a local create error is likelier
+        a real disk fault worth failing loud on immediately.
+        """
+        result, called = self._run_live(
+            tmp_path,
+            track_archives=True,
+            create_quota="once",  # local repo, so the ssh:// gate skips the retry
+        )
+        assert result.returncode == 2, (
+            f"local quota-like error must stay fatal, got {result.returncode}\n"
+            f"stderr: {result.stderr}"
+        )
+        assert called.count("create") == 1, f"local repo must not retry create: {called}"
+        assert "prune" not in called, f"local repo must not reclaim/prune: {called}"
+
+    def test_prune_uses_configured_retention(self, tmp_path: Path):
+        """BORG_KEEP_{DAILY,WEEKLY,MONTHLY} flow through to `borg prune`.
+
+        The offsite unit sets these DOWN (2/1/1) to fit the 10 GB borgbase cap;
+        the default (7/4/6) must otherwise be preserved. Assert the exact flags
+        the script hands borg prune.
+        """
+        result, _called = self._run_live(
+            tmp_path,
+            extra_env={
+                "BORG_KEEP_DAILY": "2",
+                "BORG_KEEP_WEEKLY": "1",
+                "BORG_KEEP_MONTHLY": "1",
+            },
+        )
+        assert result.returncode == 0, f"backup failed (rc={result.returncode})\n{result.stderr}"
+        prune_args = (tmp_path / "prune_args.log").read_text()
+        assert "--keep-daily=2" in prune_args, f"keep-daily override not applied: {prune_args}"
+        assert "--keep-weekly=1" in prune_args, f"keep-weekly override not applied: {prune_args}"
+        assert "--keep-monthly=1" in prune_args, f"keep-monthly override not applied: {prune_args}"
+
+    def test_prune_defaults_to_7_4_6_when_unset(self, tmp_path: Path):
+        """With no override, prune keeps the generous 7d/4w/6m default."""
+        result, _called = self._run_live(tmp_path)
+        assert result.returncode == 0, f"backup failed (rc={result.returncode})\n{result.stderr}"
+        prune_args = (tmp_path / "prune_args.log").read_text()
+        assert "--keep-daily=7" in prune_args, f"default keep-daily not 7: {prune_args}"
+        assert "--keep-weekly=4" in prune_args, f"default keep-weekly not 4: {prune_args}"
+        assert "--keep-monthly=6" in prune_args, f"default keep-monthly not 6: {prune_args}"
 
     def test_prune_warning_exit1_is_not_fatal(self, tmp_path: Path):
         """borg prune exit 1 (warning) -> backup succeeds, compact still runs."""
