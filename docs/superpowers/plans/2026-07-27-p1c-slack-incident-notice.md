@@ -444,6 +444,39 @@ def test_open_action_truncates_long_signature_debug() -> None:
     assert len([c for c in text if c == "x"]) <= 200
 
 
+def test_truncation_never_produces_a_dangling_partial_entity() -> None:
+    """Truncate the REDACTED text at 200 chars BEFORE escaping (not after,
+    panel-flagged §10) — escaping first then truncating can cut a
+    multi-char entity in half (e.g. leave a dangling '&l' where '&lt;' was
+    meant, or a lone trailing '&'), producing garbled text at the tail.
+
+    Sweeps a RANGE of padding lengths rather than one hand-picked offset —
+    the exact byte position where a broken escape-then-truncate
+    implementation would split an entity depends on entity length (1 char
+    '<'/'>' -> 4 chars '&lt;'/'&gt;', 1 char '&' -> 5 chars '&amp;') and is
+    easy to get subtly wrong by hand; sweeping guarantees the boundary is
+    hit regardless. The invariant checked is general: every '&' in the
+    FINAL posted text must begin a COMPLETE, valid entity — never a lone
+    or partial fragment."""
+    import re
+
+    for pad_len in range(190, 205):
+        padding = "y" * pad_len
+        store = _store(incident={"signature_debug": padding + "<>&" + "z" * 20})
+        client = MagicMock()
+
+        SlackProjector(client, store).project(
+            {"action": "open", "incident_id": 1, "occurrence_count": 1}
+        )
+
+        text, _blocks = client.post.call_args[0]
+        for m in re.finditer("&", text):
+            fragment = text[m.start() : m.start() + 6]
+            assert fragment.startswith(("&amp;", "&lt;", "&gt;")), (
+                f"dangling entity fragment at pad_len={pad_len}: {fragment!r}"
+            )
+
+
 # ── SlackProjector: recurrence + muted_until ──────────────────────────────
 
 
@@ -481,6 +514,29 @@ def test_recurrence_posts_when_muted_until_in_past() -> None:
         {"action": "recurrence", "incident_id": 1, "occurrence_count": 3}
     )
 
+    client.post.assert_called_once()
+
+
+def test_recurrence_muted_until_naive_datetime_does_not_crash_or_hang_muted() -> None:
+    """The panel's sharpest finding (§10): a naive (tz-unaware) muted_until
+    would raise TypeError on `aware > naive` comparison, and because
+    project() is wrapped fail-soft, that crash would be silently swallowed
+    and read as "muted forever" for every future recurrence — a failure no
+    mocked unit test injecting Python datetimes directly would normally
+    catch. This test deliberately injects a NAIVE datetime (no tzinfo) to
+    prove _is_muted's defensive normalization handles it instead of
+    crashing."""
+    naive_past = datetime(2020, 1, 1)  # far in the past, no tzinfo
+    store = _store(incident={"muted_until": naive_past})
+    client = MagicMock()
+
+    SlackProjector(client, store).project(
+        {"action": "recurrence", "incident_id": 1, "occurrence_count": 3}
+    )
+
+    # Must NOT be treated as muted-forever (the failure mode a bare
+    # TypeError swallowed by fail-soft would produce) — a naive datetime
+    # far in the past normalizes to "not muted" and the notice posts.
     client.post.assert_called_once()
 
 
@@ -595,6 +651,29 @@ def _escape_mrkdwn(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def _is_muted(muted_until: datetime | None) -> bool:
+    """``True`` iff ``muted_until`` is set and still in the future.
+
+    Defensively normalizes a naive ``muted_until`` to UTC-aware before
+    comparing (panel-flagged, §10): psycopg2 returns aware datetimes for a
+    ``TIMESTAMPTZ`` column by its own documented default, and every write
+    path in this system (Task 6's ``handle_incident_action``) always
+    writes an aware datetime — so a naive value here should never happen
+    in practice. But an aware-vs-naive comparison raises ``TypeError``,
+    and because ``SlackProjector.project`` is wrapped fail-soft, that
+    ``TypeError`` would be silently swallowed and read as "muted forever"
+    — the single most severity-inflated, unit-test-invisible failure mode
+    the panel found (mocked tests inject Python datetimes directly and
+    can't exercise whatever psycopg2 actually returns). This guard makes
+    the comparison correct regardless of which assumption holds, at
+    zero cost."""
+    if muted_until is None:
+        return False
+    if muted_until.tzinfo is None:
+        muted_until = muted_until.replace(tzinfo=UTC)
+    return muted_until > datetime.now(UTC)
+
+
 class SlackClient:
     """Wraps ``chat.postMessage``. Injectable ``poster`` mirrors
     ``GitHubClient``'s injectable ``runner`` — no real network in tests."""
@@ -615,14 +694,18 @@ class SlackClient:
         def post(payload: dict[str, Any]) -> dict[str, Any]:
             import httpx
 
-            resp = httpx.Client(timeout=10).post(
-                "https://slack.com/api/chat.postMessage",
-                json=payload,
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": "application/json; charset=utf-8",
-                },
-            )
+            # `with` closes the client's connection pool after each call —
+            # constructing an httpx.Client without closing it (panel-flagged)
+            # leaks a connection pool per call under incident bursts.
+            with httpx.Client(timeout=10) as http_client:
+                resp = http_client.post(
+                    "https://slack.com/api/chat.postMessage",
+                    json=payload,
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Content-Type": "application/json; charset=utf-8",
+                    },
+                )
             try:
                 body = resp.json()
             except ValueError:
@@ -725,8 +808,7 @@ class SlackProjector:
             inc = self._store.get(action["incident_id"])
             if inc is None:
                 return
-            muted_until = inc.get("muted_until")
-            if muted_until is not None and muted_until > datetime.now(UTC):
+            if _is_muted(inc.get("muted_until")):
                 return  # muted — PG/GitHub recording is unaffected, only the notice is skipped
             self._post_notice(
                 action["incident_id"], action.get("occurrence_count", 1), recurrence=True, inc=inc
@@ -750,7 +832,7 @@ class SlackProjector:
         sev = inc["severity"]
         domain = inc.get("domain")
         emoji = ":rotating_light:" if sev == "critical" else ":warning:"
-        title = _escape_mrkdwn(redact(inc["signature_debug"]))[:_TITLE_CAP]
+        title = _escape_mrkdwn(redact(inc["signature_debug"])[:_TITLE_CAP])
 
         if inc.get("gh_issue_number") is not None:
             number = inc["gh_issue_number"]
@@ -1299,9 +1381,13 @@ def test_resolve_skips_close_when_no_gh_issue() -> None:
 
 
 def test_resolve_when_cas_loses_reports_true_state_not_false_success() -> None:
-    """Someone/something else (most likely the sweep's own auto-close)
-    already resolved this incident. The confirmation must report the TRUE
-    state, not lie about the operator's click having done anything."""
+    """Someone/something else (the sweep's own auto-close) already
+    resolved this incident. The confirmation must report the TRUE state,
+    not lie about the operator's click having done anything — AND (panel
+    refinement, §10) the GitHub close must NOT be attempted: the sweep
+    already closed the issue, so a "Resolved via Slack by <@U123>" comment
+    here would misattribute the sweep's action to a human who clicked a
+    stale notice."""
     store = MagicMock()
     store.mark_operator_resolved.return_value = False
     store.get.return_value = {"gh_issue_number": 42, "state": "resolved", "close_reason": "auto_resolved"}
@@ -1314,12 +1400,19 @@ def test_resolve_when_cas_loses_reports_true_state_not_false_success() -> None:
     assert result["ok"] is True
     assert "auto_resolved" in result["text"]
     assert "U123" not in result["text"] or "resolved by" not in result["text"].lower()
+    gh_client.close.assert_not_called()
 
 
 def test_resolve_still_attempts_gh_close_even_when_cas_loses() -> None:
-    """A retry after a transient gh failure on a PREVIOUS click must still
-    be able to close the issue — the CAS having already flipped (changed=
-    False) must not skip the close, or the issue is stuck open forever."""
+    """A retry after a transient gh failure on a PREVIOUS Slack click must
+    still be able to close the issue — the CAS having already flipped
+    (changed=False) must not skip the close, or the issue is stuck open
+    forever. Distinguished from the auto_resolved case above by
+    close_reason='operator_resolved' — this row was ALREADY resolved by a
+    prior Slack action (this same actor's earlier click, whose PG write
+    succeeded but GitHub close failed), not by the sweep, so retrying the
+    close here is a legitimate continuation of the SAME action, not a
+    misattribution."""
     store = MagicMock()
     store.mark_operator_resolved.return_value = False
     store.get.return_value = {"gh_issue_number": 42, "state": "resolved", "close_reason": "operator_resolved"}
@@ -1511,25 +1604,40 @@ def handle_incident_action(
 
 
 def _handle_resolve(incident_id: int, actor: str, *, store: Any, gh_client: Any) -> dict[str, Any]:
-    """Close the GitHub issue REGARDLESS of whether the CAS actually
-    changed the PG row — it's idempotent (P1b Task 3), and skipping it on
-    a lost CAS would leave the issue stuck open forever if a PREVIOUS click
-    already flipped PG but failed the gh close (e.g. a transient rate
-    limit). If the CAS lost, report the row's TRUE current state instead
-    of a false "resolved by you" — a stale-notice click must not lie.
+    """If the CAS lost (someone/something else already resolved this
+    incident), report the row's TRUE current state instead of a false
+    "resolved by you" — a stale-notice click must not lie.
+
+    Whether to still attempt the GitHub close on a lost CAS (panel-flagged
+    §10, refined from an earlier unconditional-close draft): attempt it
+    when ``changed`` is True (we just resolved it — the normal case) OR
+    when the row's ALREADY-recorded close_reason is 'operator_resolved'
+    (a PRIOR Slack click's PG-CAS succeeded but its GitHub close failed —
+    e.g. a transient rate limit — and THIS click is a legitimate retry of
+    the SAME operator action). Do NOT attempt it when close_reason is
+    'auto_resolved' — that means the SWEEP closed it, not any Slack click,
+    and posting "Resolved via Slack by <@actor>" on an issue a different
+    actor (the sweep) already closed is a misattributed, confusing
+    audit-trail entry, not a legitimate retry.
 
     ``gh_client is None`` (GitHub not configured in this process) is
-    guarded separately from ``gh_issue_number is None`` (no ticket exists)
-    — critically, the PG-side ``mark_operator_resolved`` has ALREADY
-    committed by the time this check runs, so this guard must not turn
-    a real PG success into a reported failure; it only skips the
-    GitHub-side close, same as when there's no ticket to close."""
+    guarded separately — critically, ``mark_operator_resolved`` has
+    ALREADY committed by the time this check runs, so no guard here may
+    turn a real PG success into a reported failure; each guard only skips
+    the GitHub-side close, same as when there's no ticket to close.
+    ``except Exception`` (not the narrower ``except GitHubError``) on the
+    close call specifically, because unlike ``_handle_pin`` (which has no
+    prior committed success to protect), an exception here must never
+    propagate up and mask the PG resolution that already succeeded."""
     changed = store.mark_operator_resolved(incident_id)
     inc = store.get(incident_id)
-    if inc and inc.get("gh_issue_number") is not None and gh_client is not None:
+    should_attempt_close = inc is not None and (
+        changed or inc.get("close_reason") == "operator_resolved"
+    )
+    if should_attempt_close and inc.get("gh_issue_number") is not None and gh_client is not None:
         try:
             gh_client.close(inc["gh_issue_number"], f"Resolved via Slack by <@{actor}>")
-        except GitHubError:
+        except Exception:  # noqa: BLE001 — never mask the already-committed PG success
             logger.warning("resolve: gh close failed for incident %s", incident_id, exc_info=True)
     if changed:
         return {"ok": True, "text": f":white_check_mark: resolved by <@{actor}>"}
@@ -1863,9 +1971,36 @@ git -C /Users/dro/rice/sibyl-p1c-slack commit -F <msgfile>
 ```
 Message: `docs(incidents): document SIBYL_INCIDENTS_SLACK + Slack bot secrets (P1c)`
 
+**Operator dependency this task does NOT cover (panel-flagged, §10 — cross-referenced here so it isn't silently dropped):** the Pin-for-follow-up button (Task 6) calls `GitHubClient.add_label(number, "follow-up")`, which fails client-side if the `follow-up` label doesn't already exist on `sibyl-o/sibyl` — `gh` validates label existence and errors otherwise, same as P1b's `incident`/`sev/*`/`domain/*` labels required a one-time pre-creation step. This is correctly an **operator** action, not a code task (matching P1b's precedent exactly) — already documented in the spec's rollout section (`docs/superpowers/specs/2026-07-26-p1c-slack-incident-notice-design.md` §8, step 3). No code task creates this label; confirm the operator has run it before flipping `SIBYL_INCIDENTS_SLACK=1` in production, or every Pin click will return `{"ok": False, "error": "GitHub error — try again shortly"}` indefinitely.
+
 ---
 
 ## Final verification (after all 8 tasks)
 
 - [ ] `cd /Users/dro/rice/sibyl-p1c-slack && just pre-push` — full local CI mirror green (ruff check/format, mypy on the diff, pytest, config/OpenAPI/guard drift, guard tests, OCaml, smoke paths).
 - [ ] `git diff --stat origin/main` — confirm scope is exactly: `incident_store.py`, `incident_github.py`, `incident_slack.py` (new), `incident_projector_composite.py` (new), `incident_hook.py`, `incident_slack_actions.py` (new), `slack_app.py`, `.env.example`, `docs/SECRETS.md`, plus their test files, plus the spec/plan docs. No migration, no new deploy unit (the existing `sibyl-slack-app.service`/`.timer` don't need any change — same process, same unit).
+
+---
+
+## Panel review disposition (2026-07-27, 6/7 legs — OpenAI quota-errored)
+
+This plan's code was reviewed against actual implementation (not a design question) — 5 of 6 legs wanted at least one fix before shipping (near-unanimous on one finding); DeepSeek alone said ship-as-is. All fixes below are now reflected inline in the tasks above.
+
+**Adopted (real bugs, now fixed):**
+1. **`muted_until` timezone comparison — the sharpest finding, 5/6 legs, severity CRITICAL→HIGH.** `muted_until > datetime.now(UTC)` would raise `TypeError` if `muted_until` were ever naive (tz-unaware) — and because `SlackProjector.project` is wrapped fail-soft, that crash would be silently swallowed and read as "muted forever" for every future recurrence of that incident, a failure **no mocked unit test could catch** (tests inject Python datetimes directly, bypassing whatever psycopg2 actually returns). Fixed with a new `_is_muted()` helper that defensively normalizes a naive datetime to UTC-aware before comparing — correct regardless of which assumption about psycopg2's TIMESTAMPTZ handling holds, at zero cost. New test (`test_recurrence_muted_until_naive_datetime_does_not_crash_or_hang_muted`) injects a genuinely naive datetime to prove it. (DeepSeek dissented on severity, asserting psycopg2's documented default behavior makes this unreachable in practice — plausible, but the defensive fix costs nothing and removes the dependency on that assumption entirely.)
+2. **CAS-lost GitHub close could misattribute the sweep's auto-resolve to a human (Gemini HIGH, Kimi MEDIUM; called acceptable by Grok/DeepSeek/GLM/Mistral — a genuine 2-vs-4 split I resolved by refining, not by picking a side).** The original design (`client.close()` unconditionally on any lost CAS) conflated two different scenarios under one boolean: (a) a legitimate retry of THIS SAME actor's earlier Slack click, whose PG write succeeded but GitHub close failed — retrying the close is correct; (b) the sweep auto-resolved the incident entirely independently, and a stale Slack click's lost CAS would still post "Resolved via Slack by <@actor>" on an issue someone/something else already closed — a misattributed audit-trail entry. Fixed by checking the row's `close_reason`: attempt the close when `changed` OR `close_reason == "operator_resolved"` (scenario a); skip it when `close_reason == "auto_resolved"` (scenario b). The existing test for scenario (b) now asserts `gh_client.close.assert_not_called()` explicitly instead of leaving the behavior unverified.
+3. **`httpx.Client` resource leak (Grok, HIGH, undisputed).** `_build_default_poster`'s inner function constructed a fresh `httpx.Client` on every call with no cleanup — "under incident bursts this leaks FDs/sockets." Fixed with a `with` block.
+4. **`_handle_resolve`'s inner exception scope too narrow (Kimi, MEDIUM).** `except GitHubError` on the close call would let any OTHER exception type propagate up through `handle_incident_action`'s outer handler, which would then report `{"ok": False, ...}` — masking the `mark_operator_resolved` PG write that had ALREADY committed successfully before the close attempt. Broadened to `except Exception` for this one call specifically (not `_handle_pin`'s analogous catch, which has no prior committed success to protect, so its narrower scope is correct as-is).
+5. **Escape/truncate ordering (Grok/DeepSeek/GLM/Kimi flagged LOW-MEDIUM; Gemini/Mistral called the original order correct — genuinely disputed, resolved by taking the cheap safe option regardless).** The original `_escape_mrkdwn(redact(text))[:_TITLE_CAP]` could split a multi-char entity (`&lt;`, `&amp;`, `&gt;`) exactly at the 200-char truncation boundary, leaving a dangling fragment (e.g. a lone trailing `&`) — cosmetic garbling, not a functional or security bug (unlike the separate, real `<!channel>`-escaping fix from the spec review), but free to eliminate. Reordered to `_escape_mrkdwn(redact(text)[:_TITLE_CAP])` — truncating the already-redacted text before escaping, so no entity can ever be split. A swept-boundary test (`test_truncation_never_produces_a_dangling_partial_entity`, testing pad lengths 190-204 rather than one hand-picked offset, since the exact byte position where the OLD order would split an entity is easy to miscalculate by hand) verifies no `&` in the final output ever starts an incomplete entity.
+
+**Investigated and found to be sound (no fix needed) — verified directly, not accepted or dismissed on either side's assertion:**
+6. **`_tomorrow_9am`'s DST-transition safety (GLM claimed a bug; Gemini/DeepSeek/Kimi/Mistral said sound).** GLM's claim: `local_now + timedelta(days=1)` might "skip" a day across a spring-forward transition since it adds 24 absolute hours. Traced through actual Python `datetime` semantics: `datetime + timedelta` on an aware object performs **wall-clock field arithmetic** (adds to the naive year/month/day/... fields, keeps the same `tzinfo` object), not absolute-instant arithmetic — and since `_tomorrow_9am` immediately discards everything except `.date()` from that result (re-combining with a hardcoded `time(9, 0)`), the DST transition cannot corrupt the outcome regardless: the date component of "wall-clock time + 1 calendar day" is always exactly tomorrow's date, full stop. GLM's finding does not hold up against this trace (and against 4 other legs' independent conclusions) — no code change made.
+7. **Does `mark_operator_resolved` need to clear `muted_until` so a reopened incident doesn't stay muted (Grok, MEDIUM)?** Re-verified against `record()`'s actual SQL (already established with proof in the concurrency-fix spec, §3 Decision C of `2026-07-26-incident-sweep-only-create-design.md`): `muted_until` is absent from both `record()`'s INSERT column list and its `ON CONFLICT ... DO UPDATE` clause, and the conflict target is scoped to active-state rows only — so a recurrence *after* resolution always creates a genuinely new row with `muted_until = NULL`, never inheriting the resolved row's stale value. `mark_operator_resolved` doesn't need to touch `muted_until` because no live code path ever reads it from a resolved row again. No fix needed.
+
+**Not adopted / already correct as designed:**
+- `INCIDENT_ACTION_RE`'s possible double-fire with `REC_ACTION_RE` under Bolt's dispatch (Kimi, LOW) — both regexes are already fully anchored (`^...$`), making their match sets disjoint regardless of how Bolt internally dispatches; no fix needed.
+- ack/snooze handlers returning `{"ok": True}` even when the incident_id doesn't exist (0 rows updated) — matches the established, pre-existing convention of `set_gh_issue_number` and other fire-and-forget UPDATE-based store methods in this system, which also don't check rowcount; not a new gap this plan introduces.
+- "Snooze tomorrow" clicked at 3am meaning ~30 hours away rather than "next 9am" (Grok/Kimi, product-semantics question, not a bug) — the button's own label says "tomorrow," and the implementation matches that label literally; no ambiguity between what it says and what it does.
+- Confirm the Task 7 Bolt wrapper surfaces `result["text"]`/`result["error"]` to the clicking user (Grok) — already correct in the existing Step 3 code (`respond(text=result.get("text", "done"), ...)` / `respond(text=f":x: {result.get('error', 'failed')}", ...)`).
+- Escaping additional mrkdwn format characters (`*`, `_`, `~`, backtick) beyond `&`/`<`/`>` — cosmetic-only (these don't create the security-relevant broadcast-mention risk `<`/`>` do), deferred.
+- Fixing the shared single-slot `FakeAsyncApp` test fixture properly (instead of relying on registration order + a comment) — a genuine test-suite improvement, but out of scope for this plan (would touch an existing, unrelated test's fixture); noted as a good future cleanup, not blocking.
