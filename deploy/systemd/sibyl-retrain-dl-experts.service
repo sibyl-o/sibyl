@@ -10,6 +10,17 @@ WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/scripts/retrain_dl_experts_weekly.sh
 TimeoutStartSec=21600
 MemoryMax=12G
+# Let a single-arch OOM degrade gracefully. retrain_dl_experts_weekly.sh trains
+# each arch in its OWN process and its loop logs a failed arch then continues
+# (dropping the other four would under-count the ADR-005 gate). That isolation
+# only survives an OOM if systemd reaps just the offending child, not the whole
+# unit. The box's DefaultOOMPolicy=stop does the opposite — it SIGTERMs the bash
+# parent the moment the kernel OOM-kills one arch (2026-07-26: mamba OOM-killed
+# at the old 150000 cap took the cohort down to 1/5 archs, Result=oom-kill /
+# status-15, before the #1477 cap fix landed). `continue` reaps only that arch's
+# process so the loop trains the rest and exits 1 with a named-arch failure
+# (still alerts, but 4/5 not 1/5).
+OOMPolicy=continue
 Nice=15
 CPUWeight=30
 NoNewPrivileges=yes

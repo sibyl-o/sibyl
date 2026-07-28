@@ -24,6 +24,9 @@ import subprocess
 from pathlib import Path
 
 _SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "retrain_dl_experts_weekly.sh"
+_UNIT = (
+    Path(__file__).resolve().parents[3] / "deploy" / "systemd" / "sibyl-retrain-dl-experts.service"
+)
 
 _ARCHES = ["tft", "mamba", "itransformer", "kan", "wavenet"]
 
@@ -227,6 +230,49 @@ class TestFailureHandling:
             f"count_dl_experts call missing: {called}"
         )
         assert "count_dl_experts=5" in log_text, log_text
+
+
+class TestUnitOOMPolicy:
+    """The unit must let a single-arch OOM degrade gracefully.
+
+    ``TestFailureHandling`` above pins the script's contract: each arch trains
+    in its own process and the loop continues past a failed arch. That design
+    only survives an *OOM* if systemd reaps just the offending arch's python
+    child instead of tearing the whole unit down. The gmk box's
+    ``DefaultOOMPolicy=stop`` does the latter (2026-07-26 OPS #2408/#2442: mamba
+    was OOM-killed at the 150000 cap and the whole cohort collapsed to 1/5 archs
+    with an opaque ``Result=oom-kill``/status-15), so the unit must pin
+    ``OOMPolicy=continue`` explicitly — otherwise the per-arch isolation the
+    script goes to such lengths to provide is silently defeated by the unit's
+    inherited default.
+    """
+
+    def _unit_settings(self) -> dict[str, str]:
+        settings: dict[str, str] = {}
+        for raw in _UNIT.read_text().splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            settings[key.strip()] = value.strip()
+        return settings
+
+    def test_unit_exists(self):
+        assert _UNIT.exists(), f"missing {_UNIT}"
+
+    def test_oom_policy_is_continue(self):
+        oom = self._unit_settings().get("OOMPolicy")
+        assert oom == "continue", (
+            "unit must set OOMPolicy=continue so one arch's OOM does not SIGTERM "
+            "the whole cohort (the box's DefaultOOMPolicy=stop would); "
+            f"got {oom!r}"
+        )
+
+    def test_memory_max_still_capped(self):
+        # OOMPolicy=continue is only safe *because* MemoryMax bounds each arch:
+        # the kernel OOM-kills the one arch that breaches the cap, the loop
+        # trains the rest. Never drop the cap alongside the policy.
+        assert self._unit_settings().get("MemoryMax") == "12G"
 
 
 class TestLogging:
