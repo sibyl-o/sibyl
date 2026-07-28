@@ -10,6 +10,7 @@ import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from sibyl.db import get_db
@@ -170,7 +171,7 @@ class IncidentStore:
         with self._db.get_connection() as conn, conn.cursor() as cur:
             cur.execute(
                 "SELECT id, signature_hash, signature_debug, severity, domain, state, "
-                "close_reason, gh_issue_number, reopen_count "
+                "close_reason, gh_issue_number, reopen_count, muted_until "
                 "FROM incidents WHERE id=%s",
                 (incident_id,),
             )
@@ -187,7 +188,19 @@ class IncidentStore:
                 "close_reason": row[6],
                 "gh_issue_number": row[7],
                 "reopen_count": row[8],
+                "muted_until": row[9],
             }
+
+    def set_muted_until(self, incident_id: int, until: datetime) -> None:
+        """Suppress Slack notices for this incident until ``until``.
+
+        PG recording and the GitHub projection are completely unaffected —
+        only SlackProjector reads this column (P1c)."""
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE incidents SET muted_until=%s WHERE id=%s",
+                (until, incident_id),
+            )
 
     def set_gh_issue_number(self, incident_id: int, number: int) -> None:
         """Stamp the adopted/created GitHub issue number (idempotency anchor)."""
