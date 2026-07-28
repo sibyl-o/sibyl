@@ -298,6 +298,7 @@ def test_get_returns_dict_with_fixed_column_order(fake_db):
         None,
         123,
         0,
+        None,
     )
     with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
         inc = IncidentStore().get(7)
@@ -311,10 +312,12 @@ def test_get_returns_dict_with_fixed_column_order(fake_db):
         "close_reason": None,
         "gh_issue_number": 123,
         "reopen_count": 0,
+        "muted_until": None,
     }
     sql, args = cur.execute.call_args[0]
     assert "SELECT id, signature_hash, signature_debug, severity, domain, state" in sql
     assert "close_reason" in sql and "gh_issue_number" in sql and "reopen_count" in sql
+    assert "muted_until" in sql
     assert "FROM incidents WHERE id=%s" in sql
     assert args == (7,)
 
@@ -324,6 +327,18 @@ def test_get_returns_none_when_missing(fake_db):
     cur.fetchone.return_value = None
     with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
         assert IncidentStore().get(999) is None
+
+
+def test_set_muted_until_updates_column(fake_db):
+    from datetime import UTC, datetime
+
+    db, cur = fake_db
+    until = datetime(2026, 7, 28, 9, 0, tzinfo=UTC)
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        IncidentStore().set_muted_until(7, until)
+    sql, args = cur.execute.call_args[0]
+    assert "UPDATE incidents SET muted_until=%s WHERE id=%s" in sql
+    assert args == (until, 7)
 
 
 def test_set_gh_issue_number_updates_number_and_synced_at(fake_db):

@@ -2,7 +2,7 @@
 
 ``GitHubClient`` is the sole seam between the incident system and GitHub —
 later projector/reconcile code calls it, nothing calls it yet (P1b Task 3).
-``comment``/``close``/``reopen`` are retried with backoff on transient errors
+``comment``/``close``/``reopen``/``add_label`` are retried with backoff on transient errors
 (rate limit / abuse / 429 / 502 / 503); ``close``/``reopen`` are additionally
 idempotent against an already-closed/already-open state — including an
 "already" result observed only after a mid-retry re-run — so a retried
@@ -120,6 +120,14 @@ class GitHubClient:
 
     def comment(self, number: int, body: str) -> None:
         self._run_with_retry(self._argv(["issue", "comment", str(number), "--body", body]))
+
+    def add_label(self, number: int, label: str) -> None:
+        """``gh issue edit <n> --add-label <label>``. Retried via the same
+        ``_run_with_retry`` path as ``comment`` — adding a label GitHub
+        already applied returns ``rc=0`` (verified against the real repo,
+        genuinely idempotent server-side), so no ``_ALREADY_RE``-style
+        check is needed here, unlike ``close``/``reopen``."""
+        self._run_with_retry(self._argv(["issue", "edit", str(number), "--add-label", label]))
 
     def close(self, number: int, comment: str) -> None:
         self._run_idempotent_or_retry(

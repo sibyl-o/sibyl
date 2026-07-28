@@ -67,6 +67,11 @@ DASHBOARD_ALLOWLIST = frozenset({"live", "risk", "domain", "infra"})
 # pattern in docs/research/grafana_slack_ops_design.md §4c.
 REC_ACTION_RE = re.compile(r"^rec_(approve|reject)$")
 
+# Block Kit action_ids for the incident ack/snooze/resolve/pin buttons (P1c).
+INCIDENT_ACTION_RE = re.compile(
+    r"^incident_(ack|snooze_4h|snooze_24h|snooze_tomorrow|resolve|pin)$"
+)
+
 
 # Where the audit trail JSONL lives — same convention as recommendations.py.
 def _audit_trail_path() -> Path:
@@ -530,6 +535,27 @@ def resolve_recommendation(rec_id: str, decision: str, *, actor: str) -> dict[st
     return {"ok": True, "rec_id": rec_id, "decision": decision, "strategy": rec.strategy}
 
 
+def resolve_incident_action(action_id: str, incident_id: int, *, actor: str) -> dict[str, Any]:
+    """Build IncidentStore + GitHubClient fresh (mirrors resolve_recommendation's
+    per-call construction — cheap, no persistent connection held) and
+    delegate to incident_slack_actions.handle_incident_action."""
+    from sibyl.monitoring.incident_github import GitHubClient
+    from sibyl.monitoring.incident_slack_actions import handle_incident_action
+    from sibyl.monitoring.incident_store import IncidentStore
+
+    store = IncidentStore()
+    gh_client = GitHubClient.from_env()
+    result = handle_incident_action(action_id, incident_id, actor, store=store, gh_client=gh_client)
+    write_audit(
+        actor=actor,
+        action=action_id,
+        target=str(incident_id),
+        request_id=str(incident_id),
+        extra={"ok": result.get("ok")},
+    )
+    return result
+
+
 # ---------------------------------------------------------------------------
 # slack_bolt wiring
 # ---------------------------------------------------------------------------
@@ -713,6 +739,22 @@ def _register_handlers(bolt: Any) -> None:
         await ack()
         actor = body.get("user", {}).get("id", "unknown")
         write_ask_feedback(actor=actor, vote="down", body=body)
+
+    @bolt.action(INCIDENT_ACTION_RE)
+    async def incident_action(ack, body, action, respond) -> None:  # noqa: ANN001
+        await ack()
+        incident_id_str = action.get("value", "")
+        actor = body["user"]["id"]
+        try:
+            incident_id = int(incident_id_str)
+        except ValueError:
+            await respond(text=":x: malformed incident id", replace_original=True)
+            return
+        result = resolve_incident_action(action.get("action_id", ""), incident_id, actor=actor)
+        if result.get("ok"):
+            await respond(text=result.get("text", "done"), replace_original=True)
+        else:
+            await respond(text=f":x: {result.get('error', 'failed')}", replace_original=True)
 
     @bolt.action(REC_ACTION_RE)
     async def rec_decision(ack, body, action, respond) -> None:  # noqa: ANN001

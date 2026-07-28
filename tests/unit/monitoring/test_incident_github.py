@@ -176,6 +176,44 @@ def test_comment_non_retryable_raises() -> None:
         client.comment(5, "x")
 
 
+# ── add_label ─────────────────────────────────────────────────────────
+
+
+def test_add_label_builds_argv() -> None:
+    runner = _scripted_runner((0, "", ""))
+    client = _client(runner)
+
+    client.add_label(5, "follow-up")
+
+    (args,) = runner.calls
+    assert args[0:2] == ["issue", "edit"]
+    assert args[2] == "5"
+    assert "--add-label" in args
+    assert args[args.index("--add-label") + 1] == "follow-up"
+    assert "--repo" in args
+
+
+def test_add_label_retries_on_transient_error() -> None:
+    runner = _scripted_runner(
+        (1, "", "502 Bad Gateway"),
+        (0, "", ""),
+    )
+    client = _client(runner)
+
+    client.add_label(5, "follow-up")
+
+    assert len(runner.calls) == 2
+    assert len(client.sleeps) == 1  # type: ignore[attr-defined]
+
+
+def test_add_label_non_retryable_raises() -> None:
+    runner = _scripted_runner((1, "", "not found"))
+    client = _client(runner)
+
+    with pytest.raises(GitHubError):
+        client.add_label(5, "follow-up")
+
+
 # ── close / reopen idempotency ────────────────────────────────────────
 
 
