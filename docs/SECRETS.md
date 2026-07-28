@@ -102,6 +102,9 @@ from the example file (would prompt the wrong "set this" instinct in dev):
 | `WEBHOOK_URL` | Generic structured-webhook alerts via `monitoring/webhooks.py` | Depends on receiver; rotate at receiver UI |
 | `TELEGRAM_BOT_TOKEN` | `src/sibyl/chat_ops/` Telegram integration | BotFather `/revoke` then `/token` |
 | `SIBYL_INCIDENTS_GH_TOKEN` | `scripts/incident_sweep.py` / `src/sibyl/monitoring/incident_github.py` | Fine-scoped GitHub PAT, single-repo `sibyl-o/sibyl` only, Issues + Pull requests write ONLY — no other repo/org scopes. GitHub → Settings → Developer settings → Fine-grained tokens → regenerate. **Never logged**: the redaction pass in `incident_redact.py` strips it from projected issue bodies before they reach GitHub. |
+| `SLACK_BOT_TOKEN` | `src/sibyl/monitoring/slack_app.py` (Socket Mode bot) + `incident_slack.py` (P1c notices) | Slack app admin → OAuth & Permissions → regenerate; `systemctl --user restart sibyl-slack-app` |
+| `SLACK_APP_TOKEN` | `src/sibyl/monitoring/slack_app.py` (Socket Mode connection) | Slack app admin → Basic Information → App-Level Tokens → regenerate |
+| `SLACK_SIGNING_SECRET` | `src/sibyl/monitoring/slack_app.py` (request signature verification) | Slack app admin → Basic Information → regenerate |
 
 ### Misc (4 keys)
 
