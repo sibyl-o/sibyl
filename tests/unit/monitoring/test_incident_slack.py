@@ -161,7 +161,14 @@ def test_open_action_escapes_mrkdwn_special_chars() -> None:
 
 
 def test_open_action_truncates_long_signature_debug() -> None:
-    store = _store(incident={"signature_debug": "x" * 500})
+    """Long signature_debug is capped at 200 chars.
+
+    Padding uses short space-separated tokens — NOT a monotone char run —
+    because redact()'s high-entropy catch-all collapses any >=40-char
+    alnum run to '[redacted]' before truncation ever engages, which made
+    an earlier version of this test vacuous (Task-3 review finding)."""
+    sig = "zq " * 250  # 750 chars; survives redact() unchanged (runs of 2, space-broken)
+    store = _store(incident={"signature_debug": sig})
     client = MagicMock()
 
     SlackProjector(client, store).project(
@@ -169,29 +176,29 @@ def test_open_action_truncates_long_signature_debug() -> None:
     )
 
     text, _blocks = client.post.call_args[0]
-    # 200-char cap (matches ensure_issue's title cap) + surrounding header text
-    assert "x" * 500 not in text
-    assert len([c for c in text if c == "x"]) <= 200
+    assert sig not in text  # the full 750-char string never appears
+    # 200-char cap => at most floor(200/3)+1 = 67 "zq" tokens survive;
+    # with NO cap all 250 would appear — falsifiable against cap removal.
+    assert text.count("zq") <= 67
 
 
 def test_truncation_never_produces_a_dangling_partial_entity() -> None:
     """Truncate the REDACTED text at 200 chars BEFORE escaping (not after,
-    panel-flagged §10) — escaping first then truncating can cut a
-    multi-char entity in half (e.g. leave a dangling '&l' where '&lt;' was
-    meant, or a lone trailing '&'), producing garbled text at the tail.
+    panel-flagged) — escaping first then truncating can cut a multi-char
+    entity in half (e.g. leave a dangling '&a' where '&amp;' was meant).
 
-    Sweeps a RANGE of padding lengths rather than one hand-picked offset —
-    the exact byte position where a broken escape-then-truncate
-    implementation would split an entity depends on entity length (1 char
-    '<'/'>' -> 4 chars '&lt;'/'&gt;', 1 char '&' -> 5 chars '&amp;') and is
-    easy to get subtly wrong by hand; sweeping guarantees the boundary is
-    hit regardless. The invariant checked is general: every '&' in the
-    FINAL posted text must begin a COMPLETE, valid entity — never a lone
-    or partial fragment."""
+    Padding is space-separated short tokens (survives redact() unchanged —
+    see test above for why a monotone run would make this vacuous). Sweeps
+    pad lengths 190-204 so the '<>&' specials cross the 200-char boundary:
+    with the correct truncate-first order, each special either survives
+    whole (escaped to a complete entity) or is dropped whole; with the
+    buggy escape-first order, truncation at 200 lands inside a multi-char
+    entity for several pad lengths in this range and the assertion below
+    catches the dangling fragment."""
     import re
 
     for pad_len in range(190, 205):
-        padding = "y" * pad_len
+        padding = ("ab " * 100)[:pad_len]  # space-broken, redact-survivable
         store = _store(incident={"signature_debug": padding + "<>&" + "z" * 20})
         client = MagicMock()
 
@@ -200,6 +207,7 @@ def test_truncation_never_produces_a_dangling_partial_entity() -> None:
         )
 
         text, _blocks = client.post.call_args[0]
+        # Every '&' in the FINAL posted text must begin a COMPLETE entity.
         for m in re.finditer("&", text):
             fragment = text[m.start() : m.start() + 6]
             assert fragment.startswith(("&amp;", "&lt;", "&gt;")), (
