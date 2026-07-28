@@ -10,10 +10,11 @@ webhook stack (``webhooks.WebhookNotifier.from_env``) and the alert stack
 ``build_ingress()`` remains the un-cached builder — callers that want a
 fresh instance (or the singleton internals) still use it.
 
-P1b selects the projector: ``GitHubProjector`` when ``SIBYL_INCIDENTS_GITHUB``
-is truthy AND a GH token is configured (``SIBYL_INCIDENTS_GH_TOKEN``);
-otherwise (including any selection error) it falls back to ``DryRunProjector``,
-which logs the action and writes nothing to GitHub.
+Projector selection (``_select_projector``): ``SIBYL_INCIDENTS_GITHUB`` gates
+GitHub-issue projection, ``SIBYL_INCIDENTS_SLACK`` gates the P1c Slack
+incident notice — independently. Both on -> CompositeProjector fans out to
+both. Either alone -> that projector, unwrapped. Neither -> DryRunProjector,
+which logs the action and writes nothing externally.
 """
 
 from __future__ import annotations
@@ -59,28 +60,57 @@ def _pg_reachable(timeout_s: int = 3) -> bool:
 
 
 def _select_projector(store):
-    """Pick the projector: GitHubProjector when SIBYL_INCIDENTS_GITHUB is truthy
-    AND a GH token is configured; otherwise DryRunProjector. Any error → dry-run
-    (fail-soft — a projector-selection failure must never break wiring)."""
+    """Pick the projector(s): ``SIBYL_INCIDENTS_GITHUB`` gates GitHubProjector,
+    ``SIBYL_INCIDENTS_SLACK`` gates SlackProjector — independently. Both
+    configured -> CompositeProjector([GitHubProjector, SlackProjector])
+    (GitHubProjector always first, spec §5.0). Either alone -> that
+    projector, unwrapped (a single-element composite would be a
+    behavior change for the currently-live GitHub-only production config).
+    Neither -> DryRunProjector (unchanged P0 behavior). A selection error
+    for either type degrades ONLY that type to absent, never the other."""
     from sibyl.monitoring.incident_projector_dryrun import DryRunProjector
 
-    if not _truthy("SIBYL_INCIDENTS_GITHUB"):
-        return DryRunProjector()
-    try:
-        from sibyl.monitoring.incident_github import GitHubClient
-        from sibyl.monitoring.incident_projector_github import GitHubProjector
+    projectors = []
 
-        client = GitHubClient.from_env()
-        if client is None:
-            logger.warning(
-                "SIBYL_INCIDENTS_GITHUB is on but no GH token "
-                "(SIBYL_INCIDENTS_GH_TOKEN unset); falling back to dry-run projection"
-            )
-            return DryRunProjector()
-        return GitHubProjector(client, store)
-    except Exception:  # noqa: BLE001 — projector selection must never break wiring
-        logger.warning("GitHub projector unavailable; falling back to dry-run", exc_info=True)
+    if _truthy("SIBYL_INCIDENTS_GITHUB"):
+        try:
+            from sibyl.monitoring.incident_github import GitHubClient
+            from sibyl.monitoring.incident_projector_github import GitHubProjector
+
+            client = GitHubClient.from_env()
+            if client is None:
+                logger.warning(
+                    "SIBYL_INCIDENTS_GITHUB is on but no GH token "
+                    "(SIBYL_INCIDENTS_GH_TOKEN unset); GitHub projection disabled"
+                )
+            else:
+                projectors.append(GitHubProjector(client, store))
+        except Exception:  # noqa: BLE001 — projector selection must never break wiring
+            logger.warning("GitHub projector unavailable", exc_info=True)
+
+    if _truthy("SIBYL_INCIDENTS_SLACK"):
+        try:
+            from sibyl.monitoring.incident_slack import SlackClient, SlackProjector
+
+            slack_client = SlackClient.from_env()
+            if slack_client is None:
+                logger.warning(
+                    "SIBYL_INCIDENTS_SLACK is on but SLACK_BOT_TOKEN/"
+                    "SLACK_CHANNEL_INCIDENTS is unset; Slack projection disabled"
+                )
+            else:
+                projectors.append(SlackProjector(slack_client, store))
+        except Exception:  # noqa: BLE001 — projector selection must never break wiring
+            logger.warning("Slack projector unavailable", exc_info=True)
+
+    if not projectors:
         return DryRunProjector()
+    if len(projectors) == 1:
+        return projectors[0]
+
+    from sibyl.monitoring.incident_projector_composite import CompositeProjector
+
+    return CompositeProjector(projectors)
 
 
 def build_ingress():  # -> IncidentIngress | None

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -196,3 +196,96 @@ def test_build_ingress_selects_github_projector_end_to_end(monkeypatch):
     assert isinstance(ingress._projector, GitHubProjector)
     assert ingress._projector._client is fake_client
     assert ingress._store is fake_store
+
+
+# ---------------------------------------------------------------------------
+# P1c: SlackProjector wiring via CompositeProjector
+# ---------------------------------------------------------------------------
+
+
+def test_select_projector_github_only_unchanged_when_slack_unset(monkeypatch) -> None:
+    """REGRESSION GUARD: today's live production config is GITHUB=1,
+    SLACK unset. This must return a BARE GitHubProjector — never wrapped in
+    a single-element CompositeProjector — so this change is a no-op for the
+    currently-live, currently-recording-real-GitHub-issues system."""
+    from sibyl.monitoring.incident_hook import _select_projector
+    from sibyl.monitoring.incident_projector_github import GitHubProjector
+
+    monkeypatch.setenv("SIBYL_INCIDENTS_GITHUB", "1")
+    monkeypatch.setenv("SIBYL_INCIDENTS_GH_TOKEN", "gh-fake")
+    monkeypatch.delenv("SIBYL_INCIDENTS_SLACK", raising=False)
+
+    store = MagicMock()
+    result = _select_projector(store)
+
+    assert type(result) is GitHubProjector
+
+
+def test_select_projector_slack_only(monkeypatch) -> None:
+    from sibyl.monitoring.incident_hook import _select_projector
+    from sibyl.monitoring.incident_slack import SlackProjector
+
+    monkeypatch.delenv("SIBYL_INCIDENTS_GITHUB", raising=False)
+    monkeypatch.setenv("SIBYL_INCIDENTS_SLACK", "1")
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-fake")
+    monkeypatch.setenv("SLACK_CHANNEL_INCIDENTS", "C123")
+
+    store = MagicMock()
+    result = _select_projector(store)
+
+    assert type(result) is SlackProjector
+
+
+def test_select_projector_both_github_and_slack_builds_composite(monkeypatch) -> None:
+    from sibyl.monitoring.incident_hook import _select_projector
+    from sibyl.monitoring.incident_projector_composite import CompositeProjector
+    from sibyl.monitoring.incident_projector_github import GitHubProjector
+    from sibyl.monitoring.incident_slack import SlackProjector
+
+    monkeypatch.setenv("SIBYL_INCIDENTS_GITHUB", "1")
+    monkeypatch.setenv("SIBYL_INCIDENTS_GH_TOKEN", "gh-fake")
+    monkeypatch.setenv("SIBYL_INCIDENTS_SLACK", "1")
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-fake")
+    monkeypatch.setenv("SLACK_CHANNEL_INCIDENTS", "C123")
+
+    store = MagicMock()
+    result = _select_projector(store)
+
+    assert isinstance(result, CompositeProjector)
+    # GitHubProjector MUST be first (spec §5.0 — protects against a stale
+    # "pending" Slack notice racing the GitHub adopt-by-marker step).
+    assert type(result._projectors[0]) is GitHubProjector
+    assert type(result._projectors[1]) is SlackProjector
+
+
+def test_select_projector_neither_configured_falls_back_to_dryrun(monkeypatch) -> None:
+    from sibyl.monitoring.incident_hook import _select_projector
+    from sibyl.monitoring.incident_projector_dryrun import DryRunProjector
+
+    monkeypatch.delenv("SIBYL_INCIDENTS_GITHUB", raising=False)
+    monkeypatch.delenv("SIBYL_INCIDENTS_SLACK", raising=False)
+
+    store = MagicMock()
+    result = _select_projector(store)
+
+    assert type(result) is DryRunProjector
+
+
+def test_select_projector_slack_on_but_no_token_falls_back_gracefully(monkeypatch) -> None:
+    """SIBYL_INCIDENTS_SLACK on but SLACK_BOT_TOKEN/SLACK_CHANNEL_INCIDENTS
+    unset must degrade Slack to absent (not crash, not disable GitHub too)."""
+    from sibyl.monitoring.incident_hook import _select_projector
+    from sibyl.monitoring.incident_projector_github import GitHubProjector
+
+    monkeypatch.setenv("SIBYL_INCIDENTS_GITHUB", "1")
+    monkeypatch.setenv("SIBYL_INCIDENTS_GH_TOKEN", "gh-fake")
+    monkeypatch.setenv("SIBYL_INCIDENTS_SLACK", "1")
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("SLACK_CHANNEL_INCIDENTS", raising=False)
+
+    store = MagicMock()
+    result = _select_projector(store)
+
+    # Slack degraded to absent; GitHub (independently configured) is
+    # unaffected — proves the two projector types fail independently.
+    assert type(result) is GitHubProjector
