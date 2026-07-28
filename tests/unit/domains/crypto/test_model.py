@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -91,7 +91,18 @@ class TestPredictFull:
 
 
 def _btc_between(floor: int, cap: int) -> ContractMetadata:
-    """Between-bracket BTC metadata (the scalar-bracket case)."""
+    """Between-bracket BTC metadata (the scalar-bracket case).
+
+    Expiry is computed RELATIVE to now (one year out) rather than
+    hardcoded: the band probability depends on time-to-expiry, so a
+    fixed calendar date made every absolute-probability assertion
+    downstream a date bomb — ``test_between_sane_vol_sensible_band``'s
+    ``p < 0.10`` bound rotted red on 2026-07-28 as the hardcoded
+    2027-01-01 expiry drew near enough to push the band probability
+    over the line. A constant 365-day horizon keeps T (and therefore
+    the asserted probabilities) stable forever.
+    """
+    expiry = datetime.now(UTC) + timedelta(days=365)
     return ContractMetadata(
         domain="crypto",
         contract_type="price_between",
@@ -103,9 +114,9 @@ def _btc_between(floor: int, cap: int) -> ContractMetadata:
             "floor": float(floor),
             "cap": float(cap),
             "direction": "between",
-            "expiry_year": 2027,
-            "expiry_month": 1,
-            "expiry_day": 1,
+            "expiry_year": expiry.year,
+            "expiry_month": expiry.month,
+            "expiry_day": expiry.day,
         },
     )
 
