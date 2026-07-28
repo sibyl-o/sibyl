@@ -121,6 +121,14 @@ class GitHubClient:
     def comment(self, number: int, body: str) -> None:
         self._run_with_retry(self._argv(["issue", "comment", str(number), "--body", body]))
 
+    def add_label(self, number: int, label: str) -> None:
+        """``gh issue edit <n> --add-label <label>``. Retried via the same
+        ``_run_with_retry`` path as ``comment`` — adding a label GitHub
+        already applied returns ``rc=0`` (verified against the real repo,
+        genuinely idempotent server-side), so no ``_ALREADY_RE``-style
+        check is needed here, unlike ``close``/``reopen``."""
+        self._run_with_retry(self._argv(["issue", "edit", str(number), "--add-label", label]))
+
     def close(self, number: int, comment: str) -> None:
         self._run_idempotent_or_retry(
             self._argv(["issue", "close", str(number), "--comment", comment])
