@@ -238,7 +238,10 @@ class SlackProjector:
             ticket_line = f"GitHub: <https://github.com/{_REPO}/issues/{number}|#{number}>"
         else:
             ticket_line = "GitHub ticket: pending (created within ~10 min)"
-        domain_line = f"Domain: {domain}" if domain else "Domain: (none)"
+        # domain is an internal controlled vocabulary (crypto/nfl/...) today,
+        # but escape anyway — belt-and-suspenders consistency with the title
+        # (whole-branch review note): every interpolated field gets escaped.
+        domain_line = f"Domain: {_escape_mrkdwn(domain)}" if domain else "Domain: (none)"
         prefix = f"Recurred (occurrence #{occurrence_count})\n" if recurrence else ""
 
         text = f"{prefix}{emoji} [{sev}] {title}\n{domain_line}\n{ticket_line}"

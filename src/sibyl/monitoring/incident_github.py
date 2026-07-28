@@ -2,7 +2,7 @@
 
 ``GitHubClient`` is the sole seam between the incident system and GitHub —
 later projector/reconcile code calls it, nothing calls it yet (P1b Task 3).
-``comment``/``close``/``reopen`` are retried with backoff on transient errors
+``comment``/``close``/``reopen``/``add_label`` are retried with backoff on transient errors
 (rate limit / abuse / 429 / 502 / 503); ``close``/``reopen`` are additionally
 idempotent against an already-closed/already-open state — including an
 "already" result observed only after a mid-retry re-run — so a retried

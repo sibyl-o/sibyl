@@ -131,18 +131,21 @@ def handle_incident_action(action_id: str, incident_id: int, actor: str, *, stor
     {"ok": False, "error": ...}."""
 ```
 
-Handles `ack`, `snooze_4h`, `snooze_24h`, `snooze_tomorrow`, `resolve`, `pin` — each a small, direct branch (no dynamic dispatch table needed for six cases — YAGNI). `resolve` and `pin` need a `GitHubClient` (built via `GitHubClient.from_env()` once at `slack_app.py` module load, same lifecycle as `SlackClient`/other long-lived resources in that process); `ack`/`snooze_*` only need `store`.
+Handles `ack`, `snooze_4h`, `snooze_24h`, `snooze_tomorrow`, `resolve`, `pin` — each a small, direct branch (no dynamic dispatch table needed for six cases — YAGNI). `resolve` and `pin` need a `GitHubClient` (built fresh via `GitHubClient.from_env()` per button click inside `slack_app.py`'s `resolve_incident_action` wrapper — matching `resolve_recommendation`'s per-call construction convention in that file, cheap and stateless; updated post-implementation from an earlier once-at-module-load draft); `ack`/`snooze_*` only need `store`.
 
-**`resolve` branch, precisely (panel-flagged, §10 — resolves the CAS-honesty gap in Decision D):**
+**`resolve` branch, precisely (panel-flagged, §10 — resolves the CAS-honesty gap in Decision D; snippet updated post-implementation to match the shipped refinement from the PLAN's second panel round, which further gated the close on `close_reason` — the plan is authoritative where they diverged):**
 
 ```python
 elif action_id == "resolve":
     changed = store.mark_operator_resolved(incident_id)
     inc = store.get(incident_id)
-    if inc and inc.get("gh_issue_number") is not None:
+    should_attempt_close = inc is not None and (
+        changed or inc.get("close_reason") == "operator_resolved"
+    )
+    if should_attempt_close and inc.get("gh_issue_number") is not None and gh_client is not None:
         try:
             gh_client.close(inc["gh_issue_number"], f"Resolved via Slack by <@{actor}>")
-        except GitHubError:
+        except Exception:  # never mask the already-committed PG success
             logger.warning("resolve: gh close failed for incident %s", incident_id, exc_info=True)
     if changed:
         return {"ok": True, "text": f":white_check_mark: resolved by <@{actor}>"}
@@ -151,7 +154,7 @@ elif action_id == "resolve":
     return {"ok": True, "text": f":information_source: already {state} ({reason or 'n/a'}) — no action needed"}
 ```
 
-Two things this makes explicit that the original draft left implicit: (1) `client.close` is attempted **regardless of whether the CAS changed anything** — it's idempotent (P1b Task 3) and a genuine bug otherwise: a click that arrives after a transient `gh` failure on a *previous* click would find `changed=False` (someone already flipped the PG state) and, if `close` were skipped on that path, the GitHub issue would stay open forever with no further trigger to close it. (2) When the CAS *doesn't* change anything, the handler still returns `{"ok": True, ...}` (not an error) with the row's **actual** current state in the message — clicking Resolve on an already-resolved incident is not a failure, it's a no-op that should say so honestly, not silently claim credit for someone/something else's resolution.
+Three things this makes explicit: (1) `client.close` is attempted when the CAS won **or** when the row's `close_reason` is `operator_resolved` — the latter is a legitimate retry of a *prior* Slack click whose PG write succeeded but whose gh close failed (e.g. a transient rate limit); without it that issue would stay open forever. But it is **not** attempted when `close_reason` is `auto_resolved` — the sweep closed that issue, and posting "Resolved via Slack by <@actor>" there would misattribute the sweep's action to a human who clicked a stale notice (plan panel round 2, a 2-vs-4 split resolved by this refinement rather than either extreme). (2) When the CAS *doesn't* change anything, the handler still returns `{"ok": True, ...}` (not an error) with the row's **actual** current state — a stale-notice click is a no-op that says so honestly, never a false claim of credit. (3) `gh_client is None` (GitHub unconfigured in this process) and a raising close are both guarded such that the already-committed PG resolution is never reported as a failure.
 
 ### 5.4 `slack_app.py` changes (additive only)
 
