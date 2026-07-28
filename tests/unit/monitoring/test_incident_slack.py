@@ -177,9 +177,13 @@ def test_open_action_truncates_long_signature_debug() -> None:
 
     text, _blocks = client.post.call_args[0]
     assert sig not in text  # the full 750-char string never appears
-    # 200-char cap => at most floor(200/3)+1 = 67 "zq" tokens survive;
-    # with NO cap all 250 would appear — falsifiable against cap removal.
-    assert text.count("zq") <= 67
+    # 200-char cap => at most floor(200/3)+1 = 67 "zq" tokens survive; with
+    # NO cap all 250 would appear — falsifiable against cap removal. The
+    # LOWER bound is the anti-vacuity tripwire (final-panel finding): if a
+    # future redact() change ever collapses this padding the way the
+    # original monotone padding collapsed, count drops to 0 and this test
+    # must FAIL LOUDLY instead of silently guarding nothing again.
+    assert 60 <= text.count("zq") <= 67
 
 
 def test_truncation_never_produces_a_dangling_partial_entity() -> None:

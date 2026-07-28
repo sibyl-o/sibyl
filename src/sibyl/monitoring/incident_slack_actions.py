@@ -110,7 +110,7 @@ def _handle_resolve(incident_id: int, actor: str, *, store: Any, gh_client: Any)
             logger.warning("resolve: gh close failed for incident %s", incident_id, exc_info=True)
     if changed:
         return {"ok": True, "text": f":white_check_mark: resolved by <@{actor}>"}
-    state = inc["state"] if inc else "unknown"
+    state = inc.get("state", "unknown") if inc else "unknown"
     reason = inc.get("close_reason") if inc else None
     return {
         "ok": True,
