@@ -104,8 +104,10 @@ bare projectors return `True` on no-raise (DryRun always `True`). Ingress clears
 - GitHub side effect: per-window "Recurred" comments stop entirely; the issue becomes a clean
   state-change journal. `occurrence_count` lives in PG and surfaces in the digest and in any
   escalation post.
-- Projectors: the `recurrence` action gains `transition` + `severity_from`/`severity_to`; Slack
-  renders "⚠️→🔴 escalated warning→critical (occurrence #N)"; GitHub comments the same line. The
+- Projectors: the `recurrence` action gains `transition` + `severity` (the post-escalation
+  severity from the upsert's RETURNING — the prior severity is not recoverable from a single
+  atomic statement and is not worth a second query); Slack renders "🔴 Escalated to critical
+  (occurrence #N)"; GitHub comments the same line. The
   existing relabel of the issue's `sev/` label on escalation is NOT in scope (reconcile heals labels).
 
 ### 3.2 Morning digest
