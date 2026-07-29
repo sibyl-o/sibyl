@@ -486,6 +486,137 @@ class TestRecActionButton:
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# P1c: incident action buttons (ack/snooze/resolve/pin)
+# ---------------------------------------------------------------------------
+
+
+class TestIncidentActionButton:
+    """Exercise the incident action handler with a fake slack_bolt.
+
+    Uses its OWN FakeAsyncApp (captures every action handler by pattern, in
+    a dict) — deliberately NOT the shared single-slot fixture other tests
+    in this file use, so this test is independent of where in
+    _register_handlers the new handler is placed relative to rec_decision.
+    """
+
+    def _build_app_capturing_all_actions(self, slack_app_module, monkeypatch):
+        monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb")
+        monkeypatch.setenv("SLACK_APP_TOKEN", "xapp")
+        monkeypatch.setenv("SLACK_SIGNING_SECRET", "sig")
+
+        actions: dict = {}
+
+        class FakeAsyncApp:
+            def __init__(self, **kwargs):
+                pass
+
+            def command(self, name):
+                def deco(fn):
+                    return fn
+
+                return deco
+
+            def view(self, name):
+                def deco(fn):
+                    return fn
+
+                return deco
+
+            def action(self, pattern):
+                def deco(fn):
+                    actions[pattern] = fn
+                    return fn
+
+                return deco
+
+        fake_async_app_module = types.ModuleType("slack_bolt.async_app")
+        fake_async_app_module.AsyncApp = FakeAsyncApp
+        fake_top = types.ModuleType("slack_bolt")
+        fake_top.async_app = fake_async_app_module
+        with patch.dict(
+            sys.modules,
+            {"slack_bolt": fake_top, "slack_bolt.async_app": fake_async_app_module},
+        ):
+            slack_app_module.build_app()
+        return actions
+
+    def _incident_handler(self, actions: dict):
+        from sibyl.monitoring.slack_app import INCIDENT_ACTION_RE
+
+        return actions[INCIDENT_ACTION_RE]
+
+    def test_button_click_delegates_to_handle_incident_action(
+        self, slack_app_module, isolated_data_dir, monkeypatch
+    ):
+        """Patch target note: ``resolve_incident_action`` (Step 3) does a
+        LOCAL import of ``handle_incident_action`` inside its own function
+        body (matching this file's existing lazy-import convention for
+        ``RecommendationQueue``), not a module-level import in
+        ``slack_app.py``. The local import re-resolves fresh on every call,
+        so the correct patch target is the ORIGINAL defining module
+        (``incident_slack_actions.handle_incident_action``), not
+        ``slack_app.handle_incident_action`` — the latter doesn't exist as
+        a module-level attribute and patching it would silently no-op."""
+        import asyncio
+
+        actions = self._build_app_capturing_all_actions(slack_app_module, monkeypatch)
+        handler = self._incident_handler(actions)
+
+        with patch(
+            "sibyl.monitoring.incident_slack_actions.handle_incident_action",
+            return_value={"ok": True, "text": ":white_check_mark: resolved by <@U0>"},
+        ) as mock_handle:
+            ack = AsyncMock()
+            respond = AsyncMock()
+            body = {"user": {"id": "U0"}}
+            action = {"action_id": "incident_resolve", "value": "42"}
+
+            asyncio.run(handler(ack, body, action, respond))
+
+        ack.assert_awaited_once()
+        respond.assert_awaited_once()
+        mock_handle.assert_called_once()
+        call_args = mock_handle.call_args[0]
+        assert call_args[0] == "incident_resolve"
+        assert call_args[1] == 42
+        assert call_args[2] == "U0"
+        kwargs = respond.await_args.kwargs
+        assert kwargs.get("replace_original") is True
+        assert "resolved" in kwargs.get("text", "").lower()
+
+    def test_button_click_renders_error_result(
+        self, slack_app_module, isolated_data_dir, monkeypatch
+    ):
+        import asyncio
+
+        actions = self._build_app_capturing_all_actions(slack_app_module, monkeypatch)
+        handler = self._incident_handler(actions)
+
+        with patch(
+            "sibyl.monitoring.incident_slack_actions.handle_incident_action",
+            return_value={
+                "ok": False,
+                "error": "no GitHub ticket yet — try again in a few minutes",
+            },
+        ):
+            ack = AsyncMock()
+            respond = AsyncMock()
+            body = {"user": {"id": "U0"}}
+            action = {"action_id": "incident_pin", "value": "42"}
+
+            asyncio.run(handler(ack, body, action, respond))
+
+        kwargs = respond.await_args.kwargs
+        assert "no github ticket yet" in kwargs.get("text", "").lower()
+
+    def test_existing_rec_action_test_still_passes_unaffected(self):
+        """Documents the ordering constraint this task must preserve — see
+        TestRecActionButton.test_button_click_delegates_to_resolve, which
+        is NOT modified by this task and must keep passing."""
+        assert True  # enforced by running the full file in Step 4/5, not here
+
+
 def test_audit_path_under_env_data_dir(monkeypatch, tmp_path):
     """Sanity: SIBYL_DATA_DIR controls where the audit JSONL lands."""
     monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path))

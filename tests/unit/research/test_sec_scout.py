@@ -439,6 +439,40 @@ def test_process_8k_fires_alert_and_writes_jsonl(tmp_path):
     assert rec["anomaly_score"] >= 85
 
 
+def test_alert_webhook_is_informational_not_risk_breach(tmp_path):
+    """Scout findings are analyst output — system/info, never risk_breach.
+
+    Regression for TSLA incident #1520 (2026-07-29): the old "risk_breach"
+    event type defaults to critical severity, so every material filing minted
+    a critical incident + GitHub issue + Slack page. Info severity is not
+    incident-actionable (INCIDENT_SEVERITIES = {critical, warning}).
+    """
+    calls: list[dict[str, Any]] = []
+
+    class _FakeNotifier:
+        async def notify(self, event_type, message, details=None, *, severity=None):
+            calls.append({"event_type": event_type, "message": message, "severity": severity})
+            return True
+
+    scout = _make_scout(tmp_path)
+    scout._webhook = _FakeNotifier()
+    scout._webhook_probed = True
+    filing = FilingRef(
+        ticker="ACME",
+        cik="0000000001",
+        accession="0000000001-26-000001",
+        form_type="8-K",
+        filing_date="2026-04-23",
+        primary_document="restatement.htm",
+    )
+    fired = asyncio.run(scout._alert(filing, 90, {"summary": "x"}, {"material": True}))
+    assert fired is True
+    assert len(calls) == 1
+    assert calls[0]["event_type"] == "system"
+    assert calls[0]["severity"] == "info"
+    assert "[SEC scout] ACME" in calls[0]["message"]
+
+
 def test_process_watched_ticker_always_alerts(tmp_path):
     body = _read("8-K-item-8.01-other.xml").encode("utf-8")  # scores 30, below threshold
     submissions: dict[str, Any] = {}

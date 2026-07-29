@@ -171,6 +171,9 @@ class TestBorgExitCodePolicy:
             "#!/bin/bash\n"
             'sub="$1"\n'
             '[ -n "${FAKE_BORG_CALLS:-}" ] && echo "$sub" >> "$FAKE_BORG_CALLS"\n'
+            # Full argv per call (one line each) — lets tests assert flags like
+            # --exclude actually reached borg, not just that the step ran.
+            '[ -n "${FAKE_BORG_ARGV:-}" ] && echo "$*" >> "$FAKE_BORG_ARGV"\n'
             'case "$sub" in\n'
             "  create)\n"
             # Model borg's archive atomicity: when FAKE_BORG_ARCHIVES is set and
@@ -215,6 +218,7 @@ class TestBorgExitCodePolicy:
         repo_url: str | None = None,
         track_archives: bool = False,
         create_commits: bool = True,
+        excludes: str | None = None,
     ) -> tuple[subprocess.CompletedProcess, list[str]]:
         """Run the live path against fake borg/docker; return (result, calls).
 
@@ -245,23 +249,22 @@ class TestBorgExitCodePolicy:
             "PATH": f"{bindir}:/usr/bin:/bin:/usr/local/bin",
             "SIBYL_BORG_ENV": str(env_file),
             "SIBYL_BORG_LOG_FILE": str(tmp_path / "summary.jsonl"),
+            # Keep dumps inside this test's sandbox: parallel (xdist) workers
+            # sweeping a SHARED /tmp deleted each other's live dumps mid-run,
+            # failing the victim's `du` size probe under pipefail.
+            "SIBYL_BORG_TMPDIR": str(tmp_path),
             "FAKE_BORG_CALLS": str(calls),
+            "FAKE_BORG_ARGV": str(tmp_path / "argv.log"),
             "FAKE_BORG_CREATE_RC": str(create_rc),
             "FAKE_BORG_PRUNE_RC": str(prune_rc),
             "FAKE_BORG_LIST_RC": str(list_rc),
         }
+        if excludes is not None:
+            env["SIBYL_BORG_EXCLUDES"] = excludes
         if track_archives:
             env["FAKE_BORG_ARCHIVES"] = str(tmp_path / "committed_archives.log")
             env["FAKE_BORG_CREATE_COMMITS"] = "1" if create_commits else "0"
-        # The live path writes a timestamped dump to /tmp; the prune-error
-        # branch aborts before cleaning it up. Sweep any new dumps so the test
-        # leaves /tmp as it found it.
-        before = set(Path("/tmp").glob("sibyl-pg-dump-*.dump"))
-        try:
-            result = _run([], env=env)
-        finally:
-            for leaked in set(Path("/tmp").glob("sibyl-pg-dump-*.dump")) - before:
-                leaked.unlink(missing_ok=True)
+        result = _run([], env=env)
         called = calls.read_text().split() if calls.exists() else []
         return result, called
 
@@ -277,11 +280,19 @@ class TestBorgExitCodePolicy:
         assert "warnings (exit 1)" in result.stderr
 
     def test_create_error_exit2_is_fatal(self, tmp_path: Path):
-        """borg create exit 2 (error) -> abort with code 2, prune NOT reached."""
+        """borg create exit 2 (error) -> abort with code 2, but prune ALREADY ran.
+
+        2026-07-29 prune-first reorder: prune+compact run BEFORE create, so a
+        quota-full repo (create fails — e.g. BorgBase at its 10 GB cap) still
+        reclaims space every run instead of wedging with zero reclamation
+        (the observed 10-straight-day offsite failure).
+        """
         result, called = self._run_live(tmp_path, create_rc=2)
         assert result.returncode == 2, f"expected abort 2 on create error, got {result.returncode}"
         assert "borg create failed" in result.stderr
-        assert "prune" not in called, f"prune ran after a fatal create: {called}"
+        assert "prune" in called and "compact" in called, (
+            f"prune/compact must self-heal BEFORE a failing create: {called}"
+        )
 
     def test_create_error_exit2_remote_committed_recovers(self, tmp_path: Path):
         """Remote (ssh://) repo: create exits 2 but the archive COMMITTED -> continue.
@@ -330,7 +341,10 @@ class TestBorgExitCodePolicy:
             f"stderr: {result.stderr}"
         )
         assert "borg create failed" in result.stderr
-        assert "prune" not in called, f"prune ran after a fatal create: {called}"
+        # Prune-first order: prune legitimately ran before the fatal create.
+        assert called.index("prune") < called.index("create"), (
+            f"prune must precede create: {called}"
+        )
 
     def test_create_error_exit2_local_committed_still_fatal(self, tmp_path: Path):
         """Local repo: the committed-archive recovery is remote (ssh://) only.
@@ -348,7 +362,10 @@ class TestBorgExitCodePolicy:
         assert result.returncode == 2, (
             f"local create error must stay fatal, got {result.returncode}\nstderr: {result.stderr}"
         )
-        assert "prune" not in called, f"prune ran after a fatal local create: {called}"
+        # Prune-first order: prune legitimately ran before the fatal create.
+        assert called.index("prune") < called.index("create"), (
+            f"prune must precede create: {called}"
+        )
 
     def test_prune_warning_exit1_is_not_fatal(self, tmp_path: Path):
         """borg prune exit 1 (warning) -> backup succeeds, compact still runs."""
@@ -358,11 +375,21 @@ class TestBorgExitCodePolicy:
         )
         assert "compact" in called, f"compact skipped after prune warning: {called}"
 
-    def test_prune_error_exit2_is_fatal(self, tmp_path: Path):
-        """borg prune exit 2 (error) -> abort with code 3."""
+    def test_prune_error_exit2_defers_but_still_exits_3(self, tmp_path: Path):
+        """borg prune exit 2 -> backup STILL runs (create lands), exit 3 at end.
+
+        Panel review 2026-07-29: under prune-first, aborting on a prune error
+        would cost tonight's archive on a transient ssh flake — a harder
+        failure semantic than create itself gets. The failure is deferred:
+        compact+create still run, and the script exits 3 afterward so the
+        prune failure still pages.
+        """
         result, called = self._run_live(tmp_path, prune_rc=2)
-        assert result.returncode == 3, f"expected abort 3 on prune error, got {result.returncode}"
+        assert result.returncode == 3, f"expected exit 3 on prune error, got {result.returncode}"
         assert "borg prune failed" in result.stderr
+        assert "create" in called and "compact" in called, (
+            f"create/compact must still run after a deferred prune failure: {called}"
+        )
 
     def test_archive_count_list_nonzero_is_not_fatal(self, tmp_path: Path):
         """A non-zero `borg list` at the count step must NOT fail the backup.
@@ -379,10 +406,61 @@ class TestBorgExitCodePolicy:
         )
         assert "compact" in called
 
+    def test_excludes_env_adds_exclude_args_to_create(self, tmp_path: Path):
+        """SIBYL_BORG_EXCLUDES (colon-separated prefixes) -> --exclude pp:… on create.
+
+        2026-07-29: the quota-capped BorgBase offsite repo cannot fit the full
+        source set (data/dashboard-audit alone ~9.6 GB of regenerable
+        artifacts); borg-offsite.env sets this to slim the offsite archive.
+        """
+        result, _ = self._run_live(
+            tmp_path, excludes="/home/sibyl/sibyl/data/dashboard-audit:/home/sibyl/sibyl/data/lob"
+        )
+        assert result.returncode == 0, f"run failed: {result.stderr}"
+        argv = (tmp_path / "argv.log").read_text()
+        create_line = next(line for line in argv.splitlines() if line.startswith("create"))
+        # Leading slash STRIPPED (pp:home/…, not pp:/home/…): borg stores
+        # archive paths without it. borg 1.4 normalizes the pattern too, but
+        # the script strips explicitly to be independent of that behavior.
+        assert "--exclude pp:home/sibyl/sibyl/data/dashboard-audit" in create_line
+        assert "--exclude pp:/home" not in create_line
+        assert "--exclude pp:home/sibyl/sibyl/data/lob" in create_line
+        # Excludes apply to create only — prune must not grow flags.
+        prune_line = next(line for line in argv.splitlines() if line.startswith("prune"))
+        assert "--exclude" not in prune_line
+
+    def test_excludes_trailing_colon_and_empty_fields_are_skipped(self, tmp_path: Path):
+        """'/x:/y:' and '::' segments -> run succeeds with exactly the real excludes.
+
+        Regression for the panel-claimed set -e hazard: an empty field's
+        `[ -n … ]` guard is errexit-exempt (non-final command of the if), so a
+        stray trailing colon in borg-offsite.env must not kill the backup.
+        """
+        result, _ = self._run_live(tmp_path, excludes="/home/sibyl/sibyl/data/dashboard-audit::")
+        assert result.returncode == 0, (
+            f"trailing/empty colon fields killed the run: {result.stderr}"
+        )
+        argv = (tmp_path / "argv.log").read_text()
+        create_line = next(line for line in argv.splitlines() if line.startswith("create"))
+        assert create_line.count("--exclude") == 1
+        assert "--exclude pp:home/sibyl/sibyl/data/dashboard-audit" in create_line
+
+    def test_no_excludes_env_means_no_exclude_args(self, tmp_path: Path):
+        """Unset SIBYL_BORG_EXCLUDES -> create argv has no --exclude (prior behavior)."""
+        result, _ = self._run_live(tmp_path)
+        assert result.returncode == 0, f"run failed: {result.stderr}"
+        argv = (tmp_path / "argv.log").read_text()
+        create_line = next(line for line in argv.splitlines() if line.startswith("create"))
+        assert "--exclude" not in create_line
+
     def test_happy_path_all_zero_runs_full_pipeline(self, tmp_path: Path):
-        """All borg steps exit 0 -> create, prune, compact run in order; rc 0."""
+        """All borg steps exit 0 -> prune, compact, create run in order; rc 0.
+
+        Prune-first (2026-07-29): retention frees quota headroom before the
+        new archive needs it — see test_create_error_exit2_is_fatal.
+        """
         result, called = self._run_live(tmp_path)
         assert result.returncode == 0, (
             f"happy path failed (rc={result.returncode})\nstderr: {result.stderr}"
         )
-        assert called[:3] == ["create", "prune", "compact"], f"unexpected borg call order: {called}"
+        assert called[:3] == ["prune", "compact", "create"], f"unexpected borg call order: {called}"

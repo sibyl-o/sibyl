@@ -11,7 +11,12 @@ User=sibyl
 Group=sibyl
 WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/env
-ExecStart=/usr/bin/env bash -lc 'uv run python -m sibyl.monitoring.slack_app'
+# Direct venv python, NOT `uv run` (2026-07-28): a bare `uv run` implicitly
+# syncs the project env WITHOUT extras — the same declarative-strip trap the
+# pyproject `prod` extra comment warns about — and crashed this service with
+# "slack_bolt is not installed" despite the package being present in .venv.
+# Matches the sibyl-incident-sweep unit's direct-venv-python convention.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python -m sibyl.monitoring.slack_app
 Restart=always
 RestartSec=10
 TimeoutStartSec=60
