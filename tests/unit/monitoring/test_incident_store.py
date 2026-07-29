@@ -184,6 +184,24 @@ def test_due_closes_reads_pending_older_than_window(fake_db):
     assert args == (120,)
 
 
+def test_ttl_due_closes_reads_stale_active_with_no_pending_recovery(fake_db):
+    # OPS 2026-07: one-shot event types (audit findings, etc.) never get a
+    # paired recovery event, so recovery_pending_since stays NULL and they never
+    # reach due_closes() — the tracker accumulates forever. ttl_due_closes is
+    # the spec §7.6 TTL/manual-close fallback: close active incidents unseen for
+    # the window (recovery_pending_since NULL, so it never double-handles a
+    # recovery-scheduled row).
+    db, cur = fake_db
+    cur.fetchall.return_value = [(5,), (6,)]
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        ids = IncidentStore().ttl_due_closes(ttl_seconds=259200)
+    assert ids == [5, 6]
+    sql, args = cur.execute.call_args[0]
+    assert "recovery_pending_since IS NULL" in sql
+    assert "last_seen_at < now() -" in sql
+    assert args == (259200,)
+
+
 def test_close_marks_resolved_with_reason(fake_db):
     db, cur = fake_db
     cur.rowcount = 1

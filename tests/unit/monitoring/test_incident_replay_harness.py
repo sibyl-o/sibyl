@@ -23,38 +23,21 @@ _spec.loader.exec_module(_harness)
 
 FakeIncidentStore = _harness.FakeIncidentStore
 run_storm = _harness.run_storm
-
-
-def _storm_events(n: int) -> list[dict]:
-    # 5 distinct signatures, each fired n/5 times (a classic flapping storm).
-    sigs = [
-        ("ledger_drift", "crypto", "kraken", "drift"),
-        ("positions_reconcile_drift", "crypto", "alpaca", "reconcile"),
-        ("broker_connectivity", "futures", "ibkr", "down"),
-        ("memory_pressure", None, "host", "mem 91%"),
-        ("stan_convergence_failure", "economics", "model", "no converge"),
-    ]
-    events = []
-    for i in range(n):
-        et, dom, ent, msg = sigs[i % len(sigs)]
-        events.append(
-            {
-                "event_type": et,
-                "domain": dom,
-                "entity": ent,
-                "message": f"{msg} {i}",
-                "severity": "critical",
-                "details": {},
-            }
-        )
-    return events
+storm_events = _harness.storm_events
 
 
 def test_500_event_storm_collapses_to_five_issues():
-    # 1-hour coalesce window => each of the 5 signatures projects one "open" and
-    # coalesces the other 99 fires (the storm spans ~500 simulated seconds < 1h).
-    report = run_storm(_storm_events(500), rate_limit_seconds=3600.0)
-    assert report.opens <= 5  # spec: <=5 issues
+    # OPS 2026-07: this storm models the REAL flood — per-contract risk-gate
+    # rejections + a growing-tail unit-liveness enumeration + a genuine recurring
+    # ledger_drift. PRE-FIX it fanned out to ~1 issue per contract / per audit
+    # run (the 48-issue flood); POST-FIX the event-type allowlist drops the
+    # risk_breach stream and the signature canonicalization collapses the
+    # unit-liveness enumeration to one issue per distinct failed-unit SET. The
+    # earlier version of this test used 5 fixed signatures whose only per-event
+    # variation was a bare integer redaction stripped — it could not exhibit the
+    # production fan-out and passed against the buggy code (a vacuous gate).
+    report = run_storm(storm_events(500), rate_limit_seconds=3600.0)
+    assert report.opens <= 5  # spec: <=5 issues (risk_breach dropped; sets collapse)
     assert report.double_creates == 0  # spec: zero double-creates
     # spec: <=2 transitions/signature/hour (opens + coalesced recurrences)
     assert all(v <= 2 for v in report.transitions_per_sig.values())

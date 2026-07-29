@@ -10,6 +10,42 @@ from __future__ import annotations
 
 INCIDENT_SEVERITIES: frozenset[str] = frozenset({"critical", "warning"})
 
+# Positive allowlist: event types that MAY open an incident — genuine
+# operational faults worth a tracked incident + GitHub issue. This is the
+# DECLARED set of incident sources; enforcement (is_incident_event_type below)
+# fails OPEN for anything not explicitly denied so a new source is never lost.
+# Mirrors webhooks.ALL_EVENT_TYPES minus the NON_INCIDENT set below.
+INCIDENT_EVENT_TYPES: frozenset[str] = frozenset(
+    {
+        "kill_switch",
+        "circuit_breaker",
+        "drawdown",
+        "model_degradation",
+        "large_trade",
+        "system",
+        "broker_connectivity",
+        "paper_daemon_down",
+        "positions_reconcile_drift",
+        "ledger_drift",
+        "stan_convergence_failure",
+        "dispatch_draft_stale",
+        "memory_pressure",
+    }
+)
+
+# Registered event types that are explicitly NOT incidents. `risk_breach` is a
+# routine risk-manager gate outcome fired on EVERY blocked signal every cycle
+# (~1,250 events / 3 days) — the risk manager working as designed, not a fault.
+# `sec_scout` is a SEC-filing research notice. Both still flow to their normal
+# alert/webhook channel; they are just kept OUT of the incident system-of-record
+# and the GitHub projection. (OPS: the 48-issue incident-tracker flood, 2026-07.)
+NON_INCIDENT_EVENT_TYPES: frozenset[str] = frozenset(
+    {
+        "risk_breach",
+        "sec_scout",
+    }
+)
+
 # fault event_type -> the recovery event_type that schedules its close.
 # ONLY pairings whose recovery event is a REGISTERED webhook event
 # (webhooks.ALL_EVENT_TYPES) belong here — a pairing to a never-emitted event
@@ -37,6 +73,23 @@ for _fault, _downstream in INHIBITS.items():
 
 def is_actionable(severity: str) -> bool:
     return severity in INCIDENT_SEVERITIES
+
+
+def is_incident_event_type(event_type: str) -> bool:
+    """Whether an actionable alert of this type may open an incident.
+
+    Explicit noise types (NON_INCIDENT_EVENT_TYPES) are always False. Everything
+    else — allowlisted types AND unknown/free-text types (e.g. an AlertManager
+    alert whose event_type defaults to its title) — returns True: we fail OPEN so
+    a genuinely-new incident source is never silently dropped. The ingress logs
+    when a passing type is not on the positive allowlist so the gap is visible.
+    """
+    return event_type not in NON_INCIDENT_EVENT_TYPES
+
+
+def is_known_incident_type(event_type: str) -> bool:
+    """True iff event_type is on the positive INCIDENT_EVENT_TYPES allowlist."""
+    return event_type in INCIDENT_EVENT_TYPES
 
 
 def recovery_for(event_type: str) -> str | None:

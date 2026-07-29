@@ -136,6 +136,29 @@ class IncidentStore:
             )
             return [int(r[0]) for r in cur.fetchall()]
 
+    def ttl_due_closes(self, ttl_seconds: int) -> list[int]:
+        """Ids of active incidents unseen for the TTL window — the spec §7.6
+        TTL/manual-close fallback.
+
+        A one-shot event type (audit findings, sec-scout, and any fault with no
+        REGISTERED recovery event) never gets `schedule_close` called, so
+        `recovery_pending_since` stays NULL and `due_closes` never returns it —
+        the tracker accumulates forever (OPS 2026-07 flood). This closes any
+        active incident whose `last_seen_at` is older than the TTL AND which has
+        no recovery close already scheduled (`recovery_pending_since IS NULL`, so
+        it never double-handles a row the faster recovery/stability path owns). A
+        still-firing condition keeps bumping `last_seen_at` and stays open.
+        """
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id FROM incidents "
+                f"WHERE state IN {_ACTIVE_STATES} "
+                "AND recovery_pending_since IS NULL "
+                "AND last_seen_at < now() - (%s * interval '1 second')",
+                (ttl_seconds,),
+            )
+            return [int(r[0]) for r in cur.fetchall()]
+
     def close(self, incident_id: int, *, close_reason: str) -> bool:
         """Mark resolved. Guarded so only an active row transitions (idempotent)."""
         if close_reason not in {"auto_resolved", "operator_resolved", "superseded"}:

@@ -87,3 +87,69 @@ def test_template_reason_collapses_volatile_token_families(a, b):
 )
 def test_template_reason_keeps_structurally_distinct_messages_distinct(a, b):
     assert template_reason(a) != template_reason(b)
+
+
+# --- OPS 2026-07: coalescing fixes (the 48-issue flood) --------------------
+
+
+def test_kalshi_contract_clause_collapses():
+    # Two liquidity-block breaches differing ONLY by contract must share a
+    # signature (the per-contract slug previously survived redaction and forked
+    # a new issue per contract — 14 liquidity-block issues that should be 1).
+    a = template_reason(
+        "liquidity block: spread_too_wide (12 > 8) (contract: kxmlbgame25jul27ladnym-lad)"
+    )
+    b = template_reason("liquidity block: spread_too_wide (9 > 5) (contract: kxhighlax25jul27-b58)")
+    assert a == b
+    assert "<contract>" in a
+
+
+def test_kalshi_inline_ticker_collapses():
+    # The position-limit message embeds the ticker inline (no `contract:` clause).
+    a = template_reason("position limit: kxhighmia25jul27-b58 would be 80 (12), max 60 (8)")
+    b = template_reason("position limit: kxhighlax25jul27-b3 would be 70 (9), max 60 (8)")
+    assert a == b
+
+
+def test_non_kalshi_tokens_are_not_collapsed():
+    # Regression guard: only kx-prefixed Kalshi tickers collapse — broker names
+    # (kraken/alpaca) must still keep structurally distinct messages distinct.
+    assert template_reason("broker kraken down") != template_reason("broker alpaca down")
+    assert "<contract>" not in template_reason("broker kraken down")
+
+
+def test_unit_liveness_enumeration_is_order_and_count_independent():
+    # The growing-tail bug: the failed-unit list varies in order/length each
+    # audit run. The SAME set of failed units (any order, any leading count)
+    # must collapse to ONE signature.
+    a = template_reason(
+        "unit liveness: 3 critical finding(s) user-scope unit sibyl-db-backup.service is in "
+        "failed state user-scope unit sibyl-daily-digest.service is in failed state"
+    )
+    b = template_reason(
+        "unit liveness: 2 critical finding(s) user-scope unit sibyl-daily-digest.service is in "
+        "failed state user-scope unit sibyl-db-backup.service is in failed state"
+    )
+    assert a == b
+
+
+def test_unit_liveness_distinct_failed_sets_stay_distinct():
+    a = template_reason(
+        "unit liveness: 1 critical finding(s) user-scope unit sibyl-db-backup.service is in failed state"
+    )
+    c = template_reason(
+        "unit liveness: 1 critical finding(s) user-scope unit sibyl-anomaly-triage.service is in failed state"
+    )
+    assert a != c
+
+
+def test_unit_liveness_dedupes_repeated_unit_mentions():
+    # A unit mentioned twice in one message must not fork from the single-mention form.
+    a = template_reason(
+        "unit liveness: 2 finding(s) unit sibyl-db-backup.service is in failed state "
+        "unit sibyl-db-backup.service is in failed state"
+    )
+    b = template_reason(
+        "unit liveness: 1 finding(s) unit sibyl-db-backup.service is in failed state"
+    )
+    assert a == b

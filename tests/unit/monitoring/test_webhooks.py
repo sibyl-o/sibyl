@@ -629,3 +629,15 @@ class TestEventTypeRegistry:
             ok = await n.notify("system", "filtered by operator")
         assert ok is True
         send.assert_not_called()
+
+
+def test_sec_scout_registered_and_non_critical():
+    """OPS 2026-07: SEC-scout findings got their own event type + non-critical
+    default. The old bug reused ``risk_breach`` (DEFAULT_SEVERITY critical), so a
+    filing notice paged the operator, bypassed webhook dedup, AND flooded the
+    incident tracker as a CRITICAL risk_breach."""
+    from sibyl.monitoring import webhooks as wh
+
+    assert wh.EVENT_SEC_SCOUT in wh.ALL_EVENT_TYPES
+    assert wh.severity_for(wh.EVENT_SEC_SCOUT) in ("warning", "info")
+    assert wh.severity_for(wh.EVENT_SEC_SCOUT) != "critical"

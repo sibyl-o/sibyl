@@ -23,7 +23,11 @@ from unittest.mock import MagicMock, Mock
 import pytest
 
 from sibyl.monitoring.incident_github import GitHubError
-from sibyl.monitoring.incident_reconcile import run_close_sweep, run_reconcile
+from sibyl.monitoring.incident_reconcile import (
+    run_close_sweep,
+    run_reconcile,
+    run_ttl_close_sweep,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _SCRIPT = _REPO_ROOT / "scripts" / "incident_sweep.py"
@@ -120,6 +124,58 @@ def test_close_sweep_store_close_returning_false_not_counted() -> None:
     closed = run_close_sweep(store, client, stability_seconds=900)
 
     assert closed == 0
+
+
+# ---------------------------------------------------------------------------
+# run_ttl_close_sweep — TTL/manual-close fallback (spec §7.6, OPS 2026-07)
+# ---------------------------------------------------------------------------
+
+
+def test_ttl_close_sweep_closes_stale_incident_gh_before_pg() -> None:
+    manager = Mock()
+    store = manager.store
+    client = manager.client
+    store.ttl_due_closes.return_value = [7]
+    store.get.return_value = {"id": 7, "gh_issue_number": 88}
+    store.close.return_value = True
+
+    closed = run_ttl_close_sweep(store, client, ttl_seconds=259200)
+
+    assert closed == 1
+    store.ttl_due_closes.assert_called_once_with(259200)
+    call_names = [c[0] for c in manager.mock_calls]
+    assert call_names.index("client.close") < call_names.index("store.close")
+    store.close.assert_called_once_with(7, close_reason="auto_resolved")
+    # The gh close comment must mark this as a TTL/stale close, not a recovery.
+    comment = client.close.call_args[0][1].lower()
+    assert "stale" in comment or "ttl" in comment
+
+
+def test_ttl_close_sweep_gh_error_leaves_active_for_retry() -> None:
+    store = MagicMock()
+    client = MagicMock()
+    store.ttl_due_closes.return_value = [7]
+    store.get.return_value = {"id": 7, "gh_issue_number": 88}
+    client.close.side_effect = GitHubError("boom")
+
+    closed = run_ttl_close_sweep(store, client, ttl_seconds=259200)
+
+    assert closed == 0
+    store.close.assert_not_called()
+
+
+def test_ttl_close_sweep_no_issue_number_still_closes_pg() -> None:
+    store = MagicMock()
+    client = MagicMock()
+    store.ttl_due_closes.return_value = [7]
+    store.get.return_value = {"id": 7, "gh_issue_number": None}
+    store.close.return_value = True
+
+    closed = run_ttl_close_sweep(store, client, ttl_seconds=259200)
+
+    assert closed == 1
+    client.close.assert_not_called()
+    store.close.assert_called_once_with(7, close_reason="auto_resolved")
 
 
 # ---------------------------------------------------------------------------

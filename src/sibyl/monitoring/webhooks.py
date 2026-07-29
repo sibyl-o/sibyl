@@ -57,6 +57,14 @@ EVENT_LEDGER_DRIFT = "ledger_drift"
 EVENT_STAN_CONVERGENCE_FAILURE = "stan_convergence_failure"
 EVENT_DISPATCH_DRAFT_STALE = "dispatch_draft_stale"
 EVENT_MEMORY_PRESSURE = "memory_pressure"
+# Registered 2026-07: the SEC scout previously reused EVENT_RISK_BREACH for
+# filing-anomaly notices, which defaulted to CRITICAL — it paged the operator,
+# bypassed webhook dedup, and flooded the incident tracker as a critical
+# risk_breach (OPS: issue #1520 'risk_breach||tsla|[sec scout] …'). A SEC filing
+# anomaly is a RESEARCH signal, not an ops incident: its own type + a
+# non-critical default keeps it in the research/ops digest, and the incident
+# allowlist (incident_policy.NON_INCIDENT_EVENT_TYPES) keeps it out of the SoR.
+EVENT_SEC_SCOUT = "sec_scout"
 
 ALL_EVENT_TYPES = frozenset(
     {
@@ -75,6 +83,7 @@ ALL_EVENT_TYPES = frozenset(
         EVENT_STAN_CONVERGENCE_FAILURE,
         EVENT_DISPATCH_DRAFT_STALE,
         EVENT_MEMORY_PRESSURE,
+        EVENT_SEC_SCOUT,
     }
 )
 
@@ -105,6 +114,9 @@ DEFAULT_SEVERITY: dict[str, str] = {
     EVENT_STAN_CONVERGENCE_FAILURE: SEVERITY_WARNING,
     EVENT_DISPATCH_DRAFT_STALE: SEVERITY_WARNING,
     EVENT_MEMORY_PRESSURE: SEVERITY_WARNING,
+    # Research notice, NOT a critical risk breach — routes to the ops/digest
+    # channel (no page) and is excluded from the incident SoR by policy.
+    EVENT_SEC_SCOUT: SEVERITY_WARNING,
 }
 
 

@@ -637,8 +637,12 @@ class SECScout:
         notifier = self._webhook_notifier()
         if notifier is not None:
             try:
+                # OPS 2026-07: use the dedicated 'sec_scout' event type (a
+                # research notice at WARNING), NOT 'risk_breach' (CRITICAL) —
+                # the latter paged the operator and flooded the incident tracker
+                # (issue #1520). See webhooks.EVENT_SEC_SCOUT.
                 await notifier.notify(
-                    "risk_breach",
+                    "sec_scout",
                     f"[SEC scout] {filing.ticker} {filing.form_type} score={score}",
                     payload,
                 )

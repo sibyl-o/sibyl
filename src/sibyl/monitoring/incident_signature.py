@@ -22,6 +22,22 @@ _HEX_RE = re.compile(r"\b(?=[0-9a-fA-F]*[a-fA-F])[0-9a-fA-F]{8,}\b")
 _TIME_RE = re.compile(r"\b\d{1,2}:\d{2}(:\d{2})?\b")
 _NUM_RE = re.compile(r"[-+]?\d[\d,]*\.?\d*%?")
 
+# --- OPS 2026-07: per-instance identifiers that survived the volatile-token
+# rules above and forked one incident-per-instance (the 48-issue flood).
+#
+# A Kalshi contract/event ticker (`kxmlbgame25jul27ladnym-lad`,
+# `kxhighlax25jul27-b58`) has an ALPHABETIC core that _NUM_RE can't strip, so a
+# breach on each contract minted a distinct signature. Collapse the whole
+# `(contract: ...)` clause AND any inline `kx…` ticker to `<contract>` so the
+# breach TYPE (not the instance) drives the signature. `kx`-anchored so broker
+# names like `kraken`/`alpaca` are untouched.
+_CONTRACT_CLAUSE_RE = re.compile(r"\(\s*contract\s*:\s*[^)]*\)", re.IGNORECASE)
+_KALSHI_TICKER_RE = re.compile(r"\bkx[a-z0-9]+(?:-[a-z0-9]+)*\b", re.IGNORECASE)
+
+# A systemd unit token, e.g. `sibyl-db-backup.service`. Used to canonicalize the
+# "unit liveness" enumeration below.
+_SERVICE_RE = re.compile(r"[A-Za-z0-9@._-]+\.service", re.IGNORECASE)
+
 
 def canonical_scope(entity: str | None) -> str:
     """Lowercase + trim an entity so `IBKR` and `ibkr` never fork a signature."""
@@ -30,9 +46,32 @@ def canonical_scope(entity: str | None) -> str:
     return entity.strip().lower()
 
 
+def _canonicalize_service_enumeration(reason: str) -> str:
+    """Collapse a variable-length failed-unit enumeration to a stable set key.
+
+    The unit-liveness alert embeds the CURRENT set of failed systemd units as a
+    free-text list whose order AND length change every audit run, so each run
+    minted a fresh signature (10 issues for ~8 failed units — the growing-tail
+    bug). Key purely on the SORTED, DEDUPED set of unit names so the same set in
+    any order — and regardless of the leading finding-count — yields ONE
+    signature. Only fires when a `.service` token is present, so ordinary
+    messages are untouched.
+    """
+    services = _SERVICE_RE.findall(reason)
+    if not services:
+        return reason
+    uniq = sorted({svc.lower() for svc in services})
+    return "unit liveness failed_units=" + ",".join(uniq)
+
+
 def template_reason(reason: str) -> str:
     """Replace volatile tokens with placeholders so recurrences collapse."""
     s = reason or ""
+    # Instance-identifier collapses run BEFORE the volatile-token rules so the
+    # raw contract slug / unit names are still intact to match.
+    s = _canonicalize_service_enumeration(s)
+    s = _CONTRACT_CLAUSE_RE.sub("(contract: <contract>)", s)
+    s = _KALSHI_TICKER_RE.sub("<contract>", s)
     s = _UUID_RE.sub("<id>", s)
     s = _TIME_RE.sub("<t>", s)
     s = _HEX_RE.sub("<id>", s)

@@ -364,6 +364,31 @@ def _make_scout(tmp_path: Path, *, llm=None, edgar=None) -> SECScout:
     )
 
 
+def test_alert_uses_sec_scout_event_type_not_risk_breach(tmp_path):
+    """OPS 2026-07: the SEC scout previously fired notify("risk_breach", ...),
+    which defaulted to CRITICAL and flooded the incident tracker (issue #1520,
+    'risk_breach||tsla|[sec scout] ...'). It must now use its own 'sec_scout'
+    event type so severity routing + the incident allowlist treat it as a
+    research notice, not a critical risk breach."""
+    from unittest.mock import AsyncMock
+
+    scout = _make_scout(tmp_path)
+    mock_notifier = AsyncMock()
+    scout._webhook = mock_notifier
+    scout._webhook_probed = True
+    filing = FilingRef(
+        ticker="ACME",
+        cik="0000000001",
+        accession="0000000001-26-000001",
+        form_type="8-K",
+        filing_date="2026-04-23",
+        primary_document="restatement.htm",
+    )
+    asyncio.run(scout._alert(filing, 90, {"score_breakdown": {}}, {"summary": "s"}))
+    assert mock_notifier.notify.await_count == 1
+    assert mock_notifier.notify.call_args[0][0] == "sec_scout"
+
+
 def test_process_8k_fires_alert_and_writes_jsonl(tmp_path):
     body = _read("8-K-item-4.02-restatement.xml").encode("utf-8")
     submissions = {

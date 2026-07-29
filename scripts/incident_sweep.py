@@ -28,13 +28,21 @@ import os
 import sys
 
 from sibyl.monitoring.incident_github import GitHubClient
-from sibyl.monitoring.incident_reconcile import run_close_sweep, run_reconcile
+from sibyl.monitoring.incident_reconcile import (
+    run_close_sweep,
+    run_reconcile,
+    run_ttl_close_sweep,
+)
 from sibyl.monitoring.incident_store import IncidentStore
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_LOCK_PATH = "/tmp/sibyl-incident-sweep.lock"
 _DEFAULT_STABILITY_S = "900"
+# TTL/manual-close fallback window (spec §7.6): close incidents unseen this long.
+# 3 days so a one-shot signal stays visible across a weekend before auto-retiring;
+# a still-firing condition keeps bumping last_seen_at and is unaffected.
+_DEFAULT_TTL_S = "259200"
 
 
 def _truthy(name: str) -> bool:
@@ -66,9 +74,16 @@ def main() -> int:
 
             store = IncidentStore()
             stability_s = int(os.environ.get("SIBYL_INCIDENTS_STABILITY_S", _DEFAULT_STABILITY_S))
+            ttl_s = int(os.environ.get("SIBYL_INCIDENTS_TTL_S", _DEFAULT_TTL_S))
             closed = run_close_sweep(store, client, stability_seconds=stability_s)
+            ttl_closed = run_ttl_close_sweep(store, client, ttl_seconds=ttl_s)
             stats = run_reconcile(store, client)
-            logger.info("incident sweep done: closed=%d reconcile=%s", closed, stats)
+            logger.info(
+                "incident sweep done: closed=%d ttl_closed=%d reconcile=%s",
+                closed,
+                ttl_closed,
+                stats,
+            )
             return 0
         finally:
             try:
