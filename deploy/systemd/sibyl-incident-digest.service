@@ -1,0 +1,16 @@
+[Unit]
+Description=Sibyl incident morning digest — one Slack summary at 9am ET (P1c.1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/incident_digest.py
+TimeoutStartSec=120
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-incident-digest
