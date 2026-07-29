@@ -116,11 +116,15 @@ def call_claude(prompt: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> str | No
         logger.warning("claude --print unavailable (bin=%s): %s", bin_path, exc)
         return None
     if result.returncode != 0:
+        # Log stdout too: the CLI has been observed exiting 1 with EMPTY
+        # stderr (2026-07-28 lessons-synth failure was undiagnosable from the
+        # stderr-only line), and its error text often lands on stdout.
         logger.warning(
-            "claude --print exited %d (bin=%s): %s",
+            "claude --print exited %d (bin=%s): stderr=%s stdout=%s",
             result.returncode,
             bin_path,
             (result.stderr or "")[:200],
+            (result.stdout or "")[:200],
         )
         return None
     return result.stdout

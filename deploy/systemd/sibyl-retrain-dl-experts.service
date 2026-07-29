@@ -9,7 +9,10 @@ EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/scripts/retrain_dl_experts_weekly.sh
 TimeoutStartSec=21600
-MemoryMax=12G
+# 24G (2026-07-29, was 12G): the mamba arch peaked at exactly 12G + 10.1G swap
+# and got OOM-killed mid-train (incident #1493) after TFT passed. Box has 58G;
+# 24G leaves ample headroom for the paper traders + PG.
+MemoryMax=24G
 Nice=15
 CPUWeight=30
 NoNewPrivileges=yes

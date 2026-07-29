@@ -637,10 +637,18 @@ class SECScout:
         notifier = self._webhook_notifier()
         if notifier is not None:
             try:
+                # "system"/info, NOT "risk_breach" (2026-07-29): a scout finding
+                # is analyst output, not a production failure. risk_breach
+                # defaults to critical severity, which the incident pipeline
+                # treats as actionable — every material filing minted a critical
+                # incident + GitHub issue + Slack page (e.g. TSLA #1520). Info
+                # stays visible on the webhook/Slack feed but never becomes an
+                # incident (INCIDENT_SEVERITIES = {critical, warning}).
                 await notifier.notify(
-                    "risk_breach",
+                    "system",
                     f"[SEC scout] {filing.ticker} {filing.form_type} score={score}",
                     payload,
+                    severity="info",
                 )
                 fired = True
             except Exception as exc:  # noqa: BLE001
