@@ -9,13 +9,12 @@ on:
       - '**/*.md'
       - 'data/audit_findings_*.md'
       - '.serena/**'
+  # NO paths-ignore on pull_request — see the matching comment in ci.yml.
+  # Branch protection requires this workflow's contexts (lint, ocaml,
+  # config-validate); filtering the workflow out leaves them permanently
+  # "Expected" and the PR unmergeable. Push-side filter retained below.
   pull_request:
     branches: [main]
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
-      - 'data/audit_findings_*.md'
-      - '.serena/**'
 
 # Least-privilege default.
 permissions:

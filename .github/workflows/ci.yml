@@ -10,13 +10,17 @@ on:
       - '**/*.md'
       - 'data/audit_findings_*.md'
       - '.serena/**'
+  # NO paths-ignore on pull_request. Branch protection on `main` requires the
+  # contexts this workflow produces (typecheck, test shards); a filtered-out
+  # workflow never creates them, so GitHub leaves them "Expected — waiting for
+  # status to be reported" and the PR is unmergeable FOREVER. A doc-only PR
+  # could then only land via admin bypass (#1473) or stay stuck (#1535).
+  # Manually dispatching the workflow does NOT rescue it: those check runs
+  # never enter the PR's statusCheckRollup (verified 2026-07-29 — 8 green
+  # checks on the head SHA, rollup still null, PR still BLOCKED).
+  # The push-side filter below is where the run-count saving actually lives.
   pull_request:
     branches: [main]
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
-      - 'data/audit_findings_*.md'
-      - '.serena/**'
 
 # Least-privilege default. Per-job `permissions:` blocks elevate as needed
 # (today: `secret-scan` needs `pull-requests: read` for gitleaks' PR commit
@@ -98,6 +102,12 @@ jobs:
         # real files. A renamed/moved test silently bricked the (dormant)
         # post-receive deploy for 2+ months. This lint reds the PR instead.
         run: bash scripts/check_smoke_paths.sh
+      - name: check-required-check-triggers
+        # 2026-07-29: a workflow that produces a branch-protection-required
+        # context must never be filtered off `pull_request` — the context then
+        # sits "Expected" and the PR is unmergeable forever (not red). Cost us
+        # #1473 (admin bypass) + #1535 (stuck) once branch protection went on.
+        run: pip install --quiet PyYAML && python3 scripts/check_required_check_triggers.py
       - name: check-session-guards
         # 2026-05-30: regression test for the session-collision guards
         # (_claude_git_pretool.sh main-read-only enforcement). Pure bash +
