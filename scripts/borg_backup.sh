@@ -2,13 +2,22 @@
 # borg_backup.sh — Sibyl backup + DR (item 5).
 #
 # Daily borg snapshot of working data + a fresh pg_dump of the `sibyl`
-# database from the `sibyl-db-1` Docker container. Retention: 7 daily,
-# 4 weekly, 6 monthly. Archive name: sibyl-<ISO8601 timestamp>.
+# database from the `sibyl-db-1` Docker container. Retention defaults to
+# 7 daily / 4 weekly / 6 monthly (per-repo tunable — see BORG_KEEP_* below).
+# Archive name: sibyl-<ISO8601 timestamp>.
 #
 # Reads /etc/sibyl/borg.env (mode 0600):
 #   BORG_REPO              path to repo (default /home/sibyl/backups/borg-repo)
 #   BORG_PASSPHRASE        repokey passphrase (NEVER logged)
 #   BACKUP_SIZE_WARN_GB    soft cap, default 45
+#   BORG_KEEP_DAILY        prune retention, daily   (default 7)
+#   BORG_KEEP_WEEKLY       prune retention, weekly  (default 4)
+#   BORG_KEEP_MONTHLY      prune retention, monthly (default 6)
+#
+# BORG_KEEP_* let a quota-capped repo (the BorgBase offsite free 10 GB tier)
+# hold tighter retention than the roomy TrueNAS/USB copies — the offsite unit
+# sets 3/1/1. Provided by the systemd unit's Environment=; unset elsewhere
+# means the 7/4/6 default, byte-identical to prior behavior.
 #
 # Exit codes:
 #   0  success
@@ -140,6 +149,18 @@ if [ -n "$_BORG_RSH_PRESET" ]; then
 fi
 BORG_REPO="${BORG_REPO:-/home/sibyl/backups/borg-repo}"
 BACKUP_SIZE_WARN_GB="${BACKUP_SIZE_WARN_GB:-45}"
+# Prune retention — per-repo tunable via the systemd unit's Environment=.
+# Defaults 7/4/6 (unchanged for the TrueNAS + external USB units, which have
+# room for full history). The offsite unit sets 3/1/1: its BorgBase free-tier
+# repo is capped at 10 GB, and `borg prune` frees NOTHING when keep-daily >=
+# the archive count (only ~7 archives exist), so the roomy default wedges the
+# quota-capped repo at its cap — create then aborts exit 2 every night with
+# "storage quota (10.00 GB) exceeded" (OPS #2441/#2485, 4 straight days).
+# Read from the process env AFTER borg.env (which never sets them), so the
+# unit's Environment= value wins without the BORG_REPO-style preservation.
+BORG_KEEP_DAILY="${BORG_KEEP_DAILY:-7}"
+BORG_KEEP_WEEKLY="${BORG_KEEP_WEEKLY:-4}"
+BORG_KEEP_MONTHLY="${BORG_KEEP_MONTHLY:-6}"
 export BORG_REPO
 # borg.env sets vars WITHOUT `export` and is sourced with a bare `.` — under
 # systemd EnvironmentFile= exports everything anyway, but a manual run would
@@ -232,7 +253,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
     log INFO "dry run: repo=${BORG_REPO}"
     log INFO "dry run: archive=${ARCHIVE_NAME}"
     log INFO "dry run: pg_dump target=${PG_DUMP_FILE} (sibyl-db-1: sibyl)"
-    log INFO "dry run: retention 7d / 4w / 6m"
+    log INFO "dry run: retention ${BORG_KEEP_DAILY}d / ${BORG_KEEP_WEEKLY}w / ${BORG_KEEP_MONTHLY}m"
     log INFO "dry run: soft cap ${BACKUP_SIZE_WARN_GB} GB"
     log INFO "dry run: log file ${LOG_FILE}"
     log INFO "dry run: source paths:"
@@ -287,12 +308,16 @@ CREATE_SOURCES+=("$PG_DUMP_FILE")
 # without today's archive, so steady-state holds one extra daily until the
 # next run — irrelevant next to a wedged repo. Tri-state exit handling: exit 1
 # is a warning (prune still ran), >=2 is a real failure.
-log INFO "step 2/6 borg prune (keep 7d/4w/6m)"
+log INFO "step 2/6 borg prune (keep ${BORG_KEEP_DAILY}d/${BORG_KEEP_WEEKLY}w/${BORG_KEEP_MONTHLY}m)"
 PRUNE_START=$(date +%s)
 PRUNE_RC=0
 # run_borg swallows borg's exit 1 (warning — prune still ran); only >=2 lands
 # in PRUNE_RC. Do not "simplify" this to a raw `borg prune`.
-run_borg "borg prune" prune --keep-daily=7 --keep-weekly=4 --keep-monthly=6 "$BORG_REPO" || PRUNE_RC=$?
+run_borg "borg prune" prune \
+    --keep-daily="$BORG_KEEP_DAILY" \
+    --keep-weekly="$BORG_KEEP_WEEKLY" \
+    --keep-monthly="$BORG_KEEP_MONTHLY" \
+    "$BORG_REPO" || PRUNE_RC=$?
 PRUNE_FAILED=0
 if [ "$PRUNE_RC" -ne 0 ]; then
     # Panel review 2026-07-29: do NOT abort here. Under prune-first, aborting

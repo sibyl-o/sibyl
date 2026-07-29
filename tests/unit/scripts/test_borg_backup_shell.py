@@ -88,6 +88,26 @@ class TestBorgBackupShell:
             "dry-run should display retention policy (7d/4w/6m)"
         )
 
+    def test_dry_run_reflects_custom_retention(self, tmp_path: Path):
+        """BORG_KEEP_* override -> dry-run prints the configured retention.
+
+        The offsite unit runs 3/1/1; the operator must see the real numbers in
+        a `--dry-run` plan, not a hardcoded 7d/4w/6m that lies about what the
+        live run would prune.
+        """
+        env = {
+            "SIBYL_BORG_ENV": str(tmp_path / "nonexistent.env"),
+            "BORG_KEEP_DAILY": "3",
+            "BORG_KEEP_WEEKLY": "1",
+            "BORG_KEEP_MONTHLY": "1",
+        }
+        result = _run(["--dry-run"], env=env)
+        combined = result.stdout + result.stderr
+        assert "3d" in combined and "1w" in combined and "1m" in combined, (
+            f"dry-run did not reflect custom retention:\n{combined}"
+        )
+        assert "7d" not in combined, "stale default retention leaked into dry-run"
+
     def test_dry_run_no_side_effects(self, tmp_path: Path):
         """--dry-run must not create any /tmp/sibyl-pg-dump-*.dump files."""
         env = {"SIBYL_BORG_ENV": str(tmp_path / "nonexistent.env")}
@@ -219,6 +239,9 @@ class TestBorgExitCodePolicy:
         track_archives: bool = False,
         create_commits: bool = True,
         excludes: str | None = None,
+        keep_daily: str | None = None,
+        keep_weekly: str | None = None,
+        keep_monthly: str | None = None,
     ) -> tuple[subprocess.CompletedProcess, list[str]]:
         """Run the live path against fake borg/docker; return (result, calls).
 
@@ -261,6 +284,12 @@ class TestBorgExitCodePolicy:
         }
         if excludes is not None:
             env["SIBYL_BORG_EXCLUDES"] = excludes
+        if keep_daily is not None:
+            env["BORG_KEEP_DAILY"] = keep_daily
+        if keep_weekly is not None:
+            env["BORG_KEEP_WEEKLY"] = keep_weekly
+        if keep_monthly is not None:
+            env["BORG_KEEP_MONTHLY"] = keep_monthly
         if track_archives:
             env["FAKE_BORG_ARCHIVES"] = str(tmp_path / "committed_archives.log")
             env["FAKE_BORG_CREATE_COMMITS"] = "1" if create_commits else "0"
@@ -452,6 +481,38 @@ class TestBorgExitCodePolicy:
         argv = (tmp_path / "argv.log").read_text()
         create_line = next(line for line in argv.splitlines() if line.startswith("create"))
         assert "--exclude" not in create_line
+
+    def test_prune_uses_default_retention_when_unset(self, tmp_path: Path):
+        """Unset BORG_KEEP_* -> prune runs with the 7d/4w/6m default.
+
+        The TrueNAS + external USB units have room for full history and set no
+        override, so their prune flags stay byte-identical to prior behavior.
+        """
+        result, _ = self._run_live(tmp_path)
+        assert result.returncode == 0, f"run failed: {result.stderr}"
+        argv = (tmp_path / "argv.log").read_text()
+        prune_line = next(line for line in argv.splitlines() if line.startswith("prune"))
+        assert "--keep-daily=7" in prune_line
+        assert "--keep-weekly=4" in prune_line
+        assert "--keep-monthly=6" in prune_line
+
+    def test_prune_honors_per_repo_retention_override(self, tmp_path: Path):
+        """BORG_KEEP_* (set by the offsite unit) -> prune uses the tight retention.
+
+        The quota-capped BorgBase offsite repo (10 GB free tier) sets 3/1/1 so
+        `borg prune` actually drops archives — the roomy 7/4/6 default frees
+        NOTHING when keep-daily >= the archive count, wedging the repo at its
+        cap (OPS #2441/#2485). Retention affects prune only, never create.
+        """
+        result, _ = self._run_live(tmp_path, keep_daily="3", keep_weekly="1", keep_monthly="1")
+        assert result.returncode == 0, f"run failed: {result.stderr}"
+        argv = (tmp_path / "argv.log").read_text()
+        prune_line = next(line for line in argv.splitlines() if line.startswith("prune"))
+        assert "--keep-daily=3 --keep-weekly=1 --keep-monthly=1" in prune_line
+        assert "--keep-daily=7" not in prune_line
+        # Retention is a prune knob — create must not grow --keep-* flags.
+        create_line = next(line for line in argv.splitlines() if line.startswith("create"))
+        assert "--keep-" not in create_line
 
     def test_happy_path_all_zero_runs_full_pipeline(self, tmp_path: Path):
         """All borg steps exit 0 -> prune, compact, create run in order; rc 0.

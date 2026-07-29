@@ -53,6 +53,10 @@ encryption, and 2GiB single-file caps.) Wiring is deployed INERT; to activate:
 2. **Operator (or session, given the URL):** write the one-line config + init:
    ```bash
    echo 'BORG_REPO=ssh://<user>@<host>/<repo-path>' | sudo tee /etc/sibyl/borg-offsite.env
+   # Quota-capped free tier (10 GB): also exclude the regenerable bulk so the
+   # working set fits — data/dashboard-audit alone is ~9.6 GB of hourly visual-
+   # audit artifacts. Append to the SAME file (a re-seed MUST restore this line):
+   echo 'SIBYL_BORG_EXCLUDES=/home/sibyl/sibyl/data/dashboard-audit' | sudo tee -a /etc/sibyl/borg-offsite.env
    sudo chmod 640 /etc/sibyl/borg-offsite.env
    # init with the SAME passphrase custody as the other repos:
    sudo bash -c 'set -a; . /etc/sibyl/borg.env; . /etc/sibyl/borg-offsite.env; set +a
@@ -96,6 +100,20 @@ connection also lists no archive) still aborts loud. **Operator:** a one-off
 `create_recovered:true` is a benign WAN blip; recurring ones mean a chronically
 flaky link OR the borgbase free tier nearing its 10 GB cap — check
 `borg info "$BORG_REPO"` and tighten offsite retention if so.
+
+**Offsite quota-full deadlock (OPS #2441/#2485, resolved 2026-07-29):** the free
+tier hard-caps the repo at 10 GB. Two compounding fixes keep it under the cap:
+(1) `SIBYL_BORG_EXCLUDES` (in `borg-offsite.env`) drops the regenerable
+`data/dashboard-audit` (~9.6 GB) from the offsite archive; (2) the unit sets
+`BORG_KEEP_DAILY=3/WEEKLY=1/MONTHLY=1` (vs the roomy 7/4/6 default) — critical
+because `borg prune` frees NOTHING when keep-daily ≥ the archive count (~7
+archives), so the default retention wedges the repo at its cap and `create`
+aborts exit 2 nightly ("storage quota (10.00 GB) exceeded"). Prune-first ordering
+then self-heals each run once retention actually drops archives. **Operator:** the
+retention lives in the version-controlled `sibyl-borg-backup-offsite.service`, so a
+`git pull` alone does NOT apply it — `sudo cp` the unit + `daemon-reload` alongside
+the script pull. If it STILL breaches after both land, the excluded working set
+itself exceeds 10 GB → widen `SIBYL_BORG_EXCLUDES` or raise the BorgBase plan.
 
 ## Drill cadence & how to re-verify
 
