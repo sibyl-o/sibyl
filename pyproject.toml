@@ -102,6 +102,12 @@ ops = [
     # `[async]` extra (older docs reference one that no longer exists in
     # the published package metadata).
     "slack_bolt>=1.28.0",
+    # slack_sdk's Socket Mode ASYNC client imports aiohttp at module load —
+    # it's an optional dep slack_bolt doesn't declare, and without it
+    # AsyncSocketModeHandler fails with a MISLEADING "slack_bolt is not
+    # installed" (found 2026-07-28 when first starting sibyl-slack-app in
+    # prod; the service had never actually run before).
+    "aiohttp>=3.9",
     # PromQL whitelist + query plumbing for the Phase D NLQ agent.
     "prometheus-api-client>=0.7.2",
 ]
