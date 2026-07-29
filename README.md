@@ -75,7 +75,7 @@ Seven domains route through a shared plugin architecture. Each domain implements
 
 | Domain | Parser Patterns | Model | Data Source |
 |--------|----------------|-------|------------|
-| NFL | `KXNFL-*`, `KXSB-*` + 8 more | XGBoost 5-seed ensemble + Elo + MC futures simulator (v4, 92 features, 62.5% holdout acc, AUC 0.677 — promoted 2026-06-21) | nflfastR → PostgreSQL |
+| NFL | `KXNFL-*`, `KXSB-*` + 8 more | XGBoost 5-seed ensemble + Elo + MC futures simulator (`nfl_lf4_20260711`, 88 features, 63.6% holdout acc, AUC 0.678 — promoted 2026-07-11) | nflfastR → PostgreSQL |
 | Crypto | `KXBTC*`, `KXETH*` + Polymarket tokens | XGBoost + 12-expert DirichletStacker (v16b, 53/104 features, 84.5% acc, 0.934 AUC) | Binance/Deribit/FRED/CoinMetrics → Parquet |
 | Economics | `KXCPI*`, `KXGDP*`, `KXRATE*`, `KXPAY*`, `KXFEDDECISION` | Rule-based + Bayesian R/Stan (v3, 83 extracted features → 15 consumed by the Bayesian model, from 26 FRED series, Rhat 1.003) | FRED API |
 | MLB | `KXMLB-*` | XGBoost win/spread/total + 12 sub-extractors (~151 features incl. Glicko-2/Statcast/platoon) | MLB Stats API → PostgreSQL |
@@ -551,7 +551,7 @@ configs/
 
 ### Deployment
 
-473 systemd units (238 system-scope + 235 user-scope) manage ingestion, monitoring, paper trading, live trading, and IB Gateway. User-scope is the active growth lane.
+475 systemd units (238 system-scope + 237 user-scope) manage ingestion, monitoring, paper trading, live trading, and IB Gateway. User-scope is the active growth lane.
 
 ```
 deploy/systemd/        (system-scope)
@@ -579,18 +579,18 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 
 | Metric | Value |
 |--------|-------|
-| Python source | ~1220 files, ~408K LOC |
+| Python source | ~1236 files, ~411K LOC |
 | R scripts | 84 files (37 discoverable + 3 retired + shared helper) |
 | SQL/Stan | 7 SQL + 6 Stan |
 | OCaml source | 249 files (130 lib + 119 test, ~24K + ~25K LOC) |
 | Unit tests | ~27.6K Python + ~1380 OCaml |
 | Integration tests | 775 |
-| Alembic migrations | 55 |
+| Alembic migrations | 57 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) + futures plugin (ADR-003) |
 | Research items | 408 (across 22 categories) |
-| Trained models | 240+ registered (PG registry is source of truth, ADR-011; 7 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL v4 + MLB v2 + NHL v1 + Weather v2; 1 shadow: Equities v8_use_meta_features IC=0.158/IR=1.221/PBO=0.0 soaking vs v7; v8c demoted). Retention policy: `models/CLEANUP_POLICY.md` |
+| Trained models | 240+ registered (PG registry is source of truth, ADR-011; 7 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL `nfl_lf4_20260711` + MLB v2 + NHL v1 + Weather v2; 1 shadow: Equities v8_use_meta_features IC=0.158/IR=1.221/PBO=0.0 soaking vs v7; v8c demoted). Retention policy: `models/CLEANUP_POLICY.md` |
 | Exchanges | Kalshi, Public.com (primary equities brokerage), IBKR (bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk), Alpaca, Kraken, Polymarket (waitlist), Tradier (equities+options, sandbox/live), Ironbeam (CME futures execution), Bybit (standalone — crypto perp/LOB capture) |
-| Systemd units | 473 (238 system-scope + 235 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
+| Systemd units | 475 (238 system-scope + 237 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
 | Audit-trail events | 9 types (SIGNAL/RISK_CHECK/ORDER_SENT/ORDER_FILL/ORDER_REJECTED/SETTLEMENT/KILL_SWITCH/OPERATOR_OVERRIDE/MARKET_SNAPSHOT) |
 | Latest release | **v1.0.0** (2026-06-15) — v1.0 GA cut per ADR-006 (all 12 mechanical criteria met) |
 
