@@ -171,6 +171,9 @@ class TestBorgExitCodePolicy:
             "#!/bin/bash\n"
             'sub="$1"\n'
             '[ -n "${FAKE_BORG_CALLS:-}" ] && echo "$sub" >> "$FAKE_BORG_CALLS"\n'
+            # Full argv per call (one line each) — lets tests assert flags like
+            # --exclude actually reached borg, not just that the step ran.
+            '[ -n "${FAKE_BORG_ARGV:-}" ] && echo "$*" >> "$FAKE_BORG_ARGV"\n'
             'case "$sub" in\n'
             "  create)\n"
             # Model borg's archive atomicity: when FAKE_BORG_ARCHIVES is set and
@@ -215,6 +218,7 @@ class TestBorgExitCodePolicy:
         repo_url: str | None = None,
         track_archives: bool = False,
         create_commits: bool = True,
+        excludes: str | None = None,
     ) -> tuple[subprocess.CompletedProcess, list[str]]:
         """Run the live path against fake borg/docker; return (result, calls).
 
@@ -250,10 +254,13 @@ class TestBorgExitCodePolicy:
             # failing the victim's `du` size probe under pipefail.
             "SIBYL_BORG_TMPDIR": str(tmp_path),
             "FAKE_BORG_CALLS": str(calls),
+            "FAKE_BORG_ARGV": str(tmp_path / "argv.log"),
             "FAKE_BORG_CREATE_RC": str(create_rc),
             "FAKE_BORG_PRUNE_RC": str(prune_rc),
             "FAKE_BORG_LIST_RC": str(list_rc),
         }
+        if excludes is not None:
+            env["SIBYL_BORG_EXCLUDES"] = excludes
         if track_archives:
             env["FAKE_BORG_ARCHIVES"] = str(tmp_path / "committed_archives.log")
             env["FAKE_BORG_CREATE_COMMITS"] = "1" if create_commits else "0"
@@ -398,6 +405,53 @@ class TestBorgExitCodePolicy:
             f"stderr: {result.stderr}"
         )
         assert "compact" in called
+
+    def test_excludes_env_adds_exclude_args_to_create(self, tmp_path: Path):
+        """SIBYL_BORG_EXCLUDES (colon-separated prefixes) -> --exclude pp:… on create.
+
+        2026-07-29: the quota-capped BorgBase offsite repo cannot fit the full
+        source set (data/dashboard-audit alone ~9.6 GB of regenerable
+        artifacts); borg-offsite.env sets this to slim the offsite archive.
+        """
+        result, _ = self._run_live(
+            tmp_path, excludes="/home/sibyl/sibyl/data/dashboard-audit:/home/sibyl/sibyl/data/lob"
+        )
+        assert result.returncode == 0, f"run failed: {result.stderr}"
+        argv = (tmp_path / "argv.log").read_text()
+        create_line = next(line for line in argv.splitlines() if line.startswith("create"))
+        # Leading slash STRIPPED (pp:home/…, not pp:/home/…): borg stores
+        # archive paths without it. borg 1.4 normalizes the pattern too, but
+        # the script strips explicitly to be independent of that behavior.
+        assert "--exclude pp:home/sibyl/sibyl/data/dashboard-audit" in create_line
+        assert "--exclude pp:/home" not in create_line
+        assert "--exclude pp:home/sibyl/sibyl/data/lob" in create_line
+        # Excludes apply to create only — prune must not grow flags.
+        prune_line = next(line for line in argv.splitlines() if line.startswith("prune"))
+        assert "--exclude" not in prune_line
+
+    def test_excludes_trailing_colon_and_empty_fields_are_skipped(self, tmp_path: Path):
+        """'/x:/y:' and '::' segments -> run succeeds with exactly the real excludes.
+
+        Regression for the panel-claimed set -e hazard: an empty field's
+        `[ -n … ]` guard is errexit-exempt (non-final command of the if), so a
+        stray trailing colon in borg-offsite.env must not kill the backup.
+        """
+        result, _ = self._run_live(tmp_path, excludes="/home/sibyl/sibyl/data/dashboard-audit::")
+        assert result.returncode == 0, (
+            f"trailing/empty colon fields killed the run: {result.stderr}"
+        )
+        argv = (tmp_path / "argv.log").read_text()
+        create_line = next(line for line in argv.splitlines() if line.startswith("create"))
+        assert create_line.count("--exclude") == 1
+        assert "--exclude pp:home/sibyl/sibyl/data/dashboard-audit" in create_line
+
+    def test_no_excludes_env_means_no_exclude_args(self, tmp_path: Path):
+        """Unset SIBYL_BORG_EXCLUDES -> create argv has no --exclude (prior behavior)."""
+        result, _ = self._run_live(tmp_path)
+        assert result.returncode == 0, f"run failed: {result.stderr}"
+        argv = (tmp_path / "argv.log").read_text()
+        create_line = next(line for line in argv.splitlines() if line.startswith("create"))
+        assert "--exclude" not in create_line
 
     def test_happy_path_all_zero_runs_full_pipeline(self, tmp_path: Path):
         """All borg steps exit 0 -> prune, compact, create run in order; rc 0.

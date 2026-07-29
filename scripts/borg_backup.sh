@@ -179,6 +179,29 @@ SOURCE_PATHS=(
     "/etc/sibyl/env.backup-only"
 )
 
+# Per-repo exclude prefixes (2026-07-29): SIBYL_BORG_EXCLUDES is a
+# colon-separated list of absolute path prefixes turned into borg
+# `--exclude pp:<path>` args. Motivation: the quota-capped (10 GB free tier)
+# BorgBase offsite repo cannot fit the full source set — data/dashboard-audit
+# alone is ~9.6 GB of regenerable hourly visual-audit artifacts — while the
+# TrueNAS primary has room for everything. Set in borg-offsite.env; unset
+# (all other units) means no excludes, byte-identical to prior behavior.
+EXCLUDE_ARGS=()
+if [ -n "${SIBYL_BORG_EXCLUDES:-}" ]; then
+    IFS=':' read -r -a _excludes <<< "$SIBYL_BORG_EXCLUDES"
+    for _e in "${_excludes[@]}"; do
+        if [ -n "$_e" ]; then
+            # Typos fail open (backup succeeds, quota still blows) — warn.
+            [ -e "$_e" ] || log WARN "SIBYL_BORG_EXCLUDES path does not exist: $_e"
+            # ${_e#/}: borg stores archive paths WITHOUT the leading slash.
+            # borg 1.4 normalizes the pattern too (verified empirically
+            # 2026-07-29: both pp:/tmp/x and pp:tmp/x exclude), but stripping
+            # here makes the match independent of that normalization.
+            EXCLUDE_ARGS+=(--exclude "pp:${_e#/}")
+        fi
+    done
+fi
+
 TS="$(date -u +%Y-%m-%dT%H:%M:%S)"
 # SIBYL_BORG_TMPDIR override (mirrors SIBYL_BORG_ENV / SIBYL_BORG_LOG_FILE):
 # lets tests keep dumps inside their own sandbox instead of sharing /tmp —
@@ -300,11 +323,21 @@ log INFO "borg compact complete (dur=${COMPACT_DURATION}s)"
 
 # 4) borg create. Exit 1 (warning, e.g. a source file changed mid-read) is
 # non-fatal — the archive was still created; only >=2 aborts. See run_borg.
-log INFO "step 4/6 borg create"
+# Log line stays byte-identical to prior behavior when no excludes are set
+# (primary + external units); only the offsite unit gains the suffix.
+if [ ${#EXCLUDE_ARGS[@]} -gt 0 ]; then
+    log INFO "step 4/6 borg create (excludes=${SIBYL_BORG_EXCLUDES})"
+else
+    log INFO "step 4/6 borg create"
+fi
 CREATE_START=$(date +%s)
 CREATE_RC=0
 CREATE_RECOVERED=0
+# ${arr[@]+...} idiom: plain "${EXCLUDE_ARGS[@]}" on an EMPTY array is an
+# unbound-variable error under `set -u` on bash 3.2 (macOS /bin/bash, which
+# the shell tests run under). Do not "simplify".
 run_borg "borg create" create --stats --compression zstd,6 \
+    ${EXCLUDE_ARGS[@]+"${EXCLUDE_ARGS[@]}"} \
     "${BORG_REPO}::${ARCHIVE_NAME}" \
     "${CREATE_SOURCES[@]}" || CREATE_RC=$?
 if [ "$CREATE_RC" -ne 0 ]; then
