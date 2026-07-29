@@ -102,12 +102,6 @@ jobs:
         # real files. A renamed/moved test silently bricked the (dormant)
         # post-receive deploy for 2+ months. This lint reds the PR instead.
         run: bash scripts/check_smoke_paths.sh
-      - name: check-required-check-triggers
-        # 2026-07-29: a workflow that produces a branch-protection-required
-        # context must never be filtered off `pull_request` — the context then
-        # sits "Expected" and the PR is unmergeable forever (not red). Cost us
-        # #1473 (admin bypass) + #1535 (stuck) once branch protection went on.
-        run: pip install --quiet PyYAML && python3 scripts/check_required_check_triggers.py
       - name: check-session-guards
         # 2026-05-30: regression test for the session-collision guards
         # (_claude_git_pretool.sh main-read-only enforcement). Pure bash +
@@ -198,6 +192,16 @@ jobs:
         with:
           extras: --extra dev
           cache-suffix: dev
+      - name: Required-check trigger guard
+        # 2026-07-29: a workflow producing a branch-protection-required context
+        # must never be filterable off `pull_request` — the context then sits
+        # "Expected" and the PR is unmergeable FOREVER (not red). Cost us #1473
+        # (admin bypass) + #1535 (stuck) once branch protection went on.
+        # Lives HERE and in test.yml's `lint` job, both deliberately: those are
+        # *required* contexts, so a red actually blocks (ci.yml's `workflow-lint`
+        # job is advisory — a red there does not stop a merge), and running from
+        # both files means breaking either one still leaves the other guarding it.
+        run: uv run python scripts/check_required_check_triggers.py
       - name: Cache mypy
         id: mypy-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

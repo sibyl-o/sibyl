@@ -83,6 +83,11 @@ jobs:
       - name: Wiring-gap ratchet (tested-but-unwired modules)
         run: uv run python scripts/audit_wiring.py --check
 
+      - name: Required-check trigger guard
+        # See the twin step in ci.yml's `typecheck` job for the full rationale.
+        # Both hosts are *required* contexts, so a red here actually blocks.
+        run: uv run python scripts/check_required_check_triggers.py
+
   # COR-11 / DRY-10 (audit 2026-05-29): the prior NOTE here claimed the
   # integration `test` job's coverage was "preserved via ci.yml's `test`
   # job (pytest tests/ -m 'not integration')". That was stale on two
