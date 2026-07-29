@@ -9,13 +9,12 @@ on:
       - '**/*.md'
       - 'data/audit_findings_*.md'
       - '.serena/**'
+  # NO paths-ignore on pull_request — see the matching comment in ci.yml.
+  # Branch protection requires this workflow's contexts (lint, ocaml,
+  # config-validate); filtering the workflow out leaves them permanently
+  # "Expected" and the PR unmergeable. Push-side filter retained below.
   pull_request:
     branches: [main]
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
-      - 'data/audit_findings_*.md'
-      - '.serena/**'
 
 # Least-privilege default.
 permissions:
@@ -83,6 +82,11 @@ jobs:
 
       - name: Wiring-gap ratchet (tested-but-unwired modules)
         run: uv run python scripts/audit_wiring.py --check
+
+      - name: Required-check trigger guard
+        # See the twin step in ci.yml's `typecheck` job for the full rationale.
+        # Both hosts are *required* contexts, so a red here actually blocks.
+        run: uv run python scripts/check_required_check_triggers.py
 
   # COR-11 / DRY-10 (audit 2026-05-29): the prior NOTE here claimed the
   # integration `test` job's coverage was "preserved via ci.yml's `test`
