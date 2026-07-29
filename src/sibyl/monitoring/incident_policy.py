@@ -36,13 +36,14 @@ INCIDENT_EVENT_TYPES: frozenset[str] = frozenset(
 # Registered event types that are explicitly NOT incidents. `risk_breach` is a
 # routine risk-manager gate outcome fired on EVERY blocked signal every cycle
 # (~1,250 events / 3 days) — the risk manager working as designed, not a fault.
-# `sec_scout` is a SEC-filing research notice. Both still flow to their normal
-# alert/webhook channel; they are just kept OUT of the incident system-of-record
-# and the GitHub projection. (OPS: the 48-issue incident-tracker flood, 2026-07.)
+# It still flows to its normal alert/webhook channel; it is just kept OUT of the
+# incident system-of-record and the GitHub projection. (OPS: the 48-issue
+# incident-tracker flood, 2026-07.) NOTE: SEC-scout notices are handled upstream
+# — they emit as `system`/info (#1540), dropped by the severity gate — so they
+# need no denylist entry here.
 NON_INCIDENT_EVENT_TYPES: frozenset[str] = frozenset(
     {
         "risk_breach",
-        "sec_scout",
     }
 )
 

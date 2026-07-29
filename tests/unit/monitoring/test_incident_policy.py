@@ -36,10 +36,10 @@ def test_fault_for_recovery():
 
 
 def test_non_incident_types_are_denied():
-    # The two high-volume/research types that flooded the tracker (OPS 2026-07):
-    # routine risk-gate rejections and SEC-scout notices are NOT incidents.
+    # The high-volume type that flooded the tracker (OPS 2026-07): routine
+    # risk-gate rejections are NOT incidents. (SEC-scout notices are handled
+    # upstream as system/info via #1540, so they don't need a denylist entry.)
     assert p.is_incident_event_type("risk_breach") is False
-    assert p.is_incident_event_type("sec_scout") is False
 
 
 def test_allowlisted_types_are_incidents():
@@ -58,6 +58,4 @@ def test_unknown_type_fails_open_but_is_not_known():
 
 def test_risk_breach_not_on_positive_allowlist():
     assert "risk_breach" not in p.INCIDENT_EVENT_TYPES
-    assert "sec_scout" not in p.INCIDENT_EVENT_TYPES
     assert "risk_breach" in p.NON_INCIDENT_EVENT_TYPES
-    assert "sec_scout" in p.NON_INCIDENT_EVENT_TYPES
