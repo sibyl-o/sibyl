@@ -23,13 +23,23 @@ from typing import Any
 from sibyl.monitoring.incident_ingress import IncidentIngress
 from sibyl.monitoring.incident_store import IncidentUpsert
 
+# Mirrors incident_store.py's rank CASE (info=0, warning=1, critical=2) -- the
+# real store's ON CONFLICT ratchets severity to the max rank ever seen and
+# marks `pending_escalation` (sticky, OR'd) exactly when a recurrence's rank
+# beats the row's prior rank. The fake must reproduce this so the harness can
+# actually exercise the P1c.1 transition gate, not just the always-open path.
+_SEVERITY_RANK = {"info": 0, "warning": 1, "critical": 2}
+
 
 class FakeIncidentStore:
     """In-memory emulation of the incidents table's active-uniqueness contract.
 
-    Also emulates ``claim_projection_slot`` (durable per-incident coalesce),
-    keyed off an injected clock so the harness can simulate the rate-limit
-    window without wall-clock sleeps.
+    Also emulates ``claim_projection_slot`` (durable per-incident coalesce)
+    and the severity-escalation ratchet (``pending_escalation``/
+    ``last_escalated_at``/monotonic ``severity``, matching
+    ``IncidentUpsert``'s real fields and ``IncidentStore.record``'s rank
+    semantics) -- keyed off an injected clock so the harness can simulate the
+    rate-limit window without wall-clock sleeps.
     """
 
     def __init__(self, clock: Callable[[], float] | None = None) -> None:
@@ -57,14 +67,51 @@ class FakeIncidentStore:
                 "domain": domain,
                 "count": 1,
                 "pending_close": False,
+                "severity": severity,
+                "pending_escalation": False,
+                "last_escalated_at": None,
             }
             self._by_sig[signature_hash] = row
             self._next_id += 1
             self._last_projected[row["id"]] = self._clock()
-            return IncidentUpsert(id=row["id"], occurrence_count=1, inserted=True)
+            return IncidentUpsert(
+                id=row["id"],
+                occurrence_count=1,
+                inserted=True,
+                pending_escalation=False,
+                last_escalated_at=None,
+                severity=severity,
+            )
         row["count"] += 1
         row["pending_close"] = False  # a new fault cancels a scheduled close
-        return IncidentUpsert(id=row["id"], occurrence_count=row["count"], inserted=False)
+        escalated = _SEVERITY_RANK[severity] > _SEVERITY_RANK[row["severity"]]
+        if escalated:
+            row["severity"] = severity
+            row["last_escalated_at"] = self._clock()
+        row["pending_escalation"] = row["pending_escalation"] or escalated
+        return IncidentUpsert(
+            id=row["id"],
+            occurrence_count=row["count"],
+            inserted=False,
+            pending_escalation=row["pending_escalation"],
+            last_escalated_at=row["last_escalated_at"],
+            severity=row["severity"],
+        )
+
+    def clear_pending_escalation(self, incident_id: int, as_of: float | None) -> bool:
+        """CAS-clear, mirroring ``IncidentStore.clear_pending_escalation``: only
+        clears when the row is still pending AND ``last_escalated_at`` hasn't
+        moved since the projection that's clearing it started (an escalation
+        landing in between must survive)."""
+        for r in self._by_sig.values():
+            if (
+                r["id"] == incident_id
+                and r["pending_escalation"]
+                and r["last_escalated_at"] == as_of
+            ):
+                r["pending_escalation"] = False
+                return True
+        return False
 
     def claim_projection_slot(self, incident_id: int, window_seconds: float) -> bool:
         """Emulates the store's atomic UPDATE ... WHERE last_projected_at < now() - window."""

@@ -47,6 +47,18 @@ class TestBuildDigest:
         assert "4 open" in text  # 1 critical + 3 warning
         assert "716" in str(blocks)  # top-open occurrence
         assert "1 escalation" in str(blocks)  # escalations section
+        # Finding B (spec §3.2): each top-open line carries its age range.
+        assert "07-26 01:00Z" in str(blocks)  # first_seen_at
+        assert "07-29 12:59Z" in str(blocks)  # last_seen_at
+
+        # A missing first_seen_at (defensive -- the loader's column is NOT
+        # NULL today, but this builder shouldn't rely on that) must render as
+        # "?" rather than crash.
+        snap_none_first = _snap(top_open=[{**_snap().top_open[0], "first_seen_at": None}])
+        out2 = build_digest(snap_none_first)
+        assert out2 is not None
+        _, blocks2 = out2
+        assert "(first ? → last 07-29 12:59Z)" in str(blocks2)
 
     def test_empty_day_suppressed(self) -> None:
         assert (

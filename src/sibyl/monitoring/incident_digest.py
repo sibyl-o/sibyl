@@ -122,6 +122,13 @@ def _sig(s: str) -> str:
     return _escape_mrkdwn(redact(s)[:_SIG_CAP])
 
 
+def _fmt_ts(dt: datetime | None) -> str:
+    """``07-26 01:00Z`` style compact timestamp; ``?`` guards a missing value
+    (the loader's columns are NOT NULL today, but this builder must not trust
+    that contract to avoid crashing on a future schema/backfill edge case)."""
+    return dt.strftime("%m-%d %H:%MZ") if dt is not None else "?"
+
+
 def build_digest(snap: DigestSnapshot) -> tuple[str, list[dict[str, Any]]] | None:
     """Build the Slack ``(text, blocks)`` payload, or ``None`` to suppress an
     empty day (nothing open, nothing new, nothing escalated, nothing muted
@@ -151,9 +158,10 @@ def build_digest(snap: DigestSnapshot) -> tuple[str, list[dict[str, Any]]] | Non
     lines: list[str] = []
     for row in snap.top_open:
         mark = " _(muted)_" if row["muted_until"] else ""
+        age = f" (first {_fmt_ts(row['first_seen_at'])} → last {_fmt_ts(row['last_seen_at'])})"
         lines.append(
             f"• `{_sig(row['signature_debug'])}` — {row['severity']}, "
-            f"occ {row['occurrence_count']}{mark}"
+            f"occ {row['occurrence_count']}{mark}{age}"
         )
     if snap.mutes_expiring:
         lines.append(
