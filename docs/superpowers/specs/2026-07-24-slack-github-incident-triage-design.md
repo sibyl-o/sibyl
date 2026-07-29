@@ -167,6 +167,8 @@ Sibyl's operational alerts are delivered to Telegram and **go un-noticed / lost*
 | **P3 — Telegram retirement + lesson loop + mute TTL + cron digests** | Retire Telegram (metric-gated: ≥95% acks via Slack for 2 weeks + a synthetic game-day + ≥1 real critical handled). Incident→lesson feedback (human-confirm). OpenClaw cron flywheel digests. | Telegram off with no coverage loss verified by log diff. |
 | **P4 — Full alert-stack merge** | Deeper `AlertManager`/`WebhookNotifier` unification beyond the shared consumption point; single event taxonomy + severity mapping + mute registry. | One alert stack; divergence metric = 0. |
 
+**P1c.1 (2026-07-29, sub-phase of P1 — noise reduction):** `IncidentIngress` now projects a recurrence to Slack/GitHub ONLY on a severity escalation (migration 058's `pending_escalation` marker, CAS-cleared post-projection) — plain recurrences bump `occurrence_count` silently; a daily 9am-ET Slack digest (`incident_digest.py` + `scripts/incident_digest.py` + `sibyl-incident-digest.timer`) keeps chronic low-severity incidents visible between escalations; snooze now lands on the NEXT 9am ET rather than literal-tomorrow. Spec: `docs/superpowers/specs/2026-07-29-incident-p1c1-noise-reduction-design.md`.
+
 ## 13. Testing
 
 - **Replay harness (P0):** feed recorded/synthetic event streams (including storms, reordered recovery-before-open, flapping crash-loops, escalation warning→critical) through ingress+dedup+hysteresis; assert the P0 exit criteria. Property test: no two `open` rows share a `signature_hash`.

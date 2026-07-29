@@ -20,8 +20,16 @@ _RETRIES = 3
 _BACKOFF_S = 5.0
 
 
+def _truthy(value: str) -> bool:
+    """Case-insensitive truthy check, mirrors ``scripts/incident_sweep.py``'s
+    ``_truthy`` (that one reads straight from ``os.environ`` by name; this
+    module takes an injected ``env`` dict for testability, so the value is
+    passed in rather than looked up here)."""
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
 def _run(*, post, load, build, env, sleep=time_mod.sleep) -> int:
-    if env.get("SIBYL_INCIDENTS_SLACK", "").strip() not in {"1", "true", "yes"}:
+    if not _truthy(env.get("SIBYL_INCIDENTS_SLACK", "")):
         logger.info("SIBYL_INCIDENTS_SLACK not enabled — nothing to do")
         return 0
     snap = load(datetime.now(UTC))

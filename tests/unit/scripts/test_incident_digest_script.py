@@ -73,6 +73,19 @@ class TestFlagOff:
         assert rc == 0
         assert calls == []  # empty day — build returned None, post never called
 
+    def test_flag_on_case_insensitive_on_alias_proceeds(self) -> None:
+        # mirrors scripts/incident_sweep.py's _truthy: case-insensitive, and
+        # "on" is an accepted alias alongside "1"/"true"/"yes"
+        loaded: list[object] = []
+        rc = _run(
+            post=lambda t, b: None,
+            load=lambda as_of: loaded.append(as_of) or "snap",
+            build=lambda snap: None,
+            env={"SIBYL_INCIDENTS_SLACK": "ON"},
+        )
+        assert rc == 0
+        assert loaded  # proceeded past the flag gate (empty day suppressed the rest)
+
 
 class TestEmptyDay:
     def test_empty_day_exits_zero_without_posting(self) -> None:
