@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -233,6 +233,50 @@ class IncidentStore:
                 (ttl_seconds, recovery_paired),
             )
             return [int(r[0]) for r in cur.fetchall()]
+
+    def active_liveness_incidents(self) -> list[dict[str, Any]]:
+        """Active unit-liveness incidents + their signatures — the supersede pass.
+
+        The failed-unit SET is already encoded in ``signature_debug`` (see
+        ``incident_signature.parse_failed_units``), so the sweep can compare sets
+        across incidents with no extra column. Narrowed in SQL to the liveness
+        family so the scan stays proportional to that family, not the table.
+        """
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, signature_debug, gh_issue_number FROM incidents "
+                f"WHERE state IN {_ACTIVE_STATES} "
+                "AND signature_debug LIKE %s "
+                "ORDER BY id",
+                ("%failed_units=%",),
+            )
+            return [
+                {"id": int(r[0]), "signature_debug": r[1], "gh_issue_number": r[2]}
+                for r in cur.fetchall()
+            ]
+
+    def unknown_event_type_counts(
+        self, known: Sequence[str] | None = None
+    ) -> list[tuple[str, int]]:
+        """Active-incident counts for event types NOT on the policy allowlist.
+
+        The ingress deliberately fails OPEN for unrecognized event types so a
+        genuinely-new incident source is never silently dropped (AlertManager
+        uses free-text alert titles as ``event_type``). That trade needs a
+        VISIBILITY counterpart or the gap is only discoverable by reading
+        per-event logs — this is the guardrail's read side, surfaced by the
+        sweep. Creation VOLUME is already bounded by reconcile's ``max_creates``.
+        """
+        allow = list(known) if known is not None else sorted(policy.INCIDENT_EVENT_TYPES)
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT event_type, count(*) FROM incidents "
+                f"WHERE state IN {_ACTIVE_STATES} "
+                "AND event_type != ALL(%s) "
+                "GROUP BY event_type ORDER BY count(*) DESC, event_type",
+                (allow,),
+            )
+            return [(str(r[0]), int(r[1])) for r in cur.fetchall()]
 
     def close(self, incident_id: int, *, close_reason: str) -> bool:
         """Mark resolved. Guarded so only an active row transitions (idempotent)."""

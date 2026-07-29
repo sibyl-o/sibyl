@@ -26,6 +26,7 @@ from sibyl.monitoring.incident_github import GitHubError
 from sibyl.monitoring.incident_reconcile import (
     run_close_sweep,
     run_reconcile,
+    run_supersede_sweep,
     run_ttl_close_sweep,
 )
 
@@ -699,6 +700,165 @@ def test_window_env_non_positive_is_refused(sweep_cli, monkeypatch, bad) -> None
     """
     monkeypatch.setenv("SIBYL_INCIDENTS_TTL_S", bad)
     assert sweep_cli._window_env("SIBYL_INCIDENTS_TTL_S", "259200") == 259200
+
+
+# ---------------------------------------------------------------------------
+# run_supersede_sweep — growing unit-liveness sets (follow-up to #1544)
+# ---------------------------------------------------------------------------
+
+
+def _liveness(inc_id: int, units: list[str], gh: int | None = None) -> dict:
+    return {
+        "id": inc_id,
+        "signature_debug": "system|||unit liveness failed_units=" + ",".join(sorted(units)),
+        "gh_issue_number": gh,
+    }
+
+
+def test_supersede_closes_the_strict_subset_and_keeps_the_superset() -> None:
+    """A GROWING failed-unit set forks a new signature each time it grows, so the
+    narrower incidents pile up open describing the same evolving condition.
+    #1544 only collapsed re-fires of a STABLE set. Close strict subsets as
+    `superseded`, keeping the maximal set as the live tracker."""
+    manager = Mock()
+    store = manager.store
+    client = manager.client
+    store.active_liveness_incidents.return_value = [
+        _liveness(1, ["a.service"], gh=11),
+        _liveness(2, ["a.service", "b.service"], gh=22),
+    ]
+    store.close.return_value = True
+
+    n = run_supersede_sweep(store, client)
+
+    assert n == 1
+    store.close.assert_called_once_with(1, close_reason="superseded")
+    names = [c[0] for c in manager.mock_calls]
+    assert names.index("client.close") < names.index("store.close")
+    assert client.close.call_args[0][0] == 11
+    assert "supersede" in client.close.call_args[0][1].lower()
+
+
+def test_supersede_leaves_disjoint_sets_alone() -> None:
+    store, client = MagicMock(), MagicMock()
+    store.active_liveness_incidents.return_value = [
+        _liveness(1, ["a.service"], gh=11),
+        _liveness(2, ["b.service"], gh=22),
+    ]
+    assert run_supersede_sweep(store, client) == 0
+    store.close.assert_not_called()
+    client.close.assert_not_called()
+
+
+def test_supersede_leaves_an_identical_set_alone() -> None:
+    """Equal sets are NOT strict subsets — superseding either would be arbitrary
+    (and the partial unique index means this should not happen anyway)."""
+    store, client = MagicMock(), MagicMock()
+    store.active_liveness_incidents.return_value = [
+        _liveness(1, ["a.service"], gh=11),
+        _liveness(2, ["a.service"], gh=22),
+    ]
+    assert run_supersede_sweep(store, client) == 0
+    store.close.assert_not_called()
+
+
+def test_supersede_collapses_a_whole_chain() -> None:
+    store, client = MagicMock(), MagicMock()
+    store.active_liveness_incidents.return_value = [
+        _liveness(1, ["a.service"], gh=11),
+        _liveness(2, ["a.service", "b.service"], gh=22),
+        _liveness(3, ["a.service", "b.service", "c.service"], gh=33),
+    ]
+    store.close.return_value = True
+    assert run_supersede_sweep(store, client) == 2
+    closed_ids = sorted(c.args[0] for c in store.close.call_args_list)
+    assert closed_ids == [1, 2], "only the maximal set survives"
+
+
+def test_supersede_gh_error_leaves_incident_active_for_retry() -> None:
+    store, client = MagicMock(), MagicMock()
+    store.active_liveness_incidents.return_value = [
+        _liveness(1, ["a.service"], gh=11),
+        _liveness(2, ["a.service", "b.service"], gh=22),
+    ]
+    client.close.side_effect = GitHubError("boom")
+    assert run_supersede_sweep(store, client) == 0
+    store.close.assert_not_called()
+
+
+def test_supersede_without_issue_number_still_closes_pg() -> None:
+    store, client = MagicMock(), MagicMock()
+    store.active_liveness_incidents.return_value = [
+        _liveness(1, ["a.service"], gh=None),
+        _liveness(2, ["a.service", "b.service"], gh=22),
+    ]
+    store.close.return_value = True
+    assert run_supersede_sweep(store, client) == 1
+    client.close.assert_not_called()
+    store.close.assert_called_once_with(1, close_reason="superseded")
+
+
+def test_supersede_ignores_unparseable_signatures() -> None:
+    """A malformed/non-liveness row must never be treated as an empty set — an
+    empty set is a subset of everything and would supersede the whole family."""
+    store, client = MagicMock(), MagicMock()
+    store.active_liveness_incidents.return_value = [
+        {"id": 1, "signature_debug": "system|||unit liveness failed_units=", "gh_issue_number": 11},
+        {"id": 2, "signature_debug": "garbage", "gh_issue_number": 22},
+        _liveness(3, ["a.service"], gh=33),
+    ]
+    assert run_supersede_sweep(store, client) == 0
+    store.close.assert_not_called()
+
+
+def test_supersede_one_bad_incident_does_not_abort_the_sweep() -> None:
+    store, client = MagicMock(), MagicMock()
+    store.active_liveness_incidents.return_value = [
+        _liveness(1, ["a.service"], gh=11),
+        _liveness(2, ["b.service"], gh=22),
+        _liveness(3, ["a.service", "b.service", "c.service"], gh=33),
+    ]
+
+    def _close(inc_id, **kw):
+        if inc_id == 1:
+            raise RuntimeError("pg blip")
+        return True
+
+    store.close.side_effect = _close
+    assert run_supersede_sweep(store, client) == 1
+
+
+# ---------------------------------------------------------------------------
+# Sweep wiring: supersede pass + unknown-event-type guardrail report
+# ---------------------------------------------------------------------------
+
+
+def test_sweep_cli_logs_unknown_event_types(sweep_cli, caplog) -> None:
+    store = MagicMock()
+    store.unknown_event_type_counts.return_value = [("Signal Correlation Degraded", 3)]
+    with caplog.at_level("WARNING"):
+        sweep_cli._log_unknown_event_types(store)
+    msg = " ".join(r.getMessage() for r in caplog.records)
+    assert "UNRECOGNIZED" in msg
+    assert "Signal Correlation Degraded=3" in msg
+
+
+def test_sweep_cli_silent_when_no_unknown_event_types(sweep_cli, caplog) -> None:
+    store = MagicMock()
+    store.unknown_event_type_counts.return_value = []
+    with caplog.at_level("WARNING"):
+        sweep_cli._log_unknown_event_types(store)
+    assert not [r for r in caplog.records if "UNRECOGNIZED" in r.getMessage()]
+
+
+def test_sweep_cli_metric_failure_never_fails_the_sweep(sweep_cli, caplog) -> None:
+    """The metric runs AFTER closes/reconcile have committed — a query blip must
+    not turn a successful sweep into a failure."""
+    store = MagicMock()
+    store.unknown_event_type_counts.side_effect = RuntimeError("pg blip")
+    with caplog.at_level("WARNING"):
+        sweep_cli._log_unknown_event_types(store)  # must not raise
+    assert any("metric failed" in r.getMessage() for r in caplog.records)
 
 
 if __name__ == "__main__":

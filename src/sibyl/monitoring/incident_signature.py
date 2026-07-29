@@ -44,6 +44,11 @@ _SERVICE_RE = re.compile(r"[A-Za-z0-9@._-]+\.service", re.IGNORECASE)
 # happened to name the same unit into one incident (panel review, #1544).
 _LIVENESS_PREFIX_RE = re.compile(r"^\s*unit liveness\b", re.IGNORECASE)
 
+# The canonical liveness set-key shape. `parse_failed_units` is its inverse, so
+# the marker is defined once and shared by both directions.
+_FAILED_UNITS_MARKER = "failed_units="
+_LIVENESS_KEY_PREFIX = "unit liveness " + _FAILED_UNITS_MARKER
+
 
 def canonical_scope(entity: str | None) -> str:
     """Lowercase + trim an entity so `IBKR` and `ibkr` never fork a signature."""
@@ -73,7 +78,26 @@ def _canonicalize_service_enumeration(reason: str) -> str | None:
     if not services:
         return None
     uniq = sorted({svc.lower() for svc in services})
-    return "unit liveness failed_units=" + ",".join(uniq)
+    return _LIVENESS_KEY_PREFIX + ",".join(uniq)
+
+
+def parse_failed_units(signature_debug: str) -> frozenset[str] | None:
+    """Recover the failed-unit SET from a canonicalized liveness signature.
+
+    Inverse of :func:`_canonicalize_service_enumeration`, so the supersede sweep
+    can compare unit sets across incidents with no schema change — the set is
+    already durably encoded in ``incidents.signature_debug``.
+
+    Returns None for anything that is not a parseable liveness signature,
+    INCLUDING a marker with no units. That None is load-bearing: an empty set is
+    a subset of every other set, so treating a malformed row as "empty" would
+    supersede — and close — the entire liveness family.
+    """
+    if not signature_debug or _FAILED_UNITS_MARKER not in signature_debug:
+        return None
+    tail = signature_debug.split(_FAILED_UNITS_MARKER, 1)[1]
+    units = {tok.strip().lower() for tok in tail.split(",") if tok.strip()}
+    return frozenset(units) or None
 
 
 def template_reason(reason: str) -> str:

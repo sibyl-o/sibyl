@@ -28,6 +28,7 @@ from typing import Any, Protocol
 
 from sibyl.monitoring.incident_github import GitHubError
 from sibyl.monitoring.incident_projector_github import ensure_issue
+from sibyl.monitoring.incident_signature import parse_failed_units
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +59,7 @@ class _IncidentStoreLike(Protocol):
     def active_with_issue(self) -> list[dict[str, Any]]: ...
     def closed_with_issue(self) -> list[dict[str, Any]]: ...
     def mark_operator_resolved(self, incident_id: int) -> bool: ...
+    def active_liveness_incidents(self) -> list[dict[str, Any]]: ...
 
 
 def run_close_sweep(
@@ -114,6 +116,61 @@ def run_ttl_close_sweep(
         except Exception:  # noqa: BLE001 — one bad incident must not abort the sweep
             logger.warning("ttl-close-sweep failed for incident %s", inc_id, exc_info=True)
     return closed
+
+
+def run_supersede_sweep(store: _IncidentStoreLike, client: _GitHubClientLike) -> int:
+    """Retire unit-liveness incidents whose failed-unit set is a STRICT SUBSET of
+    another active one, keeping the maximal set as the live tracker.
+
+    #1544 made the liveness signature the sorted failed-unit SET, which collapses
+    re-fires of a STABLE set. A set that GROWS (`a` -> `a,b` -> `a,b,c`) is still
+    a genuinely different key each time, so the narrower incidents accumulate
+    open while all describing one evolving condition. Superset containment is the
+    honest relation here: if every unit in A is also failing in B, A carries no
+    information B does not, so A is `superseded` (a close_reason the schema
+    already allows — no migration).
+
+    Deliberately conservative: only a STRICT subset is closed, so equal sets and
+    disjoint/overlapping-but-incomparable sets are left alone, and an unparseable
+    signature is skipped entirely rather than treated as the empty set (which is
+    a subset of everything and would close the whole family). Same
+    gh-close-before-pg-close ordering and per-incident isolation as the sweeps
+    above.
+    """
+    rows = store.active_liveness_incidents()
+    parsed: list[tuple[dict[str, Any], frozenset[str]]] = []
+    for row in rows:
+        units = parse_failed_units(row.get("signature_debug") or "")
+        if units:
+            parsed.append((row, units))
+
+    superseded = 0
+    for row, units in parsed:
+        # Is some OTHER active incident a strict superset of this one?
+        # STRICT superset (`>`), never `>=`: with `>=` two identical sets each see
+        # the other as a "superset" and BOTH get closed — mutual annihilation of a
+        # live condition. Verified by a breakage run against
+        # test_supersede_leaves_an_identical_set_alone.
+        if not any(
+            other_units > units for other_row, other_units in parsed if other_row is not row
+        ):
+            continue
+        inc_id = row["id"]
+        try:
+            if row.get("gh_issue_number"):
+                try:
+                    client.close(
+                        row["gh_issue_number"],
+                        "Superseded — a broader failed-unit set for this condition is tracked "
+                        "in a newer incident.",
+                    )
+                except GitHubError:
+                    continue  # leave active → retried next sweep
+            if store.close(inc_id, close_reason="superseded"):
+                superseded += 1
+        except Exception:  # noqa: BLE001 — one bad incident must not abort the sweep
+            logger.warning("supersede-sweep failed for incident %s", inc_id, exc_info=True)
+    return superseded
 
 
 def run_reconcile(
