@@ -10,13 +10,17 @@ on:
       - '**/*.md'
       - 'data/audit_findings_*.md'
       - '.serena/**'
+  # NO paths-ignore on pull_request. Branch protection on `main` requires the
+  # contexts this workflow produces (typecheck, test shards); a filtered-out
+  # workflow never creates them, so GitHub leaves them "Expected — waiting for
+  # status to be reported" and the PR is unmergeable FOREVER. A doc-only PR
+  # could then only land via admin bypass (#1473) or stay stuck (#1535).
+  # Manually dispatching the workflow does NOT rescue it: those check runs
+  # never enter the PR's statusCheckRollup (verified 2026-07-29 — 8 green
+  # checks on the head SHA, rollup still null, PR still BLOCKED).
+  # The push-side filter below is where the run-count saving actually lives.
   pull_request:
     branches: [main]
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
-      - 'data/audit_findings_*.md'
-      - '.serena/**'
 
 # Least-privilege default. Per-job `permissions:` blocks elevate as needed
 # (today: `secret-scan` needs `pull-requests: read` for gitleaks' PR commit
@@ -188,6 +192,16 @@ jobs:
         with:
           extras: --extra dev
           cache-suffix: dev
+      - name: Required-check trigger guard
+        # 2026-07-29: a workflow producing a branch-protection-required context
+        # must never be filterable off `pull_request` — the context then sits
+        # "Expected" and the PR is unmergeable FOREVER (not red). Cost us #1473
+        # (admin bypass) + #1535 (stuck) once branch protection went on.
+        # Lives HERE and in test.yml's `lint` job, both deliberately: those are
+        # *required* contexts, so a red actually blocks (ci.yml's `workflow-lint`
+        # job is advisory — a red there does not stop a merge), and running from
+        # both files means breaking either one still leaves the other guarding it.
+        run: uv run python scripts/check_required_check_triggers.py
       - name: Cache mypy
         id: mypy-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

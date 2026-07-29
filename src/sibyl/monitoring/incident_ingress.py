@@ -96,6 +96,28 @@ class IncidentIngress:
         if not policy.is_actionable(severity):
             return
 
+        # 2b. Event-type allowlist. Routine high-volume gate outcomes
+        # (risk_breach — the risk manager blocking a trade every cycle) and
+        # research notices (sec_scout) are NOT incidents: they still went to
+        # their normal alert channel, but must not enter the incident SoR or the
+        # GitHub projection (OPS: the 48-issue tracker flood, 2026-07). Fail OPEN
+        # for unknown types so a genuinely-new incident source is never silently
+        # dropped, but log the unrecognized type so it can be triaged into the
+        # policy allowlist.
+        if not policy.is_incident_event_type(event_type):
+            logger.info(
+                "incident ingress dropped non-incident event_type=%s (sev=%s)",
+                event_type,
+                severity,
+            )
+            return
+        if not policy.is_known_incident_type(event_type):
+            logger.warning(
+                "incident ingress: unrecognized event_type=%s projected "
+                "(not on INCIDENT_EVENT_TYPES); add it to incident_policy to make it explicit",
+                event_type,
+            )
+
         # 3. Inhibition: a consequence event with an active inhibitor is recorded nowhere.
         for inhibitor in policy.inhibited_by(event_type):
             if self._store.active_incident(inhibitor, domain) is not None:

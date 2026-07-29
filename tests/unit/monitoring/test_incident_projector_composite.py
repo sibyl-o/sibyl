@@ -144,7 +144,7 @@ class TestEndToEndDeliveryFailurePropagation:
         slack_store = MagicMock()
         slack_store.get.return_value = {
             "id": 1,
-            "signature_debug": "risk_breach domain=crypto",
+            "signature_debug": "ledger_drift domain=crypto",
             "severity": "critical",
             "domain": "crypto",
             "gh_issue_number": None,
@@ -171,8 +171,14 @@ class TestEndToEndDeliveryFailurePropagation:
         )
         ingress_store.claim_projection_slot.return_value = True
 
+        # MERGE ADAPTATION (P1c.1 × #1544): this drives the REAL IncidentIngress,
+        # whose new step-2b allowlist (is_incident_event_type) drops `risk_breach`
+        # BEFORE record() — the original event_type would be dropped and the
+        # escalation projection under test would never run. Use `ledger_drift`, an
+        # INCIDENT_EVENT_TYPES-allowlisted type (matches the other transition-gate
+        # tests), so the composite delivery-failure path is genuinely exercised.
         IncidentIngress(ingress_store, composite).handle(
-            event_type="risk_breach",
+            event_type="ledger_drift",
             message="breach",
             severity="critical",
             domain="crypto",

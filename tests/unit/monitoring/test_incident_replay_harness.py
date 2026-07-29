@@ -25,47 +25,33 @@ from sibyl.monitoring.incident_ingress import IncidentIngress  # noqa: E402
 
 FakeIncidentStore = _harness.FakeIncidentStore
 run_storm = _harness.run_storm
-
-
-def _storm_events(n: int) -> list[dict]:
-    # 5 distinct signatures, each fired n/5 times (a classic flapping storm).
-    sigs = [
-        ("ledger_drift", "crypto", "kraken", "drift"),
-        ("positions_reconcile_drift", "crypto", "alpaca", "reconcile"),
-        ("broker_connectivity", "futures", "ibkr", "down"),
-        ("memory_pressure", None, "host", "mem 91%"),
-        ("stan_convergence_failure", "economics", "model", "no converge"),
-    ]
-    events = []
-    for i in range(n):
-        et, dom, ent, msg = sigs[i % len(sigs)]
-        events.append(
-            {
-                "event_type": et,
-                "domain": dom,
-                "entity": ent,
-                "message": f"{msg} {i}",
-                "severity": "critical",
-                "details": {},
-            }
-        )
-    return events
+storm_events = _harness.storm_events
 
 
 def test_500_event_storm_collapses_to_five_issues():
-    # Each of the 5 signatures projects exactly one "open"; the other 99 fires
-    # per signature are uniform "critical" -- no severity escalation ever
-    # occurs, so P1c.1's transition gate (incident_ingress.py's `res.
-    # pending_escalation and self._store.claim_projection_slot(...)` check)
-    # never even attempts a recurrence projection. This is NOT the 1-hour
-    # rate-limit window coalescing anything (that machinery is exercised by
-    # test_escalation_storm_projects_exactly_once_then_stays_silent below,
-    # where a real escalation exists to coalesce) -- plain recurrences are
-    # silent by design regardless of the window, so recurrences == 0 here is
-    # pinned explicitly, not just bounded via transitions_per_sig.
-    report = run_storm(_storm_events(500), rate_limit_seconds=3600.0)
-    assert report.opens <= 5  # spec: <=5 issues
-    assert report.recurrences == 0  # silent by design: uniform storm never escalates
+    # OPS 2026-07: this storm models the REAL flood — per-contract risk-gate
+    # rejections + a growing-tail unit-liveness enumeration + a genuine recurring
+    # ledger_drift. PRE-FIX it fanned out to ~1 issue per contract / per audit
+    # run (the 48-issue flood); POST-FIX the event-type allowlist (#1544) drops
+    # the risk_breach stream and the signature canonicalization collapses the
+    # unit-liveness enumeration to one issue per distinct failed-unit SET. The
+    # earlier version of this test used 5 fixed signatures whose only per-event
+    # variation was a bare integer redaction stripped — it could not exhibit the
+    # production fan-out and passed against the buggy code (a vacuous gate).
+    #
+    # MERGE (P1c.1 × #1544): storm_events now lives in the harness module (main
+    # moved it off the local `_storm_events` helper), and its three streams each
+    # carry UNIFORM per-signature severity (stream 1 all-critical, stream 2
+    # all-warning; stream 0 dropped by the allowlist). No rank ever increases, so
+    # P1c.1's transition gate (incident_ingress.py's `res.pending_escalation and
+    # self._store.claim_projection_slot(...)`) never fires — plain recurrences
+    # stay silent. The `recurrences == 0` assertion below is preserved from the
+    # P1c.1 side to pin that silent-by-design property explicitly (the escalation
+    # path itself is covered by test_escalation_storm_...  below, where a real
+    # warning→critical ratchet exists to project exactly once).
+    report = run_storm(storm_events(500), rate_limit_seconds=3600.0)
+    assert report.opens <= 5  # spec: <=5 issues (risk_breach dropped; sets collapse)
+    assert report.recurrences == 0  # silent by design: uniform-severity storm never escalates
     assert report.double_creates == 0  # spec: zero double-creates
     # spec: <=2 transitions/signature/hour (opens + any escalation projections)
     assert all(v <= 2 for v in report.transitions_per_sig.values())
@@ -92,10 +78,16 @@ def test_escalation_storm_projects_exactly_once_then_stays_silent():
     projector = _harness._CountingProjector()
     ingress = IncidentIngress(store, projector, rate_limit_seconds=5.0)
 
+    # MERGE ADAPTATION (P1c.1 × #1544): this test drives the REAL IncidentIngress,
+    # whose new step-2b allowlist (is_incident_event_type) drops `risk_breach`
+    # BEFORE record() — so the original event_type would never reach the store and
+    # opens would be 0. Switch to `kill_switch`, an INCIDENT_EVENT_TYPES-allowlisted
+    # type, so the warning→critical escalation branch is still exercised. (kill_switch
+    # is an inhibitor, not inhibited, so it also clears the step-3 inhibition gate.)
     def fire(ts: float, severity: str) -> None:
         t["v"] = ts
         ingress.handle(
-            event_type="risk_breach",
+            event_type="kill_switch",
             message=f"m{ts}",
             severity=severity,
             domain="crypto",
@@ -110,7 +102,7 @@ def test_escalation_storm_projects_exactly_once_then_stays_silent():
     assert projector.opens == 1
     assert projector.recurrences == 1  # exactly one escalation projection, not 20
 
-    incident_id = store.active_incident("risk_breach", "crypto")
+    incident_id = store.active_incident("kill_switch", "crypto")
     assert incident_id is not None
     row = next(r for r in store._by_sig.values() if r["id"] == incident_id)
     assert row["severity"] == "critical"  # ratcheted, monotonic

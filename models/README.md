@@ -12,13 +12,15 @@ Local model artifacts for Sibyl's prediction models — **55 directories on disk
 |--------|-------|-----------|-----------|:--------:|------------|
 | Crypto | **crypto_v16b** | Acc **84.49%** | AUC 0.934 · Brier 0.110 · PBO 0.863 | 53 (of 104) | 2026 (n_val 4,780) |
 | Equities | **equities_v7** | Rank IC **0.139** | IR 1.056 · Hit 89.9% · 252d LambdaRank | 97 (of 497) | 148 walk-fwd periods |
-| NFL | **nfl_v4** | Win acc **62.50%** | AUC 0.677 · Brier 0.225 · spread/total MAE 10.33/10.99 | 92 (of 418) | 2025 (n_val 272) |
+| NFL | **nfl_lf4_20260711** ⚠️ | Win acc **63.60%** | AUC 0.678 · Brier 0.225 · spread/total MAE 10.24/11.40 | 88 | 2025 (n_val 272) |
 | MLB | **mlb_v2** ⚠️ | Win acc **56.12%** | AUC 0.564 · spread/total MAE 3.53/3.52 | 80 | 2025 |
 | NHL | **nhl_v1** | Win acc **59.85%** | AUC 0.630 · spread/total MAE 2.14/1.91 (+ NHLFuturesModel) | 54 (of 89) | 2025 (n_val 1,319) |
 | Weather | **weather_v2** | Acc **92.99%** | AUC 0.967 · Brier 0.066 (bias-corrected GFS-Ensemble) | 34 (of 58) | val_fraction 0.2 |
 | Economics | **economics_bayesian_v3** | Rhat **1.003** | ESS 2,317 · 0 divergences · 6,000 draws | 15 (+ per-indicator CPI/GDP/PAYROLLS) | MCMC |
 
 > ⚠️ **MLB production discrepancy:** `CLAUDE.md` (stats line) names **mlb_v2** as production — it is the best XGBoost variant (highest win acc/AUC, lowest MAE). `CLEANUP_POLICY.md` still names **mlb_v1**. Reconcile against gmk's live PG registry (`sibyl model list`) before trusting either; this README follows CLAUDE.md.
+>
+> ⚠️ **NFL production model (`nfl_lf4_20260711`) lives on gmk only** — not checked into this repo. The most recent NFL artifacts actually committed here (`models/nfl_v3`, `models/nfl_v4`) are both `deprecated` in the live PG registry, promoted out by `nfl_lf4_20260711` on 2026-07-11 (ADR-024's "LF-v4" leakage-rebaselined replacement). Trust `SELECT * FROM model_registry WHERE domain='nfl'` on gmk, not this checkout's `models/` listing, for current NFL status.
 
 ### Shadow & Candidates (Equities)
 
@@ -118,7 +120,7 @@ graph LR
 ### NFL · MLB · NHL · Weather · Economics
 
 ```
-NFL:   v3 (dep, 418 ft) ── v4 (PROD, 92 ft — pruned, promoted 2026-06-21)
+NFL:   v3 (dep, 418 ft) ── v4 (dep, 92 ft, pruned) ── lf4_20260711 (PROD, 88 ft, gmk-only, promoted 2026-07-11)
 MLB:   v1 (53 ft) ── v2 (PROD per CLAUDE.md, 80 ft, best) ── v3 (exp, 79 ft, 4-season, regressed)
 NHL:   v1 (PROD, 54 ft) ── v2 (exp, 54 ft, + 2026 season)
 Weather: v2 (PROD, 34 ft)
@@ -128,7 +130,8 @@ Economics: bayesian_v1 (dep) ── bayesian_v2 (dep) ── bayesian_v3 (PROD)
 | Domain · Version | Feat | Primary metric | Secondary | Status |
 |------------------|:----:|----------------|-----------|--------|
 | nfl_v3 | 418 | Win acc 61.76% / AUC 0.661 | Brier 0.229 · spread/total MAE 10.49/10.89 · trained 2020–2025 | dep |
-| **nfl_v4** | 92 | Win acc 62.50% / AUC 0.677 | Brier 0.225 · 326 ft pruned; promoted 2026-06-21 | **PROD** |
+| nfl_v4 | 92 | Win acc 62.50% / AUC 0.677 | Brier 0.225 · 326 ft pruned; promoted 2026-06-21, later superseded | dep |
+| **nfl_lf4_20260711** | 88 | Win acc 63.60% / AUC 0.678 | Brier 0.225 · spread/total MAE 10.24/11.40 · trained 2021–2025 (ADR-024 LF-v4 rebaseline); **gmk-only, not in this checkout** | **PROD** |
 | mlb_v1 | 53 | Win acc 53.09% / AUC 0.532 | spread/total MAE 3.58/3.57 · trained 2023–2025 | exp ⚠️ |
 | **mlb_v2** | 80 | Win acc 56.12% / AUC 0.564 | spread/total MAE 3.53/3.52 · best variant | **PROD** ⚠️ |
 | mlb_v3 | 79 | Win acc 51.24% / AUC 0.523 | 4-season train (2022–2025); regressed | exp |
@@ -243,7 +246,7 @@ models/
 │   ├── model_config.json        ← target_mode, filters   ├── conformal.json
 │   └── feature_importance.json                           └── psi_reference.npz
 │
-├── nfl_v4/  mlb_v2/  nhl_v1/    ← multi-head sports models
+├── nfl_v4/  mlb_v2/  nhl_v1/    ← multi-head sports models (nfl_v4 now deprecated — see note above)
 │   ├── win_prob_model.json  spread_model.json  total_model.json
 │   ├── feature_names.json   metadata.json
 │   └── beta_cal.json / venn_abers.json

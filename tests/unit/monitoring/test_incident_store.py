@@ -193,6 +193,50 @@ def test_due_closes_reads_pending_older_than_window(fake_db):
     assert args == (120,)
 
 
+def test_ttl_due_closes_reads_stale_active_with_no_pending_recovery(fake_db):
+    # OPS 2026-07: one-shot event types (audit findings, etc.) never get a
+    # paired recovery event, so recovery_pending_since stays NULL and they never
+    # reach due_closes() — the tracker accumulates forever. ttl_due_closes is
+    # the spec §7.6 TTL/manual-close fallback: close active incidents unseen for
+    # the window (recovery_pending_since NULL, so it never double-handles a
+    # recovery-scheduled row).
+    db, cur = fake_db
+    cur.fetchall.return_value = [(5,), (6,)]
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        ids = IncidentStore().ttl_due_closes(ttl_seconds=259200)
+    assert ids == [5, 6]
+    sql, args = cur.execute.call_args[0]
+    assert "recovery_pending_since IS NULL" in sql
+    assert "last_seen_at < now() -" in sql
+    assert args[0] == 259200
+
+
+def test_ttl_due_closes_excludes_recovery_paired_event_types(fake_db):
+    """Recovery-paired faults must NEVER be TTL-closed (panel review, #1544).
+
+    A fault WITH a registered recovery event (today `paper_daemon_down`) is
+    closed by the recovery path — absence of re-fire does NOT mean it recovered.
+    TTL-closing it would mark a still-down daemon "resolved" the moment its
+    alert went quiet for the window. TTL is the designated closer only for types
+    that have NO recovery mechanism (spec §7.6), so the query must exclude the
+    recovery-paired set.
+    """
+    from sibyl.monitoring import incident_policy as policy
+
+    db, cur = fake_db
+    cur.fetchall.return_value = []
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        IncidentStore().ttl_due_closes(ttl_seconds=259200)
+    sql, args = cur.execute.call_args[0]
+    assert "event_type" in sql, "query must filter on event_type"
+    # The recovery-paired types are passed as a bound param, not interpolated.
+    excluded = args[1]
+    assert set(excluded) == set(policy.RECOVERY_PAIRS), (
+        f"must exclude exactly the recovery-paired faults, got {excluded}"
+    )
+    assert "paper_daemon_down" in excluded
+
+
 def test_close_marks_resolved_with_reason(fake_db):
     db, cur = fake_db
     cur.rowcount = 1
