@@ -15,6 +15,7 @@ from typing import Any
 
 from sibyl.db import get_db
 from sibyl.monitoring import incident_policy as policy
+from sibyl.monitoring.incident_signature import LIVENESS_SIG_LIKE
 
 logger = logging.getLogger(__name__)
 
@@ -238,9 +239,14 @@ class IncidentStore:
         """Active unit-liveness incidents + their signatures — the supersede pass.
 
         The failed-unit SET is already encoded in ``signature_debug`` (see
-        ``incident_signature.parse_failed_units``), so the sweep can compare sets
-        across incidents with no extra column. Narrowed in SQL to the liveness
-        family so the scan stays proportional to that family, not the table.
+        ``incident_signature.parse_liveness_signature``), so the sweep can compare
+        sets with no extra column. Narrowed in SQL to the liveness family so the
+        scan stays proportional to that family, not the table.
+
+        The LIKE pattern is the module-level ``LIVENESS_SIG_LIKE``, anchored on
+        the ``|`` field separator, so it shares one definition with the parser —
+        a bare ``%failed_units=%`` also matched incidents whose free-text message
+        merely quoted a liveness line.
         """
         with self._db.get_connection() as conn, conn.cursor() as cur:
             cur.execute(
@@ -248,7 +254,7 @@ class IncidentStore:
                 f"WHERE state IN {_ACTIVE_STATES} "
                 "AND signature_debug LIKE %s "
                 "ORDER BY id",
-                ("%failed_units=%",),
+                (LIVENESS_SIG_LIKE,),
             )
             return [
                 {"id": int(r[0]), "signature_debug": r[1], "gh_issue_number": r[2]}

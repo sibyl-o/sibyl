@@ -836,7 +836,9 @@ def test_supersede_one_bad_incident_does_not_abort_the_sweep() -> None:
 def test_sweep_cli_logs_unknown_event_types(sweep_cli, caplog) -> None:
     store = MagicMock()
     store.unknown_event_type_counts.return_value = [("Signal Correlation Degraded", 3)]
-    with caplog.at_level("WARNING"):
+    # INFO, not WARNING: the 10-minute sweep would otherwise emit ~144 chronic
+    # warnings/day for one un-triaged type.
+    with caplog.at_level("INFO"):
         sweep_cli._log_unknown_event_types(store)
     msg = " ".join(r.getMessage() for r in caplog.records)
     assert "UNRECOGNIZED" in msg
@@ -846,7 +848,7 @@ def test_sweep_cli_logs_unknown_event_types(sweep_cli, caplog) -> None:
 def test_sweep_cli_silent_when_no_unknown_event_types(sweep_cli, caplog) -> None:
     store = MagicMock()
     store.unknown_event_type_counts.return_value = []
-    with caplog.at_level("WARNING"):
+    with caplog.at_level("INFO"):
         sweep_cli._log_unknown_event_types(store)
     assert not [r for r in caplog.records if "UNRECOGNIZED" in r.getMessage()]
 
@@ -859,6 +861,104 @@ def test_sweep_cli_metric_failure_never_fails_the_sweep(sweep_cli, caplog) -> No
     with caplog.at_level("WARNING"):
         sweep_cli._log_unknown_event_types(store)  # must not raise
     assert any("metric failed" in r.getMessage() for r in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# Panel-review hardening of the supersede sweep (#1555)
+# ---------------------------------------------------------------------------
+
+
+def test_supersede_ignores_a_non_liveness_message_quoting_the_marker() -> None:
+    """A non-liveness incident whose MESSAGE merely quotes a liveness line must
+    never enter the sweep. Matching the bare `failed_units=` substring anywhere
+    in signature_debug let such a row be parsed into real-looking unit names and
+    closed as `superseded` — hiding a genuine unrelated incident. Realistic
+    source: a digest/summary alert that embeds the liveness text."""
+    store, client = MagicMock(), MagicMock()
+    store.active_liveness_incidents.return_value = [
+        {
+            "id": 1,
+            # event_type is a free-text AlertManager title (ingress fails open).
+            # The quoted marker ends EXACTLY at the unit list — the exploitable
+            # shape. With trailing prose the tokens would not match and this test
+            # would pass vacuously.
+            "signature_debug": "digest summary|||saw unit liveness failed_units=a.service",
+            "gh_issue_number": 11,
+        },
+        _liveness(2, ["a.service", "b.service"], gh=22),
+    ]
+    assert run_supersede_sweep(store, client) == 0
+    store.close.assert_not_called()
+    client.close.assert_not_called()
+
+
+def test_supersede_never_crosses_signature_families() -> None:
+    """Unit sets are only comparable WITHIN one (event_type, domain, entity)
+    family. Comparing across families closes a live incident on one box/domain
+    because an unrelated one elsewhere happens to list a superset."""
+    store, client = MagicMock(), MagicMock()
+    store.active_liveness_incidents.return_value = [
+        {
+            "id": 1,
+            "signature_debug": "system|web||unit liveness failed_units=a.service",
+            "gh_issue_number": 11,
+        },
+        {
+            "id": 2,
+            "signature_debug": "system|db||unit liveness failed_units=a.service,b.service",
+            "gh_issue_number": 22,
+        },
+    ]
+    assert run_supersede_sweep(store, client) == 0
+    store.close.assert_not_called()
+
+
+def test_supersede_requires_the_superseder_to_be_NEWER() -> None:
+    """Shrink / partial recovery must not close the ACCURATE newer incident.
+
+    C={a,b,c} is open; the operator fixes `a`; the next audit fires {b,c}, a new
+    signature -> new incident D. Pure set containment closes D (it IS a subset),
+    leaving the STALE C claiming `a` is still down — the board lies until TTL,
+    and it churns a create+close every 10-minute sweep. Requiring the superseder
+    to be strictly newer keeps the fresh, accurate incident and leaves the stale
+    superset to the TTL sweep.
+    """
+    store, client = MagicMock(), MagicMock()
+    store.active_liveness_incidents.return_value = [
+        _liveness(10, ["a.service", "b.service", "c.service"], gh=10),  # stale, older
+        _liveness(20, ["b.service", "c.service"], gh=20),  # fresh, accurate, newer
+    ]
+    assert run_supersede_sweep(store, client) == 0, "the newer narrower incident must survive"
+    store.close.assert_not_called()
+
+
+def test_supersede_still_collapses_monotonic_growth_after_the_recency_guard() -> None:
+    """The recency guard must not weaken the actual target: a growing set always
+    produces a NEWER superset, so growth still collapses."""
+    store, client = MagicMock(), MagicMock()
+    store.active_liveness_incidents.return_value = [
+        _liveness(1, ["a.service"], gh=11),
+        _liveness(2, ["a.service", "b.service"], gh=22),
+        _liveness(3, ["a.service", "b.service", "c.service"], gh=33),
+    ]
+    store.close.return_value = True
+    assert run_supersede_sweep(store, client) == 2
+    assert sorted(c.args[0] for c in store.close.call_args_list) == [1, 2]
+
+
+def test_supersede_gh_comment_names_the_surviving_incident() -> None:
+    """The operator needs a pointer to the survivor; the old wording also claimed
+    'newer incident' unconditionally, which the recency guard now makes true but
+    which said nothing about WHICH one."""
+    store, client = MagicMock(), MagicMock()
+    store.active_liveness_incidents.return_value = [
+        _liveness(1, ["a.service"], gh=11),
+        _liveness(2, ["a.service", "b.service"], gh=22),
+    ]
+    store.close.return_value = True
+    run_supersede_sweep(store, client)
+    comment = client.close.call_args[0][1]
+    assert "#22" in comment or "22" in comment, f"survivor not referenced: {comment}"
 
 
 if __name__ == "__main__":

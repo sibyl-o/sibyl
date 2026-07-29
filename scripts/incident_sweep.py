@@ -85,7 +85,11 @@ def _log_unknown_event_types(store: IncidentStore) -> None:
         return
     if not unknown:
         return
-    logger.warning(
+    # INFO, not WARNING: the sweep runs every 10 minutes, so an un-triaged type
+    # would emit ~144 warnings/day indefinitely — the exact chronic-noise pattern
+    # this whole arc exists to remove. The line stays greppable per-sweep, and the
+    # daily digest is the right place to surface it for attention.
+    logger.info(
         "incident sweep: %d active incident(s) across %d UNRECOGNIZED event_type(s) "
         "(fail-open admitted; triage into incident_policy.INCIDENT_EVENT_TYPES): %s",
         sum(c for _, c in unknown),
@@ -137,7 +141,7 @@ def main() -> int:
             # Fail-open guardrail (read side): the ingress admits unrecognized
             # event types on purpose so a new incident source is never dropped —
             # surface them here so that gap is visible per-sweep instead of only
-            # in per-event logs. WARNING because each one is an un-triaged type.
+            # in per-event logs.
             _log_unknown_event_types(store)
             return 0
         finally:
