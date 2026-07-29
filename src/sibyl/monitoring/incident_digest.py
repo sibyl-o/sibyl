@@ -82,6 +82,9 @@ def load_snapshot(as_of: datetime) -> DigestSnapshot:
             for r in cur.fetchall()
         ]
 
+        # Deliberately no state filter here or in escalated_24h below — these are
+        # activity counts, not current-state counts, so a since-resolved incident
+        # still counts as opened/escalated in the window.
         cur.execute(
             "SELECT count(*) FROM incidents WHERE first_seen_at >= %s",
             (as_of - timedelta(hours=24),),

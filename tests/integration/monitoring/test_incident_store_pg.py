@@ -328,3 +328,39 @@ class TestEscalationFlags:
         assert store.clear_pending_escalation(res.id, stale) is False
         r = _record_esc(store, "critical", sig)
         assert r.pending_escalation is True
+
+
+class TestLoadSnapshotPg:
+    """Real-PG smoke test for ``incident_digest.load_snapshot`` (P1c.1 review
+    finding: it had zero test coverage anywhere — Task 7's script tests inject
+    a fake loader, and the unit tests in test_incident_digest.py deliberately
+    construct ``DigestSnapshot`` directly rather than touching the DB). This
+    is not a full behavioral suite, just a smoke test that the loader's SQL
+    actually runs against the live schema and reflects a seeded row.
+    """
+
+    def test_seeded_incident_appears_in_snapshot_then_escalation_bumps_it(self, db):
+        from datetime import UTC, datetime
+
+        from sibyl.monitoring.incident_digest import load_snapshot
+
+        sig = _SIG + "digest_smoke"
+        db.execute("DELETE FROM incidents WHERE signature_hash = %s", (sig,))
+        store = _store()
+        try:
+            for _ in range(3):
+                _record_esc(store, "warning", sig)
+
+            snap = load_snapshot(datetime.now(UTC))
+            matches = [r for r in snap.top_open if sig in r["signature_debug"]]
+            assert matches, f"seeded signature {sig!r} not found in top_open: {snap.top_open}"
+            assert snap.open_by_severity.get("warning", 0) >= 1
+            assert snap.opened_24h >= 1
+            assert isinstance(snap.escalated_24h, int) and snap.escalated_24h >= 0
+
+            _record_esc(store, "critical", sig)  # escalate warning -> critical
+
+            snap2 = load_snapshot(datetime.now(UTC))
+            assert snap2.escalated_24h >= 1
+        finally:
+            db.execute("DELETE FROM incidents WHERE signature_hash = %s", (sig,))
