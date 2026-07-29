@@ -210,7 +210,12 @@ class SlackProjector:
             if _is_muted(inc.get("muted_until")):
                 return  # muted — PG/GitHub recording is unaffected, only the notice is skipped
             self._post_notice(
-                action["incident_id"], action.get("occurrence_count", 1), recurrence=True, inc=inc
+                action["incident_id"],
+                action.get("occurrence_count", 1),
+                recurrence=True,
+                inc=inc,
+                transition=action.get("transition"),
+                severity=action.get("severity"),
             )
         else:
             logger.debug("SlackProjector.project: no-op for action %r", kind)
@@ -222,6 +227,8 @@ class SlackProjector:
         *,
         recurrence: bool,
         inc: dict[str, Any] | None = None,
+        transition: str | None = None,
+        severity: str | None = None,
     ) -> None:
         if inc is None:
             inc = self._store.get(incident_id)
@@ -243,6 +250,12 @@ class SlackProjector:
         # (whole-branch review note): every interpolated field gets escaped.
         domain_line = f"Domain: {_escape_mrkdwn(domain)}" if domain else "Domain: (none)"
         prefix = f"Recurred (occurrence #{occurrence_count})\n" if recurrence else ""
+        if transition == "severity_escalated":
+            # Ahead of the existing content — escaped via the same mrkdwn
+            # helper the title/domain lines use, since `severity` (like
+            # `domain`) is interpolated raw from the action dict.
+            escalated_sev = _escape_mrkdwn(str(severity or "critical"))
+            prefix = f"\U0001f534 Escalated to {escalated_sev} — {prefix}"
 
         text = f"{prefix}{emoji} [{sev}] {title}\n{domain_line}\n{ticket_line}"
         blocks: list[dict[str, Any]] = [

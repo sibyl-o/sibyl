@@ -168,7 +168,15 @@ class GitHubProjector:
         elif kind == "recurrence":
             number = ensure_issue(self._client, self._store, action["incident_id"])
             if number is not None:
-                body = self._redactor(f"Recurred (occurrence #{action.get('occurrence_count')}).")
+                if action.get("transition") == "severity_escalated":
+                    body = self._redactor(
+                        f"Escalated to {action.get('severity', 'critical')} "
+                        f"(occurrence #{action.get('occurrence_count')})."
+                    )
+                else:
+                    body = self._redactor(
+                        f"Recurred (occurrence #{action.get('occurrence_count')})."
+                    )
                 self._client.comment(number, body)
         else:
             logger.debug("GitHubProjector.project: no-op for action %r", kind)

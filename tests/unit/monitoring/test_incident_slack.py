@@ -235,6 +235,47 @@ def test_recurrence_posts_when_not_muted() -> None:
     assert "3" in text
 
 
+def test_escalation_recurrence_renders_transition_line() -> None:
+    """A recurrence action carrying Task 3's transition/severity fields must
+    render a distinct 'Escalated to <severity>' line, not just the generic
+    'Recurred (occurrence #N)' notice."""
+    store = _store(incident={"muted_until": None})
+    client = MagicMock()
+
+    SlackProjector(client, store).project(
+        {
+            "action": "recurrence",
+            "transition": "severity_escalated",
+            "severity": "critical",
+            "incident_id": 1,
+            "inserted": False,
+            "signature": "risk_breach|domain=crypto",
+            "occurrence_count": 42,
+        }
+    )
+
+    client.post.assert_called_once()
+    text, _blocks = client.post.call_args[0]
+    assert "Escalated to critical" in text
+    assert "occurrence #42" in text
+
+
+def test_plain_recurrence_slack_rendering_unchanged() -> None:
+    """An action WITHOUT the transition key (plain recurrence) must keep
+    today's exact generic notice — no 'Escalated' text anywhere, and the
+    notice still leads with the existing 'Recurred (occurrence #N)' line."""
+    store = _store(incident={"muted_until": None})
+    client = MagicMock()
+
+    SlackProjector(client, store).project(
+        {"action": "recurrence", "incident_id": 1, "occurrence_count": 42}
+    )
+
+    text, _blocks = client.post.call_args[0]
+    assert "Escalated" not in text
+    assert text.startswith("Recurred (occurrence #42)\n")
+
+
 def test_recurrence_skips_silently_when_muted_in_future() -> None:
     future = datetime.now(UTC) + timedelta(hours=1)
     store = _store(incident={"muted_until": future})

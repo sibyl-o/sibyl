@@ -85,6 +85,55 @@ def test_recurrence_action_no_comment_when_ensure_issue_returns_none() -> None:
     client.comment.assert_not_called()
 
 
+def test_escalation_recurrence_comment_names_severity() -> None:
+    """A recurrence action carrying Task 3's transition/severity fields must
+    produce a distinct comment body naming the new severity, not the generic
+    'Recurred' text."""
+    projector, client, _store = _projector()
+
+    with patch(
+        "sibyl.monitoring.incident_projector_github.ensure_issue", return_value=7
+    ) as mock_ensure:
+        projector.project(
+            {
+                "action": "recurrence",
+                "transition": "severity_escalated",
+                "severity": "critical",
+                "incident_id": 1,
+                "inserted": False,
+                "signature": "risk_breach|domain=crypto",
+                "occurrence_count": 42,
+            }
+        )
+
+    mock_ensure.assert_called_once_with(client, _store, 1)
+    client.comment.assert_called_once()
+    number, body = client.comment.call_args[0]
+    assert number == 7
+    assert body == "Escalated to critical (occurrence #42)."
+
+
+def test_plain_recurrence_comment_unchanged() -> None:
+    """An action WITHOUT the transition key (the pre-Task-3 shape, or any
+    recurrence action that isn't an escalation) must render byte-identical
+    to today's generic comment."""
+    projector, client, _store = _projector()
+
+    with patch("sibyl.monitoring.incident_projector_github.ensure_issue", return_value=7):
+        projector.project(
+            {
+                "action": "recurrence",
+                "incident_id": 1,
+                "inserted": False,
+                "occurrence_count": 42,
+            }
+        )
+
+    number, body = client.comment.call_args[0]
+    assert number == 7
+    assert body == "Recurred (occurrence #42)."
+
+
 # ── schedule_close / unknown → no-op ────────────────────────────────
 
 
