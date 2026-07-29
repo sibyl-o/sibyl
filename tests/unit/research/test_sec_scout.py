@@ -426,9 +426,7 @@ def test_alert_webhook_is_informational_not_risk_breach(tmp_path):
 
     class _FakeNotifier:
         async def notify(self, event_type, message, details=None, *, severity=None):
-            calls.append(
-                {"event_type": event_type, "message": message, "severity": severity}
-            )
+            calls.append({"event_type": event_type, "message": message, "severity": severity})
             return True
 
     scout = _make_scout(tmp_path)
