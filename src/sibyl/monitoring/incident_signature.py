@@ -38,6 +38,12 @@ _KALSHI_TICKER_RE = re.compile(r"\bkx[a-z0-9]+(?:-[a-z0-9]+)*\b", re.IGNORECASE)
 # "unit liveness" enumeration below.
 _SERVICE_RE = re.compile(r"[A-Za-z0-9@._-]+\.service", re.IGNORECASE)
 
+# The set-key rewrite below is DESTRUCTIVE (it discards all non-unit text), so it
+# must fire ONLY on the unit-liveness alert family — anchored, not "mentions a
+# .service anywhere". Gating on mere mention collapsed unrelated faults that
+# happened to name the same unit into one incident (panel review, #1544).
+_LIVENESS_PREFIX_RE = re.compile(r"^\s*unit liveness\b", re.IGNORECASE)
+
 
 def canonical_scope(entity: str | None) -> str:
     """Lowercase + trim an entity so `IBKR` and `ibkr` never fork a signature."""
@@ -46,20 +52,26 @@ def canonical_scope(entity: str | None) -> str:
     return entity.strip().lower()
 
 
-def _canonicalize_service_enumeration(reason: str) -> str:
-    """Collapse a variable-length failed-unit enumeration to a stable set key.
+def _canonicalize_service_enumeration(reason: str) -> str | None:
+    """Stable set key for a unit-liveness enumeration, or None if not one.
 
     The unit-liveness alert embeds the CURRENT set of failed systemd units as a
     free-text list whose order AND length change every audit run, so each run
     minted a fresh signature (10 issues for ~8 failed units — the growing-tail
     bug). Key purely on the SORTED, DEDUPED set of unit names so the same set in
     any order — and regardless of the leading finding-count — yields ONE
-    signature. Only fires when a `.service` token is present, so ordinary
-    messages are untouched.
+    signature.
+
+    Returns None (leave the message alone) unless the reason IS a unit-liveness
+    alert. This rewrite discards every non-unit token, so firing it on any
+    message that merely MENTIONS a `.service` would collapse unrelated faults
+    naming the same unit into one incident, hiding a genuine one.
     """
+    if not _LIVENESS_PREFIX_RE.match(reason):
+        return None
     services = _SERVICE_RE.findall(reason)
     if not services:
-        return reason
+        return None
     uniq = sorted({svc.lower() for svc in services})
     return "unit liveness failed_units=" + ",".join(uniq)
 
@@ -67,9 +79,15 @@ def _canonicalize_service_enumeration(reason: str) -> str:
 def template_reason(reason: str) -> str:
     """Replace volatile tokens with placeholders so recurrences collapse."""
     s = reason or ""
+    # A unit-liveness enumeration is keyed ONLY on its sorted failed-unit set and
+    # returned AS-IS — deliberately BEFORE/instead of the volatile-token rules,
+    # which would rewrite digit-bearing unit names (`redis-6379.service` ->
+    # `redis-<n>.service`) and collapse two genuinely distinct units.
+    liveness_key = _canonicalize_service_enumeration(s)
+    if liveness_key is not None:
+        return liveness_key
     # Instance-identifier collapses run BEFORE the volatile-token rules so the
-    # raw contract slug / unit names are still intact to match.
-    s = _canonicalize_service_enumeration(s)
+    # raw contract slug is still intact to match.
     s = _CONTRACT_CLAUSE_RE.sub("(contract: <contract>)", s)
     s = _KALSHI_TICKER_RE.sub("<contract>", s)
     s = _UUID_RE.sub("<id>", s)

@@ -665,5 +665,41 @@ def test_sweep_cli_fail_soft_returns_1_on_unexpected_error(
     assert sweep_cli.main() == 1
 
 
+# ---------------------------------------------------------------------------
+# Sweep window env parsing (panel review, #1544)
+# ---------------------------------------------------------------------------
+
+
+def test_window_env_valid_value_is_used(sweep_cli, monkeypatch) -> None:
+    monkeypatch.setenv("SIBYL_INCIDENTS_TTL_S", "3600")
+    assert sweep_cli._window_env("SIBYL_INCIDENTS_TTL_S", "259200") == 3600
+
+
+def test_window_env_missing_falls_back_to_default(sweep_cli, monkeypatch) -> None:
+    monkeypatch.delenv("SIBYL_INCIDENTS_TTL_S", raising=False)
+    assert sweep_cli._window_env("SIBYL_INCIDENTS_TTL_S", "259200") == 259200
+
+
+def test_window_env_malformed_falls_back_instead_of_raising(sweep_cli, monkeypatch) -> None:
+    """A typo'd window must not crash the sweep.
+
+    An unguarded int() raised before run_reconcile, so a malformed value
+    silently disabled PG<->GitHub reconciliation on EVERY timer tick.
+    """
+    monkeypatch.setenv("SIBYL_INCIDENTS_TTL_S", "not-a-number")
+    assert sweep_cli._window_env("SIBYL_INCIDENTS_TTL_S", "259200") == 259200
+
+
+@pytest.mark.parametrize("bad", ["0", "-1", "-259200"])
+def test_window_env_non_positive_is_refused(sweep_cli, monkeypatch, bad) -> None:
+    """Zero/negative must be refused, not honoured.
+
+    `last_seen_at < now() - 0s` matches EVERY active incident, so a stray 0
+    would mass-close the whole live incident set on one sweep.
+    """
+    monkeypatch.setenv("SIBYL_INCIDENTS_TTL_S", bad)
+    assert sweep_cli._window_env("SIBYL_INCIDENTS_TTL_S", "259200") == 259200
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
