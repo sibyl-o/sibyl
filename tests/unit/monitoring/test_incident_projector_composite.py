@@ -12,9 +12,13 @@ against that broken version. Both directions must be tested.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
+from sibyl.monitoring.incident_ingress import IncidentIngress
 from sibyl.monitoring.incident_projector_composite import CompositeProjector
+from sibyl.monitoring.incident_slack import SlackClient, SlackError, SlackProjector
+from sibyl.monitoring.incident_store import IncidentUpsert
 
 
 def test_first_projector_raises_second_still_runs() -> None:
@@ -115,3 +119,68 @@ class TestCompositeReturn:
         comp = CompositeProjector([_Recorder("a", calls), _Raiser()])
         assert comp.project({"action": "open"}) is False
         assert calls == ["a"]
+
+
+class TestEndToEndDeliveryFailurePropagation:
+    """Integration-of-units test (P1c.1 panel-mandated): proves the property
+    the panel found broken end-to-end, not just at a single mocked layer.
+
+    Before the fix, GitHubProjector/SlackProjector both caught every
+    exception internally and returned None, so CompositeProjector's
+    per-child try/except never fired, `all_ok` stayed True unconditionally,
+    and IncidentIngress cleared the durable pending_escalation marker even
+    when delivery had actually failed — the P1c.1 retry mechanism was dead
+    code in production wiring (only test fakes ever raised). This test
+    wires a REAL SlackClient (with a poster that raises) through a REAL
+    SlackProjector, fans it through a REAL CompositeProjector alongside a
+    healthy sibling, and drives the whole thing via a REAL IncidentIngress
+    to confirm the marker survives.
+    """
+
+    def test_end_to_end_slack_failure_keeps_escalation_marker_pending(self) -> None:
+        def failing_poster(payload: dict) -> dict:
+            raise SlackError("channel_not_found")
+
+        slack_store = MagicMock()
+        slack_store.get.return_value = {
+            "id": 1,
+            "signature_debug": "risk_breach domain=crypto",
+            "severity": "critical",
+            "domain": "crypto",
+            "gh_issue_number": None,
+            "muted_until": None,
+        }
+        slack_client = SlackClient("xoxb-fake", "C123", poster=failing_poster)
+        slack_projector = SlackProjector(slack_client, slack_store)
+        # Stands in for GitHubProjector: a healthy sibling that must still
+        # run even though Slack raises (CompositeProjector's core contract).
+        healthy_sibling = MagicMock()
+
+        composite = CompositeProjector([healthy_sibling, slack_projector])
+
+        ts = datetime(2026, 7, 29, 12, 0, tzinfo=UTC)
+        ingress_store = MagicMock()
+        ingress_store.active_incident.return_value = None  # no inhibitor active
+        ingress_store.record.return_value = IncidentUpsert(
+            id=1,
+            occurrence_count=3,
+            inserted=False,
+            pending_escalation=True,
+            last_escalated_at=ts,
+            severity="critical",
+        )
+        ingress_store.claim_projection_slot.return_value = True
+
+        IncidentIngress(ingress_store, composite).handle(
+            event_type="risk_breach",
+            message="breach",
+            severity="critical",
+            domain="crypto",
+            entity=None,
+            details={},
+        )
+
+        healthy_sibling.project.assert_called_once()  # sibling wasn't skipped
+        # The load-bearing assertion: a real delivery failure, surfaced
+        # through the real composite, must leave the marker uncleared.
+        ingress_store.clear_pending_escalation.assert_not_called()

@@ -83,11 +83,19 @@ class IncidentStore:
                 # incidents.*, incoming = EXCLUDED.*) — rank info=0/warning=1/
                 # critical=2. Marker is sticky (OR) until a successful
                 # projection clears it via clear_pending_escalation.
+                # KEEP IN SYNC: this rank CASE and the last_escalated_at CASE
+                # directly below both mirror scripts/incident_replay_harness.py's
+                # _SEVERITY_RANK (info=0/warning=1/critical=2) — a change to any
+                # one of these three without the other two silently desyncs the
+                # harness's simulated escalation ratchet from the real store's.
                 "  pending_escalation = incidents.pending_escalation OR ( "
                 "    CASE EXCLUDED.severity WHEN 'critical' THEN 2 "
                 "         WHEN 'warning' THEN 1 ELSE 0 END > "
                 "    CASE incidents.severity WHEN 'critical' THEN 2 "
                 "         WHEN 'warning' THEN 1 ELSE 0 END), "
+                # KEEP IN SYNC: same rank CASE as pending_escalation above and
+                # scripts/incident_replay_harness.py's _SEVERITY_RANK — see that
+                # comment for why all three copies must move together.
                 "  last_escalated_at = CASE WHEN ( "
                 "    CASE EXCLUDED.severity WHEN 'critical' THEN 2 "
                 "         WHEN 'warning' THEN 1 ELSE 0 END > "
@@ -157,6 +165,15 @@ class IncidentStore:
                 (incident_id, as_of),
             )
             changed: bool = cur.rowcount > 0
+        if not changed:
+            # Forensics: a stale anchor (a newer escalation landed since the
+            # projection started) or an already-absent marker are both
+            # expected/benign, but worth a debug breadcrumb when diagnosing
+            # why a marker outlives what looks like a successful projection.
+            logger.debug(
+                "clear_pending_escalation: CAS refused (stale/absent anchor) for incident %s",
+                incident_id,
+            )
         return changed
 
     def schedule_close(self, incident_id: int) -> bool:

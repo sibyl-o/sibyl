@@ -23,8 +23,18 @@ def upgrade() -> None:
         "pending_escalation BOOLEAN NOT NULL DEFAULT FALSE"
     )
     op.execute("ALTER TABLE incidents ADD COLUMN IF NOT EXISTS last_escalated_at TIMESTAMPTZ")
+    # Panel finding: last_escalated_at is read on every clear_pending_escalation
+    # CAS and every digest "escalations last 24h" query with no index backing
+    # it — a sequential scan on a large incidents table. Partial (WHERE NOT
+    # NULL) since most rows never escalate; non-concurrent is fine at this
+    # table's size (thousands of rows, not millions).
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS incidents_last_escalated_at_idx "
+        "ON incidents (last_escalated_at) WHERE last_escalated_at IS NOT NULL"
+    )
 
 
 def downgrade() -> None:
+    op.execute("DROP INDEX IF EXISTS incidents_last_escalated_at_idx")
     op.execute("ALTER TABLE incidents DROP COLUMN IF EXISTS pending_escalation")
     op.execute("ALTER TABLE incidents DROP COLUMN IF EXISTS last_escalated_at")

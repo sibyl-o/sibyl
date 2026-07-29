@@ -23,11 +23,15 @@ from typing import Any
 from sibyl.monitoring.incident_ingress import IncidentIngress
 from sibyl.monitoring.incident_store import IncidentUpsert
 
-# Mirrors incident_store.py's rank CASE (info=0, warning=1, critical=2) -- the
-# real store's ON CONFLICT ratchets severity to the max rank ever seen and
+# KEEP IN SYNC: mirrors BOTH rank CASE expressions in
+# incident_store.py::IncidentStore.record (the pending_escalation CASE and
+# the last_escalated_at CASE right below it) -- info=0, warning=1, critical=2.
+# The real store's ON CONFLICT ratchets severity to the max rank ever seen and
 # marks `pending_escalation` (sticky, OR'd) exactly when a recurrence's rank
 # beats the row's prior rank. The fake must reproduce this so the harness can
 # actually exercise the P1c.1 transition gate, not just the always-open path.
+# A change to any one of these three copies without the other two silently
+# desyncs the harness's simulated escalation ratchet from the real store's.
 _SEVERITY_RANK = {"info": 0, "warning": 1, "critical": 2}
 
 

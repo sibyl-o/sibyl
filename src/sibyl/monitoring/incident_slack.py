@@ -57,13 +57,17 @@ def _is_muted(muted_until: datetime | None) -> bool:
     path in this system (Task 6's ``handle_incident_action``) always
     writes an aware datetime — so a naive value here should never happen
     in practice. But an aware-vs-naive comparison raises ``TypeError``,
-    and because ``SlackProjector.project`` is wrapped fail-soft, that
-    ``TypeError`` would be silently swallowed and read as "muted forever"
-    — the single most severity-inflated, unit-test-invisible failure mode
-    the panel found (mocked tests inject Python datetimes directly and
-    can't exercise whatever psycopg2 actually returns). This guard makes
-    the comparison correct regardless of which assumption holds, at
-    zero cost."""
+    and because ``SlackProjector.project`` no longer catches internally
+    (P1c.1 panel — see ``project``'s docstring), that ``TypeError`` would
+    propagate out to ``CompositeProjector``, which reports it as a
+    delivery failure: Slack notices for this incident's recurrences would
+    silently stop posting on every subsequent check (the naive value never
+    heals itself) while the pending_escalation marker sits un-cleared
+    forever — the single most severity-inflated, unit-test-invisible
+    failure mode the panel found (mocked tests inject Python datetimes
+    directly and can't exercise whatever psycopg2 actually returns). This
+    guard makes the comparison correct regardless of which assumption
+    holds, at zero cost."""
     if muted_until is None:
         return False
     if muted_until.tzinfo is None:
@@ -192,12 +196,10 @@ class SlackProjector:
         self._store = store
 
     def project(self, action: dict[str, Any]) -> None:
-        try:
-            self._project(action)
-        except Exception:
-            logger.warning("SlackProjector.project failed for action %r", action, exc_info=True)
-
-    def _project(self, action: dict[str, Any]) -> None:
+        """Raises on delivery failure BY DESIGN (P1c.1 panel): the
+        composite/ingress layer catches, logs, and keeps the
+        pending_escalation marker; an internal catch here would silently
+        report success."""
         kind = action.get("action")
         if kind == "open":
             self._post_notice(

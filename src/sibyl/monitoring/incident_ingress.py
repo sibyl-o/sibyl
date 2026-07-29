@@ -144,7 +144,12 @@ class IncidentIngress:
                     "occurrence_count": res.occurrence_count,
                 }
             )
-            if ok:
+            # `last_escalated_at is not None` guards a future drift bug: it
+            # cannot legitimately be NULL when pending_escalation is True, but
+            # a NULL anchor would make the CAS's `IS NOT DISTINCT FROM NULL`
+            # match ANY NULL row instead of refusing — so require a real
+            # anchor value rather than trust the invariant blindly.
+            if ok and res.last_escalated_at is not None:
                 # CAS on the escalation timestamp: an escalation landing after
                 # the projector succeeded re-stamps it and survives this clear.
                 self._store.clear_pending_escalation(res.id, res.last_escalated_at)
