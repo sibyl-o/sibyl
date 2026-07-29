@@ -21,6 +21,12 @@ host and Git SHA.
 **Tech Stack:** Python 3.13, stdlib `dataclasses`/`datetime`/`fcntl`/`json`,
 pytest, JSONL, Bash, systemd user units, PostgreSQL-backed measurement health.
 
+**Depends on:** `2026-07-27-v11-campaign-look-integrity.md` **Task 7**, which
+creates the shared release harness (`src/sibyl/release/`,
+`tests/unit/scripts/conftest.py`, and the per-gate dispatch convention in
+`verify_release_criteria.sh`). Tasks 1–3 below are self-contained and may be
+implemented before that lands; **Task 4 cannot be started until it does.**
+
 ## Global Constraints
 
 - Reconcile hourly at `HH:35`.
@@ -45,6 +51,12 @@ pytest, JSONL, Bash, systemd user units, PostgreSQL-backed measurement health.
   slot.
 - Every sample and receipt must come from one host and Git SHA, matching the
   verifier's expected production host and deployed `HEAD`.
+- **This implies a 24-hour deploy hold on gmk, not a repository code freeze.**
+  The comparison is against the deployed checkout's `HEAD`, so merges to `main`
+  are irrelevant; only a `git pull` on the production host breaks the window.
+  The hold pauses the post-merge pull/restart loop for the duration of the
+  qualifying window and is lifted only after `just release-check-v11` has run.
+  See design §10 and §12 step 14.
 - Timestamps in the future and negative report/run ages fail closed.
 - Legitimately unresolved live markets and a bounded residual backlog remain
   nonfatal. `summary.errors` or `n_api_errors > 0` is a failed reconcile.
@@ -701,9 +713,10 @@ git commit -m "fix(monitoring): reconcile stale settlements hourly"
 - Create: `scripts/verify_m5_window.py`
 - Create: `tests/unit/release/test_m5_verifier.py`
 - Create: `tests/unit/scripts/test_verify_m5_window.py`
-- Modify (created by campaign plan Task 7):
-  `tests/unit/scripts/test_verify_release_criteria.py`
-- Modify: `scripts/verify_release_criteria.sh`
+- Create: `tests/unit/scripts/test_verify_release_criteria_m5.py`
+- Modify: `scripts/verify_release_criteria.sh` (the `check_m5` function only)
+- Consumes (created by campaign plan Task 7, not modified here):
+  `src/sibyl/release/harness.py`, `tests/unit/scripts/conftest.py`
 
 **Interfaces:**
 - Consumes: the two Task 1 JSONL ledgers.
@@ -799,6 +812,15 @@ Production defaults `expected_host` to the configured release host and
 `expected_git_sha` to `git rev-parse HEAD` in the deployed checkout. Tests may
 inject both. No evidence from a mixed or merely adjacent deploy qualifies.
 
+When the window is broken by an identity change rather than by a health
+failure, say so operationally instead of reporting a bare count. The reason
+string must name the cause, both SHAs, the break time, and the remedy, e.g.
+`deploy detected inside trailing 24h (evidence a1b2c3d != deployed e4f5g6h at
+2026-09-09T04:12:00Z) — the window restarts; see runbook v11-m5-continuous-health
+"deploy hold"`. Add a test asserting that a SHA-break reason is distinguishable
+from a health-failure reason, so an operator paged at 02:00 does not debug the
+monitoring stack for a paused hook.
+
 - [ ] **Step 4: Replace the point-in-time portal check**
 
 `check_m5` must remotely invoke from the deployed checkout:
@@ -824,7 +846,7 @@ Run:
 ```bash
 uv run pytest tests/unit/release/test_m5_verifier.py \
   tests/unit/scripts/test_verify_m5_window.py \
-  tests/unit/scripts/test_verify_release_criteria.py -q
+  tests/unit/scripts/test_verify_release_criteria_m5.py -q
 bash -n scripts/verify_release_criteria.sh
 ```
 
@@ -836,7 +858,7 @@ Expected: tests pass and Bash syntax is valid.
 git add src/sibyl/release/m5_verifier.py scripts/verify_m5_window.py \
   tests/unit/release/test_m5_verifier.py \
   tests/unit/scripts/test_verify_m5_window.py \
-  tests/unit/scripts/test_verify_release_criteria.py \
+  tests/unit/scripts/test_verify_release_criteria_m5.py \
   scripts/verify_release_criteria.sh
 git commit -m "feat(release): require a continuous 24-hour M5 window"
 ```
@@ -866,8 +888,20 @@ Include:
 4. verify receipt/sample final lines and unit exit status;
 5. list the next hourly timer firings;
 6. inspect the trailing verifier JSON;
-7. wait for a genuine 24-hour suffix;
-8. run the M5 verifier and then `just release-check-v11`.
+7. **place the gmk deploy hold and record the held SHA**;
+8. wait for a genuine 24-hour suffix;
+9. run the M5 verifier and then `just release-check-v11`, both **before**
+   lifting the hold;
+10. lift the hold and resume normal pulls.
+
+Give the hold its own runbook section. It pauses the production host's
+post-merge pull/restart loop; it does **not** freeze `main`, and normal
+development merges continue throughout. State the invariant plainly: the
+window is bound to the deployed checkout's `HEAD`, so a pull is what breaks
+it, and a pull at hour 23 costs the full 24 hours. Record the held SHA
+alongside the release evidence so the verifier's `expected_git_sha` can be
+checked against what the operator intended to hold, not merely against
+whatever happens to be checked out.
 
 Use explicit commands:
 
@@ -916,7 +950,7 @@ uv run pytest \
   tests/unit/scripts/test_sample_measurement_health.py \
   tests/unit/release/test_m5_verifier.py \
   tests/unit/scripts/test_verify_m5_window.py \
-  tests/unit/scripts/test_verify_release_criteria.py -q
+  tests/unit/scripts/test_verify_release_criteria_m5.py -q
 bash -n scripts/verify_release_criteria.sh
 systemd-analyze verify \
   deploy/systemd-user/sibyl-settlement-reconciler.service \

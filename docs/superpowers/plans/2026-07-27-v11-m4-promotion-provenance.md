@@ -25,6 +25,13 @@ re-promotion.
 Bash, systemd user units, existing `ModelRegistry`, `sports_promotion`, and
 ADR-025 live-secondary evaluators.
 
+**Depends on:** `2026-07-27-v11-campaign-look-integrity.md` **Task 7**, which
+creates the shared release harness (`src/sibyl/release/`,
+`tests/unit/scripts/conftest.py`, and the per-gate dispatch convention in
+`verify_release_criteria.sh`). Tasks 0–5 below are self-contained and may be
+implemented before that lands; **Task 6 cannot be started until it does.**
+Merge order is campaign plan → M5 → M4, so this plan rebases last.
+
 ## Global Constraints
 
 - Signed look-1 rule:
@@ -1217,9 +1224,10 @@ git commit -m "feat(m4): persist pinned daily MLB evidence"
 - Create: `tests/unit/release/test_m4_verifier.py`
 - Create: `tests/unit/scripts/test_adr025_mlb_forward_watch.py`
 - Create: `tests/unit/scripts/test_verify_m4_evidence.py`
-- Modify (created by campaign plan Task 7):
-  `tests/unit/scripts/test_verify_release_criteria.py`
-- Modify: `scripts/verify_release_criteria.sh`
+- Create: `tests/unit/scripts/test_verify_release_criteria_m4.py`
+- Modify: `scripts/verify_release_criteria.sh` (the `check_m4` function only)
+- Consumes (created by campaign plan Task 7, not modified here):
+  `src/sibyl/release/harness.py`, `tests/unit/scripts/conftest.py`
 
 **Interfaces:**
 - Consumes: an explicitly typed exact-look or forward artifact, current ledger
@@ -1499,7 +1507,7 @@ uv run pytest tests/unit/autopilot/test_mlb_forward_m4.py \
   tests/unit/release/test_m4_verifier.py \
   tests/unit/scripts/test_adr025_mlb_forward_watch.py \
   tests/unit/scripts/test_verify_m4_evidence.py \
-  tests/unit/scripts/test_verify_release_criteria.py -q
+  tests/unit/scripts/test_verify_release_criteria_m4.py -q
 bash -n scripts/verify_release_criteria.sh
 systemd-analyze verify \
   deploy/systemd-user/sibyl-adr025-mlb-forward.service \
@@ -1522,7 +1530,7 @@ git add src/sibyl/autopilot/mlb_forward_m4.py \
   tests/unit/release/test_m4_verifier.py \
   tests/unit/scripts/test_adr025_mlb_forward_watch.py \
   tests/unit/scripts/test_verify_m4_evidence.py \
-  tests/unit/scripts/test_verify_release_criteria.py \
+  tests/unit/scripts/test_verify_release_criteria_m4.py \
   scripts/verify_release_criteria.sh
 git commit -m "feat(release): verify M4 identity and promotion provenance"
 ```
@@ -1663,7 +1671,7 @@ uv run pytest \
   tests/unit/scripts/test_import_legacy_mlb_promotion.py \
   tests/unit/release/test_m4_verifier.py \
   tests/unit/scripts/test_verify_m4_evidence.py \
-  tests/unit/scripts/test_verify_release_criteria.py \
+  tests/unit/scripts/test_verify_release_criteria_m4.py \
   tests/unit/cli/test_models_auto_promote.py -q
 bash -n scripts/verify_release_criteria.sh
 systemd-analyze verify deploy/systemd-user/sibyl-adr025-mlb-look1.service \

@@ -209,6 +209,7 @@ family_a_stems = [
 family_a_m = 11
 fdr_method = "benjamini_hochberg"
 fdr_q = 0.10
+fdr_reject_operator = "lt"
 family_b_m = 3
 family_b_fdr_method = "benjamini_hochberg"
 statistics_policy_version = 1
@@ -232,6 +233,7 @@ control_member_stems = [
 ]
 min_shared_observations = 30
 look_policy = "sealed_closure_only"
+protocol_ref = "2026-08-19-decision-protocol v1 §§1-8"
 ```
 
 New campaign:
@@ -257,6 +259,7 @@ family_a_stems = [
 family_a_m = 9
 fdr_method = "benjamini_yekutieli"
 fdr_q = 0.10
+fdr_reject_operator = "le"
 family_b_m = 3
 family_b_fdr_method = "benjamini_hochberg"
 statistics_policy_version = 1
@@ -278,6 +281,7 @@ control_member_stems = [
 ]
 min_shared_observations = 30
 look_policy = "single_fixed_sample"
+protocol_ref = "2026-08-19-decision-protocol v2 §9"
 ```
 
 The activation-only PR changes `state` to `accruing` and adds a concrete
@@ -288,7 +292,9 @@ nine members. Materializing a missing historical control date after
 deployment is forbidden.
 
 The loader rejects duplicate IDs/stems,
-`family_a_m != len(family_a_stems)`, an unsupported FDR method, reserved names
+`family_a_m != len(family_a_stems)`, an unsupported FDR method, an
+`fdr_reject_operator` outside `{"lt", "le"}` or absent, a `protocol_ref` naming
+a document or section the protocol does not contain, reserved names
 inside a family, a control-member set different from the family, invalid dates,
 unknown state/policy, a planned campaign with a start date, an accruing
 campaign without one, or a sealed campaign without `end_date`.
@@ -562,10 +568,41 @@ For a non-evaluable sleeve, both BY inputs are `1.0`, DSR and PSR are JSON
 
 For sorted Family-A inputs `p_(1) <= ... <= p_(m)`, BY adjusted values are
 `min(1, min_{j>=i}(m * H_m * p_(j) / j))`, mapped back to their original
-slots, where `H_m = sum(1/k, k=1..m)`. Rejection is `adjusted_p <= 0.10`.
+slots, where `H_m = sum(1/k, k=1..m)`. Rejection is
+`adjusted_p <= fdr_q`, i.e. **non-strict**, per the registered
+`fdr_reject_operator = "le"`.
 This monotone adjusted-value definition, including ties and `p=1`, is
 golden-tested; merely passing `q/H_m` to the BH helper is insufficient because
 that would still report BH-adjusted values.
+
+**Rejection operator — deliberate amendment, not drift.** The original
+protocol §§4–5 and `generate_decision_look` gate on a strict `q < 0.10`, while
+the shared `backtest_gate.benjamini_hochberg` helper marks its own significant
+set with a non-strict `qv <= q` and the look then discards that set and
+re-thresholds strictly. The shipped code therefore already disagrees with
+itself, so "match the code" cannot settle the question. The new campaign adopts
+the textbook BH/BY convention (`<=`) prospectively, and the disagreement is
+resolved structurally rather than by fiat: `fdr_reject_operator` becomes a
+frozen per-campaign field, the sealed campaign keeps `"lt"` so its closure is
+computed exactly as registered, and the look calculator and verifier read the
+operator **from the campaign spec**, never from a module-level `BH_Q`
+constant. A registered value that the code does not read is the same defect
+class as the mutable-manifest family; this closes it for the threshold too.
+
+The boundary is reachable, so it is asserted rather than assumed. Bootstrap
+p-values are count proportions over `bootstrap_n = 1000` resamples, so they lie
+on a `k/1000` lattice and attainability is decidable:
+
+| Family | Method | Boundary equation at `q = 0.10` | Exactly `0.10` attainable? |
+|---|---|---|---|
+| A, new campaign | BY, `m=9` | `7129k = 28000j`, needs `7129 \| j` for `j <= 9` | No — `9 * H_9 = 7129/280` and 7129 is prime |
+| B, new campaign | BH, `m=3` | `3k = 100j` | Yes: `j=3, k=100`, `p_(3) = 0.100` |
+| A, sealed campaign | BH, `m=11` | `11k = 100j` | Yes: `j=11, k=100`, `p_(11) = 0.100` |
+
+Family A's immunity is an accident of `m = 9` and `bootstrap_n = 1000`, not a
+design property — change either and it evaporates. Family B and the sealed
+closure land exactly on the boundary, so the operator is load-bearing there.
+Golden tests pin all three rows.
 
 Family B remains informational and uses the original protocol's
 Benjamini–Hochberg correction at frozen `m=3`, separately per direction. The
@@ -728,6 +765,33 @@ M5 green-window PASS requires:
   SHA matching the verifier's deployed HEAD. A deploy-identity change resets
   the clock; older history before that break remains valid audit history.
 
+The binding is to the **deployed checkout's** HEAD, not to `origin/main`.
+Merging does not reset the clock; *pulling on the production host* does. The
+operational requirement is therefore a 24-hour **deploy hold on gmk**, not a
+repository code freeze — main may keep merging throughout, and the hold is one
+paused post-merge hook. §12 step 14 makes this explicit; the M5 verifier names
+it in its failure text so the requirement is discovered from tooling rather
+than from re-reading this spec during a release.
+
+What the binding defends is the identity of the *measuring apparatus* across
+the window. Sample status already captures the measured system's behaviour; a
+broken strategy shows up as failed samples whatever the SHA. Only the SHA
+catches the measurer changing mid-window — a health-module or reconciler edit
+that redefines "green" while the window accrues, or a verifier that differs
+from the code which emitted the evidence. That is the ADR-021 incident class at
+the monitoring layer, so dropping the binding is not an option.
+
+Two cheaper alternatives were considered and rejected. Binding to an
+operator-declared freeze SHA chosen after the window is selection on the
+outcome — pick whichever SHA happens to own a clean 24 hours — reintroducing
+exactly the discretion the gate removes; declared *before* the window it is
+merely §12 step 14 with extra bookkeeping. Hashing only "measurement-relevant"
+paths makes the relevance boundary itself the drift vector: a shared util,
+config, or dependency outside the manifest silently weakens the binding, which
+is the implicit-scope judgment that caused the original incident. Revisit
+path-scoped hashing only if M5 becomes a recurring gate rather than a
+once-per-release one.
+
 `n_status_checks` counts nested invariant/check statuses and explicitly
 excludes the report's top-level summary status. A vacuous top-level PASS with
 no real checks is not green.
@@ -872,12 +936,13 @@ transactional gate metrics/deltas consistent with their recorded thresholds.
 
 ## 12. Rollout and PR boundaries
 
-This design is implemented as three independently testable plans plus one
+This design is implemented as three plans plus one
 small activation-only amendment:
 
 1. `2026-07-27-v11-campaign-look-integrity.md`
    - §9 amendment, campaign model/events, kill execution record, immutable
-     control, look generator/scheduler, M1/M2 verifier.
+     control, look generator/scheduler, M1/M2 verifier, **and the shared
+     release-verifier harness (Task 7)** that plans 2 and 3 build on.
 2. `2026-07-27-v11-m5-continuous-health.md`
    - reconciler cadence/error semantics, hourly evidence, 24-hour verifier.
 3. `2026-07-27-v11-m4-promotion-provenance.md`
@@ -887,9 +952,36 @@ small activation-only amendment:
    - concrete future start session in config and §9, no code or threshold
      changes.
 
-Merge order is 1 → 2 → 3. M5 and M4 may be developed independently after this
-umbrella spec is merged, but both touch `verify_release_criteria.sh` and
-ADR-026, so the later PR must rebase before merge.
+Merge order 1 → 2 → 3 is a **hard dependency, not conflict avoidance.** Plan 1
+Task 7 lands the shared harness — the `src/sibyl/release/` package (including
+the SSH-invocation and JSON-result helpers all three gates need, which would
+otherwise be written three times), the per-gate dispatch convention in
+`verify_release_criteria.sh`, a shared `conftest.py`, and ADR-026 pre-sectioned
+with headed placeholders for M4/M5. Plans 2 and 3 may be *drafted* in parallel
+once this umbrella spec merges, but neither can be *implemented* until Task 7
+exists: each begins by consuming a package and a dispatch contract that Task 7
+creates.
+
+The earlier claim that M5 and M4 "may be developed independently" was
+contradicted by the plans' own file lists, which named a test module as
+"Modify (created by campaign plan Task 7)" — you cannot modify a file that does
+not exist. That is the same registered-statement-versus-reality defect the rest
+of this design exists to remove, so it is corrected here rather than papered
+over with a rebase note.
+
+The coupling surface is deliberately shrunk instead of being extracted into a
+fourth plan. Task 7 ships **per-gate test modules**
+(`test_verify_release_criteria_m1_m2.py`, `_m5.py`, `_m4.py`) plus one shared
+`conftest.py`, so plans 2 and 3 *create* their own files rather than all three
+editing one. With that split the only genuinely shared edits left are
+`verify_release_criteria.sh` (one function per gate, fixed order) and ADR-026
+(pre-sectioned), both of which rebase mechanically. A standalone "plan 0" was
+considered and rejected: the shared surface is one package, one dispatcher and
+one conftest, merge order is already serial, and a fourth planning document for
+something with no standalone behaviour is process overhead with no concurrency
+to win for a single operator.
+
+Each plan carries a `Depends on:` header stating this explicitly.
 
 Production cutover:
 
@@ -916,9 +1008,14 @@ Production cutover:
 12. verify the first all-nine finalized inputs, control row, and sentinel
     contemporaneously;
 13. start the fixed 30-date clock from that first valid row;
-14. collect a 24-hour M5 green window before the authoritative look;
-15. run `just release-check-v11` only after the new campaign's look and M4
-    evidence both exist.
+14. place the gmk deploy hold, confirm it in the deploy log, then collect a
+    24-hour M5 green window before the authoritative look. The hold pauses the
+    production host's pull/restart loop only; `main` may keep merging. Record
+    the held SHA in the release evidence. Any pull inside the window restarts
+    the 24 hours;
+15. run `just release-check-v11` **before lifting the hold**, and only after
+    the new campaign's look and M4 evidence both exist. Lifting the hold first
+    invalidates the window it was protecting.
 
 If any historical hash changes, a killed persisted state emits another row,
 the new control misses a member, or campaign identities disagree, the cutover
@@ -948,6 +1045,11 @@ stops fail-closed and the sample clock does not start.
 - Non-evaluable rows persist null DSR/PSR and BY p/q of 1.
 - BY adjusted values are monotone and golden-tested for ties and `p=1`; Family
   B remains BH at exact `m=3`.
+- Rejection uses the campaign's registered `fdr_reject_operator`, never a
+  module constant. The Family-B `p_(3) = 0.100` boundary case is rejected under
+  `"le"` and not rejected under `"lt"`; Family A's verdict is identical under
+  both. A look artifact whose recorded operator differs from its campaign's
+  fails M1.
 - Nine campaign-restart trials register once; `n_trials >= 21` is resolved as
   of the sentinel completion cutoff.
 - The two exclusions shrink `family_size` to 9 but leave

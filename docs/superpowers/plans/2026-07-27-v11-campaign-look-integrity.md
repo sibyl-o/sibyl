@@ -15,6 +15,11 @@ result.
 
 **Tech Stack:** Python 3.13, stdlib `tomllib`/`dataclasses`/`fcntl`/`hashlib`, pytest, TOML, JSON/JSONL, Bash, systemd user units, PostgreSQL `strategy_trials`.
 
+**Depended on by:** `2026-07-27-v11-m5-continuous-health.md` and
+`2026-07-27-v11-m4-promotion-provenance.md`. **Task 7 is load-bearing for
+both** — it ships the shared release harness, so neither plan's release-gate
+task can be implemented until it lands. Merge order is this plan → M5 → M4.
+
 ## Global Constraints
 
 - Original campaign ID: `options-wave3-20260709`; exact Family-A `m = 11`; six historical control rows are immutable.
@@ -171,12 +176,14 @@ def test_checked_in_campaigns_pin_old_m11_and_new_m9() -> None:
     assert old.state == "sealed"
     assert old.family_a_m == 11 == len(old.family_a_stems)
     assert old.fdr_method == "benjamini_hochberg"
+    assert old.fdr_reject_operator == "lt"  # sealed closure keeps the registered rule
     assert {"ocaml_butterfly", "ocaml_gamma_scalp"} <= set(old.family_a_stems)
     assert new.state == "planned"
     assert new.start_date is None
     assert new.activation_policy == "prospective_cutover_amendment"
     assert new.family_a_m == 9 == len(new.family_a_stems)
     assert new.fdr_method == "benjamini_yekutieli"
+    assert new.fdr_reject_operator == "le"  # textbook BH/BY, amended in §9
     assert new.family_b_m == 3
     assert new.family_b_fdr_method == "benjamini_hochberg"
     assert new.bootstrap_n == 1000
@@ -190,7 +197,7 @@ _VALID_CAMPAIGN = (
     '[[campaign]]\nschema_version=1\ncampaign_id="c"\ndomain="options"\n'
     'state="accruing"\nstart_date="2026-08-03"\n'
     'family_a_stems=["a"]\nfamily_a_m=1\n'
-    'fdr_method="benjamini_yekutieli"\nfdr_q=0.10\n'
+    'fdr_method="benjamini_yekutieli"\nfdr_q=0.10\nfdr_reject_operator="le"\n'
     'family_b_m=3\nfamily_b_fdr_method="benjamini_hochberg"\n'
     'statistics_policy_version=1\nbootstrap_n=1000\nbootstrap_seed=42\n'
     'bootstrap_confidence=0.95\n'
@@ -198,6 +205,7 @@ _VALID_CAMPAIGN = (
     'activation_policy="prospective_cutover_amendment"\ncontrol_id="ctl"\n'
     'control_member_stems=["a"]\nmin_shared_observations=30\n'
     'look_policy="single_fixed_sample"\n'
+    'protocol_ref="2026-08-19-decision-protocol v2 §9"\n'
 )
 
 
@@ -208,6 +216,9 @@ _VALID_CAMPAIGN = (
         ('family_a_stems=["a"]', 'family_a_stems=["a","a"]', "duplicate"),
         ('control_member_stems=["a"]', 'control_member_stems=["other"]', "control membership"),
         ('state="accruing"', 'state="sealed"', "end_date"),
+        ('fdr_reject_operator="le"', 'fdr_reject_operator="lte"', "fdr_reject_operator"),
+        ('fdr_reject_operator="le"\n', "", "fdr_reject_operator"),  # absent
+        ('v2 §9"', 'v2 §99"', "protocol_ref"),
     ],
 )
 def test_campaign_loader_rejects_drift(
@@ -249,6 +260,8 @@ class CampaignSpec:
     family_a_m: int
     fdr_method: Literal["benjamini_hochberg", "benjamini_yekutieli"]
     fdr_q: float
+    fdr_reject_operator: Literal["lt", "le"]
+    protocol_ref: str
     family_b_m: int
     family_b_fdr_method: Literal["benjamini_hochberg"]
     statistics_policy_version: int
@@ -826,16 +839,71 @@ activation commit.
 
 - [ ] **Step 7: Append the §9 incident amendment and release authority**
 
-Append a §9 campaign-integrity framework without editing §§1–8. It must state:
+Append a §9 campaign-integrity framework without editing the body text of
+§§1–8. Structure it as a formal amendment, not a second opinion: title it
+**"Amendment 1 — Campaign Integrity and Restart"**, carry a version line
+(protocol v2), an effective date, and the incident rationale. It must state:
 
 - the survivor remains non-accruing until a later activation-only amendment;
 - the original campaign ended on July 17 and is never pooled with the restart;
 - post-kill raw emissions are preserved but quarantined;
 - fixed-nine, fresh-clock survivor campaign with BY at frozen `m=9`;
-- nine restart trial registrations and global DSR counting;
+- the rejection operator amendment (`fdr_reject_operator`, §7 of the design);
+- nine restart trial registrations and global DSR counting, with the new global
+  base stated explicitly as `12 + 9 = 21` — §7's "12 → 13 at registration"
+  arithmetic otherwise points at a stale counter;
 - one fixed-sample look at 30 valid rows, then campaign closure;
 - cutoff is the thirtieth row's sweep-sentinel `completed_at`;
 - panel record, operator decision, and no history rewrite/backfill.
+
+**The disposition table is exhaustive and three-valued.** A blanket "§9
+supersedes §§1–8" would be its own history rewrite: §§1–8 has dual
+citizenship — it is dead going forward *and* it remains the sole protocol of
+record against which the sealed campaign's closure (`m=11`, BH, `control_1n`,
+non-evaluable) is audited. Marking it wholesale superseded would strip the
+terminated experiment of its own yardstick, re-enacting the original defect at
+the document level. Every clause of §§1–8 must appear in the table with exactly
+one disposition; silence is where drift re-enters:
+
+| Value | Meaning |
+|---|---|
+| `SEALED` | still governs `options-wave3-20260709` closure/audit, forever; never again live for a look |
+| `SUPERSEDED-by-§9.x` | dead going forward; the replacing clause is named |
+| `MOOT` | contingency for an event that can no longer occur |
+
+Worked rows to include (not exhaustive — the implementation must enumerate all
+of §§1–8):
+
+| §§1–8 clause | Disposition | Replacement / note |
+|---|---|---|
+| §2 look schedule (monthly, 19th) | `SEALED` for campaign A + `SUPERSEDED-by-§9` | single fixed-sample look; campaign A's 2026-08-19 look never occurs |
+| §3 Family A `m = 11` | `SEALED` | campaign A closure only; §9 registers `m = 9` |
+| §3 FDR = Benjamini–Hochberg | `SEALED` | §9 registers Benjamini–Yekutieli (shared self-inclusive control ⇒ dependence) |
+| §3 control `control_1n` (EW11) | `SEALED` | §9 registers `control-ew9` |
+| §3 Family B `m = 2` futures fallback | `MOOT` | a look-1 contingency for a look that will not happen |
+| §3 `strategy_trials = 12` | `SUPERSEDED-by-§9` | new global base 21 |
+| §4/§5 rejection `q < 0.10` | `SEALED` | §9 registers `<=` via `fdr_reject_operator` |
+| §5 "VALIDATED near-impossible at look 1" | `RETAINED` | still true at `n = 30`; restate so the single look's expected verdict is pre-declared |
+| §7 `ratio_spread` registration arithmetic | `RETAINED` | recompute against base 21, not 12 |
+
+Add three cheap reinforcements, all append-only:
+
+1. a **status banner** at the top of the document — appending a banner
+   annotates registered text, it does not alter it, so the append-only policy
+   is preserved: *"v2 — §§1–8 dispositioned per the §9 Amendment 1 table.
+   Campaign `options-wave3-20260709` sealed 2026-07-17. For any future look,
+   §9 governs."*;
+2. **inline back-references** in §9 clauses (`supersedes §3 "Frozen for look 1"`)
+   so a grep finds both halves of each pair;
+3. a **precedence sentence**: for the restart campaign §9 governs; §§1–8 remain
+   the sole protocol of record for the sealed campaign.
+
+Wire the document to the config so the two cannot drift: add
+`protocol_ref = "2026-08-19-decision-protocol v2 §9"` to each campaign record
+in `configs/decision_campaigns.toml`, and have the loader reject a campaign
+whose `protocol_ref` names a section the protocol does not contain. A
+registered document reference that nothing verifies is the same defect class as
+a registered threshold that nothing reads.
 
 The later activation-only PR appends the concrete effective session and
 changes only campaign state/start date. It must merge and deploy before either
@@ -1176,7 +1244,7 @@ git commit -m "feat(campaign): append exact-member EW9 control after final sweep
   ledger, and final-sweep sentinel.
 - Produces:
   - `current_n_trials_as_of(db, cutoff: datetime) -> int`
-  - `benjamini_yekutieli(p_values, *, q, frozen_m) -> FdrResult`
+  - `benjamini_yekutieli(p_values, *, q, frozen_m, operator) -> FdrResult`
   - `campaign_paired_daily(..., start_date, end_date, finalized_inputs,
     config) -> CampaignPairedComparison`;
   - `calculate_decision_look(inputs: DecisionLookInputs) -> DecisionLook`
@@ -1280,11 +1348,34 @@ compute statistics and provenance over different rows.
 
 Implement BY with `H_m = sum(1 / i for i in 1..m)`. For sorted inputs, adjusted
 value `i` is
-`min(1, min_{j>=i}(m * H_m * p_(j) / j))`; map values back to original slots
-and reject when adjusted value is at most q. `frozen_m` must equal the supplied
+`min(1, min_{j>=i}(m * H_m * p_(j) / j))`; map values back to original slots.
+`frozen_m` must equal the supplied
 vector length; never use the evaluable count. Do not merely call BH with
 `q/H_m`, because that yields correct rejection thresholds but mislabels
 BH-adjusted values as BY-adjusted values.
+
+Rejection takes the comparison from the campaign, not from a module constant.
+Both `benjamini_yekutieli` and the Family-B BH call accept an explicit
+`operator: Literal["lt", "le"]` and apply `adjusted < q` or `adjusted <= q`
+accordingly; there is no default. The caller passes
+`spec.fdr_reject_operator`. Delete the strict re-thresholding in
+`generate_decision_look` (`validation_q < bh_q` / `falsification_q < bh_q`) and
+the module-level `BH_Q` constant: the FDR helper's own rejected set, computed
+with the registered operator, becomes the single source of truth for both
+gates. `backtest_gate.benjamini_hochberg` gains the same explicit parameter so
+its `significant` set and the look's gates can no longer disagree — today the
+helper uses `<=` and the look re-tests with `<`, which is the drift this
+closes.
+
+Golden-test all three boundary rows from design §7. Bootstrap p-values are
+count proportions on a `k/1000` lattice, so exact equality at `q = 0.10` is
+unreachable for Family A (BY, `m=9`) but reachable for Family B (BH, `m=3`,
+`p_(3) = 0.100`) and for the sealed campaign's BH `m=11` (`p_(11) = 0.100`).
+Assert that the Family-B boundary case is REJECTED under `"le"` and NOT
+rejected under `"lt"`, so the operator's effect is pinned by a test rather than
+left to a code reading. Assert Family A gives the same verdict under both
+operators, and mark that as an arithmetic consequence of the frozen
+`m`/`bootstrap_n`, not a licence to treat the operator as inert.
 
 - [ ] **Step 5: Implement the shared pure look calculator**
 
@@ -1299,7 +1390,10 @@ every exact input-line hash.
 Apply BY at q=0.10 separately in both Family-A directions with frozen `m=9`.
 Apply BH at q=0.10 separately in both directions to all three Family-B
 comparisons while retaining informational-only status. The futures comparator
-is mandatory; reject the original look-1 `m=2` fallback.
+is mandatory; reject the original look-1 `m=2` fallback. Both families take
+`q` **and** the rejection operator from the campaign spec; a look whose
+artifact records an operator different from its campaign's registered value
+fails M1.
 
 Read bootstrap count `1000`, seed `42`, confidence `0.95`, and block-length
 policy from the activation snapshot rather than module defaults.
@@ -1528,15 +1622,23 @@ git commit -m "feat(campaign): schedule the fixed-sample decision look"
 
 ---
 
-### Task 7: Typed M1/M2 verifier
+### Task 7: Shared release-verifier harness and typed M1/M2 verifier
+
+> **This task is load-bearing for plans 2 and 3.** It ships the harness the M5
+> and M4 plans consume, so it must land before either can be implemented. Keep
+> the shared pieces genuinely gate-agnostic: anything M1/M2-specific belongs in
+> `decision_look_verifier.py`, not in the harness.
 
 **Files:**
 - Create: `src/sibyl/release/__init__.py`
+- Create: `src/sibyl/release/harness.py` (shared, gate-agnostic)
 - Create: `src/sibyl/release/decision_look_verifier.py`
 - Create: `scripts/verify_decision_look.py`
 - Create: `tests/unit/release/test_decision_look_verifier.py`
+- Create: `tests/unit/release/test_release_harness.py`
 - Create: `tests/unit/scripts/test_verify_decision_look.py`
-- Create: `tests/unit/scripts/test_verify_release_criteria.py`
+- Create: `tests/unit/scripts/conftest.py` (shared fake-`ssh` fixture)
+- Create: `tests/unit/scripts/test_verify_release_criteria_m1_m2.py`
 - Modify: `scripts/verify_release_criteria.sh`
 
 **Interfaces:**
@@ -1546,6 +1648,26 @@ git commit -m "feat(campaign): schedule the fixed-sample decision look"
 - Produces:
   - `verify_decision_look(inputs: VerificationInputs) -> VerificationReport`
   - JSON CLI with independent `m1` and `m2` rows.
+  - **Shared harness** (`release/harness.py`), consumed by the M5 and M4
+    plans: `remote_verifier_json(gate, argv) -> HarnessResult` wrapping the
+    `cd "$REMOTE_REPO" && .venv/bin/python <script>` invocation, plus the
+    common mapping of SSH failure / empty output / malformed JSON / verifier
+    nonzero to gate FAIL (never SKIP), and the one-JSON-object output contract
+    every gate verifier emits.
+  - **Shared test fixtures** (`tests/unit/scripts/conftest.py`): the fake `ssh`
+    executable and the assertion helper for the quoted remote `cd`.
+  - **Per-gate dispatch** in `verify_release_criteria.sh`: one function per
+    gate, fixed order, each calling its typed verifier through the same
+    convention, so plans 2 and 3 replace a single function body instead of
+    restructuring the script.
+  - **ADR-026 pre-sectioned** with headed placeholders for M4 and M5, so those
+    plans append under an existing heading rather than inventing structure.
+
+Test modules are per-gate (`test_verify_release_criteria_m1_m2.py`, and
+`_m5.py` / `_m4.py` created by plans 2 and 3) sharing one `conftest.py`. This
+is deliberate: a single shared test module would force all three plans to edit
+one file and turn "rebase before merge" into a semantic merge of duelling
+harnesses.
 
 - [ ] **Step 1: Write adversarial failing tests**
 
@@ -1664,7 +1786,7 @@ Run:
 ```bash
 uv run pytest tests/unit/release/test_decision_look_verifier.py \
   tests/unit/scripts/test_verify_decision_look.py \
-  tests/unit/scripts/test_verify_release_criteria.py -q
+  tests/unit/scripts/test_verify_release_criteria_m1_m2.py -q
 bash -n scripts/verify_release_criteria.sh
 ```
 
@@ -1676,7 +1798,7 @@ Expected: all tests pass and Bash syntax is valid.
 git add src/sibyl/release/__init__.py src/sibyl/release/decision_look_verifier.py \
   scripts/verify_decision_look.py tests/unit/release/test_decision_look_verifier.py \
   tests/unit/scripts/test_verify_decision_look.py \
-  tests/unit/scripts/test_verify_release_criteria.py \
+  tests/unit/scripts/test_verify_release_criteria_m1_m2.py \
   scripts/verify_release_criteria.sh
 git commit -m "feat(release): fail closed M1 and M2 on exact campaign evidence"
 ```
@@ -1758,7 +1880,7 @@ uv run pytest tests/unit/trading/sleeves/ \
   tests/unit/scripts/test_activate_decision_campaign.py \
   tests/unit/scripts/test_run_scheduled_decision_look.py \
   tests/unit/scripts/test_verify_decision_look.py \
-  tests/unit/scripts/test_verify_release_criteria.py \
+  tests/unit/scripts/test_verify_release_criteria_m1_m2.py \
   tests/unit/research/test_decision_look.py \
   tests/unit/research/test_strategy_trials.py \
   tests/unit/release/test_decision_look_verifier.py -q
