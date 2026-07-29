@@ -76,3 +76,42 @@ def test_action_dict_passed_through_unmodified_to_every_projector() -> None:
 
     first.project.assert_called_once_with(action)
     second.project.assert_called_once_with(action)
+
+
+class _Recorder:
+    """Test helper: records calls to project() without raising."""
+
+    def __init__(self, name: str, calls: list[str]) -> None:
+        self.name = name
+        self.calls = calls
+
+    def project(self, action: dict) -> None:
+        self.calls.append(self.name)
+
+
+class _Raiser:
+    """Test helper: raises RuntimeError on project()."""
+
+    def project(self, action: dict) -> None:
+        raise RuntimeError("boom")
+
+
+class TestCompositeReturn:
+    """Tests for CompositeProjector's boolean return value."""
+
+    def test_all_succeed_returns_true(self) -> None:
+        calls: list[str] = []
+        comp = CompositeProjector([_Recorder("a", calls), _Recorder("b", calls)])
+        assert comp.project({"action": "open"}) is True
+
+    def test_any_child_raises_returns_false_but_still_runs_rest(self) -> None:
+        calls: list[str] = []
+        comp = CompositeProjector([_Raiser(), _Recorder("b", calls)])
+        assert comp.project({"action": "open"}) is False
+        assert calls == ["b"]  # the raiser did not short-circuit the loop
+
+    def test_last_child_raises_returns_false(self) -> None:
+        calls: list[str] = []
+        comp = CompositeProjector([_Recorder("a", calls), _Raiser()])
+        assert comp.project({"action": "open"}) is False
+        assert calls == ["a"]
