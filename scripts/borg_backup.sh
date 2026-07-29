@@ -180,7 +180,12 @@ SOURCE_PATHS=(
 )
 
 TS="$(date -u +%Y-%m-%dT%H:%M:%S)"
-PG_DUMP_FILE="/tmp/sibyl-pg-dump-${TS}.dump"
+# SIBYL_BORG_TMPDIR override (mirrors SIBYL_BORG_ENV / SIBYL_BORG_LOG_FILE):
+# lets tests keep dumps inside their own sandbox instead of sharing /tmp —
+# parallel test workers sweeping a shared /tmp deleted each other's live
+# dumps. The $$ suffix additionally de-collides two real runs started in the
+# same second (concurrent manual + timer run).
+PG_DUMP_FILE="${SIBYL_BORG_TMPDIR:-/tmp}/sibyl-pg-dump-${TS}-$$.dump"
 ARCHIVE_NAME="sibyl-${TS}"
 
 # Log destination (jsonl). Fall back to data/logs if /var/log not writable.
@@ -248,9 +253,37 @@ for p in "${SOURCE_PATHS[@]}"; do
 done
 CREATE_SOURCES+=("$PG_DUMP_FILE")
 
-# 2) borg create. Exit 1 (warning, e.g. a source file changed mid-read) is
+# 2) borg prune BEFORE create (2026-07-29 reorder). When the offsite repo hits
+# its BorgBase quota, `borg create` fails first and the old create→prune order
+# meant prune NEVER ran — 10 straight days of failures with zero reclamation
+# (the quota-full flavor of the same self-reinforcing failure the OPS #2407
+# note below describes). Prune-first makes every run self-healing: retention
+# frees space before the new archive needs it. Cost: retention is evaluated
+# without today's archive, so steady-state holds one extra daily until the
+# next run — irrelevant next to a wedged repo. Tri-state exit handling: exit 1
+# is a warning (prune still ran), >=2 is a real failure.
+log INFO "step 2/6 borg prune (keep 7d/4w/6m)"
+PRUNE_START=$(date +%s)
+PRUNE_RC=0
+run_borg "borg prune" prune --keep-daily=7 --keep-weekly=4 --keep-monthly=6 "$BORG_REPO" || PRUNE_RC=$?
+if [ "$PRUNE_RC" -ne 0 ]; then
+    rm -f "$PG_DUMP_FILE"
+    abort "borg prune failed (exit ${PRUNE_RC})" 3
+fi
+PRUNE_DURATION=$(( $(date +%s) - PRUNE_START ))
+log INFO "borg prune complete (dur=${PRUNE_DURATION}s)"
+
+# 3) borg compact — actually reclaims the space prune freed (prune alone only
+# marks segments; a quota counts the segments until compact rewrites them).
+log INFO "step 3/6 borg compact"
+COMPACT_START=$(date +%s)
+borg compact "$BORG_REPO" || log WARN "borg compact returned non-zero (continuing)"
+COMPACT_DURATION=$(( $(date +%s) - COMPACT_START ))
+log INFO "borg compact complete (dur=${COMPACT_DURATION}s)"
+
+# 4) borg create. Exit 1 (warning, e.g. a source file changed mid-read) is
 # non-fatal — the archive was still created; only >=2 aborts. See run_borg.
-log INFO "step 2/6 borg create"
+log INFO "step 4/6 borg create"
 CREATE_START=$(date +%s)
 CREATE_RC=0
 CREATE_RECOVERED=0
@@ -262,16 +295,15 @@ if [ "$CREATE_RC" -ne 0 ]; then
     # block (Repository / Archive name / Archive fingerprint) — and THEN exit
     # >=2 when the final repository commit or the SSH channel drops on a flaky
     # link (the offsite borgbase repo over home upload; OPS #2407, 2026-07-25).
-    # The archive is safely in the repo, so aborting here both cries wolf AND
-    # skips prune/compact — which lets the quota-capped offsite repo grow
-    # unreclaimed toward its cap, a self-reinforcing failure. If the archive
-    # provably committed, log loudly and continue (prune/compact reclaim space);
-    # otherwise it is a genuine failure and we abort. A dropped connection also
-    # fails archive_committed, so the truly-broken case still aborts here.
+    # The archive is safely in the repo, so aborting here cries wolf (prune/
+    # compact already ran at steps 2-3 under the 2026-07-29 prune-first order).
+    # If the archive provably committed, log loudly and continue; otherwise it
+    # is a genuine failure and we abort. A dropped connection also fails
+    # archive_committed, so the truly-broken case still aborts here.
     # Remote-only: a local-repo create error is likelier a real disk fault worth
     # failing loud on, and mirrors the ssh:// size-check split at step 5.
     if [[ "$BORG_REPO" == ssh://* ]] && archive_committed "$ARCHIVE_NAME"; then
-        log WARN "borg create exited ${CREATE_RC} but archive ${ARCHIVE_NAME} committed to the remote repo (transient final-commit/teardown blip) — continuing to prune/compact"
+        log WARN "borg create exited ${CREATE_RC} but archive ${ARCHIVE_NAME} committed to the remote repo (transient final-commit/teardown blip) — continuing"
         CREATE_RECOVERED=1
     else
         rm -f "$PG_DUMP_FILE"
@@ -280,25 +312,6 @@ if [ "$CREATE_RC" -ne 0 ]; then
 fi
 CREATE_DURATION=$(( $(date +%s) - CREATE_START ))
 log INFO "borg create complete (dur=${CREATE_DURATION}s, recovered=${CREATE_RECOVERED})"
-
-# 3) borg prune. Same tri-state exit handling as create: exit 1 is a warning
-# (prune still ran), >=2 is a real failure.
-log INFO "step 3/6 borg prune (keep 7d/4w/6m)"
-PRUNE_START=$(date +%s)
-PRUNE_RC=0
-run_borg "borg prune" prune --keep-daily=7 --keep-weekly=4 --keep-monthly=6 "$BORG_REPO" || PRUNE_RC=$?
-if [ "$PRUNE_RC" -ne 0 ]; then
-    abort "borg prune failed (exit ${PRUNE_RC})" 3
-fi
-PRUNE_DURATION=$(( $(date +%s) - PRUNE_START ))
-log INFO "borg prune complete (dur=${PRUNE_DURATION}s)"
-
-# 4) borg compact.
-log INFO "step 4/6 borg compact"
-COMPACT_START=$(date +%s)
-borg compact "$BORG_REPO" || log WARN "borg compact returned non-zero (continuing)"
-COMPACT_DURATION=$(( $(date +%s) - COMPACT_START ))
-log INFO "borg compact complete (dur=${COMPACT_DURATION}s)"
 
 # 5) Repo size check + soft cap warning.
 log INFO "step 5/6 repo size check"
