@@ -222,3 +222,109 @@ def test_end_to_end_inhibition_real_pg(db):
         assert rb_rows[0] == 0  # inhibited by the active kill_switch — never recorded
     finally:
         db.execute("DELETE FROM incidents WHERE signature_hash IN (%s, %s)", (ks_hash, rb_hash))
+
+
+def _record_esc(store, sev: str, sig: str):
+    return store.record(
+        signature_hash=sig,
+        signature_debug=f"test|{sig}",
+        event_type="risk_breach",
+        domain="crypto",
+        entity=None,
+        severity=sev,
+        payload={"message": "m", "details": {}},
+    )
+
+
+class TestEscalationFlags:
+    """pending_escalation / last_escalated_at transitions (P1c.1, migration 058).
+
+    Each test re-hits one fixed row across several ``record()`` calls (the
+    escalation-transition semantics require it), so — like the module's other
+    tests — cleanup runs before the test via an explicit DELETE keyed on the
+    test's own ``signature_hash``; the ``db`` fixture's teardown (``LIKE
+    _SIG + '%'``) sweeps it afterward.
+    """
+
+    def test_first_insert_no_flag(self, db):
+        sig = _SIG + "esc_first_insert"
+        db.execute("DELETE FROM incidents WHERE signature_hash = %s", (sig,))
+        store = _store()
+        res = _record_esc(store, "warning", sig)
+        assert res.inserted is True
+        assert res.pending_escalation is False
+        assert res.last_escalated_at is None
+
+    def test_plain_recurrence_no_flag(self, db):
+        sig = _SIG + "esc_plain_recurrence"
+        db.execute("DELETE FROM incidents WHERE signature_hash = %s", (sig,))
+        store = _store()
+        _record_esc(store, "warning", sig)
+        res = _record_esc(store, "warning", sig)
+        assert res.inserted is False
+        assert res.pending_escalation is False
+
+    def test_warning_to_critical_sets_flag_and_timestamp(self, db):
+        sig = _SIG + "esc_warn_to_crit"
+        db.execute("DELETE FROM incidents WHERE signature_hash = %s", (sig,))
+        store = _store()
+        _record_esc(store, "warning", sig)
+        res = _record_esc(store, "critical", sig)
+        assert res.inserted is False
+        assert res.pending_escalation is True
+        assert res.last_escalated_at is not None
+        assert res.severity == "critical"
+
+    def test_critical_to_critical_no_flag(self, db):
+        sig = _SIG + "esc_crit_to_crit"
+        db.execute("DELETE FROM incidents WHERE signature_hash = %s", (sig,))
+        store = _store()
+        _record_esc(store, "critical", sig)
+        res = _record_esc(store, "critical", sig)
+        assert res.pending_escalation is False
+
+    def test_info_arrival_on_warning_no_flag_no_deescalation(self, db):
+        """A lower-severity ``info`` arrival on a ``warning`` incident must
+        neither raise the escalation flag NOR de-escalate the stored
+        severity — the monotonic CASE keeps the higher prior severity."""
+        sig = _SIG + "esc_info_no_deescalate"
+        db.execute("DELETE FROM incidents WHERE signature_hash = %s", (sig,))
+        store = _store()
+        _record_esc(store, "warning", sig)
+        res = _record_esc(store, "info", sig)
+        assert res.pending_escalation is False
+        assert res.severity == "warning"
+
+    def test_flag_sticky_until_cleared(self, db):
+        sig = _SIG + "esc_sticky"
+        db.execute("DELETE FROM incidents WHERE signature_hash = %s", (sig,))
+        store = _store()
+        _record_esc(store, "warning", sig)
+        r1 = _record_esc(store, "critical", sig)  # escalates, marker set
+        r2 = _record_esc(store, "critical", sig)  # plain recurrence — marker STAYS set
+        assert r2.pending_escalation is True
+        assert r2.last_escalated_at == r1.last_escalated_at
+
+    def test_clear_cas_matches(self, db):
+        sig = _SIG + "esc_clear_cas"
+        db.execute("DELETE FROM incidents WHERE signature_hash = %s", (sig,))
+        store = _store()
+        _record_esc(store, "warning", sig)
+        res = _record_esc(store, "critical", sig)
+        assert store.clear_pending_escalation(res.id, res.last_escalated_at) is True
+        r3 = _record_esc(store, "critical", sig)
+        assert r3.pending_escalation is False
+
+    def test_clear_cas_stale_anchor_refuses(self, db):
+        """A NEW escalation between project-success and clear must survive the clear."""
+        sig = _SIG + "esc_stale_anchor"
+        db.execute("DELETE FROM incidents WHERE signature_hash = %s", (sig,))
+        store = _store()
+        _record_esc(store, "warning", sig)
+        res = _record_esc(store, "critical", sig)
+        import datetime as dt
+
+        stale = res.last_escalated_at - dt.timedelta(seconds=5)
+        assert store.clear_pending_escalation(res.id, stale) is False
+        r = _record_esc(store, "critical", sig)
+        assert r.pending_escalation is True

@@ -156,7 +156,8 @@ class IncidentStore:
                 "AND last_escalated_at IS NOT DISTINCT FROM %s",
                 (incident_id, as_of),
             )
-            return cur.rowcount > 0
+            changed: bool = cur.rowcount > 0
+        return changed
 
     def schedule_close(self, incident_id: int) -> bool:
         """Recovery seen — SCHEDULE a close (hysteresis). Any later fault cancels it."""
