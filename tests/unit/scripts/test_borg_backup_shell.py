@@ -419,11 +419,31 @@ class TestBorgExitCodePolicy:
         assert result.returncode == 0, f"run failed: {result.stderr}"
         argv = (tmp_path / "argv.log").read_text()
         create_line = next(line for line in argv.splitlines() if line.startswith("create"))
-        assert "--exclude pp:/home/sibyl/sibyl/data/dashboard-audit" in create_line
-        assert "--exclude pp:/home/sibyl/sibyl/data/lob" in create_line
+        # Leading slash STRIPPED (pp:home/…, not pp:/home/…): borg stores
+        # archive paths without it. borg 1.4 normalizes the pattern too, but
+        # the script strips explicitly to be independent of that behavior.
+        assert "--exclude pp:home/sibyl/sibyl/data/dashboard-audit" in create_line
+        assert "--exclude pp:/home" not in create_line
+        assert "--exclude pp:home/sibyl/sibyl/data/lob" in create_line
         # Excludes apply to create only — prune must not grow flags.
         prune_line = next(line for line in argv.splitlines() if line.startswith("prune"))
         assert "--exclude" not in prune_line
+
+    def test_excludes_trailing_colon_and_empty_fields_are_skipped(self, tmp_path: Path):
+        """'/x:/y:' and '::' segments -> run succeeds with exactly the real excludes.
+
+        Regression for the panel-claimed set -e hazard: an empty field's
+        `[ -n … ]` guard is errexit-exempt (non-final command of the if), so a
+        stray trailing colon in borg-offsite.env must not kill the backup.
+        """
+        result, _ = self._run_live(tmp_path, excludes="/home/sibyl/sibyl/data/dashboard-audit::")
+        assert result.returncode == 0, (
+            f"trailing/empty colon fields killed the run: {result.stderr}"
+        )
+        argv = (tmp_path / "argv.log").read_text()
+        create_line = next(line for line in argv.splitlines() if line.startswith("create"))
+        assert create_line.count("--exclude") == 1
+        assert "--exclude pp:home/sibyl/sibyl/data/dashboard-audit" in create_line
 
     def test_no_excludes_env_means_no_exclude_args(self, tmp_path: Path):
         """Unset SIBYL_BORG_EXCLUDES -> create argv has no --exclude (prior behavior)."""

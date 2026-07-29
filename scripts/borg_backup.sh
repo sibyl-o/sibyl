@@ -190,7 +190,15 @@ EXCLUDE_ARGS=()
 if [ -n "${SIBYL_BORG_EXCLUDES:-}" ]; then
     IFS=':' read -r -a _excludes <<< "$SIBYL_BORG_EXCLUDES"
     for _e in "${_excludes[@]}"; do
-        [ -n "$_e" ] && EXCLUDE_ARGS+=(--exclude "pp:${_e}")
+        if [ -n "$_e" ]; then
+            # Typos fail open (backup succeeds, quota still blows) — warn.
+            [ -e "$_e" ] || log WARN "SIBYL_BORG_EXCLUDES path does not exist: $_e"
+            # ${_e#/}: borg stores archive paths WITHOUT the leading slash.
+            # borg 1.4 normalizes the pattern too (verified empirically
+            # 2026-07-29: both pp:/tmp/x and pp:tmp/x exclude), but stripping
+            # here makes the match independent of that normalization.
+            EXCLUDE_ARGS+=(--exclude "pp:${_e#/}")
+        fi
     done
 fi
 
@@ -315,7 +323,13 @@ log INFO "borg compact complete (dur=${COMPACT_DURATION}s)"
 
 # 4) borg create. Exit 1 (warning, e.g. a source file changed mid-read) is
 # non-fatal — the archive was still created; only >=2 aborts. See run_borg.
-log INFO "step 4/6 borg create (excludes=${SIBYL_BORG_EXCLUDES:-none})"
+# Log line stays byte-identical to prior behavior when no excludes are set
+# (primary + external units); only the offsite unit gains the suffix.
+if [ ${#EXCLUDE_ARGS[@]} -gt 0 ]; then
+    log INFO "step 4/6 borg create (excludes=${SIBYL_BORG_EXCLUDES})"
+else
+    log INFO "step 4/6 borg create"
+fi
 CREATE_START=$(date +%s)
 CREATE_RC=0
 CREATE_RECOVERED=0
