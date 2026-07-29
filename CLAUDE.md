@@ -122,7 +122,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/orchestration/` | Prefect/flow orchestration entrypoints (`flows.py`). |
 | `src/sibyl/tracking/` | MLflow experiment-tracking hook (`mlflow_hook.py`). |
 | `src/sibyl/compat/` | Copy-on-write guard (`cow_guard.py`) — defensive shared-state isolation. |
-| `deploy/` | 473 systemd units (238 system + 235 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
+| `deploy/` | 475 systemd units (238 system + 237 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
 
 ## Key ABCs & Hierarchies
 
@@ -282,11 +282,11 @@ NFL ingestion via nflreadr R scripts (`ingest_{pbp,current_season,tracking,injur
 
 > Counts drift fast — treat as a snapshot. Audit history, production-hardening enumeration, and infra growth detail live in `docs/SESSION_LOG.md`; load-bearing hardening internals in `docs/KEY_CLASSES.md`.
 
-- ~1220 Python src + 84 R (r_strategies/, 37 discoverable + 3 retired + shared helper) + 7 SQL + 6 Stan + 249 OCaml + 473 deploy units, ~408K LOC src, 55 alembic migrations (incl. 039 `alpha_event_ledger`/`model_performance_series` + 040 scoreboard RPS + 046 `weather_crps_scoreboard` + 048 strategy PSR/expectancy columns — the ADR-021 measurement scoreboard, now spanning forecast-skill AND strategy-PnL paradigms)
+- ~1236 Python src + 84 R (r_strategies/, 37 discoverable + 3 retired + shared helper) + 7 SQL + 6 Stan + 249 OCaml + 475 deploy units, ~411K LOC src, 57 alembic migrations (incl. 039 `alpha_event_ledger`/`model_performance_series` + 040 scoreboard RPS + 046 `weather_crps_scoreboard` + 048 strategy PSR/expectancy columns — the ADR-021 measurement scoreboard, now spanning forecast-skill AND strategy-PnL paradigms)
 - ~27.6K unit (collected) + 775 integration tests, CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR/ForecastEx, Public.com (primary, SDK-wrapped), Tradier (equities+options, sandbox/live), Ironbeam (CME futures execution), Bybit (standalone — crypto perp/LOB capture)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
-- **Production models** (6) — *registry-`production` = the model `@production` resolves for paper trading, **NOT a live-validation claim**; the metrics below are TRAINING/holdout in-sample numbers. ADR-021's `model_performance_series` is the live-validation SoT and currently shows ~zero live-confirmed (measurement starved). As of 2026-06-30 `live_gate_mode` is BOUND `mandatory`, so none auto-promote to live without a live-settled paired comparison at statistical power.*: Crypto v16b (53 ft, 84.49% holdout acc), NFL v4 (92 ft, 62.5% holdout acc, AUC 0.677 — promoted 2026-06-21, supersedes v3/418ft), Equities v7 (97 ft, **training** Rank IC=0.139, IR=1.056, LightGBM LambdaRank 252d), Economics Bayesian v3, MLB v2, NHL v1 (+ NHLFuturesModel), Weather v2. **Shadow** (1): Equities v8_use_meta_features (**training** IC=0.158, IR=1.221, PBO=0.0, meta-features; soak vs v7 — v8c residualized variant demoted). Retention: `models/CLEANUP_POLICY.md`.
+- **Production models** (7) — *registry-`production` = the model `@production` resolves for paper trading, **NOT a live-validation claim**; the metrics below are TRAINING/holdout in-sample numbers. ADR-021's `model_performance_series` is the live-validation SoT and currently shows ~zero live-confirmed (measurement starved). As of 2026-06-30 `live_gate_mode` is BOUND `mandatory`, so none auto-promote to live without a live-settled paired comparison at statistical power.*: Crypto v16b (53 ft, 84.49% holdout acc), NFL `nfl_lf4_20260711` (88 ft, 63.6% holdout acc, AUC 0.678 — promoted 2026-07-11, supersedes v4/92ft; PG-registered `production`, artifact lives on gmk only, not in this checkout), Equities v7 (97 ft, **training** Rank IC=0.139, IR=1.056, LightGBM LambdaRank 252d), Economics Bayesian v3, MLB v2, NHL v1 (+ NHLFuturesModel), Weather v2. **Shadow** (1): Equities v8_use_meta_features (**training** IC=0.158, IR=1.221, PBO=0.0, meta-features; soak vs v7 — v8c residualized variant demoted). Retention: `models/CLEANUP_POLICY.md`.
 - Research registry: ~408 items / 22 categories; ResearchScout: 35 sources in `configs/research_sources.toml`, IDF-weighted dedup
 
 > Full session-by-session changelog: `docs/SESSION_LOG.md`
