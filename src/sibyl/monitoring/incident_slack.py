@@ -160,7 +160,7 @@ def _incident_buttons(incident_id: int) -> dict[str, Any]:
             },
             {
                 "type": "button",
-                "text": {"type": "plain_text", "text": "Snooze tomorrow"},
+                "text": {"type": "plain_text", "text": "Snooze until 9am ET"},
                 "action_id": "incident_snooze_tomorrow",
                 "value": value,
             },

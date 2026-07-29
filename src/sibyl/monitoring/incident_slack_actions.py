@@ -27,13 +27,17 @@ logger = logging.getLogger(__name__)
 _LOCAL_TZ = ZoneInfo("America/New_York")
 
 
-def _tomorrow_9am(now: datetime) -> datetime:
-    """9am server-local time, the day after ``now`` (DST-safe via zoneinfo —
-    NOT naive-local-time math, which would silently misfire if the DB
-    session's timezone setting differs from the server's)."""
+def _next_9am(now: datetime) -> datetime:
+    """NEXT 9am America/New_York (P1c.1 — replaces literal-tomorrow: a 4:39am
+    snooze previously muted 28h). Strict <: at exactly 09:00:00 ET → tomorrow.
+    Wall-clock date arithmetic in the zone; never +timedelta on a UTC value."""
     local_now = now.astimezone(_LOCAL_TZ)
-    tomorrow = (local_now + timedelta(days=1)).date()
-    return datetime.combine(tomorrow, time(9, 0), tzinfo=_LOCAL_TZ)
+    target = datetime.combine(local_now.date(), time(9, 0), tzinfo=_LOCAL_TZ)
+    if local_now >= target:
+        target = datetime.combine(
+            local_now.date() + timedelta(days=1), time(9, 0), tzinfo=_LOCAL_TZ
+        )
+    return target
 
 
 def handle_incident_action(
@@ -58,8 +62,8 @@ def handle_incident_action(
             store.set_muted_until(incident_id, now() + timedelta(hours=24))
             return {"ok": True, "text": f":zzz: snoozed 24h by <@{actor}>"}
         if action_id == "incident_snooze_tomorrow":
-            store.set_muted_until(incident_id, _tomorrow_9am(now()))
-            return {"ok": True, "text": f":zzz: snoozed until tomorrow 9am by <@{actor}>"}
+            store.set_muted_until(incident_id, _next_9am(now()))
+            return {"ok": True, "text": f":zzz: snoozed until 9am ET by <@{actor}>"}
         if action_id == "incident_resolve":
             return _handle_resolve(incident_id, actor, store=store, gh_client=gh_client)
         if action_id == "incident_pin":
