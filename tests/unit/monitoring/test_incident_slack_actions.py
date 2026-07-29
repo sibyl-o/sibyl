@@ -9,9 +9,10 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
+from zoneinfo import ZoneInfo
 
 from sibyl.monitoring.incident_github import GitHubError
-from sibyl.monitoring.incident_slack_actions import handle_incident_action
+from sibyl.monitoring.incident_slack_actions import _next_9am, handle_incident_action
 
 _FIXED_NOW = datetime(2026, 7, 26, 12, 0, tzinfo=UTC)
 
@@ -46,17 +47,51 @@ def test_snooze_24h() -> None:
     store.set_muted_until.assert_called_once_with(1, _FIXED_NOW + timedelta(hours=24))
 
 
-def test_snooze_tomorrow_9am_server_local() -> None:
-    from zoneinfo import ZoneInfo
-
+def test_snooze_next_9am_server_local() -> None:
+    # P1c.1: next-9am semantics (docs/superpowers/plans/2026-07-29-incident-p1c1-noise-reduction.md)
+    # _FIXED_NOW = 2026-07-26 12:00 UTC == 08:00 ET (EDT) — before 9am, so the
+    # NEXT 9am is the SAME day, not literal-tomorrow.
     store = MagicMock()
     handle_incident_action(
         "incident_snooze_tomorrow", 1, "U123", store=store, gh_client=None, now=_now
     )
     (incident_id, until), _kwargs = store.set_muted_until.call_args
     assert incident_id == 1
-    expected = datetime(2026, 7, 27, 9, 0, tzinfo=ZoneInfo("America/New_York"))
+    expected = datetime(2026, 7, 26, 9, 0, tzinfo=ZoneInfo("America/New_York"))
     assert until == expected
+
+
+# P1c.1: next-9am semantics (docs/superpowers/plans/2026-07-29-incident-p1c1-noise-reduction.md)
+class TestNext9am:
+    def _at(self, y, m, d, hh, mm, tz="America/New_York"):
+        return datetime(y, m, d, hh, mm, tzinfo=ZoneInfo(tz))
+
+    def test_0439_snoozes_to_same_day_9am(self):
+        out = _next_9am(self._at(2026, 7, 29, 4, 39))
+        assert out == self._at(2026, 7, 29, 9, 0)
+
+    def test_0859_same_day_one_minute_mute_pinned(self):
+        out = _next_9am(self._at(2026, 7, 29, 8, 59))
+        assert out == self._at(2026, 7, 29, 9, 0)  # documented 1-min edge
+
+    def test_exactly_0900_goes_tomorrow(self):
+        out = _next_9am(self._at(2026, 7, 29, 9, 0))
+        assert out == self._at(2026, 7, 30, 9, 0)  # strict <
+
+    def test_dst_fall_back_utc_instant(self):
+        # 2026-11-01 02:00 EDT→EST. Snooze 2026-11-01 10:00 ET → 11-02 09:00 EST = 14:00Z
+        out = _next_9am(self._at(2026, 11, 1, 10, 0))
+        assert out.astimezone(UTC) == datetime(2026, 11, 2, 14, 0, tzinfo=UTC)
+
+    def test_dst_spring_forward_utc_instant(self):
+        # 2027-03-14 02:00→03:00. Snooze 2027-03-13 22:00 ET → 03-14 09:00 EDT = 13:00Z
+        out = _next_9am(self._at(2027, 3, 13, 22, 0))
+        assert out.astimezone(UTC) == datetime(2027, 3, 14, 13, 0, tzinfo=UTC)
+
+    def test_utc_caller_near_midnight(self):
+        # 2026-07-30 01:00Z == 2026-07-29 21:00 ET → next 9am = 07-30 09:00 ET
+        out = _next_9am(datetime(2026, 7, 30, 1, 0, tzinfo=UTC))
+        assert out == self._at(2026, 7, 30, 9, 0)
 
 
 # ── resolve ───────────────────────────────────────────────────────────────

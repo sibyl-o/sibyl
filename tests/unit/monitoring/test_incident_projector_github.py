@@ -85,6 +85,55 @@ def test_recurrence_action_no_comment_when_ensure_issue_returns_none() -> None:
     client.comment.assert_not_called()
 
 
+def test_escalation_recurrence_comment_names_severity() -> None:
+    """A recurrence action carrying Task 3's transition/severity fields must
+    produce a distinct comment body naming the new severity, not the generic
+    'Recurred' text."""
+    projector, client, _store = _projector()
+
+    with patch(
+        "sibyl.monitoring.incident_projector_github.ensure_issue", return_value=7
+    ) as mock_ensure:
+        projector.project(
+            {
+                "action": "recurrence",
+                "transition": "severity_escalated",
+                "severity": "critical",
+                "incident_id": 1,
+                "inserted": False,
+                "signature": "risk_breach|domain=crypto",
+                "occurrence_count": 42,
+            }
+        )
+
+    mock_ensure.assert_called_once_with(client, _store, 1)
+    client.comment.assert_called_once()
+    number, body = client.comment.call_args[0]
+    assert number == 7
+    assert body == "Escalated to critical (occurrence #42)."
+
+
+def test_plain_recurrence_comment_unchanged() -> None:
+    """An action WITHOUT the transition key (the pre-Task-3 shape, or any
+    recurrence action that isn't an escalation) must render byte-identical
+    to today's generic comment."""
+    projector, client, _store = _projector()
+
+    with patch("sibyl.monitoring.incident_projector_github.ensure_issue", return_value=7):
+        projector.project(
+            {
+                "action": "recurrence",
+                "incident_id": 1,
+                "inserted": False,
+                "occurrence_count": 42,
+            }
+        )
+
+    number, body = client.comment.call_args[0]
+    assert number == 7
+    assert body == "Recurred (occurrence #42)."
+
+
 # ── schedule_close / unknown → no-op ────────────────────────────────
 
 
@@ -112,29 +161,36 @@ def test_unknown_action_is_a_noop_and_does_not_raise() -> None:
     store.get.assert_not_called()
 
 
-# ── fail-soft ────────────────────────────────────────────────────────
+# ── delivery-failure propagation (P1c.1 panel) ─────────────────────────
+#
+# GitHubProjector.project() used to catch-and-swallow everything internally,
+# which meant CompositeProjector's per-child try/except could never observe
+# a failure here (all_ok stayed True regardless), so IncidentIngress cleared
+# the durable pending_escalation marker even when delivery actually failed.
+# The panel's fix: this projector no longer catches at all — containment now
+# lives one layer up (CompositeProjector / IncidentIngress._project). These
+# two tests were rewritten from "swallows and returns None" to "propagates,"
+# proving the exception now reaches the caller instead of vanishing here.
 
 
-def test_project_swallows_raising_store_and_returns_none() -> None:
+def test_project_raises_when_store_get_fails() -> None:
     store = MagicMock()
     store.get.side_effect = RuntimeError("db is down")
     projector, _client, _store = _projector(store=store)
 
-    result = projector.project({"action": "open", "incident_id": 1})
+    with pytest.raises(RuntimeError, match="db is down"):
+        projector.project({"action": "open", "incident_id": 1})
 
-    assert result is None
 
-
-def test_project_swallows_raising_ensure_issue() -> None:
+def test_project_raises_when_ensure_issue_fails() -> None:
     projector, _client, _store = _projector()
 
     with patch(
         "sibyl.monitoring.incident_projector_github.ensure_issue",
         side_effect=RuntimeError("boom"),
     ):
-        result = projector.project({"action": "open", "incident_id": 1})
-
-    assert result is None
+        with pytest.raises(RuntimeError, match="boom"):
+            projector.project({"action": "open", "incident_id": 1})
 
 
 # ── redactor injection ───────────────────────────────────────────────

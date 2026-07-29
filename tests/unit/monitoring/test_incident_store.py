@@ -33,7 +33,9 @@ def test_record_new_incident_reports_inserted(fake_db):
         True,
         "open",
         "critical",
-    )  # id, occurrence_count, inserted, state, severity
+        False,
+        None,
+    )  # id, occurrence_count, inserted, state, severity, pending_escalation, last_escalated_at
     with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
         store = IncidentStore()
         res = store.record(
@@ -45,7 +47,14 @@ def test_record_new_incident_reports_inserted(fake_db):
             severity="critical",
             payload={"message": "drift 3.50"},
         )
-    assert res == IncidentUpsert(id=42, occurrence_count=1, inserted=True)
+    assert res == IncidentUpsert(
+        id=42,
+        occurrence_count=1,
+        inserted=True,
+        pending_escalation=False,
+        last_escalated_at=None,
+        severity="critical",
+    )
     sql, args = cur.execute.call_args[0]
     assert "INSERT INTO incidents" in sql
     assert "ON CONFLICT (signature_hash) WHERE state IN" in sql
@@ -63,7 +72,7 @@ def test_record_do_update_cancels_pending_close(fake_db):
     auto-close an incident that just re-faulted.
     """
     db, cur = fake_db
-    cur.fetchone.return_value = (42, 2, False, "open", "critical")
+    cur.fetchone.return_value = (42, 2, False, "open", "critical", False, None)
     with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
         IncidentStore().record(
             signature_hash="abc",
@@ -80,7 +89,7 @@ def test_record_do_update_cancels_pending_close(fake_db):
 
 def test_record_recurrence_reports_not_inserted(fake_db):
     db, cur = fake_db
-    cur.fetchone.return_value = (42, 5, False, "open", "warning")
+    cur.fetchone.return_value = (42, 5, False, "open", "warning", False, None)
     with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
         res = IncidentStore().record(
             signature_hash="abc",
@@ -97,7 +106,7 @@ def test_record_recurrence_reports_not_inserted(fake_db):
 
 def test_record_escalates_severity_not_downgrades(fake_db):
     db, cur = fake_db
-    cur.fetchone.return_value = (1, 2, False, "open", "critical")
+    cur.fetchone.return_value = (1, 2, False, "open", "critical", False, None)
     with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
         IncidentStore().record(
             signature_hash="s",
@@ -116,7 +125,7 @@ def test_record_escalates_severity_not_downgrades(fake_db):
 
 def test_record_fires_event_hook_with_returned_state_and_severity(fake_db):
     db, cur = fake_db
-    cur.fetchone.return_value = (7, 3, False, "investigating", "critical")
+    cur.fetchone.return_value = (7, 3, False, "investigating", "critical", False, None)
     events = []
     with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
         IncidentStore(event_hook=events.append).record(
@@ -137,7 +146,7 @@ def test_record_fires_event_hook_with_returned_state_and_severity(fake_db):
 
 def test_record_event_hook_failure_does_not_break_write(fake_db):
     db, cur = fake_db
-    cur.fetchone.return_value = (1, 1, True, "open", "critical")
+    cur.fetchone.return_value = (1, 1, True, "open", "critical", False, None)
 
     def bad_hook(_evt):
         raise RuntimeError("hook broken")
@@ -292,7 +301,7 @@ def test_active_states_constant_matches_migration_index_predicate():
 
 def test_record_stamps_last_projected_at_on_insert(fake_db):
     db, cur = fake_db
-    cur.fetchone.return_value = (1, 1, True, "open", "critical")
+    cur.fetchone.return_value = (1, 1, True, "open", "critical", False, None)
     with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
         IncidentStore().record(
             signature_hash="s",

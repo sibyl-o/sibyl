@@ -136,9 +136,12 @@ class IncidentIngress:
             payload={"message": message, "details": details},
         )
 
-        # 5. Storm coalescing: project a NEW incident always; project a recurrence
-        #    at most once per rate-limit window per signature, durably (the store's
-        #    claim_projection_slot is the coalesce clock — no in-memory state here).
+        # 5. Transition-gated projection (P1c.1): a NEW incident always projects;
+        #    a recurrence projects ONLY when it carries a pending severity
+        #    escalation AND wins the durable flap-guard slot. Plain recurrences
+        #    are silent — occurrence_count still bumped, GitHub/Slack untouched.
+        #    The slot claim is load-bearing for race safety (two concurrent
+        #    escalation detections admit one projector run per window).
         if res.inserted:
             self._project(
                 {
@@ -149,19 +152,36 @@ class IncidentIngress:
                     "occurrence_count": res.occurrence_count,
                 }
             )
-        elif self._store.claim_projection_slot(res.id, self._rate_limit_s):
-            self._project(
+        elif res.pending_escalation and self._store.claim_projection_slot(
+            res.id, self._rate_limit_s
+        ):
+            ok = self._project(
                 {
                     "action": "recurrence",
+                    "transition": "severity_escalated",
+                    "severity": res.severity,
                     "incident_id": res.id,
                     "inserted": False,
                     "signature": sig_debug,
                     "occurrence_count": res.occurrence_count,
                 }
             )
+            # `last_escalated_at is not None` guards a future drift bug: it
+            # cannot legitimately be NULL when pending_escalation is True, but
+            # a NULL anchor would make the CAS's `IS NOT DISTINCT FROM NULL`
+            # match ANY NULL row instead of refusing — so require a real
+            # anchor value rather than trust the invariant blindly.
+            if ok and res.last_escalated_at is not None:
+                # CAS on the escalation timestamp: an escalation landing after
+                # the projector succeeded re-stamps it and survives this clear.
+                self._store.clear_pending_escalation(res.id, res.last_escalated_at)
 
-    def _project(self, action: dict[str, Any]) -> None:
+    def _project(self, action: dict[str, Any]) -> bool:
+        """Returns True iff projection fully succeeded (None → True: bare
+        projectors and DryRun return None on success)."""
         try:
-            self._projector.project(action)
-        except Exception:  # noqa: BLE001 — projector is dry-run; never break ingress
+            result = self._projector.project(action)
+        except Exception:  # noqa: BLE001 — projector must never break ingress
             logger.warning("incident projector raised", exc_info=True)
+            return False
+        return True if result is None else bool(result)

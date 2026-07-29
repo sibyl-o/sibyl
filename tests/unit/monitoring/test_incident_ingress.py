@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
 from sibyl.monitoring.incident_ingress import IncidentIngress
 from sibyl.monitoring.incident_store import IncidentUpsert
+
+_TS = datetime(2026, 7, 29, 12, 0, tzinfo=UTC)
 
 
 def test_info_severity_is_ignored():
@@ -40,7 +43,17 @@ def test_new_incident_projects_open():
 
 def test_recurrence_projects_only_when_slot_claimed():
     store, projector = MagicMock(), MagicMock()
-    store.record.return_value = IncidentUpsert(id=1, occurrence_count=2, inserted=False)
+    # P1c.1: plain recurrences are silent (docs/superpowers/plans/2026-07-29-incident-p1c1-noise-reduction.md)
+    # — a recurrence only ever reaches the slot-claim/project step when it
+    # also carries a pending escalation, so this exercises that path.
+    store.record.return_value = IncidentUpsert(
+        id=1,
+        occurrence_count=2,
+        inserted=False,
+        pending_escalation=True,
+        last_escalated_at=_TS,
+        severity="critical",
+    )
     store.active_incident.return_value = None
     store.claim_projection_slot.return_value = False  # coalesced
     IncidentIngress(store, projector).handle(
@@ -62,6 +75,7 @@ def test_recurrence_projects_only_when_slot_claimed():
         entity="k",
         details={},
     )
+    # P1c.1: plain recurrences are silent (docs/superpowers/plans/2026-07-29-incident-p1c1-noise-reduction.md)
     assert projector.project.call_args[0][0]["action"] == "recurrence"
 
 
@@ -140,3 +154,128 @@ def test_hooks_are_fail_soft():
     store.record.side_effect = RuntimeError("PG down")
     # Must NOT raise — the alert path is sacrosanct.
     IncidentIngress(store, projector).webhook_hook("ledger_drift", "d", "critical", {})
+
+
+class TestTransitionGatedRecurrence:
+    """P1c.1: a recurrence projects ONLY when it carries a pending severity
+    escalation AND wins the durable flap-guard slot; otherwise it is silent."""
+
+    def test_plain_recurrence_is_silent_and_does_not_claim(self):
+        store, projector = MagicMock(), MagicMock()
+        store.record.return_value = IncidentUpsert(
+            id=1, occurrence_count=2, inserted=False, pending_escalation=False
+        )
+        IncidentIngress(store, projector).handle(
+            event_type="ledger_drift",
+            message="d",
+            severity="warning",
+            domain="crypto",
+            entity="k",
+            details={},
+        )
+        assert projector.project.call_args_list == []  # nothing projected
+        store.claim_projection_slot.assert_not_called()  # slot untouched
+
+    def test_escalation_claims_projects_and_clears(self):
+        store, projector = MagicMock(), MagicMock()
+        store.record.return_value = IncidentUpsert(
+            id=1,
+            occurrence_count=3,
+            inserted=False,
+            pending_escalation=True,
+            last_escalated_at=_TS,
+            severity="critical",
+        )
+        store.claim_projection_slot.return_value = True
+        projector.project.return_value = True
+        IncidentIngress(store, projector).handle(
+            event_type="ledger_drift",
+            message="d",
+            severity="critical",
+            domain="crypto",
+            entity="k",
+            details={},
+        )
+        action = projector.project.call_args[0][0]
+        assert action["transition"] == "severity_escalated"
+        assert action["severity"] == "critical"
+        store.clear_pending_escalation.assert_called_once_with(1, _TS)
+
+    def test_projector_failure_leaves_marker(self):
+        store, projector = MagicMock(), MagicMock()
+        store.record.return_value = IncidentUpsert(
+            id=1,
+            occurrence_count=3,
+            inserted=False,
+            pending_escalation=True,
+            last_escalated_at=_TS,
+            severity="critical",
+        )
+        store.claim_projection_slot.return_value = True
+        projector.project.return_value = False  # composite partial failure
+        IncidentIngress(store, projector).handle(
+            event_type="ledger_drift",
+            message="d",
+            severity="critical",
+            domain="crypto",
+            entity="k",
+            details={},
+        )
+        store.clear_pending_escalation.assert_not_called()  # marker survives for the drain
+
+    def test_lost_claim_leaves_marker_and_does_not_project(self):
+        store, projector = MagicMock(), MagicMock()
+        store.record.return_value = IncidentUpsert(
+            id=1,
+            occurrence_count=3,
+            inserted=False,
+            pending_escalation=True,
+            last_escalated_at=_TS,
+            severity="critical",
+        )
+        store.claim_projection_slot.return_value = False  # lost the race
+        IncidentIngress(store, projector).handle(
+            event_type="ledger_drift",
+            message="d",
+            severity="critical",
+            domain="crypto",
+            entity="k",
+            details={},
+        )
+        assert projector.project.call_args_list == []
+        store.clear_pending_escalation.assert_not_called()
+
+    def test_bare_projector_none_return_counts_as_success(self):
+        store, projector = MagicMock(), MagicMock()
+        store.record.return_value = IncidentUpsert(
+            id=1,
+            occurrence_count=3,
+            inserted=False,
+            pending_escalation=True,
+            last_escalated_at=_TS,
+            severity="critical",
+        )
+        store.claim_projection_slot.return_value = True
+        projector.project.return_value = None  # DryRun/bare projector
+        IncidentIngress(store, projector).handle(
+            event_type="ledger_drift",
+            message="d",
+            severity="critical",
+            domain="crypto",
+            entity="k",
+            details={},
+        )
+        store.clear_pending_escalation.assert_called_once_with(1, _TS)  # None maps to success
+
+    def test_new_incident_path_unchanged(self):
+        store, projector = MagicMock(), MagicMock()
+        store.record.return_value = IncidentUpsert(id=1, occurrence_count=1, inserted=True)
+        IncidentIngress(store, projector).handle(
+            event_type="ledger_drift",
+            message="d",
+            severity="critical",
+            domain="crypto",
+            entity="k",
+            details={},
+        )
+        assert projector.project.call_args[0][0]["action"] == "open"

@@ -235,6 +235,47 @@ def test_recurrence_posts_when_not_muted() -> None:
     assert "3" in text
 
 
+def test_escalation_recurrence_renders_transition_line() -> None:
+    """A recurrence action carrying Task 3's transition/severity fields must
+    render a distinct 'Escalated to <severity>' line, not just the generic
+    'Recurred (occurrence #N)' notice."""
+    store = _store(incident={"muted_until": None})
+    client = MagicMock()
+
+    SlackProjector(client, store).project(
+        {
+            "action": "recurrence",
+            "transition": "severity_escalated",
+            "severity": "critical",
+            "incident_id": 1,
+            "inserted": False,
+            "signature": "risk_breach|domain=crypto",
+            "occurrence_count": 42,
+        }
+    )
+
+    client.post.assert_called_once()
+    text, _blocks = client.post.call_args[0]
+    assert "Escalated to critical" in text
+    assert "occurrence #42" in text
+
+
+def test_plain_recurrence_slack_rendering_unchanged() -> None:
+    """An action WITHOUT the transition key (plain recurrence) must keep
+    today's exact generic notice — no 'Escalated' text anywhere, and the
+    notice still leads with the existing 'Recurred (occurrence #N)' line."""
+    store = _store(incident={"muted_until": None})
+    client = MagicMock()
+
+    SlackProjector(client, store).project(
+        {"action": "recurrence", "incident_id": 1, "occurrence_count": 42}
+    )
+
+    text, _blocks = client.post.call_args[0]
+    assert "Escalated" not in text
+    assert text.startswith("Recurred (occurrence #42)\n")
+
+
 def test_recurrence_skips_silently_when_muted_in_future() -> None:
     future = datetime.now(UTC) + timedelta(hours=1)
     store = _store(incident={"muted_until": future})
@@ -261,13 +302,14 @@ def test_recurrence_posts_when_muted_until_in_past() -> None:
 
 def test_recurrence_muted_until_naive_datetime_does_not_crash_or_hang_muted() -> None:
     """The panel's sharpest finding (§10): a naive (tz-unaware) muted_until
-    would raise TypeError on `aware > naive` comparison, and because
-    project() is wrapped fail-soft, that crash would be silently swallowed
-    and read as "muted forever" for every future recurrence — a failure no
-    mocked unit test injecting Python datetimes directly would normally
-    catch. This test deliberately injects a NAIVE datetime (no tzinfo) to
-    prove _is_muted's defensive normalization handles it instead of
-    crashing."""
+    would raise TypeError on `aware > naive` comparison. Since project() no
+    longer catches internally (P1c.1 panel fix), that TypeError would
+    propagate out to CompositeProjector and permanently starve Slack notices
+    for every future recurrence of this incident (the naive value never
+    heals itself) — a failure no mocked unit test injecting Python
+    datetimes directly would normally catch. This test deliberately injects
+    a NAIVE datetime (no tzinfo) to prove _is_muted's defensive
+    normalization handles it instead of crashing."""
     naive_past = datetime(2020, 1, 1)  # far in the past, no tzinfo
     store = _store(incident={"muted_until": naive_past})
     client = MagicMock()
@@ -303,26 +345,40 @@ def test_unknown_action_is_a_noop() -> None:
     client.post.assert_not_called()
 
 
-def test_project_swallows_raising_client() -> None:
+# SlackProjector.project() used to catch-and-swallow everything internally,
+# which meant CompositeProjector's per-child try/except could never observe
+# a failure here (all_ok stayed True regardless), so IncidentIngress cleared
+# the durable pending_escalation marker even when delivery actually failed.
+# The panel's fix: this projector no longer catches at all — containment now
+# lives one layer up (CompositeProjector / IncidentIngress._project). These
+# two tests were rewritten from "swallows, must not raise" to "propagates,"
+# proving the exception now reaches the caller instead of vanishing here.
+# The end-to-end containment property (raise here -> caught by
+# CompositeProjector -> pending_escalation marker survives) is covered by
+# test_incident_projector_composite.py's
+# test_end_to_end_slack_failure_keeps_escalation_marker_pending.
+
+
+def test_project_raises_when_client_post_fails() -> None:
     store = _store()
     client = MagicMock()
     client.post.side_effect = SlackError("rate limited")
 
-    # Must not raise.
-    SlackProjector(client, store).project(
-        {"action": "open", "incident_id": 1, "occurrence_count": 1}
-    )
+    with pytest.raises(SlackError, match="rate limited"):
+        SlackProjector(client, store).project(
+            {"action": "open", "incident_id": 1, "occurrence_count": 1}
+        )
 
 
-def test_project_swallows_raising_store() -> None:
+def test_project_raises_when_store_get_fails() -> None:
     store = MagicMock()
     store.get.side_effect = RuntimeError("db down")
     client = MagicMock()
 
-    # Must not raise.
-    SlackProjector(client, store).project(
-        {"action": "recurrence", "incident_id": 1, "occurrence_count": 1}
-    )
+    with pytest.raises(RuntimeError, match="db down"):
+        SlackProjector(client, store).project(
+            {"action": "recurrence", "incident_id": 1, "occurrence_count": 1}
+        )
 
 
 def test_open_action_when_incident_missing_does_not_post() -> None:

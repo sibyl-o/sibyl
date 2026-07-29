@@ -1,0 +1,13 @@
+[Unit]
+Description=Daily 9am ET incident digest (P1c.1)
+
+[Timer]
+# Timezone suffix needs systemd >= 247 (gmk >= 252). Deploy verification:
+#   systemd-analyze calendar '*-*-* 09:00:00 America/New_York'
+OnCalendar=*-*-* 09:00:00 America/New_York
+# Host down at 9am -> fire once at boot instead of losing the day.
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

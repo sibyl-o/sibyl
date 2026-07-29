@@ -138,10 +138,7 @@ class GitHubProjector:
     Routes incident actions to the ``ensure_issue`` chokepoint plus comment.
     Closes are NOT routed here — ``run_close_sweep`` (``incident_reconcile.py``)
     calls ``client.close`` directly so a close failure is observable (leaves
-    the PG row active) instead of swallowed by this projector's fail-soft
-    ``project``. ``project`` never raises — a failure anywhere in routing
-    (store/client errors, missing keys) is logged and swallowed so a bad
-    projection can never break the ingress that calls it.
+    the PG row active) instead of swallowed by this projector.
     """
 
     def __init__(
@@ -156,19 +153,25 @@ class GitHubProjector:
         self._redactor = redactor
 
     def project(self, action: dict[str, Any]) -> None:
-        try:
-            self._project(action)
-        except Exception:
-            logger.warning("GitHubProjector.project failed for action %r", action, exc_info=True)
-
-    def _project(self, action: dict[str, Any]) -> None:
+        """Raises on delivery failure BY DESIGN (P1c.1 panel): the
+        composite/ingress layer catches, logs, and keeps the
+        pending_escalation marker; an internal catch here would silently
+        report success."""
         kind = action.get("action")
         if kind == "open":
             ensure_issue(self._client, self._store, action["incident_id"])
         elif kind == "recurrence":
             number = ensure_issue(self._client, self._store, action["incident_id"])
             if number is not None:
-                body = self._redactor(f"Recurred (occurrence #{action.get('occurrence_count')}).")
+                if action.get("transition") == "severity_escalated":
+                    body = self._redactor(
+                        f"Escalated to {action.get('severity', 'critical')} "
+                        f"(occurrence #{action.get('occurrence_count')})."
+                    )
+                else:
+                    body = self._redactor(
+                        f"Recurred (occurrence #{action.get('occurrence_count')})."
+                    )
                 self._client.comment(number, body)
         else:
             logger.debug("GitHubProjector.project: no-op for action %r", kind)

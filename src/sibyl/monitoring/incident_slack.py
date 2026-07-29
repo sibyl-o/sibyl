@@ -57,13 +57,17 @@ def _is_muted(muted_until: datetime | None) -> bool:
     path in this system (Task 6's ``handle_incident_action``) always
     writes an aware datetime — so a naive value here should never happen
     in practice. But an aware-vs-naive comparison raises ``TypeError``,
-    and because ``SlackProjector.project`` is wrapped fail-soft, that
-    ``TypeError`` would be silently swallowed and read as "muted forever"
-    — the single most severity-inflated, unit-test-invisible failure mode
-    the panel found (mocked tests inject Python datetimes directly and
-    can't exercise whatever psycopg2 actually returns). This guard makes
-    the comparison correct regardless of which assumption holds, at
-    zero cost."""
+    and because ``SlackProjector.project`` no longer catches internally
+    (P1c.1 panel — see ``project``'s docstring), that ``TypeError`` would
+    propagate out to ``CompositeProjector``, which reports it as a
+    delivery failure: Slack notices for this incident's recurrences would
+    silently stop posting on every subsequent check (the naive value never
+    heals itself) while the pending_escalation marker sits un-cleared
+    forever — the single most severity-inflated, unit-test-invisible
+    failure mode the panel found (mocked tests inject Python datetimes
+    directly and can't exercise whatever psycopg2 actually returns). This
+    guard makes the comparison correct regardless of which assumption
+    holds, at zero cost."""
     if muted_until is None:
         return False
     if muted_until.tzinfo is None:
@@ -160,7 +164,7 @@ def _incident_buttons(incident_id: int) -> dict[str, Any]:
             },
             {
                 "type": "button",
-                "text": {"type": "plain_text", "text": "Snooze tomorrow"},
+                "text": {"type": "plain_text", "text": "Snooze until 9am ET"},
                 "action_id": "incident_snooze_tomorrow",
                 "value": value,
             },
@@ -192,12 +196,10 @@ class SlackProjector:
         self._store = store
 
     def project(self, action: dict[str, Any]) -> None:
-        try:
-            self._project(action)
-        except Exception:
-            logger.warning("SlackProjector.project failed for action %r", action, exc_info=True)
-
-    def _project(self, action: dict[str, Any]) -> None:
+        """Raises on delivery failure BY DESIGN (P1c.1 panel): the
+        composite/ingress layer catches, logs, and keeps the
+        pending_escalation marker; an internal catch here would silently
+        report success."""
         kind = action.get("action")
         if kind == "open":
             self._post_notice(
@@ -210,7 +212,12 @@ class SlackProjector:
             if _is_muted(inc.get("muted_until")):
                 return  # muted — PG/GitHub recording is unaffected, only the notice is skipped
             self._post_notice(
-                action["incident_id"], action.get("occurrence_count", 1), recurrence=True, inc=inc
+                action["incident_id"],
+                action.get("occurrence_count", 1),
+                recurrence=True,
+                inc=inc,
+                transition=action.get("transition"),
+                severity=action.get("severity"),
             )
         else:
             logger.debug("SlackProjector.project: no-op for action %r", kind)
@@ -222,6 +229,8 @@ class SlackProjector:
         *,
         recurrence: bool,
         inc: dict[str, Any] | None = None,
+        transition: str | None = None,
+        severity: str | None = None,
     ) -> None:
         if inc is None:
             inc = self._store.get(incident_id)
@@ -243,6 +252,12 @@ class SlackProjector:
         # (whole-branch review note): every interpolated field gets escaped.
         domain_line = f"Domain: {_escape_mrkdwn(domain)}" if domain else "Domain: (none)"
         prefix = f"Recurred (occurrence #{occurrence_count})\n" if recurrence else ""
+        if transition == "severity_escalated":
+            # Ahead of the existing content — escaped via the same mrkdwn
+            # helper the title/domain lines use, since `severity` (like
+            # `domain`) is interpolated raw from the action dict.
+            escalated_sev = _escape_mrkdwn(str(severity or "critical"))
+            prefix = f"\U0001f534 Escalated to {escalated_sev} — {prefix}"
 
         text = f"{prefix}{emoji} [{sev}] {title}\n{domain_line}\n{ticket_line}"
         blocks: list[dict[str, Any]] = [
