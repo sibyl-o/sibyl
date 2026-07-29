@@ -18,6 +18,18 @@ TimeoutStartSec=21600
 MemoryMax=24G
 MemorySwapMax=8G
 OOMScoreAdjust=500
+# OOMPolicy=continue (OPS #2486): retrain_dl_experts_weekly.sh trains each arch
+# in its OWN child process (OPS #2289) so ONE arch OOMing is caught and the
+# loop trains the rest. The default OOMPolicy=stop DEFEATS that — when the
+# cgroup OOM-killer kills one arch's child (mamba at the old 12G cap,
+# 2026-07-26), systemd SIGTERMs the unit's main process (the bash driver:
+# "Main process exited, status=15/TERM") before the loop can continue, so the
+# arches after it never train and the unit reports failed/oom-kill. `continue`
+# logs the child OOM but keeps the unit running, so the per-arch fail-soft
+# (skip the arch, flip RC=1, fire the Slack alert) actually takes effect.
+# memory.oom.group stays 0 (only OOMPolicy=kill sets it to 1), so the kernel
+# kills just the offending child, never the bash parent that drives the loop.
+OOMPolicy=continue
 Nice=15
 CPUWeight=30
 NoNewPrivileges=yes
