@@ -28,17 +28,47 @@ import os
 import sys
 
 from sibyl.monitoring.incident_github import GitHubClient
-from sibyl.monitoring.incident_reconcile import run_close_sweep, run_reconcile
+from sibyl.monitoring.incident_reconcile import (
+    run_close_sweep,
+    run_reconcile,
+    run_ttl_close_sweep,
+)
 from sibyl.monitoring.incident_store import IncidentStore
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_LOCK_PATH = "/tmp/sibyl-incident-sweep.lock"
 _DEFAULT_STABILITY_S = "900"
+# TTL/manual-close fallback window (spec §7.6): close incidents unseen this long.
+# 3 days so a one-shot signal stays visible across a weekend before auto-retiring;
+# a still-firing condition keeps bumping last_seen_at and is unaffected.
+_DEFAULT_TTL_S = "259200"
 
 
 def _truthy(name: str) -> bool:
     return os.environ.get(name, "0").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _window_env(name: str, default: str) -> int:
+    """Parse a positive-seconds window from env; fall back on anything invalid.
+
+    A bare ``int(os.environ[...])`` is a two-way hazard here (panel review,
+    #1544): a typo raises, and because the parse happens before the sweeps, the
+    exception would silently skip ``run_reconcile`` on EVERY timer tick; and a
+    stray ``0``/negative would be honoured, making ``last_seen_at < now() - 0s``
+    match every active incident — mass-closing the whole live set in one pass.
+    Both fall back to the vetted default, loudly.
+    """
+    raw = os.environ.get(name, default)
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        logger.warning("incident sweep: %s=%r is not an integer; using %s", name, raw, default)
+        return int(default)
+    if value <= 0:
+        logger.warning("incident sweep: %s=%r must be > 0; using %s", name, raw, default)
+        return int(default)
+    return value
 
 
 def main() -> int:
@@ -65,10 +95,17 @@ def main() -> int:
                 return 0
 
             store = IncidentStore()
-            stability_s = int(os.environ.get("SIBYL_INCIDENTS_STABILITY_S", _DEFAULT_STABILITY_S))
+            stability_s = _window_env("SIBYL_INCIDENTS_STABILITY_S", _DEFAULT_STABILITY_S)
+            ttl_s = _window_env("SIBYL_INCIDENTS_TTL_S", _DEFAULT_TTL_S)
             closed = run_close_sweep(store, client, stability_seconds=stability_s)
+            ttl_closed = run_ttl_close_sweep(store, client, ttl_seconds=ttl_s)
             stats = run_reconcile(store, client)
-            logger.info("incident sweep done: closed=%d reconcile=%s", closed, stats)
+            logger.info(
+                "incident sweep done: closed=%d ttl_closed=%d reconcile=%s",
+                closed,
+                ttl_closed,
+                stats,
+            )
             return 0
         finally:
             try:

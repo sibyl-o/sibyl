@@ -643,7 +643,9 @@ class SECScout:
                 # treats as actionable — every material filing minted a critical
                 # incident + GitHub issue + Slack page (e.g. TSLA #1520). Info
                 # stays visible on the webhook/Slack feed but never becomes an
-                # incident (INCIDENT_SEVERITIES = {critical, warning}).
+                # incident (INCIDENT_SEVERITIES = {critical, warning}). (This PR's
+                # dedicated-'sec_scout'-type approach was superseded by #1540's
+                # info-severity fix already on main; deferring to it.)
                 await notifier.notify(
                     "system",
                     f"[SEC scout] {filing.ticker} {filing.form_type} score={score}",

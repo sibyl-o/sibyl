@@ -87,3 +87,113 @@ def test_template_reason_collapses_volatile_token_families(a, b):
 )
 def test_template_reason_keeps_structurally_distinct_messages_distinct(a, b):
     assert template_reason(a) != template_reason(b)
+
+
+# --- OPS 2026-07: coalescing fixes (the 48-issue flood) --------------------
+
+
+def test_kalshi_contract_clause_collapses():
+    # Two liquidity-block breaches differing ONLY by contract must share a
+    # signature (the per-contract slug previously survived redaction and forked
+    # a new issue per contract — 14 liquidity-block issues that should be 1).
+    a = template_reason(
+        "liquidity block: spread_too_wide (12 > 8) (contract: kxmlbgame25jul27ladnym-lad)"
+    )
+    b = template_reason("liquidity block: spread_too_wide (9 > 5) (contract: kxhighlax25jul27-b58)")
+    assert a == b
+    assert "<contract>" in a
+
+
+def test_kalshi_inline_ticker_collapses():
+    # The position-limit message embeds the ticker inline (no `contract:` clause).
+    a = template_reason("position limit: kxhighmia25jul27-b58 would be 80 (12), max 60 (8)")
+    b = template_reason("position limit: kxhighlax25jul27-b3 would be 70 (9), max 60 (8)")
+    assert a == b
+
+
+def test_non_kalshi_tokens_are_not_collapsed():
+    # Regression guard: only kx-prefixed Kalshi tickers collapse — broker names
+    # (kraken/alpaca) must still keep structurally distinct messages distinct.
+    assert template_reason("broker kraken down") != template_reason("broker alpaca down")
+    assert "<contract>" not in template_reason("broker kraken down")
+
+
+def test_unit_liveness_enumeration_is_order_and_count_independent():
+    # The growing-tail bug: the failed-unit list varies in order/length each
+    # audit run. The SAME set of failed units (any order, any leading count)
+    # must collapse to ONE signature.
+    a = template_reason(
+        "unit liveness: 3 critical finding(s) user-scope unit sibyl-db-backup.service is in "
+        "failed state user-scope unit sibyl-daily-digest.service is in failed state"
+    )
+    b = template_reason(
+        "unit liveness: 2 critical finding(s) user-scope unit sibyl-daily-digest.service is in "
+        "failed state user-scope unit sibyl-db-backup.service is in failed state"
+    )
+    assert a == b
+
+
+def test_unit_liveness_distinct_failed_sets_stay_distinct():
+    a = template_reason(
+        "unit liveness: 1 critical finding(s) user-scope unit sibyl-db-backup.service is in failed state"
+    )
+    c = template_reason(
+        "unit liveness: 1 critical finding(s) user-scope unit sibyl-anomaly-triage.service is in failed state"
+    )
+    assert a != c
+
+
+def test_unit_liveness_dedupes_repeated_unit_mentions():
+    # A unit mentioned twice in one message must not fork from the single-mention form.
+    a = template_reason(
+        "unit liveness: 2 finding(s) unit sibyl-db-backup.service is in failed state "
+        "unit sibyl-db-backup.service is in failed state"
+    )
+    b = template_reason(
+        "unit liveness: 1 finding(s) unit sibyl-db-backup.service is in failed state"
+    )
+    assert a == b
+
+
+# --- Panel-review hardening (#1544): the set-key rewrite must NOT apply to
+# every message that merely MENTIONS a .service unit. -----------------------
+
+
+def test_non_liveness_message_mentioning_a_service_is_not_rewritten():
+    """A non-liveness alert that happens to name a unit keeps its own signature.
+
+    The set-key rewrite discards ALL non-service text, so applying it to any
+    message containing a `.service` token collapsed unrelated faults that merely
+    named the same unit into ONE incident — hiding a genuine incident. Gate it on
+    the message actually BEING a unit-liveness alert.
+    """
+    a = template_reason("watchdog restarted sibyl-executor.service after OOM kill")
+    b = template_reason("failed to start sibyl-executor.service: port conflict")
+    assert a != b, "unrelated faults naming the same unit must NOT share a signature"
+    # ...and neither is rewritten into the liveness set-key form.
+    assert "failed_units=" not in a
+    assert "failed_units=" not in b
+
+
+def test_liveness_units_with_digits_are_not_corrupted_by_the_number_rule():
+    """Digit-bearing unit names must survive canonicalization distinctly.
+
+    The set key is built from raw unit names, but the volatile-token rules used
+    to run AFTER it — so `redis-6379.service` templated to `redis-<n>.service`
+    and two genuinely different units collapsed into one signature. The
+    canonical set key must be returned as-is.
+    """
+    a = template_reason("unit liveness: 1 finding(s) unit redis-6379.service is in failed state")
+    b = template_reason("unit liveness: 1 finding(s) unit redis-6380.service is in failed state")
+    assert a != b, "distinct digit-bearing units must not collapse"
+    assert "6379" in a and "6380" in b, "unit names must not be number-redacted"
+
+
+def test_kalshi_ticker_with_dot_or_underscore_separator_collapses():
+    """Belt-and-suspenders: separator variants still collapse to <contract>."""
+    a = template_reason("liquidity block on kxinfl-23dec.t12 vs cap")
+    b = template_reason("liquidity block on kxinfl-23dec.t99 vs cap")
+    assert a == b
+    c = template_reason("liquidity block on kxbtc_usd-1 vs cap")
+    d = template_reason("liquidity block on kxbtc_usd-2 vs cap")
+    assert c == d

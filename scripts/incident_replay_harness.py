@@ -186,20 +186,90 @@ def coverage_inventory() -> list[dict]:
     return list(_EMIT_SITES)
 
 
+# The three failed-unit SETS the unit-liveness storm cycles through. Each event
+# rotates the order and varies the leading finding-count so PRE-FIX (message
+# embeds the raw per-contract slug / raw enumeration) every event forks a new
+# signature, but POST-FIX (event-type allowlist drops risk_breach; the signature
+# canonicalizes the contract slug and the failed-unit set) the whole storm
+# collapses to one incident per distinct SET.
+_STORM_UNIT_SETS = [
+    ["sibyl-db-backup.service", "sibyl-daily-digest.service"],
+    ["sibyl-anomaly-triage.service"],
+    ["sibyl-db-backup.service", "sibyl-daily-digest.service", "sibyl-ownership-sweep.service"],
+]
+
+# ALPHABETIC per-contract matchup codes (like the real Kalshi tickers
+# `kxmlbgame25jul27ladnym-lad`): the number rule can't strip these, so PRE-FIX
+# each forks a new signature — exactly the per-contract fan-out. Post-fix the
+# whole `kx…` ticker collapses to `<contract>` (and risk_breach is dropped).
+_STORM_TEAMS = ["ladnym", "bosnyy", "chikc", "seatex", "atlmil", "sdgphi"]
+
+
+def storm_events(n: int) -> list[dict]:
+    """A realistic production storm (OPS 2026-07). Three interleaved streams:
+
+    1. routine risk-gate rejections, a UNIQUE Kalshi contract per event — the
+       29-issue liquidity/correlation/bracket/position flood;
+    2. unit-liveness alerts whose failed-unit enumeration changes order/length
+       every run — the 10-issue growing-tail flood;
+    3. a genuine recurring ledger_drift signal with volatile magnitudes.
+
+    Pre-fix this fans out to O(n) issues; post-fix it must collapse to <=5
+    (stream 1 dropped by the allowlist, stream 2 -> one per distinct SET,
+    stream 3 -> one).
+    """
+    events: list[dict] = []
+    for i in range(n):
+        bucket = i % 3
+        j = i // 3  # iteration WITHIN this stream (so each stream varies fully)
+        if bucket == 0:
+            team = _STORM_TEAMS[j % len(_STORM_TEAMS)]
+            ticker = f"kxmlbgame25jul{j % 28 + 1}{team}-{team[:3]}"
+            events.append(
+                {
+                    "event_type": "risk_breach",
+                    "domain": None,
+                    "entity": None,
+                    "message": (
+                        f"liquidity block: spread_too_wide ({j % 20} > {j % 10}) "
+                        f"(contract: {ticker})"
+                    ),
+                    "severity": "warning",
+                    "details": {},
+                }
+            )
+        elif bucket == 1:
+            base = _STORM_UNIT_SETS[j % len(_STORM_UNIT_SETS)]  # cycle all 3 sets
+            k = j % len(base)
+            rotated = base[k:] + base[:k]  # deterministic per-j rotation
+            enum = " ".join(f"user-scope unit {u} is in failed state" for u in rotated)
+            events.append(
+                {
+                    "event_type": "system",
+                    "domain": None,
+                    "entity": None,
+                    "message": f"unit liveness: {len(rotated) + j % 3} critical finding(s) {enum}",
+                    "severity": "critical",
+                    "details": {},
+                }
+            )
+        else:
+            events.append(
+                {
+                    "event_type": "ledger_drift",
+                    "domain": "crypto",
+                    "entity": "kraken",
+                    "message": f"shadow fold mismatch: dcash={i}c dreal={i * 2}c",
+                    "severity": "warning",
+                    "details": {},
+                }
+            )
+    return events
+
+
 if __name__ == "__main__":  # pragma: no cover
     import json as _json
 
-    demo = [
-        {
-            "event_type": "ledger_drift",
-            "domain": "crypto",
-            "entity": "kraken",
-            "message": f"drift {i}",
-            "severity": "critical",
-            "details": {},
-        }
-        for i in range(500)
-    ]
-    rep = run_storm(demo, rate_limit_seconds=3600.0)
+    rep = run_storm(storm_events(500), rate_limit_seconds=3600.0)
     print(_json.dumps(rep.__dict__, default=str, indent=2))
     print("coverage:", _json.dumps(coverage_inventory(), indent=2))

@@ -48,6 +48,7 @@ class _GitHubClientLike(Protocol):
 
 class _IncidentStoreLike(Protocol):
     def due_closes(self, stability_seconds: int) -> list[int]: ...
+    def ttl_due_closes(self, ttl_seconds: int) -> list[int]: ...
     def get(self, incident_id: int) -> dict[str, Any] | None: ...
     def close(self, incident_id: int, *, close_reason: str) -> bool: ...
     def set_gh_issue_number(self, incident_id: int, number: int) -> None: ...
@@ -78,6 +79,40 @@ def run_close_sweep(
                 closed += 1
         except Exception:  # noqa: BLE001 — one bad incident must not abort the sweep
             logger.warning("close-sweep failed for incident %s", inc_id, exc_info=True)
+    return closed
+
+
+def run_ttl_close_sweep(
+    store: _IncidentStoreLike, client: _GitHubClientLike, *, ttl_seconds: int
+) -> int:
+    """TTL/manual-close fallback (spec §7.6): close active incidents unseen for
+    ``ttl_seconds``.
+
+    A one-shot event type (audit findings, sec-scout, any fault with no
+    registered recovery event) never gets a paired recovery, so the
+    recovery-based ``run_close_sweep`` never retires it and the tracker grows
+    unbounded (OPS 2026-07 flood). This backstop closes any active incident that
+    hasn't re-fired within the TTL; a still-firing condition keeps bumping
+    ``last_seen_at`` and stays open. Same gh-before-pg ordering + per-incident
+    isolation as ``run_close_sweep``; the gh comment marks it a stale close so it
+    is distinguishable from a recovery-driven close.
+    """
+    closed = 0
+    for inc_id in store.ttl_due_closes(ttl_seconds):
+        try:
+            inc = store.get(inc_id)
+            if inc and inc.get("gh_issue_number"):
+                try:
+                    client.close(
+                        inc["gh_issue_number"],
+                        "Auto-closed (stale — no re-fire within the TTL window).",
+                    )
+                except GitHubError:
+                    continue  # leave active → retried next sweep
+            if store.close(inc_id, close_reason="auto_resolved"):
+                closed += 1
+        except Exception:  # noqa: BLE001 — one bad incident must not abort the sweep
+            logger.warning("ttl-close-sweep failed for incident %s", inc_id, exc_info=True)
     return closed
 
 
