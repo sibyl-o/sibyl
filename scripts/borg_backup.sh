@@ -184,7 +184,9 @@ TS="$(date -u +%Y-%m-%dT%H:%M:%S)"
 # lets tests keep dumps inside their own sandbox instead of sharing /tmp —
 # parallel test workers sweeping a shared /tmp deleted each other's live
 # dumps. The $$ suffix additionally de-collides two real runs started in the
-# same second (concurrent manual + timer run).
+# same second (concurrent manual + timer run) — the DUMP FILE only: such runs
+# still contend on borg's repo lock and on ARCHIVE_NAME (second-resolution),
+# where the loser fails cleanly. Concurrent runs are tolerated, not supported.
 PG_DUMP_FILE="${SIBYL_BORG_TMPDIR:-/tmp}/sibyl-pg-dump-${TS}-$$.dump"
 ARCHIVE_NAME="sibyl-${TS}"
 
@@ -265,19 +267,34 @@ CREATE_SOURCES+=("$PG_DUMP_FILE")
 log INFO "step 2/6 borg prune (keep 7d/4w/6m)"
 PRUNE_START=$(date +%s)
 PRUNE_RC=0
+# run_borg swallows borg's exit 1 (warning — prune still ran); only >=2 lands
+# in PRUNE_RC. Do not "simplify" this to a raw `borg prune`.
 run_borg "borg prune" prune --keep-daily=7 --keep-weekly=4 --keep-monthly=6 "$BORG_REPO" || PRUNE_RC=$?
+PRUNE_FAILED=0
 if [ "$PRUNE_RC" -ne 0 ]; then
-    rm -f "$PG_DUMP_FILE"
-    abort "borg prune failed (exit ${PRUNE_RC})" 3
+    # Panel review 2026-07-29: do NOT abort here. Under prune-first, aborting
+    # would cost tonight's archive on a transient prune error (ssh flake to
+    # the offsite repo) — a harder failure semantic than create itself gets.
+    # Defer: continue to compact+create so the backup still lands, then exit 3
+    # at the end so the prune failure still pages.
+    log WARN "borg prune failed (exit ${PRUNE_RC}) — continuing to create; run will exit 3"
+    PRUNE_FAILED=1
 fi
 PRUNE_DURATION=$(( $(date +%s) - PRUNE_START ))
-log INFO "borg prune complete (dur=${PRUNE_DURATION}s)"
+log INFO "borg prune complete (dur=${PRUNE_DURATION}s, failed=${PRUNE_FAILED})"
 
 # 3) borg compact — actually reclaims the space prune freed (prune alone only
-# marks segments; a quota counts the segments until compact rewrites them).
+# marks segments; a quota counts the segments until compact rewrites them), so
+# compact is load-bearing for the quota self-heal: if it fails, create may
+# still hit the cap. Routed through run_borg (exit 1 = warning) and continues
+# on >=2 — but loudly, so the next quota incident is diagnosable.
 log INFO "step 3/6 borg compact"
 COMPACT_START=$(date +%s)
-borg compact "$BORG_REPO" || log WARN "borg compact returned non-zero (continuing)"
+COMPACT_RC=0
+run_borg "borg compact" compact "$BORG_REPO" || COMPACT_RC=$?
+if [ "$COMPACT_RC" -ne 0 ]; then
+    log WARN "borg compact failed (exit ${COMPACT_RC}) — quota may NOT have been reclaimed; create may fail (continuing)"
+fi
 COMPACT_DURATION=$(( $(date +%s) - COMPACT_START ))
 log INFO "borg compact complete (dur=${COMPACT_DURATION}s)"
 
@@ -370,4 +387,12 @@ SUMMARY=$(printf '{"ts":"%s","archive_name":"%s","create_recovered":%s,"repo_siz
 printf '%s' "$SUMMARY" >> "$LOG_FILE" 2>/dev/null || log WARN "could not append summary to ${LOG_FILE}"
 
 log INFO "backup complete (total=${TOTAL_DURATION}s, archives=${ARCHIVES_AFTER}, size=${REPO_GB} GB)"
+
+# Deferred prune failure (see step 2): the archive landed, but retention did
+# not run — exit 3 so the failure still pages instead of silently accruing
+# archives toward the quota.
+if [ "${PRUNE_FAILED:-0}" -eq 1 ]; then
+    log ERROR "archive created OK but borg prune failed earlier — exiting 3"
+    exit 3
+fi
 exit 0

@@ -368,11 +368,21 @@ class TestBorgExitCodePolicy:
         )
         assert "compact" in called, f"compact skipped after prune warning: {called}"
 
-    def test_prune_error_exit2_is_fatal(self, tmp_path: Path):
-        """borg prune exit 2 (error) -> abort with code 3."""
+    def test_prune_error_exit2_defers_but_still_exits_3(self, tmp_path: Path):
+        """borg prune exit 2 -> backup STILL runs (create lands), exit 3 at end.
+
+        Panel review 2026-07-29: under prune-first, aborting on a prune error
+        would cost tonight's archive on a transient ssh flake — a harder
+        failure semantic than create itself gets. The failure is deferred:
+        compact+create still run, and the script exits 3 afterward so the
+        prune failure still pages.
+        """
         result, called = self._run_live(tmp_path, prune_rc=2)
-        assert result.returncode == 3, f"expected abort 3 on prune error, got {result.returncode}"
+        assert result.returncode == 3, f"expected exit 3 on prune error, got {result.returncode}"
         assert "borg prune failed" in result.stderr
+        assert "create" in called and "compact" in called, (
+            f"create/compact must still run after a deferred prune failure: {called}"
+        )
 
     def test_archive_count_list_nonzero_is_not_fatal(self, tmp_path: Path):
         """A non-zero `borg list` at the count step must NOT fail the backup.
