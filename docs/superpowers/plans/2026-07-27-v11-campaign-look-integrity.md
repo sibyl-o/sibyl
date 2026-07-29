@@ -24,6 +24,12 @@ result.
   with a July-27 execution timestamp.
 - Global DSR `strategy_trials` is append-only: register nine restart attempts
   before activation, so the new campaign begins at `n_trials >= 21`.
+- **No multiple-testing count may shrink because a sleeve was killed.** This
+  binds three separate counters, not just the campaign's: the frozen campaign
+  `m`, the global `strategy_trials`, and the runtime PSR/DSR `n_trials` inside
+  `write_options_sleeve_returns.run_once`. The last one is derived from
+  currently-active state today and is the one that silently regresses when the
+  manifest rows flip to `excluded` (Task 1 Step 5).
 - Original Family A preserves BH `m=11`; new Family A uses dependence-robust
   BY at frozen `m=9`.
 - Post-kill butterfly/gamma rows stay byte-preserved but are quarantined and
@@ -132,6 +138,8 @@ from the preserved hashes.
 - Modify: `.gitignore`
 - Modify: `src/sibyl/trading/sleeves/manifest.py`
 - Modify: `tests/unit/trading/sleeves/test_manifest.py`
+- Modify: `scripts/write_options_sleeve_returns.py`
+- Modify: `tests/unit/scripts/test_write_options_sleeve_returns.py`
 
 **Interfaces:**
 - Consumes: `ManifestRow` from `sibyl.trading.sleeves.manifest`.
@@ -141,6 +149,7 @@ from the preserved hashes.
   - `get_campaign(campaign_id: str, *, path: Path = DEFAULT_CAMPAIGNS_PATH) -> CampaignSpec`
   - `sleeve_stem(row: ManifestRow) -> str`
   - `active_campaign(specs: Mapping[str, CampaignSpec]) -> CampaignSpec`
+  - `registered_family_size(specs: Mapping[str, CampaignSpec], *, domain: str) -> int`
 
 - [ ] **Step 1: Write failing campaign-loader tests**
 
@@ -289,26 +298,114 @@ reason = "operator-executed deterministic safety kill on 2026-07-17; machine eve
 
 Update manifest tests to expect 10 active rows overall: nine options survivors
 plus `futures_tsmom_mop`. Assert `family_size(rows, domain="options") == 9` is
-runtime selection only and does not define either campaign.
+runtime selection only and does not define either campaign — **and does not
+define the PSR/DSR deflation family either.** That last part is not automatic;
+Step 5 makes it true.
 
-- [ ] **Step 5: Run focused tests**
+- [ ] **Step 5: Freeze the PSR deflation family against the exclusions**
+
+Flipping the two rows to `excluded` is a *runtime* statement. Left alone it
+also silently weakens the *statistical* deflation on every surviving sleeve,
+because `write_options_sleeve_returns.run_once` derives its multiple-testing
+count from currently-active state:
+
+```python
+n_trials = max(1, len(states), family_size or 0)
+```
+
+`family_size(rows, domain="options")` drops 11 → 9 at this step, and Task 2
+Step 6 removes the two killed sleeves from `states`, so `n_trials` drops 11 → 9
+for every `score_sleeve` and `persist_sleeve_point` call. Each survivor would
+then be deflated over 9 trials instead of the 11 it actually competed against
+and look *more* significant in `model_performance_series` — the exact failure
+the comment directly above that expression forbids, and the same
+kill-shrinks-the-family defect this plan exists to remove. The campaign's
+frozen `m` does not protect this counter: it is a different number, on the
+scoreboard path, not the look path.
+
+Apply design §1's rule — a killed trial is still a trial — to the runtime
+counter. Add to `campaign.py`:
+
+```python
+def registered_family_size(
+    specs: Mapping[str, CampaignSpec],
+    *,
+    domain: str,
+) -> int:
+    """Count every stem ever pre-registered in `domain`, across ALL campaigns.
+
+    Monotone by construction: `decision_campaigns.toml` is append-only, so a
+    kill/exclusion can never lower this. This is the PSR/DSR deflation floor —
+    a sleeve that was a live hypothesis stays a trial forever, exactly as
+    `strategy_trials` is never decremented.
+    """
+    stems: set[str] = set()
+    for spec in specs.values():
+        if spec.domain == domain:
+            stems.update(spec.family_a_stems)
+    return max(1, len(stems))
+```
+
+For options this is `|EW11 ∪ EW9| == 11` and stays 11 after the exclusions.
+
+In `write_options_sleeve_returns.run_once`, add it as a floor:
+
+```python
+n_trials = max(1, len(states), family_size or 0, registered_family_size or 0)
+```
+
+Pass it from the entrypoint alongside the existing `family_size`. Keep the
+existing terms: `max` preserves the current conservative direction, so a domain
+with no campaign yet is unchanged and a future 12th arm still raises the count.
+
+Extend the manifest/writer tests:
+
+```python
+def test_exclusions_do_not_shrink_the_psr_deflation_family() -> None:
+    rows = load_manifest(KILLED_MANIFEST)  # butterfly + gamma_scalp excluded
+    specs = load_campaigns()
+    assert family_size(rows, domain="options") == 9  # runtime selection
+    assert registered_family_size(specs, domain="options") == 11  # deflation
+
+
+async def test_run_once_deflates_over_eleven_after_the_kills(tmp_path: Path) -> None:
+    summary = await run_once_fixture(
+        tmp_path,
+        manifest=KILLED_MANIFEST,
+        states={s: SleeveState(strategy=s) for s in NINE_SURVIVORS},
+    )
+    assert summary["n_trials"] == 11
+```
+
+Surface `n_trials` in the `run_once` summary dict so the assertion reads a real
+output rather than a patched internal. Add the reverse guard too: a domain
+whose campaign genuinely grows raises `n_trials`, so the floor is monotone, not
+a hardcoded 11.
+
+- [ ] **Step 6: Run focused tests**
 
 Run:
 
 ```bash
-uv run pytest tests/unit/trading/sleeves/test_campaign.py tests/unit/trading/sleeves/test_manifest.py -q
-uv run ruff check src/sibyl/trading/sleeves/campaign.py tests/unit/trading/sleeves/test_campaign.py
+uv run pytest tests/unit/trading/sleeves/test_campaign.py \
+  tests/unit/trading/sleeves/test_manifest.py \
+  tests/unit/scripts/test_write_options_sleeve_returns.py -q
+uv run ruff check src/sibyl/trading/sleeves/campaign.py \
+  scripts/write_options_sleeve_returns.py \
+  tests/unit/trading/sleeves/test_campaign.py
 ```
 
 Expected: all tests pass and Ruff reports `All checks passed!`.
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 7: Commit**
 
 ```bash
 git add .gitignore configs/decision_campaigns.toml \
   src/sibyl/trading/sleeves/campaign.py \
   src/sibyl/trading/sleeves/manifest.py tests/unit/trading/sleeves/test_campaign.py \
-  tests/unit/trading/sleeves/test_manifest.py
+  tests/unit/trading/sleeves/test_manifest.py \
+  scripts/write_options_sleeve_returns.py \
+  tests/unit/scripts/test_write_options_sleeve_returns.py
 git commit -m "feat(campaign): separate frozen decision families from runtime state"
 ```
 
@@ -473,6 +570,11 @@ manifest and execution ledger. A saved state is withheld when:
 
 This filter applies before marking, raw-return append, scoring, control, and
 recommendation evaluation. Surface withheld reasons in the summary.
+
+The filter shrinks `states`, which feeds `n_trials`. Task 1 Step 5 already
+floored that count at `registered_family_size(...)`, so confirm here rather
+than re-deriving: assert that a run with the two killed states withheld still
+scores its survivors at `n_trials == 11`. A withheld sleeve is still a trial.
 
 - [ ] **Step 7: Replace the recommendation writer schema**
 
@@ -1728,6 +1830,10 @@ git commit -m "docs(campaign): add v1.1 safety cutover runbook"
   quarantine manifest, not treated as valid accrual.
 - [ ] Confirm exactly nine restart trial IDs are bound and the as-of global
   count is at least 21.
+- [ ] Confirm the two exclusions do not shrink any multiple-testing count:
+  `registered_family_size(specs, domain="options") == 11` and a post-kill
+  `run_once` still reports `n_trials == 11`, even though
+  `family_size(rows, domain="options") == 9`.
 - [ ] Confirm Family A uses BY at frozen `m=9` and the campaign admits exactly
   one fixed-sample look.
 - [ ] Confirm finalized campaign inputs survive mutable raw same-date rewrites.

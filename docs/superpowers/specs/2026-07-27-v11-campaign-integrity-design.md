@@ -305,6 +305,21 @@ The old campaign still contains both killed slots. The new campaign never
 contains them. Global DSR trials still count both and add one new campaign
 attempt for each survivor.
 
+One runtime counter does not follow from that automatically. The sleeve
+writer's PSR/DSR deflation, `n_trials = max(1, len(states), family_size or 0)`,
+is derived from currently-active manifest rows and live saved states, so the
+exclusions would drop it 11 → 9 and make every survivor look more significant
+on the scoreboard path. That is the same kill-shrinks-the-family defect as
+defect 2, one layer down, and the frozen campaign `m` does not cover it: it is
+a different number consumed by `model_performance_series`, not by the look.
+A third derived quantity therefore takes the same append-only rule as `m` and
+`strategy_trials`: `registered_family_size(specs, domain)` counts every stem
+ever pre-registered in a domain across all campaigns — `|EW11 ∪ EW9| = 11` for
+options — and floors the writer's `n_trials`. Because
+`configs/decision_campaigns.toml` is append-only, that floor is monotone by
+construction; a kill can never lower it, and a genuinely new arm still raises
+it.
+
 ### 5.3 Campaign event ledger
 
 `data/research/decision_campaign_events.jsonl` is append-only and
@@ -753,7 +768,11 @@ forcing it or changing its merit thresholds. Production callers default to a
 fail-closed PG evaluation of the signed rule; dependency injection is only a
 test seam.
 
-Migration 058 adds append-only `model_promotion_events`. A future PG promotion
+One new Alembic migration adds append-only `model_promotion_events`. Its
+revision number is allocated against the then-current head at implementation
+time and is deliberately not pinned here: `058` is already taken by the
+in-flight incident-escalation migration, and a plan that pins a number races
+every other branch for it. A future PG promotion
 and its event insert occur in the same transaction. The event records:
 
 - event ID, source, applied state, and timestamp;
@@ -773,7 +792,7 @@ and its event insert occur in the same transaction. The event records:
 The JSON registry backend mirrors events to a JSONL audit file for local tests;
 production M4 relies on the PG transaction.
 
-The `mlb_20260712 v0` promotion predates migration 058, so it cannot honestly
+The `mlb_20260712 v0` promotion predates that migration, so it cannot honestly
 be made transactional after the fact. One exact legacy import is permitted
 only when a retained structured July-12 journal export contains matching
 `sports_promotion.decision` (`promote=true`, `dry_run=false`) and
@@ -931,6 +950,10 @@ stops fail-closed and the sample clock does not start.
   B remains BH at exact `m=3`.
 - Nine campaign-restart trials register once; `n_trials >= 21` is resolved as
   of the sentinel completion cutoff.
+- The two exclusions shrink `family_size` to 9 but leave
+  `registered_family_size` and the writer's PSR/DSR `n_trials` at 11; a
+  withheld or killed sleeve is still a trial. A genuinely added arm raises the
+  floor, so it is monotone rather than hardcoded.
 - Pre-cutoff, unscheduled, stale-sweep, and duplicate looks fail without an
   artifact.
 - M1/M2 reject fabricated, corrupt, duplicate, disjoint, zero-variance, or

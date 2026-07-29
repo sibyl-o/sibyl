@@ -14,7 +14,8 @@ attestation.
 thresholds used by the checker, watcher, evidence lock, and release verifier.
 The sports auto-promotion path continues to train and score challengers but
 holds only the final status flip while the pinned incumbent's look is
-incomplete. Migration 058 adds an append-only promotion-event table; future PG
+incomplete. One new Alembic migration adds an append-only promotion-event
+table; future PG
 promotions write their registry flip and provenance in one transaction. The
 already-completed 2026-07-12 promotion is represented honestly by one
 hash-backed, explicitly retroactive/non-transactional import, never by a fake
@@ -52,6 +53,17 @@ ADR-025 live-secondary evaluators.
 - The historical July 12 event is accepted only through the exact legacy
   import policy in Task 4; it must remain visibly retroactive and
   non-transactional.
+- **The migration revision number is `<NNN>`, allocated at implementation time,
+  never pinned in this plan.** Immediately before writing the file, resolve the
+  then-current head with `uv run alembic heads` and take the next free integer;
+  set `down_revision` to that exact head. Revision `058` is already claimed by
+  `058_incidents_pending_escalation.py` on `claude/p1c1-noise-2026-07-29`, and
+  other in-flight branches may claim later numbers before this one lands — two
+  revisions sharing an id (or a `down_revision`) give Alembic multiple heads and
+  break `alembic upgrade head` for every consumer. Rename the migration, its
+  integration test, and every reference below to the allocated number in one
+  commit. If the head moved after this plan's branch was cut, rebase on `main`
+  and re-run `alembic heads` before renaming.
 - Spec:
   `docs/superpowers/specs/2026-07-27-v11-campaign-integrity-design.md`.
 
@@ -650,10 +662,10 @@ git commit -m "feat(m4): hold MLB promotion flips until look one renders"
 ### Task 3: Transactional append-only promotion events
 
 **Files:**
-- Create: `migrations/versions/058_model_promotion_events.py`
+- Create: `migrations/versions/<NNN>_model_promotion_events.py`
 - Create: `src/sibyl/models/promotion_events.py`
 - Create: `tests/unit/models/test_promotion_events.py`
-- Create: `tests/integration/test_migration_058_model_promotion_events.py`
+- Create: `tests/integration/test_migration_<NNN>_model_promotion_events.py`
 - Modify: `.gitignore`
 - Modify: `src/sibyl/models/registry.py`
 - Modify: `tests/unit/models/test_registry.py`
@@ -672,7 +684,7 @@ git commit -m "feat(m4): hold MLB promotion flips until look one renders"
 
 - [ ] **Step 1: Write the migration tests**
 
-The integration test upgrades through 058 and asserts:
+The integration test upgrades through `<NNN>` and asserts:
 
 - table and indexes exist;
 - nullable typed forward-rule JSON/hash columns exist;
@@ -721,9 +733,17 @@ fails, the status flip rolls back. A concurrent reader must never observe
 `production` without the matching committed envelope. Task 6 supplies the
 concrete `ForwardM4Rule` and exact ADR-025 validation.
 
-- [ ] **Step 3: Implement migration 058**
+- [ ] **Step 3: Implement the promotion-event migration**
 
-Create:
+Allocate the revision first:
+
+```bash
+uv run alembic heads
+```
+
+Take the next free integer after that head, use it for both `revision` and the
+file name, and set `down_revision` to the exact head just printed. Do not reuse
+`058`. Then create:
 
 ```sql
 CREATE TABLE model_promotion_events (
@@ -876,11 +896,11 @@ uv run pytest tests/unit/models/test_promotion_events.py \
   tests/unit/models/test_registry.py \
   tests/unit/models/test_registry_pg.py \
   tests/unit/autopilot/test_sports_promotion.py -q
-uv run pytest tests/integration/test_migration_058_model_promotion_events.py \
+uv run pytest tests/integration/test_migration_<NNN>_model_promotion_events.py \
   -o "addopts=" -q
 uv run ruff check src/sibyl/models/promotion_events.py \
   src/sibyl/models/registry.py src/sibyl/autopilot/sports_promotion.py \
-  migrations/versions/058_model_promotion_events.py
+  migrations/versions/<NNN>_model_promotion_events.py
 ```
 
 Expected: unit tests pass; the integration test passes against devdb01.
@@ -888,13 +908,13 @@ Expected: unit tests pass; the integration test passes against devdb01.
 - [ ] **Step 8: Commit**
 
 ```bash
-git add .gitignore migrations/versions/058_model_promotion_events.py \
+git add .gitignore migrations/versions/<NNN>_model_promotion_events.py \
   src/sibyl/models/promotion_events.py src/sibyl/models/registry.py \
   src/sibyl/autopilot/sports_promotion.py \
   tests/unit/models/test_promotion_events.py tests/unit/models/test_registry.py \
   tests/unit/models/test_registry_pg.py \
   tests/unit/autopilot/test_sports_promotion.py \
-  tests/integration/test_migration_058_model_promotion_events.py
+  tests/integration/test_migration_<NNN>_model_promotion_events.py
 git commit -m "feat(models): persist promotions with registry transactions"
 ```
 
@@ -1546,7 +1566,7 @@ Include:
    `source_manifest.sha256`;
 3. verify the resulting typed status and final manifest, fsync them, and make
    the provenance directory read-only;
-4. Alembic upgrade to 058;
+4. Alembic upgrade to head (the allocated `<NNN>` promotion-event revision);
 5. dry inspection of the exact registry row, then branch:
    - `available`: perform one legacy import using the durable journal file,
      derive occurrence time in the importer, leave missing Git/status fields
