@@ -27,6 +27,9 @@ class IncidentUpsert:
     id: int
     occurrence_count: int
     inserted: bool  # True = new incident row, False = recurrence bump
+    pending_escalation: bool = False
+    last_escalated_at: datetime | None = None
+    severity: str = "warning"  # post-upsert (monotonically escalated) severity
 
 
 class IncidentStore:
@@ -75,8 +78,24 @@ class IncidentStore:
                 "      THEN 'critical' "
                 "    WHEN EXCLUDED.severity = 'warning'  OR incidents.severity = 'warning' "
                 "      THEN 'warning' "
-                "    ELSE 'info' END "
-                "RETURNING id, occurrence_count, (xmax = 0) AS inserted, state, severity",
+                "    ELSE 'info' END, "
+                # P1c.1: escalation detected IN the same statement (old row =
+                # incidents.*, incoming = EXCLUDED.*) — rank info=0/warning=1/
+                # critical=2. Marker is sticky (OR) until a successful
+                # projection clears it via clear_pending_escalation.
+                "  pending_escalation = incidents.pending_escalation OR ( "
+                "    CASE EXCLUDED.severity WHEN 'critical' THEN 2 "
+                "         WHEN 'warning' THEN 1 ELSE 0 END > "
+                "    CASE incidents.severity WHEN 'critical' THEN 2 "
+                "         WHEN 'warning' THEN 1 ELSE 0 END), "
+                "  last_escalated_at = CASE WHEN ( "
+                "    CASE EXCLUDED.severity WHEN 'critical' THEN 2 "
+                "         WHEN 'warning' THEN 1 ELSE 0 END > "
+                "    CASE incidents.severity WHEN 'critical' THEN 2 "
+                "         WHEN 'warning' THEN 1 ELSE 0 END) "
+                "    THEN now() ELSE incidents.last_escalated_at END "
+                "RETURNING id, occurrence_count, (xmax = 0) AS inserted, state, severity, "
+                "  pending_escalation, last_escalated_at",
                 (
                     signature_hash,
                     signature_debug,
@@ -90,10 +109,18 @@ class IncidentStore:
             row = cur.fetchone()
             incident_id, count, inserted = int(row[0]), int(row[1]), bool(row[2])
             row_state, row_severity = str(row[3]), str(row[4])
+            pending_escalation, last_escalated_at = bool(row[5]), row[6]
         self._emit(
             incident_id=incident_id, inserted=inserted, state=row_state, severity=row_severity
         )
-        return IncidentUpsert(id=incident_id, occurrence_count=count, inserted=inserted)
+        return IncidentUpsert(
+            id=incident_id,
+            occurrence_count=count,
+            inserted=inserted,
+            pending_escalation=pending_escalation,
+            last_escalated_at=last_escalated_at,
+            severity=row_severity,
+        )
 
     def claim_projection_slot(self, incident_id: int, window_seconds: float) -> bool:
         """Atomically claim the projection slot for a recurrence (durable coalesce).
@@ -101,6 +128,9 @@ class IncidentStore:
         Returns True if this caller won the slot (project now), False if a prior
         projection is still within ``window_seconds`` (coalesce). Race-safe across
         processes: two concurrent claims can never both return True.
+
+        Invariant: last_projected_at advances ONLY on real projection attempts
+        (P1c.1 — plain recurrences no longer touch it); nothing else may read it.
         """
         with self._db.transaction() as conn, conn.cursor() as cur:
             cur.execute(
@@ -111,6 +141,22 @@ class IncidentStore:
                 (incident_id, window_seconds),
             )
             return cur.fetchone() is not None
+
+    def clear_pending_escalation(self, incident_id: int, as_of: datetime | None) -> bool:
+        """CAS-clear the escalation marker after a fully-successful projection.
+
+        Guarded on ``last_escalated_at = as_of`` so an escalation landing
+        BETWEEN the projector's success and this clear survives (it re-stamps
+        last_escalated_at, the CAS misses, the marker drains next recurrence).
+        """
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE incidents SET pending_escalation = FALSE "
+                "WHERE id = %s AND pending_escalation "
+                "AND last_escalated_at IS NOT DISTINCT FROM %s",
+                (incident_id, as_of),
+            )
+            return cur.rowcount > 0
 
     def schedule_close(self, incident_id: int) -> bool:
         """Recovery seen — SCHEDULE a close (hysteresis). Any later fault cancels it."""
