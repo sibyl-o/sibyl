@@ -87,9 +87,13 @@ class IncidentIngress:
         # 1. Recovery events schedule a close on their paired fault's active incident.
         if policy.is_recovery_event(event_type):
             fault = policy.fault_for_recovery(event_type)
-            active = self._store.active_incident(fault, domain) if fault else None
-            if active is not None and self._store.schedule_close(active):
-                self._project({"action": "schedule_close", "incident_id": active})
+            # ALL active rows of the fault, not LIMIT-1: pre-canonicalization
+            # volatile signatures could fork several open rows for one fault,
+            # and closing only the newest orphaned the rest forever (id 3501).
+            actives = self._store.active_incidents(fault, domain) if fault else []
+            for active in actives:
+                if self._store.schedule_close(active):
+                    self._project({"action": "schedule_close", "incident_id": active})
             return
 
         # 2. Only critical/warning become incidents.

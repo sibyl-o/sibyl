@@ -158,6 +158,12 @@ class SignalCorrelationMonitor:
                     f"n={report.n_observations}"
                 ),
                 {
+                    # Registered policy slug (P1a canonicalization pattern):
+                    # without it the incident ingress keys on the prose TITLE
+                    # ("Signal Correlation Degraded"), which no inhibition/
+                    # recovery/TTL policy can reference (fail-open ingress
+                    # flags it every sweep as an un-triaged type).
+                    "event_type": "model_degradation",
                     "pearson_r": report.pearson_r,
                     "brier": report.rolling_brier,
                     "rank_correlation": report.rank_correlation,

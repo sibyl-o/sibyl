@@ -231,3 +231,77 @@ def test_parse_failed_units_tolerates_padding_and_empties():
     # A marker with no units yields None, not an empty set that would look like a
     # subset of every other set (and get everything superseded).
     assert parse_failed_units("system|||unit liveness failed_units=") is None
+
+
+class TestPaperDaemonCanonicalization:
+    """The watchdog message embeds volatile per-unit STATES — the same
+    down-condition must not fork a signature per state transition, and a
+    transient `activating` blip must share its signature with the later
+    `inactive` re-fire so recovery/re-bump can find it (id 3501, 2026-07-30)."""
+
+    def test_states_do_not_fork_the_signature(self):
+        from sibyl.monitoring.incident_signature import compute_signature
+
+        h1, _ = compute_signature(
+            "paper_daemon_down",
+            None,
+            None,
+            "Paper daemon(s) not active: sibyl-paper-mlb=activating",
+        )
+        h2, _ = compute_signature(
+            "paper_daemon_down",
+            None,
+            None,
+            "Paper daemon(s) not active: sibyl-paper-mlb=inactive",
+        )
+        assert h1 == h2
+
+    def test_unit_set_is_order_insensitive_and_sorted(self):
+        from sibyl.monitoring.incident_signature import compute_signature
+
+        h1, d1 = compute_signature(
+            "paper_daemon_down",
+            None,
+            None,
+            "Paper daemon(s) not active: sibyl-paper-nhl=failed, sibyl-paper-mlb=inactive",
+        )
+        h2, _ = compute_signature(
+            "paper_daemon_down",
+            None,
+            None,
+            "Paper daemon(s) not active: sibyl-paper-mlb=activating, sibyl-paper-nhl=inactive",
+        )
+        assert h1 == h2
+        assert "units=sibyl-paper-mlb,sibyl-paper-nhl" in d1
+
+    def test_different_unit_sets_stay_distinct(self):
+        from sibyl.monitoring.incident_signature import compute_signature
+
+        h1, _ = compute_signature(
+            "paper_daemon_down",
+            None,
+            None,
+            "Paper daemon(s) not active: sibyl-paper-mlb=inactive",
+        )
+        h2, _ = compute_signature(
+            "paper_daemon_down",
+            None,
+            None,
+            "Paper daemon(s) not active: sibyl-paper-nhl=inactive",
+        )
+        assert h1 != h2
+
+    def test_quoting_free_text_does_not_trigger_the_rewrite(self):
+        """Anchored-prefix discipline: a message MENTIONING a watchdog line
+        must not be collapsed into the watchdog family (same guard the
+        unit-liveness canonicalizer carries)."""
+        from sibyl.monitoring.incident_signature import template_reason
+
+        quoted = "digest said: Paper daemon(s) not active: sibyl-paper-mlb=inactive"
+        assert "units=" not in template_reason(quoted)
+
+    def test_unparseable_tail_falls_through_to_volatile_rules(self):
+        from sibyl.monitoring.incident_signature import template_reason
+
+        out = template_reason("Paper daemon(s) not active: (no unit detail)")
+        assert "units=" not in out  # no unit=state tokens -> not canonicalized

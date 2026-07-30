@@ -313,6 +313,25 @@ class IncidentStore:
             row = cur.fetchone()
             return int(row[0]) if row else None
 
+    def active_incidents(self, event_type: str, domain: str | None) -> list[int]:
+        """ALL active ids of this (event_type, domain), oldest first.
+
+        Recovery must close EVERY open row of its fault, not just the newest:
+        volatile-text signatures (pre-canonicalization) forked multiple open
+        rows for one fault, and the LIMIT-1 close left the older ones open
+        forever — recovery-paired types are TTL-excluded, so nothing else ever
+        retires them (incident id 3501, 2026-07-30).
+        """
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id FROM incidents "
+                "WHERE event_type=%s AND domain IS NOT DISTINCT FROM %s "
+                f"AND state IN {_ACTIVE_STATES} "
+                "ORDER BY id",
+                (event_type, domain),
+            )
+            return [int(r[0]) for r in cur.fetchall()]
+
     def get(self, incident_id: int) -> dict[str, Any] | None:
         """Full row snapshot for the projector/reconcile (fixed column order)."""
         with self._db.get_connection() as conn, conn.cursor() as cur:

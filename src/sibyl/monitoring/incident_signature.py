@@ -55,6 +55,13 @@ _LIVENESS_KEY_PREFIX = "unit liveness " + _FAILED_UNITS_MARKER
 _LIVENESS_SIG_ANCHOR = "|" + _LIVENESS_KEY_PREFIX
 LIVENESS_SIG_LIKE = "%" + _LIVENESS_SIG_ANCHOR + "%"
 
+# The paper-daemon watchdog's alert family ("Paper daemon(s) not active:
+# unit=state, ..."). Same anchored-prefix discipline as unit liveness above —
+# the rewrite is destructive, so it must fire only when the reason IS a
+# watchdog alert, never when free text merely quotes one.
+_PAPER_DAEMON_PREFIX_RE = re.compile(r"^\s*paper daemon\(s\) not active\b", re.IGNORECASE)
+_PAPER_DAEMON_KEY_PREFIX = "paper daemons down: units="
+
 
 def canonical_scope(entity: str | None) -> str:
     """Lowercase + trim an entity so `IBKR` and `ibkr` never fork a signature."""
@@ -85,6 +92,34 @@ def _canonicalize_service_enumeration(reason: str) -> str | None:
         return None
     uniq = sorted({svc.lower() for svc in services})
     return _LIVENESS_KEY_PREFIX + ",".join(uniq)
+
+
+def _canonicalize_paper_daemon_enumeration(reason: str) -> str | None:
+    """Stable set key for a paper-daemon-watchdog alert, or None if not one.
+
+    The watchdog embeds volatile per-unit STATES in its message
+    (``sibyl-paper-mlb=activating`` vs ``=inactive`` vs ``=failed``), so the
+    same down-condition forked a fresh signature per state transition — and a
+    transient blip (a deploy-restart's ``activating``) minted a one-shot row
+    whose signature no later alert ever matched: it could neither re-bump nor
+    be found by anything, and recovery-paired types are TTL-excluded, so it
+    leaked open forever (incident id 3501, diagnosed 2026-07-30). Key on the
+    SORTED unit-name set only; the states stay in the human-facing message.
+    """
+    if not _PAPER_DAEMON_PREFIX_RE.match(reason):
+        return None
+    _, _, tail = reason.partition(":")
+    units = sorted(
+        {
+            tok.split("=", 1)[0].strip().lower()
+            for tok in tail.split(",")
+            if tok.strip() and "=" in tok
+        }
+    )
+    units = [u for u in units if u]
+    if not units:
+        return None
+    return _PAPER_DAEMON_KEY_PREFIX + ",".join(units)
 
 
 def parse_liveness_signature(signature_debug: str) -> tuple[str, frozenset[str]] | None:
@@ -139,6 +174,11 @@ def template_reason(reason: str) -> str:
     liveness_key = _canonicalize_service_enumeration(s)
     if liveness_key is not None:
         return liveness_key
+    # Paper-daemon watchdog alerts: same set-key treatment (volatile per-unit
+    # states would fork signatures; see _canonicalize_paper_daemon_enumeration).
+    paper_key = _canonicalize_paper_daemon_enumeration(s)
+    if paper_key is not None:
+        return paper_key
     # Instance-identifier collapses run BEFORE the volatile-token rules so the
     # raw contract slug is still intact to match.
     s = _CONTRACT_CLAUSE_RE.sub("(contract: <contract>)", s)
