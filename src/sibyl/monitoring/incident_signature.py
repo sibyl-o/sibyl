@@ -44,6 +44,17 @@ _SERVICE_RE = re.compile(r"[A-Za-z0-9@._-]+\.service", re.IGNORECASE)
 # happened to name the same unit into one incident (panel review, #1544).
 _LIVENESS_PREFIX_RE = re.compile(r"^\s*unit liveness\b", re.IGNORECASE)
 
+# The canonical liveness set-key shape. `parse_liveness_signature` is its inverse,
+# so the marker is defined once and shared by both directions.
+_FAILED_UNITS_MARKER = "failed_units="
+_LIVENESS_KEY_PREFIX = "unit liveness " + _FAILED_UNITS_MARKER
+# Anchored form used to IDENTIFY a liveness signature_debug: the key must sit
+# immediately after a `|` field separator, i.e. it must BE the templated reason —
+# not merely appear somewhere inside free text. Exported as a LIKE pattern so the
+# store's SQL filter and the parser can never drift apart.
+_LIVENESS_SIG_ANCHOR = "|" + _LIVENESS_KEY_PREFIX
+LIVENESS_SIG_LIKE = "%" + _LIVENESS_SIG_ANCHOR + "%"
+
 
 def canonical_scope(entity: str | None) -> str:
     """Lowercase + trim an entity so `IBKR` and `ibkr` never fork a signature."""
@@ -73,7 +84,49 @@ def _canonicalize_service_enumeration(reason: str) -> str | None:
     if not services:
         return None
     uniq = sorted({svc.lower() for svc in services})
-    return "unit liveness failed_units=" + ",".join(uniq)
+    return _LIVENESS_KEY_PREFIX + ",".join(uniq)
+
+
+def parse_liveness_signature(signature_debug: str) -> tuple[str, frozenset[str]] | None:
+    """Split a liveness ``signature_debug`` into (family, failed-unit set).
+
+    Inverse of :func:`_canonicalize_service_enumeration`, so the supersede sweep
+    can compare unit sets with no schema change — the set is already durably
+    encoded in ``incidents.signature_debug`` (``event_type|domain|entity|tmpl``).
+
+    ``family`` is the ``event_type|domain|entity`` prefix. Unit sets are only
+    comparable WITHIN one family: comparing across families would close a live
+    incident on one domain/entity because an unrelated one elsewhere happened to
+    list a superset.
+
+    Anchored on ``"|" + prefix`` rather than a bare ``failed_units=`` substring.
+    The loose form matched any incident whose free-text message merely QUOTED a
+    liveness line (realistic: a digest/summary alert), parsed that text into
+    real-looking unit names, and could then close it as ``superseded`` — hiding a
+    genuine unrelated incident. ``event_type`` is a free-text AlertManager title
+    under fail-open ingress, so this field is untrusted by construction.
+
+    Returns None for anything unparseable, INCLUDING a marker with no units. That
+    None is load-bearing: the empty set is a subset of every other set, so
+    treating a malformed row as "empty" would supersede the whole family.
+    """
+    if not signature_debug:
+        return None
+    idx = signature_debug.find(_LIVENESS_SIG_ANCHOR)
+    if idx < 0:
+        return None
+    family = signature_debug[:idx]
+    tail = signature_debug[idx + len(_LIVENESS_SIG_ANCHOR) :]
+    units = {tok.strip().lower() for tok in tail.split(",") if tok.strip()}
+    if not units:
+        return None
+    return family, frozenset(units)
+
+
+def parse_failed_units(signature_debug: str) -> frozenset[str] | None:
+    """The failed-unit set alone — see :func:`parse_liveness_signature`."""
+    parsed = parse_liveness_signature(signature_debug)
+    return parsed[1] if parsed else None
 
 
 def template_reason(reason: str) -> str:

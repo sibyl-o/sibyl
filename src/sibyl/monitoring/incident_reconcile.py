@@ -28,6 +28,7 @@ from typing import Any, Protocol
 
 from sibyl.monitoring.incident_github import GitHubError
 from sibyl.monitoring.incident_projector_github import ensure_issue
+from sibyl.monitoring.incident_signature import parse_liveness_signature
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +59,7 @@ class _IncidentStoreLike(Protocol):
     def active_with_issue(self) -> list[dict[str, Any]]: ...
     def closed_with_issue(self) -> list[dict[str, Any]]: ...
     def mark_operator_resolved(self, incident_id: int) -> bool: ...
+    def active_liveness_incidents(self) -> list[dict[str, Any]]: ...
 
 
 def run_close_sweep(
@@ -109,11 +111,105 @@ def run_ttl_close_sweep(
                     )
                 except GitHubError:
                     continue  # leave active → retried next sweep
-            if store.close(inc_id, close_reason="auto_resolved"):
+            # `ttl_expired`, NOT `auto_resolved` (migration 059): giving up waiting
+            # is not an observed recovery, and conflating them masks the very blind
+            # spot this sweep bounds — a still-broken thing whose alert went quiet.
+            if store.close(inc_id, close_reason="ttl_expired"):
                 closed += 1
         except Exception:  # noqa: BLE001 — one bad incident must not abort the sweep
             logger.warning("ttl-close-sweep failed for incident %s", inc_id, exc_info=True)
     return closed
+
+
+def run_supersede_sweep(store: _IncidentStoreLike, client: _GitHubClientLike) -> int:
+    """Retire unit-liveness incidents whose failed-unit set is a STRICT SUBSET of
+    another active one, keeping the maximal set as the live tracker.
+
+    #1544 made the liveness signature the sorted failed-unit SET, which collapses
+    re-fires of a STABLE set. A set that GROWS (`a` -> `a,b` -> `a,b,c`) is still
+    a genuinely different key each time, so the narrower incidents accumulate
+    open while all describing one evolving condition. Superset containment is the
+    honest relation here: if every unit in A is also failing in B, A carries no
+    information B does not, so A is `superseded` (a close_reason the schema
+    already allows — no migration).
+
+    Deliberately conservative on four axes (each one a panel-review finding): the
+    superseder must be in the SAME signature family, a STRICT superset, and
+    strictly NEWER; and an unparseable signature is skipped rather than treated as
+    the empty set (a subset of everything, which would close the whole family).
+    Equal and incomparable sets are therefore left alone. Same
+    gh-close-before-pg-close ordering and per-incident isolation as the sweeps
+    above — a GitHub failure leaves the row active for the next sweep.
+
+    Out of scope: a set that SHIFTS rather than grows or shrinks
+    (``{a,b} -> {b,c} -> {c,d}``) is incomparable at every step, so nothing is
+    superseded and those rows rely on the TTL sweep.
+    """
+    # Group by signature FAMILY (event_type|domain|entity). Unit sets are only
+    # comparable within one family — across families, an unrelated incident
+    # elsewhere listing a superset would close a live one here. Unparseable rows
+    # are dropped (never treated as the empty set, a subset of everything).
+    families: dict[str, list[tuple[dict[str, Any], frozenset[str]]]] = {}
+    for row in store.active_liveness_incidents():
+        parsed = parse_liveness_signature(row.get("signature_debug") or "")
+        if parsed is None:
+            continue
+        family, units = parsed
+        families.setdefault(family, []).append((row, units))
+
+    superseded = 0
+    for group in families.values():
+        for row, units in group:
+            # Retire this row only if another incident in the SAME family is both
+            # a STRICT superset AND strictly NEWER.
+            #
+            # STRICT (`>`, never `>=`): with `>=` two identical sets each see the
+            # other as a "superset" and BOTH close — mutual annihilation of a live
+            # condition (breakage-verified against
+            # test_supersede_leaves_an_identical_set_alone).
+            #
+            # NEWER (`id >`): pure containment also killed the ACCURATE incident
+            # during recovery — fix `a` of {a,b,c} and the next audit fires {b,c},
+            # a subset, so the fresh correct row died while the stale {a,b,c}
+            # survived lying about scope, churning a create+close every 10-minute
+            # sweep. A GROWING set always yields a NEWER superset, so the target
+            # noise still collapses; a SHRINKING one leaves the stale superset to
+            # the TTL sweep (breakage-verified against
+            # test_supersede_requires_the_superseder_to_be_NEWER).
+            survivor = next(
+                (
+                    other_row
+                    for other_row, other_units in group
+                    if other_row["id"] != row["id"]
+                    and other_units > units
+                    and other_row["id"] > row["id"]
+                ),
+                None,
+            )
+            if survivor is None:
+                continue
+            inc_id = row["id"]
+            try:
+                if row.get("gh_issue_number"):
+                    gh_ref = (
+                        f" (GitHub #{survivor['gh_issue_number']})"
+                        if survivor.get("gh_issue_number")
+                        else ""
+                    )
+                    try:
+                        client.close(
+                            row["gh_issue_number"],
+                            "Superseded — every unit in this incident is also failing in the "
+                            f"broader, newer incident #{survivor['id']}{gh_ref}, which is now "
+                            "the tracker for this condition.",
+                        )
+                    except GitHubError:
+                        continue  # leave active → retried next sweep
+                if store.close(inc_id, close_reason="superseded"):
+                    superseded += 1
+            except Exception:  # noqa: BLE001 — one bad incident must not abort the sweep
+                logger.warning("supersede-sweep failed for incident %s", inc_id, exc_info=True)
+    return superseded
 
 
 def run_reconcile(

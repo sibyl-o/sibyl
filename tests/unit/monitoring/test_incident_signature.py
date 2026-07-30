@@ -197,3 +197,37 @@ def test_kalshi_ticker_with_dot_or_underscore_separator_collapses():
     c = template_reason("liquidity block on kxbtc_usd-1 vs cap")
     d = template_reason("liquidity block on kxbtc_usd-2 vs cap")
     assert c == d
+
+
+# --- Follow-up: parse the failed-unit set back out of a liveness signature ---
+
+
+def test_parse_failed_units_roundtrips_the_canonical_set():
+    from sibyl.monitoring.incident_signature import compute_signature, parse_failed_units
+
+    _, dbg = compute_signature(
+        "system",
+        None,
+        None,
+        "unit liveness: 2 finding(s) unit b.service failed unit a.service failed",
+    )
+    assert parse_failed_units(dbg) == frozenset({"a.service", "b.service"})
+
+
+def test_parse_failed_units_is_none_for_non_liveness_signatures():
+    from sibyl.monitoring.incident_signature import compute_signature, parse_failed_units
+
+    _, dbg = compute_signature("ledger_drift", "crypto", "kraken", "fold mismatch 3.50")
+    assert parse_failed_units(dbg) is None
+    assert parse_failed_units("") is None
+
+
+def test_parse_failed_units_tolerates_padding_and_empties():
+    from sibyl.monitoring.incident_signature import parse_failed_units
+
+    assert parse_failed_units("system|||unit liveness failed_units=a.service, b.service ,") == (
+        frozenset({"a.service", "b.service"})
+    )
+    # A marker with no units yields None, not an empty set that would look like a
+    # subset of every other set (and get everything superseded).
+    assert parse_failed_units("system|||unit liveness failed_units=") is None

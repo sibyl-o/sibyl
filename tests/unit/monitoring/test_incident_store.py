@@ -258,6 +258,21 @@ def test_active_incident_returns_id_or_none(fake_db):
         assert IncidentStore().active_incident("kill_switch", "crypto") is None
 
 
+def test_close_accepts_ttl_expired_reason(fake_db):
+    """TTL-expiry gets its OWN close_reason (migration 059).
+
+    Reusing `auto_resolved` made "we observed recovery" and "we stopped hearing
+    anything" indistinguishable in the DB — poisoning MTTR/postmortem queries and
+    masking the TTL sweep's own blind spot.
+    """
+    db, cur = fake_db
+    cur.rowcount = 1
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        assert IncidentStore().close(7, close_reason="ttl_expired") is True
+    _, args = cur.execute.call_args[0]
+    assert args[0] == "ttl_expired"
+
+
 def test_close_rejects_invalid_reason(fake_db):
     db, cur = fake_db
     with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
@@ -527,3 +542,44 @@ def test_mark_operator_resolved_fires_event_hook(fake_db):
     assert len(events) == 1
     assert events[0]["state"] == "resolved"
     assert events[0]["close_reason"] == "operator_resolved"
+
+
+def test_active_liveness_incidents_selects_only_liveness_rows(fake_db):
+    """The supersede sweep needs active liveness incidents + their unit sets."""
+    db, cur = fake_db
+    cur.fetchall.return_value = [(3, "system|||unit liveness failed_units=a.service", 42)]
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        rows = IncidentStore().active_liveness_incidents()
+    assert rows == [
+        {
+            "id": 3,
+            "signature_debug": "system|||unit liveness failed_units=a.service",
+            "gh_issue_number": 42,
+        }
+    ]
+    sql, _ = cur.execute.call_args[0]
+    assert "signature_debug LIKE" in sql, "must filter to the liveness family in SQL"
+    assert "state IN" in sql
+
+
+def test_unknown_event_type_counts_excludes_the_allowlist(fake_db):
+    """Fail-open guardrail: surface active incidents whose type is NOT allowlisted."""
+    db, cur = fake_db
+    cur.fetchall.return_value = [("Signal Correlation Degraded", 2)]
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        rows = IncidentStore().unknown_event_type_counts(["system", "ledger_drift"])
+    assert rows == [("Signal Correlation Degraded", 2)]
+    sql, args = cur.execute.call_args[0]
+    assert "event_type != ALL(%s)" in sql
+    assert args[0] == ["system", "ledger_drift"]
+
+
+def test_unknown_event_type_counts_defaults_to_the_policy_allowlist(fake_db):
+    from sibyl.monitoring import incident_policy as policy
+
+    db, cur = fake_db
+    cur.fetchall.return_value = []
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        IncidentStore().unknown_event_type_counts()
+    _, args = cur.execute.call_args[0]
+    assert set(args[0]) == set(policy.INCIDENT_EVENT_TYPES)
