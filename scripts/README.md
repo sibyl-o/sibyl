@@ -184,6 +184,12 @@ The crypto-v18 analytic Student-t tail density (`src/sibyl/domains/crypto/densit
 | `run_crypto_rv_soak.py` | Phase-C shadow-proof soak daemon: score every live crypto scalar-bracket under v18 vs lognormal through the taker rule chain, conservative fills → settlement → append-only JSONL ledger; `--run` daemon, `--score` verdict | `sibyl-crypto-rv-soak.service` |
 | `crypto_rv_soak_score_alert.py` | Daily scorer + STOP/GO threshold alerter (#1443): scores the soak ledger, journals the verdict, and Telegram-alerts (freshness-alerter channel) only on a milestone cross (n=100/440/1000) or STOP/GO verdict flip (`last_decision` latch, no spam); silent otherwise, fail-soft | `sibyl-crypto-rv-soak-score.timer` (daily) |
 
+### Incident digest (P1c.1, #1550)
+
+| Script | Purpose | Used by |
+|--------|---------|---------|
+| `incident_digest.py` | Oneshot: builds + posts the daily 9am-ET Slack rollup (`monitoring/incident_digest.py`'s `load_snapshot`/`build_digest`) — the compensating surface for `incident_ingress.py`'s transition-gated recurrence branch, which now stays silent between an incident's opening ping and its next severity escalation | `sibyl-incident-digest.timer` (daily 09:00 America/New_York, `Persistent=true`) |
+
 ### Safety
 
 The wallet scripts (`return_funds_to_ledger.py`, `swap_usdc_to_usdce.py`) default to **dry-run mode** and require explicit `--execute` to perform transactions.
