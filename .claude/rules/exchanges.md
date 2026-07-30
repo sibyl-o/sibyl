@@ -14,7 +14,7 @@ paths:
 |----------|------|--------|
 | Kalshi | RSA-PSS (`KALSHI_KEY_ID`, `KALSHI_PRIVATE_KEY`) | `exchanges/kalshi/` |
 | Polymarket | HMAC-SHA256 (`POLYMARKET_API_KEY/SECRET/PASSPHRASE/ADDRESS`) | `exchanges/polymarket/` |
-| Alpaca | API key (`ALPACA_API_KEY`, `ALPACA_SECRET_KEY`) | `exchanges/alpaca/` |
+| Alpaca | API key (`ALPACA_API_KEY`, `ALPACA_API_SECRET`) | `exchanges/alpaca/` |
 | Kraken | HMAC-SHA512 nonce (`KRAKEN_API_KEY`, `KRAKEN_API_SECRET`) | `exchanges/kraken/` |
 | IBKR | Socket to IB Gateway (localhost:4001/4002) | `exchanges/ibkr/` |
 | Public.com | Bearer token via SDK (`PUBLIC_API_SECRET`, `PUBLIC_ACCOUNT_ID`) | `exchanges/public/` |
@@ -25,6 +25,18 @@ paths:
 
 ## Per-venue gotchas (moved out of root CLAUDE.md — these are NOT derivable)
 
+- **Alpaca** — the OCaml dx engine fleet (`sibyl-dx-paper` + 8 `sibyl-strat@`
+  arms + `sibyl-dx-paper-covered-call` + `sibyl-options-proxy`) runs on a
+  SEPARATE Alpaca paper account ("sibyl-dx"), isolated from Festina's equity
+  book, via a gmk-only systemd drop-in `EnvironmentFile=/etc/sibyl/alpaca-dx.env`
+  (parsed after the unit's own `EnvironmentFile=/etc/sibyl/env`, so it wins).
+  **Not yet in this repo** — the drop-ins live only under
+  `~/.config/systemd/user/<unit>.d/` on gmk. Reason: `flatten_positions` had no
+  asset-class filter and placed real sell orders against Festina's HWM/NVDA
+  holdings (#1545); the code-level asset-class filter landed separately in
+  #1559, and this account split is the complementary operational isolation
+  (an ownership/intra-fleet gap remains BY DESIGN — see Serena
+  `systems/dx_engine_account_isolation_2026-07-29`).
 - **Kalshi** — `KALSHI_PRIVATE_KEY` accepts a PEM inline OR a file path.
 - **Polymarket** — global CLOB integration is complete, but US access needs the
   separate regulated platform (polymarket.us). Operator is on the waitlist, so

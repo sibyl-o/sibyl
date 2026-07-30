@@ -27,4 +27,4 @@ Kill-enforce stage ii: only after first operator-confirmed real kill + ≥30 pub
 ## Standing constraints (unchanged)
 Paper-only; promotion operator-gated. Integer cents. Measurement fail-soft / gates fail-closed / never fabricate. Primary checkout git-READ-ONLY (worktrees; `git -C <literal-path>`). Panel ALL legs (`providers=""`; OpenAI quota-dead, accept 6/7) before ANY merge; adjudicate vs source. Single-line commits, no attribution headers. `just pre-push` before push.
 
-Prior arc same day: `mem:handoff/session_handoff_2026-07-09_panel-sweep-tidying` (Kraken dedup #1233, live_validated persist #1234, tidying batch, subagent governance incident).
+Prior arc same day: `mem:handoff/_archive/session_handoff_2026-07-09_panel-sweep-tidying` (Kraken dedup #1233, live_validated persist #1234, tidying batch, subagent governance incident).
