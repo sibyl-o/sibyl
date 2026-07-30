@@ -33,7 +33,12 @@ _CONSTRAINT = "incidents_close_reason_check"
 
 
 def upgrade() -> None:
+    # Postgres cannot ALTER a CHECK in place, so widening the allowed
+    # close_reason set requires drop-then-re-add. The rebuild below is a strict
+    # SUPERSET of the original values, so no existing row can become invalid, and
+    # the table is unconstrained only between these two statements in one txn.
     op.execute("SET lock_timeout = '10s'")
+    # SAFETY: no rows or columns lost — the CHECK is rebuilt as a superset below.
     op.execute(f"ALTER TABLE incidents DROP CONSTRAINT IF EXISTS {_CONSTRAINT}")
     op.execute(
         f"ALTER TABLE incidents ADD CONSTRAINT {_CONSTRAINT} "
@@ -44,9 +49,14 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Rows already stamped 'ttl_expired' would violate the narrower constraint, so
-    # fold them back to the value they previously shared before re-adding it.
+    # This direction IS lossy, intentionally: a narrowed CHECK cannot coexist with
+    # rows holding the removed value, so the UPDATE below folds every
+    # `ttl_expired` row back to `auto_resolved` — the exact value those closes
+    # carried before this migration existed. The TTL-expiry-vs-observed-recovery
+    # distinction is lost for those rows: the unavoidable cost of reverting the
+    # widened enum, and why the fold MUST precede the re-add (see ordering test).
     op.execute("SET lock_timeout = '10s'")
+    # SAFETY: intentional, reversible-in-kind data loss — see the note above.
     op.execute(f"ALTER TABLE incidents DROP CONSTRAINT IF EXISTS {_CONSTRAINT}")
     op.execute(
         "UPDATE incidents SET close_reason = 'auto_resolved' WHERE close_reason = 'ttl_expired'"
