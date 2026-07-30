@@ -89,6 +89,55 @@ let test_startup_override_ok () =
        (startup_verdict
           ~asset_classes:[ Some "us_option" ] ~allow_override:true))
 
+(* [manages_asset_class] / [flattenable_asset_class]: the two deliberately
+   asymmetric predicates behind [startup_verdict] and the shutdown flatten
+   (issue #1545 — the 2026-07-29 flatten scoping incident). *)
+let manages_asset_class = Sibyl_trading.Preflight.manages_asset_class
+let flattenable_asset_class = Sibyl_trading.Preflight.flattenable_asset_class
+
+let test_manages_us_equity_false () =
+  Alcotest.(check bool) "us_equity -> not managed" false
+    (manages_asset_class (Some "us_equity"))
+
+let test_manages_us_option_true () =
+  Alcotest.(check bool) "us_option -> managed" true
+    (manages_asset_class (Some "us_option"))
+
+let test_manages_crypto_true () =
+  Alcotest.(check bool) "crypto -> managed" true
+    (manages_asset_class (Some "crypto"))
+
+let test_manages_none_true () =
+  Alcotest.(check bool) "None -> managed (fail-closed)" true
+    (manages_asset_class None)
+
+let test_flattenable_us_option_true () =
+  Alcotest.(check bool) "us_option -> flattenable" true
+    (flattenable_asset_class (Some "us_option"))
+
+let test_flattenable_us_equity_false () =
+  Alcotest.(check bool) "us_equity -> not flattenable" false
+    (flattenable_asset_class (Some "us_equity"))
+
+let test_flattenable_crypto_false () =
+  Alcotest.(check bool) "crypto -> not flattenable" false
+    (flattenable_asset_class (Some "crypto"))
+
+let test_flattenable_none_false () =
+  Alcotest.(check bool) "None -> not flattenable (fail-closed)" false
+    (flattenable_asset_class None)
+
+(* The invariant: flattenable => managed. The flatten can never touch
+   anything the startup guard considers not-ours. *)
+let test_flattenable_implies_managed () =
+  let classes = [ Some "us_option"; Some "us_equity"; Some "crypto"; None ] in
+  List.iter classes ~f:(fun ac ->
+    if flattenable_asset_class ac then
+      Alcotest.(check bool)
+        (sprintf "flattenable(%s) -> managed"
+           (Option.value ac ~default:"None"))
+        true (manages_asset_class ac))
+
 let () =
   Alcotest.run "preflight_positions"
     [ ( "verdict"
@@ -106,5 +155,24 @@ let () =
         ; Alcotest.test_case "other_class_trips" `Quick
             test_startup_other_class_trips
         ; Alcotest.test_case "override_ok" `Quick test_startup_override_ok
+        ] )
+    ; ( "asset_class_predicates"
+      , [ Alcotest.test_case "manages_us_equity_false" `Quick
+            test_manages_us_equity_false
+        ; Alcotest.test_case "manages_us_option_true" `Quick
+            test_manages_us_option_true
+        ; Alcotest.test_case "manages_crypto_true" `Quick
+            test_manages_crypto_true
+        ; Alcotest.test_case "manages_none_true" `Quick test_manages_none_true
+        ; Alcotest.test_case "flattenable_us_option_true" `Quick
+            test_flattenable_us_option_true
+        ; Alcotest.test_case "flattenable_us_equity_false" `Quick
+            test_flattenable_us_equity_false
+        ; Alcotest.test_case "flattenable_crypto_false" `Quick
+            test_flattenable_crypto_false
+        ; Alcotest.test_case "flattenable_none_false" `Quick
+            test_flattenable_none_false
+        ; Alcotest.test_case "flattenable_implies_managed" `Quick
+            test_flattenable_implies_managed
         ] )
     ]

@@ -1491,13 +1491,44 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     state.pending_slices <- []
 
   (** Flatten all positions by generating closing orders.
-      Called during graceful shutdown. *)
-  let flatten_positions state ~kill_switch =
-    let%bind pos_result = E.get_positions state.conn in
-    match pos_result with
-    | Error _e ->
-      return ()
-    | Ok positions ->
+      Called during graceful shutdown.
+
+      [?fetch_with_class] is for shared-account venues (Alpaca): the Python
+      equities sleeve books its own holdings on the SAME paper account, so a
+      blind "close every broker position" (the pre-#1545 behavior) placed
+      real closing orders against Festina's equity shares. When supplied,
+      [fetch_with_class] must return each position paired with its
+      broker-native asset_class, and only the ones
+      {!Preflight.flattenable_asset_class} allows (currently: "us_option"
+      only) are closed. Venues with a dedicated account (Deribit/Kalshi/Paper)
+      pass [None] (the default) and flatten everything, unchanged. *)
+  let flatten_positions
+    ?(fetch_with_class :
+        (unit -> ((position * string option) list, string) Result.t Deferred.t)
+        option)
+    state
+    ~kill_switch
+    =
+    let%bind to_flatten =
+      match fetch_with_class with
+      | None ->
+        (* Venues with a dedicated account (Deribit/Kalshi/Paper): unchanged —
+           flatten everything. *)
+        let%bind r = E.get_positions state.conn in
+        return (match r with Error _ -> [] | Ok ps -> ps)
+      | Some fetch ->
+        (* Shared-account venue (Alpaca): close ONLY our own asset classes. *)
+        let%bind r = fetch () in
+        return
+          (match r with
+           | Error _ -> []
+           | Ok pcs ->
+             List.filter_map pcs ~f:(fun (p, ac) ->
+               if Preflight.flattenable_asset_class ac then Some p else None))
+    in
+    match to_flatten with
+    | [] -> return ()
+    | positions ->
       let%bind () =
         Deferred.List.iter ~how:`Sequential positions ~f:(fun (pos : position) ->
           if pos.quantity = 0 then return ()
@@ -1577,6 +1608,9 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ~(reason : string)
     ?(pnl_tracker : Pnl_tracker.t option)
     ?(strategy : Strategy_intf.strategy option)
+    ?(fetch_with_class :
+        (unit -> ((position * string option) list, string) Result.t Deferred.t)
+        option)
     ()
     =
     let all_errors = ref [] in
@@ -1589,7 +1623,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       | None -> return 0
     in
     (* Step 2: Flatten positions *)
-    let%bind () = flatten_positions state ~kill_switch in
+    let%bind () = flatten_positions state ~kill_switch ?fetch_with_class in
     (* Step 3: Save final checkpoint *)
     let%bind positions_at_shutdown, final_equity =
       let%bind pos_res = E.get_positions state.conn in

@@ -269,6 +269,80 @@ let test_stale_cancel_error () =
     return ())
 
 (* ══════════════════════════════════════════════════════════
+   Group 3b: flatten_positions asset-class scoping (issue #1545)
+
+   The shutdown flatten on the shared Alpaca paper account must NEVER close
+   a position belonging to another sleeve (e.g. the Python equities book's
+   "us_equity" holdings). [flatten_positions] takes an optional
+   [?fetch_with_class] — when supplied it filters positions through
+   [Preflight.flattenable_asset_class] (allowlist: "us_option" only) before
+   generating any closing order; when omitted (the Deribit/Kalshi/Paper
+   dedicated-account venues) it flattens everything, unchanged.
+   ══════════════════════════════════════════════════════════ *)
+
+let equity_pos : position =
+  { instrument =
+      Future
+        { underlying = "NVDA"; expiry = Perpetual
+        ; multiplier = 1; tick_size_cents = 1; exchange = Alpaca }
+  ; quantity = 3
+  ; avg_price_cents = 150_00
+  ; unrealized_pnl_cents = 0
+  }
+
+let option_pos : position =
+  { instrument =
+      Option
+        { underlying = "SPY"; strike_cents = 500_00
+        ; option_type = Call; style = American
+        ; expiry = Date.of_string "2026-12-19"
+        ; multiplier = 100; exchange = Alpaca }
+  ; quantity = 1
+  ; avg_price_cents = 300_00
+  ; unrealized_pnl_cents = 0
+  }
+
+(* Test 13: scoped flatten skips the us_equity position, closes the
+   us_option one. *)
+let test_flatten_scoped_skips_non_option () =
+  run_async (fun () ->
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    let state = PaperTrader.create_state conn in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let fetch_with_class () =
+      return (Ok [ (equity_pos, Some "us_equity"); (option_pos, Some "us_option") ])
+    in
+    Alcotest.(check int) "0 orders before flatten" 0 state.total_orders;
+    let%bind () =
+      PaperTrader.flatten_positions state ~kill_switch ~fetch_with_class
+    in
+    Alcotest.(check int) "exactly 1 order (option only)" 1 state.total_orders;
+    return ())
+
+(* Test 14: regression — no ?fetch_with_class -> still flattens everything
+   (Deribit/Kalshi/Paper dedicated-account venues are unaffected). *)
+let test_flatten_unscoped_flattens_everything () =
+  run_async (fun () ->
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = PaperTrader.create_state conn in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let order1 = { id = ""; instrument = btc_perp; side = Buy
+                 ; price_cents = 9510_00; quantity = 2; filled_quantity = 0
+                 ; status = Pending; created_at = Time_ns.now () } in
+    let%bind _r1 = Sibyl_exchange.Paper.place_order conn order1 in
+    Alcotest.(check int) "0 orders before flatten" 0 state.total_orders;
+    let%bind () = PaperTrader.flatten_positions state ~kill_switch in
+    Alcotest.(check int) "1 order after flatten (unscoped)" 1 state.total_orders;
+    let%bind pos_result = Sibyl_exchange.Paper.get_positions conn in
+    let positions = Result.ok_exn pos_result in
+    Alcotest.(check bool) "position flattened" true
+      (List.for_all positions ~f:(fun p -> p.quantity = 0));
+    return ())
+
+(* ══════════════════════════════════════════════════════════
    Group 4: log_shutdown + log_event (4 tests)
    ══════════════════════════════════════════════════════════ *)
 
@@ -362,6 +436,12 @@ let () =
     ; ( "stale_cancel"
       , [ Alcotest.test_case "wired" `Quick test_stale_cancel_wired
         ; Alcotest.test_case "error" `Quick test_stale_cancel_error
+        ] )
+    ; ( "flatten_scope"
+      , [ Alcotest.test_case "scoped_skips_non_option" `Quick
+            test_flatten_scoped_skips_non_option
+        ; Alcotest.test_case "unscoped_flattens_everything" `Quick
+            test_flatten_unscoped_flattens_everything
         ] )
     ; ( "log"
       , [ Alcotest.test_case "shutdown_format" `Quick test_log_shutdown_format
