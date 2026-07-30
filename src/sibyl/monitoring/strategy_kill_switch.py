@@ -374,25 +374,40 @@ def check_all(
 
 
 def _post_slack_alert(strategy: str, reason: str) -> None:
-    """Best-effort Slack alert. Never raises."""
-    url = os.environ.get("SLACK_WEBHOOK_URL", "")
-    if not url:
-        return
-    try:
-        import urllib.request
+    """Alert on a kill-switch trip via the severity router. Never raises.
 
-        msg = (
-            f":rotating_light: *KILL-SWITCH TRIPPED* — `{strategy}`\n"
-            f"Reason: {reason}\n"
-            f"Orchestrator halted. Review + clear with:\n"
-            f"```\nsibyl kill-switches clear {strategy}\n```"
+    Routed through ``WebhookNotifier`` as ``kill_switch``/critical rather than
+    the raw ``SLACK_WEBHOOK_URL`` POST this used to do. The raw path bypassed
+    everything the router provides — the pages channel, the operator mention,
+    the incident row/GitHub ticket — and returned SILENTLY when the env var was
+    unset, so a halted live strategy could page nobody at all (sweep,
+    2026-07-30). A trip is the loudest event this system has; it must not
+    depend on one legacy env var.
+    """
+    try:
+        from sibyl.monitoring.webhooks import EVENT_KILL_SWITCH, WebhookNotifier
+
+        notifier = WebhookNotifier.from_env()
+        if not getattr(notifier.config, "enabled", False):
+            # A kill-switch alert that cannot be delivered is exactly the
+            # silence this path exists to break — say so loudly.
+            logger.error(
+                "KILL-SWITCH TRIPPED for %s (%s) but NO alert channel is "
+                "configured — this trip reached no one.",
+                strategy,
+                reason,
+            )
+            return
+        delivered = notifier.notify_sync(
+            EVENT_KILL_SWITCH,
+            (
+                f"KILL-SWITCH TRIPPED — {strategy}. Reason: {reason}. "
+                f"Orchestrator halted; clear with: sibyl kill-switches clear {strategy}"
+            ),
+            details={"strategy": strategy, "reason": reason},
+            severity="critical",
         )
-        body = json.dumps({"text": msg}).encode()
-        req = urllib.request.Request(
-            url,
-            data=body,
-            headers={"Content-Type": "application/json"},
-        )
-        urllib.request.urlopen(req, timeout=10).read()
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("kill-switch slack post failed: %s", exc)
+        if not delivered:
+            logger.error("kill-switch alert for %s reported NON-DELIVERY", strategy)
+    except Exception as exc:  # noqa: BLE001 — alerting must never wedge the halt
+        logger.warning("kill-switch alert failed: %s", exc)

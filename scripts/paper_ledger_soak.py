@@ -419,11 +419,20 @@ def _fire_webhook(drifted: list[dict[str, Any]]) -> None:
             f"Δreal={d.get('realized_delta_cents')}c)"
             for d in drifted
         )
+        # GRADUATION (operator directive, 2026-07-30): while the fold is a
+        # SHADOW (ADR-013 phase 2) a mismatch means "the fold isn't trusted
+        # yet" -> warning. Once SIBYL_PAPER_LEDGER_CANONICAL=1 the fold IS the
+        # money source-of-truth, so a mismatch is a books-disagree fault and
+        # pages critical (the registry default for ledger_drift). This is the
+        # scheduler the deferred-graduations sweep found missing: the flip is
+        # now automatic with the cutover instead of living in a comment.
+        canonical = os.environ.get("SIBYL_PAPER_LEDGER_CANONICAL") == "1"
         notifier.notify_sync(
             "ledger_drift",
-            f"paper-ledger shadow fold MISMATCH on {len(drifted)} book(s): {books}",
-            {"drifted": drifted},
-            severity="warning",
+            f"paper-ledger {'CANONICAL' if canonical else 'shadow'} fold MISMATCH "
+            f"on {len(drifted)} book(s): {books}",
+            {"drifted": drifted, "canonical": canonical},
+            severity="critical" if canonical else "warning",
         )
     except Exception as exc:  # noqa: BLE001 — best-effort alerting
         logger.warning("ledger-soak webhook dispatch failed: %s", exc)

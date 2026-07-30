@@ -251,7 +251,13 @@ select = ["E", "F", "I", "W", "UP", "BLE"]
 "src/sibyl/log_config.py" = ["BLE001"]
 
 [tool.mypy]
-python_version = "3.11"
+# Must not lag `requires-python` (>=3.13). Analysing as 3.11 makes mypy reject
+# PEP 695 `type X = ...` syntax in third-party stubs it has to parse: numpy
+# 2.5.1 ships it, so `python_version = "3.11"` failed with
+# `numpy/__init__.pyi:737: Type statement is only supported in Python 3.12 and
+# greater [syntax]` and then `errors prevented further checking` — i.e. the
+# whole typecheck job aborted having verified nothing (dependabot #1561).
+python_version = "3.13"
 strict = false
 warn_return_any = true
 warn_unused_configs = true

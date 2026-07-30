@@ -60,3 +60,69 @@ class TestAssess:
         h = assess_dx_paper(_snap(14, 0), prior_cycle=14, prior_orders=0, prior_idle=1, window=2)
         assert h.degenerate is False
         assert h.consecutive_idle == 0
+
+
+class TestDxPaperPageCooldown:
+    """dx-paper health runs HOURLY and a dead engine is a STICKY fault, so a
+    critical (dedup-bypassing) alert every tick would page ~24x/day for one
+    condition (panel review, 2026-07-30). Page on the transition, then at most
+    once per re-alert window; clear on recovery so the next fault is loud."""
+
+    @staticmethod
+    def _state(tmp_path, **fields):
+        import json
+
+        p = tmp_path / "dx_health.json"
+        p.write_text(json.dumps(fields))
+        return p
+
+    def test_first_detection_pages(self, tmp_path):
+        from sibyl.cli import _dx_paper_should_page
+
+        # No stamp (fresh, or cleared by a healthy tick) -> transition -> page.
+        assert _dx_paper_should_page(self._state(tmp_path)) is True
+
+    def test_missing_state_file_pages(self, tmp_path):
+        from sibyl.cli import _dx_paper_should_page
+
+        assert _dx_paper_should_page(tmp_path / "nope.json") is True
+
+    def test_repeat_inside_window_is_suppressed(self, tmp_path):
+        from datetime import UTC, datetime
+
+        from sibyl.cli import _dx_paper_should_page
+
+        recent = datetime.now(UTC).isoformat()
+        assert _dx_paper_should_page(self._state(tmp_path, last_paged_at=recent)) is False
+
+    def test_repeat_after_window_pages_again(self, tmp_path):
+        from datetime import UTC, datetime, timedelta
+
+        from sibyl.cli import _DX_PAPER_REALERT_SECONDS, _dx_paper_should_page
+
+        old = (datetime.now(UTC) - timedelta(seconds=_DX_PAPER_REALERT_SECONDS + 60)).isoformat()
+        assert _dx_paper_should_page(self._state(tmp_path, last_paged_at=old)) is True
+
+    def test_corrupt_state_fails_open_and_pages(self, tmp_path):
+        """A cooldown that suppresses because its OWN bookkeeping broke is
+        worse than a duplicate page."""
+        from sibyl.cli import _dx_paper_should_page
+
+        p = tmp_path / "corrupt.json"
+        p.write_text("{not json")
+        assert _dx_paper_should_page(p) is True
+
+    def test_stamp_roundtrip_and_recovery_clear(self, tmp_path):
+        import json
+
+        from sibyl.cli import _dx_paper_should_page, _dx_paper_stamp
+
+        p = self._state(tmp_path, cycle_count=7)
+        _dx_paper_stamp(p, paged=True)
+        assert "last_paged_at" in json.loads(p.read_text())
+        assert json.loads(p.read_text())["cycle_count"] == 7  # merges, not clobbers
+        assert _dx_paper_should_page(p) is False
+
+        _dx_paper_stamp(p, paged=False)  # recovered
+        assert "last_paged_at" not in json.loads(p.read_text())
+        assert _dx_paper_should_page(p) is True  # next fault is a fresh transition

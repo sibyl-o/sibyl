@@ -400,3 +400,47 @@ class TestFestinaAutoTrip:
         dd, n = result
         assert n == 1
         assert dd == pytest.approx(0.20)
+
+
+class TestKillSwitchAlertRouting:
+    """Sweep 2026-07-30: the trip alert POSTed raw to SLACK_WEBHOOK_URL —
+    bypassing the pages channel, the operator mention, and the incident row —
+    and returned silently when that env var was unset."""
+
+    def test_trip_alert_routes_through_the_severity_router(self, monkeypatch):
+        from unittest.mock import MagicMock
+
+        import sibyl.monitoring.strategy_kill_switch as sks
+        from sibyl.monitoring import webhooks as wh
+
+        notifier = MagicMock()
+        notifier.config.enabled = True
+        notifier.notify_sync.return_value = True
+        monkeypatch.setattr(wh.WebhookNotifier, "from_env", classmethod(lambda cls: notifier))
+        # The legacy raw path keyed on this; it must be irrelevant now.
+        monkeypatch.delenv("SLACK_WEBHOOK_URL", raising=False)
+
+        sks._post_slack_alert("festina", "drawdown breach")
+
+        notifier.notify_sync.assert_called_once()
+        args, kwargs = notifier.notify_sync.call_args
+        assert args[0] == wh.EVENT_KILL_SWITCH
+        assert kwargs["severity"] == "critical"
+        assert "festina" in args[1]
+
+    def test_undeliverable_trip_is_logged_loudly_not_silent(self, monkeypatch, caplog):
+        import logging
+        from unittest.mock import MagicMock
+
+        import sibyl.monitoring.strategy_kill_switch as sks
+        from sibyl.monitoring import webhooks as wh
+
+        notifier = MagicMock()
+        notifier.config.enabled = False
+        monkeypatch.setattr(wh.WebhookNotifier, "from_env", classmethod(lambda cls: notifier))
+
+        with caplog.at_level(logging.ERROR):
+            sks._post_slack_alert("festina", "drawdown breach")
+
+        notifier.notify_sync.assert_not_called()
+        assert any("reached no one" in r.message for r in caplog.records)

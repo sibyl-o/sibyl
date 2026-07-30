@@ -1721,10 +1721,71 @@ def dx_paper_health(
         tmp.write_text(json.dumps(payload, indent=2))
         tmp.replace(sp)
 
-        if (health.degenerate or stale) and alert:
-            _post_dx_paper_alert(health, snap, stale=stale, age_min=age_min)
+        unhealthy = health.degenerate or stale
+        if unhealthy and alert:
+            if _dx_paper_should_page(sp):
+                _post_dx_paper_alert(health, snap, stale=stale, age_min=age_min)
+                # Stamp AFTER the send so a crash mid-alert re-pages rather
+                # than silently starting a 6h cooldown on an undelivered page.
+                _dx_paper_stamp(sp, paged=True)
+        elif not unhealthy:
+            # Recovered: clear the stamp so the NEXT fault pages immediately
+            # (transition-based, not cooldown-suppressed).
+            _dx_paper_stamp(sp, paged=False)
     except Exception as exc:  # noqa: BLE001 — fail-open monitor; never wedge the timer
         console.print(f"dx-paper-health: skipped ({exc})", markup=False)
+
+
+# dx-paper health runs HOURLY and a dead engine is a STICKY fault, so a
+# critical (dedup-bypassing) alert on every tick would page ~24x/day for one
+# condition — the pager-fatigue failure mode that gets a channel muted (panel
+# review, 2026-07-30). Page on the TRANSITION to unhealthy, then at most once
+# per this window while it persists. Mirrors paper_daemon_watchdog's
+# REALERT_SECONDS pattern.
+_DX_PAPER_REALERT_SECONDS = int(os.environ.get("SIBYL_DX_PAPER_REALERT_S", "21600"))  # 6h
+
+
+def _dx_paper_should_page(state_path: Path) -> bool:
+    """True on transition-to-unhealthy or once per re-alert window.
+
+    Fail-OPEN: any state read/write problem pages. A cooldown that swallows an
+    alert because its own bookkeeping broke is worse than a duplicate page.
+    """
+    import json
+    from datetime import UTC, datetime
+
+    try:
+        raw = json.loads(state_path.read_text()) if state_path.exists() else {}
+        last = raw.get("last_paged_at")
+        if not last:
+            return True  # first detection since the last healthy write
+        elapsed = (datetime.now(UTC) - datetime.fromisoformat(last)).total_seconds()
+        return elapsed >= _DX_PAPER_REALERT_SECONDS
+    except Exception:  # noqa: BLE001 — SAFETY: never suppress on a state error
+        return True
+
+
+def _dx_paper_stamp(state_path: Path, *, paged: bool) -> None:
+    """Record/clear the last-paged marker in the existing health snapshot.
+
+    Fail-soft: a stamp failure must never wedge the monitor. Worst case the
+    next tick sees no stamp and pages again (fail-open, same as the reader).
+    """
+    import json
+
+    try:
+        raw = json.loads(state_path.read_text()) if state_path.exists() else {}
+        if paged:
+            from datetime import UTC, datetime
+
+            raw["last_paged_at"] = datetime.now(UTC).isoformat()
+        else:
+            raw.pop("last_paged_at", None)
+        tmp = state_path.with_suffix(state_path.suffix + ".tmp")
+        tmp.write_text(json.dumps(raw, indent=2))
+        tmp.replace(state_path)
+    except Exception:  # noqa: BLE001 — SAFETY: advisory bookkeeping only
+        pass
 
 
 def _post_dx_paper_alert(health, snap, *, stale: bool, age_min: float) -> None:
@@ -1746,7 +1807,11 @@ def _post_dx_paper_alert(health, snap, *, stale: bool, age_min: float) -> None:
                 "consecutive_idle": health.consecutive_idle,
                 "stale": stale,
             },
-            severity="warning",
+            # A dead/degenerate dx engine is the same class as
+            # paper_daemon_down (registered critical): the strategy is silently
+            # not running, and dx-paper feeds the sleeve-NAV decision data.
+            # Was warning with no stated rationale (sweep, 2026-07-30).
+            severity="critical",
         )
     except Exception as exc:  # noqa: BLE001 — never let the alert path wedge the monitor
         console.print(f"dx-paper-health: webhook notify failed ({exc})", markup=False)
