@@ -80,10 +80,36 @@ def test_wrong_uid_is_still_reported(mod, tmp_path, monkeypatch):
     assert mod.still_mis_owned([p], _owner_name()) == [p]
 
 
-def test_unknown_owner_does_not_crash_the_sweep(mod, tmp_path):
+def test_unverifiable_owner_fails_CLOSED(mod, tmp_path):
+    """ "Could not check" must never render as "checked OK".
+
+    This function is the sweep's only verification step — the full-tree second
+    scan that used to catch its mistakes is gone. Returning [] on an
+    unresolvable owner made the caller log "fixed" and exit 0 having verified
+    nothing.
+
+    Reachable, not theoretical: `--owner 1000` makes `chown 1000:1000` succeed
+    while `getpwnam("1000")` raises, and an NSS/LDAP hiccup does the same.
+    """
     p = tmp_path / "f.txt"
     p.write_text("x")
-    assert mod.still_mis_owned([p], "definitely-not-a-real-user-xyzzy") == []
+    assert mod.still_mis_owned([p], "definitely-not-a-real-user-xyzzy") == [p]
+
+
+def test_unstattable_path_fails_CLOSED(mod, tmp_path, monkeypatch):
+    """A path we cannot stat is a path we cannot verify."""
+    p = tmp_path / "f.txt"
+    p.write_text("x")
+
+    real_lstat = Path.lstat
+
+    def _boom(self):
+        if self == p:
+            raise PermissionError(13, "Permission denied")
+        return real_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", _boom)
+    assert mod.still_mis_owned([p], _owner_name()) == [p]
 
 
 def test_describe_owner_reports_identity(mod, tmp_path):

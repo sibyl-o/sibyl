@@ -171,16 +171,27 @@ def still_mis_owned(paths: list[Path], owner: str) -> list[Path]:
     three 6-second windows, against observed nightly failures of 1, 2 and 0. The
     rates match, and the one green night is expected variance rather than health.
 
-    Two outcomes are explicitly NOT failures and must not be counted:
-    a path that no longer exists (a transient temp file), and a path whose inode
-    was replaced (an atomic rename). Both mean chown did its job on what it was
-    given.
+    Two outcomes are explicitly NOT failures and must not be counted: a path
+    that no longer exists (a transient temp file), and a path whose inode was
+    replaced by an atomic rename AND now has the right owner. A replaced inode
+    that is still mis-owned IS reported — the residual race is now milliseconds
+    wide rather than six seconds, which is the actual win. Do not "fix" that by
+    comparing pre/post inodes; it would mask real chown failures.
+
+    Everything this function cannot verify counts as STILL MIS-OWNED. It is the
+    fail-closed backstop for the sweep, and the full-tree second scan that used
+    to catch its mistakes is gone — so "could not check" must never render as
+    "checked OK".
     """
     try:
         want_uid = pwd.getpwnam(owner).pw_uid
     except KeyError:
-        logger.error("unknown owner %r — cannot verify the fix", owner)
-        return []
+        # Reachable: `--owner 1000` makes `chown 1000:1000` succeed while
+        # getpwnam("1000") raises, and an NSS/LDAP hiccup does the same. Empty
+        # would read as "all clear" at the call site and exit 0 having verified
+        # nothing — the same shape as the bug this whole branch exists to fix.
+        logger.error("unknown owner %r — cannot verify the fix; treating all as suspect", owner)
+        return list(paths)
 
     remaining: list[Path] = []
     for p in paths:
@@ -191,7 +202,13 @@ def still_mis_owned(paths: list[Path], owner: str) -> list[Path]:
         except FileNotFoundError:
             continue  # vanished mid-sweep — not a chown failure
         except OSError as exc:  # noqa: PERF203 — per-path tolerance is the point
-            logger.debug("could not re-stat %s: %s", p, exc)
+            # Fail CLOSED. EACCES on a directory that turned 0700 mid-sweep,
+            # ENAMETOOLONG, a transient mount — all previously became "fixed" at
+            # a log level nobody reads. A path we cannot stat is a path we
+            # cannot verify; the worst case is a false "incomplete" that the
+            # next nightly resolves, which is far cheaper than a false green.
+            logger.warning("could not re-stat %s (%s) — counting as unverified", p, exc)
+            remaining.append(p)
     return remaining
 
 
@@ -219,8 +236,7 @@ def maybe_alert(*, count: int, culprit: str | None, sample: list[Path]) -> None:
         notifier = WebhookNotifier.from_env()
         message = (
             f"File-ownership drift in {DEFAULT_ROOT}: {count} files not "
-            f"owned by {DEFAULT_USER}"
-            + (f" (likely culprit: {culprit})" if culprit else "")
+            f"owned by {DEFAULT_USER}" + (f" (likely culprit: {culprit})" if culprit else "")
         )
         notifier.notify_sync(
             event_type=EVENT_SYSTEM,
