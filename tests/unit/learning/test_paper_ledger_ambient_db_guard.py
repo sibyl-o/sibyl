@@ -16,6 +16,7 @@ and surfaced weeks later as an unexplained $5.00 reconciliation drift.
 from __future__ import annotations
 
 import os
+import sys
 from datetime import UTC, datetime
 
 import pytest
@@ -112,20 +113,57 @@ def test_explicit_db_is_allowed():
     assert append_event(_event(), db=_Db()) is True
 
 
-def test_production_path_is_untouched(monkeypatch):
-    """With pytest not advertising itself, the guard is inert.
-
-    This is what keeps the fix from weakening fail-soft on the trading path:
-    the guard is a no-op in production, and a DB failure there still returns
-    False rather than raising.
-    """
-    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+def test_fail_soft_still_swallows_db_errors_with_explicit_db():
+    """The pre-existing contract: a DB error returns False, never raises."""
 
     class _Boom:
         def transaction(self):
             raise RuntimeError("PG down")
 
     assert append_event(_event(), db=_Boom()) is False
+
+
+def test_guard_is_inert_on_the_ambient_path_without_pytest(monkeypatch):
+    """The gate condition itself, exercised on the path the guard intercepts.
+
+    The earlier version of this test passed an explicit ``db=``, so it never
+    reached the ambient branch and could not have caught an inverted or
+    always-on gate. Here ``db=`` is omitted — exactly the incident shape — with
+    pytest's markers removed, and the call must fall through to the normal
+    fail-soft return rather than raising.
+    """
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delitem(sys.modules, "pytest", raising=False)
+
+    import sibyl.db as db_mod
+
+    def _boom_get_db():
+        raise RuntimeError("PG down")
+
+    monkeypatch.setattr(db_mod, "get_db", _boom_get_db, raising=False)
+
+    assert append_event(_event()) is False
+
+
+def test_env_var_alone_does_not_arm_the_guard(monkeypatch):
+    """A stray PYTEST_CURRENT_TEST must not raise inside the trading loop.
+
+    ``AmbientDbWriteUnderTest`` is a BaseException, so if the env var alone
+    armed it, an exported leftover in a production shell would crash the live
+    shadow path — the one thing it is required never to do. Requiring pytest to
+    be imported in-process makes the leak inert.
+    """
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "stale::leftover")
+    monkeypatch.delitem(sys.modules, "pytest", raising=False)
+
+    import sibyl.db as db_mod
+
+    def _boom_get_db():
+        raise RuntimeError("PG down")
+
+    monkeypatch.setattr(db_mod, "get_db", _boom_get_db, raising=False)
+
+    assert append_event(_event()) is False
 
 
 @pytest.mark.integration
