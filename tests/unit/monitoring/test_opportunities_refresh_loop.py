@@ -31,8 +31,21 @@ class _FakeCache:
         return None
 
 
-async def _wait_for(predicate, *, timeout: float = 2.0, step: float = 0.005) -> bool:
-    """Poll until predicate() is truthy or timeout elapses."""
+async def _wait_for(predicate, *, timeout: float = 15.0, step: float = 0.005) -> bool:
+    """Poll until predicate() is truthy or timeout elapses.
+
+    The timeout is a FAILSAFE, not a measurement: the poll returns the instant
+    the predicate holds, so a generous bound costs nothing when the code works
+    and only decides how long a genuine hang takes to report. The previous 2.0 s
+    was tight enough to be a measurement — `test_survives_refresh_exception`
+    (which needs three event-loop turns) failed on PR #1572, a change to ops
+    *shell scripts* that cannot touch this module, and passed 3/3 locally in
+    ~0.12 s. gmk runs eight concurrent CI jobs alongside the paper-trading
+    flywheel, so an asyncio task can simply not be scheduled for seconds.
+
+    If a future regression really does hang the loop, this still fails — 13 s
+    later, with the same message.
+    """
     loop = asyncio.get_event_loop()
     deadline = loop.time() + timeout
     while loop.time() < deadline:
