@@ -174,11 +174,10 @@ audit-wiring *ARGS:
 # the README stopped mentioning new files" backlog. Mention-anywhere, not a
 # table-row requirement (see the script docstring for why). `--check` (the CI
 # ratchet: fail on a NEW unacknowledged undocumented module) runs in `just pre-push`.
-# `--symbols` is a separate, report-only, NOT-gated advisory lint — see docstring.
-#   just audit-docs                    # full report
-#   just audit-docs --check            # gate
-#   just audit-docs --update-baseline
-#   just audit-docs --symbols          # advisory symbol-existence lint (report-only)
+#   just audit-docs                            # full report
+#   just audit-docs --check                    # gate
+#   just audit-docs --update-baseline          # shrink-only: prune covered/gone entries
+#   just audit-docs --update-baseline --admit-new  # also admit new entries, printed loudly
 audit-docs *ARGS:
     uv run python scripts/audit_docs_coverage.py {{ARGS}}
 

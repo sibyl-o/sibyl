@@ -80,6 +80,36 @@ def test_mention_inside_another_rows_cell_counts_but_true_omission_fails(tmp_pat
     assert "src/sibyl/pkg/gamma.py" in unmentioned, "mentioned nowhere must still fail"
 
 
+def test_global_doc_bare_basename_does_not_cover_but_qualified_does(tmp_path, monkeypatch):
+    mod = _load_module()
+    _patch_root(monkeypatch, mod, tmp_path)
+
+    d = _mkdir(tmp_path / "src" / "sibyl" / "domainx")
+    (d / "README.md").write_text("# DomainX\n\nNo mention of any module here.\n")
+    (d / "bare_only.py").write_text("def a():\n    pass\n")
+    (d / "short_qualified.py").write_text("def b():\n    pass\n")
+    (d / "full_qualified.py").write_text("def c():\n    pass\n")
+
+    kc = tmp_path / "docs" / "KEY_CLASSES.md"
+    kc.parent.mkdir(parents=True, exist_ok=True)
+    kc.write_text(
+        "Some doc mentions `bare_only.py` with no directory context at all.\n"
+        "Another line references `domainx/short_qualified.py` explicitly.\n"
+        "A third references `src/sibyl/domainx/full_qualified.py` with the full prefix.\n"
+    )
+
+    unmentioned = set(mod.detect())
+    assert "src/sibyl/domainx/bare_only.py" in unmentioned, (
+        "a bare basename mention in a GLOBAL doc must NOT count as coverage"
+    )
+    assert "src/sibyl/domainx/short_qualified.py" not in unmentioned, (
+        "a dir/basename-qualified mention in a GLOBAL doc must count"
+    )
+    assert "src/sibyl/domainx/full_qualified.py" not in unmentioned, (
+        "a src/sibyl/dir/basename-qualified mention in a GLOBAL doc must count"
+    )
+
+
 def test_dir_without_readme_is_skipped_entirely(tmp_path, monkeypatch):
     mod = _load_module()
     _patch_root(monkeypatch, mod, tmp_path)
@@ -140,7 +170,9 @@ def test_check_passes_when_baselined_and_fails_when_not(tmp_path, monkeypatch, c
     assert rc == 0
 
 
-def test_update_baseline_seeds_new_entries_with_a_note(tmp_path, monkeypatch):
+def test_update_baseline_default_is_shrink_only_and_declines_new_entries(
+    tmp_path, monkeypatch, capsys
+):
     mod = _load_module()
     _patch_root(monkeypatch, mod, tmp_path)
 
@@ -148,37 +180,60 @@ def test_update_baseline_seeds_new_entries_with_a_note(tmp_path, monkeypatch):
     (d / "README.md").write_text("# Seed\n\nNothing mentioned.\n")
     (d / "orphan.py").write_text("def x():\n    pass\n")
 
-    mod.cmd_update_baseline()
+    rc = mod.cmd_update_baseline(admit_new=False)
+    assert rc == 0
     baseline = mod.load_baseline()
-    assert "src/sibyl/seed/orphan.py" in baseline
-    assert baseline["src/sibyl/seed/orphan.py"]["note"]  # non-empty, shrinking-backlog framing
+    assert "src/sibyl/seed/orphan.py" not in baseline, (
+        "--update-baseline without --admit-new must NOT add new entries"
+    )
+    out = capsys.readouterr().out
+    assert "src/sibyl/seed/orphan.py" in out, "declined entries must be printed"
+    assert "DECLINED" in out
+    assert "--admit-new" in out
 
 
-# --- Part 2: advisory symbol-existence lint ----------------------------------
-
-
-def test_symbol_lint_flags_missing_symbol_but_not_present_one(tmp_path, monkeypatch, capsys):
+def test_update_baseline_admit_new_adds_entries_loudly(tmp_path, monkeypatch, capsys):
     mod = _load_module()
     _patch_root(monkeypatch, mod, tmp_path)
 
-    d = _mkdir(tmp_path / "src" / "sibyl" / "symtest")
-    (d / "README.md").write_text(
-        "# Symtest\n\n"
-        "| File | Purpose |\n"
-        "|---|---|\n"
-        "| `sym.py` | `RealFunc` handles the real case; `FakeFunc` handles a renamed/removed one. |\n"
-    )
-    (d / "sym.py").write_text("def RealFunc():\n    pass\n")
+    d = _mkdir(tmp_path / "src" / "sibyl" / "seed")
+    (d / "README.md").write_text("# Seed\n\nNothing mentioned.\n")
+    (d / "orphan.py").write_text("def x():\n    pass\n")
 
-    findings = mod._symbol_findings()
-    tokens = {f.token for f in findings}
-    assert "FakeFunc" in tokens, "an absent backticked identifier must be flagged"
-    assert "RealFunc" not in tokens, "a present backticked identifier must NOT be flagged"
-
-    rc = mod.cmd_symbols()
+    rc = mod.cmd_update_baseline(admit_new=True)
+    assert rc == 0
+    baseline = mod.load_baseline()
+    assert "src/sibyl/seed/orphan.py" in baseline
+    assert baseline["src/sibyl/seed/orphan.py"]["note"]  # non-empty, shrinking-backlog framing
     out = capsys.readouterr().out
-    assert rc == 0, "--symbols must always exit 0, even with findings"
-    assert "FakeFunc" in out
+    assert "ADMITTED" in out
+    assert "src/sibyl/seed/orphan.py" in out
+
+
+def test_update_baseline_prunes_covered_and_missing_entries(tmp_path, monkeypatch):
+    mod = _load_module()
+    _patch_root(monkeypatch, mod, tmp_path)
+
+    d = _mkdir(tmp_path / "src" / "sibyl" / "prune")
+    (d / "README.md").write_text("# Prune\n\nMentions `known.py` right here.\n")
+    (d / "known.py").write_text("def f():\n    pass\n")
+
+    mod.BASELINE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    mod.BASELINE_PATH.write_text(
+        json.dumps(
+            {
+                # now covered by the README mention above -> must be pruned
+                "src/sibyl/prune/known.py": {"note": "stale"},
+                # file no longer exists -> must be pruned
+                "src/sibyl/prune/gone.py": {"note": "stale"},
+            }
+        )
+        + "\n"
+    )
+
+    mod.cmd_update_baseline(admit_new=False)
+    baseline = mod.load_baseline()
+    assert baseline == {}
 
 
 def test_check_fails_loudly_when_nothing_was_scanned(monkeypatch, capsys):

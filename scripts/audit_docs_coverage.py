@@ -23,14 +23,25 @@ row in its directory README's Component Table" — was REJECTED for three reason
      any check that greps the whole README for a filename passes falsely as a row-
      existence check.
 
-So this is a MENTION-ANYWHERE ratchet instead: a module counts as documented if its
-basename appears anywhere in a small fixed set of docs that should know about it —
-prose is fine, a table row is not required. The point is "never silently forgotten",
-not "has a table row". A known, accepted limitation of this looser bar: a mention
-inside someone ELSE's row (or another domain's same-named file, e.g. every domain
-has a `model.py`) still counts — same shape as the `portal_routes.py` false-positive
-above, just deliberately embraced here rather than fixed, because fixing it means
-rebuilding the rejected row-coverage design.
+So this is a MENTION-ANYWHERE ratchet, DIRECTORY-SCOPED (panel follow-up review,
+2026-07-30): a module counts as documented if EITHER —
+
+  * its basename appears anywhere in ITS OWN directory's `README.md` or `CLAUDE.md`
+    (prose is fine, a table row is not required — the point is "never silently
+    forgotten", not "has a table row"); OR
+  * a PATH-QUALIFIED mention — the parent directory plus the basename, e.g.
+    `monitoring/incident_store.py` (also accepted with the full `src/sibyl/`
+    prefix) — appears in one of the global docs (`docs/KEY_CLASSES.md`,
+    `.claude/rules/*.md`).
+
+A BARE basename mention in a global doc no longer counts. The original
+mention-anywhere design let a single `model.py` mention anywhere in
+`docs/KEY_CLASSES.md` "cover" all ~26 same-named files across domains, making the
+gate unfalsifiable for exactly the common basenames most likely to collide. The
+still-accepted looser case is a mention inside ANOTHER row's cell within the SAME
+directory's own README (e.g. `alpha.py`'s row prose says "see beta.py") — that
+stays mention-anywhere, not row-exact, because fixing that shape means rebuilding
+the rejected row-coverage design from point 1 above.
 
 Only subsystem dirs that ALREADY have a README.md are considered — this never
 demands a README where the repo's threshold-based convention says none belongs
@@ -42,27 +53,23 @@ Modes:
                          unmentioned modules (baseline-flagged vs new)
   --check                CI gate: exit 1 on a NEW unmentioned module not in the
                          baseline (`docs/docs_coverage_baseline.json`)
-  --update-baseline      re-seed the baseline from the current scan (preserves
-                         existing notes; new entries get a TODO note)
-  --symbols              ADVISORY ONLY, ALWAYS exits 0. A separate, unrelated-to-
-                         the-ratchet drift signal: for each Component Table row
-                         (`| \\`file.py\\` | ... |`), extract backticked tokens from
-                         the purpose cell that look like Python identifiers and
-                         check each against the names actually defined in that file
-                         (ast-based: module-level classes/functions/assigned
-                         constants). This catches a named symbol that doesn't exist
-                         or was renamed. It is NOT wired into --check: backticked
-                         tokens in prose include plenty of non-symbols (env vars,
-                         SQL, states, other modules' names) and the false-positive
-                         rate hasn't been measured yet.
+  --update-baseline      SHRINK-ONLY by default: prunes baseline entries that are
+                         now covered or whose file no longer exists, and REFUSES to
+                         add new unmentioned modules (prints what it declined). Pass
+                         --admit-new to permit additions — the real failure mode for
+                         a solo operator is reflexively re-baselining on every
+                         pre-push failure, which grows the backlog silently and
+                         makes the gate decorative; shrink-only-by-default forces
+                         growth to be a deliberate, visible act instead.
+  --admit-new            Modifier for --update-baseline: allow adding newly
+                         unmentioned modules to the baseline, printing each one
+                         loudly as it's admitted. No effect without --update-baseline.
 """
 
 from __future__ import annotations
 
 import argparse
-import ast
 import json
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -72,8 +79,12 @@ KEY_CLASSES_PATH = ROOT / "docs" / "KEY_CLASSES.md"
 RULES_DIR = ROOT / ".claude" / "rules"
 BASELINE_PATH = ROOT / "docs" / "docs_coverage_baseline.json"
 
-_ROW_RE = re.compile(r"^\|\s*`([A-Za-z_][A-Za-z0-9_./-]*\.py)`\s*\|(.*)\|\s*$")
-_TOKEN_RE = re.compile(r"`([A-Za-z_][A-Za-z0-9_]*(?:\(\))?)`")
+_ADMIT_TODO = (
+    "TODO: mention this module in its own directory's README.md/CLAUDE.md, or with a "
+    "path-qualified mention (e.g. `monitoring/incident_store.py`) in docs/KEY_CLASSES.md "
+    "or a .claude/rules/*.md file — or replace this TODO with why it stays undocumented. "
+    "This baseline is a shrinking backlog, not a permanent allowlist."
+)
 
 
 def _read_text(p: Path) -> str:
@@ -113,21 +124,24 @@ class ScanResult:
 
 
 def _scan() -> ScanResult:
-    key_classes_text = _read_text(KEY_CLASSES_PATH)
-    rules_text = _rules_text()
+    global_text = _read_text(KEY_CLASSES_PATH) + "\n" + _rules_text()
     dirs = _subsystem_dirs()
     unmentioned: list[str] = []
     n_modules = 0
     for d in dirs:
         readme_text = _read_text(d / "README.md")
         claude_text = _read_text(d / "CLAUDE.md")
+        own_text = readme_text + "\n" + claude_text
         for f in _modules(d):
             n_modules += 1
             basename = f.name
-            sources = (readme_text, claude_text, key_classes_text, rules_text)
-            mentioned = any(basename in text for text in sources)
+            rel_from_root = f.relative_to(ROOT).as_posix()
+            rel_from_src = f.relative_to(SRC).as_posix()
+            mentioned = (
+                basename in own_text or rel_from_root in global_text or rel_from_src in global_text
+            )
             if not mentioned:
-                unmentioned.append(str(f.relative_to(ROOT)))
+                unmentioned.append(rel_from_root)
     return ScanResult(n_subsystems=len(dirs), n_modules=n_modules, unmentioned=sorted(unmentioned))
 
 
@@ -140,6 +154,22 @@ def load_baseline() -> dict[str, dict]:
     if not BASELINE_PATH.is_file():
         return {}
     return json.loads(BASELINE_PATH.read_text())
+
+
+def _write_baseline(entries: dict[str, dict]) -> None:
+    """Serialize sorted, one entry per line — so a diff shows exactly what grew/shrank.
+
+    `json.dumps(..., indent=2)` would explode each entry across 3 lines, burying a
+    single added/removed module inside brace noise. One line per key keeps `git diff`
+    on the baseline file legible (and growth visually obvious, which is the point).
+    """
+    items = sorted(entries.items())
+    lines = ["{"]
+    for i, (k, v) in enumerate(items):
+        comma = "," if i < len(items) - 1 else ""
+        lines.append(f"  {json.dumps(k)}: {json.dumps(v)}{comma}")
+    lines.append("}")
+    BASELINE_PATH.write_text("\n".join(lines) + "\n")
 
 
 def cmd_check() -> int:
@@ -171,14 +201,20 @@ def cmd_check() -> int:
         print(
             "\n  Mention it somewhere in its subsystem's README.md (prose is fine — no\n"
             '  table row required; see CLAUDE.md "Project Organization": directory\n'
-            "  READMEs are threshold-based, not exhaustive module indexes), or add it\n"
-            f"  to {rel} with a note explaining why it's still undocumented. Helper:\n"
-            "    uv run python scripts/audit_docs_coverage.py --update-baseline   (then edit note)"
+            "  READMEs are threshold-based, not exhaustive module indexes) — a bare\n"
+            "  basename mention only counts there; a global doc mention (KEY_CLASSES.md\n"
+            "  / .claude/rules/*.md) must be path-qualified, e.g. `monitoring/foo.py` —\n"
+            f"  or add it to {rel} with a note explaining why it's still undocumented.\n"
+            "  Helper:\n"
+            "    uv run python scripts/audit_docs_coverage.py --update-baseline --admit-new"
         )
         return 1
     msg = "✓ docs-coverage audit: no unacknowledged undocumented modules."
     if gone:
-        msg += f"  ({len(gone)} baseline entries now documented — prune them.)"
+        msg += (
+            f"  ({len(gone)} baseline entries are now documented — run "
+            "`just audit-docs --update-baseline` to shrink.)"
+        )
     print(msg)
     return 0
 
@@ -201,95 +237,59 @@ def cmd_report() -> int:
     return 0
 
 
-def cmd_update_baseline() -> int:
-    current = detect()
+def cmd_update_baseline(*, admit_new: bool) -> int:
+    """Shrink-only by default: prune covered/gone entries, refuse new additions.
+
+    `--admit-new` is the deliberate escape hatch. Without it, every declined
+    addition is printed so the operator knows exactly what to go document (or
+    re-run with --admit-new for).
+    """
+    current = set(detect())
     baseline = load_baseline()
-    out: dict[str, dict] = {}
-    added = 0
-    todo = (
-        "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, "
-        "or a .claude/rules/*.md file — or replace this TODO with why it stays undocumented. "
-        "This baseline is a shrinking backlog, not a permanent allowlist."
-    )
-    for m in current:
-        if m in baseline:
-            out[m] = baseline[m]
+
+    kept: dict[str, dict] = {}
+    pruned: list[str] = []
+    for path, entry in baseline.items():
+        if path in current:
+            kept[path] = entry
         else:
-            out[m] = {"note": todo}
-            added += 1
-    BASELINE_PATH.write_text(json.dumps(out, indent=2, sort_keys=True) + "\n")
-    pruned = len(baseline) - (len(out) - added)
-    print(f"baseline updated: {len(out)} entries (+{added} new, {pruned} pruned).")
-    if added:
-        print("  → classify the new TODO entries (mention the module, or write a real note) first.")
-    return 0
+            pruned.append(path)
 
+    new = sorted(current - set(baseline))
+    admitted: list[str] = []
+    declined: list[str] = []
+    if admit_new:
+        for m in new:
+            kept[m] = {"note": _ADMIT_TODO}
+            admitted.append(m)
+    else:
+        declined = new
 
-# --- Part 2: advisory symbol-existence lint (report-only, never gated) --------
+    _write_baseline(kept)
 
-
-def _defined_names(p: Path) -> set[str]:
-    """Module-level ClassDef/FunctionDef/AsyncFunctionDef names + assigned NAME constants."""
-    try:
-        tree = ast.parse(_read_text(p))
-    except SyntaxError:
-        return set()
-    names: set[str] = set()
-    for node in tree.body:
-        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            names.add(node.name)
-        elif isinstance(node, ast.Assign):
-            for t in node.targets:
-                if isinstance(t, ast.Name):
-                    names.add(t.id)
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            names.add(node.target.id)
-    return names
-
-
-@dataclass
-class SymbolFinding:
-    file: str  # repo-relative path of the module the row is about
-    token: str  # the backticked token as written (may include a trailing "()")
-
-
-def _symbol_findings() -> list[SymbolFinding]:
-    findings: list[SymbolFinding] = []
-    for d in _subsystem_dirs():
-        readme_text = _read_text(d / "README.md")
-        for line in readme_text.splitlines():
-            m = _ROW_RE.match(line.strip())
-            if not m:
-                continue
-            filename, cell = m.group(1), m.group(2)
-            target = d / filename
-            if not target.is_file():
-                continue  # row's file doesn't live in this dir — out of scope here
-            defined = _defined_names(target)
-            for tok in _TOKEN_RE.findall(cell):
-                ident = tok[:-2] if tok.endswith("()") else tok
-                if ident not in defined:
-                    findings.append(SymbolFinding(file=str(target.relative_to(ROOT)), token=tok))
-    return findings
-
-
-def cmd_symbols() -> int:
-    findings = _symbol_findings()
     print(
-        "Symbol lint (ADVISORY — report-only, false-positive rate not yet measured; "
-        "NOT wired into --check)\n"
+        f"baseline updated: {len(kept)} entries "
+        f"(pruned {len(pruned)}, admitted {len(admitted)}, declined {len(declined)})."
     )
-    if not findings:
-        print("  0 findings.")
-        return 0
-    by_file: dict[str, list[str]] = {}
-    for f in findings:
-        by_file.setdefault(f.file, []).append(f.token)
-    for rel, toks in sorted(by_file.items()):
-        print(f"  {rel}  ({len(toks)})")
-        for t in toks:
-            print(f"    `{t}`")
-    print(f"\n{len(findings)} total finding(s) across {len(by_file)} file(s).")
+    for p in sorted(pruned):
+        print(f"  pruned (now covered or file gone): {p}")
+    if admitted:
+        print(f"\n{len(admitted)} new module(s) ADMITTED to the baseline:")
+        for m in admitted:
+            print(f"  + {m}")
+    if declined:
+        print(
+            f"\n{len(declined)} new undocumented module(s) DECLINED "
+            "(--update-baseline is shrink-only by default):"
+        )
+        for m in declined:
+            print(f"  ✗ {m}")
+        print(
+            "\n  Document them (own directory's README.md/CLAUDE.md, or a path-qualified\n"
+            "  mention in docs/KEY_CLASSES.md / .claude/rules/*.md), or admit them\n"
+            "  deliberately:\n"
+            "    uv run python scripts/audit_docs_coverage.py --update-baseline --admit-new"
+        )
     return 0
 
 
@@ -302,19 +302,21 @@ def main(argv: list[str] | None = None) -> int:
         help="CI gate: fail on new unacknowledged undocumented modules.",
     )
     g.add_argument("--report", action="store_true", help="Full report (default).")
-    g.add_argument("--update-baseline", action="store_true", help="Re-seed baseline from the scan.")
     g.add_argument(
-        "--symbols",
+        "--update-baseline",
         action="store_true",
-        help="Advisory symbol-existence lint (report-only, always exits 0, not gated).",
+        help="Prune baseline entries now covered or gone (shrink-only; see --admit-new).",
+    )
+    ap.add_argument(
+        "--admit-new",
+        action="store_true",
+        help="With --update-baseline: also admit newly unmentioned modules (printed loudly).",
     )
     args = ap.parse_args(argv)
     if args.check:
         return cmd_check()
     if args.update_baseline:
-        return cmd_update_baseline()
-    if args.symbols:
-        return cmd_symbols()
+        return cmd_update_baseline(admit_new=args.admit_new)
     return cmd_report()
 
 

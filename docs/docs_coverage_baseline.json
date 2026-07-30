@@ -1,794 +1,277 @@
 {
-  "src/sibyl/auditing/warn_delta.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/autopilot/promotion_candidates.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/backtesting/festina_gamma_backtest.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/american_pricer.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/bracket_scan.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/cohort_shadow.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/cohort_shadow_daemon.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/cohort_training.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/deep_hedge_trainer.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/directional_converter.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/event_ladder.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/feature_history.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/flywheel_status.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/har_model.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/mev_loader.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/offline_gate.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/polymarket_trade_detector.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/pretrainer.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/rolling_calibration.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/sequence_builder.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/settlement_poller.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/single_expert_predictor.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/skew_shift.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/stacker_gate.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/uncertain_vol.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/wavenet_model.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/crypto/wavenet_trainer.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/economics/distribution_model.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/economics/fomc_roberta.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/economics/market_scanner.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/active_extension.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/altdata_loader.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/analysis_cache.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/analysis_prompts.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/bayesian_portfolio.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/bayesian_update_subscriber.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/buy_dip_analysis.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/causal_regime_portfolio.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/conditional_autoencoder.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/contract_generator.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/cross_sectional.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/dark_pool_signals.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/dl_factor_alpha.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/dl_stacker.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/earnings_transcripts.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/filing_analyzer.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/firm_characteristics.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/forecast_dispersion.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/formula_features.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/fundamental_momentum.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/horizon_ensemble.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/ibs_calculator.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/insider_cluster.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/iv_skew_signal.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/ivol_puzzle.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/macro_features.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/missing_handler.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/moat_scorer.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/overreaction_detector.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/pooled_alpha.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/predictor_shrinkage.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/quality_screen.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/regularized_portfolio.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/retrieval.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/retrieval_adapter.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/sdf_spillover.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/sector_extractor.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/sector_momentum.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/sector_trainer.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/serving_features.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/supply_chain_analyzer.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/technical_indicators.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/temporal_fusion.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/vol_arb_scanner.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/volume_anomaly.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/equities/vrp_calculator.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/mlb/cohort_shadow.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/mlb/cohort_shadow_daemon.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/mlb/contract_generator.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/mlb/factor_portfolio.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/nfl/calibration_benchmark.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/nfl/cohort_shadow.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/nfl/cohort_shadow_daemon.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/nfl/contract_generator.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/nhl/cohort_shadow.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/nhl/cohort_shadow_daemon.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/nhl/contract_generator.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/bayesian_matchup.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/binary_event_dedup.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/cohort_runner.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/conditioned_prompting.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/crypto_vol_bridge.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/event_impact.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/gnn_matchup.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/hangover_effect.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/lstm_sports.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/model_diagnostics.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/network_ranking.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/news_dedup.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/odds_movement.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/ordinal_regression.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/point_process_ranking.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/polymarket_domain_classifier.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/scalar_bracket.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/semantic_clustering.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/spread_distribution.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/starvation_guard.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/synthetic_augmentation.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/tabular_single_expert.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/text_baseline.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/ts_imputation.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/universal_contract_matcher.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/shared/win_strength.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/weather/bayesian_update_subscriber.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/weather/city_codes.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/weather/cycle_sniper.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/weather/hrrr_override.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/weather/ladder_cache.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/weather/pair_trader.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/weather/precip_timing.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/weather/spatial_correlation.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/weather/tail_harvester.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/weather/threshold_arb.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/domains/weather/weather_mm.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/execution/fill_tracker.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/execution/options_data_writer.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/execution/options_proxy.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/execution/order_ledger.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/execution/rl_deploy_gate.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/execution/strategy_cost_presets.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/execution/wallet_cluster.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/execution/wallet_profiler.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/active_learning.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/anomaly_dedup_store.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/attention_selection.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/auto_deprecate.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/calibration_metrics.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/causal_selector.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/claude_print_invoker.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/conditioner.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/conditioning.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/conditioning_eval.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/conformal_gbdt.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/credit_regime.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/crypto_hmm_regime.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/curated_playbooks.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/discrete_tokenizer.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/ensemble_pruning.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/feature_injection.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/feature_promotion.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/feature_store.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/feature_validator.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/horizon_optimizer.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/hurst_regime.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/icl_vol_forecast.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/isotonic_calibration.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/lesson_relevance.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/lessons_vector.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/macro_regime.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/masked_autoencoder.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/mtm_settler.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/multi_target.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/neural_stacker.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/operator_model.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/paper_ledger.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/paper_ledger_mtm.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/permutation_importance_selector.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/persistent_calibration_subscriber.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/pg_event_bus.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/playbook_bridges.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/playbook_store.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/playbook_vector.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/regime_router.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/regime_transition_publisher.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/sequence_expert.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/tabnet_model.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/tabpfn_generator.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/ticker_domain_resolver.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/tokenized_transformer.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/trade_reviewer.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/trajectory_index.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/learning/xgenboost_augmentor.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/llm/self_consistency.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/markets/continuous_series.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/markets/futures_registry.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/markets/instruments.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/markets/roll_scheduler.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/anomaly_explainer.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/audit_trail.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/book_dormancy.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/calibration_drift_alerting.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/clv_tracker.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/daily_briefing.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/drift_scale.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/dx_paper_health.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/efficiency_test.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/feed_health.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/freshness_sidecar.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/futures_panel.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/ibkr_connectivity.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/live_line_tracker.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/liveness_watchdog.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/llm_nlq.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/llm_tools.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/manipulation_detector.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/model_performance.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/opportunities_endpoint.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/options_position_tracker.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/paper_soak.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/paper_state_db.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/pnl_history.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/portal_grafana_proxy.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/portal_routes_memory.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/recommendations.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/recommendations_panel.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/reconciliation_report.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/return_stats.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/risk_analytics.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/strategy_attribution.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/strategy_correlation.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/tail_dependence.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/tca.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/tournament_leaderboard.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/trade_starvation.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/vrp_pnl_decomp.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/monitoring/weather_crps.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/positions/balances.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/research/retrain_consumer.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/research/tournament_posteriors.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/risk/adaptive_window.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/risk/correlation_stress_state.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/risk/data_quality_halt.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/risk/dcc.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/risk/festina_gate.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/risk/margin_gate.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/risk/margin_manager.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/risk/prediction_quality_gate.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/risk/stress_scenarios.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/risk/var_backtest.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/boltzmann_kelly.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/calendar_overlay.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/cem_allocator.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/cpo.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/es_stress_bias.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/ev_selectivity.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/friction_kelly.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/funding_harvest.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/funding_orchestrator.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/garch_vol.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/graphical_portfolio.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/kelly_options.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/kelly_vix.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/ocaml_paper_returns.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/put_write_orchestrator.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/regime_sizing.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/tail_convexity.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/tournament_bandit.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/validator_outcome_ledger.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/vix_stress_bias.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/vol_mr_analysis.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/volga_sizing.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/vrp_regime.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/weather_straddle.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  },
-  "src/sibyl/trading/whalley_wilmott.py": {
-    "note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."
-  }
+  "src/sibyl/auditing/warn_delta.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/autopilot/promotion_candidates.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/backtesting/festina_gamma_backtest.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/american_pricer.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/bayesian_expert.py": {"note": "TODO: mention this module in its own directory's README.md/CLAUDE.md, or with a path-qualified mention (e.g. `monitoring/incident_store.py`) in docs/KEY_CLASSES.md or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/bracket_scan.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/cohort_shadow.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/cohort_shadow_daemon.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/cohort_training.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/copy_trade_executor.py": {"note": "TODO: mention this module in its own directory's README.md/CLAUDE.md, or with a path-qualified mention (e.g. `monitoring/incident_store.py`) in docs/KEY_CLASSES.md or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/deep_hedge_trainer.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/directional_converter.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/event_ladder.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/feature_history.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/flywheel_status.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/har_model.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/mev_loader.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/offline_gate.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/polymarket_trade_detector.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/pretrainer.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/rolling_calibration.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/sequence_builder.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/settlement_poller.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/single_expert_predictor.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/skew_shift.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/stacker_gate.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/uncertain_vol.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/wavenet_model.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/crypto/wavenet_trainer.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/economics/distribution_model.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/economics/fomc_roberta.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/economics/market_scanner.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/active_extension.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/altdata_loader.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/analysis_cache.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/analysis_prompts.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/bayesian_portfolio.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/bayesian_update_subscriber.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/buy_dip_analysis.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/causal_regime_portfolio.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/conditional_autoencoder.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/contract_generator.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/cross_sectional.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/dark_pool_signals.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/dl_factor_alpha.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/dl_stacker.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/earnings_transcripts.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/filing_analyzer.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/firm_characteristics.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/forecast_dispersion.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/formula_features.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/fundamental_momentum.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/horizon_ensemble.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/ibs_calculator.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/insider_cluster.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/iv_skew_signal.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/ivol_puzzle.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/macro_features.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/missing_handler.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/moat_scorer.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/overreaction_detector.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/pooled_alpha.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/predictor_shrinkage.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/quality_screen.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/regime_features.py": {"note": "TODO: mention this module in its own directory's README.md/CLAUDE.md, or with a path-qualified mention (e.g. `monitoring/incident_store.py`) in docs/KEY_CLASSES.md or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/regularized_portfolio.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/retrieval.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/retrieval_adapter.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/sdf_spillover.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/sector_extractor.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/sector_momentum.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/sector_trainer.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/serving_features.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/supply_chain_analyzer.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/technical_indicators.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/temporal_fusion.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/vol_arb_scanner.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/volume_anomaly.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/equities/vrp_calculator.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/mlb/cohort_shadow.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/mlb/cohort_shadow_daemon.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/mlb/contract_generator.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/mlb/factor_portfolio.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/nfl/bayesian_expert.py": {"note": "TODO: mention this module in its own directory's README.md/CLAUDE.md, or with a path-qualified mention (e.g. `monitoring/incident_store.py`) in docs/KEY_CLASSES.md or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/nfl/calibration_benchmark.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/nfl/cohort_shadow.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/nfl/cohort_shadow_daemon.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/nfl/contract_generator.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/nhl/bayesian_expert.py": {"note": "TODO: mention this module in its own directory's README.md/CLAUDE.md, or with a path-qualified mention (e.g. `monitoring/incident_store.py`) in docs/KEY_CLASSES.md or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/nhl/cohort_shadow.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/nhl/cohort_shadow_daemon.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/nhl/contract_generator.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/bayesian_matchup.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/binary_event_dedup.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/cohort_runner.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/conditioned_prompting.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/crypto_vol_bridge.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/event_impact.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/gnn_matchup.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/hangover_effect.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/lstm_sports.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/model_diagnostics.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/network_ranking.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/news_dedup.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/odds_movement.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/ordinal_regression.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/point_process_ranking.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/polymarket_domain_classifier.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/scalar_bracket.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/semantic_clustering.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/spread_distribution.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/starvation_guard.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/synthetic_augmentation.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/tabular_single_expert.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/text_baseline.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/ts_imputation.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/universal_contract_matcher.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/shared/win_strength.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/weather/backtest.py": {"note": "TODO: mention this module in its own directory's README.md/CLAUDE.md, or with a path-qualified mention (e.g. `monitoring/incident_store.py`) in docs/KEY_CLASSES.md or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/weather/bayesian_update_subscriber.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/weather/city_codes.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/weather/cycle_sniper.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/weather/hrrr_override.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/weather/ladder_cache.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/weather/pair_trader.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/weather/precip_timing.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/weather/spatial_correlation.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/weather/strategy_wrapper.py": {"note": "TODO: mention this module in its own directory's README.md/CLAUDE.md, or with a path-qualified mention (e.g. `monitoring/incident_store.py`) in docs/KEY_CLASSES.md or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/weather/tail_harvester.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/weather/threshold_arb.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/domains/weather/weather_mm.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/execution/fill_tracker.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/execution/option_intent_ports.py": {"note": "TODO: mention this module in its own directory's README.md/CLAUDE.md, or with a path-qualified mention (e.g. `monitoring/incident_store.py`) in docs/KEY_CLASSES.md or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/execution/options_data_writer.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/execution/options_proxy.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/execution/order_ledger.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/execution/rl_deploy_gate.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/execution/strategy_cost_presets.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/execution/wallet_cluster.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/execution/wallet_profiler.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/active_learning.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/anomaly_dedup_store.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/attention_selection.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/auto_deprecate.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/calibration_metrics.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/causal_selector.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/claude_print_invoker.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/conditioner.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/conditioning.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/conditioning_eval.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/conformal_gbdt.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/credit_regime.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/crypto_hmm_regime.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/curated_playbooks.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/discrete_tokenizer.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/ensemble_pruning.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/feature_injection.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/feature_promotion.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/feature_store.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/feature_validator.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/horizon_optimizer.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/hurst_regime.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/icl_vol_forecast.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/isotonic_calibration.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/lesson_relevance.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/lessons_vector.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/macro_regime.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/masked_autoencoder.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/mtm_settler.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/multi_target.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/neural_stacker.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/operator_model.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/paper_ledger.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/paper_ledger_mtm.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/permutation_importance_selector.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/persistent_calibration_subscriber.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/pg_event_bus.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/playbook_bridges.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/playbook_store.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/playbook_vector.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/regime_router.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/regime_transition_publisher.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/sequence_expert.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/synthesis_panel.py": {"note": "TODO: mention this module in its own directory's README.md/CLAUDE.md, or with a path-qualified mention (e.g. `monitoring/incident_store.py`) in docs/KEY_CLASSES.md or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/tabnet_model.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/tabpfn_generator.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/ticker_domain_resolver.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/tokenized_transformer.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/trade_reviewer.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/trajectory_index.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/learning/xgenboost_augmentor.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/llm/self_consistency.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/markets/continuous_series.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/markets/futures_registry.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/markets/instruments.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/markets/roll_scheduler.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/anomaly_explainer.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/audit_trail.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/book_dormancy.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/calibration_drift_alerting.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/clv_tracker.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/daily_briefing.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/drift_scale.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/dx_paper_health.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/efficiency_test.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/feed_health.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/freshness_sidecar.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/futures_panel.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/heartbeat.py": {"note": "TODO: mention this module in its own directory's README.md/CLAUDE.md, or with a path-qualified mention (e.g. `monitoring/incident_store.py`) in docs/KEY_CLASSES.md or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/ibkr_connectivity.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/live_line_tracker.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/liveness_watchdog.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/llm_nlq.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/llm_tools.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/manipulation_detector.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/model_performance.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/opportunities_endpoint.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/options_position_tracker.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/paper_soak.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/paper_state_db.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/pnl_history.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/portal_grafana_proxy.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/portal_routes_memory.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/recommendations.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/recommendations_panel.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/reconciliation_report.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/return_stats.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/risk_analytics.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/strategy_attribution.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/strategy_correlation.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/tail_dependence.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/tca.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/tournament_leaderboard.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/trade_starvation.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/vrp_pnl_decomp.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/monitoring/weather_crps.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/positions/balances.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/research/retrain_consumer.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/research/tournament_posteriors.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/risk/adaptive_window.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/risk/correlation_stress_state.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/risk/data_quality_halt.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/risk/dcc.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/risk/festina_gate.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/risk/margin_gate.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/risk/margin_manager.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/risk/prediction_quality_gate.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/risk/stress_scenarios.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/risk/var_backtest.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/boltzmann_kelly.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/calendar_overlay.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/cem_allocator.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/cpo.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/equities_value.py": {"note": "TODO: mention this module in its own directory's README.md/CLAUDE.md, or with a path-qualified mention (e.g. `monitoring/incident_store.py`) in docs/KEY_CLASSES.md or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/es_stress_bias.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/ev_selectivity.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/friction_kelly.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/funding_harvest.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/funding_orchestrator.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/garch_vol.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/graphical_portfolio.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/kelly_options.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/kelly_vix.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/ocaml_paper_returns.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/put_write_orchestrator.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/regime_sizing.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/tail_convexity.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/tournament_bandit.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/validator_outcome_ledger.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/vix_stress_bias.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/vol_mr_analysis.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/volga_sizing.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/vrp_regime.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/weather_straddle.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."},
+  "src/sibyl/trading/whalley_wilmott.py": {"note": "TODO: mention this module in its subsystem README/CLAUDE.md, docs/KEY_CLASSES.md, or a .claude/rules/*.md file \u2014 or replace this TODO with why it stays undocumented. This baseline is a shrinking backlog, not a permanent allowlist."}
 }
