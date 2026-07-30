@@ -64,8 +64,9 @@ def test_guard_is_not_swallowed_by_a_caller_except_exception():
     correct while protecting nothing. ``AmbientDbWriteUnderTest`` derives from
     ``BaseException`` precisely so it passes through.
     """
-    assert not issubclass(AmbientDbWriteUnderTest, Exception)
-
+    # Behavioural assertion FIRST, so a regression fails on the harm ("a caller
+    # ate the guard") rather than on the taxonomy. Verified by mutation: flipping
+    # the base class to Exception turns `swallowed` True and fails here.
     swallowed = False
     try:
         try:
@@ -75,6 +76,8 @@ def test_guard_is_not_swallowed_by_a_caller_except_exception():
     except AmbientDbWriteUnderTest:
         pass
     assert not swallowed, "an `except Exception` caller must NOT be able to eat the guard"
+
+    assert not issubclass(AmbientDbWriteUnderTest, Exception)
 
 
 def test_explicit_db_is_allowed():
