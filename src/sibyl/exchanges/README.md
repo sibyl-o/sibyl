@@ -134,7 +134,7 @@ ALPACA_PAPER=true                     # Use paper trading endpoint
 
 ```bash
 PUBLIC_API_SECRET=your-secret-key     # From https://public.com/settings/v2/api
-PUBLIC_ACCOUNT_ID=your-account-id     # Brokerage account ID (e.g. 5OG84982)
+PUBLIC_ACCOUNT_ID=your-account-id     # Brokerage account ID (e.g. ${PUBLIC_ACCOUNT_ID})
 ```
 
 ### Tradier

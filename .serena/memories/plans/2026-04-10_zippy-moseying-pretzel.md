@@ -2,7 +2,7 @@
 
 ## Context
 
-Public.com is the user's primary trading brokerage (equities, options, crypto, ETFs, bonds). API key is verified working — 2 accounts (5OG84982 brokerage, 3CQ09649 RIA), 24 equity positions, 4 open orders. The official Python SDK `publicdotcom-py` v0.1.10 is installed. Goal: enterprise-grade exchange integration following Sibyl's existing patterns.
+Public.com is the user's primary trading brokerage (equities, options, crypto, ETFs, bonds). API key is verified working — 2 accounts (${PUBLIC_ACCOUNT_ID} brokerage, 3CQ09649 RIA), 24 equity positions, 4 open orders. The official Python SDK `publicdotcom-py` v0.1.10 is installed. Goal: enterprise-grade exchange integration following Sibyl's existing patterns.
 
 ## Key Architecture Decision
 
