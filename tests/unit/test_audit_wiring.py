@@ -65,6 +65,16 @@ def test_untracked_files_are_invisible_to_the_audit() -> None:
     ran next: a five-file markdown-only redaction (#1570) was redded by a decode
     error raised while parsing somebody else's leftover.
     """
+    tracked = A._tracked_files(A.SRC)
+
+    # POSITIVE assertions FIRST, and they are the load-bearing ones. Without
+    # them this test passes trivially whenever _tracked_files returns [] — which
+    # it did, for real: an absolute path was compared against a repo-relative
+    # prefix, so nothing ever matched, the audit reported ZERO dark modules, and
+    # `--check` passed vacuously because zero detected means zero NEW.
+    assert len(tracked) > 100, f"expected the real src tree, got {len(tracked)} file(s)"
+    assert A.SRC / "db.py" in tracked, "a known tracked module must be present"
+
     intruder = A.SRC / "zz_untracked_probe_do_not_commit.py"
     assert not intruder.exists(), "stale probe from an earlier run — remove it"
     intruder.write_text("def leftover():\n    pass\n")

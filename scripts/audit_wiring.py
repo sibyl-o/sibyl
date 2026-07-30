@@ -56,22 +56,45 @@ def _tracked_files(subdir: Path, suffix: str | None = ".py") -> list[Path]:
 
     Falls back to ``rglob`` outside a git checkout (a source tarball), where the
     tree is the only available answer.
+
+    Backed by ONE cached ``git ls-files`` for the whole repo. The first version
+    of this shelled out per call, and ``detect()`` calls it four times — that
+    traded an in-process walk for four subprocess spawns and pushed the audit
+    past its 60 s timeout on a loaded runner, i.e. it fixed a flake by adding
+    one. A single cached listing is cheaper than the ``rglob`` it replaced.
     """
+    return [
+        p
+        for p in _all_tracked()
+        # is_relative_to, NOT a string prefix: _all_tracked() yields ABSOLUTE
+        # paths, so comparing them against a repo-relative prefix silently
+        # matches nothing and the audit reports zero dark modules — which then
+        # passes `--check` vacuously, because zero detected means zero NEW.
+        if p.is_relative_to(subdir) and (suffix is None or p.suffix == suffix) and p.is_file()
+    ]
 
-    def _keep(p: Path) -> bool:
-        return p.is_file() and (suffix is None or p.suffix == suffix)
 
+_TRACKED_CACHE: list[Path] | None = None
+
+
+def _all_tracked() -> list[Path]:
+    """Every tracked path in the repo, resolved once per process."""
+    global _TRACKED_CACHE
+    if _TRACKED_CACHE is not None:
+        return _TRACKED_CACHE
     try:
         out = subprocess.run(
-            ["git", "-C", str(ROOT), "ls-files", "-z", "--", str(subdir)],
+            ["git", "-C", str(ROOT), "ls-files", "-z"],
             capture_output=True,
             text=True,
             timeout=30,
             check=True,
         ).stdout
+        _TRACKED_CACHE = [ROOT / name for name in out.split("\0") if name]
     except (OSError, subprocess.SubprocessError):
-        return [p for p in subdir.rglob("*") if _keep(p)]
-    return [p for p in (ROOT / name for name in out.split("\0") if name) if _keep(p)]
+        # Not a git checkout (source tarball): the tree is the only answer.
+        _TRACKED_CACHE = [p for p in ROOT.rglob("*") if p.is_file()]
+    return _TRACKED_CACHE
 
 
 # A module whose only references are config/schema/__init__ is NOT wired by them.
