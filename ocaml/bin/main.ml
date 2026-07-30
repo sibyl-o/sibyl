@@ -1788,7 +1788,10 @@ let paper_alpaca_command =
                ~cycle_timeout_s:ctx.config.cycle_timeout_s
                ~ipc_heartbeat_timeout_s:ctx.config.ipc_heartbeat_timeout_s ()
            in
-           (* Graceful shutdown *)
+           (* Graceful shutdown. [~fetch_with_class] scopes the flatten to
+              ONLY our own "us_option" positions (issue #1545) — this account
+              is SHARED with the Python equities sleeve (Festina), whose
+              "us_equity" holdings a blind flatten must never touch. *)
            let%bind () =
              AlpacaTrader.graceful_shutdown trader_state
                ~kill_switch:ctx.kill_switch
@@ -1798,7 +1801,10 @@ let paper_alpaca_command =
                ~logger:(Some ctx.logger)
                ~reason:"user shutdown"
                ~pnl_tracker:ctx.pnl_tracker
-               ~strategy:ctx.strategy ()
+               ~strategy:ctx.strategy
+               ~fetch_with_class:(fun () ->
+                 Sibyl_exchange.Alpaca_client.get_positions_with_class alpaca_conn)
+               ()
            in
            let%bind () = Sibyl_exchange.Alpaca_client.disconnect alpaca_conn in
            return (Ok ())))
