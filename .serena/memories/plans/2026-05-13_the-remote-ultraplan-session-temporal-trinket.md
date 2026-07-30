@@ -65,7 +65,7 @@ The four halts the user sees can have *different* upstream causes. Halts is the 
 All from the user's local box with Tailscale to gmk. Auth pattern (from `MEMORY.md:102` — both headers required):
 
 ```bash
-KEY=a5864a3501654f1629764bed71222599d8477b15fedca9f18d6df93405716e2a
+KEY=${SIBYL_DASHBOARD_TOKEN}
 H1="-H Authorization: Bearer $KEY"
 H2="-H X-API-Key: $KEY"
 DASH=http://gmk:8271
