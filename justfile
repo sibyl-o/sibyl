@@ -146,6 +146,7 @@ pre-push: check
     uv run python scripts/check_portal_pages_drift.py
     uv run python scripts/check_migration_safety.py --no-heads
     uv run python scripts/audit_wiring.py --check
+    uv run python scripts/audit_docs_coverage.py --check
     uv run bandit -c pyproject.toml -r src/sibyl -ll -ii -q
     # --- workflow + deploy gates (ci.yml workflow-lint job) ---
     bash scripts/check-cache-keys.sh .github/workflows
@@ -167,6 +168,19 @@ pre-push: check
 #   just audit-wiring --update-baseline
 audit-wiring *ARGS:
     uv run python scripts/audit_wiring.py {{ARGS}}
+
+# Report modules a subsystem's docs never mention anywhere (README/CLAUDE.md,
+# docs/KEY_CLASSES.md, .claude/rules/*.md) — the "grew for 6 PRs, nobody noticed
+# the README stopped mentioning new files" backlog. Mention-anywhere, not a
+# table-row requirement (see the script docstring for why). `--check` (the CI
+# ratchet: fail on a NEW unacknowledged undocumented module) runs in `just pre-push`.
+# `--symbols` is a separate, report-only, NOT-gated advisory lint — see docstring.
+#   just audit-docs                    # full report
+#   just audit-docs --check            # gate
+#   just audit-docs --update-baseline
+#   just audit-docs --symbols          # advisory symbol-existence lint (report-only)
+audit-docs *ARGS:
+    uv run python scripts/audit_docs_coverage.py {{ARGS}}
 
 # Sweep ~/.claude/plans/active-sessions.json of dead worktree entries. Dry-run
 # by default — append --apply to mutate, --prune-stale-branches to also drop
