@@ -849,6 +849,21 @@ def _run_mlb_walk_forward(model_dir: str, max_runtime_seconds: int = 0) -> dict[
         return {}
 
 
+def _restart_serving_after_promotion(domain: str, *, dry_run: bool) -> None:
+    """Try-restart the domain's serving daemon so a tier flip propagates.
+
+    Wrapped so a restart problem can NEVER surface into the promotion path:
+    the registry flip already happened and is the durable decision (P0-4b).
+    """
+    try:
+        from sibyl.autopilot.serving_restart import try_restart_serving
+
+        outcome = try_restart_serving(domain, dry_run=dry_run)
+        logger.info("promotion serving-restart: %s", outcome.as_dict())
+    except Exception:  # noqa: BLE001 — SAFETY: never wedge or reverse a promotion
+        logger.warning("promotion serving-restart failed for %s", domain, exc_info=True)
+
+
 def _run_economics_walk_forward(model_dir: str) -> dict[str, float]:
     """Run economics backtest via EconomicsBacktester (F11.economics).
 
@@ -1341,6 +1356,7 @@ def run_once(
         outcome.cand_metrics = _read_metrics_json(Path(cand_entry.path) / "metrics.json")
         if not config.dry_run:
             registry.promote(cand_id, "production")
+            _restart_serving_after_promotion(domain, dry_run=config.dry_run)
         _append_audit(
             audit,
             {
@@ -1767,6 +1783,10 @@ def canary_check(
         if precomputed_lc is not None and precomputed_lc.passed:
             if not config.dry_run:
                 registry.promote(source.model_id, "paper_active")
+                # Propagation (P0-4b): paper configs resolve the sentinel ONCE
+                # at daemon startup, so an advance reaches the serving path
+                # only on the next restart. Fail-soft: the flip is durable.
+                _restart_serving_after_promotion(domain, dry_run=config.dry_run)
             result = {
                 "decision": "paper_active_advanced",
                 "domain": domain,
