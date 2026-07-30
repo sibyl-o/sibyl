@@ -81,7 +81,7 @@ def test_recurrence_projects_only_when_slot_claimed():
 
 def test_recovery_event_schedules_close():
     store, projector = MagicMock(), MagicMock()
-    store.active_incident.return_value = 9
+    store.active_incidents.return_value = [9]
     store.schedule_close.return_value = True
     IncidentIngress(store, projector).handle(
         event_type="paper_daemon_recovered",
@@ -92,6 +92,24 @@ def test_recovery_event_schedules_close():
         details={},
     )
     store.schedule_close.assert_called_once_with(9)
+
+
+def test_recovery_closes_every_active_row_of_the_fault():
+    """Volatile-text signatures (pre-canonicalization) could fork several open
+    rows for one fault; a LIMIT-1 close orphaned the older ones forever
+    (incident id 3501, 2026-07-30). Recovery must schedule a close on ALL."""
+    store, projector = MagicMock(), MagicMock()
+    store.active_incidents.return_value = [7, 9, 12]
+    store.schedule_close.return_value = True
+    IncidentIngress(store, projector).handle(
+        event_type="paper_daemon_recovered",
+        message="ok",
+        severity="info",
+        domain=None,
+        entity=None,
+        details={},
+    )
+    assert [c.args[0] for c in store.schedule_close.call_args_list] == [7, 9, 12]
 
 
 def test_inhibited_event_is_not_recorded():
@@ -279,3 +297,24 @@ class TestTransitionGatedRecurrence:
             details={},
         )
         assert projector.project.call_args[0][0]["action"] == "open"
+
+
+def test_recovery_pairs_are_full_clear_semantics():
+    """Pin the close-ALL invariant (panel 2026-07-30): the recovery branch
+    schedules a close on EVERY active row of the paired fault, which is only
+    sound when the recovery event means "fault type fully clear in this
+    domain" — i.e. its producer fires solely on a transition to all-healthy.
+    Adding a pair? Confirm the producer's semantics, then extend this set.
+    A partial/per-entity recovery needs a signature-targeted close instead."""
+    from sibyl.monitoring import incident_policy as policy
+
+    FULL_CLEAR_CONFIRMED = {
+        # paper_daemon_watchdog fires paper_daemon_recovered only in its
+        # all-healthy branch (scripts/paper_daemon_watchdog.py::main).
+        "paper_daemon_down",
+    }
+    assert set(policy.RECOVERY_PAIRS) == FULL_CLEAR_CONFIRMED, (
+        "RECOVERY_PAIRS gained an entry whose recovery semantics have not "
+        "been confirmed full-clear — see the invariant comment in "
+        "incident_ingress.py's recovery branch before extending this set"
+    )
